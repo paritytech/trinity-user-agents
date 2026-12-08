@@ -27,9 +27,11 @@ use super::{
 	AuthoritySession, RuntimeServices,
 	authority::{AuthorityError, StatementStoreAllowanceKey, media_statement_fields, sign_media_fields},
 	media_identity::{MediaAuthority, canonical_product},
+	statement_allowance::rpc::RpcClient as AllowanceRpc,
 	statement_store_rpc,
 };
 use crate::{
+	host_internal::sso_messages::OnExistingAllowancePolicy,
 	host_logic::{
 		media_protocol::{
 			EffectiveClock, MAX_ADVERTISEMENT_BYTES, MAX_ADVERTISEMENT_LIFETIME, MAX_PACKET_BYTES,
@@ -49,7 +51,16 @@ use crate::platform::ProductContext;
 const CALL_BUDGET: Duration = Duration::from_secs(5);
 const RECONNECT_BUDGET: Duration = Duration::from_secs(30);
 const RETRY_DELAY: Duration = Duration::from_secs(1);
-const ALLOWANCE_BUDGET: Duration = Duration::from_secs(50);
+// An outgoing operation can wait for the existing wallet reviews and serial
+// registrations. An incoming operation is still capped by the wire deadline.
+pub(super) const CALL_ALLOWANCE_BUDGET: Duration = Duration::from_secs(120);
+// V1 uses ten statements on the originating side of one link, including its
+// six late ICE candidates and teardown. The bootstrap advertisement uses a
+// different proof. Keep another grant's worth of headroom.
+const CALL_STATEMENT_COUNT: u32 = 12;
+const CALL_STATEMENT_BYTES: u32 = 128 * 1024;
+const MAX_ALLOWANCE_INCREASES: usize = 6;
+const ALLOWANCE_STORAGE_PREFIX: &[u8; 21] = b":statement_allowance:";
 const RENEW_AFTER: u64 = 300;
 // One full Statement Store page of messages always fits an empty queue; the
 // headroom holds the Ready/Reconnecting events a slow consumer can accumulate.
@@ -121,11 +132,16 @@ struct Live {
 	secrets: RuntimeSecrets,
 	advertisement: Option<VerifiedAdvertisement>,
 	advertised_statement: Option<Arc<[u8]>>,
-	allowance: Option<StatementStoreAllowanceKey>,
+	allowance: Option<PreparedAllowance>,
 	connection: Option<Connection>,
 	clock: EffectiveClock,
 	// Only certificate renewals; never redirect an established endpoint/key.
 	recipient_certificates: Vec<VerifiedAdvertisement>,
+}
+
+struct PreparedAllowance {
+	key: StatementStoreAllowanceKey,
+	checked_at: Instant,
 }
 
 struct State {
@@ -219,9 +235,10 @@ impl MediaSignaling {
 			live.advertisement = Some(advertisement);
 			let key = schnorrkel::MiniSecretKey::from_bytes(&[19; 32]).unwrap()
 				.expand_to_keypair(schnorrkel::ExpansionMode::Ed25519);
-			live.allowance = Some(
-				StatementStoreAllowanceKey::from_secret_bytes(key.secret.to_bytes().to_vec()).unwrap(),
-			);
+			live.allowance = Some(PreparedAllowance {
+				key: StatementStoreAllowanceKey::from_secret_bytes(key.secret.to_bytes().to_vec()).unwrap(),
+				checked_at: Instant::now(),
+			});
 		}
 		let owner = Arc::new(Self { inner: inner.clone() });
 		(owner, Box::pin(EventStream { inner, ended: false }))
@@ -247,12 +264,22 @@ impl MediaSignaling {
 		self.inner.with_live(|_, now| Ok(now))
 	}
 
-	/// Reserve the ordinary product allowance for signaling after scoped
-	/// Calling consent. Discovery uses the bootstrap proof for the endpoint's
-	/// lifetime, leaving both LitePeople statement slots available to the call.
+	/// Paired hosts reserve the product quota for packets after scoped Calling
+	/// consent. Both roles discover endpoints through the bootstrap proof, and a
+	/// wallet-local host continues to sign packets with its identity allowance.
 	pub(super) async fn prepare_calling(&self, cx: &CallContext, revision: u64) -> Result<()> {
+		self.check_calling_allowance(cx, revision, true).await
+	}
+
+	/// An answer may wait for preparation already in flight, but never starts
+	/// allowance reviews while the remote invitation is counting down.
+	pub(super) async fn require_calling(&self, cx: &CallContext, revision: u64) -> Result<()> {
+		self.check_calling_allowance(cx, revision, false).await
+	}
+
+	async fn check_calling_allowance(&self, cx: &CallContext, revision: u64, allow_increase: bool) -> Result<()> {
 		let inner = &self.inner;
-		inner.bounded(cx, ALLOWANCE_BUDGET, |operation| async move {
+		inner.bounded(cx, CALL_ALLOWANCE_BUDGET, |operation| async move {
 			let _allowance = inner.allowance_gate.lock().await;
 			let check_permission = || {
 				if inner.services.media_permission_revision() == revision {
@@ -262,26 +289,24 @@ impl MediaSignaling {
 				}
 			};
 			check_permission()?;
-			if inner.with_live(|live, _| Ok(live.allowance.is_some()))? {
+			if inner.authority.uses_identity_signer() {
 				return Ok(());
 			}
+			let needs_read = inner.with_live(|live, _| match &live.allowance {
+				Some(grant) if grant.checked_at.elapsed() < Duration::from_secs(MAX_PACKET_LIFETIME) =>
+					Ok(None),
+				grant => Ok(Some(grant.as_ref().map(|grant| grant.key.clone()))),
+			})?;
+			let Some(existing) = needs_read else { return Ok(()); };
 			let product = ProductContext::new(
 				canonical_product(&inner.identity.product_id)
 					.map_err(|_| MediaSignalingError::InvalidPeer)?,
 			);
-			let key = inner.authority.statement_allowance(&operation, &inner.session, &product)
-				.await
-				.map_err(|error| match error {
-					AuthorityError::Rejected | AuthorityError::Cancelled(_) |
-					AuthorityError::Unavailable { .. } | AuthorityError::ConfirmationFailed(_) =>
-						MediaSignalingError::PermissionRequired,
-					AuthorityError::Disconnected => MediaSignalingError::NotConnected,
-					_ => MediaSignalingError::Unavailable,
-				})?;
+			let key = inner.provision_calling(&operation, &product, existing, allow_increase, &check_permission).await?;
 			let _permission = inner.services.media_permission_gate.lock().await;
 			check_permission()?;
 			inner.with_live(|live, _| {
-				live.allowance = Some(key);
+				live.allowance = Some(PreparedAllowance { key, checked_at: Instant::now() });
 				Ok(())
 			})
 		}).await.map_err(|error| match error {
@@ -430,7 +455,7 @@ impl MediaSignaling {
 						&recipient.advertisement().fields.endpoint_id,
 					)
 					.map_err(|_| MediaSignalingError::InvalidPeer)?;
-					let statement = self.inner.sign(live.allowance.as_ref(), packet, topic, expiry)?;
+					let statement = self.inner.sign(live.allowance.as_ref().map(|grant| &grant.key), packet, topic, expiry)?;
 					Ok((live.connection.clone().ok_or(MediaSignalingError::NotConnected)?, statement))
 				})?;
 				self.inner.submit(&connection, &statement).await
@@ -531,6 +556,58 @@ impl Inner {
 			lookup_gate: futures::lock::Mutex::new(()),
 			allowance_gate: futures::lock::Mutex::new(()),
 		})
+	}
+
+	async fn provision_calling(
+		&self,
+		cx: &CallContext,
+		product: &ProductContext,
+		existing: Option<StatementStoreAllowanceKey>,
+		allow_increase: bool,
+		check_permission: impl Fn() -> Result<()>,
+	) -> Result<StatementStoreAllowanceKey> {
+		check_permission()?;
+		let key = match existing {
+			Some(key) => key,
+			None if allow_increase =>
+				self.request_calling_allowance(cx, product, OnExistingAllowancePolicy::Ignore).await?,
+			None => self.authority.kept_statement_allowance(&self.session, product).await
+				.map_err(allowance_error)?.ok_or(MediaSignalingError::PermissionRequired)?,
+		};
+		let client = self.services.statement_store.chain_client("Media signaling allowance").await
+			.map_err(|_| MediaSignalingError::Unavailable)?;
+		let rpc = client.rpc();
+		let mut capacity = allowance_capacity(rpc, &key.public_key).await?;
+		if !allow_increase && !fits_call(capacity) {
+			return Err(MediaSignalingError::PermissionRequired);
+		}
+		for _ in 0..MAX_ALLOWANCE_INCREASES {
+			if fits_call(capacity) {
+				return Ok(key);
+			}
+			check_permission()?;
+			let increased = self.request_calling_allowance(cx, product, OnExistingAllowancePolicy::Increase).await?;
+			if increased.public_key != key.public_key {
+				return Err(MediaSignalingError::PermissionRequired);
+			}
+			let next = allowance_capacity(rpc, &key.public_key).await?;
+			// A review that did not add capacity cannot be retried as another
+			// increase: the transaction may already have spent a slot.
+			if next.0 <= capacity.0 || next.1 <= capacity.1 {
+				return Err(MediaSignalingError::PermissionRequired);
+			}
+			capacity = next;
+		}
+		if fits_call(capacity) { Ok(key) } else { Err(MediaSignalingError::PermissionRequired) }
+	}
+
+	async fn request_calling_allowance(
+		&self,
+		cx: &CallContext,
+		product: &ProductContext,
+		policy: OnExistingAllowancePolicy,
+	) -> Result<StatementStoreAllowanceKey> {
+		self.authority.statement_allowance(cx, &self.session, product, policy).await.map_err(allowance_error)
 	}
 
 	fn ensure_current(&self) -> Result<()> {
@@ -919,6 +996,31 @@ impl Inner {
 	}
 }
 
+fn allowance_error(error: AuthorityError) -> MediaSignalingError {
+	match error {
+		AuthorityError::Rejected | AuthorityError::Cancelled(_) |
+		AuthorityError::Unavailable { .. } | AuthorityError::ConfirmationFailed(_) =>
+			MediaSignalingError::PermissionRequired,
+		AuthorityError::Disconnected => MediaSignalingError::NotConnected,
+		_ => MediaSignalingError::Unavailable,
+	}
+}
+
+async fn allowance_capacity(rpc: &AllowanceRpc, account: &[u8; 32]) -> Result<(u32, u32)> {
+	let mut key = [0u8; ALLOWANCE_STORAGE_PREFIX.len() + 32];
+	key[..ALLOWANCE_STORAGE_PREFIX.len()].copy_from_slice(ALLOWANCE_STORAGE_PREFIX);
+	key[ALLOWANCE_STORAGE_PREFIX.len()..].copy_from_slice(account);
+	let bytes = rpc.get_storage(&key).await.map_err(|_| MediaSignalingError::Unavailable)?;
+	let Some(bytes) = bytes else { return Ok((0, 0)); };
+	let mut input = bytes.as_slice();
+	let total = <(u32, u32)>::decode(&mut input).map_err(|_| MediaSignalingError::Unavailable)?;
+	if input.is_empty() { Ok(total) } else { Err(MediaSignalingError::Unavailable) }
+}
+
+fn fits_call((count, bytes): (u32, u32)) -> bool {
+	count >= CALL_STATEMENT_COUNT && bytes >= CALL_STATEMENT_BYTES
+}
+
 enum DriverStep {
 	Message(Value),
 	Maintenance,
@@ -1058,7 +1160,7 @@ fn same_endpoint(left: &VerifiedAdvertisement, right: &VerifiedAdvertisement) ->
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
 	use super::*;
 	use crate::{
 		host_logic::{
@@ -1073,6 +1175,7 @@ mod tests {
 		},
 	};
 	use schnorrkel::{ExpansionMode, MiniSecretKey};
+	use std::sync::atomic::{AtomicBool, Ordering};
 
 	fn allowance(seed: u8) -> StatementStoreAllowanceKey {
 		let key = MiniSecretKey::from_bytes(&[seed; 32]).unwrap()
@@ -1080,9 +1183,11 @@ mod tests {
 		StatementStoreAllowanceKey::from_secret_bytes(key.secret.to_bytes().to_vec()).unwrap()
 	}
 
-	enum Review {
+	pub(in crate::runtime) enum Review {
+		LocalWallet,
 		Allow,
 		Decline,
+		PauseAfter(u32, Arc<AtomicBool>),
 		Pending,
 	}
 
@@ -1091,6 +1196,7 @@ mod tests {
 		paired: StatementStoreAllowanceKey,
 		product: StatementStoreAllowanceKey,
 		review: Review,
+		grants: Arc<Mutex<u32>>,
 	}
 
 	#[async_trait::async_trait]
@@ -1113,14 +1219,42 @@ mod tests {
 			unreachable!("a reconnect must reuse the live certificate")
 		}
 
-		async fn statement_allowance(&self, _: &CallContext, _: &AuthoritySession, product: &ProductContext)
+		fn uses_identity_signer(&self) -> bool {
+			matches!(self.review, Review::LocalWallet)
+		}
+
+		async fn statement_allowance(&self, _: &CallContext, _: &AuthoritySession, product: &ProductContext, policy: OnExistingAllowancePolicy)
 			-> Result<StatementStoreAllowanceKey, AuthorityError> {
 			assert_eq!(product.product_id, canonical_product("vox.dot").unwrap());
-			match self.review {
-				Review::Allow => Ok(self.product.clone()),
-				Review::Decline => Err(AuthorityError::Rejected),
-				Review::Pending => futures::future::pending().await,
+			if matches!(self.review, Review::LocalWallet) {
+				panic!("a local wallet needs no product allowance for calling");
 			}
+			match policy {
+				OnExistingAllowancePolicy::Ignore => {
+					let mut grants = self.grants.lock().unwrap();
+					*grants = (*grants).max(1);
+				},
+				OnExistingAllowancePolicy::Increase => {
+					if matches!(self.review, Review::Pending) {
+						return futures::future::pending().await;
+					}
+					let mut grants = self.grants.lock().unwrap();
+					match &self.review {
+						Review::Allow => {},
+						Review::PauseAfter(count, resume) if *grants < *count || resume.load(Ordering::Acquire) => {},
+						Review::Decline | Review::PauseAfter(..) => return Err(AuthorityError::Rejected),
+						_ => unreachable!(),
+					}
+					assert!(*grants < 6, "an already sufficient grant should not be increased");
+					*grants += 1;
+				},
+			}
+			Ok(self.product.clone())
+		}
+
+		async fn kept_statement_allowance(&self, _: &AuthoritySession, _: &ProductContext)
+			-> Result<Option<StatementStoreAllowanceKey>, AuthorityError> {
+			Ok((*self.grants.lock().unwrap() > 0).then(|| self.product.clone()))
 		}
 
 		fn sign_media_statement(&self, _: &AuthoritySession, payload: Vec<u8>, topics: Vec<[u8; 32]>, expires_at: u64)
@@ -1135,17 +1269,32 @@ mod tests {
 	type Statements = Arc<Mutex<Vec<Vec<u8>>>>;
 
 	async fn paired_endpoint(seed: u8, review: Review, statements: &Statements) -> (MediaSignaling, [u8; 32], [u8; 32]) {
+		paired_endpoint_with_grants(seed, review, statements, Arc::new(Mutex::new(0))).await
+	}
+
+	async fn paired_endpoint_with_grants(
+		seed: u8, review: Review, statements: &Statements, grants: Arc<Mutex<u32>>,
+	) -> (MediaSignaling, [u8; 32], [u8; 32]) {
 		let (config, _) = runtime_config("vox.dot");
 		let paired = allowance(seed + 50);
 		let product = allowance(seed + 100);
 		let paired_key = paired.public_key;
 		let product_key = product.public_key;
+		let bootstrap_slots = if matches!(review, Review::LocalWallet) { 50 } else { 1 };
 		let store = statements.clone();
+		let quota = grants.clone();
 		let platform = StubPlatform {
 			rpc_responder: Some(Arc::new(move |request| {
 				let request: Value = serde_json::from_str(request).unwrap();
 				let id = request["id"].as_str().unwrap();
 				match request["method"].as_str().unwrap() {
+					"state_getStorage" => {
+						let key = request["params"][0].as_str().unwrap();
+						assert_eq!(key, format!("0x{}{}", hex::encode(ALLOWANCE_STORAGE_PREFIX), hex::encode(product_key)));
+						let grants = *quota.lock().unwrap();
+						let value = format!("0x{}", hex::encode((2 * grants, 51_200 * grants).encode()));
+						vec![serde_json::json!({"jsonrpc": "2.0", "id": id, "result": value}).to_string()]
+					},
 					"statement_submit" => {
 						let bytes = hex::decode(&request["params"][0].as_str().unwrap()[2..]).unwrap();
 						let proof = decode_verified_statement_data(&bytes, None).unwrap();
@@ -1154,9 +1303,7 @@ mod tests {
 							serde_json::json!({"status": "known"})
 						} else if store.iter().filter(|statement| {
 							decode_verified_statement_data(statement, Some(proof.signer)).is_ok()
-						}).count() >= if proof.signer == paired_key { 1 } else { 2 } {
-							// The bootstrap proof already has an SSO record. The
-							// product proof has both slots for same-expiry signaling.
+						}).count() >= if proof.signer == paired_key { bootstrap_slots } else { 2 * *quota.lock().unwrap() as usize } {
 							serde_json::json!({"status": "rejected", "reason": {"accountFull": {}}})
 						} else {
 							assert!(proof.signer == paired_key || proof.signer == product_key);
@@ -1183,7 +1330,7 @@ mod tests {
 		);
 		let session = SessionState::new();
 		session.set_session(sso_session_info());
-		let authority = Arc::new(AllowanceAuthority { session, paired, product, review });
+		let authority = Arc::new(AllowanceAuthority { session, paired, product, review, grants });
 		let (secrets, ad) = endpoint(seed, current_unix_secs());
 		let authority_session = authority.current_session().unwrap();
 		let inner = Inner::new(services, authority, authority_session, ad.identity(), secrets);
@@ -1194,8 +1341,41 @@ mod tests {
 		(MediaSignaling { inner }, paired_key, product_key)
 	}
 
+	/// A scoped endpoint with the counted allowance reviewer and no prepared proof.
+	pub(in crate::runtime) async fn endpoint_for_grant_test(
+		review: Review,
+	) -> (
+		Arc<MediaSignaling>, BoxStream<'static, Result<MediaSignalingEvent>>,
+		Arc<RuntimeServices>, MediaIdentity, Arc<Mutex<u32>>,
+	) {
+		let grants = Arc::new(Mutex::new(0));
+		let (endpoint, _, _) = paired_endpoint_with_grants(1, review, &Statements::default(), grants.clone()).await;
+		let events = Box::pin(EventStream { inner: endpoint.inner.clone(), ended: false });
+		let services = endpoint.inner.services.clone();
+		let identity = endpoint.inner.identity.clone();
+		(Arc::new(endpoint), events, services, identity, grants)
+	}
+
 	#[test]
-	fn discoverability_leaves_two_slots_for_setup_packets_in_both_directions() {
+	fn a_refused_increase_resumes_from_the_partial_grant() {
+		futures::executor::block_on(async {
+			let resume = Arc::new(AtomicBool::new(false));
+			let (endpoint, _events, _services, _, grants) =
+				endpoint_for_grant_test(Review::PauseAfter(3, resume.clone())).await;
+			let cx = CallContext::default();
+			assert_eq!(endpoint.prepare_calling(&cx, 0).await, Err(MediaSignalingError::PermissionRequired));
+			assert_eq!(*grants.lock().unwrap(), 3);
+			assert_eq!(endpoint.require_calling(&cx, 0).await, Err(MediaSignalingError::PermissionRequired));
+			assert_eq!(*grants.lock().unwrap(), 3, "answering never opens another review");
+			resume.store(true, Ordering::Release);
+			endpoint.prepare_calling(&cx, 0).await.unwrap();
+			endpoint.require_calling(&cx, 0).await.unwrap();
+			assert_eq!(*grants.lock().unwrap(), 6);
+		});
+	}
+
+	#[test]
+	fn bootstrap_and_product_proofs_retain_a_full_v1_exchange_in_both_directions() {
 		futures::executor::block_on(async {
 			let store = Statements::default();
 			let (a, a_paired, a_product) = paired_endpoint(1, Review::Allow, &store).await;
@@ -1205,32 +1385,71 @@ mod tests {
 			let discovered = b.lookup(&a.inner.identity, &cx).await.unwrap().pop().unwrap();
 			a.prepare_calling(&cx, 0).await.unwrap();
 			b.prepare_calling(&cx, 0).await.unwrap();
-			a.send(&passive, b"commit", &cx).await.unwrap();
-			a.send(&passive, b"offer", &cx).await.unwrap();
-			b.send(&discovered, b"accept", &cx).await.unwrap();
-			b.send(&discovered, b"answer", &cx).await.unwrap();
+			b.require_calling(&cx, 0).await.unwrap();
+			a.prepare_calling(&cx, 0).await.unwrap(); // Reuse the full grant.
+			for packet in [b"invite".as_slice(), b"commit", b"offer", b"ice-0", b"ice-1",
+				b"ice-2", b"ice-3", b"ice-4", b"ice-5", b"end"]
+			{
+				a.send(&passive, packet, &cx).await.unwrap();
+			}
+			for packet in [b"accept".as_slice(), b"answer", b"ice-0", b"ice-1", b"ice-2",
+				b"ice-3", b"ice-4", b"ice-5", b"end"]
+			{
+				b.send(&discovered, packet, &cx).await.unwrap();
+			}
 			{
 				let store = store.lock().unwrap();
-				assert_eq!(store.len(), 6);
+				assert_eq!(store.len(), 21);
 				decode_verified_statement_data(&store[0], Some(a_paired)).unwrap();
 				decode_verified_statement_data(&store[1], Some(b_paired)).unwrap();
-				for statement in &store[2..4] {
+				for statement in &store[2..12] {
 					decode_verified_statement_data(statement, Some(a_product)).unwrap();
 				}
-				for statement in &store[4..6] {
+				for statement in &store[12..] {
 					decode_verified_statement_data(statement, Some(b_product)).unwrap();
 				}
-				b.inner.receive(page(&store[2..4])).unwrap();
-				a.inner.receive(page(&store[4..6])).unwrap();
+				b.inner.receive(page(&store[2..12])).unwrap();
+				a.inner.receive(page(&store[12..])).unwrap();
 			}
-			assert_eq!(drain(&a.inner), 2);
-			assert_eq!(drain(&b.inner), 2);
+			assert_eq!(drain(&a.inner), 9);
+			assert_eq!(drain(&b.inner), 10);
 
 			// A full node recognizes the original paired advertisement bytes
 			// across reconnect, without consuming a signaling slot.
 			let retained = store.lock().unwrap().len();
 			drop(b.inner.reconnect().await.unwrap());
 			assert_eq!(store.lock().unwrap().len(), retained);
+		});
+	}
+
+	#[test]
+	fn local_wallet_replays_identity_signed_discovery_and_sends_on_the_same_allowance() {
+		futures::executor::block_on(async {
+			let store = Statements::default();
+			let (a, a_identity, _) = paired_endpoint(1, Review::LocalWallet, &store).await;
+			let (b, b_identity, _) = paired_endpoint(2, Review::LocalWallet, &store).await;
+			let cx = CallContext::default();
+			let a_ad = b.lookup(&a.inner.identity, &cx).await.unwrap().pop().unwrap();
+			let b_ad = a.lookup(&b.inner.identity, &cx).await.unwrap().pop().unwrap();
+			a.prepare_calling(&cx, 0).await.unwrap();
+			b.prepare_calling(&cx, 0).await.unwrap();
+			for control in [b"invite".as_slice(), b"commit", b"offer", b"candidate"] {
+				a.send(&b_ad, control, &cx).await.unwrap();
+			}
+			b.send(&a_ad, b"answer", &cx).await.unwrap();
+			drop(a.inner.reconnect().await.unwrap());
+			let store = store.lock().unwrap();
+			assert_eq!(store.len(), 7);
+			decode_verified_statement_data(&store[0], Some(a_identity)).unwrap();
+			decode_verified_statement_data(&store[1], Some(b_identity)).unwrap();
+			for packet in &store[2..6] {
+				decode_verified_statement_data(packet, Some(a_identity)).unwrap();
+			}
+			decode_verified_statement_data(&store[6], Some(b_identity)).unwrap();
+			b.inner.receive(page(&store[2..6])).unwrap();
+			a.inner.receive(page(&store[6..7])).unwrap();
+			assert_eq!(drain(&b.inner), 4);
+			assert_eq!(drain(&a.inner), 1);
 		});
 	}
 
@@ -1243,6 +1462,7 @@ mod tests {
 				let mut cx = CallContext::default();
 				cx.set_timeout(Duration::from_millis(5));
 				assert_eq!(endpoint.prepare_calling(&cx, 0).await, Err(MediaSignalingError::PermissionRequired));
+				assert!(endpoint.inner.with_live(|live, _| Ok(live.allowance.is_none())).unwrap());
 				// The full two-slot paired account accepts only the identical
 				// known bootstrap statement. Re-signing would time out here.
 				drop(endpoint.inner.reconnect().await.unwrap());

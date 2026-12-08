@@ -711,10 +711,14 @@ impl ProductConnection {
 		if revoked {
 			self.services.notify_media_permission_revoked(self.product_id().as_str(), &request);
 		}
+		drop(_guard);
+		if status == PermissionAuthorizationStatus::Authorized {
+			self.services.notify_media_calling_authorized(self.product_id().as_str(), &request);
+		}
 		Ok(())
 	}
 
-	/// Apply an external storage notification without prompting or starting Media.
+	/// Apply an external storage notification, including Calling preparation.
 	pub(crate) async fn refresh_permission_authorization(
 		&self,
 		request: PermissionAuthorizationRequest,
@@ -725,6 +729,8 @@ impl ProductConnection {
 		let _guard = self.services.media_permission_gate.lock().await;
 		let status = self.permissions_service().stored_authorization_status(&request).await;
 		if matches!(&status, Ok(PermissionAuthorizationStatus::Authorized)) {
+			drop(_guard);
+			self.services.notify_media_calling_authorized(self.product_id().as_str(), &request);
 			return Ok(());
 		}
 		let revision = self.services.advance_media_permission_revision();

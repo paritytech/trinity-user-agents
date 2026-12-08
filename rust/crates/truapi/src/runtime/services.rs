@@ -643,18 +643,31 @@ impl RuntimeServices {
         product_id: &str,
         request: &PermissionAuthorizationRequest,
     ) {
-        let media = {
+        for media in self.media_for_product(product_id) {
+            media.permissions_revoked(request);
+        }
+    }
+
+    pub(super) fn notify_media_calling_authorized(
+        &self,
+        product_id: &str,
+        request: &PermissionAuthorizationRequest,
+    ) {
+        if !matches!(request, PermissionAuthorizationRequest::Calling { .. }) { return; }
+        for media in self.media_for_product(product_id) {
+            media.refresh_granted_calling(request.clone());
+        }
+    }
+
+    fn media_for_product(&self, product_id: &str) -> Vec<Arc<MediaService>> {
+        let mut media = {
             let mut registry = self.media.lock().expect("media registry mutex poisoned");
             registry.retain(|entry| entry.strong_count() != 0);
             registry.iter().filter_map(Weak::upgrade).collect::<Vec<_>>()
         };
-        // Cleanup may invoke the host's spawner. Do not hold the registry mutex
-        // across callbacks or destruction of the last strong runtime reference.
-        for media in media {
-            if media.product_id() == product_id {
-                media.permissions_revoked(request);
-            }
-        }
+        // Dropping the last strong service can invoke the host spawner.
+        media.retain(|media| media.product_id() == product_id);
+        media
     }
 
 	/// Install the durable transaction engine. Set-once, like the database it
