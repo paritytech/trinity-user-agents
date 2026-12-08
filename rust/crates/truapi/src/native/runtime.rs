@@ -1451,6 +1451,7 @@ impl NativeProductExecution {
 			renderer: self.renderer_connection.clone(),
 			renderer_failures: self.renderer_failures.clone(),
 			pocket_platform: Some(Arc::new(self.pocket.clone())),
+			validator_platform: None,
 			expanded_card: Some(self.expanded_card.clone()),
 			game_platform: self.game.clone(),
 			scanner_platform: None,

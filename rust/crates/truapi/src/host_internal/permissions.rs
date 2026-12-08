@@ -108,6 +108,9 @@ enum BundleResolution {
 #[derive(Default)]
 pub struct PermissionAuthority {
 	scopes: parking_lot::Mutex<HashMap<ProductId, Arc<PermissionScope>>>,
+	pub(crate) validator_owners: parking_lot::Mutex<
+		HashMap<String, crate::runtime::validator::ValidatorRevocation>,
+	>,
 	mutation: Arc<futures::lock::Mutex<()>>,
 }
 
@@ -277,7 +280,7 @@ pub struct PermissionsService<'a, S: CoreStorage + ?Sized, P: Permissions + ?Siz
 	/// Live OS permission state, when the host serves that capability. Absent
 	/// leaves the stored decision governing on its own.
 	status: Option<&'a dyn PermissionStatusHost>,
-	/// Whether permissions are granted without a prompt or a stored record.
+	/// Whether ordinary permissions have a host-provided default; never Validator.
 	trusted_product: bool,
 	/// One-use grants remain local to the execution that requested them.
 	temporary_permissions: Arc<TemporaryPermissions>,
@@ -369,7 +372,7 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 	) -> Result<PermissionAuthorizationStatus, GenericError> {
 		let Some(domains) = requested_domains(request) else {
 			let key = CoreStorageKey::remote_permission_authorization(self.product_id(), request);
-			return self.cached_authorization(&key, false).await;
+			return self.cached_remote_authorization(&key, false, &request.permission).await;
 		};
 		match self.resolve_domains(domains).await?.0 {
 			BundleResolution::Authorized => Ok(PermissionAuthorizationStatus::Authorized),
@@ -488,12 +491,36 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 		key: &CoreStorageKey,
 		consume: bool,
 	) -> Result<PermissionAuthorizationStatus, GenericError> {
-		if let Some(stored) = self.stored_decision(key.clone()).await? &&
+		self.cached_authorization_with_trust(key, consume, self.trusted_product).await
+	}
+
+	async fn cached_remote_authorization(
+		&self,
+		key: &CoreStorageKey,
+		consume: bool,
+		permission: &RemotePermission,
+	) -> Result<PermissionAuthorizationStatus, GenericError> {
+		let trusted = self.trusted_product && !matches!(permission, RemotePermission::Validator { .. });
+		self.cached_authorization_with_trust(key, consume, trusted).await
+	}
+
+	async fn cached_authorization_with_trust(
+		&self,
+		key: &CoreStorageKey,
+		consume: bool,
+		trusted: bool,
+	) -> Result<PermissionAuthorizationStatus, GenericError> {
+		let stored = if trusted {
+			self.stored_decision(key.clone()).await?
+		} else {
+			peek_stored(self.storage, key.clone()).await?
+		};
+		if let Some(stored) = stored &&
 			stored != StoredAuthorizationStatus::NotDetermined
 		{
 			return Ok(stored.into());
 		}
-		Ok(if self.trusted_product || self.temporary_permissions.authorize(key, consume) {
+		Ok(if trusted || self.temporary_permissions.authorize(key, consume) {
 			PermissionAuthorizationStatus::Authorized
 		} else {
 			PermissionAuthorizationStatus::NotDetermined
@@ -545,6 +572,29 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 		Ok(statuses)
 	}
 
+	// Caller holds the mutation lock. Fence the live owner before persisting,
+	// and any acquisition registered while the async write was pending.
+	async fn write_with_validator_revocation<T>(
+		&self,
+		request: &PermissionAuthorizationRequest,
+		status: PermissionAuthorizationStatus,
+		write: impl core::future::Future<Output = Result<T, GenericError>>,
+	) -> Result<T, GenericError> {
+		if status != PermissionAuthorizationStatus::Authorized &&
+			let PermissionAuthorizationRequest::Remote(remote) = request &&
+			let RemotePermission::Validator { genesis, account, execution } = &remote.permission
+		{
+			let revoke = || self.authority.revoke_validator_permission(
+				self.product_id(), genesis, account, execution,
+			);
+			revoke();
+			let result = write.await;
+			revoke();
+			return result;
+		}
+		write.await
+	}
+
 	/// Update the stored authorization status for a permission request.
 	///
 	/// `NotDetermined` restores the default and retains a legacy-import tombstone.
@@ -556,7 +606,7 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 		let scope = self.scope();
 		let _mutation = scope.mutation.lock().await;
 		self.authority.invalidate(self.product_id(), request);
-		self.write_authorization_status(request, status).await
+		self.write_with_validator_revocation(request, status, self.write_authorization_status(request, status)).await
 	}
 
 	/// Edit one canonical settings row without broadening a bundle denial.
@@ -569,12 +619,11 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 		let scope = self.scope();
 		let _mutation = scope.mutation.lock().await;
 		self.authority.invalidate(self.product_id(), request);
-		set_authorization_status(
+		self.write_with_validator_revocation(request, status, set_authorization_status(
 			self.storage,
 			authorization_key(self.product_id(), request),
 			status,
-		)
-		.await
+		)).await
 	}
 
 	#[cfg(not(target_arch = "wasm32"))]
@@ -592,12 +641,11 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 		if status != PermissionAuthorizationStatus::Authorized {
 			self.authority.invalidate(self.product_id(), request);
 		}
-		set_authorization_status(
+		self.write_with_validator_revocation(request, status, set_authorization_status(
 			self.storage,
 			authorization_key(self.product_id(), request),
 			status,
-		)
-		.await?;
+		)).await?;
 		Ok(true)
 	}
 
@@ -614,7 +662,7 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 			return Ok(());
 		}
 		self.authority.invalidate(self.product_id(), request);
-		set_authorization_status(self.storage, key, status).await?;
+		self.write_with_validator_revocation(request, status, set_authorization_status(self.storage, key, status)).await?;
 		Ok(())
 	}
 
@@ -771,7 +819,7 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 		let revision = scope.revision();
 		let Some(domains) = requested_domains(&request).map(<[String]>::to_vec) else {
 			let key = CoreStorageKey::remote_permission_authorization(self.product_id(), &request);
-			match self.cached_authorization(&key, consume).await? {
+			match self.cached_remote_authorization(&key, consume, &request.permission).await? {
 				PermissionAuthorizationStatus::NotDetermined => {},
 				decided => return Ok(decided),
 			}

@@ -120,7 +120,10 @@ class RustProductExecutionBridge: HostBridge, @unchecked Sendable {
         product _: ProductExecutionConfig,
         request: RemotePermission
     ) async throws -> TrUAPIPermissionDecision {
-        try await dependencies.permissionGuard.requestPermissionsDecision(
+        // This host has no protected validator custody.
+        if case .validator = request { return .deny }
+
+        return try await dependencies.permissionGuard.requestPermissionsDecision(
             productId: dependencies.productId,
             permissions: request.toDomainPermissions()
         ).hostDecision
@@ -305,6 +308,7 @@ extension RemotePermission {
         case .statementSubmit: Products.RemotePermissionRequest.statementSubmit.toDomainPermissions()
         case .balanceAccess: [.balanceAccess]
         case let .nftPurseRead(owner): [.nftPurseRead(ownerProductId: owner.productId)]
+        case .validator: []
         }
     }
 }

@@ -228,6 +228,11 @@ impl<Role> HostRuntime<Role> {
 		self.services.install_pocket_platform(platform)
 	}
 
+	/// Install protected validator custody once, before creating product connections.
+	pub fn set_validator_platform(&self, platform: Arc<dyn crate::platform::ValidatorPlatform>) -> bool {
+		self.services.install_validator_platform(platform)
+	}
+
 	/// Install the host's [`FundingPlatform`], the native funding overlay.
 	///
 	/// Set-once. Returns whether this call installed it. Call it before
@@ -1706,6 +1711,8 @@ pub struct ConnectionAdapters {
 	pub renderer_failures:
 		Arc<ActionChannel<truapi::versioned::renderer::HostRendererFailureSubscribeItem>>,
 	pub pocket_platform: Option<Arc<dyn PocketPlatform>>,
+	/// Protected validator custody, when supplied by the host.
+	pub validator_platform: Option<Arc<dyn crate::platform::ValidatorPlatform>>,
 	pub game_platform: Option<Arc<dyn GamePlatform>>,
 	pub scanner_platform: Option<Arc<dyn ScannerPlatform>>,
 	/// Control of the card face under this connection's Widget, when the host draws one.
@@ -1725,6 +1732,7 @@ impl ConnectionAdapters {
 			renderer: Arc::new(ActionChannel::renderer()),
 			renderer_failures: Arc::new(ActionChannel::renderer_failures()),
 			pocket_platform: services.pocket_platform(),
+			validator_platform: services.validator_platform(),
 			expanded_card: None,
 			game_platform: services.game_platform(),
 			scanner_platform: services.scanner_platform(),

@@ -197,6 +197,10 @@ scale-info = { workspace = true, features = ["std"] }
 serde_json = { workspace = true }
 
 [[test]]
+name = "validator_contract"
+required-features = ["mock"]
+
+[[test]]
 name = "device_permission_revalidation"
 required-features = ["mock"]
 

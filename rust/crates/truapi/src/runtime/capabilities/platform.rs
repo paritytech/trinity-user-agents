@@ -224,6 +224,10 @@ impl<H: AccountHolder> Permissions for ProductRuntimeHost<H> {
 	) -> Result<RemotePermissionResponse, CallError<RemotePermissionError>> {
 		version(request)
 			.exec(|inner| async move {
+				// Only trusted custody acquisition may choose a validator permission scope.
+				if matches!(inner.permission, latest::RemotePermission::Validator { .. }) {
+					return Ok(latest::RemotePermissionResponse { granted: false });
+				}
 				let service = self.connection.permissions_service();
 				match service.authorize_remote(inner).await {
 					Ok(decision) => Ok(latest::RemotePermissionResponse {
@@ -266,6 +270,10 @@ impl<H: AccountHolder> Permissions for ProductRuntimeHost<H> {
 	) -> Result<RemotePermissionResponse, CallError<RemotePermissionError>> {
 		version(request)
 			.exec(|inner| async move {
+				// Only trusted custody acquisition may choose a validator permission scope.
+				if matches!(inner.permission, latest::RemotePermission::Validator { .. }) {
+					return Ok(latest::RemotePermissionResponse { granted: false });
+				}
 				let service = self.connection.permissions_service();
 				match service.check_or_prompt_remote(inner).await {
 					Ok(decision) => Ok(latest::RemotePermissionResponse {

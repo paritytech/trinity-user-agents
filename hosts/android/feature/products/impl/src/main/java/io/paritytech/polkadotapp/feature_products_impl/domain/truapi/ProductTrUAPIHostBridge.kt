@@ -236,8 +236,9 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
         override suspend fun remotePermission(
             product: ProductExecutionConfig,
             request: RemotePermission,
-        ): TrUAPIPermissionDecision =
-            when (request) {
+        ): TrUAPIPermissionDecision {
+            if (request is RemotePermission.Validator) return TrUAPIPermissionDecision.DENY
+            return when (request) {
                 RemotePermission.BalanceAccess -> hostApiInteractor.requestBalanceAccessDecision(callingProductId)
                 is RemotePermission.NftPurseRead ->
                     hostApiInteractor.requestNftPurseReadDecision(callingProductId, request.owner.productId)
@@ -245,6 +246,7 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
             }
                 .getOrElse { throw it }
                 .toNative()
+        }
 
         /**
          * Answered from the same snapshot [chainConnect] dials rather than the
@@ -458,6 +460,7 @@ private fun RemotePermission.toRemoteAccessRequest(): RemotePermissionRequest = 
     RemotePermission.StatementSubmit -> RemotePermissionRequest.StatementSubmit
     RemotePermission.BalanceAccess -> error("balance access has its own prompt")
     is RemotePermission.NftPurseRead -> error("NFT purse reads have their own prompt")
+    is RemotePermission.Validator -> error("validator custody is not served")
 }
 
 /** The owning product, or `null` for purses of the user's own account. */

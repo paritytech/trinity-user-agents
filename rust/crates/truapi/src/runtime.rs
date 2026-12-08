@@ -57,6 +57,7 @@ mod statement_store_rpc;
 pub use statement_store_rpc::{LIVE_WAIT, LivePeopleStatements};
 #[cfg(feature = "test-host")]
 mod test_resource_controls;
+pub(crate) mod validator;
 mod versioning;
 mod vrf;
 
@@ -439,6 +440,9 @@ pub struct ProductConnection {
 	renderer: Arc<ActionChannel<HostRendererActionSubscribeItem>>,
 	renderer_failures: Arc<ActionChannel<HostRendererFailureSubscribeItem>>,
 	pocket_platform: Option<Arc<dyn crate::platform::PocketPlatform>>,
+	validator_platform: Option<Arc<dyn crate::platform::ValidatorPlatform>>,
+	validator_state: futures::lock::Mutex<validator::ValidatorState>,
+	validator_execution: std::sync::OnceLock<validator::ValidatorExecution>,
 	game_platform: Option<Arc<dyn crate::platform::GamePlatform>>,
 	scanner_platform: Option<Arc<dyn crate::platform::ScannerPlatform>>,
 	/// Control of the card face under this connection's Widget, when the host draws one.
@@ -462,6 +466,7 @@ impl Drop for ProductConnection {
 		// This runtime owns its chain connections outright, so they go with it.
 		self.chain.release_scope();
 		self.release_open_operations();
+		self.revoke_validator_on_drop();
 	}
 }
 
@@ -848,6 +853,9 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 			renderer: adapters.renderer,
 			renderer_failures: adapters.renderer_failures,
 			pocket_platform: adapters.pocket_platform,
+			validator_platform: adapters.validator_platform,
+			validator_state: Default::default(),
+			validator_execution: Default::default(),
 			game_platform: adapters.game_platform,
 			scanner_platform: adapters.scanner_platform,
 			expanded_card: adapters.expanded_card,

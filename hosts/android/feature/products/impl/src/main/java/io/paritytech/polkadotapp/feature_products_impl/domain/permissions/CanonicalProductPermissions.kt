@@ -49,6 +49,7 @@ internal fun PermissionAuthorizationRequest.legacyPermission(): ProductPermissio
         RemotePermission.PreimageSubmit -> ProductPermission.RemotePermission.PreimageSubmitAccess
         RemotePermission.BalanceAccess -> ProductPermission.BalanceAccess
         is RemotePermission.NftPurseRead -> ProductPermission.NftPurseRead((remote.owner as? NftPurseOwner.Product)?.v1)
+        is RemotePermission.Validator -> null
     }
 }
 
