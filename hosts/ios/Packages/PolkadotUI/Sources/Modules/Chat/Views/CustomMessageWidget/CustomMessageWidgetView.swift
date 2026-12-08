@@ -79,8 +79,6 @@ extension EnvironmentValues {
     @Entry var widgetActionHandler: WidgetActionHandler? = nil
     @Entry var widgetImageResolver: WidgetImageResolver? = nil
     @Entry var widgetMaterialsDrawer: WidgetMaterialsDrawer? = nil
-    /// The pictures a Materials node's live children hold, drawn by the children copy a snapshot takes.
-    @Entry fileprivate var widgetChildPictures: WidgetPictures = [:]
 }
 
 // MARK: - Public Entry Point
@@ -149,7 +147,6 @@ private struct NodeMaterialsView: View {
     let children: [CustomMessageWidgetNode]
     @Environment(\.widgetMaterialsDrawer) private var drawer
     @Environment(\.widgetImageResolver) private var resolveImage
-    @Environment(\.widgetChildPictures) private var inheritedPictures
     @State private var pictures: WidgetPictures = [:]
     @State private var revision = 0
 
@@ -157,20 +154,22 @@ private struct NodeMaterialsView: View {
         if let drawer {
             // Carried on the children themselves, so a drawer that renders them away from this
             // hierarchy still draws their images.
+            // Its children draw in a hosting view that preferences do not leave, so an enclosing Materials node
+            // learns their pictures from here.
             drawer(
                 index,
                 AnyView(
                     childrenBox
                         .environment(\.widgetImageResolver, resolveImage)
-                        .environment(\.widgetChildPictures, mergedPictures)
+                        .onPreferenceChange(WidgetPicturesKey.self) { livePictures in
+                            let updated = keepingSettledPictures(livePictures)
+                            if updated != pictures { revision += 1 }
+                            pictures = updated
+                        }
                 ),
                 state: WidgetMaterialsChildren(revision: revision, isSettled: isSettled)
             )
-            .onPreferenceChange(WidgetPicturesKey.self) { livePictures in
-                let updated = keepingSettledPictures(livePictures)
-                if updated != pictures { revision += 1 }
-                pictures = updated
-            }
+            .preference(key: WidgetPicturesKey.self, value: pictures)
         } else {
             childrenBox
         }
@@ -182,12 +181,6 @@ private struct NodeMaterialsView: View {
 }
 
 private extension NodeMaterialsView {
-    /// An enclosing node's snapshot copy holds this node fresh, with none of its own pictures.
-    /// The inherited pictures fill in what this node has not loaded itself.
-    var mergedPictures: WidgetPictures {
-        inheritedPictures.merging(pictures) { _, live in live }
-    }
-
     /// True once every image among the children has published a picture and none is loading.
     var isSettled: Bool {
         children.flatMap(\.imageSources).allSatisfy { source in
@@ -236,7 +229,6 @@ private struct NodeImageView: View {
     let modifiers: CustomMessageWidgetNode.Modifiers
 
     @Environment(\.widgetImageResolver) private var resolveImage
-    @Environment(\.widgetChildPictures) private var childPictures
     @State private var picture: Picture = .loading
 
     var body: some View {
@@ -246,7 +238,6 @@ private struct NodeImageView: View {
                 picture = .loading
                 picture = await resolveImage?(props.source).map(Picture.loaded) ?? .unavailable
             }
-            // Publishes its own state, not shownPicture, so the collected pictures never feed back into themselves.
             .preference(key: WidgetPicturesKey.self, value: [props.source: picture])
     }
 
@@ -254,7 +245,7 @@ private struct NodeImageView: View {
     /// file costs the card one node rather than its layout.
     @ViewBuilder
     private var content: some View {
-        switch shownPicture {
+        switch picture {
         case .loading:
             placeholder(ProgressView())
         case let .loaded(image):
@@ -285,12 +276,6 @@ private struct NodeImageView: View {
             )
             .accessibilityLabel(String(localized: .chatMediaNoLongerAvailable))
         }
-    }
-
-    /// The pictures the enclosing Materials node collected win: a snapshot copy never runs `.task`,
-    /// so its own state stays loading.
-    private var shownPicture: Picture {
-        childPictures[props.source] ?? picture
     }
 
     private func placeholder(_ view: some View) -> some View {

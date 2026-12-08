@@ -4,8 +4,8 @@ import GPURendering
 import Metal
 import Observation
 import simd
-import SwiftUI
 import TrUAPIHost
+import UIKit
 
 /// A layer that cannot be drawn. `layer` is its index in drawing order.
 struct MaterialLayerFailure: Error, CustomStringConvertible {
@@ -113,28 +113,31 @@ public final class MaterialStackRenderer: GPURenderableProtocol {
     }
 
     func setBase(width: Int, height: Int, draw: (CGContext) -> Void) throws {
-        guard let context else { throw MaterialStackRendererError.notPrepared }
-        base = try context.texture(width: width, height: height, draw: draw)
-        hasBase = true
-        baseRevision += 1
+        try installBase(makeBaseTexture(width: width, height: height, draw: draw))
     }
 
+    /// Takes the Base from the live `view`, which must be in a window.
     @MainActor
-    func setBase(snapshotOf content: some View, size: CGSize, scale: CGFloat) throws {
-        let renderer = ImageRenderer(content: content)
-        renderer.proposedSize = ProposedViewSize(size)
+    func setBase(snapshotOf view: UIView, size: CGSize, scale: CGFloat) throws {
+        guard view.window != nil else { throw MaterialStackRendererError.snapshotUnavailable }
+        try setBase(size: size, scale: scale) { view.drawHierarchy(in: $0, afterScreenUpdates: false) }
+    }
+
+    /// Draws UIKit content, which is y-down, upright into the Base. A false from `draw` leaves the Base as it was.
+    @MainActor
+    func setBase(size: CGSize, scale: CGFloat, drawingUpright draw: (CGRect) -> Bool) throws {
         let pixelWidth = Int((size.width * scale).rounded(.up))
         let pixelHeight = Int((size.height * scale).rounded(.up))
-        var outcome: Result<Void, Error> = .failure(MaterialStackRendererError.snapshotUnavailable)
-        renderer.render(rasterizationScale: scale) { _, drawContent in
-            outcome = Result {
-                try setBase(width: pixelWidth, height: pixelHeight) { bitmap in
-                    bitmap.scaleBy(x: scale, y: scale)
-                    drawContent(bitmap)
-                }
-            }
+        var drew = false
+        let texture = try makeBaseTexture(width: pixelWidth, height: pixelHeight) { bitmap in
+            UIGraphicsPushContext(bitmap)
+            bitmap.translateBy(x: 0, y: CGFloat(pixelHeight))
+            bitmap.scaleBy(x: scale, y: -scale)
+            drew = draw(CGRect(origin: .zero, size: size))
+            UIGraphicsPopContext()
         }
-        try outcome.get()
+        guard drew else { throw MaterialStackRendererError.snapshotUnavailable }
+        installBase(texture)
     }
 
     public func surfaceDidChange(isInWindow: Bool) {
@@ -226,6 +229,17 @@ private struct FrameResources {
 }
 
 private extension MaterialStackRenderer {
+    func makeBaseTexture(width: Int, height: Int, draw: (CGContext) -> Void) throws -> MTLTexture {
+        guard let context else { throw MaterialStackRendererError.notPrepared }
+        return try context.texture(width: width, height: height, draw: draw)
+    }
+
+    func installBase(_ texture: MTLTexture) {
+        base = texture
+        hasBase = true
+        baseRevision += 1
+    }
+
     /// Uploads each distinct image once. Each layer gets the textures of its own image arguments, by argument index.
     /// A failed upload names the lowest layer that uses the image.
     static func uploadImages(

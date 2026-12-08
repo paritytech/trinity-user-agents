@@ -3,9 +3,9 @@ import Foundation
 import Metal
 import StructuredConcurrency
 import StructuredConcurrencyTestSupport
-import SwiftUI
 import Testing
 import TrUAPIHost
+import UIKit
 @testable import GPURendering
 @testable import Materials
 
@@ -104,19 +104,52 @@ struct MaterialStackRendererTests {
 
     @MainActor
     @Test(arguments: [1, 2] as [CGFloat])
-    func aSnapshotOfAViewFillsTheBaseUprightAtEveryScale(scale: CGFloat) async throws {
+    func aUIKitDrawFillsTheBaseUprightAtEveryScale(scale: CGFloat) async throws {
         let gpu = try #require(GPUContext.shared)
         let renderer = try makeRenderer(fragment: OrientationLayerFixture.source("orientation.fragment"))
         try await renderer.prepare(context: gpu)
-        let content = VStack(spacing: 0) {
-            Color.red
-            Color.blue
+        try renderer.setBase(size: CGSize(width: 2, height: 2), scale: scale) { rect in
+            let (top, bottom) = rect.divided(atDistance: rect.height / 2, from: .minYEdge)
+            UIColor.red.setFill()
+            UIRectFill(top)
+            UIColor.blue.setFill()
+            UIRectFill(bottom)
+            return true
         }
-        try renderer.setBase(snapshotOf: content, size: CGSize(width: 2, height: 2), scale: scale)
         let target = try makeTarget(on: gpu)
 
         try await drawFrame(of: renderer, into: target, on: gpu, time: 0)
         expectRedAboveBlue(target)
+    }
+
+    @MainActor
+    @Test func aDrawThatFailsLeavesNoBase() async throws {
+        let gpu = try #require(GPUContext.shared)
+        let renderer = try makeRenderer(fragment: OrientationLayerFixture.source("orientation.fragment"))
+        try await renderer.prepare(context: gpu)
+
+        #expect {
+            try renderer.setBase(size: CGSize(width: 2, height: 2), scale: 1) { _ in false }
+        } throws: { error in
+            if case .snapshotUnavailable? = error as? MaterialStackRendererError { return true }
+            return false
+        }
+        #expect(renderer.hasBase == false)
+    }
+
+    @MainActor
+    @Test func aSnapshotOfAViewOutsideAWindowThrowsSnapshotUnavailable() async throws {
+        let gpu = try #require(GPUContext.shared)
+        let renderer = try makeRenderer(fragment: OrientationLayerFixture.source("orientation.fragment"))
+        try await renderer.prepare(context: gpu)
+
+        #expect {
+            try renderer.setBase(snapshotOf: splitView(), size: CGSize(width: 2, height: 2), scale: 1)
+        } throws: { error in
+            if case .snapshotUnavailable? = error as? MaterialStackRendererError { return true }
+            return false
+        }
+        #expect(renderer.hasBase == false)
     }
 
     @Test func aBaseSurvivesWhileAnotherSurfaceShowsTheRenderer() async throws {
@@ -287,6 +320,19 @@ private extension MaterialStackRendererTests {
         let commandBuffer = try #require(gpu.queue(for: .materials).makeCommandBuffer())
         renderer.encode(frame: GPUFrame(time: time, motion: nil), into: commandBuffer, target: target)
         try await completed(commandBuffer)
+    }
+
+    /// A 2x2 point view whose top row is red and bottom row is blue.
+    @MainActor
+    func splitView() -> UIView {
+        let view = UIView(frame: CGRect(x: 0, y: 0, width: 2, height: 2))
+        let top = UIView(frame: CGRect(x: 0, y: 0, width: 2, height: 1))
+        top.backgroundColor = .red
+        let bottom = UIView(frame: CGRect(x: 0, y: 1, width: 2, height: 1))
+        bottom.backgroundColor = .blue
+        view.addSubview(top)
+        view.addSubview(bottom)
+        return view
     }
 
     /// For a target drawn from a Base whose top row is red and bottom row is blue.
