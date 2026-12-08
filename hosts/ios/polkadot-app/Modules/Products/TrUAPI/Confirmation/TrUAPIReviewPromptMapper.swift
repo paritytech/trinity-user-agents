@@ -77,7 +77,9 @@ struct TrUAPIReviewPromptMapper: TrUAPIReviewPromptMapping {
     func makeActionRequest(from review: HonourReview) -> TrUAPIActionConfirmationRequest {
         let subject =
             switch review.subject {
-            case let .product(productId): productId.rawValue
+            case let .dotNs(name): name.rawValue
+            case let .tag(tag): "#\(tag)"
+            case let .item(scope, id): "\(scope.rawValue)/\(id)"
             }
         return .honour(productId: review.callingProductId, subject: subject, action: review.action, sheet: review.sheet)
     }
