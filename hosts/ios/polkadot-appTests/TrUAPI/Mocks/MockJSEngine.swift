@@ -3,9 +3,9 @@ import Products
 
 final class MockJSEngine: JSEngineProtocol, @unchecked Sendable {
     var evaluatedScripts: [String] = []
+    private(set) var initializedScripts: [JSEngineScript] = []
     private(set) var destroyCallCount = 0
     private(set) var deviceCapabilityHandler: JSDeviceCapabilityHandler?
-    private(set) var initializedScripts: [JSEngineScript] = []
     private(set) var mediaHandlerWasInstalledAtInitialization = false
     var onInitialize: (@Sendable () async -> Void)?
     var onDestroy: (@Sendable () async -> Void)?
@@ -14,8 +14,8 @@ final class MockJSEngine: JSEngineProtocol, @unchecked Sendable {
     func getState() async -> JSEngineState { .ready }
 
     func initialize(with scripts: [JSEngineScript]) async throws {
-        initializedScripts = scripts
         mediaHandlerWasInstalledAtInitialization = deviceCapabilityHandler != nil
+        initializedScripts = scripts
         await onInitialize?()
     }
 
@@ -59,5 +59,18 @@ final class MockJSEngine: JSEngineProtocol, @unchecked Sendable {
 
     func registerJSDeviceCapabilityHandler(_ handler: @escaping JSDeviceCapabilityHandler) async {
         deviceCapabilityHandler = handler
+    }
+
+    private var terminationHandler: (@Sendable () -> Void)?
+
+    func onTermination(_ handler: @escaping @Sendable () -> Void) async {
+        terminationHandler = handler
+    }
+
+    /// Dies the way a web view does when iOS kills its content process.
+    func terminate() {
+        let handler = terminationHandler
+        terminationHandler = nil
+        handler?()
     }
 }

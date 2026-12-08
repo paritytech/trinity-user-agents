@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Deterministic durability and authenticated restore regressions; no sleeps.
 
-use std::{
-	collections::BTreeMap,
-	sync::atomic::{AtomicBool, AtomicUsize, Ordering},
-};
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use crate::platform::ProductId;
 use futures::executor::block_on;
 use parity_scale_codec::{Compact, Input};
 use truapi::latest::GenericError;
@@ -56,14 +55,13 @@ fn slot() -> CoreStorageKey {
     CoreStorageKey::NativeChatDevice {
         root_public_key: [1; 32],
         genesis_hash: [2; 32],
-        product_id: "chat.test".into(),
+        product_id: ProductId::for_test("chat.dot"),
     }
 }
 
 #[derive(Default)]
 struct DurableSlot {
     values: SyncMutex<BTreeMap<Vec<u8>, Vec<u8>>>,
-    changes: SyncMutex<Vec<CoreStorageKey>>,
     fail_before: AtomicBool,
     fail_after: AtomicBool,
     writes: AtomicUsize,
@@ -114,32 +112,11 @@ impl CoreStorage for DurableSlot {
         }
         self.values.lock().insert(key.encode(), bytes);
         if self.fail_after.swap(false, Ordering::SeqCst) {
-			return Err(GenericError { reason: "private post-rename platform diagnostic".into() });
+            return Err(GenericError {
+                reason: "private post-rename platform diagnostic".into(),
+            });
         }
         Ok(())
-    }
-
-    async fn compare_exchange_core_storage(
-        &self,
-        key: CoreStorageKey,
-        expected: Option<Vec<u8>>,
-        bytes: Vec<u8>,
-        notify: bool,
-    ) -> Result<bool, GenericError> {
-        let encoded = key.encode();
-        let mut values = self.values.lock();
-        if values.get(&encoded) != expected.as_ref() {
-            return Ok(false);
-        }
-        values.insert(encoded, bytes);
-        if notify {
-            self.core_storage_changed(key);
-        }
-        Ok(true)
-    }
-
-    fn core_storage_changed(&self, key: CoreStorageKey) {
-        self.changes.lock().push(key);
     }
 
     async fn clear_core_storage(&self, key: CoreStorageKey) -> Result<(), GenericError> {
@@ -153,7 +130,7 @@ async fn open(storage: Arc<DurableSlot>) -> Arc<ChatStateStore<State>> {
         storage,
         slot(),
         &[3; 32],
-        crate::test_support::test_spawner(),
+        Spawner::for_test(),
         initial,
     )
     .await
@@ -184,7 +161,7 @@ fn restart_authenticates_same_device_and_atomic_chat_state() {
             storage,
             slot(),
             &[3; 32],
-            crate::test_support::test_spawner(),
+            Spawner::for_test(),
             || panic!("an existing device must never be reinitialized"),
         )
         .await
@@ -221,31 +198,53 @@ fn post_rename_failure_blocks_stale_state_until_cancel_safe_reauthentication() {
         let storage = Arc::new(DurableSlot::default());
         let store = open(storage.clone()).await;
         storage.fail_after.store(true, Ordering::SeqCst);
-		assert_eq!(store.update(change).await, Err(ChatError::StorageUnavailable));
+        assert_eq!(
+            store.update(change).await,
+            Err(ChatError::StorageUnavailable)
+        );
         let accepted = storage.bytes();
         let writes = storage.writes.load(Ordering::SeqCst);
         assert_eq!(
-			store.read(|_| panic!("poisoned state cannot authorize a read")).await,
+            store
+                .read(|_| panic!("poisoned state cannot authorize a read"))
+                .await,
             Err::<(), _>(ChatError::StorageUnavailable)
         );
         assert_eq!(
-			store.update(|_| panic!("poisoned state cannot authorize a mutation")).await,
+            store
+                .update(|_| panic!("poisoned state cannot authorize a mutation"))
+                .await,
             Err::<(), _>(ChatError::StorageUnavailable)
         );
         assert_eq!(storage.writes.load(Ordering::SeqCst), writes);
         assert_eq!(storage.bytes(), accepted);
 
         storage.values.lock().remove(&slot().encode());
-		assert_eq!(store.reauthenticate().await, Err(ChatError::StorageUnavailable));
-		assert_eq!(store.read(snapshot).await, Err(ChatError::StorageUnavailable));
+        assert_eq!(
+            store.reauthenticate().await,
+            Err(ChatError::StorageUnavailable)
+        );
+        assert_eq!(
+            store.read(snapshot).await,
+            Err(ChatError::StorageUnavailable)
+        );
         let mut tampered = accepted.clone();
         *tampered.last_mut().unwrap() ^= 1;
         storage.replace(&slot(), tampered);
-		assert_eq!(store.reauthenticate().await, Err(ChatError::StorageUnavailable));
+        assert_eq!(
+            store.reauthenticate().await,
+            Err(ChatError::StorageUnavailable)
+        );
         storage.replace(&slot(), accepted);
         storage.fail_before.store(true, Ordering::SeqCst);
-		assert_eq!(store.reauthenticate().await, Err(ChatError::StorageUnavailable));
-		assert_eq!(store.read(snapshot).await, Err(ChatError::StorageUnavailable));
+        assert_eq!(
+            store.reauthenticate().await,
+            Err(ChatError::StorageUnavailable)
+        );
+        assert_eq!(
+            store.read(snapshot).await,
+            Err(ChatError::StorageUnavailable)
+        );
 
         let (entered, resume) = storage.pause();
         let mut caller = Box::pin(store.reauthenticate());
@@ -266,7 +265,11 @@ fn post_rename_failure_blocks_stale_state_until_cancel_safe_reauthentication() {
             .unwrap();
         drop(store);
         assert_eq!(
-			open(storage).await.read(|state| state.processed.clone()).await.unwrap(),
+            open(storage)
+                .await
+                .read(|state| state.processed.clone())
+                .await
+                .unwrap(),
             vec![13, 14]
         );
     });
@@ -282,7 +285,7 @@ fn canceled_initialization_cannot_mint_a_competing_device() {
             storage.clone(),
             slot(),
             &[3; 32],
-            crate::test_support::test_spawner(),
+            Spawner::for_test(),
             || {
                 calls.fetch_add(1, Ordering::SeqCst);
                 initial()
@@ -295,13 +298,16 @@ fn canceled_initialization_cannot_mint_a_competing_device() {
             storage.clone(),
             slot(),
             &[3; 32],
-            crate::test_support::test_spawner(),
+            Spawner::for_test(),
             || panic!("in-flight initialization owns the device identity"),
         ));
         assert!(futures::poll!(&mut replacement).is_pending());
         resume.send(()).unwrap();
         let store = replacement.await.unwrap();
-		assert_eq!(store.read(snapshot).await.unwrap(), snapshot(&initial().unwrap()));
+        assert_eq!(
+            store.read(snapshot).await.unwrap(),
+            snapshot(&initial().unwrap())
+        );
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert_eq!(storage.writes.load(Ordering::SeqCst), 1);
     });
@@ -319,13 +325,16 @@ fn concurrent_opens_and_owned_updates_keep_exclusive_slot_custody() {
             storage.clone(),
             slot(),
             &[3; 32],
-            crate::test_support::test_spawner(),
+            Spawner::for_test(),
             || panic!("a live store already owns this slot"),
         ));
         assert!(futures::poll!(&mut competing).is_pending());
         resume.send(()).unwrap();
         let store = first.await;
-		assert!(matches!(competing.await, Err(ChatError::StorageUnavailable)));
+        assert!(matches!(
+            competing.await,
+            Err(ChatError::StorageUnavailable)
+        ));
         assert_eq!(storage.writes.load(Ordering::SeqCst), 1);
 
         let (entered, resume) = storage.pause();
@@ -338,14 +347,20 @@ fn concurrent_opens_and_owned_updates_keep_exclusive_slot_custody() {
             storage.clone(),
             slot(),
             &[3; 32],
-            crate::test_support::test_spawner(),
+            Spawner::for_test(),
             || panic!("an owned update must finish before the next store opens"),
         ));
         assert!(futures::poll!(&mut replacement).is_pending());
         assert_eq!(storage.writes.load(Ordering::SeqCst), 2);
         resume.send(()).unwrap();
         let restored = replacement.await.unwrap();
-		assert_eq!(restored.read(|state| state.processed.clone()).await.unwrap(), vec![13]);
+        assert_eq!(
+            restored
+                .read(|state| state.processed.clone())
+                .await
+                .unwrap(),
+            vec![13]
+        );
         restored
             .update(|state| {
                 state.processed.push(14);
@@ -353,7 +368,13 @@ fn concurrent_opens_and_owned_updates_keep_exclusive_slot_custody() {
             })
             .await
             .unwrap();
-		assert_eq!(restored.read(|state| state.processed.clone()).await.unwrap(), vec![13, 14]);
+        assert_eq!(
+            restored
+                .read(|state| state.processed.clone())
+                .await
+                .unwrap(),
+            vec![13, 14]
+        );
     });
 }
 
@@ -363,7 +384,10 @@ fn dropped_poisoned_store_keeps_custody_until_durable_repair() {
         let storage = Arc::new(DurableSlot::default());
         let store = open(storage.clone()).await;
         storage.fail_after.store(true, Ordering::SeqCst);
-		assert_eq!(store.update(change).await, Err(ChatError::StorageUnavailable));
+        assert_eq!(
+            store.update(change).await,
+            Err(ChatError::StorageUnavailable)
+        );
         let accepted = storage.bytes();
         drop(store);
         storage.values.lock().remove(&slot().encode());
@@ -372,7 +396,7 @@ fn dropped_poisoned_store_keeps_custody_until_durable_repair() {
                 storage.clone(),
                 slot(),
                 &[3; 32],
-                crate::test_support::test_spawner(),
+                Spawner::for_test(),
                 || panic!("dropping the last poisoned store cannot authorize a new device"),
             )
             .await,
@@ -386,7 +410,7 @@ fn dropped_poisoned_store_keeps_custody_until_durable_repair() {
                 storage.clone(),
                 slot(),
                 &[3; 32],
-                crate::test_support::test_spawner(),
+                Spawner::for_test(),
                 || panic!("repair must authenticate the existing device"),
             )
             .await,
@@ -398,7 +422,7 @@ fn dropped_poisoned_store_keeps_custody_until_durable_repair() {
                 storage.clone(),
                 slot(),
                 &[3; 32],
-                crate::test_support::test_spawner(),
+                Spawner::for_test(),
                 || panic!("failed repair must retain poison without a live store"),
             )
             .await,
@@ -406,7 +430,13 @@ fn dropped_poisoned_store_keeps_custody_until_durable_repair() {
         ));
         storage.replace(&slot(), accepted.clone());
         let recovered = open(storage.clone()).await;
-		assert_eq!(recovered.read(|state| state.processed.clone()).await.unwrap(), vec![13]);
+        assert_eq!(
+            recovered
+                .read(|state| state.processed.clone())
+                .await
+                .unwrap(),
+            vec![13]
+        );
         assert_eq!(storage.bytes(), accepted);
         assert_eq!(storage.writes.load(Ordering::SeqCst), 4);
     });
@@ -420,10 +450,22 @@ fn same_slot_on_different_platforms_has_independent_custody() {
         let first_store = open(first.clone()).await;
         let second_store = open(second.clone()).await;
         first.fail_after.store(true, Ordering::SeqCst);
-		assert_eq!(first_store.update(change).await, Err(ChatError::StorageUnavailable));
-		assert_eq!(second_store.read(snapshot).await.unwrap(), snapshot(&initial().unwrap()));
+        assert_eq!(
+            first_store.update(change).await,
+            Err(ChatError::StorageUnavailable)
+        );
+        assert_eq!(
+            second_store.read(snapshot).await.unwrap(),
+            snapshot(&initial().unwrap())
+        );
         second_store.update(change).await.unwrap();
-		assert_eq!(second_store.read(|state| state.processed.clone()).await.unwrap(), vec![13]);
+        assert_eq!(
+            second_store
+                .read(|state| state.processed.clone())
+                .await
+                .unwrap(),
+            vec![13]
+        );
     });
 }
 
@@ -436,7 +478,7 @@ fn completed_attachment_chunks_release_bookkeeping_but_preserve_storage() {
             let key = CoreStorageKey::NativeChatFileChunk {
                 root_public_key: [1; 32],
                 genesis_hash: [2; 32],
-                product_id: "chat.test".into(),
+                product_id: ProductId::for_test("chat.dot"),
                 attachment_id: [7; 32],
                 chunk_index,
             };
@@ -444,7 +486,7 @@ fn completed_attachment_chunks_release_bookkeeping_but_preserve_storage() {
                 storage.clone(),
                 key.clone(),
                 &[3; 32],
-                crate::test_support::test_spawner(),
+                Spawner::for_test(),
                 || {
                     let mut state = initial()?;
                     state.processed.push(u64::from(chunk_index));
@@ -460,13 +502,16 @@ fn completed_attachment_chunks_release_bookkeeping_but_preserve_storage() {
                 storage.clone(),
                 key,
                 &[3; 32],
-                crate::test_support::test_spawner(),
+                Spawner::for_test(),
                 || panic!("reclaiming a clean gate must not delete durable chunks"),
             )
             .await
             .unwrap();
             assert_eq!(
-				restored.read(|state| state.processed.clone()).await.unwrap(),
+                restored
+                    .read(|state| state.processed.clone())
+                    .await
+                    .unwrap(),
                 vec![u64::from(chunk_index)]
             );
             drop(restored);
@@ -488,7 +533,7 @@ fn ambiguous_initialization_requires_authenticated_bytes_never_absence() {
                 absent.clone(),
                 slot(),
                 &[3; 32],
-                crate::test_support::test_spawner(),
+                Spawner::for_test(),
                 initial,
             )
             .await,
@@ -499,7 +544,7 @@ fn ambiguous_initialization_requires_authenticated_bytes_never_absence() {
                 absent.clone(),
                 slot(),
                 &[3; 32],
-                crate::test_support::test_spawner(),
+                Spawner::for_test(),
                 || panic!("absence cannot disprove an earlier initialization attempt"),
             )
             .await,
@@ -514,7 +559,7 @@ fn ambiguous_initialization_requires_authenticated_bytes_never_absence() {
                 accepted.clone(),
                 slot(),
                 &[3; 32],
-                crate::test_support::test_spawner(),
+                Spawner::for_test(),
                 initial,
             )
             .await,
@@ -525,12 +570,15 @@ fn ambiguous_initialization_requires_authenticated_bytes_never_absence() {
             accepted.clone(),
             slot(),
             &[3; 32],
-            crate::test_support::test_spawner(),
+            Spawner::for_test(),
             || panic!("authenticated initialization already exists"),
         )
         .await
         .unwrap();
-		assert_eq!(recovered.read(snapshot).await.unwrap(), snapshot(&initial().unwrap()));
+        assert_eq!(
+            recovered.read(snapshot).await.unwrap(),
+            snapshot(&initial().unwrap())
+        );
         assert_eq!(accepted.bytes(), bytes);
         assert_eq!(accepted.writes.load(Ordering::SeqCst), 2);
     });
@@ -546,17 +594,17 @@ fn wrong_owner_network_product_entropy_and_tampering_fail_closed() {
             CoreStorageKey::NativeChatDevice {
                 root_public_key: [4; 32],
                 genesis_hash: [2; 32],
-                product_id: "chat.test".into(),
+                product_id: ProductId::for_test("chat.dot"),
             },
             CoreStorageKey::NativeChatDevice {
                 root_public_key: [1; 32],
                 genesis_hash: [4; 32],
-                product_id: "chat.test".into(),
+                product_id: ProductId::for_test("chat.dot"),
             },
             CoreStorageKey::NativeChatDevice {
                 root_public_key: [1; 32],
                 genesis_hash: [2; 32],
-                product_id: "other.test".into(),
+                product_id: ProductId::for_test("other.dot"),
             },
         ] {
             storage.replace(&key, bytes.clone());
@@ -565,7 +613,7 @@ fn wrong_owner_network_product_entropy_and_tampering_fail_closed() {
                     storage.clone(),
                     key,
                     &[3; 32],
-                    crate::test_support::test_spawner(),
+                    Spawner::for_test(),
                     || panic!("wrong ownership is not an absent slot"),
                 )
                 .await,
@@ -577,7 +625,7 @@ fn wrong_owner_network_product_entropy_and_tampering_fail_closed() {
                 storage.clone(),
                 slot(),
                 &[4; 32],
-                crate::test_support::test_spawner(),
+                Spawner::for_test(),
                 || panic!("wrong entropy is not an absent slot"),
             )
             .await,
@@ -592,7 +640,7 @@ fn wrong_owner_network_product_entropy_and_tampering_fail_closed() {
                     storage.clone(),
                     slot(),
                     &[3; 32],
-                    crate::test_support::test_spawner(),
+                    Spawner::for_test(),
                     || panic!("tampering is not an absent slot"),
                 )
                 .await,
@@ -644,7 +692,7 @@ fn malformed_oversized_and_authenticated_decode_bombs_fail_closed() {
                     storage.clone(),
                     slot(),
                     &[3; 32],
-                    crate::test_support::test_spawner(),
+                    Spawner::for_test(),
                     || panic!("malformed storage must not initialize a device"),
                 )
                 .await,
@@ -661,7 +709,7 @@ fn malformed_oversized_and_authenticated_decode_bombs_fail_closed() {
                 storage.clone(),
                 slot(),
                 &[3; 32],
-                crate::test_support::test_spawner(),
+                Spawner::for_test(),
                 || panic!("depth overflow must not initialize state"),
             )
             .await,
@@ -679,7 +727,7 @@ fn malformed_oversized_and_authenticated_decode_bombs_fail_closed() {
                 storage,
                 slot(),
                 &[3; 32],
-                crate::test_support::test_spawner(),
+                Spawner::for_test(),
                 || panic!("allocation overflow must not initialize state"),
             )
             .await,

@@ -21,7 +21,7 @@
 // localhost WebSocket bridge. Start it with `execution.startWsBridge()` and load
 // the product page after injecting `LocalhostBridgeBootstrap.script(...)` and
 // `ContainerScriptBundle.load(...)` at document start. The container publishes
-// `window.__HOST_API_CLIENT__` and a compatibility MessagePort for older SDKs.
+// `window.__HOST_API_TRANSPORT__`, and a MessagePort for SDKs that predate it.
 
 package io.parity.truapi
 
@@ -33,14 +33,21 @@ import java.time.format.FormatStyle
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.channels.ProducerScope
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.conflate
 import uniffi.truapi.ChatMessageContent
+import uniffi.truapi.RenderContext
+import uniffi.truapi.NativeMaterialsObserver
+import uniffi.truapi.NativeMaterialsResolution
+import uniffi.truapi.ResolvedMaterials
+import uniffi.truapi.MaterialFailure
 import uniffi.truapi.ChatRoom
 import uniffi.truapi.ChatRoomFooter
 import uniffi.truapi.HostChatActionSubscribeItem
@@ -50,7 +57,6 @@ import uniffi.truapi.HostLocaleSubscribeItem
 import uniffi.truapi.HostLocaleLocalizeTimestampsRequest
 import uniffi.truapi.HostLocaleLocalizeTimestampsResponse
 import uniffi.truapi.HostLocaleLocalizedTimestamp
-import uniffi.truapi.PocketCard
 import uniffi.truapi.HostPushNotificationRequest
 import uniffi.truapi.HostRendererActionSubscribeItem
 import uniffi.truapi.ProductRendererRenderRequest
@@ -68,25 +74,38 @@ import uniffi.truapi.NativeCoinageResponse
 import uniffi.truapi.NativeCoinageCallbacks
 import uniffi.truapi.NativeCoinageCallbackResult
 import uniffi.truapi.AuthState
-import uniffi.truapi.HostChainSet
 import uniffi.truapi.PermissionAuthorizationRequest
 import uniffi.truapi.PermissionAuthorizationEntry
 import uniffi.truapi.PermissionAuthorizationStatus
 import uniffi.truapi.PermissionDecision
 import uniffi.truapi.UserConfirmationReview
 import uniffi.truapi.DbStatus
+import uniffi.truapi.CoreAttribute
 import uniffi.truapi.HostCallbacks
 import uniffi.truapi.ChatBotRegistrationStatus
 import uniffi.truapi.NativeChatCallbacks
 import uniffi.truapi.NativeCoreDatabaseException
 import uniffi.truapi.RecoveryException
+import uniffi.truapi.ImageException
+import uniffi.truapi.ImageReference
+import uniffi.truapi.LoadedImage
+import uniffi.truapi.PublicProfile
+import uniffi.truapi.PublicProfileException
+import uniffi.truapi.PublicProfileResolutionOptions
 import uniffi.truapi.ChatRoomRegistrationStatus
 import uniffi.truapi.NativeGameCallbacks
-import uniffi.truapi.NativePocketCallbacks
-import uniffi.truapi.NativePocketRemoval
+import uniffi.truapi.NativePocketObserver
+import uniffi.truapi.NativePublicProfileObserver
 import uniffi.truapi.NativeRendererObserver
+import uniffi.truapi.NativeSubscription
+import uniffi.truapi.PocketAddException
+import uniffi.truapi.PocketCardRemoval
+import uniffi.truapi.PocketCardSide
+import uniffi.truapi.PocketEntry
 import uniffi.truapi.DevicePermissionStatus
 import uniffi.truapi.ExpandedCardFaceOutcome
+import uniffi.truapi.ExpandedCardTurnOutcome
+import uniffi.truapi.ExtensionVersionMap
 import uniffi.truapi.NativeProductExecution
 import uniffi.truapi.NativeTrUApiHostRuntime
 import uniffi.truapi.NativeAnnouncedPairing
@@ -106,25 +125,36 @@ import uniffi.truapi.WsBridgeEndpoint
 import uniffi.truapi.WsBridgeStartException
 import uniffi.truapi.HostRuntimeConfig
 import uniffi.truapi.ProductExecutionConfig
+import uniffi.truapi.ProductId
 import uniffi.truapi.HostContactLookup
 import uniffi.truapi.HostContactMatches
 import uniffi.truapi.HostContactPick
+import uniffi.truapi.HostContactUsernames
 import uniffi.truapi.ContactSelection
 import uniffi.truapi.HostContactsPick
-import uniffi.truapi.PlacedContactLabels
 import uniffi.truapi.HostContactsPlaceLabelsException
+import uniffi.truapi.PlacedContactLabels
 import uniffi.truapi.NativeContactsCallbacks
-import uniffi.truapi.SsoRequestOutcome
 import uniffi.truapi.ReceivingAuthority
 import uniffi.truapi.ReceivingWatch
 import uniffi.truapi.ReceivingRegistration
 import uniffi.truapi.ReceivingEvent
-import uniffi.truapi.NativeMediaCallbacks
 import uniffi.truapi.NotificationActivation
+import uniffi.truapi.HostPaymentException
+import uniffi.truapi.HostPaymentRequest
+import uniffi.truapi.HostPaymentStatusSubscribeException
+import uniffi.truapi.HostPaymentStatusSubscribeItem
+import uniffi.truapi.HostPaymentTopUpException
+import uniffi.truapi.HostPaymentTopUpRequest
+import uniffi.truapi.HostPaymentTopUpStatusSubscribeException
+import uniffi.truapi.HostPaymentTopUpStatusSubscribeItem
 import uniffi.truapi.HostScan
 import uniffi.truapi.HostScannerScanRequest
+import uniffi.truapi.NativeBalanceCallbacks
+import uniffi.truapi.NativePaymentCallbacks
 import uniffi.truapi.NativeScannerCallbacks
-import uniffi.truapi.ProductExecutionKind
+import uniffi.truapi.NativeTopUpCallbacks
+import uniffi.truapi.ExecutableKind
 
 /** Package metadata. */
 object TrUAPIHost {
@@ -148,19 +178,11 @@ interface HostStorage {
 }
 
 /**
- * Core-owned key-value storage the host backs with its own persistence. The
- * core writes auth session, pairing identity, and persisted permission
- * decisions here; [key] is a SCALE-encoded `CoreStorageKey`. Throws
- * [HostRejection] on failure.
+ * Core-owned key-value storage for auth, pairing and permission decisions.
+ * Persist keys opaquely: ordinary keys are SCALE-encoded but migration markers
+ * need not be. Throws [HostRejection] on failure.
  */
 interface HostCoreStorage {
-    /**
-     * Stable physical-store namespace, including any account/tenant prefix.
-     * Distinct adapters accessing the same physical slots MUST use the same value.
-     * All access to those slots must go through the SDK's coordinated callbacks.
-     */
-    val storageIdentifier: String
-
     @Throws(HostRejection::class)
     suspend fun read(key: ByteArray): ByteArray?
 
@@ -170,7 +192,7 @@ interface HostCoreStorage {
     @Throws(HostRejection::class)
     suspend fun clear(key: ByteArray)
 
-    /** Enumerate existing core keys; permission settings must include historical grants. */
+    /** Enumerate raw keys for startup migrations and permission settings. */
     @Throws(HostRejection::class)
     suspend fun keys(): List<ByteArray> =
         throw HostRejection.Rejected("core storage key enumeration is unsupported")
@@ -245,10 +267,20 @@ interface NativeCoinageHost {
  */
 interface HostBridge : NativeChatFilesHost {
     /** Called on the process bridge after canonical permission decisions change. */
-    fun permissionAuthorizationsChanged(productId: String)
+    fun permissionAuthorizationsChanged(productId: ProductId) {}
 
     /** Lifecycle logger. Marker is a stable slug, detail is free-form. */
     fun onCoreLog(marker: String, detail: String) {}
+
+    /**
+     * Structured lifecycle fact. Marker is the same stable slug [onCoreLog]
+     * carries, and each attribute is a key the core names with a label, a
+     * count or a condition under it. Hand these to the reporter as attributes,
+     * so a marker can be grouped and filtered by what it carries. Every
+     * marker here is listed in the table `coreMarkers()` returns, and its class
+     * decides what the host may do with it, exactly as for a log line.
+     */
+    fun onCoreEvent(marker: String, attributes: List<CoreAttribute>) {}
 
     /**
      * Open a URL in the system browser, suspending for any approval on the main thread.
@@ -336,6 +368,18 @@ interface HostBridge : NativeChatFilesHost {
         ExpandedCardFaceOutcome.UNSUPPORTED
 
     /**
+     * Turn this execution's expanded card so its back (`true`) or its front
+     * (`false`) is up. Answers [ExpandedCardTurnOutcome.NO_BACK] when the card
+     * has no back to show, and the face call's outcomes otherwise. Returns
+     * without waiting for the animation.
+     *
+     * Defaults to [ExpandedCardTurnOutcome.UNSUPPORTED], so an app that cannot
+     * turn cards says so.
+     */
+    suspend fun setExpandedCardBackShown(shown: Boolean): ExpandedCardTurnOutcome =
+        ExpandedCardTurnOutcome.UNSUPPORTED
+
+    /**
      * Prompt for a remote permission bundle [product] requested on the main
      * thread, suspending until the user decides.
      */
@@ -400,10 +444,7 @@ interface HostBridge : NativeChatFilesHost {
     /** Preserve the selected lifetime for identity and account access consent. */
     @Throws(HostRejection::class)
     suspend fun confirmPermission(review: UserConfirmationReview): PermissionDecision =
-        if (confirmUserAction(review)) {
-            if (review is UserConfirmationReview.PreimageSubmit) PermissionDecision.ALLOW_ONCE
-            else PermissionDecision.ALLOW_ALWAYS
-        } else PermissionDecision.DENY
+        if (confirmUserAction(review)) PermissionDecision.ALLOW_ALWAYS else PermissionDecision.DENY
 
     /** Return the current preimage value for [key], or null for a miss. */
     @Throws(HostRejection::class)
@@ -461,15 +502,16 @@ interface HostBridge : NativeChatFilesHost {
     suspend fun featureSupported(request: HostFeatureSupportedRequest): Boolean
 
     /**
-     * Enumerate the chains this host serves: its environment plus one entry
-     * per chain role.
+     * The chains this host builds as V5 general transactions, each with its
+     * transaction extension pipeline; every other chain is built as V4. The
+     * core builds its own extrinsics the same way. Defaults to none.
      */
     @Throws(HostRejection::class)
-    fun supportedChains(): HostChainSet = HostChainSet(network = "", chains = emptyList())
+    suspend fun transactionExtensionVersions(): ExtensionVersionMap = ExtensionVersionMap(chains = emptyList())
 
     /**
-     * Observe demand on a product's worker crossing zero. `Start` means run
-     * the worker now, `Stop` that nothing wants it any more. Every transition
+     * Request a product worker transition. `Start` means run the worker now;
+     * `Stop` means it is no longer needed and may stop. Every transition
      * arrives here in ledger order, the ones the app asks for by taking a
      * reference of its own included.
      *
@@ -481,7 +523,15 @@ interface HostBridge : NativeChatFilesHost {
      * re-entrantly: marshal the work off rather than blocking on another
      * thread from inside it.
      */
-    fun workerDemandChanged(productId: String, transition: WorkerTransition) {}
+    fun requestWorkerTransition(productId: ProductId, transition: WorkerTransition) {}
+
+    /**
+     * The product's worker crashed [crashes] times in a row while it was
+     * needed: tell the user that product is not working. The core keeps
+     * starting it again, waiting longer each time, so this needs no answer.
+     * Can arrive on any thread.
+     */
+    fun workerCrashing(productId: ProductId, crashes: UInt) {}
 
     /**
      * Begin a pending operation. [label] is a log/UI hint, empty when the
@@ -494,12 +544,12 @@ interface HostBridge : NativeChatFilesHost {
      * id.
      */
     @Throws(HostRejection::class)
-    suspend fun beginOperation(productId: String, label: String): UInt =
+    suspend fun beginOperation(productId: ProductId, label: String): UInt =
         defaultOperationIds.incrementAndGet().toUInt()
 
     /** End a pending operation. Idempotent, so a retry after an ambiguous failure is safe. */
     @Throws(HostRejection::class)
-    suspend fun endOperation(productId: String, id: UInt) {}
+    suspend fun endOperation(productId: ProductId, id: UInt) {}
 
     /**
      * A device finished pairing with this signing host.
@@ -519,10 +569,63 @@ interface HostBridge : NativeChatFilesHost {
      * While [pending] is true, keep a background task running that awaits
      * [TrUAPIHostRuntime.runDurableRecovery]; false means nothing needs it.
      * Reported on change, starting with the state the runtime finds at
-     * launch. Runtime-wide, like [workerDemandChanged], and arrives on a core
+     * launch. Runtime-wide, like [requestWorkerTransition], and arrives on a core
      * thread: marshal the work off rather than blocking.
      */
     fun durableWorkChanged(pending: Boolean) {}
+
+    /**
+     * The 32-byte id of the current app installation, created on first use.
+     * NFT purse item keys are derived under it, so it must be the id the host
+     * registers for recovery. Runtime-wide, like [durableWorkChanged].
+     * Defaults to a rejection for a host that keeps no installation id.
+     */
+    @Throws(HostRejection::class)
+    suspend fun currentInstallation(): ByteArray =
+        throw HostRejection.Rejected("this host keeps no installation id")
+
+    /**
+     * A value the host keeps encrypted at rest and out of backups, such as in
+     * encrypted preferences. Returns null when nothing is stored under [key],
+     * and throws when the store cannot be read or the value no longer
+     * decrypts. The core keeps secrets here that its database must not hold.
+     * Runtime-wide, like [durableWorkChanged]. Defaults to a rejection for a
+     * host with no such store, which turns off the features that need it.
+     */
+    @Throws(HostRejection::class)
+    suspend fun encryptedStorageRead(key: ByteArray): ByteArray? =
+        throw HostRejection.Rejected("this host keeps no encrypted storage")
+
+    /**
+     * Stores [value] under [key], encrypted at rest and excluded from backups,
+     * replacing any earlier value. Runtime-wide, like [durableWorkChanged].
+     * Defaults to a rejection.
+     */
+    @Throws(HostRejection::class)
+    suspend fun encryptedStorageWrite(key: ByteArray, value: ByteArray): Unit =
+        throw HostRejection.Rejected("this host keeps no encrypted storage")
+
+    /**
+     * Deletes the value stored under [key]. Deleting nothing succeeds.
+     * Runtime-wide, like [durableWorkChanged]. Defaults to a rejection.
+     */
+    @Throws(HostRejection::class)
+    suspend fun encryptedStorageDelete(key: ByteArray): Unit =
+        throw HostRejection.Rejected("this host keeps no encrypted storage")
+
+    /**
+     * Remove every value [productId] keeps in product storage. Idempotent.
+     * Runtime-wide, like [durableWorkChanged]: the core calls it from
+     * [TrUAPIHostRuntime.clearProductState], when the product may have no
+     * execution and so no bridge of its own. Every key the product owns starts
+     * with `truapi:product-storage:v1:<UTF-8 byte length of the id>:<id>:`,
+     * so a shared store removes keys with that prefix and a store kept per
+     * product drops that product's store. Defaults to a rejection, so clearing
+     * the product's state fails on a host that has not implemented it.
+     */
+    @Throws(HostLocalStorageReadException::class)
+    suspend fun clearProductStorage(productId: ProductId): Unit =
+        throw HostLocalStorageReadException.Unknown("this host does not clear product storage")
 
     /** Product-scoped key-value storage for the Rust core. */
     val storage: HostStorage
@@ -542,9 +645,12 @@ interface HostBridge : NativeChatFilesHost {
  */
 interface ChatHostBridge {
     /**
-     * Create or resolve a native product Chat room. The core has bounded and
-     * normalized these arguments and screened the icon scheme; escaping them
-     * for the surface that renders them is still the host's job.
+     * Create or resolve a native product Chat room. `roomId` is the id that the
+     * core resolved for the room, and every later call names the room with it:
+     * the id that the core derived, or, for a product built against the earlier
+     * client, the id that the product gave. The core has bounded and normalized
+     * these arguments and screened the icon scheme; escaping them for the
+     * surface that renders them is still the host's job.
      */
     @Throws(HostRejection::class)
     suspend fun createRoom(roomId: String, name: String, icon: String): ChatRoomRegistrationStatus
@@ -589,37 +695,6 @@ interface ChatHostBridge {
 }
 
 /**
- * Native Pocket collection surface. Implement and pass to
- * [TrUAPIHostRuntime.openProductExecution] when the host has a Pocket surface;
- * hosts without one pass nothing.
- *
- * Threading: [listCards] runs inline on the core runtime shared by every
- * product execution, so it must be safe to enter concurrently and return
- * promptly. [removeCard] suspends, so it can wait on the host's storage.
- */
-interface PocketHostBridge {
-    /**
-     * Return the product's cards as this host holds them, each carrying
-     * whether the host pinned it.
-     */
-    @Throws(HostRejection::class)
-    fun listCards(): List<PocketCard>
-
-    /**
-     * Remove one of the product's cards and report what happened. Decide and
-     * remove together, under whatever lock this host holds, so a card cannot
-     * be pinned between the two.
-     */
-    @Throws(HostRejection::class)
-    suspend fun removeCard(cardId: String): NativePocketRemoval
-}
-
-private class NativeCoinageCallbackAdapter(private val bridge: NativeCoinageHost) : NativeCoinageCallbacks {
-    override suspend fun nativeCoinage(request: NativeCoinageRequest): NativeCoinageCallbackResult =
-        withCoinageWalletRejection { NativeCoinageCallbackResult(bridge.nativeCoinage(request)) }
-}
-
-/**
  * Native game-reminder surface. Implement and pass to
  * [TrUAPIHostRuntime.openProductExecution] when the host can hold reminders;
  * hosts without one pass nothing.
@@ -653,12 +728,7 @@ interface GameHostBridge {
  * [HostCallbacks] interface. Keeps the public API stable even if uniffi-bindgen
  * renames generated symbols.
  */
-private class HostCallbackAdapter(
-    private val bridge: HostBridge,
-    private val storageGroup: Any,
-    private val authorizationChanged: (String) -> Unit = bridge::permissionAuthorizationsChanged,
-) : HostCallbacks {
-    private val coreStorage = bridge.coreStorage
+private class HostCallbackAdapter(private val bridge: HostBridge) : HostCallbacks {
     // The core declares this and `authStateChanged` infallible, so uniffi has
     // no error type to convert a throw into and panics -- which aborts under
     // `panic = "abort"`. Neither may let a host exception reach the FFI.
@@ -667,12 +737,22 @@ private class HostCallbackAdapter(
     }
 
     // Infallible across the FFI for the same reason `onCoreLog` is.
-    override fun workerDemandChanged(productId: String, transition: WorkerTransition) {
-        runCatching { bridge.workerDemandChanged(productId, transition) }
+    override fun onCoreEvent(marker: String, attributes: List<CoreAttribute>) {
+        runCatching { bridge.onCoreEvent(marker, attributes) }
     }
 
-    override fun permissionAuthorizationsChanged(productId: String) {
-        runCatching { authorizationChanged(productId) }
+    // Infallible across the FFI for the same reason `onCoreLog` is.
+    override fun requestWorkerTransition(productId: ProductId, transition: WorkerTransition) {
+        runCatching { bridge.requestWorkerTransition(productId, transition) }
+    }
+
+    // Infallible across the FFI for the same reason `onCoreLog` is.
+    override fun workerCrashing(productId: ProductId, crashes: UInt) {
+        runCatching { bridge.workerCrashing(productId, crashes) }
+    }
+
+    override fun permissionAuthorizationsChanged(productId: ProductId) {
+        runCatching { bridge.permissionAuthorizationsChanged(productId) }
     }
 
     // Infallible across the FFI for the same reason `onCoreLog` is.
@@ -684,6 +764,18 @@ private class HostCallbackAdapter(
     override fun durableWorkChanged(pending: Boolean) {
         runCatching { bridge.durableWorkChanged(pending) }
     }
+
+    override suspend fun currentInstallation(): ByteArray =
+        withHostRejection { bridge.currentInstallation() }
+
+    override suspend fun encryptedStorageRead(key: ByteArray): ByteArray? =
+        withHostRejection { bridge.encryptedStorageRead(key) }
+
+    override suspend fun encryptedStorageWrite(key: ByteArray, value: ByteArray) =
+        withHostRejection { bridge.encryptedStorageWrite(key, value) }
+
+    override suspend fun encryptedStorageDelete(key: ByteArray) =
+        withHostRejection { bridge.encryptedStorageDelete(key) }
 
     override suspend fun navigateTo(url: String) =
         withNavigateRejection { bridge.navigateTo(url) }
@@ -727,6 +819,9 @@ private class HostCallbackAdapter(
     override suspend fun setExpandedCardFaceShown(shown: Boolean): ExpandedCardFaceOutcome =
         withHostRejection { bridge.setExpandedCardFaceShown(shown) }
 
+    override suspend fun setExpandedCardBackShown(shown: Boolean): ExpandedCardTurnOutcome =
+        withHostRejection { bridge.setExpandedCardBackShown(shown) }
+
     override suspend fun remotePermission(
         product: ProductExecutionConfig,
         request: RemotePermission,
@@ -746,47 +841,13 @@ private class HostCallbackAdapter(
     }
 
     override suspend fun coreStorageRead(key: ByteArray): ByteArray? =
-        withHostRejection { CoreStorageAccess.serialized(coreStorage, key) { coreStorage.read(key) } }
+        withHostRejection { bridge.coreStorage.read(key) }
 
     override suspend fun coreStorageWrite(key: ByteArray, value: ByteArray) =
-        withHostRejection { CoreStorageAccess.serialized(coreStorage, key) { coreStorage.write(key, value) } }
+        withHostRejection { bridge.coreStorage.write(key, value) }
 
     override suspend fun coreStorageClear(key: ByteArray) =
-        withHostRejection { CoreStorageAccess.serialized(coreStorage, key) { coreStorage.clear(key) } }
-
-    override suspend fun compareExchangeCoreStorage(
-        key: ByteArray,
-        expected: ByteArray?,
-        replacement: ByteArray,
-        notifyOnSuccess: Boolean,
-    ): Boolean = withContext(NonCancellable + Dispatchers.IO) {
-        withHostRejection {
-            CoreStorageAccess.serialized(coreStorage, key) {
-                val current = coreStorage.read(key)
-                if (current == null && expected != null || current != null && (expected == null || !current.contentEquals(expected))) {
-                    false
-                } else {
-                    coreStorage.write(key, replacement)
-                    if (notifyOnSuccess) enqueueCoreStorageChange(key)
-                    true
-                }
-            }
-        }
-    }
-
-    private fun enqueueCoreStorageChange(key: ByteArray) {
-        CoreStorageAccess.changed(
-            coreStorage, storageGroup, key,
-            reportFailure = { onCoreLog("host.permission_refresh.failed", "Permission refresh failed") },
-        )
-    }
-
-    // Infallible, nonblocking, and never reenters a core from the FFI callback.
-    override fun coreStorageChanged(key: ByteArray) {
-        runCatching { enqueueCoreStorageChange(key) }.onFailure {
-            onCoreLog("host.permission_refresh.failed", "Permission refresh failed")
-        }
-    }
+        withHostRejection { bridge.coreStorage.clear(key) }
 
     override suspend fun coreStorageKeys(): List<ByteArray> =
         withHostRejection { bridge.coreStorage.keys() }
@@ -857,8 +918,8 @@ private class HostCallbackAdapter(
     override suspend fun featureSupported(request: HostFeatureSupportedRequest): Boolean =
         withHostRejection { bridge.featureSupported(request) }
 
-    override fun supportedChains(): HostChainSet =
-        withHostRejection { bridge.supportedChains() }
+    override suspend fun transactionExtensionVersions(): ExtensionVersionMap =
+        withHostRejection { bridge.transactionExtensionVersions() }
 
     override suspend fun localStorageRead(key: String): ByteArray? =
         withStorageException { bridge.storage.read(key) }
@@ -869,10 +930,13 @@ private class HostCallbackAdapter(
     override suspend fun localStorageClear(key: String) =
         withStorageException { bridge.storage.clear(key) }
 
-    override suspend fun beginOperation(productId: String, label: String): UInt =
+    override suspend fun clearProductStorage(productId: ProductId) =
+        withStorageException { bridge.clearProductStorage(productId) }
+
+    override suspend fun beginOperation(productId: ProductId, label: String): UInt =
         withHostRejection { bridge.beginOperation(productId, label) }
 
-    override suspend fun endOperation(productId: String, id: UInt) =
+    override suspend fun endOperation(productId: ProductId, id: UInt) =
         withHostRejection { bridge.endOperation(productId, id) }
 }
 
@@ -969,18 +1033,16 @@ private class ChatCallbackAdapter(private val bridge: ChatHostBridge) : NativeCh
 }
 
 /**
- * Adapter from the public [PocketHostBridge] surface to the generated UniFFI
- * [NativePocketCallbacks] interface.
- */
-/**
  * Native contacts surface: the user's contact list, and the picker drawn over
  * it. Install with [TrUAPIHostRuntime.setContacts], once, because the list
  * belongs to the host and not to any one product. A runtime without one
  * answers `contacts.pick` with `Unsupported`.
  *
- * Nothing here reaches a product, and the list never reaches the core: it
- * asks only about the handles a transaction names, and the picker returns the
- * one person the user chose. Omit the contacts the user has blocked, from both.
+ * No account reaches a product, and the accounts on the list never reach the
+ * core: it asks only about the handles a transaction names, and the picker
+ * returns the one person the user chose. Usernames reach the core only through
+ * [contactUsernames], for the game product. Omit the contacts the
+ * user has blocked, from all three.
  */
 interface ContactsHostBridge {
     /**
@@ -998,16 +1060,26 @@ interface ContactsHostBridge {
      * drawing an empty overlay.
      */
     @Throws(HostRejection::class)
-    suspend fun pickContact(productId: String): HostContactPick
+    suspend fun pickContact(productId: ProductId): HostContactPick
+
+    /**
+     * List the dotNS usernames of the unblocked contacts the picker would
+     * offer, each the bare label with no top-level domain. The core asks only
+     * for the game product, so [productId] is not a filter. Runs inline, so
+     * answer from what is already in hand. Defaults to
+     * [HostContactUsernames.Unsupported].
+     */
+    @Throws(HostRejection::class)
+    fun contactUsernames(productId: ProductId): HostContactUsernames = HostContactUsernames.Unsupported
 
     /** Edit the complete audience; cancelling does not confirm an empty one. */
     @Throws(HostRejection::class)
-    suspend fun pickContacts(productId: String, selection: ContactSelection): HostContactsPick =
+    suspend fun pickContacts(productId: ProductId, selection: ContactSelection): HostContactsPick =
         HostContactsPick.Unsupported
 
     /** Replace names on the host surface without exposing them to products. */
     @Throws(HostContactsPlaceLabelsException::class)
-    suspend fun placeContactLabels(productId: String, placed: PlacedContactLabels) {
+    suspend fun placeContactLabels(productId: ProductId, placed: PlacedContactLabels) {
         throw HostContactsPlaceLabelsException.Unsupported()
     }
 }
@@ -1016,13 +1088,16 @@ private class ContactsCallbackAdapter(private val bridge: ContactsHostBridge) : 
     override fun contacts(lookup: HostContactLookup): HostContactMatches =
         withHostRejection { bridge.contacts(lookup) }
 
-    override suspend fun pickContact(productId: String): HostContactPick =
+    override suspend fun pickContact(productId: ProductId): HostContactPick =
         withHostRejection { bridge.pickContact(productId) }
 
-    override suspend fun pickContacts(productId: String, selection: ContactSelection): HostContactsPick =
+    override fun contactUsernames(productId: ProductId): HostContactUsernames =
+        withHostRejection { bridge.contactUsernames(productId) }
+
+    override suspend fun pickContacts(productId: ProductId, selection: ContactSelection): HostContactsPick =
         withHostRejection { bridge.pickContacts(productId, selection) }
 
-    override suspend fun placeContactLabels(productId: String, placed: PlacedContactLabels) {
+    override suspend fun placeContactLabels(productId: ProductId, placed: PlacedContactLabels) {
         try {
             bridge.placeContactLabels(productId, placed)
         } catch (error: HostContactsPlaceLabelsException) {
@@ -1040,25 +1115,18 @@ private class ContactsCallbackAdapter(private val bridge: ContactsHostBridge) : 
 interface ScannerHostBridge {
     @Throws(HostRejection::class)
     suspend fun scanCode(
-        productId: String,
-        executionKind: ProductExecutionKind,
+        productId: ProductId,
+        executionKind: ExecutableKind,
         request: HostScannerScanRequest,
     ): HostScan
 }
 
 private class ScannerCallbackAdapter(private val bridge: ScannerHostBridge) : NativeScannerCallbacks {
     override suspend fun scanCode(
-        productId: String,
-        executionKind: ProductExecutionKind,
+        productId: ProductId,
+        executionKind: ExecutableKind,
         request: HostScannerScanRequest,
     ): HostScan = withHostRejection { bridge.scanCode(productId, executionKind, request) }
-}
-
-private class PocketCallbackAdapter(private val bridge: PocketHostBridge) : NativePocketCallbacks {
-    override fun listCards(): List<PocketCard> = withHostRejection { bridge.listCards() }
-
-    override suspend fun removeCard(cardId: String): NativePocketRemoval =
-        withHostRejection { bridge.removeCard(cardId) }
 }
 
 /**
@@ -1069,6 +1137,134 @@ private class GameCallbackAdapter(private val bridge: GameHostBridge) : NativeGa
     override suspend fun scheduleReminder(startsAt: ULong) = withHostRejection { bridge.scheduleReminder(startsAt) }
 
     override suspend fun cancelReminder() = withHostRejection { bridge.cancelReminder() }
+}
+
+/**
+ * Native top-up engine, which claims a source's funds into the user's balance.
+ * Install with [TrUAPIHostRuntime.setTopUp], once. A runtime without one
+ * answers top-ups with `Unsupported`.
+ *
+ * The core has already checked the session, the source keys and the amount,
+ * and hashed the product into every id it passes, so ids never collide across
+ * products. The core asks to follow a top-up with [followTopUp]; push what
+ * the engine reports with [TrUAPIHostRuntime.notifyTopUpStatus].
+ */
+interface TopUpHostBridge {
+    /**
+     * Start top-up [request] for [productId], returning once the host has
+     * accepted it. Its amount is a decimal string of CASH units.
+     */
+    @Throws(HostPaymentTopUpException::class)
+    suspend fun topUp(productId: ProductId, request: HostPaymentTopUpRequest)
+
+    /**
+     * Follow [productId]'s top-up [id] on the engine, pushing each status it
+     * reports with [TrUAPIHostRuntime.notifyTopUpStatus], and return when the
+     * engine's stream ends. Throw `TopUpNotFound` when the engine holds no such
+     * top-up. The core cancels the call once it has a final status.
+     */
+    @Throws(HostPaymentTopUpStatusSubscribeException::class)
+    suspend fun followTopUp(productId: ProductId, id: ByteArray)
+}
+
+/**
+ * Native payment engine, which pays from the user's balance to an account.
+ * Install with [TrUAPIHostRuntime.setPayments], once. A runtime without one
+ * answers payment requests with `Unsupported`.
+ *
+ * The core hashes the product into every id it passes. Answer
+ * `InsufficientBalance` whenever the balance is short: the core turns it into
+ * `Rejected` for a product without balance access. The core asks to follow a
+ * payment with [followPayment]; push what the engine reports with
+ * [TrUAPIHostRuntime.notifyPaymentStatus].
+ */
+interface PaymentHostBridge {
+    /**
+     * Ask the user to approve payment [request] for [productId], returning once
+     * they have decided and the host took it on. Its amount is a decimal string
+     * of CASH units.
+     */
+    @Throws(HostPaymentException::class)
+    suspend fun requestPayment(productId: ProductId, request: HostPaymentRequest)
+
+    /**
+     * Follow [productId]'s payment [id] on the engine, pushing each status it
+     * reports with [TrUAPIHostRuntime.notifyPaymentStatus], and return when the
+     * engine's stream ends. Throw `PaymentNotFound` when the engine holds no
+     * such payment. The core cancels the call once it has a final status.
+     */
+    @Throws(HostPaymentStatusSubscribeException::class)
+    suspend fun followPayment(productId: ProductId, id: ByteArray)
+}
+
+/**
+ * Native balance view, which shares what a payment can spend with a product.
+ * Install with [TrUAPIHostRuntime.setBalance], once. The core owns balance
+ * access, so do not prompt for it here.
+ */
+interface BalanceHostBridge {
+    /**
+     * Follow the user's spendable balance, pushing the current one and each
+     * change with [TrUAPIHostRuntime.notifyBalance], and return when the
+     * stream ends. The core cancels the call once no product follows the
+     * balance, and calls again when one does.
+     */
+    @Throws(HostRejection::class)
+    suspend fun followBalance()
+}
+
+private class TopUpCallbackAdapter(private val bridge: TopUpHostBridge) : NativeTopUpCallbacks {
+    override suspend fun topUp(productId: ProductId, request: HostPaymentTopUpRequest) =
+        try {
+            bridge.topUp(productId, request)
+        } catch (error: HostPaymentTopUpException) {
+            throw error
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (error: Throwable) {
+            throw HostPaymentTopUpException.Unknown(hostRejectionReason(error)).apply { initCause(error) }
+        }
+
+    override suspend fun followTopUp(productId: ProductId, id: ByteArray) =
+        try {
+            bridge.followTopUp(productId, id)
+        } catch (error: HostPaymentTopUpStatusSubscribeException) {
+            throw error
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (error: Throwable) {
+            throw HostPaymentTopUpStatusSubscribeException.Unknown(hostRejectionReason(error))
+                .apply { initCause(error) }
+        }
+}
+
+private class PaymentCallbackAdapter(private val bridge: PaymentHostBridge) : NativePaymentCallbacks {
+    override suspend fun requestPayment(productId: ProductId, request: HostPaymentRequest) =
+        try {
+            bridge.requestPayment(productId, request)
+        } catch (error: HostPaymentException) {
+            throw error
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (error: Throwable) {
+            throw HostPaymentException.Unknown(hostRejectionReason(error)).apply { initCause(error) }
+        }
+
+    override suspend fun followPayment(productId: ProductId, id: ByteArray) =
+        try {
+            bridge.followPayment(productId, id)
+        } catch (error: HostPaymentStatusSubscribeException) {
+            throw error
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (error: Throwable) {
+            throw HostPaymentStatusSubscribeException.Unknown(hostRejectionReason(error))
+                .apply { initCause(error) }
+        }
+}
+
+private class BalanceCallbackAdapter(private val bridge: BalanceHostBridge) : NativeBalanceCallbacks {
+    override suspend fun followBalance() = withHostRejection { bridge.followBalance() }
 }
 
 /**
@@ -1095,8 +1291,7 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
 ) : AutoCloseable {
     // Co-owns the adapter alongside the generated FfiConverter handle map,
     // which is what actually keeps the callback object alive for the runtime.
-    private val storageGroup = Any()
-    private val callbackRetainer: HostCallbacks = HostCallbackAdapter(bridge, storageGroup)
+    private val callbackRetainer: HostCallbacks = HostCallbackAdapter(bridge)
     private val nativeWalletRetainer: NativeCoinageCallbacks? =
         nativeWallet?.let { NativeCoinageCallbackAdapter(it) }
     private val inner: NativeTrUApiHostRuntime =
@@ -1107,24 +1302,21 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
 
     /** Persisted product permissions, including grants created before this process started. */
     @Throws(HostRejection::class)
-    suspend fun permissionAuthorizations(productId: String): List<PermissionAuthorizationEntry> =
+    suspend fun permissionAuthorizations(productId: ProductId): List<PermissionAuthorizationEntry> =
         inner.permissionAuthorizations(productId)
 
     /** Settings edits go through the process authority, not a live product execution. */
     @Throws(HostRejection::class)
     suspend fun setPermissionAuthorizationStatus(
-        productId: String,
+        productId: ProductId,
         request: PermissionAuthorizationRequest,
         status: PermissionAuthorizationStatus,
-    ) {
-        inner.setPermissionAuthorizationStatus(productId, request, status)
-        CoreStorageAccess.awaitChanges(storageGroup)
-    }
+    ) = inner.setPermissionAuthorizationStatus(productId, request, status)
 
     /** Import missing legacy decisions only. Existing canonical decisions always win. */
     @Throws(HostRejection::class)
     suspend fun importPermissionAuthorizations(
-        productId: String,
+        productId: ProductId,
         entries: List<PermissionAuthorizationEntry>,
     ): List<PermissionAuthorizationEntry> = inner.importPermissionAuthorizations(productId, entries)
 
@@ -1132,20 +1324,16 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
     suspend fun permissionAuthorizationProducts(): List<String> = inner.permissionAuthorizationProducts()
 
     @Throws(HostRejection::class)
-    fun permissionAuthorizationRevision(productId: String): ULong =
+    fun permissionAuthorizationRevision(productId: ProductId): ULong =
         inner.permissionAuthorizationRevision(productId)
 
     @Throws(HostRejection::class)
     suspend fun setPermissionAuthorizationStatusIfCurrent(
-        productId: String,
+        productId: ProductId,
         request: PermissionAuthorizationRequest,
         status: PermissionAuthorizationStatus,
         revision: ULong,
-    ): Boolean {
-        val applied = inner.setPermissionAuthorizationStatusIfCurrent(productId, request, status, revision)
-        if (applied) CoreStorageAccess.awaitChanges(storageGroup)
-        return applied
-    }
+    ): Boolean = inner.setPermissionAuthorizationStatusIfCurrent(productId, request, status, revision)
 
     /**
      * Install the host's contacts adapter, which owns the contact list and
@@ -1182,58 +1370,83 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
         inner.notifyContactsChanged()
     }
 
-    /** Current root account; retain this snapshot in account-scoped permission requests. */
-    fun currentSessionPublicKey(): ByteArray? = inner.currentSessionPublicKey()
-
-    @Throws(HostRejection::class)
-    suspend fun permissionAuthorizationStatus(
-        productId: String,
-        request: PermissionAuthorizationRequest,
-    ): PermissionAuthorizationStatus = inner.permissionAuthorizationStatus(productId, request)
+    // Co-own the payment adapters for as long as the runtime holds them.
+    private var topUpRetainer: NativeTopUpCallbacks? = null
+    private var paymentRetainer: NativePaymentCallbacks? = null
+    private var balanceRetainer: NativeBalanceCallbacks? = null
 
     /**
-     * Wait for enqueued cross-core policy refreshes after a settings edit.
-     * Call outside lifecycle/session/storage locks; refresh failures propagate.
+     * Install the host's top-up engine. Set-once; returns whether this call
+     * installed it. Call it before opening any product execution.
      */
-    @Throws(HostRejection::class)
-    suspend fun awaitCoreStorageChanges() {
-        CoreStorageAccess.awaitChanges(storageGroup)
+    fun setTopUp(topUp: TopUpHostBridge): Boolean {
+        val adapter = TopUpCallbackAdapter(topUp)
+        topUpRetainer = adapter
+        return inner.setTopUpCallbacks(adapter)
+    }
+
+    /** Report a later status of [productId]'s top-up [id] to the products following it. */
+    fun notifyTopUpStatus(productId: ProductId, id: ByteArray, status: HostPaymentTopUpStatusSubscribeItem) {
+        inner.notifyTopUpStatus(productId, id, status)
+    }
+
+    /**
+     * Install the host's payment engine. Set-once; returns whether this call
+     * installed it. Call it before opening any product execution.
+     */
+    fun setPayments(payments: PaymentHostBridge): Boolean {
+        val adapter = PaymentCallbackAdapter(payments)
+        paymentRetainer = adapter
+        return inner.setPaymentCallbacks(adapter)
+    }
+
+    /** Report a later status of [productId]'s payment [id] to the products following it. */
+    fun notifyPaymentStatus(productId: ProductId, id: ByteArray, status: HostPaymentStatusSubscribeItem) {
+        inner.notifyPaymentStatus(productId, id, status)
+    }
+
+    /**
+     * Install the host's balance view. Set-once; returns whether this call
+     * installed it. Call it before opening any product execution.
+     */
+    fun setBalance(balance: BalanceHostBridge): Boolean {
+        val adapter = BalanceCallbackAdapter(balance)
+        balanceRetainer = adapter
+        return inner.setBalanceCallbacks(adapter)
+    }
+
+    /**
+     * Push the user's spendable balance, a decimal string of CASH units, while
+     * the core follows it through [BalanceHostBridge.followBalance].
+     */
+    fun notifyBalance(available: String) {
+        inner.notifyBalance(available)
     }
 
     /**
      * Open one executable connection with a host-assigned immutable context.
      * Pass [chat] to install the host's Chat adapter; hosts without the Chat
-     * modality omit it. Pass [pocket] to install the card collection, and omit
-     * that where the host has no Pocket surface. Pass [game] to hold game
-     * reminders, and omit it where the host cannot.
-     * Pass [media] only for a complete trusted capture/RTC/compositor backend.
-     * Its generated typed callbacks are host-only and retained until execution close.
+     * modality omit it. Pass [game] to hold game reminders, and omit it where
+     * the host cannot.
      */
     @Throws(NativeRuntimeConfigException::class)
     fun openProductExecution(
         bridge: HostBridge,
         configuration: ProductExecutionConfig,
         chat: ChatHostBridge? = null,
-        pocket: PocketHostBridge? = null,
         game: GameHostBridge? = null,
-        media: NativeMediaCallbacks? = null,
     ): TrUAPIProductExecution {
-        val adapter = HostCallbackAdapter(bridge, storageGroup, callbackRetainer::permissionAuthorizationsChanged)
+        val adapter = HostCallbackAdapter(bridge)
         val chatAdapter = chat?.let { ChatCallbackAdapter(it) }
-        val pocketAdapter = pocket?.let { PocketCallbackAdapter(it) }
         val gameAdapter = game?.let { GameCallbackAdapter(it) }
         val execution =
             inner.openProductExecution(
                 adapter,
                 chatAdapter,
-                pocketAdapter,
                 gameAdapter,
-                media,
                 configuration,
             )
-        return TrUAPIProductExecution(execution, adapter, chatAdapter, pocketAdapter, gameAdapter, media).also {
-            CoreStorageAccess.register(it, bridge.coreStorage.storageIdentifier, storageGroup, execution.productContext().productId, inner)
-        }
+        return TrUAPIProductExecution(execution, adapter, chatAdapter, gameAdapter)
     }
 
     /** All durable registrations; inspect syncPending before synchronizing. */
@@ -1277,10 +1490,10 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
     /**
      * Take one reference on the product's worker for a modality holder that is
      * on screen or in flight. The first one reports a start transition to
-     * [HostBridge.workerDemandChanged], which is where the host starts the
+     * [HostBridge.requestWorkerTransition], which is where the host starts the
      * worker. Pair every call with one [releaseWorker].
      */
-    fun acquireWorker(productId: String) {
+    fun acquireWorker(productId: ProductId) {
         inner.acquireWorker(productId)
     }
 
@@ -1288,8 +1501,20 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
      * Release one reference. The last one reports a stop transition, after
      * which the host may stop the worker. Releasing with none held is a no-op.
      */
-    fun releaseWorker(productId: String) {
+    fun releaseWorker(productId: ProductId) {
         inner.releaseWorker(productId)
+    }
+
+    /**
+     * Forget one product: revoke its grants and Allow once answers, then
+     * remove its values from product storage through
+     * [HostBridge.clearProductStorage] on the bridge this runtime was built
+     * with. The wallet session and other products are kept. Stop the product's
+     * executions first: a value a running execution writes after the clear is
+     * kept.
+     */
+    suspend fun clearProductState(productId: ProductId) {
+        inner.clearProductState(productId)
     }
 
     /**
@@ -1376,6 +1601,97 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
     suspend fun coreDatabaseStatus(): DbStatus = inner.coreDatabaseStatus()
 
     /**
+     * Profile metadata using [options] to force a lookup or suppress stale cached values.
+     * Emits stored metadata when eligible, then a resolved value only when it differs or no
+     * stored value was emitted. At most two values precede completion or a
+     * [PublicProfileException]. Cancelling collection stops the core observation.
+     */
+    fun observePublicProfile(username: String, options: PublicProfileResolutionOptions): Flow<PublicProfile> =
+        callbackFlow {
+            val subscription = inner.observePublicProfile(
+                username,
+                options,
+                object : NativePublicProfileObserver {
+                    override fun onProfile(profile: PublicProfile) {
+                        runCatching { trySend(profile) }
+                    }
+
+                    override fun onComplete() {
+                        runCatching { close() }
+                    }
+
+                    override fun onError(error: PublicProfileException) {
+                        runCatching { close(error) }
+                    }
+                },
+            )
+            awaitClose {
+                subscription.cancel()
+                subscription.close()
+            }
+        }.buffer(2)
+
+    /**
+     * The image [reference] names, read from Bulletin by the core and checked against its CID and
+     * the image policy. Key a disk cache on [LoadedImage.contentKey]. Cancelling the coroutine
+     * stops the load.
+     */
+    @Throws(ImageException::class)
+    suspend fun loadImage(reference: ImageReference): LoadedImage = inner.loadImage(reference)
+
+    /**
+     * The materials of [tree], a saved face or a preview, in [context]: for each
+     * `Materials` node, whether it loads, draws its layers or draws plain.
+     * Unless [floatFilterable], the shaders filter 32-bit float images
+     * themselves. To resolve a new tree for the same body, start its resolution
+     * before closing the old one.
+     */
+    fun resolveMaterials(tree: RendererNode, context: RenderContext, floatFilterable: Boolean): MaterialsResolution =
+        MaterialsResolution { observer -> inner.resolveMaterials(tree, context, floatFilterable, observer) }
+
+    /**
+     * The Pocket collection, pinned cards first, now and after every change. A
+     * read that fails ends the flow with [HostRejection]; collect it again to
+     * retry.
+     */
+    fun pocketCards(): Flow<List<PocketEntry>> =
+        observedFlow {
+            inner.observePocketCards(
+                object : NativePocketObserver {
+                    // Declared infallible by the core, so a throw here would abort the process.
+                    override fun onCards(cards: List<PocketEntry>) {
+                        runCatching { trySend(cards) }
+                    }
+
+                    override fun onError(reason: String) {
+                        runCatching { close(HostRejection.Rejected(reason)) }
+                    }
+                },
+            )
+        }
+
+    /**
+     * Add a card the user approved, with the face they approved it by. An id
+     * or title a product could not use is refused with [PocketAddException].
+     */
+    @Throws(PocketAddException::class)
+    suspend fun addPocketCard(productId: ProductId, cardId: String, title: String, face: RendererNode) =
+        inner.addPocketCard(productId, cardId, title, face)
+
+    /** Remove a card on the user's behalf, unless it is pinned. */
+    @Throws(NativeCoreDatabaseException::class)
+    suspend fun removePocketCard(productId: ProductId, cardId: String): PocketCardRemoval =
+        inner.removePocketCard(productId, cardId)
+
+    /** The newest face kept for one side of a card, if one is. */
+    @Throws(NativeCoreDatabaseException::class)
+    suspend fun pocketCardFace(
+        productId: ProductId,
+        cardId: String,
+        side: PocketCardSide = PocketCardSide.FRONT,
+    ): RendererNode? = inner.pocketCardFace(productId, cardId, side)
+
+    /**
      * Decide durable transactions from the chain until none is live, then
      * return. Await it from the background task [HostBridge.durableWorkChanged]
      * asks for; a throw means recovery stopped early and the task should be
@@ -1390,13 +1706,9 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
         inner.activateLocalSession(secret, liteUsername)
     }
 
-    /** Handle a paired session's opaque SSO request, awaiting native user consent. */
+    /** This device's 32-byte X25519 encryption secret, the key behind `SessionUiInfo.deviceEncPublicKey`. */
     @Throws(HostRejection::class)
-    suspend fun handleSsoRequest(message: ByteArray): SsoRequestOutcome =
-        inner.handleSsoRequest(message)
-
-    /** Encode the disconnect notification; the caller routes it to the ending session. */
-    fun prepareDisconnectRequest(): ByteArray = inner.prepareDisconnectRequest()
+    fun deviceEncryptionKey(): ByteArray = inner.deviceEncryptionKey()
 
     /** Push a JSON-RPC response from a native chain connection into the runtime. */
     fun notifyChainResponse(connectionId: UInt, json: String) {
@@ -1477,6 +1789,62 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
     }
 }
 
+/**
+ * A core stream that the observer [subscribe] installs feeds, cancelled when
+ * collection ends. Each emission replaces the last, so only the latest is kept
+ * when the collector falls behind.
+ */
+private fun <T> observedFlow(subscribe: ProducerScope<T>.() -> NativeSubscription): Flow<T> =
+    callbackFlow {
+        val subscription = subscribe()
+        awaitClose {
+            subscription.cancel()
+            subscription.close()
+        }
+    }.conflate()
+
+/**
+ * The resolved materials of one tree, now and after each change, and the
+ * reports the app makes against them. Close it to stop.
+ */
+class MaterialsResolution internal constructor(
+    subscribe: (NativeMaterialsObserver) -> NativeMaterialsResolution,
+) : AutoCloseable {
+    private val latest = MutableStateFlow<ResolvedMaterials?>(null)
+    private var closed = false
+
+    /** The newest materials, `null` until the first. */
+    val resolved: StateFlow<ResolvedMaterials?> = latest.asStateFlow()
+
+    private val handle: NativeMaterialsResolution =
+        subscribe(
+            object : NativeMaterialsObserver {
+                // Declared infallible by the core, so a throw here would abort the process.
+                override fun onResolved(materials: ResolvedMaterials) {
+                    runCatching { latest.value = materials }
+                }
+            },
+        )
+
+    /**
+     * Draws node [node] plain for the rest of this resolution: its shader did not
+     * compile ([MaterialFailure.UNSUPPORTED]), or an image argument could not
+     * be used (`checkMaterialImage`'s reason, or [MaterialFailure.NOT_FOUND]).
+     */
+    @Synchronized
+    fun report(node: UInt, material: ByteArray?, reason: MaterialFailure) {
+        if (!closed) handle.report(node, material, reason)
+    }
+
+    @Synchronized
+    override fun close() {
+        if (closed) return
+        closed = true
+        handle.cancel()
+        handle.close()
+    }
+}
+
 /** A render the product declined or could not encode. */
 class RendererStreamException(
     /** Why the product ended the render. */
@@ -1491,12 +1859,9 @@ class TrUAPIProductExecution internal constructor(
     private val inner: NativeProductExecution,
     private val callbackRetainer: HostCallbacks,
     private val chatRetainer: NativeChatCallbacks?,
-    private val pocketRetainer: NativePocketCallbacks?,
     private val gameRetainer: NativeGameCallbacks?,
-    private val mediaRetainer: NativeMediaCallbacks?,
 ) : AutoCloseable {
     private val shutDown = AtomicBoolean(false)
-    internal val isClosed: Boolean get() = shutDown.get()
 
     /**
      * Register this execution against the host runtime's shared localhost
@@ -1538,8 +1903,9 @@ class TrUAPIProductExecution internal constructor(
      * when the collector falls behind.
      */
     fun render(request: ProductRendererRenderRequest): Flow<RendererNode> =
-        callbackFlow {
-            val observer =
+        observedFlow {
+            inner.render(
+                request,
                 object : NativeRendererObserver {
                     // The core declares all three infallible, so uniffi has no
                     // error type to convert a throw into and panics -- which
@@ -1557,13 +1923,9 @@ class TrUAPIProductExecution internal constructor(
                     override fun onError(reason: String) {
                         runCatching { close(RendererStreamException(reason)) }
                     }
-                }
-            val subscription = inner.render(request, observer)
-            awaitClose {
-                subscription.cancel()
-                subscription.close()
-            }
-        }.conflate()
+                },
+            )
+        }
 
     /**
      * Publish one native renderer action, buffering it until the product
@@ -1575,12 +1937,12 @@ class TrUAPIProductExecution internal constructor(
     }
 
     /**
-     * Republish the product-scoped card list. Call it whenever the host's own
-     * collection changes, including after the user removes a card.
+     * The materials of [tree], a body this execution's product rendered in
+     * [context], as [TrUAPIHostRuntime.resolveMaterials]. A node that falls back is
+     * also reported to the product.
      */
-    fun notifyPocketCardsChanged(cards: List<PocketCard>) {
-        inner.notifyPocketCardsChanged(cards)
-    }
+    fun resolveMaterials(tree: RendererNode, context: RenderContext, floatFilterable: Boolean): MaterialsResolution =
+        MaterialsResolution { observer -> inner.resolveMaterials(tree, context, floatFilterable, observer) }
 
     /** Read the active session's X25519 chat identity private key, if any. */
     @Throws(HostRejection::class)
@@ -1603,15 +1965,24 @@ class TrUAPIProductExecution internal constructor(
     suspend fun authorizeRemotePermission(request: RemotePermissionRequest): Boolean =
         inner.authorizeRemotePermission(request)
 
-    /** Current core-derived Calling scope for trusted permission settings. */
+    /**
+     * Authorize one device capability the web view gates itself, using the
+     * product's saved, one-use, or prompted decision.
+     */
     @Throws(HostRejection::class)
-    suspend fun callingPermissionAuthorizationRequest(): PermissionAuthorizationRequest =
-        inner.callingPermissionAuthorizationRequest()
+    suspend fun authorizeDevicePermission(request: HostDevicePermissionRequest): Boolean =
+        inner.authorizeDevicePermission(request)
 
-    /** Re-read shared policy and fence this core's exact affected Media scope, without prompting. */
+    /**
+     * Update a stored permission authorization status. Passing `NotDetermined`
+     * clears the stored value so the next product request prompts again.
+     */
     @Throws(HostRejection::class)
-    suspend fun refreshPermissionAuthorization(request: PermissionAuthorizationRequest) {
-        inner.refreshPermissionAuthorization(request)
+    fun setPermissionAuthorizationStatus(
+        request: PermissionAuthorizationRequest,
+        status: PermissionAuthorizationStatus,
+    ) {
+        inner.setPermissionAuthorizationStatus(request, status)
     }
 
     /** Push a host theme update to active TrUAPI theme subscriptions. */
@@ -1661,7 +2032,6 @@ class TrUAPIProductExecution internal constructor(
         // as well as guarded: a concurrent close could otherwise free the
         // handle between the guard and the call.
         if (shutDown.compareAndSet(false, true)) {
-            CoreStorageAccess.unregister(this)
             inner.shutdown()
         }
         inner.close()

@@ -5,24 +5,24 @@ import dagger.Lazy
 import dagger.hilt.android.qualifiers.ApplicationContext
 import io.parity.truapi.HostBridge
 import io.parity.truapi.HostCoreStorage
-import uniffi.truapi.HostRuntimeConfig
 import io.parity.truapi.HostStorage
-import uniffi.truapi.ProductExecutionConfig
 import io.parity.truapi.TrUAPIHostRuntime
 import io.parity.truapi.WebSocketChainProvider
-import io.paritytech.polkadotapp.chains.multiNetwork.ChainRegistry
-import io.paritytech.polkadotapp.chains.multiNetwork.KnownChains
 import io.paritytech.polkadotapp.common.data.app.AppLifecycleState
+import io.paritytech.polkadotapp.common.data.network.TestnetEnvironment
 import io.paritytech.polkadotapp.common.data.storage.preferences.encrypted.EncryptedPreferences
 import io.paritytech.polkadotapp.common.presentation.AppLifecycleObserver
 import io.paritytech.polkadotapp.common.utils.CoroutineDispatchers
 import io.paritytech.polkadotapp.common.utils.logFailure
+import io.paritytech.polkadotapp.common.utils.network.NetworkStateService
 import io.paritytech.polkadotapp.feature_account_api.data.repository.AccountRepository
+import io.paritytech.polkadotapp.feature_coinage_api.domain.service.CurrentInstallationProvider
 import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsTldProvider
 import io.paritytech.polkadotapp.feature_dotns_api.domain.getTldRetrying
-import io.paritytech.polkadotapp.feature_products_api.model.ProductId
+import io.paritytech.polkadotapp.feature_products_impl.data.config.RemoteConfigMaterialsSwitch
 import io.paritytech.polkadotapp.feature_products_impl.di.TrUAPIChainHttpClient
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.PermissionAuthorizationChanges
+import io.paritytech.polkadotapp.feature_products_impl.domain.pocket.PinnedPocketCards
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker.CoreDurableRecoveryWorker
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker.TrUAPIWorkerSupervisor
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker.WorkerDemand
@@ -34,6 +34,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -41,15 +42,19 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import timber.log.Timber
+import uniffi.truapi.AuthState
+import uniffi.truapi.CoreAttribute
+import uniffi.truapi.ExtensionVersionMap
 import uniffi.truapi.HostDevicePermissionRequest
 import uniffi.truapi.HostFeatureSupportedRequest
-import uniffi.truapi.RemotePermission
-import uniffi.truapi.AuthState
-import uniffi.truapi.HostChainSet
-import uniffi.truapi.PermissionDecision
-import uniffi.truapi.UserConfirmationReview
-import uniffi.truapi.HostNavigateToException
 import uniffi.truapi.HostLocalStorageReadException
+import uniffi.truapi.HostNavigateToException
+import uniffi.truapi.HostRuntimeConfig
+import uniffi.truapi.PermissionDecision
+import uniffi.truapi.ProductExecutionConfig
+import uniffi.truapi.ProductId
+import uniffi.truapi.RemotePermission
+import uniffi.truapi.UserConfirmationReview
 import uniffi.truapi.WorkerTransition
 import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
@@ -63,8 +68,7 @@ import javax.inject.Singleton
 @Singleton
 class TrUAPIHostRuntimeProvider @Inject constructor(
     @param:ApplicationContext private val context: Context,
-    private val chainRegistry: ChainRegistry,
-    private val knownChains: KnownChains,
+    private val environment: TestnetEnvironment,
     private val chainDirectory: TrUAPIChainDirectory,
     private val localSessionSource: TrUAPILocalSessionSource,
     private val accountRepository: AccountRepository,
@@ -73,32 +77,29 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
     @param:TrUAPIChainHttpClient private val chainHttpClient: OkHttpClient,
     private val confirmationLauncher: TrUAPIConfirmationLauncher,
     private val appLifecycleObserver: AppLifecycleObserver,
+    private val networkStateService: NetworkStateService,
     private val contactsBridge: AppContactsHostBridge,
-    private val permissionChanges: PermissionAuthorizationChanges,
+    private val paymentPlatforms: TrUAPIPaymentPlatforms,
     private val scannerBridge: TrUAPIProductScans,
+    private val installations: CurrentInstallationProvider,
+    private val extensionVersions: TrUAPIExtensionVersions,
+    private val pinnedPocketCards: PinnedPocketCards,
+    private val coreEventLogger: CoreEventLogger,
+    private val deviceKeyHandOver: TrUAPIDeviceKeyHandOver,
+    private val materialsSwitch: RemoteConfigMaterialsSwitch,
     // Lazy: the supervisor boots workers on this runtime, and reports back through this bridge.
     private val workerSupervisor: Lazy<TrUAPIWorkerSupervisor>,
     dispatchers: CoroutineDispatchers,
+    private val permissionChanges: PermissionAuthorizationChanges,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + dispatchers.computation)
     private val bootMutex = Mutex()
     private var boot: Deferred<Result<TrUAPIHostRuntime>>? = null
-    private val sessionMutation = Mutex()
-    private val revision = MutableStateFlow(0L)
-    val sessionRevision: StateFlow<Long> = revision.asStateFlow()
-    @Volatile internal var sessionOwner: Long? = null
-        private set
-
-    internal suspend fun <T> withSessionMutation(block: suspend () -> T): T =
-        sessionMutation.withLock { block() }
 
     private val authState = MutableStateFlow<AuthState>(AuthState.Disconnected)
 
-    /** Core-owned session state, also invalidated while the wallet account changes. */
+    /** Core-owned session state. Nothing consumes it yet; see [HostBridge.authStateChanged]. */
     val sessionState: StateFlow<AuthState> = authState.asStateFlow()
-
-    var bulletinGenesisHash: ByteArray? = null
-        private set
 
     // Resolved once when the runtime boots: the core asks for chains on its
     // dispatcher thread, where a suspending registry lookup is not allowed.
@@ -107,7 +108,7 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
     private val chainProvider = WebSocketChainProvider(
         resolver = { genesisHash -> cachedChains.get().endpoints[genesisHash.hexKey()].orEmpty() },
         client = chainHttpClient,
-        onLog = { Timber.tag("truapi.chain").d("%s", it) },
+        onLog = { Timber.tag("truapi.chain").i("%s", it) },
     )
 
     /**
@@ -126,19 +127,19 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
     }
 
     private suspend fun build(): Result<TrUAPIHostRuntime> = runCatching {
-        val owner = accountRepository.getWalletAccount().id
-        val config = buildRuntimeConfig()
-        bulletinGenesisHash = config.bulletinChainGenesisHash
+        val handedOverKey = deviceKeyHandOver.keyToHandOver()
+        val config = buildRuntimeConfig(handedOverKey)
         cachedChains.set(chainDirectory.resolve())
-        check(accountRepository.getWalletAccount().id == owner) { "Wallet changed while booting runtime" }
-        sessionOwner = owner
-        TrUAPIHostRuntime(HostRuntimeBridge(), config)
+        TrUAPIHostRuntime(HostRuntimeBridge(), config).also {
+            if (handedOverKey != null) deviceKeyHandOver.forgetHandedOverKey()
+        }
     }
 
     private fun wire(runtime: TrUAPIHostRuntime) {
         // Before any product execution opens, so a product never sees the
-        // window where the host lists no contacts.
+        // window where the host lists no contacts or answers payments Unsupported.
         runtime.setContacts(contactsBridge)
+        paymentPlatforms.install(runtime)
         runtime.setScanner(scannerBridge)
         observeContactRemovals(runtime)
         chainProvider.attach(
@@ -146,38 +147,34 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
             onClosed = runtime::notifyChainClosed,
         )
         observeAppLifecycle()
+        scope.closeChainSocketsOnNetworkSwitch(networkStateService, chainProvider)
         observeWalletAccount(runtime)
     }
 
-    private suspend fun buildRuntimeConfig(): HostRuntimeConfig {
-        val peopleGenesis = chainRegistry.getChain(knownChains.people).genesisHash.value
-        val bulletinGenesis = chainRegistry.getChain(knownChains.bulletIn).genesisHash.value
-        val assetHubGenesis = chainRegistry.getChain(knownChains.assetHub).genesisHash.value
+    private suspend fun buildRuntimeConfig(deviceEncryptionKey: ByteArray?): HostRuntimeConfig {
         // Booting without a session is the pre-session behaviour: products load
         // and every signing call fails. Worth degrading to rather than refusing
         // every product outright.
         val localSession = localSessionSource.resolve()
             .logFailure("TrUAPI local session unavailable; booting the host runtime without one")
             .getOrNull()
-        // The core derives the wallet's reserved identities under this TLD, so it has
-        // to be the one the app's own built-in accounts derive from. A wrong suffix
-        // mints key material that belongs to no network, so this resolves the value
-        // rather than guessing it, and fails the boot when the network cannot answer.
-        // Failing releases the memoised boot so the next product load tries again.
-        val networkSuffix = withTimeoutOrNull(TLD_RESOLVE_TIMEOUT_MS) {
-            dotNsTldProvider.getTldRetrying()
-        }?.value ?: error("dotNS TLD unresolved after ${TLD_RESOLVE_TIMEOUT_MS}ms")
+        // The pinned cards are backed by products named under this TLD, so it has to
+        // be the network's own. A saved one is safe to reuse because a build has one
+        // network. Throwing releases the memoised boot so the next caller tries again.
+        val tld = dotNsTldProvider.currentTldOrNull()
+            ?: withTimeoutOrNull(TLD_RESOLVE_TIMEOUT_MS) { dotNsTldProvider.getTldRetrying() }
+            ?: error("dotNS TLD unresolved after ${TLD_RESOLVE_TIMEOUT_MS}ms")
 
         return HostRuntimeConfig(
             hostName = HOST_NAME,
             hostVersion = hostVersion(),
-            peopleChainGenesisHash = peopleGenesis,
-            bulletinChainGenesisHash = bulletinGenesis,
-            assetHubChainGenesisHash = assetHubGenesis,
-            networkSuffix = networkSuffix,
+            stack = TrUAPIStack.of(environment).bundled(context),
             localSessionSecret = localSession?.secret,
             localSessionLiteUsername = localSession?.liteUsername,
             databaseDirectory = context.noBackupFilesDir.resolve(DATABASE_DIRECTORY).apply { mkdirs() }.absolutePath,
+            pinnedPocketCards = pinnedPocketCards.cards(tld),
+            deviceEncryptionKey = deviceEncryptionKey,
+            materialsEnabled = materialsSwitch.isOn(),
         )
     }
 
@@ -201,21 +198,11 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
             accountRepository.walletAccountFlow()
                 .map { it.id }
                 .distinctUntilChanged()
-                .collect { owner ->
-                    sessionMutation.withLock {
-                        if (sessionOwner == owner) return@withLock
-                        authState.value = AuthState.Disconnected
-                        revision.value += 1
-                        sessionOwner = null
-                        runtime.disconnect()
-                        localSessionSource.resolve()
-                            .mapCatching { session ->
-                                check(accountRepository.getWalletAccount().id == owner) { "Wallet changed" }
-                                runtime.activateLocalSession(session.secret, session.liteUsername)
-                                sessionOwner = owner
-                            }
-                            .logFailure("TrUAPI local session could not follow the wallet switch")
-                    }
+                .drop(1)
+                .collect {
+                    localSessionSource.resolve()
+                        .mapCatching { session -> runtime.activateLocalSession(session.secret, session.liteUsername) }
+                        .logFailure("TrUAPI local session could not follow the wallet switch")
                 }
         }
     }
@@ -241,27 +228,42 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
 
         override val coreStorage: HostCoreStorage = EncryptedHostCoreStorage(encryptedPreferences)
 
-        override fun permissionAuthorizationsChanged(productId: String) {
-            permissionChanges.changed(productId)
-        }
+        override fun permissionAuthorizationsChanged(productId: ProductId) = permissionChanges.changed(productId)
+
+        private val encryptedStorage = EncryptedHostValues(encryptedPreferences)
 
         override fun onCoreLog(marker: String, detail: String) {
-            Timber.tag("truapi.core").d("%s: %s", marker, detail)
+            logCoreLine(marker, detail)
+        }
+
+        override fun onCoreEvent(marker: String, attributes: List<CoreAttribute>) {
+            coreEventLogger.log(marker, attributes)
         }
 
         // Runtime-wide demand from the core's worker ledger; the supervisor marshals it off this thread.
-        override fun workerDemandChanged(productId: String, transition: WorkerTransition) {
+        override fun requestWorkerTransition(productId: ProductId, transition: WorkerTransition) {
             val demand = when (transition) {
                 WorkerTransition.START -> WorkerDemand.START
                 WorkerTransition.STOP -> WorkerDemand.STOP
             }
-            workerSupervisor.get().onDemandChanged(ProductId.fromStoredValue(productId), demand)
+            workerSupervisor.get().onDemandChanged(productId, demand)
         }
 
         // A run returns by itself once nothing is live, so `false` needs no action.
         override fun durableWorkChanged(pending: Boolean) {
             if (pending) CoreDurableRecoveryWorker.enqueue(context)
         }
+
+        // Item keys derived under an installation that is not registered yet could not be recovered from the seed.
+        override suspend fun currentInstallation(): ByteArray =
+            installations.awaitBackedUp().getOrThrow().value.value
+
+        override suspend fun encryptedStorageRead(key: ByteArray): ByteArray? = encryptedStorage.read(key)
+
+        override suspend fun encryptedStorageWrite(key: ByteArray, value: ByteArray) =
+            encryptedStorage.write(key, value)
+
+        override suspend fun encryptedStorageDelete(key: ByteArray) = encryptedStorage.delete(key)
 
         override suspend fun navigateTo(url: String) {
             throw HostNavigateToException.Unknown("navigation unavailable at host level")
@@ -280,17 +282,19 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
             PermissionDecision.DENY
 
         override suspend fun confirmUserAction(review: UserConfirmationReview): Boolean =
-            confirmationLauncher.decide(review, requesterFallback = HOST_REQUESTER) != PermissionDecision.DENY
+            confirmationLauncher.decide(review)
 
         override suspend fun confirmPermission(review: UserConfirmationReview): PermissionDecision =
-            confirmationLauncher.decide(review, requesterFallback = HOST_REQUESTER)
+            confirmationLauncher.decidePermission(review)
 
         override suspend fun featureSupported(request: HostFeatureSupportedRequest): Boolean =
             when (request) {
                 is HostFeatureSupportedRequest.Chain -> cachedChains.get().canDial(request.genesisHash)
+                is HostFeatureSupportedRequest.Materials -> false
             }
 
-        override fun supportedChains(): HostChainSet = cachedChains.get().advertised
+        override suspend fun transactionExtensionVersions(): ExtensionVersionMap =
+            extensionVersions.resolve().getOrElse { throw it }
 
         override fun chainConnect(genesisHash: ByteArray): UInt? = chainProvider.connect(genesisHash)
 
@@ -299,16 +303,22 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
 
         override fun chainClose(connectionId: UInt) = chainProvider.close(connectionId)
 
-        /** Settings observe these account transitions; no app-supplied scope is used. */
+        /**
+         * Observed, not acted on. Rendering [AuthState.Pairing] as a pairing
+         * sheet needs a core-driven session, and `HostRuntime<PairingHost>` is not
+         * reachable from a native host yet (truapi#334, "Move SSO to the shared
+         * Rust core"), so the core never reaches a state worth showing. iOS
+         * stubs this the same way. Surfaced as state rather than a log line so
+         * wiring the UI later is a subscription, not a rewrite.
+         */
         override fun authStateChanged(state: AuthState) {
             authState.value = state
-            Timber.tag("truapi.auth").d("%s", state.marker())
+            Timber.tag("truapi.auth").i("%s", state.marker())
         }
     }
 
     private companion object {
         const val HOST_NAME = "Polkadot"
-        const val HOST_REQUESTER = "host"
 
         /**
          * Ceiling on resolving the network's dotNS TLD while booting the runtime.

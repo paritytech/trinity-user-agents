@@ -3,13 +3,16 @@
 // Copyright the Brevity contributors. See truapi-coinage/NOTICE and LICENSE.
 
 use super::{
-	transaction::{AS_COINAGE, Snapshot, constant, mortal_era, replace},
+	transaction::{AS_COINAGE, Snapshot, constant},
 	*,
 };
+use crate::{runtime::statement_allowance::extension::ChainState, test_support::StubPlatform};
+use futures::executor::block_on;
 use parity_scale_codec::{Compact, Decode, Encode};
 use scale_info::{PortableRegistry, TypeDef, TypeDefPrimitive};
 use serde_json::json;
 use subxt::ext::{
+	frame_decode::extrinsics::decode_extrinsic,
 	scale_encode::{EncodeAsFields, Field},
 	scale_value::{Primitive, Value as ScaleValue},
 };
@@ -224,9 +227,6 @@ fn instance_runtime_never_guesses_an_asset_and_rejects_other_assets() {
 
 #[test]
 fn read_only_denominations_use_the_selected_finalized_instance_and_reject_invalid_units() {
-	use crate::test_support::{StubPlatform, test_spawner};
-	use futures::executor::block_on;
-
 	block_on(async {
 		let snapshot = snapshot();
 		let metadata = frame_metadata::RuntimeMetadataPrefixed::decode(&mut &METADATA[..]).unwrap();
@@ -306,7 +306,7 @@ fn read_only_denominations_use_the_selected_finalized_instance_and_reject_invali
 			[4; 32],
 			Some(0),
 			&|| true,
-			test_spawner(),
+			Spawner::for_test(),
 		)
 		.await
 		.unwrap();
@@ -321,7 +321,7 @@ fn read_only_denominations_use_the_selected_finalized_instance_and_reject_invali
 				[4; 32],
 				Some(1),
 				&|| true,
-				test_spawner(),
+				Spawner::for_test(),
 			)
 			.await
 			.is_err()
@@ -333,7 +333,7 @@ fn read_only_denominations_use_the_selected_finalized_instance_and_reject_invali
 					[4; 32],
 					Some(0),
 					&|| true,
-					test_spawner(),
+					Spawner::for_test(),
 				)
 				.await
 				.is_err()
@@ -345,7 +345,7 @@ fn read_only_denominations_use_the_selected_finalized_instance_and_reject_invali
 				[4; 32],
 				Some(0),
 				&|| false,
-				test_spawner(),
+				Spawner::for_test(),
 			)
 			.await
 			.is_err()
@@ -361,35 +361,84 @@ fn presence_only_recycler_runtime_is_rejected_before_queries_or_spending() {
 	assert!(Snapshot::new(metadata.to_vec(), [3; 32], 1_025, [4; 32], 1_000_032, 1, None).is_err());
 }
 
+fn offline_extrinsics() -> ExtrinsicService {
+	let platform = Arc::new(StubPlatform {
+		unreachable_genesis: Some([4; 32]),
+		..Default::default()
+	});
+	ExtrinsicService::from_provider(platform.clone(), Spawner::for_test(), platform)
+}
+
+fn fixture_implication(
+	snapshot: &Snapshot,
+	authorizer: &str,
+	nonce: u32,
+	call: &[u8],
+	as_coin: bool,
+) -> Vec<u8> {
+	let ids = snapshot.metadata.extension_ids();
+	let mut extensions = snapshot.metadata.encode_signed_extensions(&ChainState {
+		spec_version: 3_000_000,
+		transaction_version: 1,
+		genesis_hash: [4; 32],
+		nonce,
+		restrict_origins: false,
+	});
+	let position = |name: &str| ids.iter().position(|id| *id == name).unwrap();
+	let mortality = &mut extensions[position("CheckMortality")];
+	mortality.extra = subxt::utils::Era::mortal(snapshot.period, 1_025).encode();
+	mortality.additional_signed = vec![3; 32];
+	if as_coin {
+		extensions[position(AS_COINAGE)].extra =
+			truapi_coinage::tx_extensions::AsCoinage::as_coin().encode();
+	}
+	let mut implication = vec![snapshot.metadata.extension_version()];
+	implication.extend_from_slice(call);
+	let later = &extensions[position(authorizer) + 1..];
+	for extension in later {
+		implication.extend_from_slice(&extension.extra);
+	}
+	for extension in later {
+		implication.extend_from_slice(&extension.additional_signed);
+	}
+	implication
+}
+
 #[test]
 fn coin_signature_binds_runtime_coin_origin_nonce_checkpoint_and_call() {
 	let snapshot = snapshot();
 	let source = source();
-	let [pallet, index] = snapshot.metadata.call_indices("Coinage", "transfer").unwrap();
-	let call = truapi_coinage::pallet::transfer_call(pallet, index, &[9; 32]);
-	let transaction = snapshot.signed(&source, &call, 7).unwrap();
-	let mut extensions = snapshot.extensions(7).unwrap();
-	replace(&mut extensions, AS_COINAGE, snapshot.as_coin().unwrap(), vec![]).unwrap();
-	let verify = extensions
-		.iter()
-		.position(|extension| extension.id == "VerifyMultiSignature")
+	let recipient = [9; 32];
+	let transaction = block_on(snapshot.signed(
+		&offline_extrinsics(), &source, "transfer", (recipient,), 7,
+	))
+	.unwrap();
+	let bytes = transaction.extrinsic.bytes();
+	let decoded = decode_extrinsic(&mut &bytes[..], &*snapshot.subxt, snapshot.subxt.types())
 		.unwrap();
-	let mut body = transaction.as_slice();
-	let size = Compact::<u32>::decode(&mut body).unwrap().0 as usize;
-	assert_eq!(size, body.len());
-	let offset = 2 + extensions[..verify]
-		.iter()
-		.map(|extension| extension.extra.len())
-		.sum::<usize>();
-	let signature = schnorrkel::Signature::from_bytes(&body[offset + 2..offset + 66]).unwrap();
-	let mut implication = vec![snapshot.metadata.extension_version()];
-	implication.extend_from_slice(&call);
-	for extension in &extensions[verify + 1..] {
-		implication.extend_from_slice(&extension.extra);
-	}
-	for extension in &extensions[verify + 1..] {
-		implication.extend_from_slice(&extension.additional_signed);
-	}
+	let extensions = decoded.transaction_extension_payload().unwrap();
+	let value = |name: &str| {
+		let extension = extensions.iter().find(|extension| extension.name() == name).unwrap();
+		&bytes[extension.range()]
+	};
+	let format = (decoded.pallet_name(), decoded.call_name());
+	assert_eq!(format, ("Coinage", "transfer"));
+	assert_eq!(&bytes[decoded.call_data_args_range()], recipient);
+	assert_eq!(value("CheckNonce"), Compact(7u32).encode());
+	assert_eq!(value(AS_COINAGE), truapi_coinage::tx_extensions::AsCoinage::as_coin().encode());
+	assert_eq!(transaction.mortality.birth().hash.0, [3; 32]);
+	assert_eq!(transaction.mortality.birth().number, 1_025);
+	assert!(transaction.mortality.death() <= 1_025 + truapi_coinage::WAL_MORTALITY_BLOCKS);
+	assert_eq!(
+		value("CheckMortality"),
+		subxt::utils::Era::mortal(transaction.mortality.period(), 1_025).encode()
+	);
+	let signature_value = value("VerifyMultiSignature");
+	assert_eq!(&signature_value[66..], &source.public.to_bytes());
+	let signature = schnorrkel::Signature::from_bytes(&signature_value[2..66]).unwrap();
+	let [pallet, index] = snapshot.metadata.call_indices("Coinage", "transfer").unwrap();
+	let call = truapi_coinage::pallet::transfer_call(pallet, index, &recipient);
+	let mut implication = fixture_implication(&snapshot, "VerifyMultiSignature", 7, &call, true);
 	source
 		.public
 		.verify_simple(b"substrate", &sp_crypto_hashing::blake2_256(&implication), &signature)
@@ -401,20 +450,104 @@ fn coin_signature_binds_runtime_coin_origin_nonce_checkpoint_and_call() {
 			.verify_simple(b"substrate", &sp_crypto_hashing::blake2_256(&implication), &signature)
 			.is_err()
 	);
-	assert!(body.ends_with(&call));
+}
+
+struct ImplicationProof {
+	proof_alias: [u8; 32],
+}
+
+impl truapi_coinage::RingProofProvider for ImplicationProof {
+	fn unload_aliases(
+		&self,
+		_: &[u32],
+	) -> Result<Vec<[u8; 32]>, truapi_coinage::RingProofError> {
+		Ok(vec![self.proof_alias])
+	}
+
+	fn unload_proof(
+		&self,
+		request: &truapi_coinage::UnloadProofRequest,
+	) -> Result<truapi_coinage::UnloadTokenProof, truapi_coinage::RingProofError> {
+		Ok(truapi_coinage::UnloadTokenProof {
+			person_origin: request.person_origin,
+			people_proof: sp_crypto_hashing::blake2_256(&request.inherited_implication).to_vec(),
+			people_ring_index: request.people_ring.ring_index,
+			people_ring_revision: request.people_ring.ring_revision,
+			period: request.token.period,
+			counter: request.token.counter,
+			aliases: self.unload_aliases(&request.voucher_derivation_indices)?,
+			alias_proofs: vec![vec![0x93]],
+		})
+	}
 }
 
 #[test]
-fn mortal_era_expires_before_the_wal_releases_its_inputs() {
+fn unload_proof_binds_the_selected_instance_recycler_revision_and_outputs() {
+	use truapi_coinage::{
+		PersonOriginKind, RecyclerKey, ResolvedUnloadToken, RingProofParams, UnloadProofRequest,
+		pallet::{SplitDestination, unload_recycler_into_coins_call},
+		tx_extensions::{AsCoinage, CoinagePeopleProof},
+	};
 	let snapshot = snapshot();
-	let era = u16::from_le_bytes(mortal_era(snapshot.period, snapshot.number).unwrap());
-	let period = 2u64 << (era & 15);
-	let phase = u64::from(era >> 4);
-	assert_eq!(period, snapshot.period);
-	assert_eq!(phase, snapshot.number % period);
-	assert!(snapshot.valid_until() <= snapshot.number + truapi_coinage::WAL_MORTALITY_BLOCKS);
-	assert!(mortal_era(512, 1_025).is_err());
-	assert!(mortal_era(3, 1_025).is_err());
+	let service = offline_extrinsics();
+	let alias = [7; 32];
+	let aliases = [alias];
+	let destination = [9; 32];
+	let request = UnloadProofRequest {
+		recycler: RecyclerKey { exponent: -1, index: 3 },
+		voucher_derivation_indices: vec![2],
+		recycler_ring: RingProofParams {
+			ring_exponent: 9,
+			ring_index: 3,
+			ring_revision: 4,
+			ring_members: vec![[5; 32]],
+		},
+		person_origin: PersonOriginKind::Lite,
+		people_ring: RingProofParams {
+			ring_exponent: 9,
+			ring_index: 6,
+			ring_revision: 7,
+			ring_members: vec![[8; 32]],
+		},
+		token: ResolvedUnloadToken { period: 8, counter: 9 },
+		inherited_implication: Vec::new(),
+	};
+	let [pallet, index] =
+		snapshot.metadata.call_indices("Coinage", "unload_recycler_into_coins").unwrap();
+	let call = unload_recycler_into_coins_call(
+		pallet, index, Some(0), &aliases, -1, 3, 4,
+		&[SplitDestination { exponent: -1, accounts: vec![destination] }], 0,
+	)
+	.unwrap();
+	let transaction = block_on(snapshot.unload(
+		&service, &aliases, vec![(-1, vec![destination])], &ImplicationProof { proof_alias: alias },
+		request.clone(),
+	))
+	.unwrap();
+	let bytes = transaction.extrinsic.bytes();
+	let decoded = decode_extrinsic(&mut &bytes[..], &*snapshot.subxt, snapshot.subxt.types())
+		.unwrap();
+	assert!(bytes.ends_with(&call));
+	let extensions = decoded.transaction_extension_payload().unwrap();
+	let coinage = extensions.iter().find(|extension| extension.name() == AS_COINAGE).unwrap();
+	let implication = fixture_implication(&snapshot, AS_COINAGE, 0, &call, false);
+	let expected = AsCoinage::unload_token_lite_people(
+		CoinagePeopleProof {
+			proof: sp_crypto_hashing::blake2_256(&implication).to_vec(),
+			ring: 6,
+			revision: 7,
+		},
+		8,
+		9,
+		vec![vec![0x93]],
+	)
+	.encode();
+	assert_eq!(&bytes[coinage.range()], expected);
+	assert!(block_on(snapshot.unload(
+		&service, &aliases, vec![(-1, vec![destination])],
+		&ImplicationProof { proof_alias: [1; 32] }, request,
+	))
+	.is_err());
 }
 
 #[test]

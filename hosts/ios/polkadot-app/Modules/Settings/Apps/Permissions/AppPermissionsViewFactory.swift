@@ -1,3 +1,4 @@
+import struct TrUAPIHost.ProductId
 import Foundation
 import Products
 
@@ -7,12 +8,10 @@ enum AppPermissionsViewFactory {
         productId: ProductId,
         productName: String
     ) -> AppPermissionsViewProtocol? {
-        let runtimeProvider: TrUAPIHostRuntimeProviding? = RootDependencyLocator.getDependency()
         let interactor = AppPermissionsInteractor(
             productId: productId,
             providerFactory: ProductPermissionDataProviderFactory(),
-            repository: ProductPermissionRepository(),
-            runtimeProvider: runtimeProvider
+            repository: ProductPermissionRepository()
         )
 
         let wireframe = AppPermissionsWireframe()

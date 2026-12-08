@@ -8,21 +8,26 @@ import io.paritytech.polkadotapp.feature_products_api.domain.accountsProtocol.Vr
 import io.paritytech.polkadotapp.feature_products_api.model.ProductAccountId
 import io.paritytech.polkadotapp.feature_products_api.model.signing.RawPayloadContent
 import io.paritytech.polkadotapp.feature_products_api.model.signing.SignerPayloadJson
+import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningAccount
 import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningRawLegacyPayload
 import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningRawPayload
 import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningRequestBody
 import io.paritytech.polkadotapp.feature_products_api.model.signing.createTransaction.TxPayload
 import io.paritytech.polkadotapp.feature_transactions.api.data.extensions.EncodedTransactionExtensionValue
 import uniffi.truapi.AllocatableResource
+import uniffi.truapi.CreateTransactionReview
 import uniffi.truapi.DerivationIndex
 import uniffi.truapi.HostSignPayloadData
+import uniffi.truapi.LegacySigningAccount
+import uniffi.truapi.NftPurseDrainDestination
+import uniffi.truapi.NftPurseOwner
+import uniffi.truapi.ProductId
 import uniffi.truapi.RawPayload
 import uniffi.truapi.RingLocation
-import uniffi.truapi.TxPayloadExtension
-import uniffi.truapi.CreateTransactionReview
 import uniffi.truapi.SignPayloadReview
 import uniffi.truapi.SignRawReview
 import uniffi.truapi.SignVrfReview
+import uniffi.truapi.TxPayloadExtension
 import uniffi.truapi.UserConfirmationReview
 import uniffi.truapi.ProductAccountId as NativeProductAccountId
 
@@ -33,15 +38,19 @@ import uniffi.truapi.ProductAccountId as NativeProductAccountId
  * this compile rather than silently become a denial, which is how seven of the
  * eleven variants were being refused.
  */
-fun UserConfirmationReview.toConfirmation(callingProductId: String): TrUAPIConfirmation = when (this) {
+fun UserConfirmationReview.toConfirmation(callingProductId: ProductId?): TrUAPIConfirmation = when (this) {
     is UserConfirmationReview.SignPayload ->
-        TrUAPIConfirmation.Signing(callingProductId, v1.toSigningRequestBody())
+        TrUAPIConfirmation.Signing(callingProductId, v1.toSigningRequestBody(), v1.signingAccount())
     is UserConfirmationReview.SignRaw ->
-        TrUAPIConfirmation.Signing(callingProductId, v1.toSigningRequestBody())
+        TrUAPIConfirmation.Signing(callingProductId, v1.toSigningRequestBody(), v1.signingAccount())
     is UserConfirmationReview.CreateTransaction ->
-        TrUAPIConfirmation.Signing(callingProductId, v1.toSigningRequestBody())
+        TrUAPIConfirmation.Signing(callingProductId, v1.toSigningRequestBody(), v1.signingAccount())
     is UserConfirmationReview.SignVrf ->
-        TrUAPIConfirmation.Signing(v1.callingProductId, v1.toSigningRequestBody())
+        TrUAPIConfirmation.Signing(
+            v1.callingProductId,
+            v1.toSigningRequestBody(),
+            SigningAccount.Product(v1.request.account.toDomain()),
+        )
 
     is UserConfirmationReview.StatementStoreProductSign ->
         TrUAPIConfirmation.StatementSign(
@@ -70,6 +79,9 @@ fun UserConfirmationReview.toConfirmation(callingProductId: String): TrUAPIConfi
     is UserConfirmationReview.ChatAuthority ->
         TrUAPIConfirmation.ChatAuthority(requesterProductId = v1.productId)
 
+    is UserConfirmationReview.ProfileDisclosure ->
+        TrUAPIConfirmation.ProfileDisclosure(requesterProductId = v1.productId)
+
     is UserConfirmationReview.ResourceAllocation ->
         TrUAPIConfirmation.ResourceAllocation(
             requesterProductId = v1.callingProductId,
@@ -78,18 +90,16 @@ fun UserConfirmationReview.toConfirmation(callingProductId: String): TrUAPIConfi
 
     is UserConfirmationReview.PreimageSubmit ->
         TrUAPIConfirmation.PreimageSubmit(
-            requesterProductId = v1.productId,
-            sizeBytes = v1.size,
-            rootPublicKey = v1.rootPublicKey.hex(),
-            genesisHash = v1.genesisHash.hex(),
-            automaticMaxBytes = v1.automaticMaxBytes,
-            automaticMaxUploads = v1.automaticMaxUploads,
-            automaticWindowSeconds = v1.automaticWindowSeconds,
+            requesterProductId = callingProductId
+                ?: throw UnsupportedReviewException("preimage submit requires a product"),
+            sizeBytes = v1.size.toLong(),
         )
 
     is UserConfirmationReview.MainPurseChatPayment ->
         TrUAPIConfirmation.MainPurseChatPayment(
-            requesterProductId = v1.callingProductId,
+            requesterProductId = ProductId.parse(v1.callingProductId).getOrElse {
+                throw UnsupportedReviewException("invalid payment requester")
+            },
             recipient = v1.recipientUsername ?: v1.recipientIdentity.hex(),
             amountCents = v1.amountCents,
             maxDebitCents = v1.maxDebitCents,
@@ -107,10 +117,22 @@ fun UserConfirmationReview.toConfirmation(callingProductId: String): TrUAPIConfi
     is UserConfirmationReview.ProductSubtree ->
         TrUAPIConfirmation.ProductSubtree(requesterProductId = v1.productId)
 
-    is UserConfirmationReview.ProfileDisclosure ->
-        TrUAPIConfirmation.ProfileDisclosure(requesterProductId = v1.productId)
-    is UserConfirmationReview.Calling ->
-        TrUAPIConfirmation.Calling(v1.productId, v1.network.displayHex(), v1.account.displayHex())
+    is UserConfirmationReview.NftPurseDrain ->
+        TrUAPIConfirmation.NftPurseDrain(
+            requesterProductId = v1.callingProductId,
+            fromPurse = v1.fromPurse,
+            ownerProductId = (v1.owner as? NftPurseOwner.Product)?.v1,
+            itemCount = v1.itemCount,
+            destination = v1.destination.toDomain(),
+        )
+}
+
+@OptIn(ExperimentalStdlibApi::class)
+private fun NftPurseDrainDestination.toDomain(): TrUAPIConfirmation.NftPurseDrain.Destination = when (this) {
+    is NftPurseDrainDestination.Purse -> TrUAPIConfirmation.NftPurseDrain.Destination.Purse(purse)
+    is NftPurseDrainDestination.ExternalKey -> TrUAPIConfirmation.NftPurseDrain.Destination.ExternalKey(key.toHexString())
+    NftPurseDrainDestination.Cheque -> TrUAPIConfirmation.NftPurseDrain.Destination.Cheque
+    NftPurseDrainDestination.Refund -> TrUAPIConfirmation.NftPurseDrain.Destination.Refund
 }
 
 @OptIn(ExperimentalStdlibApi::class)
@@ -119,28 +141,25 @@ private fun RingLocation.describe(): String = chainId.toHexString()
 @OptIn(ExperimentalStdlibApi::class)
 private fun ByteArray.hex(): String = toHexString()
 
-private fun DerivationIndex.describe(): String = when (this) {
-    is DerivationIndex.Index -> "Index($v1)"
-    is DerivationIndex.Raw -> "Raw(${v1.displayHex()})"
-}
-
 private fun AllocatableResource.describe(): String = when (this) {
     is AllocatableResource.StatementStoreAllowance -> "statement-store allowance"
-    is AllocatableResource.ProductStatementStoreAllowance ->
-        "product-account statement-store allowance for ${v1.describe()}"
     is AllocatableResource.BulletinAllowance -> "bulletin allowance"
     is AllocatableResource.SmartContractAllowance -> "smart-contract allowance"
     is AllocatableResource.AutoSigning -> "auto-signing"
+    is AllocatableResource.ProductStatementStoreAllowance -> "product statement-store allowance"
 }
 
 private fun NativeProductAccountId.toDomain(): ProductAccountId = ProductAccountId(
     productId = dotNsIdentifier,
-    index = when (val index = derivationIndex) {
-        is DerivationIndex.Index -> DerivationIndex32.fromUInt(index.v1)
-        is DerivationIndex.Raw -> DerivationIndex32.fromBytes(index.v1.toDataByteArray())
-            .getOrElse { throw UnsupportedReviewException("raw derivation index must be 32 bytes") }
-    },
+    index = derivationIndex.toDomain()
+        .getOrElse { throw UnsupportedReviewException("raw derivation index must be 32 bytes") },
 )
+
+/** The core's derivation index as the app's; only a raw one of the wrong length fails. */
+internal fun DerivationIndex.toDomain(): Result<DerivationIndex32> = when (this) {
+    is DerivationIndex.Index -> Result.success(DerivationIndex32.fromUInt(v1))
+    is DerivationIndex.Raw -> DerivationIndex32.fromBytes(v1.toDataByteArray())
+}
 
 private fun <Signer> HostSignPayloadData.toSignerPayloadJson(account: Signer) = SignerPayloadJson(
     account = account,
@@ -166,8 +185,28 @@ private fun SignPayloadReview.toSigningRequestBody(): SigningRequestBody = when 
         SigningRequestBody.Transaction(request.payload.toSignerPayloadJson(request.account.toDomain()))
     is SignPayloadReview.LegacyAccount ->
         SigningRequestBody.TransactionLegacy(
-            v1.payload.toSignerPayloadJson(v1.signer.parseLegacySigner().toDataByteArray()),
+            request.payload.toSignerPayloadJson(request.signer.parseLegacySigner().toDataByteArray()),
         )
+}
+
+private fun SignPayloadReview.signingAccount(): SigningAccount = when (this) {
+    is SignPayloadReview.Product -> SigningAccount.Product(request.account.toDomain())
+    is SignPayloadReview.LegacyAccount -> SigningAccount.Product(account.toDomain())
+}
+
+private fun SignRawReview.signingAccount(): SigningAccount = when (this) {
+    is SignRawReview.Product -> SigningAccount.Product(request.account.toDomain())
+    is SignRawReview.LegacyAccount -> account.toDomain()
+}
+
+private fun CreateTransactionReview.signingAccount(): SigningAccount = when (this) {
+    is CreateTransactionReview.Product -> SigningAccount.Product(payload.signer.toDomain())
+    is CreateTransactionReview.LegacyAccount -> account.toDomain()
+}
+
+private fun LegacySigningAccount.toDomain(): SigningAccount = when (this) {
+    LegacySigningAccount.Identity -> SigningAccount.IdentityAccount
+    is LegacySigningAccount.Product -> SigningAccount.Product(v1.toDomain())
 }
 
 private fun RawPayload.toContent(): RawPayloadContent = when (this) {
@@ -176,8 +215,11 @@ private fun RawPayload.toContent(): RawPayloadContent = when (this) {
 }
 
 /**
- * Without `<Bytes>` protection a signature can authorize a transaction. The
- * existing signing sheet cannot present that risk, so preserve its refusal.
+ * An unwatermarked payload carries no `<Bytes>` protection, so a signature over it can authorize a
+ * transaction; the core requires a host to say so. This sheet shows a raw payload as an ordinary
+ * message and has nowhere to put that warning, and carrying the flag into the domain model would
+ * reach the SSO SCALE mappers, which encode a wire message to the paired wallet. So the request is
+ * refused rather than presented as the harmless thing it is not; a sheet that can warn lifts this.
  */
 private fun SignRawReview.toSigningRequestBody(): SigningRequestBody = when (this) {
     is SignRawReview.Product -> {
@@ -195,8 +237,6 @@ private fun SignRawReview.toSigningRequestBody(): SigningRequestBody = when (thi
 private fun requireWatermark(watermarked: Boolean) {
     if (!watermarked) throw UnsupportedReviewException("raw payload without transaction-payload protection")
 }
-
-private fun ByteArray.displayHex(): String = "0x" + joinToString("") { "%02x".format(it) }
 
 private fun TxPayloadExtension.toDomain() = EncodedTransactionExtensionValue(
     id = id,
@@ -218,11 +258,11 @@ private fun CreateTransactionReview.toSigningRequestBody(): SigningRequestBody =
     )
     is CreateTransactionReview.LegacyAccount -> SigningRequestBody.CreateTransactionLegacy(
         TxPayload(
-            signer = v1.signer.toDataByteArray(),
-            genesisHash = v1.genesisHash.toDataByteArray(),
-            callData = v1.callData.toDataByteArray(),
-            extensions = v1.extensions.map { it.toDomain() },
-            txExtVersion = v1.txExtVersion,
+            signer = payload.signer.toDataByteArray(),
+            genesisHash = payload.genesisHash.toDataByteArray(),
+            callData = payload.callData.toDataByteArray(),
+            extensions = payload.extensions.map { it.toDomain() },
+            txExtVersion = payload.txExtVersion,
         ),
     )
 }

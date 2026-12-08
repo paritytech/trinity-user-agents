@@ -20,13 +20,6 @@ pub(crate) fn is_scale_vector_result(ty: &TypeRef) -> bool {
     )
 }
 
-/// Validator custody transports the complete SCALE Result, including close
-/// failures. Older callbacks retain their established JS-rejection convention.
-pub(crate) fn uses_scale_result(inner: &PlatformInner) -> bool {
-    matches!(inner, PlatformInner::Result {
-		err: TypeRef::Named { name, args }, ..
-	} if name == "HostValidatorError" && args.is_empty())
-}
 /// Traits the platform surface actually composes: the super trait's
 /// constituents when one exists, otherwise every collected trait.
 pub fn composed_traits(definition: &PlatformDefinition) -> Vec<&PlatformTrait> {
@@ -205,6 +198,28 @@ pub fn snake_case(name: &str) -> String {
         }
     }
     out
+}
+
+/// Omitted receiving callbacks have a known, non-enrolling default. Other
+/// Rust defaults are supplied by the typed adapter, not inferred from types.
+pub(crate) enum RawCallbackDefault {
+    Absent,
+    Unsupported,
+}
+
+pub(crate) fn raw_callback_default(
+    trait_def: &PlatformTrait,
+    method: &PlatformMethod,
+) -> Option<RawCallbackDefault> {
+    if trait_def.name != "Notifications" || !method.has_default {
+        return None;
+    }
+    match method.name.as_str() {
+        "receiver_authority" | "receiver_command" => Some(RawCallbackDefault::Absent),
+        "receiver_consent" | "receiver_changed" | "activation_events" |
+        "acknowledge_activation" => Some(RawCallbackDefault::Unsupported),
+        _ => None,
+    }
 }
 
 /// Collect local types reachable from callback payloads, including transitive

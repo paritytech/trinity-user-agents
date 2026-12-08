@@ -1,15 +1,17 @@
+import { asProductId } from "@parity/truapi";
+import { type ProductId } from "@parity/truapi";
 import { describe, expect, it } from "bun:test";
 
+import type { PermissionAuthorizationStatus } from "./runtime.js";
 import type { WorkerToMain } from "./worker-protocol.js";
 import {
   handleGetPermissionAuthorizationStatus,
   handleGetPermissionAuthorizationStatuses,
   handleSetPermissionAuthorizationStatus,
-  handleRefreshPermissionAuthorization,
   type PermissionAuthorizationRuntime,
 } from "./worker-permission-authorization.js";
 
-const PRODUCT_ID = "playground.dot";
+const PRODUCT_ID = asProductId("playground.dot");
 
 function recordMessages() {
   const messages: WorkerToMain[] = [];
@@ -31,35 +33,107 @@ function makeRuntime(
       return requests.map(() => "NotDetermined");
     },
     setPermissionAuthorizationStatus: async () => {},
-    refreshPermissionAuthorization: async () => {},
     ...overrides,
   };
 }
 
 describe("worker permission authorization handlers", () => {
-  it("does not acknowledge a permission refresh before its fence rejects", async () => {
+  it("responds with a single permission authorization status", async () => {
     const { messages, postToMain } = recordMessages();
-    const fence = Promise.withResolvers<void>();
+    const request = new Uint8Array([1, 2, 3]);
+    const calls: { productId: ProductId; request: Uint8Array }[] = [];
     const runtime = makeRuntime({
-      refreshPermissionAuthorization: () => fence.promise,
+      permissionAuthorizationStatus: async (productId, receivedRequest) => {
+        calls.push({ productId, request: receivedRequest });
+        return "Authorized";
+      },
     });
-    const pending = handleRefreshPermissionAuthorization(
+
+    await handleGetPermissionAuthorizationStatus(
+      runtime,
+      postToMain,
+      PRODUCT_ID,
+      7,
+      request,
+    );
+
+    expect(calls).toEqual([{ productId: PRODUCT_ID, request }]);
+    expect(messages).toEqual([
+      {
+        kind: "permissionAuthorizationStatusResponse",
+        requestId: 7,
+        ok: true,
+        status: "Authorized",
+      },
+    ]);
+  });
+
+  it("responds with batched permission authorization statuses", async () => {
+    const { messages, postToMain } = recordMessages();
+    const requests = [new Uint8Array([1]), new Uint8Array([2])];
+    const statuses: PermissionAuthorizationStatus[] = ["Denied", "Authorized"];
+    const calls: { productId: ProductId; requests: Uint8Array[] }[] = [];
+    const runtime = makeRuntime({
+      permissionAuthorizationStatuses: async (productId, receivedRequests) => {
+        calls.push({ productId, requests: receivedRequests });
+        return statuses;
+      },
+    });
+
+    await handleGetPermissionAuthorizationStatuses(
+      runtime,
+      postToMain,
+      PRODUCT_ID,
+      8,
+      requests,
+    );
+
+    expect(calls).toEqual([{ productId: PRODUCT_ID, requests }]);
+    expect(messages).toEqual([
+      {
+        kind: "permissionAuthorizationStatusesResponse",
+        requestId: 8,
+        ok: true,
+        statuses,
+      },
+    ]);
+  });
+
+  it("responds after setting a permission authorization status", async () => {
+    const { messages, postToMain } = recordMessages();
+    const request = new Uint8Array([9, 10]);
+    const calls: {
+      productId: ProductId;
+      request: Uint8Array;
+      status: PermissionAuthorizationStatus;
+    }[] = [];
+    const runtime = makeRuntime({
+      setPermissionAuthorizationStatus: async (
+        productId,
+        receivedRequest,
+        status,
+      ) => {
+        calls.push({ productId, request: receivedRequest, status });
+      },
+    });
+
+    await handleSetPermissionAuthorizationStatus(
       runtime,
       postToMain,
       PRODUCT_ID,
       9,
-      new Uint8Array([1]),
+      request,
+      "Denied",
     );
-    await Promise.resolve();
-    expect(messages).toEqual([]);
-    fence.reject(new Error("refresh failed"));
-    await pending;
+
+    expect(calls).toEqual([
+      { productId: PRODUCT_ID, request, status: "Denied" },
+    ]);
     expect(messages).toEqual([
       {
-        kind: "refreshPermissionAuthorizationResponse",
+        kind: "setPermissionAuthorizationStatusResponse",
         requestId: 9,
-        ok: false,
-        error: "refresh failed",
+        ok: true,
       },
     ]);
   });
@@ -90,24 +164,28 @@ describe("worker permission authorization handlers", () => {
       request,
       "Authorized",
     );
-    await handleRefreshPermissionAuthorization(
-      null,
-      postToMain,
-      PRODUCT_ID,
-      4,
-      request,
-    );
 
-    expect(
-      messages.map((message) => ({
-        kind: message.kind,
-        ok: "ok" in message ? message.ok : undefined,
-      })),
-    ).toEqual([
-      { kind: "permissionAuthorizationStatusResponse", ok: false },
-      { kind: "permissionAuthorizationStatusesResponse", ok: false },
-      { kind: "setPermissionAuthorizationStatusResponse", ok: false },
-      { kind: "refreshPermissionAuthorizationResponse", ok: false },
+    expect(messages).toEqual([
+      {
+        kind: "permissionAuthorizationStatusResponse",
+        requestId: 1,
+        ok: false,
+        error: "permissionAuthorizationStatus received before runtime is ready",
+      },
+      {
+        kind: "permissionAuthorizationStatusesResponse",
+        requestId: 2,
+        ok: false,
+        error:
+          "permissionAuthorizationStatuses received before runtime is ready",
+      },
+      {
+        kind: "setPermissionAuthorizationStatusResponse",
+        requestId: 3,
+        ok: false,
+        error:
+          "setPermissionAuthorizationStatus received before runtime is ready",
+      },
     ]);
   });
 });

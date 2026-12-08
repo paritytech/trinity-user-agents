@@ -16,8 +16,8 @@ use truapi::frame::{MESSAGE_TYPE_REQUEST, Payload, ProtocolMessage, request_ids}
 use truapi::platform::ProductContext;
 use truapi::platform::mock::{MockPlatform, PermissionKind};
 use truapi::versioned::jam_peer_transport as wire;
-use truapi::{CallError, latest};
-use truapi::{FrameSink, PairingHostRuntime, ProductRuntime};
+use truapi::{CallError, ProductId, latest};
+use truapi::{FrameSink, HostRuntime, PairingHost, ProductRuntime};
 
 // Shared harness; this binary uses only part of it.
 #[allow(dead_code)]
@@ -105,9 +105,9 @@ struct Product {
 impl Product {
     fn open(platform: Arc<MockPlatform>) -> Self {
         let (host_config, _) = test_runtime_config();
-        let host = PairingHostRuntime::new(platform, host_config, test_spawner());
+        let host = HostRuntime::<PairingHost>::new(platform, host_config, test_spawner());
         let responses = Arc::new(Responses::default());
-        let product = ProductContext::new("jam.paseo".to_string()).unwrap();
+        let product = ProductContext::new(ProductId::for_test("jam.paseo"));
         Self {
             runtime: host.product_runtime(product, responses.clone()),
             responses,

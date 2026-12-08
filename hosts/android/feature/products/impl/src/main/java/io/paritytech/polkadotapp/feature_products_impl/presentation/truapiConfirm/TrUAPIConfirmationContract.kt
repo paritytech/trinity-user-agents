@@ -4,22 +4,20 @@ import androidx.annotation.StringRes
 import io.paritytech.polkadotapp.common.presentation.loading.LoadingState
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.coroutines.flow.StateFlow
+import uniffi.truapi.ProductId
 
 interface TrUAPIConfirmationContract {
     val state: StateFlow<LoadingState<TrUAPIConfirmationUiState>>
 
     fun onApproveClicked()
 
-    fun onApproveAutomaticallyClicked()
-
     fun onRejectClicked()
 }
 
 data class TrUAPIConfirmationUiState(
     @StringRes val titleRes: Int,
-    val productId: String,
+    val productId: ProductId,
     val details: ImmutableList<TrUAPIConfirmationDetail>,
-    val allowsAutomaticUploads: Boolean = false,
 )
 
 data class TrUAPIConfirmationDetail(
@@ -30,5 +28,4 @@ data class TrUAPIConfirmationDetail(
 sealed interface DetailValue {
     class Text(val text: String) : DetailValue
     class Resource(@StringRes val res: Int) : DetailValue
-    class FormattedResource(@StringRes val res: Int, val arguments: List<String>) : DetailValue
 }

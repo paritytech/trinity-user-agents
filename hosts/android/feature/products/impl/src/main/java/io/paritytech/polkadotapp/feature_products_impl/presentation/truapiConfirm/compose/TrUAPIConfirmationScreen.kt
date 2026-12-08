@@ -5,8 +5,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -27,6 +25,7 @@ import io.paritytech.polkadotapp.feature_products_impl.presentation.truapiConfir
 import io.paritytech.polkadotapp.feature_products_impl.presentation.truapiConfirm.TrUAPIConfirmationDetail
 import io.paritytech.polkadotapp.feature_products_impl.presentation.truapiConfirm.TrUAPIConfirmationUiState
 import kotlinx.collections.immutable.persistentListOf
+import uniffi.truapi.ProductId
 import io.paritytech.polkadotapp.common.R as RCommon
 
 @Composable
@@ -38,7 +37,6 @@ fun TrUAPIConfirmationScreen(contract: TrUAPIConfirmationContract) {
             state = data,
             onApprove = contract::onApproveClicked,
             onReject = contract::onRejectClicked,
-            onApproveAutomatically = contract::onApproveAutomaticallyClicked,
         )
     }
 }
@@ -48,11 +46,10 @@ private fun TrUAPIConfirmationScreenInternal(
     state: TrUAPIConfirmationUiState,
     onApprove: () -> Unit,
     onReject: () -> Unit,
-    onApproveAutomatically: () -> Unit,
 ) {
     NovaBottomSheetSurface {
         Column(
-            modifier = Modifier.verticalScroll(rememberScrollState()).padding(
+            modifier = Modifier.padding(
                 top = PolkadotTheme.spacings.large,
                 bottom = PolkadotTheme.spacings.mediumIncreased,
                 start = PolkadotTheme.spacings.mediumIncreased,
@@ -69,7 +66,7 @@ private fun TrUAPIConfirmationScreenInternal(
             VerticalSpacer { small }
 
             NovaText(
-                text = stringResource(RCommon.string.truapi_confirm_requested_by, state.productId),
+                text = stringResource(RCommon.string.truapi_confirm_requested_by, state.productId.value),
                 style = PolkadotTheme.typography.body.medium,
                 color = PolkadotTheme.colors.fg.secondary,
             )
@@ -89,23 +86,10 @@ private fun TrUAPIConfirmationScreenInternal(
 
             PolkadotTextButton(
                 modifier = Modifier.fillMaxWidth(),
-                text = stringResource(
-                    if (state.allowsAutomaticUploads) RCommon.string.truapi_confirm_upload_once
-                    else RCommon.string.truapi_confirm_approve,
-                ),
+                text = stringResource(RCommon.string.truapi_confirm_approve),
                 style = PolkadotButtonStyle.secondary(),
                 onClick = onApprove,
             )
-
-            if (state.allowsAutomaticUploads) {
-                VerticalSpacer { small }
-                PolkadotTextButton(
-                    modifier = Modifier.fillMaxWidth(),
-                    text = stringResource(RCommon.string.truapi_confirm_allow_automatic_uploads),
-                    style = PolkadotButtonStyle.secondary(),
-                    onClick = onApproveAutomatically,
-                )
-            }
 
             VerticalSpacer { small }
 
@@ -134,7 +118,6 @@ private fun DetailRow(detail: TrUAPIConfirmationDetail) {
             text = when (val value = detail.value) {
                 is DetailValue.Text -> value.text
                 is DetailValue.Resource -> stringResource(value.res)
-                is DetailValue.FormattedResource -> stringResource(value.res, *value.arguments.toTypedArray())
             },
             style = PolkadotTheme.typography.body.medium,
             color = PolkadotTheme.colors.fg.primary,
@@ -149,7 +132,7 @@ private fun TrUAPIConfirmationScreenPreview() {
         TrUAPIConfirmationScreenInternal(
             state = TrUAPIConfirmationUiState(
                 titleRes = RCommon.string.truapi_confirm_title_create_proof,
-                productId = "browse.dot",
+                productId = ProductId.parse("browse.dot").getOrThrow(),
                 details = persistentListOf(
                     TrUAPIConfirmationDetail(
                         RCommon.string.truapi_confirm_label_ring,
@@ -159,7 +142,6 @@ private fun TrUAPIConfirmationScreenPreview() {
             ),
             onApprove = {},
             onReject = {},
-            onApproveAutomatically = {},
         )
     }
 }

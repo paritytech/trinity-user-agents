@@ -2,21 +2,19 @@
 
 use super::SigningHost;
 use crate::{
-	host_logic::{
-		attestation, dotns_gateway, features, product_account::derive_lite_person_ring_vrf_entropy,
-	},
-	runtime::{connected_session_ui_info, identity},
+	host_logic::{attestation, dotns_gateway},
+	runtime::{AccountHolder, authority::AuthoritySession, connected_session_ui_info, device_enc_public_key, identity},
 };
 use serde::Serialize;
-use truapi::latest::{ChainIdentifier, GenericError};
+use truapi::latest::GenericError;
 
-/// Verified metadata for the active network's UID account.
+/// Verified metadata for the active identity account.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalIdentity {
 	/// Canonical lowercase 0x-prefixed 32-byte account identifier.
 	pub identity_account_id: String,
-	/// Lite username confirmed by direct on-chain account lookup.
+	/// Lite username confirmed by direct account lookup.
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub lite_username: Option<String>,
 }
@@ -25,9 +23,9 @@ pub struct LocalIdentity {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalIdentityContext {
-	/// Generation token; not an account identifier or secret.
+	/// Opaque fence that changes when the local identity activation changes.
 	pub activation_id: String,
-	/// Canonical account identifier that every result must belong to.
+	/// Canonical lowercase hexadecimal account selected by this activation.
 	pub identity_account_id: String,
 }
 
@@ -36,58 +34,44 @@ fn error(reason: impl ToString) -> GenericError {
 }
 
 impl SigningHost {
-	/// Capture the current UID account and local activation generation atomically.
+	/// Capture the selected local identity and its activation fence for a backend handshake.
 	pub fn local_identity_context(&self) -> Result<LocalIdentityContext, GenericError> {
-		let state = self.local_grants.lock().expect("local AutoSigning grant mutex poisoned");
-		let account = self
-			.session_state
-			.current()
-			.and_then(|session| session.identity_account_id)
-			.ok_or_else(|| error("no active local identity"))?;
+		let session = self.wallet.current_session().ok_or_else(|| error("no active local identity"))?;
+		let account = session.identity_account_id.ok_or_else(|| error("no active local identity"))?;
 		Ok(LocalIdentityContext {
-			activation_id: state.activation_generation.to_string(),
+			activation_id: hex::encode(&session.validation_id),
 			identity_account_id: format!("0x{}", hex::encode(account)),
 		})
 	}
 
-	/// Reject identity work from a disconnected or replaced activation.
+	pub(super) fn identity_activation(&self, activation_id: &str) -> Result<AuthoritySession, GenericError> {
+		let expected = hex::decode(activation_id).map_err(|_| error("invalid identity activation"))?;
+		self.wallet.current_session().filter(|session| session.validation_id == expected)
+			.ok_or_else(|| error("local identity activation changed"))
+	}
+
+	/// Reject work whose captured activation no longer owns the local identity.
 	pub fn check_identity_activation(&self, activation_id: &str) -> Result<(), GenericError> {
-		let state = self.local_grants.lock().expect("local AutoSigning grant mutex poisoned");
-		if activation_id.parse::<u64>().ok() != Some(state.activation_generation) ||
-			self.session_state.current().is_none()
-		{
-			return Err(error("local identity activation changed"));
-		}
-		Ok(())
+		self.identity_activation(activation_id).map(drop)
 	}
 
-	async fn identity_asset_hub(&self) -> Result<[u8; 32], GenericError> {
-		let chains = features::supported_chains(self.platform.as_ref()).await?;
-		features::genesis_for(&chains, ChainIdentifier::AssetHub)
-			.ok_or_else(|| error("Asset Hub is not configured"))
-	}
-
-	/// Sign the backend token challenge without releasing UID secret material.
+	/// Sign the backend challenge with the identity already selected at activation.
 	pub fn local_identity_auth_proof(
 		&self,
 		activation_id: &str,
 		challenge: &[u8],
 	) -> Result<Vec<u8>, GenericError> {
-		let state = self.local_grants.lock().expect("local AutoSigning grant mutex poisoned");
-		if activation_id.parse::<u64>().ok() != Some(state.activation_generation) {
-			return Err(error("local identity activation changed"));
-		}
-		let entropy = self.root_entropy().map_err(error)?;
-		let (client_id, proof) =
-			attestation::sign_backend_challenge(&entropy, self.network_suffix(), challenge, b"{}")
-				.map_err(error)?;
+		let session = self.identity_activation(activation_id)?;
+		let (client_id, proof) = self.wallet.with_identity_key(&session, |_, keypair| {
+			attestation::sign_backend_challenge(keypair, challenge, b"{}")
+		}).map_err(error)?;
 		let mut bytes = Vec::with_capacity(96);
 		bytes.extend_from_slice(&client_id);
 		bytes.extend_from_slice(&proof);
 		Ok(bytes)
 	}
 
-	/// Build shared registration JSON with proofs timestamped at the configured Asset Hub.
+	/// Build a signed Lite registration without crossing the captured activation fence.
 	pub async fn local_lite_registration_body(
 		&self,
 		activation_id: &str,
@@ -99,79 +83,57 @@ impl SigningHost {
 		{
 			return Err(error("Lite username base must contain 6 to 29 lowercase ASCII letters"));
 		}
-		self.check_identity_activation(activation_id)?;
-		let genesis = self.identity_asset_hub().await?;
-		self.check_identity_activation(activation_id)?;
-		let account = self
-			.session_state
-			.current()
-			.and_then(|session| session.identity_account_id)
-			.ok_or_else(|| error("no active local identity"))?;
-		let signed_at = identity::registration_timestamp(&self.services.chain, genesis, account)
-			.await
-			.map_err(error)?;
-		// Loaded before the activation lock: the browser fetches `verifiable`
-		// on first use, and its operations below are then synchronous.
+		let session = self.identity_activation(activation_id)?;
+		session.identity_account_id.ok_or_else(|| error("no active local identity"))?;
+		let asset_hub = self.services.asset_hub_chain_genesis_hash();
+		let people = self.services.stack().chains().people;
+		let (signed_at, people_context, asset_hub_context) = futures::try_join!(
+			async { identity::registration_timestamp(&self.services.chain, asset_hub).await.map_err(error) },
+			self.registration_signing_context(people, "PeopleLite"),
+			self.registration_signing_context(asset_hub, "DotnsGateway"),
+		)?;
 		let vrf = crate::runtime::vrf::load().await.map_err(error)?;
-		let state = self.local_grants.lock().expect("local AutoSigning grant mutex poisoned");
-		if activation_id.parse::<u64>().ok() != Some(state.activation_generation) {
-			return Err(error("local identity activation changed"));
-		}
-		let entropy = self.root_entropy().map_err(error)?;
-		let vrf_entropy = derive_lite_person_ring_vrf_entropy(&entropy, self.network_suffix());
-		let registration = attestation::build_lite_registration_with(
-			&entropy,
-			self.network_suffix(),
-			verifier,
-			username_base,
-			None,
-			signed_at,
-			vrf.member(&vrf_entropy).map_err(error)?,
-			|message| {
-				let signature = vrf.sign(&vrf_entropy, message).map_err(|err| err.to_string())?;
-				<[u8; 64]>::try_from(signature.as_slice())
-					.map_err(|_| format!("ring-VRF signature is {} bytes", signature.len()))
-			},
-		)
-		.map_err(error)?;
+		let registration = self.wallet.with_identity_key(&session, |entropy, keypair| {
+			let vrf_entropy = entropy.derive_lite_person_ring_vrf_entropy(self.services.stack().tld());
+			attestation::build_lite_registration_with(
+				entropy, keypair, verifier, username_base, None, signed_at,
+				attestation::SigningContexts { people: people_context, asset_hub: asset_hub_context },
+				vrf.member(&vrf_entropy).map_err(error)?,
+				|message| {
+					let signature = vrf.sign(&vrf_entropy, message).map_err(|err| err.to_string())?;
+					<[u8; 64]>::try_from(signature.as_slice())
+						.map_err(|_| format!("ring-VRF signature is {} bytes", signature.len()))
+				},
+			).map_err(error)
+		}).map_err(error)??;
 		Ok(registration.request_body(username_base, None, signed_at).to_string())
 	}
 
-	/// Install chain-verified Lite metadata only if the local activation remains current.
-	pub async fn refresh_local_identity(
-		&self,
-		activation_id: &str,
-	) -> Result<LocalIdentity, GenericError> {
-		self.check_identity_activation(activation_id)?;
-		let genesis = self.identity_asset_hub().await?;
-		self.check_identity_activation(activation_id)?;
-		let account = self
-			.session_state
-			.current()
-			.and_then(|session| session.identity_account_id)
-			.ok_or_else(|| error("no active local identity"))?;
-		let resolved = identity::lookup_local_identity(&self.services.chain, genesis, account)
-			.await
-			.map_err(error)?;
-		let state = self.local_grants.lock().expect("local AutoSigning grant mutex poisoned");
-		if activation_id.parse::<u64>().ok() != Some(state.activation_generation) {
-			return Err(error("local identity activation changed"));
-		}
-		let mut session =
-			self.session_state.current().ok_or_else(|| error("no active local identity"))?;
-		if session.identity_account_id != Some(account) {
-			return Err(error("local identity account changed"));
-		}
-		session.lite_username = resolved.lite_username;
-		session.full_username = resolved.full_username;
-		let result = LocalIdentity {
+	async fn registration_signing_context(&self, genesis: [u8; 32], pallet: &str)
+		-> Result<Option<[u8; 32]>, GenericError>
+	{
+		let client = self.services.chain.rpc_client("Lite identity signing context", &genesis)
+			.await.map_err(error)?;
+		let rpc = crate::runtime::statement_allowance::rpc::RpcClient::new(subxt_rpcs::RpcClient::new(client));
+		let metadata = crate::runtime::statement_allowance::fetch_metadata(&rpc).await.map_err(error)?;
+		Ok(attestation::signing_context_from_constant(metadata.constant(pallet, attestation::SIGNING_CONTEXT_CONSTANT)))
+	}
+
+	/// Publish verified username metadata only while the captured activation remains current.
+	pub async fn refresh_local_identity(&self, activation_id: &str) -> Result<LocalIdentity, GenericError> {
+		let session = self.identity_activation(activation_id)?;
+		let account = session.identity_account_id.ok_or_else(|| error("no active local identity"))?;
+		let resolved = identity::lookup_local_identity(
+			&self.services.chain, self.services.asset_hub_chain_genesis_hash(), account,
+		).await.map_err(error)?;
+		let device_public = self.wallet.device_encryption_secret().await.map_err(error)?.map(device_enc_public_key);
+		let (lite_username, full_username) = resolved.map(|identity| identity.into_usernames()).unwrap_or_default();
+		let info = self.wallet.set_usernames(&session, lite_username, full_username).map_err(error)?;
+		self.wallet.require_current_session(&session).map_err(error)?;
+		self.auth_state.connected(&connected_session_ui_info(&info, device_public));
+		Ok(LocalIdentity {
 			identity_account_id: format!("0x{}", hex::encode(account)),
-			lite_username: session.lite_username.clone(),
-		};
-		let ui_info = connected_session_ui_info(&session);
-		self.session_state.set_session(session);
-		drop(state);
-		self.auth_state.connected(&ui_info);
-		Ok(result)
+			lite_username: info.lite_username,
+		})
 	}
 }

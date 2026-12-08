@@ -6,9 +6,12 @@ use super::{
 	HostCoinageChain,
 	crypto::HostPersonProof,
 	rpc,
-	transaction::{Snapshot, constant, decode_exact, denomination_value, storage_key},
+	transaction::{
+		DenominatedDestinations, Snapshot, constant, decode_exact, denomination_value,
+		storage_key,
+	},
 };
-use crate::platform::async_trait;
+use async_trait::async_trait;
 use parity_scale_codec::Encode;
 use scale_decode::DecodeAsType;
 use std::{
@@ -25,7 +28,7 @@ use truapi_coinage::{
 const PEOPLE: &[u8; 32] = b"pop:polkadot.network/people     ";
 const PEOPLE_LITE: &[u8; 32] = b"pop:polkadot.network/people-lite";
 
-type SplitDestinations = (Vec<truapi_coinage::pallet::SplitDestination>, Vec<[u8; 32]>, u128);
+type SplitDestinations = (DenominatedDestinations, Vec<[u8; 32]>, u128);
 
 impl HostCoinageChain {
 	async fn person_proof(
@@ -235,7 +238,7 @@ impl HostCoinageChain {
 		let factory = &self.inner.coins;
 		let context = snapshot.denomination_context()?;
 		let mut unique = HashSet::new();
-		let mut grouped = BTreeMap::<i16, Vec<[u8; 32]>>::new();
+		let mut grouped = BTreeMap::<i8, Vec<[u8; 32]>>::new();
 		let mut owners = Vec::with_capacity(coins.len());
 		let mut total = 0u128;
 		for coin in coins {
@@ -248,19 +251,10 @@ impl HostCoinageChain {
 				.checked_add(denomination_value(&context, coin.exponent)?)
 				.ok_or("Coinage output amount overflow")?;
 			owners.push(owner);
-			grouped.entry(coin.exponent).or_default().push(owner);
+			let exponent = i8::try_from(coin.exponent).map_err(|_| "Coinage exponent out of range")?;
+			grouped.entry(exponent).or_default().push(owner);
 		}
-		Ok((
-			grouped
-				.into_iter()
-				.map(|(exponent, accounts)| truapi_coinage::pallet::SplitDestination {
-					exponent,
-					accounts,
-				})
-				.collect(),
-			owners,
-			total,
-		))
+		Ok((grouped.into_iter().collect(), owners, total))
 	}
 
 	async fn verify_outputs(
@@ -326,17 +320,13 @@ impl RegularTransferSubmitter for HostCoinageChain {
 		{
 			return Err("Coinage split input or outputs changed".into());
 		}
-		let [pallet, index] = snapshot
-			.metadata
-			.call_indices("Coinage", "split")
-			.map_err(|_| "Coinage split call unavailable")?;
-		let call = truapi_coinage::pallet::split_call(pallet, index, &destinations)
-			.map_err(|_| "invalid Coinage split call")?;
-		let nonce = self.nonce(&rpc, &source, &snapshot).await?;
+		let nonce = self.nonce(&rpc, &source).await?;
 		self.ensure_session()?;
-		let extrinsic = snapshot.signed(&keypair, &call, nonce)?;
+		let extrinsic = snapshot
+			.signed(&self.inner.extrinsics, &keypair, "split", (destinations,), nonce)
+			.await?;
 		self.checkpoint(&submission.wal_entry_id, &snapshot).await?;
-		let finalized = self.broadcast(&rpc, &extrinsic, &snapshot).await?;
+		let finalized = self.broadcast(&rpc, &extrinsic).await?;
 		let finalized_snapshot = self.snapshot(&rpc, finalized).await?;
 		if Self::coins_at(&rpc, &[source], &finalized_snapshot).await?[0].is_some() {
 			return Err("finalized Coinage split left its source unconsumed".into());
@@ -372,7 +362,7 @@ impl RegularTransferSubmitter for HostCoinageChain {
 		let person = self.person_proof(&rpc, &snapshot).await?;
 		self.ensure_session()?;
 		let provider = BandersnatchRingProofProvider::new(
-			&self.inner.entropy,
+			self.inner.entropy.secret_bytes(),
 			self.inner.crypto.clone(),
 			person,
 		);
@@ -404,43 +394,21 @@ impl RegularTransferSubmitter for HostCoinageChain {
 		{
 			return Err("Coinage unload alias is consumed or locked".into());
 		}
-		let [pallet, index] = snapshot
-			.metadata
-			.call_indices("Coinage", "unload_recycler_into_coins")
-			.map_err(|_| "Coinage unload call unavailable")?;
-		let call = truapi_coinage::pallet::unload_recycler_into_coins_call(
-			pallet,
-			index,
-			snapshot.storage.instance_id,
-			&aliases,
-			exponent,
-			fresh.draft.recycler.index,
-			fresh.recycler_revision,
-			&destinations,
-			0,
-		)
-		.map_err(|_| "invalid Coinage unload call")?;
-		let extensions = snapshot.extensions(0)?;
-		let implication = snapshot.implication(&call, &extensions)?;
+		let request = UnloadProofRequest {
+			recycler: fresh.draft.recycler,
+			voucher_derivation_indices: indices,
+			recycler_ring: fresh.origin.recycler_ring,
+			person_origin: fresh.origin.person_origin,
+			people_ring: fresh.origin.people_ring,
+			token: fresh.origin.token,
+			inherited_implication: Vec::new(),
+		};
 		self.ensure_session()?;
-		let proof = provider
-			.unload_proof(&UnloadProofRequest {
-				recycler: fresh.draft.recycler,
-				voucher_derivation_indices: indices,
-				recycler_ring: fresh.origin.recycler_ring,
-				person_origin: fresh.origin.person_origin,
-				people_ring: fresh.origin.people_ring,
-				token: fresh.origin.token,
-				inherited_implication: implication,
-			})
-			.map_err(|_| "Coinage unload proof failed")?;
-		if proof.aliases != aliases {
-			return Err("Coinage proof aliases changed".into());
-		}
-		self.ensure_session()?;
-		let extrinsic = snapshot.unsigned(&call, extensions, &proof)?;
+		let extrinsic = snapshot
+			.unload(&self.inner.extrinsics, &aliases, destinations, &provider, request)
+			.await?;
 		self.checkpoint(&fresh.draft.wal_entry_id, &snapshot).await?;
-		let finalized = self.broadcast(&rpc, &extrinsic, &snapshot).await?;
+		let finalized = self.broadcast(&rpc, &extrinsic).await?;
 		let finalized_snapshot = self.snapshot(&rpc, finalized).await?;
 		let values = rpc::query(&rpc, &alias_keys(&finalized_snapshot)?, finalized).await?;
 		for value in values {

@@ -10,14 +10,13 @@ enum WebRTCPeerConnectionFactoryProvider {
         RTCSetMinDebugLogLevel(.none)
     }()
 
-    static func make(audioDevice: RTCAudioDevice? = nil) -> RTCPeerConnectionFactory {
+    static func make() -> RTCPeerConnectionFactory {
         _ = sslInitialization
         let encoderFactory = RTCDefaultVideoEncoderFactory()
         let decoderFactory = RTCDefaultVideoDecoderFactory()
         return RTCPeerConnectionFactory(
             encoderFactory: encoderFactory,
-            decoderFactory: decoderFactory,
-            audioDevice: audioDevice
+            decoderFactory: decoderFactory
         )
     }
 }

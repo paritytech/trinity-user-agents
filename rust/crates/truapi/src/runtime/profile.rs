@@ -7,6 +7,7 @@
 //! belong to one wallet on one Chat network, like the roster they travel over.
 
 pub(crate) mod avatars;
+mod api;
 
 use crate::platform::{CoreStorage, CoreStorageKey};
 use parity_scale_codec::{Decode, DecodeAll, Encode};
@@ -29,12 +30,12 @@ impl ProfileOwner {
 		}
 	}
 
-	fn received_key(&self, product_id: &str) -> CoreStorageKey {
-		CoreStorageKey::ProfileReferencesReceived {
+	fn received_key(&self, product_id: &str) -> Result<CoreStorageKey, String> {
+		Ok(CoreStorageKey::ProfileReferencesReceived {
 			root_public_key: self.root_public_key,
 			genesis_hash: self.genesis_hash,
-			product_id: product_id.to_string(),
-		}
+			product_id: product_id.parse::<crate::platform::ProductId>().map_err(|error| error.to_string())?,
+		})
 	}
 
 	fn personal_received_key(&self) -> CoreStorageKey {
@@ -151,7 +152,10 @@ pub(crate) async fn read_disclosure_state(
 	else {
 		return Ok((0, None));
 	};
-	let bytes = raw.as_slice();
+	decode_disclosure_state(&raw)
+}
+
+pub(crate) fn decode_disclosure_state(bytes: &[u8]) -> Result<(u64, Option<Disclosure>), String> {
 	if let Some(current) = bytes.strip_prefix(&DISCLOSURE_MARKER) {
 		let state = <(u64, Option<Disclosure>)>::decode_all(&mut &current[..])
 			.map_err(|error| format!("stored profile disclosure is unreadable: {error}"))?;
@@ -239,7 +243,11 @@ async fn read_received_slot(
 	let Some(raw) = storage.read_core_storage(key).await.map_err(storage_error)? else {
 		return Ok(Vec::new());
 	};
-	match StoredReferences::decode_all(&mut raw.as_slice()) {
+	decode_received_slot(&raw)
+}
+
+fn decode_received_slot(bytes: &[u8]) -> Result<Vec<ReceivedReference>, String> {
+	match StoredReferences::decode_all(&mut &bytes[..]) {
 		Ok(StoredReferences::V1(entries)) if entries.len() <= MAX_RECEIVED_REFERENCES => {
 			Ok(entries)
 		},
@@ -259,12 +267,25 @@ async fn read_personal_received(
 	else {
 		return Ok(Vec::new());
 	};
-	let (version, entries) = <(u8, Vec<PersonalReference>)>::decode_all(&mut raw.as_slice())
+	decode_personal_received(&raw)
+}
+
+fn decode_personal_received(bytes: &[u8]) -> Result<Vec<PersonalReference>, String> {
+	let (version, entries) = <(u8, Vec<PersonalReference>)>::decode_all(&mut &bytes[..])
 		.map_err(|error| format!("stored personal profile references are unreadable: {error}"))?;
 	if version != 1 || entries.len() > MAX_RECEIVED_REFERENCES {
 		return Err("invalid personal profile references".into());
 	}
 	Ok(entries)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn validate_received_slot(bytes: &[u8], personal: bool) -> Result<(), String> {
+	if personal {
+		decode_personal_received(bytes).map(drop)
+	} else {
+		decode_received_slot(bytes).map(drop)
+	}
 }
 
 async fn read_received(
@@ -273,7 +294,7 @@ async fn read_received(
 	product_id: &str,
 ) -> Result<Vec<ReceivedReference>, String> {
 	use std::collections::{BTreeMap, btree_map::Entry};
-	let mut entries = read_received_slot(storage, owner.received_key(product_id))
+	let mut entries = read_received_slot(storage, owner.received_key(product_id)?)
 		.await?
 		.into_iter()
 		.map(|entry| (entry.peer_identity, entry))
@@ -301,7 +322,7 @@ pub(crate) async fn received_app_reference(
 	product_id: &str,
 	peer_identity: &[u8; 32],
 ) -> Result<Option<ReceivedReference>, String> {
-	Ok(read_received_slot(storage, owner.received_key(product_id))
+	Ok(read_received_slot(storage, owner.received_key(product_id)?)
 		.await?
 		.into_iter()
 		.find(|entry| &entry.peer_identity == peer_identity))
@@ -342,7 +363,7 @@ pub(crate) async fn record_received_reference(
 	timestamp: u64,
 	reference: Option<String>,
 ) -> Result<bool, String> {
-	let key = owner.received_key(product_id);
+	let key = owner.received_key(product_id)?;
 	let mut entries = read_received_slot(storage, key.clone()).await?;
 	let received = ReceivedReference { peer_identity, discloser_product_id, timestamp, reference };
 	match entries.iter().position(|entry| entry.peer_identity == peer_identity) {

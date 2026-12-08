@@ -2,12 +2,13 @@
 # `preimage.submit` under a `PreimageSubmit` grant against a real signing-host
 # CLI, driven through the `@parity/truapi` client.
 #
-# Grant the capability once, then attempt three uploads without an interactive
-# reviewer. `--auto-accept` must not grant bounded automatic-upload consent:
-# the transcript must contain the permission prompt and three denied reviews.
+# The product is granted `PreimageSubmit` once and uploads three preimages to
+# Bulletin. The approvals transcript must contain the permission prompt and
+# one size review for each upload.
 #
-# Build from the checkout and exercise the real signing host. No upload should
-# reach Bulletin because explicit upload consent is absent.
+# This builds `truapi-host` from the checkout, so it always tests the code in
+# front of it rather than whatever binary is installed. The uploads are real
+# Bulletin submissions.
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -32,12 +33,12 @@ echo "==> building truapi-host"
 cargo build -q -p truapi-host-cli
 host="target/debug/truapi-host"
 
-echo "==> checking explicit upload consent as $product"
+echo "==> uploading as $product"
 "$host" signing-host \
   --network "$network" \
   --base-path "$state" \
   --product-id "$product" \
   --auto-accept \
-  --script "$script" </dev/null
+  --script "$script"
 
 echo "==> preimage submit prompt e2e passed"

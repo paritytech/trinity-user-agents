@@ -15,21 +15,21 @@ enum TrUAPIWorkerError: Error, CustomStringConvertible {
 /// Assembles one product's worker: its archive, its Worker execution, and the
 /// headless engine its entry module runs in.
 struct TrUAPIWorkerBuilder: TrUAPIWorkerBuilding {
-    private let environment: @MainActor @Sendable () throws -> RustRuntimeEnvironment
-    private let products: any ProductResolving
+    private let environment: @Sendable () throws -> RustRuntimeEnvironment
+    private let contentLoader: any ProductContentLoading
     private let dotNsResolver: any DotNsResolverProtocol
     private let productFileProvider: any ChatProductFileProviding
     private let logger: LoggerProtocol
 
     init(
-        environment: @escaping @MainActor @Sendable () throws -> RustRuntimeEnvironment,
-        products: any ProductResolving,
+        environment: @escaping @Sendable () throws -> RustRuntimeEnvironment,
+        contentLoader: any ProductContentLoading,
         dotNsResolver: any DotNsResolverProtocol,
         productFileProvider: any ChatProductFileProviding,
         logger: LoggerProtocol = Logger.shared
     ) {
         self.environment = environment
-        self.products = products
+        self.contentLoader = contentLoader
         self.dotNsResolver = dotNsResolver
         self.productFileProvider = productFileProvider
         self.logger = logger
@@ -37,35 +37,36 @@ struct TrUAPIWorkerBuilder: TrUAPIWorkerBuilding {
 
     func makeRuntime(
         productId: ProductId,
-        context: ProductWorkerContext,
-        pocket: ProductPocketHostBridge
+        context: ProductWorkerContext
     ) async throws -> TrUAPIWorkerRuntime {
-        let resolved = try? await products.resolve(productId)
-        let source = try await workerSource(for: resolved, productId: productId)
+        let (source, files) = try await workerSource(for: productId)
 
         let engine = try ChatProductEngineFactory.makeContext(
             source: source,
-            productFileProvider: productFileProvider,
+            productFileProvider: files,
             logger: logger
         )
 
-        // Published workers get only their declared surfaces; a hand-installed
-        // debug worker (no published worker) retains its chat bridge.
-        let includesChat = resolved?.executables.worker?.serves(.chat) != false
-        let executionModel = try await MainActor.run {
-            try environment().makeWorkerExecution(
+        return try TrUAPIWorkerRuntime(
+            productUrl: engine.productUrl,
+            executionModel: environment().makeWorkerExecution(
                 productId: productId,
                 routers: context.routers,
-                chatMessaging: includesChat ? context.chat : nil,
-                pocket: pocket
-            )
-        }
-        return TrUAPIWorkerRuntime(
-            productUrl: engine.productUrl,
-            executionModel: executionModel,
+                chatMessaging: context.chat
+            ),
             engineFactory: engine.engineFactory,
             logger: logger
         )
+    }
+
+    /// The product's worker, resolved through dotNS, and the files it is
+    /// served from.
+    func workerSource(
+        for productId: ProductId
+    ) async throws -> (ProductWorkerSource, any ProductFileProviding) {
+        // Its 1 s and 2 s backoffs fit inside the manager's startup window.
+        let resolved = try await contentLoader.openWorker(productId, policy: .attempts(3))
+        return try await (workerSource(for: resolved, productId: productId), productFileProvider)
     }
 
     /// The product's published worker, or the script installed by hand through
@@ -74,16 +75,14 @@ struct TrUAPIWorkerBuilder: TrUAPIWorkerBuilding {
     /// to check: a holder must not take a reference on a modality the worker
     /// never declared.
     private func workerSource(
-        for resolved: ResolvedProduct?,
+        for resolved: ResolvedProduct,
         productId: ProductId
     ) async throws -> ProductWorkerSource {
-        let resolved = resolved ?? .legacy(id: productId)
-
         if let published = ProductWorkerSource.published(for: resolved) {
             // Fetched before the engine boots: the scheme handler reads the
             // archive off disk, and a page loaded before it is there fails as a
             // missing module rather than waiting.
-            _ = try await dotNsResolver.resolveToLocalURL(dotNsName: published.contentId)
+            _ = try await dotNsResolver.resolveToLocalURL(dotNsName: published.contentId.rawValue)
 
             return published
         }

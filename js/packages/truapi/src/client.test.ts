@@ -220,6 +220,19 @@ function unsupportedMessage(requestId: string, traitId: number, methodId: number
     return protocolError(requestId, new Uint8Array([0, 0, traitId, methodId]));
 }
 
+function unsupportedVersion(
+    requestId: string,
+    traitId: number,
+    methodId: number,
+    newestVersion: number,
+): Uint8Array {
+    // [0] version index, [1] variant index, the refused pair, the newest version.
+    return protocolError(
+        requestId,
+        new Uint8Array([0, 1, traitId, methodId, newestVersion]),
+    );
+}
+
 describe("generated client transport", () => {
     it("encodes unit-only enums as a single-byte SCALE discriminant", () => {
         // Unit-only enums expose a string union on the public API while
@@ -235,7 +248,7 @@ describe("generated client transport", () => {
 
         const request = {
             productAccountId: {
-                dotNsIdentifier: "foo",
+                dotNsIdentifier: T.asProductId("foo"),
                 derivationIndex: { tag: "Index", value: 0 },
             },
         };
@@ -253,6 +266,81 @@ describe("generated client transport", () => {
         expectedFrame.set(expectedPayload, str.enc("p:1").length + 3);
 
         expect(toHex(fixture.sent[0])).toBe(toHex(expectedFrame));
+    });
+
+    it("sends a push notification without a title as V1, which hosts before v0.2 serve", () => {
+        const fixture = providerFixture();
+        const client = createClient(createTransport(fixture.provider));
+        const untitled = { text: "hi", deeplink: undefined, scheduledAt: undefined };
+        const titled = { ...untitled, title: "Daily Dollar" };
+
+        void client.notifications.sendPushNotification(untitled);
+        void client.notifications.sendPushNotification(titled);
+
+        const payloads = fixture.sent.map((frame, index) =>
+            toHex(frame.slice(str.enc(`p:${index + 1}`).length + 3)),
+        );
+        expect(payloads).toEqual([
+            toHex(T.VersionedHostPushNotificationRequest.enc({ tag: "V1", value: untitled })),
+            toHex(T.VersionedHostPushNotificationRequest.enc({ tag: "V2", value: titled })),
+        ]);
+    });
+
+    it("reports a push notification domain error as V2 whichever version was sent", async () => {
+        const fixture = providerFixture();
+        const client = createClient(createTransport(fixture.provider));
+        const response = client.notifications.sendPushNotification({
+            text: "hi",
+            deeplink: undefined,
+            scheduledAt: undefined,
+        });
+        const reason = { tag: "ScheduleLimitReached", value: undefined } as const;
+        fixture.receive(
+            wireFrame(
+                "p:1",
+                W.NOTIFICATIONS_SEND_PUSH_NOTIFICATION,
+                MESSAGE_TYPE_RESPONSE,
+                S.Result(
+                    T.VersionedHostPushNotificationResponse,
+                    S.CallError(T.VersionedHostPushNotificationError),
+                ).enc({
+                    success: false,
+                    value: { tag: "Domain", value: { tag: "V1", value: reason } },
+                }),
+            ),
+        );
+
+        const result = await response;
+        expect(result._unsafeUnwrapErr()).toEqual({
+            tag: "Domain",
+            value: { tag: "V2", value: reason },
+        });
+    });
+
+    it("sends a plain string room footer as the frame of its tagged value", () => {
+        for (const footer of ["Empty", "TextInput"] as const) {
+            const fixture = providerFixture();
+            const client = createClient(createTransport(fixture.provider));
+
+            void client.chat.setRoomFooter({ roomId: "room", footer });
+            void client.chat.setRoomFooter({ roomId: "room", footer: { tag: footer } });
+
+            const [plain, tagged] = fixture.sent.map((frame) =>
+                toHex(frame.slice(str.enc("p:1").length)),
+            );
+            expect(plain).toBe(tagged);
+        }
+    });
+
+    it("refuses a room footer string that names no unit variant", () => {
+        const client = createClient(createTransport(providerFixture().provider));
+
+        expect(() =>
+            client.chat.setRoomFooter({
+                roomId: "room",
+                footer: "Card" as "Empty",
+            }),
+        ).toThrow("Unknown enum variant: Card");
     });
 
     it("keeps V2 methods callable with V1 domain errors", async () => {
@@ -280,22 +368,6 @@ describe("generated client transport", () => {
             ),
         );
         expect((await denied)._unsafeUnwrapErr()).toEqual({ tag: "Domain", value: reason });
-
-        void client.system.handshake();
-
-        const expectedPayload = T.VersionedHostHandshakeRequest.enc({
-            tag: "V1",
-            value: { codecVersion: TRUAPI_CODEC_VERSION },
-        });
-        // Second request on this client, so the handshake carries id `p:2`.
-        const expectedFrame = new Uint8Array(str.enc("p:2").length + 3 + expectedPayload.length);
-        expectedFrame.set(str.enc("p:2"), 0);
-        expectedFrame[str.enc("p:2").length] = 1; // system trait
-        expectedFrame[str.enc("p:2").length + 1] = 0; // handshake
-        expectedFrame[str.enc("p:2").length + 2] = MESSAGE_TYPE_REQUEST;
-        expectedFrame.set(expectedPayload, str.enc("p:2").length + 3);
-
-        expect(toHex(fixture.sent[fixture.sent.length - 1])).toBe(toHex(expectedFrame));
     });
 
     it("uses the transport codec version for generated handshake calls", () => {
@@ -355,14 +427,14 @@ describe("generated client transport", () => {
                 success: true,
                 value: {
                     tag: "V1",
-                    value: { productId: "truapi-playground.paseo" },
+                    value: { productId: T.asProductId("truapi-playground.paseo") },
                 },
             }),
         );
         fixture.receive(frame);
 
         expect((await response)._unsafeUnwrap()).toEqual({
-            productId: "truapi-playground.paseo",
+            productId: T.asProductId("truapi-playground.paseo"),
         });
     });
 
@@ -373,7 +445,7 @@ describe("generated client transport", () => {
 
         const response = client.account.getAccount({
             productAccountId: {
-                dotNsIdentifier: "foo",
+                dotNsIdentifier: T.asProductId("foo"),
                 derivationIndex: { tag: "Index", value: 0 },
             },
         });
@@ -417,6 +489,43 @@ describe("generated client transport", () => {
 
         expect((await followup)._unsafeUnwrap()).toBe("still connected");
         expect(fixture.sent).toHaveLength(2);
+    });
+
+    it("settles only the request a refused version names, as unsupported", async () => {
+        const fixture = providerFixture();
+        const transport = createTransport(fixture.provider);
+        const request = () =>
+            transport.request<string, CallErrorValue<never>>({
+                ids: { trait: 200, method: 194, kind: "request" },
+                payload: new Uint8Array([1]),
+                decodeResponse: () => ({ success: true, value: "supported" }),
+            });
+
+        const refused = request();
+        const answered = request();
+        const warnings: unknown[][] = [];
+        const originalWarn = console.warn;
+        console.warn = (...args: unknown[]) => {
+            warnings.push(args);
+        };
+        try {
+            fixture.receive(unsupportedVersion("p:1", 200, 194, 1));
+            // A refusal naming another method belongs to another call.
+            fixture.receive(unsupportedVersion("p:2", 200, 196, 1));
+            fixture.receive(wireFrame("p:2", { trait: 200, method: 194 }, MESSAGE_TYPE_RESPONSE));
+        } finally {
+            console.warn = originalWarn;
+        }
+
+        expect((await refused)._unsafeUnwrapErr()).toEqual({ tag: "Unsupported" });
+        expect((await answered)._unsafeUnwrap()).toBe("supported");
+        // Nothing is sent again after a refusal.
+        expect(fixture.sent).toHaveLength(2);
+        // The newest version is how a developer tells an older app from a
+        // corrupt request. The refusal that matched no call stays quiet.
+        expect(warnings.map((args) => String(args[0]))).toEqual([
+            "[truapi] the host refused request p:1 for (200, 194): it accepts versions up to V1",
+        ]);
     });
 
     it("does not settle a request from an unmatched or mismatched protocol error", async () => {
@@ -482,6 +591,32 @@ describe("generated client transport", () => {
         expect(fixture.sent).toHaveLength(1);
     });
 
+    it("ends a subscription whose start version the host refuses", () => {
+        const fixture = providerFixture();
+        const transport = createTransport(fixture.provider);
+        const errors: Error[] = [];
+        const subscription = transport.subscribeRaw({
+            ids: { trait: 7, method: 194, kind: "subscription" },
+            payload: new Uint8Array([1]),
+            onReceive: () => {},
+            onClose: (error) => errors.push(error),
+        });
+        const originalWarn = console.warn;
+        console.warn = () => {};
+        try {
+            // A refusal naming another method belongs to another subscription.
+            fixture.receive(unsupportedVersion(subscription.subscriptionId, 7, 195, 1));
+            fixture.receive(unsupportedVersion(subscription.subscriptionId, 7, 194, 1));
+        } finally {
+            console.warn = originalWarn;
+        }
+        subscription.unsubscribe();
+
+        expect(errors).toEqual([new UnsupportedMessageError(7, 194)]);
+        // The host never started it, so there is nothing to stop.
+        expect(fixture.sent).toHaveLength(1);
+    });
+
     it("terminates a generated subscription when its API is unsupported", () => {
         const fixture = providerFixture();
         const client = createClient(createTransport(fixture.provider));
@@ -521,11 +656,15 @@ describe("generated client transport", () => {
         // unknown protocol error".
         const malformedPayloads = [
             [new Uint8Array([]), "empty"],
-            [new Uint8Array([0, 0]), "expected 4 bytes, received 2"],
+            [new Uint8Array([0, 0]), "truncated"],
             // trait present, method truncated
-            [new Uint8Array([0, 0, 194]), "expected 4 bytes, received 3"],
+            [new Uint8Array([0, 0, 194]), "truncated"],
             // one trailing byte past a full pair
-            [new Uint8Array([0, 0, 194, 193, 0]), "expected 4 bytes, received 5"],
+            [new Uint8Array([0, 0, 194, 193, 0]), "trailing bytes"],
+            // `UnsupportedVersion` without its newest version
+            [new Uint8Array([0, 1, 194, 193]), "truncated"],
+            // one trailing byte past a full `UnsupportedVersion`
+            [new Uint8Array([0, 1, 194, 193, 2, 0]), "trailing bytes"],
         ] as const;
 
         for (const [payload, message] of malformedPayloads) {
@@ -550,28 +689,34 @@ describe("generated client transport", () => {
         // report anything new without killing the connection, freezing the
         // channel at whatever shape shipped first. An unknown variant settles
         // the correlated call and leaves the transport usable.
-        const fixture = providerFixture();
-        const transport = createTransport(fixture.provider);
+        for (const payload of [
+            // An unknown version (byte 7), followed by bytes this build can't read.
+            new Uint8Array([7, 0xaa, 0xbb]),
+            // A known version (V1) with an unknown error (byte 9).
+            new Uint8Array([0, 9, 0xaa]),
+        ]) {
+            const fixture = providerFixture();
+            const transport = createTransport(fixture.provider);
 
-        const first = transport.request<undefined, CallErrorValue<never>>({
-            ids: { trait: 200, method: 194, kind: "request" },
-            payload: new Uint8Array(),
-            decodeResponse: () => ({ success: true, value: undefined }),
-        });
-        // Variant 7 with a payload whose length this build cannot know.
-        fixture.receive(protocolError("p:1", new Uint8Array([7, 0xaa, 0xbb])));
+            const first = transport.request<undefined, CallErrorValue<never>>({
+                ids: { trait: 200, method: 194, kind: "request" },
+                payload: new Uint8Array(),
+                decodeResponse: () => ({ success: true, value: undefined }),
+            });
+            fixture.receive(protocolError("p:1", payload));
 
-        expect((await first)._unsafeUnwrapErr()).toEqual({ tag: "Unsupported" });
+            expect((await first)._unsafeUnwrapErr()).toEqual({ tag: "Unsupported" });
 
-        // The transport is still alive: a second call goes out and completes.
-        const second = transport.request<undefined, CallErrorValue<never>>({
-            ids: W.LOCAL_STORAGE_READ,
-            payload: new Uint8Array(),
-            decodeResponse: () => ({ success: true, value: undefined }),
-        });
-        expect(fixture.sent).toHaveLength(2);
-        fixture.receive(wireFrame("p:2", W.LOCAL_STORAGE_READ, MESSAGE_TYPE_RESPONSE));
-        expect((await second)._unsafeUnwrap()).toBeUndefined();
+            // The transport is still alive: a second call goes out and completes.
+            const second = transport.request<undefined, CallErrorValue<never>>({
+                ids: W.LOCAL_STORAGE_READ,
+                payload: new Uint8Array(),
+                decodeResponse: () => ({ success: true, value: undefined }),
+            });
+            expect(fixture.sent).toHaveLength(2);
+            fixture.receive(wireFrame("p:2", W.LOCAL_STORAGE_READ, MESSAGE_TYPE_RESPONSE));
+            expect((await second)._unsafeUnwrap()).toBeUndefined();
+        }
     });
 
     it("rejects an unknown host-initiated message without starting an error loop", () => {
@@ -683,6 +828,14 @@ describe("generated client transport", () => {
         const warn = spyOn(console, "warn").mockImplementation(() => {});
         try {
             const fixture = providerFixture();
+            const postMessage = fixture.provider.postMessage;
+            const cancel = toHex(wireFrame("p:1", W.LOCAL_STORAGE_READ, MESSAGE_TYPE_CANCEL));
+            fixture.provider.postMessage = (message) => {
+                postMessage(message);
+                if (toHex(message) === cancel) {
+                    fixture.receive(wireFrame("p:1", W.LOCAL_STORAGE_READ, MESSAGE_TYPE_RESPONSE));
+                }
+            };
             const transport = createTransport(fixture.provider, { requestTimeoutMs: 25 });
             const outcome = Promise.resolve(
                 transport.request<undefined, CallErrorValue<never>>({
@@ -694,7 +847,6 @@ describe("generated client transport", () => {
             jest.advanceTimersByTime(26);
             await expect(outcome).rejects.toBeInstanceOf(RequestTimeoutError);
 
-            fixture.receive(wireFrame("p:1", W.LOCAL_STORAGE_READ, MESSAGE_TYPE_RESPONSE));
             expect(warn).not.toHaveBeenCalled();
 
             // Another transport on the same connection owns this id.
@@ -824,7 +976,7 @@ describe("generated client transport", () => {
         const pending = client.account.getAccount(
             {
                 productAccountId: {
-                    dotNsIdentifier: "foo",
+                    dotNsIdentifier: T.asProductId("foo"),
                     derivationIndex: { tag: "Index", value: 0 },
                 },
             },
@@ -954,7 +1106,7 @@ describe("generated client transport", () => {
         // problem, not grounds for tearing down every pending call.
         void client.account.getAccount({
             productAccountId: {
-                dotNsIdentifier: "foo",
+                dotNsIdentifier: T.asProductId("foo"),
                 derivationIndex: { tag: "Index", value: 0 },
             },
         });
@@ -1005,7 +1157,7 @@ describe("generated client transport", () => {
 
         const response = client.account.getAccount({
             productAccountId: {
-                dotNsIdentifier: "foo",
+                dotNsIdentifier: T.asProductId("foo"),
                 derivationIndex: { tag: "Index", value: 0 },
             },
         });
@@ -1638,7 +1790,62 @@ describe("connection preparation", () => {
         transport.dispose();
     });
 
-    it("does not send work interrupted while opening and allows a later operation", async () => {
+    it("sends work interrupted before readiness once readiness arrives", async () => {
+        const fixture = providerFixture();
+        const ready = readiness();
+        const transport = createTransport(fixture.provider, { prepare: () => ready.promise });
+        const response = transport.request(request);
+        const errors: unknown[] = [];
+        createClient(transport)
+            .theme.subscribe()
+            .subscribe({ error: (error) => errors.push(error.cause) });
+        fixture.reset(new Error("opening connection interrupted"));
+        ready.resolve();
+        await ready.promise;
+        fixture.receive(wireFrame("p:1", requestIds, MESSAGE_TYPE_RESPONSE));
+        expect({
+            outcome: (await response)._unsafeUnwrap(),
+            errors,
+            sent: fixture.sent.map(toHex),
+        }).toEqual({
+            outcome: undefined,
+            errors: [],
+            sent: [
+                wireFrame("p:1", requestIds, MESSAGE_TYPE_REQUEST),
+                wireFrame("p:2", W.THEME_SUBSCRIBE, MESSAGE_TYPE_START, new Uint8Array([0])),
+            ].map(toHex),
+        });
+        transport.dispose();
+    });
+
+    it("rejects a sent request on a reset and keeps an unsent subscription for readiness", async () => {
+        const fixture = providerFixture();
+        const ready = readiness();
+        const transport = createTransport(fixture.provider, {
+            prepare: (ids) => (ids.kind === "request" ? Promise.resolve() : ready.promise),
+        });
+        const response = Promise.resolve(transport.request(request)).catch((error) => error);
+        const errors: unknown[] = [];
+        createClient(transport)
+            .theme.subscribe()
+            .subscribe({ error: (error) => errors.push(error.cause) });
+        await Promise.resolve();
+        const reset = new Error("connection interrupted");
+        fixture.reset(reset);
+        ready.resolve();
+        await ready.promise;
+        expect({ outcome: await response, errors, sent: fixture.sent.map(toHex) }).toEqual({
+            outcome: reset,
+            errors: [],
+            sent: [
+                wireFrame("p:1", requestIds, MESSAGE_TYPE_REQUEST),
+                wireFrame("p:2", W.THEME_SUBSCRIBE, MESSAGE_TYPE_START, new Uint8Array([0])),
+            ].map(toHex),
+        });
+        transport.dispose();
+    });
+
+    it("ends work waiting for readiness when the provider closes", async () => {
         const fixture = providerFixture();
         const ready = readiness();
         const transport = createTransport(fixture.provider, { prepare: () => ready.promise });
@@ -1647,23 +1854,12 @@ describe("connection preparation", () => {
         createClient(transport)
             .theme.subscribe()
             .subscribe({ error: (error) => errors.push(error.cause) });
-        const interrupted = new Error("opening connection interrupted");
-        fixture.reset(interrupted);
-        ready.resolve();
-        await ready.promise;
-        const fresh = transport.request(request);
-        await Promise.resolve();
-        fixture.receive(wireFrame("p:3", requestIds, MESSAGE_TYPE_RESPONSE));
-        expect({
-            outcome: await response,
-            errors,
-            sent: fixture.sent.map(toHex),
-            fresh: (await fresh)._unsafeUnwrap(),
-        }).toEqual({
-            outcome: interrupted,
-            errors: [interrupted],
-            sent: [toHex(wireFrame("p:3", requestIds, MESSAGE_TYPE_REQUEST))],
-            fresh: undefined,
+        const closed = new Error("provider closed");
+        fixture.close(closed);
+        expect({ outcome: await response, errors, sent: fixture.sent }).toEqual({
+            outcome: closed,
+            errors: [closed],
+            sent: [],
         });
         transport.dispose();
     });
@@ -1819,6 +2015,13 @@ describe("recoverable connection resets", () => {
 
         expect(await outcome).toBe(reset);
         expect(errors).toEqual([reset]);
+        const warn = spyOn(console, "warn").mockImplementation(() => {});
+        try {
+            fixture.receive(wireFrame("p:1", W.SYSTEM_HANDSHAKE, MESSAGE_TYPE_RESPONSE));
+            expect(warn).not.toHaveBeenCalled();
+        } finally {
+            warn.mockRestore();
+        }
         const nextSubscription = client.theme.subscribe().subscribe();
         oldSubscription.unsubscribe();
         expect(fixture.sent.map(toHex)).toEqual(

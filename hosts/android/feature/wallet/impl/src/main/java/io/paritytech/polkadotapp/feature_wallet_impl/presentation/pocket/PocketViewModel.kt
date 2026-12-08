@@ -4,23 +4,29 @@ import android.net.Uri
 import dagger.hilt.android.lifecycle.HiltViewModel
 import io.paritytech.polkadotapp.common.presentation.loading.dataOrNull
 import io.paritytech.polkadotapp.common.presentation.screens.BaseViewModel
+import io.paritytech.polkadotapp.common.presentation.tabs.BottomTab
+import io.paritytech.polkadotapp.common.presentation.tabs.BottomTabSelection
 import io.paritytech.polkadotapp.common.utils.CoroutineDispatchers
+import io.paritytech.polkadotapp.common.utils.flowOf
 import io.paritytech.polkadotapp.common.utils.launchUnit
 import io.paritytech.polkadotapp.common.utils.logFailure
 import io.paritytech.polkadotapp.common.utils.withLoading
 import io.paritytech.polkadotapp.feature_coinage_api.domain.model.BackupProgress
 import io.paritytech.polkadotapp.feature_products_api.domain.pocket.PocketCard
+import io.paritytech.polkadotapp.feature_products_api.domain.pocket.PocketCardOpenRequest
 import io.paritytech.polkadotapp.feature_products_api.domain.pocket.PocketCardOpenRequests
 import io.paritytech.polkadotapp.feature_products_api.model.JsImageSource
 import io.paritytech.polkadotapp.feature_products_api.model.JsUiEvent
-import io.paritytech.polkadotapp.feature_products_api.model.ProductId
 import io.paritytech.polkadotapp.feature_products_api.presentation.spaHost.SpaHost
 import io.paritytech.polkadotapp.feature_products_api.presentation.widget.JsImageResolver
+import io.paritytech.polkadotapp.feature_products_api.presentation.widget.materials.MaterialImages
+import io.paritytech.polkadotapp.feature_products_api.presentation.widget.materials.MaterialsGl
 import io.paritytech.polkadotapp.feature_tokens_api.presentation.formatter.TokenAmountFormatter
 import io.paritytech.polkadotapp.feature_tokens_api.presentation.mapper.TokenAmountMapper
 import io.paritytech.polkadotapp.feature_tokens_api.presentation.model.RoundPrecision
-import io.paritytech.polkadotapp.feature_wallet_impl.PocketRouter
+import io.paritytech.polkadotapp.feature_wallet_impl.domain.collectibles.CollectiblesUrlResolver
 import io.paritytech.polkadotapp.feature_wallet_impl.domain.interactor.PocketInteractor
+import io.paritytech.polkadotapp.feature_wallet_impl.presentation.pocket.compose.components.product.materials.CardMaterialsSlot
 import io.paritytech.polkadotapp.feature_wallet_impl.presentation.pocket.models.PocketCardUiModel
 import io.paritytech.polkadotapp.feature_wallet_impl.presentation.pocket.models.PocketScreenState
 import kotlinx.collections.immutable.persistentListOf
@@ -35,16 +41,19 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChangedBy
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import timber.log.Timber
+import uniffi.truapi.ProductId
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 
@@ -53,13 +62,19 @@ class PocketViewModel @Inject constructor(
     private val interactor: PocketInteractor,
     private val tokenAmountMapper: TokenAmountMapper,
     private val tokenAmountFormatter: TokenAmountFormatter,
-    private val router: PocketRouter,
+    private val collectiblesUrlResolver: CollectiblesUrlResolver,
     private val dispatchers: CoroutineDispatchers,
     private val cardOpenRequests: PocketCardOpenRequests,
+    private val tabSelection: BottomTabSelection,
+    private val materialsGl: MaterialsGl,
+    private val materialImages: MaterialImages,
     spaHost: SpaHost,
 ) : BaseViewModel() {
     private val selectedCardId = MutableStateFlow<String?>(null)
+    private var selectedPageQuery = ""
+    private val collectiblesShown = MutableStateFlow(false)
     private val expandedProduct = ExpandedProductPage(this) { scope, url -> with(scope) { spaHost.createSession(url, underCard = true) } }
+    private val collectiblesPage = ExpandedProductPage(this) { scope, url -> with(scope) { spaHost.createSession(url) } }
     private val _openingFaceShown = MutableStateFlow<Boolean?>(null)
     private var openingFaceLookup: Job? = null
     private val removalCandidate = MutableStateFlow<PocketCardUiModel.ProductCard?>(null)
@@ -78,16 +93,22 @@ class PocketViewModel @Inject constructor(
     private val balanceCard = combine(
         digitalDollarAmounts,
         interactor.observeBackupProgress().onStart { emit(BackupProgress.Unknown) },
-        interactor.observeAccountBackupPending().onStart { emit(false) },
-    ) { amounts, backupProgress, accountBackupPending ->
+    ) { amounts, backupProgress ->
         PocketCardUiModel.DigitalDollar(
             amounts = amounts,
             syncInProgress = backupProgress.isInProgress(),
-            accountBackupPending = accountBackupPending,
         )
     }
 
     private val warmedPrivilegedProducts = ConcurrentHashMap.newKeySet<ProductId>()
+
+    private val bindings = ConcurrentHashMap<String, CardBinding>()
+
+    /**
+     * Kept for as long as the screen lives. A card expanding draws a second copy of itself, which
+     * would otherwise fetch the same image again and show nothing until it arrived.
+     */
+    private val resolvedFaceImages = ConcurrentHashMap<Pair<String, JsImageSource>, Uri>()
 
     // The balance card keeps its place; the product-backed collection follows, pinned cards first.
     // A collection the host cannot read costs the user their product cards, never the balance card
@@ -113,27 +134,36 @@ class PocketViewModel @Inject constructor(
             initialValue = persistentListOf()
         )
 
+    private val collectiblesUrl = flowOf {
+        collectiblesUrlResolver.resolveUrl().logFailure("Collectibles URL is unavailable").getOrNull()
+    }
+        .flowOn(dispatchers.computation)
+        .stateIn(scope = this, started = SharingStarted.Eagerly, initialValue = null)
+
     val state: StateFlow<PocketScreenState> = combine(
         cards,
         selectedCardId,
+        collectiblesShown,
+        collectiblesUrl,
         removalCandidate
-    ) { cards, selectedId, candidate ->
+    ) { cards, selectedId, collectiblesShown, collectiblesUrl, candidate ->
         val selectedCard = cards.firstOrNull { it.id == selectedId }
-        if (selectedCard != null) {
-            PocketScreenState.CardDetails(selectedCard = selectedCard)
-        } else {
-            PocketScreenState.List(removalCandidate = candidate)
+        when {
+            selectedCard != null -> PocketScreenState.CardDetails(selectedCard = selectedCard)
+            collectiblesShown -> PocketScreenState.Collectibles
+            else -> PocketScreenState.List(
+                collectiblesAvailable = collectiblesUrl != null,
+                removalCandidate = candidate
+            )
         }
     }
         .stateIn(
             scope = this,
             started = SharingStarted.Eagerly,
-            initialValue = PocketScreenState.List(removalCandidate = null)
+            initialValue = PocketScreenState.List(collectiblesAvailable = false, removalCandidate = null)
         )
 
     private class CardBinding(val scope: CoroutineScope, val bindings: ProductFaceBindings)
-
-    private val bindings = ConcurrentHashMap<String, CardBinding>()
 
     /**
      * One set of bindings per card, however many copies of it are drawn: expanding a card draws a
@@ -152,17 +182,20 @@ class PocketViewModel @Inject constructor(
         // with a whole face tree in its replay buffer.
         val scope = CoroutineScope(coroutineContext + SupervisorJob(coroutineContext.job))
 
+        val imageResolver = object : JsImageResolver {
+            override suspend fun resolve(source: JsImageSource) = resolveFaceImage(card, source)
+
+            override fun resolved(source: JsImageSource) = resolvedFaceImages[card.id to source]
+        }
+
         return CardBinding(
             scope = scope,
             bindings = ProductFaceBindings(
                 face = interactor.observeFace(card.key)
                     .stateIn(scope, SharingStarted.WhileSubscribed(WORKER_KEEP_ALIVE_MILLIS), initialValue = null),
                 onFaceAction = { actionId, type -> onFaceAction(card, actionId, type) },
-                imageResolver = object : JsImageResolver {
-                    override suspend fun resolve(source: JsImageSource) = resolveFaceImage(card, source)
-
-                    override fun resolved(source: JsImageSource) = resolvedFaceImages[card.id to source]
-                },
+                imageResolver = imageResolver,
+                materials = CardMaterialsSlot(materialsGl, { source -> materialImages.load(imageResolver, source) }, scope),
             ),
         )
     }
@@ -177,7 +210,6 @@ class PocketViewModel @Inject constructor(
                 },
                 amounts?.let { tokenAmountFormatter.formatTokenAmount(it.ready, RoundPrecision.FIAT, withSymbol = false) },
                 card.syncInProgress,
-                card.accountBackupPending,
                 amounts?.notFullyReady
             ).joinToString("|")
         }
@@ -192,38 +224,59 @@ class PocketViewModel @Inject constructor(
     )
 
     /** The product page under the expanded card, live only while that card is open. */
-    val expandedProductSession = expandedProduct.session
+    val shownProduct = expandedProduct.shown
+
+    /** The collectibles page loading inside the open book, live only while the book is open. */
+    val collectiblesProduct = collectiblesPage.shown
 
     /** Whether the selected card opens with its face shown; null until its product has answered. */
     val openingFaceShown: StateFlow<Boolean?> = _openingFaceShown
 
-    // A tab shown for the first time has no product cards until the collection loads.
     init {
-        combine(cards, cardOpenRequests.requested) { held, requested ->
-            held.filterIsInstance<PocketCardUiModel.ProductCard>().firstOrNull { it.key == requested }
+        // A tab shown for the first time has no product cards until the collection loads.
+        combine(cards, cardOpenRequests.requested) { held, request ->
+            request?.let {
+                held.filterIsInstance<PocketCardUiModel.ProductCard>().firstOrNull { it.key == request.key }?.to(request)
+            }
         }
             .filterNotNull()
-            .onEach(::openRequestedCard)
+            .onEach { (card, request) -> openRequestedCard(card, request) }
+            .launchIn(this)
+
+        merge(
+            tabSelection.reselectedTab.filter { it == BottomTab.WALLET },
+            tabSelection.currentTab.filter { it != BottomTab.WALLET },
+        )
+            .onEach { resetToList() }
             .launchIn(this)
     }
 
     /**
      * A tap always starts from the list, but a link can arrive with another card open. Switched to
      * straight away, the new card would be drawn over the open one's page until it settled, so the
-     * open card is closed first, as [dismissCard] does, and the list behind it is put back.
+     * open card is closed first, as [dismissCard] does, and the list behind it is put back. A link to
+     * the card already open loads its page with the link's params, or leaves them for it to settle with.
      */
-    private fun openRequestedCard(card: PocketCardUiModel.ProductCard) {
-        cardOpenRequests.consume(card.key)
-        if (selectedCardId.value == card.id) return
+    private fun openRequestedCard(card: PocketCardUiModel.ProductCard, request: PocketCardOpenRequest) {
+        cardOpenRequests.consume(request)
+        if (selectedCardId.value == card.id) {
+            selectedPageQuery = request.pageQuery
+            if (shownProduct.value != null) expandedProduct.open(card.key.launchUrl(request.pageQuery))
+            return
+        }
 
-        if (selectedCardId.value != null) dismissCard()
+        returnToList()
         removalCandidate.value = null
-        selectCard(card)
+        selectCard(card, request.pageQuery)
     }
 
-    fun selectCard(card: PocketCardUiModel) {
+    fun selectCard(card: PocketCardUiModel, pageQuery: String = "") {
+        if (collectiblesShown.value) return
+
         selectedCardId.value = card.id
+        selectedPageQuery = pageQuery
         if (card is PocketCardUiModel.ProductCard) {
+            expandedProduct.showIfHeld(card.key.launchUrl(pageQuery))
             warmUpProduct(card)
             lookUpOpeningFace(card)
         }
@@ -265,14 +318,28 @@ class PocketViewModel @Inject constructor(
         selectedCardId.value = null
     }
 
+    fun hideCollectiblesSketchbook() {
+        collectiblesPage.close()
+        collectiblesShown.value = false
+    }
+
+    fun openCollectibles() {
+        val page = collectiblesUrl.value ?: return
+        if (selectedCardId.value != null || collectiblesShown.value) return
+
+        collectiblesPage.open(page.toString())
+        collectiblesShown.value = true
+    }
+
     /**
      * The product is loaded only once the card has finished travelling. Building a WebView while the
      * card is still moving starves the animation, and the card is the part the user is watching.
+     * A product already held is shown at the tap instead, by [selectCard].
      * A card already left can still report itself settled while it fades out, so only the selected
      * one is hosted.
      */
     fun hostExpandedProduct(card: PocketCardUiModel.ProductCard) {
-        if (card.id == selectedCardId.value) expandedProduct.open(card.key.launchUrl())
+        if (card.id == selectedCardId.value) expandedProduct.open(card.key.launchUrl(selectedPageQuery))
     }
 
     /** A press or edit inside a face goes back to the product; a text edit carries the new value as UTF-8. */
@@ -283,12 +350,6 @@ class PocketViewModel @Inject constructor(
         }
         interactor.sendFaceAction(card.key, actionId, payload)
     }
-
-    /**
-     * Kept for as long as the screen lives. A card expanding draws a second copy of itself, which
-     * would otherwise fetch the same image again and show nothing until it arrived.
-     */
-    private val resolvedFaceImages = ConcurrentHashMap<Pair<String, JsImageSource>, Uri>()
 
     private suspend fun resolveFaceImage(card: PocketCardUiModel.ProductCard, source: JsImageSource): Uri? =
         resolvedFaceImages[card.id to source]
@@ -326,12 +387,22 @@ class PocketViewModel @Inject constructor(
     }
 
     private fun List<PocketCardUiModel>.holdsProductAt(url: String): Boolean =
-        filterIsInstance<PocketCardUiModel.ProductCard>().any { it.key.launchUrl() == url }
+        filterIsInstance<PocketCardUiModel.ProductCard>().any { it.key.launches(url) }
 
     private fun closeExpandedCard() {
         expandedProduct.release()
         forgetOpeningFace()
         selectedCardId.value = null
+    }
+
+    private fun resetToList() {
+        cardOpenRequests.clear()
+        returnToList()
+    }
+
+    private fun returnToList() {
+        if (selectedCardId.value != null) dismissCard()
+        if (collectiblesShown.value) hideCollectiblesSketchbook()
     }
 
     private companion object {

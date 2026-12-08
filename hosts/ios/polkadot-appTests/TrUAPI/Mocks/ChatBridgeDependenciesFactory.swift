@@ -1,37 +1,36 @@
+import struct TrUAPIHost.ProductId
 import ChainRegistry
 import Foundation
 import Products
-import DesignSystem
 @testable import polkadot_app
 
 /// Minimal dependencies for a chat bridge under test: only the chat callbacks
 /// are exercised, so the rest are inert stand-ins.
 @MainActor
 func makeChatBridgeDependencies(
-    productId: String = "test.dot",
-    chainConnections: TrUAPIChainConnecting? = nil,
-    osPermissionAsker: OSPermissionAsking = MockOSPermissionAsker()
+    productId: ProductId = try! ProductId("test.dot")
 ) -> RustProductExecutionBridge.Dependencies {
-    let suiteName = "io.parity.tests.chat-bridge"
-    let defaults = UserDefaults(suiteName: suiteName)!
+    let defaults = UserDefaults(suiteName: "io.parity.tests.chat-bridge") ?? .standard
     return .init(
         productId: productId,
         permissionGuard: MockPermissionGuard(),
-        osPermissionAsker: osPermissionAsker,
+        osPermissionAsker: MockOSPermissionAsker(),
         notificationScheduler: MockNotificationScheduler(),
         gameReminders: MockGameReminderScheduler(),
         reminderPermissionAsker: MockReminderPermissionAsker(),
         navigationRouter: MockNavigationRouter(),
         chainRegistry: MockChainRegistry(),
-        chainConnections: chainConnections ?? TrUAPIChainConnectionPool(
-            engineResolver: { _ in nil },
+        chainConnections: TrUAPIV2SpecConnectionPool(
+            chainRegistry: MockChainRegistry(),
+            applicationHandler: MockApplicationHandler(),
+            dateProvider: MockDateProvider(),
             logger: Logger.shared
         ),
         productStorage: TrUAPILocalStorage.createProductLocalStorage(
             productId: productId,
-            defaults: defaults, storageDomain: suiteName
+            defaults: defaults
         ),
-        coreStorage: TrUAPILocalStorage.createCoreLocalStorage(defaults: defaults, storageDomain: suiteName),
+        coreStorage: TrUAPILocalStorage.createCoreLocalStorage(defaults: defaults),
         confirmationPresenter: MockConfirmationPresenter(),
         chatFiles: UnavailableNativeChatFiles(),
         preimageCache: TrUAPIPreimageCache { _ in nil },

@@ -14,33 +14,14 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.models
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.models.DeviceCapabilityType
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.models.ProductPermission
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.models.ProductPermissionStatus
+import io.paritytech.polkadotapp.feature_products_impl.presentation.permissionPrompt.compose.ownerName
 import io.paritytech.polkadotapp.common.R as RCommon
-import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.NativeMediaPermissionStatus
-import uniffi.truapi.HostDevicePermissionRequest
-import uniffi.truapi.PermissionAuthorizationRequest
 
 @Composable
-internal fun ProductPermissionItem(permissionStatus: ProductPermissionStatus, onToggle: () -> Unit) {
-    PermissionItem(permissionStatus.permission.displayName(), permissionStatus.permission.displayDescription(), permissionStatus.granted, onToggle)
-}
-
-@Composable
-internal fun NativeMediaPermissionItem(permission: NativeMediaPermissionStatus, onToggle: () -> Unit) {
-    fun ByteArray.hex() = joinToString("") { "%02x".format(it) }
-    val (title, description) = when (val request = permission.request) {
-        is PermissionAuthorizationRequest.Calling -> "Calling" to
-            "Product: ${permission.productId}\nNetwork: ${request.network.hex()}\nAccount (sr25519): ${request.account.hex()}"
-        is PermissionAuthorizationRequest.Device -> {
-            val title = if (request.v1 == HostDevicePermissionRequest.CAMERA) "Camera" else "Microphone"
-            title to "Product: ${permission.productId}\nHost-owned calling capture. No raw browser capture access."
-        }
-        else -> error("Not a Media permission")
-    }
-    PermissionItem(title, description, permission.granted, onToggle)
-}
-
-@Composable
-private fun PermissionItem(title: String, description: String, granted: Boolean, onToggle: () -> Unit) {
+internal fun ProductPermissionItem(
+    permissionStatus: ProductPermissionStatus,
+    onToggle: () -> Unit
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -54,17 +35,22 @@ private fun PermissionItem(title: String, description: String, granted: Boolean,
     ) {
         Column(modifier = Modifier.weight(1f)) {
             NovaText(
-                text = title,
+                text = permissionStatus.permission.displayName(),
                 style = PolkadotTheme.typography.title.large,
                 color = PolkadotTheme.colors.fg.primary
             )
+
             NovaText(
-                text = description,
+                text = permissionStatus.permission.displayDescription(),
                 style = PolkadotTheme.typography.body.medium,
                 color = PolkadotTheme.colors.fg.tertiary
             )
         }
-        NovaSwitch(checked = granted, onCheckedChange = { onToggle() })
+
+        NovaSwitch(
+            checked = permissionStatus.granted,
+            onCheckedChange = { onToggle() }
+        )
     }
 }
 
@@ -72,7 +58,7 @@ private fun PermissionItem(title: String, description: String, granted: Boolean,
 private fun ProductPermission.displayName(): String {
     return when (this) {
         is ProductPermission.DeviceCapability -> stringResource(capability.nameRes())
-        is ProductPermission.AccountAccess -> targetProductId
+        is ProductPermission.AccountAccess -> targetProductId.value
         is ProductPermission.BalanceAccess -> stringResource(RCommon.string.product_permission_type_balance_access)
         is ProductPermission.UserIdentityAccess -> stringResource(RCommon.string.product_permission_type_user_identity_access)
         ProductPermission.ChatAuthority -> stringResource(RCommon.string.product_permission_type_chat_authority)
@@ -85,6 +71,7 @@ private fun ProductPermission.displayName(): String {
             }
             stringResource(RCommon.string.product_permission_type_allowance, account)
         }
+        is ProductPermission.NftPurseRead -> ownerName()
         is ProductPermission.RemotePermission.NetworkAccess -> domain
         is ProductPermission.RemotePermission.NetworkAccessSet -> domains.joinToString(", ")
         ProductPermission.RemotePermission.WebRtcAccess -> stringResource(RCommon.string.product_permission_type_webrtc)
@@ -116,6 +103,7 @@ private fun DeviceCapabilityType.nameRes(): Int = when (this) {
     DeviceCapabilityType.Clipboard -> RCommon.string.product_permission_capability_clipboard
     DeviceCapabilityType.Biometrics -> RCommon.string.product_permission_capability_biometrics
     DeviceCapabilityType.OpenUrl -> RCommon.string.product_permission_capability_open_url
+    DeviceCapabilityType.Motion -> RCommon.string.product_permission_capability_motion
 }
 
 @StringRes
@@ -127,6 +115,7 @@ private fun ProductPermission.descriptionRes(): Int = when (this) {
     ProductPermission.ChatAuthority -> RCommon.string.product_permission_chat_authority_description
     ProductPermission.ProfileDisclosure -> RCommon.string.product_permission_profile_disclosure_description
     is ProductPermission.StatementStoreAllowance -> RCommon.string.product_permission_allowance_description
+    is ProductPermission.NftPurseRead -> RCommon.string.product_permission_type_nft_purse_read_description
     is ProductPermission.RemotePermission.NetworkAccess -> RCommon.string.product_permission_type_network_access
     is ProductPermission.RemotePermission.JamPeersAccess -> RCommon.string.product_permission_type_jam_peers
     is ProductPermission.RemotePermission.NetworkAccessSet -> RCommon.string.product_permission_type_network_access

@@ -120,7 +120,7 @@ async fn people_key(context: &NativeChatContext, account: [u8; 32]) -> Result<[u
 	if account == [0; 32] {
 		return Err(Error::InvalidRequest);
 	}
-	if context.genesis_hash != context.services.people_chain_genesis_hash {
+	if context.genesis_hash != context.services.stack().chains().people {
 		return Err(Error::NetworkUnavailable);
 	}
 	let snapshot = rpc::Snapshot::open(context, context.genesis_hash)

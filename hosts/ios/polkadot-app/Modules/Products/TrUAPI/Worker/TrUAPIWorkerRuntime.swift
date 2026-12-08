@@ -40,12 +40,14 @@ actor TrUAPIWorkerRuntime {
 
     nonisolated var execution: TrUAPIProductExecutionProtocol { executionModel.execution }
 
-    func start() async throws {
+    /// `onEngineLost` runs if the engine dies once it is up. For example,
+    /// iOS might kill engine once the app goes background.
+    func start(onEngineLost: @escaping @Sendable () -> Void) async throws {
         try checkNotDisposed()
 
         let bootstrap = try executionModel.startBridge()
         let scripts = try RustRuntimeScriptsFactory(bootstrapScript: bootstrap).makeScripts()
-        let jsEngine = try await bootEngine(scripts: scripts)
+        let jsEngine = try await bootEngine(scripts: scripts, onEngineLost: onEngineLost)
         try checkNotDisposed()
 
         let bridge = JSESModuleBridge(engine: jsEngine)
@@ -62,7 +64,6 @@ actor TrUAPIWorkerRuntime {
     func dispose() async {
         guard !disposed else { return }
         disposed = true
-        await executionModel.media.close()
 
         engineMonitor?.stop()
         engineMonitor = nil
@@ -75,31 +76,30 @@ actor TrUAPIWorkerRuntime {
         self.engine = nil
         await engine?.destroy()
 
-        await executionModel.close()
+        executionModel.execution.stopWsBridge()
+        executionModel.execution.close()
+        executionModel.chainConnections.closeAll()
 
         logger.debug("[truapi] worker stopped: \(productUrl)")
     }
 
-    /// Direct guest capture is never allowed; trusted native Media owns OS consent.
-    private func bootEngine(scripts: [JSEngineScript]) async throws -> JSEngineProtocol {
+    /// The capability handler is installed before the page exists, so a script
+    /// that asks for a camera on its first line is prompted rather than denied.
+    private func bootEngine(
+        scripts: [JSEngineScript],
+        onEngineLost: @escaping @Sendable () -> Void
+    ) async throws -> JSEngineProtocol {
         let jsEngine = engineFactory()
         do {
-            await jsEngine.registerJSDeviceCapabilityHandler { _ in .denied }
+            await jsEngine.registerJSDeviceCapabilityHandler(
+                executionModel.osPermissionAsker.makeDeviceCapabilityHandler(
+                    execution: executionModel.execution
+                )
+            )
+            await jsEngine.onTermination(onEngineLost)
             try checkNotDisposed()
             try await jsEngine.initialize(with: scripts)
             guard await jsEngine.getState() == .ready else { throw ScriptExecutorError.engineInitFailed }
-            try checkNotDisposed()
-        } catch {
-            await jsEngine.destroy()
-            throw error
-        }
-        await executionModel.media.watchEngine {
-            switch await jsEngine.getState() {
-            case .destroyed, .error: return false
-            default: return true
-            }
-        }
-        do {
             try checkNotDisposed()
         } catch {
             await jsEngine.destroy()

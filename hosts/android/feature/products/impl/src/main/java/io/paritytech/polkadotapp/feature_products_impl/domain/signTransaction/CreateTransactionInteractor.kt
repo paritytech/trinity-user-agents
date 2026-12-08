@@ -55,8 +55,8 @@ class CreateTransactionInteractor @AssistedInject constructor(
 
     override suspend fun humanReadableRepresentation(): Result<String> = runCatching {
         val runtime = runtime()
-        // Review only needs the signed-extension interpretation, not a signing key/origin.
-        val resolved = resolveExtensions(isSigned = true).getOrThrow()
+        val origin = resolveTransactionOrigin().getOrThrow()
+        val resolved = resolveExtensions(origin).getOrThrow()
         val call = GenericCall.fromByteArray(runtime, payload.callData.value)
         val view = createTransactionHumanReadable(call, resolved.allRequestedExtensions)
         extrinsicSerializerGson.toJson(view)
@@ -82,9 +82,8 @@ class CreateTransactionInteractor @AssistedInject constructor(
                 call = context.call,
                 account = account.accountId,
             )
-            // Identity-account transactions are not sponsored, and a legacy
-            // account never reaches signing: the core signs those itself.
-            SigningAccount.IdentityAccount, is SigningAccount.Legacy -> Result.success(Unit)
+            // Identity-account transactions are not sponsored.
+            SigningAccount.IdentityAccount -> Result.success(Unit)
         }
     }
 
@@ -98,7 +97,7 @@ class CreateTransactionInteractor @AssistedInject constructor(
         val runtime = chainRegistry.getRuntime(chainId)
 
         return resolveTransactionOrigin().flatMap { origin ->
-            resolveExtensions(isSigned = origin is SignedTransactionOrigin).map { resolved ->
+            resolveExtensions(origin).map { resolved ->
                 val call = GenericCall.fromByteArray(runtime, payload.callData.value)
                 ExtrinsicBuildingContext(
                     chain = chain,
@@ -111,12 +110,12 @@ class CreateTransactionInteractor @AssistedInject constructor(
         }
     }
 
-    private suspend fun resolveExtensions(isSigned: Boolean): Result<TxPayloadExtensionsResolver.Resolved> {
+    private suspend fun resolveExtensions(origin: TransactionOrigin): Result<TxPayloadExtensionsResolver.Resolved> {
         return extensionsResolver.resolve(
             extensions = payload.extensions,
             txExtVersion = payload.txExtVersion,
             chainId = chainId(),
-            isSigned = isSigned,
+            isSigned = origin is SignedTransactionOrigin,
         )
     }
 

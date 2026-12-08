@@ -1,13 +1,10 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.truapi
 
-import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningAccount
 import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningContextHolder
-import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningRequestBody
 import io.paritytech.polkadotapp.feature_products_impl.presentation.productBotManagement.ProductsRouter
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import uniffi.truapi.PermissionDecision
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -19,24 +16,18 @@ import javax.inject.Singleton
  * open for as long as the user takes.
  */
 class TrUAPIConfirmationContext(val confirmation: TrUAPIConfirmation.Prompt) {
-    private val decision = CompletableDeferred<PermissionDecision>()
+    private val decision = CompletableDeferred<Boolean>()
 
     fun approve() {
-        decision.complete(PermissionDecision.ALLOW_ONCE)
-    }
-
-    fun approveAutomatically() {
-        if (confirmation is TrUAPIConfirmation.PreimageSubmit) {
-            decision.complete(PermissionDecision.ALLOW_ALWAYS)
-        }
+        decision.complete(true)
     }
 
     /** Also the answer for a dismissed sheet, so an abandoned prompt fails closed. */
     fun reject() {
-        decision.complete(PermissionDecision.DENY)
+        decision.complete(false)
     }
 
-    suspend fun await(): PermissionDecision = decision.await()
+    suspend fun await(): Boolean = decision.await()
 }
 
 /**
@@ -80,7 +71,7 @@ class TrUAPIConfirmationLauncher @Inject constructor(
     // first caller. Released even if the sheet is dismissed: onCleared rejects.
     private val oneAtATime = Mutex()
 
-    suspend fun awaitDecision(confirmation: TrUAPIConfirmation): PermissionDecision = oneAtATime.withLock {
+    suspend fun awaitDecision(confirmation: TrUAPIConfirmation): Boolean = oneAtATime.withLock {
         when (confirmation) {
             is TrUAPIConfirmation.Signing -> awaitSigningDecision(confirmation)
             is TrUAPIConfirmation.Prompt -> awaitPromptDecision(confirmation)
@@ -89,40 +80,21 @@ class TrUAPIConfirmationLauncher @Inject constructor(
 
     // The app's own signing sheet, so a core-initiated signature is reviewed the
     // same way a native one is, decoded call and all.
-    private suspend fun awaitSigningDecision(confirmation: TrUAPIConfirmation.Signing): PermissionDecision {
+    private suspend fun awaitSigningDecision(confirmation: TrUAPIConfirmation.Signing): Boolean {
         val context = TrUAPISigningContext(
-            requesterName = confirmation.requesterProductId,
+            requesterName = confirmation.requesterProductId?.value ?: "host",
             signingRequestBody = confirmation.request,
-            signingAccount = confirmation.request.signingAccount(),
+            signingAccount = confirmation.account,
         )
-        try {
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
-                signingContextHolder.set(context)
-                productsRouter.openSignTransaction()
-            }
-            return if (context.await()) PermissionDecision.ALLOW_ONCE else PermissionDecision.DENY
-        } finally {
-            context.onAbandoned()
-            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable + kotlinx.coroutines.Dispatchers.Main.immediate) {
-                signingContextHolder.clear(context)
-            }
-        }
+        signingContextHolder.set(context)
+        productsRouter.openSignTransaction()
+        return context.await()
     }
 
-    private suspend fun awaitPromptDecision(confirmation: TrUAPIConfirmation.Prompt): PermissionDecision {
+    private suspend fun awaitPromptDecision(confirmation: TrUAPIConfirmation.Prompt): Boolean {
         val context = TrUAPIConfirmationContext(confirmation)
         holder.set(context)
-        return try {
-            productsRouter.openTrUAPIConfirmation()
-            context.await()
-        } finally {
-            context.reject()
-            holder.clear(context)
-        }
+        productsRouter.openTrUAPIConfirmation()
+        return context.await()
     }
-}
-
-private fun SigningRequestBody.signingAccount(): SigningAccount = when (this) {
-    is SigningRequestBody.ProductAccountSigning -> SigningAccount.Product(account)
-    is SigningRequestBody.LegacyAccountSigning -> SigningAccount.Legacy(account)
 }

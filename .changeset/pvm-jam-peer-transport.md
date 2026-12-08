@@ -5,13 +5,17 @@
 
 Add the `JamPeerTransport` host service (trait 111): host-terminated JAMNP-S QUIC or WebTransport streams to JAM peers
 with `dial`, `open`, `send`, `recv`, `reset`, `close` and `events`. Access is the runtime permission
-`RemotePermission::JamPeers { genesis }`, appended as variant 5: before a `dial` connects, the host checks the
+`RemotePermission::JamPeers { genesis }`, appended as variant 7 on TrUAPI 0.33: before a `dial` connects, the host checks the
 product's stored decision, prompts when it is undetermined and persists the answer per product and genesis. App
 manifests declare nothing. The trait's default implementation returns `NotGranted`, and the browser core keeps it.
 Ships the browser WebTransport adapter, whose `createJamPeerTransportSession({ authorize })` asks once per genesis per
 session, and the deterministic PolkaJAM certificate-hash derivation under `@parity/truapi/jam-peer-transport`. Native
 Rust product runtimes (iOS, Android, CLI) serve the service over JAMNP-S QUIC with the same session rules, and the iOS
 and Android hosts show their remote-permission prompt for `JamPeers`.
+
+On upgrade from the earlier JAM prototype, products ask again once per network. The host removes old permissions
+under the prototype tag before loading grants. For hosts that previously ran plain TrUAPI 0.33, apps also ask once
+again to see your balance. New decisions are saved normally.
 
 The browser adapter pins two certificates per validity period: PolkaJAM's stock serial-0 certificate and one whose
 serial is derived from the peer's P-256 key and period (first 8 bytes of SHA-256(compressed key ‖ period as big-endian
@@ -40,18 +44,3 @@ prompt, including batched requests, and in permission details. Short summary tit
 JAM consent uses the shared canonical product permission authority, including revision fences and revocation of
 execution-local grants, while preserving the account-neutral product/genesis scope.
 Quota reservations use the current atomic update API so warning-denied source installs remain supported.
-
-Extend trait 111 with `listen` (7), `send_chunk` (8), `recv_chunk` (9), and
-`PeerAccepted` connection events. Native listeners require separate trusted,
-execution-only consent in addition to the product/genesis `JamPeers` grant:
-loopback binding, 1–64 unique allowed peer identities excluding the local
-custodied identity, and an immutable policy established before dialing.
-Custody/execution teardown discards the listener and its consent; browser
-listeners remain unsupported.
-
-Chunked messages carry at most 256 KiB per fragment and 64 MiB per logical
-message while retaining the 4 MiB per-connection buffering budget. Ordinary
-`send`/`recv` retain their 1 MiB limit. Empty terminal `send` now sends only
-FIN, whereas empty nonterminal sends and zero-length chunked messages retain
-their length prefix. See the listener and bounded-message contract in
-`docs/rfcs/0002-permission-model.md`.

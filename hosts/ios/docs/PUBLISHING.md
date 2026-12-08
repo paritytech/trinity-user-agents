@@ -19,7 +19,7 @@ Configuration comes from three places:
 
 - **Brand identity** — bundle id, display name, deep-link scheme, universal-link
   domains, legal URLs — in `Configs/brand.xcconfig` (§4).
-- **Build-time secrets** (Sentry DSN, Meld token) — environment variables baked
+- **Build-time secrets** (Sentry DSN) — environment variables baked
   into the app by `generate_secrets.sh` (§2).
 - **Runtime configuration** — the chain set, backend URLs, contract addresses —
   fetched at launch from Firebase Remote Config (§3). Nothing in this group is
@@ -69,7 +69,6 @@ needs the Remote Config parameters from §3.
 | Variable | Used for | If empty |
 |----------|----------|----------|
 | `SENTRY_DSN` | Sentry crash/issue reporting DSN (ignored unless the build links Sentry — see §9) | Issue monitoring disabled |
-| `MELD_BASIC_AUTH_TOKEN` | Meld fiat on-ramp basic auth (`<key>:<secret>`, base64) | Fiat on-ramp auth unset |
 
 ### Signing & distribution — GitHub Actions secrets (not needed for local simulator runs)
 
@@ -108,9 +107,11 @@ Optional — these gate reporting steps only, and a fork can leave them unset:
 | `CI_MATRIX_ROOM_IDS` | Comma separated rooms to announce into. One message per room | `ios-nightly-distribution.yml`, `ios-release-distribution.yml` |
 | `TESTFLIGHT_DISTRIBUTION_LINK` | One ready-to-render markdown link entry, e.g. `[TestFlight](https://testflight.apple.com/join/<id>)`. Kept in a secret so the access hint stays out of this public repository | `ios-nightly-distribution.yml`, `ios-release-distribution.yml` |
 
-`SENTRY_DSN` and `MELD_BASIC_AUTH_TOKEN` from the first table are also stored as
-GitHub Actions secrets, because CI runs `generate_secrets.sh` from
-`.github/actions/configure-secrets` instead of reading `env-vars.sh`.
+`SENTRY_DSN` from the first table is also stored as a
+GitHub Actions secret, because CI runs `generate_secrets.sh` from
+`.github/actions/configure-secrets` instead of reading `env-vars.sh`. The DSN is
+stored as `SENTRY_DSN_IOS`, since the Android app reports to its own Sentry
+project through `SENTRY_DSN_ANDROID`.
 
 Tester groups are a workflow variable rather than a secret: `FIREBASE_GROUPS` is
 set in `ios-firebase-debug-distribution.yml` (default `polkadotapp-ios`) and can be
@@ -171,6 +172,7 @@ Optional — an absent key disables or degrades the feature it drives:
 | `funding_domain` | string | Legacy DotNS label of the funding dApp; read only when `funding_config.onrampUrl` is absent. |
 | `cross_chain_transfers`, `xcm_general_config` | JSON | XCM transfer routes for the deposit flow (`XcmTransfersSyncService`). Deposits via XCM stay unavailable without them. |
 | `transaction_extension_versions` | JSON object | `{"<chainId>": <uint8>}` — transaction-extension version per chain; defaults to `0`. |
+| `collectibles_enabled` | bool | Feature gate for the Collectibles card on the Pocket tab. The card opens the `stash` product on the network's dotNS suffix. |
 | `payment_asset_config` | JSON object | `{"symbol": "CASH", "iconSquareUrl": "https://…/square.svg", "iconWideUrl": "https://…/wide.svg"}` — the payment asset's symbol and logos: a square mark for amounts and payment messages, a wide mark-plus-wordmark for the balance card, as absolute web URLs (SVG or PNG; an SVG must not set `fill="none"` on its root element, which the iOS renderer cannot draw). Each field is optional; anything missing or failing to load falls back to the bundled brand (`BRAND_CASH_SYMBOL` and the built-in mark). Logos are fetched as soon as the config is applied and kept cached by URL, so a change shows on the next config refresh without an app update; publish a changed logo under a new URL. Test assets live in `docs/assets/payment-asset/`. |
 | `app_sharing_url` | string | Download link included in the message the ID card's Share button composes ("Download it at {link} and add me – my username is {username}."). Without it the message is shared without the link sentence. |
 
@@ -228,9 +230,8 @@ configuration values (compiler flags, icon suffix, bundle suffix) stay in
 
 ## 5. Code signing
 
-You need an Apple Developer account and registered App IDs for the app,
-`NotificationServiceExtension`, and `MediaBroadcastExtension`. The broadcast
-extension and app must share the configured App Group entitlement.
+You need an Apple Developer account and a registered App ID for the app **and**
+its `NotificationServiceExtension`.
 
 Recommended: **App Store Connect API key** (`.p8`) for non-interactive signing
 and uploads. Generate one in App Store Connect → Users and Access → Integrations
@@ -249,40 +250,6 @@ For certificates and provisioning profiles, pick one of:
 
 In CI, create a dedicated keychain, import the certificate, and select the right
 provisioning profile via the export options when archiving.
-
-Signed CI builds fetch existing assets with `match` in read-only mode. For the
-development configuration, the signing repository must include
-`match Development io.parity.polkadotapp.develop.MediaBroadcastExtension`, in
-addition to the app and notification-extension profiles. A signing maintainer
-must provision a missing profile for the configured team and App Group before
-the archive can succeed; disabling read-only signing is not a build workaround.
-Unsigned simulator builds do not require these provisioning profiles.
-
-For the checked-in Parity development signing configuration, the signing owner
-must register the explicit App ID
-`io.parity.polkadotapp.develop.MediaBroadcastExtension` under team `P2PX3JU8FT`,
-enable App Groups, and associate `group.io.parity.polkadotapp.develop` with it
-and the containing app. The extension's entitlements require that App Group;
-it does not request the app's push or associated-domain entitlements.
-Create the development profile using the team's development certificate and
-registered test devices, then store it through Match as
-`profiles/development/Development_io.parity.polkadotapp.develop.MediaBroadcastExtension.mobileprovision`
-in the encrypted `paritytech/fastlane-polkadotapp-develop` repository (`master`).
-Its profile name must be
-`match Development io.parity.polkadotapp.develop.MediaBroadcastExtension`.
-
-The existing `.github/workflows/ios-update-signing-data.yml` maintenance workflow
-runs `bundle exec fastlane update_signing_data` from `hosts/ios`; manual dispatch
-requires an actor in `IOS_SIGNING_ACTORS`. An authorized signing owner must run
-it from a revision whose signing lane includes the broadcast extension, after
-configuring the App ID and App Group in Apple Developer. It uses
-`FASTLANE_RW_PAT`, `MATCH_PASSWORD`, the `ASC_KEY_ID`/`ASC_ISSUER_ID`/
-`ASC_KEY_BASE64` credentials, and `KEYCHAIN_PASSWORD`. This is a deliberate
-write operation at Apple and in the signing repository, not part of build
-qualification. The lane refreshes development, ad-hoc, and App Store profiles,
-including the release and safety broadcast IDs; those IDs and their matching
-App Groups must also be configured before running the complete maintenance lane.
-Normal build jobs must remain read-only.
 
 ---
 

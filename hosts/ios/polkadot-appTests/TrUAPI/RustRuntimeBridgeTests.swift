@@ -1,30 +1,29 @@
 import Foundation
 import Testing
+import DesignSystem
 import ChainRegistry
 import Products
 import SubstrateSdk
 import Keystore_iOS
+import StructuredConcurrency
 import TrUAPIHost
-import DesignSystem
-import UIKit
 
 // Scoped import: the TrUAPIHost module also declares a *type* named TrUAPIHost,
 // so `TrUAPIHost.ProductAccountId` cannot disambiguate from Products'.
 import struct TrUAPIHost.ProductAccountId
 import UIKitExt
+import StructuredConcurrencyTestSupport
 @testable import polkadot_app
 
 // MARK: - Helpers
 
-private let testProduct = ProductExecutionConfig(productId: "test.product", executionKind: .app)
+private let testProduct = ProductExecutionConfig(productId: try! ProductId("test.product.dot"), executionKind: .app)
 
-private func makeRegistryPool(chainRegistry: ChainRegistryProtocol) -> TrUAPIChainConnectionPool {
-    TrUAPIChainConnectionPool(
-        engineResolver: { genesisHash in
-            chainRegistry.getChainByGenesis(for: genesisHash.toHex()).flatMap { chain in
-                chainRegistry.getConnection(for: chain.chainId)
-            }
-        },
+private func makeRegistryPool(chainRegistry: ChainRegistryProtocol) -> TrUAPIV2SpecConnectionPool {
+    TrUAPIV2SpecConnectionPool(
+        chainRegistry: chainRegistry,
+        applicationHandler: MockApplicationHandler(),
+        dateProvider: MockDateProvider(),
         logger: Logger.shared
     )
 }
@@ -73,59 +72,11 @@ private struct StubHostProvider: ProductHostProviding {
     }
 }
 
-@MainActor
-private final class MockThemeManager: ThemeManagerProtocol {
-    private(set) var theme: Theme
-    private(set) var mode: ThemeMode
-    private var observers: [UUID: AsyncStream<Theme>.Continuation] = [:]
-    private var terminationWaiter: CheckedContinuation<Void, Never>?
-
-    init(selection: ThemeSelection = .berlinNight) {
-        mode = .app(selection)
-        theme = ThemesRegistry.makeTheme(selection)
-    }
-
-    func observeTheme() -> AsyncStream<Theme> {
-        AsyncStream { continuation in
-            let id = UUID()
-            observers[id] = continuation
-            continuation.yield(theme)
-            continuation.onTermination = { [weak self] _ in
-                Task { @MainActor in
-                    guard let self else { return }
-                    self.observers[id] = nil
-                    if self.observers.isEmpty {
-                        self.terminationWaiter?.resume()
-                        self.terminationWaiter = nil
-                    }
-                }
-            }
-        }
-    }
-
-    func select(_ mode: ThemeMode) {
-        guard mode != self.mode else { return }
-        self.mode = mode
-        switch mode {
-        case let .app(selection):
-            theme = ThemesRegistry.makeTheme(selection)
-        }
-        observers.values.forEach { $0.yield(theme) }
-    }
-
-    func setup(scene _: UIWindowScene) {}
-
-    func waitForObservationToEnd() async {
-        guard !observers.isEmpty else { return }
-        await withCheckedContinuation { terminationWaiter = $0 }
-    }
-}
-
 // MARK: - Bridge factory
 
 @MainActor
 private func makeBridge(
-    productId: String = "test.product",
+    productId: ProductId = try! ProductId("test.product.dot"),
     permissionGuard: MockPermissionGuard = MockPermissionGuard(),
     osPermissionAsker: MockOSPermissionAsker = MockOSPermissionAsker(),
     notificationScheduler: MockNotificationScheduler = MockNotificationScheduler(),
@@ -136,16 +87,17 @@ private func makeBridge(
     preimageCache: TrUAPIPreimageCache = TrUAPIPreimageCache { _ in nil },
     productStorageFails: Bool = false,
     hostProvider: ProductHostProviding = StubHostProvider(),
-    themeManager: ThemeManagerProtocol? = nil,
-    chainConnections: TrUAPIChainConnecting? = nil
+    themeManager: MockThemeManager = MockThemeManager(),
+    cardFace: (any ExpandedCardFaceShowing)? = nil,
+    router: MockNavigationRouter? = nil
 ) -> RustProductExecutionBridge {
-    let router = MockNavigationRouter()
+    let router = router ?? MockNavigationRouter()
     let pool = makeRegistryPool(chainRegistry: chainRegistry)
     let productStorage: TrUAPILocalStoring = productStorageFails
         ? FailingProductStorage()
         : TrUAPILocalStorage.createProductLocalStorage(
             productId: productId,
-            defaults: makeTestDefaults(), storageDomain: UUID().uuidString
+            defaults: makeTestDefaults()
         )
     return RustProductExecutionBridge(dependencies: .init(
         productId: productId,
@@ -156,18 +108,17 @@ private func makeBridge(
         reminderPermissionAsker: reminderPermissionAsker,
         navigationRouter: router,
         chainRegistry: chainRegistry,
-        chainConnections: chainConnections ?? pool,
+        chainConnections: pool,
         productStorage: productStorage,
-        coreStorage: TrUAPILocalStorage.createCoreLocalStorage(defaults: makeTestDefaults(), storageDomain: UUID().uuidString),
+        coreStorage: TrUAPILocalStorage.createCoreLocalStorage(defaults: makeTestDefaults()),
         confirmationPresenter: confirmationPresenter,
         chatFiles: UnavailableNativeChatFiles(),
         preimageCache: preimageCache,
         hostProvider: hostProvider,
-        themeManager: themeManager ?? MockThemeManager(),
+        themeManager: themeManager,
         logger: Logger.shared
-    ))
+    ), cardFace: cardFace)
 }
-
 
 // MARK: - Tests
 
@@ -175,6 +126,25 @@ private func makeBridge(
 /// does not run tests on the main thread by default.
 @MainActor
 struct RustRuntimeBridgeTests {
+    // MARK: navigateTo
+
+    /// The core hands over a Pocket link as `polkadotapp://pocket/...`, which names
+    /// no product. Opened as a product page it would go nowhere, so it has to
+    /// reach the router's app-link path, which takes it to the Pocket.
+    @Test func navigateToHandsAPocketLinkToTheAppLinkPath() async throws {
+        let router = MockNavigationRouter()
+        let bridge = makeBridge(
+            hostProvider: ProductHostFactory(tldProvider: StubDotNsTldProvider(tld: "dot")),
+            router: router
+        )
+        let link = "polkadotapp://pocket/add?product=game.dot&card=loyalty"
+
+        try await bridge.navigateTo(url: link)
+
+        #expect(router.navigatedPage == nil)
+        #expect(router.openedURL == URL(string: link))
+    }
+
     // MARK: devicePermission
 
     /// `devicePermission(.camera)` routes to
@@ -183,12 +153,12 @@ struct RustRuntimeBridgeTests {
     @Test func devicePermissionRoutesToGuard() async throws {
         let guard_ = MockPermissionGuard()
         guard_.verdictToReturn = true
-        let bridge = makeBridge(productId: "cam.product", permissionGuard: guard_)
+        let bridge = makeBridge(productId: try! ProductId("cam.product.dot"), permissionGuard: guard_)
 
         let result = try await bridge.devicePermission(product: testProduct, request: .camera)
 
         #expect(result == .allowAlways)
-        #expect(guard_.requestedProductId == "cam.product")
+        #expect(guard_.requestedProductId == (try! ProductId("cam.product.dot")))
         #expect(guard_.requestedPermission == .deviceCapability(.camera))
     }
 
@@ -232,6 +202,7 @@ struct RustRuntimeBridgeTests {
         (.location, .notDetermined),
         (.clipboard, .notApplicable),
         (.biometrics, .notApplicable),
+        (.motion, .notApplicable),
     ])
     func devicePermissionStatusWithoutOSQuery(
         request: HostDevicePermissionRequest,
@@ -262,14 +233,18 @@ struct RustRuntimeBridgeTests {
         let asker = MockReminderPermissionAsker()
         asker.alarmAllowed = alarmAllowed
         asker.notificationsAllowed = notificationsAllowed
-        let bridge = makeBridge(productId: "game.dot", gameReminders: gameReminders, reminderPermissionAsker: asker)
+        let bridge = makeBridge(
+            productId: try! ProductId("game.dot"),
+            gameReminders: gameReminders,
+            reminderPermissionAsker: asker
+        )
 
         try await bridge.scheduleReminder(startsAt: 2_000_000_000_000)
 
         #expect(asker.asked == asked)
         #expect(gameReminders.scheduled == [
             .init(
-                productId: "game.dot",
+                productId: try! ProductId("game.dot"),
                 startsAt: Date(timeIntervalSince1970: 2_000_000_000),
                 ringAlarm: ringsAlarm,
                 addCalendarEvent: true
@@ -322,16 +297,6 @@ struct RustRuntimeBridgeTests {
         #expect(guard_.requestedBatchedPermissions == [.webRtcAccess])
     }
 
-    @Test func remotePermissionCallingNeverUsesLegacyGuard() async throws {
-        let guard_ = MockPermissionGuard()
-        let bridge = makeBridge(permissionGuard: guard_)
-
-        let result = try await bridge.remotePermission(product: testProduct, request: .calling)
-
-        #expect(result == .deny)
-        #expect(guard_.requestedBatchedPermissions == nil)
-    }
-
     /// `remotePermission`: JamPeers asks for access keyed by its genesis as
     /// lowercase `0x` hex, so each network is granted separately.
     @Test func remotePermissionJamPeers() async throws {
@@ -352,19 +317,21 @@ struct RustRuntimeBridgeTests {
 
     // MARK: pushNotification
 
-    /// `pushNotification` maps text/deeplink/scheduledAt onto the scheduler
-    /// request and returns its UInt32.
+    /// `pushNotification` maps title/text/deeplink/scheduledAt onto the
+    /// scheduler and returns its UInt32. The core has already cleared a title
+    /// the product may not set, so the bridge passes it through.
     @Test func pushNotificationSchedules() async throws {
         let scheduler = MockNotificationScheduler()
         scheduler.notificationIdToReturn = 99
-        let bridge = makeBridge(productId: "push.product", notificationScheduler: scheduler)
+        let bridge = makeBridge(productId: try! ProductId("push.product.dot"), notificationScheduler: scheduler)
 
         let notificationId = try await bridge.pushNotification(
-            request: HostPushNotificationRequest(text: "hi", deeplink: "d", scheduledAt: nil)
+            request: HostPushNotificationRequest(text: "hi", deeplink: "d", scheduledAt: nil, title: "Daily Dollar")
         )
 
         #expect(notificationId == 99)
-        #expect(scheduler.scheduledProductId == "push.product")
+        #expect(scheduler.scheduledProductId == (try! ProductId("push.product.dot")))
+        #expect(scheduler.scheduledTitle == "Daily Dollar")
         #expect(scheduler.scheduledRequest?.text == "hi")
         #expect(scheduler.scheduledRequest?.deeplink == "d")
         #expect(scheduler.scheduledRequest?.scheduledAtMs == nil)
@@ -461,10 +428,11 @@ struct RustRuntimeBridgeTests {
     @Test func confirmUserActionReturnsTrueWhenConfirmed() async throws {
         let presenter = MockConfirmationPresenter()
         presenter.verdictToReturn = true
-        let bridge = makeBridge(productId: "confirm.product", confirmationPresenter: presenter)
+        let bridge = makeBridge(productId: try! ProductId("confirm.product.dot"), confirmationPresenter: presenter)
 
         let review = UserConfirmationReview.signRaw(
             .legacyAccount(
+                account: .identity,
                 request: HostSignRawWithLegacyAccountRequest(signer: "5Ffff", payload: .payload(payload: "hello")),
                 watermarked: true
             )
@@ -473,7 +441,7 @@ struct RustRuntimeBridgeTests {
 
         #expect(result)
         #expect(presenter.receivedReview == review)
-        #expect(presenter.receivedRequesterName == "confirm.product")
+        #expect(presenter.receivedRequesterName == "confirm.product.dot")
     }
 
     @Test func confirmUserActionReturnsFalseWhenDenied() async throws {
@@ -482,7 +450,7 @@ struct RustRuntimeBridgeTests {
         let bridge = makeBridge(confirmationPresenter: presenter)
 
         let review = UserConfirmationReview.accountAccess(
-            AccountAccessReview(requestingProductId: "a.dot", targetProductId: "b.dot")
+            AccountAccessReview(requestingProductId: try! ProductId("a.dot"), targetProductId: try! ProductId("b.dot"))
         )
         let result = try await bridge.confirmUserAction(review: review)
 
@@ -497,10 +465,10 @@ struct RustRuntimeBridgeTests {
 
         let review = UserConfirmationReview.signVrf(
             SignVrfReview(
-                callingProductId: "vrf.dot",
+                callingProductId: try! ProductId("vrf.dot"),
                 request: HostAccountSignVrfRequest(
                     account: ProductAccountId(
-                        dotNsIdentifier: "vrf.dot",
+                        dotNsIdentifier: try! ProductId("vrf.dot"),
                         derivationIndex: .index(0)
                     ),
                     transcriptLabel: Data("label".utf8),
@@ -518,9 +486,12 @@ struct RustRuntimeBridgeTests {
     func confirmPermissionPreservesLifetime(decision: TrUAPIPermissionDecision) async throws {
         let presenter = MockConfirmationPresenter()
         presenter.permissionDecisionToReturn = decision
-        let bridge = makeBridge(productId: "caller.dot", confirmationPresenter: presenter)
+        let bridge = makeBridge(productId: try! ProductId("caller.dot"), confirmationPresenter: presenter)
         let review = UserConfirmationReview.accountAccess(
-            AccountAccessReview(requestingProductId: "caller.dot", targetProductId: "target.dot")
+            AccountAccessReview(
+                requestingProductId: try! ProductId("caller.dot"),
+                targetProductId: try! ProductId("target.dot")
+            )
         )
 
         let result = try await bridge.confirmPermission(review: review)
@@ -533,7 +504,7 @@ struct RustRuntimeBridgeTests {
     @Test func profileDisclosureWithoutPresentationPropagatesWithoutDenial() async throws {
         let presenter = TrUAPIConfirmationPresenter(routerFacade: ProductRoutersFacade.worker())
         let bridge = makeBridge(confirmationPresenter: presenter)
-        let review = UserConfirmationReview.profileDisclosure(ProfileDisclosureReview(productId: "caller.dot"))
+        let review = UserConfirmationReview.profileDisclosure(ProfileDisclosureReview(productId: try ProductId("caller.dot")))
 
         await #expect(throws: HostRejection.self) {
             try await bridge.confirmPermission(review: review)
@@ -541,11 +512,11 @@ struct RustRuntimeBridgeTests {
         #expect(try await bridge.confirmUserAction(review: review) == false)
     }
 
-    @Test func supportedPermissionWithoutPresentationThrowsWithoutDenial() async throws {
+    @Test func accountPermissionWithoutPresentationThrowsWithoutDenial() async throws {
         let presenter = TrUAPIConfirmationPresenter(routerFacade: ProductRoutersFacade.worker())
         let bridge = makeBridge(confirmationPresenter: presenter)
         let review = UserConfirmationReview.accountAccess(
-            AccountAccessReview(requestingProductId: "caller.dot", targetProductId: "target.dot")
+            AccountAccessReview(requestingProductId: try ProductId("caller.dot"), targetProductId: try ProductId("target.dot"))
         )
 
         await #expect(throws: HostRejection.self) {
@@ -629,12 +600,13 @@ struct RustRuntimeBridgeTests {
 
         let review = UserConfirmationReview.signRaw(
             .legacyAccount(
+                account: .identity,
                 request: HostSignRawWithLegacyAccountRequest(signer: "5Ffff", payload: .payload(payload: "hello")),
                 watermarked: true
             )
         )
         let task = Task {
-            await presenter.confirm(review: review, from: "test.product")
+            await presenter.confirm(review: review, from: "test.product.dot")
         }
         task.cancel()
         let verdict = await task.value
@@ -646,119 +618,35 @@ struct RustRuntimeBridgeTests {
             routerFacade: ProductRoutersFacade.worker()
         )
 
+        let productId = try! ProductId("test.product.dot")
         for review in [
-            UserConfirmationReview.preimageSubmit(PreimageSubmitReview(
-                size: 1_024,
-                productId: "test.product",
-                rootPublicKey: Data(repeating: 1, count: 32),
-                genesisHash: Data(repeating: 2, count: 32),
-                automaticMaxBytes: 262_144,
-                automaticMaxUploads: 4,
-                automaticWindowSeconds: 3_600
-            )),
-            .productSubtree(ProductSubtreeReview(productId: "test.product"))
+            UserConfirmationReview.preimageSubmit(PreimageSubmitReview(size: 1_024)),
+            .productSubtree(ProductSubtreeReview(productId: productId))
         ] {
-            #expect(await presenter.confirm(review: review, from: "test.product") == false)
-            await #expect(throws: HostRejection.self) {
-                try await presenter.confirmPermission(review: review, from: "test.product")
-            }
+            #expect(await presenter.confirm(review: review, from: productId.rawValue) == false)
         }
     }
 
-    // MARK: currentTheme
+    // MARK: setExpandedCardFaceShown
 
-    @Test(arguments: [ThemeSelection.berlinDay, .berlinNight, .lisbon])
-    func currentThemeReadsSelectedThemeSynchronously(selection: ThemeSelection) throws {
-        let manager = MockThemeManager(selection: selection)
-        let bridge = makeBridge(themeManager: manager)
-        defer { bridge.detach() }
+    /// Called through `HostBridge` as the core does: an override whose signature drifts would lose
+    /// to the default and answer `.unsupported`.
+    @MainActor
+    @Test func expandedCardFaceReachesTheCardsFace() async throws {
+        let face = StubCardFace()
+        let bridge: HostBridge = makeBridge(cardFace: face)
 
-        // No task suspension or execution attachment is needed for the core's
-        // first synchronous read. Lisbon is light despite its light status bar.
-        let theme = try bridge.currentTheme()
-        #expect(theme.name == .custom(selection.rawValue))
-        #expect(theme.variant == (selection == .berlinNight ? .dark : .light))
+        #expect(try await bridge.setExpandedCardFaceShown(shown: false) == .userMoving)
+        #expect(face.requests == [false])
     }
 
-    @Test(.timeLimit(.minutes(1)))
-    func themeTransitionsPreserveOrderIncludingNameOnlyChanges() async throws {
-        let manager = MockThemeManager()
-        let bridge = makeBridge(themeManager: manager)
-        let execution = MockProductExecution()
-        bridge.attach(execution)
-        defer { bridge.detach() }
+    @MainActor
+    @Test func expandedCardFaceIsNotPresentedOnceTheCardIsGone() async throws {
+        var face: StubCardFace? = StubCardFace()
+        let bridge: HostBridge = makeBridge(cardFace: face)
+        face = nil
 
-        let expected = [
-            HostThemeSubscribeItem(name: .custom("berlinDay"), variant: .light),
-            HostThemeSubscribeItem(name: .custom("lisbon"), variant: .light),
-            HostThemeSubscribeItem(name: .custom("berlinNight"), variant: .dark)
-        ]
-        await withCheckedContinuation { continuation in
-            execution.onThemeChanged = { _ in
-                if execution.themeChanges.count == expected.count {
-                    continuation.resume()
-                }
-            }
-            // Queue all changes before the observation task runs.
-            manager.select(.app(.berlinDay))
-            manager.select(.app(.lisbon))
-            manager.select(.app(.berlinNight))
-        }
-        execution.onThemeChanged = nil
-
-        #expect(execution.themeChanges == expected)
-        #expect(try bridge.currentTheme() == expected.last)
-    }
-
-    @Test(.timeLimit(.minutes(1)))
-    func closingExecutionDetachesBeforeCloseAndDiscardsBufferedThemes() async throws {
-        let manager = MockThemeManager()
-        let pool = MockChainConnections()
-        let bridge = makeBridge(themeManager: manager, chainConnections: pool)
-        let execution = MockProductExecution()
-        bridge.attach(execution)
-        let model = RustRuntimeEnvironment.ExecutionModel(
-            execution: execution,
-            chainConnections: pool,
-            media: bridge.media,
-            osPermissionAsker: MockOSPermissionAsker(),
-            bridge: bridge
-        )
-
-        await withCheckedContinuation { continuation in
-            execution.onThemeChanged = { _ in continuation.resume() }
-            manager.select(.app(.berlinDay))
-        }
-        execution.onThemeChanged = nil
-        let delivered = execution.themeChanges
-        let cached = try bridge.currentTheme()
-
-        execution.onClose = {
-            #expect(pool.eventHandler == nil)
-            manager.select(.app(.berlinNight))
-        }
-        manager.select(.app(.lisbon))
-        model.close()
-        manager.select(.app(.berlinDay))
-        await manager.waitForObservationToEnd()
-
-        #expect(execution.themeChanges == delivered)
-        #expect(try bridge.currentTheme() == cached)
-        #expect(execution.stopWsBridgeCallCount == 1)
-        #expect(execution.closeCallCount == 1)
-        #expect(pool.closeAllCallCount == 1)
-    }
-
-    @Test(.timeLimit(.minutes(1)))
-    func releasingUnattachedBridgeCancelsThemeObservation() async {
-        let manager = MockThemeManager()
-        var bridge: RustProductExecutionBridge? = makeBridge(themeManager: manager)
-        weak var releasedBridge = bridge
-
-        bridge = nil
-        await manager.waitForObservationToEnd()
-
-        #expect(releasedBridge == nil)
+        #expect(try await bridge.setExpandedCardFaceShown(shown: false) == .notPresented)
     }
 
     // MARK: attach
@@ -785,19 +673,42 @@ struct RustRuntimeBridgeTests {
         }
     }
 
+    /// After `attach`, the bridge sets itself as the chain event handler on
+    /// the connection pool. Mocked execution — the Rust cdylib never boots in
+    /// unit tests.
     @Test func attachWiresChainEventHandlerOnPool() {
-        let pool = makeRegistryPool(chainRegistry: MockChainRegistry())
-        let bridge = makeBridge(chainConnections: pool)
+        let chainRegistry = MockChainRegistry()
+        let pool = makeRegistryPool(chainRegistry: chainRegistry)
+        let bridge = RustProductExecutionBridge(dependencies: .init(
+            productId: try! ProductId("test.dot"),
+            permissionGuard: MockPermissionGuard(),
+            osPermissionAsker: MockOSPermissionAsker(),
+            notificationScheduler: MockNotificationScheduler(),
+            gameReminders: MockGameReminderScheduler(),
+            reminderPermissionAsker: MockReminderPermissionAsker(),
+            navigationRouter: MockNavigationRouter(),
+            chainRegistry: chainRegistry,
+            chainConnections: pool,
+            productStorage: TrUAPILocalStorage.createProductLocalStorage(
+                productId: try! ProductId("test.dot"),
+                defaults: makeTestDefaults()
+            ),
+            coreStorage: TrUAPILocalStorage.createCoreLocalStorage(defaults: makeTestDefaults()),
+            confirmationPresenter: MockConfirmationPresenter(),
+            chatFiles: UnavailableNativeChatFiles(),
+            preimageCache: TrUAPIPreimageCache { _ in nil },
+            hostProvider: StubHostProvider(),
+            themeManager: MockThemeManager(),
+            logger: Logger.shared
+        ))
+
+        #expect(pool.eventHandler == nil)
+
         let execution = MockProductExecution()
         bridge.attach(execution)
-        pool.eventHandler?.chainDidReceiveResponse(connectionId: 8, json: "{}")
-        pool.eventHandler?.chainDidClose(connectionId: 8)
-        #expect(execution.chainResponses.first?.0 == 8)
-        #expect(execution.chainClosed == [8])
-        bridge.detach()
-        #expect(pool.eventHandler == nil)
-    }
 
+        #expect(pool.eventHandler === bridge)
+    }
 
     /// After `attach`, chain notify-backs route to the opened execution.
     @Test func chainEventForwardingRoutesToAttachedExecution() {
@@ -814,6 +725,45 @@ struct RustRuntimeBridgeTests {
         #expect(execution.chainClosed == [7])
     }
 
+    @Test func currentThemeBeforeAttachIsDefaultDark() throws {
+        let bridge = makeBridge()
+
+        let current = try bridge.currentTheme()
+        #expect(current == HostThemeSubscribeItem(name: ThemeName.default, variant: ThemeVariant.dark))
+    }
+
+    @Test func attachReportsManagerThemeAndNotifiesExecution() async throws {
+        let themeManager = MockThemeManager(selection: .berlinDay)
+        let bridge = makeBridge(themeManager: themeManager)
+        let execution = MockProductExecution()
+        bridge.attach(execution)
+
+        try await withTimeout(.hangGuard) { await execution.awaitThemeChange() }
+
+        let expected = HostThemeSubscribeItem(
+            name: ThemeName.custom(themeManager.theme.id),
+            variant: ThemeVariant.light
+        )
+        let current = try bridge.currentTheme()
+        #expect(current == expected)
+        #expect(execution.themeChanges == [expected])
+    }
+
+    @Test func themeChangeNotifiesAttachedExecution() async throws {
+        let themeManager = MockThemeManager(selection: .berlinNight)
+        let bridge = makeBridge(themeManager: themeManager)
+        let execution = MockProductExecution()
+        bridge.attach(execution)
+        try await withTimeout(.hangGuard) { await execution.awaitThemeChange() }
+
+        themeManager.select(.app(.berlinDay))
+        try await withTimeout(.hangGuard) { await execution.awaitThemeChange() }
+
+        let current = try bridge.currentTheme()
+        #expect(execution.themeChanges.map(\.variant) == [ThemeVariant.dark, ThemeVariant.light])
+        #expect(execution.themeChanges.last?.name == ThemeName.custom(themeManager.theme.id))
+        #expect(current.variant == ThemeVariant.light)
+    }
 
     /// Core storage keys (`Data`) are hex-encoded for the underlying store;
     /// a write then read round-trips through the hex key.

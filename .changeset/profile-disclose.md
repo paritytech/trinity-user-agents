@@ -62,12 +62,13 @@ whose clock is older, preventing a same-reference update from leaving stale cach
 
 Add `contacts.pickMany` with preselected opaque handles and explicit picked, dismissed, and no-contacts outcomes.
 Add `contacts.placeLabels` so Apps can reserve host-rendered contact names without receiving those names or profile
-availability. The core validates bounded placements and wallet-scoped handles, refreshes labels after Contacts changes,
+availability. The core validates bounded placements and product-scoped handles, refreshes labels after Contacts changes,
 and releases them when the connection closes. Hosts without a label surface return `Unsupported`; Worker products
 cannot place labels. Clearing a session serializes removal of its remembered contact labels with pending refreshes.
 Host-side interruption returns a Contacts domain error, reserving wire `Cancelled` for a peer's explicit cancellation.
 Failed directory lookups preserve the prior label surface and report a retryable error instead of clearing it as if
 the contacts were missing.
+Contacts keeps `usernames` at method 1. Rebuild clients with `pickMany` at method 2 and `placeLabels` at method 3.
 
 Integrate canonical permission administration from the Chat runtime. Profile
 disclosure remains separately authorized and participates in pending-prompt

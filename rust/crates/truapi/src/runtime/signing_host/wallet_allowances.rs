@@ -2,18 +2,12 @@
 
 use std::collections::HashSet;
 
-use crate::platform::normalize_product_identifier;
-use truapi::latest::{ChainIdentifier, GenericError};
+use crate::platform::ProductId;
+use truapi::latest::GenericError;
 
-use super::{SigningHost, allowance_renewal};
+use super::SigningHost;
 use crate::{
-	host_logic::{
-		features,
-		product_account::{
-			derive_product_keypair, derive_root_keypair_from_entropy, derive_sr25519_hard_path,
-			index_bytes,
-		},
-	},
+	host_logic::product_account::index_bytes,
 	runtime::statement_allowance::{
 		inspection::{
 			AccountLabels, ActivationGuard, AllowanceSection, ProductAccounts, ReadOnlyChain,
@@ -35,8 +29,8 @@ fn validate_products(product_ids: &[String]) -> Result<(), GenericError> {
 	}
 	let mut seen = HashSet::with_capacity(product_ids.len());
 	for product in product_ids {
-		let normalized = normalize_product_identifier(product).map_err(error)?;
-		if normalized != *product || !seen.insert(product) {
+		let normalized = product.parse::<ProductId>().map_err(error)?;
+		if normalized.as_str() != product || !seen.insert(product) {
 			return Err(error("wallet allowance product IDs must be unique and canonical"));
 		}
 	}
@@ -51,50 +45,43 @@ impl SigningHost {
 		activation_id: &str,
 		product_ids: Vec<String>,
 	) -> Result<WalletAllowanceSnapshot, GenericError> {
-		self.check_identity_activation(activation_id)?;
 		validate_products(&product_ids)?;
-		let context = self.local_identity_context()?;
-		let session =
-			self.current_local_session().ok_or_else(|| error("no active local identity"))?;
-		let candidates = self.reserved_person_collection_candidates(&session).map_err(error)?;
-		let entropy = self.root_entropy().map_err(error)?;
-		let root = derive_root_keypair_from_entropy(&entropy).map_err(error)?;
-		let owner = root.public.to_bytes();
-		if owner != session.public_key {
-			return Err(error("local identity activation changed"));
-		}
-		let mut known_labels = AccountLabels::new();
-		let identity = self.identity_keypair().map_err(error)?.public.to_bytes();
-		known_labels.insert(identity, (None, "Wallet identity / SSO".to_string()));
-		let mut products = Vec::with_capacity(product_ids.len());
-		for product_id in &product_ids {
-			let pgas = derive_product_keypair(&root, product_id, index_bytes(0))
-				.map_err(error)?
-				.public
-				.to_bytes();
-			let bulletin =
-				derive_sr25519_hard_path(&entropy, &["allowance", "bulletin", product_id])
-					.map_err(error)?
-					.public
-					.to_bytes();
-			let statement =
-				derive_sr25519_hard_path(&entropy, &["allowance", "statement-store", product_id])
-					.map_err(error)?
-					.public
-					.to_bytes();
-			known_labels
-				.insert(statement, (Some(product_id.clone()), format!("Product: {product_id}")));
-			products.push(ProductAccounts { product_id: product_id.clone(), pgas, bulletin });
-		}
-		drop(root);
-		self.check_identity_activation(activation_id)?;
+		let session = self.identity_activation(activation_id)?;
+		let account = session.identity_account_id.ok_or_else(|| error("no active local identity"))?;
+		let (candidates, products, known_labels) = self.wallet.with_identity_key(&session, |entropy, _| {
+			use crate::runtime::statement_allowance::{CollectionCandidate, collection::PersonhoodCollection};
+			let candidates = vec![
+				CollectionCandidate {
+					collection: PersonhoodCollection::People,
+					entropy: entropy.derive_full_person_ring_vrf_entropy(self.services.stack().tld()),
+				},
+				CollectionCandidate {
+					collection: PersonhoodCollection::LitePeople,
+					entropy: entropy.derive_lite_person_ring_vrf_entropy(self.services.stack().tld()),
+				},
+			];
+			let mut labels = AccountLabels::new();
+			labels.insert(account, (None, "Wallet identity / SSO".to_string()));
+			let mut products = Vec::with_capacity(product_ids.len());
+			for product_id in &product_ids {
+				let product: ProductId = product_id.parse().map_err(error)?;
+				if !product.matches_network(self.services.stack().tld()) {
+					return Err(error("wallet allowance product is on a different network"));
+				}
+				let pgas = entropy.derive_product_keypair(&product, index_bytes(0))
+					.map_err(error)?.public.to_bytes();
+				let bulletin = entropy.derive_sr25519_hard_path(&["allowance", "bulletin", product_id])
+					.map_err(error)?.public.to_bytes();
+				let statement = entropy.derive_sr25519_hard_path(&["allowance", "statement-store", product_id])
+					.map_err(error)?.public.to_bytes();
+				labels.insert(statement, (Some(product_id.clone()), format!("Product: {product_id}")));
+				products.push(ProductAccounts { product_id: product_id.clone(), pgas, bulletin });
+			}
+			Ok::<_, GenericError>((candidates, products, labels))
+		}).map_err(error)??;
 		let guard = || self.check_identity_activation(activation_id).map_err(|error| error.reason);
-		// The ledger is read strictly. A broken ledger cannot be silently
-		// represented as no known device/product attribution.
+		let labels = self.wallet.inspection_labels(&session).await;
 		guard().map_err(error)?;
-		let labels = allowance_renewal::inspection_labels(self, &entropy, owner).await;
-		guard().map_err(error)?;
-		drop(entropy);
 		let labels = labels.map(|mut labels| {
 			labels.extend(known_labels);
 			labels
@@ -113,7 +100,7 @@ impl SigningHost {
 			Err(reason) => Err(reason.clone()),
 		};
 		guard().map_err(error)?;
-		let suffix = self.network_suffix.as_bytes();
+		let suffix = self.services.stack().tld().as_bytes();
 		let (statement_store, pgas_claims, pgas_balances, bulletin_claims, bulletin_quotas) = futures::join!(
 			async {
 				match (&people, &memberships, &labels) {
@@ -162,8 +149,8 @@ impl SigningHost {
 		guard().map_err(error)?;
 		Ok(WalletAllowanceSnapshot {
 			schema_version: 1,
-			identity_account_id: context.identity_account_id,
-			network_suffix: self.network_suffix.clone(),
+			identity_account_id: format!("0x{}", hex::encode(account)),
+			network_suffix: self.services.stack().tld().to_string(),
 			product_ids,
 			statement_store,
 			pgas_claims,
@@ -189,13 +176,7 @@ impl SigningHost {
 		guard: ActivationGuard<'a>,
 	) -> Result<ReadOnlyChain<'a>, String> {
 		guard()?;
-		let chains = features::supported_chains(self.platform.as_ref()).await;
-		guard()?;
-		let genesis = features::genesis_for(
-			&chains.map_err(|error| error.reason)?,
-			ChainIdentifier::AssetHub,
-		)
-		.ok_or_else(|| "Asset Hub is not configured".to_string())?;
+		let genesis = self.services.asset_hub_chain_genesis_hash();
 		let client = self.services.chain.rpc_client("wallet allowance inspection", &genesis).await;
 		guard()?;
 		let rpc =
@@ -208,7 +189,7 @@ impl SigningHost {
 		guard: ActivationGuard<'a>,
 	) -> Result<ReadOnlyChain<'a>, String> {
 		guard()?;
-		let genesis = self.services.bulletin.genesis_hash();
+		let genesis = self.services.stack().chains().bulletin;
 		if genesis == [0; 32] {
 			return Err("Bulletin is not configured".to_string());
 		}

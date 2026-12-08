@@ -38,8 +38,7 @@ and reads the next message only after the current one is answered.
   one lock; otherwise it would replace another request, and nothing is sent.
 - **Reading it in time.** The Rust responder reads statements while it serves a request and applies a `Cancel` at
   once. Requests are still served one at a time, reading pauses once 64 are queued (a page already read is queued
-  whole), and `Disconnected` keeps its place in the queue. A native wallet passes `Cancel` to `handle_sso_request`,
-  which returns at once, and must do so as the message arrives rather than behind the request it withdraws.
+  whole), and `Disconnected` keeps its place in the queue. A native wallet calls its retained peer service's synchronous `handle_sso_control` before enqueueing a message. Cancel is applied immediately; ordinary requests keep their FIFO order.
 - **What it stops.** A running request has its token fired and posts no response. A request not yet started never
   runs, and the responder's replay ledger records it as handled so redelivery does not revive it. A `Cancel` for a
   request not yet seen is remembered, up to 64 of them; one pushed out by a newer one is logged, and its request is
@@ -51,16 +50,6 @@ and reads the next message only after the current one is answered.
   its prompt until it is answered, and that answer authorizes nothing.
 - **Peers without it.** The Rust responder, iOS and Android were each checked: an undecodable `Cancel` is logged, the
   session continues, and the target is served as before. Sent alone, it costs no other message.
-
-## Response correlation
-
-The pairing host authenticates and decrypts each statement before reading its message headers. A response with a
-readable `responding_to` for another request is ignored before decoding its payload, so a truncated late response cannot
-fail the current call. Response discriminants come from the existing SCALE enum, including explicitly indexed
-extensions; there is no second hand-maintained tag list.
-
-Malformed current-response payloads and unreadable headers remain errors. Statement acknowledgements still use their own
-request id, and matching replies and disconnects retain wire order.
 
 ## Trade-offs
 
@@ -75,9 +64,7 @@ request id, and matching replies and disconnects retain wire order.
 
 ## Open questions
 
-1. iOS queues every SSO message behind the one it is serving, so a `Cancel` reaches `handle_sso_request` only after its
-   target has finished. Its dispatcher needs to pass `Cancel` through at once.
-2. Android decodes SSO in Kotlin and does not use the core's responder. It needs its own `Cancel` handling and prompt
+1. Android decodes SSO in Kotlin and does not use the core's responder. It needs its own `Cancel` handling and prompt
    dismissal.
 
 [cancel]: request-cancellation.md

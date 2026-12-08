@@ -3,7 +3,6 @@ use std::sync::atomic::AtomicUsize;
 
 use super::super::tls::Identity;
 use super::*;
-use crate::test_support::test_spawner;
 
 const GENESIS: [u8; 32] = [0x35; 32];
 
@@ -153,7 +152,7 @@ fn a_granted_dial_frames_messages_outside_tokio_and_revoke_denies_everything() {
         peer(&identity, b"welcome")
     };
     let asked = Arc::new(AtomicUsize::new(0));
-    let spawner = test_spawner();
+    let spawner = Spawner::for_test();
     futures::executor::block_on(async {
         let session = JamPeerSession::new();
         let wire::HostJamPeerTransportDialResponse::V1(latest::HostJamPeerTransportDialResponse {
@@ -253,7 +252,7 @@ async fn a_refused_genesis_binds_nothing_and_a_foreign_key_is_refused() {
     let identity = Identity::generate().unwrap();
     let (_peer, port) = peer(&identity, b"unused");
     let asked = Arc::new(AtomicUsize::new(0));
-    let spawner = test_spawner();
+    let spawner = Spawner::for_test();
     let session = JamPeerSession::new();
 
     let foreign = session
@@ -305,7 +304,7 @@ async fn concurrent_dials_never_exceed_the_connection_cap_and_ask_once() {
                     &cx(),
                     dial_request(GENESIS, port, [7; 32]),
                     || grant_genesis(&asked, GENESIS),
-                    &test_spawner(),
+                    &Spawner::for_test(),
                 )
                 .await
                 .unwrap_err()
@@ -330,7 +329,7 @@ async fn concurrent_dials_never_exceed_the_connection_cap_and_ask_once() {
             &cx(),
             dial_request(GENESIS, port, [7; 32]),
             || grant_genesis(&asked, GENESIS),
-            &test_spawner(),
+            &Spawner::for_test(),
         )
         .await
         .unwrap_err();
@@ -349,7 +348,7 @@ async fn a_prompt_outlasting_the_deadline_is_unreachable_and_remembered() {
     let (_peer, port) = peer(&identity, b"unused");
     let asked = Arc::new(AtomicUsize::new(0));
     let (answer, decision) = watch::channel(false);
-    let spawner = test_spawner();
+    let spawner = Spawner::for_test();
     let session = session_with_deadline(Duration::from_millis(50));
 
     let late = session
@@ -391,7 +390,7 @@ async fn a_prompt_outlasting_the_deadline_is_unreachable_and_remembered() {
 async fn a_cancel_during_the_prompt_is_cancelled_and_opens_nothing() {
     let asked = Arc::new(AtomicUsize::new(0));
     let (answer, decision) = watch::channel(false);
-    let spawner = test_spawner();
+    let spawner = Spawner::for_test();
     let session = JamPeerSession::new();
     let cx = cx();
     let cancel = cx.cancel().clone();
@@ -440,7 +439,7 @@ async fn a_cancel_during_the_prompt_is_cancelled_and_opens_nothing() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_handshake_outlasting_the_deadline_frees_its_slot() {
     let asked = Arc::new(AtomicUsize::new(0));
-    let spawner = test_spawner();
+    let spawner = Spawner::for_test();
     let session = session_with_deadline(Duration::from_millis(50));
     let (_silent, port) = silent_port();
     for _ in 0..quic::MAX_CONNECTIONS + 2 {
@@ -468,7 +467,7 @@ async fn revoking_a_session_interrupts_a_pending_permission_prompt() {
     let (started, ready) = tokio::sync::oneshot::channel();
     let (held, dropped) = tokio::sync::oneshot::channel::<()>();
     let call_context = cx();
-    let spawner = test_spawner();
+    let spawner = Spawner::for_test();
     let mut dial = Box::pin(session.dial(
         &call_context,
         dial_request(GENESIS, port, [7; 32]),
@@ -501,7 +500,7 @@ async fn a_pre_cancelled_dial_does_not_prompt_or_bind() {
         &call_context,
         dial_request(GENESIS, 1, [7; 32]),
         || async { panic!("a cancelled dial must not start authorization") },
-        &test_spawner(),
+        &Spawner::for_test(),
     ).await;
     assert!(matches!(result, Err(CallError::Cancelled)));
     assert!(session.existing().is_none());
@@ -516,7 +515,7 @@ async fn cancelling_open_does_not_wait_for_the_peers_stream_credit() {
         &cx(),
         dial_request(GENESIS, port, *identity.public()),
         || async { Ok(()) },
-        &test_spawner(),
+        &Spawner::for_test(),
     ).await.unwrap();
     let call_context = cx();
     let request = wire::HostJamPeerTransportOpenRequest::V1(
@@ -534,7 +533,7 @@ async fn permission_waits_are_bounded_before_prompting_and_cancelled_slots_are_r
     let session = JamPeerSession::new();
     let asked = Arc::new(AtomicUsize::new(0));
     let (_answer, decision) = watch::channel(false);
-    let spawner = test_spawner();
+    let spawner = Spawner::for_test();
     let contexts: Vec<_> = (0..quic::MAX_CONNECTIONS).map(|_| cx()).collect();
     let mut dials: Vec<_> = contexts.iter().enumerate().map(|(index, context)| {
         Box::pin(session.dial(
@@ -592,7 +591,7 @@ async fn permission_waits_are_bounded_before_prompting_and_cancelled_slots_are_r
 async fn denied_genesis_decisions_are_retained_and_the_ninth_is_limited() {
     let session = JamPeerSession::new();
     let asked = AtomicUsize::new(0);
-    let spawner = test_spawner();
+    let spawner = Spawner::for_test();
     for index in 0..quic::MAX_CONNECTIONS {
         let result = session.dial(
             &cx(),
@@ -627,7 +626,7 @@ async fn denied_genesis_decisions_are_retained_and_the_ninth_is_limited() {
 async fn live_connections_and_permission_waits_share_capacity_and_close_releases_it() {
     let session = JamPeerSession::new();
     let identity = Identity::generate().unwrap();
-    let spawner = test_spawner();
+    let spawner = Spawner::for_test();
     let mut peers = Vec::new();
     let mut conns = Vec::new();
     for _ in 0..quic::MAX_CONNECTIONS {

@@ -10,31 +10,32 @@ struct ChatTransferMessageViewTests {
         let view = ChatTransferMessageView(configuration: configuration)
 
         #expect(view.amountView.amountLabel.text == "$20")
-        #expect(view.amountView.unitLabel.text == "CASH")
+        #expect(view.amountView.unitLabel.text == CashLogo.Wordmark.smallCaps.glyph)
+        #expect(view.amountView.unitLabel.accessibilityLabel == "CASH")
         #expect(view.amountView.amountLabel.textColor == configuration.amountTextColor)
         #expect(view.amountView.unitLabel.textColor == configuration.tokenSymbolColor)
     }
 
     @Test("The row steps down the typography ladder as the amount grows")
     func scalesWithAmount() {
-        #expect(makeView(amount: "20").amountView.typography == .headlineLarge)
-        #expect(makeView(amount: "20,000").amountView.typography == .headlineSmall)
-        #expect(makeView(amount: "2,000,000").amountView.typography == .titleExtraLarge)
+        #expect(makeView(amount: "$20").amountView.typography == .headlineLarge)
+        #expect(makeView(amount: "$20,000").amountView.typography == .headlineSmall)
+        #expect(makeView(amount: "$2,000,000").amountView.typography == .titleExtraLarge)
     }
 
-    @Test("The asset is set in the small caps face at the amount's size")
+    @Test("The asset is drawn as the CASH wordmark at the amount's size")
     func assetFollowsAmountSize() {
-        let view = makeView(amount: "20")
+        let view = makeView(amount: "$20")
         let amountFont = view.amountView.amountLabel.font
         let unitFont = view.amountView.unitLabel.font
 
         #expect(unitFont?.pointSize == amountFont?.pointSize)
-        #expect(unitFont?.fontName == UIFont.app(.smallCapsHeadlineMedium).fontName)
+        #expect(unitFont?.fontName == CashLogo.font(size: 1).fontName)
     }
 
     @Test("A short claim strikes the original amount through and warns that it differs")
     func partialClaimShowsOriginalAmount() {
-        let configuration = makeConfiguration(state: .outgoing(.claimed), originalAmountText: "50")
+        let configuration = makeConfiguration(state: .outgoing(.claimed), originalAmountText: "$50")
         let view = ChatTransferMessageView(configuration: configuration)
 
         #expect(view.originalAmountLabel.isHidden == false)
@@ -43,12 +44,72 @@ struct ChatTransferMessageViewTests {
         #expect(view.subtitleIconView.isHidden)
     }
 
-    @Test("A failed transfer renders its status in the error tint")
+    @Test("A short outgoing claim tells the sender how much of the sent amount the peer received")
+    func outgoingPartialClaimNamesThePeer() {
+        let configuration = makeConfiguration(
+            amount: "$2,000,000",
+            state: .outgoing(.claimed),
+            originalAmountText: "$3,000,000",
+            peerName: "Jake"
+        )
+        let view = ChatTransferMessageView(configuration: configuration)
+
+        #expect(
+            view.subtitleLabel.text == String(
+                localized: .transferStatusAmountReceivedBy(
+                    username: "Jake",
+                    received: "$2,000,000",
+                    sent: "$3,000,000"
+                )
+            )
+        )
+        #expect(view.subtitleLabel.text?.hasPrefix("Jake received $2,000,000 of $3,000,000") == true)
+        #expect(view.subtitleLabel.textColor == .fgWarning)
+    }
+
+    @Test("A short incoming claim tells the receiver how much of the sent amount arrived")
+    func incomingPartialClaimShowsReceivedOfSent() {
+        let configuration = makeConfiguration(
+            amount: "$2,000,000",
+            state: .incoming(.claimed),
+            originalAmountText: "$3,000,000"
+        )
+        let view = ChatTransferMessageView(configuration: configuration)
+
+        #expect(
+            view.subtitleLabel.text == String(
+                localized: .transferStatusAmountReceived(received: "$2,000,000", sent: "$3,000,000")
+            )
+        )
+        #expect(view.subtitleLabel.text?.hasPrefix("You received $2,000,000 of $3,000,000") == true)
+        #expect(view.subtitleLabel.textColor == .fgWarning)
+    }
+
+    @Test("A claimed outgoing transfer names the peer who received it")
+    func claimedOutgoingNamesThePeer() {
+        let configuration = makeConfiguration(state: .outgoing(.claimed), peerName: "Jake")
+        let view = ChatTransferMessageView(configuration: configuration)
+
+        #expect(view.subtitleLabel.text == String(localized: .transferStatusReceivedBy(username: "Jake")))
+        #expect(view.subtitleLabel.text == "Received by Jake")
+    }
+
+    @Test("A failed outgoing transfer reads as not sent, in the warning tint and without an icon")
+    func failedOutgoingRendersNotSent() {
+        let view = ChatTransferMessageView(configuration: makeConfiguration(state: .outgoing(.failed)))
+
+        #expect(view.subtitleLabel.text == String(localized: .transferStatusNotSent))
+        #expect(view.subtitleLabel.textColor == .fgWarning)
+        #expect(view.subtitleIconView.isHidden)
+    }
+
+    @Test("A failed incoming transfer renders its status in the warning tint without an icon")
     func failedRendersErrorTint() {
         let view = ChatTransferMessageView(configuration: makeConfiguration(state: .incoming(.failed)))
 
         #expect(view.subtitleLabel.text == String(localized: .transferStatusError))
-        #expect(view.subtitleLabel.textColor == .fgError)
+        #expect(view.subtitleLabel.textColor == .fgWarning)
+        #expect(view.subtitleIconView.isHidden)
         #expect(view.originalAmountLabel.isHidden)
     }
 }
@@ -59,13 +120,13 @@ private extension ChatTransferMessageViewTests {
     }
 
     func makeConfiguration(
-        amount: String = "20",
+        amount: String = "$20",
         state: ChatTransferMessageConfiguration.DirectionalState = .outgoing(.sent),
-        originalAmountText: String? = nil
+        originalAmountText: String? = nil,
+        peerName: String? = nil
     ) -> ChatTransferMessageConfiguration {
         ChatTransferMessageConfiguration(
-            title: "You Sent",
-            currencySymbol: "$",
+            title: "You sent",
             amountText: amount,
             tokenSymbol: "CASH",
             originalAmountText: originalAmountText,
@@ -83,7 +144,8 @@ private extension ChatTransferMessageViewTests {
             amountTextColor: .fgPrimaryInverted,
             tokenSymbolColor: .fgSecondaryInverted,
             originalAmountTextColor: .fgSecondaryInverted,
-            side: .trailing
+            side: .trailing,
+            peerName: peerName
         )
     }
 }

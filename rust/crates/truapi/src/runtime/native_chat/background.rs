@@ -9,16 +9,15 @@ use std::{
     time::Duration,
 };
 
-use crate::platform::{
-	PermissionAuthorizationRequest, PermissionAuthorizationStatus, ProductContext,
-	ProductExecutionKind,
-};
 use futures::{
     FutureExt,
     future::{AbortHandle, Abortable},
 };
 use futures_timer::Delay;
 use truapi::latest::{RemotePermission, RemotePermissionRequest};
+use crate::platform::{
+    ExecutableKind, PermissionAuthorizationRequest, PermissionAuthorizationStatus, ProductContext,
+};
 
 use super::{ChatError, NativeChatContext, NativeChatRegistry};
 use crate::host_internal::permissions::PermissionsService;
@@ -28,6 +27,7 @@ const RECONCILE_INTERVAL: Duration = Duration::from_secs(5);
 const MAX_RETRY: Duration = Duration::from_secs(30);
 
 pub(super) struct Recovery {
+    pub(super) session: Vec<u8>,
     session_valid: Arc<dyn Fn() -> bool + Send + Sync>,
     active: Arc<AtomicBool>,
     abort: AbortHandle,
@@ -58,7 +58,7 @@ impl NativeChatRegistry {
             return;
         }
         if recoveries.get(&key).is_some_and(|recovery| {
-            (recovery.session_valid)() && recovery.active.load(Ordering::Acquire)
+            recovery.active.load(Ordering::Acquire) && (recovery.session_valid)()
         }) {
             return;
         }
@@ -66,13 +66,15 @@ impl NativeChatRegistry {
         let (abort, registration) = AbortHandle::new_pair();
         let active = Arc::new(AtomicBool::new(true));
         let session_valid = context.session_valid.clone();
+        let recovery_valid = session_valid.clone();
         let recovering = active.clone();
         context.session_valid =
             Arc::new(move || recovering.load(Ordering::Acquire) && session_valid());
         recoveries.insert(
             key,
             Recovery {
-                session_valid: context.session_valid.clone(),
+                session: context.session.validation_id.clone(),
+                session_valid: recovery_valid,
                 active: active.clone(),
                 abort,
             },
@@ -80,7 +82,7 @@ impl NativeChatRegistry {
         drop(recoveries);
         let registry = self.clone();
         let spawner = context.services.spawner.clone();
-        spawner(Box::pin(async move {
+        spawner.spawn(async move {
             let running = Running(active);
             let _ = Abortable::new(
                 async {
@@ -104,7 +106,7 @@ impl NativeChatRegistry {
             )
             .await;
             drop(running);
-        }));
+        });
     }
 }
 
@@ -124,7 +126,10 @@ async fn recover(registry: &NativeChatRegistry, context: &NativeChatContext) {
                 // Only existing_wallet may decide whether Rust storage is relevant.
                 let recoveries = registry.state.recoveries.lock();
                 context.require_current()?;
-				let wallets = cache.wallets.try_lock().ok_or(ChatError::StorageUnavailable)?;
+                let wallets = cache
+                    .wallets
+                    .try_lock()
+                    .ok_or(ChatError::StorageUnavailable)?;
                 if !wallets.contains_key(&key) {
                     if let Some(recovery) = recoveries.get(&key) {
                         recovery.active.store(false, Ordering::Release);
@@ -160,10 +165,11 @@ pub(super) async fn require_authorized(
     // per-call argument rather than context state. Permission lookups key only
     // on `product_id`; `Worker` is the execution kind because it is the only
     // one that may serve the Chat modality.
-    let product_context =
-        ProductContext::new_with_execution(product.to_owned(), ProductExecutionKind::Worker)
-            .map_err(|_| ChatError::AccessNotGranted)?;
-    let permissions = PermissionsService::new(platform, platform, &product_context);
+    let product_context = ProductContext::new_with_execution(
+        product.parse().map_err(|_| ChatError::AccessNotGranted)?, ExecutableKind::Worker,
+    );
+    let permissions = PermissionsService::new(platform, platform, &product_context)
+        .with_authority(context.services.permissions.clone());
     // A stored decision always wins, so a denial or revocation ends a
     // session-only grant at once.
     let authorized = match permissions
@@ -173,7 +179,9 @@ pub(super) async fn require_authorized(
     {
         PermissionAuthorizationStatus::Authorized => true,
         PermissionAuthorizationStatus::Denied => false,
-		PermissionAuthorizationStatus::NotDetermined => (context.chat_session_granted)(product),
+        PermissionAuthorizationStatus::NotDetermined => {
+            (context.chat_session_granted)(&product_context.product_id)
+        }
     };
     if !authorized {
         return Err(ChatError::AccessNotGranted);
@@ -193,17 +201,20 @@ pub(super) async fn require_upload_authorized(
     // per-call argument rather than context state. Permission lookups key only
     // on `product_id`; `Worker` is the execution kind because it is the only
     // one that may serve the Chat modality.
-    let product =
-        ProductContext::new_with_execution(product.to_owned(), ProductExecutionKind::Worker)
-            .map_err(|_| ChatError::AccessNotGranted)?;
-    let permissions = PermissionsService::new(platform, platform, &product);
+    let product = ProductContext::new_with_execution(
+        product.parse().map_err(|_| ChatError::AccessNotGranted)?, ExecutableKind::Worker,
+    );
+    let permissions = PermissionsService::new(platform, platform, &product)
+        .with_authority(context.services.permissions.clone());
     if permissions
-		.authorization_status(&PermissionAuthorizationRequest::Remote(RemotePermissionRequest {
+        .authorization_status(&PermissionAuthorizationRequest::Remote(
+            RemotePermissionRequest {
                 permission: RemotePermission::PreimageSubmit,
-		}))
+            },
+        ))
         .await
-		.map_err(|_| ChatError::StorageUnavailable)? !=
-		PermissionAuthorizationStatus::Authorized
+        .map_err(|_| ChatError::StorageUnavailable)?
+        != PermissionAuthorizationStatus::Authorized
     {
         return Err(ChatError::AccessNotGranted);
     }

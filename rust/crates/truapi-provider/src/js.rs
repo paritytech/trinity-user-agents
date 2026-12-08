@@ -63,9 +63,19 @@ pub fn set_log_level(level: &str) {
 }
 
 /// Collects genesis-hash to chain-source registrations from JS.
+///
+/// The built provider resolves an unregistered genesis from the stack given to
+/// `setStack`. Without one it resolves it from the bundled catalog, unless a
+/// remote node was registered with `addRpcChain`.
 #[wasm_bindgen]
 pub struct ChainProviderBuilder {
 	inner: Option<EmbeddedChainProviderBuilder>,
+	/// Set by `setStack` and filled by `addLightSpec` until `build` takes it.
+	#[cfg(feature = "smoldot")]
+	stack: Option<crate::LightStack>,
+	/// Cleared by the first `addRpcChain`.
+	#[cfg(feature = "networks")]
+	catalog: bool,
 }
 
 #[wasm_bindgen]
@@ -73,12 +83,19 @@ impl ChainProviderBuilder {
 	/// Create an empty builder.
 	#[wasm_bindgen(constructor)]
 	pub fn new() -> Self {
-		ChainProviderBuilder { inner: Some(EmbeddedChainProviderBuilder::new()) }
+		ChainProviderBuilder {
+			inner: Some(EmbeddedChainProviderBuilder::new()),
+			#[cfg(feature = "smoldot")]
+			stack: None,
+			#[cfg(feature = "networks")]
+			catalog: true,
+		}
 	}
 
 	/// Register a remote JSON-RPC node for the chain identified by the
 	/// `0x`-prefixed genesis hash. A later registration for the same hash
-	/// replaces the earlier one.
+	/// replaces the earlier one, and the built provider no longer resolves
+	/// other genesis hashes from the catalog.
 	#[wasm_bindgen(js_name = addRpcChain)]
 	pub fn add_rpc_chain(&mut self, genesis_hash: &str, url: &str) -> Result<(), JsError> {
 		let genesis = parse_genesis(genesis_hash)?;
@@ -89,6 +106,10 @@ impl ChainProviderBuilder {
 			.take()
 			.ok_or_else(|| JsError::new("builder was already consumed by build()"))?;
 		self.inner = Some(builder.chain(genesis, ChainSource::rpc_node(url)));
+		#[cfg(feature = "networks")]
+		{
+			self.catalog = false;
+		}
 		Ok(())
 	}
 
@@ -111,6 +132,58 @@ impl ChainProviderBuilder {
 			.ok_or_else(|| JsError::new("builder was already consumed by build()"))?;
 		self.inner = Some(builder.chain(genesis, source.build()));
 		Ok(())
+	}
+
+	/// Serve the chains of a Trinity stack, not the bundled catalog.
+	///
+	/// `link` and `descriptor` are the stack's link and its descriptor as
+	/// served, opened as [`LightStack::open`](crate::LightStack::open) does.
+	/// Fetch what [`light_specs`](Self::light_specs) lists and hand each spec
+	/// to [`add_light_spec`](Self::add_light_spec). Throws when the link is
+	/// malformed, the descriptor is refused under it, or a stack was already
+	/// set.
+	#[cfg(feature = "smoldot")]
+	#[wasm_bindgen(js_name = setStack)]
+	pub fn set_stack(&mut self, link: &str, descriptor: &[u8]) -> Result<(), JsError> {
+		if self.inner.is_none() {
+			return Err(JsError::new("builder was already consumed by build()"));
+		}
+		if self.stack.is_some() {
+			return Err(JsError::new("setStack was already called"));
+		}
+		self.stack = Some(crate::LightStack::open(link, descriptor)?);
+		Ok(())
+	}
+
+	/// Where to fetch each chain's light spec, in the descriptor's order. A
+	/// chain the descriptor names no light spec for is left out. Empty before
+	/// [`set_stack`](Self::set_stack).
+	#[cfg(feature = "smoldot")]
+	#[wasm_bindgen(js_name = lightSpecs)]
+	pub fn light_specs(&self) -> Vec<LightSpecSource> {
+		let specs = self.stack.as_ref().map(crate::LightStack::light_specs);
+		specs.unwrap_or_default().into_iter().map(LightSpecSource).collect()
+	}
+
+	/// Hand over the light spec of the stack's chain with the `0x`-prefixed
+	/// genesis hash, as served at its URL.
+	///
+	/// Throws when the bytes do not match the descriptor's `sha256` or imply
+	/// another genesis hash, when the chain is not in the stack, and before
+	/// [`set_stack`](Self::set_stack).
+	#[cfg(feature = "smoldot")]
+	#[wasm_bindgen(js_name = addLightSpec)]
+	pub fn add_light_spec(
+		&mut self,
+		genesis_hash: &str,
+		specification: &[u8],
+	) -> Result<(), JsError> {
+		let genesis = parse_genesis(genesis_hash)?;
+		let stack = self
+			.stack
+			.as_ref()
+			.ok_or_else(|| JsError::new("call setStack before addLightSpec"))?;
+		Ok(stack.add_light_spec(genesis, specification)?)
 	}
 
 	/// Seed the chain with the `0x`-prefixed genesis hash from a stored
@@ -140,9 +213,12 @@ impl ChainProviderBuilder {
 	///
 	/// The crate stores nothing itself, so without this call every chain syncs
 	/// from the chain-spec checkpoint on every run. Pass a JS object with
-	/// `load(genesisHash)` resolving to the stored string or `null`, and
-	/// `save(genesisHash, blob)`. Both are called with a `0x`-prefixed hex
-	/// genesis hash and may return a promise. Passing `null` does nothing.
+	/// `load(genesisHash, stack)` resolving to the stored string or `null`, and
+	/// `save(genesisHash, blob, stack)`. Both are called with a `0x`-prefixed
+	/// hex genesis hash and may return a promise. `stack` identifies the stack
+	/// given to [`set_stack`](Self::set_stack) and is `undefined` without one.
+	/// Two stacks can share a genesis hash, so keep a blob per stack and
+	/// genesis hash. Passing `null` does nothing.
 	///
 	/// A blob seeded through
 	/// [`set_database_content`](Self::set_database_content) beats one loaded
@@ -198,8 +274,7 @@ impl ChainProviderBuilder {
 			.inner
 			.take()
 			.ok_or_else(|| JsError::new("builder was already consumed by build()"))?;
-		let (builder, chains) =
-			builder.add_network(name).map_err(|err| JsError::new(&err.to_string()))?;
+		let (builder, chains) = builder.add_network(name)?;
 		self.inner = Some(builder);
 		Ok(NetworkChains {
 			relay: hex0x(&chains.relay),
@@ -215,6 +290,13 @@ impl ChainProviderBuilder {
 			.inner
 			.take()
 			.ok_or_else(|| JsError::new("builder was already consumed by build()"))?;
+		#[cfg(feature = "networks")]
+		let builder = if self.catalog { builder.catalog() } else { builder };
+		#[cfg(feature = "smoldot")]
+		let builder = match self.stack.take() {
+			Some(stack) => builder.stack(stack),
+			None => builder,
+		};
 		Ok(ChainProviderHandle {
 			inner: Arc::new(builder.build()),
 			#[cfg(feature = "smoldot")]
@@ -252,7 +334,13 @@ const SNAPSHOT_INTERVAL_MAX: core::time::Duration = core::time::Duration::from_s
 #[cfg(feature = "smoldot")]
 const STORAGE_DEADLINE: core::time::Duration = core::time::Duration::from_secs(5);
 
-/// A built provider; hand out one per page/worker.
+/// A built provider; hand out one per page/worker and stack.
+///
+/// When a stack's `generation` changes, close every connection of the
+/// previous provider and `free()` it before building the next one. Its
+/// snapshot loop runs until then, and stores under the same stack and genesis
+/// hash, replacing the next provider's state. `free()` also keeps a snapshot
+/// not yet handed to the client from being stored.
 #[wasm_bindgen]
 pub struct ChainProviderHandle {
 	inner: Arc<EmbeddedChainProvider>,
@@ -260,6 +348,15 @@ pub struct ChainProviderHandle {
 	/// not each start their own loop.
 	#[cfg(feature = "smoldot")]
 	persisting: Arc<std::sync::Mutex<std::collections::HashSet<[u8; 32]>>>,
+}
+
+/// A snapshot loop holds the provider while it saves, so letting go of the
+/// handle alone would not stop a snapshot not yet handed to the client.
+#[cfg(feature = "smoldot")]
+impl Drop for ChainProviderHandle {
+	fn drop(&mut self) {
+		self.inner.stop_saving();
+	}
 }
 
 #[cfg(feature = "smoldot")]
@@ -336,6 +433,13 @@ impl ChainProviderHandle {
 			)
 			.await
 			{
+				futures::future::Either::Left((
+					Err(
+						error @ (crate::ProviderError::UnknownGenesis { .. } |
+						crate::ProviderError::UnknownRelay { .. }),
+					),
+					_,
+				)) => return Err(error.into()),
 				futures::future::Either::Left((Err(error), _)) => {
 					tracing::warn!(
 						reason = %error,
@@ -351,11 +455,7 @@ impl ChainProviderHandle {
 				},
 			}
 		}
-		let connection = self
-			.inner
-			.connect(genesis)
-			.await
-			.map_err(|err| JsError::new(&err.to_string()))?;
+		let connection = self.inner.connect(genesis).await?;
 		#[cfg(feature = "smoldot")]
 		{
 			// The relay a parachain syncs through is the chain that actually
@@ -374,15 +474,22 @@ impl ChainProviderHandle {
 	/// chain resumes from it. Resolves with whether a blob is now in hand.
 	///
 	/// Call this before connecting. The store is read at most once per chain,
-	/// because only the first add of a chain consumes a blob.
+	/// because only the first add of a chain consumes a blob. Rejects for a
+	/// chain this provider cannot connect to, as `connect` does.
 	#[cfg(feature = "smoldot")]
 	#[wasm_bindgen(js_name = loadDatabase)]
 	pub async fn load_database(&self, genesis_hash: &str) -> Result<bool, JsError> {
 		let genesis = parse_genesis(genesis_hash)?;
-		self.inner
-			.load_database(genesis)
-			.await
-			.map_err(|err| JsError::new(&err.to_string()))
+		Ok(self.inner.load_database(genesis).await?)
+	}
+
+	/// `addLightSpec` on the builder, for a spec that could not be fetched
+	/// before `build`. Also throws on a provider built without a stack. A
+	/// chain that is already running keeps the spec it started with.
+	#[cfg(feature = "smoldot")]
+	#[wasm_bindgen(js_name = addLightSpec)]
+	pub fn add_light_spec(&self, genesis_hash: &str, specification: &[u8]) -> Result<(), JsError> {
+		Ok(self.inner.add_light_spec(parse_genesis(genesis_hash)?, specification)?)
 	}
 
 	/// Watch what the light client is doing on the chain identified by the
@@ -392,10 +499,7 @@ impl ChainProviderHandle {
 	/// for warp sync progress.
 	#[cfg(feature = "smoldot")]
 	pub fn lifecycle(&self, genesis_hash: &str) -> Result<LifecycleWatch, JsError> {
-		let states = self
-			.inner
-			.lifecycle(parse_genesis(genesis_hash)?)
-			.map_err(|err| JsError::new(&err.to_string()))?;
+		let states = self.inner.lifecycle(parse_genesis(genesis_hash)?)?;
 		let (states, stop) = futures::stream::abortable(states);
 		Ok(LifecycleWatch { states: Arc::new(Mutex::new(states.boxed())), stop })
 	}
@@ -412,10 +516,7 @@ impl ChainProviderHandle {
 	#[wasm_bindgen(js_name = saveDatabase)]
 	pub async fn save_database(&self, genesis_hash: &str) -> Result<bool, JsError> {
 		let genesis = parse_genesis(genesis_hash)?;
-		self.inner
-			.save_database(genesis)
-			.await
-			.map_err(|err| JsError::new(&err.to_string()))
+		Ok(self.inner.save_database(genesis).await?)
 	}
 }
 
@@ -570,6 +671,39 @@ fn lifecycle_to_js(state: crate::ChainLifecycle) -> JsValue {
 	js_sys::JSON::parse(&object.to_string()).expect("serde_json emits valid JSON")
 }
 
+/// Where a chain's light spec is published.
+#[cfg(feature = "smoldot")]
+#[wasm_bindgen]
+pub struct LightSpecSource(crate::LightSpecSource);
+
+#[cfg(feature = "smoldot")]
+#[wasm_bindgen]
+impl LightSpecSource {
+	/// The chain's `0x`-prefixed genesis hash.
+	#[wasm_bindgen(getter, js_name = genesisHash)]
+	pub fn genesis_hash(&self) -> String {
+		hex0x(&self.0.genesis_hash)
+	}
+
+	/// The chain's role in the descriptor.
+	#[wasm_bindgen(getter)]
+	pub fn role(&self) -> String {
+		self.0.role.clone()
+	}
+
+	/// The URL the descriptor names for the spec.
+	#[wasm_bindgen(getter)]
+	pub fn url(&self) -> String {
+		self.0.url.clone()
+	}
+
+	/// The `0x`-prefixed SHA-256 the spec's bytes are checked against.
+	#[wasm_bindgen(getter)]
+	pub fn sha256(&self) -> String {
+		self.0.sha256.clone()
+	}
+}
+
 /// The genesis hashes of a network registered via
 /// [`ChainProviderBuilder::add_network`], as `0x`-prefixed hex strings.
 #[cfg(feature = "networks")]
@@ -690,15 +824,19 @@ impl crate::storage::StorageClient for HostStorageClient {
 	async fn load(
 		&self,
 		genesis_hash: [u8; 32],
+		stack: Option<String>,
 	) -> Result<Option<String>, crate::storage::StorageClientError> {
 		let receiver = {
 			let methods = &*self.inner;
-			await_js(methods.load.call1(&methods.store, &JsValue::from_str(&hex0x(&genesis_hash))))
+			await_js(methods.load.call2(
+				&methods.store,
+				&JsValue::from_str(&hex0x(&genesis_hash)),
+				&JsValue::from(stack),
+			))
 		};
-		let value = receiver
-			.await
-			.map_err(|_| crate::storage::StorageClientError::new("the warm store never answered"))?
-			.map_err(crate::storage::StorageClientError::new)?;
+		let value = receiver.await.map_err(|_| {
+			crate::storage::StorageClientError::new("the warm store never answered")
+		})??;
 		Ok(value.as_string())
 	}
 
@@ -706,19 +844,20 @@ impl crate::storage::StorageClient for HostStorageClient {
 		&self,
 		genesis_hash: [u8; 32],
 		blob: String,
+		stack: Option<String>,
 	) -> Result<(), crate::storage::StorageClientError> {
 		let receiver = {
 			let methods = &*self.inner;
-			await_js(methods.save.call2(
+			await_js(methods.save.call3(
 				&methods.store,
 				&JsValue::from_str(&hex0x(&genesis_hash)),
 				&JsValue::from_str(&blob),
+				&JsValue::from(stack),
 			))
 		};
-		receiver
-			.await
-			.map_err(|_| crate::storage::StorageClientError::new("the warm store never answered"))?
-			.map_err(crate::storage::StorageClientError::new)?;
+		receiver.await.map_err(|_| {
+			crate::storage::StorageClientError::new("the warm store never answered")
+		})??;
 		Ok(())
 	}
 }
@@ -731,158 +870,4 @@ fn parse_genesis(hex_str: &str) -> Result<[u8; 32], JsError> {
 }
 
 #[cfg(test)]
-mod tests {
-	use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
-
-	use super::*;
-
-	wasm_bindgen_test_configure!(run_in_browser);
-
-	/// A client whose `load` and `save` record what they were called with, so a
-	/// test can prove the wasm boundary actually reaches the object the host passed.
-	fn recording_client(calls: std::rc::Rc<std::cell::RefCell<Vec<String>>>) -> JsValue {
-		let client = js_sys::Object::new();
-
-		let load_calls = std::rc::Rc::clone(&calls);
-		let load = Closure::<dyn FnMut(String) -> JsValue>::new(move |genesis: String| {
-			load_calls.borrow_mut().push(format!("load {genesis}"));
-			JsValue::from_str("stored-blob")
-		});
-		js_sys::Reflect::set(&client, &JsValue::from_str("load"), load.as_ref()).expect("set load");
-		load.forget();
-
-		let save_calls = std::rc::Rc::clone(&calls);
-		let save =
-			Closure::<dyn FnMut(String, String)>::new(move |genesis: String, blob: String| {
-				save_calls.borrow_mut().push(format!("save {genesis} {}", blob.len()));
-			});
-		js_sys::Reflect::set(&client, &JsValue::from_str("save"), save.as_ref()).expect("set save");
-		save.forget();
-
-		client.into()
-	}
-
-	#[wasm_bindgen_test]
-	fn connection_types_read_the_fields_a_host_names() {
-		let parse = |source: &str| {
-			connection_types_from_js(&js_sys::JSON::parse(source).expect("valid JSON"))
-		};
-		assert_eq!(
-			parse(r#"{"unsecure":false}"#).ok(),
-			Some(crate::ConnectionTypes { unsecure: false, ..crate::ConnectionTypes::default() })
-		);
-		assert_eq!(parse("{}").ok(), Some(crate::ConnectionTypes::default()));
-		assert!(parse(r#"{"unsecured":false}"#).is_err());
-		assert!(parse(r#"{"secure":"no"}"#).is_err());
-		assert!(parse("true").is_err());
-	}
-
-	/// The names JS actually sees. A missing `js_name` exports the Rust name
-	/// instead, which the tests below would not notice because they call the
-	/// Rust method rather than the export.
-	#[wasm_bindgen_test]
-	fn the_exported_names_match_the_documented_ones() {
-		let mut builder = ChainProviderBuilder::new();
-		let handle = JsValue::from(builder.build().expect("an empty builder builds"));
-		for name in ["connect", "lifecycle", "loadDatabase", "saveDatabase"] {
-			let found = js_sys::Reflect::get(&handle, &JsValue::from_str(name))
-				.expect("the handle is an object");
-			assert!(found.is_function(), "the provider does not export `{name}`");
-		}
-
-		let builder = JsValue::from(ChainProviderBuilder::new());
-		let mut expected =
-			vec!["setStorage", "setDatabaseContent", "setConnectionTypes", "addRpcChain"];
-		if cfg!(feature = "networks") {
-			expected.push("addNetwork");
-		}
-		for name in expected {
-			let found = js_sys::Reflect::get(&builder, &JsValue::from_str(name))
-				.expect("the builder is an object");
-			assert!(found.is_function(), "the builder does not export `{name}`");
-		}
-	}
-
-	/// A host reads these fields by name, so the shape the TypeScript
-	/// declaration promises is the one that crosses the boundary.
-	#[wasm_bindgen_test]
-	fn a_lifecycle_crosses_as_the_declared_object() {
-		let state = crate::ChainLifecycle {
-			phase: crate::ChainPhase::Syncing { at: 7, target: 9 },
-			peers: 3,
-			health: crate::ChainHealth::Stalled { reason: crate::StallReason::NoProgress },
-		};
-		let json = js_sys::JSON::stringify(&super::lifecycle_to_js(state))
-			.expect("a plain object stringifies");
-		let crossed: serde_json::Value =
-			serde_json::from_str(&String::from(json)).expect("valid JSON");
-		assert_eq!(
-			crossed,
-			serde_json::json!({
-				"phase": { "kind": "syncing", "at": 7, "target": 9 },
-				"peers": 3,
-				"health": { "kind": "stalled", "reason": "noProgress" },
-			})
-		);
-	}
-
-	/// The crate stores nothing, so a provider nobody gave storage to must say
-	/// so rather than quietly never warming up.
-	#[wasm_bindgen_test]
-	async fn without_storage_the_database_calls_fail() {
-		let mut builder = ChainProviderBuilder::new();
-		let provider = builder.build().expect("an empty builder builds");
-		let genesis = format!("0x{}", "11".repeat(32));
-
-		assert!(
-			provider.load_database(&genesis).await.is_err(),
-			"loading needs somewhere to load from"
-		);
-		assert!(
-			provider.save_database(&genesis).await.is_err(),
-			"saving needs somewhere to save to"
-		);
-	}
-
-	/// The client the host passed is reached across the wasm boundary, with the genesis
-	/// hash it expects.
-	#[wasm_bindgen_test]
-	async fn the_host_client_is_called_with_the_genesis_hash() {
-		let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-		let genesis = format!("0x{}", "22".repeat(32));
-
-		let mut builder = ChainProviderBuilder::new();
-		builder
-			.set_storage(recording_client(std::rc::Rc::clone(&calls)))
-			.expect("the client has load and save");
-		let provider = builder.build().expect("builds");
-
-		assert!(
-			provider.load_database(&genesis).await.expect("the client answers"),
-			"the client returned a blob, so one is now in hand"
-		);
-		assert_eq!(calls.borrow().as_slice(), [format!("load {genesis}")]);
-	}
-
-	/// A seeded blob is used without consulting the client at all.
-	#[wasm_bindgen_test]
-	async fn a_seeded_blob_beats_the_client() {
-		let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-		let genesis = format!("0x{}", "33".repeat(32));
-
-		let mut builder = ChainProviderBuilder::new();
-		builder
-			.set_storage(recording_client(std::rc::Rc::clone(&calls)))
-			.expect("the client has load and save");
-		builder
-			.set_database_content(&genesis, "seeded-blob".to_owned())
-			.expect("the genesis parses");
-		let provider = builder.build().expect("builds");
-
-		assert!(provider.load_database(&genesis).await.expect("in hand"));
-		assert!(
-			calls.borrow().is_empty(),
-			"a seeded blob is already in hand, so the client is never asked"
-		);
-	}
-}
+mod tests;

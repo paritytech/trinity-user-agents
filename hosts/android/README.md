@@ -33,26 +33,6 @@
 - **Manual backups** — Keep your account stored only in the secure enclave storage locally.
 - **Customization** — Fully customizable UI design system with 5 default themes.
 
-### Bulletin upload consent
-
-Native TrUAPI uploads ask for **Upload once**, **bounded automatic uploads**, or
-**Reject**. The review displays the product, root account, Bulletin genesis,
-upload size, and host-owned limits. Automatic consent applies only to that
-product/account/network: at most 262144 bytes per upload and four automatic
-uploads per rolling hour. Larger uploads and exhausted budgets still prompt;
-AutoSigning and trusted-product status do not grant upload consent.
-
-App permissions includes a separate **Automatic Bulletin uploads** setting backed
-by CoreAdmin. Revoking or resetting it removes only automatic approval: individual
-uploads can still ask, and usage is not reset. The setting follows the active
-account and rejects actions from an earlier account's row; it is unavailable
-without an authenticated account snapshot.
-
-These settings coexist with the core-owned camera, microphone, and scoped Calling
-permissions. Automatic-upload consent does not authorize Media, and Media
-revocation still refreshes live executions. Wallet changes invalidate the settings
-snapshot while the shared runtime disconnects and activates the next account.
-
 ## Getting started
 
 <details>
@@ -191,13 +171,6 @@ starts or after it tears down its component. Tests needing app dependencies use
 the debug-only `IntegrationTestEntryPoint`; production service injection remains
 unchanged.
 
-Network security exceptions in `app/src/main/res/xml/network_security_config.xml`
-are shared by all host features. Declare each hostname only once: Android rejects
-duplicate domains while initializing the application, before instrumentation can
-run. Product bridges use the exact `127.0.0.1` and `localhost` exceptions; keep
-the default cleartext policy disabled and do not duplicate these entries when
-adding a bridge.
-
 The app talks to Polkadot system chains (People Chain, Asset Hub, Bulletin Chain). Which chains
 and RPC nodes it uses is not hard-coded: the `chains` / `chains_v2` Remote Config keys of your
 Firebase project define the set, so a fork can point the same build at Polkadot, at the
@@ -222,6 +195,12 @@ ignores the Google values at runtime.
 
 ## How it works
 
+Product identities use the host SDK
+[`ProductId`](../../android/truapi-host/README.md#public-surface), constructed
+through Rust and held as Kotlin values. Navigation applies the active dotNS
+network and executable-owner rules separately. Room and protocol serializers
+keep the identifier string representation on disk and on the wire.
+
 Polkadot Android is a self-custodial superapp: your keys are created on your phone, stay on your phone, and everything else — identity, chat, payments, apps — is built on top of them using Polkadot's public chains instead of company servers.
 
 ### What it does
@@ -239,6 +218,10 @@ Polkadot Android is a self-custodial superapp: your keys are created on your pho
 - It does **not** route your chats and calls through company messaging servers — messages travel through the public chain, calls go peer-to-peer.
 - It is **not** a production-hardened product — treat it as a reference implementation (see the warning at the top).
 
+### Centralised dependencies
+
+- **Runtime configuration (Firebase Remote Config).** The chain list and RPC nodes, the identity-backend URL, DotNS and other contract addresses, the IPFS gateway and the on/off-ramp URLs are fetched from Firebase Remote Config. This repository ships no defaults, and the app waits for a successful fetch on every start, so the owner of the Firebase project can change these values without an app update, and the app cannot start without Firebase. Forks point the same build at their own project ([docs/DEPLOYMENT.md §4.1](./docs/DEPLOYMENT.md#41-remote-config-keys)). This is a known trade-off, tracked in [#306](https://github.com/paritytech/polkadot-android-community/issues/306).
+
 ### Under the hood
 
 A modular **Kotlin** / **Jetpack Compose** codebase: features are split into `api` and `impl` modules wired with Hilt, performance-critical crypto is compiled from **Rust** via the NDK ([`bindings/`](./bindings)), and chain access goes through [substrate-sdk-android](https://github.com/novasamatech/substrate-sdk-android) (JSON-RPC, storage subscriptions, extrinsics).
@@ -251,17 +234,10 @@ revocations write to the shared Rust authorization store, not an Android-only
 grant. These operations obtain consent through the canonical runtime confirmation
 flow; the legacy permission guard only observes their stored authorization.
 
-Profile sharing is a separate canonical permission, displayed and revocable per
-product in settings. Neither Chat identity access nor trusted remote defaults
-grant profile-disclosure authority. The native confirmation identifies the
-requesting product and asks before sharing a profile reference with all Chat
-contacts. Permission and single-action callbacks both await user review; prompt
-failures propagate rather than becoming a persisted permission decision.
-
-Native Media waits up to two seconds for optional TURN credentials before using
-direct ICE. The shared credential request continues for up to fifteen seconds
-and caches successful responses for later peers. Cancelling a caller releases
-only its own wait; a concurrent Chat request or Media cache warmup is preserved.
+Profile sharing is a separate permission, displayed and revocable per product.
+Chat identity access and trusted network access do not grant it. The native
+prompt identifies the requesting product and asks before sharing a profile
+reference with all Chat contacts.
 
 GitHub Actions validate pull requests. The remaining workflows are the maintainers'
 own build and distribution flows; a fork does not need them. Build-time

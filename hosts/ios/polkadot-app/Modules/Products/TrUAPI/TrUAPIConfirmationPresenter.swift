@@ -18,9 +18,8 @@ protocol TrUAPIConfirmationPresenting: Sendable {
 /// Routes core-reviewed actions to the native confirmation surfaces exposed
 /// through `ProductRoutersFacadeProtocol`, keyed off the typed
 /// `UserConfirmationReview` so the full payload reaches each prompt.
-/// Cancellation-aware: the rust core dropping its future (e.g. the product
-/// closed mid-prompt) rejects immediately (throws for permission decisions);
-/// an already presented prompt stays up and its late decision is discarded.
+/// Cancellation resolves the core's wait immediately and discards any late
+/// answer. Permission callbacks throw instead of recording a user denial.
 final class TrUAPIConfirmationPresenter: TrUAPIConfirmationPresenting, @unchecked Sendable {
     private let routerFacade: ProductRoutersFacadeProtocol
     private let promptMapper: TrUAPIReviewPromptMapping
@@ -57,8 +56,6 @@ final class TrUAPIConfirmationPresenter: TrUAPIConfirmationPresenting, @unchecke
         from _: String
     ) async throws -> TrUAPIPermissionDecision {
         switch review {
-        case let .preimageSubmit(preimageReview):
-            try await presentPreimagePermission(preimageReview)
         case let .identityDisclosure(identityReview):
             try await presentPermission(
                 promptMapper.makePermissionRequest(from: identityReview)
@@ -80,7 +77,7 @@ final class TrUAPIConfirmationPresenter: TrUAPIConfirmationPresenting, @unchecke
                 promptMapper.makePermissionRequest(from: profileReview)
             )
         default:
-            throw HostRejection.Rejected(reason: "unsupported permission review")
+            .deny
         }
     }
 }
@@ -88,8 +85,6 @@ final class TrUAPIConfirmationPresenter: TrUAPIConfirmationPresenting, @unchecke
 private extension TrUAPIConfirmationPresenter {
     func dispatch(review: UserConfirmationReview, from requesterName: String) async throws -> Bool {
         switch review {
-        case let .calling(calling):
-            await confirmCalling(calling)
         case .signPayload,
              .signRaw,
              .createTransaction:
@@ -100,12 +95,14 @@ private extension TrUAPIConfirmationPresenter {
             await confirmStatementSign(
                 promptMapper.makeStatementSignRequest(from: statementReview)
             )
-        case .preimageSubmit:
-            // A boolean caller cannot express durable upload consent.
-            false
+        case let .preimageSubmit(preimageReview):
+            try await confirmAction(
+                promptMapper.makeActionRequest(from: preimageReview, requester: ProductId(requesterName))
+            )
         case let .productSubtree(subtreeReview):
             await confirmAction(promptMapper.makeActionRequest(from: subtreeReview))
-        // Unsupported permission reviews throw; `confirm` still fails closed for single actions.
+        case let .nftPurseDrain(drainReview):
+            await confirmAction(promptMapper.makeActionRequest(from: drainReview))
         case .identityDisclosure,
              .chatAuthority,
              .accountAccess,
@@ -127,22 +124,6 @@ private extension TrUAPIConfirmationPresenter {
         }
     }
 
-    func confirmCalling(_ review: CallingReview) async -> Bool {
-        let presentation = NativeMediaPresentation(productId: review.productId)
-        return await withTaskCancellationHandler {
-            do {
-                let result = try await presentation.confirmCalling(network: review.network, account: review.account)
-                await presentation.close()
-                return !Task.isCancelled && result
-            } catch {
-                await presentation.close()
-                return false
-            }
-        } onCancel: {
-            Task { @MainActor in presentation.cancelPrompt() }
-        }
-    }
-
     /// Wraps the signing review as a confirm input and presents the sheet. The
     /// sheet renders the review directly (no wallet lookup); the rust core signs
     /// after approval.
@@ -154,8 +135,8 @@ private extension TrUAPIConfirmationPresenter {
         return await presentSigning(input: input, requester: requesterName)
     }
 
-    func presentSigning(input: ProductsSignConfirmInput, requester: ProductId) async -> Bool {
-        await awaitDecision(cancelled: false) { [routerFacade] in
+    func presentSigning(input: ProductsSignConfirmInput, requester: String) async -> Bool {
+        await awaitDecision(cancelled: false) { [routerFacade] _ in
             await withCheckedContinuation { continuation in
                 let context = ProductsSignConfirmContext(
                     requester: PolkadotSigningRequester(name: requester, iconUrl: nil),
@@ -168,7 +149,7 @@ private extension TrUAPIConfirmationPresenter {
     }
 
     func confirmStatementSign(_ request: StatementSignConfirmationRequest) async -> Bool {
-        await awaitDecision(cancelled: false) { [routerFacade] in
+        await awaitDecision(cancelled: false) { [routerFacade] _ in
             let decision: StatementSignDecision = await withCheckedContinuation { continuation in
                 let context = StatementSignConfirmationContext(request: request)
                 context.setContinuation(continuation)
@@ -182,7 +163,7 @@ private extension TrUAPIConfirmationPresenter {
         _ review: MainPurseChatPaymentReview,
         requiresPrivacyConfirmation: Bool = false
     ) async -> Bool {
-        await awaitDecision(cancelled: false) { [routerFacade] in
+        await awaitDecision(cancelled: false) { [routerFacade] _ in
             await withCheckedContinuation { continuation in
                 let context = MainPursePaymentConfirmationContext(
                     review: review,
@@ -197,32 +178,10 @@ private extension TrUAPIConfirmationPresenter {
         }
     }
 
-    func presentPreimagePermission(_ review: PreimageSubmitReview) async throws -> TrUAPIPermissionDecision {
-        let result: Result<TrUAPIPermissionDecision, HostRejection> = await awaitDecision(
-            cancelled: .failure(.Rejected(reason: "permission prompt cancelled"))
-        ) { [routerFacade] in
-            var presented = false
-            let decision: TrUAPIPermissionDecision = await withCheckedContinuation { continuation in
-                let context = TrUAPIPreimageConfirmationContext(review: review)
-                context.setContinuation(continuation)
-                let prompt = TrUAPIActionPromptViewFactory.createPreimageView(context: context)
-                presented = routerFacade.productsRouter.present(view: prompt)
-                if !presented {
-                    context.deliver(.deny)
-                }
-            }
-            guard presented else {
-                return .failure(.Rejected(reason: "permission prompt presentation unavailable"))
-            }
-            return .success(decision)
-        }
-        return try result.get()
-    }
-
     func presentPermission(_ request: TrUAPIPermissionRequest) async throws -> TrUAPIPermissionDecision {
         let result: Result<TrUAPIPermissionDecision, HostRejection> = await awaitDecision(
             cancelled: .failure(.Rejected(reason: "permission prompt cancelled"))
-        ) { [routerFacade] in
+        ) { [routerFacade] _ in
             var presented = false
             let decision: Products.PermissionDecision = await withCheckedContinuation { continuation in
                 let context = ProductPermissionContext(
@@ -233,10 +192,10 @@ private extension TrUAPIConfirmationPresenter {
                 let prompt = ProductPermissionPromptViewFactory.createView(context: context)
                 presented = routerFacade.productsRouter.present(view: prompt)
                 if !presented {
-                    // Resolve the UI continuation without turning failure into a user denial.
                     context.deliver(.deny)
                 }
             }
+
             guard presented else {
                 return .failure(.Rejected(reason: "permission prompt presentation unavailable"))
             }
@@ -246,7 +205,7 @@ private extension TrUAPIConfirmationPresenter {
     }
 
     func confirmAction(_ request: TrUAPIActionConfirmationRequest) async -> Bool {
-        await awaitDecision(cancelled: false) { [routerFacade] in
+        await awaitDecision(cancelled: false) { [routerFacade] _ in
             await withCheckedContinuation { continuation in
                 let context = TrUAPIActionConfirmationContext(request: request)
                 context.setContinuation(continuation)
@@ -256,7 +215,7 @@ private extension TrUAPIConfirmationPresenter {
     }
 
     func confirmCreateProof(_ request: CreateProofConfirmationRequest) async -> Bool {
-        await awaitDecision(cancelled: false) { [routerFacade] in
+        await awaitDecision(cancelled: false) { [routerFacade] _ in
             let decision: CreateProofDecision = await withCheckedContinuation { continuation in
                 let context = CreateProofConfirmationContext(request: request)
                 context.setContinuation(continuation)
@@ -267,7 +226,7 @@ private extension TrUAPIConfirmationPresenter {
     }
 
     func confirmAllowance(_ request: TrUAPIAllowanceRequest) async -> Bool {
-        await awaitDecision(cancelled: false) { [routerFacade] in
+        await awaitDecision(cancelled: false) { [routerFacade] _ in
             let decision: AllowancePromptDecision = await withCheckedContinuation { continuation in
                 let context = AllowancePromptContext(
                     productId: request.productId,
@@ -281,7 +240,7 @@ private extension TrUAPIConfirmationPresenter {
     }
 
     func confirmSignVrf(_ request: SignVrfConfirmationRequest) async -> Bool {
-        await awaitDecision(cancelled: false) { [routerFacade] in
+        await awaitDecision(cancelled: false) { [routerFacade] _ in
             let decision: SignVrfDecision = await withCheckedContinuation { continuation in
                 let context = SignVrfConfirmationContext(request: request)
                 context.setContinuation(continuation)
@@ -289,62 +248,5 @@ private extension TrUAPIConfirmationPresenter {
             }
             return decision == .approved
         }
-    }
-
-    /// Bridges a prompt decision to the rust-core future, resolving exactly
-    /// once. Rust-side cancellation denies without waiting for the
-    /// prompt; a decision arriving afterwards is discarded.
-    func awaitDecision<Decision: Sendable>(
-        cancelled: Decision,
-        present: @escaping @MainActor () async -> Decision
-    ) async -> Decision {
-        let pending = PendingDecision(cancelled: cancelled)
-        return await withTaskCancellationHandler {
-            await withCheckedContinuation { continuation in
-                Task { @MainActor in
-                    guard pending.begin(continuation) else {
-                        return
-                    }
-                    let verdict = await present()
-                    pending.finish(verdict)
-                }
-            }
-        } onCancel: {
-            Task { @MainActor in pending.finish(cancelled) }
-        }
-    }
-}
-
-/// Resume-once state for one confirmation. All mutable state is
-/// MainActor-confined; a cancellation racing ahead of `begin` resolves the
-/// incoming continuation with its cancellation result instead of leaking it.
-@MainActor
-private final class PendingDecision<Decision: Sendable> {
-    private var isFinished = false
-    private var continuation: CheckedContinuation<Decision, Never>?
-    private let cancelled: Decision
-
-    nonisolated init(cancelled: Decision) {
-        self.cancelled = cancelled
-    }
-
-    /// Returns false when the confirmation already finished (e.g. cancelled
-    /// before the prompt task ran); the continuation is resolved either way.
-    func begin(_ continuation: CheckedContinuation<Decision, Never>) -> Bool {
-        guard !isFinished else {
-            continuation.resume(returning: cancelled)
-            return false
-        }
-        self.continuation = continuation
-        return true
-    }
-
-    func finish(_ verdict: Decision) {
-        guard !isFinished else {
-            return
-        }
-        isFinished = true
-        continuation?.resume(returning: verdict)
-        continuation = nil
     }
 }

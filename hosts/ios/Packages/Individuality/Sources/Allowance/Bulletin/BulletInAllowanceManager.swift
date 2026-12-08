@@ -35,9 +35,10 @@ extension BulletInAllowanceManager: AllowanceManaging {
     static let claimTimeout: Duration = .seconds(120)
 
     public func allocate(
-        accountId: AccountId,
+        holder accountId: AccountId,
         policy: OnExistingAllowancePolicy,
-        priority: AllowanceRecord.Priority
+        priority: AllowanceRecord.Priority,
+        domain _: AllowanceRecord.Domain
     ) async throws {
         try await issueDiagnostics.observeAllocation {
             try await allocateInBackground(accountId: accountId, policy: policy, priority: priority)
@@ -48,8 +49,9 @@ extension BulletInAllowanceManager: AllowanceManaging {
     /// requires an unexpired authorization; the remaining extent is not checked. Products keep using
     /// [allocate], which reads the extent to honour capacity.
     public func ensureCanSubmit(
-        accountId: AccountId,
-        priority: AllowanceRecord.Priority
+        holder accountId: AccountId,
+        priority: AllowanceRecord.Priority,
+        domain _: AllowanceRecord.Domain
     ) async throws {
         // Coalesce overlapping calls for the same account: a second upload started while the first is
         // still claiming shares that in-flight check-and-claim instead of claiming a redundant slot.
