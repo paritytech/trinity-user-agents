@@ -185,7 +185,8 @@ async fn live_asset_hub_reports_a_skipped_revision_as_pruned() {
 use alloy_primitives::U256;
 use alloy_sol_types::SolCall;
 use truapi::{
-	chain::{EvmContractCaller, EvmContractError, RuntimeApiCaller},
+	ProfileRecordLocation,
+	chain::{EvmContractCaller, EvmContractError, MulticallClient, RuntimeApiCaller},
 	host_logic::dotns_gateway::{
 		DotnsError, DotnsRegistrar, DotnsTransport, classify_labels, discover_pop_controller,
 		is_dotted_lite_username, is_pop_issued, label_available, namehash_under, resolve_labels,
@@ -202,6 +203,13 @@ fn dotns_registrar() -> [u8; 20] {
 	hex::decode_to_slice(address.trim_start_matches("0x"), &mut bytes)
 		.expect("invalid registrar address");
 	bytes
+}
+
+/// The Multicall3 address of the bundled paseo-next-v2 stack.
+fn multicall_address() -> [u8; 20] {
+	bundled::paseo_next_v2()
+		.dotns_address("multicall3")
+		.expect("the bundled stack names Multicall3")
 }
 
 /// A label minted through the public registrar on the checked network, whose
@@ -366,4 +374,27 @@ async fn live_asset_hub_reports_registered_names_as_unavailable() {
 			.expect("available view"),
 		"an unminted name is available"
 	);
+}
+
+/// A profile lookup finds the same location with and without a multicall request.
+/// A unit test cannot check the client's ABI against the deployed contract.
+#[tokio::test]
+#[ignore = "needs network access to a live Asset Hub"]
+async fn live_asset_hub_locates_the_same_profile_with_and_without_multicall() {
+	let (rpc, _metadata) = asset_hub().await;
+	let mut transport = PlainRpc(rpc);
+	let client = MulticallClient::new(multicall_address());
+	let username = minted_label();
+
+	let location_with_multicall =
+		ProfileRecordLocation::resolve(&mut transport, Some(&client), &username)
+			.await
+			.expect("lookup through Multicall3");
+	let location_without_multicall =
+		ProfileRecordLocation::resolve(&mut transport, None, &username)
+			.await
+			.expect("lookup with single reads")
+			.expect("dotNS is deployed");
+
+	assert_eq!(location_with_multicall, Some(location_without_multicall));
 }

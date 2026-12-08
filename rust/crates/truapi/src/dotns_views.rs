@@ -51,7 +51,7 @@ pub async fn multicall<T: DotnsTransport + ?Sized>(
 		.map(|input| AggregatedCall::new(*dest, input, true))
 		.collect();
 	client
-		.aggregate3(async |contract, input| transport.view(contract, input).await, calls)
+		.aggregate3(async |address, request| transport.view(address, request).await, calls)
 		.await
 }
 

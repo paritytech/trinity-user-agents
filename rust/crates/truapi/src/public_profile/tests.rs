@@ -34,7 +34,7 @@ use crate::{
 const MULTICALL_ADDRESS: [u8; 20] = [0x99; 20];
 
 /// The Multicall3 contract of a test: it decodes a multicall request into its
-/// calls and encodes their results. The fake that holds it runs the calls.
+/// calls and encodes their results.
 #[derive(Default)]
 struct MockMulticall {
 	fails: bool,
@@ -199,9 +199,6 @@ async fn a_profile_location_uses_the_deployments_contracts_and_tld() {
 	);
 }
 
-/// The two component reads do not depend on each other, so a stack with a
-/// Multicall3 contract sends them as one request. `tld()` stays a separate
-/// view, because the lookup reads its revert as an answer.
 #[tokio::test]
 async fn a_profile_location_reads_its_components_in_one_multicall_request() {
 	let mut transport = ProfileContracts::new(Ok(String::new()));

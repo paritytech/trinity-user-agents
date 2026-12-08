@@ -93,9 +93,9 @@ pub struct ProfileRecordLocation {
 impl ProfileRecordLocation {
 	/// Finds the profile's content resolver without changing the node's resolver.
 	///
-	/// With `multicall_client`, one multicall request reads the registry and the
-	/// resolver. Returns `None` when dotNS is not deployed. Invalid usernames
-	/// and lookup failures return errors.
+	/// With `multicall_client`, one multicall request reads the addresses of the
+	/// registry and the resolver. Returns `None` when dotNS is not deployed.
+	/// Invalid usernames and lookup failures return errors.
 	pub async fn resolve<T: DotnsTransport + ?Sized>(
 		transport: &mut T,
 		multicall_client: Option<&MulticallClient>,
@@ -105,24 +105,27 @@ impl ProfileRecordLocation {
 		let Some(protocol_registry) = protocol_registry(transport).await? else {
 			return Ok(None);
 		};
-		let tld_call = ProtocolRegistry::tldCall {}.abi_encode();
-		let component_calls = vec![
+		let tld_input = ProtocolRegistry::tldCall {}.abi_encode();
+		let component_inputs = vec![
 			ProtocolRegistry::getCall { key: B256::right_padding_from(b"registry") }.abi_encode(),
 			ProtocolRegistry::getCall { key: B256::right_padding_from(b"contentResolver") }
 				.abi_encode(),
 		];
 		let [tld, registry, resolver] = match multicall_client {
 			Some(client) => {
-				let components = multicall(transport, client, &protocol_registry, component_calls)
-					.await
-					.map_err(DotnsError::Multicall)?;
+				let component_results =
+					multicall(transport, client, &protocol_registry, component_inputs)
+						.await
+						.map_err(DotnsError::Multicall)?;
 				let [registry, resolver] =
-					<[_; 2]>::try_from(components).expect("one result per call");
-				[transport.view(&protocol_registry, tld_call).await, registry, resolver]
+					<[_; 2]>::try_from(component_results).expect("one result per call");
+				// A single view, so that a `tld()` revert stays `Reverted` for the TLD fallback.
+				[transport.view(&protocol_registry, tld_input).await, registry, resolver]
 			},
 			None => {
-				let calls = [vec![tld_call], component_calls].concat();
-				let results = transport.views(&protocol_registry, calls).await;
+				let mut inputs = vec![tld_input];
+				inputs.extend(component_inputs);
+				let results = transport.views(&protocol_registry, inputs).await;
 				<[_; 3]>::try_from(results).expect("one result per view")
 			},
 		};

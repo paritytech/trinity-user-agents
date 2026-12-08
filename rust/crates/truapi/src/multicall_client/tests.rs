@@ -1,130 +1,94 @@
 use alloy_primitives::Bytes;
+use alloy_sol_types::{Revert, SolError};
 use futures::executor::block_on;
 
 use super::*;
 
 const MULTICALL_ADDRESS: [u8; 20] = [0x99; 20];
 
-/// `aggregate3` with the calls of [`request_calls`], as `cast calldata` encodes
-/// it.
-const REQUEST: &str = concat!(
-	"82ad56cb",
-	"0000000000000000000000000000000000000000000000000000000000000020",
-	"0000000000000000000000000000000000000000000000000000000000000003",
-	"0000000000000000000000000000000000000000000000000000000000000060",
-	"0000000000000000000000000000000000000000000000000000000000000100",
-	"00000000000000000000000000000000000000000000000000000000000001a0",
-	"0000000000000000000000002222222222222222222222222222222222222222",
-	"0000000000000000000000000000000000000000000000000000000000000001",
-	"0000000000000000000000000000000000000000000000000000000000000060",
-	"0000000000000000000000000000000000000000000000000000000000000002",
-	"a1a1000000000000000000000000000000000000000000000000000000000000",
-	"0000000000000000000000003333333333333333333333333333333333333333",
-	"0000000000000000000000000000000000000000000000000000000000000000",
-	"0000000000000000000000000000000000000000000000000000000000000060",
-	"0000000000000000000000000000000000000000000000000000000000000001",
-	"b200000000000000000000000000000000000000000000000000000000000000",
-	"0000000000000000000000004444444444444444444444444444444444444444",
-	"0000000000000000000000000000000000000000000000000000000000000001",
-	"0000000000000000000000000000000000000000000000000000000000000060",
-	"0000000000000000000000000000000000000000000000000000000000000000",
-);
-
-/// An answer to [`REQUEST`], as `cast abi-encode` encodes it: the first call
-/// returned `0x01`, the second reverted with `Error("no such name")`, and the
-/// third failed without return data.
-const ANSWER: &str = concat!(
-	"0000000000000000000000000000000000000000000000000000000000000020",
-	"0000000000000000000000000000000000000000000000000000000000000003",
-	"0000000000000000000000000000000000000000000000000000000000000060",
-	"00000000000000000000000000000000000000000000000000000000000000e0",
-	"00000000000000000000000000000000000000000000000000000000000001c0",
-	"0000000000000000000000000000000000000000000000000000000000000001",
-	"0000000000000000000000000000000000000000000000000000000000000040",
-	"0000000000000000000000000000000000000000000000000000000000000001",
-	"0100000000000000000000000000000000000000000000000000000000000000",
-	"0000000000000000000000000000000000000000000000000000000000000000",
-	"0000000000000000000000000000000000000000000000000000000000000040",
-	"0000000000000000000000000000000000000000000000000000000000000064",
-	"08c379a000000000000000000000000000000000000000000000000000000000",
-	"0000002000000000000000000000000000000000000000000000000000000000",
-	"0000000c6e6f2073756368206e616d6500000000000000000000000000000000",
-	"0000000000000000000000000000000000000000000000000000000000000000",
-	"0000000000000000000000000000000000000000000000000000000000000000",
-	"0000000000000000000000000000000000000000000000000000000000000040",
-	"0000000000000000000000000000000000000000000000000000000000000000",
-);
-
-fn request_calls() -> Vec<AggregatedCall> {
-	vec![
-		AggregatedCall::new([0x22; 20], vec![0xa1, 0xa1], true),
-		AggregatedCall::new([0x33; 20], vec![0xb2], false),
-		AggregatedCall::new([0x44; 20], Vec::new(), true),
-	]
-}
-
-/// The result of each call, with a failure as its message, because
-/// `EvmContractError` has no `PartialEq`.
-fn call_outcomes(results: Vec<Result<Vec<u8>, EvmContractError>>) -> Vec<Result<Vec<u8>, String>> {
-	results
-		.into_iter()
-		.map(|result| result.map_err(|error| error.to_string()))
-		.collect()
-}
-
-fn failure_kind(error: MulticallError) -> &'static str {
-	match error {
-		MulticallError::CallError(_) => "call error",
-		MulticallError::DecodeError { .. } => "decode error",
+impl From<Call3> for AggregatedCall {
+	fn from(Call3 { target, allowFailure, callData }: Call3) -> Self {
+		Self::new(target.into_array(), callData.into(), allowFailure)
 	}
 }
 
-/// A test that builds the request and the answer with the client's own ABI
-/// types passes with a wrong field order, so both come from another encoder.
+/// The calls of the tests, written by hand, so that the expected request does
+/// not come from `AggregatedCall::new`.
+fn test_calls() -> Vec<Call3> {
+	vec![
+		Call3 { target: [0x22; 20].into(), allowFailure: true, callData: vec![0xa1, 0xa1].into() },
+		Call3 { target: [0x33; 20].into(), allowFailure: false, callData: vec![0xb2].into() },
+		Call3 { target: [0x44; 20].into(), allowFailure: true, callData: Bytes::new() },
+	]
+}
+
 #[test]
-fn a_multicall_request_and_its_answer_match_the_contract_abi() {
-	let mut requests = Vec::new();
-	let results = block_on(MulticallClient::new(MULTICALL_ADDRESS).aggregate3(
-		async |contract: &[u8; 20], input: Vec<u8>| {
-			requests.push((*contract, hex::encode(input)));
-			Ok(hex::decode(ANSWER).expect("the answer is hex"))
+fn a_multicall_request_goes_to_the_client_address_with_the_calls_in_order() {
+	let mut run_call_arguments = None;
+	let _ = block_on(MulticallClient::new(MULTICALL_ADDRESS).aggregate3(
+		async |address: &[u8; 20], request: Vec<u8>| {
+			run_call_arguments = Some((*address, request));
+			Err(EvmContractError::FailedWithoutReturnData)
 		},
-		request_calls(),
+		test_calls().into_iter().map(AggregatedCall::from).collect(),
 	));
 
+	let (address, request) = run_call_arguments.expect("the client calls `run_call`");
+	let calls_in_request = aggregate3Call::abi_decode(&request)
+		.expect("the request is an `aggregate3` call")
+		.calls;
+
+	assert_eq!((address, calls_in_request), (MULTICALL_ADDRESS, test_calls()));
+}
+
+#[test]
+fn each_call_gets_its_result_in_call_order() {
+	let answer = aggregate3Call::abi_encode_returns(&vec![
+		CallResult { success: true, returnData: Bytes::from_static(&[1]) },
+		CallResult { success: false, returnData: Revert::from("no such name").abi_encode().into() },
+		CallResult { success: false, returnData: Bytes::new() },
+	]);
+
+	// `EvmContractError` has no `PartialEq`, so each failure is compared as its message.
+	let outcomes: Vec<Result<Vec<u8>, String>> =
+		block_on(MulticallClient::new(MULTICALL_ADDRESS).aggregate3(
+			async |_: &[u8; 20], _: Vec<u8>| Ok(answer),
+			test_calls().into_iter().map(AggregatedCall::from).collect(),
+		))
+		.expect("the answer holds one result per call")
+		.into_iter()
+		.map(|result| result.map_err(|error| error.to_string()))
+		.collect();
+
 	assert_eq!(
-		(requests, results.map(call_outcomes).map_err(failure_kind)),
-		(
-			vec![(MULTICALL_ADDRESS, REQUEST.to_string())],
-			Ok(vec![
-				Ok(vec![1]),
-				Err("contract reverted: revert: no such name".to_string()),
-				Err("the call failed and returned no data".to_string()),
-			])
-		)
+		outcomes,
+		vec![
+			Ok(vec![1]),
+			Err("contract reverted: revert: no such name".to_string()),
+			Err("the call failed and returned no data".to_string()),
+		]
 	);
 }
 
-/// A caller reads `Err` as "no call has a result". A failed request, an answer
-/// that is no list of results, and a list with another number of results than
-/// calls each leave it without one result per call.
 #[test]
 fn a_request_without_one_result_per_call_fails_as_a_whole() {
-	let one_result = aggregate3Call::abi_encode_returns(&vec![CallResult {
+	let aggregate3_with = |run_call_result: Result<Vec<u8>, EvmContractError>| {
+		let run_call = async |_: &[u8; 20], _: Vec<u8>| run_call_result;
+		block_on(
+			MulticallClient::new(MULTICALL_ADDRESS)
+				.aggregate3(run_call, test_calls().into_iter().map(AggregatedCall::from).collect()),
+		)
+	};
+	let answer_with_one_result = aggregate3Call::abi_encode_returns(&vec![CallResult {
 		success: true,
 		returnData: Bytes::new(),
 	}]);
-	let failures = [
-		Err(EvmContractError::Dispatch { detail: "0x00".to_string() }),
-		Ok(vec![0xff]),
-		Ok(one_result),
-	]
-	.map(|answer| {
-		let run_call = async |_: &[u8; 20], _: Vec<u8>| answer;
-		block_on(MulticallClient::new(MULTICALL_ADDRESS).aggregate3(run_call, request_calls()))
-			.map(call_outcomes)
-			.map_err(failure_kind)
-	});
+	let dispatch_error = EvmContractError::Dispatch { detail: "0x00".to_string() };
 
-	assert_eq!(failures, [Err("call error"), Err("decode error"), Err("decode error")]);
+	std::assert_matches!(aggregate3_with(Err(dispatch_error)), Err(MulticallError::CallError(_)));
+	std::assert_matches!(aggregate3_with(Ok(vec![0xff])), Err(MulticallError::DecodeError { .. }));
+	std::assert_matches!(
+		aggregate3_with(Ok(answer_with_one_result)),
+		Err(MulticallError::DecodeError { .. })
+	);
 }

@@ -6,6 +6,7 @@ use thiserror::Error;
 use crate::evm_contract::{EvmContractError, describe_revert};
 
 alloy_sol_types::sol! {
+	#[cfg_attr(test, derive(Debug, PartialEq))]
 	struct Call3 {
 		address target;
 		bool allowFailure;
@@ -44,7 +45,7 @@ impl From<AggregatedCall> for Call3 {
 pub enum MulticallError {
 	/// The request to the Multicall3 contract failed, for example because one
 	/// of its calls failed without `allow_failure` and the contract reverted.
-	#[error("the call to the Multicall3 contract failed")]
+	#[error("the request to the Multicall3 contract failed")]
 	CallError(#[source] EvmContractError),
 	/// The Multicall3 contract returned data that the client could not decode.
 	#[error("the return data of the Multicall3 contract did not decode: {detail}")]
@@ -72,16 +73,18 @@ impl MulticallClient {
 	/// encoded request, and expects the contract's return data. It reports a
 	/// failed call with return data as [`EvmContractError::Reverted`], and a
 	/// failed call without return data as
-	/// [`EvmContractError::FailedWithoutReturnData`].
+	/// [`EvmContractError::FailedWithoutReturnData`]. The multicall request
+	/// fails as a whole when `run_call` fails, or when the contract's return
+	/// data does not decode into one result per call.
 	pub async fn aggregate3(
 		&self,
 		run_call: impl AsyncFnOnce(&[u8; 20], Vec<u8>) -> Result<Vec<u8>, EvmContractError>,
 		calls: Vec<AggregatedCall>,
 	) -> Result<Vec<Result<Vec<u8>, EvmContractError>>, MulticallError> {
 		let call_count = calls.len();
-		let calls = calls.into_iter().map(Call3::from).collect();
-		let input = aggregate3Call { calls }.abi_encode();
-		let output = run_call(&self.address, input).await.map_err(MulticallError::CallError)?;
+		let calls: Vec<Call3> = calls.into_iter().map(Call3::from).collect();
+		let request = aggregate3Call { calls }.abi_encode();
+		let output = run_call(&self.address, request).await.map_err(MulticallError::CallError)?;
 		let results = aggregate3Call::abi_decode_returns_validate(&output)
 			.map_err(|error| MulticallError::DecodeError { detail: error.to_string() })?;
 		if results.len() != call_count {

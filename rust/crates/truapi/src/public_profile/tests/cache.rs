@@ -101,8 +101,8 @@ async fn refreshing_an_unchanged_avatar_renews_only_the_profile_cache() {
 /// The core builds its profile service from the stack, so a lookup sends a
 /// multicall request only on a stack that names the Multicall3 contract.
 #[tokio::test]
-async fn a_profile_lookup_uses_multicall_when_the_stack_names_it() {
-	let multicall_requests = async |dotns: Option<serde_json::Value>| {
+async fn a_profile_lookup_sends_a_multicall_request_when_the_stack_names_the_contract() {
+	let calls_per_request = async |dotns: Option<serde_json::Value>| {
 		let mut descriptor = crate::test_support::published_test_descriptor_at(1);
 		if let Some(dotns) = dotns {
 			descriptor["dotns"] = dotns;
@@ -127,7 +127,7 @@ async fn a_profile_lookup_uses_multicall_when_the_stack_names_it() {
 		serde_json::json!({ "multicall3": format!("0x{}", hex::encode(MULTICALL_ADDRESS)) });
 
 	assert_eq!(
-		[multicall_requests(Some(dotns)).await, multicall_requests(None).await],
+		[calls_per_request(Some(dotns)).await, calls_per_request(None).await],
 		[vec![2], vec![]]
 	);
 }
