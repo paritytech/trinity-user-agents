@@ -42,7 +42,7 @@ const CHAIN_NOW_MILLIS: u64 = 1_780_000_000_000;
 const NO_POINTS: &str = r#"[{"block":"0x01","changes":[]}]"#;
 
 fn chess() -> v01::HonourSubject {
-	v01::HonourSubject::Product(ProductId::for_test("chess.dot"))
+	v01::HonourSubject::DotNs(ProductId::for_test("chess.dot"))
 }
 
 fn vote_request() -> HostHonourVoteRequest {

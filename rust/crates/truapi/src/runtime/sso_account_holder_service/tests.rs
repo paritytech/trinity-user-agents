@@ -107,7 +107,7 @@ mod honour {
 			ProductRequest {
 				calling_product_id: ProductId::for_test("myapp.dot"),
 				payload: HonourOperation {
-					subject: HonourSubject::Product(ProductId::for_test("chess.dot")),
+					subject: HonourSubject::DotNs(ProductId::for_test("chess.dot")),
 					action: HonourAction::Vote(HonourDirection::Up),
 				},
 			},

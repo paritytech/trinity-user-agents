@@ -17,7 +17,7 @@ private val SESSION_ID = SsoSessionId("session")
 class SsoHonourMessageTest {
     @Test
     fun `forwarded vote decoding`() {
-        // Message id "r", V1, HonourRequest, calling product "game.dot", Product("chess.dot"), Vote(Down).
+        // Message id "r", V1, HonourRequest, calling product "game.dot", DotNs("chess.dot"), Vote(Down).
         val encoded = bytes("04 72 00 1b 20") + "game.dot".encodeToByteArray() +
             bytes("00 24") + "chess.dot".encodeToByteArray() + bytes("00 01")
 
@@ -29,8 +29,36 @@ class SsoHonourMessageTest {
     }
 
     @Test
+    fun `forwarded Tag vote decoding`() {
+        // Message id "r", V1, HonourRequest, calling product "game.dot", Tag("rust"), Vote(Up).
+        val encoded = bytes("04 72 00 1b 20") + "game.dot".encodeToByteArray() +
+            bytes("01 10") + "rust".encodeToByteArray() + bytes("00 00")
+
+        val request = encoded.toSsoSessionRequest(SESSION_ID, requireNotNull(DotNsTld.parse("dot"))).getOrThrow()
+
+        val content = request.content as SsoSessionRequest.Content.HonourRequest
+        assertEquals("game.dot", content.callingProduct.value)
+        assertEquals(HonourRequestKind.SUBMIT, content.kind)
+    }
+
+    @Test
+    fun `forwarded Item vote decoding`() {
+        // Message id "r", V1, HonourRequest, calling product "game.dot",
+        // Item { scope: "market.dot", id: "item-8f3a" }, Vote(Down).
+        val encoded = bytes("04 72 00 1b 20") + "game.dot".encodeToByteArray() +
+            bytes("02 28") + "market.dot".encodeToByteArray() +
+            bytes("24") + "item-8f3a".encodeToByteArray() + bytes("00 01")
+
+        val request = encoded.toSsoSessionRequest(SESSION_ID, requireNotNull(DotNsTld.parse("dot"))).getOrThrow()
+
+        val content = request.content as SsoSessionRequest.Content.HonourRequest
+        assertEquals("game.dot", content.callingProduct.value)
+        assertEquals(HonourRequestKind.SUBMIT, content.kind)
+    }
+
+    @Test
     fun `forwarded clear decoding`() {
-        // Message id "r", V1, HonourRequest, calling product "game.dot", Product("chess.dot"), Clear.
+        // Message id "r", V1, HonourRequest, calling product "game.dot", DotNs("chess.dot"), Clear.
         val encoded = bytes("04 72 00 1b 20") + "game.dot".encodeToByteArray() +
             bytes("00 24") + "chess.dot".encodeToByteArray() + bytes("01")
 
@@ -41,7 +69,7 @@ class SsoHonourMessageTest {
 
     @Test
     fun `forwarded status query decoding`() {
-        // Message id "r", V1, HonourStatusRequest, calling product "game.dot", Product("chess.dot").
+        // Message id "r", V1, HonourStatusRequest, calling product "game.dot", DotNs("chess.dot").
         val encoded = bytes("04 72 00 1d 20") + "game.dot".encodeToByteArray() +
             bytes("00 24") + "chess.dot".encodeToByteArray()
 
