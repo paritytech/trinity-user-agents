@@ -70,11 +70,14 @@ private enum Picture: Equatable {
 private typealias WidgetPictures = [CustomMessageWidgetNode.ImageSource: Picture]
 
 /// The pictures the live image nodes among a Materials node's children publish, keyed by source.
+/// Image nodes that share a source merge to loading while any of them is loading.
 private struct WidgetPicturesKey: PreferenceKey {
     static let defaultValue: WidgetPictures = [:]
 
     static func reduce(value: inout WidgetPictures, nextValue: () -> WidgetPictures) {
-        value.merge(nextValue()) { _, later in later }
+        value.merge(nextValue()) { earlier, later in
+            earlier == .loading ? earlier : later
+        }
     }
 }
 
