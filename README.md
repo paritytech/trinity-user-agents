@@ -613,14 +613,14 @@ so `make dev` leaves the board empty with no error.
 
 ## How it works
 
-A product calls `@parity/truapi`, which encodes each call as a SCALE frame and sends it to the Rust core. In a browser, `@parity/truapi-host` passes the frames over a `MessagePort` to the core, compiled to WASM and running in a Worker. In the iOS and Android apps, the product's WebView connects to a localhost WebSocket bridge in the core, and the app implements the core's platform callbacks through UniFFI. The `truapi-host` CLI links the core and takes frames over a WebSocket. Each host supplies the core's chain connections: dotli and the CLI through `truapi-provider`, the phone apps through their own WebSocket clients.
+A product calls `@parity/truapi`, which encodes each call as a SCALE frame and sends it to the Rust core. In a browser, `@parity/truapi-host` runs the core as WASM in a Worker and passes it the frames over a `MessagePort`. The iOS and Android apps open a localhost WebSocket bridge in the core for the product's WebView to connect to, and implement the core's platform callbacks through UniFFI. The `truapi-host` CLI links the core and takes frames over a WebSocket. Each host supplies the core's chain connections: dotli and the CLI through `truapi-provider`, the phone apps through their own WebSocket clients.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/truapi-architecture-dark.svg">
   <img alt="A product calls @parity/truapi, which sends frames to the truapi core: over a MessagePort to @parity/truapi-host in the browser, over a localhost WebSocket from a WebView in the iOS and Android apps, and over a WebSocket to the truapi-host CLI. The core takes its chain configuration from a Trinity stack descriptor and runs ring-VRF operations through truapi-verifiable. dotli and the CLI reach chains through truapi-provider, and the iOS and Android apps use their own WebSocket clients. truapi-codegen generates the TypeScript client." src="docs/assets/truapi-architecture-light.svg">
 </picture>
 
-Inside the core, `ProductRuntime` passes each frame to the dispatcher, which routes it to a typed handler in `ProductRuntimeHost`. The handlers call into the host roles, NFT purses and `ChainRuntime`. The red boxes are the platform callbacks a host implements: UI prompts, storage, the `ChainProvider` JSON-RPC connection, host services, `OptionalPlatform` and payments.
+Inside the core, `ProductRuntime` hands each frame to the dispatcher, which routes it to a typed handler in `ProductRuntimeHost`. The handlers call the host roles, NFT purses and `ChainRuntime`. The red boxes are the platform callbacks a host implements: UI prompts, storage, the `ChainProvider` JSON-RPC connection, host services, `OptionalPlatform` and payments.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/truapi-core-dark.svg">
