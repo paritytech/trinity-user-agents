@@ -477,9 +477,11 @@ it("keeps browser SDK calls and one-use permissions on the same connection", asy
   }
 }, 15_000);
 
-it("hands a worker's port the calls the host sends as soon as it connects", async () => {
+it("makes a worker's own SDK the only client, so it gets the host's first call", async () => {
   const call = new Uint8Array([7]);
   let sent = false;
+  // Handshakes from a product client: the runner must open none of its own.
+  const productHandshakes: string[] = [];
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -492,8 +494,10 @@ it("hands a worker's port the calls the host sends as soon as it connects", asyn
         const request = decodeWireMessage(
           new Uint8Array(message as Buffer),
         )._unsafeUnwrap();
+        if (!request.requestId.startsWith("host:"))
+          productHandshakes.push(request.requestId);
         if (!replyToHealth(socket, request) || sent) return;
-        // A host-initiated call, sent before the worker's code has run.
+        // A host-initiated call, sent as soon as the connection lands.
         sent = true;
         socket.send(
           encodeWireMessage({
@@ -509,18 +513,18 @@ it("hands a worker's port the calls the host sends as soon as it connects", asyn
       },
     },
   });
-  const script = join(directory, "port-worker.ts");
+  const script = join(directory, "transport-worker.ts");
   await writeFile(
     script,
     `
-    // Read the port only once the host has had time to call.
+    // As a bundled SDK does, some time after it loads: subscribe to the
+    // injected transport, which dials the host.
     await new Promise((resolve) => setTimeout(resolve, 200));
-    const port = window.__HOST_API_PORT__;
-    port.onmessage = ({ data }) => {
-      // The frame starts with its SCALE-encoded request id.
-      console.log(new TextDecoder().decode(data.subarray(1, 4)));
+    window.__HOST_API_TRANSPORT__.subscribe((frame) => {
+      // A frame starts with its SCALE-encoded request id.
+      console.log(new TextDecoder().decode(frame.subarray(1, 4)));
       process.exit(0);
-    };
+    });
   `,
   );
   const child = Bun.spawn([process.execPath, join(directory, "runner.js")], {
@@ -542,10 +546,14 @@ it("hands a worker's port the calls the host sends as soon as it connects", asyn
       new Response(child.stdout).text(),
       new Response(child.stderr).text(),
     ]);
-    expect({ status, output: output.trim(), sent }, error).toEqual({
+    expect(
+      { status, output: output.trim(), sent, productHandshakes },
+      error,
+    ).toEqual({
       status: 0,
       output: "h:1",
       sent: true,
+      productHandshakes: [],
     });
   } finally {
     clearTimeout(timeout);
