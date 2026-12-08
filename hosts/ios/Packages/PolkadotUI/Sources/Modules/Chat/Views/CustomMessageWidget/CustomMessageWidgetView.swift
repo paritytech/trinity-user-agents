@@ -50,8 +50,8 @@ public struct WidgetMaterialsDrawer: Sendable {
     }
 }
 
-/// What a Materials node's children look like now. `revision` changes whenever their pictures change, which takes a
-/// new snapshot of them. `isSettled` is true once no image among them is loading.
+/// What a Materials node's children look like now. `revision` changes whenever their pictures change or a child asks
+/// for a new Base, which takes a new snapshot of them. `isSettled` is true once no image among them is loading.
 public struct WidgetMaterialsChildren: Equatable, Sendable {
     public let revision: Int
     public let isSettled: Bool
@@ -79,6 +79,8 @@ extension EnvironmentValues {
     @Entry var widgetActionHandler: WidgetActionHandler? = nil
     @Entry var widgetImageResolver: WidgetImageResolver? = nil
     @Entry var widgetMaterialsDrawer: WidgetMaterialsDrawer? = nil
+    /// A child calls this after a change that keeps the tree, so the enclosing Materials node takes a new Base.
+    @Entry var widgetMaterialsBaseNeedsUpdate: (@MainActor () -> Void)? = nil
 }
 
 // MARK: - Public Entry Point
@@ -161,6 +163,7 @@ private struct NodeMaterialsView: View {
                 AnyView(
                     childrenBox
                         .environment(\.widgetImageResolver, resolveImage)
+                        .environment(\.widgetMaterialsBaseNeedsUpdate) { revision += 1 }
                         .onPreferenceChange(WidgetPicturesKey.self) { livePictures in
                             let updated = keepingSettledPictures(livePictures)
                             if updated != pictures { revision += 1 }
@@ -498,6 +501,7 @@ private struct NodeTextFieldView: View {
     let props: CustomMessageWidgetNode.TextFieldProps
     let modifiers: CustomMessageWidgetNode.Modifiers
     @Environment(\.widgetActionHandler) private var actionHandler
+    @Environment(\.widgetMaterialsBaseNeedsUpdate) private var materialsBaseNeedsUpdate
     @State private var text: String
 
     init(props: CustomMessageWidgetNode.TextFieldProps, modifiers: CustomMessageWidgetNode.Modifiers) {
@@ -523,6 +527,7 @@ private struct NodeTextFieldView: View {
                 if let actionId = props.valueChangeAction {
                     actionHandler?(actionId, newValue)
                 }
+                materialsBaseNeedsUpdate?()
             }
         }
         .applyWidgetNodeModifiers(modifiers)

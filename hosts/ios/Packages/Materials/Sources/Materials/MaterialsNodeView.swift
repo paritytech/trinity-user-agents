@@ -53,10 +53,21 @@ public struct MaterialsNodeView: View {
     }
 
     public var body: some View {
-        LiveChildren(children: children, isCovered: areLayersCoveringChildren, host: liveHost)
-            .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
-            .overlay { surface }
-            .task(id: currentBaseKey) { await snapshotBase() }
+        LiveChildren(
+            children: children,
+            isCovered: areLayersCoveringChildren,
+            host: liveHost,
+            onWindowChange: { [face, liveHost] isInWindow in
+                if !isInWindow { face.baseScheduler.cancel(node: liveHost) }
+            }
+        )
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
+        .overlay { surface }
+        .onChange(of: currentBaseKey, initial: true) { requestBase() }
+        .onChange(of: isVisible) { _, isNowVisible in
+            face.baseScheduler.setVisible(node: liveHost, isVisible: isNowVisible)
+        }
+        .onDisappear { face.baseScheduler.cancel(node: liveHost) }
     }
 }
 
@@ -74,31 +85,13 @@ private final class LiveHost {
     weak var view: UIView?
 }
 
-/// Resumes on the next display frame, once Core Animation has committed this turn's changes.
-@MainActor
-private func nextDisplayFrame() async {
-    await withCheckedContinuation { continuation in
-        OneShotDisplayLink.start { continuation.resume() }
-    }
-}
+/// Reports when it joins or leaves a window.
+private final class WindowObservingView: UIView {
+    var onWindowChange: ((Bool) -> Void)?
 
-/// Calls its closure once, on the next display frame. The display link retains this target until it is invalidated.
-private final class OneShotDisplayLink: NSObject {
-    private let onFrame: () -> Void
-
-    private init(onFrame: @escaping () -> Void) {
-        self.onFrame = onFrame
-    }
-
-    static func start(_ onFrame: @escaping () -> Void) {
-        let oneShot = OneShotDisplayLink(onFrame: onFrame)
-        let link = CADisplayLink(target: oneShot, selector: #selector(fire(_:)))
-        link.add(to: .main, forMode: .common)
-    }
-
-    @objc private func fire(_ link: CADisplayLink) {
-        link.invalidate()
-        onFrame()
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        onWindowChange?(window != nil)
     }
 }
 
@@ -108,6 +101,7 @@ private struct LiveChildren: UIViewRepresentable {
     let children: AnyView
     let isCovered: Bool
     let host: LiveHost
+    let onWindowChange: (Bool) -> Void
 
     final class Coordinator {
         let hostingController = UIHostingController<AnyView>(rootView: AnyView(EmptyView()))
@@ -126,7 +120,8 @@ private struct LiveChildren: UIViewRepresentable {
     func makeUIView(context: Context) -> UIView {
         let hostedView: UIView = context.coordinator.hostingController.view
         hostedView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        let container = UIView()
+        let container = WindowObservingView()
+        container.onWindowChange = onWindowChange
         container.addSubview(hostedView)
         host.view = hostedView
         return container
@@ -191,15 +186,19 @@ private extension MaterialsNodeView {
         }
     }
 
-    /// Draws the live children into the Base once the next display frame has committed them. A newer key cancels this
-    /// task, so a burst of changes in one frame takes one Base.
+    /// Queues this node's Base on the shared scheduler. A newer key replaces the queued closure in place, so a burst of
+    /// changes takes one Base.
+    func requestBase() {
+        face.baseScheduler.request(node: liveHost, isVisible: isVisible) { snapshotBase() }
+    }
+
+    /// Draws the live children into the Base. The scheduler calls it on a display frame, after Core Animation has
+    /// committed this turn's changes.
     @MainActor
-    func snapshotBase() async {
+    func snapshotBase() {
         guard let renderer, size.width > 0, size.height > 0 else { return }
         // Out of every window the Base stays freed; the return to a window raises baseRequests and reruns this.
         guard renderer.baseRevision == 0 || renderer.isInWindow else { return }
-        await nextDisplayFrame()
-        guard !Task.isCancelled else { return }
         do {
             guard let view = liveHost.view else { throw MaterialStackRendererError.snapshotUnavailable }
             try renderer.setBase(snapshotOf: view, size: size, scale: displayScale)

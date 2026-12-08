@@ -13,6 +13,7 @@ public final class MaterialsFace {
     private static let logLimit = 20
 
     let gpuContext: GPUContextProtocol
+    let baseScheduler: MaterialsBaseScheduler
     /// Bumped for every new tree, so a node's Base is snapshotted again even when its layers are unchanged.
     private(set) var treeRevision = 0
     public private(set) var materials: ResolvedMaterials?
@@ -37,7 +38,8 @@ public final class MaterialsFace {
         imageLoader: MaterialImageLoaderProtocol,
         noiseCache: MaterialNoiseCache,
         logger: SDKLoggerProtocol,
-        recorder: any HostEventRecording = NoopHostEventRecorder()
+        recorder: any HostEventRecording = NoopHostEventRecorder(),
+        baseScheduler: MaterialsBaseScheduler = .shared
     ) {
         self.context = context
         self.resolver = resolver
@@ -46,6 +48,7 @@ public final class MaterialsFace {
         self.noiseCache = noiseCache
         self.logger = logger
         self.recorder = recorder
+        self.baseScheduler = baseScheduler
     }
 
     isolated deinit {

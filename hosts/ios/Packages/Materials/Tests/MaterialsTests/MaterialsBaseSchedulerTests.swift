@@ -1,0 +1,192 @@
+import Foundation
+import Testing
+@testable import Materials
+
+/// The scheduler takes each node's Base once per request, in arrival order, within a frame budget, and runs its frame
+/// source only while a visible request waits.
+@Suite("Materials Base scheduler")
+@MainActor
+struct MaterialsBaseSchedulerTests {
+    @Test func aNodeAskedTwiceBeforeAFrameTakesOneBaseWithTheNewestClosure() {
+        let recorder = Recorder()
+        let frames = FakeFrameSource()
+        let scheduler = MaterialsBaseScheduler(frameSource: frames, now: { recorder.elapsed })
+        let node = NSObject()
+
+        withExtendedLifetime(node) {
+            scheduler.request(node: node, isVisible: true) { recorder.log.append("first") }
+            scheduler.request(node: node, isVisible: true) { recorder.log.append("second") }
+            frames.tick()
+
+            #expect(recorder.log == ["second"])
+        }
+    }
+
+    @Test func visibleRequestsRunInArrivalOrderAndARepeatKeepsItsPlace() {
+        let recorder = Recorder()
+        let frames = FakeFrameSource()
+        let scheduler = MaterialsBaseScheduler(frameSource: frames, now: { recorder.elapsed })
+        let first = NSObject()
+        let second = NSObject()
+
+        withExtendedLifetime((first, second)) {
+            scheduler.request(node: first, isVisible: true) { recorder.log.append("first") }
+            scheduler.request(node: second, isVisible: true) { recorder.log.append("second") }
+            scheduler.request(node: first, isVisible: true) { recorder.log.append("first again") }
+            frames.tick()
+
+            #expect(recorder.log == ["first again", "second"])
+        }
+    }
+
+    @Test func aFrameStopsStartingBasesOnceFourMillisecondsIsSpent() {
+        let recorder = Recorder()
+        let frames = FakeFrameSource()
+        let scheduler = MaterialsBaseScheduler(frameSource: frames, now: { recorder.elapsed })
+        let first = NSObject()
+        let second = NSObject()
+        let third = NSObject()
+
+        withExtendedLifetime((first, second, third)) {
+            scheduler.request(node: first, isVisible: true, take: costly("a", .milliseconds(3), recorder))
+            scheduler.request(node: second, isVisible: true, take: costly("b", .milliseconds(3), recorder))
+            scheduler.request(node: third, isVisible: true, take: costly("c", .milliseconds(3), recorder))
+            frames.tick()
+            #expect(recorder.log == ["a", "b"])
+
+            frames.tick()
+            #expect(recorder.log == ["a", "b", "c"])
+        }
+    }
+
+    @Test func aFrameAlwaysStartsAtLeastOneBaseEvenWhenItOverRunsTheBudget() {
+        let recorder = Recorder()
+        let frames = FakeFrameSource()
+        let scheduler = MaterialsBaseScheduler(frameSource: frames, now: { recorder.elapsed })
+        let first = NSObject()
+        let second = NSObject()
+
+        withExtendedLifetime((first, second)) {
+            scheduler.request(node: first, isVisible: true, take: costly("a", .milliseconds(11), recorder))
+            scheduler.request(node: second, isVisible: true, take: costly("b", .milliseconds(3), recorder))
+            frames.tick()
+
+            #expect(recorder.log == ["a"])
+        }
+    }
+
+    @Test func cancelRemovesARequest() {
+        let recorder = Recorder()
+        let frames = FakeFrameSource()
+        let scheduler = MaterialsBaseScheduler(frameSource: frames, now: { recorder.elapsed })
+        let cancelled = NSObject()
+        let kept = NSObject()
+
+        withExtendedLifetime((cancelled, kept)) {
+            scheduler.request(node: cancelled, isVisible: true) { recorder.log.append("cancelled") }
+            scheduler.request(node: kept, isVisible: true) { recorder.log.append("kept") }
+            scheduler.cancel(node: cancelled)
+            frames.tick()
+
+            #expect(recorder.log == ["kept"])
+        }
+    }
+
+    @Test func aHiddenNodesRequestIsHeldUntilItBecomesVisible() {
+        let recorder = Recorder()
+        let frames = FakeFrameSource()
+        let scheduler = MaterialsBaseScheduler(frameSource: frames, now: { recorder.elapsed })
+        let hidden = NSObject()
+        let shown = NSObject()
+
+        withExtendedLifetime((hidden, shown)) {
+            scheduler.request(node: hidden, isVisible: false) { recorder.log.append("hidden") }
+            scheduler.request(node: shown, isVisible: true) { recorder.log.append("shown") }
+            frames.tick()
+            #expect(recorder.log == ["shown"])
+
+            scheduler.setVisible(node: hidden, isVisible: true)
+            frames.tick()
+            #expect(recorder.log == ["shown", "hidden"])
+        }
+    }
+
+    @Test func setVisibleNeverQueuesARequest() {
+        let frames = FakeFrameSource()
+        let scheduler = MaterialsBaseScheduler(frameSource: frames, now: { .zero })
+        let node = NSObject()
+
+        scheduler.setVisible(node: node, isVisible: true)
+
+        #expect(frames.isRunning == false)
+    }
+
+    @Test func theFrameSourceStopsOnceTheQueueDrains() {
+        let frames = FakeFrameSource()
+        let scheduler = MaterialsBaseScheduler(frameSource: frames, now: { .zero })
+        let node = NSObject()
+
+        withExtendedLifetime(node) {
+            scheduler.request(node: node, isVisible: true) {}
+            #expect(frames.isRunning)
+
+            frames.tick()
+            #expect(frames.isRunning == false)
+        }
+    }
+
+    @Test func theFrameSourceStopsWhenTheOnlyVisibleRequestIsCancelledOrHidden() {
+        let frames = FakeFrameSource()
+        let scheduler = MaterialsBaseScheduler(frameSource: frames, now: { .zero })
+        let cancelled = NSObject()
+        let hidden = NSObject()
+
+        withExtendedLifetime((cancelled, hidden)) {
+            scheduler.request(node: cancelled, isVisible: true) {}
+            scheduler.cancel(node: cancelled)
+            #expect(frames.isRunning == false)
+
+            scheduler.request(node: hidden, isVisible: true) {}
+            scheduler.setVisible(node: hidden, isVisible: false)
+            #expect(frames.isRunning == false)
+        }
+    }
+
+    @Test func theFrameSourceDoesNotRunWhileOnlyHiddenRequestsWait() {
+        let frames = FakeFrameSource()
+        let scheduler = MaterialsBaseScheduler(frameSource: frames, now: { .zero })
+        let node = NSObject()
+
+        withExtendedLifetime(node) {
+            scheduler.request(node: node, isVisible: false) {}
+
+            #expect(frames.isRunning == false)
+        }
+    }
+}
+
+/// The time and the take log a test's scheduler and take closures share.
+@MainActor
+private final class Recorder {
+    var elapsed = Duration.zero
+    var log: [String] = []
+}
+
+/// A take that records its name and spends `cost` of the frame's time.
+@MainActor
+private func costly(_ name: String, _ cost: Duration, _ recorder: Recorder) -> @MainActor () -> Void {
+    {
+        recorder.log.append(name)
+        recorder.elapsed += cost
+    }
+}
+
+@MainActor
+private final class FakeFrameSource: MaterialsBaseFrameSource {
+    var onFrame: (@MainActor () -> Void)?
+    var isRunning = false
+
+    func tick() {
+        onFrame?()
+    }
+}
