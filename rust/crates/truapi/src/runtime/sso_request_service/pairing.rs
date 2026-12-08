@@ -338,11 +338,18 @@ async fn write_last_processed_pairing_statement(
 	statement: &[u8],
 ) {
 	if let Err(err) = storage
-		.write_core_storage(CoreStorageKey::LastProcessedPairingStatement, statement.to_vec())
+		.write_core_storage(
+			CoreStorageKey::LastProcessedPairingStatement,
+			pairing_statement_fingerprint(statement).as_bytes().to_vec(),
+		)
 		.await
 	{
 		debug!("last processed pairing statement write failed: {err:?}");
 	}
+}
+
+fn pairing_statement_fingerprint(statement: &[u8]) -> blake2b_simd::Hash {
+	blake2b_simd::Params::new().hash_length(32).hash(statement)
 }
 
 /// Decoded wallet handshake success plus the statement metadata needed to
@@ -519,7 +526,9 @@ fn handle_v2_pairing_result(
 		parse_new_statements_result("pairing".to_string(), value).map_err(|err| err.to_string())?;
 	let mut pending = false;
 	for statement in page.statements {
-		if last_processed_statement == Some(statement.as_slice()) {
+		if last_processed_statement.is_some_and(|last| {
+			last == statement.as_slice() || last == pairing_statement_fingerprint(&statement).as_bytes()
+		}) {
 			continue;
 		}
 		match PairingProgress::from_v2_statement(&statement, core_encryption_secret_key)? {

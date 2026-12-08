@@ -68,6 +68,7 @@ pub struct Stack {
 	tld: String,
 	chains: StackChains,
 	account_data_store: Option<[u8; 20]>,
+	coinage: Option<trinity_stack::Coinage>,
 }
 
 /// A stack's id and the generation of its chains.
@@ -210,7 +211,11 @@ impl Stack {
 			chains,
 			allows_reserved_values,
 		)?;
-		Ok(Self { account_data_store: account_data_store_in(descriptor), ..stack })
+		Ok(Self {
+			account_data_store: account_data_store_in(descriptor),
+			coinage: descriptor.coinage.clone(),
+			..stack
+		})
 	}
 
 	/// A stack from genesis hashes a host resolved itself rather than from a
@@ -246,7 +251,7 @@ impl Stack {
 			}
 			refuse_reserved_genesis(relay.into_iter().chain([asset_hub, people, bulletin]))?;
 		}
-		Ok(Self { identity, network, tld, chains, account_data_store: None })
+		Ok(Self { identity, network, tld, chains, account_data_store: None, coinage: None })
 	}
 
 	/// The stack's identity. See [`StackIdentity::id`].
@@ -269,6 +274,17 @@ impl Stack {
 	/// account and for the person ring-VRF keys.
 	pub fn tld(&self) -> &str {
 		&self.tld
+	}
+
+	/// Coinage chain and instance declared by the selected stack descriptor.
+	pub fn coinage(&self) -> Option<&trinity_stack::Coinage> {
+		self.coinage.as_ref()
+	}
+
+	/// Attach Coinage metadata from a verified, host-resolved stack descriptor.
+	pub fn with_coinage(mut self, coinage: Option<trinity_stack::Coinage>) -> Self {
+		self.coinage = coinage;
+		self
 	}
 
 	/// The stack's chains.

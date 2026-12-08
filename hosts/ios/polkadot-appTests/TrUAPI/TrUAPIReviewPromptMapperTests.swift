@@ -24,13 +24,26 @@ struct TrUAPIReviewPromptMapperTests {
     }
 
     @Test
+    func mapsChatAuthorityToDedicatedPermission() throws {
+        let product = try ProductId("chat.dot")
+        let request = mapper.makePermissionRequest(
+            from: ChatAuthorityReview(productId: product)
+        )
+
+        #expect(request == TrUAPIPermissionRequest(
+            productId: product,
+            permissions: [.chatAuthority]
+        ))
+    }
+
+    @Test
     func mapsPreimageSubmitToActionWithRequesterAndSize() {
         let request = mapper.makeActionRequest(
             from: PreimageSubmitReview(size: 1_024),
-            requester: "caller.dot"
+            requester: callerId
         )
 
-        #expect(request == .preimageSubmit(productId: "caller.dot", size: 1_024))
+        #expect(request == .preimageSubmit(productId: callerId, size: 1_024))
     }
 
     @Test
@@ -165,7 +178,8 @@ struct TrUAPIReviewPromptMapperTests {
                 .statementStoreAllowance,
                 .bulletinAllowance,
                 .smartContractAllowance(.index(4)),
-                .autoSigning
+                .autoSigning,
+                .productStatementStoreAllowance(.index(7))
             ]
         ))
 
@@ -175,7 +189,8 @@ struct TrUAPIReviewPromptMapperTests {
                 .statementStoreAllowance,
                 .bulletInAllowance,
                 .smartContractAllowance(dest: .index(4)),
-                .autoSigning
+                .autoSigning,
+                .productStatementStoreAllowance(dest: .index(7))
             ]
         ))
     }

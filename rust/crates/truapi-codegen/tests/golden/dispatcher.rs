@@ -346,6 +346,25 @@ where
     }
     {
         let host = host.clone();
+        dispatcher.on_request(wire_table::ACCOUNT_PRODUCT_DEVICE_CHAT, move |request_id: String, request: versioned::account::HostProductDeviceChatRequest, cancel: truapi::CancellationToken| {
+            let host = host.clone();
+            Box::pin(async move {
+                let target_version = request.version();
+                let cx = CallContext::with_parts(request_id, cancel);
+                let result: Result<versioned::account::HostProductDeviceChatResponse, truapi::CallError<versioned::account::HostProductDeviceChatError>> =
+                    match host.product_device_chat(&cx, request).await {
+                        Ok(response) => Ok(<versioned::account::HostProductDeviceChatResponse as truapi::versioned::FromLatest>::from_latest(
+                            truapi::versioned::IntoLatest::into_latest(response),
+                            target_version,
+                        )),
+                        Err(err) => Err(downgrade_call_error(err, target_version)),
+                    };
+                result.encode()
+            })
+        });
+    }
+    {
+        let host = host.clone();
         dispatcher.on_request(wire_table::ACCOUNT_GET_LEGACY_ACCOUNTS, move |request_id: String, request: versioned::account::HostGetLegacyAccountsRequest, cancel: truapi::CancellationToken| {
             let host = host.clone();
             Box::pin(async move {

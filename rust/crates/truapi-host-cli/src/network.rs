@@ -156,6 +156,24 @@ impl Stack {
 		&self.identity_backend
 	}
 
+	/// HOP relays named by this stack for its Bulletin chain.
+	pub(crate) fn hop_endpoints(&self) -> &[String] {
+		self.descriptor.service("hop").map_or(&[], |service| service.urls.as_slice())
+	}
+
+	/// An operator override is only used when the descriptor has no Coinage binding.
+	pub(crate) fn coinage_instance_override(
+		&self,
+		override_id: Option<u32>,
+	) -> anyhow::Result<Option<u32>> {
+		let Some(coinage) = &self.descriptor.coinage else { return Ok(override_id) };
+		anyhow::ensure!(
+			override_id.is_none_or(|id| id == coinage.instance),
+			"--coinage-instance-id disagrees with the selected stack's Coinage instance"
+		);
+		Ok(None)
+	}
+
 	/// The `DotnsPopController` address, the stack's `dotns.popController`.
 	pub fn pop_controller(&self) -> [u8; 20] {
 		self.pop_controller
@@ -206,6 +224,7 @@ impl Stack {
 			chains,
 			true,
 		)
+		.map(|stack| stack.with_coinage(self.descriptor.coinage.clone()))
 	}
 
 	/// The chains this network builds as V5 general transactions: People and

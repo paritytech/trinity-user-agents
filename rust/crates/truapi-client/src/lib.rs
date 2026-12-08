@@ -472,6 +472,28 @@ mod tests {
 	}
 
 	#[test]
+	fn native_chat_uses_method_twelve_with_independent_error_version() {
+		use truapi::{latest, versioned::account};
+		type Chat = AccountProductDeviceChat;
+		let request = account::HostProductDeviceChatRequest::V2(
+			latest::HostProductDeviceChatRequest::Initialize,
+		);
+		assert_eq!(encode_request::<Chat>("p:1", &request), [12, b'p', b':', b'1', 2, 12, 0, 1, 0]);
+		let request = account::HostProductDeviceChatRequest::V2(
+			latest::HostProductDeviceChatRequest::PaymentDenomination,
+		);
+		assert_eq!(encode_request::<Chat>("p:1", &request), [12, b'p', b':', b'1', 2, 12, 0, 1, 12]);
+		let error = CallError::Domain(account::HostProductDeviceChatError::V1(
+			latest::HostProductDeviceChatError::AccessNotGranted,
+		));
+		let mut frame = vec![12, b'p', b':', b'1', 2, 12, 1, 1];
+		error.encode_to(&mut frame);
+		assert_eq!(decode_response::<Chat>(&frame).unwrap().value, Err(error));
+		frame[5] = 11;
+		assert!(matches!(decode_response::<Chat>(&frame), Err(DecodeError::UnexpectedMethod { .. })));
+	}
+
+	#[test]
 	fn worker_answers_a_host_chat_query_on_the_subscription_wire() {
 		use truapi::{
 			v02,

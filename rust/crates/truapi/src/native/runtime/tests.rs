@@ -13,6 +13,193 @@ use futures::stream::StreamExt;
 use std::sync::{Arc, atomic::Ordering};
 use truapi::v01;
 
+#[tokio::test]
+async fn native_wallet_dependency_survives_failure_and_product_replacement() {
+	use crate::native::NativeCoinageCallbackResult;
+	use crate::platform::{
+		NativeCoinageFailure, NativeCoinageOperation, NativeCoinageRequest, NativeCoinageResponse,
+		NativeCoinageTopUpOutcome,
+	};
+	use std::{sync::atomic::AtomicU8, time::Duration};
+	use truapi::{
+		CallContext, CallError,
+		versioned::payment::{
+			HostPaymentTopUpRequest, HostPaymentTopUpStatusSubscribeError,
+			HostPaymentTopUpStatusSubscribeItem, HostPaymentTopUpStatusSubscribeRequest,
+		},
+	};
+
+	const PRODUCT_ID: &str = "wallet.paseo";
+
+	struct Wallet {
+		state: AtomicU8,
+		products: parking_lot::Mutex<Vec<String>>,
+	}
+
+	#[async_trait::async_trait]
+	impl NativeCoinageCallbacks for Wallet {
+		async fn native_coinage(
+			&self,
+			request: NativeCoinageRequest,
+		) -> Result<NativeCoinageCallbackResult, HostRejection> {
+			let request = zeroize::Zeroizing::new(request);
+			let response = match &request.operation {
+				NativeCoinageOperation::Reconcile => NativeCoinageResponse::Done,
+				NativeCoinageOperation::TopUp { product_id, .. } => {
+					self.products.lock().push(product_id.clone());
+					match self.state.load(Ordering::Acquire) {
+						0 => NativeCoinageResponse::Failed {
+							reason: NativeCoinageFailure::Unavailable,
+						},
+						1 => return Err(HostRejection::Rejected { reason: "private-native-error".into() }),
+						_ => NativeCoinageResponse::TopUp {
+							outcome: NativeCoinageTopUpOutcome::NotClaimed,
+						},
+					}
+				},
+				_ => panic!("top-up must reach native custody without a Rust inventory scan"),
+			};
+			Ok(NativeCoinageCallbackResult { response })
+		}
+	}
+
+	let wallet = Arc::new(Wallet {
+		state: AtomicU8::new(0),
+		products: parking_lot::Mutex::new(Vec::new()),
+	});
+	let host = NativeTrUApiHostRuntime::with_runtime_config_and_wallet(
+		Arc::new(EventCallbacks::new()),
+		native_host_runtime_config(),
+		Some(wallet.clone()),
+	)
+	.expect("runtime installs native custody before activation");
+	let open = || {
+		host.open_product_execution(
+			Arc::new(EventCallbacks::new()),
+			None,
+			None,
+			native_execution_config(PRODUCT_ID, ExecutableKind::Worker),
+		)
+		.expect("product opens without supplying wallet callbacks")
+	};
+	let execution = open();
+	let source = schnorrkel::MiniSecretKey::from_bytes(&[9; 32])
+		.unwrap()
+		.expand_to_keypair(schnorrkel::ExpansionMode::Ed25519);
+	for state in 0..=2 {
+		wallet.state.store(state, Ordering::Release);
+		// A new Worker takes over the same product without replacing its wallet.
+		let replacement;
+		let current = if state == 2 {
+			replacement = open();
+			&replacement
+		} else {
+			&execution
+		};
+		let admin = current.admin();
+		let runtime = admin.product_runtime();
+		let id = [state + 1; 32];
+		let cx = CallContext::default();
+		runtime
+			.top_up(&cx, HostPaymentTopUpRequest::V1(v01::HostPaymentTopUpRequest {
+				into: None,
+				amount: 1,
+				source: v01::PaymentTopUpSource::Coins {
+					sr25519_secret_keys: vec![source.secret.to_bytes()],
+				},
+				id,
+			}))
+			.await
+			.expect("the wallet owns the accepted top-up");
+		let statuses = runtime
+			.top_up_status_subscribe(
+				&cx,
+				HostPaymentTopUpStatusSubscribeRequest::V1(
+					v01::HostPaymentTopUpStatusSubscribeRequest { id },
+				),
+			)
+			.await;
+		let terminals = statuses.filter(|status| {
+			futures::future::ready(!matches!(
+				status,
+				Ok(HostPaymentTopUpStatusSubscribeItem::V1(
+					v01::HostPaymentTopUpStatusSubscribeItem::Detecting |
+					v01::HostPaymentTopUpStatusSubscribeItem::Claiming |
+					v01::HostPaymentTopUpStatusSubscribeItem::Claimed { finalized: false }
+				))
+			))
+		});
+		futures::pin_mut!(terminals);
+		let terminal = tokio::time::timeout(Duration::from_secs(2), terminals.next())
+			.await
+			.expect("top-up reaches a terminal outcome")
+			.expect("top-up must publish its outcome");
+		if state < 2 {
+			let Err(CallError::Domain(HostPaymentTopUpStatusSubscribeError::V1(
+				v01::HostPaymentTopUpStatusSubscribeError::Unknown { reason },
+			))) = terminal else {
+				panic!("unavailable or failing native custody must fail closed: {terminal:?}");
+			};
+			assert!(!reason.contains("private-native-error"));
+		} else {
+			assert_eq!(terminal, Ok(HostPaymentTopUpStatusSubscribeItem::V1(
+				v01::HostPaymentTopUpStatusSubscribeItem::NotClaimed,
+			)));
+		}
+	}
+	assert_eq!(wallet.products.lock().as_slice(), &[PRODUCT_ID; 3]);
+}
+
+#[tokio::test]
+async fn resetting_native_chat_permission_revokes_the_wallet_session_grant() {
+	use truapi::{
+		CallContext, CallError,
+		versioned::account::{HostProductDeviceChatError, HostProductDeviceChatRequest},
+	};
+
+	const PRODUCT: &str = "chatsettings.paseo";
+	let host = NativeTrUApiHostRuntime::with_runtime_config(
+		Arc::new(EventCallbacks::new()),
+		native_host_runtime_config(),
+	)
+	.unwrap();
+	let open = |permission_confirmation_result| {
+		host.open_product_execution(
+			Arc::new(EventCallbacks { permission_confirmation_result, ..EventCallbacks::new() }),
+			None,
+			None,
+			native_execution_config(PRODUCT, ExecutableKind::Worker),
+		)
+		.unwrap()
+	};
+	let initialize = |execution: Arc<NativeProductExecution>| async move {
+		execution
+			.admin()
+			.product_runtime()
+			.product_device_chat(
+				&CallContext::default(),
+				HostProductDeviceChatRequest::V2(truapi::v03::HostProductDeviceChatRequest::Initialize),
+			)
+			.await
+	};
+
+	initialize(open(PermissionDecision::AllowOnce)).await.unwrap();
+	initialize(open(PermissionDecision::Deny)).await.unwrap();
+	host.set_permission_authorization_status(
+		ProductId::for_test(PRODUCT),
+		PermissionAuthorizationRequest::ChatAuthority,
+		PermissionAuthorizationStatus::NotDetermined,
+	)
+	.await
+	.unwrap();
+	assert_eq!(
+		initialize(open(PermissionDecision::Deny)).await,
+		Err(CallError::Domain(HostProductDeviceChatError::V1(
+			truapi::v02::HostProductDeviceChatError::AccessNotGranted,
+		))),
+	);
+}
+
 /// The runtime owns its log sink, so core warnings reach the callbacks it was built with.
 #[test]
 fn the_runtime_forwards_core_warnings_to_its_callbacks() {

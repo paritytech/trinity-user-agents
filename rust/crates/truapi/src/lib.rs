@@ -54,6 +54,7 @@ mod product_id;
 pub use product_id::{ExecutableKind, PRODUCT_ID_MAX_BYTES, ProductId, ProductIdError};
 pub mod v01;
 pub mod v02;
+pub mod v03;
 pub mod versioned;
 
 /// A 32-byte value, passed as plain bytes on FFI surfaces. Version-neutral:
@@ -118,6 +119,18 @@ pub mod latest {
 		ChatRoomMetadata, ChatRoomPreview, ChatRoomRegistrationStatus, ChatUserAction,
 		RenderContext,
 		HostLocaleLocalizedTimestamp,
+	};
+	pub use crate::v02::{
+		HostNativeChatAcknowledgment, HostNativeChatAttachment, HostNativeChatAttachmentKind,
+		HostNativeChatAttachmentMetadata, HostNativeChatAttachmentState, HostNativeChatDevice,
+		HostNativeChatInvitation, HostNativeChatMessages, HostNativeChatPayment,
+		HostNativeChatPaymentDirection, HostNativeChatPaymentFailure, HostNativeChatPaymentState,
+		HostNativeChatPeer, HostNativeChatPeerDevice, HostNativeChatRichMessage,
+		HostNativeChatRichMessageKind,
+	};
+	pub use crate::v03::{
+		HostNativeChatBinding, HostNativeChatMigrationInvitation, HostNativeChatOpenPage,
+		HostNativeChatOpened, HostNativeChatPrepared, HostNativeChatRoute, HostNativeChatStatePage,
 	};
 
 	pub use crate::versioned::{
@@ -561,6 +574,8 @@ cfg_select! {
 			AnnouncedPairing, DevicePairingObserver, FundingFeed, MAX_PAIRING_METADATA_CHARS,
 			PairedSsoPeer, PairingHost, PairingProposal, PairingProposalMetadata, ResponderExit,
 			ResumePairingError, SigningHost, StatementRenewalTarget,
+			LocalIdentity, LocalIdentityContext, NativeChatContact, NativeChatContactsSnapshot,
+			WalletAllowanceSnapshot,
 			contacts::contact_handle,
 			login_failure::reports_exhausted_period,
 			product_manifest::{encode_cached_root_manifest, worker_manifest_cache_key},

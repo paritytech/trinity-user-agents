@@ -42,7 +42,7 @@ pub enum WireKind {
 /// `TRUAPI_WIRE_SCHEMA_HASH`. A host stamps it on each debug envelope so
 /// the debugger refuses to decode a frame whose contract differs from
 /// its own, even when the coarse handshake codec version is unchanged.
-pub const TRUAPI_WIRE_SCHEMA_HASH: &str = "6a637bda0646c075";
+pub const TRUAPI_WIRE_SCHEMA_HASH: &str = "3d3b878e11631a58";
 
 /// Wire discriminants for `system_handshake`.
 pub const SYSTEM_HANDSHAKE: MethodIds = MethodIds {
@@ -138,6 +138,12 @@ pub const ACCOUNT_LIST_RING_VRF_KEYS: MethodIds = MethodIds {
 pub const ACCOUNT_RING_VRF_SIGN: MethodIds = MethodIds {
     trait_id: 2,
     method_id: 10,
+};
+
+/// Wire discriminants for `account_product_device_chat`.
+pub const ACCOUNT_PRODUCT_DEVICE_CHAT: MethodIds = MethodIds {
+    trait_id: 2,
+    method_id: 12,
 };
 
 /// Wire discriminants for `chain_follow_head_subscribe`.
@@ -861,6 +867,10 @@ pub const WIRE_TABLE: &[WireEntry] = &[
     WireEntry {
         method: "account_ring_vrf_sign",
         kind: WireKind::Request(ACCOUNT_RING_VRF_SIGN),
+    },
+    WireEntry {
+        method: "account_product_device_chat",
+        kind: WireKind::Request(ACCOUNT_PRODUCT_DEVICE_CHAT),
     },
     WireEntry {
         method: "chain_follow_head_subscribe",

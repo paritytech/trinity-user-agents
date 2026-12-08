@@ -1,9 +1,11 @@
 use super::{super::LocalActivation, *};
 use crate::{
 	host_internal::{
+		permissions::PermissionsService,
 		sso_messages::{
-			self, GetAccountAliasResponse, OnExistingAllowancePolicy, RemoteMessage, RingVrfError,
-			SsoAllocatedResource, SsoAllocationOutcome,
+			self, GetAccountAliasResponse, OnExistingAllowancePolicy, ProductDeviceChatRequest,
+			ProductDeviceChatResponse, RemoteMessage, Response, RingVrfError, SsoAllocatedResource,
+			SsoAllocationOutcome, SsoProductDeviceChatOperation,
 		},
 		sso_wire::ResponseOutcome,
 	},
@@ -18,10 +20,16 @@ use crate::{
 		},
 		statement_store::build_signed_statement,
 	},
-	platform::ProductId,
+	platform::{
+		ExecutableKind, PermissionAuthorizationRequest, PermissionAuthorizationStatus,
+		PermissionDecision, ProductContext, ProductId,
+	},
 	runtime::{signing_host::SigningHost, sso_service::SsoWithdrawals},
 };
 use parity_scale_codec::Encode;
+use truapi::versioned::account::{
+	HostProductDeviceChatError as WireChatError, HostProductDeviceChatResponse as WireChatResponse,
+};
 
 /// The key a host advertises on chain must be the one it serves over
 /// pairing. These derive independently, so a test that asks only one of
@@ -450,6 +458,435 @@ fn answer(
 	};
 	let RemoteMessageData::V1(data) = answer.message.data;
 	data
+}
+
+/// Round-trip through the signed, encrypted statement envelopes and the actual
+/// activated wallet's account-holder dispatcher.
+async fn encrypted_answer<R: crate::host_internal::sso_wire::SsoRequest>(
+	service: &SsoAccountHolderService,
+	message_id: &str,
+	request: R,
+) -> R::Response {
+	use crate::host_internal::sso_messages::{
+		SsoSessionStatement, build_outgoing_request_statement, decode_incoming_sso_request,
+		decode_sso_session_statement,
+	};
+	use crate::test_support::sso_host_and_responder_sessions;
+
+	let (pairing, responder) = sso_host_and_responder_sessions();
+	let statement = build_outgoing_request_statement(
+		&pairing,
+		message_id.to_owned(),
+		vec![RemoteMessage::request(message_id.to_owned(), request)],
+		fresh_statement_expiry(),
+	)
+	.unwrap();
+	let incoming = decode_incoming_sso_request(&responder, &statement).unwrap().unwrap();
+	let Ok(Dispatch::Response(answer)) =
+		service.answer(incoming.messages.into_iter().next().unwrap()).await
+	else {
+		panic!("expected a wallet response");
+	};
+	let statement = build_outgoing_request_statement(
+		&responder,
+		format!("{message_id}-response"),
+		vec![answer.message],
+		fresh_statement_expiry(),
+	)
+	.unwrap();
+	let Some(SsoSessionStatement::RemoteMessages(messages)) =
+		decode_sso_session_statement(&pairing, &statement, message_id).unwrap()
+	else {
+		panic!("expected an encrypted wallet response");
+	};
+	let response = R::response_from_message(messages.into_iter().next().unwrap().unwrap()).unwrap();
+	assert_eq!(response.responding_to, message_id);
+	response.payload
+}
+
+#[test]
+fn encrypted_chat_accepts_narrow_initialize_and_rejects_retired_operations() {
+	let platform = Arc::new(StubPlatform { chat_authority_confirmed: true, ..Default::default() });
+	let (_, signing_host) = signing_fixture(platform.clone());
+	let service = sso_service(&signing_host);
+	let chat = |payload| ProductDeviceChatRequest {
+		calling_product_id: "MYAPP.PASEO".to_string(),
+		payload,
+	};
+	futures::executor::block_on(async {
+		let retired = chat(SsoProductDeviceChatOperation::V2(
+			truapi::v02::HostProductDeviceChatRequest::Initialize,
+		));
+		assert_eq!(
+			encrypted_answer(&service, "retired-chat", retired).await,
+			Err(WireChatError::V1(api::HostProductDeviceChatError::InvalidRequest))
+		);
+		assert!(platform.chat_authority_reviews.lock().is_empty());
+
+		let narrow = chat(SsoProductDeviceChatOperation::V3(
+			api::HostProductDeviceChatRequest::Initialize,
+		));
+		let Ok(WireChatResponse::V2(state)) = encrypted_answer(&service, "narrow-chat", narrow).await
+		else {
+			panic!("expected narrow Chat initialization");
+		};
+		assert_eq!(state.device.product_account.dot_ns_identifier.as_str(), "myapp.paseo");
+		assert_eq!(platform.chat_authority_reviews.lock().len(), 1);
+		assert!(platform.remote_permission_requests.lock().unwrap().is_empty());
+		assert!(platform.main_purse_chat_payment_reviews.lock().unwrap().is_empty());
+	});
+}
+
+#[test]
+fn encrypted_payment_top_up_reaches_wallet_validation_without_chat_grants() {
+	use crate::host_internal::sso_messages::{PaymentTopUpError, PaymentTopUpPayload, PaymentTopUpRequest};
+	use crate::test_support::sso_host_and_responder_sessions;
+
+	let platform = Arc::new(StubPlatform { chain_connect_error: Some("offline"), ..Default::default() });
+	let (_, signing_host) = signing_fixture(platform.clone());
+	let service = sso_service(&signing_host);
+	let request = || PaymentTopUpRequest {
+		calling_product_id: "MYAPP.PASEO".to_string(),
+		payload: PaymentTopUpPayload::V1 {
+			into: None,
+			amount: 1,
+			source: truapi::v01::PaymentTopUpSource::PrivateKey { sr25519_secret_key: [0xab; 64] },
+		},
+	};
+	let message = RemoteMessage::request("top-up-secret".to_string(), request());
+	assert!(!format!("{message:?}").contains(&format!("{:?}", [0xab_u8; 64])));
+	let (pairing, _) = sso_host_and_responder_sessions();
+	let statement = sso_messages::build_outgoing_request_statement(
+		&pairing,
+		"top-up-secret".to_string(),
+		vec![message],
+		fresh_statement_expiry(),
+	)
+	.unwrap();
+	assert!(!statement.windows(64).any(|bytes| bytes == [0xab; 64]));
+
+	futures::executor::block_on(async {
+		assert_eq!(
+			encrypted_answer(&service, "top-up-1", request()).await,
+			Err(PaymentTopUpError::InvalidSource)
+		);
+		assert!(platform.chat_authority_reviews.lock().is_empty());
+		assert!(platform.main_purse_chat_payment_reviews.lock().unwrap().is_empty());
+		assert!(platform.sign_raw_reviews.lock().unwrap().is_empty());
+		assert!(platform.sign_payload_reviews.lock().unwrap().is_empty());
+
+		signing_host.disconnect().await;
+		assert!(matches!(
+			encrypted_answer(&service, "top-up-disconnected", request()).await,
+			Err(PaymentTopUpError::Unknown { .. })
+		));
+	});
+}
+
+#[test]
+fn encrypted_statement_signing_checks_scope_and_payload_before_review() {
+	use crate::{
+		host_internal::sso_messages::StatementStoreProductSignRequest,
+		host_logic::{
+			product_account::index_bytes,
+			statement_store::{StatementField, unsigned_statement_signing_payload},
+		},
+	};
+
+	let platform = Arc::new(StubPlatform { sign_raw_confirmed: true, ..Default::default() });
+	let (_, signing_host) = signing_fixture(platform.clone());
+	let service = sso_service(&signing_host);
+	let signed_payload = unsigned_statement_signing_payload(vec![
+		StatementField::Expiry(42),
+		StatementField::Data(vec![0xde, 0xad]),
+	])
+	.unwrap();
+	let request = |product: &str, payload: Vec<u8>| StatementStoreProductSignRequest {
+		calling_product_id: "MYAPP.PASEO".to_string(),
+		account_product_id: product.to_string(),
+		derivation_index: api::DerivationIndex::Index(7),
+		payload,
+	};
+	futures::executor::block_on(async {
+		let other = request("other.paseo", signed_payload.clone());
+		let arbitrary = request("myapp.paseo", vec![0, 0, 1, 2, 3]);
+		assert!(encrypted_answer(&service, "other-product", other).await.is_err());
+		assert!(encrypted_answer(&service, "invalid-payload", arbitrary).await.is_err());
+		assert!(platform.statement_store_product_sign_reviews.lock().unwrap().is_empty());
+
+		let valid = request("myapp.paseo", signed_payload.clone());
+		let signature = encrypted_answer(&service, "exact-statement", valid).await.unwrap();
+		let product = ProductId::for_test("myapp.paseo");
+		let public_key = RootEntropy::new(ENTROPY)
+			.derive_product_keypair(&product, index_bytes(7))
+			.unwrap()
+			.public;
+		public_key
+			.verify_simple(b"substrate", &signed_payload, &schnorrkel::Signature::from_bytes(&signature).unwrap())
+			.unwrap();
+		let reviews = platform.statement_store_product_sign_reviews.lock().unwrap();
+		assert_eq!(reviews[0].calling_product_id.as_ref(), Some(&product));
+		assert_eq!(reviews[0].payload, signed_payload);
+	});
+}
+
+async fn sso_chat(
+	service: &SsoAccountHolderService,
+	caller: &str,
+	operation: api::HostProductDeviceChatRequest,
+) -> ProductDeviceChatResponse {
+	encrypted_answer(
+		service,
+		"chat-consent",
+		ProductDeviceChatRequest {
+			calling_product_id: caller.to_string(),
+			payload: SsoProductDeviceChatOperation::V3(operation),
+		},
+	)
+	.await
+}
+
+fn chat_permissions<'a>(
+	services: &'a RuntimeServices,
+	context: &'a ProductContext,
+) -> PermissionsService<'a, dyn Platform, dyn Platform> {
+	let platform = services.platform.as_ref();
+	PermissionsService::new(platform, platform, context)
+		.with_authority(services.permissions.clone())
+}
+
+#[test]
+fn sso_chat_identity_disclosure_does_not_grant_chat_authority() {
+	use truapi::{
+		v02::HostProductDeviceChatError::AccessNotGranted,
+		v03::HostProductDeviceChatRequest::Initialize,
+	};
+
+	let platform = Arc::new(StubPlatform::default());
+	let (services, signing_host) = signing_fixture(platform.clone());
+	let service = sso_service(&signing_host);
+	let caller = "myapp.paseo";
+	let context =
+		ProductContext::new_with_execution(ProductId::for_test(caller), ExecutableKind::Worker);
+	let permissions = chat_permissions(&services, &context);
+	let identity = PermissionAuthorizationRequest::IdentityDisclosure;
+	let chat = PermissionAuthorizationRequest::ChatAuthority;
+	futures::executor::block_on(async {
+		permissions
+			.set_authorization_status(&identity, PermissionAuthorizationStatus::Authorized)
+			.await
+			.unwrap();
+		for _ in 0..2 {
+			assert_eq!(
+				sso_chat(&service, caller, Initialize).await,
+				Err(WireChatError::V1(AccessNotGranted)),
+			);
+		}
+		assert_eq!(platform.chat_authority_reviews.lock().len(), 1);
+		assert_eq!(permissions.authorization_status(&chat).await.unwrap(), PermissionAuthorizationStatus::Denied);
+		assert_eq!(permissions.authorization_status(&identity).await.unwrap(), PermissionAuthorizationStatus::Authorized);
+	});
+}
+
+#[test]
+fn sso_chat_persists_consent_per_attested_product_until_revoked() {
+	use truapi::{
+		v02::HostProductDeviceChatError::AccessNotGranted,
+		v03::HostProductDeviceChatRequest::Initialize,
+	};
+
+	let platform = Arc::new(StubPlatform { chat_authority_confirmed: true, ..Default::default() });
+	let (services, signing_host) = signing_fixture(platform.clone());
+	let service = sso_service(&signing_host);
+	let approved = "approved.paseo";
+	let other = "other.paseo";
+	let refused = "refused.paseo";
+	let context = |id| ProductContext::new_with_execution(ProductId::for_test(id), ExecutableKind::Worker);
+	let refused_context = context(refused);
+	let approved_context = context(approved);
+	let chat = PermissionAuthorizationRequest::ChatAuthority;
+	futures::executor::block_on(async {
+		chat_permissions(&services, &refused_context)
+			.set_authorization_status(&chat, PermissionAuthorizationStatus::Denied)
+			.await
+			.unwrap();
+		assert_eq!(
+			sso_chat(&service, refused, Initialize).await,
+			Err(WireChatError::V1(AccessNotGranted)),
+		);
+		assert!(platform.chat_authority_reviews.lock().is_empty());
+
+		let WireChatResponse::V2(first) = sso_chat(&service, approved, Initialize).await.unwrap();
+		let WireChatResponse::V2(second) = sso_chat(&service, approved, Initialize).await.unwrap();
+		let WireChatResponse::V2(other_device) = sso_chat(&service, other, Initialize).await.unwrap();
+		assert_eq!(first.device, second.device);
+		assert_eq!(first.device.product_account.dot_ns_identifier.as_str(), approved);
+		assert_eq!(other_device.device.product_account.dot_ns_identifier.as_str(), other);
+		assert_ne!(first.device.account_id, other_device.device.account_id);
+
+		chat_permissions(&services, &approved_context)
+			.set_authorization_status(&chat, PermissionAuthorizationStatus::Denied)
+			.await
+			.unwrap();
+		assert_eq!(
+			sso_chat(&service, approved, Initialize).await,
+			Err(WireChatError::V1(AccessNotGranted)),
+		);
+		let reviews = platform.chat_authority_reviews.lock();
+		assert_eq!(reviews.iter().map(|review| review.product_id.as_str()).collect::<Vec<_>>(), [approved, other]);
+	});
+}
+
+#[test]
+fn sso_chat_allow_once_is_reused_only_within_the_wallet_activation() {
+	use truapi::{
+		v02::HostProductDeviceChatError::{AccessNotGranted, NotConnected},
+		v03::HostProductDeviceChatRequest::{Initialize, OpenAttachment},
+	};
+
+	let platform = Arc::new(StubPlatform { chat_authority_confirmed: true, ..Default::default() });
+	platform.permission_confirmation_decisions.lock().unwrap().push_back(PermissionDecision::AllowOnce);
+	let (services, signing_host) = signing_fixture(platform.clone());
+	let service = sso_service(&signing_host);
+	let caller = "myapp.paseo";
+	let context =
+		ProductContext::new_with_execution(ProductId::for_test(caller), ExecutableKind::Worker);
+	let permissions = chat_permissions(&services, &context);
+	let chat = PermissionAuthorizationRequest::ChatAuthority;
+	futures::executor::block_on(async {
+		sso_chat(&service, caller, Initialize).await.unwrap();
+		let fresh_peer_service = sso_service(&signing_host);
+		sso_chat(&fresh_peer_service, caller, Initialize).await.unwrap();
+		assert_ne!(
+			sso_chat(&fresh_peer_service, caller, OpenAttachment { attachment_id: [0x77; 32] }).await,
+			Err(WireChatError::V1(AccessNotGranted)),
+		);
+		assert_eq!(platform.chat_authority_reviews.lock().len(), 1);
+		assert_eq!(permissions.authorization_status(&chat).await.unwrap(), PermissionAuthorizationStatus::NotDetermined);
+
+		signing_host.activate_local_session(RootEntropy::new(ENTROPY)).await.unwrap();
+		assert_eq!(sso_chat(&service, caller, Initialize).await, Err(WireChatError::V1(NotConnected)));
+		let replacement = sso_service(&signing_host);
+		sso_chat(&replacement, caller, Initialize).await.unwrap();
+		assert_eq!(platform.chat_authority_reviews.lock().len(), 2);
+	});
+}
+
+#[test]
+fn sso_chat_needs_preimage_consent_only_for_host_attachment_upload() {
+	use api::{HostProductDeviceChatError as Error, HostProductDeviceChatRequest as Operation};
+
+	let platform = Arc::new(StubPlatform { chat_authority_confirmed: true, ..Default::default() });
+	let (services, signing_host) = signing_fixture(platform.clone());
+	let service = sso_service(&signing_host);
+	let caller = "myapp.paseo";
+	let context =
+		ProductContext::new_with_execution(ProductId::for_test(caller), ExecutableKind::Worker);
+	let permissions = chat_permissions(&services, &context);
+	futures::executor::block_on(async {
+		for permission in [api::RemotePermission::StatementSubmit, api::RemotePermission::PreimageSubmit] {
+			permissions
+				.set_authorization_status(
+					&PermissionAuthorizationRequest::Remote(api::RemotePermissionRequest { permission }),
+					PermissionAuthorizationStatus::Denied,
+				)
+				.await
+				.unwrap();
+		}
+		for (operation, error) in [
+			(Operation::SendPayment {
+				peer_identity: [0x55; 32],
+				request_id: "not-authorized".into(),
+				amount_cents: 10,
+			}, Error::PeerNotReady),
+			(Operation::Prepare {
+				peer_identity: [0x55; 32],
+				route: api::HostNativeChatRoute::Identity,
+				plaintext: Vec::new(),
+			}, Error::InvalidRequest),
+			(Operation::PrepareAttachments {
+				peer_identity: [0x55; 32],
+				request_id: "attachment".into(),
+				text: None,
+			}, Error::AccessNotGranted),
+		] {
+			assert_eq!(sso_chat(&service, caller, operation).await, Err(WireChatError::V1(error)));
+		}
+		assert!(platform.main_purse_chat_payment_reviews.lock().unwrap().is_empty());
+		assert!(platform.remote_permission_requests.lock().unwrap().is_empty());
+	});
+}
+
+#[test]
+fn sso_chat_pairing_host_forwards_the_attested_product_and_keeps_typed_failures() {
+	use crate::{
+		runtime::{
+			HostRole, ProductRuntimeHost,
+			authority::{
+				AccountCaller, AccountHolder, AccountInvocation, ProductDeviceChatAuthorityError,
+				ProductDeviceChatAuthorityRequest,
+			},
+		},
+		test_support::{sso_session_info, sso_success_response_script, submitted_remote_messages},
+	};
+	use truapi::{
+		v02::HostProductDeviceChatError::OperationConflict,
+		v03::HostProductDeviceChatRequest::SendPayment,
+	};
+
+	let session = sso_session_info();
+	let platform = Arc::new(StubPlatform {
+		sso_response_script: Some(sso_success_response_script(
+			&session,
+			RemoteMessage {
+				message_id: "wallet-chat-reply".into(),
+				data: RemoteMessageData::V1(v1::RemoteMessage::ProductDeviceChatResponse(Response {
+					responding_to: String::new(),
+					payload: Err(WireChatError::V1(OperationConflict)),
+				})),
+			},
+		)),
+		..Default::default()
+	});
+	let (_, pairing) =
+		ProductRuntimeHost::new_compat_with_pairing(platform.clone(), Spawner::for_test());
+	let holder = pairing.accounts().holder();
+	futures::executor::block_on(async {
+		pairing.session().set_connected_session_for_tests(session.clone()).await;
+		let product_id = ProductId::for_test("myapp.dot");
+		let product = ProductContext::new_with_execution(product_id.clone(), ExecutableKind::Worker);
+		let activation = holder.current_session().unwrap();
+		let operation = SendPayment {
+			peer_identity: [0x42; 32],
+			request_id: "one-intent".into(),
+			amount_cents: 10,
+		};
+		let result = holder.product_device_chat(
+			AccountInvocation {
+				call: &truapi::CallContext::default(),
+				session: &activation,
+				caller: AccountCaller::Local { product: &product },
+			},
+			ProductDeviceChatAuthorityRequest {
+				calling_product_id: product_id.clone(),
+				operation: operation.clone(),
+				session_consent: true,
+			},
+			holder.chat_product_revision(&activation, &product_id).unwrap(),
+		).await;
+		assert_eq!(result, Err(ProductDeviceChatAuthorityError::Domain(OperationConflict)));
+		let messages = submitted_remote_messages(&platform, &session);
+		let [message] = messages.as_slice() else {
+			panic!("one request must carry the operation");
+		};
+		assert_eq!(
+			message.data,
+			RemoteMessageData::V1(v1::RemoteMessage::ProductDeviceChatRequest(ProductDeviceChatRequest {
+				calling_product_id: "myapp.dot".into(),
+				payload: SsoProductDeviceChatOperation::V3(operation),
+			})),
+		);
+	});
 }
 
 #[test]

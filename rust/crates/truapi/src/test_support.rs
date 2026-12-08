@@ -27,6 +27,8 @@ use crate::platform::{
 	AccountAccessReview, AuthPresenter, AuthState, ChainProvider,
 	CoreStorage as PlatformCoreStorage, CoreStorageKey, CreateTransactionReview,
 	Features as PlatformFeatures, HostInfo, JsonRpcConnection, LocaleHost,
+	ChatAuthorityReview, HopProvider, MainPurseChatPaymentReview, NativeChatFileExportRequest,
+	NativeChatFilePickRequest, NativeChatFilesHost, NativeChatPickedFile,
 	Navigation as PlatformNavigation, NftPurseDrainReview, Notifications as PlatformNotifications,
 	PairingHostConfig, Permissions as PlatformPermissions, PlatformInfo, PreimageHost,
 	ProductContext, ProductId, ProductOperations as PlatformProductOperations,
@@ -95,6 +97,9 @@ pub type StorageWriteHook = Arc<dyn Fn() + Send + Sync>;
 /// can exercise its delegation paths without pulling in a real backend.
 #[derive(Default)]
 pub struct StubPlatform {
+    pub native_chat_files: Option<Arc<dyn NativeChatFilesHost>>,
+    pub guard_main_purse_storage: bool,
+    pub main_purse_storage_accesses: AtomicUsize,
 	pub device_permission_decisions:
 		Mutex<std::collections::VecDeque<crate::platform::PermissionDecision>>,
 	pub device_permission_requests: Mutex<Vec<v01::HostDevicePermissionRequest>>,
@@ -130,6 +135,14 @@ pub struct StubPlatform {
 	pub identity_disclosure_confirmed: bool,
 	pub identity_disclosure_error: Option<&'static str>,
 	pub identity_disclosure_calls: Arc<AtomicUsize>,
+    pub chat_authority_confirmed: bool,
+    pub chat_authority_error: Option<&'static str>,
+    pub chat_authority_reviews: Arc<parking_lot::Mutex<Vec<ChatAuthorityReview>>>,
+    /// One-shot payment decisions are independent of every reusable permission.
+    /// The derived default denies spending.
+    pub main_purse_chat_payment_confirmed: bool,
+    pub main_purse_chat_payment_error: Option<&'static str>,
+    pub main_purse_chat_payment_reviews: Arc<Mutex<Vec<MainPurseChatPaymentReview>>>,
 	/// Pause disclosure consent to exercise session changes while the UI awaits.
 	pub identity_disclosure_confirmation_gate:
 		parking_lot::Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
@@ -218,6 +231,8 @@ pub struct StubPlatform {
 	/// hashes a host is configured with are same-typed `[u8; 32]` passed
 	/// positionally, so a transposed pair still connects and still answers.
 	pub chain_connects: Arc<Mutex<Vec<[u8; 32]>>>,
+    /// Host-private, no-network HOP script. Unconfigured fixtures fail closed.
+    pub hop_provider: Option<Arc<dyn HopProvider>>,
 	/// When set, `connect` fails with this reason.
 	pub chain_connect_error: Option<&'static str>,
 	/// Reasons the next `connect` calls fail with, in order, each as a
@@ -244,6 +259,9 @@ pub struct StubPlatform {
 	/// forged value to exercise the in-core integrity check.
 	pub preimage_lookup_value: Option<Vec<u8>>,
 	pub local_storage: Arc<Mutex<std::collections::HashMap<String, Vec<u8>>>>,
+    /// Mutable per-slot faults let lifecycle tests recover without replacing
+    /// the backing platform (and thereby bypassing process-local ownership).
+    pub core_read_failures: parking_lot::Mutex<std::collections::HashSet<String>>,
 	/// Every product storage write that reached the platform, in order, so a
 	/// test can see which writes the core skipped.
 	pub local_storage_writes: Arc<Mutex<Vec<StorageWrite>>>,
@@ -1261,12 +1279,25 @@ impl PlatformProductOperations for StubPlatform {
 	}
 }
 
+impl StubPlatform {
+	fn check_coinage_storage(&self, key: &CoreStorageKey) -> Result<(), v01::GenericError> {
+		if matches!(key, CoreStorageKey::MainPurseCoinage { .. }) {
+			self.main_purse_storage_accesses.fetch_add(1, Ordering::SeqCst);
+			if self.guard_main_purse_storage {
+				return Err(v01::GenericError { reason: "Native Coinage owns main purse".into() });
+			}
+		}
+		Ok(())
+	}
+}
+
 #[async_trait::async_trait]
 impl PlatformCoreStorage for StubPlatform {
 	async fn read_core_storage(
 		&self,
 		key: CoreStorageKey,
 	) -> Result<Option<Vec<u8>>, v01::GenericError> {
+		self.check_coinage_storage(&key)?;
 		if let Some(storage) = &self.core_storage_override {
 			return storage.read_core_storage(key).await;
 		}
@@ -1287,12 +1318,11 @@ impl PlatformCoreStorage for StubPlatform {
 		{
 			return Err(v01::GenericError { reason: reason.to_string() });
 		}
-		Ok(self
-			.local_storage
-			.lock()
-			.expect("local storage mutex poisoned")
-			.get(&core_storage_test_key(key))
-			.cloned())
+		let key = core_storage_test_key(key);
+		if self.core_read_failures.lock().contains(&key) {
+			return Err(v01::GenericError { reason: "injected core read failure".into() });
+		}
+		Ok(self.local_storage.lock().expect("local storage mutex poisoned").get(&key).cloned())
 	}
 
 	async fn write_core_storage(
@@ -1300,6 +1330,7 @@ impl PlatformCoreStorage for StubPlatform {
 		key: CoreStorageKey,
 		value: Vec<u8>,
 	) -> Result<(), v01::GenericError> {
+		self.check_coinage_storage(&key)?;
 		if let Some(storage) = &self.core_storage_override {
 			return storage.write_core_storage(key, value).await;
 		}
@@ -1329,6 +1360,7 @@ impl PlatformCoreStorage for StubPlatform {
 	}
 
 	async fn clear_core_storage(&self, key: CoreStorageKey) -> Result<(), v01::GenericError> {
+		self.check_coinage_storage(&key)?;
 		if let Some(storage) = &self.core_storage_override {
 			return storage.clear_core_storage(key).await;
 		}
@@ -1800,7 +1832,8 @@ impl JsonRpcConnection for RecordingConnection {
 			return sso_scripted_responses(self.sent.clone(), script, self.sso_halted_subscribes);
 		}
 		if !self.method_responses.is_empty() {
-			let answers = method_keyed_responses(self.sent.clone(), self.method_responses.clone());
+			let answers =
+				method_keyed_responses(self.sent.clone(), self.method_responses.clone());
 			let gate = self
 				.method_responses_gate
 				.lock()
@@ -2016,6 +2049,106 @@ impl ChainProvider for StubPlatform {
 	}
 }
 
+#[async_trait::async_trait]
+impl HopProvider for StubPlatform {
+    async fn allowed_hop_endpoints(
+        &self,
+        bulletin_genesis_hash: [u8; 32],
+    ) -> Result<Vec<String>, v01::GenericError> {
+        match &self.hop_provider {
+            Some(provider) => provider.allowed_hop_endpoints(bulletin_genesis_hash).await,
+            None => Ok(Vec::new()),
+        }
+    }
+
+    async fn connect_hop(
+        &self,
+        bulletin_genesis_hash: [u8; 32],
+        endpoint: String,
+    ) -> Result<Box<dyn JsonRpcConnection>, v01::GenericError> {
+        let provider = self
+            .hop_provider
+            .as_ref()
+            .ok_or_else(|| v01::GenericError {
+                reason: "HOP provider unavailable in this fixture".to_string(),
+            })?;
+        let allowed = provider
+            .allowed_hop_endpoints(bulletin_genesis_hash)
+            .await?;
+        crate::platform::ensure_allowed_hop_endpoint(&endpoint, &allowed)?;
+        provider.connect_hop(bulletin_genesis_hash, endpoint).await
+    }
+}
+
+#[async_trait::async_trait]
+impl NativeChatFilesHost for StubPlatform {
+    async fn pick_chat_files(
+        &self,
+        request: NativeChatFilePickRequest,
+    ) -> Result<Vec<NativeChatPickedFile>, v01::GenericError> {
+        self.chat_files_backend()?.pick_chat_files(request).await
+    }
+
+    async fn read_chat_file(
+        &self,
+        source_id: String,
+        offset: u64,
+        length: u32,
+    ) -> Result<Vec<u8>, v01::GenericError> {
+        self.chat_files_backend()?
+            .read_chat_file(source_id, offset, length)
+            .await
+    }
+
+    async fn release_chat_file(&self, source_id: String) -> Result<(), v01::GenericError> {
+        self.chat_files_backend()?
+            .release_chat_file(source_id)
+            .await
+    }
+
+    async fn begin_chat_file_export(
+        &self,
+        request: NativeChatFileExportRequest,
+    ) -> Result<Option<String>, v01::GenericError> {
+        self.chat_files_backend()?
+            .begin_chat_file_export(request)
+            .await
+    }
+
+    async fn write_chat_file_export(
+        &self,
+        export_id: String,
+        offset: u64,
+        data: Vec<u8>,
+    ) -> Result<(), v01::GenericError> {
+        self.chat_files_backend()?
+            .write_chat_file_export(export_id, offset, data)
+            .await
+    }
+
+    async fn finish_chat_file_export(&self, export_id: String) -> Result<(), v01::GenericError> {
+        self.chat_files_backend()?
+            .finish_chat_file_export(export_id)
+            .await
+    }
+
+    async fn cancel_chat_file_export(&self, export_id: String) -> Result<(), v01::GenericError> {
+        self.chat_files_backend()?
+            .cancel_chat_file_export(export_id)
+            .await
+    }
+}
+
+impl StubPlatform {
+    fn chat_files_backend(&self) -> Result<&dyn NativeChatFilesHost, v01::GenericError> {
+        self.native_chat_files
+            .as_deref()
+            .ok_or_else(|| v01::GenericError {
+                reason: "native Chat files unavailable in this fixture".into(),
+            })
+    }
+}
+
 impl AuthPresenter for StubPlatform {
 	fn auth_state_changed(&self, state: AuthState) {
 		self.auth_states
@@ -2125,6 +2258,17 @@ impl UserConfirmation for StubPlatform {
 				}
 				(self.identity_disclosure_error, self.identity_disclosure_confirmed)
 			},
+			UserConfirmationReview::ChatAuthority(review) => {
+				self.chat_authority_reviews.lock().push(review);
+				(self.chat_authority_error, self.chat_authority_confirmed)
+			},
+			UserConfirmationReview::MainPurseChatPayment(review) => {
+				self.main_purse_chat_payment_reviews
+					.lock()
+					.expect("main purse payment review list mutex poisoned")
+					.push(review);
+				(self.main_purse_chat_payment_error, self.main_purse_chat_payment_confirmed)
+			},
 			UserConfirmationReview::ResourceAllocation(review) => {
 				self.resource_allocation_reviews
 					.lock()
@@ -2206,4 +2350,60 @@ impl PreimageHost for StubPlatform {
 		let value = self.preimage_lookup_value.clone();
 		Box::pin(stream::once(async move { Ok(value) }))
 	}
+}
+
+#[cfg(test)]
+mod payment_review_tests {
+    use super::*;
+
+    fn payment_review() -> UserConfirmationReview {
+        UserConfirmationReview::MainPurseChatPayment(MainPurseChatPaymentReview {
+            calling_product_id: "chat.paseo".to_string(),
+            recipient_identity: [1; 32],
+            recipient_username: Some("recipient.paseo".to_string()),
+            amount_cents: 125,
+            max_debit_cents: 130,
+            genesis_hash: [2; 32],
+            coinage_instance_id: None,
+            operation_id: [3; 32],
+        })
+    }
+
+    #[test]
+    fn reusable_approvals_never_authorize_main_purse_payments() {
+        let platform = StubPlatform {
+            chat_authority_confirmed: true,
+            sign_payload_confirmed: true,
+            sign_raw_confirmed: true,
+            create_transaction_confirmed: true,
+            resource_allocation_confirmed: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            futures::executor::block_on(platform.confirm_user_action(payment_review())),
+            Ok(false)
+        );
+    }
+
+    #[test]
+    fn payment_approval_is_explicit_and_prompt_errors_fail_closed() {
+        let mut platform = StubPlatform {
+            main_purse_chat_payment_confirmed: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            futures::executor::block_on(platform.confirm_user_action(payment_review())),
+            Ok(true)
+        );
+        platform.main_purse_chat_payment_error = Some("prompt unavailable");
+        assert!(
+            futures::executor::block_on(platform.confirm_user_action(payment_review())).is_err()
+        );
+        platform.main_purse_chat_payment_error = None;
+        platform.main_purse_chat_payment_confirmed = false;
+        assert_eq!(
+            futures::executor::block_on(platform.confirm_user_action(payment_review())),
+            Ok(false)
+        );
+    }
 }

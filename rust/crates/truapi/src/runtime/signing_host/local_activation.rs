@@ -40,6 +40,8 @@ impl LocalActivation for SigningHost {
 		let session = self.accounts.change_activation(|| self.wallet.install(activation));
 		self.auth_state
 			.connected(&connected_session_ui_info(&session, device_enc_public_key));
+		self.services.contact_handle_cache.clear();
+		self.wallet.start_chat_recovery();
 
 		let services = self.services.clone();
 		let session_state = self.wallet.session_state();

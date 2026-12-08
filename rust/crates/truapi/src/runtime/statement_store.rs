@@ -308,11 +308,15 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 		statement: latest::Statement,
 	) -> Result<latest::StatementProof, StatementProofFailure> {
 		let session = self.accounts.current_session().ok_or(StatementProofFailure::NoSession)?;
-		let cx = remote_authority_context(cx);
-		let allowance =
-			remote_authority_call(&cx, self.accounts.statement_store_allowance_key(&cx, &session))
-				.await
-				.map_err(statement_authority_failure)?;
+		self.require_statement_store_allowance(cx, &session, None).await
+			.map_err(StatementProofFailure::UnableToSign)?;
+		let authority_cx = remote_authority_context(cx);
+		let allowance = remote_authority_call(
+			&authority_cx, self.accounts.statement_store_allowance_key(&authority_cx, &session),
+		).await.map_err(statement_authority_failure)?;
+		self.check_statement_store_allowance(cx, &session, None)
+            .await
+            .map_err(StatementProofFailure::UnableToSign)?;
 		create_statement_proof_with_key(statement, &allowance)
 	}
 }

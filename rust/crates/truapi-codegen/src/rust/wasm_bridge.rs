@@ -10,8 +10,8 @@ use crate::{
 	platform::{PlatformDefinition, PlatformInner, PlatformMethod, PlatformTrait},
 	platform_callbacks::{
 		callback_namespace, collect_local_bridge_payload_types, composed_traits,
-		optional_trait_names, platform_trait_names, raw_callback_field_name, raw_callback_name,
-		raw_callback_wire_name, snake_case, stream_item, trait_object_return_name,
+		is_scale_vector_result, optional_trait_names, platform_trait_names, raw_callback_field_name,
+		raw_callback_name, raw_callback_wire_name, snake_case, stream_item, trait_object_return_name,
 	},
 	rustdoc::{
 		ApiDefinition, STRING_NEWTYPES, TypeDef, TypeDefKind, TypeRef, VariantFields,
@@ -52,7 +52,8 @@ pub fn generate_wasm_bridge(
         use super::{{
             WasmPlatform, call_js_function, decode_bytes, decode_js_item, get_function,
             get_optional_function, invoke_bool, invoke_bytes_return, invoke_js_subscription,
-            invoke_optional_bytes_return, invoke_unit, missing_callback, parse_optional_bytes_item,
+            invoke_optional_bytes_return, invoke_optional_string_return, invoke_unit, missing_callback,
+            parse_optional_bytes_item,
         }};
 
         /// JS-side callbacks invoked by the wasm platform bridge. Methods with
@@ -63,7 +64,7 @@ pub fn generate_wasm_bridge(
         /// Callbacks of an optional capability trait are replaced by a throwing
         /// stub when the host omits the group. The core never reaches them: it
         /// only holds an adapter for a capability whose `has_*` accessor is
-        /// true, and answers the rest with `Unsupported`.
+        /// true, and applies each omitted capability's absence behavior.
         pub struct JsBridge {{
         "#,
 	)
@@ -300,6 +301,11 @@ fn emit_result_method(
 		format!("Ok({}.await?)", bridge_call("invoke_bool", &method.name, &args, &[]),)
 	} else if is_bytes(ok) {
 		format!("Ok({}.await?)", bridge_call("invoke_bytes_return", &method.name, &args, &[]),)
+	} else if matches!(ok, TypeRef::Option(inner) if is_string(inner)) {
+		format!(
+			"Ok({}.await?)",
+			bridge_call("invoke_optional_string_return", &method.name, &args, &[])
+		)
 	} else if is_optional_bytes(ok) {
 		format!(
 			"Ok({}.await?)",
@@ -310,7 +316,7 @@ fn emit_result_method(
 				&[format!("{:?}", format!("{raw} must resolve to Uint8Array, null or undefined"))],
 			),
 		)
-	} else if ctx.is_api_codec(ok) || ctx.is_local_codec(ok) {
+	} else if ctx.is_api_codec(ok) || ctx.is_local_codec(ok) || is_scale_vector_result(ok) {
 		formatdoc_decode_result(method, ok, &raw, &args, ctx)?
 	} else {
 		bail!("unsupported wasm bridge result type for `{raw}`: {ok:?}");

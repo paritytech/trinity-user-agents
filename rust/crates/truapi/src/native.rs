@@ -48,9 +48,9 @@ pub use crate::{
 	},
 };
 pub use callbacks::{
-	HostCallbacks, NativeBalanceCallbacks, NativeChatCallbacks, NativeContactsCallbacks,
-	NativeFundingCallbacks, NativeGameCallbacks, NativePaymentCallbacks, NativeScannerCallbacks,
-	NativeStackCallbacks, NativeTopUpCallbacks,
+	HostCallbacks, NativeBalanceCallbacks, NativeChatCallbacks, NativeCoinageCallbackResult,
+	NativeCoinageCallbacks, NativeContactsCallbacks, NativeFundingCallbacks, NativeGameCallbacks,
+	NativePaymentCallbacks, NativeScannerCallbacks, NativeStackCallbacks, NativeTopUpCallbacks,
 };
 pub use config::{
 	BundledStack, HostRuntimeConfig, NativeRuntimeConfigError, ProductExecutionConfig,
@@ -71,8 +71,9 @@ pub use product_source::{ProductSource, product_source};
 pub use public_profile::NativePublicProfileObserver;
 pub use renderer::{NativeRendererObserver, NativeSubscription};
 pub use runtime::{
-	NativeAnnouncedPairing, NativePairingError, NativeProductExecution, NativeTrUApiHostRuntime,
-	PermissionAuthorizationEntry,
+	CHAT_AUTHORITY_PERMISSION_MIGRATION_KEY, NativeAnnouncedPairing, NativePairingError,
+	NativeProductExecution, NativeTrUApiHostRuntime, PermissionAuthorizationEntry,
+	migrate_chat_authority_storage_map,
 };
 pub use sso::SsoRequestOutcome;
 pub use ws_bridge::{WsBridgeEndpoint, WsBridgeStartError};
@@ -102,6 +103,59 @@ pub fn app_deeplink_scheme() -> String {
 #[uniffi::export]
 pub fn product_content_scheme() -> String {
 	dotns::PRODUCT_SCHEME.to_owned()
+}
+
+/// Strictly decoded storage metadata for host-private namespace routing.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct NativeCoreStorageKeyDescription {
+	/// Stable core storage slot kind.
+	pub kind: String,
+	/// Product identifier or manifest label owning the slot, if any.
+	pub product_id: Option<String>,
+}
+
+/// Describe exactly one encoded storage key without duplicating SCALE in hosts.
+#[uniffi::export]
+pub fn native_describe_core_storage_key(
+	encoded: Vec<u8>,
+) -> Result<NativeCoreStorageKeyDescription, HostRejection> {
+	use crate::platform::CoreStorageKeyOwner;
+
+	let description = crate::platform::describe_core_storage_key(&encoded)
+		.map_err(|error| HostRejection::Rejected { reason: error.to_string() })?;
+	Ok(NativeCoreStorageKeyDescription {
+		kind: description.kind.to_owned(),
+		product_id: description.owner.map(|owner| match owner {
+			CoreStorageKeyOwner::Product(product_id) => product_id.into(),
+			CoreStorageKeyOwner::ProductLabel(label) => label,
+		}),
+	})
+}
+
+// The native storage boundary preserves the physical bytes of #709 Chat slots.
+// The caller owns namespace separation from the unrelated 0.33 slots at these
+// legacy tags. MainPurseCoinage still uses tag 13 and needs no translation.
+const CHAT_STORAGE_TAGS: [(u8, u8); 3] = [(23, 14), (24, 15), (25, 16)];
+
+/// Find the deployed physical key for a complete canonical Chat key.
+#[uniffi::export]
+pub fn native_legacy_chat_storage_key(mut key: Vec<u8>) -> Option<Vec<u8>> {
+	let tag = *key.first()?;
+	let &(_, legacy) = CHAT_STORAGE_TAGS.iter().find(|&&(canonical, _)| canonical == tag)?;
+	crate::platform::describe_core_storage_key(&key).ok()?;
+	key[0] = legacy;
+	Some(key)
+}
+
+/// Recover a canonical key from a trusted legacy Chat storage namespace.
+/// Do not use this to classify arbitrary encoded keys.
+#[uniffi::export]
+pub fn native_canonical_chat_storage_key(mut physical_key: Vec<u8>) -> Option<Vec<u8>> {
+	let tag = *physical_key.first()?;
+	let &(canonical, _) = CHAT_STORAGE_TAGS.iter().find(|&&(_, legacy)| legacy == tag)?;
+	physical_key[0] = canonical;
+	crate::platform::describe_core_storage_key(&physical_key).ok()?;
+	Some(physical_key)
 }
 
 /// The `@parity/truapi-host` release this core was built from, which the

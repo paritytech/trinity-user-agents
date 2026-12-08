@@ -55,6 +55,11 @@ sealed interface TrUAPIConfirmation {
         override val requesterProductId: ProductId,
     ) : TrUAPIConfirmation.Prompt
 
+    /** Let a product bind and use wallet-held Chat identity authority. */
+    class ChatAuthority(
+        override val requesterProductId: ProductId,
+    ) : TrUAPIConfirmation.Prompt
+
     /** Allocate host resources to the product. */
     class ResourceAllocation(
         override val requesterProductId: ProductId,
@@ -63,8 +68,19 @@ sealed interface TrUAPIConfirmation {
 
     /** Submit a preimage to the host-selected backend. */
     class PreimageSubmit(
-        override val requesterProductId: String,
+        override val requesterProductId: ProductId,
         val sizeBytes: Long,
+    ) : TrUAPIConfirmation.Prompt
+
+    /** Approve one exact payment from the user's main purse. */
+    class MainPurseChatPayment(
+        override val requesterProductId: ProductId,
+        val recipient: String,
+        val amountCents: ULong,
+        val maxDebitCents: ULong,
+        val genesisHash: String,
+        val coinageInstanceId: UInt?,
+        val operationId: String,
     ) : TrUAPIConfirmation.Prompt
 
     /** Let one product act on another product's account. */

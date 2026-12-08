@@ -5,6 +5,8 @@ public protocol TrUAPIChainConnecting: AnyObject, Sendable {
     var eventHandler: TrUAPIChainEventHandling? { get set }
 
     func connect(genesisHash: Data) -> UInt32?
+    func allowedHopEndpoints(bulletinGenesisHash: Data) -> [String]
+    func hopConnect(bulletinGenesisHash: Data, endpoint: String) throws -> UInt32?
     func send(connectionId: UInt32, request: String) throws
     func close(connectionId: UInt32)
     func closeAll()
@@ -17,4 +19,6 @@ public protocol TrUAPIChainEventHandling: AnyObject {
 
 public enum TrUAPIChainConnectionError: Error {
     case unknownConnection(UInt32)
+    case untrustedHopEndpoint
+    case hopConnectionLimitReached
 }

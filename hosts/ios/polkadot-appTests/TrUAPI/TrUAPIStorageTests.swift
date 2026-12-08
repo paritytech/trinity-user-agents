@@ -1,6 +1,7 @@
 import struct TrUAPIHost.ProductId
 import Foundation
 import Testing
+import TrUAPIHost
 @testable import polkadot_app
 
 /// Class suite: a fresh instance per test gives each test its own defaults
@@ -140,5 +141,36 @@ final class TrUAPIStorageTests {
         try core.write(key: "k", value: Data([0x01]))
 
         #expect(try product.read(key: "k") == nil)
+    }
+
+    @Test func independentNativeWalletRefusesRustPurseCustody() throws {
+        let storage = CoreStorageBackend(storage: TrUAPILocalStorage.createCoreLocalStorage(defaults: defaults))
+        // MainPurseCoinage is wallet-root/network scoped. Refusing its read is
+        // essential: nil would authorize Core to create a competing allocator.
+        let key = Data([13]) + Data(repeating: 0x42, count: 64)
+        #expect(throws: HostRejection.self) { try storage.read(key: key) }
+        #expect(throws: HostRejection.self) { try storage.write(key: key, value: Data([1])) }
+        #expect(throws: HostRejection.self) { try storage.clear(key: key) }
+    }
+
+    @Test func nativeChatUpgradeKeepsLegacySnapshotsSeparateFromReleasedAppManifests() throws {
+        let nonce = withUnsafeBytes(of: UUID().uuid) { Data($0) }
+        let scope = nonce + nonce + Data(repeating: 0, count: 32)
+        let oldChatKey = Data([16]) + scope
+        let chatKey = Data([25]) + scope
+        let manifestKey = Data([16, 16]) + Data("chat".utf8)
+        let storage = CoreStorageBackend(storage: TrUAPILocalStorage.createCoreLocalStorage(defaults: defaults))
+        defer { try? TrUAPIWalletStorage.shared.clear(key: oldChatKey) }
+
+        try TrUAPIWalletStorage.shared.write(key: oldChatKey, value: Data([1, 2]))
+        #expect(try storage.read(key: chatKey) == Data([1, 2]))
+        try storage.write(key: manifestKey, value: Data([7]))
+        try storage.write(key: chatKey, value: Data([3, 4]))
+        #expect(try TrUAPIWalletStorage.shared.read(key: oldChatKey) == Data([3, 4]))
+        #expect(try storage.read(key: manifestKey) == Data([7]))
+        #expect(try storage.keys() == [manifestKey])
+        try storage.clear(key: chatKey)
+        #expect(try TrUAPIWalletStorage.shared.read(key: oldChatKey) == nil)
+        #expect(try storage.read(key: manifestKey) == Data([7]))
     }
 }

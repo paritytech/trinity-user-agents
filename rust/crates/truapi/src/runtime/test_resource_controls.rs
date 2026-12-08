@@ -54,6 +54,9 @@ impl TestResourceControls {
 			truapi::latest::AllocatableResource::SmartContractAllowance(_) => {
 				"SmartContractAllowance"
 			},
+			truapi::latest::AllocatableResource::ProductStatementStoreAllowance(_) => {
+				"ProductStatementStoreAllowance"
+			},
 			truapi::latest::AllocatableResource::AutoSigning => "AutoSigning",
 		};
 		self.withheld.lock().expect("withheld resource mutex poisoned").contains(tag)

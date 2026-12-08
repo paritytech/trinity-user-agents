@@ -17,9 +17,13 @@ use futures_util::{StreamExt as _, TryStreamExt as _, stream};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
-use std::{collections::BTreeSet, sync::Mutex};
+use std::{
+	collections::BTreeSet,
+	sync::{Arc, Mutex, Weak},
+};
 use tracing::{debug, warn};
 use truapi::{
+	HostRuntime, LocalIdentityContext, SigningHost,
 	host_logic::{
 		attestation::{
 			SIGNING_CONTEXT_CONSTANT, SigningContexts, build_lite_registration,
@@ -32,6 +36,8 @@ use truapi::{
 		},
 		root_entropy::RootEntropy,
 	},
+	latest::GenericError,
+	platform::IdentityBackendHost,
 	statement_allowance as alloc,
 };
 
@@ -78,6 +84,70 @@ struct BackendToken {
 	auth_client_id: [u8; 32],
 }
 
+/// The same backend handshake serves one-shot commands and a fenced Host session.
+enum BackendAuth<'a> {
+	Entropy { entropy: &'a RootEntropy, network_suffix: &'a str },
+	Session { runtime: &'a HostRuntime<SigningHost>, context: LocalIdentityContext },
+}
+
+impl BackendAuth<'_> {
+	fn ensure_current(&self) -> Result<()> {
+		if let Self::Session { runtime, context } = self {
+			let current =
+				runtime.local_identity_context().map_err(|err| anyhow::anyhow!(err.reason))?;
+			if current.activation_id != context.activation_id ||
+				current.identity_account_id != context.identity_account_id
+			{
+				bail!("identity backend session changed");
+			}
+		}
+		Ok(())
+	}
+
+	fn client_id(&self) -> Result<[u8; 32]> {
+		self.ensure_current()?;
+		match self {
+			Self::Entropy { entropy, network_suffix } => entropy
+				.derive_identity_keypair(network_suffix)
+				.map(|key| key.public.to_bytes())
+				.map_err(|error| BackendIdentityDerivationError::from(error).into()),
+			Self::Session { context, .. } => {
+				decode_backend_account_id(&context.identity_account_id)
+			},
+		}
+	}
+
+	fn sign_challenge(&self, challenge: &[u8], payload: &[u8]) -> Result<([u8; 32], [u8; 64])> {
+		match self {
+			Self::Entropy { entropy, network_suffix } => {
+				let key = entropy
+					.derive_identity_keypair(network_suffix)
+					.map_err(BackendIdentityDerivationError::from)?;
+				let client_id = key.public.to_bytes();
+				let mut hasher = Sha256::new();
+				hasher.update(challenge);
+				hasher.update(client_id);
+				hasher.update(Sha256::digest(payload));
+				let message: [u8; 32] = hasher.finalize().into();
+				let proof = key
+					.secret
+					.sign_simple(SR25519_SIGNING_CONTEXT, &message, &key.public)
+					.to_bytes();
+				Ok((client_id, proof))
+			},
+			Self::Session { runtime, context } => {
+				let proof = runtime
+					.local_identity_auth_proof(&context.activation_id, challenge)
+					.map_err(|err| anyhow::anyhow!(err.reason))?;
+				if proof.len() != 96 {
+					bail!("identity backend auth proof has invalid length");
+				}
+				Ok((proof[..32].try_into()?, proof[32..].try_into()?))
+			},
+		}
+	}
+}
+
 /// Bearer token for the identity backend's username routes.
 ///
 /// The explicit env token wins. Otherwise the CLI completes the backend's
@@ -88,14 +158,9 @@ struct BackendToken {
 async fn backend_token(
 	client: &reqwest::Client,
 	backend_base: &str,
-	auth_entropy: &RootEntropy,
-	network_suffix: &str,
+	auth: &BackendAuth<'_>,
 ) -> Result<BackendToken> {
-	let auth_client_id = auth_entropy
-		.derive_identity_keypair(network_suffix)
-		.map_err(BackendIdentityDerivationError::from)?
-		.public
-		.to_bytes();
+	let auth_client_id = auth.client_id()?;
 	if let Ok(token) = std::env::var(IDENTITY_BACKEND_TOKEN_ENV) &&
 		!token.trim().is_empty()
 	{
@@ -118,7 +183,8 @@ async fn backend_token(
 			auth_client_id,
 		});
 	}
-	let token = mint_backend_token(client, backend_base, auth_entropy, network_suffix).await?;
+	let token = mint_backend_token(client, backend_base, auth).await?;
+	auth.ensure_current()?;
 	let token = {
 		let mut tokens = BACKEND_TOKENS.lock().expect("backend token cache mutex poisoned");
 		if let Some(existing) = tokens.iter().find(|token| {
@@ -152,8 +218,7 @@ fn evict_rejected_backend_token(backend_base: &str, auth_client_id: &[u8; 32], r
 async fn mint_backend_token(
 	client: &reqwest::Client,
 	backend_base: &str,
-	auth_entropy: &RootEntropy,
-	network_suffix: &str,
+	auth: &BackendAuth<'_>,
 ) -> Result<String> {
 	let url = format!("{backend_base}/auth/challenges");
 	let body: Value = client
@@ -173,23 +238,9 @@ async fn mint_backend_token(
 		.to_string();
 	let challenge_bytes = BASE64.decode(&challenge).context("challenge is not valid base64")?;
 
-	let keypair = auth_entropy
-		.derive_identity_keypair(network_suffix)
-		.map_err(BackendIdentityDerivationError::from)?;
-	let client_id = keypair.public.to_bytes();
-
-	// The proof signs SHA256(challenge || clientId || SHA256(body)). It must
-	// cover the exact bytes the request carries, so the body is serialized once.
+	// Cover the exact bytes the token request carries.
 	let payload = b"{}";
-	let mut hasher = Sha256::new();
-	hasher.update(&challenge_bytes);
-	hasher.update(client_id);
-	hasher.update(Sha256::digest(payload));
-	let message: [u8; 32] = hasher.finalize().into();
-	let proof = keypair
-		.secret
-		.sign_simple(SR25519_SIGNING_CONTEXT, &message, &keypair.public)
-		.to_bytes();
+	let (client_id, proof) = auth.sign_challenge(&challenge_bytes, payload)?;
 
 	let url = format!("{backend_base}/auth/token");
 	let response = client
@@ -223,15 +274,16 @@ async fn mint_backend_token(
 async fn send_with_backend_auth<F>(
 	client: &reqwest::Client,
 	backend_base: &str,
-	auth_entropy: &RootEntropy,
-	network_suffix: &str,
+	auth: &BackendAuth<'_>,
 	request: F,
 ) -> Result<reqwest::Response>
 where
 	F: Fn(&str) -> reqwest::RequestBuilder,
 {
-	let token = backend_token(client, backend_base, auth_entropy, network_suffix).await?;
+	let token = backend_token(client, backend_base, auth).await?;
+	auth.ensure_current()?;
 	let response = request(&token.value).send().await?;
+	auth.ensure_current()?;
 	if response.status() != reqwest::StatusCode::UNAUTHORIZED ||
 		token.source == BackendTokenSource::Environment
 	{
@@ -240,10 +292,13 @@ where
 
 	warn!(backend = %backend_base, "identity backend rejected cached token; authenticating again");
 	evict_rejected_backend_token(backend_base, &token.auth_client_id, &token.value);
-	let refreshed = backend_token(client, backend_base, auth_entropy, network_suffix)
+	let refreshed = backend_token(client, backend_base, auth)
 		.await
 		.context("refresh identity backend token after 401 Unauthorized")?;
-	Ok(request(&refreshed.value).send().await?)
+	auth.ensure_current()?;
+	let response = request(&refreshed.value).send().await?;
+	auth.ensure_current()?;
+	Ok(response)
 }
 
 /// Inputs for one attestation run.
@@ -271,12 +326,14 @@ pub async fn lite_username_available(
 	let client = reqwest::Client::builder().timeout(Duration::from_secs(30)).build()?;
 	let url = format!("{backend_base}/usernames/available");
 	let body = json!({ "usernames": [username_base] });
-	let response =
-		send_with_backend_auth(&client, backend_base, auth_entropy, network.tld(), |token| {
-			client.post(&url).bearer_auth(token).json(&body)
-		})
-		.await
-		.with_context(|| format!("POST {url}"))?;
+	let response = send_with_backend_auth(
+		&client,
+		backend_base,
+		&BackendAuth::Entropy { entropy: auth_entropy, network_suffix: network.tld() },
+		|token| client.post(&url).bearer_auth(token).json(&body),
+	)
+	.await
+	.with_context(|| format!("POST {url}"))?;
 	let status = response.status();
 	if !status.is_success() {
 		let text = response.text().await.unwrap_or_default();
@@ -416,7 +473,14 @@ pub async fn lookup_registered_username(
 #[serde(rename_all = "camelCase")]
 struct UsernameSearchPage {
 	usernames: Vec<UsernameSearchItem>,
-	next_cursor: Option<String>,
+	#[serde(default, deserialize_with = "explicit_cursor")]
+	next_cursor: Option<Option<String>>,
+}
+
+fn explicit_cursor<'de, D: serde::Deserializer<'de>>(
+	deserializer: D,
+) -> Result<Option<Option<String>>, D::Error> {
+	Option::<String>::deserialize(deserializer).map(Some)
 }
 
 #[derive(Deserialize)]
@@ -425,6 +489,141 @@ struct UsernameSearchItem {
 	account_id: String,
 	username: String,
 	status: String,
+}
+
+/// A runtime-local provider: secrets stay in the active signing Host, and a
+/// weak reference avoids a provider/runtime ownership cycle.
+pub(crate) struct CliIdentityBackendHost {
+	runtime: Weak<HostRuntime<SigningHost>>,
+	people_genesis: [u8; 32],
+	backend_base: String,
+	client: reqwest::Client,
+}
+
+impl CliIdentityBackendHost {
+	pub(crate) fn new(runtime: &Arc<HostRuntime<SigningHost>>, network: &Stack) -> Result<Self> {
+		Ok(Self {
+			runtime: Arc::downgrade(runtime),
+			people_genesis: network.genesis().people,
+			backend_base: network.identity_backend().to_owned(),
+			client: reqwest::Client::builder()
+				.timeout(Duration::from_secs(30))
+				.redirect(reqwest::redirect::Policy::none())
+				.build()?,
+		})
+	}
+
+	async fn candidates(&self, username: &str, people_genesis: [u8; 32]) -> Result<Vec<[u8; 32]>> {
+		const LIMIT: usize = 32;
+		if people_genesis != self.people_genesis {
+			bail!("identity backend is not configured for the requested People network");
+		}
+		let backend_base = self.backend_base.as_str();
+		if !is_registrable_full_label(username) {
+			bail!("identity backend requires an exact full username");
+		}
+		let runtime = self.runtime.upgrade().context("identity backend Host is unavailable")?;
+		let context =
+			runtime.local_identity_context().map_err(|err| anyhow::anyhow!(err.reason))?;
+		let auth = BackendAuth::Session { runtime: &runtime, context };
+		let mut cursor = None;
+		let mut seen_cursors = BTreeSet::new();
+		let mut candidates = BTreeSet::new();
+		for _ in 0..LIMIT {
+			let page = search_backend_page(
+				&self.client,
+				backend_base,
+				&auth,
+				username,
+				"32",
+				cursor.as_deref(),
+			)
+			.await?;
+			if page.usernames.len() > LIMIT {
+				bail!("identity backend exceeded the username search page limit");
+			}
+			let next_cursor =
+				page.next_cursor.context("identity backend omitted the search cursor")?;
+			if page.usernames.is_empty() && next_cursor.is_some() {
+				bail!("identity backend returned an incomplete username search page");
+			}
+			for item in page.usernames {
+				let account = decode_backend_account_id(&item.account_id)?;
+				if item.status == "ASSIGNED" && item.username == username {
+					candidates.insert(account);
+					if candidates.len() > LIMIT {
+						bail!("identity backend exceeded the username candidate limit");
+					}
+				}
+			}
+			auth.ensure_current()?;
+			match next_cursor {
+				None => return Ok(candidates.into_iter().collect()),
+				Some(next) => {
+					if next.trim().is_empty() || !seen_cursors.insert(next.clone()) {
+						bail!(
+							"identity backend returned an empty or repeated username search cursor"
+						);
+					}
+					cursor = Some(next);
+				},
+			}
+		}
+		bail!("identity backend username search is incomplete after 32 pages")
+	}
+}
+
+#[async_trait::async_trait]
+impl IdentityBackendHost for CliIdentityBackendHost {
+	async fn identity_username_candidates(
+		&self,
+		username: String,
+		people_chain_genesis_hash: [u8; 32],
+	) -> Result<Vec<[u8; 32]>, GenericError> {
+		self.candidates(&username, people_chain_genesis_hash)
+			.await
+			.map_err(|err| GenericError { reason: format!("{err:#}") })
+	}
+}
+
+fn decode_backend_account_id(account: &str) -> Result<[u8; 32]> {
+	let encoded = account
+		.strip_prefix("0x")
+		.context("identity backend AccountId32 must be 0x-prefixed hexadecimal")?;
+	let mut bytes = [0; 32];
+	hex::decode_to_slice(encoded, &mut bytes)
+		.context("identity backend returned a malformed AccountId32")?;
+	Ok(bytes)
+}
+
+async fn search_backend_page(
+	client: &reqwest::Client,
+	backend_base: &str,
+	auth: &BackendAuth<'_>,
+	prefix: &str,
+	limit: &str,
+	cursor: Option<&str>,
+) -> Result<UsernameSearchPage> {
+	let url = format!("{backend_base}/usernames/search");
+	let mut query = vec![("prefix", prefix), ("limit", limit)];
+	if let Some(cursor) = cursor {
+		query.push(("cursor", cursor));
+	}
+	let response = send_with_backend_auth(client, backend_base, auth, |token| {
+		client.get(&url).bearer_auth(token).query(&query)
+	})
+	.await
+	.with_context(|| format!("GET {url} for prefix {prefix:?}"))?;
+	let status = response.status();
+	if !status.is_success() {
+		bail!("identity backend username search failed ({status})");
+	}
+	let page = response
+		.json()
+		.await
+		.context("decode identity backend username search response")?;
+	auth.ensure_current()?;
+	Ok(page)
 }
 
 /// Reverse-resolve an assigned username from the identity backend.
@@ -479,32 +678,24 @@ async fn search_backend_prefix(
 	const PAGE_LIMIT: &str = "1000";
 
 	let backend_base = network.identity_backend();
-	let url = format!("{backend_base}/usernames/search");
+	let auth = BackendAuth::Entropy { entropy: auth_entropy, network_suffix: network.tld() };
 	let prefix = initial.to_string();
 	let mut cursor = None;
 	let mut seen_cursors = BTreeSet::new();
 	let mut matches = Vec::new();
 	loop {
-		let mut query = vec![("prefix", prefix.as_str()), ("limit", PAGE_LIMIT)];
-		if let Some(cursor) = cursor.as_deref() {
-			query.push(("cursor", cursor));
-		}
-		let response =
-			send_with_backend_auth(client, backend_base, auth_entropy, network.tld(), |token| {
-				client.get(&url).bearer_auth(token).query(&query)
-			})
-			.await
-			.with_context(|| format!("GET {url} for prefix {prefix:?}"))?;
-		let status = response.status();
-		let text = response.text().await.unwrap_or_default();
-		if !status.is_success() {
-			bail!("identity backend username search failed ({status}): {text}");
-		}
-		let page: UsernameSearchPage = serde_json::from_str(&text)
-			.with_context(|| format!("decode identity backend username search response: {text}"))?;
+		let page = search_backend_page(
+			client,
+			backend_base,
+			&auth,
+			&prefix,
+			PAGE_LIMIT,
+			cursor.as_deref(),
+		)
+		.await?;
 		matches.extend(matching_assigned_usernames(page.usernames, candidate_account_id));
 
-		let Some(next) = page.next_cursor else {
+		let Some(next) = page.next_cursor.flatten() else {
 			break;
 		};
 		if !seen_cursors.insert(next.clone()) {
@@ -620,8 +811,7 @@ async fn submit_registration(
 	let response = send_with_backend_auth(
 		client,
 		backend_base,
-		&config.entropy,
-		config.network.tld(),
+		&BackendAuth::Entropy { entropy: &config.entropy, network_suffix: config.network.tld() },
 		|token| client.post(&url).bearer_auth(token).json(&body),
 	)
 	.await

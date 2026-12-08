@@ -5,6 +5,7 @@ mod allowance;
 mod allowance_renewal;
 #[cfg(not(target_arch = "wasm32"))]
 mod data_store;
+mod features;
 #[cfg(not(target_arch = "wasm32"))]
 mod item_key_range;
 mod pairing;
@@ -15,7 +16,7 @@ pub use allowance_renewal::StatementRenewalTarget;
 #[cfg(not(target_arch = "wasm32"))]
 pub use allowance_renewal::{StatementRenewalError, TrackedStatementRenewalTarget};
 
-use std::sync::{Arc, Mutex};
+use std::{collections::{HashMap, HashSet}, sync::{Arc, Mutex}};
 use truapi::latest::ProductAccountId;
 use zeroize::Zeroizing;
 
@@ -62,8 +63,9 @@ pub struct WalletAccountHolder {
 	#[cfg(feature = "test-host")]
 	resource_controls: Arc<crate::runtime::test_resource_controls::TestResourceControls>,
 	consent: Arc<ProductConsent>,
-	lifecycle: Mutex<WalletState>,
+	lifecycle: Arc<Mutex<WalletState>>,
 	session_state: Arc<SessionState>,
+	native_chat: crate::runtime::native_chat::NativeChatRegistry,
 	/// This install's encryption secret once read or adopted. The lock also
 	/// serializes the first read-or-create: concurrent first-time readers would
 	/// otherwise each generate a secret and persist it, leaving peers
@@ -75,11 +77,15 @@ pub struct WalletAccountHolder {
 struct WalletState {
 	activation: u64,
 	keys: Option<WalletKeys>,
+	product_revisions: HashMap<ProductId, u64>,
+	chat_session_grants: HashSet<ProductId>,
 }
 
 impl WalletState {
 	fn advance(&mut self) {
 		self.activation = self.activation.checked_add(1).expect("wallet activation exhausted");
+		self.product_revisions.clear();
+		self.chat_session_grants.clear();
 	}
 
 	fn session(&self, session: &SessionInfo) -> AuthoritySession {
@@ -114,6 +120,11 @@ struct WalletPersonhoodSigner<'a> {
 }
 
 impl PersonhoodSigner for WalletPersonhoodSigner<'_> {
+	fn require_current_session(&self) -> Result<(), StatementAllowanceError> {
+		self.wallet.require_current_session(self.session)?;
+		Ok(())
+	}
+
 	fn member(
 		&self,
 		collection: PersonhoodCollection,
@@ -186,9 +197,10 @@ impl WalletAccountHolder {
 			#[cfg(feature = "test-host")]
 			resource_controls: Default::default(),
 			consent,
-			lifecycle: Mutex::new(WalletState::default()),
+			lifecycle: Default::default(),
 			session_state: SessionState::new(),
 			device_encryption_secret: futures::lock::Mutex::new(None),
+			native_chat: Default::default(),
 		}
 	}
 
@@ -279,19 +291,35 @@ impl WalletAccountHolder {
 
 	/// Install under the host's grant lock so session and grant changes are atomic.
 	pub fn install(&self, activation: PreparedWalletActivation) -> SessionInfo {
-		let mut state = self.lifecycle.lock().expect("wallet lifecycle mutex poisoned");
-		state.advance();
-		state.keys = Some(activation.keys);
-		self.session_state.set_session(activation.session.clone());
+		let previous = {
+			let mut state = self.lifecycle.lock().expect("wallet lifecycle mutex poisoned");
+			let previous = self.session_state.current().map(|session| state.session(&session));
+			self.native_chat.reset_session_cache();
+			state.advance();
+			state.keys = Some(activation.keys);
+			self.session_state.set_session(activation.session.clone());
+			previous
+		};
+		if let Some(previous) = previous {
+			self.native_chat.stop_session(&previous);
+		}
 		activation.session
 	}
 
 	/// Clear under the host's grant lock, dropping the active wallet secrets.
 	pub fn clear(&self) {
-		let mut state = self.lifecycle.lock().expect("wallet lifecycle mutex poisoned");
-		state.advance();
-		state.keys.take();
-		self.session_state.clear_session();
+		let previous = {
+			let mut state = self.lifecycle.lock().expect("wallet lifecycle mutex poisoned");
+			let previous = self.session_state.current().map(|session| state.session(&session));
+			self.native_chat.reset_session_cache();
+			state.advance();
+			state.keys.take();
+			self.session_state.clear_session();
+			previous
+		};
+		if let Some(previous) = previous {
+			self.native_chat.stop_session(&previous);
+		}
 	}
 
 	/// Check that `account` is this wallet's identity account.
@@ -385,13 +413,13 @@ impl WalletAccountHolder {
 }
 
 struct WalletKeys {
-	entropy: RootEntropy,
+	entropy: Arc<RootEntropy>,
 	network_suffix: String,
 }
 
 impl WalletKeys {
 	fn new(entropy: RootEntropy, network_suffix: String) -> Self {
-		Self { entropy, network_suffix }
+		Self { entropy: Arc::new(entropy), network_suffix }
 	}
 
 	fn root_public_key(&self) -> Result<[u8; 32], ProductAccountError> {

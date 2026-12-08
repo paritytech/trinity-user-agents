@@ -1,6 +1,7 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.permissions.models
 
 import androidx.compose.runtime.Immutable
+import io.paritytech.polkadotapp.common.domain.model.DataByteArray
 import uniffi.truapi.ProductId
 
 @Immutable
@@ -93,6 +94,26 @@ sealed interface ProductPermission {
         override val key: String get() = ""
     }
 
+    data object ChatAuthority : ProductPermission {
+        const val TYPE_NAME = "chat_authority"
+        override val typeName: String get() = TYPE_NAME
+        override val key: String get() = ""
+    }
+
+    /** Null is the legacy allowance account, not product account zero. */
+    data class StatementStoreAllowance(val derivationIndex: AllowanceAccountSelector?) : ProductPermission {
+        override val typeName: String get() = TYPE_NAME
+        override val key: String get() = when (val selector = derivationIndex) {
+            null -> "legacy"
+            is AllowanceAccountSelector.Index -> "index:${selector.value}"
+            is AllowanceAccountSelector.Raw -> "raw:${selector.value}"
+        }
+
+        companion object {
+            const val TYPE_NAME = "statement_store_allowance"
+        }
+    }
+
     /** Reading the NFT purses of another owner: a product, or the user's own account when `null`. */
     data class NftPurseRead(
         val ownerProductId: ProductId?,
@@ -112,6 +133,15 @@ sealed interface ProductPermission {
                 AccountAccess.TYPE_NAME -> AccountAccess(ProductId.parse(key).getOrThrow())
                 BalanceAccess.TYPE_NAME -> BalanceAccess
                 UserIdentityAccess.TYPE_NAME -> UserIdentityAccess
+                ChatAuthority.TYPE_NAME -> ChatAuthority
+                StatementStoreAllowance.TYPE_NAME -> StatementStoreAllowance(
+                    when {
+                        key == "legacy" -> null
+                        key.startsWith("index:") -> AllowanceAccountSelector.Index(key.removePrefix("index:").toUInt())
+                        key.startsWith("raw:") -> AllowanceAccountSelector.Raw(DataByteArray.fromHex(key.removePrefix("raw:")))
+                        else -> error("Unknown allowance account selector: $key")
+                    }
+                )
                 NftPurseRead.TYPE_NAME -> NftPurseRead(key.takeIf { it.isNotEmpty() }?.let { ProductId.parse(it).getOrThrow() })
                 RemotePermission.NetworkAccess.TYPE_NAME -> RemotePermission.NetworkAccess(key)
                 RemotePermission.NetworkAccessSet.TYPE_NAME -> RemotePermission.NetworkAccessSet(key.split('|'))
@@ -121,6 +151,16 @@ sealed interface ProductPermission {
                 RemotePermission.PreimageSubmitAccess.TYPE_NAME -> RemotePermission.PreimageSubmitAccess
                 else -> error("Unknown permission type: $typeName")
             }
+        }
+    }
+}
+
+/** Preserve the canonical enum tag as well as its bytes; Raw is not an Index alias. */
+sealed interface AllowanceAccountSelector {
+    data class Index(val value: UInt) : AllowanceAccountSelector
+    data class Raw(val value: DataByteArray) : AllowanceAccountSelector {
+        init {
+            require(value.value.size == 32) { "Raw allowance account selector must be 32 bytes" }
         }
     }
 }

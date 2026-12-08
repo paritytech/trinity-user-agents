@@ -54,6 +54,25 @@ fn a_withheld_resource_is_refused_while_the_others_are_granted() {
 }
 
 #[test]
+fn withholding_product_statement_allowances_covers_every_index_until_cleared() {
+	let (services, activation) = signing_runtime_with_platform(granting_platform());
+	futures::executor::block_on(activation.activate_local_session(RootEntropy::new(ENTROPY)))
+		.expect("activation succeeds");
+	activation.set_grant_allowances_unchecked(true);
+	activation.set_withheld_resources(vec!["ProductStatementStoreAllowance".into()]);
+	let runtime = product_runtime(services, activation.clone());
+	let indexed = |index| v01::AllocatableResource::ProductStatementStoreAllowance(
+		v01::DerivationIndex::Index(index),
+	);
+	assert_eq!(
+		allocate(&runtime, vec![indexed(0), v01::AllocatableResource::StatementStoreAllowance, indexed(7)]),
+		vec![v01::AllocationOutcome::Rejected, v01::AllocationOutcome::Allocated, v01::AllocationOutcome::Rejected],
+	);
+	activation.set_withheld_resources(Vec::new());
+	assert_eq!(allocate(&runtime, vec![indexed(0)]), vec![v01::AllocationOutcome::Allocated]);
+}
+
+#[test]
 fn withholding_nothing_leaves_every_resource_granted() {
 	let (services, activation) = signing_runtime_with_platform(granting_platform());
 	futures::executor::block_on(activation.activate_local_session(RootEntropy::new(ENTROPY)))

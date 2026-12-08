@@ -1,3 +1,5 @@
+mod chat;
+
 use super::*;
 use crate::{
 	host_internal::sso_wire::SsoRequest,

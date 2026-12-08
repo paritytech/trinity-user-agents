@@ -24,13 +24,17 @@ fn request() -> PermissionAuthorizationRequest {
 }
 
 fn host(callbacks: &Arc<EventCallbacks>) -> Arc<NativeTrUApiHostRuntime> {
+	try_host(callbacks).unwrap()
+}
+
+fn try_host(callbacks: &Arc<EventCallbacks>) -> Result<Arc<NativeTrUApiHostRuntime>, NativeRuntimeConfigError> {
 	let mut config = native_host_runtime_config();
 	config.stack = native_bundled_stack(&crate::test_support::test_descriptor(
 		"dot", [0xa2; 32], [0xbb; 32], [0xcc; 32],
 	));
 	// A signed fixture may exercise the reserved Polkadot product namespace.
 	config.stack.allows_reserved_values = true;
-	NativeTrUApiHostRuntime::with_runtime_config(callbacks.clone(), config).unwrap()
+	NativeTrUApiHostRuntime::with_runtime_config(callbacks.clone(), config)
 }
 
 fn open(
@@ -49,6 +53,165 @@ fn open(
 
 fn entry(status: PermissionAuthorizationStatus) -> PermissionAuthorizationEntry {
 	PermissionAuthorizationEntry { request: request(), status }
+}
+
+// #1217 b0dacfb836: PermissionAuthorization (2), SCALE String "settings.dot"
+// (12 UTF-8 bytes), then unit ChatAuthority (4). Authorized is stored as 0.
+const DEPLOYED_CHAT_KEY: &[u8] = b"\x02\x30settings.dot\x04";
+const DEPLOYED_CHAT_VALUE: &[u8] = &[0];
+
+#[test]
+fn unmigrated_deployed_chat_consent_neither_grants_nor_decodes_as_cross_product_signature() {
+	block_on(async {
+		let callbacks = Arc::new(EventCallbacks::new());
+		let runtime = host(&callbacks);
+		// Insert after startup to exercise the current reader without migration.
+		callbacks.core_storage.lock().unwrap().insert(
+			DEPLOYED_CHAT_KEY.to_vec(), DEPLOYED_CHAT_VALUE.to_vec(),
+		);
+		assert!(CoreStorageKey::decode(&mut &*DEPLOYED_CHAT_KEY).is_err());
+		let execution = open(&runtime, &callbacks, "settings.dot");
+		for request in [
+			PermissionAuthorizationRequest::ChatAuthority,
+			PermissionAuthorizationRequest::CrossProductSignature {
+				target_product_id: ProductId::for_test("other.dot"),
+				kind: crate::platform::CrossProductSignatureKind::Payload,
+			},
+		] {
+			assert_eq!(
+				execution.permission_authorization_status(request).await.unwrap(),
+				PermissionAuthorizationStatus::NotDetermined,
+			);
+		}
+		assert!(
+			runtime.permission_authorizations(ProductId::for_test("settings.dot")).await.is_err()
+		);
+	});
+}
+
+#[test]
+fn migrated_chat_consent_preserves_exact_decisions_and_cross_product_signatures() {
+	block_on(async {
+		use crate::platform::CrossProductSignatureKind;
+
+		let callbacks = Arc::new(EventCallbacks::new());
+		let product = ProductId::for_test("settings.dot");
+		let cross_product = crate::host_internal::permissions::cross_product_signature_key(
+			&product, &ProductId::for_test("other.dot"), CrossProductSignatureKind::Payload,
+		).encode();
+		let same_prefix = [DEPLOYED_CHAT_KEY, b"\x14other\x00"].concat();
+		{
+			let mut storage = callbacks.core_storage.lock().unwrap();
+			storage.insert(DEPLOYED_CHAT_KEY.to_vec(), DEPLOYED_CHAT_VALUE.to_vec());
+			storage.insert(b"\x02\x18no.dot\x04".to_vec(), vec![1]);
+			storage.insert(b"\x02\x24reset.dot\x04".to_vec(), vec![2]);
+			storage.insert(cross_product.clone(), vec![0]);
+			storage.insert(same_prefix.clone(), vec![1]);
+		}
+
+		let runtime = host(&callbacks);
+		let records = runtime.permission_authorizations(product.clone()).await.unwrap();
+		assert_eq!(records.len(), 1);
+		assert_eq!(records[0].request, PermissionAuthorizationRequest::ChatAuthority);
+		assert_eq!(records[0].status, PermissionAuthorizationStatus::Authorized);
+		let execution = open(&runtime, &callbacks, product.as_str());
+		assert_eq!(
+			execution.permission_authorization_status(PermissionAuthorizationRequest::CrossProductSignature {
+				target_product_id: ProductId::for_test("other.dot"),
+				kind: CrossProductSignatureKind::Payload,
+			}).await.unwrap(),
+			PermissionAuthorizationStatus::NotDetermined,
+		);
+		let storage = callbacks.core_storage.lock().unwrap();
+		assert_eq!(storage.get(b"\x02\x30settings.dot\x09".as_slice()), Some(&vec![0]));
+		assert_eq!(storage.get(b"\x02\x18no.dot\x09".as_slice()), Some(&vec![1]));
+		assert_eq!(storage.get(b"\x02\x24reset.dot\x09".as_slice()), Some(&vec![2]));
+		for old in [DEPLOYED_CHAT_KEY, b"\x02\x18no.dot\x04", b"\x02\x24reset.dot\x04"] {
+			assert!(!storage.contains_key(old));
+		}
+		assert_eq!(storage.get(&cross_product), Some(&vec![0]));
+		assert_eq!(storage.get(&same_prefix), Some(&vec![1]));
+		assert_eq!(storage.get(CHAT_AUTHORITY_PERMISSION_MIGRATION_KEY), Some(&vec![1]));
+	});
+}
+
+#[test]
+fn chat_migration_preserves_canonical_decisions_and_skips_after_its_marker() {
+	block_on(async {
+		let callbacks = Arc::new(EventCallbacks::new());
+		let canonical = b"\x02\x30settings.dot\x09".as_slice();
+		{
+			let mut storage = callbacks.core_storage.lock().unwrap();
+			storage.insert(DEPLOYED_CHAT_KEY.to_vec(), DEPLOYED_CHAT_VALUE.to_vec());
+			storage.insert(canonical.to_vec(), vec![2]);
+		}
+		drop(host(&callbacks));
+		{
+			let mut storage = callbacks.core_storage.lock().unwrap();
+			assert_eq!(storage.get(canonical), Some(&vec![2]));
+			assert!(!storage.contains_key(DEPLOYED_CHAT_KEY));
+			storage.insert(DEPLOYED_CHAT_KEY.to_vec(), DEPLOYED_CHAT_VALUE.to_vec());
+		}
+		callbacks.core_storage_keys_failure.store(true, Ordering::SeqCst);
+		drop(host(&callbacks)); // No enumeration once marked.
+		let storage = callbacks.core_storage.lock().unwrap();
+		assert_eq!(storage.get(canonical), Some(&vec![2]));
+		assert_eq!(storage.get(DEPLOYED_CHAT_KEY).map(Vec::as_slice), Some(DEPLOYED_CHAT_VALUE));
+	});
+}
+
+#[test]
+fn chat_migration_closes_on_storage_errors_and_retries_without_losing_consent() {
+	block_on(async {
+		let callbacks = Arc::new(EventCallbacks::new());
+		let canonical = b"\x02\x30settings.dot\x09".as_slice();
+		callbacks.core_storage.lock().unwrap().insert(
+			DEPLOYED_CHAT_KEY.to_vec(), DEPLOYED_CHAT_VALUE.to_vec(),
+		);
+		for failure in [
+			&callbacks.core_storage_keys_failure,
+			&callbacks.core_storage_write_failure,
+			&callbacks.core_storage_clear_failure,
+		] {
+			failure.store(true, Ordering::SeqCst);
+			assert!(matches!(
+				try_host(&callbacks),
+				Err(NativeRuntimeConfigError::RuntimeUnavailable { reason })
+					if reason.starts_with("could not migrate Chat authority permissions"),
+			));
+			let storage = callbacks.core_storage.lock().unwrap();
+			assert!(!storage.contains_key(CHAT_AUTHORITY_PERMISSION_MIGRATION_KEY));
+			assert_eq!(storage.get(DEPLOYED_CHAT_KEY).map(Vec::as_slice), Some(DEPLOYED_CHAT_VALUE));
+			failure.store(false, Ordering::SeqCst);
+		}
+		// The failed clear must not roll back the copy or mark the migration.
+		assert_eq!(callbacks.core_storage.lock().unwrap().get(canonical), Some(&vec![0]));
+		drop(host(&callbacks));
+		let storage = callbacks.core_storage.lock().unwrap();
+		assert_eq!(storage.get(canonical), Some(&vec![0]));
+		assert!(!storage.contains_key(DEPLOYED_CHAT_KEY));
+		assert_eq!(storage.get(CHAT_AUTHORITY_PERMISSION_MIGRATION_KEY), Some(&vec![1]));
+	});
+}
+
+#[test]
+fn chat_migration_rejects_a_noncanonical_decision_and_never_matches_malformed_keys() {
+	assert!(!is_deployed_chat_authority_key(b"\x02\x31\x00settings.dot\x04"));
+	assert!(!is_deployed_chat_authority_key(b"\x02\x04\xff\x04"));
+	assert!(!is_deployed_chat_authority_key(b"\x02\x30settings.dot\x04\xff"));
+	block_on(async {
+		let callbacks = Arc::new(EventCallbacks::new());
+		callbacks.core_storage.lock().unwrap().insert(DEPLOYED_CHAT_KEY.to_vec(), vec![0, 1]);
+		assert!(matches!(
+			try_host(&callbacks),
+			Err(NativeRuntimeConfigError::RuntimeUnavailable { reason })
+				if reason.contains("invalid deployed Chat authority decision"),
+		));
+		let storage = callbacks.core_storage.lock().unwrap();
+		assert_eq!(storage.get(DEPLOYED_CHAT_KEY), Some(&vec![0, 1]));
+		assert!(!storage.contains_key(b"\x02\x30settings.dot\x09".as_slice()));
+		assert!(!storage.contains_key(CHAT_AUTHORITY_PERMISSION_MIGRATION_KEY));
+	});
 }
 
 #[test]
@@ -115,6 +278,38 @@ fn native_permission_settings_enumerate_existing_grants_and_preserve_canonical_r
 				.contains(&"settings.dot".to_string())
 		);
 		assert!(callbacks.permission_changes.lock().contains(&"settings.dot".to_string()));
+	});
+}
+
+#[test]
+fn native_permission_settings_only_show_the_products_chat_and_allowance_grants() {
+	block_on(async {
+		let callbacks = Arc::new(EventCallbacks::new());
+		let product = ProductId::for_test("settings.dot");
+		let unrelated = ProductId::for_test("other.dot");
+		let derivation_index = Some(v01::DerivationIndex::Index(7));
+		{
+			let mut storage = callbacks.core_storage.lock().unwrap();
+			for (key, status) in [
+				(CoreStorageKey::chat_authority_authorization(&product), 0),
+				(
+					CoreStorageKey::statement_store_allowance_authorization(&product, derivation_index.clone()),
+					1,
+				),
+				(CoreStorageKey::chat_authority_authorization(&unrelated), 1),
+			] {
+				storage.insert(key.encode(), vec![status]);
+			}
+		}
+		let records = host(&callbacks).permission_authorizations(product).await.unwrap();
+		assert_eq!(records.len(), 2);
+		assert!(records.iter().any(|record| record.request == PermissionAuthorizationRequest::ChatAuthority &&
+			record.status == PermissionAuthorizationStatus::Authorized));
+		assert!(records.iter().any(|record| matches!(
+			&record.request,
+			PermissionAuthorizationRequest::StatementStoreAllowance { derivation_index: index } if index == &derivation_index
+		) &&
+			record.status == PermissionAuthorizationStatus::Denied));
 	});
 }
 

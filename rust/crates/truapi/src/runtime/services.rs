@@ -21,6 +21,7 @@ use crate::{
 	host_logic::{dotns_gateway::DotnsIdentity, worker::WorkerLedger},
 	platform::{
 		BalancePlatform, ChatPlatform, ContactsPlatform, GamePlatform, HostInfo, PaymentPlatform,
+		CoinageWalletHost, IdentityBackendHost,
 		PermissionStatusHost, Platform, PocketPlatform, ScannerPlatform, Stack, TopUpPlatform,
 	},
 	runtime::{
@@ -82,6 +83,10 @@ pub struct RuntimeServices {
 	/// Host chat adapter, when the host serves the Chat capability. `None`
 	/// makes every product chat call resolve as `Unsupported`.
 	pub chat_platform: Option<Arc<dyn ChatPlatform>>,
+	/// Injected native wallet remains the custody owner even when unavailable.
+	pub(crate) native_wallet: Option<Arc<dyn CoinageWalletHost>>,
+	identity_backend: OnceLock<Arc<dyn IdentityBackendHost>>,
+	coinage_instance_override: Option<u32>,
 	/// Host adapter reporting live OS permission state, installed once at
 	/// startup by a host that can read it. Unset leaves device grants
 	/// resolving from stored state alone.
@@ -98,6 +103,7 @@ pub struct RuntimeServices {
 	/// Host top-up engine, installed once at startup by a host that claims
 	/// funds into the balance. Unset leaves every top-up `Unsupported`.
 	top_up_platform: OnceLock<Arc<dyn TopUpPlatform>>,
+	wallet_top_up: OnceLock<Arc<dyn TopUpPlatform>>,
 	/// The host's payment engine, once installed.
 	payment_platform: OnceLock<Arc<dyn PaymentPlatform>>,
 	/// The host's balance view, once installed.
@@ -107,7 +113,7 @@ pub struct RuntimeServices {
 	contacts_platform: OnceLock<Arc<dyn ContactsPlatform>>,
 	/// Contact handles already resolved, shared by every product runtime of
 	/// this host and emptied when the host says its contacts changed.
-	pub contact_handle_cache: crate::runtime::contacts::ContactHandleCache,
+	pub contact_handle_cache: Arc<crate::runtime::contacts::ContactHandleCache>,
 	/// dotNS reads running now, shared by the callers that overlap them.
 	pub dotns_reads: DotnsReads,
 	/// Public profile resolution and native cache retention shared by host callers.
@@ -229,6 +235,23 @@ impl RuntimeServices {
 		chat_platform: Option<Arc<dyn ChatPlatform>>,
 		contacts_platform: Option<Arc<dyn ContactsPlatform>>,
 	) -> Arc<Self> {
+		Self::with_wallet(
+			platform, host_info, stack, spawner, chat_platform, contacts_platform, None, None,
+		)
+	}
+
+	/// Compose the wallet only on the signing side.
+	#[allow(clippy::too_many_arguments)]
+	pub(crate) fn with_wallet(
+		platform: Arc<dyn Platform>,
+		host_info: HostInfo,
+		stack: Stack,
+		spawner: Spawner,
+		chat_platform: Option<Arc<dyn ChatPlatform>>,
+		contacts_platform: Option<Arc<dyn ContactsPlatform>>,
+		native_wallet: Option<Arc<dyn CoinageWalletHost>>,
+		coinage_instance_override: Option<u32>,
+	) -> Arc<Self> {
 		let chain_provider = Arc::new(HostChainProvider::new(platform.clone()));
 		let chain = ChainRuntime::new(chain_provider, spawner.clone());
 		let public_profiles = Arc::new(crate::public_profile::PublicProfilesService::new(
@@ -251,12 +274,16 @@ impl RuntimeServices {
 			permissions: Arc::default(),
 			host_info,
 			chat_platform,
+			native_wallet,
+			identity_backend: OnceLock::new(),
+			coinage_instance_override,
 			permission_status: OnceLock::new(),
 			pocket_platform: OnceLock::new(),
 			funding: Arc::new(crate::runtime::funding::FundingRegistry::new(services.clone())),
 			funding_providers: Default::default(),
 			funding_quotes: Default::default(),
 			top_up_platform: OnceLock::new(),
+			wallet_top_up: OnceLock::new(),
 			payment_platform: OnceLock::new(),
 			balance_platform: OnceLock::new(),
 			contacts_platform: contacts_platform.map(OnceLock::from).unwrap_or_default(),
@@ -315,6 +342,25 @@ impl RuntimeServices {
 		&self.stack
 	}
 
+	pub(crate) fn install_identity_backend_host(&self, host: Arc<dyn IdentityBackendHost>) -> bool {
+		self.identity_backend.set(host).is_ok()
+	}
+
+	pub(crate) fn identity_backend_host(&self) -> Option<Arc<dyn IdentityBackendHost>> {
+		self.identity_backend.get().cloned()
+	}
+
+	pub(crate) fn coinage_instance_id(&self) -> Option<u32> {
+		self.stack.coinage().map(|coinage| coinage.instance).or(self.coinage_instance_override)
+	}
+
+	pub(crate) fn coinage_available(&self) -> bool {
+		self.stack.coinage().is_none_or(|coinage| {
+			coinage.chain == "People"
+				&& self.coinage_instance_override.is_none_or(|instance| instance == coinage.instance)
+		})
+	}
+
 	/// The Asset Hub dotNS reads run against.
 	///
 	/// Fixed by construction, so the chain a grant is adjudicated against
@@ -361,9 +407,13 @@ impl RuntimeServices {
 		installed
 	}
 
+	pub(crate) fn install_wallet_top_up<H: crate::runtime::AccountHolder>(&self, holder: &Arc<H>) {
+		let _ = self.wallet_top_up.set(super::wallet_top_up::WalletTopUps::new(holder, self.spawner.clone()));
+	}
+
 	/// The host's top-up engine, when one is installed.
 	pub fn top_up_platform(&self) -> Option<Arc<dyn TopUpPlatform>> {
-		self.top_up_platform.get().cloned()
+		self.top_up_platform.get().or_else(|| self.wallet_top_up.get()).cloned()
 	}
 
 	/// Install the host's payment engine. Set-once; returns whether this

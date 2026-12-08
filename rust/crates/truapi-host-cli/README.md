@@ -279,7 +279,7 @@ Commands always start with `/`:
 | `/devices --remove <statement-account-id> --force` | Attempt to disconnect one paired device, then remove its local pairing even if notification fails. |
 | `/approval` | Show whether signing-host confirmations are manual or automatic. |
 | `/approval manual` | Prompt for every future signing-host confirmation. |
-| `/approval automatic` | Approve every future signing-host confirmation automatically. |
+| `/approval automatic` | Approve confirmations automatically except main-purse Chat payments. |
 | `/script` | Edit and run the remembered script, creating a project when needed. |
 | `/script <path>` | Remember and run an existing JS/TS product script through the public frame endpoint. |
 | `/script --run` | Rerun the remembered script without opening the editor. |
@@ -918,7 +918,7 @@ happens.
 
 ## Confirmations
 
-Both hosts take `--auto-accept`. Without it, confirmations a web/iOS host would
+Both hosts take `--auto-accept` for non-payment confirmations. Main-purse Chat payments always need terminal review and are denied in unattended mode. Without `--auto-accept`, confirmations a web/iOS host would
 show as a modal (sign requests, permission prompts, and cross-product Ring-VRF
 requests) are rendered prominently in the signing-host transcript. Actions use
 `y` to approve and `n` to reject. Permissions use `o` for Allow once, `a` for
@@ -1205,6 +1205,11 @@ automatically minted token uses that identity. Both hosts also accept
 `--frame-listen <address>` to opt into a TCP product-frame WebSocket; without it,
 the CLI creates and cleans up a unique temporary Unix socket.
 
+The signing host and `dev` use the Coinage asset instance and private HOP relays from the selected stack descriptor.
+For a legacy descriptor that does not declare a Coinage instance, set `--coinage-instance-id <u32>`
+(or `TRUAPI_COINAGE_INSTANCE_ID`). An override that disagrees with the descriptor is refused. HOP is available only for
+that stack's Bulletin chain; without a configured relay it never falls back to chain RPC.
+
 `--chain-backend light-client` (or `TRUAPI_CHAIN_BACKEND=light-client`) syncs the
 chains with the embedded light client instead of dialing the network's RPC nodes,
 for when public nodes refuse the host, such as a rate-limited CI runner. Every
@@ -1244,7 +1249,7 @@ line per event:
   Load it from a development-only <script> tag to run a product in a plain browser tab
 • Serving product frames until stopped
   ws://127.0.0.1:9955
-  Confirmations are approved automatically
+  Confirmations are approved automatically. Main-purse Chat payments need terminal review and are not approved here.
 ```
 
 Wait for `Serving product frames until stopped` before pointing a product at the
@@ -1260,7 +1265,7 @@ reports `No connected user` here as it does in the terminal.
 Stopping it: Ctrl-C is handled, so the host logs its own shutdown. `SIGTERM`
 ends the process, which is what a supervising dev server sends.
 
-`--auto-accept` is effectively required, because a process with no terminal has
+`--auto-accept` is effectively required for unattended non-payment work, because a process with no terminal has
 nowhere to prompt: confirmations are denied instead, and the startup line says
 so. `--serve` cannot be combined with `--script` or `exec`, which are the
 one-shot modes.

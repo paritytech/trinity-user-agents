@@ -54,6 +54,10 @@ pub struct HostRuntimeConfig {
 	/// core holds, or generates one.
 	#[uniffi(default)]
 	pub device_encryption_key: Option<Bytes32>,
+	/// Legacy Coinage instance when the signed stack does not declare one.
+	/// If both specify an instance, the values must agree.
+	#[uniffi(default)]
+	pub coinage_instance_id: Option<u32>,
 }
 
 /// The stack a host build ships: its pointer, its signed descriptor, and
@@ -99,6 +103,8 @@ pub struct NativeResolvedHostRuntimeConfig {
 	pub database_directory: PathBuf,
 	/// Cards the host pins in the Pocket.
 	pub pinned_pocket_cards: Vec<PinnedPocketCard>,
+	/// Host-supplied Coinage instance, validated against the resolved stack.
+	pub coinage_instance_id: Option<u32>,
 }
 
 /// Why a native runtime or product configuration was refused.
@@ -181,6 +187,7 @@ impl TryFrom<HostRuntimeConfig> for NativeResolvedHostRuntimeConfig {
 			local_session_lite_username: config.local_session_lite_username,
 			device_encryption_key: config.device_encryption_key,
 			database_directory: PathBuf::from(config.database_directory),
+			coinage_instance_id: config.coinage_instance_id,
 			pinned_pocket_cards: config
 				.pinned_pocket_cards
 				.into_iter()

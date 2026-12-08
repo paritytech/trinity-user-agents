@@ -225,6 +225,25 @@ A newer descriptor that changes a genesis hash, the network, the TLD or the
 again. Any other change applies at once. `StackStatus` documents the rest,
 including the `generation` a host keys cached chain data by.
 
+### Native Chat custody
+
+`Account::product_device_chat` uses the active authority session and typed
+product identity. Chat consent does not grant upload or spending access.
+An `AllowOnce` decision lasts only for the wallet activation; a durable
+decision lives in the same canonical permission store as other product grants.
+Host administration and execution paths must resolve the same artifact scope.
+
+The selected stack's Coinage declaration is authoritative. A trusted
+`SigningHostConfig.coinage_instance_id` is only a fallback for stacks with no
+declaration. The wallet binds its encrypted inventory and pending claims to
+the asset instance. An injected native wallet remains the custody owner even
+if unavailable; the core never starts a second allocator on failure.
+
+The signing host indexes initialized devices in `NativeChatProducts` for its
+private contacts directory. Clearing a product forgets its authorization and
+directory entry without discarding wallet custody or accepted transfers.
+Unlock resumes wallet recovery, not ordinary Chat message reception.
+
 ### Core database
 
 Native signing hosts (iOS, Android, the CLI) give the core a directory for its

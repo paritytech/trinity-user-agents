@@ -3,7 +3,7 @@ name = "truapi-host-cli"
 version = "0.33.0"
 edition.workspace = true
 description = "Headless TrUAPI hosts: a signing-host companion and a pairing host that pair over the real People-chain statement store, for end-to-end testing without an external signer service"
-license = "MIT"
+license = "MIT AND AGPL-3.0-only"
 include = ["src/**", "js/**", "README.md", "SPEC.md"]
 
 [[bin]]
@@ -11,7 +11,7 @@ name = "truapi-host"
 path = "src/main.rs"
 
 [target.'cfg(unix)'.dependencies]
-rustix = { workspace = true, features = ["process"] }
+rustix = { workspace = true, features = ["process", "fs"] }
 
 [lints.rust]
 missing_docs = "warn"
@@ -59,7 +59,8 @@ subxt = { workspace = true, features = ["native"] }
 subxt-rpcs = { workspace = true, features = ["jsonrpsee", "native"] }
 tar = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "io-util", "io-std", "net", "time", "signal", "process"] }
-tokio-tungstenite = { workspace = true }
+tokio-stream = { workspace = true, features = ["sync"] }
+tokio-tungstenite = { workspace = true, features = ["connect", "rustls-tls-webpki-roots"] }
 tempfile = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true, features = ["default", "env-filter"] }

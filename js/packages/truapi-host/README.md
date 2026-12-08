@@ -114,6 +114,16 @@ its executions stop.
 
 ### Browser-local signing
 
+The signing host takes the Coinage instance from the verified stack. For a legacy stack that does not declare one,
+`hostConfig.coinageInstanceId` can supply a trusted `u32`, including zero. Product code does not select the asset
+instance, and a conflicting override cannot bind a different asset to the signed stack.
+
+The optional runtime-wide `callbacks.coinageWallet` group registers an existing native main-purse service through
+`nativeCoinage(request)`. Omitting the group uses Core's built-in Rust wallet. A registered native wallet remains
+authoritative when unavailable, locked, or failing; none of those states enables Rust custody. Registration is
+captured when the runtime is constructed and cannot be replaced by product callbacks. Malformed groups reject
+initialization. Native request and response payloads remain host-private.
+
 When a product requests a Statement Store allowance, the signing runtime first uses `confirmUserAction` for host-owned
 approval UI, then registers the product-scoped allowance account through the platform's People-chain connection.
 Registration requires the activated wallet root to belong to an eligible personhood ring. A randomly generated browser
@@ -133,7 +143,6 @@ The optional callback receives `LocalIdentityProgress` (exported from `@parity/t
 elapsed-time estimates. `confirming` means the backend accepted the request, not that the username is owned yet; only
 the resolved promise confirms ownership. A retry does not submit another registration. Observer exceptions do not
 interrupt the operation, and settled or disposed requests receive no further progress.
-
 Both methods return `LocalIdentity` (exported from `@parity/truapi-host/web`): the canonical lowercase `0x`-prefixed
 `identityAccountId` and an optional verified `liteUsername`. The backend must allow the worker's origin, or the host
 must provide an approved same-origin proxy. Secret material stays in the signing runtime. Disconnecting or replacing the
@@ -385,6 +394,19 @@ The core re-checks every account returned. It caches what it resolves, so call
 `notifyContactsChanged()` whenever a contact is removed or blocked. Omit blocked
 contacts from both. See the contacts RFC (`docs/rfcs/contacts-api.md`).
 
+Browser signing hosts can back this UI with `runtime.getNativeChatContacts()`. It returns
+`{ walletPublicKey, genesisHash, contacts: [{ peerIdentity, username? }] }` to trusted host code only.
+The directory restores encrypted native Chat actors, checks their current authorization, includes only authenticated
+ready peers, and deduplicates identities. Conflicting verified names are omitted. It is not a product or SSO API;
+pairing hosts reject it. Bind the result to the active signing public key and People genesis, never to a username.
+Native departures/revocations remove readiness; product-private block lists are not a separate directory source.
+
+Actors are indexed when opened. Historical unindexed products must be opened once on the upgraded host; private storage
+has no enumeration API. Directory reads share native commit gates, and native state/session/permission changes invalidate
+cached handles. A browser adapter must also cancel pending picker/lookup work when its wallet, network, provider or
+directory generation changes. Provider-scoped `contacts` callbacks control that provider's UI; absent overrides inherit
+the runtime-wide Contacts adapter. Keep the runtime-wide source alive for host-owned rendering until the owner closes.
+
 `scanner.scanCode(product, request)` opens the host's viewfinder. The rules it
 follows are on `ScannerPlatform` in the generated callbacks. The mock test host
 serves a scanner only when created with `createMockHost({ scanner: answer })`,
@@ -490,6 +512,20 @@ pairing hosts only: `role: "signing"` is refused.
 Call `runtime.dispose()` when done: the core's thread keeps the process alive
 until then. Install the package rather than bundling `./node` into a single
 file, since the worker thread and the WASM are loaded from files beside it.
+
+When UI callbacks capture a product label, pass that product's typed callbacks as the second argument to
+`runtime.createProvider(product, callbacks)`. The worker routes these callbacks to that execution without replacing the
+shared signing authority, main purse, native Chat authority, or private core storage. Wallet callbacks always use the
+runtime-wide bundle, even when a provider supplies overrides. Disposing a provider does not dispose the owner runtime. A
+signing host keeps one owner alive for wallet recovery, not ordinary Chat reception, and must not run independent
+signing runtimes against the same purse inventory.
+
+`createBrowserNativeChatFilesHost(sourceStore?)` accepts an optional `BrowserNativeChatFileSourceStore` with
+`putSources`, `readSource` and `releaseSource`. Use it when core custody spans host origins: immutable file sources must
+remain reachable wherever the persisted actor is restored. `putSources` must commit all supplied Blob snapshots durably
+before resolving; `readSource` returns that snapshot, not a mutable filesystem reference. Picker/export consent and
+bounded reads remain in the SDK. The default source store is origin-local IndexedDB with private immutable Blobs, not
+application encryption at rest. An embedder owns disposal of a file host it supplies.
 
 ## Session lifecycle
 

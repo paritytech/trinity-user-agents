@@ -18,6 +18,7 @@ TrUAPI (Triangle User-Agent Programming Interface) is the API surface that hosts
 - [Labels](docs/labels.md)
 - [Building the apps for development](docs/local-app-builds.md)
 - [Moving an e2e suite to the TrUAPI test host](docs/migration/test-host.md)
+- [Draft: Host-owned native Chat and main-purse payments](docs/rfcs/native-chat-main-purse.md)
 
 <!-- TODO: Add hero screenshot of the playground showing methods + a live call/response. Capture with a screenshot tool, save to `assets/screenshots/playground.png`, then place it here. -->
 
@@ -140,6 +141,22 @@ The shared Rust core asks trusted products (`peopl`, `dim2` and `stash`,
 on every supported network) only for legacy-account signing other than
 watermarked raw bytes. All other operations it handles bypass permission prompts
 and recorded decisions. Device permissions still need the OS grant.
+
+### Native Chat
+
+`account.deviceChat` (Account method 12) uses a host-owned device to bind peers,
+open authenticated statements, and prepare messages and payments. Products
+still deliver messages, manage subscriptions, and send acknowledgments. The
+former raw-crypto method 11 and method 12's V1 actor operations remain retired.
+
+Chat has its own product-scoped consent, even for trusted products. Main-purse
+payments always need their own review. Acknowledgment is not settlement. After
+unlock, the host resumes accepted payments, not incoming message subscriptions.
+The signing host's `getNativeChatContacts()` is available only to host UI and
+returns authenticated peers from products that still have Chat permission.
+
+The [draft protocol](docs/rfcs/native-chat-main-purse.md) describes custody,
+recovery, attachments, and the compatibility boundary.
 
 ## Repository layout
 
@@ -1140,4 +1157,8 @@ See [`CONTRIBUTING.md`](CONTRIBUTING.md) for issue reports, feature proposals, a
 
 ## License
 
-[MIT](./LICENSE)
+Original code remains [MIT](./LICENSE). Coinage and native Chat include
+[AGPL-3.0-only](./LICENSE-AGPL-3.0) code; the combined signing runtime, CLI,
+and host WASM are not MIT-only. See the [Coinage notice](rust/crates/truapi-coinage/NOTICE)
+for provenance. Distribution and network operation require the applicable
+Corresponding Source, including local modifications and build instructions.

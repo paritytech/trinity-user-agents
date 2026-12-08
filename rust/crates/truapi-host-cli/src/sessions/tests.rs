@@ -617,3 +617,22 @@ fn an_alias_whose_target_was_cleared_resolves_to_itself_again() -> Result<()> {
 	assert_eq!(catalog.resolve_session_name("worker-0")?, "worker-0");
 	Ok(())
 }
+
+#[tokio::test]
+async fn promoting_the_default_profile_preserves_chat_source_custody() -> Result<()> {
+	let temporary = tempdir()?;
+	let catalog = SessionCatalog::new(temporary.path().to_path_buf(), "testnet")?;
+	let profile = catalog.ensure_profile(DEFAULT_SESSION_NAME)?;
+	let selected = temporary.path().join("selected");
+	fs::write(&selected, b"attachment")?;
+	let sources = crate::chat_files::ChatFiles::import(profile.path.clone(), vec![selected])
+		.await
+		.expect("import selected file");
+	let promoted = catalog.promote_to_user(&profile, "alice.dot")?;
+	let bytes =
+		crate::chat_files::ChatFiles::read(promoted.path, sources[0].source_id.clone(), 0, 10)
+			.await
+			.expect("read source after identity promotion");
+	assert_eq!(bytes, b"attachment");
+	Ok(())
+}

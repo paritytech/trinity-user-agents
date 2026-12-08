@@ -252,6 +252,7 @@ async fn a_responder_without_a_local_session_stops_instead_of_restarting() {
 	let profile = tempfile::tempdir().unwrap();
 	let (runtime, _platform) = build_signing_runtime(
 		&crate::network::Network::PaseoNextV2.bundled_stack(ChainBackend::Rpc),
+		None,
 		profile.path().to_path_buf(),
 		profile.path().join("storage"),
 		ApprovalPolicy::AutoAccept,
@@ -277,6 +278,7 @@ async fn the_signing_runtime_keeps_its_core_database_in_the_profile_directory() 
 	let profile = tempfile::tempdir().unwrap();
 	let (runtime, _platform) = build_signing_runtime(
 		&crate::network::Network::PaseoNextV2.bundled_stack(ChainBackend::Rpc),
+		None,
 		profile.path().to_path_buf(),
 		profile.path().join("storage"),
 		ApprovalPolicy::AutoAccept,
@@ -311,6 +313,7 @@ async fn a_core_database_this_build_cannot_open_asks_for_cleanup() {
 	let build = || {
 		build_signing_runtime(
 			&crate::network::Network::PaseoNextV2.bundled_stack(ChainBackend::Rpc),
+			None,
 			profile.clone(),
 			profile.join("storage"),
 			ApprovalPolicy::AutoAccept,

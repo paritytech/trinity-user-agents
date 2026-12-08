@@ -48,6 +48,8 @@ use truapi::latest;
 use crate::platform::{
 	AuthPresenter, AuthState, ChainProvider, ChatPlatform, CoreStorage, CoreStorageKey, Features,
 	HostScan, JsonRpcConnection, LocaleHost, Navigation, Notifications, PermissionDecision,
+	HopProvider, NativeChatFileExportRequest, NativeChatFilePickRequest, NativeChatFilesHost,
+	NativeChatPickedFile,
 	Permissions, PreimageHost, ProductContext, ProductId, ProductOperations, ProductStorage,
 	ProductStorageKey, ProviderError, ScannerPlatform, ThemeHost, UserConfirmation, UserConfirmationReview,
 };
@@ -99,6 +101,10 @@ pub enum ConfirmKind {
 	ProductSubtree,
 	/// [`UserConfirmationReview::NftPurseDrain`].
 	NftPurseDrain,
+	/// [`UserConfirmationReview::ChatAuthority`].
+	ChatAuthority,
+	/// [`UserConfirmationReview::MainPurseChatPayment`].
+	MainPurseChatPayment,
 }
 
 impl ConfirmKind {
@@ -119,6 +125,8 @@ impl ConfirmKind {
 			UserConfirmationReview::SignVrf(_) => ConfirmKind::SignVrf,
 			UserConfirmationReview::ProductSubtree(_) => ConfirmKind::ProductSubtree,
 			UserConfirmationReview::NftPurseDrain(_) => ConfirmKind::NftPurseDrain,
+			UserConfirmationReview::ChatAuthority(_) => ConfirmKind::ChatAuthority,
+			UserConfirmationReview::MainPurseChatPayment(_) => ConfirmKind::MainPurseChatPayment,
 		}
 	}
 }
@@ -851,6 +859,23 @@ fn core_key(key: &CoreStorageKey) -> String {
 			"core:last-processed-pairing-statement".to_string()
 		},
 		CoreStorageKey::StackRecord { stack_id } => format!("core:stack-record:{stack_id}"),
+		CoreStorageKey::MainPurseCoinage { root_public_key, genesis_hash } => {
+			format!("core:main-purse-coinage:{}:{}", hex_key(root_public_key), hex_key(genesis_hash))
+		},
+		CoreStorageKey::NativeChatDevice { root_public_key, genesis_hash, product_id } => format!(
+			"core:native-chat-device:{}:{}:{product_id}",
+			hex_key(root_public_key), hex_key(genesis_hash),
+		),
+		CoreStorageKey::NativeChatProducts { root_public_key, genesis_hash } => format!(
+			"core:native-chat-products:{}:{}",
+			hex_key(root_public_key), hex_key(genesis_hash),
+		),
+		CoreStorageKey::NativeChatFileChunk {
+			root_public_key, genesis_hash, product_id, attachment_id, chunk_index,
+		} => format!(
+			"core:native-chat-file-chunk:{}:{}:{product_id}:{}:{chunk_index}",
+			hex_key(root_public_key), hex_key(genesis_hash), hex_key(attachment_id),
+		),
 	}
 }
 
@@ -1296,6 +1321,38 @@ impl ProductOperations for MockPlatform {
 			.retain(|open| open.id != id || open.product_id != product.product_id);
 		Ok(())
 	}
+}
+
+#[async_trait::async_trait]
+impl HopProvider for MockPlatform {}
+
+#[async_trait::async_trait]
+impl NativeChatFilesHost for MockPlatform {
+	async fn pick_chat_files(&self, _request: NativeChatFilePickRequest) -> Result<Vec<NativeChatPickedFile>, latest::GenericError> {
+		Err(native_chat_files_unavailable())
+	}
+	async fn read_chat_file(&self, _source_id: String, _offset: u64, _length: u32) -> Result<Vec<u8>, latest::GenericError> {
+		Err(native_chat_files_unavailable())
+	}
+	async fn release_chat_file(&self, _source_id: String) -> Result<(), latest::GenericError> {
+		Err(native_chat_files_unavailable())
+	}
+	async fn begin_chat_file_export(&self, _request: NativeChatFileExportRequest) -> Result<Option<String>, latest::GenericError> {
+		Err(native_chat_files_unavailable())
+	}
+	async fn write_chat_file_export(&self, _export_id: String, _offset: u64, _data: Vec<u8>) -> Result<(), latest::GenericError> {
+		Err(native_chat_files_unavailable())
+	}
+	async fn finish_chat_file_export(&self, _export_id: String) -> Result<(), latest::GenericError> {
+		Err(native_chat_files_unavailable())
+	}
+	async fn cancel_chat_file_export(&self, _export_id: String) -> Result<(), latest::GenericError> {
+		Err(native_chat_files_unavailable())
+	}
+}
+
+fn native_chat_files_unavailable() -> latest::GenericError {
+	latest::GenericError { reason: "native Chat files unavailable in this fixture".into() }
 }
 
 #[async_trait::async_trait]

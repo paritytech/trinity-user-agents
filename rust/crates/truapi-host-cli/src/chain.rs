@@ -23,6 +23,7 @@ use truapi_provider::{
 
 use crate::network::{ChainEndpoint, Stack};
 
+mod hop;
 mod light_stack;
 
 pub use light_stack::{MissingSpec, StackLightClient};
@@ -73,6 +74,7 @@ pub struct CliChainProvider {
 	people_genesis: [u8; 32],
 	routed_endpoints: Vec<ChainEndpoint>,
 	backend: Backend,
+	hop: hop::HopRelays,
 }
 
 enum Backend {
@@ -98,7 +100,13 @@ impl CliChainProvider {
 			)),
 			Some(light) => Backend::LightClient(light),
 		};
-		Self { people_genesis: network.genesis().people, routed_endpoints, backend }
+		let genesis = network.genesis();
+		Self {
+			people_genesis: genesis.people,
+			routed_endpoints,
+			backend,
+			hop: hop::HopRelays::new(genesis.bulletin, network.hop_endpoints()),
+		}
 	}
 
 	/// A subxt RPC client over a new connection to the chain `genesis_hash`
@@ -156,6 +164,24 @@ impl ChainProvider for CliChainProvider {
 			Backend::Rpc(provider) => provider.connect(chain).await,
 			Backend::LightClient(light) => light.connect(chain).await,
 		}
+	}
+}
+
+#[async_trait::async_trait]
+impl truapi::platform::HopProvider for CliChainProvider {
+	async fn allowed_hop_endpoints(
+		&self,
+		bulletin_genesis: [u8; 32],
+	) -> Result<Vec<String>, truapi::latest::GenericError> {
+		Ok(self.hop.endpoints(bulletin_genesis).to_vec())
+	}
+
+	async fn connect_hop(
+		&self,
+		bulletin_genesis: [u8; 32],
+		endpoint: String,
+	) -> Result<Box<dyn JsonRpcConnection>, truapi::latest::GenericError> {
+		self.hop.connect(bulletin_genesis, &endpoint).await
 	}
 }
 

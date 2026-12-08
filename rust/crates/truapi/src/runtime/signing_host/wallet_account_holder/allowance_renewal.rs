@@ -67,6 +67,9 @@ pub enum StatementRenewalError {
 		"signing account is not a member of any personhood ring; cannot renew statement-store allowances"
 	)]
 	MissingPersonhoodMembership,
+	/// Product quota must be authorized from the product's own execution context.
+	#[error("Product statement allowances cannot be renewed in the background")]
+	ProductGrant,
 }
 
 impl From<StatementRenewalError> for GenericError {
@@ -94,6 +97,16 @@ pub enum StatementRenewalTarget {
 		/// Human-readable name used in logs and reports.
 		label: String,
 	},
+}
+
+impl StatementRenewalTarget {
+	fn is_product_grant(&self) -> bool {
+		match self {
+			Self::ProductStatementAllowance { .. } => true,
+			Self::Account { label, .. } => label.starts_with("product-account:"),
+			Self::WalletSso => false,
+		}
+	}
 }
 
 /// Renewal recipes follow the active wallet; fixed accounts belong to their recorded owner.
@@ -281,6 +294,9 @@ impl WalletAccountHolder {
 		session: &AuthoritySession,
 		targets: Vec<StatementRenewalTarget>,
 	) -> Result<(), StatementRenewalError> {
+		if targets.iter().any(StatementRenewalTarget::is_product_grant) {
+			return Err(StatementRenewalError::ProductGrant);
+		}
 		let _guard = self.renewal.ledger_lock().lock().await;
 		self.require_current_session(session)?;
 		let mut entries = read_entries(self.services.platform.as_ref()).await?;
@@ -447,11 +463,11 @@ impl WalletAccountHolder {
 		self.require_current_session(session)?;
 		let entries = read_entries(self.services.platform.as_ref()).await?;
 		self.require_current_session(session)?;
-		let (owned, foreign): (Vec<_>, Vec<_>) =
-			entries.into_iter().partition(|entry| entry.is_owned_by(session.public_key));
+		let (owned, foreign): (Vec<_>, Vec<_>) = entries.into_iter()
+			.partition(|entry| entry.is_owned_by(session.public_key) && !entry.target.is_product_grant());
 		let pruned: Vec<String> = foreign.iter().map(|entry| target_label(&entry.target)).collect();
 		if !foreign.is_empty() {
-			warn!(dropped = ?pruned, "pruning renewal targets promised by a previous identity");
+			warn!(dropped = ?pruned, "pruning foreign or unscoped product renewal targets");
 			write_entries(self.services.platform.as_ref(), &owned).await?;
 		}
 		Ok((owned.into_iter().map(|entry| entry.target).collect(), pruned))

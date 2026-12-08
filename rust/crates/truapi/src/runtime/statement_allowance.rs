@@ -33,7 +33,7 @@ pub use test_fixtures::{
 	people_target as people_test_target,
 };
 mod view;
-mod view_cache;
+pub(super) mod view_cache;
 
 pub use authorizers::{AsPgasExtension, AsResourcesExtension, ExtrinsicTarget, RingProof};
 pub use signer::{FixedPersonhoodSigner, PersonhoodSigner};
@@ -1002,6 +1002,9 @@ pub async fn register_statement_account_pooled(
 
 /// Claim long-term Bulletin storage authorization for `target`, proving
 /// membership in the already-located `ring`, at People-chain `period`.
+///
+/// Recheck the authority session after chain reads and immediately before proof
+/// construction and submission, including every duplicate-counter retry.
 pub async fn claim_long_term_storage(
 	params: LongTermStorageClaim<'_>,
 ) -> Result<LongTermStorageOutcome, StatementAllowanceError> {
@@ -1015,11 +1018,19 @@ pub async fn claim_long_term_storage(
 		period,
 		ring,
 	} = params;
-	let revision =
-		ring::read_ring_revision(rpc, metadata, ring.collection, ring.ring_index, &ring.block_hash)
+	let require_current_session = || signer.require_current_session();
+    require_current_session()?;
+    let revision = ring::read_ring_revision(
+        rpc,
+        metadata,
+        ring.collection,
+        ring.ring_index,
+        &ring.block_hash,
+    )
 			.await?;
 	let mut skipped_duplicate_counters = Vec::new();
 	loop {
+        require_current_session()?;
 		let counter = slot::scan_long_term_storage_counter_excluding(
 			rpc,
 			metadata,

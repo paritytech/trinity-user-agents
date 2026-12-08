@@ -18,6 +18,9 @@ extension ServiceCoordinator {
             return await durabilityStart.value
         }
 
+        guard !Task.isCancelled else { return false }
+        truapiRuntimeProvider.setCoinageAvailable(false)
+        guard coinageService.setActive(true) else { return false }
         let start = Task { await runDurabilityStart() }
         durabilityStart = start
         return await start.value
@@ -42,15 +45,20 @@ extension ServiceCoordinator {
 
         interactiveStart = Task { [self] in
             await ProductNotificationScheduler.shared.start()
+            guard !Task.isCancelled else { return }
             await chainStatusProvider.start()
+            guard !Task.isCancelled else { return }
             await signInHostCoordinator.setup()
+            guard !Task.isCancelled else { return }
             await setupDeviceSyncService()
 
-            guard await startDurability() else { return }
+            guard await startDurability(), !Task.isCancelled else { return }
 
             // Recovering backup 1st
             await coinageTransferMonitor.setup()
+            guard !Task.isCancelled else { return }
             await w3sPaymentTracking.setup()
+            guard !Task.isCancelled else { return }
             await depositService.setup()
         }
     }
@@ -83,6 +91,10 @@ extension ServiceCoordinator {
     @MainActor
     func stopAll() {
         stopInteractive()
+        durabilityStart?.cancel()
+        durabilityStart = nil
+        truapiRuntimeProvider.setCoinageAvailable(false)
+        coinageService.setActive(false)
         durableTransactionEngine.txService.stop()
 
         // The workers and the product behind an opened card belong to this
@@ -95,7 +107,9 @@ extension ServiceCoordinator {
 }
 
 private extension ServiceCoordinator {
+    @MainActor
     func runDurabilityStart() async -> Bool {
+        guard !Task.isCancelled else { return false }
         let chainRegistry = ChainRegistryFacade.sharedRegistry
         let mainAssetId = AppConfig.Assets.mainAsset
 
@@ -103,6 +117,7 @@ private extension ServiceCoordinator {
             let chain = chainRegistry.getChain(for: mainAssetId.chainId),
             let asset = chain.asset(for: mainAssetId.assetId)
         else {
+            coinageService.setActive(false)
             assertionFailure()
             return false
         }
@@ -110,12 +125,16 @@ private extension ServiceCoordinator {
         do {
             try await coinageService.setup(with: asset)
         } catch {
-            logger.error("Coinage service setup failed: \(error)")
+            guard !Task.isCancelled else { return false }
+            coinageService.setActive(false)
+            logger.error("Coinage service setup failed")
             return false
         }
+        guard !Task.isCancelled else { return false }
 
         // After coinage setup, which releases uncommitted handoffs the first pass must not see.
         durableTransactionEngine.txService.start()
+        truapiRuntimeProvider.setCoinageAvailable(true)
         return true
     }
 }

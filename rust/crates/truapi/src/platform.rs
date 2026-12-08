@@ -21,6 +21,7 @@ pub use truapi_provider::{
 };
 
 use truapi::Bytes32;
+use async_trait::async_trait;
 
 /// In-memory mock platform for tests and host simulators (enable the `mock` feature).
 #[cfg(feature = "mock")]
@@ -43,6 +44,7 @@ use truapi::{
 	latest::{
 		AllocatableResource, ChatAction, ChatActions, ChatCustomMessage, ChatFile, ChatMedia,
 		ChatMessageContent, ChatReaction, ChatRichText, ChatRoomRegistrationStatus, CodeFormat,
+		DerivationIndex, HostNativeChatAttachmentMetadata,
 		FundingDirection, FundingQuote, FundingQuoteRefusal, GenericError, HostChatCreateRoomError,
 		HostChatCreateRoomRequest, HostChatListSubscribeItem, HostChatPostMessageError,
 		HostChatPostMessageRequest, HostChatPostMessageResponse, HostChatRegisterBotError,
@@ -108,6 +110,9 @@ pub struct SigningHostConfig {
 	pub stack: Stack,
 	/// Whether the host draws materials. Off by default: `new` leaves it off.
 	pub materials_enabled: bool,
+	/// Legacy Coinage instance override when the stack declares none.
+	/// Signed stack metadata takes precedence.
+	pub coinage_instance_id: Option<u32>,
 }
 
 /// Product identity attached to one product-facing TrUAPI connection.
@@ -207,6 +212,7 @@ impl SigningHostConfig {
 			host: HostIdentity::new(host_info, platform_info)?,
 			stack,
 			materials_enabled: false,
+			coinage_instance_id: None,
 		})
 	}
 }
@@ -938,6 +944,15 @@ pub enum PermissionAuthorizationRequest {
 		/// Kind of signature the user approved.
 		kind: CrossProductSignatureKind,
 	},
+	/// Wallet-held Chat identity authority, separate from product trust.
+	#[codec(index = 9)]
+	ChatAuthority,
+	/// Consent to ensure existing Statement Store quota, not to increase it.
+	#[codec(index = 5)]
+	StatementStoreAllowance {
+		/// `None` selects the legacy slot, `Some` a product account.
+		derivation_index: Option<DerivationIndex>,
+	},
 }
 
 /// A kind of signature a product makes with another product's account.
@@ -1130,6 +1145,380 @@ pub trait ExtrinsicVersionHost: Send + Sync {
 	}
 }
 
+/// Wallet and asset binding checked by the native service before every operation.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Record))]
+pub struct NativeCoinageScope {
+    /// Authenticated root key of the wallet owning the main purse.
+    pub root_public_key: [u8; 32],
+    /// Genesis hash of the configured Coinage chain.
+    pub genesis_hash: [u8; 32],
+    /// Configured asset instance; None denotes a legacy single-asset runtime.
+    pub coinage_instance_id: Option<u32>,
+}
+
+/// Immutable, Host-authenticated outgoing intent. No field is a product display hint.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Record))]
+pub struct NativeCoinagePaymentIntent {
+    /// Stable wallet-, network- and product-scoped operation identity.
+    pub operation_id: [u8; 32],
+    /// Authenticated calling product, not a guest-provided display name.
+    pub product_id: String,
+    /// Original caller request identifier, bound immutably to this intent.
+    pub request_id: String,
+    /// Recipient identity authenticated by the Host's Chat authority.
+    pub peer_identity: [u8; 32],
+    /// Independently resolved recipient name, when available.
+    pub recipient_username: Option<String>,
+    /// Positive recipient amount in cents of the configured Coinage asset.
+    pub amount_cents: u64,
+}
+
+/// Host-private bearer material. Never return this through the product API or log it.
+/// Raw amounts are canonical unsigned decimal u128 strings, avoiding FFI truncation.
+#[derive(Clone, PartialEq, Eq, Encode, Decode, zeroize::Zeroize)]
+#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Record))]
+pub struct NativeCoinageMemo {
+    /// Validated 64-byte native sr25519 secret keys, confined to the trusted Host.
+    pub secret_keys: Vec<Vec<u8>>,
+    /// Exact total in canonical decimal raw chain units.
+    pub total_value_raw: String,
+}
+
+/// Durable native-wallet operations, not an alternative inventory ledger.
+#[derive(Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Enum))]
+pub enum NativeCoinageOperation {
+    /// Read trusted denomination metadata without selecting or allocating inventory.
+    Denomination,
+    /// Native trusted UI must review the exact intent and maximum debit before spending.
+    /// Replays must reuse persisted preparation, never allocate a second payment.
+    /// Before returning a memo, native custody must survive restart atomically with
+    /// transaction registration. Startup must never release these coins as provisional.
+    PreparePayment {
+        /// Exact request to review or replay from durable native custody.
+        intent: NativeCoinagePaymentIntent,
+    },
+    /// Called only after the authenticated Host durably accepts encrypted delivery.
+    /// Records transport acceptance; it is not the first durable native custody mark.
+    CommitHandoff {
+        /// Product whose ciphertext custody has been committed.
+        product_id: String,
+        /// Existing native payment being accepted, never a new allocation.
+        operation_id: [u8; 32],
+    },
+    /// Immutable public cards; do not initialize or claim an unrelated wallet.
+    Views {
+        /// Return public payments only for this authenticated product.
+        product_id: String,
+    },
+    /// Accepted ids come from the Host's durable ciphertext custody ledger.
+    PendingHandoffs {
+        /// Product whose native payments are being reconciled.
+        product_id: String,
+        /// Irreversible Host ciphertext custody evidence for acceptance repair.
+        accepted_operations: Vec<[u8; 32]>,
+    },
+    /// Read an existing recoverable handoff without approval, selection or spending.
+    ReadHandoff {
+        /// Product that originally obtained approval for this payment.
+        product_id: String,
+        /// Existing payment whose private memo is needed for encrypted replay.
+        operation_id: [u8; 32],
+    },
+    /// Peer acknowledgment is not monetary settlement.
+    NoteDelivery {
+        /// Product whose authenticated peer acknowledged the payment.
+        product_id: String,
+        /// Accepted outgoing payment; acknowledgment does not prove settlement.
+        operation_id: [u8; 32],
+    },
+    /// Resume already-owned work only; never authorize a fresh debit.
+    Reconcile,
+    /// Persist source custody before returning. Only finalized credit is successful.
+    /// Reordered sources reuse the same id; changed minimum or overlapping custody conflicts.
+    TopUp {
+        /// Authenticated product importing these source coins.
+        product_id: String,
+        /// Stable identity of the canonical source set in this wallet/product.
+        operation_id: [u8; 32],
+        /// Original immutable minimum in canonical decimal raw chain units.
+        /// Zero requests claim-all; it does not waive source completion or finality.
+        minimum_amount_raw: String,
+        /// Validated native bearer keys to place in durable incoming custody.
+        secret_keys: Vec<Vec<u8>>,
+    },
+}
+
+impl zeroize::Zeroize for NativeCoinageOperation {
+    fn zeroize(&mut self) {
+        if let Self::TopUp { secret_keys, .. } = self {
+            zeroize::Zeroize::zeroize(secret_keys);
+        }
+    }
+}
+
+/// One native operation with the immutable wallet/network scope to authenticate.
+#[derive(Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Record))]
+pub struct NativeCoinageRequest {
+    /// Expected owner and asset, verified against the active native wallet.
+    pub scope: NativeCoinageScope,
+    /// Host-private command; incoming sources must never be logged.
+    pub operation: NativeCoinageOperation,
+}
+
+impl zeroize::Zeroize for NativeCoinageRequest {
+    fn zeroize(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.operation);
+    }
+}
+
+/// Sanitized failures. Never forward secret-bearing native exception descriptions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Enum))]
+pub enum NativeCoinageFailure {
+    /// The selected native owner, its durable store or its session is unavailable.
+    Unavailable,
+    /// The operation violates amount, identifier or protocol bounds.
+    InvalidRequest,
+    /// Incoming bearer material is invalid for native Coinage.
+    InvalidSource,
+    /// An identifier, source set or custody record has conflicting immutable fields.
+    OperationConflict,
+    /// The payment is absent or belongs to another product.
+    OperationNotFound,
+    /// Native inventory cannot fund the exact approved debit.
+    InsufficientBalance,
+    /// Trusted outgoing or privacy review was declined.
+    UserRejected,
+}
+
+/// Incoming settlement result; acceptance and best-head observations are not finality.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Enum))]
+pub enum NativeCoinageTopUpOutcome {
+    /// The original requested minimum has been credited at finality.
+    /// For a zero minimum, the source claim is terminal with positive finalized credit.
+    Cleared,
+    /// Terminal shortfall, expressed in raw chain units, not cents.
+    Partial {
+        /// Positive finalized raw-unit credit, strictly less than the original minimum.
+        credited_amount_raw: String,
+    },
+    /// Durable custody exists, but final credit has not been established.
+    Pending,
+    /// Terminal: none of the requested funds could be claimed.
+    NotClaimed,
+}
+
+/// Typed native results. Only the trusted Host may consume a Prepared memo.
+#[derive(Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Enum))]
+pub enum NativeCoinageResponse {
+    /// Trusted denomination metadata for the selected wallet/asset.
+    Denomination {
+        /// Positive raw chain units per Coinage cent, as canonical decimal u128.
+        cents_unit_raw: String,
+    },
+    /// Existing durable native preparation, or a terminal public payment.
+    Prepared {
+        /// Product-safe payment identity and current state.
+        payment: truapi::latest::HostNativeChatPayment,
+        /// Recoverable bearer material, absent when no handoff remains necessary.
+        memo: Option<NativeCoinageMemo>,
+    },
+    /// Product-scoped public payment cards, never a spendable balance.
+    Payments {
+        /// Durable payments belonging to the requested product.
+        payments: Vec<truapi::latest::HostNativeChatPayment>,
+    },
+    /// Result of an incoming custody operation.
+    TopUp {
+        /// Finalized settlement or explicit retained uncertainty.
+        outcome: NativeCoinageTopUpOutcome,
+    },
+    /// The requested metadata transition or recovery pass completed.
+    Done,
+    /// Sanitized domain rejection; cannot authorize another backend.
+    Failed {
+        /// Non-secret failure classification.
+        reason: NativeCoinageFailure,
+    },
+}
+
+impl zeroize::Zeroize for NativeCoinageResponse {
+    fn zeroize(&mut self) {
+        if let Self::Prepared {
+            memo: Some(memo), ..
+        } = self
+        {
+            zeroize::Zeroize::zeroize(memo);
+        }
+    }
+}
+
+/// Optional native wallet service boundary, never exposed to products.
+///
+/// Injecting this service at runtime construction assigns native custody for
+/// the runtime's lifetime. Absence selects the built-in Rust wallet; native
+/// unavailability or failure never permits Rust fallback.
+#[async_trait]
+pub trait CoinageWalletHost: Send + Sync {
+    /// Invoke the selected native owner. An error never permits Rust fallback.
+    async fn native_coinage(
+        &self,
+        request: NativeCoinageRequest,
+    ) -> Result<NativeCoinageResponse, GenericError>;
+}
+
+/// Trusted native Chat selection context; never passed to a product.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Record))]
+pub struct NativeChatFilePickRequest {
+    /// Authenticated product requesting selection.
+    pub product_id: String,
+    /// Host-authenticated recipient identity.
+    pub peer_identity: [u8; 32],
+    /// Host-resolved recipient name, if available.
+    pub peer_username: Option<String>,
+    /// Maximum number of files the Host can accept.
+    pub max_files: u32,
+}
+
+/// Immutable Host-owned source and metadata derived from its actual bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Record))]
+pub struct NativeChatPickedFile {
+    /// Opaque private handle surviving restart until explicitly released.
+    pub source_id: String,
+    /// Actual source size and native media metadata.
+    pub metadata: HostNativeChatAttachmentMetadata,
+}
+
+/// Trusted context for exporting a verified native Chat attachment.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Record))]
+pub struct NativeChatFileExportRequest {
+    /// Authenticated product requesting presentation.
+    pub product_id: String,
+    /// Host-authenticated peer identity.
+    pub peer_identity: [u8; 32],
+    /// Host-resolved peer name, if available.
+    pub peer_username: Option<String>,
+    /// Verified attachment metadata, including the exact export size.
+    pub metadata: HostNativeChatAttachmentMetadata,
+}
+
+/// Host-private native Chat selection, immutable custody and safe export.
+///
+/// Handles, file bytes and destinations must never be exposed to products.
+/// Optional embedders without a backend must fail explicitly as unavailable.
+#[async_trait]
+pub trait NativeChatFilesHost: Send + Sync {
+    /// Present trusted selection and durably snapshot the selected files.
+    /// An empty result denotes user cancellation, not an unavailable backend.
+    async fn pick_chat_files(
+        &self,
+        request: NativeChatFilePickRequest,
+    ) -> Result<Vec<NativeChatPickedFile>, GenericError>;
+
+    /// Read exactly `length` bytes from an immutable source. Reject lengths
+    /// above 2,000,000 and checked ranges extending beyond its actual u32 size.
+    async fn read_chat_file(
+        &self,
+        source_id: String,
+        offset: u64,
+        length: u32,
+    ) -> Result<Vec<u8>, GenericError>;
+
+    /// Release durable source custody. Repeated release is harmless.
+    async fn release_chat_file(&self, source_id: String) -> Result<(), GenericError>;
+
+    /// Present trusted export consent and create a private partial output.
+    /// `None` denotes user cancellation. Never overwrite without consent.
+    async fn begin_chat_file_export(
+        &self,
+        request: NativeChatFileExportRequest,
+    ) -> Result<Option<String>, GenericError>;
+
+    /// Append a bounded chunk at the exact current offset; never allow holes,
+    /// rewrites, or bytes beyond the declared export size.
+    async fn write_chat_file_export(
+        &self,
+        export_id: String,
+        offset: u64,
+        data: Vec<u8>,
+    ) -> Result<(), GenericError>;
+
+    /// Publish only an exact-size completed output through safe native UI.
+    /// Never automatically execute HTML, SVG, scripts, or other active files.
+    async fn finish_chat_file_export(&self, export_id: String) -> Result<(), GenericError>;
+
+    /// Idempotently discard a partial output, never a completed user export.
+    async fn cancel_chat_file_export(&self, export_id: String) -> Result<(), GenericError>;
+}
+
+/// Host-private HOP transport for the configured Bulletin chain.
+///
+/// Endpoints are trusted host configuration, never product-supplied dialing
+/// instructions. Implementations must re-read their allowlist and enforce exact
+/// URL membership before opening a connection. An unconfigured host is
+/// explicitly unavailable; it must not fall back to a chain RPC endpoint.
+#[async_trait]
+pub trait HopProvider: Send + Sync {
+    /// Current exact WSS endpoints from the host's trusted Bulletin registry.
+    async fn allowed_hop_endpoints(
+        &self,
+        bulletin_genesis_hash: [u8; 32],
+    ) -> Result<Vec<String>, GenericError> {
+        let _ = bulletin_genesis_hash;
+        Ok(Vec::new())
+    }
+
+    /// Open one private HOP connection, sharing the JSON-RPC lifecycle only.
+    /// The caller closes the returned lease when the private operation ends.
+    async fn connect_hop(
+        &self,
+        bulletin_genesis_hash: [u8; 32],
+        endpoint: String,
+    ) -> Result<Box<dyn JsonRpcConnection>, GenericError> {
+        let _ = (bulletin_genesis_hash, endpoint);
+        Err(GenericError {
+            reason: "HOP provider unavailable".to_string(),
+        })
+    }
+}
+
+/// Check an endpoint without normalizing it into a different allowlist entry.
+pub fn ensure_allowed_hop_endpoint(endpoint: &str, allowed: &[String]) -> Result<(), GenericError> {
+    let valid = endpoint.starts_with("wss://")
+        && !endpoint
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control())
+        && !endpoint.contains(['#', '\\'])
+        && !endpoint[6..]
+            .split(['/', '?'])
+            .next()
+            .unwrap_or_default()
+            .contains('@')
+        && url::Url::parse(endpoint).is_ok_and(|url| {
+            url.scheme() == "wss"
+                && url.host_str().is_some()
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.fragment().is_none()
+        })
+        && allowed.iter().any(|entry| entry == endpoint);
+    if !valid {
+        return Err(GenericError {
+            reason: "HOP endpoint is not in the trusted Bulletin WSS allowlist".to_string(),
+        });
+    }
+    Ok(())
+}
+
 /// Core-owned host-private storage slots. Products never address these slots;
 /// the host chooses the backing store for each slot.
 ///
@@ -1220,6 +1609,14 @@ pub enum CoreStorageKey {
 		/// Bare product label whose manifest was cached.
 		product_label: String,
 	},
+	/// Wallet-owned encrypted main-purse inventory and recovery journal.
+	#[codec(index = 13)]
+	MainPurseCoinage {
+		/// Root public key of the owning wallet.
+		root_public_key: [u8; 32],
+		/// Chain whose inventory is recorded.
+		genesis_hash: [u8; 32],
+	},
 	/// A product's Worker executable manifest as last read from dotNS, and when,
 	/// cached for the same lifetime as [`Self::ProductManifest`].
 	#[codec(index = 14)]
@@ -1246,6 +1643,38 @@ pub enum CoreStorageKey {
 		/// The stack's `stack_id`, the key in its link.
 		stack_id: String,
 	},
+	/// Encrypted Chat state scoped to a wallet, network and authenticated product.
+	#[codec(index = 23)]
+	NativeChatDevice {
+		/// Root public key of the owning wallet.
+		root_public_key: [u8; 32],
+		/// Host-selected Chat network.
+		genesis_hash: [u8; 32],
+		/// Authenticated product using the device.
+		product_id: ProductId,
+	},
+	/// One encrypted, bounded Chat attachment cache chunk.
+	#[codec(index = 24)]
+	NativeChatFileChunk {
+		/// Root public key of the owning wallet.
+		root_public_key: [u8; 32],
+		/// Host-selected Chat network.
+		genesis_hash: [u8; 32],
+		/// Authenticated product using the device.
+		product_id: ProductId,
+		/// Public opaque attachment identifier, not a source handle.
+		attachment_id: [u8; 32],
+		/// Exact index within the authenticated file.
+		chunk_index: u32,
+	},
+	/// Wallet-owned index of initialized products, not a permission grant.
+	#[codec(index = 25)]
+	NativeChatProducts {
+		/// Root public key of the owning wallet.
+		root_public_key: [u8; 32],
+		/// Host-selected Chat network.
+		genesis_hash: [u8; 32],
+	},
 }
 
 /// Permission storage payload, whose targets can be bare manifest labels.
@@ -1269,6 +1698,15 @@ pub enum StoredPermissionRequest {
 		/// Kind of signature approved.
 		kind: CrossProductSignatureKind,
 	},
+	/// Consent for wallet-held Chat identity authority.
+	#[codec(index = 9)]
+	ChatAuthority,
+	/// Consent to ensure one Statement Store account's quota.
+	#[codec(index = 5)]
+	StatementStoreAllowance {
+		/// `None` selects the legacy slot, `Some` a product account.
+		derivation_index: Option<DerivationIndex>,
+	},
 }
 
 impl From<PermissionAuthorizationRequest> for StoredPermissionRequest {
@@ -1282,6 +1720,10 @@ impl From<PermissionAuthorizationRequest> for StoredPermissionRequest {
 			},
 			PermissionAuthorizationRequest::CrossProductSignature { target_product_id, kind } => {
 				Self::CrossProductSignature { target: target_product_id.into(), kind }
+			},
+			PermissionAuthorizationRequest::ChatAuthority => Self::ChatAuthority,
+			PermissionAuthorizationRequest::StatementStoreAllowance { derivation_index } => {
+				Self::StatementStoreAllowance { derivation_index }
 			},
 		}
 	}
@@ -1365,6 +1807,12 @@ pub fn describe_core_storage_key(
 			("AppManifest", Some(CoreStorageKeyOwner::ProductLabel(product_label)))
 		},
 		CoreStorageKey::StackRecord { .. } => ("StackRecord", None),
+		CoreStorageKey::MainPurseCoinage { .. } => ("MainPurseCoinage", None),
+		CoreStorageKey::NativeChatDevice { .. } => ("NativeChatDevice", None),
+		CoreStorageKey::NativeChatProducts { .. } => ("NativeChatProducts", None),
+		CoreStorageKey::NativeChatFileChunk { product_id, .. } => {
+			("NativeChatFileChunk", Some(CoreStorageKeyOwner::Product(product_id)))
+		},
 	};
 	Ok(CoreStorageKeyDescription { kind, owner })
 }
@@ -1476,6 +1924,22 @@ impl CoreStorageKey {
 				kind,
 			},
 		}
+	}
+
+    /// Persisted authorization key for wallet-held Chat identity authority.
+	pub fn chat_authority_authorization(product_id: &ProductId) -> Self {
+		Self::permission_authorization(product_id, PermissionAuthorizationRequest::ChatAuthority)
+	}
+
+    /// Persisted authorization for one statement allowance account selector.
+	pub fn statement_store_allowance_authorization(
+		product_id: &ProductId,
+		derivation_index: Option<DerivationIndex>,
+	) -> Self {
+		Self::permission_authorization(
+			product_id,
+			PermissionAuthorizationRequest::StatementStoreAllowance { derivation_index },
+		)
 	}
 }
 
@@ -1866,6 +2330,39 @@ pub struct IdentityDisclosureReview {
 	pub product_id: ProductId,
 }
 
+/// Review shown before a product binds or uses wallet-held Chat identity authority.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Record))]
+pub struct ChatAuthorityReview {
+    /// Product requesting the Chat identity operation.
+	pub product_id: ProductId,
+}
+
+/// Exact Host-resolved payment reviewed before debiting the user's main purse.
+///
+/// This review never grants a reusable spending permission. Chat authority and
+/// automatic product signing do not authorize it.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Record))]
+pub struct MainPurseChatPaymentReview {
+    /// Authenticated product requesting this payment.
+    pub calling_product_id: String,
+    /// Recipient identity authenticated by the Host's native Chat session.
+    pub recipient_identity: [u8; 32],
+    /// Host-resolved username for that identity, never a product display label.
+    pub recipient_username: Option<String>,
+    /// Exact recipient amount in cents of the selected Coinage asset.
+    pub amount_cents: u64,
+    /// Maximum main-purse debit, including any approved fee, in the same cents.
+    pub max_debit_cents: u64,
+    /// Genesis hash of the Host-selected Coinage chain.
+    pub genesis_hash: [u8; 32],
+    /// Trusted Coinage asset instance; None denotes a legacy single-asset runtime.
+    pub coinage_instance_id: Option<u32>,
+    /// Immutable, wallet-scoped payment operation being authorized.
+    pub operation_id: [u8; 32],
+}
+
 /// Review shown before a product resolves its own account subtree over SSO,
 /// when the value is not cached and the core must ask the Account Holder.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
@@ -1955,6 +2452,12 @@ pub enum UserConfirmationReview {
 	/// Move items out of an NFT purse the product does not own.
 	#[codec(index = 12)]
 	NftPurseDrain(NftPurseDrainReview),
+	/// Allow a product to bind and use wallet-held Chat identity authority.
+	#[codec(index = 13)]
+	ChatAuthority(ChatAuthorityReview),
+	/// Confirm this exact main-purse payment; never eligible for auto-approval.
+	#[codec(index = 14)]
+	MainPurseChatPayment(MainPurseChatPaymentReview),
 }
 
 /// Local user confirmation UI for sensitive core-owned operations.
@@ -2004,6 +2507,21 @@ pub trait LocaleHost: Send + Sync {
 	) -> Result<crate::latest::HostLocaleLocalizeTimestampsResponse, GenericError> {
 		Err(GenericError { reason: "Local time conversion is unavailable".into() })
 	}
+}
+
+/// Optional host-authenticated username candidate source. The host owns backend
+/// configuration and credentials. Candidates are never ownership assertions:
+/// the core checks finalized dotNS ownership and the canonical People Chat key.
+#[async_trait]
+pub trait IdentityBackendHost: Send + Sync {
+    /// Return exact-name candidates on the specified People network. Reject
+    /// unavailable configuration/authentication and incomplete search results.
+    /// Neither a guest URL nor a backend display label crosses this boundary.
+    async fn identity_username_candidates(
+        &self,
+        username: String,
+        people_chain_genesis_hash: [u8; 32],
+    ) -> Result<Vec<[u8; 32]>, GenericError>;
 }
 
 /// Host preimage backend. The core builds, signs, and submits the Bulletin
@@ -2693,8 +3211,8 @@ pub trait ScannerPlatform: Send + Sync {
 }
 
 /// Combined platform interface. A host must provide every capability trait
-/// listed here. Members marked optional may be omitted; the core answers their
-/// product calls with `Unsupported`. See [`OptionalPlatform`].
+/// listed here. Optional capabilities are declared separately in
+/// [`OptionalPlatform`].
 pub trait Platform:
 	Navigation
 	+ Notifications
@@ -2704,6 +3222,8 @@ pub trait Platform:
 	+ ProductStorage
 	+ CoreStorage
 	+ ChainProvider
+        + HopProvider
+        + NativeChatFilesHost
 	+ AuthPresenter
 	+ UserConfirmation
 	+ ThemeHost
@@ -2722,6 +3242,8 @@ impl<T> Platform for T where
 		+ ProductStorage
 		+ CoreStorage
 		+ ChainProvider
+    + HopProvider
+    + NativeChatFilesHost
 		+ AuthPresenter
 		+ UserConfirmation
 		+ ThemeHost
@@ -2732,14 +3254,17 @@ impl<T> Platform for T where
 }
 
 /// Capability traits a host may serve but is not required to. A host that
-/// omits one is not broken: the core answers the corresponding product calls
-/// with `Unsupported`. Codegen reads this list to emit each capability as an
-/// optional group on the host-callback surface.
+/// omits one is not broken: the core normally answers the corresponding product
+/// calls with `Unsupported`. [`CoinageWalletHost`] is the exception: absence
+/// selects the built-in Rust wallet. Codegen reads this list to emit each
+/// capability as an optional group on the host-callback surface.
 pub trait OptionalPlatform:
 	ChatPlatform
 	+ ContactsPlatform
 	+ PermissionStatusHost
 	+ PocketPlatform
+        + IdentityBackendHost
+        + CoinageWalletHost
 	+ GamePlatform
 	+ ScannerPlatform
 {
@@ -2750,6 +3275,8 @@ impl<T> OptionalPlatform for T where
 		+ ContactsPlatform
 		+ PermissionStatusHost
 		+ PocketPlatform
+    + IdentityBackendHost
+    + CoinageWalletHost
 		+ GamePlatform
 		+ ScannerPlatform
 {

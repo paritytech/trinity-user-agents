@@ -1,6 +1,6 @@
 //! Wallet resource approval and allowance issuance.
 
-use tracing::{debug, warn};
+use tracing::debug;
 use truapi::latest as api;
 
 use super::WalletAccountHolder;
@@ -93,6 +93,23 @@ impl WalletAccountHolder {
 		})
 	}
 
+	pub(super) async fn allocate_product_statement_allowance(
+		&self,
+		session: &AuthoritySession,
+		product_id: &ProductId,
+		index: api::DerivationIndex,
+		policy: OnExistingAllowancePolicy,
+	) -> Result<(), AllowanceAllocationError> {
+		let target = self.with_keys::<_, AllowanceAllocationError>(session, |keys| {
+			Ok(keys.product_keypair(&api::ProductAccountId {
+				dot_ns_identifier: product_id.clone(),
+				derivation_index: index,
+			})?.public.to_bytes())
+		})?;
+		self.ensure_statement_slot(session, product_id, target, policy).await?;
+		Ok(())
+	}
+
 	/// Find or register the statement slot `target` holds for this period.
 	async fn ensure_statement_slot(
 		&self,
@@ -101,7 +118,6 @@ impl WalletAccountHolder {
 		target: [u8; 32],
 		policy: OnExistingAllowancePolicy,
 	) -> Result<u32, AllowanceAllocationError> {
-		use super::allowance_renewal::StatementRenewalTarget;
 		use crate::runtime::statement_allowance::{
 			self, CollectionScanParams, PooledRegistrationParams, allocated_in,
 			collection::PersonhoodCollection, find_including_rings,
@@ -210,17 +226,6 @@ impl WalletAccountHolder {
 			},
 		}
 		self.require_current_session(session)?;
-		if let Err(reason) = self
-			.track_statement_renewal_targets_for(
-				session,
-				vec![StatementRenewalTarget::ProductStatementAllowance {
-					product_id: product_id.clone(),
-				}],
-			)
-			.await
-		{
-			warn!(%product_id, %reason, "failed to record statement-store renewal target");
-		}
 		Ok(period)
 	}
 

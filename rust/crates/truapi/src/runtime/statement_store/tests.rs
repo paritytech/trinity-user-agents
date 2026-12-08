@@ -315,6 +315,7 @@ fn statement_store_create_proof_authorized_signs_with_allowance_key() {
 	let payload = statement_payload(statement.clone());
 	let (allowance_secret, expected_signer) = allowance_key(11);
 	let platform = Arc::new(StubPlatform {
+        resource_allocation_confirmed: true,
         sso_response_script: Some(sso_success_response_script(
             &session,
             crate::host_internal::sso_messages::RemoteMessage {
@@ -353,6 +354,11 @@ fn statement_store_create_proof_authorized_signs_with_allowance_key() {
 	};
 	assert_eq!(signer, expected_signer);
 	assert_sr25519_signature(signer, signature, &payload);
+	let reviews = platform.resource_allocation_reviews.lock().unwrap();
+	assert_eq!(reviews.len(), 1);
+	assert_eq!(reviews[0].calling_product_id.as_str(), "myapp.dot");
+	assert_eq!(reviews[0].resources, [latest::AllocatableResource::StatementStoreAllowance]);
+	drop(reviews);
 
 	let message = submitted_remote_message(&platform, &session);
 	let crate::host_internal::sso_messages::RemoteMessageData::V1(

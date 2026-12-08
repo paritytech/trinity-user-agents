@@ -35,11 +35,12 @@ export type { Subscription, TrUApiTransport };
 // Every method's request/response (or start/stop/interrupt/receive) frames
 // share one (trait, method) address: which leg of the exchange a frame
 // carries is the wire's own `messageType` byte, not part of the address. A
-// late or duplicate *answer*-leg frame (Response/Stop/Interrupt/Receive) for
-// a known method can legitimately arrive with no matching pending call or
-// subscription (e.g. after a request already timed out, or after
-// `unsubscribe`), so those are ignored rather than reported as a protocol
-// violation. A *request*-leg frame (Request/Start) with nothing to route to
+// late or duplicate *answer*-leg frame for a known method can legitimately
+// arrive with no matching pending call or subscription: a Stop/Interrupt/
+// Receive after `unsubscribe`, or a Response to a request that already timed
+// out. Those are ignored rather than reported as a protocol violation; a
+// Response to a request this side never sent is still reported. A
+// *request*-leg frame (Request/Start) with nothing to route to
 // is never expected — it means this build genuinely doesn't implement the
 // pair (no client was ever created, or the specific host-initiated method
 // has no registration) — so it still earns the same reply as an unknown
@@ -274,6 +275,10 @@ export function createTransport(
     detachAbort: () => void;
   };
   const pending = new Map<string, PendingRequest>();
+  // Sent requests abandoned at their deadline or by a connection reset,
+  // oldest first. Their answers may still be in flight.
+  const abandoned = new Set<string>();
+  const MAX_ABANDONED = 256;
   const subscriptions = new Map<
     string,
     {
@@ -322,6 +327,13 @@ export function createTransport(
     return entry;
   }
 
+  function rememberAbandoned(requestId: string): void {
+    abandoned.add(requestId);
+    if (abandoned.size > MAX_ABANDONED) {
+      abandoned.delete(abandoned.values().next().value!);
+    }
+  }
+
   /**
    * Withdraw an in-flight call. The frame rides the method's own address and
    * carries no payload; the host answers the request, never the cancel, so
@@ -352,7 +364,10 @@ export function createTransport(
     const closing = closedError !== null;
     const requests = [...pending]
       .filter(([, request]) => request.sent || closing)
-      .map(([requestId]) => takePending(requestId)!);
+      .map(([requestId, request]) => {
+        if (request.sent && !closing) rememberAbandoned(requestId);
+        return takePending(requestId)!;
+      });
     const streams = [...subscriptions]
       .filter(([, stream]) => stream.sent || closing)
       .map(([requestId, stream]) => {
@@ -629,14 +644,26 @@ export function createTransport(
     }
 
     if (KNOWN_WIRE_IDS.has(`${payload.traitId}:${payload.methodId}`)) {
+      if (payload.messageType === MESSAGE_TYPE_RESPONSE) {
+        // An answer abandoned after a timeout or connection reset is normal,
+        // as is one for another transport or a pending request whose mismatch
+        // is reported above. A response to an unsent request is not.
+        const ours = requestId.startsWith(requestIdPrefix);
+        if (ours && !pending.has(requestId) && !abandoned.delete(requestId)) {
+          reportProtocolViolation(
+            `ignoring response for request ${requestId} on (${payload.traitId}, ${payload.methodId}): no such request was sent`,
+          );
+        }
+        return;
+      }
       if (
         payload.messageType === MESSAGE_TYPE_STOP ||
         payload.messageType === MESSAGE_TYPE_INTERRUPT ||
         payload.messageType === MESSAGE_TYPE_RECEIVE
       ) {
-        // A known method's answer-leg frame (Response/Stop/Interrupt/
-        // Receive) with nothing to route to: a normal late/stale frame, not
-        // a protocol violation.
+        // A known method's subscription-leg frame (Stop/Interrupt/Receive)
+        // with nothing to route to: a normal late/stale frame, not a
+        // protocol violation.
         return;
       }
       if (payload.messageType !== MESSAGE_TYPE_REQUEST) {
@@ -938,7 +965,10 @@ export function createTransport(
           // The host is told even though this side has stopped waiting: a
           // deadline that only rejects locally is exactly the leak the
           // `Cancel` leg exists to close.
-          if (entry.sent) sendCancel(requestId, ids);
+          if (entry.sent) {
+            rememberAbandoned(requestId);
+            sendCancel(requestId, ids);
+          }
           reject(
             isHandshake
               ? new Error(

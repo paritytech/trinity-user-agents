@@ -60,7 +60,7 @@ public final class ChainSocket: ChainSocketProtocol, @unchecked Sendable {
     private let queue: DispatchQueue
     private let configuration: Configuration
     private let scheduler: ChainSocketScheduling
-    private let logger: SDKLoggerProtocol
+    private let logger: SDKLoggerProtocol?
     private let state = OSAllocatedUnfairLock(uncheckedState: State())
 
     public init(
@@ -68,7 +68,7 @@ public final class ChainSocket: ChainSocketProtocol, @unchecked Sendable {
         transportFactory: WebSocketConnectionFactoryProtocol,
         configuration: Configuration = .default,
         scheduler: ChainSocketScheduling = DispatchChainSocketScheduler(),
-        logger: SDKLoggerProtocol
+        logger: SDKLoggerProtocol?
     ) {
         self.url = url
         self.configuration = configuration
@@ -132,7 +132,7 @@ public final class ChainSocket: ChainSocketProtocol, @unchecked Sendable {
         }
 
         if !accepted {
-            logger.debug("chain socket \(host): frame dropped, socket is not open")
+            logger?.debug("chain socket \(host): frame dropped, socket is not open")
         }
     }
 
@@ -165,7 +165,7 @@ public final class ChainSocket: ChainSocketProtocol, @unchecked Sendable {
         guard didClose else { return }
 
         connection.forceDisconnect()
-        logger.debug("chain socket \(host): closed, reason \(reason)")
+        logger?.debug("chain socket \(host): closed, reason \(reason)")
         delegate?.chainSocket(self, didCloseWith: reason)
     }
 
@@ -180,7 +180,7 @@ public final class ChainSocket: ChainSocketProtocol, @unchecked Sendable {
         case .pong:
             markAlive()
         case let .disconnected(reason, code):
-            logger.debug("chain socket \(host): peer closed (\(code)) \(reason)")
+            logger?.debug("chain socket \(host): peer closed (\(code)) \(reason)")
             shutDown(reason: .peerClosed)
         case let .error(error):
             shutDown(reason: .transport(error))
@@ -235,7 +235,7 @@ private extension ChainSocket {
 
     func deliver(binary data: Data) {
         guard let text = String(data: data, encoding: .utf8) else {
-            logger.warning("chain socket \(host): non-UTF-8 binary frame dropped")
+            logger?.warning("chain socket \(host): non-UTF-8 binary frame dropped")
             return
         }
 
@@ -264,7 +264,7 @@ private extension ChainSocket {
 
         guard shouldWait else { return }
 
-        logger.debug("chain socket \(host): network path lost")
+        logger?.debug("chain socket \(host): network path lost")
         scheduler.schedule(after: configuration.viabilityTimeout, on: queue, execute: deadline)
     }
 

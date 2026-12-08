@@ -1303,3 +1303,54 @@ fn render_app(app: &mut App, width: u16, height: u16) -> Result<(String, Positio
 fn line_text(line: Line<'_>) -> String {
 	line.spans.iter().map(|span| span.content.as_ref()).collect()
 }
+
+#[test]
+fn chat_file_paths_are_private_and_restore_the_command_draft() {
+	let mut app = test_app();
+	app.editor.set_text("/script draft.ts");
+	let (response, answer) = oneshot::channel();
+	app.handle_event(UiEvent::ChatFiles {
+		detail: "Send files to a Chat peer".to_string(),
+		max_files: 1,
+		export: false,
+		response,
+	});
+	app.handle_idle_event(Event::Paste("/private/selected file".to_string()));
+	app.handle_idle_event(Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)));
+	app.handle_idle_event(Event::Paste("/private/too many".to_string()));
+	app.handle_idle_event(Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)));
+	app.handle_idle_event(Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)));
+	assert_eq!(
+		answer.blocking_recv().unwrap(),
+		Some(vec![PathBuf::from("/private/selected file")])
+	);
+	assert_eq!(app.editor.text(), "/script draft.ts");
+	assert!(!app.transcript_text().contains("/private/"));
+	app.editor.up();
+	assert!(!app.editor.text().contains("/private/"));
+}
+
+#[test]
+fn chat_file_cancellation_discards_paths_without_answering_an_approval() {
+	let mut app = test_app();
+	let (response, answer) = oneshot::channel();
+	app.handle_event(UiEvent::ChatFiles {
+		detail: String::new(),
+		max_files: 2,
+		export: false,
+		response,
+	});
+	app.handle_busy_event(Event::Paste("/private/file".to_string()));
+	app.handle_busy_event(Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)));
+	let (response, approval) = oneshot::channel();
+	app.handle_event(UiEvent::Approval {
+		action: "pay".to_string(),
+		detail: String::new(),
+		kind: ApprovalKind::Action,
+		response,
+	});
+	assert_eq!(approval.blocking_recv().unwrap(), PermissionDecision::Deny);
+	app.handle_busy_event(Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)));
+	assert_eq!(answer.blocking_recv().unwrap(), None);
+	assert!(!app.transcript_text().contains("/private/"));
+}

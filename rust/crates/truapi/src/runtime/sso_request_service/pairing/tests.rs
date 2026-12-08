@@ -579,13 +579,13 @@ fn pairing_result_skips_last_processed_statement() {
 		},
 	});
 
-	let ignored = handle_v2_pairing_result(
-		&page,
-		bootstrap.encryption_secret_key,
-		Some(statement.as_slice()),
-	)
-	.unwrap();
-	assert!(ignored.is_none());
+	let fingerprint = pairing_statement_fingerprint(&statement);
+	// Read both the fingerprint and full-statement entries already persisted by peers.
+	for last in [fingerprint.as_bytes(), statement.as_slice()] {
+		let ignored =
+			handle_v2_pairing_result(&page, bootstrap.encryption_secret_key, Some(last)).unwrap();
+		assert!(ignored.is_none());
+	}
 
 	let accepted = handle_v2_pairing_result(&page, bootstrap.encryption_secret_key, None)
 		.unwrap()

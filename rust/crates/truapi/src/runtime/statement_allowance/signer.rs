@@ -11,6 +11,11 @@ use crate::runtime::vrf::{self, Vrf};
 
 /// Keep personhood secret use synchronous with its owner's session validation.
 pub trait PersonhoodSigner: Send + Sync {
+	/// Recheck the session before a previously prepared proof is submitted.
+	fn require_current_session(&self) -> Result<(), StatementAllowanceError> {
+		Ok(())
+	}
+
 	/// The public member used to discover this collection's rings.
 	fn member(&self, collection: PersonhoodCollection)
 	-> Result<[u8; 32], StatementAllowanceError>;

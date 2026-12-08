@@ -755,24 +755,29 @@ jobs:
 
       # xcpretty drops Swift Testing results, so a failing @Test is named only
       # in the result bundle.
-      - name: Report failed tests
-        if: failure()
+      - name: Export test diagnostics
+        if: always()
         working-directory: hosts/ios
         run: |
+          set -euo pipefail
           result=fastlane/test_output/polkadot-app.xcresult
           if [[ -d "$result" ]]; then
             xcrun xcresulttool get test-results summary --path "$result"
+            xcrun xcresulttool get test-results tests --path "$result"
+            xcrun xcresulttool export diagnostics --path "$result" \
+              --output-path fastlane/test_output/diagnostics
           fi
 
-      # Upload test artifacts on failure, or always when DEBUG_CI is enabled
       - name: Upload test artifacts
-        if: failure() || (env.DEBUG_CI == 'true' && success())
+        if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: test-artifacts-${{ github.run_number }}
+          name: test-artifacts-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             hosts/ios/fastlane/test_output/
             hosts/ios/fastlane/build_logs/
+            ~/Library/Logs/DiagnosticReports/*.ips
+            ~/Library/Logs/DiagnosticReports/*.crash
           retention-days: 3
 
   # Main's record that the iOS tests passed against these bindings, for pull

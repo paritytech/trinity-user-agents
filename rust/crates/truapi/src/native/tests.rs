@@ -142,6 +142,7 @@ pub struct EventCallbacks {
 	pub permission_changes: parking_lot::Mutex<Vec<String>>,
 	pub core_storage_write_failure: std::sync::atomic::AtomicBool,
 	pub core_storage_keys_failure: std::sync::atomic::AtomicBool,
+	pub core_storage_clear_failure: std::sync::atomic::AtomicBool,
 	pub core_storage_write_release:
 		parking_lot::Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
 	/// Disclosure consent is distinct from boolean action confirmation.
@@ -199,6 +200,7 @@ impl EventCallbacks {
 			permission_changes: parking_lot::Mutex::default(),
 			core_storage_write_failure: std::sync::atomic::AtomicBool::new(false),
 			core_storage_keys_failure: std::sync::atomic::AtomicBool::new(false),
+			core_storage_clear_failure: std::sync::atomic::AtomicBool::new(false),
 			core_storage_write_release: parking_lot::Mutex::default(),
 			permission_confirmation_result: PermissionDecision::Deny,
 			remote_permission_calls: std::sync::atomic::AtomicUsize::new(0),
@@ -220,8 +222,24 @@ impl EventCallbacks {
 	}
 }
 
+fn unavailable_chat_files<T>() -> Result<T, HostRejection> {
+    Err(HostRejection::Rejected {
+        reason: "native Chat files unavailable in this fixture".into(),
+    })
+}
+
 #[async_trait::async_trait]
 impl HostCallbacks for EventCallbacks {
+    async fn pick_chat_files(&self, _: crate::platform::NativeChatFilePickRequest) -> Result<Vec<crate::platform::NativeChatPickedFile>, HostRejection> { unavailable_chat_files() }
+    async fn read_chat_file(&self, _: String, _: u64, _: u32) -> Result<Vec<u8>, HostRejection> { unavailable_chat_files() }
+    async fn release_chat_file(&self, _: String) -> Result<(), HostRejection> { unavailable_chat_files() }
+    async fn begin_chat_file_export(&self, _: crate::platform::NativeChatFileExportRequest) -> Result<Option<String>, HostRejection> { unavailable_chat_files() }
+    async fn write_chat_file_export(&self, _: String, _: u64, _: Vec<u8>) -> Result<(), HostRejection> { unavailable_chat_files() }
+    async fn finish_chat_file_export(&self, _: String) -> Result<(), HostRejection> { unavailable_chat_files() }
+    async fn cancel_chat_file_export(&self, _: String) -> Result<(), HostRejection> { unavailable_chat_files() }
+    async fn identity_username_candidates(&self, _: String, _: Vec<u8>) -> Result<Vec<Vec<u8>>, HostRejection> { Err(HostRejection::Rejected { reason: "no identity provider in fixture".into() }) }
+    async fn allowed_hop_endpoints(&self, _: Vec<u8>) -> Result<Vec<String>, HostRejection> { Ok(Vec::new()) }
+    fn hop_connect(&self, _: Vec<u8>, _: String) -> Result<Option<u32>, HostRejection> { Ok(None) }
 	async fn core_storage_keys(&self) -> Result<Vec<Vec<u8>>, HostRejection> {
 		if self.core_storage_keys_failure.load(Ordering::SeqCst) {
 			return Err(HostRejection::Rejected { reason: "enumeration unavailable".into() });
@@ -360,6 +378,9 @@ impl HostCallbacks for EventCallbacks {
 		Ok(())
 	}
 	async fn core_storage_clear(&self, key: Vec<u8>) -> Result<(), HostRejection> {
+		if self.core_storage_clear_failure.load(Ordering::SeqCst) {
+			return Err(HostRejection::Rejected { reason: "permission removal failed".into() });
+		}
 		self.core_storage.lock().unwrap().remove(&key);
 		Ok(())
 	}
@@ -625,6 +646,49 @@ fn clearing_a_product_reaches_its_storage_subscriptions_only() {
 	assert_eq!(futures::FutureExt::now_or_never(futures::StreamExt::next(&mut others)), None);
 }
 
+#[test]
+fn deployed_chat_storage_keys_translate_without_changing_their_payload() {
+	use crate::platform::CoreStorageKey;
+
+	let root_public_key = [1; 32];
+	let genesis_hash = [2; 32];
+	let product_id = ProductId::for_test("chat.paseo");
+	for (key, legacy_tag) in [
+		(CoreStorageKey::NativeChatDevice {
+			root_public_key,
+			genesis_hash,
+			product_id: product_id.clone(),
+		}, 14),
+		(CoreStorageKey::NativeChatFileChunk {
+			root_public_key,
+			genesis_hash,
+			product_id: product_id.clone(),
+			attachment_id: [3; 32],
+			chunk_index: 7,
+		}, 15),
+		(CoreStorageKey::NativeChatProducts { root_public_key, genesis_hash }, 16),
+	] {
+		let canonical = key.encode();
+		let physical = native_legacy_chat_storage_key(canonical.clone()).expect("Chat key");
+		assert_eq!(physical[0], legacy_tag);
+		assert_eq!(physical[1..], canonical[1..]);
+		assert_eq!(native_canonical_chat_storage_key(physical.clone()), Some(canonical));
+		let mut malformed = physical;
+		malformed.push(0);
+		assert_eq!(native_canonical_chat_storage_key(malformed), None);
+	}
+	for other in [
+		CoreStorageKey::WorkerManifest { product_label: "chat".into() },
+		CoreStorageKey::FundingSupport,
+		CoreStorageKey::AppManifest { product_label: "chat".into() },
+		CoreStorageKey::MainPurseCoinage { root_public_key, genesis_hash },
+	] {
+		let encoded = other.encode();
+		assert_eq!(native_legacy_chat_storage_key(encoded.clone()), None);
+		assert_eq!(native_canonical_chat_storage_key(encoded), None);
+	}
+}
+
 pub fn native_host_runtime_config() -> HostRuntimeConfig {
 	HostRuntimeConfig {
 		host_name: "Polkadot Web".to_string(),
@@ -643,6 +707,7 @@ pub fn native_host_runtime_config() -> HostRuntimeConfig {
 		local_session_secret: Some(vec![7; 32]),
 		local_session_lite_username: Some("alice".to_string()),
 		device_encryption_key: None,
+		coinage_instance_id: None,
 	}
 }
 
@@ -650,6 +715,29 @@ pub fn native_host_runtime_config() -> HostRuntimeConfig {
 pub(super) fn native_bundled_stack(descriptor: &serde_json::Value) -> crate::native::BundledStack {
 	let (pointer, descriptor) = crate::test_support::sign_test_descriptor(descriptor);
 	crate::native::BundledStack { pointer, descriptor, allows_reserved_values: false }
+}
+
+#[test]
+fn native_coinage_override_cannot_disagree_with_the_signed_stack() {
+	let directory = tempfile::tempdir().unwrap();
+	let mut descriptor =
+		crate::test_support::test_descriptor("paseo", [0xa2; 32], [0xbb; 32], [0xcc; 32]);
+	descriptor["coinage"] = serde_json::json!({ "chain": "AssetHub", "instance": 7 });
+	let config = HostRuntimeConfig {
+		stack: native_bundled_stack(&descriptor),
+		database_directory: directory.path().to_string_lossy().into_owned(),
+		local_session_secret: None,
+		local_session_lite_username: None,
+		coinage_instance_id: Some(8),
+		..native_host_runtime_config()
+	};
+	let error = NativeTrUApiHostRuntime::with_runtime_config(Arc::new(EventCallbacks::new()), config)
+		.err()
+		.expect("an inconsistent Coinage override must prevent startup");
+	assert!(matches!(
+		error,
+		NativeRuntimeConfigError::Invalid { reason } if reason.contains("coinage_instance_id")
+	));
 }
 
 pub fn native_execution_config(
@@ -968,44 +1056,6 @@ fn native_chat_entrypoint_is_unsupported_without_an_adapter() {
 	let result = execution.publish_chat_action(text_chat_action("hello"));
 
 	assert!(matches!(result, Err(crate::ProductRuntimeError::Unsupported)));
-}
-
-#[test]
-fn permission_authorization_request_mirror_round_trips() {
-	let device_cases = [
-		v01::HostDevicePermissionRequest::Notifications,
-		v01::HostDevicePermissionRequest::Camera,
-		v01::HostDevicePermissionRequest::Microphone,
-		v01::HostDevicePermissionRequest::Bluetooth,
-		v01::HostDevicePermissionRequest::NFC,
-		v01::HostDevicePermissionRequest::Location,
-		v01::HostDevicePermissionRequest::Clipboard,
-		v01::HostDevicePermissionRequest::OpenUrl,
-		v01::HostDevicePermissionRequest::Biometrics,
-		v01::HostDevicePermissionRequest::Motion,
-	];
-	let remote_cases = [
-		v01::RemotePermission::Remote { domains: vec!["a.dot".to_string(), "b.dot".to_string()] },
-		v01::RemotePermission::WebRtc,
-		v01::RemotePermission::ChainSubmit,
-		v01::RemotePermission::PreimageSubmit,
-		v01::RemotePermission::StatementSubmit,
-	];
-
-	let mut cases: Vec<PermissionAuthorizationRequest> = Vec::new();
-	cases.extend(device_cases.into_iter().map(PermissionAuthorizationRequest::Device));
-	cases.extend(remote_cases.into_iter().map(|permission| {
-		PermissionAuthorizationRequest::Remote(v01::RemotePermissionRequest { permission })
-	}));
-	cases.push(PermissionAuthorizationRequest::IdentityDisclosure);
-	cases.push(PermissionAuthorizationRequest::AccountAccess {
-		target_product_id: ProductId::for_test("other.dot"),
-	});
-
-	for case in cases {
-		let native = case.clone();
-		assert_eq!(native, case);
-	}
 }
 
 #[test]
@@ -2217,10 +2267,18 @@ fn start_ws_bridge_twice_returns_already_running() {
 	struct Noop;
 	#[async_trait::async_trait]
 	impl HostCallbacks for Noop {
+        async fn pick_chat_files(&self, _: crate::platform::NativeChatFilePickRequest) -> Result<Vec<crate::platform::NativeChatPickedFile>, HostRejection> { unavailable_chat_files() }
+        async fn read_chat_file(&self, _: String, _: u64, _: u32) -> Result<Vec<u8>, HostRejection> { unavailable_chat_files() }
+        async fn release_chat_file(&self, _: String) -> Result<(), HostRejection> { unavailable_chat_files() }
+        async fn begin_chat_file_export(&self, _: crate::platform::NativeChatFileExportRequest) -> Result<Option<String>, HostRejection> { unavailable_chat_files() }
+        async fn write_chat_file_export(&self, _: String, _: u64, _: Vec<u8>) -> Result<(), HostRejection> { unavailable_chat_files() }
+        async fn finish_chat_file_export(&self, _: String) -> Result<(), HostRejection> { unavailable_chat_files() }
+        async fn cancel_chat_file_export(&self, _: String) -> Result<(), HostRejection> { unavailable_chat_files() }
+        async fn identity_username_candidates(&self, _: String, _: Vec<u8>) -> Result<Vec<Vec<u8>>, HostRejection> { Err(HostRejection::Rejected { reason: "no identity provider in fixture".into() }) }
+        async fn allowed_hop_endpoints(&self, _: Vec<u8>) -> Result<Vec<String>, HostRejection> { Ok(Vec::new()) }
+        fn hop_connect(&self, _: Vec<u8>, _: String) -> Result<Option<u32>, HostRejection> { Ok(None) }
 		async fn core_storage_keys(&self) -> Result<Vec<Vec<u8>>, HostRejection> {
-			Err(HostRejection::Rejected {
-				reason: "storage unavailable in bridge-start fixture".into(),
-			})
+			Ok(Vec::new())
 		}
 		fn permission_authorizations_changed(&self, _product_id: ProductId) {
 			panic!("bridge startup must not change permissions");
@@ -2438,10 +2496,18 @@ fn pending_permission_decision_does_not_stall_bridge() {
 
 	#[async_trait::async_trait]
 	impl HostCallbacks for GatedPermissionCallbacks {
+        async fn pick_chat_files(&self, _: crate::platform::NativeChatFilePickRequest) -> Result<Vec<crate::platform::NativeChatPickedFile>, HostRejection> { unavailable_chat_files() }
+        async fn read_chat_file(&self, _: String, _: u64, _: u32) -> Result<Vec<u8>, HostRejection> { unavailable_chat_files() }
+        async fn release_chat_file(&self, _: String) -> Result<(), HostRejection> { unavailable_chat_files() }
+        async fn begin_chat_file_export(&self, _: crate::platform::NativeChatFileExportRequest) -> Result<Option<String>, HostRejection> { unavailable_chat_files() }
+        async fn write_chat_file_export(&self, _: String, _: u64, _: Vec<u8>) -> Result<(), HostRejection> { unavailable_chat_files() }
+        async fn finish_chat_file_export(&self, _: String) -> Result<(), HostRejection> { unavailable_chat_files() }
+        async fn cancel_chat_file_export(&self, _: String) -> Result<(), HostRejection> { unavailable_chat_files() }
+        async fn identity_username_candidates(&self, _: String, _: Vec<u8>) -> Result<Vec<Vec<u8>>, HostRejection> { Err(HostRejection::Rejected { reason: "no identity provider in fixture".into() }) }
+        async fn allowed_hop_endpoints(&self, _: Vec<u8>) -> Result<Vec<String>, HostRejection> { Ok(Vec::new()) }
+        fn hop_connect(&self, _: Vec<u8>, _: String) -> Result<Option<u32>, HostRejection> { Ok(None) }
 		async fn core_storage_keys(&self) -> Result<Vec<Vec<u8>>, HostRejection> {
-			Err(HostRejection::Rejected {
-				reason: "enumeration unavailable in prompt fixture".into(),
-			})
+			Ok(Vec::new())
 		}
 		fn permission_authorizations_changed(&self, product_id: ProductId) {
 			self.permission_changes.lock().push(product_id.into());

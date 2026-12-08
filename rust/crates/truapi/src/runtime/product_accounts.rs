@@ -52,6 +52,14 @@ impl<H: AccountHolder> ProductAccounts<H> {
 		Self { accounts, connection }
 	}
 
+	pub(crate) fn holder(&self) -> &Arc<H> {
+		self.accounts.holder()
+	}
+
+	pub(crate) fn host_accounts(&self) -> &HostAccounts<H> {
+		&self.accounts
+	}
+
 	/// Current account-authority session, if connected.
 	pub fn current_session(&self) -> Option<AuthoritySession> {
 		self.accounts.current_session()

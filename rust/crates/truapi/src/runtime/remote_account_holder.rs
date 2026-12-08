@@ -8,8 +8,9 @@ use super::{
 	authority::{
 		AccountGrant, AccountGrantOutcome, AccountHolder, AccountInvocation, Allowance,
 		AuthorityError, AuthoritySession, AutoSigningKey, BulletinAllowanceKey,
-		CreateTransactionAuthorityRequest, GrantKeeping, SignPayloadAuthorityRequest,
-		SignRawAuthorityRequest, StatementStoreAllowanceKey, SubtreeResolution,
+		CreateTransactionAuthorityRequest, GrantKeeping, PaymentTopUpAuthorityError,
+		ProductDeviceChatAuthorityError, ProductDeviceChatAuthorityRequest, SignPayloadAuthorityRequest,
+		SignRawAuthorityRequest, StatementStoreAllowanceKey, SubtreeResolution, WalletTopUpError,
 		require_current_session,
 	},
 	ring_vrf_registry::{RingVrfRegistryStore, apply_ring_vrf_disclosure, validate_owner_listing},
@@ -21,10 +22,12 @@ use crate::{
 	host_internal::{
 		sso_messages::{
 			CreateTransactionLegacyPayload, CreateTransactionPayload, CreateTransactionRequest,
-			CreateTransactionWithLegacyAccountRequest, OnExistingAllowancePolicy, ProductRequest,
+			CreateTransactionWithLegacyAccountRequest, OnExistingAllowancePolicy, PaymentTopUpError,
+			PaymentTopUpPayload, PaymentTopUpRequest, ProductDeviceChatRequest, ProductRequest,
 			ProductSubtreeRequest, ResourceAllocationRequest, RingVrfError,
 			SignRawWithLegacyAccountRequest, SignRequest, SsoAllocatedResource,
-			SsoAllocationOutcome, SsoProductTxPayload,
+			SsoAllocationOutcome, SsoProductDeviceChatOperation, SsoProductTxPayload,
+			StatementStoreProductSignRequest,
 		},
 		sso_wire::SsoRequest,
 	},
@@ -431,11 +434,91 @@ impl AccountHolder for RemoteAccountHolder {
 	async fn sign_statement_store_product_payload(
 		&self,
 		invocation: AccountInvocation<'_>,
-		_account: latest::ProductAccountId,
-		_payload: Vec<u8>,
+		account: latest::ProductAccountId,
+		payload: Vec<u8>,
 	) -> Result<[u8; 64], AuthorityError> {
-		self.require_current_session(invocation.session)?;
-		Err(AuthorityError::Unavailable { reason: "pairing host: exact statement proof signing needs an AutoSigning capability; the current SSO raw-signing protocol cannot carry it".to_string() })
+		let product = invocation
+			.caller
+			.product_id()
+			.filter(|product| *product == &account.dot_ns_identifier)
+			.ok_or(AuthorityError::Rejected)?;
+		self.call(
+			&invocation,
+			StatementStoreProductSignRequest {
+				calling_product_id: product.to_string(),
+				account_product_id: account.dot_ns_identifier.to_string(),
+				derivation_index: account.derivation_index,
+				payload,
+			},
+		)
+		.await?
+		.map_err(remote_authority_error)
+	}
+
+	async fn product_device_chat(
+		&self,
+		invocation: AccountInvocation<'_>,
+		request: ProductDeviceChatAuthorityRequest,
+		_revision: u64,
+	) -> Result<latest::HostProductDeviceChatResponse, ProductDeviceChatAuthorityError> {
+		use truapi::versioned::account::{
+			HostProductDeviceChatError as WireError, HostProductDeviceChatResponse as WireResponse,
+		};
+		let product = invocation
+			.caller
+			.product_id()
+			.filter(|product| *product == &request.calling_product_id)
+			.ok_or(AuthorityError::Rejected)?;
+		// The remote wallet reviews this call itself; no local grant crosses the wire.
+		match self
+			.call(
+				&invocation,
+				ProductDeviceChatRequest {
+					calling_product_id: product.to_string(),
+					payload: SsoProductDeviceChatOperation::V3(request.operation),
+				},
+			)
+			.await?
+		{
+			Ok(WireResponse::V2(response)) => Ok(response),
+			Err(WireError::V1(error)) => Err(ProductDeviceChatAuthorityError::Domain(error)),
+		}
+	}
+
+	async fn payment_top_up(
+		&self,
+		invocation: AccountInvocation<'_>,
+		request: latest::HostPaymentTopUpRequest,
+	) -> Result<(), PaymentTopUpAuthorityError> {
+		let caller = invocation.caller.product_id();
+		// Build the zeroizing wrapper before any error path can drop the funding keys.
+		let wire = PaymentTopUpRequest {
+			calling_product_id: caller.map_or_else(String::new, ToString::to_string),
+			payload: PaymentTopUpPayload::V1 {
+				into: request.into,
+				amount: request.amount,
+				source: request.source,
+			},
+		};
+		if request.funding.is_some() {
+			return Err(AuthorityError::Unavailable {
+				reason: "paired wallet top-up does not support funding sessions".to_string(),
+			}
+			.into());
+		}
+		if caller.is_none() {
+			return Err(AuthorityError::Rejected.into());
+		}
+		self.call(&invocation, wire).await?.map_err(|error| {
+			PaymentTopUpAuthorityError::Domain(match error {
+				PaymentTopUpError::InsufficientFunds => WalletTopUpError::InsufficientFunds,
+				PaymentTopUpError::InvalidSource => WalletTopUpError::InvalidSource,
+				PaymentTopUpError::PartialPayment { credited } => {
+					WalletTopUpError::PartialPayment { credited }
+				},
+				PaymentTopUpError::Unknown { reason } => WalletTopUpError::Unknown { reason },
+			})
+		})
 	}
 
 	fn derive_entropy(
@@ -569,6 +652,9 @@ fn decode_grant(resource: SsoAllocatedResource) -> Result<AccountGrant, Authorit
 			Allowance::Bulletin(BulletinAllowanceKey::from_secret_bytes(slot_account_key)?),
 		),
 		SsoAllocatedResource::SmartContractAllowance => AccountGrant::SmartContract,
+		SsoAllocatedResource::ProductStatementStoreAllowance => {
+			AccountGrant::ProductStatementStoreAllowance
+		},
 		SsoAllocatedResource::AutoSigning { product_root_private_key, ring_vrf_domain_entropy } => {
 			AccountGrant::AutoSigning(AutoSigningKey::from_parts(
 				product_root_private_key,

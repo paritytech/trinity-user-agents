@@ -5,6 +5,7 @@
 // platform-local types cross as SCALE bytes (`.enc`/`.dec`); strings,
 // primitives and byte blobs pass through unchanged.
 
+import * as S from "@parity/truapi/scale";
 import {
   ChatRoomRegistrationStatus,
   HostChatCreateRoomRequest,
@@ -41,19 +42,35 @@ import {
   HostContactPick,
   HostContactUsernames,
   HostScan,
+  NativeChatFileExportRequest,
+  NativeChatFilePickRequest,
+  NativeChatPickedFile,
+  NativeCoinageRequest,
+  NativeCoinageResponse,
   PermissionDecision,
   ProductContext,
   UserConfirmationReview,
 } from "./host-callbacks.js";
 import type { RequiredHostCallbacks } from "./host-callbacks.js";
 
-import type { ChainConnect } from "../runtime.js";
-import { chainConnectAdapter, driveResultStream } from "../adapter-support.js";
+import type { ChainConnect, HopConnect } from "../runtime.js";
+import {
+  chainConnectAdapter,
+  coinageWalletHostAdapter,
+  driveResultStream,
+  hopConnectAdapter,
+  unavailableHopProvider,
+  unavailableNativeChatFilesHost,
+} from "../adapter-support.js";
+
+const allowedHopEndpointsResultCodec = S.Vector(S.str);
+const identityUsernameCandidatesResultCodec = S.Vector(S.Bytes(32));
+const pickChatFilesResultCodec = S.Vector(NativeChatPickedFile);
 
 /**
  * Byte-oriented callback surface the WASM core invokes. Members of an
  * optional capability are absent when the host omits the capability;
- * the core then answers the matching product calls with `Unsupported`.
+ * the core then applies that capability's absence behavior.
  */
 export interface RawCallbacks {
   authStateChanged(state: Uint8Array): void;
@@ -77,6 +94,7 @@ export interface RawCallbacks {
     sendItem: (item?: Uint8Array) => void,
     sendError: (error: GenericError) => void,
   ): (() => void) | void;
+  nativeCoinage?(request: Uint8Array): Promise<Uint8Array>;
   contacts?(lookup: Uint8Array): Promise<Uint8Array>;
   pickContact?(product: Uint8Array): Promise<Uint8Array>;
   contactUsernames?(product: Uint8Array): Promise<Uint8Array>;
@@ -87,11 +105,32 @@ export interface RawCallbacks {
   featureSupported(request: Uint8Array): Promise<Uint8Array>;
   scheduleGameReminder?(product: Uint8Array, startsAt: bigint): Promise<void>;
   cancelGameReminder?(product: Uint8Array): Promise<void>;
+  allowedHopEndpoints(bulletinGenesisHash: Uint8Array): Promise<Uint8Array>;
+  hopConnect: HopConnect;
+  identityUsernameCandidates?(
+    username: string,
+    peopleChainGenesisHash: Uint8Array,
+  ): Promise<Uint8Array>;
   subscribeLocale(
     sendItem: (item?: Uint8Array) => void,
     sendError: (error: GenericError) => void,
   ): (() => void) | void;
   localizeTimestamps(request: Uint8Array): Promise<Uint8Array>;
+  pickChatFiles(request: Uint8Array): Promise<Uint8Array>;
+  readChatFile(
+    sourceId: string,
+    offset: bigint,
+    length: number,
+  ): Promise<Uint8Array>;
+  releaseChatFile(sourceId: string): Promise<void>;
+  beginChatFileExport(request: Uint8Array): Promise<string | null | undefined>;
+  writeChatFileExport(
+    exportId: string,
+    offset: bigint,
+    data: Uint8Array,
+  ): Promise<void>;
+  finishChatFileExport(exportId: string): Promise<void>;
+  cancelChatFileExport(exportId: string): Promise<void>;
   navigateTo(url: string): Promise<void>;
   pushNotification(notification: Uint8Array): Promise<Uint8Array>;
   cancelNotification(id: number): Promise<void>;
@@ -140,11 +179,16 @@ export function createWasmRawCallbacks(
   callbacks: RequiredHostCallbacks,
 ): RawCallbacks {
   const chat = callbacks.chat;
+  const coinageWallet = coinageWalletHostAdapter(callbacks.coinageWallet);
   const contacts = callbacks.contacts;
   const game = callbacks.game;
+  const identityBackend = callbacks.identityBackend;
   const permissionStatus = callbacks.permissionStatus;
   const pocket = callbacks.pocket;
   const scanner = callbacks.scanner;
+  const hop = callbacks.hop ?? unavailableHopProvider;
+  const nativeChatFiles =
+    callbacks.nativeChatFiles ?? unavailableNativeChatFilesHost;
   return {
     authStateChanged: async (state) =>
       await callbacks.auth.authStateChanged(AuthState.dec(state)),
@@ -183,6 +227,16 @@ export function createWasmRawCallbacks(
               chat.subscribeChatRooms(ProductContext.dec(product)),
               (item) => sendItem(HostChatListSubscribeItem.enc(item)),
               sendError,
+            ),
+        }
+      : {}),
+    ...(coinageWallet
+      ? {
+          nativeCoinage: async (request) =>
+            NativeCoinageResponse.enc(
+              await coinageWallet.nativeCoinage(
+                NativeCoinageRequest.dec(request),
+              ),
             ),
         }
       : {}),
@@ -232,6 +286,25 @@ export function createWasmRawCallbacks(
             await game.cancelGameReminder(ProductContext.dec(product)),
         }
       : {}),
+    allowedHopEndpoints: async (bulletinGenesisHash) =>
+      allowedHopEndpointsResultCodec.enc(
+        await hop.allowedHopEndpoints(bulletinGenesisHash),
+      ),
+    hopConnect: hopConnectAdapter(hop),
+    ...(identityBackend
+      ? {
+          identityUsernameCandidates: async (
+            username,
+            peopleChainGenesisHash,
+          ) =>
+            identityUsernameCandidatesResultCodec.enc(
+              await identityBackend.identityUsernameCandidates(
+                username,
+                peopleChainGenesisHash,
+              ),
+            ),
+        }
+      : {}),
     subscribeLocale: (sendItem, sendError) =>
       driveResultStream(
         callbacks.locale.subscribeLocale(),
@@ -244,6 +317,26 @@ export function createWasmRawCallbacks(
           HostLocaleLocalizeTimestampsRequest.dec(request),
         ),
       ),
+    pickChatFiles: async (request) =>
+      pickChatFilesResultCodec.enc(
+        await nativeChatFiles.pickChatFiles(
+          NativeChatFilePickRequest.dec(request),
+        ),
+      ),
+    readChatFile: async (sourceId, offset, length) =>
+      await nativeChatFiles.readChatFile(sourceId, offset, length),
+    releaseChatFile: async (sourceId) =>
+      await nativeChatFiles.releaseChatFile(sourceId),
+    beginChatFileExport: async (request) =>
+      await nativeChatFiles.beginChatFileExport(
+        NativeChatFileExportRequest.dec(request),
+      ),
+    writeChatFileExport: async (exportId, offset, data) =>
+      await nativeChatFiles.writeChatFileExport(exportId, offset, data),
+    finishChatFileExport: async (exportId) =>
+      await nativeChatFiles.finishChatFileExport(exportId),
+    cancelChatFileExport: async (exportId) =>
+      await nativeChatFiles.cancelChatFileExport(exportId),
     navigateTo: async (url) => await callbacks.navigation.navigateTo(url),
     pushNotification: async (notification) =>
       HostPushNotificationResponse.enc(

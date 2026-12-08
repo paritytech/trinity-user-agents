@@ -186,6 +186,19 @@ impl SigningHost {
 	/// The wallet session and other products' grants are kept.
 	pub fn clear_product_state(&self, product_id: &ProductId) {
 		self.accounts.forget_product(product_id);
+		self.wallet.invalidate_chat_product(product_id);
+		self.services.contact_handle_cache.clear();
+	}
+
+	pub(crate) async fn forget_chat_product(&self, product: &ProductId) -> Result<(), String> {
+		self.wallet.forget_chat_product(product).await
+	}
+
+	/// Read the current wallet's authenticated Chat directory for the host shell.
+	pub async fn get_native_chat_contacts(
+		&self,
+	) -> Result<super::NativeChatContactsSnapshot, latest::GenericError> {
+		self.wallet.get_native_chat_contacts().await
 	}
 
 	/// The product's hard-subtree public key under the active wallet, or
@@ -199,6 +212,7 @@ impl SigningHost {
 
 	fn clear_local_session(&self) {
 		self.accounts.change_activation(|| self.wallet.clear());
+		self.services.contact_handle_cache.clear();
 	}
 }
 

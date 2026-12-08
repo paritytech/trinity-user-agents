@@ -1,6 +1,7 @@
 use truapi::latest::ChainIdentifier;
 
 use super::*;
+use crate::stack_descriptor::ROLE_NAMES;
 
 /// Hosts a built-in may route to, matched exactly: the paseo-next-v2 chains
 /// and identity backend, the previewnet stack, and the pcf-devnet chains and
@@ -17,6 +18,9 @@ const TEST_NETWORK_HOSTS: &[&str] = &[
 	"people-devnet-rpc.api.polkadotcommunity.foundation",
 	"bullet.sik.rocks",
 	"polkadot-app.api.polkadotcommunity.foundation",
+	"paseo-hop-next-0.polkadot.io",
+	"paseo-hop-next-1.polkadot.io",
+	"bulletin-paseo.tservices.es",
 ];
 
 /// Guards the invariant documented on [`Network`]: the plaintext account store
@@ -28,6 +32,7 @@ fn test_built_in_network_hosts() {
 		let stack = network.bundled_stack(ChainBackend::Rpc);
 		let mut routes = vec![stack.identity_backend()];
 		routes.extend(stack.chains().iter().map(|chain| chain.ws.as_str()));
+		routes.extend(stack.hop_endpoints().iter().map(String::as_str));
 
 		for route in routes {
 			let host = reqwest::Url::parse(route)
@@ -37,6 +42,24 @@ fn test_built_in_network_hosts() {
 			assert!(TEST_NETWORK_HOSTS.contains(&host.as_str()));
 		}
 	}
+}
+
+#[test]
+fn coinage_uses_the_stack_instance_without_silently_accepting_an_override() -> anyhow::Result<()> {
+	let mut stack = Network::PaseoNextV2.bundled_stack(ChainBackend::Rpc);
+	stack.descriptor.coinage = Some(trinity_stack::Coinage {
+		chain: ROLE_NAMES.people.into(),
+		instance: 0,
+	});
+	let core = stack.core_stack()?;
+	assert_eq!(core.coinage().map(|coinage| coinage.instance), Some(0));
+	assert_eq!(stack.coinage_instance_override(None)?, None);
+	assert!(stack.coinage_instance_override(Some(1)).is_err());
+
+	stack.descriptor.coinage = None;
+	assert_eq!(stack.coinage_instance_override(Some(1))?, Some(1));
+	assert_eq!(stack.coinage_instance_override(None)?, None);
+	Ok(())
 }
 
 /// The chains a host advertises must be the chains it reaches.

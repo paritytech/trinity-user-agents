@@ -14,24 +14,36 @@ use super::{
 };
 use crate::{
 	host_internal::{
+		permissions::{ChatAuthorityConsent, PermissionsService},
 		sso_messages::{
 			CreateAccountProofResponse, CreateTransactionLegacyPayload, CreateTransactionPayload,
 			CreateTransactionRequest, CreateTransactionResponse,
 			CreateTransactionWithLegacyAccountRequest, GetAccountAliasResponse,
-			ListRingVrfKeysResponse, ProductRequest, ProductSubtreeRequest, ProductSubtreeResponse,
-			RegisterRingVrfKeyResponse, RemoteMessage, ResourceAllocationRequest,
+			ListRingVrfKeysResponse, PaymentTopUpError, PaymentTopUpRequest, PaymentTopUpResponse,
+			ProductDeviceChatRequest, ProductDeviceChatResponse, ProductRequest, ProductSubtreeRequest,
+			ProductSubtreeResponse, RegisterRingVrfKeyResponse, RemoteMessage, ResourceAllocationRequest,
 			ResourceAllocationResponse, RingVrfSignResponse, SignRawWithLegacyAccountRequest,
 			SignRawWithLegacyAccountResponse, SignRequest, SignResponse, SignVrfResponse,
-			SsoAllocatedResource, SsoAllocationOutcome,
+			SsoAllocatedResource, SsoAllocationOutcome, SsoProductDeviceChatOperation,
+			StatementStoreProductSignRequest, StatementStoreProductSignResponse,
 		},
 		sso_wire::ResponseOutcome,
 	},
-	host_logic::product_account::product_public_key_to_address,
-	platform::{Platform, ResourceAllocationReview, SignVrfReview, UserConfirmationReview},
+	host_logic::{
+		product_account::product_public_key_to_address,
+		statement_store::validate_unsigned_statement_signing_payload,
+	},
+	platform::{
+		ExecutableKind, PermissionAuthorizationRequest, PermissionAuthorizationStatus, Platform,
+		ProductContext, ProductId, ResourceAllocationReview, SignVrfReview,
+		StatementStoreProductSignReview, UserConfirmationReview,
+	},
 	runtime::{
 		authority::{
 			AccountHolder, AuthorityError, AuthoritySession, CreateTransactionAuthorityRequest,
-			SignPayloadAuthorityRequest, SignRawAuthorityRequest,
+			PaymentTopUpAuthorityError, ProductDeviceChatAuthorityRequest,
+			SignPayloadAuthorityRequest, SignRawAuthorityRequest, WalletTopUpError,
+			chat_requires_preimage_submit,
 		},
 		sso_service::{Dispatch, SsoReply, SsoRequestContext, SsoWithdrawals},
 	},
@@ -336,6 +348,9 @@ impl SsoAccountHolderService {
 							AccountGrant::SmartContract => {
 								SsoAllocatedResource::SmartContractAllowance
 							},
+							AccountGrant::ProductStatementStoreAllowance => {
+								SsoAllocatedResource::ProductStatementStoreAllowance
+							},
 							AccountGrant::AutoSigning(key) => SsoAllocatedResource::AutoSigning {
 								product_root_private_key: *key.as_secret_bytes(),
 								ring_vrf_domain_entropy: *key.ring_vrf_domain_entropy(),
@@ -495,6 +510,164 @@ impl SsoAccountHolderService {
 				request.payload,
 			)
 			.await
+	}
+
+	/// Sign only canonical unsigned Statement Store data for the attested product.
+	async fn statement_store_product_sign(
+		&self,
+		cx: &SsoRequestContext,
+		request: StatementStoreProductSignRequest,
+	) -> StatementStoreProductSignResponse {
+		let caller: ProductId = request
+			.calling_product_id
+			.parse()
+			.map_err(|_| "invalid calling product identifier".to_string())?;
+		if !caller.matches_network(self.wallet.services().stack().tld()) {
+			return Err("calling product is not served by this wallet".to_string());
+		}
+		let account_product_id: ProductId = request
+			.account_product_id
+			.parse()
+			.map_err(|_| "invalid product account identifier".to_string())?;
+		if account_product_id != caller {
+			return Err("product account does not belong to the calling product".to_string());
+		}
+		validate_unsigned_statement_signing_payload(&request.payload)
+			.map_err(|error| error.to_string())?;
+		let account = api::ProductAccountId {
+			dot_ns_identifier: account_product_id,
+			derivation_index: request.derivation_index,
+		};
+		let review =
+			UserConfirmationReview::StatementStoreProductSign(StatementStoreProductSignReview {
+				calling_product_id: Some(caller.clone()),
+				account: account.clone(),
+				payload: request.payload.clone(),
+			});
+		self.confirmed(cx.account_invocation(Some(&caller)), review, |invocation| {
+			self.wallet.sign_statement_store_product_payload(invocation, account, request.payload)
+		})
+		.await
+		.map_err(AuthorityError::into_sso_reason)
+	}
+
+	/// The legacy wire replies after wallet custody has finished, not at acceptance.
+	async fn payment_top_up(
+		&self,
+		cx: &SsoRequestContext,
+		request: PaymentTopUpRequest,
+	) -> PaymentTopUpResponse {
+		let caller: ProductId =
+			request.calling_product_id.parse().map_err(|_| PaymentTopUpError::InvalidSource)?;
+		if !caller.matches_network(self.wallet.services().stack().tld()) {
+			return Err(PaymentTopUpError::InvalidSource);
+		}
+		let id = blake2b_simd::Params::new()
+			.hash_length(32)
+			.key(b"legacy-sso-payment-top-up")
+			.hash(cx.call.request_id().as_bytes());
+		let request = request.into_latest(id.as_bytes().try_into().expect("32-byte hash"));
+		self.wallet
+			.payment_top_up(cx.account_invocation(Some(&caller)), request)
+			.await
+			.map_err(legacy_payment_error)
+	}
+
+	/// Execute only the narrow Chat authority operations, with consent on this wallet.
+	async fn product_device_chat(
+		&self,
+		cx: &SsoRequestContext,
+		request: ProductDeviceChatRequest,
+	) -> ProductDeviceChatResponse {
+		use api::HostProductDeviceChatError as Error;
+		use truapi::versioned::account::{
+			HostProductDeviceChatError as WireError, HostProductDeviceChatResponse as WireResponse,
+		};
+		let SsoProductDeviceChatOperation::V3(operation) = request.payload else {
+			return Err(WireError::V1(Error::InvalidRequest));
+		};
+		let caller: ProductId =
+			request.calling_product_id.parse().map_err(|_| WireError::V1(Error::InvalidRequest))?;
+		let services = self.wallet.services();
+		if !caller.matches_network(services.stack().tld()) {
+			return Err(WireError::V1(Error::InvalidRequest));
+		}
+		let revision = self
+			.wallet
+			.product_revision(&cx.session, &caller)
+			.map_err(|_| WireError::V1(Error::NotConnected))?;
+		let product = ProductContext::new_with_execution(caller.clone(), ExecutableKind::Worker);
+		let permissions = PermissionsService::new(
+			self.platform.as_ref(),
+			self.platform.as_ref(),
+			&product,
+		)
+		.with_authority(services.permissions.clone());
+		let consent = super::until_cancelled(&cx.call, async {
+			if permissions.authorization_status(&PermissionAuthorizationRequest::ChatAuthority).await?
+				== PermissionAuthorizationStatus::NotDetermined &&
+				self.wallet.chat_session_granted(&cx.session, &caller)
+			{
+				Ok(ChatAuthorityConsent::Session)
+			} else {
+				permissions.check_or_prompt_chat_authority().await
+			}
+		})
+		.await
+		.map_err(|_| WireError::V1(Error::NotConnected))?
+		.map_err(|_| WireError::V1(Error::StorageUnavailable))?;
+		if consent == ChatAuthorityConsent::Refused {
+			return Err(WireError::V1(Error::AccessNotGranted));
+		}
+		if chat_requires_preimage_submit(&operation) {
+			let status = super::until_cancelled(
+				&cx.call,
+				permissions.check_or_prompt_remote(api::RemotePermissionRequest {
+					permission: api::RemotePermission::PreimageSubmit,
+				}),
+			)
+			.await
+			.map_err(|_| WireError::V1(Error::NotConnected))?
+			.map_err(|_| WireError::V1(Error::StorageUnavailable))?;
+			if status != PermissionAuthorizationStatus::Authorized {
+				return Err(WireError::V1(Error::AccessNotGranted));
+			}
+		}
+		self.wallet
+			.execute_chat_at_revision(
+				cx.account_invocation(Some(&caller)),
+				ProductDeviceChatAuthorityRequest {
+					calling_product_id: caller.clone(),
+					operation,
+					session_consent: consent == ChatAuthorityConsent::Session,
+				},
+				revision,
+			)
+			.await
+			.map(WireResponse::V2)
+			.map_err(|error| WireError::V1(error.into()))
+	}
+}
+
+fn legacy_payment_error(error: PaymentTopUpAuthorityError) -> PaymentTopUpError {
+	match error {
+		PaymentTopUpAuthorityError::Domain(WalletTopUpError::InsufficientFunds) => {
+			PaymentTopUpError::InsufficientFunds
+		},
+		PaymentTopUpAuthorityError::Domain(WalletTopUpError::InvalidSource) => {
+			PaymentTopUpError::InvalidSource
+		},
+		PaymentTopUpAuthorityError::Domain(WalletTopUpError::PartialPayment { credited }) => {
+			PaymentTopUpError::PartialPayment { credited }
+		},
+		PaymentTopUpAuthorityError::Authority(AuthorityError::Disconnected) => {
+			PaymentTopUpError::Unknown { reason: "Wallet session is not active".to_string() }
+		},
+		PaymentTopUpAuthorityError::Authority(AuthorityError::Cancelled(_)) => {
+			PaymentTopUpError::Unknown { reason: "Payment top-up cancelled".to_string() }
+		},
+		// Backend failures may carry caller-supplied source keys.
+		_ => PaymentTopUpError::Unknown { reason: "Payment top-up unavailable".to_string() },
 	}
 }
 

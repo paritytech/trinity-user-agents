@@ -127,6 +127,46 @@ struct TrUAPIV2SpecConnectionPoolTests {
         #expect(registry.chainSocketRequests.isEmpty)
     }
 
+    @Test func hopConnectAcceptsOnlyAnExactEndpointOnTheConfiguredBulletinChain() throws {
+        let registry = MockChainRegistry()
+        let bulletin = AppConfig.Chains.bulletInChain
+        let endpoint = "wss://hop.example.invalid/approved"
+        let remote = RemoteChainExternalApiSet(
+            transactionHistory: nil,
+            hop: [try #require(URL(string: endpoint)), try #require(URL(string: "ws://hop.example.invalid/unsafe"))]
+        )
+        registry.chainsById[bulletin] = ChainModel(
+            chainId: bulletin,
+            parentId: nil,
+            name: "Bulletin",
+            assets: [],
+            nodes: [],
+            nodeSwitchStrategy: .roundRobin,
+            addressPrefix: 42,
+            explicitGenesisHash: genesis.toHex(),
+            types: nil,
+            icon: nil,
+            options: nil,
+            externalApis: .init(remoteApi: remote),
+            explorers: nil,
+            order: 0,
+            additional: nil,
+            syncMode: .full
+        )
+        let handler = RecordingChainEventHandler()
+        let pool = makePool(registry: registry, handler: handler)
+
+        #expect(pool.allowedHopEndpoints(bulletinGenesisHash: genesis) == [endpoint])
+        #expect(try pool.hopConnect(bulletinGenesisHash: Data(repeating: 1, count: 32), endpoint: endpoint) == nil)
+        #expect(throws: TrUAPIChainConnectionError.self) {
+            try pool.hopConnect(bulletinGenesisHash: genesis, endpoint: "wss://hop.example.invalid/other")
+        }
+        let id = try #require(pool.hopConnect(bulletinGenesisHash: genesis, endpoint: endpoint))
+        // No frame was sent, so the lease can close without ever dialing.
+        pool.close(connectionId: id)
+        #expect(handler.closed == [id])
+    }
+
     @Test func chainWithoutSocketReturnsNil() {
         let pool = makePool(registry: makeRegistry(serving: []))
 

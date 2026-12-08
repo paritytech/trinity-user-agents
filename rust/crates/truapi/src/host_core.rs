@@ -20,6 +20,7 @@ use std::{
 
 use crate::platform::{
 	BalancePlatform, ChatPlatform, ContactsPlatform, CoreAdmin, ExecutableKind, ExpandedCardHost,
+	CoinageWalletHost,
 	FundingPlatform, GamePlatform, PairingHostAdmin, PairingHostConfig, PaymentPlatform,
 	PermissionAuthorizationRequest, PermissionAuthorizationStatus, PermissionStatusHost, Platform,
 	PocketPlatform, ProductContext, ProductId, ScannerPlatform, SigningHostConfig, TopUpPlatform,
@@ -217,6 +218,15 @@ impl<Role> HostRuntime<Role> {
 	pub fn set_permission_status_host(&self, host: Arc<dyn PermissionStatusHost>) -> bool {
 		self.services.install_permission_status_host(host)
 	}
+
+    /// Install the trusted host's authenticated username candidate source once,
+    /// before serving products. Chain ownership and Chat keys remain authoritative.
+    pub fn set_identity_backend_host(
+        &self,
+        host: Arc<dyn crate::platform::IdentityBackendHost>,
+    ) -> bool {
+        self.services.install_identity_backend_host(host)
+    }
 
 	/// Install the host's [`PocketPlatform`], which owns the card collection.
 	///
@@ -536,6 +546,7 @@ impl HostRuntime<PairingHost> {
 			contacts_platform,
 		);
 		let pairing_host = PairingHost::new(services.clone(), config);
+		services.install_wallet_top_up(pairing_host.accounts().holder());
 		pairing_host.session().clone().start_session_store_sync(spawner);
 		Self::from_role(services, pairing_host)
 	}
@@ -764,9 +775,8 @@ impl HostRuntime<SigningHost> {
 
 	/// Build a signing-host runtime that serves Chat through `chat_platform`.
 	///
-	/// The pairing host has had this since chat reached the core; a signing
-	/// host needs it for the same reason a native host does, and without it no
-	/// runnable host in this repo can serve a chat product at all.
+    /// Native wallet custody is fixed at construction. `None` uses the built-in
+    /// Rust wallet; an injected native service never falls back on failure.
 	#[instrument(skip_all, fields(runtime.method = "signing_host_runtime.with_chat_platform"))]
 	pub fn with_chat_platform<P>(
 		platform: Arc<P>,
@@ -792,18 +802,36 @@ impl HostRuntime<SigningHost> {
 	where
 		P: Platform + 'static,
 	{
-		let services = RuntimeServices::with_platforms(
+		Self::with_wallet(platform, config, spawner, chat_platform, contacts_platform, None)
+	}
+
+	/// Build a signing host with optional native wallet custody.
+	pub fn with_wallet<P>(
+		platform: Arc<P>,
+		config: SigningHostConfig,
+		spawner: Spawner,
+		chat_platform: Option<Arc<dyn ChatPlatform>>,
+		contacts_platform: Option<Arc<dyn ContactsPlatform>>,
+		native_wallet: Option<Arc<dyn CoinageWalletHost>>,
+	) -> Self
+	where
+		P: Platform + 'static,
+	{
+		let services = RuntimeServices::with_wallet(
 			platform,
 			config.host.host_info,
 			config.stack,
 			spawner,
 			chat_platform,
 			contacts_platform,
+			native_wallet,
+			config.coinage_instance_id,
 		);
 		if config.materials_enabled {
 			services.enable_materials();
 		}
 		let signing_host = SigningHost::new(services.clone());
+		services.install_wallet_top_up(signing_host.accounts().holder());
 		Self::from_role(services, signing_host)
 	}
 
@@ -1284,6 +1312,8 @@ impl HostRuntime<SigningHost> {
 		product_id: &ProductId,
 	) -> Result<(), v01::GenericError> {
 		self.role.clear_product_state(product_id);
+		self.role.forget_chat_product(product_id).await
+			.map_err(|reason| v01::GenericError { reason })?;
 		self.services
 			.platform
 			.clear_product(product_id.clone())
@@ -1374,6 +1404,13 @@ impl HostRuntime<SigningHost> {
 	) -> Result<crate::runtime::WalletAllowanceSnapshot, v01::GenericError> {
 		self.role.get_wallet_allowance_snapshot(activation_id, product_ids).await
 	}
+
+    /// Read authenticated native Chat contacts for host-owned UI, never products.
+    pub async fn get_native_chat_contacts(
+        &self,
+    ) -> Result<crate::runtime::NativeChatContactsSnapshot, v01::GenericError> {
+		self.role.get_native_chat_contacts().await
+    }
 
 	/// Answer a pairing host's handshake deeplink and serve the resulting SSO
 	/// session until it ends.
@@ -1693,6 +1730,7 @@ impl HostRuntime<SigningHost> {
 pub struct ConnectionAdapters {
 	pub platform: Arc<dyn Platform>,
 	pub chat_platform: Option<Arc<dyn ChatPlatform>>,
+    /// Connection-owned picker UI; absence inherits the host's contacts adapter.
 	pub contacts_platform: Option<Arc<dyn ContactsPlatform>>,
 	/// Live OS permission state for this connection. It travels here rather
 	/// than on the host runtime because a native host builds one platform per
@@ -1700,7 +1738,7 @@ pub struct ConnectionAdapters {
 	/// same one that presents the prompt.
 	pub permission_status: Option<Arc<dyn PermissionStatusHost>>,
 	/// SDK and internal network connections must share an execution's one-use grants.
-	pub permission_grants: Arc<crate::host_internal::permissions::TemporaryPermissions>,
+    pub(crate) permission_grants: Arc<crate::host_internal::permissions::TemporaryPermissions>,
 	pub chat: Arc<ActionChannel<truapi::versioned::chat::HostChatActionSubscribeItem>>,
 	pub renderer: Arc<ActionChannel<truapi::versioned::renderer::HostRendererActionSubscribeItem>>,
 	pub renderer_failures:
@@ -1718,7 +1756,7 @@ impl ConnectionAdapters {
 		Self {
 			platform: services.platform.clone(),
 			chat_platform: services.chat_platform.clone(),
-			contacts_platform: services.contacts_platform(),
+            contacts_platform: None,
 			permission_status: services.permission_status_host(),
 			permission_grants: Arc::default(),
 			chat: Arc::new(ActionChannel::chat()),

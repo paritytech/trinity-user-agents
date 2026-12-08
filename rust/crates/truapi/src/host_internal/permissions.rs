@@ -7,11 +7,9 @@
 //! The cache layer is shared but keys are typed so a device grant cannot
 //! authorize a remote operation by accident. Keys are also scoped by product id
 //! so one product's authorization never grants another product's request.
-//! Identity disclosure is also represented as a product-scoped authorization,
-//! but the prompt itself is handled by the account runtime because it uses the
-//! richer user-confirmation surface rather than the device/remote callbacks.
-//! One-use grants stay in memory and are consumed by operation authorization,
-//! separately from upfront permission requests.
+//! Identity disclosure is also represented as a product-scoped authorization;
+//! its richer user-confirmation prompt is coordinated here so local and remote
+//! account-authority paths share one decision state machine.
 //!
 //! Domain grants (`RemotePermission::Remote`) are the one request that does not
 //! occupy a single slot. A product may ask for several domains at once, while
@@ -42,9 +40,10 @@ use std::{
 use parity_scale_codec::{Decode, Encode};
 
 use crate::platform::{
-	BLESSED_REMOTE_DOMAINS, CoreStorage, CoreStorageKey, CrossProductSignatureKind,
-	DevicePermissionStatus, PermissionAuthorizationRequest, PermissionAuthorizationStatus,
-	PermissionDecision, PermissionStatusHost, Permissions, ProductContext, ProductId,
+	BLESSED_REMOTE_DOMAINS, ChatAuthorityReview, CoreStorage, CoreStorageKey,
+	CrossProductSignatureKind, DevicePermissionStatus, PermissionAuthorizationRequest,
+	PermissionAuthorizationStatus, PermissionDecision, PermissionStatusHost, Permissions,
+	ProductContext, ProductId, UserConfirmation, UserConfirmationReview,
 	is_valid_remote_domain_pattern, normalize_remote_domain, remote_domain_candidates,
 };
 use truapi::latest::{
@@ -100,6 +99,17 @@ enum BundleResolution {
 	/// Nothing is denied, and these domains have no decision of their own —
 	/// exactly the set a prompt would put to the user.
 	Undecided(Vec<String>),
+}
+
+/// How a product's Chat authority is granted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChatAuthorityConsent {
+    /// A stored user decision authorizes Chat.
+    Persisted,
+    /// The user allowed Chat for this session only; nothing is stored.
+    Session,
+    /// Chat is not authorized, or the prompt was dismissed.
+    Refused,
 }
 
 /// Runtime-owned serialization and cancellation for permission decisions.
@@ -222,7 +232,7 @@ pub fn cross_product_signature_key(
 
 /// Permission prompts and one-use grants shared by a product execution's connections.
 #[derive(Default)]
-pub struct TemporaryPermissions {
+pub(crate) struct TemporaryPermissions {
 	authorization: futures::lock::Mutex<()>,
 	grants: parking_lot::Mutex<HashSet<Vec<u8>>>,
 	/// Serialize signature prompts without blocking submissions.
@@ -302,7 +312,10 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 		}
 	}
 
-	pub fn with_temporary_permissions(mut self, permissions: Arc<TemporaryPermissions>) -> Self {
+    pub(crate) fn with_temporary_permissions(
+        mut self,
+        permissions: Arc<TemporaryPermissions>,
+    ) -> Self {
 		self.temporary_permissions = permissions;
 		self
 	}
@@ -435,7 +448,7 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 	/// Walks [`remote_domain_candidates`] most-specific-first and returns the
 	/// first stored decision, so an explicit grant for `api.example.com`
 	/// survives a denial of `*.example.com` and vice versa. With no decision on
-	/// any candidate, blessed domains are authorized.
+    /// any candidate, blessed domains and trusted products are authorized.
 	async fn effective_domain_status(
 		&self,
 		domain: &str,
@@ -529,10 +542,14 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 					PermissionAuthorizationStatus::NotDetermined
 				})
 			},
+			PermissionAuthorizationRequest::ChatAuthority |
+			PermissionAuthorizationRequest::StatementStoreAllowance { .. } => {
+				authorization_status(self.storage, authorization_key(self.product_id(), request)).await
+			},
 		}
 	}
 
-	/// Returns the current authorization statuses for permission requests
+    /// Returns the stored authorization statuses for permission requests
 	/// without prompting. Results follow the same order as `requests`.
 	pub async fn authorization_statuses(
 		&self,
@@ -670,11 +687,68 @@ impl<'a, S: CoreStorage + ?Sized, P: Permissions + ?Sized> PermissionsService<'a
 					self.temporary_permissions.revoke(&approval);
 				}
 				return Ok(());
-			},
+            }
+            PermissionAuthorizationRequest::ChatAuthority => {
+                CoreStorageKey::chat_authority_authorization(self.product_id())
+            }
+            PermissionAuthorizationRequest::StatementStoreAllowance { derivation_index } => {
+                CoreStorageKey::statement_store_allowance_authorization(
+                    self.product_id(),
+                    derivation_index.clone(),
+                )
+            }
 		};
 		self.temporary_permissions.revoke(&key);
 		set_authorization_status(self.storage, key, status).await
 	}
+
+    /// Resolve the product's Chat authority grant, prompting once when no
+    /// durable user decision exists.
+    ///
+    /// `AllowOnce` stores nothing here: the caller binds the consent to the
+    /// current authority session, never to the longer-lived product execution.
+    pub async fn check_or_prompt_chat_authority(&self) -> Result<ChatAuthorityConsent, GenericError>
+    where
+        P: UserConfirmation,
+    {
+        let request = PermissionAuthorizationRequest::ChatAuthority;
+        let scope = self.scope();
+        let revision = scope.revision();
+        match self.authorization_status(&request).await? {
+            PermissionAuthorizationStatus::Authorized => return Ok(ChatAuthorityConsent::Persisted),
+            PermissionAuthorizationStatus::Denied => return Ok(ChatAuthorityConsent::Refused),
+            PermissionAuthorizationStatus::NotDetermined => {}
+        }
+        let decision = match scope
+            .prompt(
+                revision,
+                self.prompt.confirm_permission(UserConfirmationReview::ChatAuthority(
+                    ChatAuthorityReview {
+						product_id: self.product_id().clone(),
+                    },
+                )),
+            )
+            .await
+        {
+            Ok(decision) => decision,
+            Err(_) => return Ok(ChatAuthorityConsent::Refused),
+        };
+        let _mutation = scope.mutation.lock().await;
+        scope.require_revision(revision)?;
+        match decision {
+            PermissionDecision::AllowOnce => Ok(ChatAuthorityConsent::Session),
+            PermissionDecision::AllowAlways => {
+                self.write_authorization_status(&request, PermissionAuthorizationStatus::Authorized)
+                    .await?;
+                Ok(ChatAuthorityConsent::Persisted)
+            }
+            PermissionDecision::Deny => {
+                self.write_authorization_status(&request, PermissionAuthorizationStatus::Denied)
+                    .await?;
+                Ok(ChatAuthorityConsent::Refused)
+            }
+        }
+    }
 
 	/// Resolves a device capability against both the OS state and the stored
 	/// product decision, retaining the lifetime chosen through the platform's
@@ -900,6 +974,12 @@ pub(crate) fn authorization_key(
 		},
 		PermissionAuthorizationRequest::CrossProductSignature { target_product_id, kind } => {
 			cross_product_signature_key(product, target_product_id, *kind)
+		},
+		PermissionAuthorizationRequest::ChatAuthority => {
+			CoreStorageKey::chat_authority_authorization(product)
+		},
+		PermissionAuthorizationRequest::StatementStoreAllowance { derivation_index } => {
+			CoreStorageKey::statement_store_allowance_authorization(product, derivation_index.clone())
 		},
 	}
 }

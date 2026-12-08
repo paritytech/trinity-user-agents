@@ -21,6 +21,7 @@ use crate::{
 			AccountGrant, AccountGrantOutcome, AccountHolder, AccountInvocation, Allowance,
 			AuthorityError, AuthoritySession, AutoSigningKey, BulletinAllowanceKey,
 			CreateTransactionAuthorityRequest, GrantKeeping, SignPayloadAuthorityRequest,
+			PaymentTopUpAuthorityError, ProductDeviceChatAuthorityError, ProductDeviceChatAuthorityRequest,
 			SignRawAuthorityRequest, StatementStoreAllowanceKey, SubtreeResolution,
 		},
 		authority_cancellation_error,
@@ -289,6 +290,35 @@ impl AccountHolder for WalletAccountHolder {
 			.require_session(self.session_state.current(), session)
 	}
 
+	fn chat_session_granted(&self, session: &AuthoritySession, product_id: &ProductId) -> bool {
+		self.has_chat_grant(session, product_id)
+	}
+
+	fn revoke_chat_session_grant(&self, product_id: &ProductId) {
+		self.invalidate_chat_product(product_id);
+	}
+
+	fn chat_product_revision(&self, session: &AuthoritySession, product_id: &ProductId) -> Result<u64, AuthorityError> {
+		self.product_revision(session, product_id)
+	}
+
+	async fn product_device_chat(
+		&self,
+		invocation: AccountInvocation<'_>,
+		request: ProductDeviceChatAuthorityRequest,
+		revision: u64,
+	) -> Result<api::HostProductDeviceChatResponse, ProductDeviceChatAuthorityError> {
+		self.execute_chat_at_revision(invocation, request, revision).await
+	}
+
+	async fn payment_top_up(
+		&self,
+		invocation: AccountInvocation<'_>,
+		request: api::HostPaymentTopUpRequest,
+	) -> Result<(), PaymentTopUpAuthorityError> {
+		self.execute_top_up(invocation, request).await
+	}
+
 	/// The install-wide secret this host answers pairing proposals with,
 	/// generated and persisted on first read.
 	async fn device_encryption_secret(&self) -> Result<Option<[u8; 32]>, AuthorityError> {
@@ -355,6 +385,12 @@ impl AccountHolder for WalletAccountHolder {
 							)
 							.await?;
 							AccountGrant::SmartContract
+						},
+						api::AllocatableResource::ProductStatementStoreAllowance(index) => {
+							self.allocate_product_statement_allowance(
+								invocation.session, &product_id, index, policy,
+							).await?;
+							AccountGrant::ProductStatementStoreAllowance
 						},
 						api::AllocatableResource::AutoSigning => self
 							.with_keys::<_, AuthorityError>(invocation.session, |keys| {

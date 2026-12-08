@@ -22,10 +22,9 @@ use std::{
 	},
 };
 
-#[cfg(feature = "wasm-signing-host")]
-use crate::platform::SigningHostConfig;
 use crate::platform::{
 	ChainProvider, ChatPlatform, ContactsPlatform, ExecutableKind, GamePlatform, HostInfo,
+	HopProvider, IdentityBackendHost,
 	JsonRpcConnection, PairingHostConfig, PermissionStatusHost, PlatformInfo, PocketPlatform,
 	ProductContext, ProductId, ProductIdError, ProviderError, RuntimeConfigValidationError,
 	ScannerPlatform, Stack, StackRefresh,
@@ -35,6 +34,8 @@ use futures::{
 	future::{AbortHandle, Abortable},
 	stream::{self, BoxStream, Stream, StreamExt},
 };
+#[cfg(feature = "wasm-signing-host")]
+use crate::platform::{CoinageWalletHost, SigningHostConfig};
 use js_sys::{Array, Function, Reflect, Uint8Array};
 use parity_scale_codec::{Decode, Encode};
 use send_wrapper::SendWrapper;
@@ -159,6 +160,9 @@ impl WasmPlatform {
 		if self.bridge.has_scanner() {
 			runtime.set_scanner_platform(self.clone());
 		}
+		if self.bridge.has_identity_backend() {
+			runtime.set_identity_backend_host(self.clone() as Arc<dyn IdentityBackendHost>);
+		}
 		install_worker_controller(runtime.worker_ledger(), callbacks)
 	}
 }
@@ -198,53 +202,88 @@ impl ChainProvider for WasmPlatform {
 		&self,
 		genesis_hash: [u8; 32],
 	) -> Result<Box<dyn JsonRpcConnection>, ProviderError> {
-		let chain_connect = self.bridge.chain_connect.clone();
-		let chain_connect = SendWrapper::new(chain_connect);
-		SendWrapper::new(async move {
-			let (response_tx, response_rx) = mpsc::unbounded::<String>();
-			let responses_close = response_tx.clone();
-			let on_response = Closure::wrap(Box::new(move |json: JsValue| {
-				// The host must hand back JSON-RPC frames as strings. Drop (and
-				// log) non-string values rather than forwarding an empty frame
-				// that would desync request/response correlation.
-				match json.as_string() {
-					Some(s) => {
-						let _ = response_tx.unbounded_send(s);
-					},
-					None => web_sys::console::error_1(&JsValue::from_str(
-						"chainConnect onResponse expected a JSON string; dropping non-string value",
-					)),
-				}
-			}) as Box<dyn FnMut(JsValue)>);
-
-			let genesis_arg = JsValue::from_str(&format!("0x{}", hex::encode(genesis_hash)));
-			let returned = chain_connect
-				.call2(&JsValue::NULL, &genesis_arg, on_response.as_ref().unchecked_ref())
-				.map_err(|err| host_error(js_to_string(err)))?;
-			let resolved = await_optional_promise(returned).await.map_err(host_error)?;
-			if resolved.is_null() || resolved.is_undefined() {
-				return Err(host_error("chainConnect returned no connection".into()));
-			}
-			let send_fn = Reflect::get(&resolved, &JsValue::from_str("send"))
-				.map_err(|_| host_error("chainConnect must return { send, close }".into()))?
-				.dyn_into::<Function>()
-				.map_err(|_| host_error("chainConnect.send must be a function".into()))?;
-			let close_fn = Reflect::get(&resolved, &JsValue::from_str("close"))
-				.map_err(|_| host_error("chainConnect.close must be a function".into()))?
-				.dyn_into::<Function>()
-				.map_err(|_| host_error("chainConnect.close must be a function".into()))?;
-
-			Ok(Box::new(JsCallbackJsonRpcConnection {
-				send_fn: SendWrapper::new(send_fn),
-				close_fn: SendWrapper::new(close_fn),
-				closed: AtomicBool::new(false),
-				_on_response: SendWrapper::new(on_response),
-				responses_close,
-				response_rx: std::sync::Mutex::new(Some(response_rx)),
-			}) as Box<dyn JsonRpcConnection>)
-		})
-		.await
+		connect_js_rpc(self.bridge.chain_connect.clone(), genesis_hash, None).await
 	}
+}
+
+#[async_trait::async_trait]
+impl HopProvider for WasmPlatform {
+	async fn allowed_hop_endpoints(&self, genesis: [u8; 32]) -> Result<Vec<String>, GenericError> {
+		let bytes = invoke_bytes_return(
+			&self.bridge.allowed_hop_endpoints, vec![Uint8Array::from(genesis.as_slice()).into()],
+		).await.map_err(|reason| GenericError { reason })?;
+		parity_scale_codec::DecodeAll::decode_all(&mut bytes.as_slice())
+			.map_err(|_| GenericError { reason: "Invalid HOP endpoint list".into() })
+	}
+
+	async fn connect_hop(
+		&self, genesis: [u8; 32], endpoint: String,
+	) -> Result<Box<dyn JsonRpcConnection>, GenericError> {
+		let allowed = self.allowed_hop_endpoints(genesis).await?;
+		crate::platform::ensure_allowed_hop_endpoint(&endpoint, &allowed)?;
+		connect_js_rpc(self.bridge.hop_connect.clone(), genesis, Some(endpoint))
+			.await.map_err(|_| GenericError { reason: "HOP connection unavailable".into() })
+	}
+}
+
+fn connect_js_rpc(
+	connect: Function, genesis: [u8; 32], endpoint: Option<String>,
+) -> impl Future<Output = Result<Box<dyn JsonRpcConnection>, ProviderError>> + Send {
+	SendWrapper::new(async move {
+		let (send, receive) = futures::channel::oneshot::channel();
+		// Some host opens outlive their Rust waiter. Keep the JS closures live
+		// and explicitly close a connection that arrives after cancellation.
+		wasm_bindgen_futures::spawn_local(async move {
+			if let Err(Ok(connection)) = send.send(open_js_rpc(connect, genesis, endpoint).await) {
+				connection.close();
+			}
+		});
+		receive.await.map_err(|_| host_error("JSON-RPC open cancelled".into()))?
+	})
+}
+
+async fn open_js_rpc(
+	connect: Function, genesis: [u8; 32], endpoint: Option<String>,
+) -> Result<Box<dyn JsonRpcConnection>, ProviderError> {
+	let private = endpoint.is_some();
+	let (send, receive) = mpsc::unbounded::<String>();
+	let messages = send.clone();
+	let on_response = Closure::wrap(Box::new(move |value: JsValue| {
+		if let Some(text) = value.as_string() {
+			let _ = messages.unbounded_send(text);
+		} else {
+			web_sys::console::error_1(&JsValue::from_str("JSON-RPC callback dropped a non-string frame"));
+		}
+	}) as Box<dyn FnMut(JsValue)>);
+	let closure_channel = send.clone();
+	let on_close = Closure::wrap(Box::new(move || closure_channel.close_channel()) as Box<dyn FnMut()>);
+	let chain = JsValue::from_str(&format!("0x{}", hex::encode(genesis)));
+	let args = if let Some(endpoint) = endpoint {
+		vec![chain, JsValue::from_str(&endpoint), on_response.as_ref().clone(), on_close.as_ref().clone()]
+	} else {
+		vec![chain, on_response.as_ref().clone()]
+	};
+	let returned = call_js_function(&connect, &args).map_err(host_error)?;
+	let resolved = await_optional_promise(returned).await.map_err(host_error)?;
+	let close_fn = Reflect::get(&resolved, &JsValue::from_str("close"))
+		.ok().and_then(|value| value.dyn_into::<Function>().ok())
+		.ok_or_else(|| host_error("JSON-RPC callback must return a close function".into()))?;
+	let send_fn = Reflect::get(&resolved, &JsValue::from_str("send"))
+		.ok().and_then(|value| value.dyn_into::<Function>().ok());
+	let Some(send_fn) = send_fn else {
+		let _ = close_fn.call0(&JsValue::NULL);
+		return Err(host_error("JSON-RPC callback must return a send function".into()));
+	};
+	Ok(Box::new(JsCallbackJsonRpcConnection {
+		send_fn: SendWrapper::new(send_fn),
+		close_fn: SendWrapper::new(close_fn),
+		closed: AtomicBool::new(false),
+		private,
+		_on_response: SendWrapper::new(on_response),
+		_on_close: SendWrapper::new(on_close),
+		responses_close: send,
+		response_rx: std::sync::Mutex::new(Some(receive)),
+	}))
 }
 
 // Account, signing, and statement-store flows live in the Rust core itself.
@@ -334,9 +373,11 @@ struct JsCallbackJsonRpcConnection {
 	send_fn: SendWrapper<Function>,
 	close_fn: SendWrapper<Function>,
 	closed: AtomicBool,
+	private: bool,
 	/// Closure must outlive the connection so JS keeps a live ref to the
 	/// response sink. Dropped together with the rest of the struct.
 	_on_response: SendWrapper<Closure<dyn FnMut(JsValue)>>,
+	_on_close: SendWrapper<Closure<dyn FnMut()>>,
 	/// Sender half of the responses channel, kept to end the stream when a
 	/// send fails.
 	responses_close: mpsc::UnboundedSender<String>,
@@ -345,12 +386,16 @@ struct JsCallbackJsonRpcConnection {
 
 impl JsonRpcConnection for JsCallbackJsonRpcConnection {
 	fn send(&self, request: String) {
+		if self.closed.load(Ordering::Acquire) || self.responses_close.is_closed() {
+			return;
+		}
 		let arg = JsValue::from_str(&request);
 		if let Err(err) = self.send_fn.call1(&JsValue::NULL, &arg) {
-			web_sys::console::error_1(&err);
-			// The request is lost, so end the response stream and let the
-			// client fail what it is still waiting on.
-			self.responses_close.close_channel();
+			if self.private {
+				web_sys::console::error_1(&JsValue::from_str("HOP send failed"));
+			} else {
+				web_sys::console::error_1(&err);
+			}
 			self.close();
 		}
 	}
@@ -375,6 +420,7 @@ impl JsonRpcConnection for JsCallbackJsonRpcConnection {
 		if self.closed.swap(true, Ordering::AcqRel) {
 			return;
 		}
+		self.responses_close.close_channel();
 		let _ = self.close_fn.call0(&JsValue::NULL);
 	}
 }
@@ -481,6 +527,24 @@ fn invoke_optional_bytes_return(
 			.map(|array| Some(array.to_vec()))
 			.map_err(|_| expected.to_string())
 	})
+}
+
+fn invoke_optional_string_return(
+    fn_: &Function,
+    args: Vec<JsValue>,
+) -> impl Future<Output = Result<Option<String>, String>> + Send {
+    let fn_ = fn_.clone();
+    SendWrapper::new(async move {
+        let returned = call_js_function(&fn_, &args)?;
+        let resolved = await_optional_promise(returned).await?;
+        if resolved.is_null() || resolved.is_undefined() {
+            return Ok(None);
+        }
+        resolved
+            .as_string()
+            .map(Some)
+            .ok_or_else(|| "callback must resolve to string, null or undefined".to_string())
+    })
 }
 
 fn decode_bytes<T: Decode>(bytes: Vec<u8>, message: &str) -> Result<T, String> {
@@ -773,6 +837,21 @@ fn get_optional_bool_at(value: &JsValue, name: &str, path: &str) -> Result<Optio
 		.as_bool()
 		.map(Some)
 		.ok_or_else(|| JsValue::from_str(&format!("{path} must be a boolean")))
+}
+
+#[cfg(feature = "wasm-signing-host")]
+fn get_optional_u32_at(value: &JsValue, name: &str, path: &str) -> Result<Option<u32>, JsValue> {
+    let property = Reflect::get(value, &JsValue::from_str(name))?;
+    if property.is_null() || property.is_undefined() {
+        return Ok(None);
+    }
+    property
+        .as_f64()
+        .filter(|number| {
+            number.is_finite() && number.fract() == 0.0 && (0.0..=u32::MAX as f64).contains(number)
+        })
+        .map(|number| Some(number as u32))
+        .ok_or_else(|| JsValue::from_str(&format!("{path} must be an unsigned 32-bit integer")))
 }
 
 fn get_required_string_at(value: &JsValue, name: &str, path: &str) -> Result<String, JsValue> {
@@ -1183,6 +1262,14 @@ impl WasmPairingHostRuntime {
 		self.runtime.notify_contacts_changed();
 	}
 
+    /// Pairing hosts cannot expose the signing host's private Chat roster.
+    #[wasm_bindgen(js_name = getNativeChatContacts)]
+    pub async fn get_native_chat_contacts(&self) -> Result<JsValue, JsValue> {
+        Err(JsValue::from_str(
+            "native Chat contacts are unsupported on a pairing host",
+        ))
+    }
+
 	/// Read a permission authorization status for a product.
 	///
 	/// A device capability resolves the host application's OS gate as well as
@@ -1386,12 +1473,13 @@ impl WasmSigningHostRuntime {
 		let spawner = Spawner::default();
 		let (stack, stack_refresh) = stack_from_js(&host_config, platform.clone()).await?;
 		let host_config = signing_host_config_from_js(&host_config, stack)?;
-		let runtime = HostRuntime::<SigningHost>::with_platforms(
+		let runtime = HostRuntime::<SigningHost>::with_wallet(
 			platform.clone(),
 			host_config,
 			spawner.clone(),
 			platform.chat(),
 			platform.contacts(),
+			platform.bridge.has_coinage_wallet().then(|| platform.clone() as Arc<dyn CoinageWalletHost>),
 		);
 		platform.install_on(&runtime, &callbacks)?;
 		// Last, so a host is told of a stack only once the runtime exists.
@@ -1546,6 +1634,15 @@ impl WasmSigningHostRuntime {
 	) -> Result<JsValue, JsValue> {
 		let snapshot =
 			self.runtime.get_wallet_allowance_snapshot(&activation_id, product_ids).await?;
+		let json = serde_json::to_string(&snapshot)
+			.map_err(|error| JsValue::from_str(&error.to_string()))?;
+		js_sys::JSON::parse(&json)
+	}
+
+	/// Read the active signing wallet's authenticated native Chat directory for host UI.
+	#[wasm_bindgen(js_name = getNativeChatContacts)]
+	pub async fn get_native_chat_contacts(&self) -> Result<JsValue, JsValue> {
+		let snapshot = self.runtime.get_native_chat_contacts().await?;
 		let json = serde_json::to_string(&snapshot)
 			.map_err(|error| JsValue::from_str(&error.to_string()))?;
 		js_sys::JSON::parse(&json)

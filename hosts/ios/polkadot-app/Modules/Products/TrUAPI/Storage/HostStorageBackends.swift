@@ -25,10 +25,9 @@ final class ProductStorageBackend: HostStorageBackend, @unchecked Sendable {
     }
 }
 
-/// Adapts the host-global core ``TrUAPILocalStoring`` to
-/// `HostCoreStorageBackend`. Core keys are SCALE-encoded `Data`; they are
-/// hex-encoded for the underlying String-keyed store. Plain Swift errors
-/// surface as `HostRejection`.
+/// Adapts core-private SCALE keys. Existing slots retain their UserDefaults
+/// backing; wallet-state slots use atomic, synced files outside product storage.
+/// Plain Swift errors (including ambiguous durable writes) become HostRejection.
 final class CoreStorageBackend: HostCoreStorageBackend, @unchecked Sendable {
     private let storage: TrUAPILocalStoring
 
@@ -37,10 +36,16 @@ final class CoreStorageBackend: HostCoreStorageBackend, @unchecked Sendable {
     }
 
     func read(key: Data) throws -> Data? {
-        try withHostRejection { try storage.read(key: key.toHex()) }
+        if let physicalKey = TrUAPIWalletStorage.physicalKey(for: key) {
+            return try withHostRejection { try TrUAPIWalletStorage.shared.read(key: physicalKey) }
+        }
+        return try withHostRejection { try storage.read(key: key.toHex()) }
     }
 
     func write(key: Data, value: Data) throws {
+        if let physicalKey = TrUAPIWalletStorage.physicalKey(for: key) {
+            return try withHostRejection { try TrUAPIWalletStorage.shared.write(key: physicalKey, value: value) }
+        }
         try withHostRejection { try storage.write(key: key.toHex(), value: value) }
     }
 
@@ -51,6 +56,9 @@ final class CoreStorageBackend: HostCoreStorageBackend, @unchecked Sendable {
     }
 
     func clear(key: Data) throws {
+        if let physicalKey = TrUAPIWalletStorage.physicalKey(for: key) {
+            return try withHostRejection { try TrUAPIWalletStorage.shared.clear(key: physicalKey) }
+        }
         try withHostRejection { try storage.clear(key: key.toHex()) }
     }
 }

@@ -1,5 +1,6 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.truapi
 
+import io.parity.truapi.AndroidCoreStorageKeys
 import io.parity.truapi.HostCoreStorage
 import io.parity.truapi.HostStorage
 import io.paritytech.polkadotapp.common.data.storage.preferences.encrypted.EncryptedPreferences
@@ -62,11 +63,15 @@ class EncryptedHostCoreStorage(
     override suspend fun keys(): List<ByteArray> = preferences.keys()
         .filter { it.startsWith("$CORE_NAMESPACE/") }
         .map { key ->
-            decodeOrNull(key.removePrefix("$CORE_NAMESPACE/"))
-                ?: throw HostRejection.Rejected("invalid persisted core storage key")
+            AndroidCoreStorageKeys.decode(key.removePrefix("$CORE_NAMESPACE/")) {
+                decodeOrNull(it) ?: throw HostRejection.Rejected("invalid persisted core storage key")
+            }
         }
 
-    private fun qualify(key: ByteArray) = "$CORE_NAMESPACE/${key.toHex()}"
+    private fun qualify(key: ByteArray): String =
+        AndroidCoreStorageKeys.withPhysicalKey(key) { physical, prefix ->
+            "$CORE_NAMESPACE/$prefix${physical.toHex()}"
+        }
 
     private companion object {
         const val CORE_NAMESPACE = "truapi/core"

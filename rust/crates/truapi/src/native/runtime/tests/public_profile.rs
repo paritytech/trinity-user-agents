@@ -32,6 +32,7 @@ fn profile_runtime(platform: Arc<StubPlatform>, db: Db) -> Arc<NativeTrUApiHostR
 		host: config.host,
 		stack: crate::test_support::test_stack("paseo", [1; 32], [2; 32], [3; 32]),
 		materials_enabled: false,
+		coinage_instance_id: None,
 	};
 	let core = HostRuntime::<SigningHost>::new(platform, signing, Spawner::for_test());
 	assert!(core.set_core_db(db));

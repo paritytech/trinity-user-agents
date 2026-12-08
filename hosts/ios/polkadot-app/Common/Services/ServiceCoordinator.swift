@@ -158,6 +158,12 @@ final class ServiceCoordinator {
 
 extension ServiceCoordinator: ServiceCoordinatorProtocol {}
 
+private extension ServiceCoordinator {
+    func isCurrentSetup(_ generation: UUID) -> Bool {
+        lifecycleLock.withLock { lifecycleGeneration == generation }
+    }
+}
+
 extension ServiceCoordinator {
     @MainActor
     // swiftlint:disable:next function_body_length
@@ -223,6 +229,12 @@ extension ServiceCoordinator {
             logger: logger
         )
 
+        guard let coinageServices = createCoinageServices(
+            allowanceManager: allowanceManagerFacade.smartContractManager
+        ) else {
+            return nil
+        }
+
         // Single process-wide TrUAPI runtime provider. Registered in the root
         // locator so the static SPA factory reaches the same instance the
         // chat bot factory does — one shared runtime across all products.
@@ -235,6 +247,8 @@ extension ServiceCoordinator {
             settingsManager: SettingsManager.shared,
             coreStorage: TrUAPILocalStorage.createCoreLocalStorage(),
             confirmationRouterFacade: ProductRoutersFacade.sso(),
+            coinageService: coinageServices.coinageService,
+            storageFacade: UserDataStorageFacade.shared,
             remoteConfig: FirebaseFacade.shared,
             logger: logger
         )
@@ -285,9 +299,6 @@ extension ServiceCoordinator {
                 logger: logger
             ),
             let chatCoordinator = createChatCoordinator(factory: chatCoordinatorFactory, logger: logger),
-            let coinageServices = createCoinageServices(
-                allowanceManager: allowanceManagerFacade.smartContractManager
-            ),
             let depositService = createDepositService(
                 walletToFund: depositWallet,
                 walletToDeposit: depositWallet,

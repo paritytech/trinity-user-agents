@@ -219,7 +219,8 @@ async fn cached_401_reauthenticates_and_retries_once() -> Result<()> {
 
 	let client = reqwest::Client::builder().timeout(Duration::from_secs(30)).build()?;
 	let url = format!("{backend_base}/protected");
-	let response = send_with_backend_auth(&client, &backend_base, &entropy, "paseo", |token| {
+	let auth = BackendAuth::Entropy { entropy: &entropy, network_suffix: "paseo" };
+	let response = send_with_backend_auth(&client, &backend_base, &auth, |token| {
 		client.post(&url).bearer_auth(token).body("{}")
 	})
 	.await?;

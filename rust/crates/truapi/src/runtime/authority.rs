@@ -12,6 +12,8 @@ use truapi::{
 		HostAccountListRingVrfKeysResponse, HostAccountRegisterRingVrfKeyRequest,
 		HostAccountRegisterRingVrfKeyResponse, HostAccountRingVrfSignRequest,
 		HostAccountRingVrfSignResponse, HostAccountSignVrfError, HostAccountSignVrfRequest,
+		HostProductDeviceChatError, HostProductDeviceChatRequest, HostProductDeviceChatResponse,
+		HostPaymentTopUpRequest,
 		HostCreateTransactionResponse, HostRequestResourceAllocationRequest,
 		HostSignPayloadRequest, HostSignPayloadResponse, HostSignPayloadWithLegacyAccountRequest,
 		HostSignRawRequest, HostSignRawWithLegacyAccountRequest, LegacyAccountTxPayload,
@@ -69,6 +71,69 @@ impl AccountCaller<'_> {
 			Self::Local { product } => Some(&product.product_id),
 			Self::Remote { product_id } => *product_id,
 		}
+	}
+}
+
+/// A Chat operation scoped to the authenticated calling product.
+pub struct ProductDeviceChatAuthorityRequest {
+	pub calling_product_id: ProductId,
+	pub operation: HostProductDeviceChatRequest,
+	pub session_consent: bool,
+}
+
+/// Only trusted attachment preparation uploads preimages; products submit Chat statements.
+pub(crate) fn chat_requires_preimage_submit(operation: &HostProductDeviceChatRequest) -> bool {
+	matches!(operation, HostProductDeviceChatRequest::PrepareAttachments { .. })
+}
+
+/// A wallet-local failure before conversion to the Chat protocol error.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProductDeviceChatAuthorityError {
+	Disconnected,
+	Rejected,
+	Unavailable(String),
+	Domain(HostProductDeviceChatError),
+}
+
+impl From<AuthorityError> for ProductDeviceChatAuthorityError {
+	fn from(error: AuthorityError) -> Self {
+		match error {
+			AuthorityError::Disconnected => Self::Disconnected,
+			AuthorityError::Rejected => Self::Rejected,
+			other => Self::Unavailable(other.to_string()),
+		}
+	}
+}
+
+impl From<ProductDeviceChatAuthorityError> for HostProductDeviceChatError {
+	fn from(error: ProductDeviceChatAuthorityError) -> Self {
+		match error {
+			ProductDeviceChatAuthorityError::Disconnected => Self::NotConnected,
+			ProductDeviceChatAuthorityError::Rejected => Self::UserRejected,
+			ProductDeviceChatAuthorityError::Unavailable(_) => Self::NetworkUnavailable,
+			ProductDeviceChatAuthorityError::Domain(error) => error,
+		}
+	}
+}
+
+/// Final wallet claim failure; partial credit is not a successful full claim.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WalletTopUpError {
+	InsufficientFunds,
+	InvalidSource,
+	PartialPayment { credited: u128 },
+	Unknown { reason: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PaymentTopUpAuthorityError {
+	Authority(AuthorityError),
+	Domain(WalletTopUpError),
+}
+
+impl From<AuthorityError> for PaymentTopUpAuthorityError {
+	fn from(error: AuthorityError) -> Self {
+		Self::Authority(error)
 	}
 }
 
@@ -517,6 +582,8 @@ pub enum AccountGrant {
 	SmartContract,
 	/// Exported product signing material.
 	AutoSigning(AutoSigningKey),
+	/// Allowance allocated directly to a product-derived signer; no key leaves the wallet.
+	ProductStatementStoreAllowance,
 }
 
 /// One resource result in an otherwise valid allocation batch.
@@ -588,6 +655,39 @@ pub trait AccountHolder: Send + Sync + 'static {
 	/// `None` when the holder has no key for this device yet, such as a paired
 	/// host before pairing.
 	async fn device_encryption_secret(&self) -> Result<Option<[u8; 32]>, AuthorityError>;
+
+	/// Whether the user authorized this product for the current wallet session.
+	fn chat_session_granted(&self, _session: &AuthoritySession, _product_id: &ProductId) -> bool {
+		false
+	}
+
+	/// Revoke any session-only grant and fence work started before the settings change.
+	fn revoke_chat_session_grant(&self, _product_id: &ProductId) {}
+
+	/// Capture the product's activation fence before opening a review.
+	fn chat_product_revision(&self, session: &AuthoritySession, _product_id: &ProductId) -> Result<u64, AuthorityError> {
+		self.require_current_session(session)?;
+		Ok(0)
+	}
+
+	/// Execute an authorized operation on the wallet-owned Chat device.
+	async fn product_device_chat(
+		&self,
+		_invocation: AccountInvocation<'_>,
+		_request: ProductDeviceChatAuthorityRequest,
+		_revision: u64,
+	) -> Result<HostProductDeviceChatResponse, ProductDeviceChatAuthorityError> {
+		Err(ProductDeviceChatAuthorityError::Unavailable("Chat wallet unavailable".into()))
+	}
+
+	/// Claim incoming coin sources, waiting for their final settlement.
+	async fn payment_top_up(
+		&self,
+		_invocation: AccountInvocation<'_>,
+		_request: HostPaymentTopUpRequest,
+	) -> Result<(), PaymentTopUpAuthorityError> {
+		Err(AuthorityError::Disconnected.into())
+	}
 
 	/// Issue the grants of an explicit request the caller confirmed.
 	///

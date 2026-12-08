@@ -102,12 +102,35 @@ fn assert_rejects_compound_codec(method: PlatformMethod, expected: &str) {
 }
 
 #[test]
-fn wasm_adapter_rejects_compound_codec_return_shapes() {
+fn wasm_adapter_encodes_vector_results_without_framing_byte_buffers() {
+	let cases = [
+		(named("HostFeatureSupportedResponse"), Some("S.Vector(HostFeatureSupportedResponse)")),
+		(TypeRef::Primitive("str".into()), Some("S.Vector(S.str)")),
+		(
+			TypeRef::Array(Box::new(TypeRef::Primitive("u8".into())), 32),
+			Some("S.Vector(S.Bytes(32))"),
+		),
+		(TypeRef::Primitive("u8".into()), None),
+	];
+	for (element, expected_codec) in cases {
+		let definition = platform_with_method(method_with_return(TypeRef::Vec(Box::new(element))));
+		let output = emit_wasm_adapter(&definition, &codec_types(), &BTreeSet::new()).unwrap();
+		assert!(output.contains("featureSupported(request: Uint8Array): Promise<Uint8Array>"));
+		if let Some(codec) = expected_codec {
+			assert!(output.contains(&format!("const featureSupportedResultCodec = {codec};")));
+			assert!(output.contains(
+				"featureSupportedResultCodec.enc(await callbacks.features.featureSupported("
+			));
+		} else {
+			assert!(!output.contains("featureSupportedResultCodec"));
+			assert!(output.contains("=> await callbacks.features.featureSupported("));
+		}
+	}
+}
+
+#[test]
+fn wasm_adapter_rejects_unsupported_compound_codec_return_shapes() {
 	let codec = named("HostFeatureSupportedResponse");
-	assert_rejects_compound_codec(
-		method_with_return(TypeRef::Vec(Box::new(codec.clone()))),
-		"return value",
-	);
 	assert_rejects_compound_codec(
 		method_with_return(TypeRef::Option(Box::new(codec.clone()))),
 		"return value",

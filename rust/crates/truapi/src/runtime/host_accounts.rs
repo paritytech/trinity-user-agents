@@ -99,6 +99,10 @@ impl<H: AccountHolder> HostAccounts<H> {
 		}
 	}
 
+	pub(crate) fn holder(&self) -> &Arc<H> {
+		&self.holder
+	}
+
 	/// This runtime's account-access decisions and operation reviews.
 	pub fn consent(&self) -> &ProductConsent {
 		&self.consent
@@ -357,11 +361,17 @@ impl<H: AccountHolder> HostAccounts<H> {
 	) -> Result<api::HostRequestResourceAllocationResponse, AuthorityError> {
 		let revision = self.hold_session(session)?.0.revision();
 		let product = &connection.product;
-		let review = UserConfirmationReview::ResourceAllocation(ResourceAllocationReview {
-			calling_product_id: product.product_id.clone(),
-			resources: request.resources.clone(),
-		});
-		match self.confirm(cx, session, connection, review).await {
+		let review = async {
+			if self.review_statement_allowances(cx, session, connection, &request.resources, true).await? {
+				return Ok(());
+			}
+			let review = UserConfirmationReview::ResourceAllocation(ResourceAllocationReview {
+				calling_product_id: product.product_id.clone(),
+				resources: request.resources.clone(),
+			});
+			self.confirm(cx, session, connection, review).await
+		};
+		match review.await {
 			Ok(()) => {},
 			Err(AuthorityError::Rejected) => {
 				return Ok(api::HostRequestResourceAllocationResponse {
@@ -469,7 +479,7 @@ impl<H: AccountHolder> HostAccounts<H> {
 					)
 					.await
 			},
-			AccountGrant::SmartContract => Ok(()),
+			AccountGrant::SmartContract | AccountGrant::ProductStatementStoreAllowance => Ok(()),
 		}
 	}
 

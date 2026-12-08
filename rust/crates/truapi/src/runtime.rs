@@ -17,6 +17,10 @@ mod authority;
 pub mod bulletin_rpc;
 mod capabilities;
 mod chat;
+mod chat_device;
+mod chat_identity;
+mod coinage_chain;
+mod coinage_store;
 pub mod contacts;
 mod dotns_lookup;
 pub use dotns_lookup::DotnsLookup;
@@ -29,6 +33,7 @@ mod host_grants;
 mod host_session;
 mod identity;
 pub mod login_failure;
+mod native_chat;
 mod pairing_host;
 mod payment_id;
 mod product_accounts;
@@ -53,6 +58,7 @@ pub mod statement_allowance;
 /// `StatementStore` surface: proofs plus submit and subscribe flows.
 pub mod statement_store;
 mod statement_store_rpc;
+mod wallet_top_up;
 #[cfg(test)]
 pub use statement_store_rpc::{LIVE_WAIT, LivePeopleStatements};
 #[cfg(feature = "test-host")]
@@ -70,11 +76,13 @@ use std::{
 
 pub use actions::ActionChannel;
 use authority::AuthorityCancelError;
+use authority::ProductDeviceChatAuthorityError;
 pub use authority::{AccountHolder, AuthorityError, AuthoritySession, BulletinAllowanceKey};
 pub use chat::chat_platform_for;
 pub use contacts::ContactResolutionError;
 pub use funding::{FundingFeed, FundingProviderLink};
 pub use host_session::HostSession;
+pub use native_chat::{NativeChatContact, NativeChatContactsSnapshot};
 pub use remote_account_holder::RemoteAccountHolder;
 
 /// The host's contact picker plus the key its handles are minted under:
@@ -398,7 +406,17 @@ impl<H: AccountHolder> ProductRuntimeAdmin for ProductRuntimeHost<H> {
 	) -> Result<(), latest::GenericError> {
 		let account_access =
 			matches!(request, PermissionAuthorizationRequest::AccountAccess { .. });
-		self.connection.set_permission_authorization_status(request, status).await?;
+		let chat_authority = matches!(request, PermissionAuthorizationRequest::ChatAuthority);
+		if chat_authority {
+			self.accounts.holder().revoke_chat_session_grant(self.connection.product_id());
+			self.connection.services.contact_handle_cache.clear();
+		}
+		let result = self.connection.set_permission_authorization_status(request, status).await;
+		if chat_authority {
+			self.accounts.holder().revoke_chat_session_grant(self.connection.product_id());
+			self.connection.services.contact_handle_cache.clear();
+		}
+		result?;
 		if account_access {
 			self.accounts.consent().forget_allowed_once_for(self.connection.product_id());
 		}
@@ -1268,6 +1286,12 @@ fn account_get_authority_error(err: AuthorityError) -> CallError<latest::HostAcc
 		AuthorityError::Unknown { reason } => latest::HostAccountGetError::Unknown { reason },
 	};
 	CallError::Domain(error)
+}
+
+fn product_device_chat_authority_error(
+    error: ProductDeviceChatAuthorityError,
+) -> CallError<latest::HostProductDeviceChatError> {
+    CallError::Domain(error.into())
 }
 
 fn ring_vrf_alias_error(err: RingVrfError) -> latest::HostAccountGetAliasError {

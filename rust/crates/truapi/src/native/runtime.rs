@@ -10,13 +10,14 @@ use crate::{
 	logging::{HOST_SINK_DETAIL_MAX_CHARS, truncate_to_chars},
 	markers,
 	platform::{
-		CoreAdmin, ExecutableKind, PermissionAuthorizationRequest, PermissionAuthorizationStatus,
-		ProductContext, ProductId, SigningHostConfig, StackRefresh, StackStatus,
+		CoinageWalletHost, CoreAdmin, ExecutableKind, PermissionAuthorizationRequest,
+		PermissionAuthorizationStatus, ProductContext, ProductId, SigningHostConfig, StackRefresh,
+		StackStatus,
 	},
 	time::{RealTimer, SystemClock},
 };
 use futures::StreamExt;
-use parity_scale_codec::{Decode, Encode};
+use parity_scale_codec::{Compact, Decode, Encode};
 use truapi::{Bytes32, latest, v01, versioned::IntoLatest};
 
 use super::{
@@ -45,8 +46,8 @@ use crate::{
 use super::parse_pairing_deeplink;
 use super::{
 	callbacks::{
-		HostCallbacks, NativeBalanceCallbacks, NativeChatCallbacks, NativeContactsCallbacks,
-		NativeFundingCallbacks, NativeGameCallbacks, NativePaymentCallbacks,
+		HostCallbacks, NativeBalanceCallbacks, NativeChatCallbacks, NativeCoinageCallbacks,
+		NativeContactsCallbacks, NativeFundingCallbacks, NativeGameCallbacks, NativePaymentCallbacks,
 		NativeScannerCallbacks, NativeStackCallbacks, NativeTopUpCallbacks,
 	},
 	config::{
@@ -58,8 +59,8 @@ use super::{
 	executor::shared_native_executor,
 	platform::{
 		BalanceCallbackPlatform, CallbackPlatform, ChatCallbackPlatform, ContactsCallbackPlatform,
-		FundingCallbackPlatform, GameCallbackPlatform, PaymentCallbackPlatform,
-		ScannerCallbackPlatform, StackCallbackHost, TopUpCallbackPlatform,
+		FundingCallbackPlatform, GameCallbackPlatform, NativeCoinageCallbackPlatform,
+		PaymentCallbackPlatform, ScannerCallbackPlatform, StackCallbackHost, TopUpCallbackPlatform,
 	},
 };
 #[cfg(doc)]
@@ -125,9 +126,18 @@ pub struct NativeTrUApiHostRuntime {
 }
 
 impl NativeTrUApiHostRuntime {
+	/// Construct a host runtime using built-in Rust custody.
+	pub fn with_runtime_config(
+		callbacks: Arc<dyn HostCallbacks>,
+		runtime_config: HostRuntimeConfig,
+	) -> Result<Arc<Self>, NativeRuntimeConfigError> {
+		Self::with_runtime_config_and_wallet(callbacks, runtime_config, None)
+	}
+
 	fn from_resolved(
 		callbacks: Arc<dyn HostCallbacks>,
 		runtime_config: NativeResolvedHostRuntimeConfig,
+		native_wallet: Option<Arc<dyn NativeCoinageCallbacks>>,
 		log_marker: &str,
 		log_detail: &str,
 	) -> Result<Arc<Self>, NativeRuntimeConfigError> {
@@ -158,6 +168,10 @@ impl NativeTrUApiHostRuntime {
 		let executor = shared_native_executor().map_err(|err| {
 			NativeRuntimeConfigError::RuntimeUnavailable { reason: err.to_string() }
 		})?;
+		futures::executor::block_on(migrate_chat_authority_permissions(callbacks.as_ref()))
+			.map_err(|err| NativeRuntimeConfigError::RuntimeUnavailable {
+				reason: format!("could not migrate Chat authority permissions: {err}"),
+			})?;
 		let directory = &runtime_config.database_directory;
 		let unavailable =
 			|err: crate::store::DbError| NativeRuntimeConfigError::DatabaseUnavailable {
@@ -179,10 +193,20 @@ impl NativeTrUApiHostRuntime {
 			Arc::new(RealTimer),
 			Box::new(SystemClock),
 		))?;
+		let stack = stack_refresh.stack();
+		let signed_instance = stack.coinage().map(|coinage| coinage.instance);
+		if let (Some(configured), Some(signed)) = (runtime_config.coinage_instance_id, signed_instance)
+			&& configured != signed
+		{
+			return Err(NativeRuntimeConfigError::Invalid {
+				reason: format!("coinage_instance_id {configured} disagrees with signed stack instance {signed}"),
+			});
+		}
 		let signing = SigningHostConfig {
 			host: runtime_config.host,
-			stack: stack_refresh.stack(),
+			stack,
 			materials_enabled: runtime_config.materials_enabled,
+			coinage_instance_id: runtime_config.coinage_instance_id,
 		};
 		let events = Arc::new(NativeEventBus::default());
 		let platform = Arc::new(CallbackPlatform {
@@ -193,8 +217,21 @@ impl NativeTrUApiHostRuntime {
 			permission_tld: signing.stack.tld().to_owned(),
 		});
 		let spawner = executor.spawner();
-		let runtime =
-			Arc::new(HostRuntime::<SigningHost>::new(platform.clone(), signing, spawner.clone()));
+		let native_wallet = native_wallet.map(|callbacks| -> Arc<dyn CoinageWalletHost> {
+			Arc::new(NativeCoinageCallbackPlatform { callbacks })
+		});
+		let runtime = Arc::new(HostRuntime::<SigningHost>::with_wallet(
+			platform.clone(),
+			signing,
+			spawner.clone(),
+			None,
+			None,
+			native_wallet,
+		));
+		assert!(
+			runtime.set_identity_backend_host(platform.clone()),
+			"a freshly built runtime installs its identity backend once"
+		);
 		assert!(
 			runtime.worker_ledger().install_worker_controller(platform.clone()),
 			"a freshly built runtime installs its worker controller once"
@@ -364,6 +401,7 @@ impl NativeTrUApiHostRuntime {
 			.core_storage_keys()
 			.await?
 			.into_iter()
+			.filter(|encoded| encoded.as_slice() != CHAT_AUTHORITY_PERMISSION_MIGRATION_KEY)
 			.map(|encoded| {
 				let mut input = encoded.as_slice();
 				let key = crate::platform::CoreStorageKey::decode(&mut input).map_err(|_| {
@@ -401,6 +439,90 @@ impl NativeTrUApiHostRuntime {
 			_ => Ok(()),
 		}
 	}
+}
+
+/// Raw checkpoint key for the one-time migration of pre-0.33 Chat consent.
+pub const CHAT_AUTHORITY_PERMISSION_MIGRATION_KEY: &[u8] = b"chat-authority-permission-tags/v033";
+const CHAT_AUTHORITY_TAG: u8 = 9;
+const INVALID_DEPLOYED_CHAT_DECISION: &str = "invalid deployed Chat authority decision";
+
+fn is_deployed_chat_authority_key(encoded: &[u8]) -> bool {
+	// #1217 stored PermissionAuthorization (2), a SCALE string, then the
+	// unit ChatAuthority (4). A 0.33 CrossProductSignature has a required
+	// target string and signature kind after the 4, so never admit a tail.
+	let [2, encoded_scope @ .., 4] = encoded else {
+		return false;
+	};
+	let mut scope = encoded_scope;
+	let Ok(Compact(len)) = Compact::<u32>::decode(&mut scope) else {
+		return false;
+	};
+	scope.len() == len as usize && std::str::from_utf8(scope).is_ok()
+}
+
+fn is_deployed_chat_decision(value: &[u8]) -> bool {
+	matches!(value, [0] | [1] | [2])
+}
+
+/// Migrate a raw, lock-held storage snapshot before an atomic checkpoint.
+///
+/// Returns whether to persist the snapshot. An invalid deployed decision
+/// leaves the entire snapshot and its migration marker untouched.
+pub fn migrate_chat_authority_storage_map(
+	values: &mut HashMap<Vec<u8>, Vec<u8>>,
+) -> Result<bool, &'static str> {
+	if values.contains_key(CHAT_AUTHORITY_PERMISSION_MIGRATION_KEY) {
+		return Ok(false);
+	}
+	let mut legacy = Vec::new();
+	for (key, value) in values.iter() {
+		if is_deployed_chat_authority_key(key) {
+			if !is_deployed_chat_decision(value) {
+				return Err(INVALID_DEPLOYED_CHAT_DECISION);
+			}
+			legacy.push(key.clone());
+		}
+	}
+	for mut key in legacy {
+		let value = values.remove(&key).expect("key was collected from this snapshot");
+		let tag = key.len() - 1;
+		key[tag] = CHAT_AUTHORITY_TAG;
+		values.entry(key).or_insert(value);
+	}
+	values.insert(CHAT_AUTHORITY_PERMISSION_MIGRATION_KEY.to_vec(), vec![1]);
+	Ok(true)
+}
+
+async fn migrate_chat_authority_permissions(
+	callbacks: &dyn HostCallbacks,
+) -> Result<(), HostRejection> {
+	// A second native start must not sweep a store after the first starts
+	// accepting decisions under the new tag.
+	static MIGRATION: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+	let _migration = MIGRATION.lock().await;
+	if callbacks.core_storage_read(CHAT_AUTHORITY_PERMISSION_MIGRATION_KEY.to_vec()).await?.is_some() {
+		return Ok(());
+	}
+	for key in callbacks.core_storage_keys().await? {
+		if !is_deployed_chat_authority_key(&key) {
+			continue;
+		}
+		let Some(value) = callbacks.core_storage_read(key.clone()).await? else {
+			continue;
+		};
+		if !is_deployed_chat_decision(&value) {
+			return Err(HostRejection::Rejected { reason: INVALID_DEPLOYED_CHAT_DECISION.into() });
+		}
+		let mut canonical = key.clone();
+		canonical[key.len() - 1] = CHAT_AUTHORITY_TAG;
+		// Copy before deleting. On a retry, or if a newer decision already
+		// exists, keep the canonical row, including a denial or reset.
+		if callbacks.core_storage_read(canonical.clone()).await?.is_none() {
+			callbacks.core_storage_write(canonical, value).await?;
+		}
+		callbacks.core_storage_clear(key).await?;
+	}
+	callbacks.core_storage_write(CHAT_AUTHORITY_PERMISSION_MIGRATION_KEY.to_vec(), vec![1]).await
 }
 
 /// A refused pairing call on the signing host's responder side.
@@ -737,15 +859,18 @@ impl NativeTrUApiHostRuntime {
 #[uniffi::export]
 impl NativeTrUApiHostRuntime {
 	/// Construct one host-level runtime and optionally activate its local session.
-	#[uniffi::constructor]
-	pub fn with_runtime_config(
+	/// Native custody is fixed at construction. Omitting it uses the Rust wallet.
+	#[uniffi::constructor(name = "with_runtime_config", default(native_wallet = None))]
+	pub fn with_runtime_config_and_wallet(
 		callbacks: Arc<dyn HostCallbacks>,
 		runtime_config: HostRuntimeConfig,
+		native_wallet: Option<Arc<dyn NativeCoinageCallbacks>>,
 	) -> Result<Arc<Self>, NativeRuntimeConfigError> {
 		let runtime_config: NativeResolvedHostRuntimeConfig = runtime_config.try_into()?;
 		Self::from_resolved(
 			callbacks,
 			runtime_config,
+			native_wallet,
 			markers::NATIVE_HOST_RUNTIME_BOOT.target,
 			"host runtime ready",
 		)
@@ -791,6 +916,16 @@ impl NativeTrUApiHostRuntime {
 				},
 				StoredPermissionRequest::IdentityDisclosure if scope == product_id.as_str() => {
 					PermissionAuthorizationRequest::IdentityDisclosure
+				},
+				StoredPermissionRequest::ChatAuthority if scope == product_id.as_str() => {
+					PermissionAuthorizationRequest::ChatAuthority
+				},
+				StoredPermissionRequest::StatementStoreAllowance { derivation_index }
+					if scope == product_id.as_str() =>
+				{
+					PermissionAuthorizationRequest::StatementStoreAllowance {
+						derivation_index: derivation_index.clone(),
+					}
 				},
 				_ => continue,
 			};
@@ -846,13 +981,17 @@ impl NativeTrUApiHostRuntime {
 		self.require_permission_request_network(&request)?;
 		let product = ProductContext::new(product_id);
 		let admin = self.runtime.product_admin(product.clone());
-		let result = admin
-			.product_runtime()
-			.connection()
-			.permissions_service()
-			.set_canonical_authorization_status(&request, status)
-			.await
-			.map_err(Into::into);
+		let result = if matches!(request, PermissionAuthorizationRequest::ChatAuthority) {
+			admin.set_permission_authorization_status(request.clone(), status).await
+		} else {
+			admin
+				.product_runtime()
+				.connection()
+				.permissions_service()
+				.set_canonical_authorization_status(&request, status)
+				.await
+		}
+		.map_err(Into::into);
 		if status != PermissionAuthorizationStatus::Authorized {
 			self.close_permission_executions(&product.product_id, &request);
 		}
@@ -964,6 +1103,16 @@ impl NativeTrUApiHostRuntime {
 	pub fn notify_contacts_changed(&self) {
 		self.runtime.notify_contacts_changed();
 	}
+
+    /// Read the active signing wallet's authenticated directory for host-owned UI.
+    pub async fn get_native_chat_contacts(
+        &self,
+    ) -> Result<crate::runtime::NativeChatContactsSnapshot, HostRejection> {
+        self.runtime
+            .get_native_chat_contacts()
+            .await
+            .map_err(HostRejection::from)
+    }
 
 	/// Open a connection-scoped execution with immutable trusted context.
 	/// `chat_callbacks` installs the host's Chat adapter; hosts without the

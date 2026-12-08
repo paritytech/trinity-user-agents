@@ -41,6 +41,11 @@ impl RootEntropy {
 		Self(Zeroizing::new(entropy.into()))
 	}
 
+	/// Raw bytes for the wallet's pre-existing encrypted custody and Coinage domains.
+	pub(crate) fn secret_bytes(&self) -> &[u8] {
+		&self.0
+	}
+
 	/// Derive the root sr25519 keypair.
 	///
 	/// Host-spec C.1 defines the BIP-39 entropy to sr25519 mini-secret path:

@@ -1,9 +1,13 @@
 package io.parity.truapi
 
+import android.database.sqlite.SQLiteDatabase
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -18,6 +22,9 @@ import uniffi.truapi.PermissionDecision
 import uniffi.truapi.ProductExecutionConfig
 import uniffi.truapi.ProductId
 import uniffi.truapi.RemotePermission
+import java.io.File
+import java.security.KeyStore
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.io.path.createTempDirectory
@@ -66,6 +73,37 @@ class PermissionAdministrationTest {
                 runtime.setPermissionAuthorizationStatus(productId, request, PermissionAuthorizationStatus.AUTHORIZED)
             }.isFailure)
             assertEquals(PermissionAuthorizationStatus.DENIED, runtime.permissionAuthorizations(productId).single().status)
+        }
+    }
+
+    @Test
+    fun nativeChatAndReleasedAppManifestCanPersistUnderTheSameLegacyBytes() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val namespace = "test-${UUID.randomUUID()}"
+        // AppManifest("a" repeated 63) and a deployed wallet-owned Chat index can
+        // have identical physical SCALE bytes except for the new canonical Chat tag.
+        val manifest = byteArrayOf(16, 252.toByte()) + ByteArray(63) { 'a'.code.toByte() }
+        val chat = manifest.copyOf().apply { this[0] = 25 }
+        try {
+            AndroidHostCoreStorage(context, namespace).use { storage ->
+                storage.write(chat, byteArrayOf(7))
+                storage.write(manifest, byteArrayOf(9))
+            }
+            AndroidHostCoreStorage(context, namespace).use { storage ->
+                assertArrayEquals(byteArrayOf(7), storage.read(chat))
+                assertArrayEquals(byteArrayOf(9), storage.read(manifest))
+                val keys = storage.keys()
+                assertEquals(2, keys.size)
+                assertTrue(keys.any { it.contentEquals(chat) })
+                assertTrue(keys.any { it.contentEquals(manifest) })
+                storage.clear(chat)
+                assertNull(storage.read(chat))
+                assertArrayEquals(byteArrayOf(9), storage.read(manifest))
+            }
+        } finally {
+            SQLiteDatabase.deleteDatabase(File(context.noBackupFilesDir, "truapi-core-$namespace.sqlite"))
+            KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+                .deleteEntry("io.parity.truapi.core.$namespace")
         }
     }
 

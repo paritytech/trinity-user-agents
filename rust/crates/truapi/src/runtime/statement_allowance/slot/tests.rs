@@ -31,7 +31,7 @@ fn occupied(seq: u32, account_id: [u8; 32], since: u64) -> OccupiedSlot {
 
 /// Run `scan_slot_excluding` for `[0x22; 32]` against a scripted period
 /// whose slot occupancy is `slots`.
-fn scripted_find(slots: &[Option<[u8; 32]>]) -> SlotSelection {
+fn scripted_find(slots: &[Option<[u8; 32]>], reuse_existing: bool) -> SlotSelection {
 	let candidates = lite_people([0x11; 32]);
 	let signer = futures::executor::block_on(FixedPersonhoodSigner::new(&candidates)).unwrap();
 	let metadata = test_fixtures::people();
@@ -52,10 +52,18 @@ fn scripted_find(slots: &[Option<[u8; 32]>]) -> SlotSelection {
 			period: 7,
 			target: &[0x22; 32],
 			excluded: &[],
-			reuse_existing: true,
+			reuse_existing,
 		},
 	))
 	.unwrap()
+}
+
+#[test]
+fn an_explicit_increase_chooses_an_additional_slot_instead_of_reusing_quota() {
+	let mut slots = [None; SLOTS];
+	slots[0] = Some([0x22; 32]);
+	assert_eq!(scripted_find(&slots, true), SlotSelection::AlreadyAllocated(0));
+	assert_eq!(scripted_find(&slots, false), SlotSelection::Free(1));
 }
 
 /// The scan bound is whatever Asset Hub declares, not a compiled-in constant,
@@ -73,7 +81,7 @@ fn the_asset_hub_fixture_declares_a_daily_pgas_budget_per_collection() {
 
 #[test]
 fn an_empty_period_offers_the_first_slot() {
-	assert_eq!(scripted_find(&[None; SLOTS]), SlotSelection::Free(0));
+	assert_eq!(scripted_find(&[None; SLOTS], true), SlotSelection::Free(0));
 }
 
 #[test]
@@ -81,7 +89,7 @@ fn the_slot_the_target_holds_is_found() {
 	let mut slots = [None; SLOTS];
 	slots[2] = Some([0x22; 32]);
 
-	assert_eq!(scripted_find(&slots), SlotSelection::AlreadyAllocated(2));
+	assert_eq!(scripted_find(&slots, true), SlotSelection::AlreadyAllocated(2));
 }
 
 /// The whole row is read in one round trip. One request per slot, one after
@@ -124,7 +132,7 @@ fn the_slot_scan_reads_its_row_in_one_round_trip() {
 
 #[test]
 fn a_table_filled_by_other_accounts_reports_full_rather_than_erroring() {
-	let SlotSelection::Full { max, occupied } = scripted_find(&[Some([0x99; 32]); SLOTS]) else {
+	let SlotSelection::Full { max, occupied } = scripted_find(&[Some([0x99; 32]); SLOTS], true) else {
 		panic!("a full table should report Full");
 	};
 

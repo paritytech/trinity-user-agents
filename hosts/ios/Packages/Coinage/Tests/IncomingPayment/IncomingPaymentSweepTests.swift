@@ -27,18 +27,16 @@ struct IncomingPaymentSweepTests {
         store: InMemoryIncomingPaymentStore,
         secretStore: InMemoryIncomingPaymentSecretStore = InMemoryIncomingPaymentSecretStore()
     ) -> IncomingPaymentService {
-        IncomingPaymentService(
-            store: store,
-            secretStore: secretStore,
-            sourceResolver: StubSourceResolver(),
-            paymentContext: IncomingPaymentContext(logger: StubLogger()),
-            claimCoinsService: StubClaimCoinsService(),
-            claimAssetService: StubClaimAssetService(),
-            verdictResolver: StubGroupVerdictResolver(verdict: .notClaimed),
-            acknowledger: StubAcknowledger(),
-            instanceId: 0,
-            logger: StubLogger()
-        )
+        IncomingPaymentService(store: store,
+        secretStore: secretStore,
+        sourceResolver: StubSourceResolver(),
+        paymentContext: IncomingPaymentContext(logger: StubLogger()),
+        claimCoinsService: StubClaimCoinsService(),
+        claimAssetService: StubClaimAssetService(),
+        verdictResolver: StubGroupVerdictResolver(verdict: .notClaimed),
+        acknowledger: StubAcknowledger(),
+        instanceId: 0,
+        logger: StubLogger(), ownerId: Data([0xA0]))
     }
 
     @Test(arguments: descriptors.indices)
@@ -113,10 +111,10 @@ struct IncomingPaymentSweepTests {
                 productId: try! ProductId("prod.dot"),
                 amount: 100,
                 createdAt: Date(),
-                outcome: nil
+                outcome: nil, ownerId: Data([0xA0])
             )
         ])
-        try await store.settle(groupId: "top up:prod.dot:p", outcome: outcome)
+        try await store.settle(groupId: "top up:prod.dot:p", ownerId: Data([0xA0]), outcome: outcome, authorization: {})
 
         let service = makeService(store: store)
         let stream = try await service.subscribeStatus(for: "p", productId: try! ProductId("prod.dot"))
@@ -137,10 +135,10 @@ struct IncomingPaymentSweepTests {
                 productId: try! ProductId("prod.dot"),
                 amount: 100,
                 createdAt: Date(),
-                outcome: nil
+                outcome: nil, ownerId: Data([0xA0])
             )
         ])
-        try await store.settle(groupId: "top up:prod.dot:p", outcome: outcome)
+        try await store.settle(groupId: "top up:prod.dot:p", ownerId: Data([0xA0]), outcome: outcome, authorization: {})
 
         // The record now carries the verdict and reports inactive.
         #expect(store.payment(for: "top up:prod.dot:p")?.outcome == outcome)

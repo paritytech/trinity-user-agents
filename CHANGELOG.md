@@ -22,6 +22,10 @@ generated from [Conventional Commits](https://www.conventionalcommits.org/).
 
 ### Added
 
+- Let products use a host-owned native Chat device with dedicated consent,
+  reviewed main-purse payments, and durable claim recovery (#709).
+- Let signing hosts read authenticated Chat contacts without exposing the
+  directory to products.
 - report local-wallet registration stages and retryable chain-read errors through
   a request-scoped browser callback without resubmitting accepted claims
 - expose local signing-wallet username registration and chain-verified identity
@@ -34,6 +38,9 @@ generated from [Conventional Commits](https://www.conventionalcommits.org/).
 
 ### Fixed
 
+- Persist Statement Store consent per product and allowance account. The host
+  always reviews requests for additional quota and no longer renews product
+  allocations in the background.
 - keep host-backed allowance helpers available on Wasm with browser-compatible
   polling clocks, while excluding the native-only renewal driver (#540)
 - report the immutable PolkaVM runtime revision actually pinned by the optional
