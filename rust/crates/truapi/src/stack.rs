@@ -673,9 +673,8 @@ impl Stack {
 		self.account_data_store
 	}
 
-	/// The address of the Multicall3 contract on Asset Hub, a contract that runs
-	/// several contract calls in one request. `None` when the descriptor names
-	/// none.
+	/// The address of the Multicall3 contract on Asset Hub. `None` when the
+	/// descriptor names none.
 	pub fn multicall_address(&self) -> Option<[u8; 20]> {
 		self.multicall_address
 	}

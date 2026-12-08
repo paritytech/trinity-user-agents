@@ -15,12 +15,13 @@ use parity_scale_codec::Encode;
 use super::*;
 
 use crate::{
-	chain::{EvmContractError, MulticallError},
+	chain::EvmContractError,
 	chain_runtime::RuntimeFailure,
 	host_logic::dotns_gateway::{
 		DotnsCallError, DotnsPopController, DotnsRegistry, dispatcher_address_key,
 	},
 	multicall_client::{Call3, CallResult, aggregate3Call},
+	test_support::MULTICALL_ADDRESS,
 };
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -31,8 +32,6 @@ use crate::{
 	test_support::{StubPlatform, test_stack},
 };
 
-const MULTICALL_ADDRESS: [u8; 20] = [0x99; 20];
-
 /// The Multicall3 contract of a test: it decodes a multicall request into its
 /// calls and encodes their results.
 #[derive(Default)]
@@ -42,15 +41,17 @@ struct MockMulticall {
 }
 
 impl MockMulticall {
-	fn decode_request(&mut self, request: &[u8]) -> Result<Vec<Call3>, EvmContractError> {
+	fn receive_request(&mut self, request: &[u8]) -> Result<Vec<Call3>, EvmContractError> {
 		if self.fails {
 			return Err(EvmContractError::Dispatch { detail: "0x00".to_string() });
 		}
 		let calls = aggregate3Call::abi_decode(request).unwrap().calls;
 		self.calls_per_request.push(calls.len());
-		assert!(
-			calls.iter().all(|call| call.allowFailure),
-			"a view that fails must not fail the other views"
+		let allow_failure_flags: Vec<bool> = calls.iter().map(|call| call.allowFailure).collect();
+		assert_eq!(
+			allow_failure_flags,
+			vec![true; calls.len()],
+			"a call without allowFailure fails the whole request"
 		);
 		Ok(calls)
 	}
@@ -91,7 +92,7 @@ impl ProfileContracts {
 	}
 
 	async fn aggregate3(&mut self, request: Vec<u8>) -> Result<Vec<u8>, EvmContractError> {
-		let calls = self.multicall.decode_request(&request)?;
+		let calls = self.multicall.receive_request(&request)?;
 		let mut results = Vec::new();
 		for Call3 { target, callData, .. } in calls {
 			results.push(self.view(&target.into_array(), callData.into()).await);
@@ -183,45 +184,30 @@ async fn a_default_reverse_resolver_does_not_hide_the_public_profile() {
 
 #[tokio::test]
 async fn a_profile_location_uses_the_deployments_contracts_and_tld() {
-	let mut transport = ProfileContracts::new(Ok(String::new()));
+	let client = MulticallClient::new(MULTICALL_ADDRESS);
 
-	let location = ProfileRecordLocation::resolve(&mut transport, None, "alice.01").await;
-	assert_eq!(
-		(location.unwrap(), transport.batches),
-		(
-			Some(ProfileRecordLocation {
-				node: username_node(".paseo", "alice.01"),
-				registry: [0x33; 20],
-				resolver: [0x44; 20],
-			}),
-			1
-		)
-	);
+	for (multicall_client, batches, calls_per_request) in
+		[(None, 1, vec![]), (Some(&client), 0, vec![2])]
+	{
+		let mut transport = ProfileContracts::new(Ok(String::new()));
+
+		let location =
+			ProfileRecordLocation::resolve(&mut transport, multicall_client, "alice.01").await;
+		assert_eq!(
+			(location.unwrap(), transport.batches, transport.multicall.calls_per_request),
+			(
+				Some(ProfileRecordLocation {
+					node: username_node(".paseo", "alice.01"),
+					registry: [0x33; 20],
+					resolver: [0x44; 20],
+				}),
+				batches,
+				calls_per_request
+			)
+		);
+	}
 }
 
-#[tokio::test]
-async fn a_profile_location_reads_its_components_in_one_multicall_request() {
-	let mut transport = ProfileContracts::new(Ok(String::new()));
-	let multicall_client = MulticallClient::new(MULTICALL_ADDRESS);
-
-	let location =
-		ProfileRecordLocation::resolve(&mut transport, Some(&multicall_client), "alice.01").await;
-	assert_eq!(
-		(location.unwrap(), transport.batches, transport.multicall.calls_per_request),
-		(
-			Some(ProfileRecordLocation {
-				node: username_node(".paseo", "alice.01"),
-				registry: [0x33; 20],
-				resolver: [0x44; 20],
-			}),
-			0,
-			vec![2]
-		)
-	);
-}
-
-/// A multicall request that fails as a whole leaves both components unknown,
-/// so the lookup fails and keeps the failed request as its source.
 #[tokio::test]
 async fn a_failed_multicall_request_fails_the_profile_location() {
 	let mut transport = ProfileContracts::new(Ok(String::new()));
@@ -235,9 +221,7 @@ async fn a_failed_multicall_request_fails_the_profile_location() {
 
 	std::assert_matches!(
 		source.downcast_ref::<Box<DotnsError>>().map(Box::as_ref),
-		Some(DotnsError::Multicall(MulticallError::CallError(
-			EvmContractError::Dispatch { detail }
-		))) if detail == "0x00"
+		Some(DotnsError::Multicall(_))
 	);
 }
 

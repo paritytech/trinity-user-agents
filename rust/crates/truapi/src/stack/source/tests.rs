@@ -2,12 +2,14 @@ use trinity_stack::{FetchRequest, Served};
 
 use super::*;
 use crate::{
+	chain_runtime::encode_hex,
 	stack::signed_pointer,
 	test_support::{
-		TEST_STACK_PEOPLE, TEST_STACK_WIPED_PEOPLE, on_testnet, published_test_descriptor,
-		published_test_descriptor_at, redeployed_reserved_test_descriptor, refused_for_pinned,
-		reserved_test_descriptor, sign_test_descriptor, stack_status, stored_test_record,
-		test_chain, test_light_spec, without_bulletin,
+		MULTICALL_ADDRESS, TEST_STACK_PEOPLE, TEST_STACK_WIPED_PEOPLE, on_testnet,
+		published_test_descriptor, published_test_descriptor_at,
+		redeployed_reserved_test_descriptor, refused_for_pinned, reserved_test_descriptor,
+		sign_test_descriptor, stack_status, stored_test_record, test_chain, test_light_spec,
+		without_bulletin,
 	},
 };
 
@@ -199,14 +201,13 @@ fn a_moved_account_data_store_runs_from_the_next_start() {
 	);
 }
 
-/// The running stack holds the Multicall3 address the core sends its
-/// multicall requests to, so a copy that moves it also runs from the next
-/// start.
+/// The running stack holds the Multicall3 address, so a copy that moves it also
+/// runs from the next start.
 #[test]
 fn a_moved_multicall_address_runs_from_the_next_start() {
 	let bundled = published_test_descriptor_at(1);
 	let mut moved = published_test_descriptor_at(2);
-	moved["dotns"] = serde_json::json!({ "multicall3": format!("0x{}", "22".repeat(20)) });
+	moved["dotns"] = serde_json::json!({ "multicall3": encode_hex(&MULTICALL_ADDRESS) });
 	let mut source = load(&bundled, None);
 
 	serve(&mut source, &moved, START).expect("the newer copy is stored");

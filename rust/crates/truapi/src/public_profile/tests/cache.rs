@@ -6,6 +6,12 @@ use subxt::utils::WrapperKeepOpaque;
 
 use super::*;
 
+use crate::{
+	chain_runtime::encode_hex,
+	platform::{ReservedValuesPolicy, Stack},
+	test_support::{published_test_descriptor_at, sign_test_descriptor},
+};
+
 fn profile_responder(record: &ProfileRecord) -> crate::test_support::RpcResponder {
 	let contracts = ProfileContracts::new(Ok(STANDARD.encode(record.encode())));
 	contracts_responder(Arc::new(Mutex::new(contracts)))
@@ -98,38 +104,32 @@ async fn refreshing_an_unchanged_avatar_renews_only_the_profile_cache() {
 	}
 }
 
-/// The core builds its profile service from the stack, so a lookup sends a
-/// multicall request only on a stack that names the Multicall3 contract.
 #[tokio::test]
 async fn a_profile_lookup_sends_a_multicall_request_when_the_stack_names_the_contract() {
-	let calls_per_request = async |dotns: Option<serde_json::Value>| {
-		let mut descriptor = crate::test_support::published_test_descriptor_at(1);
-		if let Some(dotns) = dotns {
-			descriptor["dotns"] = dotns;
+	for (multicall_address, calls_per_request) in
+		[(Some(MULTICALL_ADDRESS), vec![2]), (None, vec![])]
+	{
+		let mut descriptor = published_test_descriptor_at(1);
+		if let Some(address) = multicall_address {
+			descriptor["dotns"]["multicall3"] = encode_hex(&address).into();
 		}
-		let (pointer, bytes) = crate::test_support::sign_test_descriptor(&descriptor);
-		let reserved_values = crate::platform::ReservedValuesPolicy::default();
-		let stack = crate::platform::Stack::bundled(&pointer, &bytes, &reserved_values)
+		let (pointer, bytes) = sign_test_descriptor(&descriptor);
+		let stack = Stack::bundled(&pointer, &bytes, &ReservedValuesPolicy::default())
 			.expect("the stack is valid");
 		let contracts = Arc::new(Mutex::new(ProfileContracts::new(Ok(String::new()))));
 		let platform = Arc::new(StubPlatform {
 			rpc_responder: Some(contracts_responder(contracts.clone())),
 			..Default::default()
 		});
+
 		services_on_stack(platform, stack)
 			.public_profiles
 			.read_record("alice.01")
 			.await
 			.expect("the profile resolves");
-		contracts.lock().unwrap().multicall.calls_per_request.clone()
-	};
-	let dotns =
-		serde_json::json!({ "multicall3": format!("0x{}", hex::encode(MULTICALL_ADDRESS)) });
 
-	assert_eq!(
-		[calls_per_request(Some(dotns)).await, calls_per_request(None).await],
-		[vec![2], vec![]]
-	);
+		assert_eq!(contracts.lock().unwrap().multicall.calls_per_request, calls_per_request);
+	}
 }
 
 /// A native profile service with configured storage and a deterministic chain response.

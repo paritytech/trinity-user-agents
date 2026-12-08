@@ -493,6 +493,9 @@ pub const TEST_STACK_PEOPLE: [u8; 32] = [0xa1; 32];
 /// bundles a stack on it, so a copy that names it always changes the chain.
 pub const TEST_STACK_WIPED_PEOPLE: [u8; 32] = [0xa9; 32];
 
+/// The address of the Multicall3 contract in tests.
+pub const MULTICALL_ADDRESS: [u8; 20] = [0x99; 20];
+
 /// The test stack's descriptor as published at `sequence` in `generation`,
 /// with People on `people`, Bulletin on `[0xbb; 32]` and Asset Hub on
 /// `[0xcc; 32]`. A wipe is a higher `sequence`, another `generation` and

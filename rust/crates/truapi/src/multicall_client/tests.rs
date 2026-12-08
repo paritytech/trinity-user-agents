@@ -4,11 +4,12 @@ use futures::executor::block_on;
 
 use super::*;
 
-const MULTICALL_ADDRESS: [u8; 20] = [0x99; 20];
+use crate::test_support::MULTICALL_ADDRESS;
 
 impl From<Call3> for AggregatedCall {
 	fn from(Call3 { target, allowFailure, callData }: Call3) -> Self {
-		Self::new(target.into_array(), callData.into(), allowFailure)
+		let on_failure = if allowFailure { OnFailure::Continue } else { OnFailure::FailRequest };
+		Self::new(target.into_array(), callData.into(), on_failure)
 	}
 }
 

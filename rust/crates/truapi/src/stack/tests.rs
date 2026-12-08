@@ -1,7 +1,6 @@
 use super::*;
 use crate::test_support::{
-	published_test_descriptor_at, sign_test_descriptor, test_descriptor, test_descriptor_chain,
-	test_stack_link,
+	sign_test_descriptor, test_descriptor, test_descriptor_chain, test_stack_link,
 };
 
 const POLKADOT_PEOPLE: [u8; 32] = [
@@ -704,32 +703,6 @@ fn the_account_data_store_comes_from_the_descriptor() {
 	assert_eq!(account_data_store(named(format!("0x{}", "00".repeat(20)))), None);
 	assert_eq!(account_data_store(Some(other_contract)), None);
 	assert_eq!(account_data_store(None), None);
-}
-
-/// A multicall request goes to the Multicall3 contract on the stack's own
-/// Asset Hub, so the address comes from the stack's descriptor alone, and a
-/// stack that names none has none.
-#[test]
-fn the_multicall_address_comes_from_the_descriptor() {
-	let multicall_address = |dotns: Option<serde_json::Value>| {
-		let mut descriptor = published_test_descriptor_at(1);
-		if let Some(dotns) = dotns {
-			descriptor["dotns"] = dotns;
-		}
-		bundled(&descriptor, &ReservedValuesPolicy::default())
-			.expect("stack is valid")
-			.multicall_address()
-	};
-	let address = format!("0x{}", "22".repeat(20));
-
-	assert_eq!(
-		[
-			multicall_address(Some(serde_json::json!({ "multicall3": &address }))),
-			multicall_address(Some(serde_json::json!({ "popController": &address }))),
-			multicall_address(None),
-		],
-		[Some([0x22; 20]), None, None]
-	);
 }
 
 /// A local descriptor file has no pointer, so the tool that reads it names

@@ -24,11 +24,18 @@ alloy_sol_types::sol! {
 /// One call of a multicall request.
 pub struct AggregatedCall(Call3);
 
+/// What a multicall request does when one of its calls fails.
+pub enum OnFailure {
+	/// The request goes on, and the call's result is an error.
+	Continue,
+	/// The whole request fails.
+	FailRequest,
+}
+
 impl AggregatedCall {
 	/// Creates a call to `contract` with `input`, which must be ABI-encoded.
-	///
-	/// With `allow_failure`, the multicall request continues when this call fails.
-	pub fn new(contract: [u8; 20], input: Vec<u8>, allow_failure: bool) -> Self {
+	pub fn new(contract: [u8; 20], input: Vec<u8>, on_failure: OnFailure) -> Self {
+		let allow_failure = matches!(on_failure, OnFailure::Continue);
 		Self(Call3 { target: contract.into(), allowFailure: allow_failure, callData: input.into() })
 	}
 }
@@ -44,7 +51,7 @@ impl From<AggregatedCall> for Call3 {
 #[must_use]
 pub enum MulticallError {
 	/// The request to the Multicall3 contract failed, for example because one
-	/// of its calls failed without `allow_failure` and the contract reverted.
+	/// of its calls failed with [`OnFailure::FailRequest`] and the contract reverted.
 	#[error("the request to the Multicall3 contract failed")]
 	CallError(#[source] EvmContractError),
 	/// The Multicall3 contract returned data that the client could not decode.
@@ -73,8 +80,10 @@ impl MulticallClient {
 	/// encoded request, and expects the contract's return data. It reports a
 	/// failed call with return data as [`EvmContractError::Reverted`], and a
 	/// failed call without return data as
-	/// [`EvmContractError::FailedWithoutReturnData`]. The multicall request
-	/// fails as a whole when `run_call` fails, or when the contract's return
+	/// [`EvmContractError::FailedWithoutReturnData`].
+	///
+	/// The whole request fails with [`MulticallError::CallError`] when `run_call`
+	/// fails, and with [`MulticallError::DecodeError`] when the contract's return
 	/// data does not decode into one result per call.
 	pub async fn aggregate3(
 		&self,

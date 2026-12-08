@@ -51,8 +51,7 @@ pub enum EvmContractError {
 		/// Rendered revert reason.
 		detail: String,
 	},
-	/// The call failed and returned no data. The cause can be a revert without
-	/// data, a trap or an exhausted limit.
+	/// The call failed without return data, so the cause of the failure is unknown.
 	#[error("the call failed and returned no data")]
 	FailedWithoutReturnData,
 	/// The signed extrinsic could not be built, so nothing was submitted.
