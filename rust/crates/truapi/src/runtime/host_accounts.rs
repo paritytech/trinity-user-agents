@@ -73,6 +73,12 @@ pub struct HostAccounts<H: AccountHolder> {
 }
 
 impl<H: AccountHolder> HostAccounts<H> {
+	/// The grant store, for a test to read what the host kept for a product.
+	#[cfg(test)]
+	pub(crate) fn grants(&self) -> &Arc<HostGrantStore> {
+		&self.grants
+	}
+
 	/// Compose one host's policy with its account holder and grant store.
 	///
 	/// `grants` keeps grants as [`AccountHolder::GRANT_KEEPING`] says, for the
@@ -849,9 +855,6 @@ impl<H: AccountHolder> HostAccounts<H> {
 		if let CreateTransactionAuthorityRequest::Product(payload) = &request &&
 			let Some(kept) = self.kept_signing_key(session, product, &payload.signer).await?
 		{
-			if !payload.contacts.is_empty() {
-				self.confirm(cx, session, connection, request.review(&caller)).await?;
-			}
 			let cx = super::remote_authority_context(cx);
 			return super::remote_authority_call(&cx, async {
 				// A payload this host cannot assemble is an error, not a
@@ -878,7 +881,7 @@ impl<H: AccountHolder> HostAccounts<H> {
 		}
 		let review = request.review(&caller);
 		match &request {
-			CreateTransactionAuthorityRequest::Product(payload) if payload.contacts.is_empty() => {
+			CreateTransactionAuthorityRequest::Product(payload) => {
 				self.confirm_signature(
 					cx,
 					session,

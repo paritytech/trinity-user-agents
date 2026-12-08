@@ -11,6 +11,7 @@ import io.paritytech.polkadotapp.common.utils.disable
 import io.paritytech.polkadotapp.common.utils.enable
 import io.paritytech.polkadotapp.common.utils.isEnabled
 import io.paritytech.polkadotapp.common.utils.launchUnit
+import io.paritytech.polkadotapp.common.utils.stateInBackground
 import io.paritytech.polkadotapp.common.utils.withLoading
 import io.paritytech.polkadotapp.feature_coinage_api.domain.model.BackupProgress
 import io.paritytech.polkadotapp.feature_products_api.domain.funding.FundingDirection
@@ -96,11 +97,7 @@ class DigitalDollarCardDetailsViewModel @Inject constructor(
         }
     }
         .withLoading("CoinageCard")
-        .stateIn(
-            scope = this,
-            started = SharingStarted.Eagerly,
-            initialValue = LoadingState.Loading
-        )
+        .stateInBackground(initialValue = LoadingState.Loading)
 
     val state: StateFlow<DigitalDollarCardDetailsUiState> = interactor.observeBackupProgress()
         .map { DigitalDollarCardDetailsUiState(balanceRestore = it.toBalanceRestoreUiState()) }

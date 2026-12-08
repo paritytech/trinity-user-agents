@@ -151,7 +151,8 @@ struct TrUAPIHostRuntimeProviderConfigTests {
             secret: Data(repeating: 7, count: 32),
             liteUsername: nil,
             databaseDirectory: makeDatabaseDirectory(),
-            deviceEncryptionKey: nil
+            deviceEncryptionKey: nil,
+            materialsEnabled: true
         )
 
         _ = try TrUAPIHostRuntime(bridge: makeHostBridge(), runtimeConfig: config)

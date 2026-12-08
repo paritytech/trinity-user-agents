@@ -155,6 +155,7 @@ fn a_tld_that_is_not_a_dns_label_is_refused() {
 			"paseo".into(),
 			tld.into(),
 			chains.clone(),
+			Vec::new(),
 			&ReservedValuesPolicy::ALLOWED
 		)),
 		tlds.map(|tld| Err(StackError::InvalidTld { tld: tld.into() })),
@@ -179,6 +180,7 @@ fn a_tld_whose_names_mean_something_else_is_refused() {
 			"paseo".into(),
 			tld.into(),
 			chains.clone(),
+			Vec::new(),
 			&ReservedValuesPolicy::ALLOWED,
 		);
 		let bundled = bundled(
@@ -214,6 +216,7 @@ fn a_stack_serves_its_own_tld_and_reads_the_reserved_one_as_it() {
 		"fork".into(),
 		"fork".into(),
 		chains,
+		Vec::new(),
 		&ReservedValuesPolicy::default(),
 	)
 	.expect("fork starts");
@@ -388,6 +391,7 @@ fn a_stack_from_parts_is_held_to_the_reserved_values() {
 				"polkadot".into(),
 				"paseo".into(),
 				chains.clone(),
+				Vec::new(),
 				&ReservedValuesPolicy::default()
 			)
 			.err(),
@@ -396,6 +400,7 @@ fn a_stack_from_parts_is_held_to_the_reserved_values() {
 				"polkadot".into(),
 				"paseo".into(),
 				chains,
+				Vec::new(),
 				&ReservedValuesPolicy::ALLOWED
 			)
 			.is_ok(),
@@ -468,8 +473,15 @@ fn allowed_reserved_values_with_extra_ones_are_refused() {
 		policies.map(|policy| {
 			(
 				bundled(&descriptor, &policy).err(),
-				Stack::new(identity(), "paseo".into(), "paseo".into(), chains.clone(), &policy)
-					.err(),
+				Stack::new(
+					identity(),
+					"paseo".into(),
+					"paseo".into(),
+					chains.clone(),
+					Vec::new(),
+					&policy,
+				)
+				.err(),
 			)
 		}),
 		[(); 2]
@@ -512,7 +524,14 @@ fn a_policy_fault_is_reported_before_the_stacks() {
 		[
 			bundled(&on_li, &policy),
 			Stack::bundled(&test_stack_pointer(None), &bytes, &policy),
-			Stack::new(identity(), "paseo".into(), "li".into(), zero_asset_hub, &policy),
+			Stack::new(
+				identity(),
+				"paseo".into(),
+				"li".into(),
+				zero_asset_hub,
+				Vec::new(),
+				&policy
+			),
 		],
 		[(); 3].map(|()| Err(StackError::UnsupportedReservedTld { tld: "li".to_string() })),
 	);
@@ -529,6 +548,7 @@ fn an_all_zero_relay_or_asset_hub_is_refused() {
 			"paseo".into(),
 			"paseo".into(),
 			chains,
+			Vec::new(),
 			&ReservedValuesPolicy::ALLOWED,
 		)
 	};
@@ -577,6 +597,7 @@ fn a_stack_without_an_id_or_a_generation_is_refused() {
 			"paseo".into(),
 			"paseo".into(),
 			chains.clone(),
+			Vec::new(),
 			&ReservedValuesPolicy::default(),
 		)
 		.err()
@@ -600,7 +621,7 @@ fn stack_in_run(generation: &str, chains: StackChains) -> Stack {
 fn stack_with_id(id: &str, generation: &str, chains: StackChains) -> Stack {
 	let identity = StackIdentity { id: id.to_string(), generation: generation.to_string() };
 	let policy = ReservedValuesPolicy::default();
-	Stack::new(identity, "paseo".to_string(), "paseo".to_string(), chains, &policy)
+	Stack::new(identity, "paseo".to_string(), "paseo".to_string(), chains, Vec::new(), &policy)
 		.expect("stack is valid")
 }
 
@@ -693,6 +714,59 @@ fn the_account_data_store_comes_from_the_descriptor() {
 	assert_eq!(account_data_store(named(format!("0x{}", "00".repeat(20)))), None);
 	assert_eq!(account_data_store(Some(other_contract)), None);
 	assert_eq!(account_data_store(None), None);
+}
+
+/// The core refuses a HOP node of product media that the stack does not list,
+/// so the stack keeps the nodes as its descriptor writes them, and keeps none
+/// when the descriptor lists no `hop` service.
+#[test]
+fn the_hop_nodes_come_from_the_descriptor() {
+	let hop_nodes = |services: serde_json::Value| {
+		let mut descriptor = test_descriptor("paseo", [0xa1; 32], [0xb2; 32], [0xc3; 32]);
+		descriptor["services"] = services;
+		bundled(&descriptor, &ReservedValuesPolicy::default())
+			.expect("stack is valid")
+			.hop_nodes()
+			.to_vec()
+	};
+	let nodes = ["wss://hop-0.test.invalid", "wss://hop-1.test.invalid:8443"];
+	let turn = serde_json::json!({ "kind": "turn", "urls": ["wss://turn.test.invalid"] });
+
+	assert_eq!(
+		hop_nodes(serde_json::json!([turn, { "kind": "hop", "urls": nodes }])),
+		nodes.map(str::to_string)
+	);
+	assert_eq!(hop_nodes(serde_json::json!([turn])), Vec::<String>::new());
+	assert_eq!(hop_nodes(serde_json::json!([])), Vec::<String>::new());
+}
+
+/// A stack built from parts, such as a test host's, has no descriptor to list
+/// HOP nodes, so it lists exactly the ones its host gives when it is built,
+/// and none when the host gives none.
+#[test]
+fn a_stack_from_parts_lists_the_hop_nodes_its_host_gives() {
+	let chains = StackChains {
+		relay: None,
+		asset_hub: [0xc3; 32],
+		people: [0xa1; 32],
+		bulletin: [0xb2; 32],
+	};
+	let from_parts = |hop_nodes: Vec<String>| {
+		Stack::new(
+			identity(),
+			"paseo".into(),
+			"paseo".into(),
+			chains.clone(),
+			hop_nodes,
+			&ReservedValuesPolicy::default(),
+		)
+		.expect("stack is valid")
+	};
+	let nodes = vec!["wss://hop-0.test.invalid".to_string()];
+
+	assert_eq!(from_parts(Vec::new()).hop_nodes(), &[] as &[String]);
+	assert_eq!(from_parts(nodes.clone()).hop_nodes(), nodes);
+	assert_ne!(from_parts(nodes), from_parts(Vec::new()));
 }
 
 /// A local descriptor file has no pointer, so the tool that reads it names

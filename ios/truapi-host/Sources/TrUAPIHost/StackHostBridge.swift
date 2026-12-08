@@ -1,24 +1,19 @@
 import Foundation
 
-/// Follows the Trinity stack the runtime runs.
-///
-/// Installed once on the runtime with ``TrUAPIHostRuntime/setStack(_:)``.
+/// Receives the status of the Trinity stack the runtime runs. Install it with
+/// ``TrUAPIHostRuntime/setStack(_:)``.
 public protocol StackHostBridge: AnyObject, Sendable {
-    /// The stack's status, once when the bridge is installed and again
-    /// whenever it changes. Arrives on a core thread: hand it off rather than
-    /// blocking.
+    /// Called on install and on every change, on a core thread, so don't block.
     func stackChanged(status: StackStatus)
 }
 
-/// Serves the core's stack callbacks: fetches the stack's descriptor with
-/// URLSession, under the rules `StackFetchRequest` sets, and hands each
-/// status the core reports to the host's ``StackHostBridge``.
+/// Fetches the stack descriptor with URLSession and passes each status to the
+/// host's ``StackHostBridge``.
 final class StackCallbackAdapter: NativeStackCallbacks, Sendable {
     private let bridge: StackHostBridge
     private let session: URLSession
 
-    /// `protocolClasses` replaces the session's protocol handlers, so tests can
-    /// answer its requests.
+    /// Tests pass `protocolClasses` to answer the session's requests.
     init(bridge: StackHostBridge, protocolClasses: [AnyClass]? = nil) {
         self.bridge = bridge
         let configuration = URLSessionConfiguration.ephemeral
@@ -102,8 +97,8 @@ private enum StackFetchError: LocalizedError {
     }
 }
 
-/// Hands a redirect back as the answer: the descriptor's URL rules hold only
-/// for the URL the stack's link names.
+/// Refuses redirects, because the descriptor's URL rules cover only the URL in
+/// the stack's link.
 private final class RedirectRefusal: NSObject, URLSessionTaskDelegate {
     func urlSession(
         _: URLSession,
