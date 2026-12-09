@@ -24,12 +24,14 @@ import io.paritytech.polkadotapp.feature_coinage_api.domain.externalPayment.Exte
 import io.paritytech.polkadotapp.feature_coinage_api.domain.externalPayment.ExternalPaymentPlanner
 import io.paritytech.polkadotapp.feature_coinage_api.domain.externalPayment.ExternalPaymentService
 import io.paritytech.polkadotapp.feature_coinage_api.domain.externalPayment.awaitTransferOutcome
+import io.paritytech.polkadotapp.feature_coinage_api.domain.model.HandedOffCoinsClaimWindow
 import io.paritytech.polkadotapp.feature_coinage_api.domain.model.TransferMemo
 import io.paritytech.polkadotapp.feature_coinage_api.domain.model.deriveKeypair
 import io.paritytech.polkadotapp.feature_coinage_api.domain.submitter.CoinsSubmitter
 import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.CoinagePaymentState
 import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.CoinagePaymentStatus
 import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.CoinagePaymentStatusUseCase
+import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.PaymentAuthenticationUseCase
 import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.PrepareCoinageTransferUseCase
 import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.PreparedTransferMemo
 import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.TotalBalanceUseCase
@@ -60,7 +62,6 @@ import java.math.BigDecimal
 import java.util.UUID
 import java.util.concurrent.TimeoutException
 import javax.inject.Inject
-import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.minutes
 import io.paritytech.polkadotapp.common.R as RCommon
 
@@ -70,6 +71,8 @@ interface SendEnterAmountInteractor {
     fun tokenBalance(): Flow<AvailableToSendAmount>
 
     suspend fun asset(): Chain.Asset
+
+    suspend fun authenticateIfRequired(value: BigDecimal): Result<Unit>
 
     suspend fun estimateFee(recipient: AccountId, value: BigDecimal): Result<Fee>
 
@@ -100,6 +103,7 @@ class RealSendEnterAmountInteractor @Inject constructor(
     private val coinageDebugSettings: CoinageDebugSettings,
     private val coroutineDispatchers: CoroutineDispatchers,
     private val timeProvider: TimeProvider,
+    private val paymentAuthenticationUseCase: PaymentAuthenticationUseCase,
     override val sendValidation: SendValidation
 ) : SendEnterAmountInteractor {
     companion object {
@@ -113,10 +117,13 @@ class RealSendEnterAmountInteractor @Inject constructor(
          * How long a chat payment's transactions keep being rebuilt while their inputs are gone from the chain.
          * The same window the recipient's claim gets, so neither side gives up while the other still tries.
          */
-        private val CHAT_PAYMENT_RETRY_WINDOW = 6.hours
+        private val CHAT_PAYMENT_RETRY_WINDOW = HandedOffCoinsClaimWindow.duration
     }
 
     override suspend fun asset(): Chain.Asset = chainAssetProvider.asset()
+
+    override suspend fun authenticateIfRequired(value: BigDecimal): Result<Unit> =
+        paymentAuthenticationUseCase.authenticateIfRequired(asset().planksFromAmount(value))
 
     override fun tokenBalance(): Flow<AvailableToSendAmount> {
         return totalBalanceUseCase.subscribeTotalBalance()
