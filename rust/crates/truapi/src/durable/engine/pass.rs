@@ -170,8 +170,7 @@ impl DurableTxEngine {
 
 	/// The domain's transactions that await a verdict and no watch owns.
 	async fn decidable(&self, domain: &DomainId) -> Result<Vec<DurableTxEntry>, DbError> {
-		let domain = domain.clone();
-		let entries = self.db.read(move |conn| dao::undecided_entries(conn, &domain)).await?;
+		let entries = self.read_undecided(domain).await?;
 		Ok(entries.into_iter().filter(|entry| !self.ownership.is_owned(entry.id)).collect())
 	}
 
