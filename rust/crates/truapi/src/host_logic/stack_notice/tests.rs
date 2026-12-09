@@ -185,7 +185,30 @@ fn closing_a_replaced_banner_closes_what_the_user_saw() {
 		[
 			StackNoticeChange::Show { notice: StackNotice::Stale },
 			StackNoticeChange::Show { notice: StackNotice::RestartRequired },
-			StackNoticeChange::Keep,
+			StackNoticeChange::Show { notice: StackNotice::RestartRequired },
+			StackNoticeChange::Hide,
+		]
+	);
+}
+
+/// Such a host can also apply a `Show` it queued before the user closed that
+/// notice, so the closed notice is back on screen. Closing it again has to
+/// hide it, or the banner stays until another notice replaces it.
+#[test]
+fn closing_a_notice_again_hides_it() {
+	let tracker = StackNoticeTracker::new(StackNoticeAudience::Users);
+
+	let changes = [
+		tracker.update(StackStatus { stale: true, ..quiet() }),
+		tracker.close(StackNotice::Stale),
+		tracker.close(StackNotice::Stale),
+	];
+
+	assert_eq!(
+		changes,
+		[
+			StackNoticeChange::Show { notice: StackNotice::Stale },
+			StackNoticeChange::Hide,
 			StackNoticeChange::Hide,
 		]
 	);
@@ -218,8 +241,8 @@ fn a_changed_list_of_chains_out_of_service_shows_again() {
 }
 
 /// A host names its audience once, and its banner shows what that audience
-/// sees: a user sees the stale copy behind a stack that has shut down, a tester
-/// sees the shutdown.
+/// sees: of a stack that has shut down on a stale copy, a user sees the stale
+/// copy and a tester the shutdown.
 #[test]
 fn a_tracker_shows_what_its_audience_sees() {
 	let shut_down = StackStatus { expired: true, stale: true, ..quiet() };

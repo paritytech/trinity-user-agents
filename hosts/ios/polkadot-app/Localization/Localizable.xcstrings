@@ -3564,7 +3564,7 @@
       }
     },
     "stack.notice.stale" : {
-      "comment" : "Notice at the top of the app when the network's details are past their validity and no newer ones were taken",
+      "comment" : "Notice at the top of the app when the newest network details the app has are past their validity",
       "extractionState" : "manual",
       "localizations" : {
         "en" : {

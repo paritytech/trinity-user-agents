@@ -34,11 +34,11 @@ struct TrackerState {
 }
 
 impl TrackerState {
-	fn change(&mut self) -> StackNoticeChange {
-		let next = self.seen.iter().find(|notice| !self.closed.contains(notice)).cloned();
-		if next == self.shown {
-			return StackNoticeChange::Keep;
-		}
+	fn next(&self) -> Option<StackNotice> {
+		self.seen.iter().find(|notice| !self.closed.contains(notice)).cloned()
+	}
+
+	fn show(&mut self, next: Option<StackNotice>) -> StackNoticeChange {
 		self.shown = next.clone();
 		match next {
 			Some(notice) => StackNoticeChange::Show { notice },
@@ -60,21 +60,27 @@ impl StackNoticeTracker {
 	pub fn update(&self, status: StackStatus) -> StackNoticeChange {
 		let mut state = self.state.lock().expect("stack notice tracker mutex poisoned");
 		state.seen = notices(&status, self.audience);
-		state.change()
+		let next = state.next();
+		if next == state.shown {
+			return StackNoticeChange::Keep;
+		}
+		state.show(next)
 	}
 
-	/// What the banner does once the user closed it while it showed `notice`:
-	/// the next state its audience sees, or nothing. The notice stays hidden
-	/// until the tracker is dropped. It names what the banner showed, so a host
-	/// that applies changes on another thread than it calls
-	/// [`update`](Self::update) closes what the user saw.
+	/// What the banner does once the user closed it while it showed `notice`.
+	///
+	/// `notice` stays hidden until the tracker is dropped. The answer is the
+	/// next state the audience sees, or [`Hide`](StackNoticeChange::Hide),
+	/// never [`Keep`](StackNoticeChange::Keep). A host that applies answers on
+	/// another thread than it calls [`update`](Self::update) can put a closed
+	/// notice back on screen from an answer it queued earlier, and closing it
+	/// again then puts the banner right.
 	#[must_use]
 	pub fn close(&self, notice: StackNotice) -> StackNoticeChange {
 		let mut state = self.state.lock().expect("stack notice tracker mutex poisoned");
-		if !state.closed.contains(&notice) {
-			state.closed.push(notice);
-		}
-		state.change()
+		state.closed.push(notice);
+		let next = state.next();
+		state.show(next)
 	}
 }
 
@@ -113,11 +119,12 @@ pub enum StackNotice {
 		/// of any other role.
 		chains: Vec<String>,
 	},
-	/// People's `NetworkSuffix` is not the stack's TLD, a fault in the stack
-	/// that only its operator corrects. People stays in service.
+	/// People's `NetworkSuffix` is not the stack's TLD, as
+	/// [`StackMismatch::NetworkSuffix`] says, a fault in the stack that only
+	/// its operator corrects.
 	Misconfigured,
-	/// The copy is past `validUntil` and no newer one has been fetched. The
-	/// stack keeps running on it.
+	/// The newest copy is past `validUntil`, as [`StackStatus::stale`] says.
+	/// The stack keeps running.
 	Stale,
 }
 
