@@ -4,6 +4,7 @@ import io.paritytech.polkadotapp.common.presentation.loading.LoadingState
 import io.paritytech.polkadotapp.feature_account_api.domain.derivation.asDisplayString
 import io.paritytech.polkadotapp.feature_products_impl.model.signing.SigningAccount
 import kotlinx.coroutines.flow.StateFlow
+import uniffi.truapi.ImageReference
 import uniffi.truapi.ProductId
 
 interface TransactionSignContract {
@@ -29,10 +30,17 @@ sealed interface SigningAccountUi {
     data object IdentityAccount : SigningAccountUi
 }
 
+/** Where the requester's icon loads from. */
+sealed interface RequesterIcon {
+    data class Url(val url: String) : RequesterIcon
+
+    /** A Bulletin image, which the core loads and checks. */
+    data class Bulletin(val reference: ImageReference) : RequesterIcon
+}
+
 data class TransactionSignUiState(
     val requesterName: String,
-    /** What the requester's icon loads from: a URL, or an `ImageReference` the Bulletin fetcher loads. */
-    val requesterIcon: Any?,
+    val requesterIcon: RequesterIcon?,
     val content: SigningContent,
     val signingAccount: SigningAccountUi,
     val signing: Boolean = false,

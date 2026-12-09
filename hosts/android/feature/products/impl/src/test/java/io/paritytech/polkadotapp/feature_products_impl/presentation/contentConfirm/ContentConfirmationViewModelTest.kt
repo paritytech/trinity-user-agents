@@ -5,11 +5,12 @@ import io.mockk.verify
 import io.paritytech.polkadotapp.common.presentation.loading.LoadingState
 import io.paritytech.polkadotapp.feature_account_api.domain.derivation.DerivationIndex32
 import io.paritytech.polkadotapp.feature_products_api.model.ProductAccountId
-import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.ContentConfirmationContext
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.ContentConfirmationContextHolder
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIConfirmation
+import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIConfirmationContext
 import io.paritytech.polkadotapp.feature_products_impl.model.signing.SigningAccount
 import io.paritytech.polkadotapp.feature_products_impl.presentation.productBotManagement.ProductsRouter
+import io.paritytech.polkadotapp.feature_products_impl.presentation.signTransaction.RequesterIcon
 import io.paritytech.polkadotapp.feature_products_impl.presentation.signTransaction.SigningAccountUi
 import io.paritytech.polkadotapp.feature_products_impl.presentation.signTransaction.SigningContent
 import io.paritytech.polkadotapp.feature_products_impl.presentation.signTransaction.TransactionSignUiState
@@ -32,7 +33,7 @@ class ContentConfirmationViewModelTest {
     private val router = mockk<ProductsRouter>(relaxed = true)
     private val owner = ProductId.parse("owner.dot").getOrThrow()
     private val icon = ImageReference.Bulletin("icon-cid", ImageFormat.PNG)
-    private val context = ContentConfirmationContext(
+    private val context = TrUAPIConfirmationContext(
         TrUAPIConfirmation.Content(
             requesterProductId = ProductId.parse("caller.dot").getOrThrow(),
             requesterName = "Caller",
@@ -56,7 +57,7 @@ class ContentConfirmationViewModelTest {
     fun `the sheet shows the rendered confirmation as given`() = runTest {
         val expected = TransactionSignUiState(
             requesterName = "Caller",
-            requesterIcon = icon,
+            requesterIcon = RequesterIcon.Bulletin(icon),
             content = SigningContent.Transaction(callName = "System.remark", detailsJson = "{}"),
             signingAccount = SigningAccountUi.Product(owner, "0"),
         )

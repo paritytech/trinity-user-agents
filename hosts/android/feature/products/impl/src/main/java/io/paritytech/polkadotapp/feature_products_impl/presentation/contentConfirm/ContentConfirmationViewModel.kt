@@ -6,10 +6,11 @@ import io.paritytech.polkadotapp.common.presentation.screens.BaseViewModel
 import io.paritytech.polkadotapp.common.utils.flowOf
 import io.paritytech.polkadotapp.common.utils.launchUnit
 import io.paritytech.polkadotapp.common.utils.withLoading
-import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.ContentConfirmationContext
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.ContentConfirmationContextHolder
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIConfirmation
+import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIConfirmationContext
 import io.paritytech.polkadotapp.feature_products_impl.presentation.productBotManagement.ProductsRouter
+import io.paritytech.polkadotapp.feature_products_impl.presentation.signTransaction.RequesterIcon
 import io.paritytech.polkadotapp.feature_products_impl.presentation.signTransaction.SigningContent
 import io.paritytech.polkadotapp.feature_products_impl.presentation.signTransaction.TransactionSignContract
 import io.paritytech.polkadotapp.feature_products_impl.presentation.signTransaction.TransactionSignUiState
@@ -23,12 +24,12 @@ import javax.inject.Inject
 
 /**
  * The signing sheet for a confirmation the core rendered in full. It shows what the confirmation carries and
- * answers the core; the core signs after approval.
+ * answers the core.
  */
 @HiltViewModel
 class ContentConfirmationViewModel @Inject constructor(
     private val router: ProductsRouter,
-    private val context: ContentConfirmationContext,
+    private val context: TrUAPIConfirmationContext<TrUAPIConfirmation.Content>,
     private val holder: ContentConfirmationContextHolder,
 ) : BaseViewModel(), TransactionSignContract {
     private val deciding = MutableStateFlow(false)
@@ -75,7 +76,7 @@ class ContentConfirmationViewModel @Inject constructor(
 
 private fun TrUAPIConfirmation.Content.toUiState(deciding: Boolean, showingDetails: Boolean) = TransactionSignUiState(
     requesterName = requesterName,
-    requesterIcon = requesterIcon,
+    requesterIcon = requesterIcon?.let(RequesterIcon::Bulletin),
     content = SigningContent.Transaction(callName = callName, detailsJson = detailsJson),
     signingAccount = account.toUi(),
     signing = deciding,

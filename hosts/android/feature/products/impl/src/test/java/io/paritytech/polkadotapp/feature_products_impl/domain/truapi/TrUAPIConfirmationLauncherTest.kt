@@ -64,6 +64,7 @@ class TrUAPIConfirmationLauncherTest {
         assertEquals(false, sheet.await())
     }
 
+    /** As with a prompt, an approval collected after the core withdrew the request authorizes nothing. */
     @Test
     fun `a withdrawn content confirmation is answered no`() = runTest {
         val decision = async(start = CoroutineStart.UNDISPATCHED) { launcher.awaitDecision(content()) }
@@ -75,6 +76,7 @@ class TrUAPIConfirmationLauncherTest {
         assertEquals(false, sheet.await())
     }
 
+    /** The core waits on the sheet's answer, so an approval has to reach it. */
     @Test
     fun `an approved content confirmation is answered yes`() = runTest {
         val decision = async(start = CoroutineStart.UNDISPATCHED) { launcher.awaitDecision(content()) }

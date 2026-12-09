@@ -13,17 +13,17 @@ import javax.inject.Singleton
  * One in-flight confirmation and the answer the core is waiting on.
  *
  * The core awaits [TrUAPIConfirmation] decisions on a blocking-pool thread, and
- * suspending there does not stall other TrUAPI traffic, so the prompt may stay
+ * suspending there does not stall other TrUAPI traffic, so the sheet may stay
  * open for as long as the user takes.
  */
-class TrUAPIConfirmationContext(val confirmation: TrUAPIConfirmation.Prompt) {
+class TrUAPIConfirmationContext<C : TrUAPIConfirmation>(val confirmation: C) {
     private val decision = CompletableDeferred<Boolean>()
 
     fun approve() {
         decision.complete(true)
     }
 
-    /** Also the answer for a dismissed sheet, so an abandoned prompt fails closed. */
+    /** Also the answer for a dismissed sheet, so an abandoned confirmation fails closed. */
     fun reject() {
         decision.complete(false)
     }
@@ -32,28 +32,35 @@ class TrUAPIConfirmationContext(val confirmation: TrUAPIConfirmation.Prompt) {
 }
 
 /**
- * Parks the in-flight confirmation for the screen to pick up.
+ * Holds the in-flight confirmation for its sheet to read.
  *
- * Mirrors `SigningContextHolder`, including its owner-guarded clear: a prompt's
+ * Mirrors `SigningContextHolder`, including its owner-guarded clear: a sheet's
  * ViewModel is cleared after the dismiss animation, by which time the holder may
  * already carry the next request.
  */
-@Singleton
-class TrUAPIConfirmationContextHolder @Inject constructor() {
-    private var context: TrUAPIConfirmationContext? = null
+open class ConfirmationContextHolder<C : TrUAPIConfirmation> {
+    private var context: TrUAPIConfirmationContext<C>? = null
 
-    fun set(context: TrUAPIConfirmationContext) {
+    fun set(context: TrUAPIConfirmationContext<C>) {
         this.context = context
     }
 
-    fun get(): TrUAPIConfirmationContext? = context
+    fun get(): TrUAPIConfirmationContext<C>? = context
 
-    fun clear(owner: TrUAPIConfirmationContext) {
+    fun clear(owner: TrUAPIConfirmationContext<C>) {
         if (context === owner) {
             context = null
         }
     }
 }
+
+/** Holds the in-flight [TrUAPIConfirmation.Prompt] for the generic prompt sheet. */
+@Singleton
+class TrUAPIConfirmationContextHolder @Inject constructor() : ConfirmationContextHolder<TrUAPIConfirmation.Prompt>()
+
+/** Holds the in-flight [TrUAPIConfirmation.Content] for the signing sheet that shows it. */
+@Singleton
+class ContentConfirmationContextHolder @Inject constructor() : ConfirmationContextHolder<TrUAPIConfirmation.Content>()
 
 /**
  * Opens the confirmation prompt for a core-initiated action and awaits the
@@ -80,8 +87,10 @@ class TrUAPIConfirmationLauncher @Inject constructor(
     suspend fun awaitDecision(confirmation: TrUAPIConfirmation): Boolean = oneAtATime.withLock {
         when (confirmation) {
             is TrUAPIConfirmation.Signing -> awaitSigningDecision(confirmation)
-            is TrUAPIConfirmation.Content -> awaitContentDecision(confirmation)
-            is TrUAPIConfirmation.Prompt -> awaitPromptDecision(confirmation)
+            is TrUAPIConfirmation.Content ->
+                awaitSheetDecision(confirmation, contentHolder) { productsRouter.openContentConfirmation() }
+            is TrUAPIConfirmation.Prompt ->
+                awaitSheetDecision(confirmation, holder) { productsRouter.openTrUAPIConfirmation() }
         }
     }
 
@@ -102,21 +111,15 @@ class TrUAPIConfirmationLauncher @Inject constructor(
         }
     }
 
-    private suspend fun awaitContentDecision(confirmation: TrUAPIConfirmation.Content): Boolean {
-        val context = ContentConfirmationContext(confirmation)
-        contentHolder.set(context)
-        return try {
-            productsRouter.openContentConfirmation() && context.await()
-        } finally {
-            context.reject()
-        }
-    }
-
-    private suspend fun awaitPromptDecision(confirmation: TrUAPIConfirmation.Prompt): Boolean {
+    private suspend fun <C : TrUAPIConfirmation> awaitSheetDecision(
+        confirmation: C,
+        holder: ConfirmationContextHolder<C>,
+        openSheet: suspend () -> Boolean,
+    ): Boolean {
         val context = TrUAPIConfirmationContext(confirmation)
         holder.set(context)
         return try {
-            productsRouter.openTrUAPIConfirmation() && context.await()
+            openSheet() && context.await()
         } finally {
             context.reject()
         }

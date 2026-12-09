@@ -51,7 +51,7 @@ class TransactionSignViewModel @Inject constructor(
         combineResults(parsedResult, humanReadableResult) { parsed, humanReadable ->
             TransactionSignUiState(
                 requesterName = signingContext.requesterName,
-                requesterIcon = signingContext.requesterIconUrl,
+                requesterIcon = RequesterIcon.Url(signingContext.requesterIconUrl),
                 content = parsed.toSigningContent(humanReadable),
                 signingAccount = interactor.account.toUi(),
                 signing = isSigning,

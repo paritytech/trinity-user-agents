@@ -14,6 +14,7 @@ import io.paritytech.polkadotapp.design.components.bottomsheet.NovaBottomSheetDe
 import io.paritytech.polkadotapp.design.components.progress.LoadingScreenState
 import io.paritytech.polkadotapp.design.components.surface.PolkadotSurface
 import io.paritytech.polkadotapp.design.theme.PolkadotTheme
+import io.paritytech.polkadotapp.feature_products_impl.presentation.signTransaction.RequesterIcon
 import io.paritytech.polkadotapp.feature_products_impl.presentation.signTransaction.SigningAccountUi
 import io.paritytech.polkadotapp.feature_products_impl.presentation.signTransaction.SigningContent
 import io.paritytech.polkadotapp.feature_products_impl.presentation.signTransaction.TransactionSignContract
@@ -87,7 +88,7 @@ private fun TransactionSignScreenLoadedPreview() {
             state = LoadingState.Loaded(
                 TransactionSignUiState(
                     requesterName = "Polkadot Portal",
-                    requesterIcon = "https://example.com/icon.png",
+                    requesterIcon = RequesterIcon.Url("https://example.com/icon.png"),
                     content = SigningContent.Transaction(
                         callName = "Balances.transfer",
                         detailsJson = """{"address": "13Qbq8...", "call": {"module": "Balances", "function": "transfer"}}"""
@@ -111,7 +112,7 @@ private fun TransactionSignScreenRawMessagePreview() {
             state = LoadingState.Loaded(
                 TransactionSignUiState(
                     requesterName = "Polkadot Portal",
-                    requesterIcon = "https://example.com/icon.png",
+                    requesterIcon = RequesterIcon.Url("https://example.com/icon.png"),
                     content = SigningContent.RawMessage(
                         hexData = "0x48656c6c6f20576f726c6421"
                     ),

@@ -23,6 +23,7 @@ import io.paritytech.polkadotapp.design.components.spacer.HorizontalSpacer
 import io.paritytech.polkadotapp.design.components.spacer.VerticalSpacer
 import io.paritytech.polkadotapp.design.components.text.NovaText
 import io.paritytech.polkadotapp.design.theme.PolkadotTheme
+import io.paritytech.polkadotapp.feature_products_impl.presentation.signTransaction.RequesterIcon
 import io.paritytech.polkadotapp.feature_products_impl.presentation.signTransaction.SigningAccountUi
 import io.paritytech.polkadotapp.feature_products_impl.presentation.signTransaction.SigningContent
 import io.paritytech.polkadotapp.feature_products_impl.presentation.signTransaction.TransactionSignUiState
@@ -48,7 +49,7 @@ fun MainContent(
             modifier = Modifier
                 .size(64.dp)
                 .clip(PolkadotTheme.shapes.full),
-            model = state.requesterIcon,
+            model = state.requesterIcon?.imageModel(),
             contentDescription = state.requesterName,
             contentScale = ContentScale.Crop
         )
@@ -144,4 +145,10 @@ private fun SigningAccountSection(signingAccount: SigningAccountUi) {
             color = PolkadotTheme.colors.fg.primary,
         )
     }
+}
+
+/** What the image loader loads the icon from: the URL, or the `ImageReference` the Bulletin fetcher handles. */
+private fun RequesterIcon.imageModel(): Any = when (this) {
+    is RequesterIcon.Url -> url
+    is RequesterIcon.Bulletin -> reference
 }

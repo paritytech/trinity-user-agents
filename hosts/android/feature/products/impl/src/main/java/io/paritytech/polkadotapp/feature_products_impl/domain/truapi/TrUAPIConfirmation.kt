@@ -26,8 +26,8 @@ sealed interface TrUAPIConfirmation {
     ) : TrUAPIConfirmation
 
     /**
-     * A confirmation the core rendered in full, shown on the signing sheet from what it carries alone: the app
-     * decodes nothing. Confirm-only: the core signs after approval.
+     * A confirmation the core rendered in full. The signing sheet shows what it carries and decodes nothing. The
+     * app only answers it.
      */
     data class Content(
         override val requesterProductId: ProductId,
