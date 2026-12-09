@@ -495,7 +495,8 @@ The base is saved with the pending account, so retrying unfinished setup keeps
 the same identity.
 `--reserved-username <label>` additionally reserves a
 full-person base name on dotNS for a newly created account, to be claimed later
-with `register-name`; the CLI refuses labels the registrar has already minted.
+with `register-name`; the CLI refuses labels the registrar has already minted and,
+on dotNS 2.0.1 and later, labels under a live governance grant.
 The selected username and last script reference are cached in `session.json`
 inside the displayed session path. Legacy session-local scripts use a portable
 filename; managed projects and explicit scripts use an absolute path. On restart
