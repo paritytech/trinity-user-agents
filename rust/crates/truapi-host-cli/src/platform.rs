@@ -488,18 +488,16 @@ impl CliPlatform {
 /// labels, and a label in both is declined.
 #[cfg(feature = "test-host")]
 fn scripted_decisions(approved: &str, declined: &str) -> HashMap<String, PermissionDecision> {
-	let decisions = |labels: &str, decision| {
-		labels
-			.split(',')
-			.map(str::trim)
-			.filter(|label| !label.is_empty())
-			.map(|label| (label.to_owned(), decision))
-			.collect::<Vec<_>>()
-	};
-	decisions(approved, PermissionDecision::AllowOnce)
-		.into_iter()
-		.chain(decisions(declined, PermissionDecision::Deny))
-		.collect()
+	let mut decisions = HashMap::new();
+	// Declined labels go in last, so they replace an approval of the same label.
+	for (labels, decision) in
+		[(approved, PermissionDecision::AllowOnce), (declined, PermissionDecision::Deny)]
+	{
+		for label in labels.split(',').map(str::trim).filter(|label| !label.is_empty()) {
+			decisions.insert(label.to_owned(), decision);
+		}
+	}
+	decisions
 }
 
 /// Append one `<approved|denied> <action>` line to the approvals transcript.
@@ -1082,11 +1080,13 @@ fn honour_review(review: &HonourReview) -> (&'static str, String) {
 		api::HonourSubject::Tag(tag) => format!("#{tag}"),
 		api::HonourSubject::Item { scope, id } => format!("{scope}/{id}"),
 	};
-	let requested = match review.action {
+	let (label, requested) = match review.action {
 		api::HonourAction::Vote(direction) => {
-			format!("to vote {} on {subject}", direction_word(direction))
+			("cast Honour vote", format!("to vote {} on {subject}", direction_word(direction)))
 		},
-		api::HonourAction::Clear => format!("to clear your vote on {subject}"),
+		api::HonourAction::Clear => {
+			("clear Honour vote", format!("to clear your vote on {subject}"))
+		},
 	};
 	let request_line = format!("Product {} requested {requested}.", review.calling_product_id);
 	match &review.sheet {
@@ -1095,10 +1095,6 @@ fn honour_review(review: &HonourReview) -> (&'static str, String) {
 			format!("{request_line} Not submitted: {}.", notice_text(reason)),
 		),
 		HonourSheet::Confirm { removal } => {
-			let label = match review.action {
-				api::HonourAction::Vote(_) => "cast Honour vote",
-				api::HonourAction::Clear => "clear Honour vote",
-			};
 			let removes = match removal {
 				None => String::new(),
 				Some(HonourVoteRemoval::ThisSubject { direction, vote_time }) => format!(
