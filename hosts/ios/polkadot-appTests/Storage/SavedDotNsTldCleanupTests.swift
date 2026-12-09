@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import Keystore_iOS
+import Products
 
 @testable import polkadot_app
 
@@ -33,12 +34,12 @@ struct SavedDotNsTldCleanupTests {
         ])
     }
 
-    /// Installs that never saved a TLD are most launches, so they must not report a mismatch.
-    @Test("no saved TLD logs nothing")
+    /// New installs and every launch after the first cleanup have no saved TLD. The cleanup runs on
+    /// the main thread at launch, so those launches must neither log nor open the bundled stack.
+    @Test("no saved TLD logs nothing and leaves the stack unopened")
     func ignoresMissingSavedTld() {
-        runCleanup(stackTld: "dot")
+        SavedDotNsTldCleanup.run(tldProvider: UnaskedTldProvider(), settingsManager: settings, logger: logger)
 
-        #expect(settings.string(for: SavedDotNsTldCleanup.key) == nil)
         #expect(logger.lines.isEmpty)
     }
 
@@ -62,5 +63,12 @@ private extension SavedDotNsTldCleanupTests {
             settingsManager: settings,
             logger: logger
         )
+    }
+}
+
+private struct UnaskedTldProvider: DotNsTldProviding {
+    func currentTld() -> String? {
+        Issue.record("The cleanup asked for the stack's TLD with no saved TLD")
+        return "dot"
     }
 }

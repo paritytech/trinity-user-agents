@@ -16,8 +16,8 @@ enum SavedDotNsTldCleanup {
         logger: LoggerProtocol = Logger.shared
     ) {
         guard
-            let stackTld = tldProvider.currentTld(),
-            let savedTld = settingsManager.string(for: key)
+            let savedTld = settingsManager.string(for: key),
+            let stackTld = tldProvider.currentTld()
         else {
             return
         }

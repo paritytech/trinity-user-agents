@@ -16,7 +16,7 @@ enum TrUAPIBundledStack {
 
     /// The stack this build runs, opened on first use, which may come before the
     /// runtime starts, so links and trust are judged by the core's stack. `nil`
-    /// when the bundled copy is missing or refused. The error is logged only
+    /// when the bundled copy is missing, unreadable or refused. The error is logged only
     /// here: the app takes its TLD from this stack, so it stops at the root
     /// screen, with no retry because this value is kept for the process, and
     /// never starts the runtime.
