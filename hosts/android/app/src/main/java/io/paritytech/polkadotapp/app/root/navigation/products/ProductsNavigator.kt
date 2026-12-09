@@ -28,9 +28,10 @@ class ProductsNavigator @Inject constructor(
     private val navigationHolder: NavigationHolder,
     private val dispatchers: CoroutineDispatchers,
 ) : BaseNavigator(navigationHolder), ProductsRouter {
-    override suspend fun openSignTransaction() = withContext(dispatchers.main) {
-        performNavigation(R.id.action_global_to_transactionSignBottomSheet)
-    }
+    override suspend fun openSignTransaction() =
+        openSheet(R.id.action_global_to_transactionSignBottomSheet, R.id.transactionSignBottomSheet)
+
+    override fun closeSignTransaction() = closeIfShowing(R.id.transactionSignBottomSheet)
 
     override fun openSpaBrowser(payload: SpaBrowserPayload) = performNavigation(
         actionId = R.id.action_global_to_spaBrowserFragment,
@@ -95,17 +96,10 @@ class ProductsNavigator @Inject constructor(
         performNavigation(R.id.action_global_to_topUpRequestBottomSheet)
     }
 
-    override suspend fun openResourceAllocationRequestPrompt() = withContext(dispatchers.main) {
-        performNavigation(R.id.action_global_to_resourceAllocationRequestBottomSheet)
-    }
+    override suspend fun openTrUAPIConfirmation() =
+        openSheet(R.id.action_global_to_truapiConfirmationBottomSheet, R.id.truapiConfirmationBottomSheet)
 
-    override suspend fun openCrossProductProofPrompt() = withContext(dispatchers.main) {
-        performNavigation(R.id.action_global_to_crossProductProofBottomSheet)
-    }
-
-    override suspend fun openTrUAPIConfirmation() = withContext(dispatchers.main) {
-        performNavigation(R.id.action_global_to_truapiConfirmationBottomSheet)
-    }
+    override fun closeTrUAPIConfirmation() = closeIfShowing(R.id.truapiConfirmationBottomSheet)
 
     override suspend fun openTrUAPIContactPick() = withContext(dispatchers.main) {
         performNavigation(R.id.action_global_to_truapiContactPickBottomSheet)
@@ -177,20 +171,34 @@ class ProductsNavigator @Inject constructor(
         }
     }
 
-    override suspend fun closeTrUAPIContactPick() = closeIfShowing(R.id.truapiContactPickBottomSheet)
+    override suspend fun closeTrUAPIContactPick() = withContext(dispatchers.main) {
+        closeIfShowing(R.id.truapiContactPickBottomSheet)
+    }
 
     override suspend fun openTrUAPIProductScan() = withContext(dispatchers.main) {
         performNavigation(R.id.action_global_to_truapiProductScanBottomSheet)
     }
 
-    override suspend fun closeTrUAPIProductScan() = closeIfShowing(R.id.truapiProductScanBottomSheet)
+    override suspend fun closeTrUAPIProductScan() = withContext(dispatchers.main) {
+        closeIfShowing(R.id.truapiProductScanBottomSheet)
+    }
+
+    /**
+     * Returns whether the sheet opened. Navigation does nothing, without an error, while the app is off screen:
+     * the fragment manager has saved its state, or no activity is attached.
+     */
+    private suspend fun openSheet(actionId: Int, destinationId: Int) = withContext(dispatchers.main) {
+        performNavigation(actionId)
+        isCurrentDestination(destinationId)
+    }
 
     /**
      * Closes the prompt only when it is on top, so a sheet over it stays. A prompt under another
      * sheet closes itself when it is shown again, because its answer is already given.
      */
-    private suspend fun closeIfShowing(destinationId: Int) = withContext(dispatchers.main) {
-        if (isCurrentDestination(destinationId)) back()
+    private fun closeIfShowing(destinationId: Int) {
+        // Not back(): that finishes the activity when the pop is refused, as it is while the app is off screen.
+        if (isCurrentDestination(destinationId)) navigationHolder.navController?.popBackStack()
     }
 
     override fun openPocketAddCard(payload: PocketAddCardPayload) = performNavigation(
