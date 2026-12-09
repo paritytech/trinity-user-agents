@@ -169,10 +169,10 @@ fn sign_vrf_rejects_declined_pairing_host_confirmation_before_mobile_sso() {
 	))
 	.unwrap_err();
 
-	assert!(matches!(
+	std::assert_matches!(
 		err,
 		CallError::Domain(HostAccountSignVrfError::V1(v01::HostAccountSignVrfError::Rejected))
-	));
+	);
 	assert_eq!(
 		*platform
 			.sign_vrf_reviews
@@ -205,12 +205,12 @@ fn sign_vrf_rejects_oversized_transcript_before_sso() {
 	)
 	.unwrap_err();
 
-	assert!(matches!(
+	std::assert_matches!(
 		err,
 		CallError::Domain(HostAccountSignVrfError::V1(
 			v01::HostAccountSignVrfError::Unknown { reason }
 		)) if reason.contains("at most 32")
-	));
+	);
 }
 
 #[test]
@@ -224,10 +224,10 @@ fn sign_raw_rejects_invalid_product_account() {
 		payload: raw_payload(),
 	});
 	let err = futures::executor::block_on(host.sign_raw(&cx, request)).unwrap_err();
-	assert!(matches!(
+	std::assert_matches!(
 		err,
 		CallError::Domain(HostSignRawError::V1(v01::HostSignPayloadError::PermissionDenied))
-	));
+	);
 }
 
 #[test]
@@ -240,10 +240,10 @@ fn sign_raw_rejects_without_session_after_valid_account() {
 		payload: raw_payload(),
 	});
 	let err = futures::executor::block_on(host.sign_raw(&cx, request)).unwrap_err();
-	assert!(matches!(
+	std::assert_matches!(
 		err,
 		CallError::Domain(HostSignRawError::V1(v01::HostSignPayloadError::Rejected))
-	));
+	);
 }
 
 #[test]
@@ -260,27 +260,28 @@ fn sign_raw_denies_when_chain_submit_denied() {
 		payload: raw_payload(),
 	});
 	let err = futures::executor::block_on(host.sign_raw(&cx, request)).unwrap_err();
-	assert!(matches!(
+	std::assert_matches!(
 		err,
 		CallError::Domain(HostSignRawError::V1(v01::HostSignPayloadError::PermissionDenied))
-	));
+	);
 }
 
 #[test]
 fn sign_raw_rejects_when_user_declines_confirmation() {
-	let host =
-		ProductRuntimeHost::new(stub_platform(), runtime_config("myapp.dot"), Spawner::for_test());
+	let platform = stub_platform();
+	cache_manifest(&platform, "other-product.dot", r#"{"myapp":["context"]}"#, 0);
+	let host = ProductRuntimeHost::new(platform, runtime_config("myapp.dot"), Spawner::for_test());
 	install_pairing_session(&host, session_info());
 	let cx = CallContext::default();
 	let request = HostSignRawRequest::V1(v01::HostSignRawRequest {
-		account: account_id("myapp.dot", 0),
+		account: account_id("other-product.dot", 0),
 		payload: raw_payload(),
 	});
 	let err = futures::executor::block_on(host.sign_raw(&cx, request)).unwrap_err();
-	assert!(matches!(
+	std::assert_matches!(
 		err,
 		CallError::Domain(HostSignRawError::V1(v01::HostSignPayloadError::Rejected))
-	));
+	);
 }
 
 #[test]
@@ -307,14 +308,14 @@ fn sign_raw_accepts_confirmation_then_returns_sso_response() {
 	assert_eq!(inner.signature, vec![7, 7]);
 	assert_eq!(inner.signed_transaction, None);
 	let message = submitted_remote_message(&platform, &session);
-	assert!(matches!(
+	std::assert_matches!(
 		&message.data,
 		crate::host_internal::sso_messages::RemoteMessageData::V1(
 			crate::host_internal::sso_messages::v1::RemoteMessage::SignRequest(
 				crate::host_internal::sso_messages::SignRequest::Raw(_)
 			)
 		)
-	));
+	);
 	let sent = platform.sent_rpc.lock().expect("rpc list mutex poisoned");
 	let methods = sent
 		.iter()
@@ -461,10 +462,10 @@ fn sign_raw_peer_disconnect_clears_session_store_and_broadcasts() {
 	});
 	let err = futures::executor::block_on(host.sign_raw(&cx, request)).unwrap_err();
 
-	assert!(matches!(
+	std::assert_matches!(
 		err,
 		CallError::Domain(HostSignRawError::V1(v01::HostSignPayloadError::Rejected))
-	));
+	);
 	assert!(host.test_session_state().current().is_none());
 	assert_eq!(*platform.session_clears.lock().expect("session clear counter mutex poisoned"), 1);
 	assert_eq!(
@@ -489,27 +490,26 @@ fn sign_payload_denies_when_chain_submit_denied() {
 		payload: sign_payload_data(),
 	});
 	let err = futures::executor::block_on(host.sign_payload(&cx, request)).unwrap_err();
-	assert!(matches!(
+	std::assert_matches!(
 		err,
 		CallError::Domain(HostSignPayloadError::V1(v01::HostSignPayloadError::PermissionDenied))
-	));
+	);
 }
 
 #[test]
 fn sign_payload_maps_confirmation_failure_to_host_failure() {
-	let host = ProductRuntimeHost::new(
-		Arc::new(StubPlatform { sign_payload_error: Some("modal failed"), ..Default::default() }),
-		runtime_config("myapp.dot"),
-		Spawner::for_test(),
-	);
+	let platform =
+		Arc::new(StubPlatform { sign_payload_error: Some("modal failed"), ..Default::default() });
+	cache_manifest(&platform, "other-product.dot", r#"{"myapp":["context"]}"#, 0);
+	let host = ProductRuntimeHost::new(platform, runtime_config("myapp.dot"), Spawner::for_test());
 	install_pairing_session(&host, session_info());
 	let cx = CallContext::default();
 	let request = HostSignPayloadRequest::V1(v01::HostSignPayloadRequest {
-		account: account_id("myapp.dot", 0),
+		account: account_id("other-product.dot", 0),
 		payload: sign_payload_data(),
 	});
 	let err = futures::executor::block_on(host.sign_payload(&cx, request)).unwrap_err();
-	assert!(matches!(err, CallError::HostFailure { reason } if reason.contains("modal failed")));
+	std::assert_matches!(err, CallError::HostFailure { reason } if reason.contains("modal failed"));
 }
 
 #[test]
@@ -538,14 +538,14 @@ fn sign_payload_accepts_confirmation_then_returns_sso_response() {
 	assert_eq!(inner.signature, vec![8, 8]);
 	assert_eq!(inner.signed_transaction, Some(vec![0xab, 0xcd]));
 	let message = submitted_remote_message(&platform, &session);
-	assert!(matches!(
+	std::assert_matches!(
 		&message.data,
 		crate::host_internal::sso_messages::RemoteMessageData::V1(
 			crate::host_internal::sso_messages::v1::RemoteMessage::SignRequest(
 				crate::host_internal::sso_messages::SignRequest::Payload(_)
 			)
 		)
-	));
+	);
 }
 
 #[test]
@@ -582,12 +582,12 @@ fn create_transaction_accepts_confirmation_then_returns_sso_response() {
 		})
 	);
 	let message = submitted_remote_message(&platform, &session);
-	assert!(matches!(
+	std::assert_matches!(
 		message.data,
 		crate::host_internal::sso_messages::RemoteMessageData::V1(
 			crate::host_internal::sso_messages::v1::RemoteMessage::CreateTransactionRequest(_)
 		)
-	));
+	);
 }
 
 /// A paired host whose first `halted_subscribes` SSO subscriptions get dotli's
@@ -702,6 +702,7 @@ fn gated_create_transaction(
 		create_transaction_confirmation_gate: Mutex::new(Some(gate)),
 		..Default::default()
 	});
+	cache_manifest(&platform, "other-product.dot", r#"{"myapp":["context"]}"#, 0);
 	let host =
 		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), Spawner::for_test());
 	install_pairing_session(&host, sso_session_info());
@@ -712,7 +713,7 @@ fn gated_create_transaction(
 #[test]
 fn a_create_transaction_withdrawn_at_the_prompt_never_reaches_the_phone() {
 	let (platform, host, cx, _release) = gated_create_transaction("create-tx-withdrawn");
-	let request = ProductAccountTxPayload::V1(product_tx_payload("myapp.dot"));
+	let request = ProductAccountTxPayload::V1(product_tx_payload("other-product.dot"));
 	let mut call = Box::pin(host.create_transaction(&cx, request));
 	assert!(call.as_mut().now_or_never().is_none());
 	assert_eq!(platform.create_transaction_reviews.lock().unwrap().len(), 1);
@@ -738,7 +739,7 @@ fn a_create_transaction_withdrawn_at_the_prompt_never_reaches_the_phone() {
 #[test]
 fn a_create_transaction_approved_after_its_withdrawal_never_reaches_the_phone() {
 	let (platform, host, cx, release) = gated_create_transaction("create-tx-approved-late");
-	let request = ProductAccountTxPayload::V1(product_tx_payload("myapp.dot"));
+	let request = ProductAccountTxPayload::V1(product_tx_payload("other-product.dot"));
 	let mut call = Box::pin(host.create_transaction(&cx, request));
 	assert!(call.as_mut().now_or_never().is_none());
 
@@ -826,8 +827,10 @@ fn legacy_sign_payload_rejects_identity_account() {
 	}
 }
 
+/// The legacy-account API signs with the product's own first account, so it
+/// opens no prompt either and the request goes to the phone.
 #[test]
-fn legacy_sign_payload_review_names_the_product_account() {
+fn legacy_sign_payload_with_the_products_own_account_opens_no_prompt() {
 	let platform = Arc::new(StubPlatform::default());
 	let host =
 		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), Spawner::for_test());
@@ -837,16 +840,14 @@ fn legacy_sign_payload_review_names_the_product_account() {
 		payload: sign_payload_data(),
 	};
 
-	futures::executor::block_on(host.sign_payload_with_legacy_account(
-		&CallContext::default(),
-		HostSignPayloadWithLegacyAccountRequest::V1(request.clone()),
-	))
-	.unwrap_err();
-
-	assert_eq!(
-		*platform.sign_payload_reviews.lock().unwrap(),
-		vec![SignPayloadReview::LegacyAccount { account: account_id("myapp.dot", 0), request }]
+	let cx = CallContext::default();
+	let call = host.sign_payload_with_legacy_account(
+		&cx,
+		HostSignPayloadWithLegacyAccountRequest::V1(request),
 	);
+
+	assert!(call.now_or_never().is_none(), "the request goes to the phone");
+	assert_eq!(platform.sign_payload_reviews.lock().unwrap().len(), 0);
 }
 
 #[test]
@@ -887,12 +888,12 @@ fn legacy_sign_raw_denies_when_chain_submit_denied() {
 		});
 	let err =
 		futures::executor::block_on(host.sign_raw_with_legacy_account(&cx, request)).unwrap_err();
-	assert!(matches!(
+	std::assert_matches!(
 		err,
 		CallError::Domain(HostSignRawWithLegacyAccountError::V1(
 			v01::HostSignPayloadError::PermissionDenied
 		))
-	));
+	);
 }
 
 #[test]
@@ -937,19 +938,13 @@ fn legacy_sign_raw_accepts_derived_ss58_then_returns_sso_response() {
 			derivation_index: v01::DerivationIndex::Index(0),
 		}
 	);
-	assert!(matches!(
+	std::assert_matches!(
 		&request.payload,
 		truapi::latest::RawPayload::Bytes { bytes }
 			if bytes == b"hello"
-	));
-	assert_eq!(
-		*platform.sign_raw_reviews.lock().unwrap(),
-		vec![SignRawReview::LegacyAccount {
-			account: LegacySigningAccount::Product(account_id("myapp.dot", 0)),
-			request: legacy_request,
-			watermarked: true,
-		}]
 	);
+	let reviews = platform.sign_raw_reviews.lock().unwrap();
+	assert!(reviews.is_empty(), "the product's own account signs without a review");
 }
 
 #[test]
@@ -1049,37 +1044,50 @@ fn create_transaction_rejects_invalid_product_account() {
 	let cx = CallContext::default();
 	let request = ProductAccountTxPayload::V1(product_tx_payload("other.dot"));
 	let err = futures::executor::block_on(host.create_transaction(&cx, request)).unwrap_err();
-	assert!(matches!(
+	std::assert_matches!(
 		err,
 		CallError::Domain(HostCreateTransactionError::V1(
 			v01::HostCreateTransactionError::PermissionDenied
 		))
-	));
+	);
 }
 
-/// Remembering approvals is for another product's account only. A product
-/// signing with its own account is confirmed as before, every time.
+/// A product signing with its own account is not asked on the paired host.
+/// The request still goes to the phone, which reviews every relayed request.
 #[test]
-fn a_products_own_signature_is_confirmed_every_time() {
-	let platform = Arc::new(StubPlatform { sign_payload_confirmed: true, ..Default::default() });
+fn a_products_own_signature_opens_no_prompt() {
+	let platform = Arc::new(StubPlatform::default());
 	let host =
 		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), Spawner::for_test());
 	install_pairing_session(&host, sso_session_info());
 
 	let cx = CallContext::default();
-	for _ in 0..2 {
-		let call = host.sign_payload(
-			&cx,
-			HostSignPayloadRequest::V1(v01::HostSignPayloadRequest {
-				account: account_id("myapp.dot", 0),
-				payload: sign_payload_data(),
-			}),
-		);
-		assert!(
-			call.now_or_never().is_none(),
-			"the user approves and the request goes to the phone",
-		);
-	}
+	let call = host.sign_payload(
+		&cx,
+		HostSignPayloadRequest::V1(v01::HostSignPayloadRequest {
+			account: account_id("myapp.dot", 0),
+			payload: sign_payload_data(),
+		}),
+	);
 
-	assert_eq!(platform.sign_payload_reviews.lock().unwrap().len(), 2);
+	assert!(call.now_or_never().is_none(), "the request goes to the phone");
+
+	assert_eq!(platform.sign_payload_reviews.lock().unwrap().len(), 0);
+}
+
+/// A product creating a transaction with its own account is not asked on the
+/// paired host either.
+#[test]
+fn a_products_own_transaction_opens_no_prompt() {
+	let platform = Arc::new(StubPlatform::default());
+	let host =
+		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), Spawner::for_test());
+	install_pairing_session(&host, sso_session_info());
+
+	let cx = CallContext::default();
+	let request = ProductAccountTxPayload::V1(product_tx_payload("myapp.dot"));
+	let call = host.create_transaction(&cx, request);
+
+	assert!(call.now_or_never().is_none(), "the request goes to the phone");
+	assert_eq!(platform.create_transaction_reviews.lock().unwrap().len(), 0);
 }

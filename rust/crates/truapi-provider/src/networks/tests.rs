@@ -13,8 +13,9 @@ fn every_catalog_source_is_light_backed() {
 			network.name
 		);
 		for (genesis, source) in sources {
-			assert!(
-				matches!(source, crate::ChainSource::LightClient { .. }),
+			std::assert_matches!(
+				source,
+				crate::ChainSource::LightClient { .. },
 				"{} chain {} is not light-backed, which breaks the StreamEnded contract",
 				network.name,
 				hex::encode(genesis)
