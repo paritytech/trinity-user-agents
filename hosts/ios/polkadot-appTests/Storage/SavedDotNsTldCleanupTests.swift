@@ -33,6 +33,15 @@ struct SavedDotNsTldCleanupTests {
         ])
     }
 
+    /// Installs that never saved a TLD are most launches, so they must not report a mismatch.
+    @Test("no saved TLD logs nothing")
+    func ignoresMissingSavedTld() {
+        runCleanup(stackTld: "dot")
+
+        #expect(settings.string(for: SavedDotNsTldCleanup.key) == nil)
+        #expect(logger.lines.isEmpty)
+    }
+
     /// Without the stack's TLD there is nothing to compare against, and the saved value is the only
     /// record of the TLD this install derived under.
     @Test("the saved TLD stays while the stack's TLD is unknown")

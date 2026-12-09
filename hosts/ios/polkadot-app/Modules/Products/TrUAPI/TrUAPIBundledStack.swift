@@ -11,6 +11,7 @@ import TrUAPIHost
 enum TrUAPIBundledStack {
     enum Error: Swift.Error, Equatable {
         case missingResource(name: String)
+        case unreadableResource(name: String)
     }
 
     /// The stack this build runs, opened on first use, which may come before the
@@ -28,7 +29,9 @@ enum TrUAPIBundledStack {
         }
     }()
 
-    /// The stack read from `bundle`, as the core takes it.
+    /// The stack read from `bundle`, as the core takes it. A resource that cannot be read fails
+    /// with its name only, since the open failure leaves the device and Foundation's errors
+    /// carry the file's path.
     static func load(from bundle: Bundle = .main) throws -> BundledStack {
         try BundledStack(
             config: contents(of: "stack.build", in: bundle),
@@ -42,6 +45,9 @@ private extension TrUAPIBundledStack {
         guard let url = bundle.url(forResource: resource, withExtension: "json") else {
             throw Error.missingResource(name: "\(resource).json")
         }
-        return try Data(contentsOf: url)
+        guard let data = try? Data(contentsOf: url) else {
+            throw Error.unreadableResource(name: "\(resource).json")
+        }
+        return data
     }
 }
