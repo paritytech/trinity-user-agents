@@ -86,11 +86,8 @@ The design has five parts:
 
 - `name` matches `[a-z0-9][a-z0-9-]*` and names the descriptor copy, `<name>.json`, in the config's directory. It need
   not equal the descriptor's `id`.
-- `link` is what RFC 2 calls the stack's pointer. It must carry the key: RFC 2 requires a built-in stack to be signed,
-  because the host refreshes it unseen.
-- A stack published without a key, as a local previewnet-engine network is by default, cannot be a build's stack.
-  [RFC 3](https://github.com/paritytech/trinity-user-agents/pull/1565) proposes that Parity's testnet builds add such a
-  stack at runtime in dev mode, as an Imported stack.
+- `link` is what RFC 2 calls the stack's pointer. It must carry the key when `allowed` is true. Any other config may
+  name an unsigned stack, such as a local previewnet-engine network, which then trusts whoever serves its descriptor.
 - `reservedValues` has the fields of the core's `ReservedValuesPolicy`, and only `allowed` is required.
 - `extraGenesisHashes` and `extraTlds` name more genesis hashes and TLDs that the build's stack may not use. The core
   refuses them together with `allowed: true`.
@@ -191,12 +188,12 @@ polkadot-desktop uses the same web runtime as dotli. Once it moves to a release 
 An app update can ship a different config while the device still stores a descriptor from the old one. The core handles
 three cases:
 
-- If the key changed, the core never reads the old record, because it stores a stack's record under the publisher's
-  key.
+- If the key changed, the core never reads the old record, because it stores a stack's record under the publisher's key.
+  It stores an unsigned stack's record under its URL, so for an unsigned stack a new URL means a new record too.
 - If the stored copy breaks the new config's policy or changes a pinned field, the core ignores it and runs the bundled
   copy.
-- If only the URL changed, the core reads the stored record, starts from whichever of the stored and bundled copies has
-  the higher `sequence`, and fetches from the new URL.
+- If only a signed stack's URL changed, the core reads the stored record, starts from whichever of the stored and
+  bundled copies has the higher `sequence`, and fetches from the new URL.
 
 ## Checking a config
 
@@ -204,7 +201,8 @@ three cases:
 next to it and checks them together, without using the network:
 
 - The core's reader accepts the config.
-- The descriptor verifies under the key in the config's link and has not passed its `expiresAt`.
+- The descriptor verifies under the key in the config's link, when the link carries one, and has not passed its
+  `expiresAt`.
 - The descriptor passes the config's policy, which the command checks with the core's own `Stack::bundled`.
 - A config with `allowed: true` is refused if its descriptor names no reserved genesis hash or TLD.
 
