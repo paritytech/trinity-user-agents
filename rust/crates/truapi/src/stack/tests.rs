@@ -88,16 +88,22 @@ fn a_bundled_stack_answers_get_chain_info_from_its_descriptor() {
 	);
 }
 
-/// A later copy is checked against the pointer's key, so a pointer without
-/// one is refused even when the bundled copy is signed.
+/// A stack allowed reserved values is pinned to its bundled copy, and only its
+/// key ties a later copy to that copy's publisher, so it must be signed. Any
+/// other stack may be unsigned, as a local previewnet-engine network is, and
+/// runs from the plain copy its build ships.
 #[test]
-fn a_pointer_without_a_key_is_refused() {
-	let (_, bytes) =
-		sign_test_descriptor(&test_descriptor("paseo", [0xa1; 32], [0xb2; 32], [0xc3; 32]));
+fn only_a_stack_allowed_reserved_values_must_be_signed() {
+	let plain = serde_json::to_vec(&test_descriptor("paseo", [0xa1; 32], [0xb2; 32], [0xc3; 32]))
+		.expect("a JSON value serialises");
+	let tld_under = |policy: ReservedValuesPolicy| {
+		Stack::bundled(&test_stack_pointer(None), &plain, &policy)
+			.map(|stack| stack.tld().to_string())
+	};
 
 	assert_eq!(
-		Stack::bundled(&test_stack_pointer(None), &bytes, &ReservedValuesPolicy::default()),
-		Err(StackError::Unsigned)
+		[ReservedValuesPolicy::default(), ReservedValuesPolicy::ALLOWED].map(tld_under),
+		[Ok("paseo".to_string()), Err(StackError::Unsigned)],
 	);
 }
 
@@ -513,7 +519,7 @@ fn an_extra_tld_no_stack_can_have_is_refused() {
 fn a_policy_fault_is_reported_before_the_stacks() {
 	let policy = ReservedValuesPolicy {
 		extra_tlds: vec!["li".to_string()],
-		..ReservedValuesPolicy::default()
+		..ReservedValuesPolicy::ALLOWED
 	};
 	let on_li = test_descriptor("li", [0xa1; 32], [0xb2; 32], [0xc3; 32]);
 	let (_, bytes) = sign_test_descriptor(&on_li);
@@ -533,7 +539,7 @@ fn a_policy_fault_is_reported_before_the_stacks() {
 				&policy
 			),
 		],
-		[(); 3].map(|()| Err(StackError::UnsupportedReservedTld { tld: "li".to_string() })),
+		[(); 3].map(|()| Err(StackError::AllowedWithExtras)),
 	);
 }
 

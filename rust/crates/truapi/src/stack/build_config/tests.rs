@@ -19,7 +19,6 @@ fn refusal(config: &Value) -> Option<&'static str> {
 		BuildConfigError::Malformed(_) => "malformed",
 		BuildConfigError::UnknownVersion { .. } => "unknown version",
 		BuildConfigError::InvalidName { .. } => "invalid name",
-		BuildConfigError::Link(StackError::Unsigned) => "unsigned link",
 		BuildConfigError::Link(_) => "not a link",
 		BuildConfigError::InvalidGenesisHash { .. } => "invalid genesis hash",
 	})
@@ -100,7 +99,7 @@ fn parse_refuses_a_config_outside_the_format() {
 			("dot in name", Some("invalid name")),
 			("capital in name", Some("invalid name")),
 			("path in name", Some("invalid name")),
-			("keyless link", Some("unsigned link")),
+			("keyless link", None),
 			("not a link", Some("not a link")),
 			("short extra genesis hash", Some("invalid genesis hash")),
 			("extra genesis hash without 0x", Some("invalid genesis hash")),

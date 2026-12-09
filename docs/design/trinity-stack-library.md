@@ -291,8 +291,8 @@ truapi-host stack link    <url> [--key 0x..]
 ```
 
 - `publish` writes `<dir>/.well-known/trinity-stack.json`, ready for a static host, and updates the state file.
-- `bundle` is the build step of the host RFC. A Built-in stack must be signed, so it refuses a pointer without a key, an
-  expired copy, and anything that would lower the bundled `sequence`.
+- `bundle` is the build step of the host RFC. It refuses an expired copy, and anything that would lower a signed stack's
+  bundled `sequence`.
 - A secret key is only ever read from a file, never from an argument, so it stays out of shell history.
 
 ## Conformance vectors

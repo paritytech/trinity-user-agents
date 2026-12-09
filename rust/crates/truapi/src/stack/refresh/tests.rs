@@ -324,7 +324,7 @@ fn people_gave(answered: [u8; 32]) -> Vec<StackMismatch> {
 fn a_policy_fault_is_reported_before_the_pointer() {
 	let policy = ReservedValuesPolicy {
 		extra_tlds: vec!["li".to_string()],
-		..ReservedValuesPolicy::default()
+		..ReservedValuesPolicy::ALLOWED
 	};
 
 	let refused = futures::executor::block_on(StackRefresh::load(
@@ -336,7 +336,7 @@ fn a_policy_fault_is_reported_before_the_pointer() {
 		Box::new(manual_clock()),
 	));
 
-	assert_eq!(refused.err(), Some(StackError::UnsupportedReservedTld { tld: "li".to_string() }));
+	assert_eq!(refused.err(), Some(StackError::AllowedWithExtras));
 }
 
 /// A host that is offline at launch still runs: the stack comes from the

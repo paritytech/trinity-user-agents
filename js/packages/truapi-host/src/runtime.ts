@@ -172,10 +172,10 @@ export interface StackStatus {
    * host's own features read their chains and services from it. On a `stack`
    * allowed reserved values each chain's `lightSpec` is the bundled
    * descriptor's. It carries no signature, so a light client opens from a
-   * signed copy instead. On a `stack` allowed reserved values that is the
+   * copy as served instead. On a `stack` allowed reserved values that is the
    * bundled one. On any other stack the bundled copy names the chains from
-   * before a wipe, and the core hands out no signed copy it took: a host that
-   * follows a wipe on its light client runs its own stack reader, such as
+   * before a wipe, and the core hands out no copy it took as served: a host
+   * that follows a wipe on its light client runs its own stack reader, such as
    * `@parity/trinity-stack/reader`, and opens from the copy it accepted.
    */
   descriptor: string;

@@ -43,8 +43,10 @@ as a `BundledStack` of two byte arrays, read from the files the build ships:
   stack's link and the build's policy on reserved values from it;
   [`BuildConfig`](../../rust/crates/truapi/src/stack/build_config.rs) has the
   format. Parity's configs are in [`stacks/`](../../stacks).
-- `descriptor` is the signed descriptor copy the config names, byte for byte
-  as served. The core verifies it under the key in the config's link.
+- `descriptor` is the descriptor copy the config names, byte for byte as
+  served. When the config's link carries a key, the core verifies the copy
+  under it. Only a config that does not allow reserved values may name an
+  unsigned stack.
 
 The core takes every chain it uses from the descriptor, and answers products'
 chain info queries from its `chains` and `network`. The descriptor's TLD is the

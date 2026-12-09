@@ -242,18 +242,23 @@ suite("real WASM core ↔ createMockHost bridge", () => {
     );
   });
 
-  it("refuses a stack link without a key", async () => {
-    // A copy the host fetches later is checked against the key in the
-    // config's link, so the production bundle refuses a link without one.
+  it("takes a stack link without a key only without reserved values", async () => {
+    // A testnet or dev build may ship an unsigned stack, such as a local
+    // previewnet-engine network. A build allowed reserved values pins its
+    // stack to copies signed with the key in the config's link, so the
+    // production bundle refuses a link without one there.
     const start = await pairingHostStarter();
-    const keyless = withConfig(bundledTestStack(), (config) => {
-      const link = new URL(String(config.link));
-      link.searchParams.delete("key");
-      config.link = link.href;
-    });
+    const keyless = (allowed: boolean) =>
+      withConfig(bundledTestStack(), (config) => {
+        const link = new URL(String(config.link));
+        link.searchParams.delete("key");
+        config.link = link.href;
+        config.reservedValues = { allowed };
+      });
 
-    await expect(start(keyless)).rejects.toThrow(
-      "runtimeConfig.stack.config: build config link is refused: stack pointer has no key",
+    await expect(start(keyless(false))).resolves.toBeDefined();
+    await expect(start(keyless(true))).rejects.toThrow(
+      "runtimeConfig.stack: stack pointer has no key",
     );
   });
 
