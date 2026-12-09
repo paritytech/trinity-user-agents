@@ -11,7 +11,10 @@ use std::{collections::HashMap, sync::Arc};
 use parity_scale_codec::{Decode, Encode};
 use subxt::utils::H256;
 use tracing::error;
-use truapi::latest::{HonourAction, HonourFailure, HostHonourStatusSubscribeItem};
+use truapi::{
+	latest::{HonourFailure, HostHonourStatusSubscribeItem},
+	v01::HonourAction,
+};
 
 use super::Reservation;
 use crate::{
@@ -42,7 +45,8 @@ pub fn with_honour(registry: DurableRegistry, genesis: H256) -> DurableRegistry 
 /// What the ledger records about a vote or clear.
 #[derive(Encode, Decode)]
 pub struct HonourRecord {
-	/// What it does.
+	/// What it does. A `v01` type, so rows written by an earlier build still
+	/// decode after `latest` moves to a new version.
 	pub action: HonourAction,
 	/// The user's alias of the point it uses.
 	pub point_alias: [u8; 32],
