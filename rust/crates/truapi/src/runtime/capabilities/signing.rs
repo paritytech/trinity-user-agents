@@ -307,33 +307,20 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 		Err(CallError::Domain(latest::HostCreateAndSubmitTransactionError::PermissionDenied))
 	}
 
-	/// `call_data` decoded against the current metadata of `genesis_hash`,
-	/// which must name the stack's Asset Hub or People chain.
+	/// `call_data` decoded against the current metadata of the chain
+	/// `genesis_hash` names.
 	async fn decode_product_call(
 		&self,
 		genesis_hash: [u8; 32],
 		call_data: &[u8],
 	) -> Result<DecodedCall, CallError<latest::HostCreateAndSubmitTransactionError>> {
-		let metadata = self.product_call_metadata(genesis_hash).await?;
+		let metadata = local_transaction_metadata(&self.connection.services.chain, genesis_hash)
+			.await
+			.map_err(product_call_metadata_error)?;
 		DecodedCall::decode(&metadata, call_data).map_err(|error| {
 			debug!(%error, "create_and_submit_transaction: the call does not decode");
 			CallError::Domain(latest::HostCreateAndSubmitTransactionError::FailedToDecode)
 		})
-	}
-
-	async fn product_call_metadata(
-		&self,
-		genesis_hash: [u8; 32],
-	) -> Result<subxt::ArcMetadata, CallError<latest::HostCreateAndSubmitTransactionError>> {
-		let chains = self.connection.services.stack().chains();
-		if genesis_hash != chains.asset_hub && genesis_hash != chains.people {
-			return Err(CallError::Domain(
-				latest::HostCreateAndSubmitTransactionError::UnsupportedChain,
-			));
-		}
-		local_transaction_metadata(&self.connection.services.chain, genesis_hash)
-			.await
-			.map_err(product_call_metadata_error)
 	}
 
 	async fn sign_raw_with_watermark(

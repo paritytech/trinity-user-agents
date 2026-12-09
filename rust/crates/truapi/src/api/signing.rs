@@ -354,8 +354,8 @@ pub trait Signing: Send + Sync {
 	/// Hand the host a call for `origin`, under the caller's group and key.
 	///
 	/// The host decodes `callData` against the metadata of the chain
-	/// `genesisHash` names, Asset Hub or People, and asks the user to confirm
-	/// the call unless `origin` is one of the caller's own accounts. The host
+	/// `genesisHash` names and asks the user to confirm the call unless
+	/// `origin` is one of the caller's own accounts. The host
 	/// does not register, sign, broadcast or retry the call yet. An approved
 	/// call answers `Ok`, and nothing reaches the chain. Only a signing host
 	/// outside the browser serves the call. Other hosts answer `Unsupported`.

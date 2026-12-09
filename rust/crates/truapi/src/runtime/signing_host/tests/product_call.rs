@@ -28,20 +28,6 @@ fn signed_in_runtime() -> ProductRuntimeHost<WalletAccountHolder> {
 	product_runtime(services, activation)
 }
 
-/// Only the stack's Asset Hub and People take product calls.
-#[test]
-fn a_call_on_a_chain_outside_the_stack_is_unsupported() {
-	let runtime = signed_in_runtime();
-
-	let error =
-		hand_over(&runtime, "myapp.dot", [0x99; 32]).expect_err("the chain is not the stack's");
-
-	std::assert_matches!(
-		error,
-		CallError::Domain(HostCreateAndSubmitTransactionError::UnsupportedChain)
-	);
-}
-
 /// Without a signed-in user there is no account to sign with.
 #[test]
 fn a_call_without_a_signed_in_user_is_denied() {
