@@ -67,7 +67,6 @@ pub enum RegisterError {
 
 /// Registers votes and clears with the durable engine and reports their
 /// status.
-#[derive(Clone)]
 pub struct HonourLedger {
 	engine: Arc<DurableTxEngine>,
 }
@@ -83,7 +82,9 @@ impl HonourLedger {
 	/// verdict.
 	pub async fn read_in_progress(&self) -> Result<Vec<Reservation>, DbError> {
 		let entries = self.engine.read_undecided(&honour_domain()).await?;
-		Ok(reservations(&entries))
+		let records =
+			entries.iter().filter_map(|entry| decode_record(entry.id, entry.plan.as_ref()));
+		Ok(records.map(|record| Reservation::from(&record)).collect())
 	}
 
 	/// The status of the latest vote or clear of `product` on the subject
@@ -116,11 +117,14 @@ impl HonourLedger {
 		let reject_conflict = move |tx: &rusqlite::Transaction<'_>, ids: &[DurableTxId]| {
 			let entries = durable::undecided_entries(tx, &honour_domain())
 				.map_err(|error| RegisterError::Ledger(error.to_string()))?;
-			let others = entries.into_iter().filter(|entry| !ids.contains(&entry.id));
-			let conflicts = reservations(&others.collect::<Vec<_>>()).iter().any(|other| {
-				other.point_alias == reservation.point_alias ||
-					other.subject_alias == reservation.subject_alias
-			});
+			let conflicts = entries
+				.iter()
+				.filter(|entry| !ids.contains(&entry.id))
+				.filter_map(|entry| decode_record(entry.id, entry.plan.as_ref()))
+				.any(|other| {
+					other.point_alias == reservation.point_alias ||
+						other.subject_alias == reservation.subject_alias
+				});
 			if conflicts { Err(RegisterError::InProgress) } else { Ok(()) }
 		};
 		match self.engine.execute_with(request, reject_conflict).await {
@@ -143,16 +147,8 @@ impl From<&HonourRecord> for Reservation {
 	}
 }
 
-fn reservations(entries: &[DurableTxEntry]) -> Vec<Reservation> {
-	entries
-		.iter()
-		.filter_map(|entry| record(entry.id, entry.plan.as_ref()))
-		.map(|record| Reservation::from(&record))
-		.collect()
-}
-
 /// The record of transaction `id`, whose plan the ledger wrote.
-fn record(id: DurableTxId, plan: Option<&SubmissionPlan>) -> Option<HonourRecord> {
+fn decode_record(id: DurableTxId, plan: Option<&SubmissionPlan>) -> Option<HonourRecord> {
 	let decoded = plan.map(|plan| HonourRecord::decode(&mut &plan.params.0[..]));
 	match decoded {
 		Some(Ok(record)) => Some(record),
@@ -171,7 +167,7 @@ fn status(state: Option<&DurableTxState>) -> HostHonourStatusSubscribeItem {
 	let Some(state) = state else {
 		return HostHonourStatusSubscribeItem::None;
 	};
-	let Some(HonourRecord { action, .. }) = record(state.id, state.plan.as_ref()) else {
+	let Some(HonourRecord { action, .. }) = decode_record(state.id, state.plan.as_ref()) else {
 		return HostHonourStatusSubscribeItem::None;
 	};
 	match state.status {
