@@ -9,6 +9,8 @@ use truapi::latest::{HonourAction, HonourSubject, HostHonourStatusSubscribeItem}
 
 use super::WalletAccountHolder;
 use crate::{
+	chain::ExtrinsicBuildError,
+	chain_runtime::RuntimeFailureKind,
 	host_internal::sso_messages::{HonourError, HonourOperation},
 	platform::{HonourNotice, HonourReview, HonourSheet, UserConfirmationReview},
 	runtime::{
@@ -36,6 +38,11 @@ impl From<StatementAllowanceError> for HonourError {
 		warn!(%error, "Honour request failed before its submission");
 		match error {
 			StatementAllowanceError::Rpc(RpcError::Connect { .. } | RpcError::Request { .. }) => {
+				Self::Unreachable
+			},
+			StatementAllowanceError::Extrinsic(ExtrinsicBuildError::Chain(failure))
+				if failure.kind() == RuntimeFailureKind::Unavailable =>
+			{
 				Self::Unreachable
 			},
 			StatementAllowanceError::Authority(error) => error.into(),
@@ -92,8 +99,8 @@ impl WalletAccountHolder {
 		let alias = |context: [u8; 32]| signer.alias(PersonhoodCollection::People, &context);
 		let subject_alias = alias(subject_context(&subject_id))?;
 		let _one_at_a_time = self.honour_submissions.lock().await;
-		// A cancelled call queued behind another one's sheet stops here, before
-		// its chain reads.
+		// A call cancelled while queued behind another one's sheet stops here,
+		// before it reads the user's rings and points.
 		if let Some(reason) = invocation.call.cancel().reason() {
 			return Err(authority_cancellation_error(invocation.call, reason).into());
 		}
@@ -247,3 +254,6 @@ impl WalletAccountHolder {
 fn ledger_failure(error: impl ToString) -> HonourError {
 	HonourError::HostFailure { reason: error.to_string() }
 }
+
+#[cfg(test)]
+mod tests;
