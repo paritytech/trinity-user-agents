@@ -31,7 +31,7 @@ pub use build_config::{BuildConfig, BuildConfigError};
 pub use pinned::Pinned;
 pub use records::{CoreStorageRecords, ReplaceCheck, StackRecords};
 pub use refresh::{StackChecks, StackHost, StackRefresh};
-pub use services::{NamedServices, StackServices};
+pub use services::StackServices;
 pub use source::{
 	StackFetchRequest, StackFetchResponse, StackMismatch, StackRefreshOutcome, StackStatus,
 };

@@ -82,7 +82,8 @@ the core asks every chain connection for its genesis hash before anything else u
 descriptor's, calls to that chain fail and `stackStatus()` lists the chain in `mismatches`. The core also asks the
 connections it opened earlier for that chain again, apart from statement subscriptions, and closes those that now give a
 different hash or say the chain is halted. While a chain is listed, the core asks `fetchStackDescriptor` every five
-minutes instead of every hour, until `restartRequired` is set.
+minutes instead of every hour, until it stores a descriptor that names another genesis hash for that chain, which sets
+`restartRequired`.
 
 A chain that cannot be reached is unavailable and is not listed. A light client never lists a restarted chain either,
 because it answers from its own chain spec. A `WasmProductRuntime` built on its own also refuses a chain with a

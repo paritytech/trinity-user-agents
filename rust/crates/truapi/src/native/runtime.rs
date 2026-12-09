@@ -164,7 +164,7 @@ impl NativeTrUApiHostRuntime {
 		let core_db = open_core_db(directory)?;
 		let stack_refresh = runtime_config.stack.load(core_db.clone())?;
 		if let Some(launch_services) = &runtime_config.launch_services &&
-			!runtime_config.stack.gives_launch_services(&stack_refresh, launch_services)?
+			stack_refresh.launch_services()? != *launch_services
 		{
 			stack_refresh.ask_host_to_restart();
 		}

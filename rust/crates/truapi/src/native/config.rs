@@ -9,11 +9,9 @@ use crate::{
 		ProductContext, ProductId, RuntimeConfigValidationError, StackError, StackRefresh,
 		StackServices,
 	},
-	stack::NamedServices,
 	store::{Db, DbError, core_db_config},
 	time::{RealTimer, SystemClock},
 };
-use trinity_stack::Descriptor;
 use truapi::{Bytes32, latest::HostPlatform};
 
 /// Process-owned native host configuration shared by every product execution.
@@ -105,14 +103,20 @@ impl BundledStack {
 		&self,
 		database_directory: String,
 	) -> Result<StackServices, NativeRuntimeConfigError> {
-		let started_from = match open_core_db(Path::new(&database_directory)) {
-			Ok(core_db) => Some(self.load(core_db)?.descriptor()),
+		let services = match open_core_db(Path::new(&database_directory)) {
+			Ok(core_db) => self.load(core_db)?.launch_services()?,
 			Err(error) => {
 				tracing::warn!("taking the host's services from the bundled stack: {error}");
-				None
+				let config = BuildConfig::parse(&self.config)?;
+				StackRefresh::bundled_launch_services(
+					config.pointer().clone(),
+					&self.descriptor,
+					config.reserved_values().clone(),
+					&SystemClock,
+				)?
 			},
 		};
-		self.services_for_launch(started_from.as_ref())
+		Ok(services)
 	}
 }
 
@@ -133,37 +137,6 @@ impl BundledStack {
 			Box::new(SystemClock),
 		))?;
 		Ok(stack_refresh)
-	}
-
-	/// Whether `launch_services` are the services a host launches with when
-	/// its runtime runs `stack_refresh`.
-	///
-	/// Fails as [`Self::launch_services`] does when neither that copy nor the
-	/// bundled one names a service the host needs.
-	pub fn gives_launch_services(
-		&self,
-		stack_refresh: &StackRefresh,
-		launch_services: &StackServices,
-	) -> Result<bool, NativeRuntimeConfigError> {
-		let services = self.services_for_launch(Some(&stack_refresh.descriptor()))?;
-		Ok(services == *launch_services)
-	}
-
-	/// The services a host launches with when its runtime starts from
-	/// `started_from`, or from the bundled copy when `None`.
-	fn services_for_launch(
-		&self,
-		started_from: Option<&Descriptor>,
-	) -> Result<StackServices, NativeRuntimeConfigError> {
-		let config = BuildConfig::parse(&self.config)?;
-		let bundled = NamedServices::from(&StackRefresh::bundled_descriptor(
-			config.pointer().clone(),
-			&self.descriptor,
-			config.reserved_values().clone(),
-			&SystemClock,
-		)?);
-		let started_from = started_from.map(NamedServices::from);
-		Ok(started_from.as_ref().unwrap_or(&bundled).for_launch(&bundled)?)
 	}
 }
 

@@ -17,6 +17,8 @@ use futures::{
 use trinity_stack::{Descriptor, FetchRequest, Pointer, Served};
 use truapi::latest::GenericError;
 
+#[cfg(not(target_arch = "wasm32"))]
+use super::StackServices;
 use super::{
 	ReservedValuesPolicy, Stack, StackError, StackFetchRequest, StackFetchResponse, StackRecords,
 	StackStatus, require_key,
@@ -157,19 +159,21 @@ impl StackRefresh {
 		Ok(Self::running(source, records, timer, clock))
 	}
 
-	/// The descriptor of `bundled` once verified, read without the store.
+	/// What [`Self::launch_services`] gives for a runtime started from
+	/// `bundled`, read without the store.
 	///
-	/// Fails as [`Self::load`] does.
-	pub fn bundled_descriptor(
+	/// Fails as [`Self::load`] does, or as [`Self::launch_services`] does.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub fn bundled_launch_services(
 		pointer: Pointer,
 		bundled: &[u8],
 		reserved_values: ReservedValuesPolicy,
 		clock: &dyn Clock,
-	) -> Result<Descriptor, StackError> {
+	) -> Result<StackServices, StackError> {
 		reserved_values.refuse_extras_that_reserve_nothing()?;
 		require_key(&pointer)?;
 		let source = StackSource::load(pointer, bundled, None, reserved_values, unix_now(clock))?;
-		Ok(source.descriptor().clone())
+		source.launch_services()
 	}
 
 	/// Resolves a stack its build ships no copy of, from its link.
@@ -248,6 +252,19 @@ impl StackRefresh {
 	/// does.
 	pub fn descriptor(&self) -> Descriptor {
 		self.shared.source().descriptor().clone()
+	}
+
+	/// The services and contracts a host's own features launch with when this
+	/// runtime runs: those of the copy it started from, with what that copy
+	/// lacks taken from the bundled one when the build ships one. They stay
+	/// the same for the life of the runtime, as a copy that changes them runs
+	/// from the next start.
+	///
+	/// Fails with [`StackError::MissingService`] when one the host needs is
+	/// missing.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub fn launch_services(&self) -> Result<StackServices, StackError> {
+		self.shared.source().launch_services()
 	}
 
 	/// Sets [`StackStatus::restart_required`] for the life of the runtime:

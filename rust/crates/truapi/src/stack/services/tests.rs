@@ -58,7 +58,7 @@ fn each_service_comes_from_its_own_entry() {
 	});
 
 	assert_eq!(
-		started_from.for_launch(&bundled()),
+		StackServices::try_from(&started_from.filled_from(&bundled())),
 		Ok(StackServices {
 			dub: "https://dub.test.invalid/".to_owned(),
 			turn: "https://turn.test.invalid/".to_owned(),
@@ -87,7 +87,7 @@ fn what_the_stored_copy_lacks_comes_from_the_bundled_copy_in_pairs() {
 	});
 
 	assert_eq!(
-		stored.for_launch(&bundled()),
+		StackServices::try_from(&stored.filled_from(&bundled())),
 		Ok(StackServices {
 			dub: "https://dub.bundled.invalid/".to_owned(),
 			turn: "https://turn.bundled.invalid/".to_owned(),
@@ -114,7 +114,7 @@ fn a_service_neither_copy_names_fails_naming_it() {
 	});
 
 	assert_eq!(
-		without_ipfs.for_launch(&without_ipfs),
+		StackServices::try_from(&without_ipfs.filled_from(&without_ipfs)),
 		Err(StackError::MissingService { service: "ipfs-gateway service" })
 	);
 }

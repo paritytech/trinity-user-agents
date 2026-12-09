@@ -12,6 +12,8 @@ use trinity_stack::{
 	Status, open,
 };
 
+#[cfg(not(target_arch = "wasm32"))]
+use super::StackServices;
 use super::{
 	ReplaceCheck, ReservedValuesPolicy, Stack, StackError,
 	held::{CopyRules, HeldCopy},
@@ -167,7 +169,7 @@ pub struct StackStatus {
 	/// The core stored a newer copy that changes the genesis hash of the
 	/// relay, Asset Hub, People or Bulletin chain, the network, the
 	/// generation, or a service or contract a host's own features take at
-	/// launch, [`StackServices`](super::StackServices). It runs that copy
+	/// launch, [`StackServices`]. It runs that copy
 	/// from its next start, so build the runtime and read the host's
 	/// services again to follow it. A native host whose features run other
 	/// services than the copy the core runs gives, as its `launch_services`
@@ -184,9 +186,9 @@ pub struct StackStatus {
 	/// `NetworkSuffix`. The suffix is listed only once this runtime has read
 	/// it, so a suffix that is not listed may not have been read yet. While a
 	/// chain is listed, a refresh that was started fetches the descriptor
-	/// every five minutes instead of every hour, until a newer copy sets
-	/// `restart_required` or the published copy changes a pinned field,
-	/// which only a new build takes.
+	/// every five minutes instead of every hour, until a newer copy that
+	/// names another genesis hash for it waits for the next start or the
+	/// published copy changes a pinned field, which only a new build takes.
 	pub mismatches: Vec<StackMismatch>,
 }
 
@@ -387,6 +389,19 @@ impl StackSource {
 		&self.running.stack
 	}
 
+	/// The services and contracts a host's own features launch with from the
+	/// copy the core runs, [filled](super::services::NamedServices::filled_from)
+	/// from the bundled copy when the build ships one. A copy that changes
+	/// them waits for the next start, so they stay the same while the core
+	/// runs.
+	///
+	/// Fails with [`StackError::MissingService`] when one the host needs is
+	/// still missing.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub fn launch_services(&self) -> Result<StackServices, StackError> {
+		StackServices::try_from(&self.running.services)
+	}
+
 	/// Asks the host to restart from now on: its own features run something
 	/// the running copy does not give them.
 	pub fn ask_host_to_restart(&mut self) {
@@ -429,6 +444,15 @@ impl StackSource {
 		})
 	}
 
+	/// Whether `copy` names a genesis hash that its chain's last answer did
+	/// not give.
+	fn names_a_wrong_chain(&self, copy: &HeldCopy) -> bool {
+		copy.descriptor.chains.iter().any(|chain| {
+			let named = chain.genesis();
+			self.wrong_genesis.iter().any(|wrong| wrong.named == named)
+		})
+	}
+
 	/// The chains of the running copy whose last answer was a different
 	/// genesis hash from the one it names, in the copy's order.
 	fn wrong_chains(&self) -> impl Iterator<Item = StackMismatch> {
@@ -460,8 +484,9 @@ impl StackSource {
 	///
 	/// Returns what that did to [`Self::status`]. A chain the running copy
 	/// does not name changes nothing. While a chain's last answer is wrong
-	/// and no newer copy waits for the next start, [`Self::next_fetch_in`]
-	/// counts to five minutes instead of an hour.
+	/// and no copy that names another genesis hash for it waits for the next
+	/// start, [`Self::next_fetch_in`] counts to five minutes instead of an
+	/// hour.
 	pub fn chain_answered(&mut self, hashes: GenesisHashes) -> Listing {
 		let GenesisHashes { named, answered } = hashes;
 		let chains = &self.running.descriptor.chains;
@@ -500,10 +525,13 @@ impl StackSource {
 			return Some(Duration::ZERO);
 		}
 		let until_an_hour_old = self.reader.due_in(self.rules.pointer(), now_unix_seconds)?;
-		// Once a newer copy waits for the next start, fetching sooner has
-		// done its job.
+		// Once a copy that names other genesis hashes for the wrong chains
+		// waits for the next start, fetching sooner has done its job. One
+		// that only moves a service waits too, but fixes no chain.
 		let chain_is_wrong = self.wrong_chains().next().is_some();
-		let sooner_helps = self.next_start.is_none() && !self.needs_a_new_build;
+		let waiting_copy_fixes =
+			self.next_start.as_ref().is_some_and(|next| !self.names_a_wrong_chain(next));
+		let sooner_helps = !waiting_copy_fixes && !self.needs_a_new_build;
 		let max_age = if chain_is_wrong && sooner_helps {
 			MISMATCH_REFRESH_MAX_AGE_SECS
 		} else {
