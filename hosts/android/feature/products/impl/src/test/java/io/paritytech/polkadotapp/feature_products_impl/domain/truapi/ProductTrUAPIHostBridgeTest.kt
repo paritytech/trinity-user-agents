@@ -23,7 +23,6 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
-import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -52,7 +51,6 @@ class ProductTrUAPIHostBridgeTest {
         hostApiInteractor: HostApiInteractor = mock(HostApiInteractor::class.java),
     ) = ProductTrUAPIHostBridge(
         hostApiInteractor = hostApiInteractor,
-        chainHttpClient = OkHttpClient(),
         encryptedPreferences = mock(EncryptedPreferences::class.java),
         confirmationLauncher = confirmationLauncher,
         appLifecycleObserver = mockk { every { subscribe() } returns emptyFlow() },

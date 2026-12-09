@@ -148,7 +148,6 @@ import io.paritytech.polkadotapp.feature_statement_store_api.domain.OurDeviceKey
 import okhttp3.Call
 import okhttp3.OkHttpClient
 import uniffi.truapi.Stack
-import java.util.concurrent.TimeUnit
 import javax.inject.Singleton
 
 @Module
@@ -402,20 +401,6 @@ internal interface ProductsModule {
         @Provides
         @Singleton
         fun provideStack(@ApplicationContext context: Context): Stack? = TrUAPIStack.openedOrNull(context)
-
-        @Provides
-        @Singleton
-        @TrUAPIChainHttpClient
-        fun provideTrUAPIChainHttpClient(shared: OkHttpClient): OkHttpClient =
-            shared.newBuilder()
-                // Chain sockets are long-lived subscriptions: the shared client's
-                // read timeout would kill them when idle, so detect dead peers
-                // with pings instead. newBuilder keeps the shared pool/dispatcher.
-                .readTimeout(0, TimeUnit.SECONDS)
-                .pingInterval(CHAIN_SOCKET_PING_SECONDS, TimeUnit.SECONDS)
-                .build()
-
-        private const val CHAIN_SOCKET_PING_SECONDS = 30L
 
         @Provides
         @SpaBrowserFragmentClass

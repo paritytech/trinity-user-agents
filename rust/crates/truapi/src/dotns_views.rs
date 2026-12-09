@@ -69,6 +69,26 @@ pub async fn protocol_component<T: DotnsTransport + ?Sized>(
 	.map_err(|source| DotnsError::ProtocolComponent { name: name.to_string(), source })
 }
 
+/// Whether the deployment declares dotNS release `minimum` or a later one, per
+/// `ProtocolRegistry.protocolVersion()`.
+///
+/// An empty declaration, or one that does not parse as `major.minor.patch`,
+/// counts as an earlier release. A pre-release suffix (`2.0.1-rc.1`) counts as
+/// its release. A failed read is an error, so an unreachable node is never
+/// read as an older release.
+pub async fn declares_release_at_least<T: DotnsTransport + ?Sized>(
+	transport: &mut T,
+	protocol_registry: &[u8; 20],
+	minimum: [u64; 3],
+) -> Result<bool, DotnsError> {
+	let declared = read_view(transport, protocol_registry, ProtocolRegistry::protocolVersionCall {})
+		.await
+		.map_err(DotnsError::ProtocolVersion)?;
+	let release = declared.split_once('-').map_or(declared.as_str(), |(release, _)| release);
+	let parts: Option<Vec<u64>> = release.split('.').map(|part| part.parse().ok()).collect();
+	Ok(parts.is_some_and(|parts| parts.len() == 3 && parts.as_slice() >= minimum.as_slice()))
+}
+
 /// The network TLD with its leading dot (`.paseo`), read from
 /// `ProtocolRegistry.tld()`. A registry without that view reverts; the fall
 /// back to [`TLD_WITHOUT_VIEW`] is then verified rather than guessed —
