@@ -51,9 +51,10 @@ use crate::platform::ProductContext;
 const CALL_BUDGET: Duration = Duration::from_secs(5);
 const RECONNECT_BUDGET: Duration = Duration::from_secs(30);
 const RETRY_DELAY: Duration = Duration::from_secs(1);
-// An outgoing operation can wait for the existing wallet reviews and serial
-// registrations. An incoming operation is still capped by the wire deadline.
-pub(super) const CALL_ALLOWANCE_BUDGET: Duration = Duration::from_secs(120);
+// A fresh paired identity needs six serial registrations: the initial grant
+// and five increases. Allow 40 seconds each plus a minute for slower settlement
+// and quota reads. Incoming calls still use existing capacity only.
+pub(super) const CALL_ALLOWANCE_BUDGET: Duration = Duration::from_secs(300);
 // V1 uses ten statements on the originating side of one link, including its
 // six late ICE candidates and teardown. The bootstrap advertisement uses a
 // different proof. Keep another grant's worth of headroom.
@@ -1193,6 +1194,7 @@ pub(super) mod tests {
 	pub(in crate::runtime) enum Review {
 		LocalWallet,
 		Allow,
+		SlowSettlement(Duration),
 		Decline,
 		PauseAfter(u32, Arc<AtomicBool>),
 		Pending,
@@ -1230,16 +1232,29 @@ pub(super) mod tests {
 			matches!(self.review, Review::LocalWallet)
 		}
 
-		async fn statement_allowance(&self, _: &CallContext, _: &AuthoritySession, product: &ProductContext, policy: OnExistingAllowancePolicy)
+		async fn statement_allowance(&self, cx: &CallContext, _: &AuthoritySession, product: &ProductContext, policy: OnExistingAllowancePolicy)
 			-> Result<StatementStoreAllowanceKey, AuthorityError> {
 			assert_eq!(product.product_id, canonical_product("vox.dot").unwrap());
 			if matches!(self.review, Review::LocalWallet) {
 				panic!("a local wallet needs no product allowance for calling");
 			}
+			// Advance simulated settlement time once per actual registration, not
+			// when reusing an existing grant. No test waits on wall-clock minutes.
+			let settle = |grants| {
+				if let Review::SlowSettlement(delay) = self.review {
+					if cx.timeout().is_some_and(|budget| delay * (grants + 1) >= budget) {
+						return Err(AuthorityError::Unavailable { reason: "simulated settlement exceeded the allowance deadline".into() });
+					}
+				}
+				Ok(())
+			};
 			match policy {
 				OnExistingAllowancePolicy::Ignore => {
 					let mut grants = self.grants.lock().unwrap();
-					*grants = (*grants).max(1);
+					if *grants == 0 {
+						settle(*grants)?;
+						*grants = 1;
+					}
 				},
 				OnExistingAllowancePolicy::Increase => {
 					if matches!(self.review, Review::Pending) {
@@ -1247,12 +1262,13 @@ pub(super) mod tests {
 					}
 					let mut grants = self.grants.lock().unwrap();
 					match &self.review {
-						Review::Allow => {},
+						Review::Allow | Review::SlowSettlement(_) => {},
 						Review::PauseAfter(count, resume) if *grants < *count || resume.load(Ordering::Acquire) => {},
 						Review::Decline | Review::PauseAfter(..) => return Err(AuthorityError::Rejected),
 						_ => unreachable!(),
 					}
 					assert!(*grants < 6, "an already sufficient grant should not be increased");
+					settle(*grants)?;
 					*grants += 1;
 				},
 			}

@@ -710,6 +710,21 @@ mod tests {
     }
 
     #[test]
+    fn explicit_calling_setup_survives_six_slow_registrations() {
+        let GrantFixture { host, signaling, request, grants } =
+            grant_fixture(Review::SlowSettlement(Duration::from_secs(40)));
+        let cx = CallContext::default();
+        futures::executor::block_on(async {
+            host.connection.permissions_service().set_authorization_status(&request, PermissionAuthorizationStatus::Authorized).await.unwrap();
+            let session = host.accounts.current_session().unwrap();
+            host.prepare_calling_permission(&cx, &session, &request).await.unwrap();
+            signaling.require_calling(&cx, host.connection.services.media_permission_revision()).await.unwrap();
+        });
+        assert_eq!(*grants.lock().unwrap(), 6, "one setup reaches twelve slots without an extra registration");
+        host.connection.close_media();
+    }
+
+    #[test]
     fn a_cold_callee_fails_without_provisioning_or_waiting_for_expiry() {
         let GrantFixture { host, signaling, request, grants } = grant_fixture(Review::Pending);
         let mut subscription = subscribe(&host);
