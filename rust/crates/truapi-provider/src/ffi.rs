@@ -475,11 +475,9 @@ impl ChainProvider {
 	/// fails for a genesis `connect` refuses too: one outside the bundled
 	/// catalog, or a stack's chain with no light spec yet.
 	///
-	/// Call it before `connect`, and never from a listener callback. `connect`
-	/// blocks its calling thread, so a store awaited underneath it would
-	/// deadlock. The store is read at most once per chain: smoldot keys a chain
-	/// by its genesis hash, so only the first connect to a chain can consume a
-	/// blob.
+	/// [`connect`](Self::connect) reads the store itself for a chain that is
+	/// not running, so calling this first only moves the read earlier. Never
+	/// call it from a listener callback.
 	pub async fn load_database(&self, genesis_hash: Vec<u8>) -> Result<bool, ChainProviderError> {
 		self.inner
 			.load_database(genesis_from(genesis_hash)?)
@@ -518,11 +516,18 @@ impl ChainProvider {
 	/// responses are delivered to `listener` until the connection closes.
 	///
 	/// On the light client the chain is resolved from the provider's stack or
-	/// from the catalog. On a remote node, a dropped or silent socket ends the
-	/// connection with [`ChainCloseReason::StreamEnded`] and nothing reconnects:
-	/// the host connects again and replays its subscriptions. A remote node
-	/// cannot be connected from a thread that runs tokio tasks, such as the one
-	/// the TrUAPI core calls `chain_connect` on.
+	/// from the catalog. On a provider with storage, a chain the light client
+	/// is not running first resumes from the stored blob: smoldot stops a chain
+	/// when its last connection closes, so this is every connect after one. The
+	/// store is awaited on the calling thread, which this call blocks, so a
+	/// store that needs that thread stalls the connect for 5 s and the chain
+	/// starts cold.
+	///
+	/// On a remote node, a dropped or silent socket ends the connection with
+	/// [`ChainCloseReason::StreamEnded`] and nothing reconnects: the host
+	/// connects again and replays its subscriptions. A remote node cannot be
+	/// connected from a thread that runs tokio tasks, such as the one the
+	/// TrUAPI core calls `chain_connect` on.
 	pub fn connect(
 		&self,
 		genesis_hash: Vec<u8>,
@@ -533,7 +538,11 @@ impl ChainProvider {
 		let connect_error =
 			|error: crate::ProviderError| ChainProviderError::Connect { reason: error.to_string() };
 		let connection = match self.routes {
-			Routes::LightClient => block_on(self.inner.connect(genesis)).map_err(connect_error)?,
+			Routes::LightClient => block_on(async {
+				self.inner.load_database_for_connect(genesis).await?;
+				self.inner.connect(genesis).await
+			})
+			.map_err(connect_error)?,
 			Routes::RpcNodes => {
 				refuse_inside_async_runtime()?;
 				let runtime = rpc_runtime()?;
