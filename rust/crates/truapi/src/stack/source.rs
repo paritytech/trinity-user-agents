@@ -86,6 +86,7 @@ pub enum StackRefreshOutcome {
 }
 
 /// A difference between the stack's descriptor and what one of its chains answered.
+#[cfg_attr(not(target_arch = "wasm32"), uniffi::export(Display))]
 #[derive(Debug, Clone, PartialEq, Eq, derive_more::Display)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 pub enum StackMismatch {
