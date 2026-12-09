@@ -66,7 +66,27 @@ private extension ProductsSignConfirmModelFactory {
             return try makeRawContent(payload: payload, watermarked: watermarked)
         case let .signVrf(review):
             return makeVrfContent(request: review.request)
+        case let .content(review):
+            return makeRenderedContent(review)
         }
+    }
+
+    /// The core rendered this review in full, so it is shown as given, with nothing decoded.
+    func makeRenderedContent(_ review: ContentReview) -> SigningContent {
+        let description =
+            switch review.title {
+            case let .call(moduleName, functionName): "\(moduleName).\(functionName)"
+            }
+        let details = review.blocks.map { block in
+            switch block {
+            case let .json(json): json
+            }
+        }
+        return SigningContent(
+            descriptionText: description,
+            detailsText: details.joined(separator: "\n"),
+            isTransaction: true
+        )
     }
 
     func makeTransactionContent(callBytes: Data, genesisHash: Data) async throws -> SigningContent {
@@ -140,6 +160,13 @@ private extension ProductsSignConfirmModelFactory {
         case let .createTransaction(.product(_, payload)): productAccountText(payload.signer)
         case let .createTransaction(.legacyAccount(account, _)): legacyAccountText(account)
         case let .signVrf(review): productAccountText(review.request.account)
+        case let .content(review): originAccountText(review.origin)
+        }
+    }
+
+    func originAccountText(_ origin: ConfirmationOrigin) -> String {
+        switch origin {
+        case let .productAccount(account): productAccountText(account)
         }
     }
 
