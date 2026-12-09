@@ -756,6 +756,19 @@ slot limit as `truapi.product_notification.limit_reached` at warning. Each
 carries only the keys the table declares for it, which is where their names,
 their levels and their grouping are settled.
 
+iOS hosts report a product's payments through the table as well. A payment
+that ended in a failed status is `truapi.product_payment.failed` at warning,
+carrying the product alone: the engine's reason is a sentence it built, and
+some of its sites pass a system error's own description, so nothing names it.
+A payment or a top up the host has no case for is
+`truapi.product_payment.request_failed` at error, carrying the product, which
+of the two was asked for, and the type behind the failure. A refusal the host
+does have a case for reaches the product as that case and reports nothing. A
+stream a product reads payment state from is
+`truapi.product_payment.stream_failed` at warning, carrying which stream it
+was, the type behind the failure, and the product where the stream was scoped
+to one, which the balance stream is not.
+
 Android hosts with Sentry enabled report the steps of each product
 notification through `host.product_notification.*` events, tagged with
 `product_notification.product_id`. An event of a booking that has an id

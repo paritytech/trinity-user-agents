@@ -2,6 +2,7 @@ import Foundation
 import BigInt
 import Coinage
 import Products
+import IssueMonitoring
 import TrUAPIHost
 
 /// Serves the Rust core's top-up, payment and balance platforms from the engines the JS bridge
@@ -17,11 +18,19 @@ import TrUAPIHost
 final class RustPaymentsBridge: TopUpHostBridge, PaymentHostBridge, BalanceHostBridge, @unchecked Sendable {
     private let payments: ProductPayments
     private let logger: LoggerProtocol
+    private let diagnostics: ProductPaymentDiagnostics
     private let target: RuntimeTarget
 
-    init(payments: ProductPayments, logger: LoggerProtocol) {
+    init(
+        payments: ProductPayments,
+        logger: LoggerProtocol,
+        diagnostics: ProductPaymentDiagnostics = ProductPaymentDiagnostics(
+            recorder: IssueMonitoringFactory.createHostEventRecorder()
+        )
+    ) {
         self.payments = payments
         self.logger = logger
+        self.diagnostics = diagnostics
         target = RuntimeTarget()
     }
 
@@ -51,7 +60,11 @@ final class RustPaymentsBridge: TopUpHostBridge, PaymentHostBridge, BalanceHostB
             try await payments.acceptTopUp(productId: productId, id: request.id, amount: amount, source: source)
         } catch {
             logger.error("[truapi] top-up could not be registered: \(error)")
-            throw TrUAPIHostPaymentTopUpError(error, unknownReason: Self.topUpRegistrationFailed)
+            let coded = TrUAPIHostPaymentTopUpError(error, unknownReason: Self.topUpRegistrationFailed)
+            if case .Unknown = coded {
+                diagnostics.requestFailed(productId: productId, request: .topUp, error: error)
+            }
+            throw coded
         }
     }
 
@@ -67,6 +80,7 @@ final class RustPaymentsBridge: TopUpHostBridge, PaymentHostBridge, BalanceHostB
             throw CancellationError()
         } catch {
             logger.error("[truapi] top-up status stream failed: \(error)")
+            diagnostics.streamFailed(stream: .topUp, error: error, productId: productId)
             throw HostPaymentTopUpStatusSubscribeError.Unknown(reason: Self.statusUnavailable)
         }
     }
@@ -104,6 +118,7 @@ final class RustPaymentsBridge: TopUpHostBridge, PaymentHostBridge, BalanceHostB
             throw HostPaymentError.AlreadyExists
         } catch {
             logger.error("[truapi] payment could not be started: \(error)")
+            diagnostics.requestFailed(productId: productId, request: .payment, error: error)
             throw HostPaymentError.Unknown(reason: Self.paymentFailed)
         }
     }
@@ -112,6 +127,7 @@ final class RustPaymentsBridge: TopUpHostBridge, PaymentHostBridge, BalanceHostB
         do {
             for try await status in payments.paymentStatuses(productId: productId, id: id) {
                 let wire = status.wireStatus
+                if case .failed = wire { diagnostics.failed(productId: productId) }
                 try target.runtime?.notifyPaymentStatus(productId: productId, id: id, status: wire)
                 if wire.isFinal { return }
             }
@@ -121,6 +137,7 @@ final class RustPaymentsBridge: TopUpHostBridge, PaymentHostBridge, BalanceHostB
             throw CancellationError()
         } catch {
             logger.error("[truapi] payment status stream failed: \(error)")
+            diagnostics.streamFailed(stream: .payment, error: error, productId: productId)
             throw HostPaymentStatusSubscribeError.Unknown(reason: Self.statusUnavailable)
         }
     }
@@ -136,6 +153,7 @@ final class RustPaymentsBridge: TopUpHostBridge, PaymentHostBridge, BalanceHostB
             throw CancellationError()
         } catch {
             logger.warning("[truapi] balance stream failed: \(error)")
+            diagnostics.streamFailed(stream: .balance, error: error)
             throw HostRejection.Rejected(reason: Self.balanceUnavailable)
         }
     }
