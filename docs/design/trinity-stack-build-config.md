@@ -86,8 +86,11 @@ The design has five parts:
 
 - `name` matches `[a-z0-9][a-z0-9-]*` and names the descriptor copy, `<name>.json`, in the config's directory. It need
   not equal the descriptor's `id`.
-- `link` is what RFC 2 calls the stack's pointer. It must carry the key, because RFC 2 requires a built-in stack to be
-  signed.
+- `link` is what RFC 2 calls the stack's pointer. It must carry the key: RFC 2 requires a built-in stack to be signed,
+  because the host refreshes it unseen.
+- A stack published without a key, as a local previewnet-engine network is by default, cannot be a build's stack.
+  [RFC 3](https://github.com/paritytech/trinity-user-agents/pull/1565) proposes that Parity's testnet builds add such a
+  stack at runtime in dev mode, as an Imported stack.
 - `reservedValues` has the fields of the core's `ReservedValuesPolicy`, and only `allowed` is required.
 - `extraGenesisHashes` and `extraTlds` name more genesis hashes and TLDs that the build's stack may not use. The core
   refuses them together with `allowed: true`.
@@ -114,13 +117,13 @@ changed in its pull request's body.
 
 The builds listed in [#1899](https://github.com/paritytech/trinity-user-agents/issues/1899) would have these configs:
 
-| Build               | Config                    | `name`          | `allowed` |
-| ------------------- | ------------------------- | --------------- | --------- |
-| Parity nightly      | `nightly.build.json`      | `paseo-next-v2` | `false`   |
-| Parity preview      | `preview.build.json`      | `previewnet`    | `false`   |
-| Parity release      | `release.build.json`      | `polkadot`      | `true`    |
-| Parity mainnet fork | `mainnet-fork.build.json` | `polkadot-test` | `true`    |
-| PCF production      | `production.build.json`   | `polkadot`      | `true`    |
+| Build               | Config                    | `name`          | `reservedValues.allowed` |
+| ------------------- | ------------------------- | --------------- | ------------------------ |
+| Parity nightly      | `nightly.build.json`      | `paseo-next-v2` | `false`                  |
+| Parity preview      | `preview.build.json`      | `previewnet`    | `false`                  |
+| Parity release      | `release.build.json`      | `polkadot`      | `true`                   |
+| Parity mainnet fork | `mainnet-fork.build.json` | `polkadot-test` | `true`                   |
+| PCF production      | `production.build.json`   | `polkadot`      | `true`                   |
 
 Parity's configs live in `stacks/` next to the descriptor copies. Each names a signed stack from `known-stacks.json`
 with the link it has there. The Release config gives the reserved-values permission to the key PCF signs `polkadot`
