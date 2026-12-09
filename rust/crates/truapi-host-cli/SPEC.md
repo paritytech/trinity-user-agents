@@ -519,8 +519,8 @@ submission, but warns and continues with local cleanup if it fails.
 paired host saved for the selected managed session, optionally adds the host
 from `--deeplink`, and serves product frames until Ctrl-C or external process
 termination. `--auto-accept` is needed for confirmations because this mode has
-no terminal prompt. An Honour sheet is declined here, since no policy answers
-it (section 17.2).
+no terminal prompt. An Honour sheet still prompts on the terminal when stdin is
+one, and is declined otherwise (section 17.2).
 
 ### 6.6 Top-level `dev`
 
@@ -2255,10 +2255,10 @@ Without `--auto-accept`, platform approval is deny-by-default.
 
 The interactive signing host accepts `/approval`, `/approval manual`, and
 `/approval automatic`. The bare command reports the current mode. A setter
-changes every future platform confirmation and remains active when a session
-or identity switch rebuilds the runtime. The setting is process-local and is
-not written to session state. A new process derives its initial policy from
-`--auto-accept` again.
+changes every future platform confirmation except an Honour sheet and remains
+active when a session or identity switch rebuilds the runtime. The setting is
+process-local and is not written to session state. A new process derives its
+initial policy from `--auto-accept` again.
 
 In the TUI it uses the approval card described in section 9. In plain mode:
 
