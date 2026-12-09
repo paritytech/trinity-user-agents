@@ -62,9 +62,6 @@ fun DebugMenuScreen(contract: DebugMenuContract) {
         onClearDotNsCacheClick = contract::onClearDotNsCacheClick,
         onClearJWTTokenClick = contract::onClearJWTTokenClick,
         onCoinageDebugWidgetsToggled = contract::onCoinageDebugWidgetsToggled,
-        onTruapiRuntimeToggled = contract::onTruapiRuntimeToggled,
-        onRuntimeRestartConfirmed = contract::onRuntimeRestartConfirmed,
-        onRuntimeRestartCancelled = contract::onRuntimeRestartCancelled,
         onLightClientToggled = contract::onLightClientToggled,
         onLightClientRestartConfirmed = contract::onLightClientRestartConfirmed,
         onLightClientRestartCancelled = contract::onLightClientRestartCancelled,
@@ -92,9 +89,6 @@ private fun DebugMenuScreenInternal(
     onClearDotNsCacheClick: () -> Unit,
     onClearJWTTokenClick: () -> Unit,
     onCoinageDebugWidgetsToggled: (Boolean) -> Unit,
-    onTruapiRuntimeToggled: (Boolean) -> Unit,
-    onRuntimeRestartConfirmed: () -> Unit,
-    onRuntimeRestartCancelled: () -> Unit,
     onLightClientToggled: (Boolean) -> Unit,
     onLightClientRestartConfirmed: () -> Unit,
     onLightClientRestartCancelled: () -> Unit,
@@ -121,14 +115,6 @@ private fun DebugMenuScreenInternal(
                 title = stringResource(RCommon.string.debug_menu_coinage_debug_widgets),
                 checked = state.coinageDebugWidgetsEnabled,
                 onCheckedChange = onCoinageDebugWidgetsToggled
-            )
-
-            VerticalSpacer { large }
-
-            DebugMenuToggleItem(
-                title = stringResource(RCommon.string.debug_menu_truapi_runtime, state.truapiHostVersion),
-                checked = state.truapiRuntimeEnabled,
-                onCheckedChange = onTruapiRuntimeToggled
             )
 
             VerticalSpacer { large }
@@ -253,14 +239,6 @@ private fun DebugMenuScreenInternal(
             hint = stringResource(RCommon.string.debug_dev_server_address_hint),
             onDismiss = onDevServerDialogDismissed,
             onConfirm = onDevServerAddressEntered,
-        )
-    }
-
-    if (state.runtimeRestartRevertsTo != null) {
-        RestartDialog(
-            message = stringResource(RCommon.string.debug_menu_runtime_restart_message),
-            onDismiss = onRuntimeRestartCancelled,
-            onConfirm = onRuntimeRestartConfirmed,
         )
     }
 
@@ -422,7 +400,7 @@ private fun DebugMenuToggleItem(
 private fun DebugMenuScreenPreview() {
     PolkadotTheme {
         DebugMenuScreenInternal(
-            state = DebugMenuState(truapiHostVersion = "0.24.0"),
+            state = DebugMenuState(),
             onBackClick = {},
             onClearBackupClick = {},
             onCopyWalletAccountClick = {},
@@ -440,9 +418,6 @@ private fun DebugMenuScreenPreview() {
             onClearDotNsCacheClick = {},
             onClearJWTTokenClick = {},
             onCoinageDebugWidgetsToggled = {},
-            onTruapiRuntimeToggled = {},
-            onRuntimeRestartConfirmed = {},
-            onRuntimeRestartCancelled = {},
             onLightClientToggled = {},
             onLightClientRestartConfirmed = {},
             onLightClientRestartCancelled = {},

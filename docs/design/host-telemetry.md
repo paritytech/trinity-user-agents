@@ -34,7 +34,7 @@ These are the standards for anything that sends telemetry from a host, and `AGEN
 
 ### Adding a signal
 
-**A host event on Android.** The feature takes `HostEventCapture` by constructor injection, and the Hilt binding for it already exists, so there is nothing to wire. It takes `HostEventOriginProvider` as well, and `HostMonotonicTimeProvider` only when the event carries `event.monotonic_ms`, because a wall clock reading is a plain `TimeProvider`. The capture call sits inside `runCatching { ... }.logFailure(...)`, so a telemetry failure cannot reach the feature it is watching. The event is built by an extension that reads `baseTags()` and `baseExtras()` off the origin, either on `HostEventOrigin` or on the feature's own domain event when it has one, as `GameReminderTelemetry.kt` does. `HostEvent` takes its level with no default, so every factory states whether its signal lands in logs or in issues. It lives beside the feature, and moves to `HostTelemetry.kt` in `:common` only once a second Gradle module raises it.
+**A host event on Android.** The feature takes `HostEventCapture` by constructor injection, and the Hilt binding for it already exists, so there is nothing to wire. It takes `HostEventOriginProvider` as well. The capture call sits inside `runCatching { ... }.logFailure(...)`, so a telemetry failure cannot reach the feature it is watching. The event is built by an extension that reads `baseTags()` and `baseExtras()` off the origin, either on `HostEventOrigin` or on the feature's own domain event when it has one, as `GameReminderTelemetry.kt` does. `HostEvent` takes its level with no default, so every factory states whether its signal lands in logs or in issues. It lives beside the feature, and moves to `HostTelemetry.kt` in `:common` only once a second Gradle module raises it.
 
 **A host event on iOS.** The feature takes `any HostEventRecording`, defaulted to `NoopHostEventRecorder()`, and the composition point passes `IssueMonitoringFactory.createHostEventRecorder()`. A feature left on the default builds, runs and sends nothing. The feature holds a `HostEventOrigin` and a monotonic clock, and maps its own domain event onto a `HostEvent` through `HostEvent.make`, which adds the shared tags for it. The level on that mapping is the routing decision, since info leaves as a log line and anything above it is captured, so a lifecycle step is looked for in logs. `record` takes an autoclosure, so a build without reporting support never builds the event at all. `GameReminderDiagnostics.swift` and `GameReminderEvent.swift` are the pair to read, one for the recording and one for the mapping. A flow that broke goes out as a `CriticalIssue` through `IssueReporting` instead, which is what carries `error` and groups on flow and kind.
 
@@ -140,23 +140,43 @@ pub enum Severity { Warn, Error }
 /// map does not hold stays on the device.
 #[uniffi::export]
 pub fn core_markers() -> HashMap<String, MarkerClass> { /* ... */ }
+
+/// The record to send for a host's own signal, or nothing where the table
+/// keeps that marker on the device. The severity is the table's rather than
+/// the caller's, and an attribute the table does not declare for the marker
+/// is dropped while the signal is kept.
+#[uniffi::export]
+pub fn export_host_event(
+    marker: CoreMarker,
+    attributes: Vec<CoreAttribute>,
+) -> Option<HostEventRecord> { /* ... */ }
 ```
 
-The map is the lookup itself rather than a list a host has to index, so the bindings carry no mirror of the registry struct: only the two enums cross, as `[String: MarkerClass]` in Swift and `Map<String, MarkerClass>` in Kotlin.
+`core_markers` answers about a marker the core raised and the host is relaying. `export_host_event` answers about a signal the host raised itself, which is why it takes attributes and hands back a record rather than a class: the table decides the severity and which of the offered attributes survive.
+
+A host marker needs a target the table can hold. Every target is `truapi.`-prefixed, and a marker recording that something went normally carries no severity, so a host signal reaches this only once it is named in that space and is a warning or an error.
+
+The table names its first of them for the product notification path. A booking that did not reach the system and the store together is an error, and one the host refused because its own store was full is a warning, so the two are separate entries. The cap counts every product's bookings together, so the refusal names which product was turned away and how many the store held. Severity belongs to the marker rather than the caller, so once a host reports through these the level is the table's rather than one each host picks for itself.
+
+The map is the lookup itself rather than a list a host has to index, so the bindings carry no mirror of the registry struct: only the enums cross, as `[String: MarkerClass]` in Swift and `Map<String, MarkerClass>` in Kotlin.
+
+`CoreMarker` crosses with them. It is a name per entry, emitted from the same list that emits the constants, so a host names a marker rather than spelling its target. A host therefore cannot ask about a target the table does not hold, and a misspelling is a compile error in Swift and Kotlin rather than a report that never arrives.
 
 The web hosts read the same table as `CORE_MARKERS`, a `ReadonlyMap<string, MarkerClass>` that `@parity/truapi-host/markers` exports. It is its own entry point so a package that decides what to forward depends on the table alone and not on the host runtime. `truapi-codegen` links against the registry and writes it out, so the UniFFI surface and the TypeScript one are two spellings of one list.
 
-What a marker may carry is prose for reviewers. It stays in the Rust registry as the doc comment on each entry, and does not cross, because nothing on a device reads it.
+What a marker may carry is declared on its entry rather than left to prose. The declaration does not cross to a device: it is read inside the core, by the event builder for the core's own facts and by `export_host_event` for a host's, so both are held to one list. The reasoning behind a declaration stays as the doc comment on the entry, for reviewers.
+
+A set several markers share is declared once and named by each of them, which is what `HOST_ORIGIN` is. It holds which host a signal came from, the platform, the build of the app, its version, the system under it and which run of the app raised it, so a marker a host raises keeps the fields a query groups by without restating them. The two hosts do not hold the same set, so a field one has no equivalent of is absent from its signals rather than empty. Every key in it is text or a count rather than a label, because a label is a standing claim that the core wrote the value in its own source, and `export_host_event` reads an attribute's kind from the shape of the value a host handed it. The bound and the escaping each host string passes through is what stands in for that guarantee.
 
 An unregistered target is caught three times over, in this order:
 
 | Where | What happens |
 |---|---|
-| compile time | every call site names a table constant, so a misspelled marker does not build |
+| compile time | every call site names a table entry, a constant in the core and a `CoreMarker` on a host, so a misspelled marker does not build |
 | `admits_host_marker` | a target the table does not list is refused on either way out of the core, a literal or a runtime-built one alike |
 | host | a target absent from the table it read is treated as `Local` |
 
-That predicate is what actually enforces it. The constants make a typo a build failure rather than a silent drop, and the host check is the backstop for bindings older than the core.
+That predicate is what actually enforces it for a target built at runtime. The names make a typo a build failure rather than a silent drop, on both sides of the bindings. The host check backstops the map, which is keyed by target and so survives bindings older than the core. A name crosses as its position in the table, so the host event path relies on the bindings and the core being built together, which is what shipping them in one artifact gives it.
 
 **What the table decides.** A marker absent from it is local, because lookup is exact. `MarkerClass::Export { severity }` is what keeps a core error an error at Sentry rather than flattening it to a warning. The rule exists once, in the core, whatever the host count.
 
@@ -194,7 +214,7 @@ One marker table gates both paths. `admits_host_marker` is the single predicate 
 
 `CoreEvent::emit` writes to the core's own console before it consults the sink, under the live level and at the level the marker's class carries, so a marker reads the same on a build that installs no sink. The browser host and the CLI reach a marker only that way. It also holds the reentrancy flag across the sink call and honours it on the way in, so a host whose two callbacks share one lock cannot be re-entered from inside either.
 
-An attribute's text is bounded by `CORE_EVENT_TEXT_MAX_CHARS` and an event by `CORE_EVENT_MAX_ATTRIBUTES`. The second bound is about cardinality rather than size: a host indexes these, so an event that grew a key per iteration would cost its marker whatever a host can group by, not just its own line.
+An attribute the core builds is bounded by `CORE_EVENT_TEXT_MAX_CHARS`, one a host hands over by the bound the core puts on any host string, and an event by `CORE_EVENT_MAX_ATTRIBUTES` either way. The second bound is about cardinality rather than size: a host indexes these, so an event that grew a key per iteration would cost its marker whatever a host can group by, not just its own line.
 
 `HostBridge` defaults the callback to nothing on both hosts, so a host carries structured traffic once it says it wants it.
 

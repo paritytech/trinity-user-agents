@@ -33,7 +33,11 @@ pub struct JsBridge {
     pub post_chat_message: Function,
     pub set_chat_room_footer: Function,
     pub subscribe_chat_rooms: Function,
-    pub contacts: Function,
+    pub chat_room: Function,
+    pub set_chat_room_metadata: Function,
+    pub set_chat_room_preview: Function,
+    pub delete_chat_room: Function,
+    pub update_chat_feed: Function,
     pub pick_contact: Function,
     pub contact_usernames: Function,
     pub read_core_storage: Function,
@@ -85,8 +89,16 @@ impl JsBridge {
                 .unwrap_or_else(|| missing_callback("setChatRoomFooter")),
             subscribe_chat_rooms: get_optional_function(callbacks, "subscribeChatRooms")?
                 .unwrap_or_else(|| missing_callback("subscribeChatRooms")),
-            contacts: get_optional_function(callbacks, "contacts")?
-                .unwrap_or_else(|| missing_callback("contacts")),
+            chat_room: get_optional_function(callbacks, "chatRoom")?
+                .unwrap_or_else(|| missing_callback("chatRoom")),
+            set_chat_room_metadata: get_optional_function(callbacks, "setChatRoomMetadata")?
+                .unwrap_or_else(|| missing_callback("setChatRoomMetadata")),
+            set_chat_room_preview: get_optional_function(callbacks, "setChatRoomPreview")?
+                .unwrap_or_else(|| missing_callback("setChatRoomPreview")),
+            delete_chat_room: get_optional_function(callbacks, "deleteChatRoom")?
+                .unwrap_or_else(|| missing_callback("deleteChatRoom")),
+            update_chat_feed: get_optional_function(callbacks, "updateChatFeed")?
+                .unwrap_or_else(|| missing_callback("updateChatFeed")),
             pick_contact: get_optional_function(callbacks, "pickContact")?
                 .unwrap_or_else(|| missing_callback("pickContact")),
             contact_usernames: get_optional_function(callbacks, "contactUsernames")?
@@ -130,9 +142,13 @@ impl JsBridge {
                 && get_optional_function(callbacks, "registerChatBot")?.is_some()
                 && get_optional_function(callbacks, "postChatMessage")?.is_some()
                 && get_optional_function(callbacks, "setChatRoomFooter")?.is_some()
-                && get_optional_function(callbacks, "subscribeChatRooms")?.is_some(),
-            contacts_present: get_optional_function(callbacks, "contacts")?.is_some()
-                && get_optional_function(callbacks, "pickContact")?.is_some()
+                && get_optional_function(callbacks, "subscribeChatRooms")?.is_some()
+                && get_optional_function(callbacks, "chatRoom")?.is_some()
+                && get_optional_function(callbacks, "setChatRoomMetadata")?.is_some()
+                && get_optional_function(callbacks, "setChatRoomPreview")?.is_some()
+                && get_optional_function(callbacks, "deleteChatRoom")?.is_some()
+                && get_optional_function(callbacks, "updateChatFeed")?.is_some(),
+            contacts_present: get_optional_function(callbacks, "pickContact")?.is_some()
                 && get_optional_function(callbacks, "contactUsernames")?.is_some(),
             game_present: get_optional_function(callbacks, "scheduleGameReminder")?.is_some()
                 && get_optional_function(callbacks, "cancelGameReminder")?.is_some(),
@@ -273,25 +289,107 @@ impl crate::platform::ChatPlatform for WasmPlatform {
             parse_host_chat_list_subscribe_item_item,
         )
     }
+
+    async fn chat_room(
+        &self,
+        product: &crate::platform::ProductContext,
+        room_id: String,
+    ) -> Result<crate::platform::ChatRoomState, latest::GenericError> {
+        let bytes = invoke_bytes_return(
+            &self.bridge.chat_room,
+            vec![
+                Uint8Array::from(product.encode().as_slice()).into(),
+                JsValue::from_str(&room_id),
+            ],
+        )
+        .await?;
+        Ok(decode_bytes::<crate::platform::ChatRoomState>(
+            bytes,
+            "chatRoom response did not decode",
+        )?)
+    }
+
+    async fn set_chat_room_metadata(
+        &self,
+        _product: &crate::platform::ProductContext,
+        _request: latest::HostChatSetRoomMetadataRequest,
+    ) -> Result<crate::platform::ChatRoomChangeOutcome, latest::GenericError> {
+        let bytes = invoke_bytes_return(
+            &self.bridge.set_chat_room_metadata,
+            vec![
+                Uint8Array::from(_product.encode().as_slice()).into(),
+                Uint8Array::from(_request.encode().as_slice()).into(),
+            ],
+        )
+        .await?;
+        Ok(decode_bytes::<crate::platform::ChatRoomChangeOutcome>(
+            bytes,
+            "setChatRoomMetadata response did not decode",
+        )?)
+    }
+
+    async fn set_chat_room_preview(
+        &self,
+        _product: &crate::platform::ProductContext,
+        _request: latest::HostChatSetRoomPreviewRequest,
+    ) -> Result<crate::platform::ChatRoomChangeOutcome, latest::GenericError> {
+        let bytes = invoke_bytes_return(
+            &self.bridge.set_chat_room_preview,
+            vec![
+                Uint8Array::from(_product.encode().as_slice()).into(),
+                Uint8Array::from(_request.encode().as_slice()).into(),
+            ],
+        )
+        .await?;
+        Ok(decode_bytes::<crate::platform::ChatRoomChangeOutcome>(
+            bytes,
+            "setChatRoomPreview response did not decode",
+        )?)
+    }
+
+    async fn delete_chat_room(
+        &self,
+        _product: &crate::platform::ProductContext,
+        _request: latest::HostChatDeleteRoomRequest,
+    ) -> Result<crate::platform::ChatRoomChangeOutcome, latest::GenericError> {
+        let bytes = invoke_bytes_return(
+            &self.bridge.delete_chat_room,
+            vec![
+                Uint8Array::from(_product.encode().as_slice()).into(),
+                Uint8Array::from(_request.encode().as_slice()).into(),
+            ],
+        )
+        .await?;
+        Ok(decode_bytes::<crate::platform::ChatRoomChangeOutcome>(
+            bytes,
+            "deleteChatRoom response did not decode",
+        )?)
+    }
+
+    async fn update_chat_feed(
+        &self,
+        _product: &crate::platform::ProductContext,
+        _request: latest::HostChatUpdateFeedRequest,
+        _persist: bool,
+    ) -> Result<crate::platform::ChatRoomChangeOutcome, latest::GenericError> {
+        let bytes = invoke_bytes_return(
+            &self.bridge.update_chat_feed,
+            vec![
+                Uint8Array::from(_product.encode().as_slice()).into(),
+                Uint8Array::from(_request.encode().as_slice()).into(),
+                JsValue::from_bool(_persist),
+            ],
+        )
+        .await?;
+        Ok(decode_bytes::<crate::platform::ChatRoomChangeOutcome>(
+            bytes,
+            "updateChatFeed response did not decode",
+        )?)
+    }
 }
 
 #[async_trait::async_trait]
 impl crate::platform::ContactsPlatform for WasmPlatform {
-    async fn contacts(
-        &self,
-        lookup: &crate::platform::HostContactLookup,
-    ) -> Result<crate::platform::HostContactMatches, latest::GenericError> {
-        let bytes = invoke_bytes_return(
-            &self.bridge.contacts,
-            vec![Uint8Array::from(lookup.encode().as_slice()).into()],
-        )
-        .await?;
-        Ok(decode_bytes::<crate::platform::HostContactMatches>(
-            bytes,
-            "contacts response did not decode",
-        )?)
-    }
-
     async fn pick_contact(
         &self,
         _product: &crate::platform::ProductContext,

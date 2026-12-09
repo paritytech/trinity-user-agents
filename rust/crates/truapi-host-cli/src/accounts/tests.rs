@@ -225,9 +225,8 @@ fn a_second_store_lock_is_refused_rather_than_waited_on() -> Result<()> {
 	// for as long as the first guard lives — inside async code that is up
 	// to the whole ~80s provisioning window, and it deadlocks outright once
 	// every tokio worker is parked here. It must fail fast instead.
-	let err = match AccountStoreLock::acquire(dir.path()) {
-		Ok(_) => panic!("a second exclusive lock must be refused"),
-		Err(err) => err,
+	let Err(err) = AccountStoreLock::acquire(dir.path()) else {
+		panic!("a second exclusive lock must be refused");
 	};
 	let message = format!("{err:#}");
 	assert!(

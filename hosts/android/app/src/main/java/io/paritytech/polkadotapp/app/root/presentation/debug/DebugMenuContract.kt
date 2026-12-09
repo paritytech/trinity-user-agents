@@ -39,12 +39,6 @@ interface DebugMenuContract {
 
     fun onCoinageDebugWidgetsToggled(enabled: Boolean)
 
-    fun onTruapiRuntimeToggled(enabled: Boolean)
-
-    fun onRuntimeRestartConfirmed()
-
-    fun onRuntimeRestartCancelled()
-
     fun onLightClientToggled(enabled: Boolean)
 
     fun onLightClientRestartConfirmed()

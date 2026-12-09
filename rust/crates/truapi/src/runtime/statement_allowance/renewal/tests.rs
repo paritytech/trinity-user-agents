@@ -290,7 +290,7 @@ fn outcome(label: &str, status: TargetRenewalStatus) -> StatementRenewalOutcome 
 #[test]
 fn tick_delay_caps_at_one_hour_mid_day() {
 	let mid_day = 86_400 * 20_000 + 43_200;
-	assert_eq!(next_tick_delay(mid_day), Duration::from_secs(3_600));
+	assert_eq!(next_tick_delay(mid_day), Duration::from_hours(1));
 }
 
 #[test]
@@ -319,13 +319,13 @@ fn tick_delay_waits_for_the_boundary_once_it_is_within_an_hour() {
 	// Exactly one hour out, the cap used to land the tick on the boundary.
 	assert_eq!(
 		next_tick_delay(boundary - 3_600),
-		Duration::from_secs(3_600) + PERIOD_BOUNDARY_MARGIN
+		Duration::from_hours(1) + PERIOD_BOUNDARY_MARGIN
 	);
 }
 
 #[test]
 fn tick_delay_at_boundary_reverts_to_hourly() {
-	assert_eq!(next_tick_delay(86_400 * 20_001), Duration::from_secs(3_600));
+	assert_eq!(next_tick_delay(86_400 * 20_001), Duration::from_hours(1));
 }
 
 #[test]

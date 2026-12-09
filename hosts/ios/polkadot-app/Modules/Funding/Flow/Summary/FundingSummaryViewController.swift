@@ -2,10 +2,16 @@ import UIKit
 
 final class FundingSummaryViewController: FundingScreenController<FundingSummaryView> {
     private let presenter: FundingSummaryPresenterProtocol
+    private lazy var actions = FundingSummaryView.Actions(
+        start: presenter.start,
+        showFees: presenter.showFees,
+        showCountry: presenter.showCountry,
+        showProviders: presenter.showProviders
+    )
 
     init(presenter: FundingSummaryPresenterProtocol) {
         self.presenter = presenter
-        super.init(screen: .summary, onLoad: presenter.setup)
+        super.init(screen: .summary, onLoad: presenter.setup, onBack: presenter.back)
     }
 
     @available(*, unavailable)
@@ -16,6 +22,6 @@ final class FundingSummaryViewController: FundingScreenController<FundingSummary
 
 extension FundingSummaryViewController: FundingSummaryViewProtocol {
     func didReceive(viewModel: FundingSummaryViewModel) {
-        rootView = FundingSummaryView(viewModel: viewModel, presenter: presenter)
+        rootView = FundingSummaryView(viewModel: viewModel, actions: actions)
     }
 }

@@ -173,8 +173,7 @@ class HostApiInteractor @Inject constructor(
     ): Result<SignedTransaction> {
         return signingAccountFor(signingRequestBody).flatMap { signingAccount ->
             productSigningScreenLauncher.awaitDecision(
-                requesterName = callingProductId.value,
-                requesterIconUrl = "",
+                requester = callingProductId,
                 signingRequestBody = signingRequestBody,
                 signingAccount = signingAccount,
             )
@@ -365,7 +364,7 @@ class HostApiInteractor @Inject constructor(
     ): Result<NotificationId> {
         return if (scheduledAt == null) {
             val id = NotificationId.generate(callingProductId)
-            productNotificationPublisher.publishNotification(id.value, callingProductId, title, text, deeplink)
+            productNotificationPublisher.publishNotification(id, callingProductId, title, text, deeplink, scheduledAt = null)
             Result.success(id)
         } else {
             productNotificationScheduler.schedule(callingProductId, title, text, deeplink, scheduledAt)

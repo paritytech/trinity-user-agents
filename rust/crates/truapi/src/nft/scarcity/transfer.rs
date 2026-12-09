@@ -4,8 +4,8 @@ use subxt::{ext::scale_encode::EncodeAsType, utils::H256};
 
 use crate::{
 	chain::{
-		ExtensionError, ExtrinsicBuildError, ExtrinsicService, InheritedImplication,
-		MortalExtrinsic, TransactionExtension,
+		ExtensionError, ExtrinsicBuildError, ExtrinsicBuilder, ExtrinsicOrigin, ExtrinsicService,
+		InheritedImplication, MortalExtrinsic, TransactionExtension,
 	},
 	host_internal::extrinsic::Sr25519Signer,
 	nft::ItemKey,
@@ -32,15 +32,15 @@ impl ExtrinsicService {
 		signer: &Sr25519Signer,
 		nft_transfer: &NftTransfer,
 	) -> Result<MortalExtrinsic, ExtrinsicBuildError> {
+		let origin =
+			ScarcityOrigin { extension: AsScarcityExtension::from(nft_transfer), item_signer: signer };
 		self.build_mortal_extrinsic(genesis)
 			.with_call_args(
 				"Scarcity",
 				"transfer",
 				TransferCallArgs { to: nft_transfer.destination.0 },
 			)
-			.with_extension(AsScarcityExtension::from(nft_transfer))
-			.with_signer(signer)
-			.with_nonce(0)
+			.with_origin(&origin)
 			.build()
 			.await
 	}
@@ -61,9 +61,26 @@ impl ExtrinsicService {
 		};
 		self.build_mortal_extrinsic(genesis)
 			.with_call_args("Scarcity", "transfer_by_holder", args)
-			.with_signer(signer)
+			.with_origin(signer)
 			.build()
 			.await
+	}
+}
+
+/// The fee-less transfer's origin: the transaction acts as the NFT, the item
+/// key signs it, and it takes nonce 0 because an item key has no account
+/// nonce.
+struct ScarcityOrigin<'a> {
+	extension: AsScarcityExtension,
+	item_signer: &'a Sr25519Signer,
+}
+
+impl ExtrinsicOrigin for ScarcityOrigin<'_> {
+	fn authorize<'a>(&'a self, builder: ExtrinsicBuilder<'a>) -> ExtrinsicBuilder<'a> {
+		builder
+			.with_extension(&self.extension)
+			.with_account_signer(self.item_signer)
+			.with_nonce(0)
 	}
 }
 

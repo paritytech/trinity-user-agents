@@ -34,8 +34,8 @@ fn a_second_claim_into_a_destination_with_an_active_one_is_refused_with_its_id()
 	let refused =
 		futures::executor::block_on(harness.claims().claim(destination(7)));
 
-	assert!(
-		matches!(refused, Err(RegistrationError::Hook(PgasClaimError::AlreadyClaiming(id))) if id == active),
+	std::assert_matches!(
+		refused, Err(RegistrationError::Hook(PgasClaimError::AlreadyClaiming(id))) if id == active,
 		"{refused:?}"
 	);
 }
