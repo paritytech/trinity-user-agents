@@ -4,8 +4,9 @@ name: Label builds
 # running on every commit. Each job calls one workflow and starts when its label
 # is added, and again on each later push, so the result follows the branch
 # instead of pinning to whichever commit was the head when someone asked. The
-# simulator preview, the iOS tests and the instrumented tests also start when
-# the pull request is opened or reopened with the label on.
+# simulator preview, the iOS tests, the Xcode 27 tests and the instrumented
+# tests also start when the pull request is opened or reopened with the label
+# on.
 #
 # `labeled` fires for every label, so each job matches only its own label being
 # added. Matching on the label being present would let any other label, added
@@ -70,6 +71,46 @@ jobs:
       actions: read
       checks: write
       pull-requests: write
+
+  # The suite and a signed build with Xcode 27, on the one runner that carries
+  # it, for any pull request rather than only a draft. Everything else builds
+  # with the pinned Xcode 26, because building with 27 turns on support for
+  # screens the app's UI is not ready for. One runner, so each push cancels the
+  # pull request's previous run rather than queueing behind it.
+  ios-xcode27-tests:
+    name: iOS tests on Xcode 27
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository
+      && ((github.event.action == 'labeled' && github.event.label.name == 'ci:ios-xcode27')
+          || (github.event.action != 'labeled'
+              && contains(github.event.pull_request.labels.*.name, 'ci:ios-xcode27')))
+    concurrency:
+      group: ios-xcode27-tests-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    uses: ./.github/workflows/ios-app.yml
+    secrets: inherit
+    permissions:
+      contents: read
+      actions: read
+      checks: write
+      pull-requests: write
+    with:
+      xcode27: true
+
+  ios-xcode27-device:
+    name: iOS device preview on Xcode 27
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository
+      && ((github.event.action == 'labeled' && github.event.label.name == 'ci:ios-xcode27')
+          || (github.event.action == 'synchronize'
+              && contains(github.event.pull_request.labels.*.name, 'ci:ios-xcode27')))
+    uses: ./.github/workflows/ios-device-preview.yml
+    secrets: inherit
+    permissions:
+      contents: read
+      pull-requests: write
+    with:
+      xcode27: true
 
   ios-device-preview:
     name: iOS device preview

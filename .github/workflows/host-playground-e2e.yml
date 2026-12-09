@@ -150,9 +150,9 @@ jobs:
 
       - uses: ./.github/actions/install-maestro
 
-      # Google APIs image, so Remote Config can deliver the app's chain list. Android draws its
-      # own frames in software, since the emulator's host-side renderer crashes it during the
-      # native UI flows. The flows run after host-playground even when it fails, as on iOS.
+      # Google APIs image, so Remote Config can deliver the app's chain list. The emulator renders
+      # with Lavapipe, since its SwiftShader renderer crashes it during the native UI flows. The
+      # flows run after host-playground even when it fails, as on iOS.
       - name: Run host-playground and the native UI flows on the emulator
         env:
           APPLICATION_ID: ${{ vars.APPLICATION_ID }}
@@ -166,7 +166,7 @@ jobs:
           profile: pixel_6
           disable-animations: true
           emulator-boot-timeout: 900
-          emulator-options: -no-snapshot -no-window -gpu guest -noaudio -no-boot-anim -camera-back none
+          emulator-options: -no-snapshot -no-window -gpu lavapipe -noaudio -no-boot-anim -camera-back none
           # One line, since the action runs each line of a script on its own.
           script: >-
             node e2e/host-playground/android/run.mjs --apk "${RUNNER_TEMP}/app-e2e.apk"

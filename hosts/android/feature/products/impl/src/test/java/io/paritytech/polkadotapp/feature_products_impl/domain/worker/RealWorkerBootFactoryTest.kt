@@ -6,11 +6,13 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.bot.BindableProduc
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIHostRuntimeProvider
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker.TrUAPIChatWorker
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker.TrUAPIWorkerSupervisor
+import io.paritytech.polkadotapp.test_shared.testDispatchers
 import io.paritytech.polkadotapp.test_shared.whenever
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertTrue
@@ -23,12 +25,13 @@ class RealWorkerBootFactoryTest {
     private val productId = ProductId.parse("chat.dot").getOrThrow()
     private val botApi = BindableProductsBotApi(mock(), mock())
 
-    private fun factory(
+    private fun TestScope.factory(
         runtimeProvider: TrUAPIHostRuntimeProvider,
         workerSupervisor: TrUAPIWorkerSupervisor = mock(),
     ): RealWorkerBootFactory = RealWorkerBootFactory(
         runtimeProvider = Lazy { runtimeProvider },
         workerSupervisor = Lazy { workerSupervisor },
+        dispatchers = testDispatchers(),
     )
 
     @Test

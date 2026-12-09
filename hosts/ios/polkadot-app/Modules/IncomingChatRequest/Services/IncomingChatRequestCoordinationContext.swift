@@ -216,19 +216,18 @@ private extension IncomingChatRequestCoordinationContext {
 
             try await requestStoreService.updateRequestFromRemote(remoteRequest)
         } else {
-            // peer replaced previous request
-            guard remoteRequest.message.timestamp > existingIncomingRequest.timestamp else {
-                return
-            }
-
             // make sure no request exists
             guard try await ensureNoLocalRequest(remoteRequest) else {
                 return
             }
 
+            // The write keeps the newer request and records an older one as cancelled.
             try await requestStoreService.replaceRequestFromRemote(remoteRequest)
-            await erasePushToken(contact)
-            await eraseVoIPPushToken(contact)
+
+            if remoteRequest.message.timestamp > existingIncomingRequest.timestamp {
+                await erasePushToken(contact)
+                await eraseVoIPPushToken(contact)
+            }
         }
     }
 

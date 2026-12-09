@@ -178,7 +178,9 @@ fn host_on(answers: impl IntoIterator<Item = (&'static str, String)>) -> StubPla
 		crate::platform::ChainExtensionVersion { genesis_hash: [0; 32], extension_version: 0 };
 	StubPlatform {
 		rpc_method_responses,
-		extension_versions: crate::platform::ExtensionVersionMap { chains: vec![people] },
+		transaction_extension_versions: crate::platform::ExtensionVersionMap {
+			chains: vec![people],
+		},
 		..Default::default()
 	}
 }

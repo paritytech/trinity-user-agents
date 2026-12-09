@@ -52,9 +52,6 @@ final class ServiceCoordinator {
     let polkadotHandshakeService: PolkadotHandshakeServicing
     let signInHostCoordinator: MessageExchangeSignInHostCoordinating
     let chatExtensionsRegistry: ChatExtensionsRegistering
-    /// Held so the product-worker ref counter and its operations stay alive while
-    /// the main tab bar is, rather than living in a process-wide singleton.
-    let productWorkerFacade: ProductWorkerFacade
     let callCoordinator: CallCoordinating
     let chatRequestCoordinator: ChatRequestCoordinatorServicing
     let chatRequestCancelService: ChatRequestCancelServicing
@@ -101,7 +98,6 @@ final class ServiceCoordinator {
         polkadotHandshakeService: PolkadotHandshakeServicing,
         signInHostCoordinator: MessageExchangeSignInHostCoordinating,
         chatExtensionsRegistry: ChatExtensionsRegistering,
-        productWorkerFacade: ProductWorkerFacade,
         callCoordinator: CallCoordinating,
         chatRequestCoordinator: ChatRequestCoordinatorServicing,
         chatRequestCancelService: ChatRequestCancelServicing,
@@ -135,7 +131,6 @@ final class ServiceCoordinator {
         self.polkadotHandshakeService = polkadotHandshakeService
         self.signInHostCoordinator = signInHostCoordinator
         self.chatExtensionsRegistry = chatExtensionsRegistry
-        self.productWorkerFacade = productWorkerFacade
         self.callCoordinator = callCoordinator
         self.chatRequestCoordinator = chatRequestCoordinator
         self.chatRequestCancelService = chatRequestCancelService
@@ -334,8 +329,7 @@ extension ServiceCoordinator {
         truApiDependencies.setDependency(paymentsSupport)
         RootDependencyLocator.setDependency(truApiDependencies)
 
-        let (chatExtensionsRegistry, productWorkerFacade) = createChatExtensionsRegistry(
-            accountManager: accountManager,
+        let chatExtensionsRegistry = createChatExtensionsRegistry(
             truapiRuntimeProvider: truapiRuntimeProvider,
             spaFlowState: spaFlowState,
             productFileProvider: productFileProvider,
@@ -416,7 +410,6 @@ extension ServiceCoordinator {
             ),
             signInHostCoordinator: signInHostCoordinator,
             chatExtensionsRegistry: chatExtensionsRegistry,
-            productWorkerFacade: productWorkerFacade,
             callCoordinator: callCoordinator,
             chatRequestCoordinator: chatRequestCoordinator,
             chatRequestCancelService: chatRequestServiceFactory,

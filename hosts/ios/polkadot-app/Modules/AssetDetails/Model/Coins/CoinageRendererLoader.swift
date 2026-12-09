@@ -1,4 +1,6 @@
 import Foundation_iOS
+import FoundationExt
+import GPURendering
 import Metal
 import os
 
@@ -7,42 +9,47 @@ protocol CoinageRendererLoading: AnyObject, Sendable {
     /// configured before there is a renderer to ask.
     func sampleCount(for device: MTLDevice?) -> Int
 
-    /// Hands over the renderer, building it first if nobody has yet.
+    /// Hands over the renderer, building it first if nobody holds one.
     ///
     /// Always answers on the main queue and never inline, so a caller has the same shape of life
     /// whether it is the first to ask or the hundredth.
     func load(_ deliver: @escaping (CoinageMetalRenderer?) -> Void)
 }
 
-/// Builds the one renderer, once, away from the main thread.
+/// Builds the renderer away from the main thread, and gives the same instance to everyone who
+/// holds it at the same time.
 ///
-/// Everything it owns — the meshes, the studio, the relief atlas, the compiled pipeline — is the
-/// same for every coin on every screen, and none of it changes while the app runs. It used to be
-/// built in the view's coordinator, so it happened again on every appearance and, worse, with the
-/// main thread held: about three hundred milliseconds of assets and, the first time, another four
-/// hundred or so for Metal to compile the pipeline. That is the whole of the pause between tapping
-/// the card and anything happening.
+/// The renderer owns the meshes, the studio, the relief atlas and the compiled pipeline. Every coin
+/// on every screen uses the same ones. Building them takes about three hundred milliseconds of
+/// assets and, on a cold build, another four hundred or so for Metal to compile the pipeline, which
+/// is why callers share one rather than build their own on the main thread.
 ///
-/// Callers get the renderer when it is ready and draw nothing until then, which is a frame or two
-/// of an empty strip rather than a frozen tap.
+/// The loader keeps no reference of its own. While someone holds the renderer, every `load` answers
+/// with that instance. When the last holder lets go, the renderer is freed, and the next `load`
+/// builds a new one, which costs the asset load again.
 ///
-/// One instance per process is the point, so views take ``shared`` unless a test hands them
-/// something else. An instance built per module assembly would be the original stall again.
+/// Callers get the renderer when it is ready and draw nothing until then. With no holder, that is
+/// a whole build of an empty strip rather than a frozen tap.
+///
+/// Views take ``shared`` unless a test hands them something else.
 final class CoinageRendererLoader: CoinageRendererLoading, @unchecked Sendable {
     static let shared = CoinageRendererLoader()
 
     private enum State {
         case idle
         case loading
-        case ready(CoinageMetalRenderer?)
+        case ready(WeakBox<CoinageMetalRenderer>)
+        case unavailable
     }
 
     private let logger: LoggerProtocol
+    private let context: GPUContextProtocol?
     private let state = OSAllocatedUnfairLock(initialState: State.idle)
     private let waiting = OSAllocatedUnfairLock(initialState: [(CoinageMetalRenderer?) -> Void]())
 
-    init(logger: LoggerProtocol = Logger.shared) {
+    init(logger: LoggerProtocol = Logger.shared, context: GPUContextProtocol? = GPUContext.shared) {
         self.logger = logger
+        self.context = context
     }
 
     func sampleCount(for device: MTLDevice?) -> Int {
@@ -52,16 +59,22 @@ final class CoinageRendererLoader: CoinageRendererLoading, @unchecked Sendable {
     func load(_ deliver: @escaping (CoinageMetalRenderer?) -> Void) {
         let work: (() -> Void)? = state.withLockUnchecked { current in
             switch current {
-            case let .ready(renderer):
-                return { DispatchQueue.main.async { deliver(renderer) } }
+            case let .ready(holder):
+                if let renderer = holder.value {
+                    return { DispatchQueue.main.async { deliver(renderer) } }
+                }
+            case .unavailable:
+                return { DispatchQueue.main.async { deliver(nil) } }
             case .loading:
                 waiting.withLockUnchecked { $0.append(deliver) }
                 return nil
             case .idle:
-                current = .loading
-                waiting.withLockUnchecked { $0.append(deliver) }
-                return build
+                break
             }
+
+            current = .loading
+            waiting.withLockUnchecked { $0.append(deliver) }
+            return build
         }
 
         work?()
@@ -70,10 +83,11 @@ final class CoinageRendererLoader: CoinageRendererLoading, @unchecked Sendable {
 
 private extension CoinageRendererLoader {
     func build() {
-        DispatchQueue.global(qos: .userInitiated).async { [self] in
-            let renderer = makeRenderer()
+        Task(priority: .userInitiated) { [self] in
+            let renderer = await makeRenderer()
 
-            state.withLockUnchecked { $0 = .ready(renderer) }
+            let built: State = renderer.map { .ready(WeakBox($0)) } ?? .unavailable
+            state.withLockUnchecked { $0 = built }
 
             let deliveries = waiting.withLockUnchecked { waiting -> [(CoinageMetalRenderer?) -> Void] in
                 defer { waiting = [] }
@@ -93,9 +107,11 @@ private extension CoinageRendererLoader {
     /// so the failure is reported rather than raised: the card keeps its figures and shows no
     /// coins. Worth a line in the log, because the causes (a device without Metal, an asset that
     /// did not ship, a shader that did not compile) are all things we would want to know about.
-    func makeRenderer() -> CoinageMetalRenderer? {
+    func makeRenderer() async -> CoinageMetalRenderer? {
         do {
-            return try CoinageMetalRenderer()
+            guard let context else { throw GPUContextError.noDevice }
+
+            return try await CoinageMetalRenderer(context: context)
         } catch {
             logger.error("Coin renderer unavailable, drawing no coins: \(error)")
 

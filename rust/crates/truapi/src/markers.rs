@@ -1,9 +1,10 @@
-//! Every marker the core addresses to a host, and whether it may leave the
-//! device.
+//! Every marker the table admits, and whether it may leave the device.
 //!
 //! A marker is a dotted target such as `truapi.chain.follow_budget_reached`.
-//! The core raises it, the host sink hands it to the host, and the host
-//! decides what to do with it by looking it up here rather than by matching a
+//! Most are raised by the core and handed to a host through the sink. Some a
+//! host raises itself and offers back through `export_host_event`. Either
+//! way a host decides what to do with one by looking it up here rather than
+//! by matching a
 //! prefix of its own. A host-addressed target this table does not list has no
 //! class, and nothing downstream knows what its detail carries. Every call
 //! site names a constant from here, so an unlisted target cannot be written by
@@ -46,9 +47,9 @@ pub enum MarkerClass {
 #[strum(serialize_all = "lowercase")]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 pub enum Severity {
-	/// Something degraded that the core recovered from or worked around.
+	/// Something degraded that was recovered from or worked around.
 	Warn,
-	/// Something failed that the core could not recover from.
+	/// Something failed that was not recovered from.
 	Error,
 }
 
@@ -85,7 +86,7 @@ pub struct Attribute {
 /// One marker, and what its detail is allowed to carry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Marker {
-	/// The dotted target, as raised by the core.
+	/// The dotted target, as raised.
 	pub target: &'static str,
 	/// Whether the marker may leave the device.
 	pub class: MarkerClass,
@@ -126,6 +127,36 @@ pub const FUNDING_SESSION: &[Attribute] = &[
 	Attribute { key: "network", kind: AttributeKind::Label },
 	Attribute { key: "amount_bucket", kind: AttributeKind::Label },
 	Attribute { key: "age_ms", kind: AttributeKind::Count },
+];
+
+/// Which host a signal came from, named by every marker a host raises: the
+/// platform, which build of the app it is, its version and the system under
+/// it. Each is a value the host holds about itself rather than one it was
+/// handed, so what a product or a provider wrote has no route into one. The
+/// host writes them, so the core cannot vouch for them the way it vouches for
+/// a label, and the bound and the escaping every host string passes through
+/// is the whole of what it does check.
+///
+/// A host sends those of these it has, and the two hosts do not hold the
+/// same set. `host.app_flavor` is one Android holds and iOS has none of, and
+/// `host.launch_id`, which names one run of the app so a signal can be read
+/// beside the others from that run, is one iOS holds and Android has none of.
+/// A field a host has no equivalent of is absent rather than empty.
+///
+/// Every key here is text or a count and none is a label, because a label is
+/// a standing claim that the core wrote the value in its own source. These
+/// arrive from a host, and `export_host_event` reads an
+/// attribute's kind from the shape of the value it was handed, which can
+/// never be a label. The bound and the escaping every host string passes
+/// through is what stands in for that guarantee here.
+pub const HOST_ORIGIN: &[Attribute] = &[
+	Attribute { key: "host.platform", kind: AttributeKind::Text },
+	Attribute { key: "host.app_variant", kind: AttributeKind::Text },
+	Attribute { key: "host.app_flavor", kind: AttributeKind::Text },
+	Attribute { key: "host.native_app_version", kind: AttributeKind::Text },
+	Attribute { key: "host.os_version", kind: AttributeKind::Text },
+	Attribute { key: "host.launch_id", kind: AttributeKind::Text },
+	Attribute { key: "host.app_build", kind: AttributeKind::Count },
 ];
 
 /// Declares every marker once.
@@ -650,6 +681,39 @@ markers! {
 	/// kind behind it.
 	WS_BRIDGE_RELISTEN_FAILED = "truapi.ws_bridge.relisten_failed" => Export(Warn)
 		carries { "kind": Label, "io": Label };
+
+	// --------------------------------------------------------- host signals
+
+	/// A product notification the host meant to book did not reach the system
+	/// and the store together. Carries `product`, which product asked for it,
+	/// `reason`, which step failed, `error_type`, what the system named the
+	/// failure, and `notification_id`. The deeplink, the title and the text
+	/// are the product's and belong in none of them, which the host writing
+	/// the call is what settles, since every key here takes a string the host
+	/// built and the core checks its shape rather than where it came from.
+	///
+	/// A booking the host refused is [`PRODUCT_NOTIFICATION_LIMIT_REACHED`]
+	/// instead, so each carries its own severity.
+	PRODUCT_NOTIFICATION_NOT_SCHEDULED =
+		"truapi.product_notification.not_scheduled" => Export(Error)
+		carries {
+			"product": Text, "reason": Text, "error_type": Text,
+			"notification_id": Count
+		}
+		with HOST_ORIGIN;
+
+	/// A product asked for a notification while the host's own store was
+	/// full, so the host booked nothing. The cap counts every product's
+	/// bookings together, so `product` names which one was refused rather
+	/// than which one filled it, and `booked` is how many the store held.
+	///
+	/// This is the host working rather than failing, and it is a warning
+	/// because the product's intent went unserved and a store sitting full
+	/// is worth seeing. Nothing broke, so it is not an error.
+	PRODUCT_NOTIFICATION_LIMIT_REACHED =
+		"truapi.product_notification.limit_reached" => Export(Warn)
+		carries { "product": Text, "booked": Count }
+		with HOST_ORIGIN;
 }
 
 #[cfg(test)]

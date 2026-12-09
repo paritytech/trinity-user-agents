@@ -1,7 +1,15 @@
 use super::*;
+use truapi::latest::{
+	HostAccountSignVrfRequest, HostSignPayloadRequest, HostSignPayloadWithLegacyAccountRequest,
+	HostSignRawRequest, HostSignRawWithLegacyAccountRequest, LegacyAccountTxPayload,
+	ProductAccountTxPayload,
+};
+
 use crate::{
-	platform::{ProductContext, ResourceAllocationReview},
-	test_support::{StubPlatform, dot_test_stack, paseo_test_stack},
+	platform::{ProductContext, ResourceAllocationReview, SignVrfReview},
+	test_support::{
+		StubPlatform, account_id, dot_test_stack, paseo_test_stack, raw_payload, sign_payload_data,
+	},
 };
 use PermissionAuthorizationStatus::{Authorized, Denied};
 
@@ -62,6 +70,34 @@ fn a_stored_decision_overrides_allow_once() {
 	assert_eq!((access(&consent, "myapp.dot"), prompts(&platform)), (Denied, 1));
 }
 
+/// Answering the prompt clears a refusal stored for the executable alone, so
+/// the manifest grant override no longer contradicts the answer.
+#[test]
+fn a_prompt_answer_clears_the_executable_refusal() {
+	let (platform, consent) = consent_answering([PermissionDecision::AllowAlways]);
+	let (requester, target) = (ProductId::for_test("myapp.dot"), ProductId::for_test("peopl.dot"));
+	futures::executor::block_on(set_authorization_status(
+		platform.as_ref(),
+		CoreStorageKey::account_access_authorization(&requester, &target),
+		Denied,
+	))
+	.unwrap();
+
+	access(&consent, "myapp.dot");
+
+	assert_eq!(
+		futures::executor::block_on(
+			crate::host_internal::permissions::account_access_status(
+				platform.as_ref(),
+				&requester,
+				&target,
+			)
+		)
+		.unwrap(),
+		Authorized
+	);
+}
+
 /// Two calls racing for the same decision raise one prompt, and the
 /// second reuses its answer instead of asking again.
 #[test]
@@ -115,4 +151,126 @@ fn a_trusted_label_off_the_stack_does_not_skip_a_review() {
 		skips_review(&stack, AccountCaller::Local { product: &product }, &review)
 	};
 	assert_eq!([skips("dim2.paseo"), skips("dim2.testnet")], [true, false]);
+}
+
+fn transaction_signed_by(owner: &str) -> ProductAccountTxPayload {
+	ProductAccountTxPayload {
+		signer: account_id(owner, 0),
+		genesis_hash: [1; 32],
+		call_data: vec![0],
+		extensions: vec![],
+		tx_ext_version: 0,
+	}
+}
+
+/// Every review that asks `caller` for a signature by `owner`'s first account,
+/// through the product calls and the legacy-account calls.
+fn signing_reviews(caller: &ProductId, owner: &str) -> [UserConfirmationReview; 7] {
+	let calling_product_id = Some(caller.clone());
+	let account = account_id(owner, 0);
+	let legacy = LegacySigningAccount::Product(account.clone());
+	[
+		UserConfirmationReview::CreateTransaction(CreateTransactionReview::Product {
+			calling_product_id: calling_product_id.clone(),
+			payload: transaction_signed_by(owner),
+		}),
+		UserConfirmationReview::SignPayload(SignPayloadReview::Product {
+			calling_product_id: calling_product_id.clone(),
+			request: Box::new(HostSignPayloadRequest {
+				account: account.clone(),
+				payload: sign_payload_data(),
+			}),
+		}),
+		UserConfirmationReview::SignRaw(SignRawReview::Product {
+			calling_product_id,
+			request: HostSignRawRequest { account: account.clone(), payload: raw_payload() },
+			watermarked: false,
+		}),
+		UserConfirmationReview::SignVrf(SignVrfReview {
+			calling_product_id: caller.clone(),
+			request: HostAccountSignVrfRequest {
+				account: account.clone(),
+				transcript_label: b"ctx".to_vec(),
+				items: vec![],
+			},
+		}),
+		UserConfirmationReview::CreateTransaction(CreateTransactionReview::LegacyAccount {
+			account: legacy.clone(),
+			payload: LegacyAccountTxPayload {
+				signer: [1; 32],
+				genesis_hash: [1; 32],
+				call_data: vec![0],
+				extensions: vec![],
+				tx_ext_version: 0,
+			},
+		}),
+		UserConfirmationReview::SignPayload(SignPayloadReview::LegacyAccount {
+			account,
+			request: Box::new(HostSignPayloadWithLegacyAccountRequest {
+				signer: String::from("legacy"),
+				payload: sign_payload_data(),
+			}),
+		}),
+		UserConfirmationReview::SignRaw(SignRawReview::LegacyAccount {
+			account: legacy,
+			request: legacy_raw_request(),
+			watermarked: false,
+		}),
+	]
+}
+
+fn legacy_raw_request() -> HostSignRawWithLegacyAccountRequest {
+	HostSignRawWithLegacyAccountRequest { signer: String::from("legacy"), payload: raw_payload() }
+}
+
+/// A product uses its own account without any grant, so whatever it signs with
+/// it, by whichever call, leaves the user nothing to approve.
+#[test]
+fn a_product_signs_with_its_own_account_without_a_review() {
+	let product = ProductContext::new(ProductId::for_test("myapp.dot"));
+	let skips = signing_reviews(&product.product_id, "myapp.dot").map(|review| {
+		skips_review(&dot_test_stack(), AccountCaller::Local { product: &product }, &review)
+	});
+	assert_eq!(skips, [true; 7]);
+}
+
+/// Signing with another product's account needs that product's grant, which
+/// the user confirms.
+#[test]
+fn a_product_signing_with_another_products_account_is_reviewed() {
+	let product = ProductContext::new(ProductId::for_test("myapp.dot"));
+	let skips = signing_reviews(&product.product_id, "other.dot").map(|review| {
+		skips_review(&dot_test_stack(), AccountCaller::Local { product: &product }, &review)
+	});
+	assert_eq!(skips, [false; 7]);
+}
+
+/// The wallet's identity account belongs to no product, so a product signing
+/// with it is asked.
+#[test]
+fn a_product_signing_with_the_identity_account_is_reviewed() {
+	let product = ProductContext::new(ProductId::for_test("myapp.dot"));
+	let review = UserConfirmationReview::SignRaw(SignRawReview::LegacyAccount {
+		account: LegacySigningAccount::Identity,
+		request: legacy_raw_request(),
+		watermarked: false,
+	});
+	let caller = AccountCaller::Local { product: &product };
+	assert!(!skips_review(&dot_test_stack(), caller, &review), "the identity is the user's");
+}
+
+/// The phone reviews every request a paired host relays, its product's own
+/// account included, since the paired host cannot show what it signs.
+#[test]
+fn a_relayed_own_account_transaction_is_reviewed() {
+	let product_id = ProductId::for_test("myapp.dot");
+	let review = UserConfirmationReview::CreateTransaction(CreateTransactionReview::Product {
+		calling_product_id: Some(product_id.clone()),
+		payload: transaction_signed_by("myapp.dot"),
+	});
+	let caller = AccountCaller::Remote { product_id: Some(&product_id) };
+	assert!(
+		!skips_review(&dot_test_stack(), caller, &review),
+		"the paired host cannot show what it relays, so the phone reviews it",
+	);
 }

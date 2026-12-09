@@ -1,6 +1,7 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.worker
 
 import dagger.Lazy
+import io.paritytech.polkadotapp.common.utils.CoroutineDispatchers
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.BindableProductsBotApi
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIHostRuntimeProvider
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker.TrUAPIChatWorker
@@ -30,6 +31,7 @@ interface WorkerBootFactory {
 class RealWorkerBootFactory @Inject constructor(
     private val runtimeProvider: Lazy<TrUAPIHostRuntimeProvider>,
     private val workerSupervisor: Lazy<TrUAPIWorkerSupervisor>,
+    private val dispatchers: CoroutineDispatchers,
 ) : WorkerBootFactory {
     override suspend fun boot(
         productId: ProductId,
@@ -41,5 +43,6 @@ class RealWorkerBootFactory @Inject constructor(
         workers = workerSupervisor.get(),
         chatMessaging = botApi,
         scope = scope,
+        dispatchers = dispatchers,
     )
 }
