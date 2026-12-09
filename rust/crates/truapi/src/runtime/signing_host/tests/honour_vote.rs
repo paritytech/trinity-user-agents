@@ -4,7 +4,7 @@ use core::{pin::pin, time::Duration};
 use std::sync::Mutex;
 
 use futures::{
-	FutureExt, StreamExt,
+	StreamExt,
 	channel::oneshot,
 	future::{self, Either},
 };
@@ -20,13 +20,14 @@ use truapi::{
 };
 
 use crate::{
+	durable::FakeChain,
 	host_internal::extrinsic::tests::runtime_call_serving_metadata,
 	platform::{HonourNotice, HonourSheet},
 	runtime::{
 		honour::{point_context, subject_context, subject_id},
 		statement_allowance::{
 			CollectionCandidate, FixedPersonhoodSigner, PersonhoodSigner,
-			collection::PersonhoodCollection,
+			collection::PersonhoodCollection, extension::Metadata,
 		},
 	},
 	test_support::{
@@ -197,11 +198,19 @@ fn host_with_user_in_ring() -> StubPlatform {
 fn active_host(
 	platform: Arc<StubPlatform>,
 ) -> (tempfile::TempDir, Arc<SigningHost>, ProductRuntimeHost<WalletAccountHolder>) {
+	active_host_on(platform, &FakeChain::new(130, 140))
+}
+
+/// [`active_host`] with a durable engine that submits to `chain`.
+fn active_host_on(
+	platform: Arc<StubPlatform>,
+	chain: &Arc<FakeChain>,
+) -> (tempfile::TempDir, Arc<SigningHost>, ProductRuntimeHost<WalletAccountHolder>) {
 	let (services, authority) = signing_runtime_with_platform(platform);
-	let (dir, db) = crate::store::open_temporary_core_db();
 	let people = services.stack().chains().people.into();
 	let registry = crate::runtime::with_honour(crate::durable::DurableRegistry::new(), people);
-	assert!(services.install_durable_engine(crate::durable::engine_on(db, registry)));
+	let (dir, engine, _timer) = crate::durable::engine_with(chain, registry);
+	assert!(services.install_durable_engine(engine));
 	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("the activation failed");
 	(dir, authority.clone(), product_runtime(services, authority))
@@ -476,6 +485,27 @@ fn vote_confirmation_pending_status() {
 	);
 }
 
+/// The vote reaches the chain as `Honour.bestow` on the subject's id, with
+/// the user's first free point, the confirmed direction and the chain's time.
+#[test]
+fn vote_bestow_call() {
+	let chain = FakeChain::new(130, 140);
+	let (_dir, _, runtime) = active_host_on(Arc::new(host_with_user_in_ring()), &chain);
+
+	assert_eq!(vote(&runtime), Ok(()));
+	wait_until(|| !chain.state().submitted.is_empty(), "the vote was not submitted");
+
+	let metadata = Metadata::decode(PEOPLE_METADATA).unwrap();
+	let bestow = metadata.call_indices("Honour", "bestow").unwrap();
+	// blake2_256("honour/subject/dotns:chess.dot"), point 0, `Honourable`.
+	let subject =
+		hex::decode("4e30d167e62d6b44fb601c5cb285de76b2226a3baa138f19633dc65fb01c24f9").unwrap();
+	let valid_from = (CHAIN_NOW_MILLIS / 1000).to_le_bytes();
+	let call = [bestow.as_slice(), &subject, &[0, 0], &valid_from].concat();
+	let submitted = chain.state().submitted[0].bytes().to_vec();
+	assert_eq!(hex::encode(&submitted[submitted.len() - call.len()..]), hex::encode(call));
+}
+
 /// The chain may not show a pending vote yet, so a second vote on its subject
 /// gets `InProgress` and the user sees no sheet for it.
 #[test]
@@ -632,33 +662,23 @@ fn registration_timeout_unreachable() {
 }
 
 /// The user's confirmation decides the vote, so the host still submits it
-/// when the product drops the call as the user confirms, and the product's
-/// next status read reports it.
+/// when the product drops the call after the user confirms, and the
+/// product's next status read reports it.
 #[test]
 fn vote_after_call_drop() {
-	let cx = CallContext::default();
-	let cancel = cx.cancel().clone();
-	let (confirmed, confirmation) = oneshot::channel();
-	let confirmed = Mutex::new(Some(confirmed));
+	let (release, gate) = oneshot::channel();
 	let platform = Arc::new(StubPlatform {
-		on_honour_review: Some(Arc::new(move || {
-			if let Some(confirmed) = confirmed.lock().unwrap().take() {
-				let _ = confirmed.send(());
-			}
-			wait_until(|| cancel.is_cancelled(), "dropping the call did not cancel it");
-		})),
+		honour_registration_gate: Mutex::new(Some(gate)),
 		..host_with_user_in_ring()
 	});
 	let (_dir, runtime) = active_runtime(platform.clone());
 
+	let cx = CallContext::default();
 	run_with_timeout(async {
-		futures::select_biased! {
-			_ = confirmation.fuse() => {},
-			_ = Honour::vote(&runtime, &cx, vote_request()).fuse() => {
-				panic!("the vote finished before the user confirmed it")
-			},
-		}
+		let mut vote = pin!(Honour::vote(&runtime, &cx, vote_request()));
+		wait_during(&mut vote, || registration_read_waits(&platform)).await;
 	});
+	release.send(()).expect("the registration stopped waiting for the gate");
 	wait_until(
 		|| first_status(&runtime) == pending_up_vote(),
 		"the confirmed vote was not registered",

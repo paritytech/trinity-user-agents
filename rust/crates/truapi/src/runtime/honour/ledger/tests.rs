@@ -59,16 +59,17 @@ impl Harness {
 		wait_until(|| self.status(product, subject) == status, "the vote has the expected status");
 	}
 
-	/// Includes the last submitted extrinsic at block 125 and reports it on
-	/// `events` as `event` builds from that block.
+	/// Includes the last submitted extrinsic at block 125 with `outcome` and
+	/// reports it on `events` as `event` builds from that block.
 	fn include(
 		&self,
 		events: &futures::channel::mpsc::UnboundedSender<WatchEvent>,
+		outcome: DispatchOutcome,
 		event: fn(subxt::utils::H256) -> WatchEvent,
 	) {
 		wait_until(|| !self.chain.state().submitted.is_empty(), "the vote is submitted");
 		let submitted = self.chain.state().submitted.last().unwrap().hash();
-		self.chain.include(125, submitted, DispatchOutcome::Succeeded);
+		self.chain.include(125, submitted, outcome);
 		events.unbounded_send(event(block_hash(125))).unwrap();
 	}
 }
@@ -84,13 +85,13 @@ fn vote_status_through_finality() {
 
 	harness.register("game.dot", 0, 1, 1).unwrap();
 	harness.wait_for("game.dot", 1, Status::Pending { action: VOTE });
-	harness.include(&events, WatchEvent::InBestBlock);
+	harness.include(&events, DispatchOutcome::Succeeded, WatchEvent::InBestBlock);
 	harness.wait_for("game.dot", 1, in_block_125());
 	events.unbounded_send(WatchEvent::NoLongerInBestBlock).unwrap();
 	harness.wait_for("game.dot", 1, Status::Pending { action: VOTE });
-	harness.include(&events, WatchEvent::InBestBlock);
+	harness.include(&events, DispatchOutcome::Succeeded, WatchEvent::InBestBlock);
 	harness.wait_for("game.dot", 1, in_block_125());
-	harness.include(&events, WatchEvent::InFinalizedBlock);
+	harness.include(&events, DispatchOutcome::Succeeded, WatchEvent::InFinalizedBlock);
 
 	harness.wait_for("game.dot", 1, Status::Done { action: VOTE });
 }
@@ -167,4 +168,20 @@ fn rejected_vote_failure_and_point_release() {
 	harness.wait_for("game.dot", 1, failed);
 	assert_eq!(block_on(harness.ledger.read_in_progress()).unwrap(), []);
 	assert!(harness.register("game.dot", 0, 1, 2).is_ok());
+}
+
+/// A vote that fails in its block, as when its point froze on chain after
+/// the sheet, frees its point and subject.
+#[test]
+fn dispatch_failed_vote_status() {
+	let harness = Harness::new();
+	let events = harness.chain.script_watch();
+	harness.register("game.dot", 0, 1, 1).unwrap();
+
+	let outcome = DispatchOutcome::Failed("Honour.PointFrozen".to_owned());
+	harness.include(&events, outcome, WatchEvent::InFinalizedBlock);
+
+	let failed = Status::Failed { action: VOTE, reason: HonourFailure::DispatchFailed };
+	harness.wait_for("game.dot", 1, failed);
+	assert_eq!(block_on(harness.ledger.read_in_progress()).unwrap(), []);
 }
