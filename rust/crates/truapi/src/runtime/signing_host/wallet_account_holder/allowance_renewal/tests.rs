@@ -7,7 +7,7 @@ use std::{
 
 use truapi::ProductId;
 
-fn wallet_for(storage: Arc<dyn CoreStorage>, entropy: u8) -> WalletAccountHolder {
+fn wallet_for(storage: Arc<dyn CoreStorage>, entropy: u8) -> Arc<WalletAccountHolder> {
 	let platform = StubPlatform { core_storage_override: Some(storage), ..Default::default() };
 	super::super::tests::unlocked_wallet(platform, "paseo", entropy)
 }

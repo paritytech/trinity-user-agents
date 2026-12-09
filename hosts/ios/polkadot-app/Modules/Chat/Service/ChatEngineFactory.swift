@@ -45,7 +45,8 @@ final class ChatEngineFactory: ChatEngineFactoryProtocol {
             outboxService: flowState.outboxService,
             removalCleanupService: ChatRemovalCleanupService(
                 allowanceCleanupService: flowState.allowanceCleanupService,
-                signingConsentStore: ChatSigningConsentStore(storageFacade: storageFacade)
+                signingConsentStore: ChatSigningConsentStore(storageFacade: storageFacade),
+                notificationsCleaner: flowState.notificationsCleaner
             ),
             callCoordinator: flowState.callCoordinator
         )

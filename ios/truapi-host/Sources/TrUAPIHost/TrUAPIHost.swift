@@ -283,7 +283,41 @@ public protocol ChatHostBridge: AnyObject, Sendable {
     /// earlier client, the id that the product gave. The core has bounded and
     /// normalized these arguments and screened the icon scheme; escaping them
     /// for the surface that renders them is still the host's job.
+    ///
+    /// A room id is unique only among the rooms of one product, so the host
+    /// keeps each room under the product and the id. A product built against
+    /// the earlier client chooses its room ids freely. The host never changes a
+    /// room that the product does not host: a room of another product with the
+    /// same id, or a room that the product takes part in as a bot.
+    ///
+    /// The icon is the text form of the room icon: empty for no icon, a
+    /// `data:` URL with a Base64 PNG, JPEG or WebP payload, or the CID of a
+    /// Bulletin preimage. ``chatRoomIconText(icon:)`` makes it from the
+    /// ``ImageSource`` of ``createRoom(roomId:name:icon:config:)``; an archive
+    /// icon has no text form, so it is empty here.
+    ///
+    /// The default ``createRoom(roomId:name:icon:config:)`` calls it for a
+    /// room with ``ChatRoomConfig/hostDefault``, so a host that keeps only the
+    /// default configuration implements this one. A host that implements
+    /// ``createRoom(roomId:name:icon:config:)`` needs nothing here. The default
+    /// refuses the room.
     func createRoom(roomId: String, name: String, icon: String) async throws
+        -> ChatRoomRegistrationStatus
+
+    /// Create or resolve a room as ``createRoom(roomId:name:icon:)`` does, and
+    /// keep `config` for it in the same step, across restarts, for a new room
+    /// and for a room that exists. A change of `productSource` discards the
+    /// stored messages or the cached pages of the room, and its preview.
+    ///
+    /// `icon` is an image that the core accepted, or `nil` for no icon. The
+    /// icon of a product built against the earlier client is an inline PNG,
+    /// JPEG or WebP image or `nil`.
+    ///
+    /// Throw ``HostChatCreateRoomError/Unknown(reason:)`` for a configuration
+    /// the host cannot keep, before it creates or changes anything. The
+    /// default keeps only ``ChatRoomConfig/hostDefault``. A host that keeps
+    /// other configurations also overrides ``room(roomId:)`` to answer them.
+    func createRoom(roomId: String, name: String, icon: ImageSource?, config: ChatRoomConfig) async throws
         -> ChatRoomRegistrationStatus
 
     /// Register or resolve a native product Chat bot. The core has bounded and
@@ -309,11 +343,119 @@ public protocol ChatHostBridge: AnyObject, Sendable {
     func postMessage(roomId: String, content: ChatMessageContent, alt: String?) async throws -> String
 
     /// Set what a product's native Chat room shows below its messages, and
-    /// keep it until the product sets another.
+    /// keep it until the product sets another. A room without a footer shows
+    /// the text input.
     func setRoomFooter(roomId: String, footer: ChatRoomFooter) async throws
 
-    /// Return the current product-scoped native Chat rooms.
+    /// Return the current product-scoped native Chat rooms. The default
+    /// ``room(roomId:)`` reads the room of each change to a room from this
+    /// list, so a host that cannot read its rooms throws: an empty list makes
+    /// the core answer `UnknownRoom` for a room that exists.
     func listRooms() async throws -> [ChatRoom]
+
+    /// Return how the product takes part in one room: ``ChatRoomState/unknown``
+    /// for a room that the product never created, ``ChatRoomState/bot`` for a
+    /// room that it takes part in as a bot, or ``ChatRoomState/hosted(config:)``
+    /// with the configuration of the last `createRoom` of a room that it hosts.
+    /// The core reads it once before each change to a room. The host looks the
+    /// room up among the rooms of the product only, and throws when it cannot
+    /// read its rooms. The default finds the room in ``listRooms()`` and pairs
+    /// a room that the product hosts with ``ChatRoomConfig/hostDefault``. A
+    /// host that serves a Chat Extension v2 request implements `room` with a
+    /// read of one room, because the default reads the whole room list for
+    /// each change to a room.
+    func room(roomId: String) async throws -> ChatRoomState
+
+    /// Replace the name, description, icon and empty-room text of a room, and
+    /// answer ``ChatRoomChangeOutcome/applied``. The icon change keeps,
+    /// removes or replaces the icon. The default answers
+    /// ``ChatRoomChangeOutcome/unsupported``.
+    func setRoomMetadata(roomId: String, metadata: ChatRoomMetadata) async throws -> ChatRoomChangeOutcome
+
+    /// Replace how a room shows in the chat list, and answer
+    /// ``ChatRoomChangeOutcome/applied``. The default answers
+    /// ``ChatRoomChangeOutcome/unsupported``.
+    func setRoomPreview(roomId: String, preview: ChatRoomPreview) async throws -> ChatRoomChangeOutcome
+
+    /// Delete a room with its messages, cache and declarations, close its
+    /// screen, and answer ``ChatRoomChangeOutcome/applied``. A room that does
+    /// not exist is not an error. The core has not checked that the product
+    /// created the room, so the host deletes only a room that the product
+    /// hosts, and does nothing for any other id. The default answers
+    /// ``ChatRoomChangeOutcome/unsupported``.
+    func deleteRoom(roomId: String) async throws -> ChatRoomChangeOutcome
+
+    /// Apply one change to the messages of a room, and answer
+    /// ``ChatRoomChangeOutcome/applied``. With `persist` the host stores the
+    /// change. Without it the host applies the change only to an open room
+    /// screen and to the chat list preview. An error that it throws reaches the
+    /// product as `HostFailure`. The default answers
+    /// ``ChatRoomChangeOutcome/unsupported``.
+    func updateFeed(roomId: String, update: ChatFeedUpdate, persist: Bool) async throws -> ChatRoomChangeOutcome
+}
+
+/// Defaults for a host that does not serve the Chat Extension v2 requests yet.
+/// The product receives `Unsupported` for each request, with one exception:
+/// the host creates a room with the configuration that keeps the behaviour
+/// that it serves, and refuses any other before it creates anything. The
+/// three-argument `createRoom` refuses the room, so a host implements it or
+/// the four-argument one.
+public extension ChatHostBridge {
+    func createRoom(roomId _: String, name _: String, icon _: String) async throws -> ChatRoomRegistrationStatus {
+        throw HostRejection.Rejected(reason: "this host does not create chat rooms")
+    }
+
+    func createRoom(
+        roomId: String,
+        name: String,
+        icon: ImageSource?,
+        config: ChatRoomConfig
+    ) async throws -> ChatRoomRegistrationStatus {
+        guard config == .hostDefault else {
+            throw HostChatCreateRoomError.Unknown(reason: "this host keeps only the default room configuration")
+        }
+        return try await createRoom(roomId: roomId, name: name, icon: chatRoomIconText(icon: icon))
+    }
+
+    func room(roomId: String) async throws -> ChatRoomState {
+        guard let room = try await listRooms().first(where: { $0.roomId == roomId }) else {
+            return .unknown
+        }
+        switch room.participatingAs {
+        case .roomHost:
+            return .hosted(config: .hostDefault)
+        case .bot:
+            return .bot
+        }
+    }
+
+    func setRoomMetadata(roomId _: String, metadata _: ChatRoomMetadata) async throws -> ChatRoomChangeOutcome {
+        .unsupported
+    }
+
+    func setRoomPreview(roomId _: String, preview _: ChatRoomPreview) async throws -> ChatRoomChangeOutcome {
+        .unsupported
+    }
+
+    func deleteRoom(roomId _: String) async throws -> ChatRoomChangeOutcome {
+        .unsupported
+    }
+
+    func updateFeed(
+        roomId _: String,
+        update _: ChatFeedUpdate,
+        persist _: Bool
+    ) async throws -> ChatRoomChangeOutcome {
+        .unsupported
+    }
+}
+
+public extension ChatRoomConfig {
+    /// The configuration of a room that declares nothing: the host stores the
+    /// messages and serves every part of the room itself.
+    static var hostDefault: ChatRoomConfig {
+        ChatRoomConfig(productSource: false, reactionDetails: false)
+    }
 }
 
 /// Native game-reminder surface. Implement and pass to
@@ -586,10 +728,11 @@ private final class ChatCallbackAdapter: NativeChatCallbacks, @unchecked Sendabl
     func createRoom(
         roomId: String,
         name: String,
-        icon: String
+        icon: ImageSource?,
+        config: ChatRoomConfig
     ) async throws -> ChatRoomRegistrationStatus {
-        try await withHostRejection {
-            try await bridge.createRoom(roomId: roomId, name: name, icon: icon)
+        try await withRoomRejection {
+            try await bridge.createRoom(roomId: roomId, name: name, icon: icon, config: config)
         }
     }
 
@@ -617,6 +760,47 @@ private final class ChatCallbackAdapter: NativeChatCallbacks, @unchecked Sendabl
 
     func listRooms() async throws -> [ChatRoom] {
         try await withHostRejection { try await bridge.listRooms() }
+    }
+
+    func room(roomId: String) async throws -> ChatRoomState {
+        try await withHostRejection { try await bridge.room(roomId: roomId) }
+    }
+
+    func setRoomMetadata(roomId: String, metadata: ChatRoomMetadata) async throws -> ChatRoomChangeOutcome {
+        try await withHostRejection {
+            try await bridge.setRoomMetadata(roomId: roomId, metadata: metadata)
+        }
+    }
+
+    func setRoomPreview(roomId: String, preview: ChatRoomPreview) async throws -> ChatRoomChangeOutcome {
+        try await withHostRejection {
+            try await bridge.setRoomPreview(roomId: roomId, preview: preview)
+        }
+    }
+
+    func deleteRoom(roomId: String) async throws -> ChatRoomChangeOutcome {
+        try await withHostRejection { try await bridge.deleteRoom(roomId: roomId) }
+    }
+
+    func updateFeed(roomId: String, update: ChatFeedUpdate, persist: Bool) async throws -> ChatRoomChangeOutcome {
+        try await withHostRejection {
+            try await bridge.updateFeed(roomId: roomId, update: update, persist: persist)
+        }
+    }
+
+    /// Pass a ``HostChatCreateRoomError`` to the product as it is, and any
+    /// other error as ``HostChatCreateRoomError/Unknown(reason:)``. A
+    /// ``HostRejection`` keeps the reason that the host wrote.
+    private func withRoomRejection<T>(_ operation: () async throws -> T) async throws -> T {
+        do {
+            return try await operation()
+        } catch let refusal as HostChatCreateRoomError {
+            throw refusal
+        } catch HostRejection.Rejected(let reason) {
+            throw HostChatCreateRoomError.Unknown(reason: reason)
+        } catch {
+            throw HostChatCreateRoomError.Unknown(reason: hostRejectionReason(error))
+        }
     }
 }
 
@@ -1528,6 +1712,14 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
         observedStream(PocketCardsStreamObserver.init(continuation:)) { observer in
             inner.observePocketCards(observer: observer)
         }
+    }
+
+    /// Keeps `text` on the device as a material and returns its 32-byte ID, for
+    /// resolutions started afterwards to draw without Bulletin. Keep it before
+    /// anything resolves the material: a resolution already waiting on Bulletin
+    /// for it does not get the kept text. Throws `NativeKeepMaterialError`.
+    public func keepMaterial(text: Data) async throws -> Bytes32 {
+        try await inner.keepMaterial(text: text)
     }
 
     /// The materials of `tree`, a saved face or a preview, in `context`: for each

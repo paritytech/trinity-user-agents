@@ -116,13 +116,62 @@ fn a_message_body_carries_the_text_a_person_typed() {
 		Ok(ChatMessageContent::Text { text: unnormalized.to_string() })
 	);
 
-	// The bidi and zero-width screen still applies.
+	// The bidi screen still applies.
 	assert_eq!(
 		validate_chat_message_content(ChatMessageContent::Text {
 			text: "pay \u{202e}yletamitigel".to_string(),
 		}),
 		Err(ChatFieldError::UnsafeCharacter { field: "text" })
 	);
+}
+
+/// Thai and Khmer text marks word breaks with U+200B, and a subdivision flag
+/// is a run of tag characters. Both are text a person writes, so a message
+/// carries them byte for byte, in each version's message text.
+#[test]
+fn a_message_body_keeps_word_breaks_and_subdivision_flags() {
+	let scotland = "\u{1f3f4}\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}";
+	for text in ["สวัสดี\u{200b}ครับ".to_string(), format!("Go team {scotland}!")]
+	{
+		assert_eq!(
+			validate_chat_message_content(ChatMessageContent::Text { text: text.clone() }),
+			Ok(ChatMessageContent::Text { text: text.clone() }),
+			"{text:?}"
+		);
+		let body = ChatMessageBody::Text { text: text.clone() };
+		assert_eq!(validate_chat_message_body(body.clone(), &[]), Ok(body), "{text:?}");
+		let caption = ChatMessageBody::RichText { text: Some(text.clone()), media: Vec::new() };
+		assert_eq!(validate_chat_message_body(caption.clone(), &[]), Ok(caption), "{text:?}");
+	}
+}
+
+/// The body allows only those characters. The bidi controls, the other
+/// invisible format characters and control characters stay refused, and a
+/// name or an id still refuses the word break and the tag characters.
+#[test]
+fn a_message_body_keeps_refusing_the_other_unsafe_characters() {
+	let refused =
+		['\u{061c}', '\u{202a}', '\u{2066}', '\u{2028}', '\u{feff}', '\u{7}', '\u{e0001}'];
+	for refused in refused {
+		let text = format!("see{refused}you");
+		assert_eq!(
+			validate_chat_message_body(ChatMessageBody::Text { text: text.clone() }, &[]),
+			Err(ChatFieldError::UnsafeCharacter { field: "text" }),
+			"{text:?}"
+		);
+	}
+	for kept_out_of_labels in ["see\u{200b}you", "team\u{e0067}"] {
+		assert_eq!(
+			validate_chat_name("name", kept_out_of_labels),
+			Err(ChatFieldError::UnsafeCharacter { field: "name" }),
+			"{kept_out_of_labels:?}"
+		);
+		assert_eq!(
+			normalize_chat_identifier("messageId", kept_out_of_labels),
+			Err(ChatFieldError::UnsafeCharacter { field: "messageId" }),
+			"{kept_out_of_labels:?}"
+		);
+	}
 }
 
 #[test]
@@ -146,6 +195,130 @@ fn a_reaction_keeps_the_emoji_a_person_picked() {
 			})),
 			"{emoji:?} must survive"
 		);
+	}
+}
+
+fn placed(emoji: &str) -> ChatFeedUpdate {
+	ChatFeedUpdate::ReactionPlaced {
+		message_id: "m1".to_string(),
+		participant_id: "contact".to_string(),
+		emoji: emoji.to_string(),
+	}
+}
+
+/// A v2 reaction is one emoji of the Unicode emoji data, in any of its
+/// sequence forms, and reaches the host in its fully qualified spelling, so a
+/// host that matches reactions by their text finds both spellings of one emoji.
+#[test]
+fn a_v2_reaction_is_one_emoji_in_its_fully_qualified_spelling() {
+	let heart = "\u{2764}\u{fe0f}";
+	let scotland = "\u{1f3f4}\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}";
+	let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
+	for (sent, received) in [
+		("\u{2764}", heart),
+		(heart, heart),
+		("\u{1f44d}", "\u{1f44d}"),
+		("\u{1f44d}\u{1f3fd}", "\u{1f44d}\u{1f3fd}"),
+		(family, family),
+		(scotland, scotland),
+		("\u{1f1ee}\u{1f1f3}", "\u{1f1ee}\u{1f1f3}"),
+		("1\u{20e3}", "1\u{fe0f}\u{20e3}"),
+		(" \u{1f44d} ", "\u{1f44d}"),
+	] {
+		assert_eq!(validate_chat_feed_update(placed(sent), &[]), Ok(placed(received)), "{sent:?}");
+	}
+}
+
+/// Text, a run of emoji, a part of a sequence or a text-style spelling names
+/// no one emoji, so it is not a reaction.
+#[test]
+fn a_v2_reaction_that_is_not_one_emoji_is_refused() {
+	for sent in [
+		"lol",
+		"1",
+		"#",
+		"",
+		"\u{1f44d}\u{1f44d}",
+		"\u{2764}\u{fe0e}",
+		"\u{1f3fd}",
+		"\u{1f1ee}",
+		"\u{1f44d}\u{202e}",
+	] {
+		assert_eq!(
+			validate_chat_feed_update(placed(sent), &[]),
+			Err(ChatFieldError::NotAnEmoji { field: "emoji" }),
+			"{sent:?}"
+		);
+	}
+	assert_eq!(
+		validate_chat_feed_update(placed(&"x".repeat(CHAT_FIELD_MAX_BYTES + 1)), &[]),
+		Err(ChatFieldError::TooLong { field: "emoji", limit: CHAT_FIELD_MAX_BYTES })
+	);
+}
+
+/// Each summary of a message names a different emoji. Two spellings of one
+/// emoji are the same emoji, and a skin tone makes another one.
+#[test]
+fn a_message_counts_each_emoji_once_in_any_spelling() {
+	let summary = |emoji: &str| ChatReactionSummary {
+		emoji: emoji.to_string(),
+		count: 1,
+		reacted_by_user: false,
+		unseen: false,
+	};
+	let with = |emojis: [&str; 2]| ChatMessage {
+		reactions: emojis.map(summary).to_vec(),
+		..text_message("m1")
+	};
+
+	assert_eq!(
+		validate_chat_message(with(["\u{2764}", "\u{2764}\u{fe0f}"]), &[]),
+		Err(ChatFieldError::Duplicate { field: "emoji" })
+	);
+	assert_eq!(
+		validate_chat_message(with(["\u{1f44d}", "\u{1f44d}\u{1f3fd}"]), &[]),
+		Ok(with(["\u{1f44d}", "\u{1f44d}\u{1f3fd}"]))
+	);
+}
+
+/// The reaction a preview shows follows the same rule.
+#[test]
+fn a_preview_reaction_is_one_emoji_in_its_fully_qualified_spelling() {
+	let preview = |emoji: &str| ChatRoomPreview {
+		timestamp: None,
+		badge: None,
+		last_message: None,
+		last_reaction: Some(ChatPreviewReaction {
+			emoji: emoji.to_string(),
+			by_user: false,
+			message: None,
+			removed: false,
+		}),
+		unseen_reactions: 1,
+		pinned: false,
+		activity: None,
+	};
+
+	assert_eq!(
+		validate_chat_room_preview(preview("\u{2764}"), &[]),
+		Ok(preview("\u{2764}\u{fe0f}"))
+	);
+	assert_eq!(
+		validate_chat_room_preview(preview("lol"), &[]),
+		Err(ChatFieldError::NotAnEmoji { field: "emoji" })
+	);
+}
+
+/// A reaction that `post_message` carries keeps the rules it shipped with:
+/// any short text without control or bidi characters, as the product wrote it.
+#[test]
+fn a_posted_reaction_keeps_the_rules_it_shipped_with() {
+	for emoji in ["lol", "\u{2764}"] {
+		let reaction = ChatMessageContent::Reaction(ChatReaction {
+			message_id: "message-1".to_string(),
+			emoji: emoji.to_string(),
+		});
+		assert_eq!(validate_chat_message_content(reaction.clone()), Ok(reaction), "{emoji:?}");
 	}
 }
 
@@ -585,6 +758,7 @@ fn core_storage_key_description_is_strict_and_product_scoped() {
 		(CoreStorageKey::StackRecord { stack_id: "stack".to_string() }, "StackRecord", None),
 		(CoreStorageKey::SessionTimes, "SessionTimes", None),
 		(CoreStorageKey::PendingSessionRotation, "PendingSessionRotation", None),
+		(CoreStorageKey::UndeliveredGrants, "UndeliveredGrants", None),
 		(CoreStorageKey::PairedPeers { root_public_key: [7; 32] }, "PairedPeers", None),
 		(
 			CoreStorageKey::AppManifest { product_label: "ramp".to_string() },
@@ -922,9 +1096,761 @@ fn review_discriminants_do_not_move() {
 	assert_eq!(discriminants, [9, 11]);
 }
 
+fn text_message(message_id: &str) -> ChatMessage {
+	ChatMessage {
+		message_id: message_id.to_string(),
+		origin: ChatMessageOrigin { participant_id: "product".to_string() },
+		timestamp: 1,
+		body: ChatMessageBody::Text { text: "hi".to_string() },
+		status: truapi::latest::ChatMessageStatus::Sent,
+		reply: None,
+		edited_at: None,
+		reactions: Vec::new(),
+		request: false,
+	}
+}
+
+fn image_item(resource: ChatResource) -> ChatMediaItem {
+	ChatMediaItem::Image {
+		resource,
+		meta: ChatMediaMeta {
+			mime_type: "image/png".to_string(),
+			size_bytes: None,
+			width: None,
+			height: None,
+			placeholder: None,
+			alt: None,
+			duration_ms: None,
+		},
+	}
+}
+
+fn hop(node: &str, size: u64) -> ChatResource {
+	ChatResource::Hop { identifier: [1; 32], ticket: [2; 32], node: node.to_string(), size }
+}
+
+/// The HOP node the test stack lists.
+const LISTED_HOP_NODE: &str = "wss://hop.example";
+
+/// The HOP nodes of a test stack that lists [`LISTED_HOP_NODE`].
+fn listed_hop_nodes() -> Vec<String> {
+	vec![LISTED_HOP_NODE.to_string()]
+}
+
+// A host connects to the node of a HOP file, so the node must be one the stack
+// lists, and reaches the host as the stack writes it.
+#[test]
+fn the_node_of_a_hop_file_is_one_the_stack_lists() {
+	let listed = listed_hop_nodes();
+	let unlisted = Err(ChatFieldError::UnlistedHopNode { field: "media" });
+
+	assert_eq!(
+		validate_chat_media_resource("media", hop(LISTED_HOP_NODE, 1_000), &listed),
+		Ok(hop(LISTED_HOP_NODE, 1_000))
+	);
+	for node in ["wss://other.example", " wss://hop.example ", "wss://hop.example/", ""] {
+		assert_eq!(
+			validate_chat_media_resource("media", hop(node, 1_000), &listed),
+			unlisted,
+			"{node:?} is not written as the stack lists it"
+		);
+	}
+	assert_eq!(
+		validate_chat_media_resource("media", hop(LISTED_HOP_NODE, 1_000), &[]),
+		unlisted,
+		"a stack that lists no HOP node leaves no node a host may connect to"
+	);
+}
+
+// The core checks every media item, wherever a message carries one.
+#[test]
+fn a_feed_update_or_preview_names_only_listed_hop_nodes() {
+	let listed = listed_hop_nodes();
+	let unlisted = ChatFieldError::UnlistedHopNode { field: "media" };
+	let with_media = |node: &str| ChatMessageBody::RichText {
+		text: None,
+		media: vec![image_item(hop(node, 1))],
+	};
+	let new_message = |node: &str| {
+		ChatFeedUpdate::New(ChatMessage { body: with_media(node), ..text_message("m1") })
+	};
+	let edit = |node: &str| ChatFeedUpdate::Edited {
+		message_id: "m1".to_string(),
+		body: with_media(node),
+		edited_at: 2,
+	};
+	let preview = |node: &str| ChatRoomPreview {
+		timestamp: None,
+		badge: None,
+		last_message: Some(ChatPreviewMessage {
+			message_id: "m1".to_string(),
+			origin: ChatMessageOrigin { participant_id: "product".to_string() },
+			timestamp: 1,
+			body: with_media(node),
+			status: truapi::latest::ChatMessageStatus::Sent,
+			reply_to: None,
+			edited_at: None,
+			request: false,
+		}),
+		last_reaction: None,
+		unseen_reactions: 0,
+		pinned: false,
+		activity: None,
+	};
+
+	assert_eq!(
+		validate_chat_feed_update(new_message(LISTED_HOP_NODE), &listed),
+		Ok(new_message(LISTED_HOP_NODE))
+	);
+	assert_eq!(
+		validate_chat_feed_update(edit(LISTED_HOP_NODE), &listed),
+		Ok(edit(LISTED_HOP_NODE))
+	);
+	assert_eq!(
+		validate_chat_room_preview(preview(LISTED_HOP_NODE), &listed),
+		Ok(preview(LISTED_HOP_NODE))
+	);
+	let other = "wss://other.example";
+	assert_eq!(validate_chat_feed_update(new_message(other), &listed), Err(unlisted.clone()));
+	assert_eq!(validate_chat_feed_update(edit(other), &listed), Err(unlisted.clone()));
+	assert_eq!(validate_chat_room_preview(preview(other), &listed), Err(unlisted.clone()));
+	assert_eq!(validate_chat_feed_update(new_message(LISTED_HOP_NODE), &[]), Err(unlisted));
+}
+
+// The host shows the length of a video, so the validation must keep it.
+#[test]
+fn a_video_keeps_its_length() {
+	let video = ChatMediaItem::Video {
+		resource: hop(LISTED_HOP_NODE, 1_000),
+		meta: ChatMediaMeta {
+			mime_type: "video/mp4".to_string(),
+			size_bytes: None,
+			width: None,
+			height: None,
+			placeholder: None,
+			alt: None,
+			duration_ms: Some(12_000),
+		},
+	};
+	assert_eq!(validate_chat_media_item(video.clone(), &listed_hop_nodes()), Ok(video));
+}
+
+#[test]
+fn a_message_carries_at_most_the_media_budget() {
+	let many = |count| ChatMessageBody::RichText {
+		text: None,
+		media: (0..count).map(|_| image_item(hop(LISTED_HOP_NODE, 1))).collect(),
+	};
+	validate_chat_message_body(many(CHAT_MEDIA_MAX), &listed_hop_nodes())
+		.expect("a message carries as many media items as the budget allows");
+	assert_eq!(
+		validate_chat_message_body(many(CHAT_MEDIA_MAX + 1), &listed_hop_nodes()),
+		Err(ChatFieldError::TooMany { field: "media", limit: CHAT_MEDIA_MAX })
+	);
+}
+
+// A custom body gets the checks of a custom message that a product posts,
+// and the host shows its `alt` where it shows the `alt` of a post.
+#[test]
+fn a_custom_body_is_screened_like_a_posted_custom_message() {
+	let custom =
+		|message_type: &str, payload: Vec<u8>, alt: Option<&str>| ChatMessageBody::Custom {
+			message: ChatCustomBody { message_type: message_type.to_string(), payload },
+			alt: alt.map(str::to_string),
+		};
+	assert_eq!(
+		validate_chat_message_body(custom("poll", vec![1], Some(" A poll ")), &[]),
+		Ok(custom("poll", vec![1], Some("A poll")))
+	);
+	assert_eq!(
+		validate_chat_message_body(custom(" poll ", vec![1], None), &[]),
+		Err(ChatFieldError::NotCanonical { field: "messageType" }),
+		"the product's renderer reads the type back, so it is not rewritten"
+	);
+	assert_eq!(
+		validate_chat_message_body(custom("poll", vec![1], Some("")), &[]),
+		Ok(custom("poll", vec![1], None))
+	);
+	assert_eq!(
+		validate_chat_message_body(custom("poll", vec![1], Some("a\u{202e}b")), &[]),
+		Err(ChatFieldError::UnsafeCharacter { field: "alt" })
+	);
+	assert_eq!(
+		validate_chat_message_body(custom("  ", Vec::new(), None), &[]),
+		Err(ChatFieldError::Empty { field: "messageType" })
+	);
+	assert_eq!(
+		validate_chat_message_body(
+			custom("poll", vec![0; CHAT_CUSTOM_PAYLOAD_MAX_BYTES + 1], None),
+			&[]
+		),
+		Err(ChatFieldError::TooLong { field: "payload", limit: CHAT_CUSTOM_PAYLOAD_MAX_BYTES })
+	);
+}
+
+// `text` is the field a product shrinks by sending less, so its size
+// rejection keeps that name for `MessageTooLarge`.
+#[test]
+fn a_message_body_is_bounded_in_text() {
+	let text = |len| ChatMessageBody::Text { text: "x".repeat(len) };
+	validate_chat_message_body(text(CHAT_BODY_MAX_BYTES), &[])
+		.expect("a text as long as the budget allows is a message");
+	assert_eq!(
+		validate_chat_message_body(text(CHAT_BODY_MAX_BYTES + 1), &[]),
+		Err(ChatFieldError::TooLong { field: "text", limit: CHAT_BODY_MAX_BYTES })
+	);
+	let caption = ChatMessageBody::RichText {
+		text: Some("x".repeat(CHAT_BODY_MAX_BYTES + 1)),
+		media: Vec::new(),
+	};
+	assert_eq!(
+		validate_chat_message_body(caption, &[]),
+		Err(ChatFieldError::TooLong { field: "text", limit: CHAT_BODY_MAX_BYTES })
+	);
+}
+
+#[test]
+fn a_message_is_screened_in_every_identifier() {
+	assert_eq!(
+		validate_chat_message(text_message(" m1 "), &[]),
+		Err(ChatFieldError::NotCanonical { field: "messageId" })
+	);
+	assert_eq!(
+		validate_chat_message(text_message("m\u{200d}1"), &[]),
+		Err(ChatFieldError::UnsafeCharacter { field: "messageId" })
+	);
+	assert_eq!(
+		validate_chat_feed_update(
+			ChatFeedUpdate::ReactionPlaced {
+				message_id: "m1".to_string(),
+				participant_id: "user\u{202e}".to_string(),
+				emoji: "👍".to_string(),
+			},
+			&[]
+		),
+		Err(ChatFieldError::UnsafeCharacter { field: "participantId" })
+	);
+}
+
+// A deletion names its message as each other update does.
+#[test]
+fn a_deletion_names_a_screened_message() {
+	let deleted = |id: &str| ChatFeedUpdate::Deleted { message_id: id.to_string() };
+	assert_eq!(validate_chat_feed_update(deleted("m1"), &[]), Ok(deleted("m1")));
+	assert_eq!(
+		validate_chat_feed_update(deleted(" m1 "), &[]),
+		Err(ChatFieldError::NotCanonical { field: "messageId" })
+	);
+	assert_eq!(
+		validate_chat_feed_update(deleted("m\u{202e}1"), &[]),
+		Err(ChatFieldError::UnsafeCharacter { field: "messageId" })
+	);
+}
+
+/// A v2 product reads its ids back, so the core passes an id on byte for byte
+/// or refuses it. It never answers with a spelling the product did not write.
+#[test]
+fn a_v2_identifier_is_refused_rather_than_rewritten() {
+	for id in ["m1", "caf\u{e9}", "\u{65e5}\u{672c}", "\u{1f3b2}"] {
+		assert_eq!(check_chat_identifier("messageId", id), Ok(id.to_string()), "{id:?}");
+	}
+	for id in [" m1", "m1 ", "\tm1", "cafe\u{301}"] {
+		assert_eq!(
+			check_chat_identifier("messageId", id),
+			Err(ChatFieldError::NotCanonical { field: "messageId" }),
+			"{id:?}"
+		);
+	}
+	assert_eq!(
+		check_chat_identifier("messageId", ""),
+		Err(ChatFieldError::Empty { field: "messageId" })
+	);
+	for id in ["m\u{202e}1", "m\u{200d}1"] {
+		assert_eq!(
+			check_chat_identifier("messageId", id),
+			Err(ChatFieldError::UnsafeCharacter { field: "messageId" }),
+			"{id:?}"
+		);
+	}
+	assert_eq!(
+		check_chat_identifier("messageId", &"m".repeat(CHAT_FIELD_MAX_BYTES + 1)),
+		Err(ChatFieldError::TooLong { field: "messageId", limit: CHAT_FIELD_MAX_BYTES })
+	);
+}
+
+/// A v1 product was built against a screen that rewrites its ids, and keeps
+/// it: a press of an action it posted reports the id the screen made.
+#[test]
+fn a_v1_identifier_is_still_rewritten() {
+	assert_eq!(normalize_chat_identifier("roomId", " cafe\u{301} "), Ok("caf\u{e9}".to_string()));
+	let actions = |action_id: &str| {
+		ChatMessageContent::Actions(ChatActions {
+			text: None,
+			actions: vec![ChatAction { action_id: action_id.to_string(), title: "OK".to_string() }],
+			layout: truapi::latest::ChatActionLayout::Column,
+		})
+	};
+	assert_eq!(validate_chat_message_content(actions(" approve")), Ok(actions("approve")));
+}
+
+/// Both spellings of an accented letter draw the same, so a v2 display name
+/// keeps the one the product wrote. It is still trimmed, bounded and screened.
+/// A v1 name keeps NFC.
+#[test]
+fn a_v2_name_keeps_the_spelling_the_product_wrote() {
+	let decomposed = "Cafe\u{301}";
+	let precomposed = "Caf\u{e9}";
+	for name in [decomposed, precomposed] {
+		assert_eq!(validate_chat_name_as_written("name", name), Ok(name.to_string()));
+		assert_eq!(validate_chat_name("name", name), Ok(precomposed.to_string()));
+	}
+	assert_eq!(validate_chat_name_as_written("name", " Lobby "), Ok("Lobby".to_string()));
+	assert_eq!(
+		validate_chat_name_as_written("name", "Lob\u{202e}by"),
+		Err(ChatFieldError::UnsafeCharacter { field: "name" })
+	);
+	assert_eq!(
+		validate_chat_name_as_written("name", &"n".repeat(CHAT_FIELD_MAX_BYTES + 1)),
+		Err(ChatFieldError::TooLong { field: "name", limit: CHAT_FIELD_MAX_BYTES })
+	);
+
+	let metadata = |name: &str| ChatRoomMetadata {
+		name: name.to_string(),
+		description: None,
+		icon: ChatIconChange::Keep,
+		placeholder: None,
+	};
+	assert_eq!(validate_chat_room_metadata(metadata(decomposed)), Ok(metadata(decomposed)));
+	let alt = ChatMessageBody::Custom {
+		message: ChatCustomBody { message_type: "poll".to_string(), payload: vec![1] },
+		alt: Some(decomposed.to_string()),
+	};
+	assert_eq!(validate_chat_message_body(alt.clone(), &[]), Ok(alt));
+}
+
+#[test]
+fn room_declarations_are_bounded_as_the_limits_say() {
+	let metadata = |description: usize| ChatRoomMetadata {
+		name: "Support".to_string(),
+		description: Some("x".repeat(description)),
+		icon: ChatIconChange::Keep,
+		placeholder: None,
+	};
+	validate_chat_room_metadata(metadata(CHAT_BODY_MAX_BYTES))
+		.expect("a description as long as a message body is a description");
+	assert_eq!(
+		validate_chat_room_metadata(metadata(CHAT_BODY_MAX_BYTES + 1)),
+		Err(ChatFieldError::TooLong { field: "description", limit: CHAT_BODY_MAX_BYTES })
+	);
+	assert_eq!(
+		validate_chat_room_metadata(ChatRoomMetadata {
+			name: "x".repeat(CHAT_FIELD_MAX_BYTES + 1),
+			..metadata(0)
+		}),
+		Err(ChatFieldError::TooLong { field: "name", limit: CHAT_FIELD_MAX_BYTES })
+	);
+	// A new icon is screened as the icon of `create_room` is. Keeping and
+	// removing it carry no image.
+	let icon = |icon: ChatIconChange| ChatRoomMetadata { icon, ..metadata(0) };
+	let inline = ImageSource::Inline(PNG.to_vec());
+	let cid = crate::BulletinCid::from([7; 32]).to_string();
+	for change in [
+		ChatIconChange::Keep,
+		ChatIconChange::Remove,
+		ChatIconChange::Set(inline.clone()),
+		ChatIconChange::Set(ImageSource::Bulletin(cid.clone())),
+	] {
+		assert_eq!(validate_chat_room_metadata(icon(change.clone())), Ok(icon(change)));
+	}
+	assert_eq!(
+		validate_chat_room_metadata(icon(ChatIconChange::Set(ImageSource::Archive(
+			"../room.png".to_string()
+		)))),
+		Err(ChatFieldError::NotAResource { field: "icon" })
+	);
+
+	// The core bounds the empty-room text as it bounds a description.
+	let placeholder = |text: String| ChatRoomMetadata { placeholder: Some(text), ..metadata(0) };
+	validate_chat_room_metadata(placeholder("x".repeat(CHAT_BODY_MAX_BYTES)))
+		.expect("an empty-room text as long as a message body is an empty-room text");
+	assert_eq!(
+		validate_chat_room_metadata(placeholder("x".repeat(CHAT_BODY_MAX_BYTES + 1))),
+		Err(ChatFieldError::TooLong { field: "placeholder", limit: CHAT_BODY_MAX_BYTES })
+	);
+
+	// An image badge has the sources of an icon. An activity line is display
+	// text that says something.
+	let bare = ChatRoomPreview {
+		timestamp: None,
+		badge: None,
+		last_message: None,
+		last_reaction: None,
+		unseen_reactions: 0,
+		pinned: true,
+		activity: None,
+	};
+	let badge = |icon: ImageSource| ChatRoomPreview {
+		badge: Some(ChatRoomBadge::Image { icon }),
+		..bare.clone()
+	};
+	for image in [ImageSource::Bulletin(cid.clone()), inline.clone()] {
+		assert_eq!(validate_chat_room_preview(badge(image.clone()), &[]), Ok(badge(image)));
+	}
+	assert_eq!(
+		validate_chat_room_preview(badge(ImageSource::Inline(Vec::new())), &[]),
+		Err(ChatFieldError::NotAResource { field: "badge" })
+	);
+	assert_eq!(
+		validate_chat_room_preview(
+			badge(ImageSource::Bulletin("https://icons.example/live.png".to_string())),
+			&[]
+		),
+		Err(ChatFieldError::NotAResource { field: "badge" })
+	);
+	let activity = |text: &str| ChatRoomPreview {
+		activity: Some(ChatRoomActivity { text: text.to_string(), ongoing: true }),
+		..bare.clone()
+	};
+	assert_eq!(
+		validate_chat_room_preview(activity("Ben is typing"), &[]),
+		Ok(activity("Ben is typing"))
+	);
+	assert_eq!(
+		validate_chat_room_preview(activity(" "), &[]),
+		Err(ChatFieldError::Empty { field: "activity" })
+	);
+	assert_eq!(
+		validate_chat_room_preview(activity("Ben\u{202e} is typing"), &[]),
+		Err(ChatFieldError::UnsafeCharacter { field: "activity" })
+	);
+
+	// The preview carries messages, screened as a page message is.
+	let preview_message = |message_id: &str, reply_to: Option<&str>| ChatPreviewMessage {
+		message_id: message_id.to_string(),
+		origin: ChatMessageOrigin { participant_id: "product".to_string() },
+		timestamp: 1,
+		body: ChatMessageBody::Text { text: "hi".to_string() },
+		status: truapi::latest::ChatMessageStatus::Sent,
+		reply_to: reply_to.map(str::to_string),
+		edited_at: None,
+		request: false,
+	};
+	let preview = |message: ChatPreviewMessage| ChatRoomPreview {
+		timestamp: None,
+		badge: None,
+		last_message: None,
+		last_reaction: Some(ChatPreviewReaction {
+			emoji: "👍".to_string(),
+			by_user: false,
+			message: Some(message),
+			removed: false,
+		}),
+		unseen_reactions: 1,
+		pinned: false,
+		activity: None,
+	};
+	validate_chat_room_preview(preview(preview_message("m1", Some("m0"))), &[])
+		.expect("a reaction preview names a message that replies to another");
+	assert_eq!(
+		validate_chat_room_preview(preview(preview_message("m\u{202e}1", None)), &[]),
+		Err(ChatFieldError::UnsafeCharacter { field: "messageId" })
+	);
+	assert_eq!(
+		validate_chat_room_preview(preview(preview_message("m1", Some("m\u{202e}0"))), &[]),
+		Err(ChatFieldError::UnsafeCharacter { field: "reply" })
+	);
+}
+
+/// The first bytes of an image of each inline format, and of a GIF, which has
+/// no image source.
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
+const JPEG: &[u8] = &[0xff, 0xd8, 0xff, 0xe0, 0, 0x10];
+const WEBP: &[u8] = b"RIFF\x0c\0\0\0WEBPVP8 ";
+const GIF: &[u8] = b"GIF89a\x01\0\x01\0";
+
+// A host draws a v2 room image from its bytes, a Bulletin preimage or a file of
+// the product's archive, never from a URL the product chose. The core passes an
+// accepted image on unchanged.
+#[test]
+fn a_v2_image_is_inline_bytes_a_bulletin_cid_or_an_archive_path() {
+	let cid = crate::BulletinCid::from([7; 32]).to_string();
+	let accepted = [
+		ImageSource::Inline(PNG.to_vec()),
+		ImageSource::Inline(JPEG.to_vec()),
+		ImageSource::Inline(WEBP.to_vec()),
+		ImageSource::Inline([PNG, &vec![0; CHAT_ICON_MAX_BYTES - PNG.len()]].concat()),
+		ImageSource::Bulletin(cid.clone()),
+		ImageSource::Archive("assets/room-icon.png".to_string()),
+		ImageSource::Archive("caf\u{e9}.webp".to_string()),
+	];
+	for image in accepted {
+		assert_eq!(validate_chat_image("icon", image.clone()), Ok(image));
+	}
+
+	let refused = [
+		(ImageSource::Inline(Vec::new()), "it carries no image"),
+		(ImageSource::Inline(GIF.to_vec()), "a GIF image has no image source"),
+		(ImageSource::Inline(b"<svg onload=x>".to_vec()), "an SVG image can carry script"),
+		(ImageSource::Bulletin(cid.to_uppercase()), "a CID has one text form"),
+		(ImageSource::Bulletin(format!(" {cid}")), "a CID has one text form"),
+		(
+			ImageSource::Bulletin(
+				"bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi".to_string(),
+			),
+			"a CID of another codec names no Bulletin preimage",
+		),
+		(ImageSource::Bulletin("https://icons.example/room.png".to_string()), "a URL is no CID"),
+		(ImageSource::Archive(String::new()), "it names no file"),
+		(ImageSource::Archive("/etc/hosts".to_string()), "a path is relative to the archive"),
+		(ImageSource::Archive("../secret.png".to_string()), "a path stays in the archive"),
+		(ImageSource::Archive("assets/./icon.png".to_string()), "a path has one spelling"),
+		(ImageSource::Archive("assets//icon.png".to_string()), "a path has one spelling"),
+		(ImageSource::Archive("assets\\icon.png".to_string()), "`/` separates a path"),
+		(ImageSource::Archive("icon\u{202e}gnp.png".to_string()), "a path is not display text"),
+		(
+			ImageSource::Archive(format!("{}.png", "a".repeat(CHAT_URL_MAX_BYTES))),
+			"a path is bounded",
+		),
+	];
+	for (image, reason) in refused {
+		assert_eq!(
+			validate_chat_image("icon", image.clone()),
+			Err(ChatFieldError::NotAResource { field: "icon" }),
+			"{image:?}: {reason}"
+		);
+	}
+	assert_eq!(
+		validate_chat_image(
+			"icon",
+			ImageSource::Inline([PNG, &vec![0; CHAT_ICON_MAX_BYTES + 1 - PNG.len()]].concat())
+		),
+		Err(ChatFieldError::TooLong { field: "icon", limit: CHAT_ICON_MAX_BYTES }),
+		"an image past the budget is refused for its size"
+	);
+	// The parser reads all of its text before it refuses it, so the budget
+	// bounds that work.
+	assert_eq!(
+		validate_chat_image(
+			"icon",
+			ImageSource::Bulletin(format!("b{}", "a".repeat(CHAT_ICON_MAX_BYTES)))
+		),
+		Err(ChatFieldError::TooLong { field: "icon", limit: CHAT_ICON_MAX_BYTES }),
+		"a CID past the budget is refused for its size before it is parsed"
+	);
+	assert_eq!(
+		validate_chat_image(
+			"icon",
+			ImageSource::Bulletin(format!("b{}", "a".repeat(CHAT_ICON_MAX_BYTES - 1)))
+		),
+		Err(ChatFieldError::NotAResource { field: "icon" }),
+		"text within the budget is a CID only when it parses as one"
+	);
+}
+
+// A product built against the first SDK sends its icon as text. The core keeps
+// the rules that text shipped with, so no room that it created before fails
+// now, and no icon that it refused is accepted now.
+#[test]
+fn a_v1_room_icon_keeps_its_rules_and_names_an_image_or_none() {
+	use base64::{Engine, engine::general_purpose::STANDARD};
+
+	let inline = |media_type: &str, bytes: &[u8]| {
+		format!("data:{media_type};base64,{}", STANDARD.encode(bytes))
+	};
+	for (media_type, bytes) in [("image/png", PNG), ("image/jpeg", JPEG), ("image/webp", WEBP)] {
+		assert_eq!(
+			legacy_chat_room_icon(&inline(media_type, bytes)),
+			Ok(Some(ImageSource::Inline(bytes.to_vec()))),
+			"a {media_type} icon arrives as its bytes"
+		);
+	}
+	for no_icon in [
+		String::new(),
+		"  ".to_string(),
+		"https://icons.example/room.png".to_string(),
+		inline("image/gif", GIF),
+		inline("image/avif", b"\0\0\0\x1cftypavif"),
+		inline("image/png", GIF),
+		"data:image/png;base64,@@@@".to_string(),
+		"data:image/png,%89PNG%0D%0A%1A%0A".to_string(),
+	] {
+		assert_eq!(legacy_chat_room_icon(&no_icon), Ok(None), "{no_icon:?} names no image");
+	}
+	for (refused, error) in [
+		("J", ChatFieldError::RejectedScheme { field: "icon" }),
+		("javascript:alert(1)", ChatFieldError::RejectedScheme { field: "icon" }),
+		("data:image/svg+xml;base64,PHN2Zz4=", ChatFieldError::RejectedScheme { field: "icon" }),
+		("http://icons.example/room.png", ChatFieldError::RejectedScheme { field: "icon" }),
+	] {
+		assert_eq!(legacy_chat_room_icon(refused), Err(error), "{refused:?} stays refused");
+	}
+}
+
+// A host whose `create_room` takes the icon as text reads the inline image it
+// drew before, byte for byte.
+#[test]
+fn the_text_form_of_a_room_icon_is_the_icon_a_v1_product_sent() {
+	let sent = format!(
+		"data:image/png;base64,{}",
+		base64::Engine::encode(&base64::engine::general_purpose::STANDARD, PNG)
+	);
+	let image = legacy_chat_room_icon(&sent).expect("a PNG icon");
+	assert_eq!(chat_room_icon_text(image.as_ref()), sent);
+
+	let cid = crate::BulletinCid::from([7; 32]).to_string();
+	assert_eq!(chat_room_icon_text(Some(&ImageSource::Bulletin(cid.clone()))), cid);
+	assert_eq!(chat_room_icon_text(Some(&ImageSource::Archive("icon.png".to_string()))), "");
+	assert_eq!(chat_room_icon_text(None), "");
+}
+
+// The core screens the quote of a reply as it screens the message that it
+// quotes.
+#[test]
+fn the_quote_of_a_reply_is_screened() {
+	let quoting = |participant_id: &str| ChatMessage {
+		reply: Some(ChatReply {
+			message_id: "m0".to_string(),
+			preview: Some(ChatReplyPreview {
+				origin: ChatMessageOrigin { participant_id: participant_id.to_string() },
+				body: ChatMessageBody::Text { text: "earlier".to_string() },
+			}),
+		}),
+		..text_message("m1")
+	};
+
+	assert_eq!(validate_chat_message(quoting("contact"), &[]), Ok(quoting("contact")));
+	assert_eq!(
+		validate_chat_message(quoting(" contact "), &[]),
+		Err(ChatFieldError::NotCanonical { field: "participantId" })
+	);
+	assert_eq!(
+		validate_chat_message(quoting("con\u{202e}tact"), &[]),
+		Err(ChatFieldError::UnsafeCharacter { field: "participantId" })
+	);
+}
+
+/// A chat host with only the callbacks that have no default.
+struct ChatHostWithoutDeclarations;
+
+#[async_trait::async_trait]
+impl ChatPlatform for ChatHostWithoutDeclarations {
+	async fn create_chat_room(
+		&self,
+		_product: &ProductContext,
+		_room_id: String,
+		_request: HostChatCreateRoomRequest,
+	) -> Result<ChatRoomRegistrationStatus, HostChatCreateRoomError> {
+		unimplemented!("not used by this test")
+	}
+
+	async fn register_chat_bot(
+		&self,
+		_product: &ProductContext,
+		_request: HostChatRegisterBotRequest,
+	) -> Result<HostChatRegisterBotResponse, HostChatRegisterBotError> {
+		unimplemented!("not used by this test")
+	}
+
+	async fn post_chat_message(
+		&self,
+		_product: &ProductContext,
+		_request: HostChatPostMessageRequest,
+	) -> Result<HostChatPostMessageResponse, HostChatPostMessageError> {
+		unimplemented!("not used by this test")
+	}
+
+	async fn set_chat_room_footer(
+		&self,
+		_product: &ProductContext,
+		_request: HostChatSetRoomFooterRequest,
+	) -> Result<(), GenericError> {
+		unimplemented!("not used by this test")
+	}
+
+	fn subscribe_chat_rooms(
+		&self,
+		_product: &ProductContext,
+	) -> BoxStream<'static, Result<HostChatListSubscribeItem, GenericError>> {
+		unimplemented!("not used by this test")
+	}
+
+	async fn chat_room(
+		&self,
+		_product: &ProductContext,
+		_room_id: String,
+	) -> Result<ChatRoomState, GenericError> {
+		unimplemented!("not used by this test")
+	}
+}
+
+// The Rust defaults have the same contract as the Swift and Kotlin bridges.
+// A host without the declaration callbacks answers `Unsupported` for every
+// change, the metadata too, so a product can tell it from a failure. The
+// configuration itself arrives in `create_chat_room` and goes back through
+// `chat_room`, which have no default.
+#[test]
+fn a_chat_host_without_declarations_answers_unsupported_for_each_change() {
+	let host = ChatHostWithoutDeclarations;
+	let product = ProductContext::new(ProductId::for_test("chat.dot"));
+	let unsupported = Ok(ChatRoomChangeOutcome::Unsupported);
+
+	assert_eq!(
+		futures::executor::block_on(host.set_chat_room_metadata(
+			&product,
+			HostChatSetRoomMetadataRequest {
+				room_id: "support".to_string(),
+				metadata: ChatRoomMetadata {
+					name: "Support".to_string(),
+					description: None,
+					icon: ChatIconChange::Keep,
+					placeholder: None,
+				},
+			},
+		)),
+		unsupported
+	);
+	assert_eq!(
+		futures::executor::block_on(host.set_chat_room_preview(
+			&product,
+			HostChatSetRoomPreviewRequest {
+				room_id: "support".to_string(),
+				preview: ChatRoomPreview {
+					timestamp: None,
+					badge: None,
+					last_message: None,
+					last_reaction: None,
+					unseen_reactions: 0,
+					pinned: false,
+					activity: None,
+				},
+			},
+		)),
+		unsupported
+	);
+	assert_eq!(
+		futures::executor::block_on(host.delete_chat_room(
+			&product,
+			HostChatDeleteRoomRequest { room_id: "support".to_string() },
+		)),
+		unsupported
+	);
+	assert_eq!(
+		futures::executor::block_on(host.update_chat_feed(
+			&product,
+			HostChatUpdateFeedRequest {
+				room_id: "support".to_string(),
+				update: ChatFeedUpdate::Deleted { message_id: "m1".to_string() },
+			},
+			true,
+		)),
+		unsupported
+	);
+}
+
 /// A paired request is refused before the prompt if its review names a product
 /// the stack does not serve. For that, each review must list the caller and
-/// every product whose account or context it asks about.
+/// every product whose account or context it asks about. The caller comes
+/// first because the prompt is titled with the first product listed.
 #[test]
 fn a_review_names_the_caller_and_every_product_it_asks_about() {
 	use crate::test_support::{
@@ -1100,4 +2026,45 @@ fn a_review_names_the_caller_and_every_product_it_asks_about() {
 			review.products().into_iter().map(|product_id| product_id.to_string()).collect();
 		assert_eq!(named, expected, "{review:?}");
 	}
+}
+
+/// Every host titles a confirmation with the product asking. A paired host
+/// relays signatures without naming the caller, so the product whose account
+/// signs stands in for it; only the identity account leaves nothing to name.
+#[test]
+fn a_review_names_its_caller_or_else_the_signing_accounts_product() {
+	use crate::test_support::{account_id, raw_payload};
+
+	let sign_raw = |calling_product_id: Option<&str>| {
+		UserConfirmationReview::SignRaw(SignRawReview::Product {
+			calling_product_id: calling_product_id.map(ProductId::for_test),
+			request: HostSignRawRequest {
+				account: account_id("owner.dot", 0),
+				payload: raw_payload(),
+			},
+			watermarked: true,
+		})
+	};
+	let identity_raw = UserConfirmationReview::SignRaw(SignRawReview::LegacyAccount {
+		account: LegacySigningAccount::Identity,
+		request: HostSignRawWithLegacyAccountRequest {
+			signer: "5LegacySigner".to_string(),
+			payload: raw_payload(),
+		},
+		watermarked: true,
+	});
+	let access = UserConfirmationReview::AccountAccess(AccountAccessReview {
+		requesting_product_id: ProductId::for_test("caller.dot"),
+		target_product_id: ProductId::for_test("owner.dot"),
+	});
+
+	let asking: Vec<Option<String>> = [sign_raw(None), sign_raw(Some("caller.dot")), identity_raw, access]
+		.iter()
+		.map(|review| review.asking_product().map(|product_id| product_id.to_string()))
+		.collect();
+
+	assert_eq!(
+		asking,
+		[Some("owner.dot".to_string()), Some("caller.dot".to_string()), None, Some("caller.dot".to_string())]
+	);
 }

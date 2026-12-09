@@ -28,7 +28,6 @@ dependencies {
     // The app supplies ML Kit per flavor, as for :common.
     compileOnly(libs.google.play.services.mlkit)
     testImplementation(libs.google.play.services.mlkit)
-    implementation(project(":bindings:sr25519-vrf"))
 
     implementation(project(":common"))
     implementation(project(":tools:ipfs:api"))
@@ -39,12 +38,8 @@ dependencies {
     implementation(project(":feature:chats:api"))
     implementation(project(":feature:account:api"))
     implementation(project(":feature:settings:api"))
-    implementation(project(":feature:transaction-storage:api"))
     implementation(project(":feature:transactions:api"))
     implementation(project(":feature:statement-store:api"))
-    implementation(project(":feature:pgas:api"))
-    implementation(project(":feature:balances:api"))
-    implementation(project(":feature:people:api"))
     implementation(project(":feature:scan:api"))
     implementation(project(":feature:usernames:api"))
     implementation(project(":feature:dotns:api"))

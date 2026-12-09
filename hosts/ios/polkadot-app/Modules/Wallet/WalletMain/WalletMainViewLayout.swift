@@ -1,4 +1,5 @@
 import SwiftUI
+import Materials
 import PolkadotUI
 import Products
 
@@ -48,6 +49,7 @@ struct WalletView: View {
             // peek a card shows is all of it that takes a press, the
             // rest is under the card above.
             PocketCollectionCardView(card: card)
+                .materialsHiddenWhenScrolledAway()
                 .pocketMotion(motion(ofPosition: index + 1))
                 .onGeometryChange(for: CGRect.self) { proxy in
                     proxy.frame(in: .global)
