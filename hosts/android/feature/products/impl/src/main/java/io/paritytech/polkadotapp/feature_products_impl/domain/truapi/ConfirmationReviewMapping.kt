@@ -112,7 +112,7 @@ private fun ContentReview.toConfirmation() = TrUAPIConfirmation.Content(
     requesterName = requester.brand?.displayName ?: requester.productId.value,
     requesterIcon = requester.brand?.icon,
     callName = title.callName(),
-    detailsJson = blocks.joinToString(separator = "\n") { it.text() },
+    details = blocks.joinToString(separator = "\n") { it.text() },
     account = SigningAccount.Product(origin.productAccount().toDomain()),
 )
 
@@ -121,7 +121,7 @@ private fun ConfirmationTitle.callName(): String = when (this) {
 }
 
 private fun ConfirmationBlock.text(): String = when (this) {
-    is ConfirmationBlock.Json -> v1
+    is ConfirmationBlock.Text -> v1
 }
 
 private fun ConfirmationOrigin.productAccount(): NativeProductAccountId = when (this) {

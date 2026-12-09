@@ -1,11 +1,10 @@
-use serde_json::json;
 use subxt::{
 	ArcMetadata,
 	ext::scale_value::{self, Value},
 };
 
 use super::{
-	CallDecodeError, CallJsonWriter, DecodedCall, ss58_address, ss58_prefix, ss58_prefix_bytes,
+	CallDecodeError, CallTextFormatter, DecodedCall, ss58_address, ss58_prefix, ss58_prefix_bytes,
 };
 use crate::test_support::asset_hub_fixture_metadata;
 
@@ -41,9 +40,9 @@ fn remark(bytes: &[u8]) -> Value {
 	Value::unnamed_variant("System", [remark])
 }
 
-fn call_json(metadata: &ArcMetadata, call: &Value) -> serde_json::Value {
+fn call_text(metadata: &ArcMetadata, call: &Value) -> String {
 	let call_data = encode_call(metadata, call);
-	DecodedCall::decode(metadata, &call_data).expect("the call decodes").to_json()
+	DecodedCall::decode(metadata, &call_data).expect("the call decodes").to_text()
 }
 
 /// The prompt's title names the call by its pallet and function.
@@ -58,67 +57,72 @@ fn a_decoded_call_names_its_pallet_and_function() {
 	assert_eq!(call.function_name(), "transfer_keep_alive");
 }
 
-/// The user approves what the JSON shows, so the destination must read as the
+/// The user approves what the text shows, so the destination must read as the
 /// address the chain's own tools show for it.
 #[test]
 fn a_transfer_shows_its_destination_in_the_chains_address_format() {
 	let metadata = asset_hub_fixture_metadata();
 
-	let json = call_json(&metadata, &transfer_to_alice(1_000_000_000_000));
+	let text = call_text(&metadata, &transfer_to_alice(1_000_000_000_000));
 
-	let expected = json!({
-		"Balances": {
-			"transfer_keep_alive": { "dest": { "Id": ALICE_POLKADOT }, "value": 1_000_000_000_000u64 }
-		}
-	});
-	assert_eq!(json, expected);
+	let expected = format!(
+		"Balances (\n  transfer_keep_alive {{\n    dest: Id (\n      {ALICE_POLKADOT}\n    ),\n    value: 1000000000000\n  }}\n)"
+	);
+	assert_eq!(text, expected);
 }
 
-/// The user reads bytes they approve as the hex the chain's tools show.
+/// A remark is usually text, and the user reads it as the product wrote it.
 #[test]
-fn bytes_show_as_hex() {
+fn printable_bytes_show_as_quoted_text() {
 	let metadata = asset_hub_fixture_metadata();
 
-	let json = call_json(&metadata, &remark(b"hello"));
+	let text = call_text(&metadata, &remark(b"hello"));
 
-	assert_eq!(json, json!({ "System": { "remark": { "remark": "0x68656c6c6f" } } }));
+	assert_eq!(text, "System (\n  remark {\n    remark: \"hello\"\n  }\n)");
 }
 
-/// A list with one element is still a list. Unwrapping it would show a batch
-/// of one call as the call itself.
+/// Bytes that are not printable text cannot be shown as text, so they show
+/// as the hex the chain's tools show.
 #[test]
-fn a_batch_of_one_call_shows_as_a_list() {
+fn other_bytes_show_as_hex() {
 	let metadata = asset_hub_fixture_metadata();
-	let calls = Value::unnamed_composite([remark(b"hello")]);
-	let batch = Value::named_variant("batch_all", [("calls", calls)]);
 
-	let json = call_json(&metadata, &Value::unnamed_variant("Utility", [batch]));
+	let text = call_text(&metadata, &remark(&[0xff, 0x00]));
 
-	let expected = json!({
-		"Utility": { "batch_all": { "calls": [{ "System": { "remark": { "remark": "0x68656c6c6f" } } }] } }
-	});
-	assert_eq!(json, expected);
+	assert_eq!(text, "System (\n  remark {\n    remark: 0xff00\n  }\n)");
 }
 
-/// A JSON number above 64 bits loses precision in most parsers.
+/// Control characters can hide or reorder what the user reads, so text that
+/// holds one shows as hex.
 #[test]
-fn an_amount_wider_than_64_bits_shows_as_a_decimal_string() {
+fn text_with_a_control_character_shows_as_hex() {
 	let metadata = asset_hub_fixture_metadata();
 
-	let json = call_json(&metadata, &transfer_to_alice(u128::MAX));
+	let text = call_text(&metadata, &remark(b"a\x07b"));
 
-	let value = &json["Balances"]["transfer_keep_alive"]["value"];
-	assert_eq!(value, &json!("340282366920938463463374607431768211455"));
+	assert_eq!(text, "System (\n  remark {\n    remark: 0x610762\n  }\n)");
 }
 
-/// A variant without fields reads as its name, as `None` does in Rust.
+/// Only a value whose type is a byte sequence shows as bytes. Small numbers
+/// of another type, such as a `Vec<u32>`, stay numbers.
 #[test]
-fn a_variant_without_fields_shows_as_its_name() {
-	let metadata = asset_hub_fixture_metadata();
-	let writer = CallJsonWriter { types: metadata.types(), ss58_prefix: 0 };
-	let none = Value::unnamed_variant("None", []).map_context(|()| u32::MAX);
+fn small_numbers_of_another_type_are_left_to_scale_value() {
+	let formatter = CallTextFormatter { metadata: asset_hub_fixture_metadata(), ss58_prefix: 0 };
+	let numbers =
+		Value::unnamed_composite([Value::u128(1), Value::u128(2)]).map_context(|()| u32::MAX);
 
-	assert_eq!(writer.write(&none), json!("None"));
+	let mut text = String::new();
+	assert!(formatter.write(&numbers, &mut text).is_none(), "wrote {text}");
+}
+
+/// A number in text keeps every digit, so a 128-bit amount shows in full.
+#[test]
+fn an_amount_wider_than_64_bits_shows_in_full() {
+	let metadata = asset_hub_fixture_metadata();
+
+	let text = call_text(&metadata, &transfer_to_alice(u128::MAX));
+
+	assert!(text.contains("value: 340282366920938463463374607431768211455"), "got {text}");
 }
 
 /// The core confirms and later signs exactly these bytes, so bytes after the

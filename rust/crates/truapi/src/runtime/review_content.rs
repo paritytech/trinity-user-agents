@@ -35,7 +35,7 @@ pub fn content_review(
 }
 
 /// A call a product hands over through `create_and_submit_transaction`. It
-/// shows as the call's pallet and function, with the whole call as JSON.
+/// shows as the call's pallet and function, with the whole call as text.
 pub struct ProductCallDescription<'a> {
 	call: &'a DecodedCall,
 }
@@ -56,9 +56,6 @@ impl DescribeForReview for ProductCallDescription<'_> {
 	}
 
 	fn blocks(&self) -> Vec<ConfirmationBlock> {
-		let call_json = self.call.to_json();
-		let json =
-			serde_json::to_string_pretty(&call_json).expect("a JSON value always serializes");
-		vec![ConfirmationBlock::Json(json)]
+		vec![ConfirmationBlock::Text(self.call.to_text())]
 	}
 }

@@ -39,7 +39,7 @@ class ContentConfirmationViewModelTest {
             requesterName = "Caller",
             requesterIcon = icon,
             callName = "System.remark",
-            detailsJson = "{}",
+            details = "{}",
             account = SigningAccount.Product(ProductAccountId(owner, DerivationIndex32.fromUInt(0u))),
         ),
     )

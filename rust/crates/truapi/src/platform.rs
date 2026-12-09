@@ -2557,8 +2557,8 @@ pub enum ConfirmationTitle {
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 pub enum ConfirmationBlock {
-	/// Pretty-printed JSON, shown as monospace text.
-	Json(String),
+	/// Text shown as monospace, such as a call in scale-value's notation.
+	Text(String),
 }
 
 /// Review shown before a user-confirmed core action continues.

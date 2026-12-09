@@ -202,9 +202,9 @@ export type ChatRoomState =
  */
 export type ConfirmationBlock =
   /**
-   * Pretty-printed JSON, shown as monospace text.
+   * Text shown as monospace, such as a call in scale-value's notation.
    */
-  { tag: "Json"; value: string };
+  { tag: "Text"; value: string };
 
 /**
  * Who a confirmed request is authorized as.
@@ -1272,7 +1272,7 @@ export const ChatRoomState: S.Codec<ChatRoomState> = S.lazy(
  * One part of a confirmation's details.
  */
 export const ConfirmationBlock: S.Codec<ConfirmationBlock> = S.lazy(
-  (): S.Codec<ConfirmationBlock> => S.TaggedUnion({ Json: S.str }),
+  (): S.Codec<ConfirmationBlock> => S.TaggedUnion({ Text: S.str }),
 );
 
 /**

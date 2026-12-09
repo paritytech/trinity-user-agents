@@ -611,7 +611,7 @@ fn content_approval_shows_the_call_the_account_and_the_details() {
 			module_name: "System".to_string(),
 			function_name: "remark".to_string(),
 		},
-		blocks: vec![truapi::platform::ConfirmationBlock::Json("{}".to_string())],
+		blocks: vec![truapi::platform::ConfirmationBlock::Text("{}".to_string())],
 	});
 
 	let (action, detail) = approval_summary(&review);

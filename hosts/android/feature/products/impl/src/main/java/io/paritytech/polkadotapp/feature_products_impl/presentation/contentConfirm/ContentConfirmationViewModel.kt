@@ -77,7 +77,7 @@ class ContentConfirmationViewModel @Inject constructor(
 private fun TrUAPIConfirmation.Content.toUiState(deciding: Boolean, showingDetails: Boolean) = TransactionSignUiState(
     requesterName = requesterName,
     requesterIcon = requesterIcon?.let(RequesterIcon::Bulletin),
-    content = SigningContent.Transaction(callName = callName, detailsJson = detailsJson),
+    content = SigningContent.Transaction(callName = callName, detailsJson = details),
     signingAccount = account.toUi(),
     signing = deciding,
     showingDetails = showingDetails,

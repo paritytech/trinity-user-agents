@@ -75,7 +75,7 @@ private extension ProductsSignConfirmModelFactory {
     func makeRenderedContent(_ review: ContentReview) -> SigningContent {
         SigningContent(
             descriptionText: review.title.callName,
-            detailsText: review.blocks.map(\.text).joined(separator: "\n"),
+            detailsText: review.blocks.map(\.body).joined(separator: "\n"),
             isTransaction: true
         )
     }
@@ -212,9 +212,9 @@ private extension ConfirmationTitle {
 }
 
 private extension ConfirmationBlock {
-    var text: String {
+    var body: String {
         switch self {
-        case let .json(json): json
+        case let .text(text): text
         }
     }
 }

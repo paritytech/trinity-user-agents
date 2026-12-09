@@ -1,13 +1,13 @@
-//! A call decoded against a chain's metadata, and the JSON a confirmation
+//! A call decoded against a chain's metadata, and the text a confirmation
 //! shows for it.
 
-use alloy_primitives::{I256, U256};
+use core::fmt::{self, Write};
+
 use parity_scale_codec::Decode;
-use scale_info::{PortableRegistry, TypeDef, TypeDefPrimitive};
-use serde_json::{Map, Value as Json};
+use scale_info::{TypeDef, TypeDefPrimitive};
 use subxt::{
 	ArcMetadata, Metadata,
-	ext::scale_value::{self, Composite, Primitive, Value, ValueDef, Variant},
+	ext::scale_value::{self, Composite, Value, ValueDef},
 };
 
 use crate::chain_runtime::encode_hex;
@@ -74,16 +74,24 @@ impl DecodedCall {
 		&self.function_name
 	}
 
-	/// The whole call as JSON. A variant is an object keyed by its name, or
-	/// its name alone when it has no fields. Byte sequences show in hex, and an
-	/// `AccountId32` shows in SS58 with the chain's `System::SS58Prefix`.
-	/// Integers wider than 64 bits show as decimal strings.
-	pub fn to_json(&self) -> Json {
-		let writer = CallJsonWriter {
-			types: self.metadata.types(),
+	/// The whole call as text, in scale-value's notation with indentation.
+	/// An `AccountId32` shows in SS58 with the chain's `System::SS58Prefix`.
+	/// A byte list shows as quoted text when it holds printable UTF-8, and any
+	/// other byte sequence shows in hex.
+	pub fn to_text(&self) -> String {
+		let formatter = CallTextFormatter {
+			metadata: self.metadata.clone(),
 			ss58_prefix: ss58_prefix(&self.metadata),
 		};
-		writer.write(&self.value)
+		let mut text = String::new();
+		scale_value::stringify::to_writer_custom()
+			.pretty()
+			.add_custom_formatter(move |value, writer: &mut &mut String| {
+				formatter.write(value, writer)
+			})
+			.write(&self.value, &mut text)
+			.expect("writing to a String does not fail");
+		text
 	}
 }
 
@@ -111,66 +119,38 @@ fn ss58_prefix(metadata: &Metadata) -> u16 {
 	})
 }
 
-/// Writes decoded values as JSON, reading each value's type to spot byte
-/// sequences and accounts.
-struct CallJsonWriter<'types> {
-	types: &'types PortableRegistry,
+/// Writes the values whose type calls for it: accounts as addresses and byte
+/// sequences as text or hex. scale-value writes every other value itself.
+struct CallTextFormatter {
+	metadata: ArcMetadata,
 	ss58_prefix: u16,
 }
 
-impl CallJsonWriter<'_> {
-	fn write(&self, value: &Value<u32>) -> Json {
-		if let Some(text) = self.account_or_bytes_text(value) {
-			return Json::String(text);
-		}
-		match &value.value {
-			ValueDef::Composite(composite) if self.sequence_element(value.context).is_some() => {
-				self.write_elements(composite)
-			},
-			ValueDef::Composite(composite) => self.write_fields(composite),
-			ValueDef::Variant(variant) => self.write_variant(variant),
-			ValueDef::Primitive(primitive) => primitive_json(primitive),
-			ValueDef::BitSequence(bits) => {
-				let bit_text: String = bits.iter().map(bit_char).collect();
-				Json::String(bit_text)
-			},
-		}
+impl CallTextFormatter {
+	/// Writes `value` when its type calls for it, and answers `None` to leave
+	/// it to scale-value.
+	fn write(&self, value: &Value<u32>, writer: &mut impl Write) -> Option<fmt::Result> {
+		let text = self.account_text(value).or_else(|| self.bytes_text(value))?;
+		Some(writer.write_str(&text))
 	}
 
-	/// The fields of a struct, a tuple or a variant. A single unnamed field
-	/// stands for the value it wraps.
-	fn write_fields(&self, composite: &Composite<u32>) -> Json {
-		match composite {
-			Composite::Named(fields) => {
-				let fields = fields.iter().map(|(name, value)| (name.clone(), self.write(value)));
-				Json::Object(fields.collect())
-			},
-			Composite::Unnamed(values) if values.len() == 1 => self.write(&values[0]),
-			Composite::Unnamed(_) => self.write_elements(composite),
+	/// An `AccountId32` as its SS58 address.
+	fn account_text(&self, value: &Value<u32>) -> Option<String> {
+		if self.type_name(value.context) != Some("AccountId32") {
+			return None;
 		}
+		let public_key: [u8; 32] = self.inner_bytes(value)?.try_into().ok()?;
+		Some(ss58_address(public_key, self.ss58_prefix))
 	}
 
-	/// The elements of a sequence, an array or a tuple, as a JSON array.
-	fn write_elements(&self, composite: &Composite<u32>) -> Json {
-		let elements: Vec<Json> = composite.values().map(|value| self.write(value)).collect();
-		Json::Array(elements)
-	}
-
-	fn write_variant(&self, variant: &Variant<u32>) -> Json {
-		if variant.values.is_empty() {
-			return Json::String(variant.name.clone());
-		}
-		let fields = self.write_fields(&variant.values);
-		Json::Object(Map::from_iter([(variant.name.clone(), fields)]))
-	}
-
-	/// An account as its SS58 address, or a byte sequence as hex.
-	fn account_or_bytes_text(&self, value: &Value<u32>) -> Option<String> {
-		if self.type_name(value.context) == Some("AccountId32") {
-			let public_key: [u8; 32] = self.inner_bytes(value)?.try_into().ok()?;
-			return Some(ss58_address(public_key, self.ss58_prefix));
-		}
-		self.bytes(value).map(|bytes| encode_hex(&bytes))
+	/// A byte list as quoted text when it is printable UTF-8, and any other
+	/// byte sequence in hex. Fixed-size arrays are hashes and keys, so they
+	/// always show in hex.
+	fn bytes_text(&self, value: &Value<u32>) -> Option<String> {
+		let bytes = self.bytes(value)?;
+		let is_list = matches!(self.type_def(value.context), Some(TypeDef::Sequence(_)));
+		let text = if is_list { printable_text(&bytes) } else { None };
+		Some(text.map_or_else(|| encode_hex(&bytes), |text| format!("{text:?}")))
 	}
 
 	/// The bytes of a newtype over a byte sequence, such as `AccountId32`.
@@ -195,46 +175,29 @@ impl CallJsonWriter<'_> {
 	}
 
 	fn is_byte_sequence(&self, type_id: u32) -> bool {
-		let Some(element) = self.sequence_element(type_id) else { return false };
-		let element_def = self.types.resolve(element).map(|ty| &ty.type_def);
+		let element = match self.type_def(type_id) {
+			Some(TypeDef::Sequence(sequence)) => sequence.type_param.id,
+			Some(TypeDef::Array(array)) => array.type_param.id,
+			_ => return false,
+		};
+		let element_def = self.type_def(element);
 		matches!(element_def, Some(TypeDef::Primitive(TypeDefPrimitive::U8)))
 	}
 
-	/// The element type of a sequence or array type.
-	fn sequence_element(&self, type_id: u32) -> Option<u32> {
-		match &self.types.resolve(type_id)?.type_def {
-			TypeDef::Sequence(sequence) => Some(sequence.type_param.id),
-			TypeDef::Array(array) => Some(array.type_param.id),
-			_ => None,
-		}
+	fn type_def(&self, type_id: u32) -> Option<&TypeDef<scale_info::form::PortableForm>> {
+		self.metadata.types().resolve(type_id).map(|ty| &ty.type_def)
 	}
 
 	fn type_name(&self, type_id: u32) -> Option<&str> {
-		self.types.resolve(type_id)?.path.segments.last().map(String::as_str)
+		self.metadata.types().resolve(type_id)?.path.segments.last().map(String::as_str)
 	}
 }
 
-fn primitive_json(primitive: &Primitive) -> Json {
-	match primitive {
-		Primitive::Bool(value) => Json::Bool(*value),
-		Primitive::Char(value) => Json::String(value.to_string()),
-		Primitive::String(value) => Json::String(value.clone()),
-		Primitive::U128(value) => {
-			u64::try_from(*value).map_or_else(|_| Json::String(value.to_string()), Json::from)
-		},
-		Primitive::I128(value) => {
-			i64::try_from(*value).map_or_else(|_| Json::String(value.to_string()), Json::from)
-		},
-		Primitive::U256(bytes) => Json::String(U256::from_le_bytes(*bytes).to_string()),
-		Primitive::I256(bytes) => {
-			let raw = U256::from_le_bytes(*bytes);
-			Json::String(I256::from_raw(raw).to_string())
-		},
-	}
-}
-
-fn bit_char(bit: bool) -> char {
-	if bit { '1' } else { '0' }
+/// `bytes` as text when they are non-empty UTF-8 with no control characters.
+fn printable_text(bytes: &[u8]) -> Option<&str> {
+	let text = core::str::from_utf8(bytes).ok()?;
+	let printable = !text.is_empty() && !text.chars().any(char::is_control);
+	printable.then_some(text)
 }
 
 /// `public_key` as an SS58 address with `prefix`, as Substrate encodes it.

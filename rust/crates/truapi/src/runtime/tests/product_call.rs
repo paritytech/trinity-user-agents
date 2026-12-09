@@ -37,8 +37,7 @@ fn confirm_remark(
 }
 
 fn remark_review(brand: Option<ProductBrand>) -> ContentReview {
-	let details =
-		"{\n  \"System\": {\n    \"remark\": {\n      \"remark\": \"0x6869\"\n    }\n  }\n}";
+	let details = "System (\n  remark {\n    remark: \"hi\"\n  }\n)";
 	ContentReview {
 		requester: ConfirmationRequester { product_id: ProductId::for_test("myapp.dot"), brand },
 		origin: ConfirmationOrigin::ProductAccount(account_id("other-product.dot", 0)),
@@ -46,7 +45,7 @@ fn remark_review(brand: Option<ProductBrand>) -> ContentReview {
 			module_name: "System".into(),
 			function_name: "remark".into(),
 		},
-		blocks: vec![ConfirmationBlock::Json(details.into())],
+		blocks: vec![ConfirmationBlock::Text(details.into())],
 	}
 }
 

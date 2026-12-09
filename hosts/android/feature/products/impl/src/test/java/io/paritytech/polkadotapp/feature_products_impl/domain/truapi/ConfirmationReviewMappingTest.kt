@@ -476,7 +476,7 @@ class ConfirmationReviewMappingTest {
             requesterName = "Caller",
             requesterIcon = icon,
             callName = "System.remark",
-            detailsJson = "{}",
+            details = "{}",
             account = SigningAccount.Product(demoAccount()),
         )
         assertEquals(expected, confirmation)
@@ -495,7 +495,7 @@ class ConfirmationReviewMappingTest {
             requester = ConfirmationRequester(productId = caller, brand = brand),
             origin = ConfirmationOrigin.ProductAccount(nativeAccount()),
             title = ConfirmationTitle.Call(moduleName = "System", functionName = "remark"),
-            blocks = listOf(ConfirmationBlock.Json("{}")),
+            blocks = listOf(ConfirmationBlock.Text("{}")),
         ),
     )
 

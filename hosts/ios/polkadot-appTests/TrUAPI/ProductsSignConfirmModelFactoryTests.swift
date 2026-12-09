@@ -237,7 +237,7 @@ struct ProductsSignConfirmModelFactoryTests {
                 derivationIndex: .index(0)
             )),
             title: .call(moduleName: "System", functionName: "remark"),
-            blocks: [.json("{}")]
+            blocks: [.text("{}")]
         ))
 
         let model = try await makeFactory().makeModel(from: input, requester: requester)

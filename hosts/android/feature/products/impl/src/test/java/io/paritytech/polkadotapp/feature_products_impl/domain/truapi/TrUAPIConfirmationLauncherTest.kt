@@ -121,7 +121,7 @@ class TrUAPIConfirmationLauncherTest {
         requesterName = "Dapp",
         requesterIcon = null,
         callName = "System.remark",
-        detailsJson = "{}",
+        details = "{}",
         account = SigningAccount.IdentityAccount,
     )
 

@@ -1014,7 +1014,7 @@ fn content_summary(content: &ContentReview) -> String {
 	let details: Vec<&str> = content
 		.blocks
 		.iter()
-		.map(|ConfirmationBlock::Json(json)| json.as_str())
+		.map(|ConfirmationBlock::Text(text)| text.as_str())
 		.collect();
 	format!(
 		"{module_name}.{function_name} from the {} account.\n{}",

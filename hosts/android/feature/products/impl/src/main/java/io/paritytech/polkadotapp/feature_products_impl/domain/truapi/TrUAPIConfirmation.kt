@@ -37,7 +37,8 @@ sealed interface TrUAPIConfirmation {
         val requesterIcon: ImageReference?,
         /** The call's pallet and function, as `Balances.transfer_keep_alive`. */
         val callName: String,
-        val detailsJson: String,
+        /** The call as text, shown under "View details". */
+        val details: String,
         val account: SigningAccount,
     ) : TrUAPIConfirmation
 
