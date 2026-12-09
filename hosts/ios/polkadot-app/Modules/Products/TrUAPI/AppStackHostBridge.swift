@@ -10,7 +10,7 @@ final class AppStackHostBridge: StackHostBridge, @unchecked Sendable {
     }
 
     func stackChanged(status: StackStatus) {
-        let lastRefresh = status.lastRefresh.map { "\($0)" } ?? "none yet"
+        let lastRefresh = status.lastRefresh.map(String.init(describing:)) ?? "none yet"
         let mismatches = status.mismatches.map(\.description)
         logger.info(
             "[truapi] stack generation \(status.generation): stale \(status.stale), expired \(status.expired), "
