@@ -33,6 +33,21 @@ public final class PolkadotSigningResultView: UIView {
         $0.bottomLabel.text = " "
     }
 
+    private let signingAccountView: TopBottomLabelView = create {
+        $0.spacing = 4
+        $0.isHidden = true
+
+        $0.topLabel.typography = .paragraphMedium
+        $0.topLabel.textColor = .fgTertiary
+        $0.topLabel.textAlignment = .center
+        $0.topLabel.text = .init(localized: .polkadotSigningAccount)
+
+        $0.bottomLabel.typography = .paragraphLarge
+        $0.bottomLabel.textColor = .fgPrimary
+        $0.bottomLabel.numberOfLines = 2
+        $0.bottomLabel.textAlignment = .center
+    }
+
     private let _viewDetailsButton: RoundedButton = create {
         $0.applySecondaryStyle()
         $0.setTitle(.init(localized: .actionViewDetails))
@@ -82,8 +97,12 @@ private extension PolkadotSigningResultView {
             $0.centerX.equalToSuperview()
         }
 
-        addSubview(labelsView)
-        labelsView.snp.makeConstraints {
+        let textView = UIStackView(arrangedSubviews: [labelsView, signingAccountView])
+        textView.axis = .vertical
+        textView.spacing = 16
+
+        addSubview(textView)
+        textView.snp.makeConstraints {
             $0.leading.trailing.equalToSuperview().inset(8)
             $0.top.equalTo(imageView.snp.bottom).offset(16)
         }
@@ -92,7 +111,7 @@ private extension PolkadotSigningResultView {
         _viewDetailsButton.snp.makeConstraints {
             $0.height.equalTo(UIConstants.actionHeight)
             $0.leading.trailing.equalToSuperview()
-            $0.top.equalTo(labelsView.snp.bottom).offset(24)
+            $0.top.equalTo(textView.snp.bottom).offset(24)
         }
 
         addSubview(buttonsView)
@@ -113,15 +132,18 @@ public extension PolkadotSigningResultView {
         let hostName: String
         let iconViewModel: ImageViewModelProtocol?
         let transactionDescription: String
+        let signingAccount: String?
 
         public init(
             hostName: String,
             iconViewModel: ImageViewModelProtocol?,
-            transactionDescription: String
+            transactionDescription: String,
+            signingAccount: String? = nil
         ) {
             self.hostName = hostName
             self.iconViewModel = iconViewModel
             self.transactionDescription = transactionDescription
+            self.signingAccount = signingAccount
         }
     }
 
@@ -138,6 +160,9 @@ public extension PolkadotSigningResultView {
         )
 
         labelsView.bottomLabel.text = viewModel.transactionDescription
+
+        signingAccountView.bottomLabel.text = viewModel.signingAccount
+        signingAccountView.isHidden = viewModel.signingAccount == nil
     }
 }
 

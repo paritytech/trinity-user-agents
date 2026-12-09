@@ -167,6 +167,66 @@ struct ProductsSignConfirmModelFactoryTests {
         #expect(model.descriptionText == "Unprotected signature: may authorize transactions")
         #expect(model.detailsText == bytes.toHex(includePrefix: true))
     }
+
+    // MARK: - The sheet names the account that signs
+
+    /// The person approves a signature with one account, so the sheet says which.
+    @Test func productSignatureNamesTheProductAccount() async throws {
+        let input = ProductsSignConfirmInput.signRaw(
+            .product(
+                callingProductId: nil,
+                request: HostSignRawRequest(
+                    account: TrUAPIHostProductAccountId(
+                        dotNsIdentifier: try! ProductId("p.dot"),
+                        derivationIndex: .index(3)
+                    ),
+                    payload: .bytes(bytes: Data([0x01]))
+                ),
+                watermarked: true
+            )
+        )
+
+        let model = try await makeFactory().makeModel(from: input, requester: requester)
+
+        #expect(model.signingAccountText == "Product account p.dot #3")
+    }
+
+    /// The identity account belongs to no product, so the sheet must not name one.
+    @Test func identitySignatureNamesThePolkadotAccount() async throws {
+        let input = ProductsSignConfirmInput.signRaw(
+            .legacyAccount(
+                account: .identity,
+                request: HostSignRawWithLegacyAccountRequest(signer: "5Fff", payload: .payload(payload: "hello")),
+                watermarked: true
+            )
+        )
+
+        let model = try await makeFactory().makeModel(from: input, requester: requester)
+
+        #expect(model.signingAccountText == "Polkadot account")
+    }
+
+    @Test func signVrfShowsTheTranscriptLabelOnTheSigningSheet() async throws {
+        let input = ProductsSignConfirmInput.signVrf(SignVrfReview(
+            callingProductId: try! ProductId("caller.dot"),
+            request: HostAccountSignVrfRequest(
+                account: TrUAPIHostProductAccountId(
+                    dotNsIdentifier: try! ProductId("p.dot"),
+                    derivationIndex: .index(0)
+                ),
+                transcriptLabel: Data("lottery".utf8),
+                items: [VrfTranscriptItem(label: Data("round".utf8), value: Data([0x01, 0x02]))]
+            )
+        ))
+
+        let model = try await makeFactory().makeModel(from: input, requester: requester)
+
+        #expect(
+            (model.signingAccountText, model.descriptionText, model.detailsText)
+                == ("Product account p.dot #0", "lottery", "label: lottery\nround: 0x0102")
+        )
+        #expect(!model.isTransaction)
+    }
 }
 
 private extension ProductsSignConfirmModelFactoryTests {
