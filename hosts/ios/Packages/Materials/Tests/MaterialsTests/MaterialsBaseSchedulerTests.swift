@@ -163,6 +163,50 @@ struct MaterialsBaseSchedulerTests {
             #expect(frames.isRunning == false)
         }
     }
+
+    @Test func aHeldSchedulerTakesNoBaseUntilTheHoldIsReleased() {
+        let recorder = Recorder()
+        let frames = FakeFrameSource()
+        let scheduler = MaterialsBaseScheduler(frameSource: frames, now: { recorder.elapsed })
+        let node = NSObject()
+
+        withExtendedLifetime(node) {
+            var hold: MaterialsBaseHold? = scheduler.hold()
+            scheduler.request(node: node, isVisible: true) { recorder.log.append("a") }
+            frames.tick()
+
+            #expect(recorder.log == [])
+            #expect(frames.isRunning == false)
+
+            hold = nil
+            #expect(frames.isRunning)
+            frames.tick()
+            #expect(recorder.log == ["a"])
+        }
+    }
+
+    @Test func aSchedulerStaysHeldUntilItsLastHoldIsReleased() {
+        let recorder = Recorder()
+        let frames = FakeFrameSource()
+        let scheduler = MaterialsBaseScheduler(frameSource: frames, now: { recorder.elapsed })
+        let node = NSObject()
+
+        withExtendedLifetime(node) {
+            var firstHold: MaterialsBaseHold? = scheduler.hold()
+            var secondHold: MaterialsBaseHold? = scheduler.hold()
+            scheduler.request(node: node, isVisible: true) { recorder.log.append("a") }
+
+            firstHold = nil
+            #expect(frames.isRunning == false)
+            frames.tick()
+            #expect(recorder.log == [])
+
+            secondHold = nil
+            #expect(frames.isRunning)
+            frames.tick()
+            #expect(recorder.log == ["a"])
+        }
+    }
 }
 
 /// The time and the take log a test's scheduler and take closures share.

@@ -17,6 +17,7 @@ public final class MaterialsBaseScheduler {
     private let frameSource: MaterialsBaseFrameSource
     private let now: @MainActor () -> Duration
     private var requests: [Request] = []
+    private var holds = 0
 
     init(
         frameLimit: Duration = .milliseconds(4),
@@ -52,6 +53,13 @@ public final class MaterialsBaseScheduler {
         requests[index].isVisible = isVisible
         updateFrameSource()
     }
+
+    /// Stops taking Bases until every returned hold is released. Requests keep queuing and run after the last release.
+    public func hold() -> MaterialsBaseHold {
+        holds += 1
+        updateFrameSource()
+        return MaterialsBaseHold(scheduler: self)
+    }
 }
 
 private extension MaterialsBaseScheduler {
@@ -62,6 +70,7 @@ private extension MaterialsBaseScheduler {
     /// Runs the visible requests queued at the start of the frame, in arrival order. The first always runs; each
     /// further one waits while the frame has spent `frameLimit`. Requests whose node is gone are dropped.
     func runFrame() {
+        guard holds == 0 else { return }
         requests.removeAll { $0.node == nil }
         let frameStart = now()
         let waiting = requests.filter(\.isVisible).compactMap(\.node)
@@ -77,7 +86,26 @@ private extension MaterialsBaseScheduler {
     }
 
     func updateFrameSource() {
-        frameSource.isRunning = requests.contains { $0.isVisible }
+        frameSource.isRunning = holds == 0 && requests.contains { $0.isVisible }
+    }
+
+    func releaseHold() {
+        holds -= 1
+        updateFrameSource()
+    }
+}
+
+/// A pause in Base taking. Releasing it, or letting it go, resumes the scheduler once no other hold remains.
+@MainActor
+public final class MaterialsBaseHold {
+    private weak var scheduler: MaterialsBaseScheduler?
+
+    init(scheduler: MaterialsBaseScheduler) {
+        self.scheduler = scheduler
+    }
+
+    isolated deinit {
+        scheduler?.releaseHold()
     }
 }
 
