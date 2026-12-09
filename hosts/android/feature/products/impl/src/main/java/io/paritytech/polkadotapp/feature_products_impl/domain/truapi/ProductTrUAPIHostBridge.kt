@@ -201,7 +201,7 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
         }
 
         override suspend fun confirmUserAction(review: UserConfirmationReview): Boolean =
-            confirmationLauncher.decide(review, requesterFallback = callingProductId)
+            confirmationLauncher.decide(review)
 
         override suspend fun devicePermission(
             product: ProductExecutionConfig,
@@ -364,14 +364,10 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
  * Confirm-only: the core owns the key and signs after approval, so this
  * answers yes/no and never produces a signature. A review the app cannot
  * describe fails closed, but that is a mapping bug rather than the normal
- * path. [requesterFallback] names the requester for the one review that does
- * not carry a product id itself; null denotes the host.
+ * path.
  */
-internal suspend fun TrUAPIConfirmationLauncher.decide(
-    review: UserConfirmationReview,
-    requesterFallback: ProductId? = null,
-): Boolean {
-    val confirmation = runCatching { review.toConfirmation(requesterFallback) }
+internal suspend fun TrUAPIConfirmationLauncher.decide(review: UserConfirmationReview): Boolean {
+    val confirmation = runCatching { review.toConfirmation() }
         .getOrElse {
             Timber.w(it, "truapi.confirm: could not describe review, rejecting")
             return false
