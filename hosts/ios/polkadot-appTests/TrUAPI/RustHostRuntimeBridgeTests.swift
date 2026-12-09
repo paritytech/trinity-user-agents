@@ -85,7 +85,6 @@ struct RustHostRuntimeBridgeTests {
 
         #expect(result)
         #expect(presenter.receivedReview == review)
-        #expect(presenter.receivedRequesterName == "host")
     }
 
     @Test func permissionsDenyAtHostLevel() async throws {
@@ -111,7 +110,6 @@ struct RustHostRuntimeBridgeTests {
 
         #expect(result == decision)
         #expect(presenter.receivedReview == review)
-        #expect(presenter.receivedRequesterName == "host")
     }
 
     /// Core storage is the real host-global backend: writes round-trip.

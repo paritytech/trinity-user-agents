@@ -3,6 +3,7 @@
 //
 //   node e2e/native-ui/run.mjs --platform <android|ios> --app-id <id> --username <name>
 //     --mnemonic-file <path> --out <dir> [--device <id>]
+//     [--peer-username <name> --peer-mnemonic-file <path> [--peer-device <id>]]
 
 import { spawn, spawnSync } from "node:child_process";
 import {
@@ -22,6 +23,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { selectSimulator } from "../../scripts/lib/ios-simulator.mjs";
+import { capture } from "../../scripts/lib/process.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 // In this order: the smoke flow uses the account host-playground signed in, and onboarding
@@ -29,16 +31,29 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 // A passing flow takes a few minutes. The timeout stops a hung device from holding the job and
 // sits above the flow's own waits, so a slow failure still reports its failing step. Screenshots
 // are kept only where the recovery phrase is never on screen.
-const FLOWS = [
-  { file: "smoke.yaml", name: "Settings and wallet smoke", timeoutMinutes: 10, screenshots: true },
-  { file: "onboarding.yaml", name: "Onboarding restore", timeoutMinutes: 15, screenshots: false },
+const SMOKE = { file: "smoke.yaml", name: "Settings and wallet smoke", timeoutMinutes: 10, screenshots: true };
+const ONBOARDING = { file: "onboarding.yaml", name: "Onboarding restore", timeoutMinutes: 15, screenshots: false };
+// With a peer, between the two: the peer restores its account on its own device, the account
+// invites it, and the two chat and pay. Each step needs the one before it, so the first failure
+// skips the rest. The amount is small enough for the account's balance to last a long time, since
+// nothing tops it up.
+const PEER_RESTORE = { ...ONBOARDING, name: "Peer restore", stem: "peer-onboarding", peer: true };
+const CHAT = [
+  { file: "chat/invite.yaml", name: "Chat invite", timeoutMinutes: 10, screenshots: true },
+  { file: "chat/accept.yaml", name: "Chat accept", timeoutMinutes: 20, screenshots: true, peer: true },
+  { file: "chat/pay.yaml", name: "Chat pay", timeoutMinutes: 15, screenshots: true },
+  { file: "chat/receive.yaml", name: "Chat receive", timeoutMinutes: 10, screenshots: true, peer: true },
 ];
+const AMOUNT = "0.01";
 
 const { values: args } = parseArgs({
   options: {
     platform: { type: "string" },
     "app-id": { type: "string" },
     username: { type: "string" },
+    "peer-username": { type: "string" },
+    "peer-mnemonic-file": { type: "string" },
+    "peer-device": { type: "string" },
     "mnemonic-file": { type: "string" },
     out: { type: "string" },
     device: { type: "string" },
@@ -49,17 +64,20 @@ if (
   !args["app-id"] ||
   !args.username ||
   !args["mnemonic-file"] ||
-  !args.out
+  !args.out ||
+  !args["peer-username"] !== !args["peer-mnemonic-file"]
 ) {
   console.error(
-    "usage: run.mjs --platform <android|ios> --app-id <id> --username <name> --mnemonic-file <path> --out <dir> [--device <id>]",
+    "usage: run.mjs --platform <android|ios> --app-id <id> --username <name> --mnemonic-file <path> --out <dir> [--device <id>] [--peer-username <name> --peer-mnemonic-file <path> [--peer-device <id>]]",
   );
   process.exit(2);
 }
 
 const out = resolve(args.out);
 mkdirSync(out, { recursive: true });
-const mnemonic = readFileSync(args["mnemonic-file"], "utf8").trim().split(/\s+/).join(" ");
+const readMnemonic = (path) => readFileSync(path, "utf8").trim().split(/\s+/).join(" ");
+const mnemonic = readMnemonic(args["mnemonic-file"]);
+const peerMnemonic = args["peer-mnemonic-file"] ? readMnemonic(args["peer-mnemonic-file"]) : undefined;
 
 // The simulator the host-playground run used, chosen the same way.
 const device = args.device ?? (args.platform === "ios" ? selectSimulator().udid : undefined);
@@ -74,10 +92,29 @@ const work = mkdtempSync(join(process.env.RUNNER_TEMP || tmpdir(), "native-ui-")
 // Streamed to the host while the flow runs, so the log survives a device that stops answering.
 const logcat = args.platform === "android" ? streamLogcat(join(work, "logcat.txt")) : undefined;
 
+// A run's own text, so the peer opens this run's invitation and not one an earlier run left.
+const stamp = new Date().toISOString().replace(/\.\d+Z$/, "Z");
+const chatEnv = {
+  PEER: args["peer-username"],
+  MESSAGE: `Native UI invite ${stamp}`,
+  REPLY: `Native UI reply ${stamp}`,
+  AMOUNT,
+};
+
 let results;
+let peerDevice;
 try {
-  results = FLOWS.map(runFlow);
+  results = [runFlow(SMOKE)];
+  if (peerMnemonic) {
+    peerDevice = args["peer-device"] ?? createPeerSimulator();
+    for (const flow of [PEER_RESTORE, ...CHAT]) {
+      const failed = results.some((r) => !r.passed && r.chained);
+      results.push(failed ? { name: flow.name, skipped: true } : { ...runFlow(flow), chained: true });
+    }
+  }
+  results.push(runFlow(ONBOARDING));
 } finally {
+  if (peerDevice && !args["peer-device"]) deleteSimulator(peerDevice);
   logcat?.kill();
   if (logcat) copyScrubbedFile(join(work, "logcat.txt"), join(out, "logcat.txt"));
   rmSync(work, { recursive: true, force: true });
@@ -89,16 +126,20 @@ writeFileSync(
 );
 process.exit(passed ? 0 : 1);
 
-function runFlow({ file, name, timeoutMinutes, screenshots }) {
-  const stem = file.replace(/\.yaml$/, "");
+function runFlow({ file, name, timeoutMinutes, screenshots, stem = file.replace(/\.yaml$/, "").replace("/", "-"), peer }) {
   const raw = join(work, stem);
+  const target = peer ? peerDevice : device;
+  // USERNAME is always the device's own account. The peer's steps name the account as ACCOUNT.
+  const env = peer
+    ? { ...chatEnv, USERNAME: args["peer-username"], ACCOUNT: args.username }
+    : { ...chatEnv, USERNAME: args.username };
   const result = spawnSync(
     "maestro",
     [
-      ...(device ? ["--device", device] : []),
+      ...(target ? ["--device", target] : []),
       "test",
       "-e", `APP_ID=${args["app-id"]}`,
-      "-e", `USERNAME=${args.username}`,
+      ...Object.entries(env).filter(([, value]) => value).flatMap(([key, value]) => ["-e", `${key}=${value}`]),
       "--format", "junit",
       "--output", join(raw, `${stem}.junit.xml`),
       "--debug-output", join(raw, "debug"),
@@ -110,7 +151,7 @@ function runFlow({ file, name, timeoutMinutes, screenshots }) {
       timeout: timeoutMinutes * 60_000,
       killSignal: "SIGKILL",
       // Through the environment, which Maestro reads for MAESTRO_ names, to keep it off the command line.
-      env: { ...process.env, MAESTRO_MNEMONIC: mnemonic },
+      env: { ...process.env, MAESTRO_MNEMONIC: peer ? peerMnemonic : mnemonic },
     },
   );
   copyScrubbed(raw, join(out, stem), screenshots);
@@ -126,7 +167,8 @@ function runFlow({ file, name, timeoutMinutes, screenshots }) {
   };
 }
 
-function summary({ name, timeoutMinutes, passed, timedOut }) {
+function summary({ name, timeoutMinutes, passed, timedOut, skipped }) {
+  if (skipped) return `- ${name} skipped, since an earlier chat step failed.`;
   if (passed) return `- ${name} passed.`;
   if (timedOut) return `- ${name} timed out after ${timeoutMinutes} minutes.`;
   return `- ${name} failed. Its debug output in the uploaded results has the view hierarchy and Maestro's log.`;
@@ -139,10 +181,12 @@ function summary({ name, timeoutMinutes, passed, timedOut }) {
  * reporting typing, or holding a bare number under the Maestro tag.
  */
 function leaks(line) {
-  const words = mnemonic.split(" ");
   return (
     /remaining text:|Typing |type text event|\bMaestro\s*:\s*\d+\s*$/.test(line) ||
-    words.slice(1).some((word, i) => line.includes(`${words[i]} ${word}`))
+    [mnemonic, peerMnemonic].filter(Boolean).some((phrase) => {
+      const words = phrase.split(" ");
+      return words.slice(1).some((word, i) => line.includes(`${words[i]} ${word}`));
+    })
   );
 }
 
@@ -165,6 +209,29 @@ function copyScrubbed(from, to, screenshots) {
     if (text) copyScrubbedFile(source, target);
     else copyFileSync(source, target);
   }
+}
+
+/**
+ * A second simulator of the account's own model and runtime, with the app the account's has
+ * installed. The Macs are shared, so the run deletes it again.
+ */
+function createPeerSimulator() {
+  if (args.platform !== "ios") throw new Error("--peer-device is required on Android");
+  const { devices } = JSON.parse(capture("xcrun", ["simctl", "list", "devices", "-j"]));
+  const [runtime, own] = Object.entries(devices)
+    .flatMap(([runtime, list]) => list.map((d) => [runtime, d]))
+    .find(([, d]) => d.udid === device);
+  const app = capture("xcrun", ["simctl", "get_app_container", device, args["app-id"], "app"]).trim();
+  const udid = capture("xcrun", ["simctl", "create", `native-ui-peer-${process.pid}`, own.deviceTypeIdentifier, runtime]).trim();
+  spawnSync("xcrun", ["simctl", "boot", udid], { stdio: "inherit" });
+  spawnSync("xcrun", ["simctl", "bootstatus", udid, "-b"], { stdio: "inherit", timeout: 600_000 });
+  spawnSync("xcrun", ["simctl", "install", udid, app], { stdio: "inherit" });
+  return udid;
+}
+
+function deleteSimulator(udid) {
+  spawnSync("xcrun", ["simctl", "shutdown", udid], { stdio: "ignore", timeout: 120_000 });
+  spawnSync("xcrun", ["simctl", "delete", udid], { stdio: "ignore", timeout: 120_000 });
 }
 
 function streamLogcat(path) {
