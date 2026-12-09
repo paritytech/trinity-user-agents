@@ -10,7 +10,7 @@ use crate::{
 	platform::{
 		AccountAccessReview, AuthState, CoreStorage as PlatformCoreStorage, CoreStorageKey,
 		CreateTransactionReview, ExecutableKind, HostScan, LegacySigningAccount,
-		PermissionAuthorizationRequest, ProductSubtreeReview, SignPayloadReview, SignRawReview,
+		PermissionAuthorizationRequest, ProductSubtreeReview, SignRawReview,
 	},
 };
 use parity_scale_codec::{Decode, Encode};
@@ -7364,13 +7364,8 @@ fn legacy_create_transaction_accepts_derived_key_then_returns_sso_response() {
 		derivation_index: v01::DerivationIndex::Index(0),
 	};
 	assert_eq!(payload.signer, product_account);
-	assert_eq!(
-		*platform.create_transaction_reviews.lock().unwrap(),
-		vec![CreateTransactionReview::LegacyAccount {
-			account: LegacySigningAccount::Product(product_account),
-			payload: tx_payload,
-		}]
-	);
+	let reviews = platform.create_transaction_reviews.lock().unwrap();
+	assert!(reviews.is_empty(), "the product's own account signs without a review");
 }
 
 #[test]
@@ -7782,15 +7777,17 @@ fn a_declared_contact_is_signed_as_given() {
 		Some(StubContactsPlatform::picking(ALICE)),
 		true,
 	);
+	cache_manifest(&platform, "other-product.dot", r#"{"myapp":["context"]}"#, 0);
 	let handle = picked_contact(&host);
 	assert_ne!(handle.bytes, ALICE, "the handle is not the account");
 	let call = transfer_naming(&handle.bytes);
 
-	// The fixture serves no metadata for this chain, so assembly fails after the prompt.
+	// Another product's account, so the prompt shows the call. The fixture
+	// serves no metadata for this chain, so assembly fails after the prompt.
 	let _ = futures::executor::block_on(host.create_transaction(
 		&CallContext::default(),
 		ProductAccountTxPayload::V1(v01::ProductAccountTxPayload {
-			signer: account_id("myapp.dot", 0),
+			signer: account_id("other-product.dot", 0),
 			genesis_hash: [1; 32],
 			call_data: call.clone(),
 			extensions: vec![],
@@ -8004,33 +8001,25 @@ fn a_broken_auto_signing_slot_fails_sign_raw_rather_than_prompting() {
 	);
 }
 
+/// The deprecated API's signatures are not domain-separated from transaction
+/// signatures, so the kept key never makes one. The paired host does not ask
+/// for the product's own account, and the phone reviews the request.
 #[test]
-fn an_unwatermarked_sign_raw_still_prompts_under_a_grant() {
+fn an_unwatermarked_sign_raw_under_a_grant_goes_to_the_phone() {
 	let (platform, host) = granted_pairing_host();
+	let cx = CallContext::default();
 
 	#[allow(deprecated)]
-	let error = futures::executor::block_on(host.sign_raw_unwatermarked_deprecated(
-		&CallContext::default(),
+	let call = host.sign_raw_unwatermarked_deprecated(
+		&cx,
 		HostSignRawRequest::V1(v01::HostSignRawRequest {
 			account: account_id("myapp.dot", 0),
 			payload: v01::RawPayload::Bytes { bytes: b"hello world".to_vec() },
 		}),
-	))
-	.expect_err("the stub declines the confirmation");
+	);
 
-	std::assert_matches!(
-		error,
-		CallError::Domain(HostSignRawError::V1(v01::HostSignPayloadError::Rejected))
-	);
-	assert_eq!(
-		platform
-			.sign_raw_reviews
-			.lock()
-			.expect("raw signing review list mutex poisoned")
-			.len(),
-		1,
-		"the deprecated API prompts whatever the capability says",
-	);
+	assert!(call.now_or_never().is_none(), "the kept key does not sign it");
+	assert_eq!(platform.sign_raw_reviews.lock().unwrap().len(), 0);
 }
 
 #[test]

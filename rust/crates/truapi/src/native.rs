@@ -55,7 +55,8 @@ pub use config::{
 	BundledStack, HostRuntimeConfig, NativeRuntimeConfigError, ProductExecutionConfig,
 };
 pub use errors::{
-	HostRejection, NativeChatFieldError, NativeCoreDatabaseError, NativeKeepMaterialError, NativeRendererError,
+	HostRejection, NativeChatFieldError, NativeCoreDatabaseError, NativeKeepMaterialError,
+	NativeRendererError,
 };
 pub use funding::funding_status_in_flight;
 pub use funding_feed::{FundingChangeKind, funding_resume_pending};
@@ -86,6 +87,7 @@ use truapi::latest;
 use crate::{
 	PairingProposal, PrivilegedProduct, ProductId, ProductIdError,
 	host_logic::dotns,
+	platform::UserConfirmationReview,
 	stack::{BuildConfig, Stack},
 };
 
@@ -160,6 +162,15 @@ pub fn product_content_scheme() -> String {
 	dotns::PRODUCT_SCHEME.to_owned()
 }
 
+/// The product a confirmation of `review` names as asking.
+///
+/// Every host titles its prompt by this one rule. See
+/// [`UserConfirmationReview::asking_product`].
+#[uniffi::export]
+pub fn confirmation_asking_product(review: UserConfirmationReview) -> Option<ProductId> {
+	review.asking_product()
+}
+
 /// The `@parity/truapi-host` release this core was built from, which the
 /// native host packages share.
 #[uniffi::export]
@@ -205,7 +216,9 @@ pub fn privileged_product_label(product: PrivilegedProduct) -> String {
 ///
 /// Fails when `network_suffix` is not a dotNS TLD.
 #[uniffi::export]
-pub fn pinned_pocket_cards(network_suffix: String) -> Result<Vec<PinnedPocketCard>, ProductIdError> {
+pub fn pinned_pocket_cards(
+	network_suffix: String,
+) -> Result<Vec<PinnedPocketCard>, ProductIdError> {
 	PinnedPocketCard::privileged(&network_suffix)
 }
 
