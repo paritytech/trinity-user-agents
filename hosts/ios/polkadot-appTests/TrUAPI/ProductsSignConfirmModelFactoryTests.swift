@@ -61,8 +61,7 @@ struct ProductsSignConfirmModelFactoryTests {
                 genesisHash: Data.randomOrError(of: 32),
                 callData: Data.randomOrError(of: 20),
                 extensions: [],
-                txExtVersion: 0,
-                contacts: []
+                txExtVersion: 0
             )
         ))
 

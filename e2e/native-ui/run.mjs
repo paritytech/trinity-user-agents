@@ -67,17 +67,19 @@ const device = args.device ?? (args.platform === "ios" ? selectSimulator().udid 
 const sdk = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT;
 const adb = sdk ? join(sdk, "platform-tools", "adb") : "adb";
 
-// Streamed to the host while the flow runs, so the log survives a device that stops answering.
-const logcat = args.platform === "android" ? streamLogcat() : undefined;
-
-// Maestro writes outside --out, which CI uploads, and only scrubbed copies reach --out. A job
-// cancelled midway leaves nothing with the phrase in it to upload.
+// Maestro and logcat write outside --out, which CI uploads, and only scrubbed copies reach --out.
+// A job cancelled midway leaves nothing with the phrase in it to upload.
 const work = mkdtempSync(join(process.env.RUNNER_TEMP || tmpdir(), "native-ui-"));
+
+// Streamed to the host while the flow runs, so the log survives a device that stops answering.
+const logcat = args.platform === "android" ? streamLogcat(join(work, "logcat.txt")) : undefined;
+
 let results;
 try {
   results = FLOWS.map(runFlow);
 } finally {
   logcat?.kill();
+  if (logcat) copyScrubbedFile(join(work, "logcat.txt"), join(out, "logcat.txt"));
   rmSync(work, { recursive: true, force: true });
 }
 const passed = results.every((r) => r.passed);
@@ -131,15 +133,27 @@ function summary({ name, timeoutMinutes, passed, timedOut }) {
 }
 
 /**
- * Copies Maestro's text output with every line that could hold the phrase replaced: Maestro and
- * the iOS test runner log what they type, the runner a few characters at a time, so that is every
- * line holding two words of the phrase in a row, or reporting typing. Other files are left out.
+ * Whether a log line could hold the phrase. Maestro and the iOS test runner log what they type,
+ * the runner a few characters at a time, and Maestro's Android driver logs each typed character's
+ * code under its own tag. So that is every line holding two words of the phrase in a row,
+ * reporting typing, or holding a bare number under the Maestro tag.
  */
-function copyScrubbed(from, to, screenshots) {
+function leaks(line) {
   const words = mnemonic.split(" ");
-  const pairs = words.slice(1).map((word, i) => `${words[i]} ${word}`);
-  const typing = /remaining text:|Typing |type text event/;
-  const leaks = (line) => typing.test(line) || pairs.some((pair) => line.includes(pair));
+  return (
+    /remaining text:|Typing |type text event|\bMaestro\s*:\s*\d+\s*$/.test(line) ||
+    words.slice(1).some((word, i) => line.includes(`${words[i]} ${word}`))
+  );
+}
+
+function copyScrubbedFile(source, target) {
+  if (!existsSync(source)) return;
+  const lines = readFileSync(source, "utf8").split("\n");
+  writeFileSync(target, lines.map((line) => (leaks(line) ? "<removed: typed text>" : line)).join("\n"));
+}
+
+/** Copies Maestro's text output with every line that could hold the phrase replaced. Other files are left out. */
+function copyScrubbed(from, to, screenshots) {
   if (!existsSync(from)) return;
   for (const entry of readdirSync(from, { recursive: true, withFileTypes: true })) {
     if (!entry.isFile()) continue;
@@ -148,17 +162,13 @@ function copyScrubbed(from, to, screenshots) {
     const text = /\.(json|log|txt|xml)$/.test(entry.name);
     if (!text && !(screenshots && entry.name.endsWith(".png"))) continue;
     mkdirSync(dirname(target), { recursive: true });
-    if (!text) {
-      copyFileSync(source, target);
-      continue;
-    }
-    const lines = readFileSync(source, "utf8").split("\n");
-    writeFileSync(target, lines.map((line) => (leaks(line) ? "<removed: typed text>" : line)).join("\n"));
+    if (text) copyScrubbedFile(source, target);
+    else copyFileSync(source, target);
   }
 }
 
-function streamLogcat() {
-  const file = openSync(join(out, "logcat.txt"), "w");
+function streamLogcat(path) {
+  const file = openSync(path, "w");
   spawnSync(adb, ["logcat", "-c"], { timeout: 10_000 });
   const child = spawn(adb, ["logcat", "-b", "all", "-v", "threadtime"], { stdio: ["ignore", file, file] });
   closeSync(file);

@@ -106,7 +106,7 @@ impl CollectionOwner {
 			.extrinsics
 			.build_mortal_extrinsic(self.genesis)
 			.with_call(tx("Scarcity", call, args))
-			.with_signer(&self.signer)
+			.with_origin(&self.signer)
 			.build()
 			.await;
 		built.expect("extrinsic builds").extrinsic

@@ -6,13 +6,15 @@ import TrUAPIHost
 /// Every provider's live quote for the ask, the one the core marks best
 /// tagged, with how long until the core asks every provider again.
 struct FundingProviderListView: View {
+    struct Actions {
+        let chooseProvider: (ProductId) -> Void
+    }
+
     let viewModel: FundingProvidersViewModel
-    let presenter: FundingProvidersPresenterProtocol
+    let actions: Actions
 
     var body: some View {
         VStack(spacing: DSSpacings.medium) {
-            FundingScreenHeader(title: String(localized: .Funding.providersTitle), onBack: presenter.back)
-
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 countdown(now: context.date)
             }
@@ -26,6 +28,7 @@ struct FundingProviderListView: View {
             Spacer(minLength: 0)
         }
         .fundingScreen()
+        .navigationTitle(String(localized: .Funding.providersTitle))
     }
 }
 
@@ -34,9 +37,9 @@ private extension FundingProviderListView {
     func countdown(now: Date) -> some View {
         if viewModel.isRefreshing {
             HStack {
-                FundingSkeleton(width: 120)
+                SkeletonBar(width: 120)
                 Spacer()
-                FundingSkeleton(width: 32)
+                SkeletonBar(width: 32)
             }
         } else if let refreshAt = viewModel.refreshAt {
             let remaining = max(0, Int(refreshAt.timeIntervalSince(now).rounded(.up)))
@@ -66,10 +69,10 @@ private extension FundingProviderListView {
         let isPending = row.price == .pending
 
         return Button {
-            presenter.chooseProvider(row.providerId)
+            actions.chooseProvider(row.providerId)
         } label: {
             HStack(spacing: DSSpacings.smallIncreased) {
-                FundingProviderLogo(brand: row.brand)
+                DSAvatar(viewModel: row.brand.avatar, size: .s40)
                 VStack(alignment: .leading, spacing: DSSpacings.extraTiny) {
                     Text(verbatim: row.brand.name)
                         .typography(.bodyMediumEmphasized)
@@ -112,8 +115,8 @@ private extension FundingProviderListView {
         switch price {
         case .pending:
             VStack(alignment: .trailing, spacing: DSSpacings.tiny) {
-                FundingSkeleton(width: 64)
-                FundingSkeleton(width: 48, height: 10)
+                SkeletonBar(width: 64)
+                SkeletonBar(width: 48, height: 10)
             }
         case let .quoted(providerAmount, cashAmount):
             VStack(alignment: .trailing, spacing: DSSpacings.extraTiny) {

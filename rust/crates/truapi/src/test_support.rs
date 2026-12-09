@@ -70,6 +70,11 @@ pub use scripted_chain::{
 /// Response frames produced for an incoming JSON-RPC request.
 pub type RpcResponder = Arc<dyn Fn(&str) -> Vec<String> + Send + Sync>;
 
+/// Gates holding the answer to the next request whose frame contains the
+/// key, usually a method name, until the receiver fires; each is spent by
+/// the first request it matches.
+pub type MethodGates = Arc<Mutex<Vec<(&'static str, futures::channel::oneshot::Receiver<()>)>>>;
+
 /// Response frames produced for an incoming JSON-RPC request on a connection
 /// opened for the chain with this genesis hash.
 pub type ChainRpcResponder = Arc<dyn Fn([u8; 32], &str) -> Vec<String> + Send + Sync>;
@@ -235,6 +240,14 @@ pub struct StubPlatform {
 	/// Hold the first connection's `rpc_method_responses` answers until the
 	/// test releases them.
 	pub rpc_method_responses_gate: Arc<Mutex<Option<futures::channel::oneshot::Receiver<()>>>>,
+	/// Hold the frames answering the next request whose frame contains each
+	/// key, usually a method name, until its receiver fires, so a chain
+	/// answer stays in flight while the test acts on the host. Applies to
+	/// `rpc_responder` answers.
+	pub rpc_method_gates: MethodGates,
+	/// The chains the core builds as V5 general transactions; none by
+	/// default, so every chain is built as V4.
+	pub transaction_extension_versions: crate::platform::ExtensionVersionMap,
 	pub sso_response_script: Option<SsoResponseScript>,
 	/// How many SSO subscriptions get dotli's halt error before any is
 	/// acknowledged.
@@ -391,8 +404,15 @@ pub fn test_stack(
 	};
 	let chains = crate::platform::StackChains { relay: None, asset_hub, people, bulletin };
 	let allowed = crate::platform::ReservedValuesPolicy::ALLOWED;
-	crate::platform::Stack::new(identity, "paseo".to_string(), tld.to_string(), chains, &allowed)
-		.expect("test stack is valid")
+	crate::platform::Stack::new(
+		identity,
+		"paseo".to_string(),
+		tld.to_string(),
+		chains,
+		Vec::new(),
+		&allowed,
+	)
+	.expect("test stack is valid")
 }
 
 /// The run of a [`test_stack`] over People `[0; 32]`, Bulletin `[0xbb; 32]`
@@ -853,7 +873,9 @@ pub fn submitted_remote_messages(
 		.collect()
 }
 
-fn submitted_sso_request_from_submit(
+/// Statement request id and message of the SSO request in one
+/// `statement_submit` call, decrypted with `session`.
+pub fn submitted_sso_request_from_submit(
 	submit: &str,
 	session: &SessionInfo,
 ) -> (String, RemoteMessage) {
@@ -1019,7 +1041,8 @@ pub fn subscribe_ack_frame(request_id: &str, subscription_id: &str) -> String {
 	.to_string()
 }
 
-fn statement_submit_ack_frame(request_id: &str) -> String {
+/// JSON-RPC answer accepting the `statement_submit` call `request_id`.
+pub fn statement_submit_ack_frame(request_id: &str) -> String {
 	// Mirror the real `statement_submit` result shape (`SubmitResult`); `submit`
 	// treats only `new`/`known` as accepted.
 	serde_json::json!({
@@ -1062,7 +1085,9 @@ pub fn statement_page_frame(
 	.to_string()
 }
 
-fn sso_statement(
+/// Session statement carrying `data`, encrypted for `session` and signed by
+/// the peer's statement key.
+pub fn sso_statement(
 	session: &crate::host_logic::session::SessionInfo,
 	data: pairing::SsoStatementData,
 	nonce_seed: u8,
@@ -1581,7 +1606,14 @@ impl PlatformPermissions for StubPlatform {
 	}
 }
 
-impl crate::platform::ExtrinsicVersionHost for StubPlatform {}
+#[async_trait::async_trait]
+impl crate::platform::ExtrinsicVersionHost for StubPlatform {
+	async fn transaction_extension_versions(
+		&self,
+	) -> Result<crate::platform::ExtensionVersionMap, v01::GenericError> {
+		Ok(self.transaction_extension_versions.clone())
+	}
+}
 
 #[async_trait::async_trait]
 impl PlatformFeatures for StubPlatform {
@@ -1600,6 +1632,7 @@ struct RecordingConnection {
 	rpc_responder: Option<RpcResponder>,
 	method_responses: Vec<(&'static str, String)>,
 	method_responses_gate: Arc<Mutex<Option<futures::channel::oneshot::Receiver<()>>>>,
+	method_gates: MethodGates,
 	sso_response_script: Option<SsoResponseScript>,
 	sso_halted_subscribes: usize,
 	auth_states: Arc<Mutex<Vec<AuthState>>>,
@@ -1768,14 +1801,20 @@ impl JsonRpcConnection for RecordingConnection {
 	fn responses(&self) -> BoxStream<'static, String> {
 		if let Some(responder) = self.rpc_responder.clone() {
 			let sent = self.sent.clone();
+			let gates = self.method_gates.clone();
 			return stream::unfold(0, move |index| {
 				let sent = sent.clone();
 				let responder = responder.clone();
+				let gates = gates.clone();
 				async move {
 					loop {
 						let request = sent.lock().unwrap().get(index).cloned();
 						if let Some(request) = request {
-							return Some((responder(&request), index + 1));
+							let frames = responder(&request);
+							if let Some(gate) = take_method_gate(&gates, &request) {
+								let _ = gate.await;
+							}
+							return Some((frames, index + 1));
 						}
 						futures_timer::Delay::new(Duration::from_millis(1)).await;
 					}
@@ -1993,6 +2032,17 @@ impl JsonRpcConnection for RecordingConnection {
 	}
 }
 
+/// The gate queued for `request`, if any, removed from `gates`: the first
+/// whose key the request frame contains.
+fn take_method_gate(
+	gates: &MethodGates,
+	request: &str,
+) -> Option<futures::channel::oneshot::Receiver<()>> {
+	let mut gates = gates.lock().expect("method gate mutex poisoned");
+	let index = gates.iter().position(|(gated, _)| request.contains(gated))?;
+	Some(gates.remove(index).1)
+}
+
 /// The scripting key for one request: a `state_call` is keyed by the runtime API
 /// it names, every other method by its own name.
 ///
@@ -2149,6 +2199,7 @@ impl ChainProvider for StubPlatform {
 			rpc_responder: self.rpc_responder.clone().or(chain_rpc_responder),
 			method_responses: self.rpc_method_responses.clone(),
 			method_responses_gate: self.rpc_method_responses_gate.clone(),
+			method_gates: self.rpc_method_gates.clone(),
 			sso_response_script: self.sso_response_script.clone(),
 			sso_halted_subscribes: self.sso_halted_subscribes,
 			auth_states: self.auth_states.clone(),
