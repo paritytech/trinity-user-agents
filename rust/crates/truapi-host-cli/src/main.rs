@@ -64,6 +64,7 @@ use clap::{
 	ArgMatches, Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum,
 	parser::ValueSource,
 };
+use futures::FutureExt;
 use subxt::utils::H256;
 use tracing_subscriber::{Layer, layer::SubscriberExt, util::SubscriberInitExt};
 use truapi::{
@@ -2182,7 +2183,10 @@ async fn serve_until_pairing_ends(
 	retry(
 		|| async {
 			let started = std::time::Instant::now();
-			let event = match runtime.resume_pairing(peer).await {
+			// Boxed so proving the spawned supervisor `Send` stops here
+			// instead of overflowing the trait solver through the core's
+			// serve loop.
+			let event = match runtime.resume_pairing(peer).boxed().await {
 				Ok(
 					exit @ (ResponderExit::PeerDisconnected |
 					ResponderExit::Expired |
