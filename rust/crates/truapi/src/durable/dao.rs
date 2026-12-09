@@ -233,7 +233,7 @@ pub fn observe_status(
 }
 
 const GROUP: &str = concat!(
-	"SELECT id, tx_hash, policy_params, ",
+	"SELECT id, tx_hash, attempts, policy_params, ",
 	status_columns!(),
 	" FROM durable_tx WHERE domain = :domain AND group_id = :group_id ORDER BY id"
 );
@@ -387,6 +387,7 @@ impl DurableTxState {
 			id: DurableTxId(row.get("id")?),
 			status: status_from_row(row)?,
 			tx_hash: tx_hash.map(H256),
+			attempts: row.get("attempts")?,
 			plan: plan_from_row(row)?,
 		})
 	}
