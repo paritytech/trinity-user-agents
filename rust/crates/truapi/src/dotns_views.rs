@@ -34,11 +34,11 @@ pub fn decode_view<Call: SolCall>(
 	Ok(Call::abi_decode_returns_validate(&output?)?)
 }
 
-/// Reads independent contract views for one destination in one request,
+/// Sends independent contract views for one destination in one request,
 /// through the Multicall3 contract.
 ///
-/// Returns what [`MulticallClient::aggregate3`] returns for one call per
-/// input, each with [`OnFailure::Continue`].
+/// Creates one call per input, each with [`OnFailure::Continue`], and returns
+/// what [`MulticallClient::aggregate3`] returns.
 pub async fn multicall<T: DotnsTransport + ?Sized>(
 	transport: &mut T,
 	client: &MulticallClient,

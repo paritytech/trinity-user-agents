@@ -201,10 +201,10 @@ fn a_moved_account_data_store_runs_from_the_next_start() {
 	);
 }
 
-/// The running stack holds the Multicall3 address, so a copy that moves it also
-/// runs from the next start.
+/// The running stack holds the Multicall3 address, so a copy that changes it
+/// waits until the core restarts.
 #[test]
-fn a_moved_multicall_address_runs_from_the_next_start() {
+fn a_changed_multicall_address_runs_from_the_next_start() {
 	let bundled = published_test_descriptor_at(1);
 	let mut moved = published_test_descriptor_at(2);
 	moved["dotns"] = serde_json::json!({ "multicall3": encode_hex(&MULTICALL_ADDRESS) });

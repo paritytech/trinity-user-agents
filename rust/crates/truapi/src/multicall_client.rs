@@ -50,8 +50,8 @@ impl From<AggregatedCall> for Call3 {
 #[derive(Debug, Error)]
 #[must_use]
 pub enum MulticallError {
-	/// The request to the Multicall3 contract failed, for example because one
-	/// of its calls failed with [`OnFailure::FailRequest`] and the contract reverted.
+	/// The request to the Multicall3 contract failed, for example because a call
+	/// with [`OnFailure::FailRequest`] failed and the Multicall3 contract reverted.
 	#[error("the request to the Multicall3 contract failed")]
 	CallError(#[source] EvmContractError),
 	/// The Multicall3 contract returned data that the client could not decode.
@@ -81,7 +81,8 @@ impl MulticallClient {
 	/// failed call with return data as [`EvmContractError::Reverted`], and a
 	/// failed call without return data as
 	/// [`EvmContractError::FailedWithoutReturnData`], which can be a revert
-	/// without data, a trap or an exhausted limit.
+	/// without data, a trap or an exhausted limit, because the client cannot
+	/// distinguish them.
 	///
 	/// The whole request fails with [`MulticallError::CallError`] when `run_call`
 	/// fails, and with [`MulticallError::DecodeError`] when the contract's return
