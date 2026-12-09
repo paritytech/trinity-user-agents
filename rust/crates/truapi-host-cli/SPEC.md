@@ -2302,12 +2302,7 @@ only product and message length.
 
 It does not bypass product-id validation or core authorization rules.
 
-No policy answers an Honour sheet: a vote, a clear and a notice always prompt,
-so without a terminal they are declined. A `test-host` build reads
-`TRUAPI_APPROVE_ACTIONS` and `TRUAPI_DECLINE_ACTIONS`, each a comma-separated
-list of approval actions such as `cast Honour vote`. A listed action is
-approved or declined before any policy applies, and an action in both lists
-is declined.
+No policy answers an Honour sheet: a vote, a clear and a notice always prompt, so without a terminal they are declined. A `test-host` build reads `TRUAPI_APPROVE_ACTIONS` and `TRUAPI_DECLINE_ACTIONS`, each a comma-separated list of approval actions such as `cast Honour vote`. A listed action is approved or declined before any policy applies, and an action in both lists is declined.
 
 ### 17.3 Sensitive state and output
 

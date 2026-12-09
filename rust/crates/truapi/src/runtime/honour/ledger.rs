@@ -149,8 +149,8 @@ impl From<&HonourRecord> for Reservation {
 
 /// The record of transaction `id`, whose plan the ledger wrote.
 fn decode_record(id: DurableTxId, plan: Option<&SubmissionPlan>) -> Option<HonourRecord> {
-	let decoded = plan.map(|plan| HonourRecord::decode(&mut &plan.params.0[..]));
-	match decoded {
+	let decode_result = plan.map(|plan| HonourRecord::decode(&mut &plan.params.0[..]));
+	match decode_result {
 		Some(Ok(record)) => Some(record),
 		Some(Err(decode)) => {
 			error!(?id, %decode, "Honour ledger row has params that do not decode");

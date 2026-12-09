@@ -172,7 +172,7 @@ pub struct CliPlatform {
 	/// `TRUAPI_APPROVE_ACTIONS` and `TRUAPI_DECLINE_ACTIONS`. They apply before
 	/// the approval policy, so an end-to-end suite can answer an Honour sheet.
 	#[cfg(feature = "test-host")]
-	scripted_decisions: HashMap<String, PermissionDecision>,
+	action_decisions: HashMap<String, PermissionDecision>,
 }
 
 impl CliPlatform {
@@ -252,7 +252,7 @@ impl CliPlatform {
 			ui,
 			prompt_lock: AsyncMutex::new(()),
 			#[cfg(feature = "test-host")]
-			scripted_decisions: scripted_decisions(
+			action_decisions: parse_action_decisions(
 				&std::env::var("TRUAPI_APPROVE_ACTIONS").unwrap_or_default(),
 				&std::env::var("TRUAPI_DECLINE_ACTIONS").unwrap_or_default(),
 			),
@@ -445,7 +445,7 @@ impl CliPlatform {
 		detail: String,
 		kind: ApprovalKind,
 	) -> PermissionDecision {
-		let decision = match (self.scripted_decision(action), policy) {
+		let decision = match (self.action_decision(action), policy) {
 			(Some(decision), _) => decision,
 			(None, ApprovalPolicy::AutoAccept) => {
 				if let Some(ui) = &self.ui {
@@ -474,24 +474,27 @@ impl CliPlatform {
 	}
 
 	#[cfg(feature = "test-host")]
-	fn scripted_decision(&self, action: &str) -> Option<PermissionDecision> {
-		self.scripted_decisions.get(action).copied()
+	fn action_decision(&self, action: &str) -> Option<PermissionDecision> {
+		self.action_decisions.get(action).copied()
 	}
 
 	#[cfg(not(feature = "test-host"))]
-	fn scripted_decision(&self, _action: &str) -> Option<PermissionDecision> {
+	fn action_decision(&self, _action: &str) -> Option<PermissionDecision> {
 		None
 	}
 }
 
-/// Decisions by action label. `approved` and `declined` are comma-separated
-/// labels, and a label in both is declined.
+/// Decisions by action label. `approve_list` and `decline_list` are
+/// comma-separated labels, and a label in both is declined.
 #[cfg(feature = "test-host")]
-fn scripted_decisions(approved: &str, declined: &str) -> HashMap<String, PermissionDecision> {
+fn parse_action_decisions(
+	approve_list: &str,
+	decline_list: &str,
+) -> HashMap<String, PermissionDecision> {
 	let mut decisions = HashMap::new();
 	// Declined labels go in last, so they replace an approval of the same label.
 	for (labels, decision) in
-		[(approved, PermissionDecision::AllowOnce), (declined, PermissionDecision::Deny)]
+		[(approve_list, PermissionDecision::AllowOnce), (decline_list, PermissionDecision::Deny)]
 	{
 		for label in labels.split(',').map(str::trim).filter(|label| !label.is_empty()) {
 			decisions.insert(label.to_owned(), decision);
@@ -1068,13 +1071,13 @@ fn approval_summary(review: &UserConfirmationReview) -> (&'static str, String) {
                 drain_destination(&review.destination),
             ),
         ),
-        UserConfirmationReview::Honour(review) => honour_review(review),
+        UserConfirmationReview::Honour(review) => describe_honour_review(review),
     }
 }
 
 /// The label and the text of an Honour sheet. Approving a notice
 /// acknowledges why the request was not submitted.
-fn honour_review(review: &HonourReview) -> (&'static str, String) {
+fn describe_honour_review(review: &HonourReview) -> (&'static str, String) {
 	let subject = match &review.subject {
 		api::HonourSubject::DotNs(name) => name.to_string(),
 		api::HonourSubject::Tag(tag) => format!("#{tag}"),
@@ -1095,9 +1098,9 @@ fn honour_review(review: &HonourReview) -> (&'static str, String) {
 			format!("{request_line} Not submitted: {}.", notice_text(reason)),
 		),
 		HonourSheet::Confirm { removal } => {
-			let removes = match removal {
+			let removal_text = match removal {
 				None => String::new(),
-				Some(HonourVoteRemoval::ThisSubject { direction, vote_time }) => format!(
+				Some(HonourVoteRemoval::SameSubject { direction, vote_time }) => format!(
 					" It removes your vote {} on it, cast at Unix time {vote_time}.",
 					direction_word(*direction)
 				),
@@ -1106,7 +1109,7 @@ fn honour_review(review: &HonourReview) -> (&'static str, String) {
 					direction_word(*direction)
 				),
 			};
-			(label, format!("{request_line}{removes}"))
+			(label, format!("{request_line}{removal_text}"))
 		},
 	}
 }

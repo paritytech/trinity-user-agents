@@ -81,9 +81,9 @@ async fn live_vote_finality_and_point_record() {
 
 	let points = read_points().await;
 	let in_progress = ledger.read_in_progress().await.unwrap();
-	let planned = plan(&points, &in_progress, chain.read_now().await.unwrap()).unwrap();
-	let point = planned.point;
-	println!("{name}: {planned:?}, {:?}", chain.pallet);
+	let choice = plan(&points, &in_progress, chain.read_now().await.unwrap()).unwrap();
+	let point = choice.point;
+	println!("{name}: {choice:?}, {:?}", chain.pallet);
 
 	let revision =
 		ring::read_ring_revision(&rpc, &metadata, PEOPLE, ring.ring_index, &ring.block_hash)

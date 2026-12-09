@@ -210,16 +210,17 @@ async fn honour_sheet_prompt_under_auto_accept() {
 #[tokio::test]
 async fn scripted_honour_approval() {
 	let mut platform = auto_accept_platform_with_closed_ui();
-	Arc::get_mut(&mut platform).expect("the platform is shared").scripted_decisions =
-		scripted_decisions("cast Honour vote", "");
+	Arc::get_mut(&mut platform).expect("the platform is shared").action_decisions =
+		parse_action_decisions("cast Honour vote", "");
 
 	assert_eq!(platform.confirm_user_action(honour_vote_review()).await, Ok(true));
 }
 
 #[cfg(feature = "test-host")]
 #[test]
-fn scripted_decisions_by_action_label() {
-	let decisions = scripted_decisions("cast Honour vote, clear Honour vote,", "clear Honour vote");
+fn action_decisions_by_label() {
+	let decisions =
+		parse_action_decisions("cast Honour vote, clear Honour vote,", "clear Honour vote");
 
 	assert_eq!(
 		decisions,

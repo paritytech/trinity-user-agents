@@ -38,21 +38,21 @@ pub enum PointInfo {
 		/// The direction of the vote.
 		direction: HonourDirection,
 		/// When the vote was cast, in seconds since the Unix epoch.
-		last_used_at: u64,
+		vote_time: u64,
 	},
 	/// The user cleared the point's vote.
-	Cleared {
+	Clear {
 		/// When the vote was cleared, in seconds since the Unix epoch.
-		cleared_at: u64,
+		clear_time: u64,
 	},
 }
 
 impl PointInfo {
 	/// When the point was last used, which starts its freeze.
-	pub fn last_used_at(&self) -> u64 {
+	pub fn last_use_time(&self) -> u64 {
 		match self {
-			Self::Vote { last_used_at, .. } => *last_used_at,
-			Self::Cleared { cleared_at } => *cleared_at,
+			Self::Vote { vote_time, .. } => *vote_time,
+			Self::Clear { clear_time } => *clear_time,
 		}
 	}
 }
@@ -167,7 +167,7 @@ impl From<StoredVote> for PointInfo {
 			subject: vote.subject,
 			subject_alias: vote.subject_alias,
 			direction: vote.direction.into(),
-			last_used_at: vote.last_used_at,
+			vote_time: vote.last_used_at,
 		}
 	}
 }
@@ -257,7 +257,7 @@ fn decode_point(
 		HonourRuntime::WithClear => {
 			StoredPoint::decode_all(&mut &bytes[..]).map(|point| match point {
 				StoredPoint::Active(vote) => vote.into(),
-				StoredPoint::Cleared { cleared_at } => PointInfo::Cleared { cleared_at },
+				StoredPoint::Cleared { cleared_at } => PointInfo::Clear { clear_time: cleared_at },
 			})
 		},
 	};

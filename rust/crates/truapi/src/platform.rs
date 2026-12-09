@@ -2479,7 +2479,7 @@ pub enum HonourSheet {
 pub enum HonourVoteRemoval {
 	/// The vote on this subject, which the request changes in direction or
 	/// clears.
-	ThisSubject {
+	SameSubject {
 		/// The direction of the removed vote.
 		direction: HonourDirection,
 		/// When the removed vote was cast.

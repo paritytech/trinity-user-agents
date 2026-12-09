@@ -69,7 +69,7 @@ pub fn live_asset_hub(genesis: H256) -> ChainRuntime {
 /// The chain runtime over the node at `url` serving the chain with
 /// `genesis`, its tasks on the test's runtime.
 pub fn live_chain(url: &str, genesis: H256) -> ChainRuntime {
-	let source = ChainSource::rpc_node(url.parse().expect("a live node URL"));
+	let source = ChainSource::rpc_node(url.parse().expect("invalid live node URL"));
 	let provider = EmbeddedChainProvider::builder().chain(genesis.0, source).build();
 	ChainRuntime::new(Arc::new(SingleNodeChainProvider(provider)), tokio_spawner())
 }

@@ -138,8 +138,8 @@ impl WalletAccountHolder {
 		let point_aliases = (0..=u8::MAX)
 			.map(|point| alias(point_context(point)))
 			.collect::<Result<Vec<_>, _>>()?;
-		let stored = chain.read_points(&point_aliases).await?;
-		let points = point_aliases.into_iter().zip(stored).collect::<Vec<_>>();
+		let point_infos = chain.read_points(&point_aliases).await?;
+		let points = point_aliases.into_iter().zip(point_infos).collect::<Vec<_>>();
 		let in_progress = ledger.read_in_progress().await.map_err(ledger_failure)?;
 		let user = UserPoints {
 			points: &points,
@@ -147,18 +147,18 @@ impl WalletAccountHolder {
 			now: chain.read_now().await?,
 			freeze: chain.pallet.point_freeze,
 		};
-		let planned = match operation.action {
+		let choice = match operation.action {
 			HonourAction::Vote(direction) => user.plan_vote(&subject_alias, direction, runtime),
 			HonourAction::Clear => user.plan_clear(&subject_alias),
 		};
-		let planned = match planned {
-			Ok(planned) => planned,
+		let choice = match choice {
+			Ok(choice) => choice,
 			Err(reason) => return notify(reason).await,
 		};
 
-		prompt(review(HonourSheet::Confirm { removal: planned.removal })).await?;
+		prompt(review(HonourSheet::Confirm { removal: choice.removal })).await?;
 		let _registration = self.honour_registrations.lock().await;
-		let point = planned.point;
+		let point = choice.point;
 		let extrinsic = async {
 			self.require_current_session(invocation.session)?;
 			let revision = ring::read_ring_revision(

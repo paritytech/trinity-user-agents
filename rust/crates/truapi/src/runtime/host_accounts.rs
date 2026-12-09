@@ -1163,9 +1163,9 @@ impl<H: AccountHolder> HostAccounts<H> {
 		});
 		// A closing product drops this call without a cancel, which would leave
 		// its sheet open and every later vote waiting behind it.
-		let mut cancel_on_drop = CancelOnDrop(Some(cx.cancel().clone()));
+		let mut cancellation_guard = CancellationGuard(Some(cx.cancel().clone()));
 		let result = super::remote_authority_call(&cx, outcome).await;
-		cancel_on_drop.0 = None;
+		cancellation_guard.0 = None;
 		result
 	}
 
@@ -1366,9 +1366,9 @@ fn local_invocation<'a>(
 }
 
 /// Cancels its token when dropped while it still contains one.
-struct CancelOnDrop(Option<CancellationToken>);
+struct CancellationGuard(Option<CancellationToken>);
 
-impl Drop for CancelOnDrop {
+impl Drop for CancellationGuard {
 	fn drop(&mut self) {
 		if let Some(token) = self.0.take() {
 			token.cancel();

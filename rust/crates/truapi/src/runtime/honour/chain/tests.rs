@@ -168,7 +168,7 @@ fn down_vote() -> PointInfo {
 		subject: [2; 32],
 		subject_alias: [3; 32],
 		direction: HonourDirection::Down,
-		last_used_at: 7,
+		vote_time: 7,
 	}
 }
 
@@ -189,7 +189,7 @@ fn point_decoding_with_clear() {
 	assert_eq!(decode_point(HonourRuntime::WithClear, &active).unwrap(), down_vote());
 	assert_eq!(
 		decode_point(HonourRuntime::WithClear, &cleared).unwrap(),
-		PointInfo::Cleared { cleared_at: 9 },
+		PointInfo::Clear { clear_time: 9 },
 	);
 }
 

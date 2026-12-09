@@ -200,8 +200,8 @@ impl PersonhoodSigner for WalletPersonhoodSigner<'_> {
 
 impl WalletPersonhoodSigner<'_> {
 	/// The proof `prove` builds from the personhood entropy of `ring`'s
-	/// collection and the ring's domain. Fails when the session ended while
-	/// it ran.
+	/// collection and the ring's domain. Fails when the session ends during
+	/// the proof.
 	fn prove_with_entropy(
 		&self,
 		ring: &RingParams,

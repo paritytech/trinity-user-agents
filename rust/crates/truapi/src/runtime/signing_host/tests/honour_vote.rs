@@ -485,8 +485,8 @@ fn vote_confirmation_pending_status() {
 	);
 }
 
-/// The vote reaches the chain as `Honour.bestow` on the subject's id, with
-/// the user's first free point, the confirmed direction and the chain's time.
+/// The vote is submitted as `Honour.bestow` on the subject's id, with the
+/// user's first free point, the confirmed direction and the chain's time.
 #[test]
 fn vote_bestow_call() {
 	let chain = FakeChain::new(130, 140);
