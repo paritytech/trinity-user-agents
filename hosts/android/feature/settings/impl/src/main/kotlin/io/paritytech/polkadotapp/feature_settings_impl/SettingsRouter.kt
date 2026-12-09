@@ -2,12 +2,12 @@ package io.paritytech.polkadotapp.feature_settings_impl
 
 import io.paritytech.polkadotapp.common.domain.model.AccountId
 import io.paritytech.polkadotapp.common.presentation.navigation.ReturnableRouter
-import io.paritytech.polkadotapp.feature_backup_api.presentation.BackupConflictPayload
+import io.paritytech.polkadotapp.feature_backup_api.mnemonic.model.ConfirmMnemonicPayload
 
 interface SettingsRouter : ReturnableRouter {
     fun openBackup()
     fun openMnemonic()
-    fun openBackupConflict(payload: BackupConflictPayload)
+    fun openConfirmMnemonic(payload: ConfirmMnemonicPayload)
     fun openDebugMenu()
     fun openCurrency()
     fun openProductSettings()
