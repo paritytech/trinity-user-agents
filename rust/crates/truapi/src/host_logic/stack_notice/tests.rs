@@ -43,7 +43,7 @@ fn a_status_lists_its_states_most_serious_first() {
 			vec![
 				StackNotice::Expired,
 				StackNotice::RestartRequired,
-				out_of_service(&["Asset Hub", "People Chain"]),
+				out_of_service(&["Hub Chain", "People Chain"]),
 				StackNotice::Misconfigured,
 				StackNotice::Stale,
 			],
@@ -103,7 +103,7 @@ fn chains_out_of_service_go_by_the_names_users_know() {
 		notices(&status, StackNoticeAudience::Testers),
 		vec![out_of_service(&[
 			"Relay Chain",
-			"Asset Hub",
+			"Hub Chain",
 			"People Chain",
 			"Bulletin Chain",
 			"Web3Storage"
@@ -219,11 +219,11 @@ fn closing_a_notice_again_hides_it() {
 #[test]
 fn a_changed_list_of_chains_out_of_service_shows_again() {
 	let tracker = StackNoticeTracker::new(StackNoticeAudience::Testers);
-	let asset_hub = out_of_service(&["Asset Hub"]);
+	let hub_chain = out_of_service(&["Hub Chain"]);
 
 	let changes = [
 		tracker.update(StackStatus { mismatches: vec![chain_gave("AssetHub")], ..quiet() }),
-		tracker.close(asset_hub.clone()),
+		tracker.close(hub_chain.clone()),
 		tracker.update(StackStatus {
 			mismatches: vec![chain_gave("AssetHub"), chain_gave("People")],
 			..quiet()
@@ -233,9 +233,9 @@ fn a_changed_list_of_chains_out_of_service_shows_again() {
 	assert_eq!(
 		changes,
 		[
-			StackNoticeChange::Show { notice: asset_hub },
+			StackNoticeChange::Show { notice: hub_chain },
 			StackNoticeChange::Hide,
-			StackNoticeChange::Show { notice: out_of_service(&["Asset Hub", "People Chain"]) },
+			StackNoticeChange::Show { notice: out_of_service(&["Hub Chain", "People Chain"]) },
 		]
 	);
 }

@@ -3516,7 +3516,7 @@
       }
     },
     "stack.notice.chainsOutOfService" : {
-      "comment" : "Notice at the top of the app when chains of the network answer differently from its published details. The argument lists the chains by name, such as Asset Hub and People Chain",
+      "comment" : "Notice at the top of the app when chains of the network answer differently from its published details. The argument lists the chains by name, such as Hub Chain and People Chain",
       "extractionState" : "manual",
       "localizations" : {
         "en" : {

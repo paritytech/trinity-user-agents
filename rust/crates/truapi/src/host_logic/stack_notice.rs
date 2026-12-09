@@ -115,7 +115,7 @@ pub enum StackNotice {
 	/// so the core refused them: the host shows them as out of service.
 	ChainsOutOfService {
 		/// Their names for the user, in the descriptor's order: Relay Chain,
-		/// Asset Hub, People Chain and Bulletin Chain, and the role for a chain
+		/// Hub Chain, People Chain and Bulletin Chain, and the role for a chain
 		/// of any other role.
 		chains: Vec<String>,
 	},
@@ -188,7 +188,8 @@ fn notices(status: &StackStatus, audience: StackNoticeAudience) -> Vec<StackNoti
 	.collect()
 }
 
-/// The name users know the chain of `role` by.
+/// The name users know the chain of `role` by. Hub Chain, People Chain and
+/// Bulletin Chain are the names the apps' chain status screens show.
 fn chain_name(role: &str) -> &str {
 	use core::str::FromStr;
 
@@ -197,7 +198,7 @@ fn chain_name(role: &str) -> &str {
 	};
 	match chain {
 		ChainIdentifier::Relay => "Relay Chain",
-		ChainIdentifier::AssetHub => "Asset Hub",
+		ChainIdentifier::AssetHub => "Hub Chain",
 		ChainIdentifier::People => "People Chain",
 		ChainIdentifier::Bulletin => "Bulletin Chain",
 	}
