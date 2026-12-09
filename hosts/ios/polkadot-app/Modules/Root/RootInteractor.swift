@@ -16,6 +16,7 @@ final class RootInteractor {
         case deadlineExpired
         case chainsIncomplete
         case configurationBroken
+        case stackServicesUnavailable
 
         /// The failure to report for this outcome, or nil when setup may continue.
         var failureFallback: RootSetupFailureKind? {
@@ -24,6 +25,7 @@ final class RootInteractor {
             case .deadlineExpired: .unknown
             case .chainsIncomplete: .configuration(.chains)
             case .configurationBroken: .configuration(.config)
+            case .stackServicesUnavailable: .configuration(.services)
             }
         }
     }
@@ -177,10 +179,14 @@ final class RootInteractor {
             try await waitForChains(chainRegistry)
 
             // The wait tolerates non-invalidity errors, so reaching this point does not by itself
-            // prove a config was applied. The service accessors trap without the stack's services,
-            // so verify both here before setup continues.
-            guard appliedConfigReader()?.isValid == true, stackServices.services() != nil else {
+            // prove a config was applied.
+            guard appliedConfigReader()?.isValid == true else {
                 return .configurationBroken
+            }
+
+            // The service accessors trap without the stack's services.
+            guard stackServices.services() != nil else {
+                return .stackServicesUnavailable
             }
 
             return .ready

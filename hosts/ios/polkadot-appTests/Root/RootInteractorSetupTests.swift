@@ -418,7 +418,7 @@ struct RootInteractorSetupTests {
         )
     }
 
-    @Test("setup fails at the config stage without the stack's services", .timeLimit(.minutes(1)))
+    @Test("setup fails at the services stage without the stack's services", .timeLimit(.minutes(1)))
     @MainActor
     func setupFailsWithoutTheStacksServices() async throws {
         let spy = RootSetupOutputSpy()
@@ -439,7 +439,7 @@ struct RootInteractorSetupTests {
 
         let kind = await spy.nextFailureKind()
 
-        #expect(kind == .configuration(.config))
+        #expect(kind == .configuration(.services))
     }
 }
 
