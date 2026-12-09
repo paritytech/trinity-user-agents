@@ -17,7 +17,7 @@ use subxt::{
 	},
 	dynamic::{Value, tx},
 	ext::{
-		frame_decode::extrinsics::ExtrinsicTypeInfo,
+		frame_decode::extrinsics::{ExtrinsicTypeInfo, decode_extrinsic},
 		scale_decode::DecodeAsType,
 		scale_encode::{EncodeAsType, Error as EncodeError, TypeResolver},
 	},
@@ -32,6 +32,7 @@ use super::{
 };
 use crate::{
 	chain::{HashAndNumber, MortalExtrinsic, extrinsic::tests::offline_source::OfflineSource},
+	host_logic::dotns_gateway::AsDotnsGatewayExtension,
 	host_internal::extrinsic::{
 		Sr25519Signer,
 		tests::{bulletin_chain_state, split_v4},
@@ -252,7 +253,7 @@ fn build_bulletin_remark(
 	account_nonce: u64,
 ) -> Vec<u8> {
 	let source = bulletin().with_account_nonce(account_nonce);
-	let mut builder = source.start_build().with_call(remark()).with_signer(signer);
+	let mut builder = source.start_build().with_call(remark()).with_origin(signer);
 	if let Some(nonce) = nonce_override {
 		builder = builder.with_nonce(nonce);
 	}
@@ -334,10 +335,10 @@ fn only_a_signed_build_without_a_nonce_reads_the_account_nonce() {
 	let signer = test_signer();
 	let (signed, pinned, unsigned) = (bulletin(), bulletin(), bulletin());
 
-	let signed_builder = signed.start_build().with_call(remark()).with_signer(&signer);
+	let signed_builder = signed.start_build().with_call(remark()).with_origin(&signer);
 	let signed_reads = account_nonce_reads(&signed, signed_builder);
 	let pinned_builder =
-		pinned.start_build().with_call(remark()).with_signer(&signer).with_nonce(1);
+		pinned.start_build().with_call(remark()).with_origin(&signer).with_nonce(1);
 	let pinned_reads = account_nonce_reads(&pinned, pinned_builder);
 	let unsigned_reads = account_nonce_reads(&unsigned, unsigned.start_build().with_call(remark()));
 
@@ -392,7 +393,7 @@ fn build_error(
 	let source = OfflineSource::new(H256(GENESIS), runtime(metadata_bytes));
 	let mut builder = source.start_build().with_call(remark());
 	if let Some(signer) = signer {
-		builder = builder.with_signer(signer);
+		builder = builder.with_origin(signer);
 	}
 	build_offline(setup(builder)).unwrap_err()
 }
@@ -532,7 +533,7 @@ fn a_signed_v5_extrinsic_signs_the_implication_after_verify_multi_signature() {
 	let signer = test_signer();
 
 	let source = people().with_host_extension_version(Some(0));
-	let builder = source.start_build().with_call(remark()).with_signer(&signer).with_nonce(0);
+	let builder = source.start_build().with_call(remark()).with_origin(&signer).with_nonce(0);
 	let built = build_offline(builder).unwrap();
 	let metadata = Metadata::decode_from(PEOPLE).unwrap();
 
@@ -603,7 +604,7 @@ fn a_version_the_runtime_does_not_accept_is_refused() {
 	let builder = source
 		.start_build()
 		.with_call(remark())
-		.with_signer(&signer)
+		.with_origin(&signer)
 		.with_nonce(0)
 		.with_extrinsic_version(v5);
 
@@ -612,4 +613,46 @@ fn a_version_the_runtime_does_not_accept_is_refused() {
 	std::assert_matches!(
 		error, ExtrinsicBuildError::UnsupportedVersion { supported, .. } if supported == [4]
 	);
+}
+
+/// A node checks a V4 signature against the implication itself up to 256
+/// bytes and against its Blake2-256 hash beyond that. The builder,
+/// `createTransaction`'s V4 path and `signPayload` all sign what this returns,
+/// so a boundary off by one fails every signature of exactly that length.
+#[test]
+fn a_v4_signer_payload_is_hashed_only_past_256_bytes() {
+	let at_limit = vec![7; 256];
+	let past_limit = vec![7; 257];
+
+	let signer_payloads = [&at_limit, &past_limit].map(|encoded| {
+		InheritedImplication::new(encoded.clone(), ExtrinsicVersion::V4).signer_payload()
+	});
+
+	assert_eq!(signer_payloads, [at_limit, blake2_256(&past_limit).to_vec()]);
+}
+
+/// The encoded value of the extension `name` in `extrinsic`.
+fn extension_value(extrinsic: &[u8], metadata: &Metadata, name: &str) -> Vec<u8> {
+	let decoded = decode_extrinsic(&mut &extrinsic[..], metadata, metadata.types()).unwrap();
+	let extensions = decoded.transaction_extension_payload().unwrap();
+	let extension = extensions.iter().find(|extension| extension.name() == name).unwrap();
+	extrinsic[extension.range()].to_vec()
+}
+
+/// The gateway refuses a registration whose extrinsic does not restrict
+/// origins, so the gateway origin sets `RestrictOrigins` itself and no caller
+/// can forget it.
+#[test]
+fn a_gateway_origin_restricts_origins() {
+	let who = test_signer();
+	let authorizer =
+		AsDotnsGatewayExtension { ring_proof: vec![0xEE; 785], ring_index: 0, revision: 0, who: &who };
+	let source = OfflineSource::new(H256(GENESIS), runtime(ASSET_HUB))
+		.with_host_extension_version(Some(1));
+	let builder = source.start_build().with_call(remark()).with_origin(&authorizer);
+
+	let built = build_offline(builder).unwrap();
+
+	let metadata = Metadata::decode_from(ASSET_HUB).unwrap();
+	assert_eq!(extension_value(built.extrinsic.bytes(), &metadata, "RestrictOrigins"), [1]);
 }
