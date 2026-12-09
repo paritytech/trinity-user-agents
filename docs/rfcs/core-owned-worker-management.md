@@ -32,11 +32,12 @@ of the `WorkerEngine` trait. Today, the mobile hosts implement this trait using 
 live directly in the Rust core and use interpreters such as QuickJS for JavaScript workers or Wasmi for WebAssembly
 workers.
 
-A **claim** is one holder's reference to a product's worker. Claims for the same product share one worker. The manager
-asks the engine to start it on the first claim and stop it on the last release. Once the worker's module has started and its
-connection is live, the manager gives callers an **execution**, a handle for sending requests to that worker.
+A host modality such as Chat or Pocket takes a **claim** while it needs a product's worker and releases it when done.
+Claims for the same product share one worker. The Rust manager asks the engine to start it on the first claim and stop
+it on the last release. Once the worker's module has started and its connection is live, the manager gives callers an
+**execution**, a handle for sending requests to that worker.
 
-![Worker ownership and the Swift API. Modalities hold claims, the Rust manager tracks readiness, and the engine runs the worker.](assets/core-owned-worker-management/architecture.svg)
+![The host app holds claims and requests reloads after product updates. The Rust core manages worker lifecycles. Mobile WebView engines live in the host today. Future interpreters can live in the core.](assets/core-owned-worker-management/architecture.svg)
 
 ### Claims and readiness
 
@@ -55,7 +56,8 @@ for try await tree in try execution.render(request) {
 
 `waitForExecution()` returns the current execution or waits for the next one. `host.workerExecutionState(productId:)`
 returns a subscription to one product's worker state. Subscribers receive the current state and each subsequent
-change, including the new execution after a reload.
+change, including the new execution after a reload. A call or subscription on the old execution can end. Its caller
+can use the same claim to get the replacement.
 
 | State                | Meaning                                                                               |
 | -------------------- | ------------------------------------------------------------------------------------- |
@@ -86,12 +88,15 @@ pub trait WorkerLaunch: Send + Sync {
 
 ### Replacement and recovery
 
-- **Reload.** `host.reloadWorker(productId:)` keeps existing claims and closes the old execution. Observers receive
-  `Pending`, then `Running` with the replacement execution.
+- **Product update.** The host updater calls `host.reloadWorker(productId:)` after it applies a new version of a worker.
+  If the worker has active claims, the manager keeps them and closes the old execution. Observers receive `Pending`,
+  then `Running` with the new execution. If the worker is idle, the next claim starts the new version.
+  If the core later observes applied updates directly, it can make `reloadWorker` internal.
 - **Failure.** If startup fails or times out, or the worker crashes, the manager retries while a claim remains. The
   first retry is immediate. The delay increases after repeated failures.
-- **Lost connection.** Observers receive `Pending`. If the worker reconnects before the deadline, they receive `Running`
-  with the same execution. Otherwise the manager replaces the worker if a claim remains.
+- **Lost connection.** The manager publishes `Pending` and waits for the worker to reconnect. If it reconnects before
+  the deadline, the manager publishes `Running` with the same execution. If the deadline expires while a claim is
+  active, the manager starts a replacement.
 
 ### Host implementations
 
