@@ -5,11 +5,15 @@ import io.mockk.every
 import io.mockk.mockk
 import io.paritytech.polkadotapp.chains.network.binding.Balance
 import io.paritytech.polkadotapp.chains.network.binding.intoBalance
+import io.paritytech.polkadotapp.common.data.telemetry.HostEvent
+import io.paritytech.polkadotapp.common.data.telemetry.HostEventCapture
+import io.paritytech.polkadotapp.common.data.telemetry.HostMarkerReporter
 import io.paritytech.polkadotapp.common.domain.model.toDataByteArray
 import io.paritytech.polkadotapp.feature_account_api.domain.derivation.DerivationIndex32
 import io.paritytech.polkadotapp.feature_coinage_api.domain.externalPayment.PaymentStatus
 import io.paritytech.polkadotapp.feature_coinage_api.domain.model.CoinageBalance
 import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.TotalBalanceUseCase
+import io.paritytech.polkadotapp.feature_products_impl.domain.notifications.testOrigin
 import io.paritytech.polkadotapp.feature_products_impl.domain.paymentRequest.PaymentRequestError
 import io.paritytech.polkadotapp.feature_products_impl.domain.paymentRequest.ProductPaymentRequestId
 import io.paritytech.polkadotapp.feature_products_impl.domain.paymentRequest.RequestPaymentUseCase
@@ -47,10 +51,18 @@ class TrUAPIPaymentPlatformsTest {
     private val requestPaymentUseCase: RequestPaymentUseCase = mockk()
     private val totalBalanceUseCase: TotalBalanceUseCase = mockk()
 
+    private val reported = mutableListOf<HostEvent>()
+
     private val platforms = TrUAPIPaymentPlatforms(
         topUpService = topUpService,
         requestPaymentUseCase = requestPaymentUseCase,
         totalBalanceUseCase = totalBalanceUseCase,
+        telemetry = ProductPaymentTelemetry(
+            HostMarkerReporter(
+                { testOrigin },
+                HostEventCapture { build -> build()?.let { reported += it } },
+            ),
+        ),
     )
 
     private val pushedTopUps = mutableListOf<HostPaymentTopUpStatusSubscribeItem>()
@@ -181,6 +193,30 @@ class TrUAPIPaymentPlatformsTest {
 
         assertTrue(error is HostPaymentException.InsufficientBalance)
     }
+
+    /**
+     * The marker is for the remainder the host could not name, so a refusal it does have a case for reports
+     * nothing, and what is reported carries the type behind the failure rather than the engine's words.
+     */
+    @Test
+    fun `a refusal the host has a case for reports nothing and one it does not reports its type`() =
+        runBlocking<Unit> {
+            coEvery {
+                requestPaymentUseCase.requestPayment(product, paymentId, planks(25), any(), ShortfallDisclosure.MASKED_BY_CORE)
+            } returns Result.failure(PaymentRequestError.InsufficientBalance())
+            runCatching { platforms.requestPayment(product, paymentRequest()) }
+
+            assertEquals(emptyList<String>(), reported.map { it.name })
+
+            coEvery {
+                requestPaymentUseCase.requestPayment(product, paymentId, planks(25), any(), ShortfallDisclosure.MASKED_BY_CORE)
+            } returns Result.failure(IllegalStateException("coin 0x12 locked by claim 7"))
+            runCatching { platforms.requestPayment(product, paymentRequest()) }
+
+            assertEquals(listOf("truapi.product_payment.request_failed"), reported.map { it.name })
+            assertEquals("java.lang.IllegalStateException", reported.single().tags["error_type"])
+            assertTrue(reported.single().tags.values.none { it.contains("locked by claim") })
+        }
 
     @Test
     fun `following a payment the host never registered is not found`() = runBlocking<Unit> {

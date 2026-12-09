@@ -768,6 +768,18 @@ alarm, or when the store fails to read the bookings or to save this one. Each
 marker carries only the keys the table declares for it, which is where their
 names, their levels and their grouping are settled.
 
+Android hosts report a product's payments through the table as well. A payment
+that ended in a failed status is `truapi.product_payment.failed` at warning,
+carrying the product and which of the host's own failure constants it stopped
+on. A payment or a top up the host has no case for is
+`truapi.product_payment.request_failed` at error, carrying the product, which
+of the two was asked for, and what the host named the failure. A refusal the
+host does have a case for reaches the product as that case and reports
+nothing. A stream a product reads payment state from is
+`truapi.product_payment.stream_failed` at warning, carrying which stream it
+was, what the host named the failure, and the product where the stream was
+scoped to one, which the balance stream is not.
+
 `Scanner` (`scan`) opens the host's own QR and barcode viewfinder (RFC
 "Host-drawn scanner"). The Android app draws it. Both CLI host roles answer
 it from `TRUAPI_SCAN_TEXT`, or with a dismissal when it is unset, so the
