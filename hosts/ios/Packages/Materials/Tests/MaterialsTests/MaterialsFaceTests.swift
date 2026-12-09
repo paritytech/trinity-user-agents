@@ -22,6 +22,17 @@ struct MaterialsFaceTests {
         #expect(harness.resolver.events == [.started(0), .started(1), .cancelled(0)])
     }
 
+    @Test func showingTheFollowedTreeAgainStartsNoResolution() throws {
+        let harness = try makeHarness()
+
+        harness.face.show(.string(text: "face"))
+        harness.face.show(.string(text: "face"))
+        #expect(harness.resolver.events == [.started(0)])
+
+        harness.face.show(.string(text: "other"))
+        #expect(harness.resolver.events == [.started(0), .started(1), .cancelled(0)])
+    }
+
     @Test func aNodePlainForAnAppReasonIsReportedOncePerResolution() async throws {
         let harness = try makeHarness()
         let failing = drawing([layerWithMissingImage()], noiseSeed: 0)
@@ -38,7 +49,7 @@ struct MaterialsFaceTests {
         }
         #expect(first.reports == [expected])
 
-        harness.face.show(.string(text: "face"))
+        harness.face.show(.string(text: "face again"))
         let second = try harness.resolution(at: 1)
         second.push(failing)
         #expect(try await withTimeout(.hangGuard) { await second.nextReport() } == expected)

@@ -20,6 +20,8 @@ final class ProductPocketService: @unchecked Sendable {
     /// The product held behind the card that was opened last. On the main
     /// actor because what it holds is a web view.
     @MainActor let cardHosts = PocketCardHosts()
+    /// The Materials face of each card on display, shared by the card's Pocket row and its opened screen.
+    @MainActor let materialsFaces = PocketMaterialsFaceCache()
 
     private let logger: CoreEventLoggerProtocol
     private let running = OSAllocatedUnfairLock(initialState: Running())

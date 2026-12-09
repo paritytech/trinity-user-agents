@@ -51,11 +51,13 @@ struct PocketCollectionCardView: View {
     }
 
     private func draw() async {
-        materialsFace = MaterialsFace.pocketCard(
-            cardId: card.key.cardId.value,
-            images: pocket?.images(of: card.key.productId),
-            privileged: card.privileged
-        )
+        materialsFace = pocket?.materialsFaces.face(for: card.key) {
+            MaterialsFace.pocketCard(
+                cardId: card.key.cardId.value,
+                images: pocket?.images(of: card.key.productId),
+                privileged: card.privileged
+            )
+        }
         if let tree = card.tree {
             materialsFace?.show(tree)
         }

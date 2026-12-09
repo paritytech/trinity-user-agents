@@ -27,6 +27,7 @@ public final class MaterialsFace {
     private let logger: SDKLoggerProtocol
     private let recorder: any HostEventRecording
     @ObservationIgnored private var resolution: (any MaterialsResolutionProtocol)?
+    @ObservationIgnored private var shownTree: RendererNode?
     @ObservationIgnored private var resolutionTask: Task<Void, Never>?
     private var prepared: [Int: PreparedNode] = [:]
     @ObservationIgnored private var reportedNodes: Set<Int> = []
@@ -57,8 +58,9 @@ public final class MaterialsFace {
         prepared.values.forEach { $0.task?.cancel() }
     }
 
-    /// Follows `tree` in place of the tree followed so far.
+    /// Follows `tree` in place of the tree followed so far. A repeat of the tree it follows changes nothing.
     public func show(_ tree: RendererNode) {
+        guard tree != shownTree || resolution == nil else { return }
         let replaced = resolution
         do {
             let resolution = try resolver.resolveMaterials(
@@ -67,6 +69,7 @@ public final class MaterialsFace {
                 floatFilterable: gpuContext.device.supports32BitFloatFiltering
             )
             follow(resolution)
+            shownTree = tree
         } catch {
             appendLog("resolve: \(error)")
             stopFollowing()
@@ -135,6 +138,7 @@ private extension MaterialsFace {
         resolutionTask?.cancel()
         resolutionTask = nil
         resolution = nil
+        shownTree = nil
         apply(nil)
     }
 
