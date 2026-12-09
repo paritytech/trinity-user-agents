@@ -245,7 +245,8 @@ pub enum HonourError {
 	},
 	/// The user is not a full person.
 	NotEligible,
-	/// The Account Holder cannot read the People chain.
+	/// The Account Holder cannot read the People chain, or cannot register the
+	/// transaction within 2 minutes of the user's confirmation.
 	Unreachable,
 	/// The Account Holder cannot serve the request: its People chain has no
 	/// `Honour` pallet or, for a clear, no `clear` call; it runs without a

@@ -113,12 +113,9 @@ impl DurableTxEngine {
 		}
 	}
 
-	/// Every head of every registered chain, every wake, and `built`.
-	/// Heads are subscribed only after the first pass, so a ledger that is
-	/// already settled needs no head at all. Each chain's heads join once its
-	/// subscription opens, so a chain that is slow to connect doesn't delay the
-	/// heads of the others; a pass bounds its own wait on such a chain by
-	/// [`HEADS_READ_TIMEOUT`](super::pass::HEADS_READ_TIMEOUT).
+	/// Every head of every registered chain, every wake, and `built`. Heads are
+	/// subscribed after the first pass, so a ledger without live transactions
+	/// opens none, and each chain's subscription opens on its own.
 	fn triggers(self: &Arc<Self>, wakes: mpsc::Receiver<()>, built: Triggers) -> Triggers {
 		let mut sources = vec![wakes.map(|()| Trigger::Pass).boxed(), built];
 		for genesis in self.registry.chains() {

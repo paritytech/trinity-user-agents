@@ -2268,7 +2268,7 @@ async fn run_dev(
 		product_config: args.product_config,
 		frame_listen: Some(SocketAddr::from((Ipv4Addr::LOCALHOST, args.port))),
 		// A process with no terminal cannot prompt, so `dev` approves every
-		// confirmation.
+		// confirmation except an Honour sheet.
 		serve: true,
 		auto_accept: true,
 		..Default::default()

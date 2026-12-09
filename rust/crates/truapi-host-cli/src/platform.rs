@@ -168,6 +168,11 @@ pub struct CliPlatform {
 	/// Serializes interactive CLI prompts so concurrent confirmations don't
 	/// interleave on stdin.
 	prompt_lock: AsyncMutex<()>,
+	/// Decisions for confirmation actions, by action label, from
+	/// `TRUAPI_APPROVE_ACTIONS` and `TRUAPI_DECLINE_ACTIONS`. They apply before
+	/// the approval policy, so an end-to-end suite can answer an Honour sheet.
+	#[cfg(feature = "test-host")]
+	action_decisions: HashMap<String, PermissionDecision>,
 }
 
 impl CliPlatform {
@@ -246,6 +251,11 @@ impl CliPlatform {
 			navigations_log: std::env::var_os("TRUAPI_NAVIGATIONS_LOG").map(PathBuf::from),
 			ui,
 			prompt_lock: AsyncMutex::new(()),
+			#[cfg(feature = "test-host")]
+			action_decisions: parse_action_decisions(
+				&std::env::var("TRUAPI_APPROVE_ACTIONS").unwrap_or_default(),
+				&std::env::var("TRUAPI_DECLINE_ACTIONS").unwrap_or_default(),
+			),
 		})
 	}
 
@@ -257,6 +267,16 @@ impl CliPlatform {
 	/// Change how future confirmation requests are decided.
 	pub fn set_approval_policy(&self, approval: ApprovalPolicy) {
 		*self.approval.lock().expect("approval policy mutex poisoned") = approval;
+	}
+
+	/// The policy for `review`. An Honour sheet always prompts: a vote, a
+	/// clear and what a notice lets the product learn are the user's own
+	/// decision.
+	fn policy_for(&self, review: &UserConfirmationReview) -> ApprovalPolicy {
+		match review {
+			UserConfirmationReview::Honour(_) => ApprovalPolicy::Prompt,
+			_ => self.approval_policy(),
+		}
 	}
 
 	fn core_key(key: &CoreStorageKey) -> Vec<u8> {
@@ -412,17 +432,22 @@ impl CliPlatform {
 	}
 
 	pub async fn decide(&self, action: &str, detail: String) -> bool {
-		self.decide_with(action, detail, ApprovalKind::Action).await != PermissionDecision::Deny
+		let decision = self
+			.decide_with(self.approval_policy(), action, detail, ApprovalKind::Action)
+			.await;
+		decision != PermissionDecision::Deny
 	}
 
 	async fn decide_with(
 		&self,
+		policy: ApprovalPolicy,
 		action: &str,
 		detail: String,
 		kind: ApprovalKind,
 	) -> PermissionDecision {
-		let decision = match self.approval_policy() {
-			ApprovalPolicy::AutoAccept => {
+		let decision = match (self.action_decision(action), policy) {
+			(Some(decision), _) => decision,
+			(None, ApprovalPolicy::AutoAccept) => {
 				if let Some(ui) = &self.ui {
 					ui.success(format!("Approved {action} automatically"), Some(detail));
 				} else {
@@ -433,7 +458,7 @@ impl CliPlatform {
 				}
 				PermissionDecision::AllowAlways
 			},
-			ApprovalPolicy::Prompt => {
+			(None, ApprovalPolicy::Prompt) => {
 				let _guard = self.prompt_lock.lock().await;
 				if let Some(ui) = &self.ui {
 					ui.decide(action, detail, kind).await
@@ -447,6 +472,35 @@ impl CliPlatform {
 		}
 		decision
 	}
+
+	#[cfg(feature = "test-host")]
+	fn action_decision(&self, action: &str) -> Option<PermissionDecision> {
+		self.action_decisions.get(action).copied()
+	}
+
+	#[cfg(not(feature = "test-host"))]
+	fn action_decision(&self, _action: &str) -> Option<PermissionDecision> {
+		None
+	}
+}
+
+/// Decisions by action label. `approve_list` and `decline_list` are
+/// comma-separated labels, and a label in both is declined.
+#[cfg(feature = "test-host")]
+fn parse_action_decisions(
+	approve_list: &str,
+	decline_list: &str,
+) -> HashMap<String, PermissionDecision> {
+	let mut decisions = HashMap::new();
+	// Declined labels go in last, so they replace an approval of the same label.
+	for (labels, decision) in
+		[(approve_list, PermissionDecision::AllowOnce), (decline_list, PermissionDecision::Deny)]
+	{
+		for label in labels.split(',').map(str::trim).filter(|label| !label.is_empty()) {
+			decisions.insert(label.to_owned(), decision);
+		}
+	}
+	decisions
 }
 
 /// Append one `<approved|denied> <action>` line to the approvals transcript.
@@ -754,6 +808,7 @@ impl Permissions for CliPlatform {
 		let product_id = &product.product_id;
 		Ok(self
 			.decide_with(
+				self.approval_policy(),
 				"device permission",
 				format!("{product_id} requested access to {request}."),
 				ApprovalKind::Permission,
@@ -775,7 +830,14 @@ impl Permissions for CliPlatform {
 			},
 			_ => format!("{product_id} requested {request}."),
 		};
-		Ok(self.decide_with("remote permission", detail, ApprovalKind::Permission).await)
+		Ok(self
+			.decide_with(
+				self.approval_policy(),
+				"remote permission",
+				detail,
+				ApprovalKind::Permission,
+			)
+			.await)
 	}
 }
 
@@ -859,7 +921,9 @@ impl UserConfirmation for CliPlatform {
 		review: UserConfirmationReview,
 	) -> Result<PermissionDecision, api::GenericError> {
 		let (action, detail) = approval_summary(&review);
-		Ok(self.decide_with(action, detail, ApprovalKind::Permission).await)
+		Ok(self
+			.decide_with(self.policy_for(&review), action, detail, ApprovalKind::Permission)
+			.await)
 	}
 
 	async fn confirm_user_action(
@@ -867,7 +931,10 @@ impl UserConfirmation for CliPlatform {
 		review: UserConfirmationReview,
 	) -> Result<bool, api::GenericError> {
 		let (action, detail) = approval_summary(&review);
-		Ok(self.decide(action, detail).await)
+		let decision = self
+			.decide_with(self.policy_for(&review), action, detail, ApprovalKind::Action)
+			.await;
+		Ok(decision != PermissionDecision::Deny)
 	}
 }
 
@@ -1004,23 +1071,25 @@ fn approval_summary(review: &UserConfirmationReview) -> (&'static str, String) {
                 drain_destination(&review.destination),
             ),
         ),
-        UserConfirmationReview::Honour(review) => honour_review(review),
+        UserConfirmationReview::Honour(review) => describe_honour_review(review),
     }
 }
 
 /// The label and the text of an Honour sheet. Approving a notice
 /// acknowledges why the request was not submitted.
-fn honour_review(review: &HonourReview) -> (&'static str, String) {
+fn describe_honour_review(review: &HonourReview) -> (&'static str, String) {
 	let subject = match &review.subject {
 		api::HonourSubject::DotNs(name) => name.to_string(),
 		api::HonourSubject::Tag(tag) => format!("#{tag}"),
 		api::HonourSubject::Item { scope, id } => format!("{scope}/{id}"),
 	};
-	let requested = match review.action {
+	let (label, requested) = match review.action {
 		api::HonourAction::Vote(direction) => {
-			format!("to vote {} on {subject}", direction_word(direction))
+			("cast Honour vote", format!("to vote {} on {subject}", direction_word(direction)))
 		},
-		api::HonourAction::Clear => format!("to clear your vote on {subject}"),
+		api::HonourAction::Clear => {
+			("clear Honour vote", format!("to clear your vote on {subject}"))
+		},
 	};
 	let request_line = format!("Product {} requested {requested}.", review.calling_product_id);
 	match &review.sheet {
@@ -1029,13 +1098,9 @@ fn honour_review(review: &HonourReview) -> (&'static str, String) {
 			format!("{request_line} Not submitted: {}.", notice_text(reason)),
 		),
 		HonourSheet::Confirm { removal } => {
-			let label = match review.action {
-				api::HonourAction::Vote(_) => "cast Honour vote",
-				api::HonourAction::Clear => "clear Honour vote",
-			};
-			let removes = match removal {
+			let removal_text = match removal {
 				None => String::new(),
-				Some(HonourVoteRemoval::ThisSubject { direction, vote_time }) => format!(
+				Some(HonourVoteRemoval::SameSubject { direction, vote_time }) => format!(
 					" It removes your vote {} on it, cast at Unix time {vote_time}.",
 					direction_word(*direction)
 				),
@@ -1044,7 +1109,7 @@ fn honour_review(review: &HonourReview) -> (&'static str, String) {
 					direction_word(*direction)
 				),
 			};
-			(label, format!("{request_line}{removes}"))
+			(label, format!("{request_line}{removal_text}"))
 		},
 	}
 }

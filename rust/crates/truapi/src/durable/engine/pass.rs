@@ -109,8 +109,8 @@ impl DurableTxEngine {
 	/// skipped for this pass.
 	async fn decide_chain(&self, genesis: H256, domains: Vec<LiveDomain<'_>>) {
 		let deadline = self.timer.sleep(HEADS_READ_TIMEOUT);
-		let pinned = pin!(PinnedChain::pin(&*self.heads, &*self.blocks, genesis));
-		let view = match select(pinned, deadline).await {
+		let heads_view = pin!(PinnedChain::pin(&*self.heads, &*self.blocks, genesis));
+		let view = match select(heads_view, deadline).await {
 			Either::Left((Ok(view), _)) => view,
 			Either::Left((Err(error), _)) => {
 				return warn!(?genesis, %error, "durable recovery pass could not read heads");
@@ -170,8 +170,7 @@ impl DurableTxEngine {
 
 	/// The domain's transactions that await a verdict and no watch owns.
 	async fn decidable(&self, domain: &DomainId) -> Result<Vec<DurableTxEntry>, DbError> {
-		let domain = domain.clone();
-		let entries = self.db.read(move |conn| dao::undecided_entries(conn, &domain)).await?;
+		let entries = self.read_undecided(domain).await?;
 		Ok(entries.into_iter().filter(|entry| !self.ownership.is_owned(entry.id)).collect())
 	}
 

@@ -205,12 +205,10 @@ pub struct StubPlatform {
 	pub product_subtree_reviews: Arc<Mutex<Vec<ProductSubtreeReview>>>,
 	pub nft_purse_drain_confirmed: bool,
 	pub nft_purse_drain_reviews: Arc<Mutex<Vec<NftPurseDrainReview>>>,
-	/// Every Honour vote sheet shown, in order.
+	/// Every Honour sheet shown, in order.
 	pub honour_reviews: Arc<Mutex<Vec<crate::platform::HonourReview>>>,
 	/// Every Honour sheet is declined instead of confirmed.
 	pub honour_declined: bool,
-	/// Runs as each Honour sheet is shown, before the sheet's answer.
-	pub on_honour_review: Option<Arc<dyn Fn() + Send + Sync>>,
 	/// Pause the first Honour sheet until the test releases it.
 	pub honour_confirmation_gate: Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
 	/// Pause the first RPC answer after the user confirms an Honour sheet until
@@ -2436,9 +2434,6 @@ impl UserConfirmation for StubPlatform {
 					.lock()
 					.expect("Honour review list mutex poisoned")
 					.push(review);
-				if let Some(hook) = &self.on_honour_review {
-					hook();
-				}
 				let gate = self
 					.honour_confirmation_gate
 					.lock()

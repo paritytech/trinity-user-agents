@@ -10,8 +10,8 @@ use subxt::utils::H256;
 use truapi::latest::{HonourAction, HonourDirection, HonourSubject, HostHonourStatusSubscribeItem};
 
 use super::{
-	BestowCallArgs, HonourAuthExtension, HonourChain, HonourLedger, HonourRecord, PointInfo,
-	UserPoints, point_context, subject_context, subject_id, with_honour,
+	BESTOW_CALL, BestowCallArgs, HONOUR_PALLET, HonourAuthExtension, HonourChain, HonourLedger,
+	HonourRecord, PointInfo, UserPoints, point_context, subject_context, subject_id, with_honour,
 };
 use crate::{
 	ProductId,
@@ -81,9 +81,9 @@ async fn live_vote_finality_and_point_record() {
 
 	let points = read_points().await;
 	let in_progress = ledger.read_in_progress().await.unwrap();
-	let planned = plan(&points, &in_progress, chain.read_now().await.unwrap()).unwrap();
-	let point = planned.point;
-	println!("{name}: {planned:?}, {:?}", chain.pallet);
+	let choice = plan(&points, &in_progress, chain.read_now().await.unwrap()).unwrap();
+	let point = choice.point;
+	println!("{name}: {choice:?}, {:?}", chain.pallet);
 
 	let revision =
 		ring::read_ring_revision(&rpc, &metadata, PEOPLE, ring.ring_index, &ring.block_hash)
@@ -92,13 +92,12 @@ async fn live_vote_finality_and_point_record() {
 	let call_valid_from = chain.read_now().await.unwrap();
 	let versions = Arc::new(FixedExtensionVersions::one_chain(genesis, 1));
 	let extrinsics = ExtrinsicService::over_chain(people.clone(), versions);
-	let (pallet, call) = BestowCallArgs::CALL;
 	let contexts = [subject_context(&subject_id), point_context(point)];
 	let extrinsic = extrinsics
 		.build_mortal_extrinsic(genesis)
 		.with_call_args(
-			pallet,
-			call,
+			HONOUR_PALLET,
+			BESTOW_CALL,
 			BestowCallArgs::new(subject_id, point, HonourDirection::Up, call_valid_from),
 		)
 		.with_extension(HonourAuthExtension {

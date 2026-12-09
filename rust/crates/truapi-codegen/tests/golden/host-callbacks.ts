@@ -660,7 +660,7 @@ export type HonourVoteRemoval =
    * clears.
    */
   | {
-      tag: "ThisSubject";
+      tag: "SameSubject";
       value: { direction: HonourDirection; voteTime: bigint };
     }
   /**
@@ -1559,7 +1559,7 @@ export const HonourSheet: S.Codec<HonourSheet> = S.lazy(
 export const HonourVoteRemoval: S.Codec<HonourVoteRemoval> = S.lazy(
   (): S.Codec<HonourVoteRemoval> =>
     S.TaggedUnion({
-      ThisSubject: S.Struct({
+      SameSubject: S.Struct({
         direction: HonourDirection,
         voteTime: S.u64,
       }) as S.Codec<{ direction: HonourDirection; voteTime: bigint }>,

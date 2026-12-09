@@ -14,8 +14,8 @@ mod plan;
 mod subject;
 
 pub use chain::{
-	BestowCallArgs, ClearCallArgs, HonourAuthExtension, HonourChain, HonourRuntime, PointInfo,
-	point_context, subject_context,
+	BESTOW_CALL, BestowCallArgs, CLEAR_CALL, ClearCallArgs, HONOUR_PALLET, HonourAuthExtension,
+	HonourChain, HonourRuntime, PointInfo, point_context, subject_context,
 };
 pub use ledger::{HonourLedger, HonourRecord, RegisterError, with_honour};
 pub use plan::{Reservation, UserPoints};

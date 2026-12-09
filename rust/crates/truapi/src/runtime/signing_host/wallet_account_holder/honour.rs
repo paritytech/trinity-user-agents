@@ -9,15 +9,17 @@ use truapi::latest::{HonourAction, HonourSubject, HostHonourStatusSubscribeItem}
 
 use super::WalletAccountHolder;
 use crate::{
+	chain::ExtrinsicBuildError,
+	chain_runtime::RuntimeFailureKind,
 	host_internal::sso_messages::{HonourError, HonourOperation},
 	platform::{HonourNotice, HonourReview, HonourSheet, UserConfirmationReview},
 	runtime::{
 		authority::{AccountHolder, AccountInvocation, ReviewPrompt, honour_caller},
 		authority_cancellation_error,
 		honour::{
-			BestowCallArgs, ClearCallArgs, HonourAuthExtension, HonourChain, HonourLedger,
-			HonourRecord, HonourRuntime, RegisterError, UserPoints, point_context, subject_context,
-			subject_id,
+			BESTOW_CALL, BestowCallArgs, CLEAR_CALL, ClearCallArgs, HONOUR_PALLET,
+			HonourAuthExtension, HonourChain, HonourLedger, HonourRecord, HonourRuntime,
+			RegisterError, UserPoints, point_context, subject_context, subject_id,
 		},
 		statement_allowance::{
 			PersonhoodSigner, StatementAllowanceError, collection::PersonhoodCollection,
@@ -36,6 +38,11 @@ impl From<StatementAllowanceError> for HonourError {
 		warn!(%error, "Honour request failed before its submission");
 		match error {
 			StatementAllowanceError::Rpc(RpcError::Connect { .. } | RpcError::Request { .. }) => {
+				Self::Unreachable
+			},
+			StatementAllowanceError::Extrinsic(ExtrinsicBuildError::Chain(failure))
+				if failure.kind() == RuntimeFailureKind::Unavailable =>
+			{
 				Self::Unreachable
 			},
 			StatementAllowanceError::Authority(error) => error.into(),
@@ -92,8 +99,8 @@ impl WalletAccountHolder {
 		let alias = |context: [u8; 32]| signer.alias(PersonhoodCollection::People, &context);
 		let subject_alias = alias(subject_context(&subject_id))?;
 		let _one_at_a_time = self.honour_submissions.lock().await;
-		// A cancelled call queued behind another one's sheet stops here, before
-		// its chain reads.
+		// A call cancelled while queued behind another one's sheet stops here,
+		// before it reads the user's rings and points.
 		if let Some(reason) = invocation.call.cancel().reason() {
 			return Err(authority_cancellation_error(invocation.call, reason).into());
 		}
@@ -131,8 +138,8 @@ impl WalletAccountHolder {
 		let point_aliases = (0..=u8::MAX)
 			.map(|point| alias(point_context(point)))
 			.collect::<Result<Vec<_>, _>>()?;
-		let stored = chain.read_points(&point_aliases).await?;
-		let points = point_aliases.into_iter().zip(stored).collect::<Vec<_>>();
+		let point_infos = chain.read_points(&point_aliases).await?;
+		let points = point_aliases.into_iter().zip(point_infos).collect::<Vec<_>>();
 		let in_progress = ledger.read_in_progress().await.map_err(ledger_failure)?;
 		let user = UserPoints {
 			points: &points,
@@ -140,18 +147,18 @@ impl WalletAccountHolder {
 			now: chain.read_now().await?,
 			freeze: chain.pallet.point_freeze,
 		};
-		let planned = match operation.action {
+		let choice = match operation.action {
 			HonourAction::Vote(direction) => user.plan_vote(&subject_alias, direction, runtime),
 			HonourAction::Clear => user.plan_clear(&subject_alias),
 		};
-		let planned = match planned {
-			Ok(planned) => planned,
+		let choice = match choice {
+			Ok(choice) => choice,
 			Err(reason) => return notify(reason).await,
 		};
 
-		prompt(review(HonourSheet::Confirm { removal: planned.removal })).await?;
+		prompt(review(HonourSheet::Confirm { removal: choice.removal })).await?;
 		let _registration = self.honour_registrations.lock().await;
-		let point = planned.point;
+		let point = choice.point;
 		let extrinsic = async {
 			self.require_current_session(invocation.session)?;
 			let revision = ring::read_ring_revision(
@@ -167,15 +174,14 @@ impl WalletAccountHolder {
 			let builder = target.extrinsics.build_mortal_extrinsic(target.genesis);
 			let (builder, contexts) = match operation.action {
 				HonourAction::Vote(direction) => {
-					let (pallet, call) = BestowCallArgs::CALL;
 					let args = BestowCallArgs::new(subject_id, point, direction, call_valid_from);
 					let contexts = vec![subject_context(&subject_id), point_context(point)];
-					(builder.with_call_args(pallet, call, args), contexts)
+					(builder.with_call_args(HONOUR_PALLET, BESTOW_CALL, args), contexts)
 				},
 				HonourAction::Clear => {
-					let (pallet, call) = ClearCallArgs::CALL;
 					let args = ClearCallArgs::new(point, call_valid_from);
-					(builder.with_call_args(pallet, call, args), vec![point_context(point)])
+					let call = builder.with_call_args(HONOUR_PALLET, CLEAR_CALL, args);
+					(call, vec![point_context(point)])
 				},
 			};
 			let extension =
@@ -247,3 +253,6 @@ impl WalletAccountHolder {
 fn ledger_failure(error: impl ToString) -> HonourError {
 	HonourError::HostFailure { reason: error.to_string() }
 }
+
+#[cfg(test)]
+mod tests;

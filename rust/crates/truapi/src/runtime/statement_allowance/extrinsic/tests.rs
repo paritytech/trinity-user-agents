@@ -4,6 +4,7 @@ use subxt::{
 };
 
 use super::{super::test_fixtures, *};
+use crate::test_support::PEOPLE_METADATA;
 
 fn encode_typed(
 	metadata_bytes: &[u8],
@@ -21,12 +22,8 @@ fn the_statement_store_call_has_the_reference_bytes() {
 	let expected =
 		"3f0a07000000030000002222222222222222222222222222222222222222222222222222222222222222";
 
-	let encoded = encode_typed(
-		test_fixtures::PEOPLE_METADATA,
-		"Resources",
-		"set_statement_store_account",
-		&args,
-	);
+	let encoded =
+		encode_typed(PEOPLE_METADATA, "Resources", "set_statement_store_account", &args);
 
 	assert_eq!(hex::encode(encoded), expected);
 }
@@ -36,8 +33,7 @@ fn the_long_term_storage_call_has_the_reference_bytes() {
 	let args = ClaimLongTermStorageCallArgs { period: 9, counter: 2, account_id: [0x33; 32] };
 	let expected = "3f0c09000000023333333333333333333333333333333333333333333333333333333333333333";
 
-	let encoded =
-		encode_typed(test_fixtures::PEOPLE_METADATA, "Resources", "claim_long_term_storage", &args);
+	let encoded = encode_typed(PEOPLE_METADATA, "Resources", "claim_long_term_storage", &args);
 
 	assert_eq!(hex::encode(encoded), expected);
 }

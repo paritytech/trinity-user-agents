@@ -25,15 +25,20 @@ use crate::{
 	stream_extensions::StreamExtensions,
 };
 
-/// How long the adapter waits before it queries the holder again about a
-/// vote or clear whose status has not changed. The holder answers with the
-/// current status instead of waiting for a change, so the adapter polls; a
-/// read made between a confirmation and its registration waits for the
-/// registration.
+// The holder answers with the current status, so the adapter polls. On a
+// paired host each query is a round trip to the phone, so a vote that waits
+// only for finality is queried less often.
+
+/// Wait before the next query while the vote or clear is not in a block.
 #[cfg(not(test))]
-const STATUS_POLL: Duration = Duration::from_secs(6);
+const PENDING_POLL: Duration = Duration::from_secs(1);
+/// Wait before the next query while the vote or clear waits for finality.
+#[cfg(not(test))]
+const IN_BLOCK_POLL: Duration = Duration::from_secs(6);
 #[cfg(test)]
-const STATUS_POLL: Duration = Duration::from_millis(1);
+const PENDING_POLL: Duration = Duration::from_millis(1);
+#[cfg(test)]
+const IN_BLOCK_POLL: Duration = Duration::from_millis(1);
 
 #[async_trait::async_trait]
 impl<H: AccountHolder> Honour for ProductRuntimeHost<H> {
@@ -79,17 +84,21 @@ impl<H: AccountHolder> Honour for ProductRuntimeHost<H> {
 					return Subscription::interrupted(CallError::Denied);
 				};
 				let (accounts, cx) = (self.accounts.clone(), cx.clone());
-				// The first poll starts at once, every later one `STATUS_POLL` after
-				// the previous one.
-				let polls = futures::stream::unfold(false, move |wait| {
+				// The first query starts at once, every later one a poll interval
+				// after the previous answer.
+				let polls = futures::stream::unfold(None, move |delay| {
 					let (accounts, session, cx) = (accounts.clone(), session.clone(), cx.clone());
 					let query = HonourStatusQuery { subject: subject.clone() };
 					async move {
-						if wait {
-							futures_timer::Delay::new(STATUS_POLL).await;
+						if let Some(delay) = delay {
+							futures_timer::Delay::new(delay).await;
 						}
 						let status = accounts.honour_status(&session, &cx, query).await;
-						Some((status.map_err(status_error), true))
+						let next = match &status {
+							Ok(Status::InBlock { .. }) => IN_BLOCK_POLL,
+							_ => PENDING_POLL,
+						};
+						Some((status.map_err(status_error), Some(next)))
 					}
 				});
 				let statuses = polls

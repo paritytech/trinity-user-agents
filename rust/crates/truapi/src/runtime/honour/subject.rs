@@ -10,8 +10,8 @@ const MAX_LEN: usize = 128;
 
 /// The id the chain keys `subject`'s scores by, the `blake2_256` of
 /// `"honour/subject/dotns:" ++ name`, `"honour/subject/tag:" ++ tag` or
-/// `"honour/subject/item:" ++ scope ++ "/" ++ id`, with names in the form
-/// [`crate::ProductId`] normalizes them to. `None` for a subject the host
+/// `"honour/subject/item:" ++ scope ++ "/" ++ id`, with each dotNS name in the
+/// form [`crate::ProductId`] normalizes it to. `None` for a subject the host
 /// rejects with `InvalidSubject`.
 pub fn subject_id(subject: &HonourSubject) -> Option<[u8; 32]> {
 	let preimage = match subject {

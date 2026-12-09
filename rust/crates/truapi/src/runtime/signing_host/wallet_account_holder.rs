@@ -174,21 +174,9 @@ impl PersonhoodSigner for WalletPersonhoodSigner<'_> {
 		context: &[u8],
 		message: &[u8],
 	) -> Result<Vec<u8>, StatementAllowanceError> {
-		// The proof takes long enough that holding the wallet lock through it
-		// would stall every signing call, lock and wallet switch.
-		let entropy = self.wallet.with_keys::<_, AuthorityError>(self.session, |keys| {
-			Ok(keys.personhood_entropy(ring.collection))
-		})?;
-		let proof = proof::ring_vrf_proof(
-			&self.vrf,
-			proof::domain_for_ring_exponent(ring.exponent)?,
-			&entropy,
-			&ring.members,
-			context,
-			message,
-		)?;
-		self.wallet.require_current_session(self.session)?;
-		Ok(proof)
+		self.prove_with_entropy(ring, |domain, entropy| {
+			proof::ring_vrf_proof(&self.vrf, domain, entropy, &ring.members, context, message)
+		})
 	}
 
 	fn prove_multi_context(
@@ -197,18 +185,34 @@ impl PersonhoodSigner for WalletPersonhoodSigner<'_> {
 		contexts: &[[u8; 32]],
 		message: &[u8],
 	) -> Result<Vec<u8>, StatementAllowanceError> {
-		// Proved outside the wallet lock, as `prove` is.
+		self.prove_with_entropy(ring, |domain, entropy| {
+			proof::ring_vrf_multi_context_proof(
+				&self.vrf,
+				domain,
+				entropy,
+				&ring.members,
+				contexts,
+				message,
+			)
+		})
+	}
+}
+
+impl WalletPersonhoodSigner<'_> {
+	/// The proof `prove` builds from the personhood entropy of `ring`'s
+	/// collection and the ring's domain. Fails when the session ends during
+	/// the proof.
+	fn prove_with_entropy(
+		&self,
+		ring: &RingParams,
+		prove: impl FnOnce(u32, &[u8; 32]) -> Result<Vec<u8>, StatementAllowanceError>,
+	) -> Result<Vec<u8>, StatementAllowanceError> {
+		// The proof takes long enough that holding the wallet lock through it
+		// would stall every signing call, lock and wallet switch.
 		let entropy = self.wallet.with_keys::<_, AuthorityError>(self.session, |keys| {
 			Ok(keys.personhood_entropy(ring.collection))
 		})?;
-		let proof = proof::ring_vrf_multi_context_proof(
-			&self.vrf,
-			proof::domain_for_ring_exponent(ring.exponent)?,
-			&entropy,
-			&ring.members,
-			contexts,
-			message,
-		)?;
+		let proof = prove(proof::domain_for_ring_exponent(ring.exponent)?, &entropy)?;
 		self.wallet.require_current_session(self.session)?;
 		Ok(proof)
 	}
