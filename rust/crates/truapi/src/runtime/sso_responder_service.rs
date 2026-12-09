@@ -740,7 +740,8 @@ fn log_request_received(incoming: &IncomingSsoRequest) {
 	}
 }
 
-/// Serve one inbound request statement exactly once across redeliveries.
+/// Serve one inbound request statement once across redeliveries, except an
+/// Honour status read, which is served on every delivery.
 ///
 /// Fails without acking once `service`'s wallet activation is replaced, which
 /// leaves the request to the loop serving the new activation.
