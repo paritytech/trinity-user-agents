@@ -71,20 +71,11 @@ private extension ProductsSignConfirmModelFactory {
         }
     }
 
-    /// The core rendered this review in full, so it is shown as given, with nothing decoded.
+    /// The core rendered this review in full, so the sheet shows it as given and decodes nothing.
     func makeRenderedContent(_ review: ContentReview) -> SigningContent {
-        let description =
-            switch review.title {
-            case let .call(moduleName, functionName): "\(moduleName).\(functionName)"
-            }
-        let details = review.blocks.map { block in
-            switch block {
-            case let .json(json): json
-            }
-        }
-        return SigningContent(
-            descriptionText: description,
-            detailsText: details.joined(separator: "\n"),
+        SigningContent(
+            descriptionText: review.title.callName,
+            detailsText: review.blocks.map(\.text).joined(separator: "\n"),
             isTransaction: true
         )
     }
@@ -207,6 +198,23 @@ private extension ProductsSignConfirmModelFactory {
         switch review {
         case let .product(_, request, watermarked): (request.payload, watermarked)
         case let .legacyAccount(_, request, watermarked): (request.payload, watermarked)
+        }
+    }
+}
+
+private extension ConfirmationTitle {
+    /// The call's pallet and function, as `Balances.transfer_keep_alive`.
+    var callName: String {
+        switch self {
+        case let .call(moduleName, functionName): "\(moduleName).\(functionName)"
+        }
+    }
+}
+
+private extension ConfirmationBlock {
+    var text: String {
+        switch self {
+        case let .json(json): json
         }
     }
 }
