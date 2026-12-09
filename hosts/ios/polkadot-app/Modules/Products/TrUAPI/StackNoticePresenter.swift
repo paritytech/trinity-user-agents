@@ -107,16 +107,11 @@ final class StackNoticeBanner: StackNoticeDisplaying {
 
 private extension StackNoticeBanner {
     func present() {
-        guard let content, let windowScene = foregroundWindowScene() else { return }
+        guard let content, let windowScene = application.foregroundWindowScene else { return }
 
         if window?.windowScene !== windowScene {
             window = TopNoticeWindow(windowScene: windowScene)
         }
         window?.show(content)
-    }
-
-    func foregroundWindowScene() -> UIWindowScene? {
-        let scenes = application.connectedScenes.compactMap { $0 as? UIWindowScene }
-        return scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
     }
 }
