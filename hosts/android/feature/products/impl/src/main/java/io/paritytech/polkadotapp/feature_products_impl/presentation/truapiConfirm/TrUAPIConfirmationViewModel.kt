@@ -3,6 +3,7 @@ package io.paritytech.polkadotapp.feature_products_impl.presentation.truapiConfi
 import dagger.hilt.android.lifecycle.HiltViewModel
 import io.paritytech.polkadotapp.common.presentation.loading.LoadingState
 import io.paritytech.polkadotapp.common.presentation.screens.BaseViewModel
+import io.paritytech.polkadotapp.common.utils.flowOf
 import io.paritytech.polkadotapp.common.utils.inBackground
 import io.paritytech.polkadotapp.common.utils.launchUnit
 import io.paritytech.polkadotapp.common.utils.withLoading
@@ -30,6 +31,9 @@ class TrUAPIConfirmationViewModel @Inject constructor(
             .inBackground()
             .stateIn(this, SharingStarted.Eagerly, LoadingState.Loading)
 
+    /** The request's answer. The core gives it too, by withdrawing the request, so the sheet closes on it. */
+    val answered = flowOf { context.await() }
+
     override fun onApproveClicked() = decide { context.approve() }
 
     override fun onRejectClicked() = decide { context.reject() }
@@ -38,8 +42,10 @@ class TrUAPIConfirmationViewModel @Inject constructor(
         if (deciding.value) return@launchUnit
         deciding.value = true
         answer()
-        router.back()
+        close()
     }
+
+    fun close() = router.closeTrUAPIConfirmation()
 
     override fun onCleared() {
         // The core is still blocked if the sheet went away without an answer,

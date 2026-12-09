@@ -105,7 +105,7 @@ Walk this for every file the diff touches. Cite the rule's doc and section. Tag 
 - **major** — Router method named generically (`navigate`, `handleAction`) instead of semantic intent (`openContactDetails`).
 - **major** — Router method that does more than navigate (state mutation, suspending business logic).
 - **major** — Loose primitives in router method signatures where a payload class is appropriate.
-- **major** — Feature directly invoking another feature's router instead of going through a shared mix-in (`SigningRouter`, `ScanRouter`).
+- **major** — Feature directly invoking another feature's router instead of going through a shared mix-in (`ScanRouter`).
 - **minor** — Returning data from `router.openX()` instead of using `backWithResult` / `SavedStateHandle`.
 
 ## Workers / Background sync (`code/workers-and-background-sync.md`)

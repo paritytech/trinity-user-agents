@@ -84,7 +84,8 @@ use serde::Deserialize;
 use truapi::latest;
 
 use crate::{
-	PairingProposal, PrivilegedProduct, ProductId, ProductIdError, host_logic::dotns, stack::Stack,
+	PairingProposal, PrivilegedProduct, ProductId, ProductIdError, host_logic::dotns,
+	platform::UserConfirmationReview, stack::Stack,
 };
 
 /// The stack a host build bundles, opened before the runtime starts.
@@ -155,6 +156,15 @@ pub fn notification_settings_url() -> String {
 #[uniffi::export]
 pub fn product_content_scheme() -> String {
 	dotns::PRODUCT_SCHEME.to_owned()
+}
+
+/// The product a confirmation of `review` names as asking.
+///
+/// Every host titles its prompt by this one rule. See
+/// [`UserConfirmationReview::asking_product`].
+#[uniffi::export]
+pub fn confirmation_asking_product(review: UserConfirmationReview) -> Option<ProductId> {
+	review.asking_product()
 }
 
 /// The `@parity/truapi-host` release this core was built from, which the
