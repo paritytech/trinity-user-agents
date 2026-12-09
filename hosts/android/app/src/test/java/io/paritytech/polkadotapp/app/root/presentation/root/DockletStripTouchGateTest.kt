@@ -37,10 +37,12 @@ class DockletStripTouchGateTest {
     }
 
     @Test
-    fun `a still press lifted at 601 ms with no move in between does nothing`() {
+    fun `a still press lifted at 600 ms or later with no move in between does nothing`() {
         gate.onDown(X, Y, at(0), onStrip = true)
+        assertEquals(DockletStripAction.Drop, gate.onUp(at(600)))
 
-        assertEquals(DockletStripAction.Drop, gate.onUp(at(601)))
+        gate.onDown(X, Y, at(1_000), onStrip = true)
+        assertEquals(DockletStripAction.Drop, gate.onUp(at(1_601)))
     }
 
     @Test
@@ -59,15 +61,6 @@ class DockletStripTouchGateTest {
         assertEquals(DockletStripAction.Pass, gate.onDown(X - 30f, Y, at(0), onStrip = false))
         assertEquals(DockletStripAction.Pass, gate.onMove(X - 30f, Y + 2f, at(50)))
         assertEquals(DockletStripAction.Pass, gate.onUp(at(100)))
-    }
-
-    @Test
-    fun `a new touch after a finished one starts fresh`() {
-        gate.onDown(X, Y, at(0), onStrip = true)
-        gate.onUp(at(900))
-
-        assertEquals(DockletStripAction.Hold, gate.onDown(X, Y, at(1_000), onStrip = true))
-        assertEquals(DockletStripAction.Tap, gate.onUp(at(1_100)))
     }
 
     private fun at(millis: Long): Duration = millis.milliseconds

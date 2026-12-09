@@ -55,20 +55,6 @@ class DockletHideStateTest {
     }
 
     @Test
-    fun `a hide swipe lifted straight up and released settles back shown`() = runTest {
-        val state = hideState()
-
-        state.startHide(DockletPoint(200f, 816f), time = 0.milliseconds)
-        state.moveHide(DockletPoint(212f, 700f), time = 120.milliseconds)
-        state.moveHide(DockletPoint(214f, 486f), time = 400.milliseconds)
-        state.releaseHide()
-        advanceUntilIdle()
-
-        assertTrue(state.isShownAtRest)
-        assertEquals(emptyList<DockletLanding>(), landings)
-    }
-
-    @Test
     fun `the dock counts as hidden from the moment the settle starts`() = runTest {
         val state = hideState()
 

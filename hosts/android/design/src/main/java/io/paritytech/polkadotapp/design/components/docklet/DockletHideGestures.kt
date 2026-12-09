@@ -92,7 +92,7 @@ fun rememberDockletRestoreDrag(state: DockletHideState): Modifier {
                         }
                         val changeRoot = placement.rootOf(change.position)
                         val moved = changeRoot - downRoot
-                        if (!pulling && hypot(moved.x, moved.y).toDp() >= DockletGestures.StripPullSlop) {
+                        if (!pulling && hypot(moved.x, moved.y).toDp() > DockletGestures.StripPullSlop) {
                             pulling = true
                             state.startRestore(dockletPoint(downRoot), down.uptimeMillis.milliseconds)
                         }

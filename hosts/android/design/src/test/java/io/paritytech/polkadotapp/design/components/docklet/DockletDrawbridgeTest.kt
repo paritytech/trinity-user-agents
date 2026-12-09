@@ -181,8 +181,8 @@ class DockletDrawbridgeTest {
             touch.y - reference.map(touch, hold.pose()).y
         }
 
-        assertTrue(rises[0] in 0f..10f - EPS)
-        assertEquals(rises, rises.sorted())
+        assertTrue(rises[0] > 0f && rises[0] < 10f - EPS)
+        assertTrue(rises.zipWithNext().all { (lower, higher) -> lower < higher })
         assertTrue(rises.last() < 24f)
     }
 
