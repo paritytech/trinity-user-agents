@@ -28,21 +28,14 @@ class DockletStripTouchGateTest {
     }
 
     @Test
-    fun `a still press past 600 ms is neither a tap nor a pull, even if the finger moves later`() {
-        gate.onDown(X, Y, at(0), onStrip = true)
-
-        assertEquals(DockletStripAction.Drop, gate.onMove(X - 1f, Y, at(600)))
-        assertEquals(DockletStripAction.Drop, gate.onMove(X - 100f, Y, at(700)))
-        assertEquals(DockletStripAction.Drop, gate.onUp(at(800)))
-    }
-
-    @Test
-    fun `a still press lifted at 600 ms or later with no move in between does nothing`() {
+    fun `a still press reaching 600 ms does nothing, whether it lifts or moves afterwards`() {
         gate.onDown(X, Y, at(0), onStrip = true)
         assertEquals(DockletStripAction.Drop, gate.onUp(at(600)))
 
         gate.onDown(X, Y, at(1_000), onStrip = true)
-        assertEquals(DockletStripAction.Drop, gate.onUp(at(1_601)))
+        assertEquals(DockletStripAction.Drop, gate.onMove(X - 1f, Y, at(1_600)))
+        assertEquals(DockletStripAction.Drop, gate.onMove(X - 100f, Y, at(1_700)))
+        assertEquals(DockletStripAction.Drop, gate.onUp(at(1_800)))
     }
 
     @Test
