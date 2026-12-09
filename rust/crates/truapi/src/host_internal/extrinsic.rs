@@ -27,7 +27,7 @@ use subxt::{
 			encode_v5_general_with_info_to, encode_v5_signer_payload_with_info,
 		},
 		scale_decode::visitor::{IgnoreVisitor, decode_with_visitor},
-		scale_encode::{EncodeAsFields, Error as ScaleEncodeError, FieldIter, TypeResolver},
+		scale_encode::TypeResolver,
 	},
 	metadata::ArcMetadata,
 	tx::Signer,
@@ -39,7 +39,7 @@ use truapi::latest::TxPayloadExtension;
 use web_time::Instant;
 
 use crate::{
-	chain::{ExtrinsicVersion, InheritedImplication},
+	chain::{ExtrinsicVersion, InheritedImplication, PreencodedCallArgs},
 	chain_runtime::{ChainRuntime, CurrentBlockError, encode_hex},
 	host_logic::product_account::SR25519_SIGNING_CONTEXT,
 };
@@ -186,26 +186,6 @@ pub fn build_signed_extrinsic_v4_with_signature(
 	// `Vec<u8>::encode` prepends the SCALE compact length, giving the outer
 	// length-prefixed opaque extrinsic.
 	inner.encode()
-}
-
-/// Call arguments that are already SCALE encoded by the product.
-///
-/// `frame-decode` still resolves the pallet and call from metadata, but the
-/// request contract deliberately carries opaque argument bytes rather than a
-/// typed value tree. The first two bytes (pallet and call indices) are handled
-/// separately; this adapter writes the remaining bytes unchanged.
-struct PreencodedCallArgs<'a>(&'a [u8]);
-
-impl EncodeAsFields for PreencodedCallArgs<'_> {
-	fn encode_as_fields_to<R: TypeResolver>(
-		&self,
-		_fields: &mut dyn FieldIter<'_, R::TypeId>,
-		_types: &R,
-		out: &mut Vec<u8>,
-	) -> Result<(), ScaleEncodeError> {
-		out.extend_from_slice(self.0);
-		Ok(())
-	}
 }
 
 /// Caller-supplied opaque transaction-extension bytes, with V5 signature

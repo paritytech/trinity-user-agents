@@ -1,18 +1,15 @@
 //! [`ExtrinsicBuilder`]: what a caller asks one extrinsic to contain.
 
-use scale_info::PortableRegistry;
 use subxt::{
-	ArcMetadata, Metadata,
-	ext::{
-		frame_decode::extrinsics::{ExtrinsicCallInfo, ExtrinsicTypeInfo},
-		scale_encode::{EncodeAsFields, Field},
-	},
+	ArcMetadata,
+	ext::scale_encode::EncodeAsFields,
 	tx::{Payload, StaticPayload},
 	utils::{AccountId32, H256},
 };
 
 use super::{
 	ExtrinsicBuildError, ExtrinsicOrigin, ExtrinsicVersion, TransactionExtension,
+	call::{AnyCall, RawCall},
 	extension::SuppliedExtension,
 	signature::{SubstrateSigner, VerifySignatureExtension},
 	well_known::{VERIFY_MULTI_SIGNATURE, restrict_origins},
@@ -61,55 +58,6 @@ pub trait BuildSource: Sync {
 	) -> Result<u64, ExtrinsicBuildError>;
 }
 
-/// A call of any payload type, kept unencoded until the build is assembled.
-/// `Payload` cannot be boxed itself, since its call data type differs per call.
-trait AnyCall: Send {
-	/// The call's metadata entry, found by its pallet and call name.
-	fn call_info<'m>(
-		&self,
-		metadata: &'m Metadata,
-	) -> Result<ExtrinsicCallInfo<'m, u32>, ExtrinsicBuildError>;
-
-	/// The call's arguments, encoded against the types `call_info` lists.
-	fn encode_args(
-		&self,
-		call_info: &ExtrinsicCallInfo<'_, u32>,
-		types: &PortableRegistry,
-	) -> Result<Vec<u8>, ExtrinsicBuildError>;
-}
-
-impl<P: Payload + Send> AnyCall for P {
-	fn call_info<'m>(
-		&self,
-		metadata: &'m Metadata,
-	) -> Result<ExtrinsicCallInfo<'m, u32>, ExtrinsicBuildError> {
-		metadata
-			.extrinsic_call_info_by_name(self.pallet_name(), self.call_name())
-			.map_err(|error| call_error(self, error.to_string()))
-	}
-
-	fn encode_args(
-		&self,
-		call_info: &ExtrinsicCallInfo<'_, u32>,
-		types: &PortableRegistry,
-	) -> Result<Vec<u8>, ExtrinsicBuildError> {
-		let mut fields = call_info.args.iter().map(|arg| Field::new(arg.id, Some(&*arg.name)));
-		let mut args = Vec::new();
-		self.call_data()
-			.encode_as_fields_to(&mut fields, types, &mut args)
-			.map_err(|error| call_error(self, error.to_string()))?;
-		Ok(args)
-	}
-}
-
-fn call_error(call: &impl Payload, reason: String) -> ExtrinsicBuildError {
-	ExtrinsicBuildError::Call {
-		pallet: call.pallet_name().to_string(),
-		call: call.call_name().to_string(),
-		reason,
-	}
-}
-
 /// What a caller asks one extrinsic to contain.
 ///
 /// The setters record what they are given. A problem with any of it, such as
@@ -155,6 +103,15 @@ impl<'a> ExtrinsicBuilder<'a> {
 		args: impl EncodeAsFields + Send + 'a,
 	) -> Self {
 		self.with_call(StaticPayload::new(pallet, call, args))
+	}
+
+	/// Sets the call from `call_data`, which a caller encoded already: the
+	/// pallet index, the call index, then the arguments. The build fails when
+	/// it is not exactly one call of the runtime at birth. Replaces any
+	/// earlier call.
+	pub fn with_encoded_call(mut self, call_data: &'a [u8]) -> Self {
+		self.call = Some(Box::new(RawCall::new(call_data)));
+		self
 	}
 
 	/// Supplies an extension's values. A supplied extension takes precedence

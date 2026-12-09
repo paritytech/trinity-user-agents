@@ -17,16 +17,16 @@ use subxt::{
 			encode_v5_general_with_info_to,
 		},
 		scale_decode::visitor::{IgnoreVisitor, decode_with_visitor},
-		scale_encode::{EncodeAsFields, Error as ScaleEncodeError, FieldIter, TypeResolver},
 	},
 	utils::{AccountId32, H256, MultiAddress},
 };
 
-use super::{AnyCall, BuildSource, ExtrinsicBuilder, RuntimeAtBirth};
+use super::{BuildSource, ExtrinsicBuilder, RuntimeAtBirth};
 use crate::chain::{
 	EncodedExtrinsic, MortalExtrinsic, Mortality,
 	extrinsic::{
 		ExtrinsicBuildError, ExtrinsicVersion, InheritedImplication,
+		call::{AnyCall, PreencodedCallArgs},
 		extension::{AnyExtension, ExtensionValueTypes, SuppliedExtension},
 		signature::SubstrateSigner,
 		version::{choose_extrinsic_version, pipeline_names},
@@ -335,7 +335,7 @@ impl<'m> EncodedCall<'m> {
 		let info = call.call_info(metadata)?;
 		let args = call.encode_args(&info, metadata.types())?;
 		let mut bytes = Vec::new();
-		encode_call_data_with_info_to(&EncodedArgs(&args), &info, metadata.types(), &mut bytes)
+		encode_call_data_with_info_to(&PreencodedCallArgs(&args), &info, metadata.types(), &mut bytes)
 			.map_err(encode_error)?;
 		Ok(Self { info, args, bytes })
 	}
@@ -368,7 +368,7 @@ impl<'p> EncodedParts<'p> {
 	) -> Result<Vec<u8>, ExtrinsicBuildError> {
 		let mut out = Vec::new();
 		encode_v5_general_with_info_to(
-			&EncodedArgs(&self.call.args),
+			&PreencodedCallArgs(&self.call.args),
 			extension_version,
 			&self.encoded,
 			metadata.types(),
@@ -392,7 +392,7 @@ impl<'p> EncodedParts<'p> {
 		let signature_info = metadata.extrinsic_signature_info().map_err(encode_error)?;
 		let mut out = Vec::new();
 		encode_v4_signed_with_info_to(
-			&EncodedArgs(&self.call.args),
+			&PreencodedCallArgs(&self.call.args),
 			&self.encoded,
 			&address,
 			&signer.sign(&implication.signer_payload()),
@@ -409,21 +409,6 @@ impl<'p> EncodedParts<'p> {
 
 fn encode_error(error: impl core::fmt::Display) -> ExtrinsicBuildError {
 	ExtrinsicBuildError::Encode(error.to_string())
-}
-
-/// Call arguments that are already encoded, written as they are.
-struct EncodedArgs<'a>(&'a [u8]);
-
-impl EncodeAsFields for EncodedArgs<'_> {
-	fn encode_as_fields_to<R: TypeResolver>(
-		&self,
-		_fields: &mut dyn FieldIter<'_, R::TypeId>,
-		_types: &R,
-		out: &mut Vec<u8>,
-	) -> Result<(), ScaleEncodeError> {
-		out.extend_from_slice(self.0);
-		Ok(())
-	}
 }
 
 /// The encoded extensions, handed to frame-decode by name.

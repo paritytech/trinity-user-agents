@@ -95,7 +95,9 @@ impl DecodedCall {
 	}
 }
 
-fn decode_whole_call(metadata: &Metadata, call_data: &[u8]) -> Result<Value<u32>, CallDecodeError> {
+/// `call_data` decoded as one call of the chain `metadata` describes, with
+/// nothing after it.
+pub fn decode_whole_call(metadata: &Metadata, call_data: &[u8]) -> Result<Value<u32>, CallDecodeError> {
 	let mut cursor = call_data;
 	let call_type = metadata.outer_enums().call_enum_ty();
 	let value = scale_value::scale::decode_as_type(&mut cursor, call_type, metadata.types())
