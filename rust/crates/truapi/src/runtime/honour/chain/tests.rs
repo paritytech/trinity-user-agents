@@ -24,6 +24,8 @@ enum Layout {
 	AliasFirstVote,
 	/// A point whose cleared variant stores another field.
 	PointWithOtherClearField,
+	/// A vote whose direction lists `Dishonourable` first.
+	SwappedDirectionVote,
 	/// A primitive `u64`.
 	U64,
 }
@@ -43,17 +45,17 @@ fn layout_of(layout: Layout) -> Option<HonourRuntime> {
 		vec![],
 	));
 	let path = |ident: &str| scale_info::Path::from_segments_unchecked([ident.to_owned()]);
-	let direction_id = builder.register_type(
-		Type::builder_portable().path(path("Direction")).variant(
-			Variants::new()
-				.variant_unit("Honourable".to_owned(), 0)
-				.variant_unit("Dishonourable".to_owned(), 1),
-		),
-	);
+	let direction = |builder: &mut PortableRegistryBuilder, first: &str, second: &str| {
+		builder.register_type(Type::builder_portable().path(path("Direction")).variant(
+			Variants::new().variant_unit(first.to_owned(), 0).variant_unit(second.to_owned(), 1),
+		))
+	};
+	let direction_id = direction(&mut builder, "Honourable", "Dishonourable");
+	let swapped_direction_id = direction(&mut builder, "Dishonourable", "Honourable");
 	let field = |fields: FieldsBuilder<PortableForm, NamedFields>, name: &str, ty: u32| {
 		fields.field_portable(|field| field.name(name.to_owned()).ty(ty))
 	};
-	let vote_fields = |alias_first: bool| {
+	let vote_fields = |alias_first: bool, direction_id: u32| {
 		let fields = Fields::named();
 		let fields = if alias_first {
 			field(field(fields, "subject_alias", bytes_id), "subject", bytes_id)
@@ -65,7 +67,9 @@ fn layout_of(layout: Layout) -> Option<HonourRuntime> {
 	let point = |cleared_field: &str| {
 		Type::builder_portable().path(path("Point")).variant(
 			Variants::new()
-				.variant("Active".to_owned(), |variant| variant.index(0).fields(vote_fields(false)))
+				.variant("Active".to_owned(), |variant| {
+					variant.index(0).fields(vote_fields(false, direction_id))
+				})
 				.variant("Cleared".to_owned(), |variant| {
 					variant.index(1).fields(field(Fields::named(), cleared_field, u64_id))
 				}),
@@ -73,11 +77,16 @@ fn layout_of(layout: Layout) -> Option<HonourRuntime> {
 	};
 	let type_id = match layout {
 		Layout::Vote => builder.register_type(
-			Type::builder_portable().path(path("Vote")).composite(vote_fields(false)),
+			Type::builder_portable().path(path("Vote")).composite(vote_fields(false, direction_id)),
 		),
 		Layout::Point => builder.register_type(point("cleared_at")),
 		Layout::AliasFirstVote => builder.register_type(
-			Type::builder_portable().path(path("Vote")).composite(vote_fields(true)),
+			Type::builder_portable().path(path("Vote")).composite(vote_fields(true, direction_id)),
+		),
+		Layout::SwappedDirectionVote => builder.register_type(
+			Type::builder_portable()
+				.path(path("Vote"))
+				.composite(vote_fields(false, swapped_direction_id)),
 		),
 		Layout::PointWithOtherClearField => builder.register_type(point("cleared_in_block")),
 		Layout::U64 => u64_id,
@@ -114,10 +123,11 @@ fn other_points_layout_rejection() {
 	assert_eq!(
 		[
 			layout_of(Layout::AliasFirstVote),
+			layout_of(Layout::SwappedDirectionVote),
 			layout_of(Layout::PointWithOtherClearField),
 			layout_of(Layout::U64),
 		],
-		[None, None, None],
+		[None, None, None, None],
 	);
 }
 
@@ -188,6 +198,10 @@ fn point_decoding_with_clear() {
 #[test]
 fn point_with_trailing_bytes_rejection() {
 	let longer = [&stored_vote()[..], &[0]].concat();
+	let longer_active = [&[0][..], &stored_vote(), &[0]].concat();
+	let longer_cleared = [&[1][..], &9u64.to_le_bytes(), &[0]].concat();
 
 	assert!(decode_point(HonourRuntime::WithoutClear, &longer).is_err());
+	assert!(decode_point(HonourRuntime::WithClear, &longer_active).is_err());
+	assert!(decode_point(HonourRuntime::WithClear, &longer_cleared).is_err());
 }

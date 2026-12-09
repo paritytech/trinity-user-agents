@@ -113,16 +113,25 @@ fn points_layout(registry: &PortableRegistry, type_id: u32) -> Option<HonourRunt
 			.map(|field| field.name.as_deref())
 			.eq(expected.iter().copied().map(Some))
 	};
+	let is_direction = |type_id: u32| {
+		let Some(TypeDef::Variant(direction)) = registry.resolve(type_id).map(|ty| &ty.type_def)
+		else {
+			return false;
+		};
+		let variants = direction.variants.iter().map(|variant| (variant.index, variant.name.as_str()));
+		variants.eq([(0, "Honourable"), (1, "Dishonourable")])
+	};
+	let is_vote = |fields: &[Field<PortableForm>]| {
+		has_fields(fields, &VOTE_FIELDS) && is_direction(fields[2].ty.id)
+	};
 	match &registry.resolve(type_id)?.type_def {
-		TypeDef::Composite(vote) => {
-			has_fields(&vote.fields, &VOTE_FIELDS).then_some(HonourRuntime::WithoutClear)
-		},
+		TypeDef::Composite(vote) => is_vote(&vote.fields).then_some(HonourRuntime::WithoutClear),
 		TypeDef::Variant(point) => {
 			let [active, cleared] = point.variants.as_slice() else {
 				return None;
 			};
 			let readable = (active.index, active.name.as_str()) == (0, "Active") &&
-				has_fields(&active.fields, &VOTE_FIELDS) &&
+				is_vote(&active.fields) &&
 				(cleared.index, cleared.name.as_str()) == (1, "Cleared") &&
 				has_fields(&cleared.fields, &["cleared_at"]);
 			readable.then_some(HonourRuntime::WithClear)
@@ -157,7 +166,8 @@ impl From<StoredVote> for PointInfo {
 		}
 	}
 }
-/// The pallet's `Direction`, in its variant order.
+/// The pallet's `Direction`, in its variant order, which [`points_layout`]
+/// checks.
 #[derive(Clone, Copy, Decode, EncodeAsType)]
 #[encode_as_type(crate_path = "subxt::ext::scale_encode")]
 enum PalletDirection {
