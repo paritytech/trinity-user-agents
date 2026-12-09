@@ -63,6 +63,38 @@ fn a_pairing_host_does_not_serve_product_calls() {
 	std::assert_matches!(result, Err(CallError::Unsupported));
 }
 
+/// The read and signed-transaction calls need the durable engine too, so a
+/// pairing host answers each of them `Unsupported`.
+#[test]
+fn a_pairing_host_serves_no_durable_transaction_calls() {
+	use futures::StreamExt;
+	use truapi::versioned::signing::{
+		HostDurableGroupRequest, HostListDurableGroupsRequest, HostSubmitTransactionRequest,
+	};
+
+	let host = signed_in_host(Arc::new(StubPlatform::default()));
+	let cx = CallContext::default();
+	let group = || HostDurableGroupRequest::V1(v01::HostDurableGroupRequest { group: "g".into() });
+	let submission = HostSubmitTransactionRequest::V1(v01::HostSubmitTransactionRequest {
+		name: v01::DurableTransactionName { group: "g".into(), key: "k".into() },
+		genesis_hash: host.connection.services.stack().chains().asset_hub,
+		transaction: vec![0x04],
+	});
+	let list = HostListDurableGroupsRequest::V1(v01::HostListDurableGroupsRequest {});
+
+	let submitted = futures::executor::block_on(host.submit_transaction(&cx, submission));
+	let queried = futures::executor::block_on(host.query_group(&cx, group()));
+	let observed: Vec<_> = futures::executor::block_on(
+		futures::executor::block_on(host.observe_group(&cx, group())).collect(),
+	);
+	let listed = futures::executor::block_on(host.list_groups(&cx, list));
+
+	std::assert_matches!(submitted, Err(CallError::Unsupported));
+	std::assert_matches!(queried, Err(CallError::Unsupported));
+	std::assert_matches!(observed[..], [Err(CallError::Unsupported)]);
+	std::assert_matches!(listed, Err(CallError::Unsupported));
+}
+
 /// The product's own account needs no grant, so its call leaves the user
 /// nothing to approve.
 #[test]

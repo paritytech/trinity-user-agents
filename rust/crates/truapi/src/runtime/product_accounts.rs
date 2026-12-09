@@ -33,7 +33,6 @@ use super::{
 	},
 	contacts::ContactHandleKey,
 	product_consent::ProductConsent,
-	review_content::ProductCallDescription,
 	served::Served,
 };
 
@@ -171,12 +170,13 @@ impl<H: AccountHolder> ProductAccounts<H> {
 	}
 
 	/// Confirm a call the product hands over for `origin`.
+	#[cfg(not(target_arch = "wasm32"))]
 	pub async fn confirm_product_call(
 		&self,
 		session: &AuthoritySession,
 		cx: &CallContext,
 		origin: &ProductAccountId,
-		call: &ProductCallDescription<'_>,
+		call: &super::review_content::ProductCallDescription<'_>,
 	) -> Result<(), AuthorityError> {
 		self.accounts
 			.confirm_product_call(session, cx, &self.connection, origin, call)

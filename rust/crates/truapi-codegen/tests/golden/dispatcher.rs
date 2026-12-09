@@ -2507,7 +2507,7 @@ where
         });
     }
     {
-        let host = host;
+        let host = host.clone();
         dispatcher.on_request(wire_table::SIGNING_CREATE_AND_SUBMIT_TRANSACTION, move |request_id: String, request: versioned::signing::HostCreateAndSubmitTransactionRequest, cancel: truapi::CancellationToken| {
             let host = host.clone();
             Box::pin(async move {
@@ -2517,6 +2517,87 @@ where
                     match host.create_and_submit_transaction(&cx, request).await {
                         Ok(_) => Ok(<versioned::signing::HostCreateAndSubmitTransactionResponse as truapi::versioned::FromLatest>::from_latest(
                             (),
+                            target_version,
+                        )),
+                        Err(err) => Err(downgrade_call_error(err, target_version)),
+                    };
+                result.encode()
+            })
+        });
+    }
+    {
+        let host = host.clone();
+        dispatcher.on_request(wire_table::SIGNING_SUBMIT_TRANSACTION, move |request_id: String, request: versioned::signing::HostSubmitTransactionRequest, cancel: truapi::CancellationToken| {
+            let host = host.clone();
+            Box::pin(async move {
+                let target_version = request.version();
+                let cx = CallContext::with_parts(request_id, cancel);
+                let result: Result<versioned::signing::HostSubmitTransactionResponse, truapi::CallError<versioned::signing::HostSubmitTransactionError>> =
+                    match host.submit_transaction(&cx, request).await {
+                        Ok(_) => Ok(<versioned::signing::HostSubmitTransactionResponse as truapi::versioned::FromLatest>::from_latest(
+                            (),
+                            target_version,
+                        )),
+                        Err(err) => Err(downgrade_call_error(err, target_version)),
+                    };
+                result.encode()
+            })
+        });
+    }
+    {
+        let host = host.clone();
+        dispatcher.on_request(wire_table::SIGNING_QUERY_GROUP, move |request_id: String, request: versioned::signing::HostDurableGroupRequest, cancel: truapi::CancellationToken| {
+            let host = host.clone();
+            Box::pin(async move {
+                let target_version = request.version();
+                let cx = CallContext::with_parts(request_id, cancel);
+                let result: Result<versioned::signing::HostDurableGroupResponse, truapi::CallError<versioned::signing::HostDurableGroupError>> =
+                    match host.query_group(&cx, request).await {
+                        Ok(response) => Ok(<versioned::signing::HostDurableGroupResponse as truapi::versioned::FromLatest>::from_latest(
+                            truapi::versioned::IntoLatest::into_latest(response),
+                            target_version,
+                        )),
+                        Err(err) => Err(downgrade_call_error(err, target_version)),
+                    };
+                result.encode()
+            })
+        });
+    }
+    {
+        let host = host.clone();
+        dispatcher.on_subscription(wire_table::SIGNING_OBSERVE_GROUP, move |request_id: String, request: versioned::signing::HostDurableGroupRequest| {
+            let host = host.clone();
+            Box::pin(async move {
+                let target_version = request.version();
+                let cx = CallContext::with_request_id(request_id);
+                let stream = host.observe_group(&cx, request).await;
+                let stream = futures::StreamExt::map(
+                    stream,
+                    move |item: Result<versioned::signing::HostDurableGroupItem, truapi::CallError<versioned::signing::HostDurableGroupError>>| {
+                        item.map(|item| {
+                            <versioned::signing::HostDurableGroupItem as truapi::versioned::FromLatest>::from_latest(
+                                truapi::versioned::IntoLatest::into_latest(item),
+                                target_version,
+                            )
+                        })
+                        .map_err(|error| downgrade_call_error(error, target_version))
+                    },
+                );
+                Ok(subscription_stream(stream))
+            })
+        });
+    }
+    {
+        let host = host;
+        dispatcher.on_request(wire_table::SIGNING_LIST_GROUPS, move |request_id: String, request: versioned::signing::HostListDurableGroupsRequest, cancel: truapi::CancellationToken| {
+            let host = host.clone();
+            Box::pin(async move {
+                let target_version = request.version();
+                let cx = CallContext::with_parts(request_id, cancel);
+                let result: Result<versioned::signing::HostListDurableGroupsResponse, truapi::CallError<versioned::signing::HostDurableListError>> =
+                    match host.list_groups(&cx, request).await {
+                        Ok(response) => Ok(<versioned::signing::HostListDurableGroupsResponse as truapi::versioned::FromLatest>::from_latest(
+                            truapi::versioned::IntoLatest::into_latest(response),
                             target_version,
                         )),
                         Err(err) => Err(downgrade_call_error(err, target_version)),

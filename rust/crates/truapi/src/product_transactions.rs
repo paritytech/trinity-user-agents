@@ -29,6 +29,8 @@ use truapi::latest::{
 
 pub use domains::{ProductDomains, with_product_transactions};
 pub use signer::ProductSigner;
+#[cfg(test)]
+pub use testing::offline_asset_hub;
 
 use self::{
 	group::durable_group,
