@@ -16,7 +16,9 @@ rust/crates/
                          core's only chain configuration, from the descriptor its build
                          bundles or from one it imports by link, its `chain` module
                          builds the core's own extrinsics through
-                         `ExtrinsicService` and reads and writes contracts through
+                         `ExtrinsicService`, decodes the calls products hand over
+                         with `DecodedCall` for the `Content` confirmation review,
+                         and reads and writes contracts through
                          `EvmContractCaller` with signer-bound prepared transactions;
                          on native targets, its `durable` module follows presigned
                          transactions to a verdict over the core database and builds
