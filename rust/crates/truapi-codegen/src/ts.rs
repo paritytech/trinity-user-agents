@@ -2039,6 +2039,7 @@ fn emit_method(
                       ids: W.{wire_const},
                       payload: {request_payload},
                       signal: options?.signal,
+                      timeoutMs: options?.timeoutMs,
                       decodeResponse: (payload) => {{
                         const result = S.Result({response_codec}, {error_codec}).dec(payload);
                 ",

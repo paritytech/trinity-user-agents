@@ -934,6 +934,7 @@ export function createTransport(
       payload,
       decodeResponse,
       signal,
+      timeoutMs: timeoutOverride,
     }: RequestParams<Ok, Err>): ResultAsync<Ok, Err | UnsupportedCallError> {
       const promise = new Promise<
         ResultPayload<Ok, Err | UnsupportedCallError>
@@ -949,6 +950,14 @@ export function createTransport(
           return;
         }
 
+        if (
+          timeoutOverride !== undefined &&
+          (!Number.isFinite(timeoutOverride) || timeoutOverride <= 0)
+        ) {
+          reject(new RangeError("timeoutMs must be a positive finite number"));
+          return;
+        }
+
         const requestId = `${requestIdPrefix}${++idCounter}`;
         // Every call is bounded, so a dead host can never strand one. The
         // handshake takes a shorter window than the rest: it needs no
@@ -958,7 +967,9 @@ export function createTransport(
         const isHandshake =
           ids.trait === W.SYSTEM_HANDSHAKE.trait &&
           ids.method === W.SYSTEM_HANDSHAKE.method;
-        const timeoutMs = isHandshake ? HANDSHAKE_TIMEOUT_MS : requestTimeoutMs;
+        const timeoutMs = isHandshake
+          ? HANDSHAKE_TIMEOUT_MS
+          : (timeoutOverride ?? requestTimeoutMs);
         const deadline = setTimeout(() => {
           const entry = takePending(requestId);
           if (!entry) return;
