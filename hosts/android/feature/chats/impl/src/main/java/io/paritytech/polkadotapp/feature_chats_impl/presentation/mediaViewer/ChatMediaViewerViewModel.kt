@@ -119,7 +119,7 @@ class ChatMediaViewerViewModel @Inject constructor(
                     ?.takeIf { it.width > 0 && it.height > 0 }
                     ?.let { it.width.toFloat() / it.height.toFloat() },
                 senderName = sender.name,
-                senderAvatar = if (origin is ChatMessageOrigin.User) null else sender.avatar.toUi(),
+                senderAvatar = if (origin is ChatMessageOrigin.User) null else sender.avatar.toUi(forceFresh = false),
                 sentDate = timeFormatter.formatChatDateSeparator(timestamp, timeProvider.now().toEpochMilliseconds()),
                 sentTime = timeFormatter.formatTime(timestamp),
                 controlsVisible = controlsVisible

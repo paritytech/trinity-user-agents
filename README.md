@@ -1063,7 +1063,7 @@ Variables: `APPLICATION_ID`, `APPLICATION_NAME`, `CURRENCY_SYMBOL`,
 `LOG_COLLECTION_EMAIL`, `PRIVACY_POLICY_URL`, `TERMS_OF_USE_URL`,
 `SENTRY_ORG`, `SENTRY_PROJECT`, `GAME_RESULTS_FALLBACK_URL`,
 `REFERRAL_WEB_HOST`, `CONTACT_EMAIL`, `ANDROID_FIREBASE_GROUP`,
-`ANDROID_FIREBASE_DEBUG_GROUP`, and optionally `IOS_BUNDLE_ID`, the iOS app's
+`ANDROID_FIREBASE_DEBUG_GROUP`, `PASSKEY_RP_ID`, and optionally `IOS_BUNDLE_ID`, the iOS app's
 bundle id the Android app names as the APNs topic for chat pushes to iOS
 contacts. It defaults to `io.parity.polkadotapp`, matching the iOS nightly;
 debug builds append `.develop` and safetynet `.safety`, as the iOS builds do.
@@ -1072,6 +1072,10 @@ debug builds append `.develop` and safetynet `.safety`, as the iOS builds do.
 `long` literal, and a twelve digit project number overflows an `int` without
 one. Everything the app needs at runtime beyond these comes from Firebase
 Remote Config, keyed on an `environment` signal the build sets.
+
+`PASSKEY_RP_ID` is the domain the gp builds create wallet passkeys on, `paseo.li`, whose
+`assetlinks.json` trusts the nightly, debug and safetynet ids signed with the develop key.
+Changing it strands every passkey wallet whose recovery phrase was not written down.
 
 ### Instrumented tests
 

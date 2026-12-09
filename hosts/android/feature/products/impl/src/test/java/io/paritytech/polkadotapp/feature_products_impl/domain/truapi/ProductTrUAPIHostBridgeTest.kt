@@ -31,8 +31,8 @@ import org.mockito.stubbing.Answer
 import uniffi.truapi.ExecutableKind
 import uniffi.truapi.ExpandedCardCoverOutcome
 import uniffi.truapi.GameReminderPermission
-import uniffi.truapi.HostRemindNextGameResponse
 import uniffi.truapi.HostRejection
+import uniffi.truapi.HostRemindNextGameResponse
 import uniffi.truapi.ProductId
 import uniffi.truapi.WsBridgeEndpoint
 

@@ -72,6 +72,7 @@ jobs:
           CONTACT_EMAIL: preview@example.invalid
           LOG_COLLECTION_EMAIL: preview@example.invalid
           NIGHTLY_FUNDING_MNEMONIC: preview
+          PASSKEY_RP_ID: ${{ vars.PASSKEY_RP_ID }}
           PRIVACY_POLICY_URL: https://example.invalid/privacy
           SENTRY_ORG: preview
           SENTRY_PROJECT: preview
