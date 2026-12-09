@@ -39,6 +39,8 @@ public final class MaterialStackRenderer: GPURenderableProtocol {
     private(set) var baseRevision = 0
     /// Whether a Base is held. Until one is, the renderer draws nothing over its node. Out of every window it is kept.
     private(set) var hasBase = false
+    /// The node key the current Base was taken for, so a node that appears again with the same key takes no new one.
+    @ObservationIgnored var baseKey: BaseKey?
     /// Whether the surface shows a frame drawn from a Base. Until it does the node's children stay visible; a Base that
     /// replaces a live one keeps it, because the frame before still covers the node.
     private(set) var hasDrawnBase = false

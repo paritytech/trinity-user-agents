@@ -86,7 +86,7 @@ public struct MaterialsNodeView: View {
 }
 
 /// What a Base was snapshotted for. A new tree, new children pictures, size or renderer takes a new one.
-private struct BaseKey: Equatable {
+struct BaseKey: Equatable {
     let treeRevision: Int
     let childrenState: MaterialsChildrenState
     let size: CGSize
@@ -200,9 +200,14 @@ private extension MaterialsNodeView {
 
     /// Queues this node's Base on the shared scheduler while its children are settled, and cancels a queued one
     /// otherwise, so the layers keep the last Base. A newer key replaces the queued closure in place, so a burst of
-    /// changes takes one Base.
+    /// changes takes one Base. A renderer that already holds a Base taken for this key needs none, so a node that
+    /// appears again takes no snapshot.
     func updateBaseRequest() {
         guard case .settled = childrenState else {
+            face.baseScheduler.cancel(node: liveHost)
+            return
+        }
+        guard renderer?.baseKey != currentBaseKey else {
             face.baseScheduler.cancel(node: liveHost)
             return
         }
@@ -219,6 +224,7 @@ private extension MaterialsNodeView {
         do {
             guard let view = liveHost.view else { throw MaterialStackRendererError.snapshotUnavailable }
             try renderer.setBase(snapshotOf: view, size: size, scale: displayScale)
+            renderer.baseKey = currentBaseKey
         } catch {
             face.baseFailed(at: index, error: error)
         }
