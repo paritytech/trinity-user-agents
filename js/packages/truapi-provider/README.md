@@ -134,6 +134,31 @@ and to other hosts. A page whose browser blocks some of those can turn them off:
 builder.setConnectionTypes({ unsecure: false }); // mixed content on an https page
 ```
 
+The light client dials WebRTC peers (`/webrtc-direct` addresses) only through a
+dialer the host hands it. The provider opens no WebRTC connection itself, so it
+runs where WebRTC does not exist, such as a worker. The dialer is a plain object
+whose methods return at once. The provider tells it to dial, open and close data
+channels and send bytes. The dialer reports back through the
+`WebRtcConnectionEvents` it gets with each dial:
+
+```js
+builder.setWebRtcDialer({
+  localCertificateSha256: () => certificateSha256, // or null while it cannot dial
+  dial(connectionId, ip, port, remoteCertificateSha256, events) {
+    /* open the peer connection, then events.substreamOpened(id, "outbound"),
+       events.writable(id, bytes), events.data(id, bytes), events.substreamReset(id),
+       events.connectionReset() as they happen */
+  },
+  openOutSubstream(connectionId) {},
+  send(connectionId, substreamId, data) {}, // one data channel message
+  closeSubstream(connectionId, substreamId) {},
+  close(connectionId) {},
+});
+```
+
+The dialer may open the connection in the same page or in another context it
+relays to. A data channel takes no writes until `writable` gives it room.
+
 A light-client connection holds its requests until the chain first syncs, then
 sends them in order. Chain-spec queries, statement-store and Bitswap calls are
 answered at once. To show sync

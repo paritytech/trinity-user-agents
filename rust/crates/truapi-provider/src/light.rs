@@ -85,12 +85,16 @@ type Platform = crate::light_platform_test::ShortDeadlinePlatform<
 #[cfg(target_arch = "wasm32")]
 type Platform = crate::light_platform_web::SubxtPlatform;
 
-/// `connection_types` limits the peers the browser platform dials.
+/// `connection_types` limits the WebSocket peers the browser platform dials,
+/// and `webrtc_dialer` opens its WebRTC connections.
 #[cfg_attr(
 	not(target_arch = "wasm32"),
 	expect(unused_variables, reason = "only the browser platform filters peers")
 )]
-fn new_platform(connection_types: crate::connection_types::ConnectionTypes) -> Platform {
+fn new_platform(
+	connection_types: crate::connection_types::ConnectionTypes,
+	#[cfg(target_arch = "wasm32")] webrtc_dialer: Option<Arc<dyn crate::WebRtcDialer>>,
+) -> Platform {
 	#[cfg(not(target_arch = "wasm32"))]
 	{
 		// Before the client starts, or its first log lines are dropped.
@@ -110,7 +114,7 @@ fn new_platform(connection_types: crate::connection_types::ConnectionTypes) -> P
 	}
 	#[cfg(target_arch = "wasm32")]
 	{
-		crate::light_platform_web::SubxtPlatform::new(connection_types)
+		crate::light_platform_web::SubxtPlatform::new(connection_types, webrtc_dialer)
 	}
 }
 
@@ -199,6 +203,9 @@ pub struct LightState {
 	inner: OnceLock<Arc<Mutex<LightInner>>>,
 	/// Handed to [`new_platform`] when the client starts.
 	connection_types: crate::connection_types::ConnectionTypes,
+	/// Handed to [`new_platform`] when the client starts.
+	#[cfg(target_arch = "wasm32")]
+	webrtc_dialer: Option<Arc<dyn crate::WebRtcDialer>>,
 	/// Whether a chain keeps running after its last connection closes; see
 	/// [`keep_running`].
 	keep_running: bool,
@@ -208,15 +215,26 @@ impl LightState {
 	/// A client that starts on the first connect.
 	pub fn new(
 		connection_types: crate::connection_types::ConnectionTypes,
+		#[cfg(target_arch = "wasm32")] webrtc_dialer: Option<Arc<dyn crate::WebRtcDialer>>,
 		keep_running: bool,
 	) -> Self {
-		LightState { inner: OnceLock::new(), connection_types, keep_running }
+		LightState {
+			inner: OnceLock::new(),
+			connection_types,
+			#[cfg(target_arch = "wasm32")]
+			webrtc_dialer,
+			keep_running,
+		}
 	}
 
 	fn inner(&self) -> &Arc<Mutex<LightInner>> {
 		self.inner.get_or_init(|| {
 			Arc::new(Mutex::new(LightInner {
-				client: Client::new(new_platform(self.connection_types)),
+				client: Client::new(new_platform(
+					self.connection_types,
+					#[cfg(target_arch = "wasm32")]
+					self.webrtc_dialer.clone(),
+				)),
 				added: HashMap::new(),
 				connections: 0,
 			}))
