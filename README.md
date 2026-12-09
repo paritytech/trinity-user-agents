@@ -746,21 +746,27 @@ reply in each version, and host failures. Android and iOS hosts with Sentry enab
 lifecycle through `host.reminder.*` Sentry events without changing reminder
 delivery or cleanup.
 
-iOS hosts with Sentry enabled report each product notification through
-`host.product_notification.*` events, tagged with
+iOS hosts with Sentry enabled report the steps of each product notification
+through `host.product_notification.*` events, tagged with
 `product_notification.product_id`. An event of a booking that has an id
-carries it as the extra `product_notification.id`. A booking that fails on
-the store or the system also reports a `CriticalIssue` under flow
-`product-notification`. One refused at the slot limit does not.
+carries it as the extra `product_notification.id`. A booking that failed on
+the store or the system leaves through the core's marker table instead, as
+`truapi.product_notification.not_scheduled` at error, and one refused at the
+slot limit as `truapi.product_notification.limit_reached` at warning. Each
+carries only the keys the table declares for it, which is where their names,
+their levels and their grouping are settled.
 
-Android hosts with Sentry enabled report each product notification through
-`host.product_notification.*` events, tagged with
+Android hosts with Sentry enabled report the steps of each product
+notification through `host.product_notification.*` events, tagged with
 `product_notification.product_id`. An event of a booking that has an id
-carries it as the extra `product_notification.id`. A booking that breaks
-also reports a `CriticalIssue` under flow `product-notification`. It breaks
-when its new id is already taken, when the system refuses its alarm, or when
-the store fails to read the bookings or to save this one. One refused at the
-slot limit reports no issue.
+carries it as the extra `product_notification.id`. A booking that broke
+leaves through the core's marker table instead, as
+`truapi.product_notification.not_scheduled` at error, and one refused at the
+slot limit as `truapi.product_notification.limit_reached` at warning. A
+booking breaks when its new id is already taken, when the system refuses its
+alarm, or when the store fails to read the bookings or to save this one. Each
+marker carries only the keys the table declares for it, which is where their
+names, their levels and their grouping are settled.
 
 `Scanner` (`scan`) opens the host's own QR and barcode viewfinder (RFC
 "Host-drawn scanner"). The Android app draws it. Both CLI host roles answer
