@@ -102,7 +102,8 @@ enum HonourStatus {
     /// Submitted and not in a block.
     Pending { action: HonourAction },
     /// In a block that isn't finalized. A reorg moves it back to `Pending`.
-    InBlock { action: HonourAction },
+    /// The product reads the subject's score at `block_hash`.
+    InBlock { action: HonourAction, block_hash: [u8; 32], block_number: u64 },
     /// In a finalized block. Final.
     Done { action: HonourAction },
     /// Can't take effect anymore. Final.
@@ -201,7 +202,7 @@ A Down vote on a person's name puts a public negative score on someone's identit
 
 `statusSubscribe` reports the status the transaction durability engine records for the latest vote or clear on the subject from this product, and ends after `None`, `Done` or `Failed`, since only a new vote or clear changes those. The status id is the subject, which the product passed, so it finds the operation again after a crash. A vote or clear on a subject with an operation in progress fails with `InProgress`.
 
-A forwarding Host reads each status from the paired device with one request, and sends the next request a few seconds later while the status is unchanged. The device answers with the current status instead of waiting for a change, except that a read made between a confirmation and its registration waits for the registration. A long-running request would block the device's other requests from that Host.
+A forwarding Host reads each status from the paired device with one request, and sends the next request one second later while the vote or clear isn't in a block, and six seconds later while it waits for finality. The device answers with the current status instead of waiting for a change, except that a read made between a confirmation and its registration waits for the registration. A long-running request would block the device's other requests from that Host.
 
 ### Failure and recovery
 
