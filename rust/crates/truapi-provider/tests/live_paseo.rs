@@ -4,7 +4,17 @@
 //! cargo test -p truapi-provider --features smoldot -- --ignored
 //! ```
 //!
-//! The light-client test reads the chain-spec path from `PASEO_CHAIN_SPEC`.
+//! The bundled Paseo spec has only the state root. Supply the official raw
+//! genesis storage to run the warp-sync test without a checkpoint.
+//!
+//! ```text
+//! curl -fLsS https://raw.githubusercontent.com/paseo-network/paseo-chain-specs/0f3b655048bdd03e5dc8caaab4711667bc9a089c/paseo.raw.json -o /tmp/paseo.raw.json
+//! PASEO_GENESIS_SPEC=/tmp/paseo.raw.json \
+//! cargo test -p truapi-provider --features ws,smoldot --test live_paseo \
+//!     follow_opened_during_warp_sync_initializes_without_stop -- --ignored
+//! ```
+//!
+//! Set `PASEO_CHAIN_SPEC` for the other light-client tests.
 
 #![cfg(all(feature = "ws", not(target_arch = "wasm32")))]
 
@@ -16,6 +26,9 @@ use truapi_provider::{ChainSource, EmbeddedChainProvider, platform::ChainProvide
 
 const PASEO_GENESIS: [u8; 32] = [0; 32]; // Registry key only; not validated.
 const PASEO_WS_URL: &str = "wss://paseo.rpc.amforc.com";
+
+#[cfg(feature = "smoldot")]
+include!("fixtures/paseo_genesis.rs");
 
 async fn follow_initializes(source: ChainSource) {
 	let provider = EmbeddedChainProvider::builder().chain(PASEO_GENESIS, source).build();
@@ -110,6 +123,83 @@ fn paseo_spec() -> String {
 #[ignore = "requires network access to Paseo and PASEO_CHAIN_SPEC"]
 async fn light_follow_initializes() {
 	follow_initializes(ChainSource::light_client(paseo_spec()).build()).await;
+}
+
+/// A cold follow survives the warp sync and initializes without resubscribing.
+#[cfg(feature = "smoldot")]
+#[tokio::test]
+#[ignore = "requires network access to Paseo"]
+async fn follow_opened_during_warp_sync_initializes_without_stop() {
+	use truapi_provider::ChainPhase;
+
+	let mut spec: Value = serde_json::from_str(include_str!("../networks/paseo.json"))
+		.expect("the bundled Paseo chain spec is valid JSON");
+	let fields = spec.as_object_mut().expect("a chain spec object");
+	fields.remove("lightSyncState");
+	let raw_path = std::env::var("PASEO_GENESIS_SPEC")
+		.expect("set PASEO_GENESIS_SPEC to the official raw spec as documented above");
+	let raw = std::fs::read(raw_path).expect("the raw Paseo spec is readable");
+	let mut raw: Value = serde_json::from_slice(&raw).expect("the raw Paseo spec is valid JSON");
+	assert!(raw["genesis"]["raw"]["top"].is_object(), "the spec contains raw genesis storage");
+	fields.insert("genesis".into(), raw["genesis"].take());
+
+	let provider = EmbeddedChainProvider::builder()
+		.chain(PASEO_GENESIS, ChainSource::light_client(spec.to_string()).build())
+		.build();
+	let connection = provider.connect(PASEO_GENESIS).await.expect("Paseo connects");
+	let mut responses = connection.responses();
+	connection.send(
+		r#"{"jsonrpc":"2.0","id":0,"method":"chainSpec_v1_genesisHash","params":[]}"#.to_owned(),
+	);
+	let genesis = tokio::time::timeout(Duration::from_secs(5), responses.next())
+		.await
+		.expect("genesis is available before sync")
+		.expect("the response stream stays open");
+	let genesis: Value = serde_json::from_str(&genesis).expect("a JSON-RPC response");
+	assert_eq!(
+		genesis["result"].as_str().and_then(|hash| hash.strip_prefix("0x")),
+		Some(PASEO_RELAY_GENESIS),
+		"the supplied genesis storage belongs to the bundled Paseo network"
+	);
+	let mut lifecycle = provider.lifecycle(PASEO_GENESIS).expect("the chain is running");
+	tokio::time::timeout(Duration::from_mins(2), async {
+		loop {
+			let state = lifecycle.next().await.expect("the chain stays running");
+			match state.phase {
+				ChainPhase::Syncing { .. } => break,
+				ChainPhase::Ready => panic!("Paseo reached Ready without reporting warp sync"),
+				ChainPhase::Connecting => {},
+			}
+		}
+	})
+	.await
+	.expect("the fixture reaches warp sync");
+
+	connection.send(
+		r#"{"jsonrpc":"2.0","id":1,"method":"chainHead_v1_follow","params":[false]}"#.to_owned(),
+	);
+	let first = tokio::time::timeout(Duration::from_secs(5), responses.next())
+		.await
+		.expect("follow acknowledges without waiting for sync")
+		.expect("the response stream stays open");
+	let first: Value = serde_json::from_str(&first).expect("a JSON-RPC response");
+	assert_eq!(first["id"], 1);
+	let subscription = first["result"].as_str().expect("subscription id");
+	tokio::time::timeout(Duration::from_mins(5), async {
+		loop {
+			let frame = responses.next().await.expect("the response stream stays open");
+			let frame: Value = serde_json::from_str(&frame).expect("a JSON-RPC event");
+			assert_eq!(frame["params"]["subscription"], subscription);
+			match frame["params"]["result"]["event"].as_str() {
+				Some("initialized") => break,
+				Some("stop") => panic!("follow stopped before initialization"),
+				_ => {},
+			}
+		}
+	})
+	.await
+	.expect("the same follow initializes");
+	connection.close();
 }
 
 /// Offline, smoldot settles on `Ready` from the checkpoint after its

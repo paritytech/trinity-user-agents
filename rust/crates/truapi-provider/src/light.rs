@@ -10,11 +10,11 @@
 //! so [`keep_chains_running`](crate::EmbeddedChainProviderBuilder::keep_chains_running)
 //! adds each chain once more on the client's own account and never removes it.
 //!
-//! Readiness: a connection holds back the requests it is sent until smoldot
-//! first reports the chain as synced, then forwards them in the order they
-//! arrived, except those in [`ANSWERED_BEFORE_SYNC`]. Held requests count against
-//! [`MAX_UNDELIVERED_FRAMES`], so a chain that never syncs refuses work
-//! instead of growing the queue.
+//! Readiness: a connection holds back ordinary requests until smoldot first
+//! reports the chain as synced, then forwards them in order. All `chainHead_v1_*`
+//! requests go directly to smoldot, which owns the subscription and its events.
+//! Held requests count against [`MAX_UNDELIVERED_FRAMES`],
+//! so a chain that never syncs refuses work instead of growing the queue.
 //!
 //! Warm-start snapshots: take one with
 //! [`EmbeddedChainProvider::snapshot`](crate::EmbeddedChainProvider::snapshot),
@@ -146,12 +146,10 @@ const MAX_PENDING_TRANSACTIONS: u32 = 64;
 /// bounds the case this exists for, where nothing is drained at all.
 const MAX_UNDELIVERED_FRAMES: usize = 1024;
 
-/// Method prefixes smoldot answers before the chain is synced: the chain spec
-/// is local, the lifecycle subscription is how a consumer watches the sync, and
-/// statements and Bitswap blocks are exchanged with peers without consulting
-/// the chain.
-const ANSWERED_BEFORE_SYNC: [&str; 4] =
-	["chainSpec_v1_", "lifecycle_unstable_", "statement_", "bitswap_"];
+/// Method families handled without a provider readiness gate. smoldot owns
+/// the entire chain-head subscription, including operations on pinned blocks.
+const PREFIXES_ANSWERED_BEFORE_SYNC: [&str; 5] =
+	["chainHead_v1_", "chainSpec_v1_", "lifecycle_unstable_", "statement_", "bitswap_"];
 
 /// How many connections the shared client may hold at once.
 ///
@@ -608,10 +606,9 @@ fn waits_for_sync(request: &str) -> bool {
 	let Ok(value) = serde_json::from_str::<serde_json::Value>(request) else {
 		return false;
 	};
-	value
-		.get("method")
-		.and_then(serde_json::Value::as_str)
-		.is_some_and(|method| !ANSWERED_BEFORE_SYNC.iter().any(|prefix| method.starts_with(prefix)))
+	value.get("method").and_then(serde_json::Value::as_str).is_some_and(|method| {
+		!PREFIXES_ANSWERED_BEFORE_SYNC.iter().any(|prefix| method.starts_with(prefix))
+	})
 }
 
 /// Resolve once the chain first reports [`Phase::Ready`], or once it is
