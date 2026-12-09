@@ -14,12 +14,14 @@ mod pairing;
 mod pgas_claim;
 #[cfg(test)]
 mod tests;
+mod undelivered_grants;
 
 pub use allowance_renewal::StatementRenewalTarget;
 #[cfg(not(target_arch = "wasm32"))]
 pub use allowance_renewal::{StatementRenewalError, TrackedStatementRenewalTarget};
+pub use undelivered_grants::{UndeliveredGrant, UndeliveredGrantKind};
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use truapi::latest::ProductAccountId;
 use zeroize::Zeroizing;
 
@@ -56,11 +58,17 @@ use crate::{
 const SSO_ENCRYPTION_DOMAIN: &[u8] = b"sso";
 
 /// Owns the active wallet session and its zeroizable entropy.
+///
+/// Always held in an [`Arc`]: an allowance registration runs on a task of its
+/// own that outlives the request, and that task holds the wallet through
+/// `this`.
 pub struct WalletAccountHolder {
+	this: Weak<Self>,
 	services: Arc<RuntimeServices>,
 	ring_resolver: Arc<dyn RingResolver>,
 	ring_vrf_registry: Arc<RingVrfRegistryStore>,
 	renewal: allowance_renewal::RenewalState,
+	undelivered: undelivered_grants::UndeliveredGrantsState,
 	/// Unchecked grants and withheld resources for test-host suites. Compiled
 	/// only into a build carrying `test-host`, which is off by default and which
 	/// neither the production browser bundle nor a released native host
@@ -220,12 +228,14 @@ impl WalletAccountHolder {
 		consent: Arc<ProductConsent>,
 		ring_resolver: Arc<dyn RingResolver>,
 		ring_vrf_registry: Arc<RingVrfRegistryStore>,
-	) -> Self {
-		Self {
+	) -> Arc<Self> {
+		Arc::new_cyclic(|this| Self {
+			this: this.clone(),
 			services,
 			ring_resolver,
 			ring_vrf_registry,
 			renewal: allowance_renewal::RenewalState::default(),
+			undelivered: undelivered_grants::UndeliveredGrantsState::default(),
 			#[cfg(feature = "test-host")]
 			resource_controls: Default::default(),
 			consent,
@@ -238,7 +248,15 @@ impl WalletAccountHolder {
 			honour_registrations: futures::lock::Mutex::new(()),
 			#[cfg(not(target_arch = "wasm32"))]
 			honour_registration_timeout: Mutex::new(honour::HONOUR_REGISTRATION_TIMEOUT),
-		}
+		})
+	}
+
+	/// This wallet, for a task that outlives the call that started it.
+	///
+	/// `None` once the host has dropped the wallet, in which case nothing
+	/// should be started on its behalf.
+	fn shared(&self) -> Option<Arc<Self>> {
+		self.this.upgrade()
 	}
 
 	/// `value` as [`Served`], naming each product by the id the stack serves

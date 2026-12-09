@@ -2,21 +2,29 @@ appId: ${APP_ID}
 name: Onboarding restore
 ---
 # A fresh install restores the test account from its recovery phrase through the onboarding screens.
-# The app connects to its chains before the first onboarding screen, and iOS gives up after a
-# deadline. Each attempt clears and launches the app again, which also recovers a launch that
-# Android ended while it closed the cleared app.
+# Each outer attempt clears and launches the app, which recovers a launch Android ended while
+# it closed the cleared app. The app connects to its chains before the first onboarding screen,
+# and iOS gives up after a deadline and waits for Try again, which retries in the same process.
 - retry:
-    maxRetries: 3
+    maxRetries: 1
     commands:
       - launchApp:
           clearState: true
           clearKeychain: true
           permissions:
             notifications: allow
-      - extendedWaitUntil:
-          visible:
-            id: onboarding_theme_continue_button
-          timeout: 100000
+      - retry:
+          maxRetries: 3
+          commands:
+            - runFlow:
+                when:
+                  visible: Try again
+                commands:
+                  - tapOn: Try again
+            - extendedWaitUntil:
+                visible:
+                  id: onboarding_theme_continue_button
+                timeout: 60000
 - tapOn:
     id: onboarding_theme_continue_button
 - extendedWaitUntil:

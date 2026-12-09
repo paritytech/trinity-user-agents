@@ -233,16 +233,16 @@ extension FundingViewModelFactory: FundingViewModelFactoryProtocol {
             let minimum = model.minimum(network: network.id).flatMap { minimum in
                 minimum > amount ? String(localized: .Funding.networkMinimum(amount: cashLabel(minimum))) : nil
             }
-            return FundingNetworkViewModel.Row(mark: mark(network, in: model), minimum: minimum)
+            return FundingNetworkViewModel.Row(asset: asset(network, in: model), minimum: minimum)
         }
         return FundingNetworkViewModel(rows: rows)
     }
 
     func makeTokenViewModel(for model: FundingEntryModel) -> FundingTokenViewModel {
         FundingTokenViewModel(
-            network: model.network.map { mark(FundingNetwork(id: $0), in: model) },
+            network: model.network.map { asset(FundingNetwork(id: $0), in: model) },
             tokens: model.tokens.map { token in
-                FundingAssetMarkViewModel(
+                FundingAssetViewModel(
                     id: token.symbol,
                     name: token.symbol,
                     monogram: token.monogram,
@@ -440,8 +440,8 @@ private extension FundingViewModelFactory {
         }
     }
 
-    func mark(_ network: FundingNetwork, in model: FundingEntryModel) -> FundingAssetMarkViewModel {
-        FundingAssetMarkViewModel(
+    func asset(_ network: FundingNetwork, in model: FundingEntryModel) -> FundingAssetViewModel {
+        FundingAssetViewModel(
             id: network.id,
             name: network.name,
             monogram: network.monogram,
