@@ -50,7 +50,7 @@ class TrUAPIConfirmationUiMappingTest {
     fun `honour clear of subject vote`() {
         val prompt = honour(
             action = HonourAction.Clear,
-            sheet = HonourSheet.Confirm(HonourVoteRemoval.ThisSubject(direction = HonourDirection.UP, voteTime = 9u)),
+            sheet = HonourSheet.Confirm(HonourVoteRemoval.SameSubject(direction = HonourDirection.UP, voteTime = 9u)),
         )
 
         val expected = TrUAPIConfirmationUiState(

@@ -86,7 +86,7 @@ private fun HonourSheet.toDetails(action: HonourAction): List<TrUAPIConfirmation
         null -> listOf(
             detailRes(RCommon.string.truapi_confirm_label_honour_state, RCommon.string.truapi_confirm_value_honour_new),
         )
-        is HonourVoteRemoval.ThisSubject -> buildRemovalDetails(
+        is HonourVoteRemoval.SameSubject -> buildRemovalDetails(
             labelRes = when (action) {
                 is HonourAction.Vote -> RCommon.string.truapi_confirm_label_honour_replaces
                 HonourAction.Clear -> RCommon.string.truapi_confirm_label_honour_clears
