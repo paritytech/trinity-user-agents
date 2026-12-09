@@ -34,7 +34,7 @@ final class StackCallbackAdapter: NativeStackCallbacks, Sendable {
         do {
             return try await fetch(request)
         } catch {
-            throw HostRejection.Rejected(reason: error.localizedDescription)
+            throw HostRejection.Rejected(reason: hostRejectionReason(error))
         }
     }
 
