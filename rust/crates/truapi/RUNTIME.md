@@ -354,8 +354,8 @@ descriptor once the core has stored it or failed to store it, at most 30 seconds
 after the fetch, and shows the copy from before the fetch until then. Its rustdoc
 covers the rest, including what a host keys the chain data it caches by.
 
-`StackStatus::notices` lists the states of the stack a native host may show the
-user, the most serious first.
+A native host shows the state of the stack that `StackStatus::notice` picks for
+its audience, users of a release build or testers.
 
 #### After a wipe
 

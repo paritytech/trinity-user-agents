@@ -2,14 +2,17 @@ import Foundation
 import SubstrateSdk
 import TrUAPIHost
 
-/// Writes each status of the stack the core runs to the app's log, and shows the user what it needs them to know.
+/// Writes each status of the stack the core runs to the app's log, and shows the notice the core picks from it for
+/// `audience`.
 final class AppStackHostBridge: StackHostBridge, @unchecked Sendable {
     private let logger: LoggerProtocol
     private let notices: StackNoticePresenting
+    private let audience: StackNoticeAudience
 
-    init(logger: LoggerProtocol, notices: StackNoticePresenting) {
+    init(logger: LoggerProtocol, notices: StackNoticePresenting, audience: StackNoticeAudience) {
         self.logger = logger
         self.notices = notices
+        self.audience = audience
     }
 
     func stackChanged(status: StackStatus) {
@@ -21,12 +24,23 @@ final class AppStackHostBridge: StackHostBridge, @unchecked Sendable {
                 + "mismatches \(mismatches)"
         )
 
-        let states = status.notices()
+        let notice = status.notice(audience: audience)
         // The main queue keeps the order the core reported in, which separate main-actor tasks do not promise.
         DispatchQueue.main.async { [notices] in
             MainActor.assumeIsolated {
-                notices.update(to: states)
+                notices.update(to: notice)
             }
         }
+    }
+}
+
+extension StackNoticeAudience {
+    /// Testnet builds are run by testers, release builds by users.
+    static var ofThisBuild: StackNoticeAudience {
+        #if TESTNET_FEATURE
+            .testers
+        #else
+            .users
+        #endif
     }
 }

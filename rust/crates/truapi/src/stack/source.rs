@@ -189,16 +189,22 @@ pub struct StackStatus {
 
 #[cfg_attr(not(target_arch = "wasm32"), uniffi::export)]
 impl StackStatus {
-	/// The states of this status a host may show the user, the most serious
-	/// first, or none when nothing needs the user.
+	/// The one state of this status a host shows `audience`, or `None` when
+	/// none needs it.
 	///
-	/// The order is a stack that has shut down, then a copy that waits for the
-	/// next start, chains out of service, a fault in the stack and a stale
-	/// copy. A host that shows one notice at a time shows the first. A host
-	/// that leaves some states out shows the first of the rest, so a stale
-	/// copy still shows behind a state it leaves out. A failed or refused
-	/// fetch shows only once the copy the core keeps goes stale.
-	pub fn notices(&self) -> Vec<StackNotice> {
+	/// It is the most serious state the audience sees: a stack that has shut
+	/// down, then a copy that waits for the next start, chains out of service,
+	/// a fault in the stack and a stale copy, in that order. A stale copy
+	/// still shows to users when a state they do not see outranks it. A failed
+	/// or refused fetch shows only once the copy the core keeps goes stale.
+	pub fn notice(&self, audience: StackNoticeAudience) -> Option<StackNotice> {
+		self.notices().into_iter().find(|notice| audience.sees(notice))
+	}
+}
+
+impl StackStatus {
+	/// Every state of this status that needs someone, the most serious first.
+	fn notices(&self) -> Vec<StackNotice> {
 		let chains: Vec<String> = self
 			.mismatches
 			.iter()
@@ -224,8 +230,38 @@ impl StackStatus {
 	}
 }
 
+/// Who a host shows stack notices to, which decides what
+/// [`StackStatus::notice`] picks.
+#[derive(Clone, Copy)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+pub enum StackNoticeAudience {
+	/// People using a release build. They see a copy that waits for the next
+	/// start and a stale copy, and nothing that only the stack's operator can
+	/// change, since they can do nothing about it.
+	Users,
+	/// People testing a build on a test network. They see every state, so a
+	/// stack that has shut down, chains out of service and a fault in the
+	/// stack tell them why the app fails.
+	Testers,
+}
+
+impl StackNoticeAudience {
+	fn sees(self, notice: &StackNotice) -> bool {
+		match (self, notice) {
+			(Self::Testers, _) => true,
+			(Self::Users, StackNotice::RestartRequired | StackNotice::Stale) => true,
+			(
+				Self::Users,
+				StackNotice::Expired |
+				StackNotice::ChainsOutOfService { .. } |
+				StackNotice::Misconfigured,
+			) => false,
+		}
+	}
+}
+
 /// What a host tells the user about the stack it runs, from
-/// [`StackStatus::notices`].
+/// [`StackStatus::notice`].
 #[cfg_attr(test, derive(Debug, PartialEq))]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 pub enum StackNotice {

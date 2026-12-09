@@ -31,8 +31,8 @@ pub use pinned::Pinned;
 pub use records::{CoreStorageRecords, ReplaceCheck, StackRecords};
 pub use refresh::{StackChecks, StackHost, StackRefresh};
 pub use source::{
-	StackFetchRequest, StackFetchResponse, StackMismatch, StackNotice, StackRefreshOutcome,
-	StackStatus,
+	StackFetchRequest, StackFetchResponse, StackMismatch, StackNotice, StackNoticeAudience,
+	StackRefreshOutcome, StackStatus,
 };
 
 const POLKADOT_RELAY_GENESIS: [u8; 32] = [
