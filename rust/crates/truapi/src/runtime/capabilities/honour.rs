@@ -25,11 +25,9 @@ use crate::{
 	stream_extensions::StreamExtensions,
 };
 
-// The holder answers with the current status instead of waiting for a change,
-// so the adapter polls; a read made between a confirmation and its
-// registration waits for the registration. On a paired host each query is a
-// round trip to the phone, so a vote that waits only for finality is queried
-// less often.
+// The holder answers with the current status, so the adapter polls. On a
+// paired host each query is a round trip to the phone, so a vote that waits
+// only for finality is queried less often.
 
 /// Wait before the next query while the vote or clear is not in a block.
 #[cfg(not(test))]

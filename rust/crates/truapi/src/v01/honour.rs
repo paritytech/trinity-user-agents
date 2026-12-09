@@ -80,7 +80,8 @@ pub enum HostHonourVoteError {
 	},
 	/// The user is not a full person.
 	NotEligible,
-	/// The host cannot read the People chain.
+	/// The host cannot read the People chain, or cannot register the vote
+	/// within 2 minutes of the user's confirmation.
 	Unreachable,
 }
 
@@ -117,7 +118,8 @@ pub enum HostHonourClearError {
 	},
 	/// The user is not a full person.
 	NotEligible,
-	/// The host cannot read the People chain.
+	/// The host cannot read the People chain, or cannot register the clear
+	/// within 2 minutes of the user's confirmation.
 	Unreachable,
 }
 
