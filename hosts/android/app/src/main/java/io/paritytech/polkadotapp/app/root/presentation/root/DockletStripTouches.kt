@@ -16,7 +16,10 @@ class DockletStripTouches(private val gate: DockletStripTouchGate) {
         when (action(ev)) {
             DockletStripAction.Pass -> dispatchToWindow(ev)
             DockletStripAction.Hold -> {
-                if (ev.actionMasked == MotionEvent.ACTION_DOWN) heldDown = MotionEvent.obtain(ev)
+                if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+                    takeHeldDown()?.recycle()
+                    heldDown = MotionEvent.obtain(ev)
+                }
                 true
             }
             DockletStripAction.Replay -> {
