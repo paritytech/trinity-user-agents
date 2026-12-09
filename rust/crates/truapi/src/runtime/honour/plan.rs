@@ -43,14 +43,14 @@ struct PointVote<'a> {
 	point: u8,
 	alias: &'a [u8; 32],
 	direction: HonourDirection,
-	last_used_at: u64,
+	vote_time: u64,
 }
 
 impl UserPoints<'_> {
 	/// The point a vote in `direction` on the subject whose alias is
 	/// `subject_alias` uses, or the notice with the reason it can't be cast. A
-	/// new vote takes a free point, then the movable point cleared longest
-	/// ago, then the movable vote cast longest ago.
+	/// new vote takes a free point, then the reusable point cleared longest
+	/// ago, then the reusable vote cast longest ago.
 	pub fn plan_vote(
 		&self,
 		subject_alias: &[u8; 32],
@@ -65,7 +65,7 @@ impl UserPoints<'_> {
 				return Err(HonourNotice::AlreadyVoted);
 			}
 			return self
-				.movable(&vote, |available_at| HonourNotice::ChangeTooSoon { available_at });
+				.choose_vote_point(&vote, |available_at| HonourNotice::ChangeTooSoon { available_at });
 		}
 		let candidates = (0..=u8::MAX)
 			.zip(self.points)
@@ -74,23 +74,23 @@ impl UserPoints<'_> {
 		if let Some((point, _)) = candidates.clone().find(|(_, info)| info.is_none()) {
 			return Ok(PointChoice { point, removal: None });
 		}
-		let used = candidates.filter_map(|(point, info)| Some((point, info?)));
-		let movable = used
+		let points_in_use = candidates.filter_map(|(point, info)| Some((point, info?)));
+		let reusable_point = points_in_use
 			.clone()
-			.filter(|(_, info)| self.available_at(info.last_used_at()) <= self.now)
-			.min_by_key(|(_, info)| (matches!(info, PointInfo::Vote { .. }), info.last_used_at()));
-		match movable {
-			Some((point, PointInfo::Cleared { .. })) => Ok(PointChoice { point, removal: None }),
-			Some((point, PointInfo::Vote { direction, last_used_at, .. })) => Ok(PointChoice {
+			.filter(|(_, info)| self.thaw_time(info.last_use_time()) <= self.now)
+			.min_by_key(|(_, info)| (matches!(info, PointInfo::Vote { .. }), info.last_use_time()));
+		match reusable_point {
+			Some((point, PointInfo::Clear { .. })) => Ok(PointChoice { point, removal: None }),
+			Some((point, PointInfo::Vote { direction, vote_time, .. })) => Ok(PointChoice {
 				point,
 				removal: Some(HonourVoteRemoval::OtherSubject {
 					direction: *direction,
-					vote_time: *last_used_at,
+					vote_time: *vote_time,
 				}),
 			}),
 			None => Err(HonourNotice::NoPointAvailable {
-				available_at: used
-					.map(|(_, info)| self.available_at(info.last_used_at()))
+				available_at: points_in_use
+					.map(|(_, info)| self.thaw_time(info.last_use_time()))
 					.min()
 					.unwrap_or(self.now),
 			}),
@@ -104,12 +104,12 @@ impl UserPoints<'_> {
 			return Err(HonourNotice::InProgress);
 		}
 		let vote = self.vote_on(subject_alias).ok_or(HonourNotice::NotVoted)?;
-		self.movable(&vote, |available_at| HonourNotice::ClearTooSoon { available_at })
+		self.choose_vote_point(&vote, |available_at| HonourNotice::ClearTooSoon { available_at })
 	}
 
 	/// `vote`'s point, once no other request uses it and it thawed. Fails
 	/// with `too_soon` of when it thaws.
-	fn movable(
+	fn choose_vote_point(
 		&self,
 		vote: &PointVote<'_>,
 		too_soon: impl FnOnce(u64) -> HonourNotice,
@@ -117,15 +117,15 @@ impl UserPoints<'_> {
 		if self.point_in_progress(vote.alias) {
 			return Err(HonourNotice::InProgress);
 		}
-		let available_at = self.available_at(vote.last_used_at);
-		if available_at > self.now {
-			return Err(too_soon(available_at));
+		let thaw_time = self.thaw_time(vote.vote_time);
+		if thaw_time > self.now {
+			return Err(too_soon(thaw_time));
 		}
 		Ok(PointChoice {
 			point: vote.point,
-			removal: Some(HonourVoteRemoval::ThisSubject {
+			removal: Some(HonourVoteRemoval::SameSubject {
 				direction: vote.direction,
-				vote_time: vote.last_used_at,
+				vote_time: vote.vote_time,
 			}),
 		})
 	}
@@ -133,9 +133,9 @@ impl UserPoints<'_> {
 	fn vote_on(&self, subject_alias: &[u8; 32]) -> Option<PointVote<'_>> {
 		(0..=u8::MAX).zip(self.points).find_map(|(point, (alias, info))| match info {
 			Some(PointInfo::Vote {
-				subject_alias: voted_alias, direction, last_used_at, ..
+				subject_alias: voted_alias, direction, vote_time, ..
 			}) if voted_alias == subject_alias => {
-				Some(PointVote { point, alias, direction: *direction, last_used_at: *last_used_at })
+				Some(PointVote { point, alias, direction: *direction, vote_time: *vote_time })
 			},
 			_ => None,
 		})
@@ -153,8 +153,8 @@ impl UserPoints<'_> {
 			.any(|reservation| reservation.point_alias == *point_alias)
 	}
 
-	fn available_at(&self, last_used_at: u64) -> u64 {
-		last_used_at.saturating_add(self.freeze)
+	fn thaw_time(&self, use_time: u64) -> u64 {
+		use_time.saturating_add(self.freeze)
 	}
 }
 

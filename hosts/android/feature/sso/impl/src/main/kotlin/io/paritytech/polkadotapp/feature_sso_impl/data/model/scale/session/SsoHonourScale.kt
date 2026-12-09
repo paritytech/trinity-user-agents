@@ -1,6 +1,7 @@
 package io.paritytech.polkadotapp.feature_sso_impl.data.model.scale.session
 
 import io.novasama.substrate_sdk_android.koltinx_serialization_scale.binary.annotations.EnumIndex
+import io.novasama.substrate_sdk_android.koltinx_serialization_scale.binary.annotations.FixedLength
 import kotlinx.serialization.Serializable
 
 // The core's Honour messages (`sso_messages.rs`). This app does not cast Honour votes for a
@@ -67,7 +68,11 @@ sealed class HonourStatusScale {
 
     @Serializable
     @EnumIndex(2)
-    class InBlock(val action: HonourActionScale) : HonourStatusScale()
+    class InBlock(
+        val action: HonourActionScale,
+        @FixedLength(32) val blockHash: ByteArray,
+        val blockNumber: ULong,
+    ) : HonourStatusScale()
 
     @Serializable
     @EnumIndex(3)

@@ -24,9 +24,10 @@ pub trait Honour: Send + Sync {
 	/// Shows the user a sheet for a vote on a subject, and submits the vote
 	/// once they confirm.
 	///
-	/// Returns once the vote is submitted. `statusSubscribe` follows it. A
-	/// cancel stops the call only until the user confirms: after that the host
-	/// still submits the vote, and `statusSubscribe` reports it.
+	/// Returns once the host registers the vote with its durable engine, which
+	/// submits it. `statusSubscribe` follows it. A cancel stops the call only
+	/// until the user confirms: after that the host still submits the vote,
+	/// and `statusSubscribe` reports it.
 	///
 	/// ```ts
 	/// import { asProductId } from "@parity/truapi";
@@ -36,7 +37,7 @@ pub trait Honour: Send + Sync {
 	///   direction: "Up",
 	/// });
 	/// assert(result.isOk(), "honour.vote failed:", result);
-	/// console.log("vote submitted");
+	/// console.log("vote registered");
 	///
 	/// const itemVote = await truapi.honour.vote({
 	///   subject: { tag: "Item", value: { scope: asProductId("market.dot"), id: "item-8f3a" } },
@@ -56,8 +57,9 @@ pub trait Honour: Send + Sync {
 	/// Shows the user a sheet to withdraw their vote on a subject, and submits
 	/// the clear once they confirm.
 	///
-	/// Returns once the clear is submitted. `statusSubscribe` follows it. As
-	/// with `vote`, a cancel after the user confirms does not stop the clear.
+	/// Returns once the host registers the clear with its durable engine.
+	/// `statusSubscribe` follows it. As with `vote`, a cancel after the user
+	/// confirms does not stop the clear.
 	///
 	/// ```ts
 	/// import { asProductId } from "@parity/truapi";

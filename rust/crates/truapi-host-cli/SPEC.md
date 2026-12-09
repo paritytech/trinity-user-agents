@@ -519,7 +519,8 @@ submission, but warns and continues with local cleanup if it fails.
 paired host saved for the selected managed session, optionally adds the host
 from `--deeplink`, and serves product frames until Ctrl-C or external process
 termination. `--auto-accept` is needed for confirmations because this mode has
-no terminal prompt.
+no terminal prompt. An Honour sheet still prompts on the terminal when stdin is
+one, and is declined otherwise (section 17.2).
 
 ### 6.6 Top-level `dev`
 
@@ -528,9 +529,10 @@ truapi-host dev [options] [-- <development-command>...]
 ```
 
 `dev` is the plain-browser development topology built on the signing host. It
-needs no TTY, ensures and activates a signer, auto-accepts confirmations, binds
-the loopback frame server and browser bridge, then starts the wrapped command.
-When no command follows `--`, it serves the host until stopped.
+needs no TTY, ensures and activates a signer, auto-accepts confirmations except
+Honour sheets (section 17.2), binds the loopback frame server and browser
+bridge, then starts the wrapped command. When no command follows `--`, it
+serves the host until stopped.
 
 | Option | Default | Behavior |
 | --- | --- | --- |
@@ -2253,10 +2255,10 @@ Without `--auto-accept`, platform approval is deny-by-default.
 
 The interactive signing host accepts `/approval`, `/approval manual`, and
 `/approval automatic`. The bare command reports the current mode. A setter
-changes every future platform confirmation and remains active when a session
-or identity switch rebuilds the runtime. The setting is process-local and is
-not written to session state. A new process derives its initial policy from
-`--auto-accept` again.
+changes every future platform confirmation except an Honour sheet and remains
+active when a session or identity switch rebuilds the runtime. The setting is
+process-local and is not written to session state. A new process derives its
+initial policy from `--auto-accept` again.
 
 In the TUI it uses the approval card described in section 9. In plain mode:
 
@@ -2277,8 +2279,9 @@ Approval summaries exist for:
 - resource allocation;
 - preimage submission;
 - cross-product account access;
-- device permission; and
-- remote permission.
+- device permission;
+- remote permission; and
+- Honour vote, clear and notice.
 
 Remote permission summaries identify the domains or capability requested. Domain
 grants cover all ports, including local services. Device prompts identify the
@@ -2298,6 +2301,8 @@ only product and message length.
 ```
 
 It does not bypass product-id validation or core authorization rules.
+
+No policy answers an Honour sheet: a vote, a clear and a notice always prompt, so without a terminal they are declined. A `test-host` build reads `TRUAPI_APPROVE_ACTIONS` and `TRUAPI_DECLINE_ACTIONS`, each a comma-separated list of approval actions such as `cast Honour vote`. A listed action is approved or declined before any policy applies, and an action in both lists is declined.
 
 ### 17.3 Sensitive state and output
 
@@ -2603,6 +2608,8 @@ ended. This preserves the child status but bypasses later Rust destructors.
 | `FORCE_COLOR` | Force battery reporter color in non-TTY output. |
 | `TRUAPI_BATTERY_REPORT_PATH` | Override battery report destination. |
 | `TRUAPI_APPROVALS_LOG` | Append one line per decided confirmation to this file. |
+| `TRUAPI_APPROVE_ACTIONS` | `test-host` builds only: approve these comma-separated approval actions before any policy applies (section 17.2). |
+| `TRUAPI_DECLINE_ACTIONS` | `test-host` builds only: decline these comma-separated approval actions, also when `TRUAPI_APPROVE_ACTIONS` lists them. |
 | `TRUAPI_NAVIGATIONS_LOG` | Append one JSON line `{"url","at"}` (`at` in Unix milliseconds) per `navigate_to` destination the host accepted. Unset, nothing is written; set, a transcript that cannot be written fails that `navigate_to` call. The terminal UI shows each accepted destination either way. |
 
 ## 22. Current v0.1 operational constraints

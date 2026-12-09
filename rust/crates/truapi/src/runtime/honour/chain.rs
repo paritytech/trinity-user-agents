@@ -17,7 +17,12 @@ use crate::{
 	},
 };
 
-const PALLET: &str = "Honour";
+/// The pallet's name in the runtime metadata.
+pub const HONOUR_PALLET: &str = "Honour";
+/// The call that casts a vote.
+pub const BESTOW_CALL: &str = "bestow";
+/// The call that clears a vote.
+pub const CLEAR_CALL: &str = "clear";
 const POINT_CONTEXT_PREFIX: &[u8] = b"pop:polkadot.network/honour/point:";
 const SUBJECT_CONTEXT_PREFIX: &[u8] = b"pop:polkadot.network/honour/subject:";
 
@@ -33,21 +38,21 @@ pub enum PointInfo {
 		/// The direction of the vote.
 		direction: HonourDirection,
 		/// When the vote was cast, in seconds since the Unix epoch.
-		last_used_at: u64,
+		vote_time: u64,
 	},
 	/// The user cleared the point's vote.
-	Cleared {
+	Clear {
 		/// When the vote was cleared, in seconds since the Unix epoch.
-		cleared_at: u64,
+		clear_time: u64,
 	},
 }
 
 impl PointInfo {
 	/// When the point was last used, which starts its freeze.
-	pub fn last_used_at(&self) -> u64 {
+	pub fn last_use_time(&self) -> u64 {
 		match self {
-			Self::Vote { last_used_at, .. } => *last_used_at,
-			Self::Cleared { cleared_at } => *cleared_at,
+			Self::Vote { vote_time, .. } => *vote_time,
+			Self::Clear { clear_time } => *clear_time,
 		}
 	}
 }
@@ -79,8 +84,8 @@ impl HonourPallet {
 	/// `Honour` pallet. A pallet that lacks an item this host reads, or stores
 	/// points in a layout it can't decode, is logged and also returns `None`.
 	pub fn read(metadata: &Metadata) -> Option<Self> {
-		metadata.call_indices(PALLET, "bestow").ok()?;
-		let Some(points) = metadata.storage_value_type(PALLET, "Points") else {
+		metadata.call_indices(HONOUR_PALLET, BESTOW_CALL).ok()?;
+		let Some(points) = metadata.storage_value_type(HONOUR_PALLET, "Points") else {
 			warn!("the People runtime's Honour pallet has no Points storage");
 			return None;
 		};
@@ -89,7 +94,7 @@ impl HonourPallet {
 			return None;
 		};
 		let point_freeze = metadata
-			.constant_u128(PALLET, "PointFreezeDuration")
+			.constant_u128(HONOUR_PALLET, "PointFreezeDuration")
 			.ok()
 			.and_then(|seconds| u64::try_from(seconds).ok());
 		let Some(point_freeze) = point_freeze else {
@@ -113,16 +118,25 @@ fn points_layout(registry: &PortableRegistry, type_id: u32) -> Option<HonourRunt
 			.map(|field| field.name.as_deref())
 			.eq(expected.iter().copied().map(Some))
 	};
+	let is_direction = |type_id: u32| {
+		let Some(TypeDef::Variant(direction)) = registry.resolve(type_id).map(|ty| &ty.type_def)
+		else {
+			return false;
+		};
+		let variants = direction.variants.iter().map(|variant| (variant.index, variant.name.as_str()));
+		variants.eq([(0, "Honourable"), (1, "Dishonourable")])
+	};
+	let is_vote = |fields: &[Field<PortableForm>]| {
+		has_fields(fields, &VOTE_FIELDS) && is_direction(fields[2].ty.id)
+	};
 	match &registry.resolve(type_id)?.type_def {
-		TypeDef::Composite(vote) => {
-			has_fields(&vote.fields, &VOTE_FIELDS).then_some(HonourRuntime::WithoutClear)
-		},
+		TypeDef::Composite(vote) => is_vote(&vote.fields).then_some(HonourRuntime::WithoutClear),
 		TypeDef::Variant(point) => {
 			let [active, cleared] = point.variants.as_slice() else {
 				return None;
 			};
 			let readable = (active.index, active.name.as_str()) == (0, "Active") &&
-				has_fields(&active.fields, &VOTE_FIELDS) &&
+				is_vote(&active.fields) &&
 				(cleared.index, cleared.name.as_str()) == (1, "Cleared") &&
 				has_fields(&cleared.fields, &["cleared_at"]);
 			readable.then_some(HonourRuntime::WithClear)
@@ -153,11 +167,12 @@ impl From<StoredVote> for PointInfo {
 			subject: vote.subject,
 			subject_alias: vote.subject_alias,
 			direction: vote.direction.into(),
-			last_used_at: vote.last_used_at,
+			vote_time: vote.last_used_at,
 		}
 	}
 }
-/// The pallet's `Direction`, in its variant order.
+/// The pallet's `Direction`, in its variant order, which [`points_layout`]
+/// checks.
 #[derive(Clone, Copy, Decode, EncodeAsType)]
 #[encode_as_type(crate_path = "subxt::ext::scale_encode")]
 enum PalletDirection {
@@ -229,7 +244,7 @@ impl<'a> HonourChain<'a> {
 }
 
 fn points_key(alias: &[u8; 32]) -> Vec<u8> {
-	[twox_128(PALLET.as_bytes()).as_slice(), &twox_128(b"Points"), &blake2_128(alias), alias]
+	[twox_128(HONOUR_PALLET.as_bytes()).as_slice(), &twox_128(b"Points"), &blake2_128(alias), alias]
 		.concat()
 }
 
@@ -242,7 +257,7 @@ fn decode_point(
 		HonourRuntime::WithClear => {
 			StoredPoint::decode_all(&mut &bytes[..]).map(|point| match point {
 				StoredPoint::Active(vote) => vote.into(),
-				StoredPoint::Cleared { cleared_at } => PointInfo::Cleared { cleared_at },
+				StoredPoint::Cleared { cleared_at } => PointInfo::Clear { clear_time: cleared_at },
 			})
 		},
 	};
@@ -277,9 +292,6 @@ impl BestowCallArgs {
 	) -> Self {
 		Self { vote: VoteData { subject, point, direction: direction.into() }, call_valid_from }
 	}
-
-	/// The call's pallet and name.
-	pub const CALL: (&'static str, &'static str) = (PALLET, "bestow");
 }
 
 /// `Honour.clear` arguments.
@@ -295,9 +307,6 @@ impl ClearCallArgs {
 	pub fn new(point: u8, call_valid_from: u64) -> Self {
 		Self { point, call_valid_from }
 	}
-
-	/// The call's pallet and name.
-	pub const CALL: (&'static str, &'static str) = (PALLET, "clear");
 }
 
 /// The pallet's `VoterAuthData`.

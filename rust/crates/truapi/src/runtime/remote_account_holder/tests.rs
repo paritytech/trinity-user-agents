@@ -183,15 +183,21 @@ mod honour {
 	}
 
 	/// A paired host polls the phone while the vote has no final status,
-	/// reports each change once, and stops polling after the final status.
+	/// reports each change once, including the block that includes it, and
+	/// stops polling after the final status.
 	#[test]
 	fn status_subscription_from_pending_to_failed() {
 		let action = HonourAction::Vote(HonourDirection::Up);
 		let pending = HostHonourStatusSubscribeItem::Pending { action };
+		let in_block = HostHonourStatusSubscribeItem::InBlock {
+			action,
+			block_hash: [7; 32],
+			block_number: 125,
+		};
 		let failed =
 			HostHonourStatusSubscribeItem::Failed { action, reason: HonourFailure::Expired };
 		let done = HostHonourStatusSubscribeItem::Done { action };
-		let answers = [&pending, &pending, &failed, &done].map(|status| {
+		let answers = [&pending, &pending, &in_block, &in_block, &failed, &done].map(|status| {
 			v1::RemoteMessage::HonourStatusResponse(Response {
 				responding_to: "honour".to_string(),
 				payload: Ok(status.clone()),
@@ -207,6 +213,9 @@ mod honour {
 			Honour::status_subscribe(&host, &cx, request).await.collect::<Vec<_>>().await
 		});
 
-		assert_eq!(statuses, [Ok(Status::V1(pending)), Ok(Status::V1(failed))]);
+		assert_eq!(
+			statuses,
+			[Ok(Status::V1(pending)), Ok(Status::V1(in_block)), Ok(Status::V1(failed))]
+		);
 	}
 }

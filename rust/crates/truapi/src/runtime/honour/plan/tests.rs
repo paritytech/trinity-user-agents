@@ -11,8 +11,8 @@ const OTHER_ALIAS: [u8; 32] = [2; 32];
 const FREEZE: u64 = 100;
 const NOW: u64 = 1_000;
 
-fn vote(subject_alias: [u8; 32], direction: HonourDirection, last_used_at: u64) -> PointInfo {
-	PointInfo::Vote { subject: [0; 32], subject_alias, direction, last_used_at }
+fn vote(subject_alias: [u8; 32], direction: HonourDirection, vote_time: u64) -> PointInfo {
+	PointInfo::Vote { subject: [0; 32], subject_alias, direction, vote_time }
 }
 
 fn alias(point: usize) -> [u8; 32] {
@@ -38,8 +38,8 @@ fn user(points: &[([u8; 32], Option<PointInfo>)]) -> UserPoints<'_> {
 	UserPoints { points, in_progress: &[], now: NOW, freeze: FREEZE }
 }
 
-fn this_subject(point: u8, direction: HonourDirection, vote_time: u64) -> PointChoice {
-	PointChoice { point, removal: Some(HonourVoteRemoval::ThisSubject { direction, vote_time }) }
+fn same_subject(point: u8, direction: HonourDirection, vote_time: u64) -> PointChoice {
+	PointChoice { point, removal: Some(HonourVoteRemoval::SameSubject { direction, vote_time }) }
 }
 
 fn free(point: u8) -> PointChoice {
@@ -71,7 +71,7 @@ fn direction_change_point() {
 
 	assert_eq!(
 		user(&thawed).plan_vote(&SUBJECT_ALIAS, Down, WithClear),
-		Ok(this_subject(3, Up, NOW - FREEZE)),
+		Ok(same_subject(3, Up, NOW - FREEZE)),
 	);
 	assert_eq!(
 		user(&frozen).plan_vote(&SUBJECT_ALIAS, Down, WithClear),
@@ -91,7 +91,7 @@ fn new_vote_first_free_point() {
 #[test]
 fn cleared_point_preference_over_vote_move() {
 	let points = all_used(|point| match point {
-		9 => PointInfo::Cleared { cleared_at: NOW - FREEZE },
+		9 => PointInfo::Clear { clear_time: NOW - FREEZE },
 		_ => vote(OTHER_ALIAS, Up, 0),
 	});
 
@@ -139,7 +139,7 @@ fn in_progress_point_and_subject_reservation() {
 	);
 	assert_eq!(user(&on_subject).plan_clear(&SUBJECT_ALIAS), Err(HonourNotice::InProgress));
 	assert_eq!(user(&on_free_point).plan_vote(&SUBJECT_ALIAS, Up, WithClear), Ok(free(2)));
-	assert_eq!(user(&on_free_point).plan_clear(&OTHER_ALIAS), Ok(this_subject(1, Up, 0)));
+	assert_eq!(user(&on_free_point).plan_clear(&OTHER_ALIAS), Ok(same_subject(1, Up, 0)));
 	assert_eq!(user(&on_voted_point).plan_clear(&OTHER_ALIAS), Err(HonourNotice::InProgress));
 }
 
@@ -149,7 +149,7 @@ fn clear_after_point_thaw() {
 	let frozen = points(&[(4, vote(SUBJECT_ALIAS, Down, NOW - 10))]);
 
 	assert_eq!(user(&points(&[])).plan_clear(&SUBJECT_ALIAS), Err(HonourNotice::NotVoted));
-	assert_eq!(user(&thawed).plan_clear(&SUBJECT_ALIAS), Ok(this_subject(4, Down, NOW - FREEZE)));
+	assert_eq!(user(&thawed).plan_clear(&SUBJECT_ALIAS), Ok(same_subject(4, Down, NOW - FREEZE)));
 	assert_eq!(
 		user(&frozen).plan_clear(&SUBJECT_ALIAS),
 		Err(HonourNotice::ClearTooSoon { available_at: NOW - 10 + FREEZE }),

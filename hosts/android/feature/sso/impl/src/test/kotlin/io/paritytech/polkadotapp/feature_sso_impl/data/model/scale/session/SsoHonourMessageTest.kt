@@ -2,6 +2,7 @@ package io.paritytech.polkadotapp.feature_sso_impl.data.model.scale.session
 
 import io.novasama.substrate_sdk_android.koltinx_serialization_scale.binary.BinaryScale
 import io.novasama.substrate_sdk_android.koltinx_serialization_scale.binary.decodeFromByteArray
+import io.novasama.substrate_sdk_android.koltinx_serialization_scale.binary.encodeToByteArray
 import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsTld
 import io.paritytech.polkadotapp.feature_sso_impl.domain.session.model.HonourRequestKind
 import io.paritytech.polkadotapp.feature_sso_impl.domain.session.model.SsoSessionId
@@ -80,6 +81,19 @@ class SsoHonourMessageTest {
         // V1, HonourResponse or HonourStatusResponse, responding to "r", Err, HonourError::Unsupported.
         assertArrayEquals(bytes("00 1c 04 72 01 0a"), contentBytes(submitAnswer))
         assertArrayEquals(bytes("00 1e 04 72 01 0a"), contentBytes(statusAnswer))
+    }
+
+    @Test
+    fun `InBlock status encoding`() {
+        val status: HonourStatusScale = HonourStatusScale.InBlock(
+            HonourActionScale.Vote(HonourDirectionScale.UP),
+            ByteArray(32) { 0x11 },
+            125UL,
+        )
+
+        // InBlock, Vote, Up, the block hash, block number 125 as a little-endian u64.
+        val expected = bytes("02 00 00") + ByteArray(32) { 0x11 } + bytes("7d 00 00 00 00 00 00 00")
+        assertArrayEquals(expected, BinaryScale.encodeToByteArray(status))
     }
 
     private fun request(kind: HonourRequestKind) = SsoSessionRequest(
