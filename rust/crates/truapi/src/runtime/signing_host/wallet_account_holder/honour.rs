@@ -17,9 +17,9 @@ use crate::{
 		authority::{AccountHolder, AccountInvocation, ReviewPrompt, honour_caller},
 		authority_cancellation_error,
 		honour::{
-			BestowCallArgs, ClearCallArgs, HonourAuthExtension, HonourChain, HonourLedger,
-			HonourRecord, HonourRuntime, RegisterError, UserPoints, point_context, subject_context,
-			subject_id,
+			BESTOW_CALL, BestowCallArgs, CLEAR_CALL, ClearCallArgs, HONOUR_PALLET,
+			HonourAuthExtension, HonourChain, HonourLedger, HonourRecord, HonourRuntime,
+			RegisterError, UserPoints, point_context, subject_context, subject_id,
 		},
 		statement_allowance::{
 			PersonhoodSigner, StatementAllowanceError, collection::PersonhoodCollection,
@@ -174,15 +174,14 @@ impl WalletAccountHolder {
 			let builder = target.extrinsics.build_mortal_extrinsic(target.genesis);
 			let (builder, contexts) = match operation.action {
 				HonourAction::Vote(direction) => {
-					let (pallet, call) = BestowCallArgs::CALL;
 					let args = BestowCallArgs::new(subject_id, point, direction, call_valid_from);
 					let contexts = vec![subject_context(&subject_id), point_context(point)];
-					(builder.with_call_args(pallet, call, args), contexts)
+					(builder.with_call_args(HONOUR_PALLET, BESTOW_CALL, args), contexts)
 				},
 				HonourAction::Clear => {
-					let (pallet, call) = ClearCallArgs::CALL;
 					let args = ClearCallArgs::new(point, call_valid_from);
-					(builder.with_call_args(pallet, call, args), vec![point_context(point)])
+					let call = builder.with_call_args(HONOUR_PALLET, CLEAR_CALL, args);
+					(call, vec![point_context(point)])
 				},
 			};
 			let extension =

@@ -10,8 +10,8 @@ use subxt::utils::H256;
 use truapi::latest::{HonourAction, HonourDirection, HonourSubject, HostHonourStatusSubscribeItem};
 
 use super::{
-	BestowCallArgs, HonourAuthExtension, HonourChain, HonourLedger, HonourRecord, PointInfo,
-	UserPoints, point_context, subject_context, subject_id, with_honour,
+	BESTOW_CALL, BestowCallArgs, HONOUR_PALLET, HonourAuthExtension, HonourChain, HonourLedger,
+	HonourRecord, PointInfo, UserPoints, point_context, subject_context, subject_id, with_honour,
 };
 use crate::{
 	ProductId,
@@ -92,13 +92,12 @@ async fn live_vote_finality_and_point_record() {
 	let call_valid_from = chain.read_now().await.unwrap();
 	let versions = Arc::new(FixedExtensionVersions::one_chain(genesis, 1));
 	let extrinsics = ExtrinsicService::over_chain(people.clone(), versions);
-	let (pallet, call) = BestowCallArgs::CALL;
 	let contexts = [subject_context(&subject_id), point_context(point)];
 	let extrinsic = extrinsics
 		.build_mortal_extrinsic(genesis)
 		.with_call_args(
-			pallet,
-			call,
+			HONOUR_PALLET,
+			BESTOW_CALL,
 			BestowCallArgs::new(subject_id, point, HonourDirection::Up, call_valid_from),
 		)
 		.with_extension(HonourAuthExtension {

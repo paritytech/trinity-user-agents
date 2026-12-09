@@ -17,7 +17,12 @@ use crate::{
 	},
 };
 
-const PALLET: &str = "Honour";
+/// The pallet's name in the runtime metadata.
+pub const HONOUR_PALLET: &str = "Honour";
+/// The call that casts a vote.
+pub const BESTOW_CALL: &str = "bestow";
+/// The call that clears a vote.
+pub const CLEAR_CALL: &str = "clear";
 const POINT_CONTEXT_PREFIX: &[u8] = b"pop:polkadot.network/honour/point:";
 const SUBJECT_CONTEXT_PREFIX: &[u8] = b"pop:polkadot.network/honour/subject:";
 
@@ -79,8 +84,8 @@ impl HonourPallet {
 	/// `Honour` pallet. A pallet that lacks an item this host reads, or stores
 	/// points in a layout it can't decode, is logged and also returns `None`.
 	pub fn read(metadata: &Metadata) -> Option<Self> {
-		metadata.call_indices(PALLET, "bestow").ok()?;
-		let Some(points) = metadata.storage_value_type(PALLET, "Points") else {
+		metadata.call_indices(HONOUR_PALLET, BESTOW_CALL).ok()?;
+		let Some(points) = metadata.storage_value_type(HONOUR_PALLET, "Points") else {
 			warn!("the People runtime's Honour pallet has no Points storage");
 			return None;
 		};
@@ -89,7 +94,7 @@ impl HonourPallet {
 			return None;
 		};
 		let point_freeze = metadata
-			.constant_u128(PALLET, "PointFreezeDuration")
+			.constant_u128(HONOUR_PALLET, "PointFreezeDuration")
 			.ok()
 			.and_then(|seconds| u64::try_from(seconds).ok());
 		let Some(point_freeze) = point_freeze else {
@@ -239,7 +244,7 @@ impl<'a> HonourChain<'a> {
 }
 
 fn points_key(alias: &[u8; 32]) -> Vec<u8> {
-	[twox_128(PALLET.as_bytes()).as_slice(), &twox_128(b"Points"), &blake2_128(alias), alias]
+	[twox_128(HONOUR_PALLET.as_bytes()).as_slice(), &twox_128(b"Points"), &blake2_128(alias), alias]
 		.concat()
 }
 
@@ -287,9 +292,6 @@ impl BestowCallArgs {
 	) -> Self {
 		Self { vote: VoteData { subject, point, direction: direction.into() }, call_valid_from }
 	}
-
-	/// The call's pallet and name.
-	pub const CALL: (&'static str, &'static str) = (PALLET, "bestow");
 }
 
 /// `Honour.clear` arguments.
@@ -305,9 +307,6 @@ impl ClearCallArgs {
 	pub fn new(point: u8, call_valid_from: u64) -> Self {
 		Self { point, call_valid_from }
 	}
-
-	/// The call's pallet and name.
-	pub const CALL: (&'static str, &'static str) = (PALLET, "clear");
 }
 
 /// The pallet's `VoterAuthData`.
