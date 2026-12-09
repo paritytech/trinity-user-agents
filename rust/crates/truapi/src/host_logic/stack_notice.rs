@@ -114,9 +114,9 @@ pub enum StackNotice {
 	/// These chains answered with another genesis hash than the descriptor's,
 	/// so the core refused them: the host shows them as out of service.
 	ChainsOutOfService {
-		/// Their names for the user, in the descriptor's order: Relay Chain,
-		/// Hub Chain, People Chain and Bulletin Chain, and the role for a chain
-		/// of any other role.
+		/// Their names as users know them, in the descriptor's order: Relay
+		/// Chain, Hub Chain, People Chain or Bulletin Chain, or the role itself
+		/// for a chain of any other role.
 		chains: Vec<String>,
 	},
 	/// People's `NetworkSuffix` is not the stack's TLD, as
@@ -188,8 +188,8 @@ fn notices(status: &StackStatus, audience: StackNoticeAudience) -> Vec<StackNoti
 	.collect()
 }
 
-/// The name users know the chain of `role` by. Hub Chain, People Chain and
-/// Bulletin Chain are the names the apps' chain status screens show.
+/// The name users know the chain of `role` by. The apps' chain status screens
+/// use the same names for Hub Chain, People Chain and Bulletin Chain.
 fn chain_name(role: &str) -> &str {
 	use core::str::FromStr;
 

@@ -2,7 +2,7 @@ import DesignSystem
 import PolkadotUI
 import SwiftUI
 
-/// A notice card for a ``TopNoticeWindow``: the notice's content, then a button that closes it.
+/// A card for a notice in a ``TopNoticeWindow``, with the notice's content followed by a close button.
 struct TopNoticeCard<Content: View>: View {
     let onClose: () -> Void
     let content: Content
