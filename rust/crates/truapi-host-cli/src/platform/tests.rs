@@ -160,6 +160,41 @@ async fn approval_policy_changes_apply_to_future_confirmations() {
 	assert_eq!(platform.approval_policy(), ApprovalPolicy::Prompt);
 }
 
+/// A vote, a clear and a notice are the user's own decision, so
+/// `--auto-accept` leaves an Honour sheet to a prompt while it still answers
+/// every other confirmation.
+#[test]
+fn honour_sheet_policy_under_auto_accept() {
+	let platform = CliPlatform::new(&test_network(), None, ApprovalPolicy::AutoAccept, None);
+	let honour = UserConfirmationReview::Honour(HonourReview {
+		calling_product_id: ProductId::for_test("browse.dot"),
+		subject: api::HonourSubject::DotNs(ProductId::for_test("chess.dot")),
+		action: api::HonourAction::Vote(api::HonourDirection::Up),
+		sheet: HonourSheet::Confirm { removal: None },
+	});
+	let disclosure =
+		UserConfirmationReview::IdentityDisclosure(truapi::platform::IdentityDisclosureReview {
+			product_id: ProductId::for_test("browse.dot"),
+		});
+
+	assert_eq!(platform.policy_for(&honour), ApprovalPolicy::Prompt);
+	assert_eq!(platform.policy_for(&disclosure), ApprovalPolicy::AutoAccept);
+}
+
+#[cfg(feature = "test-host")]
+#[test]
+fn scripted_decisions_by_action_label() {
+	let decisions = scripted_decisions("cast Honour vote, clear Honour vote,", "clear Honour vote");
+
+	assert_eq!(
+		decisions,
+		HashMap::from([
+			("cast Honour vote".to_string(), PermissionDecision::AllowOnce),
+			("clear Honour vote".to_string(), PermissionDecision::Deny),
+		])
+	);
+}
+
 /// A pairing user's directory is named by its account, so a username that
 /// changes, as after a stack wipe, keeps the user's storage, and another
 /// account that gets the username starts from its own. The CLI switches on
