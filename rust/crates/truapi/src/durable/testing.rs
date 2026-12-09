@@ -281,20 +281,20 @@ fn unavailable(method: &'static str) -> RuntimeFailure {
 #[async_trait::async_trait]
 impl ChainHeads for FakeChain {
 	async fn heads(&self, genesis: H256) -> Result<Heads, RuntimeFailure> {
-		let heads = {
+		{
 			let mut state = self.state.lock();
 			state.heads_reads += 1;
 			if state.heads_unavailable {
 				return Err(unavailable("heads"));
 			}
-			let heads =
-				Heads { finalized: state.head(state.finalized), best: state.head(state.best) };
-			(!state.unresponsive.contains(&genesis)).then_some(heads)
-		};
-		match heads {
-			Some(heads) => Ok(heads),
-			None => futures::future::pending().await,
+			if !state.unresponsive.contains(&genesis) {
+				return Ok(Heads {
+					finalized: state.head(state.finalized),
+					best: state.head(state.best),
+				});
+			}
 		}
+		futures::future::pending().await
 	}
 
 	async fn finalized_block(&self, _genesis: H256) -> Result<HashAndNumber, RuntimeFailure> {
