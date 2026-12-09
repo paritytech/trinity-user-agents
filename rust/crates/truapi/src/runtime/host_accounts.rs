@@ -1151,7 +1151,10 @@ impl<H: AccountHolder> HostAccounts<H> {
 				Box::pin(accounts.confirm(&task_cx, &session, &connection, review))
 			};
 			let invocation = local_invocation(&task_cx, &session, &connection.product);
-			let _ = sender.send(accounts.holder.honour(invocation, operation, &prompt).await);
+			let result = accounts.holder.honour(invocation, operation, &prompt).await;
+			if let Err(Err(error)) = sender.send(result) {
+				tracing::warn!(%error, "Honour vote or clear failed after its product stopped waiting");
+			}
 		});
 		let outcome = outcome.map(|outcome| {
 			outcome.unwrap_or_else(|_| {
