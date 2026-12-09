@@ -8,7 +8,6 @@ mod registration;
 mod reporting;
 mod tracker;
 mod verdict;
-mod wake;
 
 use std::sync::Arc;
 
@@ -23,16 +22,18 @@ use super::{
 	ownership::Ownership,
 };
 use crate::{
+	Spawner,
 	chain::{BlockBackend, ChainHeads, TxSubmitter, TxValidator},
 	store::{Db, DbError},
-	subscription::Spawner,
 	time::Timer,
+	wake::WakeSignal,
 };
 use executor::SubmissionExecutor;
-use wake::WakeSignal;
 
 pub use recovery::RecoveryError;
-pub use registration::{DurableRequest, DurableSubmission, EmptyRequest, RegistrationError};
+pub use registration::{
+	DeferredSubmission, DurableRequest, DurableSubmission, EmptyRequest, RegistrationError,
+};
 pub use reporting::DurableWorkObserver;
 
 /// What the engine runs on.
@@ -64,7 +65,7 @@ pub struct DurableDeps {
 /// engine never signs or deletes anything itself.
 pub struct DurableTxEngine {
 	db: Db,
-	registry: DurableRegistry,
+	registry: Arc<DurableRegistry>,
 	heads: Arc<dyn ChainHeads>,
 	blocks: Arc<dyn BlockBackend>,
 	validator: Arc<dyn TxValidator>,
@@ -78,15 +79,17 @@ pub struct DurableTxEngine {
 	host_wakes: WakeSignal,
 	pass_lock: futures::lock::Mutex<()>,
 	reporter: Mutex<Option<AbortHandle>>,
-	executor: Arc<SubmissionExecutor>,
+	/// Held for its builder, which stops when the engine is dropped.
+	_executor: SubmissionExecutor,
 }
 
 impl DurableTxEngine {
 	/// An engine over `deps`.
 	pub fn new(deps: DurableDeps) -> Arc<Self> {
-		Arc::new(Self {
+		let (executor, builder) = SubmissionExecutor::new();
+		let engine = Arc::new(Self {
 			db: deps.db,
-			registry: deps.registry,
+			registry: Arc::new(deps.registry),
 			heads: deps.heads,
 			blocks: deps.blocks,
 			validator: deps.validator,
@@ -98,8 +101,10 @@ impl DurableTxEngine {
 			host_wakes: WakeSignal::default(),
 			pass_lock: futures::lock::Mutex::new(()),
 			reporter: Mutex::new(None),
-			executor: Arc::default(),
-		})
+			_executor: executor,
+		});
+		engine.start_builder(builder);
+		engine
 	}
 
 	/// The status of `id`, or `None` when no such transaction exists.
@@ -136,43 +141,9 @@ impl DurableTxEngine {
 
 	/// Genesis hash of the chain `domain` lives on.
 	fn chain_of(&self, domain: &DomainId) -> Option<H256> {
-		self.registry.oracle(domain).map(|oracle| oracle.chain())
+		self.registry.chain(domain)
 	}
 }
 
 #[cfg(test)]
-mod tests {
-	use futures::{StreamExt, executor::block_on};
-
-	use super::*;
-	use crate::{
-		chain::MortalExtrinsic,
-		durable::testing::{FakeChain, extrinsic, test_engine, without_plan},
-	};
-
-	fn domain() -> DomainId {
-		DomainId::new("test")
-	}
-
-	fn request(extrinsics: Vec<MortalExtrinsic>) -> DurableRequest {
-		DurableRequest::presigned(domain(), Some(GroupId::new("op")), without_plan(extrinsics))
-			.unwrap()
-	}
-
-	#[test]
-	fn status_reads_and_streams_follow_the_ledger() {
-		let chain = FakeChain::new(130, 140);
-		let (_dir, engine, _timer) = test_engine(&chain);
-		let id = block_on(engine.execute(request(vec![extrinsic(1, 100, 64)]))).unwrap()[0];
-		let mut status = engine.observe_status(id);
-		let mut group = engine.observe_group(&domain(), &GroupId::new("op"));
-
-		assert_eq!(block_on(status.next()).unwrap().unwrap(), Some(DurableTxStatus::Pending));
-		assert_eq!(
-			block_on(group.next()).unwrap().unwrap(),
-			vec![DurableTxState { id, status: DurableTxStatus::Pending }]
-		);
-		assert_eq!(block_on(engine.status(id)).unwrap(), Some(DurableTxStatus::Pending));
-		assert_eq!(block_on(engine.status(DurableTxId(99))).unwrap(), None);
-	}
-}
+mod tests;

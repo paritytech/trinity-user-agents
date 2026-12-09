@@ -1,3 +1,5 @@
+use crate::product_id::ProductId;
+
 use derive_more::Display;
 use parity_scale_codec::{Decode, Encode};
 
@@ -8,16 +10,21 @@ pub const NFT_PURSE_MAX_NAME_BYTES: usize = 64;
 
 /// Id of an NFT purse. Ids are allocated in order from 0. The main purse,
 /// which every user has and Root owns, is `u32::MAX`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Encode, Decode)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Encode, Decode)]
 pub struct NftPurseId(pub u32);
 
 /// Public key of one item in a purse. The host holds its secret.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Encode, Decode)]
 pub struct NftPurseItemKey(pub [u8; 32]);
 
-/// Id of a cheque, and the idempotency key of its deposit and refund.
+/// Id of a cheque, and the idempotency key of its deposit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Encode, Decode)]
 pub struct NftPurseChequeId(pub [u8; 32]);
+
+/// Key a product chooses for one chain operation. It is scoped to that
+/// product, which follows the operation with `observe_operation_status`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Encode, Decode)]
+pub struct NftPurseIdempotencyKey(pub [u8; 32]);
 
 /// One-time key a receiver hands to the sender to start a payment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Encode, Decode)]
@@ -25,11 +32,11 @@ pub struct NftPurseReceiveKey(pub [u8; 32]);
 
 /// Who owns an NFT purse.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Display)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Enum))]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 pub enum NftPurseOwner {
 	/// The product with this id created the purse.
 	#[display("{_0}")]
-	Product(String),
+	Product(ProductId),
 	/// No product owns the purse: the main purse, and purses recovered
 	/// without metadata.
 	#[display("your account")]
@@ -97,9 +104,12 @@ pub struct NftPurseClearedItem {
 /// Product-visible clearing reference.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub struct NftPurseClearingReference {
-	/// Trie root of `leaves`.
+	/// Binary Merkle root of the SCALE-encoded `leaves`, as
+	/// `binary_merkle_tree::merkle_root` computes it with Blake2-256. A
+	/// verifier must check the leaf count.
 	pub root: [u8; 32],
-	/// Source item key and the hash of the transaction that moved it.
+	/// Source item key and the hash of the transaction that moved it,
+	/// sorted by item key.
 	pub leaves: Vec<(NftPurseItemKey, [u8; 32])>,
 }
 
@@ -252,8 +262,10 @@ pub struct HostNftPurseRebalancePurseRequest {
 	pub from: NftPurseId,
 	/// Destination purse.
 	pub to: NftPurseId,
-	/// Items to move. With `to`, the unordered set is the idempotency key.
+	/// Items to move.
 	pub keys: Vec<NftPurseItemKey>,
+	/// Names the operation for `observe_operation_status`.
+	pub idempotency_key: NftPurseIdempotencyKey,
 }
 
 /// Why items could not be moved between purses.
@@ -263,10 +275,14 @@ pub enum NftPurseRebalancePurseError {
 	Denied,
 	/// `from` or `to` does not exist.
 	PurseNotFound,
+	/// `keys` is empty.
+	NoItems,
 	/// Some key is not in `from`.
 	ItemNotFound,
 	/// Some key is in use.
 	ItemUnavailable,
+	/// An operation is already registered under the idempotency key.
+	OperationExists,
 	/// Any other failure.
 	Other(GenericError),
 }
@@ -296,26 +312,51 @@ pub enum NftPurseCreateReceiveKeyError {
 
 /// Request to wait for a cheque sent to a receive key.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-pub struct HostNftPurseListenForPaymentRequest {
+pub struct HostNftPurseListenOneTimePaymentRequest {
 	/// Receive key from `create_receive_key`.
 	pub key: NftPurseReceiveKey,
 }
 
-/// Stream item of `listen_for_payment`.
+/// Stream item of `listen_one_time_payment`.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-pub enum HostNftPurseListenForPaymentItem {
+pub enum HostNftPurseListenOneTimePaymentItem {
 	/// The channel the host listens on, emitted first.
 	Channel(NftPursePaymentTransmissionChannel),
-	/// The cheque, once it arrives.
+	/// The cheque, once it arrives. The last item.
 	Cheque(NftPurseCheque),
 }
 
 /// Why the host could not listen for a payment.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-pub enum NftPurseListenForPaymentError {
-	/// The receive key is unknown.
+pub enum NftPurseListenOneTimePaymentError {
+	/// The receive key is unknown, or another product made it.
 	ReceiveKeyNotFound,
 	/// Any other failure.
+	Other(GenericError),
+}
+
+/// Request to listen to one of the caller's payment inboxes.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub struct HostNftPurseListenPaymentInboxRequest {
+	/// Which of the caller's inboxes to listen to. The product picks it and
+	/// publishes it with its payment instructions.
+	pub inbox_domain: [u8; 32],
+}
+
+/// Stream item of `listen_payment_inbox`.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub enum HostNftPurseListenPaymentInboxItem {
+	/// The channel the host listens on, emitted first.
+	Channel(NftPursePaymentTransmissionChannel),
+	/// The cheques already stored, possibly none, the first time; each later
+	/// batch of new cheques after that.
+	Cheques(Vec<NftPurseCheque>),
+}
+
+/// Why the host could not listen to a payment inbox.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub enum NftPurseListenPaymentInboxError {
+	/// Any failure.
 	Other(GenericError),
 }
 
@@ -348,8 +389,15 @@ pub enum NftPurseCreateChequeError {
 	ItemNotFound,
 	/// Some item is in use.
 	ItemUnavailable,
+	/// `items` is empty.
+	NoItems,
+	/// This product already created a cheque with the same id.
+	OperationExists,
 	/// Any other failure.
 	Other(GenericError),
+	/// These items have no fee-less move left for the recipient's deposit.
+	/// Rebalance them first, which moves them paid into fresh keys.
+	ItemsMovesExhausted(Vec<NftPurseItemKey>),
 }
 
 /// Request to release the items of an undelivered cheque.
@@ -362,10 +410,44 @@ pub struct HostNftPurseRevokeChequeRequest {
 /// Why a cheque was not revoked.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub enum NftPurseRevokeChequeError {
-	/// Another product created the cheque.
-	Denied,
-	/// The cheque is unknown.
+	/// This product created no cheque with this id.
 	ChequeNotFound,
+	/// Some of the cheque's items are already being moved, such as by a
+	/// deposit of the cheque on this device.
+	ItemsInUse,
+	/// Any other failure.
+	Other(GenericError),
+}
+
+/// Request to list the cheques the calling product created.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub struct HostNftPurseListChequesRequest {}
+
+/// A cheque the calling product created, as `create_cheque` returned it, with
+/// what it was created from.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub struct NftPurseChequeRecord {
+	/// The cheque, byte for byte as `create_cheque` returned it.
+	pub cheque: NftPurseCheque,
+	/// The purse its items left.
+	pub from: NftPurseId,
+	/// The destination `create_cheque` was called with.
+	pub destination: NftPurseChequeDestination,
+	/// The host's wall clock when the cheque was created, in Unix
+	/// milliseconds. Informational only.
+	pub created_at: u64,
+}
+
+/// The cheques the calling product created on this host.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub struct HostNftPurseListChequesResponse {
+	/// The cheques, oldest first, empty when the product created none.
+	pub cheques: Vec<NftPurseChequeRecord>,
+}
+
+/// Why cheques could not be listed.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub enum NftPurseListChequesError {
 	/// Any other failure.
 	Other(GenericError),
 }
@@ -384,10 +466,38 @@ pub struct HostNftPurseDepositRequest {
 pub enum NftPurseDepositError {
 	/// `to` does not exist.
 	PurseNotFound,
+	/// `to` is not the purse the cheque's receive key was created into.
+	PurseMismatch,
+	/// The cheque is already deposited.
+	OperationExists,
 	/// The cheque holds no items.
 	EmptyCheque,
 	/// The secrets do not decode, or do not match the items.
 	CorruptedCheque,
+	/// Some of the cheque's items are already being moved, such as by a
+	/// deposit of the same cheque by another product or under another id.
+	ItemsInUse,
+	/// Any other failure.
+	Other(GenericError),
+}
+
+/// Request for the key a sender seals a `Static` cheque to.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub struct HostNftPurseStaticReceiveKeyRequest {}
+
+/// The host's static receive key.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub struct HostNftPurseStaticReceiveKeyResponse {
+	/// The X25519 key `Static` cheques are sealed to. The same for every
+	/// product.
+	pub key: X25519PublicKey,
+}
+
+/// Why the static receive key could not be read.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub enum NftPurseStaticReceiveKeyError {
+	/// The user did not consent to disclosing their identity to the product.
+	PermissionDenied,
 	/// Any other failure.
 	Other(GenericError),
 }
@@ -395,17 +505,32 @@ pub enum NftPurseDepositError {
 /// Request to return a deposited cheque's items to their original keys.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub struct HostNftPurseRefundRequest {
-	/// The deposited cheque. It is the idempotency key.
+	/// The deposited cheque.
 	pub cheque_id: NftPurseChequeId,
+}
+
+/// The refund's moves, by the depositing purse's item keys.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub struct HostNftPurseRefundResponse {
+	/// Items whose move back to their cheque key started.
+	pub started: Vec<NftPurseItemKey>,
+	/// Items the deposit brought in that were spent since, and stay.
+	pub unavailable: Vec<NftPurseItemKey>,
 }
 
 /// Why a cheque could not be refunded.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub enum NftPurseRefundError {
-	/// Another product deposited the cheque, or the user did not confirm.
+	/// The user did not confirm draining the purse.
 	Denied,
-	/// The cheque is unknown.
+	/// This product deposited no cheque with this id.
 	ChequeNotFound,
+	/// Some move of the deposit has not finalized or failed yet.
+	DepositInProgress,
+	/// The cheque is already refunded.
+	OperationExists,
+	/// Every item the deposit brought in was spent since.
+	ItemUnavailable,
 	/// Any other failure.
 	Other(GenericError),
 }
@@ -413,10 +538,12 @@ pub enum NftPurseRefundError {
 /// Request to move one item to a key outside the purses.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub struct HostNftPurseTransferItemRequest {
-	/// Item to move. With `destination`, the idempotency key.
+	/// Item to move.
 	pub item: NftPurseItemKey,
 	/// Key that receives it.
 	pub destination: NftPurseItemKey,
+	/// Names the operation for `observe_operation_status`.
+	pub idempotency_key: NftPurseIdempotencyKey,
 }
 
 /// Why an item could not be transferred.
@@ -428,6 +555,26 @@ pub enum NftPurseTransferItemError {
 	ItemNotFound,
 	/// The item is in use.
 	ItemUnavailable,
+	/// An operation is already registered under the idempotency key.
+	OperationExists,
+	/// Any other failure.
+	Other(GenericError),
+}
+
+/// Request for the status of an operation the calling product registered.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub struct HostNftPurseObserveOperationStatusRequest {
+	/// The key the operation was registered under: the cheque id of a
+	/// deposit, or `blake2_256("nft-purse/revoke" ‖ chequeId)` and
+	/// `blake2_256("nft-purse/refund" ‖ chequeId)` for a revoke and a refund.
+	pub idempotency_key: NftPurseIdempotencyKey,
+}
+
+/// Why an operation's status cannot be observed.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub enum NftPurseObserveOperationStatusError {
+	/// The calling product registered no operation under the key.
+	OperationNotFound,
 	/// Any other failure.
 	Other(GenericError),
 }

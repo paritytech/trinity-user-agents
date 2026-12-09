@@ -9,12 +9,22 @@
 //! competes with the host for the same quota and never decides on its behalf
 //! whether the bytes are backed up or encrypted.
 //!
-//! Reads and writes are explicit, through
-//! [`load_database`](crate::EmbeddedChainProvider::load_database) and
-//! [`save_database`](crate::EmbeddedChainProvider::save_database), rather than
-//! hidden inside `connect`. Connecting is a blocking call on the native
-//! bindings. Awaiting a foreign callback underneath it would deadlock a host
-//! whose client runs on the main thread.
+//! A blob is stored per stack and per chain, because a fork shares its
+//! source's genesis hashes. A stack's provider starts what it stores with a
+//! line naming the stack and its `generation`, and reads back only its own,
+//! whatever the store does with the stack it is handed. A provider without a
+//! stack reads nothing that starts with such a line. The next save replaces
+//! what was not read. The provider never deletes a blob, so one of a stack or
+//! chain the host no longer runs stays until the host deletes it.
+//!
+//! Writes are explicit, through
+//! [`save_database`](crate::EmbeddedChainProvider::save_database). Reads happen
+//! through [`load_database`](crate::EmbeddedChainProvider::load_database),
+//! which the bindings' `connect` calls for every chain the light client is not
+//! running, bounded by a deadline: connecting is a blocking call on the native
+//! bindings, so a store that needs the calling thread stalls the connect until
+//! the deadline instead of deadlocking it. The core
+//! [`connect`](crate::platform::ChainProvider::connect) reads nothing itself.
 
 /// Failure reported by a [`StorageClient`] implementation.
 ///
@@ -56,14 +66,71 @@ impl std::error::Error for StorageClientError {}
 /// state to resume from, so whatever can write to the store can steer the
 /// view the client has of the chain. Keep storage no more writable than the source
 /// the chain specification itself came from.
-#[cfg_attr(all(feature = "uniffi", not(target_arch = "wasm32")), uniffi::export(with_foreign))]
+#[cfg_attr(all(feature = "uniffi", not(target_arch = "wasm32")), uniffi::export(foreign))]
 #[async_trait::async_trait]
 pub trait StorageClient: Send + Sync {
-	/// Read the blob stored for `genesis_hash`, if any.
-	async fn load(&self, genesis_hash: [u8; 32]) -> Result<Option<String>, StorageClientError>;
+	/// Read the blob stored for `genesis_hash` on `stack`, if any.
+	///
+	/// `stack` identifies the stack the provider was built for, and is `None`
+	/// on a provider built without one. It is an opaque string, such as a URL,
+	/// to escape before using it in a path. The same genesis hash on another
+	/// stack is another blob.
+	async fn load(
+		&self,
+		genesis_hash: [u8; 32],
+		stack: Option<String>,
+	) -> Result<Option<String>, StorageClientError>;
 
-	/// Replace the blob stored for `genesis_hash`.
-	async fn save(&self, genesis_hash: [u8; 32], blob: String) -> Result<(), StorageClientError>;
+	/// Replace the blob stored for `genesis_hash` on `stack`.
+	async fn save(
+		&self,
+		genesis_hash: [u8; 32],
+		blob: String,
+		stack: Option<String>,
+	) -> Result<(), StorageClientError>;
+}
+
+/// The first line of what a stack's provider stores: the stack and the
+/// generation the database belongs to.
+pub struct Header<'a> {
+	/// What identifies the stack.
+	pub stack: &'a str,
+	/// The stack's `generation` when the database was stored.
+	pub generation: &'a str,
+}
+
+impl Header<'_> {
+	/// The header as the JSON it is stored as.
+	fn json(&self) -> serde_json::Value {
+		serde_json::json!({ "stack": self.stack, "generation": self.generation })
+	}
+
+	/// What is stored for a chain: this header on a line of its own, then
+	/// `blob`.
+	pub fn seal(&self, blob: &str) -> String {
+		format!("{}\n{blob}", self.json())
+	}
+
+	/// The blob inside `stored`, when [`seal`](Self::seal) wrote it under
+	/// this header, and `None` for anything else.
+	pub fn unseal(&self, mut stored: String) -> Option<String> {
+		let end = stored.find('\n')?;
+		let named: serde_json::Value = serde_json::from_str(&stored[..end]).ok()?;
+		if named != self.json() {
+			return None;
+		}
+		stored.drain(..=end);
+		Some(stored)
+	}
+}
+
+/// Whether `stored` starts with a [`Header`], as only what a stack's provider
+/// stored does.
+pub fn carries_header(stored: &str) -> bool {
+	stored.split_once('\n').is_some_and(|(first, _)| {
+		serde_json::from_str::<serde_json::Value>(first)
+			.is_ok_and(|named| named.get("stack").is_some())
+	})
 }
 
 /// Whether `blob` carries the runtime code.
@@ -119,45 +186,4 @@ pub fn carries_chain_information(blob: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-	use super::*;
-
-	#[test]
-	fn a_blob_without_chain_information_is_not_worth_storing() {
-		assert!(!carries_chain_information(r#"{"chain":null}"#));
-		assert!(!carries_chain_information("{}"));
-		assert!(!carries_chain_information("not json"));
-		assert!(!carries_chain_information("<too-large>"));
-		assert!(!carries_chain_information(""));
-		assert!(carries_chain_information(
-			r#"{"chain":{"finalized_block_header":"0x00"},"genesisHash":"0x01"}"#
-		));
-	}
-
-	#[test]
-	fn a_blob_without_runtime_code_never_replaces_one_that_has_it() {
-		const WITH_CODE: &str = r#"{"chain":{"a":1},"runtimeCode":"AAAA"}"#;
-		const WITHOUT_CODE: &str = r#"{"chain":{"a":1}}"#;
-
-		assert!(
-			is_worth_storing(WITHOUT_CODE, None),
-			"a blob with no runtime code still beats nothing stored"
-		);
-		assert!(
-			is_worth_storing(WITH_CODE, Some(false)),
-			"gaining the runtime code is an improvement"
-		);
-		assert!(
-			!is_worth_storing(WITHOUT_CODE, Some(true)),
-			"losing the runtime code would cost a runtime download every run"
-		);
-		assert!(
-			is_worth_storing(WITH_CODE, Some(true)),
-			"a fresher blob of the same quality is still worth storing"
-		);
-		assert!(
-			!is_worth_storing(r#"{"genesisHash":"0x01"}"#, None),
-			"a blob with no chain information is worth nothing"
-		);
-	}
-}
+mod tests;

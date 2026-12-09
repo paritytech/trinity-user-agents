@@ -40,11 +40,11 @@ import io.paritytech.polkadotapp.design.components.topbar.PolkadotTopBar
 import io.paritytech.polkadotapp.design.components.topbar.TopBarTitleAlignment
 import io.paritytech.polkadotapp.design.components.topbar.rememberTopBarAction
 import io.paritytech.polkadotapp.design.theme.PolkadotTheme
-import io.paritytech.polkadotapp.feature_products_api.model.ProductId
 import io.paritytech.polkadotapp.feature_products_impl.presentation.productBotManagement.ProductBotManagementContract
 import io.paritytech.polkadotapp.feature_products_impl.presentation.productBotManagement.ProductBotManagementState
 import io.paritytech.polkadotapp.feature_products_impl.presentation.productBotManagement.ProductDialogState
 import io.paritytech.polkadotapp.feature_products_impl.presentation.productBotManagement.ProductUiModel
+import uniffi.truapi.ProductId
 import io.paritytech.polkadotapp.common.R as RCommon
 
 @Composable
@@ -65,7 +65,7 @@ fun ProductBotManagementScreen(contract: ProductBotManagementContract) {
         onCardTitleChanged = contract::onCardTitleChanged,
         onPreviewUrlChanged = contract::onPreviewUrlChanged,
         onAppUrlChanged = contract::onAppUrlChanged,
-        onOpenWithFaceAwayChanged = contract::onOpenWithFaceAwayChanged,
+        onStartsCoveredChanged = contract::onStartsCoveredChanged,
         onDialogConfirm = contract::onDialogConfirm,
     )
 }
@@ -77,8 +77,8 @@ private fun ProductBotManagementScreenInternal(
     onBackClick: () -> Unit,
     onAddProductClick: () -> Unit,
     onProductClick: (ProductId) -> Unit,
-    onEditProductClick: (String) -> Unit,
-    onDeleteProductClick: (String) -> Unit,
+    onEditProductClick: (ProductId) -> Unit,
+    onDeleteProductClick: (ProductId) -> Unit,
     onDialogDismiss: () -> Unit,
     onNameChanged: (String) -> Unit,
     onWorkerUrlChanged: (String) -> Unit,
@@ -86,7 +86,7 @@ private fun ProductBotManagementScreenInternal(
     onCardTitleChanged: (String) -> Unit,
     onPreviewUrlChanged: (String) -> Unit,
     onAppUrlChanged: (String) -> Unit,
-    onOpenWithFaceAwayChanged: (Boolean) -> Unit,
+    onStartsCoveredChanged: (Boolean) -> Unit,
     onDialogConfirm: () -> Unit,
 ) {
     PolkadotSurface {
@@ -135,8 +135,8 @@ private fun ProductBotManagementScreenInternal(
                         ProductItem(
                             product = product,
                             onClick = { onProductClick(product.id) },
-                            onEditClick = { onEditProductClick(product.id.value) },
-                            onDeleteClick = { onDeleteProductClick(product.id.value) },
+                            onEditClick = { onEditProductClick(product.id) },
+                            onDeleteClick = { onDeleteProductClick(product.id) },
                         )
                     }
                 }
@@ -156,7 +156,7 @@ private fun ProductBotManagementScreenInternal(
             onCardTitleChanged = onCardTitleChanged,
             onPreviewUrlChanged = onPreviewUrlChanged,
             onAppUrlChanged = onAppUrlChanged,
-            onOpenWithFaceAwayChanged = onOpenWithFaceAwayChanged,
+            onStartsCoveredChanged = onStartsCoveredChanged,
             onConfirm = onDialogConfirm,
         )
     }
@@ -220,7 +220,7 @@ private fun ProductFormDialog(
     onCardTitleChanged: (String) -> Unit,
     onPreviewUrlChanged: (String) -> Unit,
     onAppUrlChanged: (String) -> Unit,
-    onOpenWithFaceAwayChanged: (Boolean) -> Unit,
+    onStartsCoveredChanged: (Boolean) -> Unit,
     onConfirm: () -> Unit,
 ) {
     val isEditing = state.productId != null
@@ -314,12 +314,12 @@ private fun ProductFormDialog(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     NovaText(
                         modifier = Modifier.weight(1f),
-                        text = stringResource(RCommon.string.product_bot_management_face_away_label),
+                        text = stringResource(RCommon.string.product_bot_management_starts_covered_label),
                         style = PolkadotTheme.typography.body.large,
                         color = PolkadotTheme.colors.fg.primary,
                     )
 
-                    NovaSwitch(checked = state.openWithFaceAway, onCheckedChange = onOpenWithFaceAwayChanged)
+                    NovaSwitch(checked = state.startsCovered, onCheckedChange = onStartsCoveredChanged)
                 }
 
                 VerticalSpacer { large }
@@ -365,8 +365,8 @@ private fun ProductBotManagementScreenPreview() {
         ProductBotManagementScreenInternal(
             state = ProductBotManagementState(
                 products = listOf(
-                    ProductUiModel(id = ProductId.fromStoredValue("1.dot"), name = "Test Product", appUrl = "https://1.dot"),
-                    ProductUiModel(id = ProductId.fromStoredValue("2.dot"), name = "Another Product", appUrl = "https://2.dot"),
+                    ProductUiModel(id = ProductId.parse("1.dot").getOrThrow(), name = "Test Product", appUrl = "https://1.dot"),
+                    ProductUiModel(id = ProductId.parse("2.dot").getOrThrow(), name = "Another Product", appUrl = "https://2.dot"),
                 ),
             ),
             onBackClick = {},
@@ -381,7 +381,7 @@ private fun ProductBotManagementScreenPreview() {
             onCardTitleChanged = {},
             onPreviewUrlChanged = {},
             onAppUrlChanged = {},
-            onOpenWithFaceAwayChanged = {},
+            onStartsCoveredChanged = {},
             onDialogConfirm = {},
         )
     }

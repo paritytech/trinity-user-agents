@@ -179,7 +179,7 @@ fn an_entry_missing_from_the_metadata_is_incompatible() {
 
 	let error = encode_storage_keys(&address, &[(1,)], &bulletin_fixture_client()).unwrap_err();
 
-	assert!(matches!(error, StorageWatchError::Incompatible { .. }), "{error}");
+	std::assert_matches!(error, StorageWatchError::Incompatible { .. }, "{error}");
 }
 
 #[test]
@@ -288,6 +288,14 @@ impl WatchedStorage for ScriptedWatchedStorage {
 		self.chain.client_at_finalized_head(genesis).await
 	}
 
+	async fn client_at(
+		&self,
+		genesis: H256,
+		at: HashAndNumber,
+	) -> Result<OnlineClientAtBlock<SubstrateConfig>, RuntimeFailure> {
+		self.chain.client_at(genesis, at).await
+	}
+
 	async fn watch_raw_key_changes(
 		&self,
 		_genesis: H256,
@@ -299,6 +307,14 @@ impl WatchedStorage for ScriptedWatchedStorage {
 		Ok(receiver.boxed())
 	}
 
+	async fn read_raw_keys_at(
+		&self,
+		_genesis: H256,
+		_at: H256,
+		_keys: Vec<Vec<u8>>,
+	) -> Result<StorageSnapshot, RuntimeFailure> {
+		Err(RuntimeFailure::host_failure("test", "this fake only watches"))
+	}
 	fn timer(&self) -> Arc<dyn Timer> {
 		self.timer.clone()
 	}
@@ -381,7 +397,7 @@ fn a_failed_read_is_an_error_item_and_the_watch_goes_on() {
 	let failed = block_on(changes.next()).unwrap();
 	let read = block_on(changes.next()).unwrap().unwrap();
 
-	assert!(matches!(failed, Err(StorageWatchError::Chain(_))));
+	std::assert_matches!(failed, Err(StorageWatchError::Chain(_)));
 	assert_eq!(read, DecodedEntryChanges { at: test_block(2), changed: vec![((), Some(7))] });
 }
 
@@ -419,7 +435,7 @@ fn a_watch_that_cannot_start_reports_why_and_retries_after_the_delay() {
 		.unwrap();
 	let read = block_on(restarted).expect("an item").expect("a read");
 
-	assert!(matches!(failed, Err(StorageWatchError::Chain(_))), "{failed:?}");
+	std::assert_matches!(failed, Err(StorageWatchError::Chain(_)), "{failed:?}");
 	assert!(pending);
 	assert_eq!(sleeps_before_restarting, 1);
 	assert_eq!(read, DecodedEntryChanges { at: test_block(2), changed: vec![((), Some(7))] });
@@ -438,7 +454,7 @@ fn a_watch_of_an_entry_the_runtime_lacks_reports_why_and_ends() {
 	let first = block_on(changes.next());
 	let ended = block_on(async { futures::poll!(changes.next()) }).is_ready();
 
-	assert!(matches!(first, Some(Err(StorageWatchError::Incompatible { .. }))), "{first:?}");
+	std::assert_matches!(first, Some(Err(StorageWatchError::Incompatible { .. })), "{first:?}");
 	assert!(ended);
 	assert_eq!(timer.sleeps(), 0);
 }

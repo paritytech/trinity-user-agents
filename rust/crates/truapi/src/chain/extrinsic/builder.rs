@@ -12,7 +12,7 @@ use subxt::{
 };
 
 use super::{
-	ExtrinsicBuildError, ExtrinsicVersion, TransactionExtension,
+	ExtrinsicBuildError, ExtrinsicOrigin, ExtrinsicVersion, TransactionExtension,
 	extension::SuppliedExtension,
 	signature::{SubstrateSigner, VerifySignatureExtension},
 	well_known::{VERIFY_MULTI_SIGNATURE, restrict_origins},
@@ -28,7 +28,7 @@ use assembly::assemble;
 pub const DEFAULT_MORTALITY_PERIOD: u64 = 64;
 
 /// The runtime at the block a build is born at.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct RuntimeAtBirth {
 	/// The block the extrinsic's era starts at.
 	pub birth: HashAndNumber,
@@ -43,12 +43,8 @@ pub struct RuntimeAtBirth {
 /// What a build reads from the chain and the host.
 #[async_trait::async_trait]
 pub trait BuildSource: Sync {
-	/// The runtime at the chain's finalized head, which the extrinsic is born
-	/// at.
-	async fn runtime_at_finalized_head(
-		&self,
-		genesis: H256,
-	) -> Result<RuntimeAtBirth, ExtrinsicBuildError>;
+	/// The runtime at the block the extrinsic is born at.
+	async fn runtime_at_birth(&self, genesis: H256) -> Result<RuntimeAtBirth, ExtrinsicBuildError>;
 
 	/// The host's pipeline for the chain, or `None` when the host builds it
 	/// as V4.
@@ -170,9 +166,17 @@ impl<'a> ExtrinsicBuilder<'a> {
 	}
 
 	/// Adds `VerifyMultiSignature`, signed by `signer`. A V5 extrinsic carries
-	/// it as an extension; a V4 one carries its signature in the preamble.
-	pub fn with_signer(self, signer: &'a SubstrateSigner) -> Self {
+	/// it as an extension; a V4 one carries the signature in the preamble.
+	pub fn with_account_signer(self, signer: &'a SubstrateSigner) -> Self {
 		self.with_extension(VerifySignatureExtension::signed(signer))
+	}
+
+	/// Sets what authorizes the extrinsic.
+	///
+	/// The origin adds the signer, the extensions that name the dispatch
+	/// origin, and any nonce those extensions require.
+	pub fn with_origin(self, origin: &'a (impl ExtrinsicOrigin + ?Sized)) -> Self {
+		origin.authorize(self)
 	}
 
 	/// Overrides the nonce. Without it, a signed build reads the signer's
@@ -199,9 +203,9 @@ impl<'a> ExtrinsicBuilder<'a> {
 		self.with_extension(restrict_origins(restrict))
 	}
 
-	/// Builds the extrinsic, mortal from the chain's finalized head.
+	/// Builds the extrinsic, mortal from the block its source names as birth.
 	pub async fn build(self) -> Result<MortalExtrinsic, ExtrinsicBuildError> {
-		let runtime = self.source.runtime_at_finalized_head(self.genesis).await?;
+		let runtime = self.source.runtime_at_birth(self.genesis).await?;
 		assemble(self, runtime).await
 	}
 

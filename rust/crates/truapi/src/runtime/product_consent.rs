@@ -5,7 +5,10 @@ use std::{
 	sync::{Arc, Mutex},
 };
 
-use truapi::{CallContext, latest::GenericError};
+use truapi::{
+	CallContext,
+	latest::{GenericError, ProductAccountId},
+};
 
 use super::{
 	ProductConnection,
@@ -13,27 +16,32 @@ use super::{
 };
 use crate::{
 	host_internal::permissions::{
-		account_access_status, cross_product_signature_key, set_account_access_status,
+		authorization_status, cross_product_signature_key, set_authorization_status,
 	},
 	platform::{
-		AccountAccessReview, CreateTransactionReview, CrossProductSignatureKind,
+		AccountAccessReview, CoreStorageKey, CreateTransactionReview, LegacySigningAccount,
+		CrossProductSignatureKind,
 		PermissionAuthorizationStatus, PermissionDecision, Platform, ProductId, SignPayloadReview,
 		SignRawReview, UserConfirmationReview,
 	},
+	stack::Stack,
 };
 
 /// One runtime's consent policy: one decision store, one prompt at a time, one set of rules.
 pub struct ProductConsent {
 	platform: Arc<dyn Platform>,
+	stack: Stack,
 	permission_prompt: futures::lock::Mutex<()>,
 	allowed_once: Mutex<HashSet<(String, String)>>,
 }
 
 impl ProductConsent {
-	/// Store decisions through `platform`, the runtime-wide one.
-	pub fn new(platform: Arc<dyn Platform>) -> Self {
+	/// Store decisions through `platform`, the runtime-wide one, and trust only
+	/// the products the runtime's `stack` trusts.
+	pub fn new(platform: Arc<dyn Platform>, stack: Stack) -> Self {
 		Self {
 			platform,
+			stack,
 			permission_prompt: futures::lock::Mutex::new(()),
 			allowed_once: Mutex::default(),
 		}
@@ -50,17 +58,17 @@ impl ProductConsent {
 		target: &ProductId,
 		prompt: &dyn Platform,
 	) -> Result<PermissionAuthorizationStatus, AccountAccessError> {
-		if requester == target || requester.has_trusted_remote_permissions() {
+		if requester == target || self.stack.trusts(requester) {
 			return Ok(PermissionAuthorizationStatus::Authorized);
 		}
 		// Filed per product, the granularity a manifest grant uses, so a refused
 		// product cannot keep access by respelling itself under a subname.
 		let pair = (requester.bare_label().to_string(), target.bare_label().to_string());
-		if let Some(status) = self.decided(&pair).await? {
+		if let Some(status) = self.decided(requester, target).await? {
 			return Ok(status);
 		}
 		let _prompt = self.permission_prompt.lock().await;
-		if let Some(status) = self.decided(&pair).await? {
+		if let Some(status) = self.decided(requester, target).await? {
 			return Ok(status);
 		}
 		let decision = prompt
@@ -78,7 +86,17 @@ impl ProductConsent {
 			PermissionDecision::AllowAlways => PermissionAuthorizationStatus::Authorized,
 			PermissionDecision::Deny => PermissionAuthorizationStatus::Denied,
 		};
-		set_account_access_status(self.platform.as_ref(), &pair.0, &pair.1, status)
+		set_authorization_status(
+			self.platform.as_ref(),
+			CoreStorageKey::product_account_access_authorization(requester, target),
+			status,
+		)
+		.await
+		.map_err(AccountAccessError::PermissionStorage)?;
+		// A refusal stored for this executable alone would otherwise outlive the
+		// answer and keep overriding the publisher's manifest grant.
+		self.platform
+			.clear_core_storage(CoreStorageKey::account_access_authorization(requester, target))
 			.await
 			.map_err(AccountAccessError::PermissionStorage)?;
 		Ok(status)
@@ -92,13 +110,13 @@ impl ProductConsent {
 		prompt: &dyn Platform,
 		review: UserConfirmationReview,
 	) -> Result<(), AuthorityError> {
-		if skips_review(caller, &review) {
+		if skips_review(&self.stack, caller, &review) {
 			return Ok(());
 		}
 		let approved = super::until_cancelled(cx, prompt.confirm_user_action(review))
 			.await?
 			.map_err(AuthorityError::ConfirmationFailed)?;
-		if approved { Ok(()) } else { Err(AuthorityError::Rejected) }
+		approved.ok_or(AuthorityError::Rejected)
 	}
 
 	/// Confirm a signature by `connection`'s product with an account `owner` holds,
@@ -153,11 +171,15 @@ impl ProductConsent {
 	/// A stored decision wins over Allow once, so a change made in settings applies at once.
 	async fn decided(
 		&self,
-		(requester, target): &(String, String),
+		requester: &ProductId,
+		target: &ProductId,
 	) -> Result<Option<PermissionAuthorizationStatus>, AccountAccessError> {
-		let stored = account_access_status(self.platform.as_ref(), requester, target)
-			.await
-			.map_err(AccountAccessError::PermissionStorage)?;
+		let stored = authorization_status(
+			self.platform.as_ref(),
+			CoreStorageKey::product_account_access_authorization(requester, target),
+		)
+		.await
+		.map_err(AccountAccessError::PermissionStorage)?;
 		if stored != PermissionAuthorizationStatus::NotDetermined {
 			return Ok(Some(stored));
 		}
@@ -165,7 +187,7 @@ impl ProductConsent {
 			.allowed_once
 			.lock()
 			.expect("account access mutex poisoned")
-			.contains(&(requester.clone(), target.clone()));
+			.contains(&(requester.bare_label().to_string(), target.bare_label().to_string()));
 		Ok(allowed_once.then_some(PermissionAuthorizationStatus::Authorized))
 	}
 }
@@ -181,119 +203,65 @@ pub enum AccountAccessError {
 	Confirmation(GenericError),
 }
 
-/// Reviews a product bound by this host may skip; a paired caller never skips one.
-fn skips_review(caller: AccountCaller<'_>, review: &UserConfirmationReview) -> bool {
+/// Reviews a product bound by this host may skip: any signature with its own
+/// account, and its own operations when `stack` trusts it. A paired caller
+/// never skips one.
+fn skips_review(stack: &Stack, caller: AccountCaller<'_>, review: &UserConfirmationReview) -> bool {
 	let AccountCaller::Local { product } = caller else {
 		return false;
 	};
-	let first_party = product.product_id.has_trusted_remote_permissions();
+	let own_account = signing_account(review)
+		.is_some_and(|account| account.dot_ns_identifier == product.product_id);
+	own_account || (stack.trusts(&product.product_id) && first_party_skips(review))
+}
+
+/// The product account that signs what `review` asks for, if it asks for a
+/// signature by one. The wallet's identity account is no product's.
+fn signing_account(review: &UserConfirmationReview) -> Option<&ProductAccountId> {
 	match review {
-		UserConfirmationReview::SignPayload(SignPayloadReview::Product { .. }) |
-		UserConfirmationReview::SignRaw(SignRawReview::Product { .. }) |
-		UserConfirmationReview::CreateTransaction(CreateTransactionReview::Product { .. }) |
-		UserConfirmationReview::ResourceAllocation(_) |
-		UserConfirmationReview::ProductSubtree(_) => first_party,
-		// Watermarked bytes cannot pass for a transaction's signing payload, so a
-		// trusted product signs them the way it signs with its own accounts.
+		UserConfirmationReview::SignPayload(SignPayloadReview::Product { request, .. }) => {
+			Some(&request.account)
+		},
+		UserConfirmationReview::SignPayload(SignPayloadReview::LegacyAccount { account, .. }) => {
+			Some(account)
+		},
+		UserConfirmationReview::CreateTransaction(CreateTransactionReview::Product {
+			payload, ..
+		}) => Some(&payload.signer),
+		UserConfirmationReview::SignRaw(SignRawReview::Product { request, .. }) => {
+			Some(&request.account)
+		},
+		UserConfirmationReview::CreateTransaction(CreateTransactionReview::LegacyAccount {
+			account: LegacySigningAccount::Product(account),
+			..
+		}) |
 		UserConfirmationReview::SignRaw(SignRawReview::LegacyAccount {
-			watermarked: true, ..
-		}) => first_party,
-		UserConfirmationReview::StatementStoreProductSign(review) => {
-			first_party || review.account.dot_ns_identifier == product.product_id
-		},
-		UserConfirmationReview::SignVrf(review) => {
-			first_party && review.request.account.dot_ns_identifier == product.product_id
-		},
-		_ => false,
+			account: LegacySigningAccount::Product(account),
+			..
+		}) => Some(account),
+		UserConfirmationReview::SignVrf(review) => Some(&review.request.account),
+		UserConfirmationReview::StatementStoreProductSign(review) => Some(&review.account),
+		_ => None,
 	}
+}
+
+/// Reviews a product the stack trusts skips for its own operations.
+fn first_party_skips(review: &UserConfirmationReview) -> bool {
+	matches!(
+		review,
+		UserConfirmationReview::SignPayload(SignPayloadReview::Product { .. }) |
+			UserConfirmationReview::SignRaw(SignRawReview::Product { .. }) |
+			UserConfirmationReview::SignVrf(_) |
+			UserConfirmationReview::CreateTransaction(CreateTransactionReview::Product { .. }) |
+			UserConfirmationReview::ResourceAllocation(_) |
+			UserConfirmationReview::ProductSubtree(_) |
+			UserConfirmationReview::NftPurseDrain(_) |
+			UserConfirmationReview::StatementStoreProductSign(_) |
+			// Watermarked bytes cannot pass for a transaction's signing payload, so a
+			// trusted product signs them the way it signs with its own accounts.
+			UserConfirmationReview::SignRaw(SignRawReview::LegacyAccount { watermarked: true, .. })
+	)
 }
 
 #[cfg(test)]
-mod tests {
-	use super::*;
-	use crate::test_support::StubPlatform;
-	use PermissionAuthorizationStatus::{Authorized, Denied};
-
-	fn consent_answering(
-		decisions: impl IntoIterator<Item = PermissionDecision>,
-	) -> (Arc<StubPlatform>, ProductConsent) {
-		let platform = Arc::new(StubPlatform {
-			permission_confirmation_decisions: Mutex::new(decisions.into_iter().collect()),
-			..StubPlatform::default()
-		});
-		(platform.clone(), ProductConsent::new(platform))
-	}
-
-	fn access(consent: &ProductConsent, requester: &str) -> PermissionAuthorizationStatus {
-		futures::executor::block_on(consent.account_access(
-			&ProductId::for_test(requester),
-			&ProductId::for_test("peopl.dot"),
-			consent.platform.as_ref(),
-		))
-		.expect("the stub answers every prompt")
-	}
-
-	fn prompts(platform: &StubPlatform) -> usize {
-		platform.account_access_reviews.lock().unwrap().len()
-	}
-
-	/// Resetting a product drops what it was allowed once, not what others were.
-	#[test]
-	fn a_product_reset_forgets_only_that_products_allow_once() {
-		let (platform, consent) = consent_answering([
-			PermissionDecision::AllowOnce,
-			PermissionDecision::AllowOnce,
-			PermissionDecision::Deny,
-		]);
-		access(&consent, "myapp.dot");
-		access(&consent, "other.dot");
-		consent.forget_allowed_once_for(&ProductId::for_test("myapp.dot"));
-		assert_eq!(
-			(access(&consent, "other.dot"), access(&consent, "myapp.dot"), prompts(&platform)),
-			(Authorized, Denied, 3)
-		);
-	}
-
-	/// A decision changed in settings applies at once, even over Allow once.
-	#[test]
-	fn a_stored_decision_overrides_allow_once() {
-		let (platform, consent) = consent_answering([PermissionDecision::AllowOnce]);
-		access(&consent, "myapp.dot");
-		futures::executor::block_on(set_account_access_status(
-			platform.as_ref(),
-			"myapp",
-			"peopl",
-			Denied,
-		))
-		.unwrap();
-		assert_eq!((access(&consent, "myapp.dot"), prompts(&platform)), (Denied, 1));
-	}
-
-	/// Two calls racing for the same decision raise one prompt, and the
-	/// second reuses its answer instead of asking again.
-	#[test]
-	fn a_request_waiting_for_the_prompt_reuses_its_answer() {
-		let (release, gate) = futures::channel::oneshot::channel();
-		let platform = Arc::new(StubPlatform {
-			permission_confirmation_decisions: Mutex::new(
-				[PermissionDecision::AllowOnce, PermissionDecision::Deny].into(),
-			),
-			account_access_confirmation_gate: Mutex::new(Some(gate)),
-			..StubPlatform::default()
-		});
-		let consent = ProductConsent::new(platform.clone());
-		let (requester, target) =
-			(ProductId::for_test("myapp.dot"), ProductId::for_test("peopl.dot"));
-		let (first, second, ()) = futures::executor::block_on(async {
-			futures::join!(
-				consent.account_access(&requester, &target, platform.as_ref()),
-				consent.account_access(&requester, &target, platform.as_ref()),
-				async { release.send(()).unwrap() },
-			)
-		});
-		assert_eq!(
-			(first.unwrap(), second.unwrap(), prompts(&platform)),
-			(Authorized, Authorized, 1)
-		);
-	}
-}
+mod tests;

@@ -4,10 +4,11 @@ import android.content.Context
 import io.mockk.every
 import io.mockk.mockk
 import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsTld
+import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsTldProvider
 import io.paritytech.polkadotapp.feature_products_api.model.Product
-import io.paritytech.polkadotapp.feature_products_api.model.ProductId
 import io.paritytech.polkadotapp.feature_products_api.model.derivation.ReservedProductIds
 import io.paritytech.polkadotapp.feature_products_impl.data.repository.ProductIntegrationRepository
+import io.paritytech.polkadotapp.feature_products_impl.data.storage.ProductRoomFooterStorage
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.ProductBotFactory
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.ProductChatExtension
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.ProductChatExtensionOrigin
@@ -17,17 +18,18 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import uniffi.truapi.ProductId
 
 class ProductExternalExtensionProviderTest {
     private val tld = requireNotNull(DotNsTld.parse("paseo"))
     private val jollity = Product(ReservedProductIds.game(tld), "Jollity", icon = null)
-    private val playground = Product(ProductId.fromStoredValue("truapi-playground.paseo"), "TrUAPI Playground", icon = null)
+    private val playground = Product(ProductId.parse("truapi-playground.paseo").getOrThrow(), "TrUAPI Playground", icon = null)
 
     private val integrationRepository: ProductIntegrationRepository = mockk()
     private val hostPlacedProducts: HostPlacedProducts = mockk()
     private val provider = ProductExternalExtensionProvider(
         integrationRepository,
-        ProductBotFactory(mockk<Context>(relaxed = true), mockk(), mockk(), mockk()),
+        ProductBotFactory(mockk<Context>(relaxed = true), mockk(), mockk(), mockk(), mockk<ProductRoomFooterStorage> { every { read(any()) } returns emptyMap() }),
         hostPlacedProducts,
     )
 
@@ -43,6 +45,25 @@ class ProductExternalExtensionProviderTest {
         val extensions = extensions(stored = listOf(playground), placed = emptyList())
 
         assertEquals(listOf(playground to ProductChatExtensionOrigin.InstalledByUser), extensions.map { it.product to it.origin })
+    }
+
+    // On a fork, the host places the fork's game product, not Polkadot's.
+    @Test
+    fun `a fork places its own network's game product in host chats`() = runTest {
+        val context: Context = mockk(relaxed = true)
+        val tldProvider: DotNsTldProvider = mockk {
+            every { currentTldOrNull() } returns DotNsTld.parse("test")!!
+        }
+        val provider = ProductExternalExtensionProvider(
+            integrationRepository,
+            ProductBotFactory(context, mockk(), mockk(), mockk(), mockk<ProductRoomFooterStorage> { every { read(any()) } returns emptyMap() }),
+            HostPlacedProducts(tldProvider),
+        )
+        every { integrationRepository.observeProductsByType(IntegrationType.Chat) } returns flowOf(emptyList())
+
+        val placed = provider.observeExtensions().first().map { (it as ProductChatExtension).product.id }
+
+        assertEquals(listOf(ProductId.parse("dim2.test").getOrThrow()), placed)
     }
 
     // Unioned rather than written to the product tables, as Pocket does with its pinned card:

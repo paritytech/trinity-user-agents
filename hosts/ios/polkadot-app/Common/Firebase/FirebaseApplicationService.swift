@@ -5,6 +5,7 @@ import FirebaseRemoteConfig
 import Combine
 import ChainRegistry
 import Revive
+import TrUAPIHost
 
 protocol RemoteConfigDelegate: AnyObject {
     func remoteConfig(didFinishLoading result: Result<Void, Error>)
@@ -104,11 +105,12 @@ final class FirebaseApplicationService: RemoteConfigManaging {
             dotNsResolver: dotNsResolverAddress(),
             dotNsNameRegistry: dotNsNameRegistryAddress(),
             coinageInstanceId: coinageInstanceId(),
-            fundingUrl: fundingConfigValue(.onrampUrl),
-            offrampUrl: fundingConfigValue(.offrampUrl),
             accountDataStoreContract: accountDataStoreContractAddress(),
             paymentAsset: paymentAssetConfig(),
-            appSharingUrl: url(for: .appSharingUrl)
+            appSharingUrl: url(for: .appSharingUrl),
+            coinagePrivacyConfig: coinagePrivacyConfigData(),
+            fundingProviders: fundingProviders(),
+            materialsEnabled: materialsEnabled()
         )
     }
 
@@ -161,25 +163,27 @@ private extension FirebaseApplicationService {
         return value.isEmpty ? nil : value
     }
 
+    func payload<T: Decodable>(for key: String) -> T? {
+        let data = remoteConfig[key].dataValue
+        guard !data.isEmpty else { return nil }
+
+        do {
+            return try JSONDecoder().decode(T.self, from: data)
+        } catch {
+            logger.error("Failed to decode remote config \(key): \(error)")
+            return nil
+        }
+    }
+
     func url(for key: String) -> URL? {
         guard let value = nonEmptyString(for: key) else { return nil }
         return URL(string: value)
     }
 
-    /// One JSON object shared with Android, passed through as published:
-    /// `{ "onrampUrl": "getcash.dot", "offrampUrl": "https://getcash.dot/offramp" }`.
-    func fundingConfigValue(_ field: String) -> String? {
-        let json = remoteConfig[.fundingConfig].jsonValue as? [String: String]
-        guard let value = json?[field], !value.isEmpty else { return nil }
-        return value
-    }
-
-    /// One JSON object shared with Android: `{ "contractAddress": "0x…" }`, decoded to an EVM address
-    /// here so consumers never see a malformed one. A delivered address that cannot be used is a
-    /// config mistake, not a payload still on its way: both stall registration, only the log tells them apart.
+    /// An unusable address stalls registration just like a missing one; only the log tells them apart.
     func accountDataStoreContractAddress() -> EvmAddress? {
-        let json = remoteConfig[.accountDataStoreConfig].jsonValue as? [String: String]
-        guard let hex = json?[.contractAddress], !hex.isEmpty else { return nil }
+        let config: AccountDataStoreConfigPayload? = payload(for: .accountDataStoreConfig)
+        guard let hex = config?.contractAddress, !hex.isEmpty else { return nil }
 
         guard let address = try? EvmAddressFormat.validate(Data(hexString: hex)) else {
             logger.error("Remote config carries an unusable AccountDataStore contract address: \(hex)")
@@ -189,25 +193,34 @@ private extension FirebaseApplicationService {
     }
 
     func paymentAssetConfig() -> PaymentAssetConfig? {
-        guard let json = remoteConfig[.paymentAssetConfig].jsonValue as? [String: String] else { return nil }
-        return PaymentAssetConfig(json: json)
+        let config: PaymentAssetConfig.Payload? = payload(for: .paymentAssetConfig)
+        return config.flatMap(PaymentAssetConfig.init(payload:))
     }
 
-    func dotNsConfigEntry(_ field: String, treatingEmptyAsMissing: Bool = false) -> String? {
-        let json = remoteConfig[.dotNsResolver].jsonValue as? [String: String]
-        guard let value = json?[field] else { return nil }
+    func coinagePrivacyConfigData() -> Data? {
+        let data = remoteConfig[.coinagePrivacyConfig].dataValue
+        return data.isEmpty ? nil : data
+    }
 
-        return treatingEmptyAsMissing && value.isEmpty ? nil : value
+    func fundingProviders() -> [String] {
+        FundingConfig.providers(in: remoteConfig[.fundingConfig].jsonValue as? [String: Any], logger: logger)
+    }
+
+    func materialsEnabled() -> Bool {
+        remoteConfig[.materialsEnabled].boolValue
     }
 
     func dotNsResolverAddress() -> String? {
-        dotNsConfigEntry("resolverContractAddress")
+        let config: DotNsConfigPayload? = payload(for: .dotNsResolver)
+        return config?.resolverContractAddress
     }
 
     func dotNsNameRegistryAddress() -> String? {
         // Empty counts as absent: payloads published before manifest support carry no name
         // registry, and an empty address would read as a configured one.
-        dotNsConfigEntry("registryContractAddress", treatingEmptyAsMissing: true)
+        let config: DotNsConfigPayload? = payload(for: .dotNsResolver)
+        guard let address = config?.registryContractAddress, !address.isEmpty else { return nil }
+        return address
     }
 
     func coinageInstanceId() -> UInt32? {
@@ -267,6 +280,8 @@ private extension FirebaseApplicationService {
 
 // MARK: - Constants
 
+// These keys have no bundled defaults: values come from Firebase Remote Config at runtime.
+// See README, "Centralised dependencies" (#414).
 private extension String {
     static let latestAppVersion = "latest_ios_version"
     static let chains = "chains_v2"
@@ -280,12 +295,11 @@ private extension String {
     static let dotNsResolver = "dot_ns_config"
     static let coinageInstanceId = "coinage_instance_id"
     static let fundingConfig = "funding_config"
-    static let onrampUrl = "onrampUrl"
-    static let offrampUrl = "offrampUrl"
     static let accountDataStoreConfig = "account_data_store_config"
-    static let contractAddress = "contractAddress"
     static let paymentAssetConfig = "payment_asset_config"
+    static let coinagePrivacyConfig = "coinage_privacy_config"
     static let appSharingUrl = "app_sharing_url"
+    static let materialsEnabled = "materials_enabled"
     static let issueProxyUrl = "issue_proxy_url"
     static let issueProxyApiKey = "issue_proxy_api_key"
 }

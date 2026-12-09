@@ -3,6 +3,7 @@
 // declaration in `src/wasm/web/truapi_server.d.ts` types that module against
 // these interfaces so the worker can name it in a statically analysable import.
 
+import type { ProductId } from "@parity/truapi";
 import type { PermissionAuthorizationRuntime } from "./worker-permission-authorization.js";
 
 /** Cancellable handle on one live render stream inside the core. */
@@ -14,8 +15,6 @@ export interface WorkerRendererSubscription {
 /** One product-scoped core inside the worker. */
 export interface WorkerProductRuntime {
   receiveFrame(frame: Uint8Array): Promise<void>;
-  /** Drop cached contact handles after a contact is removed or blocked. */
-  notifyContactsChanged(): void;
   dispose(): void;
   free(): void;
   /** Throws when the connection may not reach Chat. */
@@ -52,18 +51,20 @@ export interface WorkerHostRuntime extends PermissionAuthorizationRuntime {
     coreCallbacks: unknown,
   ): WorkerProductRuntime;
   disconnectSession(): Promise<void>;
-  notifyContactsChanged(): void;
   /** Only on a core built with `test-host`. */
   setSubmitPreimagesLocally?(local: boolean): void;
   /**
-   * Take one reference on the product's worker. The first one reports
-   * `"Start"` through the runtime's `requestWorkerTransition` callback.
+   * The id the host's stack serves the product `name` names under. Throws for
+   * a name it does not serve.
    */
-  acquireWorker(productId: string): void;
+  parseProductId(name: string): ProductId;
+  /** Free the returned handle to release this consumer's reference. */
+  claimWorker(productId: ProductId): { free(): void } | undefined;
   /**
-   * Release one reference. The last one reports `"Stop"` the same way.
+   * Forget one product: its grants, Allow once answers and keys, and the
+   * values it wrote to product storage.
    */
-  releaseWorker(productId: string): void;
+  clearProductState(productId: ProductId): Promise<void>;
   free(): void;
 }
 
@@ -73,9 +74,9 @@ export interface WorkerPairingHostRuntime extends WorkerHostRuntime {
   notifySessionStoreChanged(): void;
   sessionChatIdentityKey(): Uint8Array | undefined;
   deviceStatementKey(): Uint8Array | undefined;
-  deviceEncryptionKey(): Promise<Uint8Array>;
+  deviceEncryptionKey(): Promise<Uint8Array | undefined>;
   productSubtreePublicKey(
-    productId: string,
+    productId: ProductId,
     timeoutMs?: number,
   ): Promise<Uint8Array | undefined>;
   activateStoredSession(): Promise<void>;
@@ -92,7 +93,7 @@ export interface WorkerPairingHostRuntime extends WorkerHostRuntime {
  */
 export interface WorkerSigningHostRuntime extends WorkerHostRuntime {
   /** Derived from the active session root, so it never waits. */
-  productSubtreePublicKey(productId: string): Uint8Array | undefined;
+  productSubtreePublicKey(productId: ProductId): Uint8Array | undefined;
   activateLocalSession(secret: Uint8Array): Promise<void>;
   /** Only on a core built with `wasm-signing-host`. */
   setGrantAllowancesUnchecked?(granted: boolean): void;
@@ -112,19 +113,32 @@ export interface WorkerSigningHostRuntime extends WorkerHostRuntime {
 /** Module surface the wasm-pack glue exports. */
 export interface WasmModuleShape {
   default: (input?: unknown) => Promise<unknown>;
-  WasmPairingHostRuntime: new (
-    callbacks: unknown,
-    hostConfig: unknown,
-  ) => WorkerPairingHostRuntime;
+  /** Validate and normalize an identifier using the core's canonical parser. */
+  parseProductId: (value: string) => ProductId;
+  /**
+   * Each runtime is built with `create`, which resolves once the core has read
+   * its stack record from the host's core storage, or after a few seconds
+   * without it.
+   */
+  WasmPairingHostRuntime: {
+    create(
+      callbacks: unknown,
+      hostConfig: unknown,
+    ): Promise<WorkerPairingHostRuntime>;
+  };
   /** Only in the `testing` bundle; see {@link WorkerSigningHostRuntime}. */
-  WasmSigningHostRuntime?: new (
-    callbacks: unknown,
-    hostConfig: unknown,
-  ) => WorkerSigningHostRuntime;
-  WasmProductRuntime: new (
-    callbacks: unknown,
-    runtimeConfig: unknown,
-  ) => WorkerProductRuntime;
+  WasmSigningHostRuntime?: {
+    create(
+      callbacks: unknown,
+      hostConfig: unknown,
+    ): Promise<WorkerSigningHostRuntime>;
+  };
+  WasmProductRuntime: {
+    create(
+      callbacks: unknown,
+      runtimeConfig: unknown,
+    ): Promise<WorkerProductRuntime>;
+  };
   setLogLevel?: (level: string) => void;
   /**
    * Derive a product account public key from that product's hard-subtree

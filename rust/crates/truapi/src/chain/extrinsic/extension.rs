@@ -42,17 +42,40 @@ pub trait TransactionExtension: Send {
 	}
 }
 
+/// A borrowed extension encodes the same values as the extension it borrows,
+/// so an origin can give the builder an extension it owns.
+impl<E: TransactionExtension + Sync> TransactionExtension for &E {
+	type Implicit = E::Implicit;
+	type Explicit = E::Explicit;
+
+	fn name(&self) -> &str {
+		E::name(self)
+	}
+
+	fn implicit(&self) -> E::Implicit {
+		E::implicit(self)
+	}
+
+	fn explicit(&self, implication: &InheritedImplication) -> Result<E::Explicit, ExtensionError> {
+		E::explicit(self, implication)
+	}
+
+	fn signer(&self) -> Option<&SubstrateSigner> {
+		E::signer(self)
+	}
+}
+
 /// The bytes an extension's explicit value may cover: for V5, the extension
 /// version, the call, then the explicit and the implicit values of every
 /// later extension in the pipeline. V4 has no version byte.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct InheritedImplication {
 	encoded: Vec<u8>,
 	version: ExtrinsicVersion,
 }
 
 impl InheritedImplication {
-	/// Wraps the implication bytes the builder assembled for `version`.
+	/// Wraps implication bytes assembled for `version`.
 	pub fn new(encoded: Vec<u8>, version: ExtrinsicVersion) -> Self {
 		Self { encoded, version }
 	}
@@ -98,7 +121,7 @@ impl ExtensionError {
 }
 
 /// The metadata types of one extension's values.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone)]
 pub struct ExtensionValueTypes {
 	/// The explicit value's type.
 	pub explicit: u32,

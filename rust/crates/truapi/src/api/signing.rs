@@ -3,21 +3,21 @@
 use crate::{
 	CallContext, CallError,
 	versioned::signing::{
-		HostCreateTransactionError, HostCreateTransactionRequest, HostCreateTransactionResponse,
-		HostCreateTransactionWithLegacyAccountError, HostCreateTransactionWithLegacyAccountRequest,
+		HostCreateTransactionError, HostCreateTransactionResponse,
+		HostCreateTransactionWithLegacyAccountError,
 		HostCreateTransactionWithLegacyAccountResponse, HostSignPayloadError,
 		HostSignPayloadRequest, HostSignPayloadResponse, HostSignPayloadWithLegacyAccountError,
 		HostSignPayloadWithLegacyAccountRequest, HostSignPayloadWithLegacyAccountResponse,
 		HostSignRawError, HostSignRawRequest, HostSignRawResponse,
 		HostSignRawWithLegacyAccountError, HostSignRawWithLegacyAccountRequest,
-		HostSignRawWithLegacyAccountResponse,
+		HostSignRawWithLegacyAccountResponse, LegacyAccountTxPayload, ProductAccountTxPayload,
 	},
 	wire, wire_trait,
 };
 
 /// Signing operations.
 #[wire_trait(id = 13)]
-#[crate::async_trait]
+#[async_trait::async_trait]
 pub trait Signing: Send + Sync {
 	/// Construct a transaction for a product account.
 	///
@@ -35,12 +35,13 @@ pub trait Signing: Send + Sync {
 	/// V5 general transaction. Version 0 builds V5 when it includes
 	/// `VerifyMultiSignature`, and a signed V4 transaction otherwise.
 	///
-	/// `contacts` lists the contact handles `callData` names, and the host
-	/// replaces each with the account it resolves to before the call is shown
-	/// or signed. A declared handle the call does not contain, or one no
-	/// contact matches, refuses the whole call as `UnknownContact` rather than
-	/// signing something that names somebody else. A call paying nobody from
-	/// the picker leaves it empty.
+	/// The host signs `callData` exactly as given.
+	///
+	/// Fails as `ChainUnavailable` when the chain stays unreachable, such as
+	/// during a halt. Nothing was signed, so the call can be retried. Bound the
+	/// attempts, and expect a confirmed call to prompt again. When the paired
+	/// wallet builds the transaction, it reports this only if it answers
+	/// through the TrUAPI core. Other and older wallets report it as `Unknown`.
 	///
 	/// ```ts
 	/// const productContext = await truapi.system.getProductContext();
@@ -67,7 +68,7 @@ pub trait Signing: Send + Sync {
 	async fn create_transaction(
 		&self,
 		_cx: &CallContext,
-		_request: HostCreateTransactionRequest,
+		_request: ProductAccountTxPayload,
 	) -> Result<HostCreateTransactionResponse, CallError<HostCreateTransactionError>> {
 		Err(CallError::unavailable())
 	}
@@ -114,7 +115,7 @@ pub trait Signing: Send + Sync {
 	async fn create_transaction_with_legacy_account(
 		&self,
 		_cx: &CallContext,
-		_request: HostCreateTransactionWithLegacyAccountRequest,
+		_request: LegacyAccountTxPayload,
 	) -> Result<
 		HostCreateTransactionWithLegacyAccountResponse,
 		CallError<HostCreateTransactionWithLegacyAccountError>,

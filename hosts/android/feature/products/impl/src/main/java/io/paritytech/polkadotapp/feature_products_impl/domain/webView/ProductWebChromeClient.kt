@@ -1,6 +1,7 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.webView
 
 import android.net.Uri
+import android.util.Log
 import android.webkit.ConsoleMessage
 import android.webkit.PermissionRequest
 import android.webkit.ValueCallback
@@ -13,7 +14,6 @@ import io.paritytech.polkadotapp.common.data.storage.file.FileProvider
 import io.paritytech.polkadotapp.common.presentation.resources.ContextManager
 import io.paritytech.polkadotapp.common.utils.flatMap
 import io.paritytech.polkadotapp.common.utils.logFailure
-import io.paritytech.polkadotapp.feature_products_api.model.ProductId
 import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.CallingProductIdProvider
 import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.getProductIdOrNull
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.ProductPermissionGuard
@@ -23,6 +23,7 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.models
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import timber.log.Timber
+import uniffi.truapi.ProductId
 
 class ProductWebChromeClient @AssistedInject constructor(
     private val permissionGuard: ProductPermissionGuard,
@@ -56,7 +57,7 @@ class ProductWebChromeClient @AssistedInject constructor(
             // embedded third-party iframe is indistinguishable from one in the product's own document.
             val source = it.sourceId().orEmpty().ifEmpty { UNKNOWN_CONSOLE_SOURCE }
             val message = "$logPrefix: ${it.message()} [$source:${it.lineNumber()}]"
-            it.messageLevel().timberLog(message)
+            Timber.log(it.messageLevel().priority(), message)
         }
         return true
     }
@@ -132,13 +133,12 @@ private fun String.toDeviceCapability(): DeviceCapabilityType? = when (this) {
     else -> null
 }
 
-private fun ConsoleMessage.MessageLevel?.timberLog(message: String) {
-    when (this) {
-        ConsoleMessage.MessageLevel.TIP -> Timber.v(message)
-        ConsoleMessage.MessageLevel.LOG -> Timber.d(message)
-        ConsoleMessage.MessageLevel.WARNING -> Timber.w(message)
-        ConsoleMessage.MessageLevel.ERROR -> Timber.e(message)
-        ConsoleMessage.MessageLevel.DEBUG -> Timber.d(message)
-        null -> Timber.d(message)
-    }
+// Console output keeps its own level and carries no `truapi.` tag, so none of it reaches Sentry. Only a
+// build with the debug menu keeps it on the device, and a release build drops it. A product reports to
+// its own Sentry project.
+private fun ConsoleMessage.MessageLevel?.priority(): Int = when (this) {
+    ConsoleMessage.MessageLevel.TIP -> Log.VERBOSE
+    ConsoleMessage.MessageLevel.WARNING -> Log.WARN
+    ConsoleMessage.MessageLevel.ERROR -> Log.ERROR
+    ConsoleMessage.MessageLevel.LOG, ConsoleMessage.MessageLevel.DEBUG, null -> Log.DEBUG
 }

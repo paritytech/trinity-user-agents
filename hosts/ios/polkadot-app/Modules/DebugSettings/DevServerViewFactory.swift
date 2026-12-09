@@ -6,8 +6,7 @@
     /// Debug-only assembly for a product served from a development server on the developer's
     /// machine. Presentation belongs to ``DebugSettingsWireframe``.
     enum DevServerViewFactory {
-        /// Always the rust runtime, like the playground: the core runs the product under the
-        /// identifier it gave it, whichever runtime the debug toggle selects.
+        /// The core runs the product under the identifier it gave it.
         /// Throws the core's ``DevServerError`` when `address` is not a development server or its
         /// `product_id` is refused, and the TLD lookup's error when the network has no TLD yet.
         @MainActor
@@ -25,21 +24,21 @@
 
             // The page's host only gives the screen its structure; the product runs under
             // `productId`. `resolveHost(label:)` takes a bare label, so separators become hyphens.
-            let label = "dev-" + String(product.productId.map { $0.isLetter || $0.isNumber ? $0 : "-" })
+            let label = "dev-" + String(product.productId.rawValue.map { $0.isLetter || $0.isNumber ? $0 : "-" })
 
             guard let host = try await flowState.hostProvider.resolveHost(label: label) else {
                 return nil
             }
 
             let configuration = SPAConfiguration(
-                title: product.productId,
+                title: product.productId.rawValue,
                 isRootScreen: false,
                 showMoreButton: true,
                 page: ProductPage(host: host),
                 contentSource: .devServer(url: url, productId: product.productId)
             )
 
-            return SPAViewFactory.createRustView(
+            return SPAViewFactory.createView(
                 configuration: configuration,
                 flowState: flowState
             )

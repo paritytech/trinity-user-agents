@@ -1,74 +1,84 @@
+// swiftlint:disable file_length
 import UIKit
 import DesignSystem
 import PolkadotUI
 
-private struct ScreenOverride {
-    weak var screen: UIViewController?
-    var value: TabBarFoldOverride
-}
-
-/// Owns the tab bar's fold/hide state machine and the transform that realises it. The chrome
+/// Owns the tab bar's visibility state machine and the transform that realises it. The chrome
 /// keeps view installation and layout; this decides which state applies and drives the offset.
 @MainActor
 final class TabBarFoldController {
-    /// Width of the folded bar that stays on screen at the leading edge.
-    private static let foldedVisibleWidth: CGFloat = 19
-    /// Width of the strip at the leading edge that unfolds the folded bar.
-    private static let grabZoneWidth: CGFloat = 44
+    /// Spacing of the poses in a quiet tuck's render-server copy, one per display refresh at 60 Hz.
+    private static let settleCopyFrameInterval: TimeInterval = 1.0 / 60
 
     private unowned let foldSurface: UIView
 
-    /// Bounds of the chrome's own full-bleed view; every fold distance derives from it.
+    /// Bounds of the chrome's own full-bleed view; every distance derives from it.
     private let chromeBounds: () -> CGRect
     /// The bottom safe area inset the resting bar's gap depends on.
     private let bottomSafeAreaInset: () -> CGFloat
-    /// Receives the folded bar's tap target, or `.zero` when it is not folded.
-    private let grabZoneSink: (CGRect) -> Void
-    /// A state other than `.shown` must dismiss any open panel.
-    private let closePanel: () -> Void
-    /// Reports each committed state.
-    private let stateSink: (TabBarVisibilityState) -> Void
+    private let outputs: Outputs
 
     private(set) var state: TabBarVisibilityState = .shown
-    private(set) var isTabRoot = true
     /// Set together with the offset, so it can lead `state` during an interactive transition.
-    private(set) var isFolded = false
+    private(set) var isTucked = false
 
     private var foldDerived: TabBarFoldDerived = .none
+    /// The keyboard is up. It covers the bar's resting place, so a tucked bar shows no Edge glow or Grab zone.
+    private var isKeyboardUp = false
     private weak var navigationScreen: UIViewController?
-    private var screenOverrides: [ScreenOverride] = []
-    private var pendingFoldVelocity: CGFloat = 0
-    private var isFoldInterpolating = false
+    /// The user's tuck or restore. Only a tucked value carries across navigation.
+    private var userOverride: TabBarFoldOverride = .none
+    private var motion = DockletMotion()
+    /// The content fade target last sent to the chrome. Sent only when a transition changes it.
+    private var emittedContentFade: DockletContentFadeTarget = .shown
+    /// Decides when the auto-hide tucks the bar. The drag, settle and state blockers are read from this controller.
+    private var autoHide = DockletAutoHide(startedAt: CACurrentMediaTime())
+    /// The one wake-up that runs the auto-hide tuck at its deadline.
+    private var autoHideTask: Task<Void, Never>?
+    /// The kind of tuck whose settle is running. It is announced when the settle lands tucked.
+    private var pendingTuckKind: DockletTuckKind?
+    /// The peek that plays once per session after the first tuck lands.
+    private var peek = DockletPeek()
+    /// The wake-up that starts the peek after its delay.
+    private var peekTask: Task<Void, Never>?
+    /// The wake-up that lands a quiet tuck when its render-server copy ends.
+    private var settleCopyTask: Task<Void, Never>?
+    /// A finger is on the bar, from the start of a drag to its release.
+    private var isDragging = false
+    private var displayLink: CADisplayLink?
     private var foldAnimator: UIViewPropertyAnimator?
     private var foldOffsetWidth: CGFloat?
-    private var foldOffset: CGFloat = 0
-    /// The lift is owned here because this controller writes the transform that carries it.
-    private(set) var keyboardLift: CGFloat = 0
+    private var isFoldInterpolating = false
+    private let heavyImpact = UIImpactFeedbackGenerator(style: .heavy)
+    private let mediumImpact = UIImpactFeedbackGenerator(style: .medium)
+    private let selectionFeedback = UISelectionFeedbackGenerator()
 
     init(
         foldSurface: UIView,
         chromeBounds: @escaping () -> CGRect,
         bottomSafeAreaInset: @escaping () -> CGFloat,
-        grabZoneSink: @escaping (CGRect) -> Void,
-        closePanel: @escaping () -> Void,
-        stateSink: @escaping (TabBarVisibilityState) -> Void
+        outputs: Outputs
     ) {
         self.foldSurface = foldSurface
         self.chromeBounds = chromeBounds
         self.bottomSafeAreaInset = bottomSafeAreaInset
-        self.grabZoneSink = grabZoneSink
-        self.closePanel = closePanel
-        self.stateSink = stateSink
+        self.outputs = outputs
     }
 
     deinit {
         MainActor.assumeIsolated {
             foldAnimator?.cancelInPlace()
+            displayLink?.invalidate()
+            autoHideTask?.cancel()
+            peekTask?.cancel()
+            settleCopyTask?.cancel()
         }
     }
 
     func update(context: TabBarChromeContext) {
-        isTabRoot = context.isTabRoot
+        if context.screen !== navigationScreen {
+            userOverride = state.carriedOverride
+        }
         foldDerived = context.foldDerived
         navigationScreen = context.screen
     }
@@ -77,133 +87,234 @@ final class TabBarFoldController {
     /// width is unchanged and nothing needed doing.
     @discardableResult
     func reapplyForWidthChange() -> Bool {
-        guard chromeBounds().width != foldOffsetWidth else {
-            return false
-        }
+        guard chromeBounds().width != foldOffsetWidth else { return false }
         foldOffsetWidth = chromeBounds().width
-        applyVisibility(state, animated: false, initialVelocity: 0)
+        applyVisibility(state, from: state, animated: false, isUserDriven: false)
+        rescheduleAutoHide()
         return true
     }
 
-    /// Resolves the visibility state a context would settle on, without committing it — used to
-    /// drive the offset alongside an interactive navigation transition.
+    /// Resolves the visibility state a context would settle on, without committing it, used to
+    /// drive the offset alongside a navigation transition.
     func resolvedState(for context: TabBarChromeContext) -> TabBarVisibilityState {
-        TabBarVisibilityPolicy.state(
-            isTabRoot: context.isTabRoot,
-            derived: context.foldDerived,
-            override: override(for: context.screen)
-        )
+        let override = context.screen === navigationScreen
+            ? userOverride
+            : state.carriedOverride
+        return TabBarVisibilityState(derived: context.foldDerived, override: override)
     }
 
-    /// Moves the chrome toward `state` in sync with an interactive transition. Unlike `apply(state:)`
-    /// it runs no animator of its own, so the caller's transition coordinator owns the timing.
+    /// Moves the chrome toward `state` in sync with a navigation transition. Unlike `apply(state:)`
+    /// it runs no animator or display link of its own, so the caller's transition coordinator owns the timing.
+    /// A quiet tuck whose copy already plays on the render server keeps playing when the transition also tucks,
+    /// since stopping it would hold the bar still until the incoming screen has built.
     func setInteractiveTarget(_ state: TabBarVisibilityState) {
-        isFoldInterpolating = true
-        isFolded = state == .folded
-        applyFoldOffset(translationX(for: state))
-    }
-
-    /// Lifts the chrome above the keyboard. It composes with the fold translation rather than replacing it.
-    func setKeyboardLift(_ lift: CGFloat) {
-        keyboardLift = lift
-        updateFoldTransform()
-    }
-
-    func setUserOverride(_ override: TabBarFoldOverride, velocityX: CGFloat) {
-        guard state != .hidden, !isTabRoot, let navigationScreen else {
+        if state == .tucked, foldSurface.layer.isPlayingDockletSettleCopy {
             return
         }
-
-        screenOverrides.removeAll { $0.screen == nil || $0.screen === navigationScreen }
-        screenOverrides.append(ScreenOverride(screen: navigationScreen, value: override))
-
-        pendingFoldVelocity = velocityX
-        refresh()
+        isFoldInterpolating = true
+        isTucked = state == .tucked
+        stopSettling()
+        cancelFoldAnimator()
+        cancelPeek()
+        motion.snap(to: state == .tucked ? .tucked : .shown)
+        syncContentFade()
+        writeTransform(pose(for: state))
+        rescheduleAutoHide()
     }
 
-    /// Folds or unfolds from a horizontal pan on the bar. The fold distance comes from the chrome's own width,
-    /// which is the width the fold travels across.
-    func foldPanEnded(translationX: CGFloat, velocityX: CGFloat) {
-        let decision = TabBarFoldDecision.decide(
-            velocityX: velocityX,
-            translationX: translationX,
-            isFolded: isFolded,
-            foldDistance: Self.foldedTranslationX(availableWidth: chromeBounds().width)
-        )
+    /// Records the user's choice for the current screen and moves the bar to it. Tapping a tucked bar restores it.
+    func setUserOverride(_ override: TabBarFoldOverride) {
+        guard state != .hidden else { return }
+        userOverride = override
+        apply(state: policyState, isUserDriven: true)
+    }
 
-        switch decision {
-        case .fold:
-            setUserOverride(.folded, velocityX: velocityX)
-        case .unfold:
-            setUserOverride(.shown, velocityX: velocityX)
-        // Neither a fold nor an unfold. The bar takes no action on it, and taps are handled by the slots.
-        case .select,
-             .settle:
-            break
+    func foldPanBegan(location: CGPoint) {
+        prepareDrag()
+        motion.begin(touch: location, time: CACurrentMediaTime(), geometry: geometry)
+        syncContentFade()
+    }
+
+    /// A touch in the Grab zone catches a tucked bar, or one still settling toward tucked, and turns it to the finger.
+    func grabPanBegan(location: CGPoint) {
+        prepareDrag()
+        motion.beginAim(touch: location, time: CACurrentMediaTime(), geometry: geometry)
+        syncContentFade()
+    }
+
+    func foldPanChanged(location: CGPoint, translation: CGVector) {
+        if let haptic = motion.move(location: location, translation: translation, time: CACurrentMediaTime()) {
+            playHaptic(haptic)
         }
+        writeTransform(dockletTransform())
+    }
+
+    /// The release starts a settle that carries the finger's velocity. A change of state is recorded as the
+    /// screen's override without restarting that settle.
+    func foldPanEnded() {
+        isDragging = false
+        motion.end(time: CACurrentMediaTime(), geometry: geometry, reduceMotion: isReduceMotionEnabled)
+        syncContentFade()
+        if motion.isSettling {
+            startSettling()
+        }
+        let tucks = motion.destination == .tucked
+        guard tucks != (state == .tucked) else { return }
+        userOverride = tucks ? .tucked : .shown
+        pendingTuckKind = tucks ? .user : nil
+        commit(tucks ? .tucked : .shown)
+    }
+
+    /// Whether a pan with `translation` may fold the Docklet. A bar still settling takes a wider cone.
+    func acceptsPan(translation: CGVector) -> Bool {
+        motion.acceptsPan(translation: translation)
+    }
+
+    /// The screen edge the Docklet rests past when tucked.
+    var edge: DockletEdge {
+        motion.edge
     }
 
     func refresh() {
-        apply(state: TabBarVisibilityPolicy.state(
-            isTabRoot: isTabRoot,
-            derived: foldDerived,
-            override: currentOverride
-        ))
+        apply(state: policyState)
+    }
+
+    /// Ends a running settle at its rest when Reduce Motion turns on, so the rest of it does not swing.
+    func reduceMotionChanged() {
+        guard isReduceMotionEnabled, motion.isSettling else {
+            return
+        }
+        stopSettling()
+        motion.snap(to: motion.destination)
+        syncContentFade()
+        writeTransform(dockletTransform())
+    }
+
+    /// Feeds a touch to the auto-hide. A touch on the Docklet cancels the peek. A touch outside tucks the Docklet
+    /// at once unless a blocker holds; the blockers are synced first, so a drag or settle that already ended never
+    /// drops that tuck.
+    func recordTouch(isOnDocklet: Bool) {
+        if isOnDocklet {
+            cancelPeek()
+        }
+        syncAutoHideBlockers()
+        autoHide.touch(isOnDocklet: isOnDocklet, at: CACurrentMediaTime())
+        rescheduleAutoHide()
+    }
+
+    /// Feeds a hardware key press to the auto-hide, which restarts the idle countdown.
+    func recordKeyPress() {
+        autoHide.keyPress(at: CACurrentMediaTime())
+        rescheduleAutoHide()
+    }
+
+    /// Holds or releases an auto-hide blocker that the chrome owns, such as an open panel or the keyboard.
+    func setAutoHideBlocked(_ blocker: DockletHideBlocker, _ isBlocked: Bool) {
+        autoHide.setBlocked(blocker, isBlocked, at: CACurrentMediaTime())
+        rescheduleAutoHide()
+    }
+
+    /// Records whether the keyboard is up, which blocks the auto-hide. A rising keyboard tucks a shown bar on the
+    /// quiet settle when `tucksShownBar` allows it, and the Edge glow and Grab zone stay away until it drops.
+    func setKeyboardUp(_ isUp: Bool, tucksShownBar: Bool) {
+        setAutoHideBlocked(.keyboardUp, isUp)
+        guard isUp != isKeyboardUp else { return }
+        isKeyboardUp = isUp
+        if isUp, tucksShownBar, state == .shown, !isDragging, !UIAccessibility.isVoiceOverRunning {
+            tuckQuietly(announcing: nil)
+        } else if state == .tucked, !isDragging, !motion.isSettling {
+            writeTransform(dockletTransform())
+        }
     }
 }
 
 private extension TabBarFoldController {
-    var currentOverride: TabBarFoldOverride {
-        override(for: navigationScreen)
+    var isReduceMotionEnabled: Bool {
+        UIAccessibility.isReduceMotionEnabled
     }
 
-    func override(for screen: UIViewController?) -> TabBarFoldOverride {
-        guard let screen else {
-            return .none
-        }
-        return screenOverrides.first { $0.screen === screen }?.value ?? .none
+    var policyState: TabBarVisibilityState {
+        TabBarVisibilityState(derived: foldDerived, override: userOverride)
     }
 
-    func apply(state newState: TabBarVisibilityState) {
-        let foldVelocity = pendingFoldVelocity
-        pendingFoldVelocity = 0
+    var geometry: DockletGeometry {
+        let bounds = chromeBounds()
+        let rowWidth = DSTabBarStyle.rowWidth(inAvailableWidth: bounds.width)
+        let bottomGap = DSTabBarStyle.bottomGap(bottomSafeAreaInset: bottomSafeAreaInset())
+        let dockFrame = CGRect(
+            x: DSTabBarStyle.rowMaxX(inAvailableWidth: bounds.width) - rowWidth,
+            y: bounds.height - bottomGap - DSTabBarStyle.height,
+            width: rowWidth,
+            height: DSTabBarStyle.height
+        )
+        return DockletGeometry(dockFrame: dockFrame, bounds: bounds)
+    }
 
+    func apply(state newState: TabBarVisibilityState, isUserDriven: Bool = false) {
         guard newState != state || isFoldInterpolating else {
             return
         }
         isFoldInterpolating = false
 
-        state = newState
-        stateSink(newState)
-        if newState != .shown {
-            closePanel()
-        }
-        applyVisibility(newState, animated: true, initialVelocity: foldVelocity)
+        let previous = state
+        commit(newState)
+        applyVisibility(newState, from: previous, animated: true, isUserDriven: isUserDriven)
+        rescheduleAutoHide()
     }
 
-    func applyVisibility(_ state: TabBarVisibilityState, animated: Bool, initialVelocity: CGFloat) {
-        isFolded = state == .folded
+    func commit(_ newState: TabBarVisibilityState) {
+        state = newState
+        isTucked = newState == .tucked
+        if newState != .tucked {
+            cancelPeek()
+        }
+        outputs.state(newState)
+        if newState != .shown {
+            outputs.closePanel()
+        }
+    }
+
+    func applyVisibility(
+        _ state: TabBarVisibilityState,
+        from previous: TabBarVisibilityState,
+        animated: Bool,
+        isUserDriven: Bool
+    ) {
         foldOffsetWidth = chromeBounds().width
+        stopSettling()
+        cancelFoldAnimator()
+        defer { syncContentFade() }
 
-        let previousFoldAnimator = foldAnimator
-        foldAnimator = nil
-        previousFoldAnimator?.cancelInPlace()
-
-        let offset = translationX(for: state)
-        let apply = { self.applyFoldOffset(offset) }
-
-        guard animated else {
-            apply()
+        let rest: DockletRest = state == .tucked ? .tucked : .shown
+        guard animated, !previous.isOffScreenSwap(to: state) else {
+            motion.snap(to: rest)
+            writeTransform(pose(for: state))
             return
         }
-
-        let normalized = foldReferenceDistance(for: state).map { abs(initialVelocity) / $0 } ?? 0
-        let timing = UISpringTimingParameters(
-            dampingRatio: 0.85,
-            initialVelocity: CGVector(dx: normalized, dy: 0)
+        guard state != .hidden, previous != .hidden else {
+            motion.snap(to: rest)
+            animateSlide(to: pose(for: state))
+            return
+        }
+        motion.settle(
+            to: rest,
+            now: CACurrentMediaTime(),
+            isUserDriven: isUserDriven,
+            reduceMotion: isReduceMotionEnabled
         )
-        let animator = UIViewPropertyAnimator(duration: 0.45, timingParameters: timing)
-        animator.addAnimations(apply)
+        startSettling()
+    }
+
+    /// Slides between the hidden pose and a docklet pose with a plain spring, since the display link only drives
+    /// the docklet pose.
+    func animateSlide(to transform: CGAffineTransform) {
+        guard !isReduceMotionEnabled else {
+            writeTransform(transform)
+            return
+        }
+        let animator = UIViewPropertyAnimator(duration: 0.45, dampingRatio: 0.85) { [weak self] in
+            self?.writeTransform(transform)
+        }
         animator.addCompletion { [weak self] _ in
             self?.foldAnimator = nil
         }
@@ -211,66 +322,241 @@ private extension TabBarFoldController {
         animator.startAnimation()
     }
 
-    func translationX(for state: TabBarVisibilityState) -> CGFloat {
-        switch state {
-        case .shown:
-            0
-        case .folded:
-            Self.foldedTranslationX(availableWidth: chromeBounds().width)
-        case .hidden:
-            Self.hiddenTranslationX(availableWidth: chromeBounds().width)
+    /// Readies the feedback generators and stops whatever was moving the bar, before a drag takes it over.
+    func prepareDrag() {
+        heavyImpact.prepare()
+        mediumImpact.prepare()
+        selectionFeedback.prepare()
+        cancelFoldAnimator()
+        stopSettling()
+        cancelPeek()
+        pendingTuckKind = nil
+        isDragging = true
+        rescheduleAutoHide()
+    }
+
+    func cancelFoldAnimator() {
+        let previous = foldAnimator
+        foldAnimator = nil
+        previous?.cancelInPlace()
+    }
+
+    func startSettling() {
+        guard displayLink == nil else { return }
+        let frameTarget = DisplayLinkFrameTarget { [weak self] link in
+            self?.tickSettle(at: link.targetTimestamp)
+        }
+        let link = CADisplayLink(target: frameTarget, selector: #selector(DisplayLinkFrameTarget.frame(_:)))
+        link.add(to: .main, forMode: .common)
+        displayLink = link
+    }
+
+    /// Stops the display link, or the render-server copy and its wake-up. The copy runs on the spring's clock, so
+    /// the settle first moves to the present, which is the pose on screen.
+    func stopSettling() {
+        displayLink?.invalidate()
+        displayLink = nil
+        settleCopyTask?.cancel()
+        settleCopyTask = nil
+        if foldSurface.layer.stopDockletSettleCopy() {
+            advanceSettle(to: CACurrentMediaTime())
         }
     }
 
-    /// Normalises gesture velocity by the state's travel distance; `nil` when there is no travel.
-    func foldReferenceDistance(for state: TabBarVisibilityState) -> CGFloat? {
-        let distance = state == .hidden
-            ? abs(Self.hiddenTranslationX(availableWidth: chromeBounds().width))
-            : abs(Self.foldedTranslationX(availableWidth: chromeBounds().width))
-        return distance > 0 ? distance : nil
-    }
-
-    /// The whole chrome surface is translated, so the bar and any open panel move together.
-    func applyFoldOffset(_ offset: CGFloat) {
-        foldOffset = offset
-        updateFoldTransform()
-        updateFoldGrabZone()
-    }
-
-    /// The only writer of the chrome's transform. Fold and keyboard are both translations, so one transform
-    /// carries both and each setter keeps the other's value.
-    func updateFoldTransform() {
-        foldSurface.transform = CGAffineTransform(translationX: foldOffset, y: -keyboardLift)
-    }
-
-    /// The inset container no longer reaches the screen edge, so the folded bar's tap target
-    /// lives on the full-bleed chrome view instead.
-    func updateFoldGrabZone() {
-        guard isFolded else {
-            grabZoneSink(.zero)
+    /// Plays the quiet tuck's poses on the render server, on the spring's clock, which the first tick starts.
+    /// No display link ticks meanwhile: one wake-up at the copy's end lands the settle. The Edge glow fades in
+    /// over the same time.
+    func playSettleCopy(from now: TimeInterval) {
+        _ = motion.tick(now: now)
+        let frames = motion.settleFrames(from: now, interval: Self.settleCopyFrameInterval)
+        guard frames.count > 1 else {
+            startSettling()
             return
         }
-
-        let height = DSTabBarStyle.height
-        grabZoneSink(CGRect(
-            x: 0,
-            y: chromeBounds().height - DSTabBarStyle.bottomGap(bottomSafeAreaInset: bottomSafeAreaInset()) - height,
-            width: Self.grabZoneWidth,
-            height: height
-        ))
+        let duration = Double(frames.count - 1) * Self.settleCopyFrameInterval
+        foldSurface.layer.playDockletSettleCopy(
+            poses: frames.map { dockletTransform(of: $0) },
+            duration: duration,
+            from: now
+        )
+        outputs.glow(motion.edgeGlowRect(geometry: geometry), isKeyboardUp ? .fadeOut : .fadeIn(duration))
+        settleCopyTask = Task.delayed(by: duration) { [weak self] in
+            self?.settleCopyEnded()
+        }
     }
 
-    static func foldedTranslationX(availableWidth: CGFloat) -> CGFloat {
-        foldedVisibleWidth - barMaxX(availableWidth: availableWidth)
+    /// Lands the settle once its copy has played. A settle still short of its rest finishes on the display link.
+    func settleCopyEnded() {
+        settleCopyTask = nil
+        stopSettling()
+        if motion.isSettling {
+            startSettling()
+        }
     }
 
-    static func hiddenTranslationX(availableWidth: CGFloat) -> CGFloat {
-        -barMaxX(availableWidth: availableWidth)
+    func tickSettle(at time: CFTimeInterval) {
+        assert(motion.contentFadeTarget == emittedContentFade)
+        advanceSettle(to: time)
+        if peek.isOver(at: CACurrentMediaTime()) {
+            peek.stop()
+        }
+        if !motion.isSettling, !peek.isPlaying {
+            stopSettling()
+        }
     }
 
-    /// Trailing edge of the bar, which is centred and capped at `DSTabBarStyle.maxWidth`.
-    static func barMaxX(availableWidth: CGFloat) -> CGFloat {
-        let width = DSTabBarStyle.rowWidth(inAvailableWidth: availableWidth)
-        return ((availableWidth - width) / 2).rounded() + width
+    /// Moves the settle to `time` and writes its pose. A settle that lands there is announced. A caller may sit in
+    /// an animation block, which must not animate the pose.
+    func advanceSettle(to time: CFTimeInterval) {
+        let wasSettling = motion.isSettling
+        let haptic = motion.tick(now: time)
+        UIView.performWithoutAnimation { writeTransform(dockletTransform()) }
+        if let haptic {
+            playHaptic(haptic)
+        }
+        if wasSettling, !motion.isSettling {
+            settleLanded()
+        }
+    }
+
+    func playHaptic(_ haptic: DockletHaptic) {
+        switch haptic {
+        case .heavy:
+            heavyImpact.impactOccurred()
+        case .medium:
+            mediumImpact.impactOccurred()
+        case .selection:
+            selectionFeedback.selectionChanged()
+        }
+    }
+
+    /// The only writer of the chrome's transform. The Edge glow and Grab zone follow the same progress. While the
+    /// keyboard is up, neither is shown.
+    func writeTransform(_ transform: CGAffineTransform) {
+        foldSurface.transform = transform
+        outputs.glow(motion.edgeGlowRect(geometry: geometry), isKeyboardUp ? .fadeOut : glowOpacity)
+        let showsGrabZone = motion.destination == .tucked && !isKeyboardUp
+        outputs.grabZone(showsGrabZone ? motion.grabZoneRect(geometry: geometry) : .zero)
+    }
+
+    /// Sends the content fade target to the chrome when a transition has changed it. Called only from the transition
+    /// sites, so a tick never sends it.
+    func syncContentFade() {
+        guard motion.contentFadeTarget != emittedContentFade else {
+            return
+        }
+        emittedContentFade = motion.contentFadeTarget
+        outputs.contentFade(emittedContentFade)
+    }
+
+    /// The Edge glow follows the hide progress while a finger drags the bar or it settles toward tucked. A settle
+    /// toward shown fades it out instead. A Reduce Motion fade crosses the glow with the content.
+    var glowOpacity: TabBarEdgeGlowOpacity {
+        if motion.isFading {
+            return .progress(1 - motion.contentOpacity)
+        }
+        return isDragging || motion.destination == .tucked ? .progress(motion.progress) : .fadeOut
+    }
+
+    /// The docklet pose about the centre of the full-bleed chrome, which is where the chrome's transform is anchored.
+    func dockletTransform() -> CGAffineTransform {
+        dockletTransform(of: motion, progressDip: peek.progressDip(at: CACurrentMediaTime()))
+    }
+
+    /// The pose of `motion` about the same centre. A sampled frame of a settle passes no peek dip.
+    func dockletTransform(of motion: DockletMotion, progressDip: CGFloat = 0) -> CGAffineTransform {
+        let bounds = chromeBounds()
+        return motion.transform(
+            geometry: geometry,
+            anchor: CGPoint(x: bounds.midX, y: bounds.midY),
+            progressDip: progressDip
+        )
+    }
+
+    func hiddenTransform() -> CGAffineTransform {
+        CGAffineTransform(translationX: -DSTabBarStyle.rowMaxX(inAvailableWidth: chromeBounds().width), y: 0)
+    }
+
+    func pose(for state: TabBarVisibilityState) -> CGAffineTransform {
+        state == .hidden ? hiddenTransform() : dockletTransform()
+    }
+
+    /// Tucks the bar on the quiet settle, with no haptic. The tuck is recorded as the screen's override, as a swipe is.
+    /// A tuck with no kind is not announced, so it shows no tip and arms no peek.
+    func tuckQuietly(announcing kind: DockletTuckKind?) {
+        userOverride = .tucked
+        pendingTuckKind = kind
+        commit(.tucked)
+        cancelFoldAnimator()
+        stopSettling()
+        let now = CACurrentMediaTime()
+        motion.quietSettle(to: .tucked, now: now, reduceMotion: isReduceMotionEnabled)
+        syncContentFade()
+        if isReduceMotionEnabled {
+            startSettling()
+        } else {
+            playSettleCopy(from: now)
+        }
+        rescheduleAutoHide()
+    }
+
+    /// A settle has landed. A tuck that lands tucked is announced, and the session's first one arms the peek.
+    func settleLanded() {
+        if let kind = pendingTuckKind, state == .tucked {
+            outputs.tuckLanded(kind)
+            armPeek()
+        }
+        pendingTuckKind = nil
+        rescheduleAutoHide()
+    }
+
+    func armPeek() {
+        guard !isReduceMotionEnabled, peek.arm() else {
+            return
+        }
+        peekTask = Task.delayed(by: DockletPeek.delaySeconds) { [weak self] in
+            self?.startPeek()
+        }
+    }
+
+    func startPeek() {
+        peekTask = nil
+        peek.start(at: CACurrentMediaTime())
+        startSettling()
+    }
+
+    /// Ends the peek, including one still waiting for its delay. An armed peek never plays again.
+    func cancelPeek() {
+        peekTask?.cancel()
+        peekTask = nil
+        peek.stop()
+    }
+
+    /// Cancels the pending wake-up and, unless a blocker holds, sleeps one wake-up until the auto-hide deadline.
+    func rescheduleAutoHide() {
+        autoHideTask?.cancel()
+        autoHideTask = nil
+        syncAutoHideBlockers()
+        guard let deadline = autoHide.deadline else { return }
+        autoHideTask = Task.delayed(by: max(0, deadline - CACurrentMediaTime())) { [weak self] in
+            self?.autoHideFired()
+        }
+    }
+
+    func autoHideFired() {
+        autoHideTask = nil
+        syncAutoHideBlockers()
+        guard autoHide.isDue(at: CACurrentMediaTime()) else {
+            rescheduleAutoHide()
+            return
+        }
+        tuckQuietly(announcing: .autoHide)
+    }
+
+    /// The drag, settle and state blockers, which change inside this controller.
+    func syncAutoHideBlockers() {
+        let now = CACurrentMediaTime()
+        autoHide.setBlocked(.motionRunning, isDragging || motion.isSettling, at: now)
+        autoHide.setBlocked(.notShown, state != .shown, at: now)
     }
 }

@@ -55,13 +55,7 @@ enum BottomSheetViewFacade {
 
         controller.modalTransitioningFactory = factory
         controller.modalPresentationStyle = .custom
-
-        if #available(iOS 26, *) {
-            controller.view.cornerConfiguration = .uniformCorners(radius: .fixed(DSRadii.extraLarge))
-        } else {
-            controller.view.layer.masksToBounds = true
-            controller.view.layer.cornerRadius = DSRadii.extraLarge
-        }
+        roundCorners(of: controller)
 
         guard let preferredHeight else {
             return
@@ -69,5 +63,16 @@ enum BottomSheetViewFacade {
         let totalHeight = BottomSheetStyleConstants.backgroundInsets.bottom +
             BottomSheetStyleConstants.backgroundInsets.top + preferredHeight
         controller.preferredContentSize = CGSize(width: 0, height: totalHeight)
+    }
+}
+
+private extension BottomSheetViewFacade {
+    static func roundCorners(of controller: UIViewController) {
+        if #available(iOS 26, *) {
+            controller.view.cornerConfiguration = .uniformCorners(radius: .fixed(DSRadii.extraLarge))
+        } else {
+            controller.view.layer.masksToBounds = true
+            controller.view.layer.cornerRadius = DSRadii.extraLarge
+        }
     }
 }

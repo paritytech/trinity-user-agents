@@ -15,18 +15,14 @@ use truapi::{
 
 use crate::{
 	platform::GamePlatform,
-	runtime::{ProductConnection, ProductRuntimeHost, versioning::version},
+	runtime::{AccountHolder, ProductConnection, ProductRuntimeHost, versioning::version},
 	unix_time::current_unix_secs,
 };
 
 /// A reminder for a game that has begun brings nobody back. Whole seconds are
 /// precise enough for that.
 fn ensure_upcoming(starts_at: u64) -> Result<(), CallError<latest::HostRemindNextGameError>> {
-	if starts_at > current_unix_secs() * 1000 {
-		Ok(())
-	} else {
-		Err(CallError::Domain(latest::HostRemindNextGameError::StartsInPast))
-	}
+	(starts_at > current_unix_secs() * 1000).ok_or(CallError::Domain(latest::HostRemindNextGameError::StartsInPast))
 }
 
 impl ProductConnection {
@@ -42,8 +38,8 @@ impl ProductConnection {
 	}
 }
 
-#[truapi::async_trait]
-impl Game for ProductRuntimeHost {
+#[async_trait::async_trait]
+impl<H: AccountHolder> Game for ProductRuntimeHost<H> {
 	#[instrument(skip_all, fields(runtime.method = "game.remind_next_game"))]
 	async fn remind_next_game(
 		&self,

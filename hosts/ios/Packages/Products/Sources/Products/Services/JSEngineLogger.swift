@@ -26,6 +26,9 @@ extension JSEngineLogger: JSEngineScriptHandling {
               let level = dict["level"] as? String,
               let message = dict["message"] as? String else { return }
 
+        // Console output keeps its own level and carries no `[truapi.*]` tag, so none of it reaches
+        // Sentry. Only a testnet build keeps it, in the log file, and a release build drops it. A product
+        // reports to its own Sentry project.
         switch level {
         case "error":
             logger.error("JS: \(message)")
@@ -60,7 +63,7 @@ private extension JSEngineLogger {
             console.error = function() { send('error', arguments); origError.apply(console, arguments); };
 
             window.addEventListener('error', function(e) {
-                send('error', ['Uncaught error: ' + e.message + ' at ' + e.filename + ':' + e.lineno]);
+                send('error', ['Uncaught error: ' + e.message]);
             });
 
             window.addEventListener('unhandledrejection', function(e) {

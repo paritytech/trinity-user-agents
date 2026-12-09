@@ -15,7 +15,7 @@ use crate::{
 /// General-purpose TrUAPI methods for handshake, feature detection,
 /// navigation, and runtime information.
 #[wire_trait(id = 1)]
-#[crate::async_trait]
+#[async_trait::async_trait]
 pub trait System: Send + Sync {
 	/// Negotiate the wire codec version with the product.
 	///
@@ -70,6 +70,10 @@ pub trait System: Send + Sync {
 	/// (`mailto:`, `tel:`, `polkadot:`, `polkadotapp:`) consume no grant. The grant is
 	/// per host and shared with outbound data access to that host, so approving
 	/// one covers the other.
+	///
+	/// `polkadotapp://settings/notifications` opens the notification settings the
+	/// operating system keeps for the host application, with no prompt. A host
+	/// without such a page can answer `Ok` and open nothing.
 	///
 	/// ```ts
 	/// const result = await truapi.system.navigateTo({

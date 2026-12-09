@@ -1,6 +1,6 @@
 //! Retained allowance scopes and paired-session storage encoding.
 
-use crate::platform::{CoreStorage, CoreStorageKey, ProductId};
+use crate::platform::{CoreStorage, CoreStorageKey, ProductId, StackRun};
 use parity_scale_codec::{Decode, Encode};
 use truapi::latest::GenericError;
 
@@ -8,7 +8,7 @@ use super::{authority::AuthorityError, sso_remote::SsoSessionKey};
 use crate::host_logic::session::{SessionInfo, SsoSessionInfo};
 
 /// Chain resource an allowance key grants access to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Encode, Decode)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Encode, Decode)]
 pub enum AllowanceResource {
 	/// Bulletin-chain transaction storage.
 	Bulletin,
@@ -16,26 +16,51 @@ pub enum AllowanceResource {
 	StatementStore,
 }
 
+/// Canonical wallet and optional paired channel owning in-memory grants.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct GrantScope {
+	root_public_key: [u8; 32],
+	channel: Option<SsoSessionKey>,
+}
+
+impl GrantScope {
+	/// Use session identity directly, without interpreting an authority token.
+	pub fn from_session(session: &SessionInfo) -> Self {
+		Self {
+			root_public_key: session.public_key,
+			channel: session.sso.as_ref().map(SsoSessionKey::from_session),
+		}
+	}
+
+	/// Whether this owner remains selected by the canonical session.
+	pub fn matches(self, state: &crate::host_logic::session::SessionState) -> bool {
+		state
+			.current()
+			.as_ref()
+			.is_some_and(|session| Self::from_session(session) == self)
+	}
+}
+
 /// Memory-cache key: `(session, product_id, resource)`.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct AllowanceCacheKey {
-	session: SsoSessionKey,
+	session: GrantScope,
 	product_id: ProductId,
 	resource: AllowanceResource,
 }
 
 impl AllowanceCacheKey {
-	/// Cache key for the session's SSO pair; fails when the session has none.
-	pub fn new(
-		session: &SessionInfo,
-		product_id: &ProductId,
-		resource: AllowanceResource,
-	) -> Result<Self, AuthorityError> {
-		Ok(Self { session: sso_cache_key(session)?, product_id: product_id.clone(), resource })
+	/// Key for the wallet and authenticated channel that received this grant.
+	pub fn new(session: &SessionInfo, product_id: &ProductId, resource: AllowanceResource) -> Self {
+		Self {
+			session: GrantScope::from_session(session),
+			product_id: product_id.clone(),
+			resource,
+		}
 	}
 
-	/// Whether this key belongs to the given SSO session.
-	pub fn is_for_session(&self, session: SsoSessionKey) -> bool {
+	/// Whether this key belongs to `session`.
+	pub fn is_for_session(&self, session: GrantScope) -> bool {
 		self.session == session
 	}
 
@@ -45,7 +70,7 @@ impl AllowanceCacheKey {
 	}
 }
 
-#[derive(Clone, PartialEq, Eq, Encode, Decode)]
+#[derive(Clone, Encode, Decode)]
 struct StoredAllowanceEntry {
 	product_id: ProductId,
 	resource: AllowanceResource,
@@ -55,11 +80,12 @@ struct StoredAllowanceEntry {
 /// Read the persisted allowance key for `(product_id, resource)`, if any.
 pub async fn read_allowance_key(
 	storage: &(impl CoreStorage + ?Sized),
+	run: &StackRun,
 	session: &SessionInfo,
 	product_id: &ProductId,
 	resource: AllowanceResource,
 ) -> Result<Option<Vec<u8>>, AuthorityError> {
-	let entries = read_entries(storage, session).await?;
+	let entries = read_entries(storage, run, session).await?;
 	Ok(entries
 		.into_iter()
 		.find(|entry| &entry.product_id == product_id && entry.resource == resource)
@@ -67,15 +93,16 @@ pub async fn read_allowance_key(
 }
 
 /// Persist an allowance key, replacing any prior key for the same
-/// `(product_id, resource)`.
+/// `(product_id, resource)`. Keys another run stored are replaced.
 pub async fn write_allowance_key(
 	storage: &(impl CoreStorage + ?Sized),
+	run: &StackRun,
 	session: &SessionInfo,
 	product_id: &ProductId,
 	resource: AllowanceResource,
 	slot_account_key: Vec<u8>,
 ) -> Result<(), AuthorityError> {
-	let mut entries = read_entries(storage, session).await?;
+	let mut entries = read_entries(storage, run, session).await?;
 	entries.retain(|entry| !(&entry.product_id == product_id && entry.resource == resource));
 	entries.push(StoredAllowanceEntry {
 		product_id: product_id.clone(),
@@ -83,7 +110,7 @@ pub async fn write_allowance_key(
 		slot_account_key,
 	});
 	storage
-		.write_core_storage(storage_key(session)?, encode_entries(entries))
+		.write_core_storage(storage_key(session)?, encode_entries(run, entries))
 		.await
 		.map_err(storage_error)
 }
@@ -92,26 +119,33 @@ pub async fn write_allowance_key(
 /// not an error.
 pub async fn remove_allowance_key(
 	storage: &(impl CoreStorage + ?Sized),
+	run: &StackRun,
 	session: &SessionInfo,
 	product_id: &ProductId,
 	resource: AllowanceResource,
 ) -> Result<(), AuthorityError> {
-	let mut entries = read_entries(storage, session).await?;
+	let mut entries = read_entries(storage, run, session).await?;
 	let before = entries.len();
 	entries.retain(|entry| !(&entry.product_id == product_id && entry.resource == resource));
 	if entries.len() == before {
 		return Ok(());
 	}
 	storage
-		.write_core_storage(storage_key(session)?, encode_entries(entries))
+		.write_core_storage(storage_key(session)?, encode_entries(run, entries))
 		.await
 		.map_err(storage_error)
 }
 
 /// Remove every persisted allowance key for `product_id` in the active SSO
 /// session while preserving entries owned by other products.
+///
+/// Keys stored in another run, or without a run, are cleared whole rather
+/// than sorted by product: the product's key must not come back when the
+/// stack returns to that run, and this run would replace them on its next
+/// write anyway.
 pub async fn clear_product_allowance_keys(
 	storage: &(impl CoreStorage + ?Sized),
+	run: &StackRun,
 	session: &SessionInfo,
 	product_id: &ProductId,
 ) -> Result<(), AuthorityError> {
@@ -119,11 +153,9 @@ pub async fn clear_product_allowance_keys(
 	let Some(blob) = storage.read_core_storage(key.clone()).await.map_err(storage_error)? else {
 		return Ok(());
 	};
-	let mut entries = match decode_entries(&blob) {
-		Ok(entries) => entries,
-		Err(_) => {
-			return storage.clear_core_storage(key).await.map_err(storage_error);
-		},
+	let Some(mut entries) = run.read_stamped(&blob).and_then(|value| decode_entries(value).ok())
+	else {
+		return storage.clear_core_storage(key).await.map_err(storage_error);
 	};
 	let before = entries.len();
 	entries.retain(|entry| &entry.product_id != product_id);
@@ -134,7 +166,7 @@ pub async fn clear_product_allowance_keys(
 		storage.clear_core_storage(key).await.map_err(storage_error)
 	} else {
 		storage
-			.write_core_storage(key, encode_entries(entries))
+			.write_core_storage(key, encode_entries(run, entries))
 			.await
 			.map_err(storage_error)
 	}
@@ -148,20 +180,24 @@ pub async fn clear_session_allowance_keys(
 	storage.clear_core_storage(storage_key(session)?).await.map_err(storage_error)
 }
 
+/// The keys stored for `session` in `run`. Keys stored in another run read as
+/// none, also when the chain a key's slot is on did not restart, so the
+/// product's allowance is asked for again.
 async fn read_entries(
 	storage: &(impl CoreStorage + ?Sized),
+	run: &StackRun,
 	session: &SessionInfo,
 ) -> Result<Vec<StoredAllowanceEntry>, AuthorityError> {
-	let Some(blob) =
-		storage.read_core_storage(storage_key(session)?).await.map_err(storage_error)?
-	else {
-		return Ok(Vec::new());
-	};
-	decode_entries(&blob)
+	let stored = storage.read_core_storage(storage_key(session)?).await.map_err(storage_error)?;
+	match stored.as_deref().and_then(|blob| run.read_stamped(blob)) {
+		Some(blob) => decode_entries(blob),
+		None => Ok(Vec::new()),
+	}
 }
 
-fn encode_entries(entries: Vec<StoredAllowanceEntry>) -> Vec<u8> {
-	entries.encode()
+/// `entries` as stored in `run`, which [`read_entries`] reads back in it.
+fn encode_entries(run: &StackRun, entries: Vec<StoredAllowanceEntry>) -> Vec<u8> {
+	run.stamp(&entries.encode())
 }
 
 fn decode_entries(blob: &[u8]) -> Result<Vec<StoredAllowanceEntry>, AuthorityError> {
@@ -183,11 +219,6 @@ fn storage_key(session: &SessionInfo) -> Result<CoreStorageKey, AuthorityError> 
 	})
 }
 
-fn sso_cache_key(session: &SessionInfo) -> Result<SsoSessionKey, AuthorityError> {
-	let sso = session.sso.as_ref().ok_or(AuthorityError::Disconnected)?;
-	Ok(SsoSessionKey::from_session(sso))
-}
-
 pub fn session_storage_id(session: &SsoSessionInfo) -> String {
 	let mut bytes = Vec::with_capacity(64);
 	bytes.extend_from_slice(&session.session_id_own);
@@ -199,141 +230,20 @@ fn storage_error(err: GenericError) -> AuthorityError {
 	AuthorityError::Unknown { reason: format!("allowance storage failed: {}", err.reason) }
 }
 
-#[cfg(test)]
-mod tests {
-	use super::*;
-	use std::{collections::HashMap, sync::Mutex};
+/// Allowance period clock, using web-time on browsers to avoid SystemTime panics.
+pub fn current_unix_secs() -> Result<u64, AuthorityError> {
+	#[cfg(not(target_arch = "wasm32"))]
+	use std::time::{SystemTime, UNIX_EPOCH};
+	#[cfg(target_arch = "wasm32")]
+	use web_time::{SystemTime, UNIX_EPOCH};
 
-	use crate::test_support::sso_session_info;
-
-	#[derive(Default)]
-	struct MemStorage {
-		inner: Mutex<HashMap<Vec<u8>, Vec<u8>>>,
-	}
-
-	#[crate::platform::async_trait]
-	impl CoreStorage for MemStorage {
-		async fn read_core_storage(
-			&self,
-			key: CoreStorageKey,
-		) -> Result<Option<Vec<u8>>, GenericError> {
-			Ok(self.inner.lock().expect("storage mutex poisoned").get(&key.encode()).cloned())
-		}
-
-		async fn write_core_storage(
-			&self,
-			key: CoreStorageKey,
-			value: Vec<u8>,
-		) -> Result<(), GenericError> {
-			self.inner.lock().expect("storage mutex poisoned").insert(key.encode(), value);
-			Ok(())
-		}
-
-		async fn clear_core_storage(&self, key: CoreStorageKey) -> Result<(), GenericError> {
-			self.inner.lock().expect("storage mutex poisoned").remove(&key.encode());
-			Ok(())
-		}
-	}
-
-	#[test]
-	fn entries_stored_with_string_ids_read_and_write_unchanged() {
-		// Installs already hold entries keyed by the id string, so the stored
-		// format must stay that string.
-		let stored =
-			vec![("dotli.dot".to_string(), AllowanceResource::StatementStore, vec![2u8; 64])]
-				.encode();
-		let entries = decode_entries(&stored).expect("string-keyed entries decode");
-		assert_eq!(encode_entries(entries), stored);
-	}
-
-	#[test]
-	fn stores_allowance_keys_by_product_and_resource() {
-		let storage = MemStorage::default();
-		let session = sso_session_info();
-
-		futures::executor::block_on(async {
-			write_allowance_key(
-				&storage,
-				&session,
-				&ProductId::for_test("dotli.dot"),
-				AllowanceResource::Bulletin,
-				vec![1; 64],
-			)
-			.await
-			.unwrap();
-			write_allowance_key(
-				&storage,
-				&session,
-				&ProductId::for_test("dotli.dot"),
-				AllowanceResource::StatementStore,
-				vec![2; 64],
-			)
-			.await
-			.unwrap();
-
-			assert_eq!(
-				read_allowance_key(
-					&storage,
-					&session,
-					&ProductId::for_test("dotli.dot"),
-					AllowanceResource::Bulletin
-				)
-				.await
-				.unwrap(),
-				Some(vec![1; 64])
-			);
-			assert_eq!(
-				read_allowance_key(
-					&storage,
-					&session,
-					&ProductId::for_test("dotli.dot"),
-					AllowanceResource::StatementStore
-				)
-				.await
-				.unwrap(),
-				Some(vec![2; 64])
-			);
-			assert_eq!(
-				read_allowance_key(
-					&storage,
-					&session,
-					&ProductId::for_test("other.dot"),
-					AllowanceResource::Bulletin
-				)
-				.await
-				.unwrap(),
-				None
-			);
-		});
-	}
-
-	#[test]
-	fn clears_session_allowance_keys() {
-		let storage = MemStorage::default();
-		let session = sso_session_info();
-
-		futures::executor::block_on(async {
-			write_allowance_key(
-				&storage,
-				&session,
-				&ProductId::for_test("dotli.dot"),
-				AllowanceResource::Bulletin,
-				vec![1; 64],
-			)
-			.await
-			.unwrap();
-			clear_session_allowance_keys(&storage, &session).await.unwrap();
-			assert_eq!(
-				read_allowance_key(
-					&storage,
-					&session,
-					&ProductId::for_test("dotli.dot"),
-					AllowanceResource::Bulletin
-				)
-				.await
-				.unwrap(),
-				None
-			);
-		});
-	}
+	SystemTime::now()
+		.duration_since(UNIX_EPOCH)
+		.map(|duration| duration.as_secs())
+		.map_err(|_| AuthorityError::Unavailable {
+			reason: "system clock before UNIX epoch".to_string(),
+		})
 }
+
+#[cfg(test)]
+mod tests;

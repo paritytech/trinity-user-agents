@@ -13,6 +13,7 @@ let package = Package(
         )
     ],
     dependencies: [
+        .package(name: "trinity-user-agents", path: "../../../.."),
         .package(
             url: "https://github.com/novasamatech/substrate-sdk-ios",
             from: "5.7.0"
@@ -20,10 +21,6 @@ let package = Package(
         .package(
             url: "https://github.com/novasamatech/Crypto-iOS",
             from: "0.3.0"
-        ),
-        .package(
-            url: "https://github.com/attaswift/BigInt",
-            from: "5.5.1"
         ),
         .package(
             url: "https://github.com/novasamatech/logger-ios",
@@ -53,15 +50,16 @@ let package = Package(
         .package(path: "../SubstrateOperation"),
         .package(path: "../SubstrateSdkExt"),
         .package(path: "../Revive"),
-        .package(path: "../BackgroundExecution")
+        .package(path: "../BackgroundExecution"),
+        .package(path: "../IssueMonitoring")
     ],
     targets: [
         .target(
             name: "Products",
             dependencies: [
+                .product(name: "TrUAPIHost", package: "trinity-user-agents"),
                 .product(name: "SubstrateSdk", package: "substrate-sdk-ios"),
                 .product(name: "NovaCrypto", package: "crypto-ios"),
-                .product(name: "BigInt", package: "BigInt"),
                 .product(name: "SDKLogger", package: "logger-ios"),
                 "CarParser",
                 "FoundationExt",
@@ -78,9 +76,9 @@ let package = Package(
                 "SubstrateOperation",
                 "SubstrateSdkExt",
                 "Revive",
-                "BackgroundExecution"
-            ],
-            resources: [.process("Resources")]
+                "BackgroundExecution",
+                "IssueMonitoring"
+            ]
         ),
         .testTarget(
             name: "ProductsTests",
@@ -88,6 +86,7 @@ let package = Package(
                 "Products",
                 "FoundationExt",
                 "BackgroundExecution",
+                "IssueMonitoring",
                 .product(name: "StructuredConcurrency", package: "StructuredConcurrency"),
                 .product(name: "StructuredConcurrencyTestSupport", package: "StructuredConcurrency"),
                 .product(name: "SubstrateSdk", package: "substrate-sdk-ios"),

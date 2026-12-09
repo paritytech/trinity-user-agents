@@ -2,7 +2,7 @@ use parity_scale_codec::{Decode, Encode};
 
 /// Code formats the host scanner reads: the set both platform decoders share.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Enum))]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 pub enum CodeFormat {
 	/// QR code.
 	Qr,
@@ -36,7 +36,7 @@ pub enum CodeFormat {
 /// The host draws the viewfinder and writes its title, naming the product.
 /// Only `hint` is product text, shown as one plain line under the title.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Record))]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct HostScannerScanRequest {
 	/// Formats the product accepts. At least one, each named once.
 	pub formats: Vec<CodeFormat>,
@@ -86,7 +86,8 @@ pub enum HostScannerScanError {
 	/// Another scan is open.
 	Busy,
 	/// The calling execution is not on screen, and is not a Worker handling a
-	/// tap from the user, so no viewfinder was opened.
+	/// tap from the user, or the user has left the host application, so no
+	/// viewfinder was opened.
 	NotVisible,
 	/// The request breaks a limit, so no viewfinder was shown.
 	InvalidRequest {

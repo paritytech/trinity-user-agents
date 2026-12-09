@@ -21,7 +21,15 @@ on:
     # Every day. A night with nothing new since the last successful build is
     # skipped by the first job rather than by the calendar.
     - cron: "0 22 * * *"
+  # A dispatch with deliver off only builds and checks the signatures, which is
+  # how a branch exercises this build: the identity is bound to main, and a
+  # branch run would otherwise cut a real prerelease.
   workflow_dispatch:
+    inputs:
+      deliver:
+        description: "Distribute, publish and announce the build"
+        type: boolean
+        default: true
 
 concurrency:
   group: ${{ github.workflow }}
@@ -66,6 +74,7 @@ jobs:
     if: >-
       !cancelled()
       && (github.event_name != 'schedule' || needs.changed.outputs.changed != 'false')
+      && (github.event_name != 'workflow_dispatch' || inputs.deliver)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -88,10 +97,15 @@ jobs:
   nightly:
     name: Build and publish
     needs: preflight
+    # Preflight is skipped only by a night with nothing new, which skips this
+    # too, or by a dispatch with deliver off, which builds without it.
+    if: ${{ !cancelled() && (needs.preflight.result == 'success' || (github.event_name == 'workflow_dispatch' && !inputs.deliver)) }}
     runs-on: ubuntu-latest
     # Two flavours of the same build, the second reusing most of what the first
     # compiled.
     timeout-minutes: 75
+    env:
+      DELIVER: ${{ github.event_name != 'workflow_dispatch' || inputs.deliver }}
     outputs:
       build_id: ${{ steps.setup.outputs.build_id }}
       version_name: ${{ steps.version.outputs.name }}
@@ -168,10 +182,25 @@ jobs:
         # the flavour without Google Play services, can never hold it back.
         # Vanilla reuses most of what gp compiled; when it fails the night
         # ships gp alone and the announcement says so.
+        #
+        # gradle.properties gives Gradle and the Kotlin daemon 8 GB each, which
+        # would fill this runner's 16 GB before Cargo and KSP. Capped here so
+        # local builds keep their settings. Memory is printed every 30 seconds
+        # so a runner that still dies leaves its last reading in this log.
         run: |
           set -euo pipefail
-          ./gradlew assembleGpNightly --no-daemon
-          if ./gradlew assembleVanillaNightly --no-daemon; then
+          free -m
+          while sleep 30; do
+            free -m | awk '/^Mem:/ { m = "used=" $3 "M available=" $7 "M" }
+              /^Swap:/ { print "memory: " m " swap=" $3 "M" }'
+          done &
+          sampler=$!
+          trap 'kill "${sampler}" 2>/dev/null || true' EXIT
+          caps=(--no-daemon
+            "-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g"
+            "-Pkotlin.daemon.jvmargs=-Xmx4g")
+          ./gradlew assembleGpNightly "${caps[@]}"
+          if ./gradlew assembleVanillaNightly "${caps[@]}"; then
             echo "vanilla=built" >> "$GITHUB_OUTPUT"
           else
             echo "::warning::The vanilla APK did not build, so tonight ships gp alone"
@@ -232,7 +261,8 @@ jobs:
       # writes it where Application Default Credentials will find it. Neither
       # input is sensitive; they are secrets because the project layout is not
       # something a public repository should advertise.
-      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+      - if: env.DELIVER == 'true'
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
         with:
           workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
@@ -242,6 +272,7 @@ jobs:
       # CLI resolves it through the standard credential chain instead of
       # parsing the file itself.
       - name: Distribute to testers
+        if: env.DELIVER == 'true'
         working-directory: hosts/android
         env:
           APP_ID: ${{ secrets.ANDROID_FIREBASE_NIGHTLY_APP_ID }}
@@ -344,8 +375,9 @@ jobs:
       # about, so the notes list everything since that announcement, including
       # what a dispatched build in between already carried.
       - name: Find the last announced Android nightly
+        if: env.DELIVER == 'true'
         id: previous
-        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           PREFIX: android-
           TAG: ${{ steps.release-tag.outputs.tag }}
@@ -363,6 +395,7 @@ jobs:
             core.setOutput('tag', previous ? previous.tag_name : '');
 
       - name: Publish GitHub Release
+        if: env.DELIVER == 'true'
         uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
         with:
           tag_name: ${{ steps.release-tag.outputs.tag }}
@@ -380,6 +413,7 @@ jobs:
       # leaving a tag that looks published and a consumer that gets a 404.
       # Read the asset back rather than trusting that it uploaded.
       - name: Confirm the published assets are present and not empty
+        if: env.DELIVER == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.release-tag.outputs.tag }}
@@ -417,7 +451,7 @@ jobs:
       # `android-*` prerelease never see it. Only main updates it, so a build
       # dispatched from another branch cannot replace what testers download.
       - name: Refresh the fixed nightly-android release
-        if: github.ref == 'refs/heads/main'
+        if: env.DELIVER == 'true' && github.ref == 'refs/heads/main'
         working-directory: hosts/android
         env:
           GH_TOKEN: ${{ github.token }}
@@ -454,7 +488,7 @@ jobs:
       # Downloading through the fixed URLs is the only proof they serve
       # tonight's files rather than a stale or half-replaced asset.
       - name: Confirm the fixed links serve tonight's APKs
-        if: github.ref == 'refs/heads/main'
+        if: env.DELIVER == 'true' && github.ref == 'refs/heads/main'
         working-directory: hosts/android
         env:
           ASSETS: ${{ steps.release-asset.outputs.assets }}
@@ -480,6 +514,8 @@ jobs:
   e2e:
     name: host-playground e2e
     needs: nightly
+    # It reads the APKs from the prerelease, which a build-only run never cuts.
+    if: github.event_name != 'workflow_dispatch' || inputs.deliver
     uses: ./.github/workflows/host-playground-e2e.yml
     with:
       platform: android
@@ -504,11 +540,14 @@ jobs:
     name: Send Release Notification
     runs-on: ubuntu-latest
     needs: nightly
-    # Scheduled runs only. A dispatch builds whatever branch it was started
-    # from, which is not what the room is told a nightly is. Re-running a
-    # scheduled run keeps its original event, so a re-run after a failed night
-    # still announces.
-    if: github.event_name == 'schedule'
+    # Scheduled runs and dispatches on main. A dispatch from another branch
+    # builds something other than what the room is told a nightly is, while
+    # one on main builds exactly what a scheduled night would. Re-running a
+    # run keeps its original event, so a re-run after a failed night still
+    # announces.
+    if: >-
+      (github.event_name == 'schedule' || github.ref == 'refs/heads/main')
+      && (github.event_name != 'workflow_dispatch' || inputs.deliver)
     # The build shipped to App Distribution and the prerelease is live before
     # this runs. A relay that is briefly unreachable should not turn that into
     # a failed night.
@@ -522,9 +561,66 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: .github/actions/announce-nightly
+          sparse-checkout: |
+            .github/actions/announce-nightly
+            .github/actions/mark-nightly-announced
+            .github/actions/publish-to-mission-control
+
+      # The download page people open, beside the GitHub asset. It points at
+      # the asset rather than uploading the APK again. A failure costs the
+      # announcement its link, never the night.
+      - name: Publish to mission-control
+        id: mission-control
+        continue-on-error: true
+        uses: ./.github/actions/publish-to-mission-control
+        with:
+          platform: android
+          version: ${{ needs.nightly.outputs.version_name }}
+          build: ${{ needs.nightly.outputs.build_id }}
+          notes: "Android nightly from ${{ github.sha }}."
+          file_url: ${{ github.server_url }}/${{ github.repository }}/releases/download/${{ needs.nightly.outputs.tag }}/app-gp-nightly.apk
+          url: ${{ secrets.MISSION_CONTROL_URL }}
+          token: ${{ secrets.MISSION_CONTROL_TOKEN }}
+
+      # The page's host is internal, so it comes from a secret. A trailing
+      # slash is dropped, and an unset secret posts a sentence, not a broken link.
+      - name: Link the download page
+        id: page
+        env:
+          PAGES_URL: ${{ secrets.MISSION_CONTROL_PAGES_URL }}
+          PUBLISHED: ${{ steps.mission-control.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          base="${PAGES_URL%/}"
+          if [ "${PUBLISHED}" != "true" ]; then
+            line="No download page tonight: publishing to mission-control failed."
+          elif [ -z "${base}" ]; then
+            line="The build is on the download page, whose address is not configured here."
+          else
+            line="[Download page](${base}/android/nightly)"
+          fi
+          echo "line=${line}" >> "$GITHUB_OUTPUT"
+
+      # The release carries the announced marker once the room has been told,
+      # so a re-run of this job publishes again but never posts twice.
+      - name: Check whether this night was announced
+        id: announced
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.nightly.outputs.tag }}
+        run: |
+          set -euo pipefail
+          notes="$(gh release view "$TAG" --json body --jq .body)"
+          if grep -qF '<!-- nightly-announced -->' <<<"$notes"; then
+            echo "An earlier attempt announced this night; nothing to send."
+            echo "done=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "done=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Send nightly release notification
+        if: steps.announced.outputs.done != 'true'
         uses: ./.github/actions/announce-nightly
         with:
           platform: Android
@@ -543,9 +639,14 @@ jobs:
             ${{ needs.nightly.outputs.vanilla == 'built'
               && format('[Vanilla APK, without Google Play services]({0}/{1}/releases/download/{2}/app-vanilla-nightly.apk)', github.server_url, github.repository, needs.nightly.outputs.tag)
               || 'No vanilla APK tonight: its build failed.' }}
+            ${{ steps.page.outputs.line }}
             Also distributed to Firebase App Distribution (${{ vars.ANDROID_FIREBASE_GROUP }}).
           relay_url: ${{ secrets.NOTIFICATION_BOT_URL }}
           relay_token: ${{ secrets.NOTIFICATION_BOT_TOKEN }}
           room_ids: ${{ secrets.CI_MATRIX_ROOM_IDS }}
+
+      - name: Mark the release as announced
+        uses: ./.github/actions/mark-nightly-announced
+        with:
           release_tag: ${{ needs.nightly.outputs.tag }}
           github_token: ${{ github.token }}

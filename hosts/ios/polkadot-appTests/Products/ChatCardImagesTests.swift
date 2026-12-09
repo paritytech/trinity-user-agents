@@ -42,12 +42,10 @@ struct ChatCardImagesTests {
         dotNsResolver: any DotNsResolverProtocol,
         gateway: URL
     ) throws -> WidgetImageResolver {
-        let factory = ProductBotFactory(
-            productFileProvider: NoScripts(),
-            runtimeProvider: NoRuntime(),
-            workers: { nil },
-            workerManager: NoWorkers(),
-            productImages: ProductImageSources(dotNsResolver: dotNsResolver, ipfsGatewayBaseUrl: gateway)
+        let workers = StubWorkerManager()
+        let factory = makeFactory(
+            workers: { workers },
+            images: ProductImageSources(dotNsResolver: dotNsResolver, ipfsGatewayBaseUrl: gateway)
         )
         let bot = try #require(factory.create(resolved: gameProduct()))
         let decoder = try #require(bot.customDecoders.first as? ProductMessageDecoder)
@@ -56,28 +54,49 @@ struct ChatCardImagesTests {
     }
 }
 
-private struct Unavailable: Error {}
+/// A bot only exists as a seam onto a running worker. Before the session has
+/// started its workers, or once it has stopped them, the factory builds none,
+/// so the product's chat stays without a bot until the next product list.
+struct ProductBotFactoryTests {
+    @Test
+    func buildsNoBotWithoutRunningWorkers() {
+        let factory = makeFactory(workers: { nil }, images: noImages())
 
-private struct NoScripts: ChatProductFileProviding {
-    func load(for _: ProductId, relativePath _: String) -> Data? { nil }
-    func manualScriptEntryPath(productId _: ProductId) -> String? { nil }
+        #expect(factory.create(resolved: gameProduct()) == nil)
+    }
 }
+
+private func makeFactory(
+    workers: @Sendable @escaping () -> (any TrUAPIWorkerManaging)?,
+    images: ProductImageSources
+) -> ProductBotFactory {
+    ProductBotFactory(
+        productFileProvider: NoChatProductFiles(),
+        runtimeProvider: NoRuntime(),
+        workers: workers,
+        productImages: images
+    )
+}
+
+private func noImages() -> ProductImageSources {
+    ProductImageSources(
+        dotNsResolver: RecordingResolver(root: URL(fileURLWithPath: "/tmp/none")),
+        ipfsGatewayBaseUrl: URL(fileURLWithPath: "/tmp/none")
+    )
+}
+
+private struct Unavailable: Error {}
 
 private final class NoRuntime: TrUAPIHostRuntimeProviding {
     func sharedRuntime() throws -> TrUAPIHostRuntime { throw Unavailable() }
     @MainActor func setPresentationView(_: ControllerBackedProtocol) {}
+    @MainActor var presentationView: ControllerBackedProtocol? { nil }
     func attach(workerManager _: any TrUAPIWorkerManaging) {}
-}
-
-private struct NoWorkers: ProductWorkerManaging {
-    func acquire(productId _: ProductId) async -> ProductWorkerLease {
-        ProductWorkerLease(token: ProductWorkerToken {}, result: .failure(Unavailable()))
-    }
 }
 
 private func gameProduct() -> ResolvedProduct {
     ResolvedProduct(
-        id: "game.paseo",
+        id: try! ProductId("game.paseo"),
         displayName: "Game",
         description: nil,
         icon: nil,
@@ -85,7 +104,7 @@ private func gameProduct() -> ResolvedProduct {
             app: nil,
             widget: nil,
             worker: ProductExecutable.Worker(
-                identifier: "worker.game.paseo",
+                identifier: try! ProductId("worker.game.paseo"),
                 appVersion: .zero,
                 entrypoint: "index.js",
                 modalities: [.chat]

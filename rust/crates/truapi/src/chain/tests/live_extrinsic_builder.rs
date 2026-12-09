@@ -14,6 +14,7 @@ use subxt::{tx::ValidationResult, utils::H256};
 use truapi_provider::{ChainSource, EmbeddedChainProvider};
 
 use crate::{
+	Spawner,
 	chain::{EncodedExtrinsic, ExtrinsicService, FixedExtensionVersions, TxValidator},
 	chain_runtime::{ChainRuntime, HostChainProvider},
 	host_internal::{bulletin::build_signed_store_transaction, extrinsic::Sr25519Signer},
@@ -26,7 +27,6 @@ use crate::{
 		extrinsic::{ClaimPgasCallArgs, SetStatementStoreAccountCallArgs},
 		ring::RingParams,
 	},
-	subscription::Spawner,
 };
 
 /// A paseo-next-v2 chain: its node and the genesis the host configures.
@@ -60,10 +60,7 @@ impl LiveChain {
 	fn chain_runtime(&self) -> ChainRuntime {
 		let source = ChainSource::rpc_node(self.ws.parse().expect("a WebSocket URL"));
 		let provider = EmbeddedChainProvider::builder().chain(self.genesis().0, source).build();
-		let handle = tokio::runtime::Handle::current();
-		let spawner: Spawner = Arc::new(move |task| {
-			handle.spawn(task);
-		});
+		let spawner = Spawner::new(tokio::runtime::Handle::current());
 		ChainRuntime::new(Arc::new(HostChainProvider::new(Arc::new(provider))), spawner)
 	}
 }
@@ -143,10 +140,11 @@ async fn a_statement_store_registration_is_judged_by_people() {
 		RingProof { signer: &UnverifiableProofs, ring: &ring, context: [0; 32], revision: 0 };
 	let call = SetStatementStoreAccountCallArgs { period: 1, seq: 0, target_account: [0x22; 32] };
 
+	let authorizer = AsResourcesExtension::statement_store_allowance(proof);
 	let built = extrinsics
 		.build_mortal_extrinsic(PEOPLE.genesis())
 		.with_call_args("Resources", "set_statement_store_account", call)
-		.with_extension(AsResourcesExtension::statement_store_allowance(proof))
+		.with_origin(&authorizer)
 		.build()
 		.await
 		.expect("build");
@@ -164,10 +162,11 @@ async fn a_pgas_claim_is_judged_by_asset_hub() {
 		RingProof { signer: &UnverifiableProofs, ring: &ring, context: [0; 32], revision: 0 };
 	let call = ClaimPgasCallArgs { slot_index: 0, target: [0x22; 32] };
 
+	let authorizer = AsPgasExtension::new(proof, 1);
 	let built = extrinsics
 		.build_mortal_extrinsic(ASSET_HUB.genesis())
 		.with_call_args("Pgas", "claim_pgas", call)
-		.with_extension(AsPgasExtension::new(proof, 1))
+		.with_origin(&authorizer)
 		.build()
 		.await
 		.expect("build");
@@ -199,8 +198,7 @@ async fn a_dotns_registration_is_judged_by_asset_hub() {
 	let built = extrinsics
 		.build_mortal_extrinsic(ASSET_HUB.genesis())
 		.with_call_args("DotnsGateway", "register_name", call)
-		.with_extension(authorizer)
-		.with_restrict_origins(true)
+		.with_origin(&authorizer)
 		.build()
 		.await
 		.expect("build");

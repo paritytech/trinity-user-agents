@@ -5,19 +5,19 @@ use std::{
 	sync::{Arc, Mutex},
 };
 
-use crate::platform::{CoreStorageKey, Platform, ProductId};
+use crate::platform::{CoreStorageKey, Platform, ProductId, Stack, StackRun};
 use parity_scale_codec::{Decode, Encode};
 use truapi::latest::{ProductAccountId, RegisteredRingVrfKey, RingLocation, RingVrfKeyDisclosure};
 
 use crate::host_internal::sso_messages::RingVrfError;
 
-#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+#[derive(Clone, PartialEq, Eq, Encode, Decode)]
 struct SelectedProvider {
 	ring: RingLocation,
 	handle: ProductAccountId,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode)]
+#[derive(Clone, Default, PartialEq, Eq, Encode, Decode)]
 struct RegistrySnapshot {
 	entries: Vec<RegisteredRingVrfKey>,
 	/// Owners for which `entries` is a complete Account Holder snapshot.
@@ -26,9 +26,34 @@ struct RegistrySnapshot {
 	selected_providers: Vec<SelectedProvider>,
 }
 
+impl RegistrySnapshot {
+	/// The snapshot stored in the run `stored_in`, without the rings on the
+	/// chains that are lost in `run`, as [`StackRun::lost_since`] tells.
+	///
+	/// An entry left with no ring is dropped, and an owner that lost a ring is
+	/// no longer listed completely, so its listing is read again.
+	fn without_rings_lost(mut self, stored_in: &StackRun, run: &StackRun) -> Self {
+		let gone = |ring: &RingLocation| run.lost_since(stored_in, ring.chain_id);
+		let incomplete: Vec<_> = self
+			.entries
+			.iter()
+			.filter(|entry| entry.rings.iter().any(&gone))
+			.map(|entry| entry.handle.dot_ns_identifier.clone())
+			.collect();
+		for entry in &mut self.entries {
+			entry.rings.retain(|ring| !gone(ring));
+		}
+		self.entries.retain(|entry| !entry.rings.is_empty());
+		self.complete_owners.retain(|owner| !incomplete.contains(owner));
+		self.selected_providers.retain(|provider| !gone(&provider.ring));
+		self
+	}
+}
+
 /// Shared durable repository used by both account-authority roles.
 pub struct RingVrfRegistryStore {
 	platform: Arc<dyn Platform>,
+	run: StackRun,
 	cache: Mutex<HashMap<[u8; 32], RegistrySnapshot>>,
 	storage_guard: futures::lock::Mutex<()>,
 }
@@ -150,9 +175,13 @@ impl RegistryUpdate<'_> {
 }
 
 impl RingVrfRegistryStore {
-	pub fn new(platform: Arc<dyn Platform>) -> Arc<Self> {
+	/// A registry kept in `platform`'s storage for the host that runs `stack`,
+	/// stored with `stack`'s run. See [`StackRun::lost_since`] for what a wipe
+	/// removes from it.
+	pub fn new(platform: Arc<dyn Platform>, stack: &Stack) -> Arc<Self> {
 		Arc::new(Self {
 			platform,
+			run: stack.run(),
 			cache: Mutex::new(HashMap::new()),
 			storage_guard: futures::lock::Mutex::new(()),
 		})
@@ -313,17 +342,17 @@ impl RingVrfRegistryStore {
 			return Ok(snapshot);
 		}
 		let key = CoreStorageKey::RingVrfRegistry { root_public_key };
-		let snapshot =
-			match self.platform.read_core_storage(key.clone()).await.map_err(storage_error)? {
-				Some(blob) => match decode_snapshot(&blob) {
-					Ok(snapshot) => snapshot,
-					Err(error) => {
-						let _ = self.platform.clear_core_storage(key).await;
-						return Err(error);
-					},
+		let stored = self.platform.read_core_storage(key.clone()).await.map_err(storage_error)?;
+		let snapshot = match stored.as_deref().and_then(StackRun::split_stamped) {
+			Some((stored_in, value)) => match decode_snapshot(value) {
+				Ok(snapshot) => snapshot.without_rings_lost(&stored_in, &self.run),
+				Err(error) => {
+					let _ = self.platform.clear_core_storage(key).await;
+					return Err(error);
 				},
-				None => RegistrySnapshot::default(),
-			};
+			},
+			None => RegistrySnapshot::default(),
+		};
 		self.cache
 			.lock()
 			.expect("ring-VRF registry cache mutex poisoned")
@@ -349,7 +378,7 @@ impl RingVrfRegistryStore {
 		self.platform
 			.write_core_storage(
 				CoreStorageKey::RingVrfRegistry { root_public_key },
-				snapshot.encode(),
+				self.run.stamp(&snapshot.encode()),
 			)
 			.await
 			.map_err(storage_error)?;
@@ -481,209 +510,4 @@ fn invalid_registry_listing(reason: impl Into<String>) -> RingVrfError {
 }
 
 #[cfg(test)]
-mod tests {
-	use super::*;
-	use crate::test_support::StubPlatform;
-
-	fn handle(owner: &str, index: u32) -> ProductAccountId {
-		ProductAccountId {
-			dot_ns_identifier: ProductId::for_test(owner),
-			derivation_index: truapi::v01::DerivationIndex::Index(index),
-		}
-	}
-
-	fn ring(byte: u8) -> RingLocation {
-		RingLocation {
-			chain_id: [byte; 32],
-			junctions: vec![truapi::v01::RingLocationJunction::PalletInstance(byte)],
-		}
-	}
-
-	#[test]
-	fn registry_is_wallet_scoped_durable_and_registration_is_idempotent() {
-		let platform = Arc::new(StubPlatform::default());
-		let store = RingVrfRegistryStore::new(platform.clone());
-		let first_root = [1; 32];
-		let second_root = [2; 32];
-		let key = handle("owner.dot", 7);
-		futures::executor::block_on(store.register(first_root, key.clone(), ring(1), [9; 32]))
-			.unwrap();
-		futures::executor::block_on(store.register(first_root, key.clone(), ring(1), [9; 32]))
-			.unwrap();
-		futures::executor::block_on(store.register(first_root, key.clone(), ring(2), [9; 32]))
-			.unwrap();
-
-		let entry = futures::executor::block_on(store.entry(first_root, &key)).unwrap().unwrap();
-		assert_eq!(entry.rings, vec![ring(1), ring(2)]);
-		assert!(futures::executor::block_on(store.entry(second_root, &key)).unwrap().is_none());
-
-		let reloaded = RingVrfRegistryStore::new(platform);
-		assert_eq!(
-			futures::executor::block_on(reloaded.entry(first_root, &key)).unwrap(),
-			Some(entry)
-		);
-	}
-
-	#[test]
-	fn first_registrar_remains_selected_until_explicitly_changed() {
-		let store = RingVrfRegistryStore::new(Arc::new(StubPlatform::default()));
-		let root = [1; 32];
-		let location = ring(1);
-		let first = handle("first.dot", 0);
-		let second = handle("second.dot", 0);
-		futures::executor::block_on(store.register(root, first.clone(), location.clone(), [1; 32]))
-			.unwrap();
-		futures::executor::block_on(store.register(
-			root,
-			second.clone(),
-			location.clone(),
-			[2; 32],
-		))
-		.unwrap();
-		assert_eq!(
-			futures::executor::block_on(store.selected_provider(root, &location)).unwrap(),
-			Some(first.clone())
-		);
-		assert_eq!(
-			futures::executor::block_on(store.providers(root, &location)).unwrap(),
-			vec![first.clone(), second.clone()]
-		);
-		futures::executor::block_on(store.select_provider(root, location.clone(), second.clone()))
-			.unwrap();
-		assert_eq!(
-			futures::executor::block_on(store.selected_provider(root, &location)).unwrap(),
-			Some(second)
-		);
-	}
-
-	#[test]
-	fn registration_rejects_a_conflicting_public_key_for_the_same_handle() {
-		let store = RingVrfRegistryStore::new(Arc::new(StubPlatform::default()));
-		let root = [1; 32];
-		let key = handle("owner.dot", 7);
-		futures::executor::block_on(store.register(root, key.clone(), ring(1), [1; 32])).unwrap();
-
-		let error =
-			futures::executor::block_on(store.register(root, key.clone(), ring(2), [2; 32]))
-				.unwrap_err();
-
-		assert!(matches!(
-			error,
-			RingVrfError::Unknown { reason }
-				if reason.contains("conflicting public key")
-		));
-		assert_eq!(
-			futures::executor::block_on(store.entry(root, &key)).unwrap().unwrap().rings,
-			vec![ring(1)]
-		);
-	}
-
-	#[test]
-	fn stale_owner_snapshot_preserves_a_local_registration() {
-		let store = RingVrfRegistryStore::new(Arc::new(StubPlatform::default()));
-		let root = [1; 32];
-		let local = handle("owner.dot", 7);
-		let remote = RegisteredRingVrfKey {
-			handle: handle("owner.dot", 8),
-			rings: vec![ring(2)],
-			public_key: Some([2; 32]),
-		};
-		futures::executor::block_on(store.register(root, local.clone(), ring(1), [1; 32])).unwrap();
-
-		let reconciled = futures::executor::block_on(store.reconcile_owner(
-			root,
-			&ProductId::for_test("owner.dot"),
-			vec![remote.clone()],
-		))
-		.unwrap();
-
-		assert_eq!(
-			reconciled,
-			vec![
-				RegisteredRingVrfKey {
-					handle: local,
-					rings: vec![ring(1)],
-					public_key: Some([1; 32]),
-				},
-				remote,
-			]
-		);
-		assert_eq!(
-			futures::executor::block_on(
-				store.complete_owner_entries(root, &ProductId::for_test("owner.dot"))
-			)
-			.unwrap(),
-			Some(reconciled)
-		);
-	}
-
-	#[test]
-	fn owner_snapshot_rejects_a_conflicting_local_registration() {
-		let store = RingVrfRegistryStore::new(Arc::new(StubPlatform::default()));
-		let root = [1; 32];
-		let key = handle("owner.dot", 7);
-		futures::executor::block_on(store.register(root, key.clone(), ring(1), [1; 32])).unwrap();
-
-		let error = futures::executor::block_on(store.reconcile_owner(
-			root,
-			&ProductId::for_test("owner.dot"),
-			vec![RegisteredRingVrfKey {
-				handle: key.clone(),
-				rings: vec![ring(1)],
-				public_key: Some([2; 32]),
-			}],
-		))
-		.unwrap_err();
-
-		assert!(matches!(
-			error,
-			RingVrfError::Unknown { reason } if reason.contains("conflicts with a locally registered public key")
-		));
-		assert_eq!(
-			futures::executor::block_on(store.entry(root, &key))
-				.unwrap()
-				.unwrap()
-				.public_key,
-			Some([1; 32])
-		);
-	}
-
-	#[test]
-	fn persisted_entries_must_declare_at_least_one_ring() {
-		let snapshot = RegistrySnapshot {
-			entries: vec![RegisteredRingVrfKey {
-				handle: handle("owner.dot", 0),
-				rings: vec![],
-				public_key: Some([1; 32]),
-			}],
-			..RegistrySnapshot::default()
-		};
-
-		assert!(matches!(
-			decode_snapshot(&snapshot.encode()),
-			Err(RingVrfError::Unknown { reason }) if reason.contains("no declared rings")
-		));
-	}
-
-	#[test]
-	fn owner_listing_rejects_foreign_and_duplicate_entries() {
-		let owner = ProductId::for_test("owner.dot");
-		let entry = RegisteredRingVrfKey {
-			handle: handle(owner.as_str(), 0),
-			rings: vec![ring(1)],
-			public_key: None,
-		};
-		assert!(validate_owner_listing(&owner, std::slice::from_ref(&entry)).is_ok());
-
-		let mut foreign = entry.clone();
-		foreign.handle = handle("foreign.dot", 0);
-		assert!(matches!(
-			validate_owner_listing(&owner, &[foreign]),
-			Err(RingVrfError::Unknown { reason }) if reason.contains("foreign key handle")
-		));
-		assert!(matches!(
-			validate_owner_listing(&owner, &[entry.clone(), entry]),
-			Err(RingVrfError::Unknown { reason }) if reason.contains("duplicate key handle")
-		));
-	}
-}
+mod tests;

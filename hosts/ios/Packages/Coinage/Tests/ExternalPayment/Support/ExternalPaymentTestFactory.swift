@@ -1,3 +1,4 @@
+import struct TrUAPIHost.ProductId
 import BigInt
 import DurableTransactionsTestSupport
 import Foundation
@@ -44,7 +45,12 @@ enum ExternalPaymentTestFactory {
             allocatedAt: Date(timeIntervalSince1970: 0),
             readyAt: .distantPast,
             remoteState: inRecycler
-                ? .inRecycler(Voucher.Recycler(index: 1, membersCount: 64, enteredAt: Date(timeIntervalSince1970: 0)))
+                ? .inRecycler(Voucher.Recycler(
+                    index: 1,
+                    membersCount: 64,
+                    enteredAt: Date(timeIntervalSince1970: 0),
+                    unloadedCount: 0
+                ))
                 : .unlocated,
             publicKey: Data(repeating: UInt8(truncatingIfNeeded: index.item), count: 32)
         )
@@ -75,7 +81,7 @@ enum ExternalPaymentTestFactory {
     }
 
     static func payment(
-        productId: String = "getcash.dot",
+        productId: ProductId? = try! ProductId("getcash.dot"),
         paymentId: String = "0xaa",
         amount: Balance = planks(3),
         settled: Balance = 0,

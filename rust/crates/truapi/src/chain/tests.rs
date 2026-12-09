@@ -18,15 +18,21 @@ use super::{
 	TxSubmitter, TxValidator, WatchEvent,
 };
 use crate::{
+	Spawner,
 	chain_runtime::{ChainRuntime, RuntimeFailureKind},
 	host_internal::extrinsic::tests::{
 		BULLETIN_METADATA_BYTES, bulletin_chain_state, runtime_call_serving_metadata, system_events,
 	},
-	test_support::{ScriptedProvider, notification_sender, test_spawner, wait_for_sent},
+	test_support::{ScriptedProvider, notification_sender, wait_for_sent},
 };
 
+mod evm_contract_caller;
 mod live_extrinsic_builder;
 mod live_storage_watch;
+
+pub use live_storage_watch::{
+	bundled_paseo_next_v2, live_asset_hub, live_asset_hub_genesis, live_chains, tokio_spawner,
+};
 mod watched_storage;
 
 const GENESIS: H256 = H256([0xab; 32]);
@@ -71,7 +77,7 @@ impl Node {
 	pub fn new(finalized: u64, best: u64) -> Self {
 		let mut headers: Vec<SubstrateHeader<H256>> = Vec::new();
 		for number in 0..=best {
-			let parent_hash = headers.last().map(header_hash).unwrap_or_default();
+			let parent_hash = headers.last().map_or_default(header_hash);
 			headers.push(header(number, parent_hash));
 		}
 		Self {
@@ -94,7 +100,12 @@ impl Node {
 	}
 
 	fn block(&self, number: u64) -> HashAndNumber {
-		HashAndNumber { hash: header_hash(&self.headers[number as usize]), number }
+		HashAndNumber {
+			hash: header_hash(
+				&self.headers[usize::try_from(number).expect("block number fits in usize")],
+			),
+			number,
+		}
 	}
 
 	fn header_at(&self, hash: &Value) -> Option<&SubstrateHeader<H256>> {
@@ -145,7 +156,9 @@ impl Node {
 		json!({"block": at, "changes": changes})
 	}
 
-	fn respond(&mut self, request: &str) -> Vec<String> {
+	/// The frames the node answers one JSON-RPC request frame with: the
+	/// response, followed by the notifications it starts.
+	pub fn respond(&mut self, request: &str) -> Vec<String> {
 		let request: Value = serde_json::from_str(request).unwrap();
 		let id = request["id"].clone();
 		let params = &request["params"];
@@ -275,7 +288,7 @@ impl Node {
 }
 
 /// What `TaggedTransactionQueue_validate_transaction` answers.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Validation {
 	Valid,
 	Invalid,
@@ -354,7 +367,7 @@ pub fn serve(node: Node) -> (Arc<Mutex<Node>>, Arc<ScriptedProvider>, ChainRunti
 	let provider = Arc::new(ScriptedProvider::with_frames(move |request| {
 		scripted.lock().unwrap().respond(request)
 	}));
-	let chain = ChainRuntime::new(provider.clone(), test_spawner());
+	let chain = ChainRuntime::new(provider.clone(), Spawner::for_test());
 	(node, provider, chain)
 }
 
@@ -392,6 +405,12 @@ pub fn extrinsic_service_serving(
 ) -> super::ExtrinsicService {
 	let mut node = Node::new(4, 6);
 	node.metadata = metadata;
+	extrinsic_service_over_node(node, extension_version)
+}
+
+/// An extrinsic service over the scripted `node`, on a host that builds that
+/// node's chain as V5 on `extension_version`.
+pub fn extrinsic_service_over_node(node: Node, extension_version: u8) -> super::ExtrinsicService {
 	let (_node, _provider, chain) = serve(node);
 	let versions = FixedExtensionVersions::one_chain(GENESIS, extension_version);
 	super::ExtrinsicService::over_chain(chain, Arc::new(versions))
@@ -515,7 +534,8 @@ fn dispatch_outcome_reads_the_events_of_that_extrinsics_index() {
 	let outcomes = [extrinsic(1), extrinsic(2), extrinsic(3)]
 		.map(|extrinsic| block_on(chain.dispatch_outcome(GENESIS, at, extrinsic.hash())).unwrap());
 
-	assert_eq!(outcomes, [Some(DispatchOutcome::Succeeded), Some(DispatchOutcome::Failed), None],);
+	let failed = DispatchOutcome::Failed("Some unknown error occurred.".to_string());
+	assert_eq!(outcomes, [Some(DispatchOutcome::Succeeded), Some(failed), None],);
 }
 
 #[test]

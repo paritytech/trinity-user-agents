@@ -1,3 +1,4 @@
+import struct TrUAPIHost.ProductId
 import Foundation
 import UIKitExt
 
@@ -25,6 +26,10 @@ public final class AllowancePromptContext {
     public init(productId: ProductId, resources: [AllocatableResource]) {
         self.productId = productId
         self.resources = resources
+    }
+
+    deinit {
+        continuation?.resume(returning: .rejected)
     }
 
     public func setContinuation(_ continuation: CheckedContinuation<AllowancePromptDecision, Never>) {

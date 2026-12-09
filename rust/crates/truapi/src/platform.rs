@@ -15,7 +15,6 @@ use futures::stream::BoxStream;
 use parity_scale_codec::{Decode, Encode};
 use unicode_normalization::UnicodeNormalization;
 
-pub use async_trait::async_trait;
 pub use truapi_provider::{
 	ProviderError,
 	platform::{ChainProvider, JsonRpcConnection},
@@ -23,38 +22,51 @@ pub use truapi_provider::{
 
 use truapi::Bytes32;
 
+use crate::BulletinCid;
+
 /// In-memory mock platform for tests and host simulators (enable the `mock` feature).
 #[cfg(feature = "mock")]
 pub mod mock;
 
+use crate::runtime::NamesProducts;
 pub use crate::{
-	dotns_name::{DOTNS_TLDS, MAX_DNS_LABEL_LEN, has_dotns_tld, is_dns_label},
-	product_id::{
-		PRODUCT_ID_MAX_BYTES, ProductId, ProductIdError, REMOTE_PERMISSION_TRUSTED_LABELS,
+	dotns_name::{MAX_DNS_LABEL_LEN, is_dns_label},
+	privileged_product::PrivilegedProduct,
+	product_id::{ExecutableKind, PRODUCT_ID_MAX_BYTES, ProductId, ProductIdError},
+	stack::{
+		CoreStorageRecords, Pinned, ReplaceCheck, ReservedValuesPolicy, Stack, StackChains,
+		StackError, StackFetchRequest, StackFetchResponse, StackHost, StackIdentity, StackMismatch,
+		StackRecords, StackRefresh, StackRefreshOutcome, StackRun, StackStatus, UnservedProduct,
 	},
 };
 
 use truapi::{
 	latest::{
-		AllocatableResource, ChainIdentifier, ChatAction, ChatActions, ChatCustomMessage, ChatFile,
-		ChatMedia, ChatMessageContent, ChatReaction, ChatRichText, CodeFormat, FundingDirection,
-		GenericError, HostChatCreateRoomError, HostChatCreateRoomRequest,
-		HostChatCreateRoomResponse, HostChatListSubscribeItem, HostChatPostMessageError,
-		HostChatPostMessageRequest, HostChatPostMessageResponse, HostChatRegisterBotError,
-		HostChatRegisterBotRequest, HostChatRegisterBotResponse, HostChatSetRoomFooterRequest,
-		HostDevicePermissionRequest, HostFeatureSupportedRequest, HostFeatureSupportedResponse,
-		HostFundingStatusSubscribeItem, HostLocalStorageChangeItem, HostLocaleSubscribeItem,
-		HostNavigateToError, HostPaymentBalanceSubscribeError, HostPaymentBalanceSubscribeItem,
-		HostPaymentError, HostPaymentRequest, HostPaymentStatusSubscribeError,
-		HostPaymentStatusSubscribeItem, HostPaymentTopUpError, HostPaymentTopUpRequest,
-		HostPaymentTopUpStatusSubscribeError, HostPaymentTopUpStatusSubscribeItem, HostPlatform,
-		HostPocketListSubscribeItem, HostPocketRemoveCardError, HostPocketRemoveCardRequest,
-		HostPushNotificationRequest, HostPushNotificationResponse, HostScannerScanRequest,
+		AllocatableResource, ChatAction, ChatActions, ChatCustomBody, ChatCustomMessage,
+		ChatFeedUpdate, ChatFile, ChatIconChange, ChatMedia, ChatMediaItem, ChatMediaMeta,
+		ChatMessage, ChatMessageBody, ChatMessageContent, ChatMessageOrigin, ChatPreviewMessage,
+		ChatPreviewReaction, ChatReaction, ChatReactionSummary, ChatReply, ChatReplyPreview,
+		ChatResource, ChatRichText, ChatRoomActivity, ChatRoomBadge, ChatRoomConfig,
+		ChatRoomMetadata, ChatRoomPreview, ChatRoomRegistrationStatus, CodeFormat,
+		FundingDirection, FundingQuote, FundingQuoteRefusal, GenericError, HostChatCreateRoomError,
+		HostChatCreateRoomRequest, HostChatDeleteRoomRequest, HostChatListSubscribeItem,
+		HostChatPostMessageError, HostChatPostMessageRequest, HostChatPostMessageResponse,
+		HostChatRegisterBotError, HostChatRegisterBotRequest, HostChatRegisterBotResponse,
+		HostChatSetRoomFooterRequest, HostChatSetRoomMetadataRequest,
+		HostChatSetRoomPreviewRequest, HostChatUpdateFeedRequest, HostDevicePermissionRequest,
+		HostFeatureSupportedRequest, HostFeatureSupportedResponse, HostFundingStatusSubscribeItem,
+		HostLocalStorageChangeItem, HostLocaleSubscribeItem, HostNavigateToError,
+		HostPaymentBalanceSubscribeError, HostPaymentBalanceSubscribeItem, HostPaymentError,
+		HostPaymentRequest, HostPaymentStatusSubscribeError, HostPaymentStatusSubscribeItem,
+		HostPaymentTopUpError, HostPaymentTopUpRequest, HostPaymentTopUpStatusSubscribeError,
+		HostPaymentTopUpStatusSubscribeItem, HostPlatform, HostPocketListSubscribeItem,
+		HostPocketRemoveCardError, HostPocketRemoveCardRequest, HostPushNotificationRequest,
+		HostPushNotificationResponse, HostRemindNextGameResponse, HostScannerScanRequest,
 		HostSignPayloadRequest, HostSignPayloadWithLegacyAccountRequest, HostSignRawRequest,
-		HostSignRawWithLegacyAccountRequest, HostThemeSubscribeItem,
-		HostWorkerBeginOperationResponse, HostWorkerOperationError, LegacyAccountTxPayload,
-		ProductAccountId, ProductAccountTxPayload, ProductProofContext, RemotePermission,
-		RemotePermissionRequest, RingLocation,
+		HostSignRawWithLegacyAccountRequest, HostThemeSubscribeItem, ImageSource,
+		LegacyAccountTxPayload, NftPurseOwner, PocketCardSide, ProductAccountId,
+		ProductAccountTxPayload, ProductProofContext, RemotePermission, RemotePermissionRequest,
+		RingLocation,
 	},
 	v01::HostAccountSignVrfRequest,
 };
@@ -72,24 +84,15 @@ pub struct HostIdentity {
 
 /// Pairing-host runtime configuration supplied by the embedding host.
 #[non_exhaustive]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct PairingHostConfig {
 	/// Host identity shown to the signing host during pairing.
 	///
 	/// Host-spec B.1.3 defines the host metadata consumed by the signing host:
 	/// <https://github.com/paritytech/host-spec/blob/adb3989208ae1c2107dbf0159611353e6989422c/spec/B-inter-host.md?plain=1#L48-L60>
 	pub host: HostIdentity,
-	/// People-chain genesis hash used for statement-store SSO.
-	pub people_chain_genesis_hash: [u8; 32],
-	/// Bulletin-chain genesis hash used for in-core preimage submission.
-	pub bulletin_chain_genesis_hash: [u8; 32],
-	/// Asset Hub genesis hash. Session usernames and product manifests are
-	/// both read from the dotNS contracts deployed there, so without a usable
-	/// value no manifest resolves and every cross-product `trustedProducts`
-	/// grant not already cached is refused, indistinguishably from the other
-	/// product having granted nothing. All-zero says this host has no Asset
-	/// Hub.
-	pub asset_hub_chain_genesis_hash: [u8; 32],
+	/// The stack the host runs.
+	pub stack: Stack,
 	/// Deeplink URI scheme used in pairing QR payloads, without `://`.
 	///
 	/// Host-spec L.2-L.3 define the `polkadotapp://pair` route and construction
@@ -106,22 +109,13 @@ pub struct SigningHostConfig {
 	/// parity with [`PairingHostConfig`] and for the future signer-side SSO
 	/// responder, which advertises host identity in handshake responses.
 	pub host: HostIdentity,
-	/// People-chain genesis hash used for statement-store product calls.
-	pub people_chain_genesis_hash: [u8; 32],
-	/// Bulletin-chain genesis hash used for in-core preimage submission.
-	pub bulletin_chain_genesis_hash: [u8; 32],
-	/// Asset Hub genesis hash the dotNS contracts are deployed on, used to
-	/// resolve the product manifests that carry `trustedProducts` grants.
-	///
-	/// All-zero says this host has no Asset Hub, which refuses every grant not
-	/// already in the manifest cache.
-	pub asset_hub_chain_genesis_hash: [u8; 32],
-	/// The network's dotNS TLD without the leading dot: `dot`, `paseo`,
-	/// `testnet`. Every reserved RFC-0022 identity the wallet derives ends in
-	/// it: the `uid.<suffix>` identity account and the `peopl.<suffix>` person
-	/// ring-VRF keys. Must match the People chain's
-	/// `NetworkSuffix.NetworkSuffix` value used for proof contexts.
-	pub network_suffix: String,
+	/// The stack the host runs. Every reserved RFC-0022 identity the wallet
+	/// derives ends in its TLD, which has to equal the People chain's
+	/// `NetworkSuffix.NetworkSuffix`. For a stack a [`StackRefresh`] handed out
+	/// the core reports a difference in [`StackStatus::mismatches`].
+	pub stack: Stack,
+	/// Whether the host draws materials. Off by default: `new` leaves it off.
+	pub materials_enabled: bool,
 }
 
 /// Product identity attached to one product-facing TrUAPI connection.
@@ -138,27 +132,7 @@ pub struct ProductContext {
 	/// <https://github.com/paritytech/host-spec/blob/adb3989208ae1c2107dbf0159611353e6989422c/spec/C-account-derivation.md?plain=1#L109-L128>
 	pub product_id: ProductId,
 	/// Trusted kind of executable attached to this connection by the host.
-	pub execution_kind: ProductExecutionKind,
-}
-
-/// Trusted kind of product executable attached to a TrUAPI connection.
-///
-/// Mirrors the executable kinds a product manifest declares. The variants are
-/// capability classes: a connection reaches an execution-gated service only
-/// when its kind matches exactly, so `App` and `Widget` carry the same
-/// capability and differ only in how the host presents them, and `Worker` is
-/// the only kind that may serve the Chat modality.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
-pub enum ProductExecutionKind {
-	/// Visible full-page entrypoint such as `app/index.html`.
-	#[default]
-	App,
-	/// Visible embedded surface such as a dashboard card.
-	Widget,
-	/// Headless executable the host runs while a modality holds a reference
-	/// to it; the only kind that may serve the Chat modality.
-	Worker,
+	pub execution_kind: ExecutableKind,
 }
 
 /// Host metadata.
@@ -211,9 +185,7 @@ impl PairingHostConfig {
 	pub fn new(
 		host_info: HostInfo,
 		platform_info: PlatformInfo,
-		people_chain_genesis_hash: [u8; 32],
-		bulletin_chain_genesis_hash: [u8; 32],
-		asset_hub_chain_genesis_hash: [u8; 32],
+		stack: Stack,
 		pairing_deeplink_scheme: String,
 	) -> Result<Self, RuntimeConfigValidationError> {
 		require_non_empty("pairing_deeplink_scheme", &pairing_deeplink_scheme)?;
@@ -224,9 +196,7 @@ impl PairingHostConfig {
 		}
 		let config = Self {
 			host: HostIdentity::new(host_info, platform_info)?,
-			people_chain_genesis_hash,
-			bulletin_chain_genesis_hash,
-			asset_hub_chain_genesis_hash,
+			stack,
 			pairing_deeplink_scheme,
 		};
 		Ok(config)
@@ -239,41 +209,45 @@ impl SigningHostConfig {
 	pub fn new(
 		host_info: HostInfo,
 		platform_info: PlatformInfo,
-		people_chain_genesis_hash: [u8; 32],
-		bulletin_chain_genesis_hash: [u8; 32],
-		asset_hub_chain_genesis_hash: [u8; 32],
-		network_suffix: String,
+		stack: Stack,
 	) -> Result<Self, RuntimeConfigValidationError> {
-		validate_network_suffix(&network_suffix)?;
 		Ok(Self {
 			host: HostIdentity::new(host_info, platform_info)?,
-			people_chain_genesis_hash,
-			bulletin_chain_genesis_hash,
-			asset_hub_chain_genesis_hash,
-			network_suffix,
+			stack,
+			materials_enabled: false,
 		})
 	}
 }
 
-fn validate_network_suffix(network_suffix: &str) -> Result<(), RuntimeConfigValidationError> {
-	require_non_empty("network_suffix", network_suffix)?;
-	if !DOTNS_TLDS.contains(&network_suffix) {
-		return Err(RuntimeConfigValidationError::InvalidNetworkSuffix {
-			network_suffix: network_suffix.to_string(),
-		});
-	}
-	Ok(())
-}
-
 impl ProductContext {
 	/// A product context for an app.
+	///
+	/// Does not check the stack, because host administration works on products
+	/// of any network, for example to clear their data. Build a product the core
+	/// will run with [`Self::served_by`].
 	pub fn new(product_id: ProductId) -> Self {
-		Self::new_with_execution(product_id, ProductExecutionKind::App)
+		Self::new_with_execution(product_id, ExecutableKind::App)
 	}
 
 	/// A product context for a host-selected executable kind.
-	pub fn new_with_execution(product_id: ProductId, execution_kind: ProductExecutionKind) -> Self {
+	pub fn new_with_execution(product_id: ProductId, execution_kind: ExecutableKind) -> Self {
 		Self { product_id, execution_kind }
+	}
+
+	/// The product a host asks the core to run on `stack`.
+	///
+	/// Fails when `product_id` is not an id the stack serves, so the host and
+	/// the core never hold two ids for one product. A name under `dot` on a
+	/// stack with another TLD is refused too: the host passes what
+	/// [`Stack::served_id`] gives for it. Every bridge builds a host-supplied
+	/// product through here.
+	pub fn served_by(
+		stack: &Stack,
+		product_id: ProductId,
+		execution_kind: ExecutableKind,
+	) -> Result<Self, RuntimeConfigValidationError> {
+		stack.require_served(&product_id)?;
+		Ok(Self::new_with_execution(product_id, execution_kind))
 	}
 }
 
@@ -300,7 +274,7 @@ const ALLOWED_ICON_DATA_TYPES: [&str; 5] =
 /// variation selectors, soft hyphens and non-ASCII spaces — which would
 /// otherwise let two distinct ids render identically.
 pub fn normalize_chat_identifier(field: &'static str, id: &str) -> Result<String, ChatFieldError> {
-	let normalized = normalize_chat_text(field, id)?;
+	let normalized = validate_chat_name(field, id)?;
 	if normalized.is_empty() {
 		return Err(ChatFieldError::Empty { field });
 	}
@@ -310,24 +284,57 @@ pub fn normalize_chat_identifier(field: &'static str, id: &str) -> Result<String
 	Ok(normalized)
 }
 
-/// Validate a product-supplied chat display name.
-pub fn validate_chat_name(field: &'static str, name: &str) -> Result<String, ChatFieldError> {
-	normalize_chat_text(field, name)
+/// Screen a product-supplied Chat Extension v2 identifier, and answer it as
+/// the product wrote it.
+///
+/// The product reads its ids back, so the core refuses an id instead of
+/// rewriting it: one that [`normalize_chat_identifier`] would change, by
+/// trimming whitespace or by NFC, is `NotCanonical`. Every other rule of
+/// [`normalize_chat_identifier`] applies. Unicode ids are accepted.
+pub fn check_chat_identifier(field: &'static str, id: &str) -> Result<String, ChatFieldError> {
+	require_canonical(field, id, normalize_chat_identifier(field, id)?)
 }
 
-/// Trim, NFC-normalize and screen one product-supplied chat string.
+/// `screened`, the value a screen made of `sent`, or `NotCanonical` when the
+/// screen changed it.
+fn require_canonical(
+	field: &'static str,
+	sent: &str,
+	screened: String,
+) -> Result<String, ChatFieldError> {
+	if screened != sent {
+		return Err(ChatFieldError::NotCanonical { field });
+	}
+	Ok(screened)
+}
+
+/// Trim, NFC-normalize and screen a product-supplied chat display name.
 ///
 /// The byte budget applies to the normalized value, which is what a host
-/// receives: NFC can expand the input.
-fn normalize_chat_text(field: &'static str, value: &str) -> Result<String, ChatFieldError> {
-	let normalized = value.trim().nfc().collect::<String>();
-	if normalized.len() > CHAT_FIELD_MAX_BYTES {
+/// receives: NFC can expand the input. A value past [`CHAT_FIELD_MAX_BYTES`]
+/// is `TooLong`, and one with a character that lets two names render alike is
+/// `UnsafeCharacter`.
+pub fn validate_chat_name(field: &'static str, name: &str) -> Result<String, ChatFieldError> {
+	validate_chat_name_as_written(field, &name.trim().nfc().collect::<String>())
+}
+
+/// Trim and screen a product-supplied Chat Extension v2 display name, and keep
+/// its characters as the product wrote them.
+///
+/// It has the rules of [`validate_chat_name`] without NFC: both spellings of an
+/// accented letter draw the same, so the core passes either one on.
+pub fn validate_chat_name_as_written(
+	field: &'static str,
+	name: &str,
+) -> Result<String, ChatFieldError> {
+	let trimmed = name.trim();
+	if trimmed.len() > CHAT_FIELD_MAX_BYTES {
 		return Err(ChatFieldError::TooLong { field, limit: CHAT_FIELD_MAX_BYTES });
 	}
-	if normalized.chars().any(is_display_unsafe) {
+	if trimmed.chars().any(is_display_unsafe) {
 		return Err(ChatFieldError::UnsafeCharacter { field });
 	}
-	Ok(normalized)
+	Ok(trimmed.to_string())
 }
 
 /// Largest accepted length for a product-supplied message body, in bytes.
@@ -388,19 +395,31 @@ pub fn validate_chat_message_content(
 		Content::ReactionRemoved(reaction) => {
 			Content::ReactionRemoved(validate_chat_reaction(reaction)?)
 		},
-		Content::Custom(custom) => {
-			if custom.payload.len() > CHAT_CUSTOM_PAYLOAD_MAX_BYTES {
-				return Err(ChatFieldError::TooLong {
-					field: "payload",
-					limit: CHAT_CUSTOM_PAYLOAD_MAX_BYTES,
-				});
-			}
-			Content::Custom(ChatCustomMessage {
-				message_type: normalize_chat_identifier("messageType", &custom.message_type)?,
-				payload: custom.payload,
-			})
-		},
+		Content::Custom(custom) => Content::Custom(ChatCustomMessage {
+			message_type: validate_chat_custom_type(&custom.message_type, &custom.payload)?,
+			..custom
+		}),
 	})
+}
+
+/// Validate the type and payload of a message that the product draws through
+/// `Renderer::render`, and answer the normalized type.
+///
+/// Such a message is a `Custom` message content, a footer card or a v2
+/// `Custom` message body. A payload over [`CHAT_CUSTOM_PAYLOAD_MAX_BYTES`]
+/// fails as `payload`, and a type that [`normalize_chat_identifier`] refuses
+/// fails as `messageType`.
+pub fn validate_chat_custom_type(
+	message_type: &str,
+	payload: &[u8],
+) -> Result<String, ChatFieldError> {
+	if payload.len() > CHAT_CUSTOM_PAYLOAD_MAX_BYTES {
+		return Err(ChatFieldError::TooLong {
+			field: "payload",
+			limit: CHAT_CUSTOM_PAYLOAD_MAX_BYTES,
+		});
+	}
+	normalize_chat_identifier("messageType", message_type)
 }
 
 /// Validate a product-supplied file name.
@@ -494,6 +513,27 @@ fn validate_chat_emoji(field: &'static str, value: &str) -> Result<String, ChatF
 	Ok(normalized)
 }
 
+/// Bound a product-supplied v2 reaction and answer the emoji it names, in its
+/// fully qualified spelling.
+///
+/// A reaction is one emoji or emoji sequence of the Unicode emoji data, such as
+/// a ZWJ sequence, a flag or a keycap, not text or a run of separate emoji. A
+/// minimally qualified or unqualified spelling names the same emoji as the
+/// fully qualified one, so a bare U+2764 and U+2764 U+FE0F are one reaction. A
+/// skin tone makes another emoji. Leading and trailing whitespace is trimmed.
+fn validate_chat_reaction_emoji(
+	field: &'static str,
+	value: &str,
+) -> Result<String, ChatFieldError> {
+	let trimmed = value.trim();
+	if trimmed.len() > CHAT_FIELD_MAX_BYTES {
+		return Err(ChatFieldError::TooLong { field, limit: CHAT_FIELD_MAX_BYTES });
+	}
+	emojis::get(trimmed)
+		.map(|emoji| emoji.as_str().to_string())
+		.ok_or(ChatFieldError::NotAnEmoji { field })
+}
+
 /// Resolve a product-supplied `https` URL to what a host will actually be
 /// handed, or reject it.
 ///
@@ -582,6 +622,418 @@ pub fn validate_chat_icon(field: &'static str, icon: &str) -> Result<String, Cha
 	}
 }
 
+/// Validate a product-supplied Chat Extension v2 image: a room icon, the icon
+/// of a metadata change, or an image badge.
+///
+/// An inline image is PNG, JPEG or WebP, recognised by its first bytes, and at
+/// most [`CHAT_ICON_MAX_BYTES`]; a larger one is `TooLong`. A Bulletin image
+/// names a [`BulletinCid`] in its one text form, and text longer than
+/// [`CHAT_ICON_MAX_BYTES`] is `TooLong` before it is parsed. An archive image
+/// names a file of the product's archive by a relative path of at most
+/// [`CHAT_URL_MAX_BYTES`], with no empty, `.` or `..` segment, no `\`, and no
+/// control or bidi character. Any other value is `NotAResource`, and the core
+/// passes an accepted one on unchanged.
+pub fn validate_chat_image(
+	field: &'static str,
+	image: ImageSource,
+) -> Result<ImageSource, ChatFieldError> {
+	let accepted = match &image {
+		ImageSource::Inline(bytes) => {
+			if bytes.len() > CHAT_ICON_MAX_BYTES {
+				return Err(ChatFieldError::TooLong { field, limit: CHAT_ICON_MAX_BYTES });
+			}
+			inline_image_type(bytes).is_some()
+		},
+		ImageSource::Bulletin(cid) => {
+			if cid.len() > CHAT_ICON_MAX_BYTES {
+				return Err(ChatFieldError::TooLong { field, limit: CHAT_ICON_MAX_BYTES });
+			}
+			cid.parse::<BulletinCid>().is_ok()
+		},
+		ImageSource::Archive(path) => is_archive_path(path),
+	};
+	if !accepted {
+		return Err(ChatFieldError::NotAResource { field });
+	}
+	Ok(image)
+}
+
+/// Screen the icon text of a v0.1 `create_room` by the rules it shipped
+/// with, [`validate_chat_icon`], and answer the image it names.
+///
+/// An icon that [`validate_chat_icon`] refuses is its error. Of the icons it
+/// accepts, an inline PNG, JPEG or WebP image, as a `data:` URL with a Base64
+/// payload, that [`validate_chat_image`] accepts becomes its bytes. Every other
+/// accepted icon means no icon, so the product still gets its room: an empty
+/// icon, an `https` URL, an image `data:` URL without a Base64 payload, and an
+/// inline image that has no image source, such as a GIF or an AVIF image.
+pub fn legacy_chat_room_icon(icon: &str) -> Result<Option<ImageSource>, ChatFieldError> {
+	let icon = validate_chat_icon("icon", icon)?;
+	let image = inline_chat_image_bytes(&icon)
+		.map(ImageSource::Inline)
+		.and_then(|image| validate_chat_image("icon", image).ok());
+	Ok(image)
+}
+
+/// The text form of a room icon, for a host whose `create_room` takes the icon
+/// as text.
+///
+/// An inline PNG, JPEG or WebP image becomes a `data:` URL with a Base64
+/// payload, and a Bulletin image its CID. The answer is empty for no icon, for
+/// an archive image, which has no text form, and for inline bytes that are not
+/// PNG, JPEG or WebP.
+pub fn chat_room_icon_text(icon: Option<&ImageSource>) -> String {
+	use base64::{Engine, engine::general_purpose::STANDARD};
+
+	match icon {
+		Some(ImageSource::Inline(bytes)) => inline_image_type(bytes)
+			.map(|media_type| format!("data:{media_type};base64,{}", STANDARD.encode(bytes)))
+			.unwrap_or_default(),
+		Some(ImageSource::Bulletin(cid)) => cid.clone(),
+		Some(ImageSource::Archive(_)) | None => String::new(),
+	}
+}
+
+/// The media type of an inline image, read from its first bytes: PNG, JPEG or
+/// WebP, the inline formats of an [`ImageSource`].
+fn inline_image_type(bytes: &[u8]) -> Option<&'static str> {
+	if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+		Some("image/png")
+	} else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+		Some("image/jpeg")
+	} else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+		Some("image/webp")
+	} else {
+		None
+	}
+}
+
+/// Whether `path` names a file inside an archive: relative, separated by `/`,
+/// with no empty, `.` or `..` segment, no `\`, and no control or bidi
+/// character.
+fn is_archive_path(path: &str) -> bool {
+	path.len() <= CHAT_URL_MAX_BYTES &&
+		!path.contains('\\') &&
+		!path.chars().any(is_display_unsafe) &&
+		path.split('/').all(|segment| !matches!(segment, "" | "." | ".."))
+}
+
+/// The bytes of an inline image: `data:`, an allowed media type, `;base64,`
+/// and standard padded Base64 data of at least one byte. `None` for any other
+/// text.
+fn inline_chat_image_bytes(candidate: &str) -> Option<Vec<u8>> {
+	use base64::{Engine, engine::general_purpose::STANDARD};
+
+	let (header, data) = candidate.split_once(',')?;
+	let header = header.to_ascii_lowercase();
+	let media_type = header.strip_prefix("data:")?.strip_suffix(";base64")?;
+	if !ALLOWED_ICON_DATA_TYPES.contains(&media_type) {
+		return None;
+	}
+	STANDARD.decode(data).ok().filter(|bytes| !bytes.is_empty())
+}
+
+/// Validate the resource of a media item against `hop_nodes`, the HOP nodes of
+/// the stack the host runs.
+///
+/// A host connects to the node of a HOP file to read it, so the node must be
+/// one of `hop_nodes`, exactly as the stack writes it, and reaches the host
+/// unchanged. Any other node is `UnlistedHopNode`, also when the stack lists
+/// none.
+fn validate_chat_media_resource(
+	field: &'static str,
+	resource: ChatResource,
+	hop_nodes: &[String],
+) -> Result<ChatResource, ChatFieldError> {
+	let ChatResource::Hop { node, .. } = &resource;
+	if !hop_nodes.contains(node) {
+		return Err(ChatFieldError::UnlistedHopNode { field });
+	}
+	Ok(resource)
+}
+
+/// Hosts compare a media type with allowlists. Thus the core screens it as a
+/// name and makes it lower case.
+fn validate_chat_mime_type(field: &'static str, mime_type: &str) -> Result<String, ChatFieldError> {
+	let mime_type = validate_chat_name(field, mime_type)?.to_ascii_lowercase();
+	if mime_type.is_empty() {
+		return Err(ChatFieldError::Empty { field });
+	}
+	Ok(mime_type)
+}
+
+/// Reject a list longer than `limit`.
+fn check_chat_count<T>(
+	field: &'static str,
+	items: &[T],
+	limit: usize,
+) -> Result<(), ChatFieldError> {
+	if items.len() > limit {
+		return Err(ChatFieldError::TooMany { field, limit });
+	}
+	Ok(())
+}
+
+/// Validate the name, description, icon and empty-room text of a room.
+///
+/// A new icon passes [`validate_chat_image`]. A description or an empty-room
+/// text can have more than one line, so it has the rules of a message body.
+pub fn validate_chat_room_metadata(
+	metadata: ChatRoomMetadata,
+) -> Result<ChatRoomMetadata, ChatFieldError> {
+	Ok(ChatRoomMetadata {
+		name: validate_chat_name_as_written("name", &metadata.name)?,
+		description: metadata
+			.description
+			.map(|description| validate_chat_body("description", &description))
+			.transpose()?,
+		icon: match metadata.icon {
+			ChatIconChange::Set(icon) => ChatIconChange::Set(validate_chat_image("icon", icon)?),
+			keep_or_remove @ (ChatIconChange::Keep | ChatIconChange::Remove) => keep_or_remove,
+		},
+		placeholder: metadata
+			.placeholder
+			.map(|placeholder| validate_chat_body("placeholder", &placeholder))
+			.transpose()?,
+	})
+}
+
+/// Validate how a room shows in the chat list. `hop_nodes` are the HOP nodes
+/// of the stack the host runs, the only nodes a media item may name.
+pub fn validate_chat_room_preview(
+	preview: ChatRoomPreview,
+	hop_nodes: &[String],
+) -> Result<ChatRoomPreview, ChatFieldError> {
+	let preview_message = |message| validate_chat_preview_message(message, hop_nodes);
+	Ok(ChatRoomPreview {
+		last_message: preview.last_message.map(preview_message).transpose()?,
+		last_reaction: preview
+			.last_reaction
+			.map(|reaction| {
+				Ok::<_, ChatFieldError>(ChatPreviewReaction {
+					emoji: validate_chat_reaction_emoji("emoji", &reaction.emoji)?,
+					by_user: reaction.by_user,
+					message: reaction.message.map(preview_message).transpose()?,
+					removed: reaction.removed,
+				})
+			})
+			.transpose()?,
+		badge: preview.badge.map(validate_chat_room_badge).transpose()?,
+		activity: preview
+			.activity
+			.map(|activity| {
+				let text = validate_chat_name_as_written("activity", &activity.text)?;
+				if text.is_empty() {
+					return Err(ChatFieldError::Empty { field: "activity" });
+				}
+				Ok(ChatRoomActivity { text, ..activity })
+			})
+			.transpose()?,
+		..preview
+	})
+}
+
+/// An image badge has the sources and limits of a room icon.
+fn validate_chat_room_badge(badge: ChatRoomBadge) -> Result<ChatRoomBadge, ChatFieldError> {
+	match badge {
+		ChatRoomBadge::Image { icon } => {
+			Ok(ChatRoomBadge::Image { icon: validate_chat_image("badge", icon)? })
+		},
+		badge @ ChatRoomBadge::UnreadCount { .. } => Ok(badge),
+	}
+}
+
+/// Validate what a message says. A media item names one of `hop_nodes`.
+///
+/// A size rejection of the text or of a custom payload names `text` or
+/// `payload`, the content a product shrinks by sending less.
+fn validate_chat_message_body(
+	body: ChatMessageBody,
+	hop_nodes: &[String],
+) -> Result<ChatMessageBody, ChatFieldError> {
+	Ok(match body {
+		ChatMessageBody::Text { text } => {
+			ChatMessageBody::Text { text: validate_chat_body("text", &text)? }
+		},
+		ChatMessageBody::RichText { text, media } => {
+			check_chat_count("media", &media, CHAT_MEDIA_MAX)?;
+			ChatMessageBody::RichText {
+				text: text.map(|text| validate_chat_body("text", &text)).transpose()?,
+				media: media
+					.into_iter()
+					.map(|item| validate_chat_media_item(item, hop_nodes))
+					.collect::<Result<_, _>>()?,
+			}
+		},
+		ChatMessageBody::Custom { message, alt } => ChatMessageBody::Custom {
+			message: ChatCustomBody {
+				message_type: require_canonical(
+					"messageType",
+					&message.message_type,
+					validate_chat_custom_type(&message.message_type, &message.payload)?,
+				)?,
+				..message
+			},
+			alt: alt
+				.map(|alt| validate_chat_name_as_written("alt", &alt))
+				.transpose()?
+				.filter(|alt| !alt.is_empty()),
+		},
+		body @ (ChatMessageBody::Event(_) |
+		ChatMessageBody::Call(_) |
+		ChatMessageBody::Payment(_)) => body,
+	})
+}
+
+fn validate_chat_media_item(
+	item: ChatMediaItem,
+	hop_nodes: &[String],
+) -> Result<ChatMediaItem, ChatFieldError> {
+	let resource = |resource| validate_chat_media_resource("media", resource, hop_nodes);
+	Ok(match item {
+		ChatMediaItem::Image { resource: image, meta } => ChatMediaItem::Image {
+			resource: resource(image)?,
+			meta: validate_chat_media_meta(meta)?,
+		},
+		ChatMediaItem::Video { resource: video, meta } => ChatMediaItem::Video {
+			resource: resource(video)?,
+			meta: validate_chat_media_meta(meta)?,
+		},
+		ChatMediaItem::File { resource: file, meta, file_name } => ChatMediaItem::File {
+			resource: resource(file)?,
+			meta: validate_chat_media_meta(meta)?,
+			file_name: validate_chat_file_name("fileName", &file_name)?,
+		},
+	})
+}
+
+fn validate_chat_media_meta(meta: ChatMediaMeta) -> Result<ChatMediaMeta, ChatFieldError> {
+	Ok(ChatMediaMeta {
+		mime_type: validate_chat_mime_type("mimeType", &meta.mime_type)?,
+		placeholder: meta
+			.placeholder
+			.map(|placeholder| validate_chat_name("placeholder", &placeholder))
+			.transpose()?,
+		alt: meta.alt.map(|alt| validate_chat_name_as_written("alt", &alt)).transpose()?,
+		..meta
+	})
+}
+
+/// Validate one message, as a product writes it into a feed or answers it in
+/// a page. A media item names one of `hop_nodes`.
+fn validate_chat_message(
+	message: ChatMessage,
+	hop_nodes: &[String],
+) -> Result<ChatMessage, ChatFieldError> {
+	let mut seen = BTreeSet::new();
+	let reactions: Vec<ChatReactionSummary> = message
+		.reactions
+		.into_iter()
+		.map(|reaction| {
+			let emoji = validate_chat_reaction_emoji("emoji", &reaction.emoji)?;
+			if !seen.insert(emoji.clone()) {
+				return Err(ChatFieldError::Duplicate { field: "emoji" });
+			}
+			Ok(ChatReactionSummary { emoji, ..reaction })
+		})
+		.collect::<Result<_, _>>()?;
+	Ok(ChatMessage {
+		message_id: check_chat_identifier("messageId", &message.message_id)?,
+		origin: ChatMessageOrigin {
+			participant_id: check_chat_identifier("participantId", &message.origin.participant_id)?,
+		},
+		timestamp: message.timestamp,
+		body: validate_chat_message_body(message.body, hop_nodes)?,
+		status: message.status,
+		reply: message
+			.reply
+			.map(|reply| {
+				let preview = reply
+					.preview
+					.map(|preview| {
+						Ok::<_, ChatFieldError>(ChatReplyPreview {
+							origin: ChatMessageOrigin {
+								participant_id: check_chat_identifier(
+									"participantId",
+									&preview.origin.participant_id,
+								)?,
+							},
+							body: validate_chat_message_body(preview.body, hop_nodes)?,
+						})
+					})
+					.transpose()?;
+				Ok::<_, ChatFieldError>(ChatReply {
+					message_id: check_chat_identifier("reply", &reply.message_id)?,
+					preview,
+				})
+			})
+			.transpose()?,
+		edited_at: message.edited_at,
+		reactions,
+		request: message.request,
+	})
+}
+
+/// Validate a message as the chat list shows it in the preview line of a room.
+/// A media item names one of `hop_nodes`.
+fn validate_chat_preview_message(
+	message: ChatPreviewMessage,
+	hop_nodes: &[String],
+) -> Result<ChatPreviewMessage, ChatFieldError> {
+	Ok(ChatPreviewMessage {
+		message_id: check_chat_identifier("messageId", &message.message_id)?,
+		origin: ChatMessageOrigin {
+			participant_id: check_chat_identifier("participantId", &message.origin.participant_id)?,
+		},
+		body: validate_chat_message_body(message.body, hop_nodes)?,
+		reply_to: message.reply_to.map(|id| check_chat_identifier("reply", &id)).transpose()?,
+		..message
+	})
+}
+
+/// Validate one change to the messages of a room. `hop_nodes` are the HOP
+/// nodes of the stack the host runs, the only nodes a media item may name.
+pub fn validate_chat_feed_update(
+	update: ChatFeedUpdate,
+	hop_nodes: &[String],
+) -> Result<ChatFeedUpdate, ChatFieldError> {
+	let message_id = |id: &str| check_chat_identifier("messageId", id);
+	let participant_id = |id: &str| check_chat_identifier("participantId", id);
+	Ok(match update {
+		ChatFeedUpdate::New(message) => {
+			ChatFeedUpdate::New(validate_chat_message(message, hop_nodes)?)
+		},
+		ChatFeedUpdate::Edited { message_id: id, body, edited_at } => ChatFeedUpdate::Edited {
+			message_id: message_id(&id)?,
+			body: validate_chat_message_body(body, hop_nodes)?,
+			edited_at,
+		},
+		ChatFeedUpdate::ReactionPlaced { message_id: id, participant_id: by, emoji } => {
+			ChatFeedUpdate::ReactionPlaced {
+				message_id: message_id(&id)?,
+				participant_id: participant_id(&by)?,
+				emoji: validate_chat_reaction_emoji("emoji", &emoji)?,
+			}
+		},
+		ChatFeedUpdate::ReactionRemoved { message_id: id, participant_id: by, emoji } => {
+			ChatFeedUpdate::ReactionRemoved {
+				message_id: message_id(&id)?,
+				participant_id: participant_id(&by)?,
+				emoji: validate_chat_reaction_emoji("emoji", &emoji)?,
+			}
+		},
+		ChatFeedUpdate::StatusChanged { message_id: id, status } => {
+			ChatFeedUpdate::StatusChanged { message_id: message_id(&id)?, status }
+		},
+		ChatFeedUpdate::Replaced(message) => {
+			ChatFeedUpdate::Replaced(validate_chat_message(message, hop_nodes)?)
+		},
+		ChatFeedUpdate::Deleted { message_id: id } => {
+			ChatFeedUpdate::Deleted { message_id: message_id(&id)? }
+		},
+	})
+}
+
 /// Scheme a URL parser would resolve, with the characters parsers ignore
 /// removed so `java\tscript:` and a leading NUL cannot hide one.
 fn icon_scheme(candidate: &str) -> Option<String> {
@@ -633,11 +1085,13 @@ fn is_identifier_unsafe(character: char) -> bool {
 	) || (character.is_whitespace() && character != ' ')
 }
 
-/// Line breaks and tabs a message body legitimately carries. A body is written
-/// text, so these are content; every other character
-/// [`is_display_unsafe`] rejects still applies.
+/// Characters a message body legitimately carries: line breaks and tabs, the
+/// zero width space that Thai and Khmer text use to mark word breaks, and the
+/// tag characters that encode subdivision flags. A body is written text, so
+/// these are content; every other character [`is_display_unsafe`] rejects
+/// still applies.
 fn is_body_unsafe(character: char) -> bool {
-	if matches!(character, '\n' | '\r' | '\t') {
+	if matches!(character, '\n' | '\r' | '\t' | '\u{200b}' | '\u{e0020}'..='\u{e007f}') {
 		return false;
 	}
 	is_display_unsafe(character)
@@ -725,6 +1179,38 @@ pub enum ChatFieldError {
 		/// Offending field name.
 		field: &'static str,
 	},
+	/// The image is not an inline PNG, JPEG or WebP image, a Bulletin CID, or
+	/// a path inside the product's archive.
+	#[display(
+		"{field} must be an inline PNG, JPEG or WebP image, a Bulletin CID or a path in the \
+		 product archive"
+	)]
+	NotAResource {
+		/// Offending field name.
+		field: &'static str,
+	},
+	/// The HOP node is not one the stack lists, which a host must not connect
+	/// to.
+	#[display("{field} must name a HOP node of the stack")]
+	UnlistedHopNode {
+		/// Offending field name.
+		field: &'static str,
+	},
+	/// The reaction is not one emoji or emoji sequence of the Unicode emoji
+	/// data.
+	#[display("{field} must be one emoji")]
+	NotAnEmoji {
+		/// Offending field name.
+		field: &'static str,
+	},
+	/// The id has surrounding whitespace or is not in Unicode NFC, so the
+	/// core would have to rewrite it, and the product would not read back the
+	/// id it wrote.
+	#[display("{field} must have no surrounding whitespace and be in Unicode NFC")]
+	NotCanonical {
+		/// Offending field name.
+		field: &'static str,
+	},
 }
 
 fn require_non_empty(field: &'static str, value: &str) -> Result<(), RuntimeConfigValidationError> {
@@ -767,12 +1253,10 @@ pub enum RuntimeConfigValidationError {
 	#[display("{_0}")]
 	#[from]
 	InvalidProductId(#[error(not(source))] ProductIdError),
-	/// Network suffix was not a supported dotNS TLD.
-	#[display("network_suffix must be a supported dotNS TLD, got {network_suffix:?}")]
-	InvalidNetworkSuffix {
-		/// Actual network suffix value.
-		network_suffix: String,
-	},
+	/// The id is not one the host's stack serves.
+	#[display("{_0}")]
+	#[from]
+	UnservedProduct(UnservedProduct),
 }
 
 const PRODUCT_STORAGE_KEY_PREFIX: &str = "truapi:product-storage:v1:";
@@ -782,7 +1266,7 @@ const PRODUCT_STORAGE_KEY_PREFIX: &str = "truapi:product-storage:v1:";
 /// The string representation remains the host callback ABI. Native hosts that
 /// need separate backing stores can decode it without duplicating the wire
 /// format.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ProductStorageKey {
 	product_id: ProductId,
 	key: String,
@@ -835,12 +1319,16 @@ impl ProductStorageKey {
 
 	/// Encode the stable opaque key used by existing host callbacks.
 	pub fn encode(&self) -> String {
-		format!(
-			"{PRODUCT_STORAGE_KEY_PREFIX}{}:{}:{}",
-			self.product_id.as_str().len(),
-			self.product_id,
-			self.key
-		)
+		format!("{}{}", Self::owner_prefix(&self.product_id), self.key)
+	}
+
+	/// The prefix every encoded key `product_id` owns starts with, and no key
+	/// of another product does.
+	///
+	/// The product id is length-prefixed, so one product's prefix never
+	/// matches a key owned by a product whose id merely starts with it.
+	pub fn owner_prefix(product_id: &ProductId) -> String {
+		format!("{PRODUCT_STORAGE_KEY_PREFIX}{}:{product_id}:", product_id.as_str().len())
 	}
 }
 
@@ -855,7 +1343,7 @@ impl ProductStorageKey {
 /// The read error gained a cross-product refusal in v0.2 that the core decides
 /// before it ever calls a host, so a host has no way to produce it and should
 /// not have to match on it.
-#[async_trait]
+#[async_trait::async_trait]
 pub trait ProductStorage: Send + Sync {
 	/// Read a value by key.
 	///
@@ -879,6 +1367,19 @@ pub trait ProductStorage: Send + Sync {
 	/// Clear a value at a key.
 	async fn clear(&self, key: String) -> Result<(), truapi::v01::HostLocalStorageReadError>;
 
+	/// Remove every value `product_id` owns. Idempotent.
+	///
+	/// The core calls this when it clears the product's state. A host that
+	/// keeps one shared store removes every key starting with
+	/// [`ProductStorageKey::owner_prefix`]; a host that separates storage by
+	/// product drops that product's store. Values another product wrote stay.
+	/// Every subscription to a removed key then sees it empty, as after
+	/// [`Self::clear`].
+	async fn clear_product(
+		&self,
+		product_id: ProductId,
+	) -> Result<(), truapi::v01::HostLocalStorageReadError>;
+
 	/// Emit `key`'s current value, then each later change from any of the
 	/// product's runtimes. `key` is namespaced exactly as [`Self::read`] takes
 	/// it.
@@ -895,14 +1396,14 @@ pub trait ProductStorage: Send + Sync {
 /// Open URLs in the system browser. Input is already trimmed, categorized,
 /// and (where needed) normalized by the core; the host implementation only
 /// needs to hand the URL to the OS URL handler.
-#[async_trait]
+#[async_trait::async_trait]
 pub trait Navigation: Send + Sync {
 	/// Open the given URL in the system browser.
 	async fn navigate_to(&self, url: String) -> Result<(), HostNavigateToError>;
 }
 
 /// Deliver push notifications.
-#[async_trait]
+#[async_trait::async_trait]
 pub trait Notifications: Send + Sync {
 	/// Schedule or immediately display the given notification and return the
 	/// host-assigned id.
@@ -934,7 +1435,7 @@ pub enum PermissionDecision {
 /// Permission prompts. Device permissions (camera, mic, NFC, ...) are separate
 /// from remote permissions (domain access, chain submit, ...), so the platform
 /// surface mirrors that split.
-#[async_trait]
+#[async_trait::async_trait]
 pub trait Permissions: Send + Sync {
 	/// Prompt the user for a device-level permission `product` requested.
 	async fn device_permission(
@@ -963,19 +1464,35 @@ pub enum PermissionAuthorizationRequest {
 	/// Product-scoped permission to disclose the user's primary identity.
 	IdentityDisclosure,
 	/// Product-scoped permission to access another product's account context.
+	///
+	/// One decision covers every executable of both products, so any executable
+	/// id of either names the same decision.
 	AccountAccess {
 		/// Product whose account context may be accessed.
-		target_product_id: String,
+		target_product_id: ProductId,
 	},
 	/// Product-scoped approval to make one kind of signature with another
 	/// product's accounts. It is held in memory only and ends when the product
 	/// execution closes.
 	CrossProductSignature {
 		/// Product whose accounts sign.
-		target_product_id: String,
+		target_product_id: ProductId,
 		/// Kind of signature the user approved.
 		kind: CrossProductSignatureKind,
 	},
+}
+
+/// The products a request names besides the one the status belongs to: the
+/// target of an access or a signature, and the owner of an NFT purse.
+impl NamesProducts for PermissionAuthorizationRequest {
+	fn products(&mut self) -> Vec<&mut ProductId> {
+		match self {
+			Self::AccountAccess { target_product_id } |
+			Self::CrossProductSignature { target_product_id, .. } => vec![target_product_id],
+			Self::Remote(request) => request.products(),
+			Self::Device(_) | Self::IdentityDisclosure => vec![],
+		}
+	}
 }
 
 /// A kind of signature a product makes with another product's account.
@@ -987,7 +1504,7 @@ pub enum PermissionAuthorizationRequest {
 pub enum CrossProductSignatureKind {
 	/// `sign_payload`.
 	Payload,
-	/// `create_transaction` naming no contacts.
+	/// `create_transaction`.
 	Transaction,
 	/// Watermarked `sign_raw`.
 	Raw,
@@ -1014,7 +1531,7 @@ pub enum PermissionAuthorizationStatus {
 ///
 /// Hosts call this surface to drive global runtime actions or inspect/update
 /// core-owned state without going through a product-scoped TrUAPI request.
-#[async_trait]
+#[async_trait::async_trait]
 pub trait CoreAdmin: Send + Sync {
 	/// Best-effort logout/disconnect. Clears the active session and emits the
 	/// resulting auth state transition.
@@ -1075,12 +1592,19 @@ pub trait CoreAdmin: Send + Sync {
 	/// [`Self::get_session_chat_identity_key`].
 	async fn get_device_statement_key(&self) -> Result<Option<Vec<u8>>, GenericError>;
 
-	/// Read this device's X25519 encryption secret, for hosts that run device
-	/// sync against the peer's [`SessionUiInfo::device_enc_public_key`].
+	/// Read this device's X25519 encryption secret, for hosts that encrypt
+	/// their own chat and device-sync traffic.
 	///
-	/// Generated and persisted on first read, so the returned key is stable for
-	/// the install and matches the public key peers were told to address.
-	async fn get_device_encryption_key(&self) -> Result<Bytes32, GenericError>;
+	/// The key behind [`SessionUiInfo::device_enc_public_key`]: decrypting with
+	/// anything else misses what contacts send. The account holder decides
+	/// which key that is. A signing host serves its install-wide key,
+	/// generated and persisted on first read. A pairing host serves the key
+	/// the wallet registered for it at pairing, `None` before pairing and
+	/// rotated per login like [`Self::get_device_statement_key`].
+	///
+	/// Deliberately not on [`SessionUiInfo`], for the reason given on
+	/// [`Self::get_session_chat_identity_key`].
+	async fn get_device_encryption_key(&self) -> Result<Option<Bytes32>, GenericError>;
 
 	/// Read `product_id`'s hard-subtree public key, so a host can name the
 	/// account a review will sign with instead of showing a bare derivation
@@ -1107,7 +1631,7 @@ pub trait CoreAdmin: Send + Sync {
 }
 
 /// Pairing-host-only administration API exposed to host UI.
-#[async_trait]
+#[async_trait::async_trait]
 pub trait PairingHostAdmin: Send + Sync {
 	/// Cancel any in-flight pairing request.
 	fn cancel_pairing(&self);
@@ -1119,45 +1643,20 @@ pub trait PairingHostAdmin: Send + Sync {
 	fn notify_session_store_changed(&self);
 }
 
-/// One chain a host serves: a protocol chain role mapped to the concrete
-/// chain of the host's configured environment.
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
-pub struct HostChainEntry {
-	/// Protocol role this entry answers for.
-	pub identifier: ChainIdentifier,
-	/// Genesis hash identifying the chain in all chain-scoped calls.
-	pub genesis_hash: Bytes32,
-}
-
-/// The chain set a host serves: its environment plus one entry per chain role.
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
-pub struct HostChainSet {
-	/// Ecosystem the host is configured for, e.g. "polkadot", "paseo".
-	pub network: String,
-	/// Chains this host serves, keyed by protocol role.
-	pub chains: Vec<HostChainEntry>,
-}
-
 /// Feature-support probing. The host answers whether it can service a given
 /// capability (currently scoped to per-chain support).
-#[async_trait]
+#[async_trait::async_trait]
 pub trait Features: Send + Sync {
 	/// Report whether the requested feature is supported.
 	async fn feature_supported(
 		&self,
 		request: HostFeatureSupportedRequest,
 	) -> Result<HostFeatureSupportedResponse, GenericError>;
-
-	/// Enumerate the chains this host serves (RFC 0026). The core resolves
-	/// `get_chain_info` requests against the returned set.
-	async fn supported_chains(&self) -> Result<HostChainSet, GenericError>;
 }
 
 /// A chain the host builds as V5 general transactions, and the transaction
 /// extension pipeline it uses there.
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[derive(Debug, Clone, Encode, Decode)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct ChainExtensionVersion {
 	/// Genesis hash of the chain.
@@ -1168,7 +1667,7 @@ pub struct ChainExtensionVersion {
 
 /// The chains a host builds as V5 general transactions. A chain not listed is
 /// built as V4.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Encode, Decode)]
+#[derive(Debug, Clone, Default, Encode, Decode)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct ExtensionVersionMap {
 	/// One entry per V5 chain.
@@ -1177,7 +1676,7 @@ pub struct ExtensionVersionMap {
 
 /// Which chains the host builds as V5 general transactions. The core builds
 /// its own extrinsics the same way, so both agree on every chain.
-#[async_trait]
+#[async_trait::async_trait]
 pub trait ExtrinsicVersionHost: Send + Sync {
 	/// The chains the host builds as V5, each with its pipeline. A host that
 	/// never builds V5 lists none.
@@ -1196,14 +1695,15 @@ pub enum CoreStorageKey {
 	/// Opaque SSO/auth session blob.
 	#[codec(index = 0)]
 	AuthSession,
-	/// Pairing device identity used during SSO flows.
+	/// The pairing host's keys for its current login attempt. The core deletes
+	/// the slot once that session is committed.
 	PairingDeviceIdentity,
 	/// Persisted authorization for one product-scoped permission request.
 	PermissionAuthorization {
-		/// Product whose permission decision is being stored.
-		product_id: String,
-		/// Permission request whose authorization is being stored.
-		request: PermissionAuthorizationRequest,
+		/// Stored full identifier or bare manifest label.
+		scope: String,
+		/// Permission encoded under this scope.
+		request: StoredPermissionRequest,
 	},
 	/// Persisted allowance-slot keys for one paired SSO session.
 	AllowanceKeys {
@@ -1216,7 +1716,7 @@ pub enum CoreStorageKey {
 	/// slot to reject and erase pre-scoping entries.
 	AutoSigningKey {
 		/// Product whose hard subtree the legacy secret controlled.
-		product_id: String,
+		product_id: ProductId,
 	},
 	/// Wallet-bound RFC-0010 AutoSigning capabilities for the active pairing.
 	AutoSigningKeys,
@@ -1235,7 +1735,9 @@ pub enum CoreStorageKey {
 	///
 	/// Hosts must back this slot with storage scoped to the install, outliving
 	/// logout and any per-user namespacing: once it changes, peers addressing
-	/// the previous key can no longer reach this device.
+	/// the previous key can no longer reach this device. A host that runs more
+	/// than one stack gives each stack its own `CoreStorage`, so each has its own
+	/// key.
 	#[codec(index = 9)]
 	DeviceEncryptionKey,
 	/// One product's hard-subtree public key, as the Account Holder answered it
@@ -1268,41 +1770,120 @@ pub enum CoreStorageKey {
 	},
 	/// Cached root manifest of one product, as published to dotNS.
 	///
-	/// The value carries the manifest JSON alongside the time it was read. The
-	/// core honours it for a bounded lifetime, which is what makes a revoked
-	/// trust grant eventually take effect.
+	/// The value carries the manifest JSON alongside the time it was read and
+	/// the [`StackRun`] it was read in. The core honours it in that run for a
+	/// bounded lifetime, which is what makes a revoked trust grant eventually
+	/// take effect.
 	#[codec(index = 12)]
 	ProductManifest {
-		/// Product whose manifest was cached, normalized.
-		product_id: String,
+		/// Bare product label whose manifest was cached.
+		product_label: String,
 	},
-	/// Funding sessions: every live one plus a bounded tail of settled ones,
-	/// as one versioned SCALE blob.
-	#[codec(index = 13)]
-	FundingSessions,
-	/// Funding sessions or session pack blobs the core could not read, as a SCALE list of the
-	/// raw blobs, newest last, so a stored session is never overwritten
-	/// unread and a later bad blob does not replace an earlier one. Kept for
-	/// diagnosis only: the core never reads them back.
+	/// A product's Worker executable manifest as last read from dotNS, and when,
+	/// cached for the same lifetime as [`Self::ProductManifest`].
+	#[codec(index = 14)]
+	WorkerManifest {
+		/// Bare label of the product whose Worker manifest was cached.
+		product_label: String,
+	},
+	/// What funding providers' quote answers showed about what they serve,
+	/// each record trusted for twelve hours.
+	#[codec(index = 15)]
+	FundingSupport,
+	/// A product's App executable manifest as last read from dotNS, and when,
+	/// cached for the same lifetime as [`Self::ProductManifest`].
+	#[codec(index = 16)]
+	AppManifest {
+		/// Bare label of the product whose App manifest was cached.
+		product_label: String,
+	},
+	/// The last descriptor a browser core verified for a stack, so its next
+	/// start does not go back to the bundled copy. A native core keeps this
+	/// record in its own database instead.
 	#[codec(index = 17)]
-	FundingSessionsUnreadable,
-	/// Recorded funding sessions compacted out of the funding sessions blob,
-	/// as one versioned SCALE blob. Never trimmed.
+	StackRecord {
+		/// The stack's `stack_id`, the key in its link.
+		stack_id: String,
+	},
+	/// When the pairing host's paired session began and when its keys last
+	/// changed. Kept beside [`Self::AuthSession`] rather than inside it, and
+	/// shared the same way.
 	#[codec(index = 18)]
-	FundingSessionPack,
+	SessionTimes,
+	/// The pairing host's change to new session keys while the signing host
+	/// has not answered it, holding those keys. Kept beside
+	/// [`Self::AuthSession`] and shared the same way, so whichever instance
+	/// finds it finishes the same change.
+	#[codec(index = 19)]
+	PendingSessionRotation,
+	/// Allowances the signing host registered for a product that no
+	/// request has yet carried to it: recorded as each registration lands,
+	/// cleared when a request granted the allowance ends with its answer on
+	/// the way to the product. The next request for the same product and
+	/// resource delivers the registered allowance instead of spending
+	/// another of the person's slots.
+	#[codec(index = 20)]
+	UndeliveredGrants,
+}
+
+/// Permission storage payload, whose targets can be bare manifest labels.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub enum StoredPermissionRequest {
+	/// Device permission decision.
+	Device(HostDevicePermissionRequest),
+	/// Remote permission decision.
+	Remote(RemotePermissionRequest),
+	/// Identity disclosure decision.
+	IdentityDisclosure,
+	/// Account access decision.
+	AccountAccess {
+		/// Full identifier or bare label in the stored scope.
+		target: String,
+	},
+	/// Execution-local approval for one signature kind.
+	CrossProductSignature {
+		/// Bare label whose accounts sign.
+		target: String,
+		/// Kind of signature approved.
+		kind: CrossProductSignatureKind,
+	},
+}
+
+impl From<PermissionAuthorizationRequest> for StoredPermissionRequest {
+	fn from(request: PermissionAuthorizationRequest) -> Self {
+		match request {
+			PermissionAuthorizationRequest::Device(permission) => Self::Device(permission),
+			PermissionAuthorizationRequest::Remote(request) => Self::Remote(request),
+			PermissionAuthorizationRequest::IdentityDisclosure => Self::IdentityDisclosure,
+			PermissionAuthorizationRequest::AccountAccess { target_product_id } => {
+				Self::AccountAccess { target: target_product_id.into() }
+			},
+			PermissionAuthorizationRequest::CrossProductSignature { target_product_id, kind } => {
+				Self::CrossProductSignature { target: target_product_id.into(), kind }
+			},
+		}
+	}
 }
 
 /// Stable metadata describing one strictly decoded [`CoreStorageKey`].
 ///
 /// `kind` is the Rust variant name and is part of the host embedding contract.
-/// `product_id` is present only for keys whose storage slot is directly
-/// product-indexed.
+/// `owner` distinguishes full product identities from shared manifest labels.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CoreStorageKeyDescription {
 	/// Stable storage-key variant name.
 	pub kind: &'static str,
-	/// Product that owns this exact slot, when the key is product-indexed.
-	pub product_id: Option<String>,
+	/// Product or manifest label that owns this slot.
+	pub owner: Option<CoreStorageKeyOwner>,
+}
+
+/// The identity used to scope a persisted slot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CoreStorageKeyOwner {
+	/// An exact product executable.
+	Product(ProductId),
+	/// A manifest shared by the product's executable subnames.
+	ProductLabel(String),
 }
 
 /// Failure to decode exactly one [`CoreStorageKey`].
@@ -1327,29 +1908,46 @@ pub fn describe_core_storage_key(
 	if !input.is_empty() {
 		return Err(CoreStorageKeyDescriptionError::TrailingBytes);
 	}
-	let (kind, product_id) = match key {
+	let (kind, owner) = match key {
 		CoreStorageKey::AuthSession => ("AuthSession", None),
 		CoreStorageKey::PairingDeviceIdentity => ("PairingDeviceIdentity", None),
-		CoreStorageKey::PermissionAuthorization { product_id, .. } => {
-			("PermissionAuthorization", Some(product_id))
+		CoreStorageKey::PermissionAuthorization { scope, .. } => {
+			let owner = match scope.parse() {
+				Ok(product_id) => CoreStorageKeyOwner::Product(product_id),
+				Err(_) if is_dns_label(&scope) => CoreStorageKeyOwner::ProductLabel(scope),
+				Err(_) => return Err(CoreStorageKeyDescriptionError::InvalidEncoding),
+			};
+			("PermissionAuthorization", Some(owner))
 		},
 		CoreStorageKey::AllowanceKeys { .. } => ("AllowanceKeys", None),
 		CoreStorageKey::LastProcessedPairingStatement => ("LastProcessedPairingStatement", None),
-		CoreStorageKey::AutoSigningKey { product_id } => ("AutoSigningKey", Some(product_id)),
+		CoreStorageKey::AutoSigningKey { product_id } => {
+			("AutoSigningKey", Some(CoreStorageKeyOwner::Product(product_id)))
+		},
 		CoreStorageKey::ProductSubtree { product_id, .. } => {
-			("ProductSubtree", Some(product_id.into()))
+			("ProductSubtree", Some(CoreStorageKeyOwner::Product(product_id)))
 		},
 		CoreStorageKey::AutoSigningKeys => ("AutoSigningKeys", None),
 		CoreStorageKey::RingVrfRegistry { .. } => ("RingVrfRegistry", None),
 		CoreStorageKey::StatementRenewalTargets => ("StatementRenewalTargets", None),
 		CoreStorageKey::DeviceEncryptionKey => ("DeviceEncryptionKey", None),
 		CoreStorageKey::SsoResponderRequestLedger { .. } => ("SsoResponderRequestLedger", None),
-		CoreStorageKey::ProductManifest { product_id } => ("ProductManifest", Some(product_id)),
-		CoreStorageKey::FundingSessions => ("FundingSessions", None),
-		CoreStorageKey::FundingSessionsUnreadable => ("FundingSessionsUnreadable", None),
-		CoreStorageKey::FundingSessionPack => ("FundingSessionPack", None),
+		CoreStorageKey::ProductManifest { product_label } => {
+			("ProductManifest", Some(CoreStorageKeyOwner::ProductLabel(product_label)))
+		},
+		CoreStorageKey::WorkerManifest { product_label } => {
+			("WorkerManifest", Some(CoreStorageKeyOwner::ProductLabel(product_label)))
+		},
+		CoreStorageKey::FundingSupport => ("FundingSupport", None),
+		CoreStorageKey::AppManifest { product_label } => {
+			("AppManifest", Some(CoreStorageKeyOwner::ProductLabel(product_label)))
+		},
+		CoreStorageKey::StackRecord { .. } => ("StackRecord", None),
+		CoreStorageKey::SessionTimes => ("SessionTimes", None),
+		CoreStorageKey::PendingSessionRotation => ("PendingSessionRotation", None),
+		CoreStorageKey::UndeliveredGrants => ("UndeliveredGrants", None),
 	};
-	Ok(CoreStorageKeyDescription { kind, product_id })
+	Ok(CoreStorageKeyDescription { kind, owner })
 }
 
 impl CoreStorageKey {
@@ -1361,29 +1959,37 @@ impl CoreStorageKey {
 	/// storage write for every subname it makes up. Code that seeds this cache
 	/// must use this key.
 	pub fn product_manifest(product_id: &ProductId) -> Self {
-		Self::ProductManifest { product_id: product_id.bare_label().to_string() }
+		Self::ProductManifest { product_label: product_id.bare_label().to_string() }
+	}
+
+	/// Persist an authorization under the full product identity.
+	pub fn permission_authorization(
+		product_id: &ProductId,
+		request: PermissionAuthorizationRequest,
+	) -> Self {
+		Self::PermissionAuthorization { scope: product_id.to_string(), request: request.into() }
 	}
 
 	/// Persisted authorization key for one product-scoped device permission.
 	pub fn device_permission_authorization(
-		product_id: &str,
+		product_id: &ProductId,
 		permission: &HostDevicePermissionRequest,
 	) -> Self {
-		Self::PermissionAuthorization {
-			product_id: product_id.to_string(),
-			request: PermissionAuthorizationRequest::Device(*permission),
-		}
+		Self::permission_authorization(
+			product_id,
+			PermissionAuthorizationRequest::Device(*permission),
+		)
 	}
 
 	/// Persisted authorization key for one product-scoped remote permission.
 	pub fn remote_permission_authorization(
-		product_id: &str,
+		product_id: &ProductId,
 		request: &RemotePermissionRequest,
 	) -> Self {
-		Self::PermissionAuthorization {
-			product_id: product_id.to_string(),
-			request: PermissionAuthorizationRequest::Remote(canonical_remote_request(request)),
-		}
+		Self::permission_authorization(
+			product_id,
+			PermissionAuthorizationRequest::Remote(canonical_remote_request(request)),
+		)
 	}
 
 	/// Persisted authorization key for a single domain pattern inside a
@@ -1395,7 +2001,7 @@ impl CoreStorageKey {
 	/// a later single-host lookup. The key is a one-element
 	/// [`RemotePermission::Remote`] set, so this shares the encoding — and the
 	/// [`normalize_remote_domain`] canonicalization — of the bundle form.
-	pub fn remote_domain_authorization(product_id: &str, domain: &str) -> Self {
+	pub fn remote_domain_authorization(product_id: &ProductId, domain: &str) -> Self {
 		Self::remote_permission_authorization(
 			product_id,
 			&RemotePermissionRequest {
@@ -1405,20 +2011,54 @@ impl CoreStorageKey {
 	}
 
 	/// Persisted authorization key for product-scoped identity disclosure.
-	pub fn identity_disclosure_authorization(product_id: &str) -> Self {
+	pub fn identity_disclosure_authorization(product_id: &ProductId) -> Self {
+		Self::permission_authorization(
+			product_id,
+			PermissionAuthorizationRequest::IdentityDisclosure,
+		)
+	}
+
+	/// An account decision filed under exact executable identities.
+	///
+	/// Only a refusal here still acts, by blocking the publisher's manifest
+	/// grant. Settings read it when the product has no decision of its own, and
+	/// clear it on every change.
+	pub fn account_access_authorization(
+		product_id: &ProductId,
+		target_product_id: &ProductId,
+	) -> Self {
+		Self::permission_authorization(
+			product_id,
+			PermissionAuthorizationRequest::AccountAccess {
+				target_product_id: target_product_id.clone(),
+			},
+		)
+	}
+
+	/// Persist an account decision shared by every executable of both products.
+	pub fn product_account_access_authorization(
+		product_id: &ProductId,
+		target_product_id: &ProductId,
+	) -> Self {
 		Self::PermissionAuthorization {
-			product_id: product_id.to_string(),
-			request: PermissionAuthorizationRequest::IdentityDisclosure,
+			scope: product_id.bare_label().to_string(),
+			request: StoredPermissionRequest::AccountAccess {
+				target: target_product_id.bare_label().to_string(),
+			},
 		}
 	}
 
-	/// Persisted authorization key for one product accessing another product's
-	/// account context.
-	pub fn account_access_authorization(product_id: &str, target_product_id: &str) -> Self {
+	/// Signature approval shared by the product's executable subnames.
+	pub fn product_signature_authorization(
+		product_id: &ProductId,
+		target_product_id: &ProductId,
+		kind: CrossProductSignatureKind,
+	) -> Self {
 		Self::PermissionAuthorization {
-			product_id: product_id.to_string(),
-			request: PermissionAuthorizationRequest::AccountAccess {
-				target_product_id: target_product_id.to_string(),
+			scope: product_id.bare_label().to_string(),
+			request: StoredPermissionRequest::CrossProductSignature {
+				target: target_product_id.bare_label().to_string(),
+				kind,
 			},
 		}
 	}
@@ -1481,10 +2121,7 @@ pub fn remote_domain_candidates(host: &str) -> Vec<String> {
 	}
 	let mut candidates = vec![normalized.clone()];
 	let mut descendant = normalized.as_str();
-	while let Some((_label, parent)) = descendant.split_once('.') {
-		if !parent.contains('.') {
-			break;
-		}
+	while let Some((_label, parent)) = descendant.split_once('.') && parent.contains('.') {
 		candidates.push(format!("*.{parent}"));
 		descendant = parent;
 	}
@@ -1512,897 +2149,15 @@ fn canonical_remote_request(request: &RemotePermissionRequest) -> RemotePermissi
 }
 
 #[cfg(test)]
-mod tests {
-	use super::*;
-
-	fn signing_host_config(
-		network_suffix: &str,
-	) -> Result<SigningHostConfig, RuntimeConfigValidationError> {
-		SigningHostConfig::new(
-			HostInfo {
-				name: "Test host".to_string(),
-				icon: None,
-				version: None,
-				platform: HostPlatform::Unknown,
-			},
-			PlatformInfo::default(),
-			[0; 32],
-			[1; 32],
-			[2; 32],
-			network_suffix.to_string(),
-		)
-	}
-
-	#[test]
-	fn a_signing_host_is_configured_for_one_dotns_tld() {
-		for tld in DOTNS_TLDS {
-			let config = signing_host_config(tld).expect("a known TLD is a valid suffix");
-			assert_eq!(config.network_suffix, *tld);
-		}
-
-		assert_eq!(
-			signing_host_config(""),
-			Err(RuntimeConfigValidationError::EmptyField { field: "network_suffix" })
-		);
-		for malformed in [
-			"pasoe",
-			"unknown",
-			".paseo",
-			"peopl.paseo",
-			"Paseo",
-			"pas eo",
-			"a-b",
-			"abcdefghijklmnopq",
-		] {
-			assert_eq!(
-				signing_host_config(malformed),
-				Err(RuntimeConfigValidationError::InvalidNetworkSuffix {
-					network_suffix: malformed.to_string()
-				}),
-				"{malformed:?} must be rejected"
-			);
-		}
-	}
-
-	fn file_with_url(url: &str) -> ChatMessageContent {
-		ChatMessageContent::File(ChatFile {
-			url: url.to_string(),
-			file_name: "report.pdf".to_string(),
-			mime_type: "application/pdf".to_string(),
-			size_bytes: 1,
-			text: None,
-		})
-	}
-
-	#[test]
-	fn a_message_url_is_screened_like_an_icon() {
-		// The icon field already rejects these. A file card is fetched or
-		// opened the same way, so the same allowlist applies.
-		for hostile in [
-			"javascript:alert(document.cookie)",
-			"file:///etc/passwd",
-			"content://com.host.provider/secret",
-			"data:image/svg+xml,<svg onload=alert(1)>",
-		] {
-			assert_eq!(
-				validate_chat_message_content(file_with_url(hostile)),
-				Err(ChatFieldError::RejectedScheme { field: "url" }),
-				"{hostile} must be rejected"
-			);
-		}
-
-		// Characters a URL parser drops are rejected before it runs, so the
-		// string a host renders is the string the scheme check ran against.
-		for smuggled in [
-			"java\tscript:alert(1)",
-			"\u{0}javascript:alert(1)",
-			"https:/\t/evil.invalid/x",
-			"https://\u{200b}evil.invalid/x",
-			"https://example.invalid/\u{202e}gpj.exe",
-		] {
-			assert_eq!(
-				validate_chat_message_content(file_with_url(smuggled)),
-				Err(ChatFieldError::UnsafeCharacter { field: "url" }),
-				"{smuggled} must be rejected"
-			);
-		}
-
-		// What reaches the host is what the parser resolved.
-		assert_eq!(
-			validate_chat_message_content(file_with_url("https://example.invalid")),
-			Ok(file_with_url("https://example.invalid/"))
-		);
-	}
-
-	#[test]
-	fn a_file_name_cannot_reverse_its_own_extension() {
-		// A bidi override renders `invoice<RLO>gnp.exe` as `invoiceexe.png`
-		// on the download affordance the host draws.
-		let spoofed = ChatMessageContent::File(ChatFile {
-			url: "https://example.invalid/f".to_string(),
-			file_name: "invoice\u{202e}gnp.exe".to_string(),
-			mime_type: "application/pdf".to_string(),
-			size_bytes: 1,
-			text: None,
-		});
-		assert_eq!(
-			validate_chat_message_content(spoofed),
-			Err(ChatFieldError::UnsafeCharacter { field: "fileName" })
-		);
-	}
-
-	#[test]
-	fn message_content_is_bounded_by_count_and_by_bytes() {
-		let too_many = ChatMessageContent::Actions(ChatActions {
-			text: None,
-			actions: (0..CHAT_ACTIONS_MAX + 1)
-				.map(|index| ChatAction { action_id: format!("a{index}"), title: "go".to_string() })
-				.collect(),
-			layout: truapi::latest::ChatActionLayout::Column,
-		});
-		assert_eq!(
-			validate_chat_message_content(too_many),
-			Err(ChatFieldError::TooMany { field: "actions", limit: CHAT_ACTIONS_MAX })
-		);
-
-		let too_long = ChatMessageContent::Text { text: "x".repeat(CHAT_BODY_MAX_BYTES + 1) };
-		assert_eq!(
-			validate_chat_message_content(too_long),
-			Err(ChatFieldError::TooLong { field: "text", limit: CHAT_BODY_MAX_BYTES })
-		);
-
-		let too_much_media = ChatMessageContent::RichText(ChatRichText {
-			text: None,
-			media: (0..CHAT_MEDIA_MAX + 1)
-				.map(|_| ChatMedia { url: "https://example.invalid/m".to_string() })
-				.collect(),
-		});
-		assert_eq!(
-			validate_chat_message_content(too_much_media),
-			Err(ChatFieldError::TooMany { field: "media", limit: CHAT_MEDIA_MAX })
-		);
-	}
-
-	#[test]
-	fn a_message_body_carries_the_text_a_person_typed() {
-		// A chat message is written text: line breaks and tabs are content,
-		// and the bytes must survive so a product can echo-compare them.
-		let markdown = "# Report\n\n| a | b |\n| - | - |\n\tindented\n";
-		assert_eq!(
-			validate_chat_message_content(ChatMessageContent::Text { text: markdown.to_string() }),
-			Ok(ChatMessageContent::Text { text: markdown.to_string() })
-		);
-
-		// Neither trimmed nor NFC-normalized.
-		let unnormalized = "  cafe\u{301}  ";
-		assert_eq!(
-			validate_chat_message_content(ChatMessageContent::Text {
-				text: unnormalized.to_string(),
-			}),
-			Ok(ChatMessageContent::Text { text: unnormalized.to_string() })
-		);
-
-		// The bidi and zero-width screen still applies.
-		assert_eq!(
-			validate_chat_message_content(ChatMessageContent::Text {
-				text: "pay \u{202e}yletamitigel".to_string(),
-			}),
-			Err(ChatFieldError::UnsafeCharacter { field: "text" })
-		);
-	}
-
-	#[test]
-	fn a_reaction_keeps_the_emoji_a_person_picked() {
-		// Subdivision flags encode as tag characters, which a display label
-		// rejects and a picked glyph must not.
-		for emoji in [
-			"\u{1f3f4}\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}",
-			"\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}",
-			"\u{2764}\u{fe0f}",
-			"\u{1f1ee}\u{1f1f3}",
-		] {
-			assert_eq!(
-				validate_chat_message_content(ChatMessageContent::Reaction(ChatReaction {
-					message_id: "message-1".to_string(),
-					emoji: emoji.to_string(),
-				})),
-				Ok(ChatMessageContent::Reaction(ChatReaction {
-					message_id: "message-1".to_string(),
-					emoji: emoji.to_string(),
-				})),
-				"{emoji:?} must survive"
-			);
-		}
-	}
-
-	#[test]
-	fn every_screened_field_rejects_its_own_hostile_value() {
-		// One case per screen, so removing any single one fails a test.
-		let media = ChatMessageContent::RichText(ChatRichText {
-			text: None,
-			media: vec![ChatMedia { url: "javascript:alert(1)".to_string() }],
-		});
-		assert_eq!(
-			validate_chat_message_content(media),
-			Err(ChatFieldError::RejectedScheme { field: "url" })
-		);
-
-		let action = ChatMessageContent::Actions(ChatActions {
-			text: None,
-			actions: vec![ChatAction {
-				action_id: "app\u{200d}rove".to_string(),
-				title: "Approve".to_string(),
-			}],
-			layout: truapi::latest::ChatActionLayout::Column,
-		});
-		assert_eq!(
-			validate_chat_message_content(action),
-			Err(ChatFieldError::UnsafeCharacter { field: "actionId" })
-		);
-
-		let mime = ChatMessageContent::File(ChatFile {
-			url: "https://example.invalid/f".to_string(),
-			file_name: "f".to_string(),
-			mime_type: "text/\u{202e}nialp".to_string(),
-			size_bytes: 1,
-			text: None,
-		});
-		assert_eq!(
-			validate_chat_message_content(mime),
-			Err(ChatFieldError::UnsafeCharacter { field: "mimeType" })
-		);
-
-		let custom_type = ChatMessageContent::Custom(ChatCustomMessage {
-			message_type: "  ".to_string(),
-			payload: Vec::new(),
-		});
-		assert_eq!(
-			validate_chat_message_content(custom_type),
-			Err(ChatFieldError::Empty { field: "messageType" })
-		);
-
-		let payload = ChatMessageContent::Custom(ChatCustomMessage {
-			message_type: "vote".to_string(),
-			payload: vec![0; CHAT_CUSTOM_PAYLOAD_MAX_BYTES + 1],
-		});
-		assert_eq!(
-			validate_chat_message_content(payload),
-			Err(ChatFieldError::TooLong { field: "payload", limit: CHAT_CUSTOM_PAYLOAD_MAX_BYTES })
-		);
-
-		let emoji = ChatMessageContent::Reaction(ChatReaction {
-			message_id: "message-1".to_string(),
-			emoji: "\u{202e}".to_string(),
-		});
-		assert_eq!(
-			validate_chat_message_content(emoji),
-			Err(ChatFieldError::UnsafeCharacter { field: "emoji" })
-		);
-
-		// The removal variant screens the same fields as the addition.
-		let removed = ChatMessageContent::ReactionRemoved(ChatReaction {
-			message_id: "  ".to_string(),
-			emoji: "\u{1f3b2}".to_string(),
-		});
-		assert_eq!(
-			validate_chat_message_content(removed),
-			Err(ChatFieldError::Empty { field: "messageId" })
-		);
-
-		// Every optional body, not just the one `Text` carries.
-		let bidi = "pay \u{202e}yletamitigel".to_string();
-		let bodies = [
-			ChatMessageContent::RichText(ChatRichText {
-				text: Some(bidi.clone()),
-				media: Vec::new(),
-			}),
-			ChatMessageContent::Actions(ChatActions {
-				text: Some(bidi.clone()),
-				actions: Vec::new(),
-				layout: truapi::latest::ChatActionLayout::Column,
-			}),
-			ChatMessageContent::File(ChatFile {
-				url: "https://example.invalid/f".to_string(),
-				file_name: "f".to_string(),
-				mime_type: "text/plain".to_string(),
-				size_bytes: 1,
-				text: Some(bidi),
-			}),
-		];
-		for body in bodies {
-			assert_eq!(
-				validate_chat_message_content(body.clone()),
-				Err(ChatFieldError::UnsafeCharacter { field: "text" }),
-				"{body:?} must screen its body"
-			);
-		}
-
-		let title = ChatMessageContent::Actions(ChatActions {
-			text: None,
-			actions: vec![ChatAction {
-				action_id: "approve".to_string(),
-				title: "Approve\u{202e}".to_string(),
-			}],
-			layout: truapi::latest::ChatActionLayout::Column,
-		});
-		assert_eq!(
-			validate_chat_message_content(title),
-			Err(ChatFieldError::UnsafeCharacter { field: "title" })
-		);
-	}
-
-	#[test]
-	fn an_icon_is_screened_and_resolved_like_a_message_url() {
-		// `validate_chat_icon` shares the url path's screen and resolution, and
-		// is reached from `create_room` and `register_bot` rather than here.
-		assert_eq!(
-			validate_chat_icon("icon", "https://example.invalid/\u{202e}gpj.exe"),
-			Err(ChatFieldError::UnsafeCharacter { field: "icon" })
-		);
-		assert_eq!(
-			validate_chat_icon("icon", "https://example.invalid").unwrap(),
-			"https://example.invalid/"
-		);
-		assert_eq!(validate_chat_icon("icon", "  ").unwrap(), "");
-	}
-
-	#[test]
-	fn a_name_cannot_break_its_own_line() {
-		// U+2028 and U+2029 are Zl/Zp, not Cc, so `char::is_control` misses
-		// them -- yet they break a line exactly like the `\n` this rejects,
-		// which is what hides an extension on a one-line download affordance.
-		for separator in ['\u{2028}', '\u{2029}'] {
-			let spoofed = ChatMessageContent::File(ChatFile {
-				url: "https://example.invalid/f".to_string(),
-				file_name: format!("invoice.pdf{separator}        .exe"),
-				mime_type: "application/pdf".to_string(),
-				size_bytes: 1,
-				text: None,
-			});
-			assert_eq!(
-				validate_chat_message_content(spoofed),
-				Err(ChatFieldError::UnsafeCharacter { field: "fileName" }),
-				"{separator:?} must be rejected in a name"
-			);
-		}
-	}
-
-	#[test]
-	fn a_url_budget_applies_to_what_the_host_receives() {
-		// Resolution percent-encodes, so a URL measured on arrival can land
-		// nearly three times over budget.
-		// Each of these is 3 bytes raw and 9 percent-encoded, so the arriving
-		// string fits the budget and the resolved one does not.
-		let padded = format!("https://example.invalid/{}", "\u{4e00}".repeat(300));
-		assert!(padded.len() <= CHAT_URL_MAX_BYTES);
-		assert_eq!(
-			validate_chat_message_content(file_with_url(&padded)),
-			Err(ChatFieldError::TooLong { field: "url", limit: CHAT_URL_MAX_BYTES })
-		);
-	}
-
-	#[test]
-	fn action_ids_that_normalize_alike_are_rejected() {
-		// Normalization maps these onto one key. Accepting both would give the
-		// user two buttons whose trigger the product cannot tell apart.
-		let colliding = ChatMessageContent::Actions(ChatActions {
-			text: None,
-			actions: vec![
-				ChatAction { action_id: "approve".to_string(), title: "Approve".to_string() },
-				ChatAction { action_id: " approve ".to_string(), title: "Reject".to_string() },
-			],
-			layout: truapi::latest::ChatActionLayout::Column,
-		});
-		assert_eq!(
-			validate_chat_message_content(colliding),
-			Err(ChatFieldError::Duplicate { field: "actionId" })
-		);
-
-		// A literal repeat is the same defect without the normalization step.
-		let repeated = ChatMessageContent::Actions(ChatActions {
-			text: None,
-			actions: vec![
-				ChatAction { action_id: "approve".to_string(), title: "Approve".to_string() },
-				ChatAction { action_id: "approve".to_string(), title: "Reject".to_string() },
-			],
-			layout: truapi::latest::ChatActionLayout::Column,
-		});
-		assert_eq!(
-			validate_chat_message_content(repeated),
-			Err(ChatFieldError::Duplicate { field: "actionId" })
-		);
-	}
-
-	#[test]
-	fn a_file_name_cannot_address_a_path() {
-		// A host joining this onto a cache directory must not be handed a
-		// separator or a parent reference.
-		for traversal in [
-			"../../../../data/data/io.parity.wallet/files/session.json",
-			"..",
-			"a/b.txt",
-			"a\\b.txt",
-			"C:evil.exe",
-		] {
-			assert_eq!(
-				validate_chat_message_content(ChatMessageContent::File(ChatFile {
-					url: "https://example.invalid/f".to_string(),
-					file_name: traversal.to_string(),
-					mime_type: "application/pdf".to_string(),
-					size_bytes: 1,
-					text: None,
-				})),
-				Err(ChatFieldError::PathComponent { field: "fileName" }),
-				"{traversal:?} must be rejected"
-			);
-		}
-	}
-
-	#[test]
-	fn a_url_budget_is_measured_after_resolution_on_every_field() {
-		// Percent-encoding grows a non-ASCII path threefold, so a value that
-		// arrives inside its cap can leave well past it. Measuring the arriving
-		// string alone let an icon through at three times its budget.
-		let long_path = "\u{00e9}".repeat(CHAT_ICON_MAX_BYTES / 4);
-		let icon = format!("https://icons.invalid/{long_path}");
-		assert!(icon.len() <= CHAT_ICON_MAX_BYTES, "arrives inside its cap");
-		assert!(
-			Url::parse(&icon).expect("a parsable https url").to_string().len() >
-				CHAT_ICON_MAX_BYTES,
-			"resolves past it"
-		);
-
-		assert_eq!(
-			validate_chat_icon("icon", &icon),
-			Err(ChatFieldError::TooLong { field: "icon", limit: CHAT_ICON_MAX_BYTES })
-		);
-
-		let message_url =
-			format!("https://files.invalid/{}", "\u{00e9}".repeat(CHAT_URL_MAX_BYTES / 4));
-		assert!(message_url.len() <= CHAT_URL_MAX_BYTES);
-		assert_eq!(
-			validate_chat_url("url", &message_url),
-			Err(ChatFieldError::TooLong { field: "url", limit: CHAT_URL_MAX_BYTES })
-		);
-	}
-
-	#[test]
-	fn a_url_must_not_carry_credentials() {
-		// `Url::to_string` keeps `user:pass@`, so a host handed this would
-		// fetch with the credentials and log them.
-		for field_url in [
-			"https://user:pass@example.invalid/avatar.png",
-			"https://user@example.invalid/avatar.png",
-		] {
-			assert_eq!(
-				validate_chat_icon("icon", field_url),
-				Err(ChatFieldError::Credentials { field: "icon" }),
-				"{field_url:?} must be rejected"
-			);
-			assert_eq!(
-				validate_chat_url("url", field_url),
-				Err(ChatFieldError::Credentials { field: "url" }),
-				"{field_url:?} must be rejected"
-			);
-		}
-	}
-
-	#[test]
-	fn reachability_is_the_hosts_decision_and_the_docs_say_so() {
-		// Named rather than incidental: the trait doc tells a host these pass
-		// and that fetching them is its own call. A core that guessed would
-		// break a host serving its own media from localhost, so if this ever
-		// starts rejecting, the doc has to change with it.
-		for reachable_only_by_the_host in [
-			"https://127.0.0.1:9944/rpc",
-			"https://[::1]/admin",
-			"https://169.254.169.254/latest/meta-data/",
-			"https://10.0.0.1/internal",
-		] {
-			assert!(
-				validate_chat_url("url", reachable_only_by_the_host).is_ok(),
-				"{reachable_only_by_the_host:?} is the host's call, not the core's"
-			);
-		}
-	}
-
-	#[test]
-	fn the_published_limits_are_the_enforced_limits() {
-		// `Chat::post_message`'s doc states these numbers to products in prose,
-		// so a test asserting `CONST + 1` would let the constant drift away
-		// from the contract without failing.
-		assert_eq!(CHAT_BODY_MAX_BYTES, 16 * 1024);
-		assert_eq!(CHAT_URL_MAX_BYTES, 2048);
-		assert_eq!(CHAT_ACTIONS_MAX, 32);
-		assert_eq!(CHAT_MEDIA_MAX, 32);
-		assert_eq!(CHAT_CUSTOM_PAYLOAD_MAX_BYTES, 256 * 1024);
-		assert_eq!(CHAT_FIELD_MAX_BYTES, 256);
-	}
-
-	#[test]
-	fn a_reaction_names_its_message_as_an_identifier() {
-		// `message_id` addresses a message the way `room_id` addresses a room,
-		// so it gets the identifier screen rather than the display one.
-		let confusable = ChatMessageContent::Reaction(ChatReaction {
-			message_id: "message\u{200d}-1".to_string(),
-			emoji: "\u{1f3b2}".to_string(),
-		});
-		assert_eq!(
-			validate_chat_message_content(confusable),
-			Err(ChatFieldError::UnsafeCharacter { field: "messageId" })
-		);
-
-		let blank = ChatMessageContent::Reaction(ChatReaction {
-			message_id: "   ".to_string(),
-			emoji: "\u{1f3b2}".to_string(),
-		});
-		assert_eq!(
-			validate_chat_message_content(blank),
-			Err(ChatFieldError::Empty { field: "messageId" })
-		);
-	}
-
-	#[test]
-	fn auth_session_storage_key_has_stable_encoding() {
-		assert_eq!(CoreStorageKey::AuthSession.encode(), [0]);
-	}
-
-	#[test]
-	fn sso_responder_request_ledger_key_has_stable_encoding() {
-		let key = CoreStorageKey::SsoResponderRequestLedger {
-			root_public_key: [0x11; 32],
-			peer_statement_account_id: [0x22; 32],
-			peer_encryption_public_key: [0x33; 32],
-		};
-		let mut expected = vec![11];
-		expected.extend([0x11; 32]);
-		expected.extend([0x22; 32]);
-		expected.extend([0x33; 32]);
-
-		assert_eq!(key.encode(), expected);
-	}
-
-	#[test]
-	fn product_context_encoding_matches_the_generated_host_codec() {
-		// The generated TS host codec is
-		// `S.Struct({productId: S.str, executionKind: S.Status("App", "Widget", "Worker")})`,
-		// so the field order and the variant indices below are the wire
-		// contract every JS host decodes against. The JS half of this pair is
-		// `product context encoding matches the Rust platform codec` in
-		// `js/packages/truapi-host/src/host-callbacks-adapter.test.ts`, which
-		// asserts the same bytes through that generated codec.
-		assert_eq!(ProductExecutionKind::App.encode(), [0]);
-		assert_eq!(ProductExecutionKind::Widget.encode(), [1]);
-		assert_eq!(ProductExecutionKind::Worker.encode(), [2]);
-
-		let context = ProductContext::new_with_execution(
-			ProductId::for_test("app.dot"),
-			ProductExecutionKind::Worker,
-		);
-		assert_eq!(context.encode(), [28, b'a', b'p', b'p', b'.', b'd', b'o', b't', 2]);
-		assert_eq!(ProductContext::decode(&mut context.encode().as_slice()), Ok(context));
-	}
-
-	#[test]
-	fn product_context_decoding_rejects_ids_the_constructor_rejects() {
-		// Hand-built frames, not values this crate can encode: `Decode` must
-		// apply the same product-id policy as the constructor so decoding
-		// cannot mint a context with an unscoped or empty product id.
-		for product_id in ["evil.com", "", "  "] {
-			let frame = (product_id.to_string(), ProductExecutionKind::App).encode();
-			assert!(
-				ProductContext::decode(&mut frame.as_slice()).is_err(),
-				"{product_id:?} must not decode into a ProductContext"
-			);
-		}
-	}
-
-	#[test]
-	fn product_context_decoding_normalizes_the_product_id() {
-		// Derivation and product-scoped storage are keyed by `product_id`, so
-		// a non-canonical id off the wire has to land in the same scope the
-		// constructor would produce rather than opening a second one.
-		let frame = ("App.DOT".to_string(), ProductExecutionKind::App).encode();
-		let decoded = ProductContext::decode(&mut frame.as_slice()).expect("product id normalizes");
-		assert_eq!(decoded.product_id.as_str(), "app.dot");
-		assert_eq!(decoded, ProductContext::new(ProductId::for_test("app.dot")));
-	}
-
-	#[test]
-	fn core_storage_key_description_is_strict_and_product_scoped() {
-		let permission = CoreStorageKey::device_permission_authorization(
-			"product.dot",
-			&HostDevicePermissionRequest::Camera,
-		)
-		.encode();
-		assert_eq!(
-			describe_core_storage_key(&permission),
-			Ok(CoreStorageKeyDescription {
-				kind: "PermissionAuthorization",
-				product_id: Some("product.dot".to_string()),
-			})
-		);
-		for (key, kind, product_id) in [
-			(CoreStorageKey::AuthSession, "AuthSession", None),
-			(CoreStorageKey::PairingDeviceIdentity, "PairingDeviceIdentity", None),
-			(
-				CoreStorageKey::AllowanceKeys { session_id: "session".to_string() },
-				"AllowanceKeys",
-				None,
-			),
-			(CoreStorageKey::LastProcessedPairingStatement, "LastProcessedPairingStatement", None),
-			(
-				CoreStorageKey::AutoSigningKey { product_id: "product.dot".to_string() },
-				"AutoSigningKey",
-				Some("product.dot"),
-			),
-			(CoreStorageKey::AutoSigningKeys, "AutoSigningKeys", None),
-			(
-				CoreStorageKey::RingVrfRegistry { root_public_key: [0x42; 32] },
-				"RingVrfRegistry",
-				None,
-			),
-			(CoreStorageKey::StatementRenewalTargets, "StatementRenewalTargets", None),
-			(CoreStorageKey::DeviceEncryptionKey, "DeviceEncryptionKey", None),
-			(
-				CoreStorageKey::SsoResponderRequestLedger {
-					root_public_key: [0x11; 32],
-					peer_statement_account_id: [0x22; 32],
-					peer_encryption_public_key: [0x33; 32],
-				},
-				"SsoResponderRequestLedger",
-				None,
-			),
-			(CoreStorageKey::FundingSessions, "FundingSessions", None),
-			(CoreStorageKey::FundingSessionsUnreadable, "FundingSessionsUnreadable", None),
-			(CoreStorageKey::FundingSessionPack, "FundingSessionPack", None),
-		] {
-			let description = describe_core_storage_key(&key.encode()).expect("valid key");
-			assert_eq!(description.kind, kind);
-			assert_eq!(description.product_id.as_deref(), product_id);
-		}
-
-		assert_eq!(
-			describe_core_storage_key(&[]),
-			Err(CoreStorageKeyDescriptionError::InvalidEncoding)
-		);
-		let mut trailing = CoreStorageKey::AuthSession.encode();
-		trailing.push(0);
-		assert_eq!(
-			describe_core_storage_key(&trailing),
-			Err(CoreStorageKeyDescriptionError::TrailingBytes)
-		);
-		assert_eq!(
-			describe_core_storage_key(&[u8::MAX]),
-			Err(CoreStorageKeyDescriptionError::InvalidEncoding)
-		);
-	}
-
-	#[test]
-	fn permission_authorization_keys_separate_product_and_request_variants() {
-		let camera = CoreStorageKey::device_permission_authorization(
-			"product.dot",
-			&HostDevicePermissionRequest::Camera,
-		);
-		let other_product = CoreStorageKey::device_permission_authorization(
-			"other.dot",
-			&HostDevicePermissionRequest::Camera,
-		);
-		let remote = CoreStorageKey::remote_permission_authorization(
-			"product.dot",
-			&RemotePermissionRequest { permission: RemotePermission::ChainSubmit },
-		);
-		let identity = CoreStorageKey::identity_disclosure_authorization("product.dot");
-		let other_product_identity = CoreStorageKey::identity_disclosure_authorization("other.dot");
-		let account_access =
-			CoreStorageKey::account_access_authorization("product.dot", "target.dot");
-		let other_target = CoreStorageKey::account_access_authorization("product.dot", "other.dot");
-
-		assert_ne!(camera, other_product);
-		assert_ne!(camera, remote);
-		assert_ne!(camera, identity);
-		assert_ne!(remote, identity);
-		assert_ne!(identity, other_product_identity);
-		assert_ne!(account_access, other_target);
-		assert_ne!(account_access, camera);
-	}
-
-	#[test]
-	fn remote_domain_candidates_match_legacy_wildcard_coverage() {
-		assert_eq!(
-			remote_domain_candidates("api.example.com"),
-			["api.example.com", "*.example.com", "*"]
-		);
-		assert_eq!(
-			remote_domain_candidates("deep.api.example.com"),
-			["deep.api.example.com", "*.api.example.com", "*.example.com", "*"]
-		);
-		assert_eq!(remote_domain_candidates("example.com"), ["example.com", "*"]);
-		assert_eq!(remote_domain_candidates("wallet.dot"), ["wallet.dot", "*"]);
-		// A single-label host has no parent to wildcard over.
-		assert_eq!(remote_domain_candidates("localhost"), ["localhost", "*"]);
-		// A stored pattern resolves to itself, not to a duplicated entry.
-		assert_eq!(remote_domain_candidates("*.example.com"), ["*.example.com", "*"]);
-		assert_eq!(remote_domain_candidates("*"), ["*"]);
-		assert_eq!(remote_domain_candidates("*.com"), ["*.com", "*"]);
-		assert_eq!(
-			remote_domain_candidates("*.api.example.com"),
-			["*.api.example.com", "*.example.com", "*"]
-		);
-		assert_eq!(remote_domain_candidates("example.co.uk"), ["example.co.uk", "*.co.uk", "*"]);
-		assert_eq!(remote_domain_candidates("127.0.0.1"), ["127.0.0.1", "*"]);
-		assert_eq!(remote_domain_candidates("[::1]"), ["[::1]", "*"]);
-		assert_eq!(
-			remote_domain_candidates("DEEP.API.Bücher.Example."),
-			[
-				"deep.api.xn--bcher-kva.example",
-				"*.api.xn--bcher-kva.example",
-				"*.xn--bcher-kva.example",
-				"*",
-			]
-		);
-		for (pattern, valid) in [
-			("example.com", true),
-			("localhost", true),
-			("127.0.0.1", true),
-			("[::1]", true),
-			("*", true),
-			("*.example.com", true),
-			("*.co.uk", true),
-			("*.Bücher.example.", true),
-			("*.com", false),
-			("*.dot", false),
-			("*.127.0.0.1", false),
-			("*.0.1", false),
-			("*.[::1]", false),
-			("*..com", false),
-			("api.*.com", false),
-			("", false),
-		] {
-			assert_eq!(is_valid_remote_domain_pattern(pattern), valid, "{pattern}");
-		}
-	}
-
-	#[test]
-	fn remote_domain_normalization_is_shared_by_both_ends_of_a_lookup() {
-		// The forms enforcement can hand in from a real URL host all collapse
-		// onto the one key a grant is stored under.
-		for spelling in ["API.Example.COM", "api.example.com.", "  api.example.com  "] {
-			assert_eq!(normalize_remote_domain(spelling), "api.example.com");
-		}
-		// IDNA: a non-ASCII host and its punycode spelling are one site, so
-		// they must be one slot and one prompt.
-		assert_eq!(normalize_remote_domain("Bücher.example"), "xn--bcher-kva.example");
-		assert_eq!(normalize_remote_domain("xn--bcher-kva.example"), "xn--bcher-kva.example");
-		// The wildcard marker is not part of the host and survives untouched.
-		assert_eq!(normalize_remote_domain("*.Example.COM"), "*.example.com");
-		assert_eq!(normalize_remote_domain("*.Bücher.example"), "*.xn--bcher-kva.example");
-		assert_eq!(normalize_remote_domain("*"), "*");
-		// A canonicalized bundle keys the same as the candidate list built from
-		// a live host, which is what makes the grant visible to enforcement.
-		assert_eq!(
-			CoreStorageKey::remote_domain_authorization("product.dot", "API.Example.COM."),
-			CoreStorageKey::remote_domain_authorization(
-				"product.dot",
-				&remote_domain_candidates("api.example.com.")[0]
-			)
-		);
-	}
-
-	#[test]
-	fn remote_domain_authorization_key_matches_the_one_element_bundle() {
-		// Enforcement keys a single host; a product granting that one domain
-		// must land in the same slot, or the grant is invisible to the gate.
-		assert_eq!(
-			CoreStorageKey::remote_domain_authorization("product.dot", "Example.COM"),
-			CoreStorageKey::remote_permission_authorization(
-				"product.dot",
-				&RemotePermissionRequest {
-					permission: RemotePermission::Remote {
-						domains: vec!["example.com".to_string()],
-					},
-				}
-			)
-		);
-		assert_ne!(
-			CoreStorageKey::remote_domain_authorization("product.dot", "example.com"),
-			CoreStorageKey::remote_domain_authorization("product.dot", "*.example.com")
-		);
-		assert_ne!(
-			CoreStorageKey::remote_domain_authorization("product.dot", "example.com"),
-			CoreStorageKey::remote_domain_authorization("other.dot", "example.com")
-		);
-	}
-
-	#[test]
-	fn remote_permission_authorization_key_canonicalizes_domain_sets() {
-		let unsorted = RemotePermissionRequest {
-			permission: RemotePermission::Remote {
-				domains: vec!["b.example.com".into(), "a.example.com".into()],
-			},
-		};
-		let sorted = RemotePermissionRequest {
-			permission: RemotePermission::Remote {
-				domains: vec!["a.example.com".into(), "b.example.com".into()],
-			},
-		};
-		assert_eq!(
-			CoreStorageKey::remote_permission_authorization("product.dot", &unsorted),
-			CoreStorageKey::remote_permission_authorization("product.dot", &sorted)
-		);
-
-		let mixed = RemotePermissionRequest {
-			permission: RemotePermission::Remote {
-				domains: vec!["Example.COM".into(), "a.com".into(), "a.com".into()],
-			},
-		};
-		let canonical = RemotePermissionRequest {
-			permission: RemotePermission::Remote {
-				domains: vec!["a.com".into(), "example.com".into()],
-			},
-		};
-		assert_eq!(
-			CoreStorageKey::remote_permission_authorization("product.dot", &mixed),
-			CoreStorageKey::remote_permission_authorization("product.dot", &canonical)
-		);
-	}
-
-	#[test]
-	fn remote_permission_authorization_key_handles_separator_chars_in_domains() {
-		let injecting = RemotePermissionRequest {
-			permission: RemotePermission::Remote {
-				domains: vec!["a|b".into(), "c,d".into(), "remote:web-rtc".into()],
-			},
-		};
-		let benign_same_set = RemotePermissionRequest {
-			permission: RemotePermission::Remote {
-				domains: vec!["x".into(), "y".into(), "z".into()],
-			},
-		};
-		let injecting_key =
-			CoreStorageKey::remote_permission_authorization("product.dot", &injecting);
-		let benign_key =
-			CoreStorageKey::remote_permission_authorization("product.dot", &benign_same_set);
-		assert_ne!(injecting_key, benign_key);
-
-		let webrtc = RemotePermissionRequest { permission: RemotePermission::WebRtc };
-		assert_ne!(
-			injecting_key,
-			CoreStorageKey::remote_permission_authorization("product.dot", &webrtc)
-		);
-
-		let injecting_reordered = RemotePermissionRequest {
-			permission: RemotePermission::Remote {
-				domains: vec!["remote:web-rtc".into(), "c,d".into(), "a|b".into()],
-			},
-		};
-		assert_eq!(
-			injecting_key,
-			CoreStorageKey::remote_permission_authorization("product.dot", &injecting_reordered)
-		);
-	}
-
-	/// A host decodes reviews with its own codec. If a discriminant moves, a
-	/// host one version apart shows the user a different consent prompt from
-	/// the one its answer approves.
-	#[test]
-	fn review_discriminants_do_not_move() {
-		let discriminants = [
-			UserConfirmationReview::AccountAccess(AccountAccessReview {
-				requesting_product_id: ProductId::for_test("caller.dot"),
-				target_product_id: ProductId::for_test("target.dot"),
-			}),
-			UserConfirmationReview::ProductSubtree(ProductSubtreeReview {
-				product_id: ProductId::for_test("caller.dot"),
-			}),
-		]
-		.map(|review| review.encode()[0]);
-
-		assert_eq!(discriminants, [9, 11]);
-	}
-}
+mod tests;
 
 /// Host-private persistence for core-owned state.
+///
+/// Apart from [`CoreStorageKey::StackRecord`], the keys do not name the
+/// stack, so a host that can run more than one stack keeps a separate store
+/// for each, chosen by the stack's pointer before it starts the core. The same
+/// holds for [`ProductStorage`], the encrypted store and a native host's core
+/// database directory.
 ///
 /// Clearing product-indexed slots is the host's job. The core drops the ones
 /// it is holding when a session ends, but a product it never opened this run
@@ -2411,12 +2166,12 @@ mod tests {
 /// they accumulate for the life of the install.
 ///
 /// [`describe_core_storage_key`] names the product owning a slot:
-/// [`CoreStorageKeyDescription::product_id`] is `Some` exactly for the
+/// [`CoreStorageKeyDescription::owner`] names a full product for the
 /// product-indexed variants, which are `PermissionAuthorization`,
 /// `AutoSigningKey`, and `ProductSubtree`. Keying host storage by that value
 /// makes the sweep a prefix delete rather than a scan.
 // TODO: introduce SecretStorage to make protection a separate contract.
-#[async_trait]
+#[async_trait::async_trait]
 pub trait CoreStorage: Send + Sync {
 	/// Read a core-owned value by typed slot.
 	async fn read_core_storage(&self, key: CoreStorageKey)
@@ -2447,17 +2202,25 @@ pub struct SessionUiInfo {
 	pub chat_public_key: Option<Bytes32>,
 	/// X25519 public key of the wallet device that answered pairing. Hosts
 	/// running their own encrypted device-sync channel key it against this.
-	pub device_enc_public_key: Option<Bytes32>,
+	/// `None` on a signing host, which has no paired wallet device.
+	pub peer_device_enc_public_key: Option<Bytes32>,
 	/// Statement-store account id the paired wallet signs every session-channel
 	/// statement with. Whether it is scoped to the wallet device or to the
 	/// wallet identity is the wallet's choice, so hosts must not treat it as a
-	/// device discriminator; use [`Self::device_enc_public_key`] for that.
+	/// device discriminator; use [`Self::peer_device_enc_public_key`] for that.
 	pub peer_statement_account_id: Option<Bytes32>,
 	/// Statement-store account id this device advertises in the pairing
 	/// proposal; the paired wallet registers the statement-store allowance for
 	/// it, and peers address this host on topics derived from it. Rotated per
 	/// login. Secret at [`CoreAdmin::get_device_statement_key`].
 	pub device_statement_account_id: Option<Bytes32>,
+	/// X25519 public key of this device, which the user's other devices and
+	/// contacts encrypt to. A signing host's is its install-wide key; a pairing
+	/// host's is the key it advertised next to
+	/// [`Self::device_statement_account_id`], which the wallet registered and
+	/// announces, rotated per login. Secret at
+	/// [`CoreAdmin::get_device_encryption_key`].
+	pub device_enc_public_key: Option<Bytes32>,
 	/// Short username from the dotNS identity record on Asset Hub.
 	pub lite_username: Option<String>,
 	/// Fully qualified username from the dotNS identity record on Asset Hub.
@@ -2467,8 +2230,6 @@ pub struct SessionUiInfo {
 /// Auth/session lifecycle state the core projects for host UI. The core owns
 /// every transition and emits states in order; hosts render the current state
 /// and never derive auth UI from any other signal.
-// A uniffi `Enum` cannot box a variant.
-#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Encode, Decode)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 pub enum AuthState {
@@ -2483,7 +2244,7 @@ pub enum AuthState {
 		deeplink: String,
 	},
 	/// A session is active.
-	Connected(SessionUiInfo),
+	Connected(Box<SessionUiInfo>),
 	/// The last login attempt failed; show the reason and offer a retry.
 	LoginFailed {
 		/// What kind of failure this was. Hosts branch on this and treat
@@ -2500,7 +2261,7 @@ pub enum AuthState {
 
 /// Why a login attempt failed, for hosts that need to act on the cause rather
 /// than only display it.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Encode, Decode)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Encode, Decode)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 pub enum LoginFailureKind {
 	/// The wallet has no free statement-store allowance slot for this period,
@@ -2540,10 +2301,27 @@ pub enum SignPayloadReview {
 		/// `context` grant, and the user is the one who has to see that.
 		calling_product_id: Option<ProductId>,
 		/// Signing request.
-		request: HostSignPayloadRequest,
+		request: Box<HostSignPayloadRequest>,
 	},
-	/// Legacy-account signing request.
-	LegacyAccount(HostSignPayloadWithLegacyAccountRequest),
+	/// Legacy-account signing request, which only the product's account at
+	/// index 0 may sign.
+	LegacyAccount {
+		/// Account that will sign.
+		account: ProductAccountId,
+		/// Signing request.
+		request: Box<HostSignPayloadWithLegacyAccountRequest>,
+	},
+}
+
+/// Account a legacy-account request resolved to, so a host knows the signer
+/// without resolving the request's address itself.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+pub enum LegacySigningAccount {
+	/// The wallet's identity account.
+	Identity,
+	/// The requesting product's account at derivation index 0.
+	Product(ProductAccountId),
 }
 
 /// Review shown before a sign-raw request is sent to the paired wallet.
@@ -2564,6 +2342,8 @@ pub enum SignRawReview {
 	},
 	/// Legacy-account raw signing request.
 	LegacyAccount {
+		/// Account that will sign.
+		account: LegacySigningAccount,
 		/// Raw signing request.
 		request: HostSignRawWithLegacyAccountRequest,
 		/// Whether the signer applies the `<Bytes>` transaction-payload protection.
@@ -2600,7 +2380,12 @@ pub enum CreateTransactionReview {
 		payload: ProductAccountTxPayload,
 	},
 	/// Legacy-account transaction request.
-	LegacyAccount(LegacyAccountTxPayload),
+	LegacyAccount {
+		/// Account that will sign.
+		account: LegacySigningAccount,
+		/// Transaction request.
+		payload: LegacyAccountTxPayload,
+	},
 }
 
 /// Review shown before a product derives a contextual alias (RFC 0004).
@@ -2678,8 +2463,44 @@ pub struct ProductSubtreeReview {
 	pub product_id: ProductId,
 }
 
+/// Review shown before a product moves items out of an NFT purse it does
+/// not own: Root's, or another product's.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct NftPurseDrainReview {
+	/// Product making the request.
+	pub calling_product_id: ProductId,
+	/// Purse the items leave.
+	pub from_purse: u32,
+	/// Who owns that purse.
+	pub owner: NftPurseOwner,
+	/// How many items leave it.
+	pub item_count: u32,
+	/// Where they go.
+	pub destination: NftPurseDrainDestination,
+}
+
+/// Where items drained from a purse go.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+pub enum NftPurseDrainDestination {
+	/// Fresh keys of this purse.
+	Purse {
+		/// The purse's id.
+		purse: u32,
+	},
+	/// This key, outside every purse.
+	ExternalKey {
+		/// The key's public bytes.
+		key: Bytes32,
+	},
+	/// A cheque the product delivers to its recipient.
+	Cheque,
+	/// The keys of a deposited cheque, back to its sender.
+	Refund,
+}
+
 /// Review shown before a user-confirmed core action continues.
-#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 pub enum UserConfirmationReview {
@@ -2710,10 +2531,86 @@ pub enum UserConfirmationReview {
 	/// Resolve a product's own account subtree over SSO.
 	#[codec(index = 11)]
 	ProductSubtree(ProductSubtreeReview),
+	/// Move items out of an NFT purse the product does not own.
+	#[codec(index = 12)]
+	NftPurseDrain(NftPurseDrainReview),
+}
+
+/// The products a review names to the user: the caller first when it has one,
+/// then the owner of each account, context or purse it asks about. The order
+/// matters: [`UserConfirmationReview::asking_product`] returns the first.
+impl NamesProducts for UserConfirmationReview {
+	fn products(&mut self) -> Vec<&mut ProductId> {
+		fn account<'a>(
+			calling: &'a mut Option<ProductId>,
+			account: &'a mut ProductAccountId,
+		) -> Vec<&'a mut ProductId> {
+			calling.iter_mut().chain([&mut account.dot_ns_identifier]).collect()
+		}
+		fn legacy(account: &mut LegacySigningAccount) -> Vec<&mut ProductId> {
+			match account {
+				LegacySigningAccount::Identity => vec![],
+				LegacySigningAccount::Product(account) => vec![&mut account.dot_ns_identifier],
+			}
+		}
+		match self {
+			Self::SignPayload(SignPayloadReview::Product { calling_product_id, request }) => {
+				account(calling_product_id, &mut request.account)
+			},
+			Self::SignPayload(SignPayloadReview::LegacyAccount { account, .. }) => {
+				vec![&mut account.dot_ns_identifier]
+			},
+			Self::SignRaw(SignRawReview::Product { calling_product_id, request, .. }) => {
+				account(calling_product_id, &mut request.account)
+			},
+			Self::SignRaw(SignRawReview::LegacyAccount { account, .. }) => legacy(account),
+			Self::StatementStoreProductSign(review) => {
+				account(&mut review.calling_product_id, &mut review.account)
+			},
+			Self::CreateTransaction(CreateTransactionReview::Product {
+				calling_product_id,
+				payload,
+			}) => account(calling_product_id, &mut payload.signer),
+			Self::CreateTransaction(CreateTransactionReview::LegacyAccount { account, .. }) => {
+				legacy(account)
+			},
+			Self::AccountAlias(review) => {
+				vec![&mut review.calling_product_id, &mut review.context.product_id]
+			},
+			Self::CreateProof(review) => {
+				vec![&mut review.calling_product_id, &mut review.context.product_id]
+			},
+			Self::IdentityDisclosure(review) => vec![&mut review.product_id],
+			Self::ResourceAllocation(review) => vec![&mut review.calling_product_id],
+			Self::AccountAccess(review) => {
+				vec![&mut review.requesting_product_id, &mut review.target_product_id]
+			},
+			Self::SignVrf(review) => {
+				vec![&mut review.calling_product_id, &mut review.request.account.dot_ns_identifier]
+			},
+			Self::ProductSubtree(review) => vec![&mut review.product_id],
+			Self::NftPurseDrain(review) => match &mut review.owner {
+				NftPurseOwner::Product(owner) => vec![&mut review.calling_product_id, owner],
+				NftPurseOwner::Root => vec![&mut review.calling_product_id],
+			},
+		}
+	}
+}
+
+impl UserConfirmationReview {
+	/// The product a host names as asking for this confirmation.
+	///
+	/// The first product the review names: the caller when it has one,
+	/// otherwise the product whose account signs. `None` only for a signature
+	/// with the wallet's identity account relayed without a caller, which
+	/// names no product.
+	pub fn asking_product(&self) -> Option<ProductId> {
+		self.clone().products().into_iter().next().cloned()
+	}
 }
 
 /// Local user confirmation UI for sensitive core-owned operations.
-#[async_trait]
+#[async_trait::async_trait]
 pub trait UserConfirmation: Send + Sync {
 	/// Preserve the lifetime of consent for identity and account disclosures.
 	async fn confirm_permission(
@@ -2755,7 +2652,7 @@ pub trait LocaleHost: Send + Sync {
 /// Host preimage backend. The core builds, signs, and submits the Bulletin
 /// `TransactionStorage.store` transaction itself; the host only owns preimage
 /// content retrieval (P2P/IPFS lookup).
-#[async_trait]
+#[async_trait::async_trait]
 pub trait PreimageHost: Send + Sync {
 	/// Emits current value/miss immediately, then future updates. `key` is
 	/// the blake2b-256 digest of the preimage.
@@ -2769,14 +2666,23 @@ pub trait PreimageHost: Send + Sync {
 /// storage and UI. Optional: a host that omits it leaves Chat requests
 /// answered `Unsupported`. See [`OptionalPlatform`].
 ///
-/// The core bounds and screens the product-supplied fields it forwards. Ids,
-/// names and icons on `create_chat_room`, `register_chat_bot`,
-/// `post_chat_message` and `set_chat_room_footer` are NFC-normalized and rejected for control and
-/// bidi characters. Message bodies are bounded and screened but pass through
-/// byte-for-byte, keeping line breaks and tabs, so a product reads back the
-/// bytes it sent. Counts and byte budgets are enforced, and any URL a host may
-/// fetch or open is restricted to `https` or an inline raster image and
-/// delivered as the parser resolved it.
+/// The core bounds and screens the product-supplied fields it forwards. Ids and
+/// names on `register_chat_bot`, `post_chat_message`, `set_chat_room_footer` and a
+/// v1 `create_chat_room` are NFC-normalized and rejected for control and bidi
+/// characters. The icons of `register_chat_bot` and a v1 `create_chat_room` are
+/// trimmed and rejected for the same characters, without NFC. A v2
+/// `create_chat_room` keeps the room id source as the product wrote it and refuses
+/// one that NFC or trimming would change; its name is trimmed and has the rules of
+/// a display name without NFC, so it keeps the characters the product wrote.
+/// Message bodies are bounded and screened but pass through byte-for-byte, keeping
+/// line breaks and tabs, so a product reads back the bytes it sent. Counts and byte
+/// budgets are enforced, and any URL a host may fetch or open is restricted to
+/// `https` or an inline raster image and delivered as the parser resolved it. The
+/// one exception is the node of a HOP media item: it must be one of the HOP nodes
+/// the stack lists, exactly as the stack writes it, and reaches the host unchanged.
+/// The icon of a v2 `create_chat_room`, the icon of the room metadata and an image
+/// badge are an
+/// [`ImageSource`] that [`validate_chat_image`] accepted, never a URL to fetch.
 ///
 /// The core screens a URL's shape, not its reachability. `https://127.0.0.1`,
 /// `https://[::1]`, a private range and `https://169.254.169.254` (the cloud
@@ -2789,14 +2695,39 @@ pub trait PreimageHost: Send + Sync {
 /// `ChatFile::size_bytes` is a product assertion and is not verified against
 /// the resource it names. Contextual output escaping, storage limits, and
 /// anything a host derives from product-supplied values remain host-owned.
-#[async_trait]
+#[async_trait::async_trait]
 pub trait ChatPlatform: Send + Sync {
-	/// Create or resolve a product-scoped native chat room.
+	/// Create or resolve a product-scoped native chat room. `room_id` is the id
+	/// that the core derived from the product and `request.room_id_source`, or,
+	/// for a product built against the earlier client, the id that the product
+	/// gave. The host stores the room under this id, and every later call names
+	/// the room with it.
+	///
+	/// A room id is unique only among the rooms of one product, so the host
+	/// keeps each room under the product and the id. A product built against
+	/// the earlier client chooses its room ids freely. The host never changes a
+	/// room that the product does not host: a room of another product with the
+	/// same id, or a room that the product takes part in as a bot.
+	///
+	/// The icon is an image that [`validate_chat_image`] accepted, or `None`
+	/// for no icon. The icon of a product built against the earlier client is
+	/// an inline PNG, JPEG or WebP image or `None`: its `https` URL, GIF or
+	/// AVIF icon has no image source, so its room has no icon.
+	///
+	/// In the same step the host keeps `request.config` for the room, across
+	/// restarts, for a new room and for a room that exists: the configuration
+	/// replaces the one the host keeps, and [`Self::chat_room`] answers it. A
+	/// change of `product_source` discards the stored messages or the cached
+	/// pages of the room, and its preview. A host that cannot keep a
+	/// configuration other than the default refuses it with `Unknown`, before
+	/// it creates or changes anything. A request from a product built against
+	/// the earlier client carries the default configuration.
 	async fn create_chat_room(
 		&self,
 		product: &ProductContext,
+		room_id: String,
 		request: HostChatCreateRoomRequest,
-	) -> Result<HostChatCreateRoomResponse, HostChatCreateRoomError>;
+	) -> Result<ChatRoomRegistrationStatus, HostChatCreateRoomError>;
 
 	/// Register or resolve a product-scoped native chat bot. Host-owned in the
 	/// same way rooms are.
@@ -2829,48 +2760,117 @@ pub trait ChatPlatform: Send + Sync {
 		&self,
 		product: &ProductContext,
 	) -> BoxStream<'static, Result<HostChatListSubscribeItem, GenericError>>;
-}
 
-/// A funding session as the host overlay needs it to open on the right screen.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FundingPresentation {
-	/// Session id.
-	pub intent: String,
-	/// Which way value moves, which decides the screen the overlay opens on.
-	pub direction: FundingDirection,
-	/// Amount the caller asked for, or `None` to let the user choose.
-	pub amount: Option<u128>,
-}
-
-/// How the user left the funding overlay.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
-pub enum FundingPresentOutcome {
-	/// The user went ahead; the session runs on without the overlay.
-	Started,
-	/// The user closed the overlay before starting; the core discards the
-	/// session.
-	Dismissed,
-}
-
-/// Host-implemented funding surface: the native overlay a funding session
-/// runs in. Optional: a host that omits it leaves funding requests answered
-/// `Unsupported`.
-#[async_trait]
-pub trait FundingPlatform: Send + Sync {
-	/// Show the funding overlay for a session that `product` opened, or the
-	/// host itself when `product` is `None`.
-	async fn present_funding(
+	/// How the product takes part in one room, read one time.
+	///
+	/// The core calls it once before each change to a room: to check that the
+	/// product hosts the room, and to read whether the host stores its
+	/// messages. The host looks the room up among the rooms of the product
+	/// only. A host that cannot read its rooms returns an error, not
+	/// [`ChatRoomState::Unknown`].
+	async fn chat_room(
 		&self,
-		product: Option<&ProductContext>,
-		session: FundingPresentation,
-	) -> Result<FundingPresentOutcome, GenericError>;
+		product: &ProductContext,
+		room_id: String,
+	) -> Result<ChatRoomState, GenericError>;
 
-	/// Observe a session's status change, for host UI such as the in-flight
-	/// pill.
-	fn funding_session_changed(&self, intent: String, status: HostFundingStatusSubscribeItem) {
-		let _ = (intent, status);
+	/// Replace the name, description, icon and empty-room text of a room.
+	///
+	/// The icon change keeps, removes or replaces the icon. If a Rust
+	/// host does not implement this method, it answers `Unsupported`, and so
+	/// does the product's request.
+	async fn set_chat_room_metadata(
+		&self,
+		_product: &ProductContext,
+		_request: HostChatSetRoomMetadataRequest,
+	) -> Result<ChatRoomChangeOutcome, GenericError> {
+		Ok(ChatRoomChangeOutcome::Unsupported)
 	}
+
+	/// Replace how a room shows in the chat list.
+	///
+	/// If a Rust host does not implement this method, it answers
+	/// `Unsupported`, and so does the product's request.
+	async fn set_chat_room_preview(
+		&self,
+		_product: &ProductContext,
+		_request: HostChatSetRoomPreviewRequest,
+	) -> Result<ChatRoomChangeOutcome, GenericError> {
+		Ok(ChatRoomChangeOutcome::Unsupported)
+	}
+
+	/// Delete a room with its messages, cache and declarations, and close its
+	/// screen.
+	///
+	/// The core calls it for every room except one that the product takes
+	/// part in as a bot, so a room that does not exist is not an error. The
+	/// core has not checked that the product created the room, so the host
+	/// deletes only a room that the product hosts, and does nothing for any
+	/// other id. If a Rust host does not implement this method, it answers
+	/// `Unsupported`.
+	async fn delete_chat_room(
+		&self,
+		_product: &ProductContext,
+		_request: HostChatDeleteRoomRequest,
+	) -> Result<ChatRoomChangeOutcome, GenericError> {
+		Ok(ChatRoomChangeOutcome::Unsupported)
+	}
+
+	/// Apply one change to the messages of a room.
+	///
+	/// With `persist` the host stores the change, because it keeps the
+	/// messages of the room. Without it the host applies the change only to an
+	/// open room screen and the chat list preview. A failure of the host
+	/// reaches the product as `HostFailure`. If a Rust host does not implement
+	/// this method, it answers `Unsupported`.
+	///
+	/// The core decides `persist` from the room it read just before this call.
+	/// A product that changes the `product_source` of a room with
+	/// `create_chat_room` while it sends updates to that room can have an
+	/// update applied with the configuration the room had before. Only that
+	/// product's own room is affected.
+	async fn update_chat_feed(
+		&self,
+		_product: &ProductContext,
+		_request: HostChatUpdateFeedRequest,
+		_persist: bool,
+	) -> Result<ChatRoomChangeOutcome, GenericError> {
+		Ok(ChatRoomChangeOutcome::Unsupported)
+	}
+}
+
+/// How the product takes part in one room, as the host keeps it.
+///
+/// [`ChatPlatform::chat_room`] answers it, so the core reads the room and its
+/// configuration in one host call.
+#[derive(Debug, PartialEq, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+pub enum ChatRoomState {
+	/// The product never created the room.
+	Unknown,
+	/// The product takes part in the room as a bot.
+	Bot,
+	/// The product hosts the room.
+	Hosted {
+		/// The configuration of the last `create_chat_room` of the room.
+		config: ChatRoomConfig,
+	},
+}
+
+/// What the host did with a change to a room: a metadata change, a preview, a
+/// delete or a feed update.
+///
+/// It is the answer of the host, not an error, so a host returns it as it
+/// returns any other value. A host that does not serve the request answers
+/// `Unsupported`, and the product receives the `Unsupported` call error. An
+/// error that the host returns reaches the product as `HostFailure`.
+#[derive(Debug, PartialEq, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+pub enum ChatRoomChangeOutcome {
+	/// The host applied the change.
+	Applied,
+	/// The host does not serve this request.
+	Unsupported,
 }
 
 /// Host-implemented balance view: what a payment request can spend right now,
@@ -2899,7 +2899,7 @@ pub trait BalancePlatform: Send + Sync {
 /// The core validates the source keys and hashes the product into the id
 /// before calling, so ids never collide across products. The host owns
 /// retries, partial claims and persistence.
-#[async_trait]
+#[async_trait::async_trait]
 pub trait TopUpPlatform: Send + Sync {
 	/// Start a top-up. Returns once the host has accepted it.
 	async fn top_up(
@@ -2927,7 +2927,7 @@ pub trait TopUpPlatform: Send + Sync {
 /// The core hashes the product into the id before calling, so ids never
 /// collide across products. The host owns the approval sheet, the transfer
 /// and its persistence.
-#[async_trait]
+#[async_trait::async_trait]
 pub trait PaymentPlatform: Send + Sync {
 	/// Ask the user to approve `request`. Returns once the user has decided:
 	/// `Ok` when they authorized it and the host took it on; the payment's
@@ -2947,13 +2947,191 @@ pub trait PaymentPlatform: Send + Sync {
 	) -> BoxStream<'static, Result<HostPaymentStatusSubscribeItem, HostPaymentStatusSubscribeError>>;
 }
 
-/// Host-implemented adapter through which product Pocket calls reach the
-/// host's card collection. Optional: a host that omits it leaves Pocket
-/// requests answered `Unsupported`. See [`OptionalPlatform`].
-///
-/// The host owns the collection: it decides which cards are privileged and
-/// keeps each card's newest face. A face does not cross this boundary.
-#[async_trait]
+/// A funding session as the host overlay needs it to open on the right screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FundingPresentation {
+	/// Session id.
+	pub intent: String,
+	/// Which way value moves, which decides the screen the overlay opens on.
+	pub direction: FundingDirection,
+	/// Amount the caller asked for, or `None` to let the user choose.
+	pub amount: Option<u128>,
+}
+
+/// The providers' quotes for one ask, as the host draws its provider list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct FundingQuoteList {
+	/// The request this list answers, as `request_funding_quotes` returned
+	/// it. The core keeps only the current request's list, so a list read
+	/// back is always the one to show.
+	pub request_id: u64,
+	/// One row per provider asked, in the host's provider order.
+	pub rows: Vec<FundingQuoteRow>,
+	/// The provider whose quote is best for the user, which the host selects
+	/// until the user picks another: the least to pay inbound, the most to
+	/// receive outbound. `None` until one quotes.
+	pub best: Option<ProductId>,
+	/// When the core asks every provider again, in Unix milliseconds. Each
+	/// row keeps its answer until the provider answers again.
+	pub refresh_at_ms: u64,
+	/// The amount the list prices, in balance units, which `issue` is
+	/// about.
+	pub amount: u128,
+	/// Once every provider answered and none quoted, the reason they all
+	/// gave. `None` while any is pending or quoted, or when they gave
+	/// different reasons.
+	pub refusal: Option<FundingQuoteUnavailable>,
+	/// Once every provider answered and none quoted, what their refusals
+	/// say about the amount: the lowest minimum any showed, otherwise the
+	/// highest maximum.
+	pub issue: Option<FundingAmountIssue>,
+	/// Whether every provider answered: no row is pending.
+	pub complete: bool,
+}
+
+/// Why an amount cannot go ahead.
+#[derive(Debug, Clone, PartialEq, Eq, strum::IntoStaticStr)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+#[strum(serialize_all = "snake_case")]
+pub enum FundingAmountIssue {
+	/// A withdrawal of more than the user can spend.
+	NotEnoughBalance,
+	/// Below the smallest amount any provider takes.
+	BelowMinimum {
+		/// That smallest amount, in balance units.
+		min: u128,
+	},
+	/// Above the largest amount any provider takes.
+	AboveMaximum {
+		/// That largest amount, in balance units.
+		max: u128,
+	},
+}
+
+/// One provider's place in the list a quote request fills in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct FundingQuoteRow {
+	/// The provider.
+	pub provider_id: ProductId,
+	/// Where its quote stands.
+	pub state: FundingQuoteState,
+}
+
+/// Where a provider's quote stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+pub enum FundingQuoteState {
+	/// Asked, not answered yet.
+	Pending,
+	/// The provider's price.
+	Quoted {
+		/// The quote.
+		quote: FundingQuote,
+	},
+	/// The provider cannot be offered for this ask; the host shows it
+	/// disabled.
+	Unavailable {
+		/// Why.
+		reason: FundingQuoteUnavailable,
+	},
+}
+
+/// Why a provider cannot be offered for an ask.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+pub enum FundingQuoteUnavailable {
+	/// The provider refused to price it.
+	Refused {
+		/// Why.
+		reason: FundingQuoteRefusal,
+	},
+	/// The provider did not answer in time.
+	Timeout,
+}
+
+/// How the user left the funding overlay.
+#[derive(Debug, Clone, Copy)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+pub enum FundingPresentOutcome {
+	/// The user went ahead; the session runs on without the overlay.
+	Started,
+	/// The user closed the overlay before starting; the core discards the
+	/// session.
+	Dismissed,
+}
+
+/// Host-implemented funding surface: the native overlay a funding session
+/// runs in. Optional: a host that omits it leaves funding requests answered
+/// `Unsupported`.
+#[async_trait::async_trait]
+pub trait FundingPlatform: Send + Sync {
+	/// Show the funding overlay for a session that `product` opened, or the
+	/// host itself when `product` is `None`. A cancel while the overlay is up
+	/// drops this call, and the host takes the overlay down when it is
+	/// dropped.
+	async fn present_funding(
+		&self,
+		product: Option<&ProductContext>,
+		session: FundingPresentation,
+	) -> Result<FundingPresentOutcome, GenericError>;
+
+	/// `provider` asked to show a screen for session `intent`. The core
+	/// holds it until the host calls `open_provider_frame(intent)`, which
+	/// the host does at once while the user looks at the session, or once
+	/// the user taps a notice that the provider wants to show something.
+	/// A worker never puts a screen in front of the user on its own.
+	fn provider_frame_requested(&self, provider: &ProductContext, intent: String);
+
+	/// Show `target` for `provider`'s session `intent` in a frame the host
+	/// owns, and answer once it closes. Called only once the host opened the
+	/// request [`Self::provider_frame_requested`] announced. A page is an
+	/// https URL the core has checked: the host shows its origin, and closes
+	/// the frame with `Returned` when the page reaches its return URL. The
+	/// core closes the frame itself, through [`Self::close_provider_frame`],
+	/// once the session's payment moved.
+	async fn present_provider_frame(
+		&self,
+		provider: &ProductContext,
+		intent: String,
+		target: truapi::latest::FundingFrameTarget,
+	) -> Result<truapi::latest::FundingFrameOutcome, GenericError>;
+
+	/// Close the frame `present_provider_frame` shows for `provider`'s
+	/// session `intent`, answering that call `Closed`, and show the
+	/// session's progress in its place. Does nothing when no frame is
+	/// open for it.
+	fn close_provider_frame(&self, provider: &ProductContext, intent: String);
+
+	/// The country the user is likely in, as an ISO 3166-1 alpha-2 code, for
+	/// the quotes the core asks before the user picks one. Best effort,
+	/// without asking for any permission: the device's coarse location when
+	/// already permitted, then its SIM or network country, then its locale's
+	/// region. `None` when nothing says.
+	async fn detected_country(&self) -> Option<String> {
+		None
+	}
+
+	/// Observe a session's status change, for host UI such as the in-flight
+	/// pill.
+	fn funding_session_changed(&self, intent: String, status: HostFundingStatusSubscribeItem) {
+		let _ = (intent, status);
+	}
+
+	/// Observe the quote list the host requested, for the provider list:
+	/// again whenever a provider answers, and each time the core asks every
+	/// provider again. `None` once a selection on another route withdrew it.
+	fn funding_quotes_changed(&self, intent: String, quotes: Option<FundingQuoteList>) {
+		let _ = (intent, quotes);
+	}
+}
+
+/// Adapter through which product Pocket calls reach the card collection.
+/// Optional: a host that omits it leaves Pocket requests answered
+/// `Unsupported`. See [`OptionalPlatform`]. Native hosts are served by the
+/// core's own collection in its database.
+#[async_trait::async_trait]
 pub trait PocketPlatform: Send + Sync {
 	/// Emit the calling product's current cards and every later replacement.
 	fn subscribe_pocket_cards(
@@ -2975,23 +3153,29 @@ pub trait PocketPlatform: Send + Sync {
 /// See [`OptionalPlatform`].
 ///
 /// The core serves only the game product and refuses a start that is not in
-/// the future before it calls here; it asks for no per-product consent. The
-/// host asks the OS for what the reminder needs, rings an alarm where the OS
-/// allows one and delivers an ordinary notification otherwise, and may add the
-/// game to the user's calendar. A host keeps one reminder per product: a
-/// schedule replaces the reminder the same product already holds and leaves
-/// other products' reminders alone. The host keeps each reminder across app
-/// kill and device reboot and drops it once its game has started.
-#[async_trait]
+/// the future before it calls here. It asks for no per-product consent. The
+/// host asks the OS, on every schedule, for the permission that delivers the
+/// reminder on that device and then for the calendar, and adds the game to the
+/// calendar whatever the lead time. When the OS refuses either, the host fails
+/// the schedule with a reason that names the refusal and drops the reminder
+/// the product held, so it holds none for that product. A host keeps one
+/// reminder per product: a schedule replaces the reminder the same product
+/// already holds and leaves other products' reminders alone. The host keeps
+/// each reminder across app kill and device reboot and drops it once its game
+/// has started.
+#[async_trait::async_trait]
 pub trait GamePlatform: Send + Sync {
 	/// Hold `starts_at` (Unix milliseconds, UTC) as the product's reminder,
-	/// replacing any it holds. An error, including an OS that allows neither
-	/// alarms nor notifications, reaches the product as a host failure.
+	/// replacing any it holds, and answer what the OS said about each
+	/// permission the host consulted.
+	///
+	/// An error, including a refused calendar or a refused reminder
+	/// permission, reaches the product as a host failure carrying its reason.
 	async fn schedule_game_reminder(
 		&self,
 		product: &ProductContext,
 		starts_at: u64,
-	) -> Result<(), GenericError>;
+	) -> Result<HostRemindNextGameResponse, GenericError>;
 
 	/// Drop the product's reminder. Idempotent: dropping none succeeds.
 	async fn cancel_game_reminder(&self, product: &ProductContext) -> Result<(), GenericError>;
@@ -3033,7 +3217,7 @@ pub enum DevicePermissionStatus {
 /// This is deliberately separate from [`Permissions::device_permission`]: that
 /// call may show UI, so it cannot be used to re-check a decision the user has
 /// already made without prompting them again on every request.
-#[async_trait]
+#[async_trait::async_trait]
 pub trait PermissionStatusHost: Send + Sync {
 	/// Current OS status of a device capability. Must not prompt.
 	async fn device_permission_status(
@@ -3042,92 +3226,58 @@ pub trait PermissionStatusHost: Send + Sync {
 	) -> Result<DevicePermissionStatus, GenericError>;
 }
 
-/// What the host did with a request to show or hide the expanded card face.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
+/// What the host did with a request to cover or uncover the expanded card.
+#[derive(Debug, Clone, Encode, Decode)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
-pub enum ExpandedCardFaceOutcome {
-	/// The face is now in the requested state, including when it already was.
+pub enum ExpandedCardCoverOutcome {
+	/// The card is now in the requested state, including when it already was.
 	Applied,
 	/// The Widget is not shown under its card right now.
 	NotPresented,
-	/// The user is moving the face, so the request had no effect.
+	/// The user is moving or turning the card, so the request had no effect.
 	UserMoving,
-	/// The host cannot move the face at all.
+	/// The host draws no card face.
 	Unsupported,
 }
 
-/// Host control of the card face drawn above an opened card's Widget.
+/// What the host did with a request to turn the expanded card.
+#[derive(Debug, Clone, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+pub enum ExpandedCardTurnOutcome {
+	/// The requested side is now up, including when it already was.
+	Applied,
+	/// The Widget is not shown under its card right now.
+	NotPresented,
+	/// The user is moving or turning the card, so the request had no effect.
+	UserMoving,
+	/// The host cannot turn cards at all.
+	Unsupported,
+	/// The card has no back to show right now.
+	NoBack,
+}
+
+/// Host control of the card face drawn under an opened card's Widget.
 ///
 /// Carried per connection on `ConnectionAdapters`, because the host owns one
 /// drawer per product execution. A connection without one tells products
 /// `Unsupported`.
-#[async_trait]
+#[async_trait::async_trait]
 pub trait ExpandedCardHost: Send + Sync {
-	/// Show (`true`) or hide (`false`) the face above the calling Widget.
-	async fn set_expanded_card_face_shown(
+	/// Cover (`true`) or uncover (`false`) the card under the calling Widget.
+	async fn set_expanded_card_covered(
 		&self,
-		shown: bool,
-	) -> Result<ExpandedCardFaceOutcome, GenericError>;
-}
+		covered: bool,
+	) -> Result<ExpandedCardCoverOutcome, GenericError>;
 
-/// Host store for a product's pending operations, which the host uses to keep
-/// the product's worker runtime alive. Reached only through the `Worker`
-/// protocol trait, so non-worker products never call these.
-#[async_trait]
-pub trait ProductOperations: Send + Sync {
-	/// Record a pending operation. `label` is a host log and UI hint, empty
-	/// when the product gave none.
-	///
-	/// The returned id must be unique among this product's open operations.
-	/// The core keys the worker reference an operation holds by that id, so an
-	/// id already open for the product records nothing the second time, and
-	/// ending it once drops the demand both were holding. Ids may repeat
-	/// across products, and may be reused once an operation has ended.
-	async fn begin_operation(
+	/// Turn the card above the calling Widget so `side` is up.
+	async fn turn_expanded_card(
 		&self,
-		product: &ProductContext,
-		label: String,
-	) -> Result<HostWorkerBeginOperationResponse, HostWorkerOperationError>;
-
-	/// Remove a pending operation. Idempotent: an unknown or already-ended id
-	/// returns `Ok`, so a retry after an ambiguous failure is safe.
-	async fn end_operation(
-		&self,
-		product: &ProductContext,
-		id: u32,
-	) -> Result<(), HostWorkerOperationError>;
-}
-
-/// Contact handles the core needs turned back into accounts, and the key they
-/// were minted under.
-///
-/// A handle is `BLAKE2b-256(key = handle_key, message = account)`, the account
-/// being its 32 raw bytes. The host holds the accounts, so it is the one that
-/// can match: hash each contact's account under `handle_key`, or keep that hash
-/// as an indexed column for the session, and look the handles up.
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
-pub struct HostContactLookup {
-	/// The key every handle here was minted under. Per session, and never
-	/// given to a product.
-	pub handle_key: Bytes32,
-	/// The handles to resolve, in the order the answer must follow.
-	pub handles: Vec<Bytes32>,
-}
-
-/// The host's answer to a [`HostContactLookup`].
-///
-/// A named wrapper because the callback emitter cannot return a bare `Vec`.
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
-pub struct HostContactMatches {
-	/// One entry per requested handle, in order: the contact's account, or
-	/// `None` when no current contact hashes to it.
-	pub accounts: Vec<Option<Bytes32>>,
+		side: PocketCardSide,
+	) -> Result<ExpandedCardTurnOutcome, GenericError>;
 }
 
 /// How a host's contact picker ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
+#[derive(Debug, Clone, Copy, Encode, Decode)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 pub enum HostContactPick {
 	/// The user chose this account.
@@ -3149,35 +3299,39 @@ pub enum HostContactPick {
 	Unsupported,
 }
 
+/// The usernames a host lists for the game product.
+#[derive(Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+pub enum HostContactUsernames {
+	/// The dotNS usernames of the unblocked contacts the picker would offer,
+	/// in host order, each the bare label with no top-level domain.
+	Listed {
+		/// One username per contact that has one.
+		usernames: Vec<String>,
+	},
+	/// This host resolves contacts but does not list their usernames. The core
+	/// answers the product `Unsupported`.
+	Unsupported,
+}
+
 /// Host-owned contact picker, drawn from the chat lists the host's chat
 /// extensions hold.
 ///
 /// Optional, and listed on [`OptionalPlatform`] as [`ChatPlatform`] is.
 ///
 /// The host owns the UI and the list. It draws the names, so nothing it renders
-/// reaches the product, and the list never crosses to the core either: the core
-/// asks only about the handles a transaction names. A host omits contacts the
-/// user has blocked, from the picker and from lookups alike.
-#[async_trait]
+/// reaches the product, and the accounts on the list never cross to the core.
+/// Usernames cross only through [`Self::contact_usernames`], for the game
+/// product. A host omits contacts the user has blocked, from the picker and
+/// from usernames alike.
+#[async_trait::async_trait]
 pub trait ContactsPlatform: Send + Sync {
-	/// Resolve `lookup.handles` to the contacts they name.
-	///
-	/// The one method a host has to write. Answer one entry per handle, in
-	/// order, with `None` for a handle no current contact hashes to — a
-	/// removed or blocked contact, or a handle a product made up. The core
-	/// re-hashes every account returned and refuses one that does not match
-	/// its handle, so a wrong answer is caught rather than trusted.
-	async fn contacts(
-		&self,
-		lookup: &HostContactLookup,
-	) -> Result<HostContactMatches, GenericError>;
-
 	/// Present the contact picker on behalf of `product` and return the user's
 	/// choice.
 	///
-	/// Defaults to [`HostContactPick::Unsupported`], so a Rust host that
-	/// implements [`Self::contacts`] alone still compiles and its products get
-	/// a truthful answer rather than a dismissal they would retry forever.
+	/// Defaults to [`HostContactPick::Unsupported`], so a Rust host that serves
+	/// no picker still compiles and its products get a truthful answer rather
+	/// than a dismissal they would retry forever.
 	///
 	/// A JS host reaches the same answer by another route: the generated
 	/// surface types this method optional, but a capability group counts as
@@ -3196,10 +3350,26 @@ pub trait ContactsPlatform: Send + Sync {
 	) -> Result<HostContactPick, GenericError> {
 		Ok(HostContactPick::Unsupported)
 	}
+
+	/// List the dotNS usernames of the unblocked contacts the picker would
+	/// offer.
+	///
+	/// The core calls this only for the game product, so a host does not
+	/// check `product` itself: it says who is asking and is not a filter.
+	/// Answer from the contacts the host already holds, without a prompt.
+	/// Defaults to [`HostContactUsernames::Unsupported`], so a host that lists
+	/// nothing gives its products a truthful answer. A JS host passes it with
+	/// the other two contacts callbacks, or the whole group counts as absent.
+	async fn contact_usernames(
+		&self,
+		_product: &ProductContext,
+	) -> Result<HostContactUsernames, GenericError> {
+		Ok(HostContactUsernames::Unsupported)
+	}
 }
 
 /// How the host's scanner ended.
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[derive(Debug, Clone, Encode, Decode)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 pub enum HostScan {
 	/// The user scanned a code the request accepts.
@@ -3214,9 +3384,8 @@ pub enum HostScan {
 	/// The device has no camera, or the user refused the host application one.
 	/// The host has already told the user how to turn it on.
 	CameraUnavailable,
-	/// The requesting App or Widget is not the screen the user sees, so the
-	/// host opened nothing. A Worker's request was already checked by the core
-	/// and is never answered this way.
+	/// The requesting App or Widget is not the screen the user sees, or the
+	/// host application is not in front, so the host opened nothing.
 	NotVisible,
 }
 
@@ -3226,11 +3395,12 @@ pub enum HostScan {
 /// - Title the viewfinder with the product id. Show `request.hint` under it as the product's words.
 /// - Pass every code the camera reads to a `ScanFilter` built from `request`, and never follow a
 ///   scanned link.
-/// - Answer [`HostScan::NotVisible`] for an App or Widget that is not on screen. A Worker reaching
-///   the host already passed the core's tap check.
+/// - Answer [`HostScan::NotVisible`] for an App or Widget that is not on screen, or for any product
+///   while the host application is not in front. A Worker reaching the host already passed the
+///   core's tap check.
 /// - Close the viewfinder when the core drops the future, and close any still open before opening
 ///   another. A JS host is not told about a drop.
-#[async_trait]
+#[async_trait::async_trait]
 pub trait ScannerPlatform: Send + Sync {
 	/// Open the viewfinder on behalf of `product` and wait for the user.
 	async fn scan_code(
@@ -3257,7 +3427,6 @@ pub trait Platform:
 	+ ThemeHost
 	+ LocaleHost
 	+ PreimageHost
-	+ ProductOperations
 {
 }
 
@@ -3275,7 +3444,6 @@ impl<T> Platform for T where
 		+ ThemeHost
 		+ LocaleHost
 		+ PreimageHost
-		+ ProductOperations
 {
 }
 

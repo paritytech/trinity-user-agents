@@ -1,5 +1,6 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.bot
 
+import io.paritytech.polkadotapp.common.domain.model.DataByteArray
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageId
 import io.paritytech.polkadotapp.feature_products_api.model.ProductChatIdParameter
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.model.CreateProductRoomRequest
@@ -8,8 +9,8 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.bot.model.ProductC
 import kotlinx.coroutines.flow.Flow
 
 /**
- * The chat-specific slice of [ProductsBotApi] that only makes sense while a chat surface drives
- * the worker. Chat binds an implementation onto the shared worker when it attaches and unbinds on
+ * The chat calls of a product worker, which only make sense while a chat surface drives the
+ * worker. Chat binds an implementation onto the shared worker when it attaches and unbinds on
  * detach; a headless worker (kept alive only by the funding screen or an operation) has none bound.
  */
 interface ProductChatMessaging {
@@ -17,8 +18,18 @@ interface ProductChatMessaging {
 
     suspend fun sendMessage(chatIdParameter: ProductChatIdParameter, message: ProductBotMessage): Result<ChatMessageId>
 
-    /** Sets whether [chatIdParameter] shows the text input below its messages; the core's room footer. */
-    suspend fun setRoomFooter(chatIdParameter: ProductChatIdParameter, showsTextInput: Boolean): Result<Unit>
+    /** Sets what [chatIdParameter] shows below its messages, the core's room footer. */
+    suspend fun setRoomFooter(chatIdParameter: ProductChatIdParameter, footer: ProductRoomFooter): Result<Unit>
 
     fun subscribeChatRooms(): Flow<List<ProductChatRoom>>
+}
+
+/** What a product room shows below its messages. */
+sealed interface ProductRoomFooter {
+    data object TextInput : ProductRoomFooter
+
+    data object Empty : ProductRoomFooter
+
+    /** A body the product draws itself, docked under the messages and never shown as a message. */
+    data class Card(val messageType: String, val payload: DataByteArray) : ProductRoomFooter
 }

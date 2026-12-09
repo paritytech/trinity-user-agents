@@ -16,8 +16,6 @@
 #   scripts/battery.sh -- --network foo   # arguments after `--` go to every host process
 #
 # Environment:
-#   E2E_LIVE_CHAIN=1              widen routing to endpoints the preset carries
-#                                 without serving as a role (none on paseo-next-v2)
 #   HOST_CLI_SIGNER_MNEMONIC      reuse a known signer instead of an auto-managed account
 #   BATTERY_PHASE_TIMEOUT         seconds before a phase is killed (default 900)
 #   BATTERY_PAIRING_TIMEOUT       seconds to wait for the pairing link (default 120)
@@ -157,7 +155,10 @@ GUARD_PID=""
 start_watchdog() {
   local pid="$1" label="$2"
   (
-    sleep "$PHASE_TIMEOUT"
+    # The sleep outlives this subshell when stop_watchdog kills it, so it must
+    # not hold the script's stdout or stderr: a caller piping into `tail` would
+    # otherwise wait out the whole timeout after the battery has finished.
+    sleep "$PHASE_TIMEOUT" </dev/null >/dev/null 2>&1
     if kill -0 "$pid" 2>/dev/null; then
       echo "battery: $label exceeded ${PHASE_TIMEOUT}s, terminating" >&2
       kill -TERM "$pid" 2>/dev/null || true

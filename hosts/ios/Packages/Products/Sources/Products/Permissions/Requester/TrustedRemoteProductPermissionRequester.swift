@@ -1,3 +1,4 @@
+import struct TrUAPIHost.ProductId
 import Foundation
 
 /// Grants remote access without prompting to products the host trusts,
@@ -10,18 +11,15 @@ import Foundation
 /// `NetworkAccessPermissionHandler`, which never enters the core — so without
 /// this the same product is stopped here for access the core would have granted.
 ///
-/// Distinct from `AutoAllowProductPermissionRequester`, which grants *every*
-/// permission and is scoped to builds with no Apps settings screen. This one is
-/// narrower on both axes and is not tied to that build flag: it covers remote
-/// access only, and first-party trust does not expire when the settings screen
-/// ships. Device capabilities, account access, balance and identity disclosure
-/// keep prompting for a trusted product, matching the core.
+/// It covers remote access only. Device capabilities, account access, balance
+/// and identity disclosure keep prompting for a trusted product, matching the
+/// core.
 public struct TrustedRemoteProductPermissionRequester: ProductPermissionRequesting {
-    private let isTrustedForRemoteAccess: @Sendable (String) -> Bool
+    private let isTrustedForRemoteAccess: @Sendable (ProductId) -> Bool
     private let wrapped: ProductPermissionRequesting
 
     public init(
-        isTrustedForRemoteAccess: @escaping @Sendable (String) -> Bool,
+        isTrustedForRemoteAccess: @escaping @Sendable (ProductId) -> Bool,
         wrapped: ProductPermissionRequesting
     ) {
         self.isTrustedForRemoteAccess = isTrustedForRemoteAccess
@@ -29,7 +27,7 @@ public struct TrustedRemoteProductPermissionRequester: ProductPermissionRequesti
     }
 
     public func prompt(
-        productId: String,
+        productId: ProductId,
         permission: ProductPermission
     ) async -> PermissionDecision {
         guard !grantsWithoutPrompting(productId: productId, permissions: [permission]) else {
@@ -40,7 +38,7 @@ public struct TrustedRemoteProductPermissionRequester: ProductPermissionRequesti
     }
 
     public func promptBatched(
-        productId: String,
+        productId: ProductId,
         permissions: [ProductPermission]
     ) async -> PermissionDecision {
         guard !grantsWithoutPrompting(productId: productId, permissions: permissions) else {
@@ -58,7 +56,7 @@ private extension TrustedRemoteProductPermissionRequester {
     /// with a device capability has to reach the user: granting it here would
     /// hand over the camera on the strength of a network grant. An empty batch
     /// asks for nothing and is not something to grant.
-    func grantsWithoutPrompting(productId: String, permissions: [ProductPermission]) -> Bool {
+    func grantsWithoutPrompting(productId: ProductId, permissions: [ProductPermission]) -> Bool {
         guard !permissions.isEmpty, permissions.allSatisfy(\.isRemoteAccess) else { return false }
 
         return isTrustedForRemoteAccess(productId)

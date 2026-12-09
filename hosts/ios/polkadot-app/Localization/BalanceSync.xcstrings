@@ -13,6 +13,30 @@
         }
       }
     },
+    "balance.available" : {
+      "comment" : "Caption beside the ready amount on the restored balance card",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Available now"
+          }
+        }
+      }
+    },
+    "balance.updating" : {
+      "comment" : "Status line on the restored balance card while a scan runs",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Updating balance"
+          }
+        }
+      }
+    },
     "cancel.confirm" : {
       "comment" : "Confirm button in the cancel balance sync confirmation sheet",
       "extractionState" : "manual",
@@ -20,7 +44,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Yes, I'm done"
+            "value" : "Yes, I'm Done"
           }
         }
       }
@@ -32,7 +56,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Once you close this, manual update\nwon't be available again"
+            "value" : "Once you close this, you won't be able\nto update it manually again"
           }
         }
       }
@@ -56,7 +80,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Done updating your\nbalance?"
+            "value" : "Done Updating Your\nBalance?"
           }
         }
       }
@@ -68,7 +92,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "If it differs from the previous value, press Update until correct"
+            "value" : "If it doesn't match what you had before, tap Update until it does"
           }
         }
       }
@@ -80,7 +104,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Balance restored"
+            "value" : "Balance Restored"
           }
         }
       }
@@ -92,7 +116,31 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Why update?"
+            "value" : "Why Update?"
+          }
+        }
+      }
+    },
+    "pocket.hint" : {
+      "comment" : "Link under the Pocket card actions while the restored balance waits in Settings",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Balance restored - check it in Settings"
+          }
+        }
+      }
+    },
+    "settings.row.description" : {
+      "comment" : "Backup row description in Settings while the restored balance waits",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Check your restored balance"
           }
         }
       }
@@ -104,7 +152,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Private accounts don’t support automatic syncing. Manually updating your balance helps keep it accurate."
+            "value" : "Private accounts can’t sync automatically. Updating your balance yourself keeps it accurate."
           }
         }
       }
@@ -116,7 +164,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Why is this required?"
+            "value" : "Why do I need to do this?"
           }
         }
       }

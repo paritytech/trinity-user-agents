@@ -1,4 +1,7 @@
 import Foundation
+#if SENTRY_ENABLED
+    import Sentry
+#endif
 
 public enum IssueMonitoringFactory {
     /// Returns the reporting service the current build can support. Callers stay
@@ -24,6 +27,16 @@ public enum IssueMonitoringFactory {
         #endif
     }
 
+    /// Log sink for the service `createService(dsn:)` starts, or nil when that service is a no-op.
+    /// The sink writes to the logger of whichever SDK is running when it logs.
+    public static func createLogSink(dsn: String) -> HostLogSink? {
+        #if SENTRY_ENABLED
+            dsn.isEmpty ? nil : SentryHostLogSink()
+        #else
+            nil
+        #endif
+    }
+
     /// Builds the immutable product bootstrap only when this build links reporting support.
     public static func createNativeHostTelemetry(
         hostSessionID: UUID,
@@ -38,7 +51,7 @@ public enum IssueMonitoringFactory {
         )
     }
 
-    /// Records typed native host lifecycle events; builds without reporting support receive a no-op recorder.
+    /// Records typed native host events; builds without reporting support receive a no-op recorder.
     public static func createHostEventRecorder() -> HostEventRecording {
         #if SENTRY_ENABLED
             SentryHostEventRecorder()
@@ -47,12 +60,32 @@ public enum IssueMonitoringFactory {
         #endif
     }
 
-    /// Reports through the SDK `IssueMonitoringServiceProtocol.setup()` started; a no-op until then and in Release.
-    public static func createReporter() -> IssueReporting {
+    /// Writes a line of device readings to the given log once a minute in the foreground, and sends them
+    /// as gauges. Builds without reporting support receive a monitor that takes no readings.
+    ///
+    /// Memory and storage totals do not change while the app runs, so their gauges go out once per launch.
+    public static func createDeviceReadingsMonitor(log: @escaping (String) -> Void) -> DeviceReadingsMonitoring {
         #if SENTRY_ENABLED
-            SentryIssueReporter()
+            DeviceReadingsMonitor { readings in
+                log("Device readings: \(readings.logLine)")
+                readings.sendSentryGauges()
+            }
         #else
-            NoopIssueReporter()
+            NoopDeviceReadingsMonitor()
         #endif
+    }
+
+    /// Reports through the SDK `IssueMonitoringServiceProtocol.setup()` started; a no-op until then and in Release.
+    ///
+    /// An issue leaves as a host event, so it carries the same origin tags as
+    /// every other host event and reaches the backend through one sender.
+    public static func createReporter() -> IssueReporting {
+        guard isReportingSupported else { return NoopIssueReporter() }
+
+        return HostEventIssueReporter(
+            recorder: createHostEventRecorder(),
+            origin: .current,
+            monotonicMilliseconds: { HostEventClock.monotonicMilliseconds() }
+        )
     }
 }

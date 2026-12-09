@@ -1,7 +1,6 @@
 package io.paritytech.polkadotapp.feature_products_impl.presentation.signTransaction
 
 import dagger.hilt.android.lifecycle.HiltViewModel
-import io.paritytech.polkadotapp.common.domain.model.toSubstrateAddress
 import io.paritytech.polkadotapp.common.presentation.loading.LoadingState
 import io.paritytech.polkadotapp.common.presentation.screens.BaseViewModel
 import io.paritytech.polkadotapp.common.presentation.ui.errors.SigningFailedPresentationError
@@ -12,11 +11,11 @@ import io.paritytech.polkadotapp.common.utils.inBackground
 import io.paritytech.polkadotapp.common.utils.launchUnit
 import io.paritytech.polkadotapp.common.utils.withLoading
 import io.paritytech.polkadotapp.feature_account_api.domain.derivation.asDisplayString
-import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningAccount
-import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningContext
-import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningContextHolder
 import io.paritytech.polkadotapp.feature_products_impl.domain.signTransaction.ParsedSigningContent
 import io.paritytech.polkadotapp.feature_products_impl.domain.signTransaction.TransactionSignInteractor
+import io.paritytech.polkadotapp.feature_products_impl.model.signing.SigningAccount
+import io.paritytech.polkadotapp.feature_products_impl.model.signing.SigningContext
+import io.paritytech.polkadotapp.feature_products_impl.model.signing.SigningContextHolder
 import io.paritytech.polkadotapp.feature_products_impl.presentation.productBotManagement.ProductsRouter
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -66,6 +65,9 @@ class TransactionSignViewModel @Inject constructor(
         .inBackground()
         .stateIn(this, SharingStarted.Eagerly, LoadingState.Loading)
 
+    /** The request's answer. The core gives it too, by withdrawing the request, so the sheet closes on it. */
+    val answered = flowOf { signingContext.await() }
+
     override fun onApproveClicked() = launchUnit {
         if (signing.value) return@launchUnit
 
@@ -73,11 +75,11 @@ class TransactionSignViewModel @Inject constructor(
 
         Timber.d("Approve clicked for ${signingContext.requesterName}")
 
-        signingContext.approve { interactor.sign() }
+        signingContext.approve()
             .onSuccess {
                 showMessage(RCommon.string.sign_transaction_signed)
 
-                router.back()
+                close()
             }
             .onFailure { showPresentationError(SigningFailedPresentationError(it)) }
 
@@ -92,10 +94,12 @@ class TransactionSignViewModel @Inject constructor(
         signingContext.deliverRejection()
             .onFailure { showPresentationError(UnexpectedPresentationError(it)) }
 
-        router.back()
+        close()
 
         signing.value = false
     }
+
+    fun close() = router.closeSignTransaction()
 
     override fun onDetailsClicked() {
         showingDetails.value = true
@@ -120,15 +124,7 @@ class TransactionSignViewModel @Inject constructor(
             )
 
             SigningAccount.IdentityAccount -> SigningAccountUi.IdentityAccount
-
-            is SigningAccount.Legacy -> SigningAccountUi.Legacy(accountId.toSubstrateAddress(GENERIC_SS58_PREFIX))
         }
-    }
-
-    private companion object {
-        // The sheet has no chain for a legacy account, so it shows the
-        // network-agnostic form rather than implying one.
-        const val GENERIC_SS58_PREFIX: Short = 42
     }
 
     private fun ParsedSigningContent.toSigningContent(humanReadable: String): SigningContent {

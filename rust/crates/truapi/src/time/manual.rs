@@ -42,12 +42,18 @@ impl ManualTimer {
 	pub fn sleeps(&self) -> usize {
 		self.sleeps.load(Ordering::SeqCst)
 	}
+
+	/// How long each sleep still waiting has left, in the order they started.
+	pub fn remaining(&self) -> Vec<Duration> {
+		let state = self.state.lock();
+		state.sleepers.iter().map(|(deadline, _)| *deadline - state.now).collect()
+	}
 }
 
 impl Timer for ManualTimer {
 	fn sleep(&self, duration: Duration) -> BoxFuture<'static, ()> {
 		if duration.is_zero() {
-			return Box::pin(futures::future::ready(()));
+			return Box::pin(core::future::ready(()));
 		}
 		let (wake, woken) = oneshot::channel();
 		let mut state = self.state.lock();
@@ -57,5 +63,9 @@ impl Timer for ManualTimer {
 		Box::pin(async move {
 			let _ = woken.await;
 		})
+	}
+
+	fn now(&self) -> Duration {
+		self.state.lock().now
 	}
 }

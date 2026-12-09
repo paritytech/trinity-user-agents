@@ -30,13 +30,16 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
+import io.paritytech.polkadotapp.common.utils.logFailure
 import io.paritytech.polkadotapp.feature_wallet_impl.presentation.pocket.compose.animation.LocalCardTilt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import timber.log.Timber
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
-import kotlin.math.exp
 
 @Composable
 internal fun WalletLeatherSurface(modifier: Modifier = Modifier) {
@@ -49,8 +52,10 @@ internal fun WalletLeatherSurface(modifier: Modifier = Modifier) {
         snapshotFlow { tilt.value }.collect { light.aim(handX = it.x, handY = -it.y) }
     }
 
+    LaunchedEffect(assets) { WalletLeatherSnapshot.showPictureUntilLit(assets) }
+
     Box(modifier = modifier) {
-        // The last lit frame, so a not-yet-drawn surface or the shared-element overlay never shows the page through.
+        // The picture or a lit frame, so a not-yet-drawn surface or the shared-element overlay never shows the page through.
         WalletLeatherSnapshot.latest?.let { frame ->
             Image(
                 modifier = Modifier.matchParentSize(),
@@ -74,17 +79,30 @@ internal fun WalletLeatherSurface(modifier: Modifier = Modifier) {
     }
 }
 
-/**
- * The most recent frame a wallet surface drew once its light came to rest, shared by every card on screen.
- * Read back once per settle, not per frame, so it costs nothing while the light moves.
- */
 internal object WalletLeatherSnapshot {
     var latest by mutableStateOf<ImageBitmap?>(null)
         private set
 
     private val main = Handler(Looper.getMainLooper())
+    private val seeded = AtomicBoolean(false)
 
-    /** On the GL thread, right after a frame that will stay on screen. */
+    suspend fun showPictureUntilLit(assets: AssetManager) = showIfStillEmpty(
+        shown = { latest },
+        load = {
+            withContext(Dispatchers.IO) {
+                runCatching { WalletLeatherRenderer.picture(assets).asImageBitmap() }
+                    .logFailure("WalletLeather: could not decode the card picture")
+                    .getOrNull()
+            }
+        },
+        show = { latest = it }
+    )
+
+    fun seed(width: Int, height: Int) {
+        if (width > 0 && height > 0 && seeded.compareAndSet(false, true)) capture(width, height)
+    }
+
+    // On the GL thread, while the frame is still in the back buffer.
     fun capture(width: Int, height: Int) {
         if (width <= 0 || height <= 0) return
 
@@ -111,10 +129,7 @@ internal object WalletLeatherSnapshot {
     }
 }
 
-/**
- * Where the light is heading and where it has got to, in the shader's tilt units. Written from the main
- * thread, eased on the render thread.
- */
+/** Written from the main thread, read on the render thread. */
 internal class WalletLight {
     @Volatile
     var targetX = REST_X
@@ -178,9 +193,6 @@ private class WalletLeatherLoop(
 
     private var width = 0
     private var height = 0
-    private var valueX = WalletLight.REST_X
-    private var valueY = WalletLight.REST_Y
-    private var lastFrame = 0L
     private var drawnAt = 0L
     private var drawnWidth = -1
     private var drawnHeight = -1
@@ -200,8 +212,6 @@ private class WalletLeatherLoop(
 
         if (!ready) return@post
 
-        valueX = light.targetX
-        valueY = light.targetY
         running = true
         light.onAim = { handler.post { schedule() } }
         schedule()
@@ -242,7 +252,6 @@ private class WalletLeatherLoop(
         if (!running || scheduled) return
 
         scheduled = true
-        lastFrame = 0L
         Choreographer.getInstance().postFrameCallback(this)
     }
 
@@ -251,27 +260,22 @@ private class WalletLeatherLoop(
 
         if (!running) return
 
-        val seconds = if (lastFrame == 0L) 0f else ((frameTimeNanos - lastFrame) / NANOSECONDS).coerceIn(0f, LONGEST)
-        lastFrame = frameTimeNanos
-
-        val ease = 1f - exp(-seconds * SMOOTHING)
         val targetX = light.targetX
         val targetY = light.targetY
 
-        valueX += (targetX - valueX) * ease
-        valueY += (targetY - valueY) * ease
-
         val resized = width != drawnWidth || height != drawnHeight
-        val moved = abs(valueX - drawnX) > IDLE || abs(valueY - drawnY) > IDLE
+        val moved = abs(targetX - drawnX) > IDLE || abs(targetY - drawnY) > IDLE
         val due = frameTimeNanos - drawnAt >= MIN_INTERVAL
 
         if (resized || (moved && due)) {
-            renderer.draw(width, height, valueX, valueY)
+            renderer.draw(width, height, targetX, targetY)
+            // A hand-held phone keeps the light moving, so a settle capture may never come.
+            WalletLeatherSnapshot.seed(width, height)
             EGL14.eglSwapBuffers(display, eglSurface)
             drawnWidth = width
             drawnHeight = height
-            drawnX = valueX
-            drawnY = valueY
+            drawnX = targetX
+            drawnY = targetY
             drawnAt = frameTimeNanos
         }
 
@@ -333,12 +337,6 @@ private class WalletLeatherLoop(
     }
 
     private companion object {
-        const val NANOSECONDS = 1_000_000_000f
-        const val LONGEST = 0.1f
-
-        /** Easing rate of the light, per second: the reference's `tilt.smoothing`. */
-        const val SMOOTHING = 5f
-
         /** Light movement, in tilt units, below which no frame is drawn: the reference's `render.idle`. */
         const val IDLE = 0.002f
 
@@ -347,4 +345,12 @@ private class WalletLeatherLoop(
 
         const val SNAPSHOT_DELAY_MILLIS = 500L
     }
+}
+
+internal suspend fun showIfStillEmpty(shown: () -> ImageBitmap?, load: suspend () -> ImageBitmap?, show: (ImageBitmap) -> Unit) {
+    if (shown() != null) return
+
+    val loaded = load() ?: return
+
+    if (shown() == null) show(loaded)
 }

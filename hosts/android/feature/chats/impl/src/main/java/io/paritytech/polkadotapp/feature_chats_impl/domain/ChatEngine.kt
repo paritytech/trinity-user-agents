@@ -16,6 +16,7 @@ import io.paritytech.polkadotapp.feature_account_api.data.repository.getAccountB
 import io.paritytech.polkadotapp.feature_chats_api.domain.ChatMessageSender
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.ChatExtension
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.ChatExtensionContext
+import io.paritytech.polkadotapp.feature_chats_api.domain.extension.ChatExtensionInputSlot
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.CreateRoomRequest
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.CreateRoomResult
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.ExternalExtension
@@ -161,13 +162,15 @@ class ChatEngine @Inject constructor(
     }
 
     private fun ChatExtension.observeChatUserInputState(chatId: ChatId): Flow<ChatUserInputState> {
-        return observeUserInputAllowed(chatId).map { isInputAllowed ->
-            if (isInputAllowed) {
-                ChatUserInputState.SendMessage(
+        return observeInputSlot(chatId).map { slot ->
+            when (slot) {
+                ChatExtensionInputSlot.TextInput -> ChatUserInputState.SendMessage(
                     paymentState = ChatUserInputState.SendMessage.Payment.NotAvailable,
                     attachmentsSupported = false
                 )
-            } else ChatUserInputState.Nothing
+                ChatExtensionInputSlot.Hidden -> ChatUserInputState.Nothing
+                is ChatExtensionInputSlot.Card -> ChatUserInputState.ExtensionCard(slot.renderer)
+            }
         }
     }
 
@@ -504,14 +507,20 @@ class ChatEngine @Inject constructor(
         onSaved: suspend () -> Unit = {},
     ): Boolean {
         val customContentDecoder = getCustomContentDecoder(chatMessage.chatId)
-        return chatMessageRepository.saveMessage(chatMessage, customContentDecoder, onConflict, placement, onSaved)
-            .also { saved ->
-                if (saved) {
-                    messageSaveProcessors.forEach { it.onMessageSaved(chatMessage) }
-                    savedMessagesFlow.tryEmit(chatMessage)
-                    messagesChangedFlow.tryEmit(Unit)
-                }
-            }
+        var saved = false
+
+        // A processor's writes (e.g. an acceptance's request state and peer device) commit with the message or not at all.
+        contactsRepository.withTransaction {
+            saved = chatMessageRepository.saveMessage(chatMessage, customContentDecoder, onConflict, placement, onSaved)
+            if (saved) messageSaveProcessors.forEach { it.onMessageSaved(chatMessage) }
+        }
+
+        if (saved) {
+            savedMessagesFlow.tryEmit(chatMessage)
+            messagesChangedFlow.tryEmit(Unit)
+        }
+
+        return saved
     }
 
     suspend fun saveMessages(
@@ -522,12 +531,14 @@ class ChatEngine @Inject constructor(
         if (chatMessages.isEmpty()) return emptyList()
 
         val customContentDecoder = getGlobalContentDecoder()
-        val savedMessages = chatMessageRepository.saveMessages(chatMessages, customContentDecoder, onConflict, placement)
+        var savedMessages = emptyList<ChatMessage>()
 
-        savedMessages.forEach { saved ->
-            messageSaveProcessors.forEach { it.onMessageSaved(saved) }
-            savedMessagesFlow.tryEmit(saved)
+        contactsRepository.withTransaction {
+            savedMessages = chatMessageRepository.saveMessages(chatMessages, customContentDecoder, onConflict, placement)
+            savedMessages.forEach { saved -> messageSaveProcessors.forEach { it.onMessageSaved(saved) } }
         }
+
+        savedMessages.forEach { saved -> savedMessagesFlow.tryEmit(saved) }
 
         if (savedMessages.isNotEmpty()) {
             messagesChangedFlow.tryEmit(Unit)
@@ -610,7 +621,7 @@ class ChatEngine @Inject constructor(
 
     private fun determineInitialMessageStatus(chatId: ChatId): ChatMessage.Status {
         return when (chatId.chatVariant()) {
-            is ChatVariant.Extension -> ChatMessage.Status.IS_READ
+            is ChatVariant.Extension -> ChatMessage.Status.IS_DELIVERED
             is ChatVariant.Contact -> ChatMessage.Status.NEW
         }
     }

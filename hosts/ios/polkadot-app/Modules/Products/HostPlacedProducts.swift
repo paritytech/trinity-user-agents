@@ -1,39 +1,49 @@
 import Foundation
-import KeyDerivation
+import Keystore_iOS
+import Products
+import TrUAPIHost
 
-/// A product the host itself puts in chat: present on first run, with no add, install or discover
+/// The products the host itself puts in chat: present on first run, with no add, install or discover
 /// step, and removable by nobody. The chat analogue of Pocket's privileged card
-/// (`docs/rfcs/pocket-modality.md`), shaped like its `AssetPinnedPocketCards`.
-///
-/// Placing one grants no permissions; it still prompts like any other product.
-struct HostPlacedProduct: Sendable {
-    /// Must match the room the product registers, which iOS gives the host no way to check. A
-    /// product that registers another room, or none, gets that chat as well and leaves this one
-    /// empty beside it. Pocket's `Definition` names its `cardId` the same way, but owns card ids
-    /// in a way no host owns a room id.
-    let roomId: String
-
-    /// Shown until the published manifest resolves and supplies the real name.
-    let fallbackName: String
-
-    /// Reserved identity as a function of the network TLD, so one entry covers every chain.
-    let productId: @Sendable (String) -> String
-}
-
+/// (`docs/rfcs/pocket-modality.md`). The core decides which they are.
 enum HostPlacedProducts {
     /// Whether the host places these is ``SettingsManagerProtocol/isHostPlacementEnabled``.
-    static let all: [HostPlacedProduct] = [
-        HostPlacedProduct(roomId: "jollity", fallbackName: "Jollity", productId: BuiltInProduct.dim2(for:))
-    ]
+    static func all(tld: String) throws -> [HostPlacedChat] {
+        try hostPlacedChats(networkSuffix: tld)
+    }
 
     /// Read against the candidate's own TLD, so it answers without the chain read that listing
     /// needs — the trick Pocket's `pinned(key:)` uses. An exact match, not a prefix test, so
     /// `app.dim2.dot` is a different publisher and is not host-placed.
-    static func contains(productId: String) -> Bool {
-        guard let tld = productId.components(separatedBy: ".").last, !tld.isEmpty else {
+    static func contains(productId: ProductId) -> Bool {
+        let labels = productId.rawValue.split(separator: ".")
+        guard labels.count > 1, let tld = labels.last else {
             return false
         }
 
-        return all.contains { $0.productId(tld) == productId }
+        return (try? all(tld: String(tld)))?.contains { $0.productId == productId } ?? false
+    }
+}
+
+protocol HostPlacedProductsProviding: Sendable {
+    func placedProductIds() async -> [ProductId]
+}
+
+final class HostPlacedProductsProvider: HostPlacedProductsProviding, @unchecked Sendable {
+    private let settingsManager: SettingsManagerProtocol
+    private let tldProvider: DotNsTldProviding
+
+    init(settingsManager: SettingsManagerProtocol, tldProvider: DotNsTldProviding) {
+        self.settingsManager = settingsManager
+        self.tldProvider = tldProvider
+    }
+
+    func placedProductIds() async -> [ProductId] {
+        guard settingsManager.isHostPlacementEnabled,
+              let tld = try? await tldProvider.currentTldElseResolve() else {
+            return []
+        }
+
+        return (try? HostPlacedProducts.all(tld: tld))?.map(\.productId) ?? []
     }
 }

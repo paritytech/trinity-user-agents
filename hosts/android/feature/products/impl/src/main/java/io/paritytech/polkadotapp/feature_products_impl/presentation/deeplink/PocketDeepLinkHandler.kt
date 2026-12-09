@@ -11,12 +11,13 @@ import io.paritytech.polkadotapp.common.utils.flatMap
 import io.paritytech.polkadotapp.common.utils.runCancellableCatching
 import io.paritytech.polkadotapp.feature_account_api.data.repository.AccountRepository
 import io.paritytech.polkadotapp.feature_account_api.data.repository.awaitAccountsInitialized
+import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsTld
 import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsTldProvider
 import io.paritytech.polkadotapp.feature_products_api.domain.pocket.PocketCardId
 import io.paritytech.polkadotapp.feature_products_api.domain.pocket.PocketCardKey
 import io.paritytech.polkadotapp.feature_products_api.domain.pocket.PocketCardOpenRequests
 import io.paritytech.polkadotapp.feature_products_api.domain.pocket.PocketCollection
-import io.paritytech.polkadotapp.feature_products_api.model.ProductId
+import io.paritytech.polkadotapp.feature_products_api.model.productIdFromHost
 import io.paritytech.polkadotapp.feature_products_api.presentation.PocketAddCardPayload
 import io.paritytech.polkadotapp.feature_products_api.presentation.deeplink.ProductDeepLinkGate
 import io.paritytech.polkadotapp.feature_products_impl.domain.pocket.PocketPublishError
@@ -47,13 +48,13 @@ internal class PocketDeepLinkHandler @Inject constructor(
     @param:ApplicationContext private val context: Context,
 ) : DeepLinkHandler {
     override suspend fun canHandle(data: Uri): Boolean {
-        if (!isPocketLink(data.scheme, data.host)) return false
-        val card = parser.parse(data.toString()) as? PocketDeeplink.Card ?: return true
-        val tld = dotNsTldProvider.currentTldOrNull() ?: return false
+        if (!isPocketLink(data.scheme, data.host) || !parser.canParse) return false
+        if (parser.parse(data.toString()) !is PocketDeeplink.Card) return true
+        if (dotNsTldProvider.currentTldOrNull() == null) return false
 
         // Adding a card runs the product's worker and hosts its pages, so the same products are
         // reachable here as through any other dotNS link.
-        return gate.opens(ProductId.fromString(card.productHost, tld).getOrNull())
+        return gate.opens()
     }
 
     /**
@@ -71,11 +72,18 @@ internal class PocketDeepLinkHandler @Inject constructor(
         when (val deeplink = parser.parse(data.toString())) {
             null -> Result.success(malformed(data))
             PocketDeeplink.Collection -> openCollection()
-            is PocketDeeplink.Card -> dotNsTldProvider.getTld()
-                .flatMap { tld -> ProductId.fromString(deeplink.productHost, tld) }
-                .flatMap { productId -> dispatchCard(PocketCardKey(productId, PocketCardId(deeplink.cardId))) }
+            is PocketDeeplink.Card -> claimedTld()
+                .flatMap { tld -> productIdFromHost(deeplink.productId.value, tld) }
+                .flatMap { productId ->
+                    dispatchCard(PocketCardKey(productId, PocketCardId(deeplink.cardId)), deeplink.pageQuery)
+                }
         }
     }
+
+    // The TLD `canHandle` used for a card. Reading it again from the People chain would block the link when the
+    // app starts offline.
+    private suspend fun claimedTld(): Result<DotNsTld> =
+        dotNsTldProvider.currentTldOrNull()?.let { Result.success(it) } ?: dotNsTldProvider.getTld()
 
     private suspend fun openCollection(): Result<DeeplinkProcessingOutcome> = runCancellableCatching {
         accountRepository.awaitAccountsInitialized()
@@ -83,7 +91,7 @@ internal class PocketDeepLinkHandler @Inject constructor(
         DeeplinkProcessingOutcome.Navigate { router.openWalletTab() }
     }
 
-    private suspend fun dispatchCard(key: PocketCardKey): Result<DeeplinkProcessingOutcome> {
+    private suspend fun dispatchCard(key: PocketCardKey, pageQuery: String): Result<DeeplinkProcessingOutcome> {
         val present = collection.observeCards().first().any { it.key == key }
 
         // A card already held is opened, whichever action asked for it. One that is not held has to
@@ -92,7 +100,7 @@ internal class PocketDeepLinkHandler @Inject constructor(
         return if (present) {
             Result.success(
                 DeeplinkProcessingOutcome.Navigate {
-                    cardOpenRequests.request(key)
+                    cardOpenRequests.request(key, pageQuery)
                     router.openWalletTab()
                 },
             )
@@ -104,7 +112,7 @@ internal class PocketDeepLinkHandler @Inject constructor(
     private suspend fun offerToAdd(key: PocketCardKey): Result<DeeplinkProcessingOutcome> {
         val offer: Result<DeeplinkProcessingOutcome> = publishedCards.find(key.productId, key.cardId).map {
             DeeplinkProcessingOutcome.Navigate {
-                router.openPocketAddCard(PocketAddCardPayload(key.productId.value, key.cardId.value))
+                router.openPocketAddCard(PocketAddCardPayload(key.productId, key.cardId.value))
             }
         }
         return offer.recoverCatching { failure ->

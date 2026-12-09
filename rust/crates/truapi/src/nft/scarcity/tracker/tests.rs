@@ -9,17 +9,19 @@ use futures::{
 	executor::block_on,
 	stream::BoxStream,
 };
-use parity_scale_codec::Decode;
-use subxt::{ArcMetadata, client::OnlineClientAtBlock, config::SubstrateConfig, utils::H256};
+use subxt::{client::OnlineClientAtBlock, config::SubstrateConfig, utils::H256};
 use tempfile::TempDir;
 
 use super::*;
 use crate::{
-	chain::{DecodableAtBlock, HashAndNumber, Node, RawStorageChanges, serve},
+	chain::{DecodableAtBlock, HashAndNumber, Node, RawStorageChanges, StorageSnapshot, serve},
 	chain_runtime::{ChainRuntime, RuntimeFailure},
-	nft::{PurseId, PurseTag, insert_item_row, test_ledger},
+	nft::{
+		HeldItem, PurseId, PurseTag, insert_item_row,
+		scarcity::testing::{ASSET_HUB_METADATA_BYTES, asset_hub_metadata},
+		test_ledger,
+	},
 	store::{Db, open_temporary_core_db},
-	test_support::test_spawner,
 	time::{ManualTimer, Timer},
 };
 
@@ -49,21 +51,11 @@ fn holder() -> [u8; 32] {
 const HOLDER_NFT: &[u8] =
 	include_bytes!("../../../../tests/fixtures/paseo-next-asset-hub-nfts-by-owner.scale");
 
-const HOLDER_ITEM: HeldItem = HeldItem { collection: 27, item: 13, instance: 330 };
+const HOLDER_ITEM: TrackedHolding =
+	TrackedHolding { item: HeldItem { collection: 27, item: 13, instance: 330 }, moves: 0 };
 
 /// How long a test waits for the tracker to write what it was told.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
-
-const ASSET_HUB_METADATA_BYTES: &[u8] =
-	include_bytes!("../../../../tests/fixtures/paseo-next-asset-hub-3004000-metadata.scale");
-
-fn asset_hub_metadata() -> ArcMetadata {
-	let prefixed =
-		frame_metadata::RuntimeMetadataPrefixed::decode(&mut &ASSET_HUB_METADATA_BYTES[..])
-			.expect("the Asset Hub fixture decodes");
-	let metadata = subxt::Metadata::try_from(prefixed).expect("the fixture is subxt metadata");
-	ArcMetadata::from(metadata)
-}
 
 /// A watch the tracker opened: the raw keys it asked for, and the channel a
 /// test reports their changes on.
@@ -97,6 +89,14 @@ impl WatchedStorage for ScriptedChain {
 		self.chain.client_at_finalized_head(genesis).await
 	}
 
+	async fn client_at(
+		&self,
+		genesis: H256,
+		at: HashAndNumber,
+	) -> Result<OnlineClientAtBlock<SubstrateConfig>, RuntimeFailure> {
+		self.chain.client_at(genesis, at).await
+	}
+
 	async fn watch_raw_key_changes(
 		&self,
 		_genesis: H256,
@@ -111,6 +111,15 @@ impl WatchedStorage for ScriptedChain {
 			.unbounded_send(opened)
 			.expect("the test listens for watches");
 		Ok(reported.boxed())
+	}
+
+	async fn read_raw_keys_at(
+		&self,
+		_genesis: H256,
+		_at: H256,
+		_keys: Vec<Vec<u8>>,
+	) -> Result<StorageSnapshot, RuntimeFailure> {
+		Err(RuntimeFailure::host_failure("test", "this fake only watches"))
 	}
 
 	fn timer(&self) -> Arc<dyn Timer> {
@@ -139,7 +148,7 @@ fn tracker_after(prepare: impl FnOnce(&Db)) -> TrackerFixture {
 		ledger: ledger.clone(),
 		storage: Arc::new(ScriptedChain::new(announce)),
 		genesis: GENESIS,
-		spawner: test_spawner(),
+		spawner: Spawner::for_test(),
 	});
 	TrackerFixture { _dir: dir, db, ledger, opened, _tracker: tracker }
 }
@@ -174,10 +183,11 @@ impl TrackerFixture {
 	}
 
 	/// Every holding row, by key.
-	fn holdings(&self) -> Vec<([u8; 32], HeldItem)> {
+	fn holdings(&self) -> Vec<([u8; 32], TrackedHolding)> {
 		let read = self.db.read(|conn| {
-			let mut statement = conn
-				.prepare("SELECT key, collection, item, instance FROM nft_holding ORDER BY key")?;
+			let mut statement = conn.prepare(
+				"SELECT key, collection, item, instance, moves FROM nft_holding ORDER BY key",
+			)?;
 			let rows = statement.query_map([], holding_row)?;
 			Ok(rows.collect::<Result<Vec<_>, _>>()?)
 		});
@@ -185,19 +195,20 @@ impl TrackerFixture {
 	}
 
 	/// Waits until the holding rows are `expected`, or fails the test.
-	fn await_holdings(&self, expected: Vec<([u8; 32], HeldItem)>) {
+	fn await_holdings(&self, expected: Vec<([u8; 32], TrackedHolding)>) {
 		let what = format!("held {expected:?}");
 		wait_until(&what, || self.holdings() == expected);
 	}
 }
 
-fn holding_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<([u8; 32], HeldItem)> {
-	let held = HeldItem {
+fn holding_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<([u8; 32], TrackedHolding)> {
+	let item = HeldItem {
 		collection: row.get("collection")?,
 		item: row.get("item")?,
-		instance: row.get::<_, i64>("instance")? as u64,
+		instance: u64::try_from(row.get::<_, i64>("instance")?)
+			.expect("stored instance ids are non-negative"),
 	};
-	Ok((row.get("key")?, held))
+	Ok((row.get("key")?, TrackedHolding { item, moves: row.get("moves")? }))
 }
 
 impl OpenedWatch {
@@ -220,6 +231,21 @@ fn a_captured_holding_is_watched_under_its_storage_key_and_cached() {
 	fixture.await_holdings(vec![(holder(), HOLDER_ITEM)]);
 	let storage_key = hex::decode(HOLDER_STORAGE_KEY_HEX).expect("the key is hex");
 	assert_eq!(watch.keys, vec![storage_key]);
+}
+
+/// Registration decides whether a move is fee-less or paid from the moves
+/// the tracker recorded, so it must store the count the chain reports.
+#[test]
+fn a_holding_records_the_fee_less_moves_its_nft_used() {
+	let mut fixture = tracker_after(|db| insert_item_key(db, holder(), 0));
+	let watch = fixture.next_watch();
+	let mut moved = HOLDER_NFT.to_vec();
+	let moves_at = moved.len() - 2;
+	moved[moves_at..].copy_from_slice(&15u16.to_le_bytes());
+	watch.report(5, vec![(0, Some(moved))]);
+
+	let moved_item = TrackedHolding { moves: 15, ..HOLDER_ITEM };
+	fixture.await_holdings(vec![(holder(), moved_item)]);
 }
 
 /// A key whose NFT was sent on is no longer spendable, so `query_purse`
@@ -260,7 +286,7 @@ fn a_change_that_keeps_the_nft_keeps_the_holding() {
 fn new_item_keys_are_watched_by_a_watch_of_their_own() {
 	let mut fixture = tracker_after(|db| insert_item_key(db, holder(), 0));
 	let first = fixture.next_watch();
-	let count = core::num::NonZeroU32::new(1).expect("count is positive");
+	let count = core::num::NonZeroU32::MIN;
 
 	let allocated = block_on(fixture.ledger.allocate_items(PurseId(0), count)).expect("allocates");
 	let second = fixture.next_watch();
@@ -280,7 +306,7 @@ fn the_first_report_replaces_holdings_left_from_an_earlier_run() {
 		insert_item_key(db, holder(), 0);
 		block_on(db.write(|tx| {
 			tx.execute(
-				"INSERT INTO nft_holding VALUES (?1, 1, 1, 1)",
+				"INSERT INTO nft_holding VALUES (?1, 1, 1, 1, 1)",
 				rusqlite::params![holder()],
 			)?;
 			Ok(())

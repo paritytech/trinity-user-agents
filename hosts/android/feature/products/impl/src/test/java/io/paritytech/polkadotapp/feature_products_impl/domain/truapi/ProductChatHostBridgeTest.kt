@@ -1,14 +1,16 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.truapi
 
+import io.parity.truapi.HOST_DEFAULT_CHAT_ROOM_CONFIG
 import io.paritytech.polkadotapp.common.domain.model.toDataByteArray
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.CreateRoomStatus
 import io.paritytech.polkadotapp.feature_products_api.model.ProductChatIdParameter
-import io.paritytech.polkadotapp.feature_products_api.model.ProductId
 import io.paritytech.polkadotapp.feature_products_api.model.RoomParticipation
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.FakeChatMessaging
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.ProductBotMessage
+import io.paritytech.polkadotapp.feature_products_impl.domain.bot.ProductRoomFooter
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.model.CreateProductRoomRequest
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.model.CreateProductRoomResult
+import io.paritytech.polkadotapp.feature_products_impl.domain.bot.model.ProductChatIcon
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.model.ProductChatRoom
 import io.paritytech.polkadotapp.feature_products_impl.domain.jsEngine.HostCallException
 import kotlinx.coroutines.flow.flowOf
@@ -20,16 +22,24 @@ import org.junit.Test
 import uniffi.truapi.ChatCustomMessage
 import uniffi.truapi.ChatMessageContent
 import uniffi.truapi.ChatReaction
+import uniffi.truapi.ChatRoomConfig
 import uniffi.truapi.ChatRoomFooter
 import uniffi.truapi.ChatRoomParticipation
 import uniffi.truapi.ChatRoomRegistrationStatus
+import uniffi.truapi.HostChatCreateRoomException
 import uniffi.truapi.HostRejection
+import uniffi.truapi.ImageSource
+import uniffi.truapi.ProductId
+import java.util.Base64
 
 private const val MESSAGING_NOT_SUPPORTED_CODE = "messaging_not_supported"
 private const val ROOM = "jollity"
+private const val INLINE_ICON_MAX_BYTES = 64 * 1024
+private const val BULLETIN_CID = "bafkreiexamplecid"
+private val PNG_SIGNATURE = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
 
 class ProductChatHostBridgeTest {
-    private val productId = ProductId.fromStoredValue("dim2.dot")
+    private val productId = ProductId.parse("dim2.dot").getOrThrow()
 
     @Test
     fun `a text message is posted to the room the core names`() = runTest {
@@ -57,8 +67,8 @@ class ProductChatHostBridgeTest {
         val bridge = bridge(api)
 
         val posted = runCatching { bridge.postMessage("", ChatMessageContent.Text("hi"), alt = null) }.exceptionOrNull()
-        val created = runCatching { bridge.createRoom("", "Jollity", "") }.exceptionOrNull()
-        val footed = runCatching { bridge.setRoomFooter("", ChatRoomFooter.EMPTY) }.exceptionOrNull()
+        val created = runCatching { bridge.createRoom("", "Jollity", null, HOST_DEFAULT_CHAT_ROOM_CONFIG) }.exceptionOrNull()
+        val footed = runCatching { bridge.setRoomFooter("", ChatRoomFooter.Empty) }.exceptionOrNull()
 
         assertTrue(posted is HostRejection)
         assertTrue(posted!!.message!!.contains("a chat message needs a room"))
@@ -113,55 +123,101 @@ class ProductChatHostBridgeTest {
     fun `a failing createRoom surfaces as a rejection carrying its reason`() = runTest {
         val api = FakeChatMessaging(onCreateRoom = { messagingNotSupported() })
 
-        val thrown = runCatching { bridge(api).createRoom(ROOM, "Jollity", "") }.exceptionOrNull()
+        val thrown = runCatching { bridge(api).createRoom(ROOM, "Jollity", null, HOST_DEFAULT_CHAT_ROOM_CONFIG) }.exceptionOrNull()
 
         assertTrue(thrown is HostRejection)
         assertTrue(thrown!!.message!!.contains("Product messaging is not supported"))
         assertFalse(thrown.message!!.contains("may still"))
     }
 
-    // The core sends an absent icon as an empty string, which must not hide the room's manifest icon.
+    // An absent icon must not hide the room's manifest icon.
     @Test
     fun `a room registered without an icon keeps its default icon`() = runTest {
         var registered: CreateProductRoomRequest? = null
         val api = FakeChatMessaging(onCreateRoom = { registered = it; Result.success(CreateProductRoomResult(CreateRoomStatus.New)) })
 
-        bridge(api).createRoom(ROOM, "Jollity", icon = "")
+        bridge(api).createRoom(ROOM, "Jollity", null, HOST_DEFAULT_CHAT_ROOM_CONFIG)
 
         assertEquals(null, registered?.icon)
     }
 
-    // The room keeps the icon in the form the core screens it to, so the bridge must build it through the core.
+    // A first-SDK product's inline icon reaches the room as the `data:` URL the product sent.
     @Test
-    fun `a room registers the icon in the form the core screens it to`() = runTest {
+    fun `a room registers an inline icon as its data URL`() = runTest {
         var registered: CreateProductRoomRequest? = null
         val api = FakeChatMessaging(onCreateRoom = { registered = it; Result.success(CreateProductRoomResult(CreateRoomStatus.New)) })
 
-        bridge(api).createRoom(ROOM, "Jollity", icon = "https://example.invalid")
+        bridge(api).createRoom(ROOM, "Jollity", ImageSource.Inline(PNG_SIGNATURE), HOST_DEFAULT_CHAT_ROOM_CONFIG)
 
-        assertEquals("https://example.invalid/", registered?.icon?.value)
+        assertEquals("data:image/png;base64,iVBORw0KGgo=", registered?.icon?.value)
+    }
+
+    // The core accepts inline bytes up to 64 KiB, whose Base64 text exceeds the 64 KiB text limit of a product's icon
+    // string, so the bridge must not screen the core's image again as text.
+    @Test
+    fun `an inline icon at the core's size limit creates the room`() = runTest {
+        var registered: CreateProductRoomRequest? = null
+        val api = FakeChatMessaging(onCreateRoom = { registered = it; Result.success(CreateProductRoomResult(CreateRoomStatus.New)) })
+        val png = PNG_SIGNATURE + ByteArray(INLINE_ICON_MAX_BYTES - PNG_SIGNATURE.size)
+        val dataUrl = "data:image/png;base64," + Base64.getEncoder().encodeToString(png)
+
+        val status = bridge(api).createRoom(ROOM, "Jollity", ImageSource.Inline(png), HOST_DEFAULT_CHAT_ROOM_CONFIG)
+
+        assertTrue("the text screen refuses it", ProductChatIcon.fromString(dataUrl).isFailure)
+        assertEquals(ChatRoomRegistrationStatus.NEW, status)
+        assertEquals(dataUrl, registered?.icon?.value)
+    }
+
+    // This host does not resolve Bulletin or archive images yet, so their room keeps its default icon.
+    @Test
+    fun `a Bulletin or archive icon creates the room without a custom icon`() = runTest {
+        val registered = mutableListOf<CreateProductRoomRequest>()
+        val api = FakeChatMessaging(onCreateRoom = { registered += it; Result.success(CreateProductRoomResult(CreateRoomStatus.New)) })
+        val bridge = bridge(api)
+
+        bridge.createRoom(ROOM, "Jollity", ImageSource.Bulletin(BULLETIN_CID), HOST_DEFAULT_CHAT_ROOM_CONFIG)
+        bridge.createRoom(ROOM, "Jollity", ImageSource.Archive("icons/room.png"), HOST_DEFAULT_CHAT_ROOM_CONFIG)
+
+        assertEquals(listOf(null, null), registered.map { it.icon })
+    }
+
+    @Test
+    fun `a configuration other than the default is refused before the room is created`() = runTest {
+        var registered: CreateProductRoomRequest? = null
+        val api = FakeChatMessaging(onCreateRoom = { registered = it; Result.success(CreateProductRoomResult(CreateRoomStatus.New)) })
+        val sourced = ChatRoomConfig(productSource = true, reactionDetails = false)
+
+        val thrown = runCatching { bridge(api).createRoom(ROOM, "Jollity", null, sourced) }.exceptionOrNull()
+
+        assertTrue("$thrown", thrown is HostChatCreateRoomException.Unknown)
+        assertEquals(null, registered)
     }
 
     @Test
     fun `createRoom maps New and Exists to the core registration status`() = runTest {
         suspend fun statusFor(status: CreateRoomStatus) = bridge(
             FakeChatMessaging(onCreateRoom = { Result.success(CreateProductRoomResult(status)) }),
-        ).createRoom(ROOM, "Jollity", "")
+        ).createRoom(ROOM, "Jollity", null, HOST_DEFAULT_CHAT_ROOM_CONFIG)
 
         assertEquals(ChatRoomRegistrationStatus.NEW, statusFor(CreateRoomStatus.New))
         assertEquals(ChatRoomRegistrationStatus.EXISTS, statusFor(CreateRoomStatus.Exists))
     }
 
     @Test
-    fun `setRoomFooter maps the core footer onto the room's text input`() = runTest {
+    fun `setRoomFooter maps the core footer onto the room`() = runTest {
         val api = FakeChatMessaging()
         val bridge = bridge(api)
 
-        bridge.setRoomFooter(ROOM, ChatRoomFooter.EMPTY)
-        bridge.setRoomFooter(ROOM, ChatRoomFooter.TEXT_INPUT)
+        bridge.setRoomFooter(ROOM, ChatRoomFooter.Empty)
+        bridge.setRoomFooter(ROOM, ChatRoomFooter.TextInput)
+        bridge.setRoomFooter(ROOM, ChatRoomFooter.Card(ChatCustomMessage("register", byteArrayOf(1))))
 
         assertEquals(
-            listOf(ProductChatIdParameter(ROOM) to false, ProductChatIdParameter(ROOM) to true),
+            listOf(
+                ProductChatIdParameter(ROOM) to ProductRoomFooter.Empty,
+                ProductChatIdParameter(ROOM) to ProductRoomFooter.TextInput,
+                ProductChatIdParameter(ROOM) to ProductRoomFooter.Card("register", byteArrayOf(1).toDataByteArray()),
+            ),
             api.footers,
         )
     }

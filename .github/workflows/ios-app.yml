@@ -2,13 +2,15 @@ name: iOS app
 
 # The iOS app's suite, called by ci.yml for a pull request that reaches the
 # app or the Swift packages, by ios-main.yml for a push to main that reaches the
-# app, and by on-label.yml for the simulator preview. Every job here runs on the
+# app, and by on-label.yml for the simulator preview and for the suite on a
+# draft or stacked pull request labelled ci:ios-tests, and on the Xcode 27 runner
+# for any pull request labelled ci:ios-xcode27. Every job here runs on the
 # Parity machines, which are persistent and shared, so no caller starts it for a
 # pull request from a fork.
 #
 # A suite run builds the core once, then the device archive, the unit tests and
 # the TrUAPIHost package check against it. A preview run builds the core and the
-# simulator preview only, so a label never runs the tests a second time.
+# simulator preview only, so the simulator label never runs the tests.
 on:
   workflow_call:
     inputs:
@@ -30,6 +32,14 @@ on:
           network permission tests in WKWebView.
         type: boolean
         default: true
+      xcode27:
+        description: >-
+          Build and test the app and the packages with Xcode 27 on the one
+          runner that carries it, rather than with the pinned Xcode 26. The core
+          is still built on the usual pool, since it does not depend on which
+          Xcode the app builds with.
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -47,6 +57,12 @@ env:
   EXPORT_METHOD: "development"
   BUILD_NUMBER: ${{ github.run_number }}
   RUN_IN_CI: true
+  # Building with 27 turns on support for screens the app's UI is not ready
+  # for, so only the label asks for it. The Xcode 26 pin is written in three
+  # places that move together: hosts/ios/.github/actions/install/action.yml,
+  # whose default the core and preview jobs use, this file, and
+  # ios-device-preview.yml.
+  XCODE_VERSION: ${{ inputs.xcode27 && '27' || '26.4.1' }}
   # DEBUG MODE: Set to 'true' to enable enhanced debugging for build failures
   # What it does:
   #   - Enables verbose xcodebuild logging
@@ -251,6 +267,7 @@ jobs:
             ios/truapi-host/Binaries
             ios/truapi-provider/Sources
             ios/truapi-provider/Binaries
+            js/container/dist/truapi-test-sdk.js
           )
           for path in "${paths[@]}"; do
             if [ ! -e "$path" ]; then
@@ -262,12 +279,14 @@ jobs:
           ls -lh "$RUNNER_TEMP/ios-core.tgz"
 
       # github.run_id is stable across attempts, so a rerun uploads the same
-      # name. Overwriting rather than adding the attempt to the name, because
+      # name. The mode is part of it because on-label.yml can call this
+      # workflow for a preview, the suite and the Xcode 27 suite in one run, and
+      # the preview's core has no device slice. Overwriting rather than adding the attempt to the name, because
       # "re-run failed jobs" does not rerun core, and the app jobs would then
       # look for a name that was never uploaded.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ios-core-${{ github.run_id }}
+          name: ios-core-${{ github.run_id }}-${{ inputs.preview && 'preview' || inputs.xcode27 && 'xcode27' || 'suite' }}
           path: ${{ runner.temp }}/ios-core.tgz
           retention-days: 1
           if-no-files-found: error
@@ -294,7 +313,7 @@ jobs:
     name: TrUAPIHost package (Swift + WebKit)
     needs: core
     if: ${{ !cancelled() && needs.core.result == 'success' && inputs.package && !inputs.preview && !startsWith(github.head_ref, 'release/') }}
-    runs-on: parity-macos
+    runs-on: ${{ inputs.xcode27 && 'parity-macos-xcode27' || 'parity-macos' }}
     timeout-minutes: 30
     env:
       # Resolving the package resolves both binary targets, whichever scheme builds.
@@ -308,10 +327,10 @@ jobs:
       - uses: ./.github/actions/mac-preflight
 
       # The Xcode the app builds with, so the package is checked with the same
-      # compiler on any machine; hosts/ios/.github/actions/install pins it.
+      # compiler on any machine.
       - uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
         with:
-          xcode-version: "26.4.1"
+          xcode-version: ${{ env.XCODE_VERSION }}
 
       # Only for scripts/lib/ios-simulator.mjs, which picks the test simulator.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -321,7 +340,7 @@ jobs:
       - name: Restore the in-tree core
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: ios-core-${{ github.run_id }}
+          name: ios-core-${{ github.run_id }}-${{ inputs.preview && 'preview' || inputs.xcode27 && 'xcode27' || 'suite' }}
           path: ${{ runner.temp }}
 
       # The core carries the generated Swift, both xcframeworks and the
@@ -367,9 +386,11 @@ jobs:
           simulator="$(node --input-type=module -e 'import { selectSimulator } from "./scripts/lib/ios-simulator.mjs"; console.log(selectSimulator().udid)')"
           echo "TRUAPI_TEST_SIMULATOR=$simulator" >> "$GITHUB_ENV"
           probe="$RUNNER_TEMP/tag-probe"
-          mkdir -p "$probe/ios/truapi-host/Binaries" "$probe/ios/truapi-provider/Binaries"
+          mkdir -p "$probe/ios/truapi-host/Binaries" "$probe/ios/truapi-provider/Binaries" "$probe/js/container/dist"
           cp -R ios/truapi-host/Binaries/truapi_server.xcframework "$probe/ios/truapi-host/Binaries/"
           cp -R ios/truapi-provider/Binaries/truapi_provider.xcframework "$probe/ios/truapi-provider/Binaries/"
+          # The test pages' product SDK is a build output the tag does not carry.
+          cp js/container/dist/truapi-test-sdk.js "$probe/js/container/dist/"
           cd "$probe"
           TRUAPI_TEST_SIMULATOR="$simulator" ./ios/truapi-host/scripts/test.sh build-for-testing \
             -derivedDataPath "$RUNNER_TEMP/TrUAPINetworkTestHost"
@@ -408,7 +429,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: native-network-test-results
+          name: native-network-test-results${{ inputs.xcode27 && '-xcode27' || '' }}
           path: |
             ${{ runner.temp }}/TrUAPINetworkTests.xcresult
             ${{ runner.temp }}/TrUAPINetworkDiagnostics
@@ -422,7 +443,7 @@ jobs:
     needs: [bindings, core]
     if: ${{ !inputs.preview && needs.bindings.outputs.unchanged != 'true' && !startsWith(github.head_ref, 'release/') }}
     timeout-minutes: 30
-    runs-on: parity-macos
+    runs-on: ${{ inputs.xcode27 && 'parity-macos-xcode27' || 'parity-macos' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -433,6 +454,7 @@ jobs:
       - name: Setup iOS Environment
         uses: ./hosts/ios/.github/actions/install
         with:
+          xcode-version: ${{ env.XCODE_VERSION }}
           match_auth_required: "true"
           match_repository_pat: ${{ secrets.FASTLANE_RO_PAT }}
 
@@ -444,7 +466,7 @@ jobs:
       - name: Restore the in-tree core
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: ios-core-${{ github.run_id }}
+          name: ios-core-${{ github.run_id }}-${{ inputs.preview && 'preview' || inputs.xcode27 && 'xcode27' || 'suite' }}
           path: ${{ runner.temp }}
 
       - name: Unpack the generated core
@@ -491,12 +513,14 @@ jobs:
             --baseline build-logs/warnings.json \
             --rdjson warnings.rdjson
 
+      # The baseline is Xcode 26's, so an Xcode 27 build only hands back the
+      # warnings it produced, and neither annotates the pull request nor fails.
       - name: Setup reviewdog
-        if: always()
+        if: always() && !inputs.xcode27
         uses: reviewdog/action-setup@d8a7baabd7f3e8544ee4dbde3ee41d0011c3a93f # v1.5.0
 
       - name: Annotate new warnings (reviewdog)
-        if: always() && hashFiles('warnings.rdjson') != ''
+        if: always() && !inputs.xcode27 && hashFiles('warnings.rdjson') != ''
         env:
           REVIEWDOG_GITHUB_API_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -504,7 +528,7 @@ jobs:
             -reporter=github-pr-review -fail-level=none < warnings.rdjson
 
       - name: Annotate out-of-diff warnings (reviewdog)
-        if: always() && hashFiles('warnings.rdjson') != ''
+        if: always() && !inputs.xcode27 && hashFiles('warnings.rdjson') != ''
         env:
           REVIEWDOG_GITHUB_API_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -519,12 +543,12 @@ jobs:
         if: always() && hashFiles('hosts/ios/current_warnings.json') != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: warnings-${{ github.run_number }}
+          name: warnings-${{ github.run_number }}${{ inputs.xcode27 && '-xcode27' || '' }}
           path: hosts/ios/current_warnings.json
           retention-days: 7
 
       - name: Fail on new warnings
-        if: always() && steps.ratchet.outcome == 'failure'
+        if: always() && !inputs.xcode27 && steps.ratchet.outcome == 'failure'
         run: |
           echo "New build warnings introduced. See the annotations above."
           echo "Fix them, or replace build-logs/warnings.json with the"
@@ -536,13 +560,13 @@ jobs:
         if: env.DEBUG_CI == 'true' && (failure() || success())
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: build-artifacts-${{ github.run_number }}
+          name: build-artifacts-${{ github.run_number }}${{ inputs.xcode27 && '-xcode27' || '' }}
           path: |
             hosts/ios/fastlane/build_logs/
           retention-days: 3
 
   # An installable build for every commit on a pull request labelled
-  # ios-simulator-build. The simulator
+  # ci:ios-simulator. The simulator
   # slice needs no provisioning profile and no signing identity, so it needs
   # nothing the build job does not already have, and a reviewer can run the
   # change rather than read it.
@@ -573,7 +597,7 @@ jobs:
       - name: Restore the in-tree core
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: ios-core-${{ github.run_id }}
+          name: ios-core-${{ github.run_id }}-${{ inputs.preview && 'preview' || inputs.xcode27 && 'xcode27' || 'suite' }}
           path: ${{ runner.temp }}
 
       - name: Unpack the generated core
@@ -684,7 +708,7 @@ jobs:
 
           An arm64 simulator slice, so it needs an Apple Silicon Mac and does not
           install on a device. Kept for 14 days, after which the link stops
-          resolving and a new push rebuilds it while \`ios-simulator-build\` is
+          resolving and a new push rebuilds it while \`ci:ios-simulator\` is
           set.
           EOF
 
@@ -700,7 +724,7 @@ jobs:
     needs: [bindings, core]
     if: ${{ !cancelled() && needs.core.result == 'success' && !inputs.preview && needs.bindings.outputs.unchanged != 'true' && !startsWith(github.head_ref, 'release/') }}
     timeout-minutes: 30
-    runs-on: parity-macos-large
+    runs-on: ${{ inputs.xcode27 && 'parity-macos-xcode27' || 'parity-macos-large' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -708,6 +732,8 @@ jobs:
 
       - name: Setup iOS Environment
         uses: ./hosts/ios/.github/actions/install
+        with:
+          xcode-version: ${{ env.XCODE_VERSION }}
 
       - name: Install the pinned SwiftLint
         uses: ./.github/actions/setup-swiftlint
@@ -715,7 +741,7 @@ jobs:
       - name: Restore the in-tree core
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: ios-core-${{ github.run_id }}
+          name: ios-core-${{ github.run_id }}-${{ inputs.preview && 'preview' || inputs.xcode27 && 'xcode27' || 'suite' }}
           path: ${{ runner.temp }}
 
       - name: Unpack the generated core
@@ -736,9 +762,18 @@ jobs:
         with:
           sentry_dsn: ${{ secrets.SENTRY_DSN_IOS }}
 
+      # The Scanfile's default simulator does not exist under Xcode 27, and scan
+      # would quietly fall back to another, so the 27 run names its own. Only
+      # exported when set, because an empty SCAN_DEVICE would replace the
+      # Scanfile's default for the Xcode 26 run.
       - name: Run tests
         working-directory: hosts/ios
+        env:
+          XCODE27_SIMULATOR: ${{ inputs.xcode27 && 'iPhone 18 Pro' || '' }}
         run: |
+          if [ -n "${XCODE27_SIMULATOR}" ]; then
+            export SCAN_DEVICE="${XCODE27_SIMULATOR}"
+          fi
           # Pass debug flag to fastlane if DEBUG_CI is enabled
           if [ "${{ env.DEBUG_CI }}" = "true" ]; then
             echo "🔍 Running tests in debug mode..."
@@ -763,7 +798,7 @@ jobs:
         if: failure() || (env.DEBUG_CI == 'true' && success())
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: test-artifacts-${{ github.run_number }}
+          name: test-artifacts-${{ github.run_number }}${{ inputs.xcode27 && '-xcode27' || '' }}
           path: |
             hosts/ios/fastlane/test_output/
             hosts/ios/fastlane/build_logs/
