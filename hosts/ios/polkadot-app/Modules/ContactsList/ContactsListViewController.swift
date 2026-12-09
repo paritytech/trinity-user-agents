@@ -37,6 +37,9 @@ final class ContactsListViewController: UIViewController, ViewHolder, RootScreen
         super.viewWillAppear(animated)
         presenter.viewWillAppear()
         rootView.collectionView.layoutIfNeeded()
+        if let transitionCoordinator {
+            rootView.fadeInTopEdgeEffect(after: transitionCoordinator)
+        }
         startUpdateTimer()
     }
 

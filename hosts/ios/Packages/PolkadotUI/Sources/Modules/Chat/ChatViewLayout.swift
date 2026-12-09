@@ -22,6 +22,7 @@ public final class ChatViewLayout: DiffableCollectionViewProviderView<String, St
     private static let chatDayHeaderElementKind = "ChatDayHeaderElement"
     private static let footerSectionIdentifier = "FooterSection"
     private static let footerCellIdentifier = "ChatFooterCell"
+    private static let topEdgeEffectFadeDuration: TimeInterval = 0.35
 
     private var currentFooterConfiguration: (any HashableContentConfiguration)?
 
@@ -94,6 +95,21 @@ public final class ChatViewLayout: DiffableCollectionViewProviderView<String, St
         }
 
         setupScrollEdgeEffect()
+    }
+
+    /// Keeps the top scroll edge effect off while `coordinator`'s transition runs, then fades it in.
+    ///
+    /// The navigation bar picks up the chat's scroll view only once a push ends, so the effect
+    /// under the bar would otherwise appear in a single frame at that moment.
+    public func fadeInTopEdgeEffect(after coordinator: UIViewControllerTransitionCoordinator) {
+        guard #available(iOS 26.0, *) else { return }
+        collectionView.topEdgeEffect.isHidden = true
+        coordinator.animate(alongsideTransition: nil) { [weak self] _ in
+            UIView.animate(withDuration: Self.topEdgeEffectFadeDuration) {
+                self?.collectionView.topEdgeEffect.isHidden = false
+                self?.layoutIfNeeded()
+            }
+        }
     }
 
     private func setupScrollEdgeEffect() {

@@ -53,6 +53,10 @@ class ChatViewController: UIViewController, ViewHolder {
         presenter.viewWillAppear()
         startUpdateTimer()
 
+        if isMovingToParent, let transitionCoordinator {
+            rootView.fadeInTopEdgeEffect(after: transitionCoordinator)
+        }
+
         guard keyboardHandler == nil else {
             return
         }

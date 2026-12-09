@@ -49,21 +49,39 @@ public final class ContactsListViewLayout: DiffableCollectionViewProviderView<St
         }
     }
 
+    private var holdsTopEdgeEffectForTransition = false
+
     override public func layoutSubviews() {
         super.layoutSubviews()
         updateTopEdgeEffect()
     }
 
-    /// Hides the system top scroll edge effect while the list rests at the top.
+    /// Keeps the top scroll edge effect off while `coordinator`'s transition runs, then fades it in.
     ///
-    /// On return from a chat, the navigation bar hiding over the list carries the effect,
-    /// so the first row stays blurred for the whole pop and clears in a single frame when
-    /// the bar goes. At the top nothing sits under the status strip, so the effect has
-    /// nothing to do: it stays off until content scrolls beneath the strip.
+    /// While a navigation transition runs, the navigation bar hiding over the list carries the
+    /// effect down to its own height, and the effect drops to the status strip's height in a
+    /// single frame when the bar goes. Held off for the transition and faded in once it ends,
+    /// the effect arrives without that jump.
+    public func fadeInTopEdgeEffect(after coordinator: UIViewControllerTransitionCoordinator) {
+        holdsTopEdgeEffectForTransition = true
+        updateTopEdgeEffect()
+        coordinator.animate(alongsideTransition: nil) { [weak self] _ in
+            UIView.animate(withDuration: Self.topEdgeEffectFadeDuration) {
+                self?.holdsTopEdgeEffectForTransition = false
+                self?.updateTopEdgeEffect()
+                self?.layoutIfNeeded()
+            }
+        }
+    }
+
+    /// Shows the system top scroll edge effect only while content sits under the status strip.
+    ///
+    /// At the top nothing sits under the strip, so the effect has nothing to do: it stays off
+    /// until content scrolls beneath the strip.
     private func updateTopEdgeEffect() {
         guard #available(iOS 26.0, *) else { return }
         let isContentUnderBar = collectionView.contentOffset.y + collectionView.adjustedContentInset.top > 0.5
-        collectionView.topEdgeEffect.isHidden = !isContentUnderBar
+        collectionView.topEdgeEffect.isHidden = holdsTopEdgeEffectForTransition || !isContentUnderBar
     }
 
     override public func registerCells() {
@@ -119,6 +137,7 @@ private extension ContactsListViewLayout {
     static let incomingRequestCellId: String = "incoming_requests_header"
     static let newChatButtonTrailingInset = DSSpacings.large
     static let newChatButtonBottomInset = DSSpacings.mediumIncreased
+    static let topEdgeEffectFadeDuration: TimeInterval = 0.35
 
     // Aligns separator with the DSChatListItem text column:
     //   12pt outer padding + 64pt avatar + 12pt avatar↔content spacing = 88pt
