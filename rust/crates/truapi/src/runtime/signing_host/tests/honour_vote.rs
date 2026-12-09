@@ -22,17 +22,18 @@ use truapi::{
 use crate::{
 	durable::FakeChain,
 	host_internal::extrinsic::tests::runtime_call_serving_metadata,
-	platform::{HonourNotice, HonourSheet},
+	platform::{HonourNotice, HonourSheet, HonourVoteRemoval},
 	runtime::{
-		honour::{point_context, subject_context, subject_id},
+		honour::{HonourRuntime, point_context, subject_context, subject_id},
 		statement_allowance::{
 			CollectionCandidate, FixedPersonhoodSigner, PersonhoodSigner,
 			collection::PersonhoodCollection, extension::Metadata,
 		},
 	},
 	test_support::{
-		LIVE_COLLECTION, PEOPLE_METADATA, PEOPLE_METADATA_WITHOUT_HONOUR, people_chain,
-		people_chain_with_empty_ring, recorded_rpc_method_count, wait_until,
+		LIVE_COLLECTION, PEOPLE_METADATA, PEOPLE_METADATA_WITH_CLEAR,
+		PEOPLE_METADATA_WITHOUT_HONOUR, people_chain, people_chain_with_empty_ring,
+		recorded_rpc_method_count, wait_until,
 	},
 };
 
@@ -102,8 +103,9 @@ fn user_member_key() -> [u8; 32] {
 }
 
 /// A `state_queryStorageAt` result in which the user's point 0 contains an Up
-/// vote on `chess.dot`, cast a day before [`CHAIN_NOW_MILLIS`].
-fn up_vote_on_chess() -> String {
+/// vote on `chess.dot`, cast a day before [`CHAIN_NOW_MILLIS`], as `runtime`
+/// stores it.
+fn up_vote_on_chess(runtime: HonourRuntime) -> String {
 	let subject = subject_id(&chess()).expect("chess.dot is not a subject");
 	let [point, subject_alias] = with_user_signer(|signer| {
 		[point_context(0), subject_context(&subject)].map(|context| {
@@ -114,9 +116,15 @@ fn up_vote_on_chess() -> String {
 	});
 	let key = [twox_128(b"Honour").as_slice(), &twox_128(b"Points"), &blake2_128(&point), &point]
 		.concat();
-	// The pallet's vote struct, whose direction 0 is `Honourable`.
+	// The pallet's vote struct, whose direction 0 is `Honourable`. A runtime
+	// with `clear` wraps it in the `Active` variant, index 0.
+	let variant: &[u8] = match runtime {
+		HonourRuntime::WithoutClear => &[],
+		HonourRuntime::WithClear => &[0],
+	};
 	let vote_time = CHAIN_NOW_MILLIS / 1000 - 86_400;
-	let vote = [subject.as_slice(), &subject_alias, &[0], &vote_time.to_le_bytes()].concat();
+	let vote =
+		[variant, &subject, &subject_alias, &[0], &vote_time.to_le_bytes()].concat();
 	let changes = [[format!("0x{}", hex::encode(key)), format!("0x{}", hex::encode(vote))]];
 	serde_json::json!([{ "block": "0x01", "changes": changes }]).to_string()
 }
@@ -140,10 +148,10 @@ fn reads_until_sheet(points: &str) -> Vec<(&'static str, String)> {
 }
 
 /// The People chain's answers to the reads of a confirmed vote up to its
-/// registration.
-fn reads_until_registration() -> Vec<(&'static str, String)> {
+/// registration, on a runtime with `metadata`.
+fn reads_until_registration(metadata: &'static [u8]) -> Vec<(&'static str, String)> {
 	let runtime_call = |method| {
-		let output = runtime_call_serving_metadata(PEOPLE_METADATA, method);
+		let output = runtime_call_serving_metadata(metadata, method);
 		(method, hex_value(output.expect("the fixture does not serve the runtime call")))
 	};
 	let zero_hash = format!("0x{}", hex::encode([0u8; 32]));
@@ -172,7 +180,15 @@ fn reads_until_registration() -> Vec<(&'static str, String)> {
 /// chain's `Honour` pallet has no `clear` call, and the host builds People
 /// extrinsics as V5, which `Honour.bestow` must be.
 fn host_on(answers: impl IntoIterator<Item = (&'static str, String)>) -> StubPlatform {
-	let mut rpc_method_responses = people_chain(PEOPLE_METADATA);
+	host_with_metadata(PEOPLE_METADATA, answers)
+}
+
+/// [`host_on`] over a People runtime with `metadata`.
+fn host_with_metadata(
+	metadata: &[u8],
+	answers: impl IntoIterator<Item = (&'static str, String)>,
+) -> StubPlatform {
+	let mut rpc_method_responses = people_chain(metadata);
 	rpc_method_responses.extend(answers);
 	// The test stack's People chain.
 	let people =
@@ -190,7 +206,7 @@ fn host_on(answers: impl IntoIterator<Item = (&'static str, String)>) -> StubPla
 /// and every point of the user is free. It serves every read of one vote up
 /// to its registration.
 fn host_with_user_in_ring() -> StubPlatform {
-	host_on(reads_until_sheet(NO_POINTS).into_iter().chain(reads_until_registration()))
+	host_on(reads_until_sheet(NO_POINTS).into_iter().chain(reads_until_registration(PEOPLE_METADATA)))
 }
 
 /// A signing host with a signed-in user and a durable engine serving Honour,
@@ -423,7 +439,7 @@ fn notice_decline_without_reason() {
 /// user saw a notice that states it, so calling `vote` does not probe votes.
 #[test]
 fn already_voted_after_notice_sheet() {
-	let platform = Arc::new(host_on(reads_until_sheet(&up_vote_on_chess())));
+	let platform = Arc::new(host_on(reads_until_sheet(&up_vote_on_chess(HonourRuntime::WithoutClear))));
 	let (_dir, runtime) = active_runtime(platform.clone());
 
 	let vote_result = vote(&runtime);
@@ -444,7 +460,7 @@ fn already_voted_after_notice_sheet() {
 fn already_voted_notice_decline() {
 	let platform = Arc::new(StubPlatform {
 		honour_declined: true,
-		..host_on(reads_until_sheet(&up_vote_on_chess()))
+		..host_on(reads_until_sheet(&up_vote_on_chess(HonourRuntime::WithoutClear)))
 	});
 	let (_dir, runtime) = active_runtime(platform.clone());
 
@@ -506,6 +522,46 @@ fn vote_bestow_call() {
 	assert_eq!(hex::encode(&submitted[submitted.len() - call.len()..]), hex::encode(call));
 }
 
+/// On a runtime with `clear`, a clear of the user's vote on the subject is
+/// submitted as `Honour.clear` of the point with the vote, at the chain's time,
+/// after a sheet that names the vote it removes.
+#[test]
+fn clear_call() {
+	let chain = FakeChain::new(130, 140);
+	let reads = reads_until_sheet(&up_vote_on_chess(HonourRuntime::WithClear))
+		.into_iter()
+		.chain(reads_until_registration(PEOPLE_METADATA_WITH_CLEAR));
+	let people =
+		crate::platform::ChainExtensionVersion { genesis_hash: [0; 32], extension_version: 1 };
+	let platform = Arc::new(StubPlatform {
+		// This runtime lists `HonourAuth` in its individuality pipeline, version 1.
+		transaction_extension_versions: crate::platform::ExtensionVersionMap {
+			chains: vec![people],
+		},
+		..host_with_metadata(PEOPLE_METADATA_WITH_CLEAR, reads)
+	});
+	let (_dir, _, runtime) = active_host_on(platform.clone(), &chain);
+
+	let clear_result =
+		run_with_timeout(Honour::clear(&runtime, &CallContext::default(), clear_request()));
+	assert_eq!(clear_result.map(drop), Ok(()));
+	wait_until(|| !chain.state().submitted.is_empty(), "the clear was not submitted");
+
+	let metadata = Metadata::decode(PEOPLE_METADATA_WITH_CLEAR).unwrap();
+	let clear = metadata.call_indices("Honour", "clear").unwrap();
+	let valid_from = (CHAIN_NOW_MILLIS / 1000).to_le_bytes();
+	let call = [clear.as_slice(), &[0], &valid_from].concat();
+	let submitted = chain.state().submitted[0].bytes().to_vec();
+	let removal = HonourVoteRemoval::SameSubject {
+		direction: HonourDirection::Up,
+		vote_time: CHAIN_NOW_MILLIS / 1000 - 86_400,
+	};
+	assert_eq!(
+		(hex::encode(&submitted[submitted.len() - call.len()..]), honour_sheets(&platform)),
+		(hex::encode(call), vec![(HonourAction::Clear, HonourSheet::Confirm { removal: Some(removal) })])
+	);
+}
+
 /// The chain may not show a pending vote yet, so a second vote on its subject
 /// gets `InProgress` and the user sees no sheet for it.
 #[test]
@@ -515,7 +571,7 @@ fn vote_during_pending_vote_in_progress() {
 	let platform = Arc::new(host_on(
 		reads_until_sheet(NO_POINTS)
 			.into_iter()
-			.chain(reads_until_registration())
+			.chain(reads_until_registration(PEOPLE_METADATA))
 			.chain(people_chain(PEOPLE_METADATA))
 			.chain(reads_until_sheet(NO_POINTS)),
 	));

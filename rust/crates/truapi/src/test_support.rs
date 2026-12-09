@@ -85,6 +85,11 @@ pub type ChainRpcResponder = Arc<dyn Fn([u8; 32], &str) -> Vec<String> + Send + 
 pub const PEOPLE_METADATA: &[u8] =
 	include_bytes!("../tests/fixtures/paseo-next-v2-metadata-v16.scale");
 
+/// Metadata of `next-people-paseo` at individuality-community `96a2438`, whose
+/// `Honour` pallet has `clear` and stores a point as a vote or a cleared point.
+pub const PEOPLE_METADATA_WITH_CLEAR: &[u8] =
+	include_bytes!("../tests/fixtures/next-people-paseo-metadata-v16.scale");
+
 /// People metadata without the `Honour` pallet.
 pub const PEOPLE_METADATA_WITHOUT_HONOUR: &[u8] =
 	include_bytes!("../tests/fixtures/paseo-next-v2-metadata.scale");
