@@ -6,6 +6,7 @@ mod auto_signing;
 mod cross_product_account;
 #[cfg(feature = "test-host")]
 mod local_preimages;
+mod product_call;
 mod raw_signing;
 mod remote_consent;
 #[cfg(feature = "test-host")]

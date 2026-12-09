@@ -6,7 +6,7 @@ use parity_scale_codec::Decode;
 use scale_info::{PortableRegistry, TypeDef, TypeDefPrimitive};
 use serde_json::{Map, Value as Json};
 use subxt::{
-	Metadata,
+	ArcMetadata, Metadata,
 	ext::scale_value::{self, Composite, Primitive, Value, ValueDef, Variant},
 };
 
@@ -16,12 +16,13 @@ use crate::chain_runtime::encode_hex;
 /// metadata names none.
 const GENERIC_SS58_PREFIX: u16 = 42;
 
-/// A call of a chain, decoded against its metadata.
+/// A call of a chain, with the metadata it was decoded against.
 #[derive(Debug)]
 pub struct DecodedCall {
 	module_name: String,
 	function_name: String,
 	value: Value<u32>,
+	metadata: ArcMetadata,
 }
 
 /// Why call data is not a call of the chain.
@@ -43,22 +44,24 @@ impl DecodedCall {
 	/// Decodes `call_data` as one call of the chain `metadata` describes.
 	///
 	/// Fails when the bytes do not decode or when bytes follow the call.
-	pub fn decode(metadata: &Metadata, call_data: &[u8]) -> Result<Self, CallDecodeError> {
-		Self::from_call_value(decode_whole_call(metadata, call_data)?)
+	pub fn decode(metadata: &ArcMetadata, call_data: &[u8]) -> Result<Self, CallDecodeError> {
+		let value = decode_whole_call(metadata, call_data)?;
+		Self::from_call_value(value, metadata.clone())
 	}
 
 	/// Reads the pallet and call names of a value of the outer `Call` enum,
 	/// which holds the pallet's own call enum as its one field.
-	fn from_call_value(value: Value<u32>) -> Result<Self, CallDecodeError> {
+	fn from_call_value(value: Value<u32>, metadata: ArcMetadata) -> Result<Self, CallDecodeError> {
 		let ValueDef::Variant(pallet) = &value.value else {
 			return Err(CallDecodeError::NotPalletCall);
 		};
-		let Some(Value { value: ValueDef::Variant(call), .. }) = pallet.values.values().next() else {
+		let Some(Value { value: ValueDef::Variant(call), .. }) = pallet.values.values().next()
+		else {
 			return Err(CallDecodeError::NotPalletCall);
 		};
 		let module_name = pallet.name.clone();
 		let function_name = call.name.clone();
-		Ok(Self { module_name, function_name, value })
+		Ok(Self { module_name, function_name, value, metadata })
 	}
 
 	/// The pallet the call belongs to, such as `Balances`.
@@ -71,12 +74,15 @@ impl DecodedCall {
 		&self.function_name
 	}
 
-	/// The whole call as JSON: a variant as an object keyed by its name, or
-	/// its name alone when it has no fields; byte sequences in hex;
-	/// `AccountId32` in SS58 with the chain's `System::SS58Prefix`; integers
-	/// wider than 64 bits as decimal strings.
-	pub fn to_json(&self, metadata: &Metadata) -> Json {
-		let writer = CallJsonWriter { types: metadata.types(), ss58_prefix: ss58_prefix(metadata) };
+	/// The whole call as JSON. A variant is an object keyed by its name, or
+	/// its name alone when it has no fields. Byte sequences show in hex, and an
+	/// `AccountId32` shows in SS58 with the chain's `System::SS58Prefix`.
+	/// Integers wider than 64 bits show as decimal strings.
+	pub fn to_json(&self) -> Json {
+		let writer = CallJsonWriter {
+			types: self.metadata.types(),
+			ss58_prefix: ss58_prefix(&self.metadata),
+		};
 		writer.write(&self.value)
 	}
 }
@@ -92,13 +98,17 @@ fn decode_whole_call(metadata: &Metadata, call_data: &[u8]) -> Result<Value<u32>
 	Ok(value)
 }
 
-/// The chain's address prefix from its `System::SS58Prefix` constant.
+/// The chain's address prefix from its `System::SS58Prefix` constant, or the
+/// generic prefix when the chain declares none or one that is not a `u16`.
 fn ss58_prefix(metadata: &Metadata) -> u16 {
-	metadata
-		.pallet_by_name("System")
-		.and_then(|system| system.constant_by_name("SS58Prefix"))
-		.and_then(|constant| u16::decode(&mut constant.value()).ok())
-		.unwrap_or(GENERIC_SS58_PREFIX)
+	let system = metadata.pallet_by_name("System");
+	let Some(constant) = system.and_then(|system| system.constant_by_name("SS58Prefix")) else {
+		return GENERIC_SS58_PREFIX;
+	};
+	u16::decode(&mut constant.value()).unwrap_or_else(|error| {
+		tracing::warn!(%error, "System::SS58Prefix is not a u16, so addresses show the generic prefix");
+		GENERIC_SS58_PREFIX
+	})
 }
 
 /// Writes decoded values as JSON, reading each value's type to spot byte
@@ -114,30 +124,43 @@ impl CallJsonWriter<'_> {
 			return Json::String(text);
 		}
 		match &value.value {
-			ValueDef::Composite(composite) => self.write_composite(composite),
+			ValueDef::Composite(composite) if self.sequence_element(value.context).is_some() => {
+				self.write_elements(composite)
+			},
+			ValueDef::Composite(composite) => self.write_fields(composite),
 			ValueDef::Variant(variant) => self.write_variant(variant),
 			ValueDef::Primitive(primitive) => primitive_json(primitive),
-			ValueDef::BitSequence(bits) => Json::String(bits.iter().map(bit_char).collect()),
+			ValueDef::BitSequence(bits) => {
+				let bit_text: String = bits.iter().map(bit_char).collect();
+				Json::String(bit_text)
+			},
 		}
 	}
 
-	/// A single unnamed field stands for the value it wraps.
-	fn write_composite(&self, composite: &Composite<u32>) -> Json {
+	/// The fields of a struct, a tuple or a variant. A single unnamed field
+	/// stands for the value it wraps.
+	fn write_fields(&self, composite: &Composite<u32>) -> Json {
 		match composite {
 			Composite::Named(fields) => {
 				let fields = fields.iter().map(|(name, value)| (name.clone(), self.write(value)));
 				Json::Object(fields.collect())
 			},
 			Composite::Unnamed(values) if values.len() == 1 => self.write(&values[0]),
-			Composite::Unnamed(values) => Json::Array(values.iter().map(|value| self.write(value)).collect()),
+			Composite::Unnamed(_) => self.write_elements(composite),
 		}
+	}
+
+	/// The elements of a sequence, an array or a tuple, as a JSON array.
+	fn write_elements(&self, composite: &Composite<u32>) -> Json {
+		let elements: Vec<Json> = composite.values().map(|value| self.write(value)).collect();
+		Json::Array(elements)
 	}
 
 	fn write_variant(&self, variant: &Variant<u32>) -> Json {
 		if variant.values.is_empty() {
 			return Json::String(variant.name.clone());
 		}
-		let fields = self.write_composite(&variant.values);
+		let fields = self.write_fields(&variant.values);
 		Json::Object(Map::from_iter([(variant.name.clone(), fields)]))
 	}
 
@@ -165,17 +188,25 @@ impl CallJsonWriter<'_> {
 			return None;
 		}
 		let ValueDef::Composite(composite) = &value.value else { return None };
-		composite.values().map(|byte| byte.as_u128().and_then(|byte| u8::try_from(byte).ok())).collect()
+		composite
+			.values()
+			.map(|byte| byte.as_u128().and_then(|byte| u8::try_from(byte).ok()))
+			.collect()
 	}
 
 	fn is_byte_sequence(&self, type_id: u32) -> bool {
-		let element = match self.types.resolve(type_id).map(|ty| &ty.type_def) {
-			Some(TypeDef::Sequence(sequence)) => sequence.type_param.id,
-			Some(TypeDef::Array(array)) => array.type_param.id,
-			_ => return false,
-		};
+		let Some(element) = self.sequence_element(type_id) else { return false };
 		let element_def = self.types.resolve(element).map(|ty| &ty.type_def);
 		matches!(element_def, Some(TypeDef::Primitive(TypeDefPrimitive::U8)))
+	}
+
+	/// The element type of a sequence or array type.
+	fn sequence_element(&self, type_id: u32) -> Option<u32> {
+		match &self.types.resolve(type_id)?.type_def {
+			TypeDef::Sequence(sequence) => Some(sequence.type_param.id),
+			TypeDef::Array(array) => Some(array.type_param.id),
+			_ => None,
+		}
 	}
 
 	fn type_name(&self, type_id: u32) -> Option<&str> {
@@ -195,7 +226,10 @@ fn primitive_json(primitive: &Primitive) -> Json {
 			i64::try_from(*value).map_or_else(|_| Json::String(value.to_string()), Json::from)
 		},
 		Primitive::U256(bytes) => Json::String(U256::from_le_bytes(*bytes).to_string()),
-		Primitive::I256(bytes) => Json::String(I256::from_raw(U256::from_le_bytes(*bytes)).to_string()),
+		Primitive::I256(bytes) => {
+			let raw = U256::from_le_bytes(*bytes);
+			Json::String(I256::from_raw(raw).to_string())
+		},
 	}
 }
 
@@ -207,16 +241,18 @@ fn bit_char(bit: bool) -> char {
 fn ss58_address(public_key: [u8; 32], prefix: u16) -> String {
 	let mut data = ss58_prefix_bytes(prefix);
 	data.extend_from_slice(&public_key);
-	let checksum = sp_crypto_hashing::blake2_512(&[b"SS58PRE".as_slice(), &data].concat());
+	let checksum_preimage = [b"SS58PRE".as_slice(), &data].concat();
+	let checksum = sp_crypto_hashing::blake2_512(&checksum_preimage);
 	data.extend_from_slice(&checksum[..2]);
 	bs58::encode(data).into_string()
 }
 
-/// One byte for a prefix below 64, otherwise the two-byte form that sets
-/// bit 6 of the first byte.
+/// The prefix's 14 bits as Substrate writes them: one byte below 64,
+/// otherwise the two-byte form that sets bit 6 of the first byte.
 fn ss58_prefix_bytes(prefix: u16) -> Vec<u8> {
-	let [low, high] = (prefix & 0b0011_1111_1111_1111).to_le_bytes();
-	if prefix < 64 {
+	let ident = prefix & 0b0011_1111_1111_1111;
+	let [low, high] = ident.to_le_bytes();
+	if ident < 64 {
 		return vec![low];
 	}
 	vec![(low >> 2) | 0b0100_0000, high | ((low & 0b11) << 6)]

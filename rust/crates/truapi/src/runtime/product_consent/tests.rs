@@ -269,7 +269,10 @@ fn a_trusted_product_hands_over_a_call_for_another_products_account_without_a_re
 	let product = ProductContext::new(ProductId::for_test("dim2.dot"));
 	let review = product_call_review(&product.product_id, "other.dot");
 	let caller = AccountCaller::Local { product: &product };
-	assert!(skips_review(&dot_test_stack(), caller, &review), "the stack trusts dim2.dot");
+	assert!(
+		skips_review(&dot_test_stack(), caller, &review),
+		"a product the stack trusts approves transactions for any account without a prompt"
+	);
 }
 
 /// The wallet's identity account belongs to no product, so a product signing

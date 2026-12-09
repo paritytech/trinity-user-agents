@@ -7,7 +7,7 @@
 //! submitting the result is the caller's job.
 
 mod builder;
-mod call_view;
+mod decoded_call;
 mod error;
 mod extension;
 mod origin;
@@ -21,7 +21,7 @@ mod well_known;
 mod tests;
 
 pub use builder::{DEFAULT_MORTALITY_PERIOD, ExtrinsicBuilder};
-pub use call_view::{CallDecodeError, DecodedCall};
+pub use decoded_call::{CallDecodeError, DecodedCall};
 pub use error::ExtrinsicBuildError;
 pub use extension::{ExtensionError, InheritedImplication, TransactionExtension};
 pub use origin::ExtrinsicOrigin;

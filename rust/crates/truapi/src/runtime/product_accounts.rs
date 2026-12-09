@@ -33,7 +33,7 @@ use super::{
 	},
 	contacts::ContactHandleKey,
 	product_consent::ProductConsent,
-	review_content::ProductCallReview,
+	review_content::ProductCallDescription,
 	served::Served,
 };
 
@@ -176,9 +176,11 @@ impl<H: AccountHolder> ProductAccounts<H> {
 		session: &AuthoritySession,
 		cx: &CallContext,
 		origin: &ProductAccountId,
-		call: &ProductCallReview<'_>,
+		call: &ProductCallDescription<'_>,
 	) -> Result<(), AuthorityError> {
-		self.accounts.confirm_product_call(session, cx, &self.connection, origin, call).await
+		self.accounts
+			.confirm_product_call(session, cx, &self.connection, origin, call)
+			.await
 	}
 
 	/// Derive a contextual alias for an explicit registered ring-VRF key.

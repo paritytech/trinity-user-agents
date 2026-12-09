@@ -1,8 +1,6 @@
 //! What a [`UserConfirmationReview::Content`] review shows for each kind of
 //! request whose confirmation the core renders.
 
-use subxt::Metadata;
-
 use crate::{
 	chain::DecodedCall,
 	platform::{
@@ -36,21 +34,20 @@ pub fn content_review(
 	})
 }
 
-/// A call a product hands over, decoded against its chain's metadata. It
+/// A call a product hands over through `create_and_submit_transaction`. It
 /// shows as the call's pallet and function, with the whole call as JSON.
-pub struct ProductCallReview<'a> {
-	metadata: &'a Metadata,
+pub struct ProductCallDescription<'a> {
 	call: &'a DecodedCall,
 }
 
-impl<'a> ProductCallReview<'a> {
-	/// The review of `call`, decoded against `metadata`.
-	pub fn new(metadata: &'a Metadata, call: &'a DecodedCall) -> Self {
-		Self { metadata, call }
+impl<'a> ProductCallDescription<'a> {
+	/// The description of `call`.
+	pub fn new(call: &'a DecodedCall) -> Self {
+		Self { call }
 	}
 }
 
-impl DescribeForReview for ProductCallReview<'_> {
+impl DescribeForReview for ProductCallDescription<'_> {
 	fn title(&self) -> ConfirmationTitle {
 		ConfirmationTitle::Call {
 			module_name: self.call.module_name().to_owned(),
@@ -59,11 +56,9 @@ impl DescribeForReview for ProductCallReview<'_> {
 	}
 
 	fn blocks(&self) -> Vec<ConfirmationBlock> {
-		let call_json = self.call.to_json(self.metadata);
-		let json = serde_json::to_string_pretty(&call_json).expect("a JSON value always serializes");
+		let call_json = self.call.to_json();
+		let json =
+			serde_json::to_string_pretty(&call_json).expect("a JSON value always serializes");
 		vec![ConfirmationBlock::Json(json)]
 	}
 }
-
-#[cfg(test)]
-mod tests;

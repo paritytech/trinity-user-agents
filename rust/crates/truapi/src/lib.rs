@@ -503,7 +503,7 @@ cfg_select! {
 			ProductRuntime, ProductRuntimeControl, ProductRuntimeError,
 		};
 		pub use host_internal::{
-			bulletin::{BitswapError, BulletinCid, BulletinCidError, bitswap_get, preimage_key},
+			bulletin::{BitswapError, bitswap_get, preimage_key},
 			extrinsic::Sr25519Signer,
 		};
 		pub use host_logic::{
@@ -529,10 +529,11 @@ cfg_select! {
 		#[cfg(not(target_arch = "wasm32"))]
 		pub use native_debug::{DebugSinkError, WsDebugSink};
 		pub use platform::{
-			CoreStorageKeyDescription, CoreStorageKeyDescriptionError, CoreStorageKeyOwner,
-			HostIdentity, ImageFormat, ImageReference, PairingHostConfig,
-			PermissionAuthorizationRequest, PermissionAuthorizationStatus, Platform,
-			ProductContext, SigningHostConfig, describe_core_storage_key,
+			BulletinCid, BulletinCidError, CoreStorageKeyDescription,
+			CoreStorageKeyDescriptionError, CoreStorageKeyOwner, HostIdentity, ImageFormat,
+			ImageReference, PairingHostConfig, PermissionAuthorizationRequest,
+			PermissionAuthorizationStatus, Platform, ProductContext, SigningHostConfig,
+			describe_core_storage_key,
 		};
 		pub use public_profile::{
 			PROFILE_RECORD_KEY, ProfileAvatar, ProfileRecord, ProfileRecordLocation, PublicProfile,

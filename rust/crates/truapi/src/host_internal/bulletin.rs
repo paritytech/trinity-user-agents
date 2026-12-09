@@ -10,7 +10,6 @@ use crate::{
 	runtime::BulletinAllowanceKey,
 };
 
-pub use crate::platform::{BulletinCid, BulletinCidError};
 pub use read::{BitswapError, bitswap_get};
 
 /// Pallet the store transaction targets.

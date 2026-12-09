@@ -368,8 +368,8 @@ of the caller's accounts on Asset Hub or People. The core decodes it with
 `Content` review, which carries everything the prompt shows: the asking product
 with the name and icon its manifest gives it, the account that signs, the call's
 pallet and function, and the whole call as JSON. Hosts show it as given. A call
-with the caller's own account needs no prompt. The call is not registered or
-broadcast yet.
+with the caller's own account needs no prompt. The core does not register or
+broadcast the call yet. Only native signing hosts serve it.
 
 ### Durable transactions
 

@@ -12,8 +12,8 @@
 use truapi::latest::{
 	HostAccountCreateProofRequest, HostAccountGetAliasRequest, HostAccountListRingVrfKeysRequest,
 	HostAccountRingVrfSignRequest, HostAccountSignVrfRequest,
-	HostCreateAndSubmitTransactionRequest, HostSignPayloadRequest,
-	HostSignRawRequest, NftPurseOwner, ProductAccountId, ProductAccountTxPayload, RemotePermission,
+	HostCreateAndSubmitTransactionRequest, HostSignPayloadRequest, HostSignRawRequest,
+	NftPurseOwner, ProductAccountId, ProductAccountTxPayload, RemotePermission,
 	RemotePermissionRequest, TransactionOrigin,
 };
 
