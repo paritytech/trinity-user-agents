@@ -351,3 +351,37 @@ fn the_change_that_made_keys_is_found_without_recording_unknown_keys() {
 		)
 	);
 }
+
+/// Recording a pairing the host made itself never extends one already served
+/// or revives keys whose pairing ended, so calling it again for a stored host
+/// cannot keep a pairing past its lifetime, and keys past it are reported as
+/// ended rather than served.
+#[test]
+fn recording_a_pairing_leaves_known_keys_as_they_are() {
+	let mut records = PeerRecords::new(PAIRED_AT);
+	records.paired(peer(1), PAIRED_AT);
+	records.paired(peer(2), PAIRED_AT);
+	records.retire(peer(2), PairingEnd::Revoked);
+	records.paired(peer(4), PAIRED_AT - SESSION_LIFETIME_SECS);
+
+	assert_eq!(
+		(
+			records.recorded(peer(1), PAIRED_AT + DAY),
+			records.recorded(peer(2), PAIRED_AT + DAY),
+			records.recorded(peer(3), PAIRED_AT + DAY),
+			records.recorded(peer(4), PAIRED_AT + DAY),
+			served(&records, peer(1), PAIRED_AT + SESSION_LIFETIME_SECS),
+			served(&records, peer(3), PAIRED_AT + SESSION_LIFETIME_SECS),
+			records.is_live(peer(2)),
+		),
+		(
+			None,
+			Some(PairingEnd::Revoked),
+			None,
+			Some(PairingEnd::Expired),
+			Err(PairingEnd::Expired),
+			Ok(()),
+			false,
+		),
+	);
+}

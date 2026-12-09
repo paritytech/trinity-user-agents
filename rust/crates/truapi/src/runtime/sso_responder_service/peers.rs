@@ -239,6 +239,19 @@ impl PeerRecords {
 		live
 	}
 
+	/// `peer` paired at `now` through a handshake the host ran itself: `None`
+	/// when its keys are served, or why their pairing ended. Keys these
+	/// records serve already keep the pairing they have.
+	pub fn recorded(&mut self, peer: PairedSsoPeer, now: u64) -> Option<PairingEnd> {
+		if !self.is_live(peer) && !self.retired.iter().any(|retired| retired.peer == peer) {
+			self.live.push(LivePeer { peer, paired_at: now, replaced: None });
+		}
+		match self.standing(peer, now) {
+			Standing::Serve(_) => None,
+			Standing::Ended(ended) => Some(ended),
+		}
+	}
+
 	/// Whether `peer` is served at `now`. Keys these records do not know were
 	/// paired before they began, and count as paired when they began.
 	pub fn standing(&self, peer: PairedSsoPeer, now: u64) -> Standing {
