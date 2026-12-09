@@ -252,16 +252,6 @@ impl MediaService {
         signaling.prepare_calling(cx, revision).await.map_err(signaling_error)
     }
 
-    pub(super) fn refresh_granted_calling(self: &Arc<Self>, request: PermissionAuthorizationRequest) {
-        if self.authority.uses_identity_signer() { return; }
-        let Some(session) = self.authority.current_session() else { return; };
-        let service = self.clone();
-        self.spawn(async move {
-            if let Err(error) = service.prepare_granted_calling(&CallContext::default(), &session, &request).await {
-                tracing::debug!(?error, "calling allowance preparation did not complete");
-            }
-        }.boxed());
-    }
     /// The sole signaling owner: start, drive until loss, then restart with
     /// bounded backoff until the runtime closes. Each binding is a new epoch.
     fn start_signaling(self: &Arc<Self>) {
@@ -482,6 +472,7 @@ fn signaling_error(error: MediaSignalingError) -> Error {
     domain(match error {
         MediaSignalingError::InvalidPeer => v::HostMediaError::InvalidPeer,
         MediaSignalingError::TimedOut => v::HostMediaError::TimedOut,
+        MediaSignalingError::InsufficientIncomingCapacity => v::HostMediaError::ResourceExhausted { resource: v::MediaResource::Incoming },
         MediaSignalingError::Overflow => v::HostMediaError::EventOverflow,
         _ => v::HostMediaError::NotConnected,
     })
@@ -701,14 +692,14 @@ mod tests {
     }
 
     #[test]
-    fn refreshing_a_calling_grant_prepares_the_paired_host_before_any_call() {
+    fn calling_grant_refresh_does_not_prepare_until_explicitly_requested() {
         let GrantFixture { host, signaling, request, grants } = grant_fixture(Review::Allow);
         let cx = CallContext::default();
         futures::executor::block_on(async {
             host.connection.permissions_service().set_authorization_status(&request, PermissionAuthorizationStatus::Authorized).await.unwrap();
             host.connection.refresh_permission_authorization(request.clone()).await.unwrap();
         });
-        wait_until(|| *grants.lock().unwrap() == 6, "refresh provisions the aggregate quota without dialing");
+        assert_eq!(*grants.lock().unwrap(), 0, "observing Calling consent must not provision capacity");
         futures::executor::block_on(async {
             let session = host.accounts.current_session().unwrap();
             host.prepare_calling_permission(&cx, &session, &request).await.unwrap();
@@ -719,7 +710,7 @@ mod tests {
     }
 
     #[test]
-    fn a_cold_incoming_call_expires_while_grant_preparation_is_pending() {
+    fn a_cold_callee_fails_without_provisioning_or_waiting_for_expiry() {
         let GrantFixture { host, signaling, request, grants } = grant_fixture(Review::Pending);
         let mut subscription = subscribe(&host);
         assert!(matches!(event(next_within(&mut subscription, Duration::from_secs(1))), v::MediaEvent::Snapshot { .. }));
@@ -727,7 +718,6 @@ mod tests {
             host.connection.permissions_service().set_authorization_status(&request, PermissionAuthorizationStatus::Authorized).await.unwrap();
             host.connection.refresh_permission_authorization(request).await.unwrap();
         });
-        wait_until(|| *grants.lock().unwrap() == 1, "the independent review has started");
 
         let local = signaling.advertisement().unwrap();
         let remote = advertisement(2, 21);
@@ -749,14 +739,24 @@ mod tests {
             }
         }
         let incoming_id = offered.unwrap();
-        host.media_service().unwrap().lock().incoming.get_mut(&incoming_id).unwrap().deadline =
-            Instant::now() + Duration::from_millis(100);
-        let answer = futures::executor::block_on(host.respond_incoming(&CallContext::default(),
-            wire::HostMediaRespondIncomingRequest::V1(v::HostMediaRespondIncomingRequest {
-                incoming_id, decision: v::MediaIncomingDecision::AcceptNew { operation_id: [99; 32], tracks: state::off_tracks() },
-            })));
-        assert!(matches!(answer, Err(CallError::Domain(wire::HostMediaRespondIncomingError::V1(v::HostMediaError::IncomingExpired)))), "{answer:?}");
-        assert_eq!(*grants.lock().unwrap(), 1);
+        futures::executor::block_on(async {
+            let cx = CallContext::default();
+            let pending = host.respond_incoming(&cx,
+                wire::HostMediaRespondIncomingRequest::V1(v::HostMediaRespondIncomingRequest {
+                    incoming_id, decision: v::MediaIncomingDecision::AcceptNew {
+                        operation_id: [99; 32],
+                        tracks: v::MediaLocalTracks { microphone: true, camera: true, ..state::off_tracks() },
+                    },
+                }));
+            futures::pin_mut!(pending);
+            assert!(matches!(
+                futures::future::select(pending, futures_timer::Delay::new(Duration::from_secs(1))).await,
+                futures::future::Either::Left((Err(CallError::Domain(wire::HostMediaRespondIncomingError::V1(
+                    v::HostMediaError::ResourceExhausted { resource: v::MediaResource::Incoming }
+                ))), _))
+            ));
+        });
+        assert_eq!(*grants.lock().unwrap(), 0, "answering never provisions a grant");
         host.connection.close_media();
     }
 
