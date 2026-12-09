@@ -174,7 +174,11 @@ fn status(state: Option<&DurableTxState>) -> HostHonourStatusSubscribeItem {
 		DurableTxStatus::PendingSubmission | DurableTxStatus::Pending => {
 			HostHonourStatusSubscribeItem::Pending { action }
 		},
-		DurableTxStatus::PendingSuccess { .. } => HostHonourStatusSubscribeItem::InBlock { action },
+		DurableTxStatus::PendingSuccess { at } => HostHonourStatusSubscribeItem::InBlock {
+			action,
+			block_hash: at.hash.0,
+			block_number: at.number,
+		},
 		DurableTxStatus::FinalizedSuccess { .. } => HostHonourStatusSubscribeItem::Done { action },
 		DurableTxStatus::Failure(kind) => {
 			let reason = match kind {

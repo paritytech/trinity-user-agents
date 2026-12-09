@@ -74,7 +74,8 @@ impl Harness {
 }
 
 /// A product finds its vote by the subject alone and follows it to
-/// finality. A block that the chain retracts moves it back to `Pending`.
+/// finality, with the block that includes it. A block that the chain
+/// retracts moves it back to `Pending`.
 #[test]
 fn vote_status_through_finality() {
 	let harness = Harness::new();
@@ -84,14 +85,18 @@ fn vote_status_through_finality() {
 	harness.register("game.dot", 0, 1, 1).unwrap();
 	harness.wait_for("game.dot", 1, Status::Pending { action: VOTE });
 	harness.include(&events, WatchEvent::InBestBlock);
-	harness.wait_for("game.dot", 1, Status::InBlock { action: VOTE });
+	harness.wait_for("game.dot", 1, in_block_125());
 	events.unbounded_send(WatchEvent::NoLongerInBestBlock).unwrap();
 	harness.wait_for("game.dot", 1, Status::Pending { action: VOTE });
 	harness.include(&events, WatchEvent::InBestBlock);
-	harness.wait_for("game.dot", 1, Status::InBlock { action: VOTE });
+	harness.wait_for("game.dot", 1, in_block_125());
 	harness.include(&events, WatchEvent::InFinalizedBlock);
 
 	harness.wait_for("game.dot", 1, Status::Done { action: VOTE });
+}
+
+fn in_block_125() -> Status {
+	Status::InBlock { action: VOTE, block_hash: block_hash(125).0, block_number: 125 }
 }
 
 /// The ledger lives in the core database, so a vote registered before a

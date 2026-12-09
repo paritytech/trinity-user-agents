@@ -166,6 +166,10 @@ pub enum HostHonourStatusSubscribeItem {
 	InBlock {
 		/// What it does.
 		action: HonourAction,
+		/// Hash of the block. A product reads the subject's score at this block.
+		block_hash: [u8; 32],
+		/// Number of the block.
+		block_number: u64,
 	},
 	/// In a finalized block.
 	Done {
