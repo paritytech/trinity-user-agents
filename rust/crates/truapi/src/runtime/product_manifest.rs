@@ -12,7 +12,7 @@
 use core::{future::Future, time::Duration};
 
 use crate::platform::{
-	CoreStorageKey, PermissionAuthorizationStatus, Platform, ProductId, StackRun,
+	CoreStorageKey, PermissionAuthorizationStatus, Platform, ProductBrand, ProductId, StackRun,
 };
 use parity_scale_codec::{Decode, Encode};
 use tracing::{info, instrument, warn};
@@ -24,7 +24,7 @@ use crate::{
 	dotns_views::{network_tld, protocol_component, protocol_registry, read_view, tld_node},
 	host_internal::{
 		permissions::account_access_status,
-		product_manifest::{Granted, ProductBrand, RootManifest},
+		product_manifest::{Granted, RootManifest},
 		sso_messages::RingVrfError,
 	},
 	host_logic::{

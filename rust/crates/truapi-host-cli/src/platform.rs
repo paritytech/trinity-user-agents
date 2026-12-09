@@ -28,7 +28,8 @@ use tokio::{
 use truapi::{
 	BulletinLookup, latest as api,
 	platform::{
-		AuthState, ChainProvider, CoreStorage, CoreStorageKey, CreateTransactionReview,
+		AuthState, ChainProvider, ConfirmationBlock, ConfirmationOrigin, ConfirmationTitle,
+		ContentReview, CoreStorage, CoreStorageKey, CreateTransactionReview,
 		DevicePermissionStatus, Features, JsonRpcConnection, LocaleHost, Navigation,
 		NftPurseDrainDestination, Notifications, PermissionDecision, PermissionStatusHost,
 		Permissions, PreimageHost, ProductContext, ProductId, ProductStorage, ProductStorageKey,
@@ -1000,7 +1001,26 @@ fn approval_summary(review: &UserConfirmationReview) -> (&'static str, String) {
                 drain_destination(&review.destination),
             ),
         ),
+        UserConfirmationReview::Content(content) => {
+            ("confirm call", format!("{} requested {}", asking(review), content_summary(content)))
+        },
     }
+}
+
+/// What a review the core rendered asks for, followed by its details.
+fn content_summary(content: &ContentReview) -> String {
+	let ConfirmationTitle::Call { module_name, function_name } = &content.title;
+	let ConfirmationOrigin::ProductAccount(account) = &content.origin;
+	let details: Vec<&str> = content
+		.blocks
+		.iter()
+		.map(|ConfirmationBlock::Json(json)| json.as_str())
+		.collect();
+	format!(
+		"{module_name}.{function_name} from the {} account.\n{}",
+		account.dot_ns_identifier,
+		details.join("\n"),
+	)
 }
 
 fn drain_destination(destination: &NftPurseDrainDestination) -> String {

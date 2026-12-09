@@ -83,26 +83,27 @@ pub mod latest {
 		ChatActions, ChatBotRegistrationStatus, ChatCustomMessage, ChatFile, ChatMedia,
 		ChatMessageContent, ChatReaction, ChatRichText, ChatRoom, ChatRoomParticipation,
 		CodeFormat, ColorToken, ColumnProps, ContactHandle, ContactPickOutcome, ContentAlignment,
-		ContextualAlias, DerivationIndex, Dimensions, FUNDING_DEPOSIT_URI_MAX_BYTES,
-		FUNDING_DETAIL_MAX_BYTES, FUNDING_DETAIL_MAX_CHARS, FundingAssignment, FundingCancelAnswer,
-		FundingCancelDecision, FundingDeposit, FundingDetail, FundingDirection, FundingFact,
-		FundingFailure, FundingFrameOutcome, FundingFrameTarget, FundingInboundUpdate,
-		FundingOutboundUpdate, FundingPayout, FundingQuote, FundingQuoteAnswer, FundingQuoteAsk,
-		FundingQuoteRefusal, FundingRail, FundingReceived, FundingUpdate, GenericError,
-		HorizontalAlignment, HostPlatform, HostSignPayloadData, ImageFit, ImageProps, ImageRef,
-		ImageSource, MaterialFailure, MaterialInstance, MaterialsProps, Modifier,
-		NFT_PURSE_MAX_NAME_BYTES, NftPurseCheque, NftPurseChequeDestination, NftPurseChequeId,
-		NftPurseChequeRecipient, NftPurseChequeRecord, NftPurseClearedItem,
-		NftPurseClearingReference, NftPurseId, NftPurseIdempotencyKey, NftPurseInfoPage,
-		NftPurseItemKey, NftPurseOwner, NftPursePaymentTransmissionChannel, NftPursePurse,
-		NftPurseReceiveKey, NftPurseStatus, OperationStartedResult, Parameter, PaymentTopUpSource,
-		PocketCard, PocketCardSide, ProductAccount, ProductAccountId, ProductProofContext,
-		RawPayload, RegisteredRingVrfKey, RemotePermission, RendererNode, ResourceAllocationError,
-		RingLocation, RingLocationJunction, RingVrfKeyDisclosure, RowProps, RuntimeApi,
-		RuntimeSpec, RuntimeType, ScanOutcome, Shape, SignedStatement, Size, Statement,
-		StatementProof, StatementTopic, StorageQueryItem, StorageQueryType, StorageResultItem,
-		TextFieldProps, TextProps, ThemeName, ThemeVariant, TxPayloadExtension, TypographyStyle,
-		VerticalAlignment, VrfSignature, X25519PublicKey,
+		ContextualAlias, DerivationIndex, Dimensions, DurableTransactionName,
+		FUNDING_DEPOSIT_URI_MAX_BYTES, FUNDING_DETAIL_MAX_BYTES, FUNDING_DETAIL_MAX_CHARS,
+		FundingAssignment, FundingCancelAnswer, FundingCancelDecision, FundingDeposit,
+		FundingDetail, FundingDirection, FundingFact, FundingFailure, FundingFrameOutcome,
+		FundingFrameTarget, FundingInboundUpdate, FundingOutboundUpdate, FundingPayout,
+		FundingQuote, FundingQuoteAnswer, FundingQuoteAsk, FundingQuoteRefusal, FundingRail,
+		FundingReceived, FundingUpdate, GenericError, HorizontalAlignment, HostPlatform,
+		HostSignPayloadData, ImageFit, ImageProps, ImageRef, ImageSource, MaterialFailure,
+		MaterialInstance, MaterialsProps, Modifier, NFT_PURSE_MAX_NAME_BYTES, NftPurseCheque,
+		NftPurseChequeDestination, NftPurseChequeId, NftPurseChequeRecipient, NftPurseChequeRecord,
+		NftPurseClearedItem, NftPurseClearingReference, NftPurseId, NftPurseIdempotencyKey,
+		NftPurseInfoPage, NftPurseItemKey, NftPurseOwner, NftPursePaymentTransmissionChannel,
+		NftPursePurse, NftPurseReceiveKey, NftPurseStatus, OperationStartedResult, Parameter,
+		PaymentTopUpSource, PocketCard, PocketCardSide, ProductAccount, ProductAccountId,
+		ProductProofContext, RawPayload, RegisteredRingVrfKey, RemotePermission, RendererNode,
+		ResourceAllocationError, RetryRules, RetryableFailures, RingLocation, RingLocationJunction,
+		RingVrfKeyDisclosure, RowProps, RuntimeApi, RuntimeSpec, RuntimeType, ScanOutcome, Shape,
+		SignedStatement, Size, Statement, StatementProof, StatementTopic, StorageQueryItem,
+		StorageQueryType, StorageResultItem, TextFieldProps, TextProps, ThemeName, ThemeVariant,
+		TransactionOrigin, TxPayloadExtension, TypographyStyle, VerticalAlignment, VrfSignature,
+		X25519PublicKey,
 	};
 
 	pub use crate::v02::{
@@ -513,7 +514,7 @@ cfg_select! {
 			worker::{WorkerLedger, WorkerTransition},
 		};
 		pub use host_rpc_client::HostRpcClient;
-		pub use image_loader::{ImageError, ImageFormat, ImageReference, LoadedImage, check_image};
+		pub use image_loader::{ImageError, LoadedImage, check_image};
 		#[cfg(not(target_arch = "wasm32"))]
 		pub use materials::{
 			KeepMaterialError, MaterialShader, MaterialsResolution, NodeFallback, NodeMaterials,
@@ -529,9 +530,9 @@ cfg_select! {
 		pub use native_debug::{DebugSinkError, WsDebugSink};
 		pub use platform::{
 			CoreStorageKeyDescription, CoreStorageKeyDescriptionError, CoreStorageKeyOwner,
-			HostIdentity, PairingHostConfig, PermissionAuthorizationRequest,
-			PermissionAuthorizationStatus, Platform, ProductContext, SigningHostConfig,
-			describe_core_storage_key,
+			HostIdentity, ImageFormat, ImageReference, PairingHostConfig,
+			PermissionAuthorizationRequest, PermissionAuthorizationStatus, Platform,
+			ProductContext, SigningHostConfig, describe_core_storage_key,
 		};
 		pub use public_profile::{
 			PROFILE_RECORD_KEY, ProfileAvatar, ProfileRecord, ProfileRecordLocation, PublicProfile,

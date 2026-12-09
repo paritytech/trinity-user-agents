@@ -33,6 +33,7 @@ use super::{
 	},
 	contacts::ContactHandleKey,
 	product_consent::ProductConsent,
+	review_content::ProductCallReview,
 	served::Served,
 };
 
@@ -167,6 +168,17 @@ impl<H: AccountHolder> ProductAccounts<H> {
 		request: CreateTransactionAuthorityRequest,
 	) -> Result<HostCreateTransactionResponse, AuthorityError> {
 		self.accounts.create_transaction(session, cx, &self.connection, request).await
+	}
+
+	/// Confirm a call the product hands over for `origin`.
+	pub async fn confirm_product_call(
+		&self,
+		session: &AuthoritySession,
+		cx: &CallContext,
+		origin: &ProductAccountId,
+		call: &ProductCallReview<'_>,
+	) -> Result<(), AuthorityError> {
+		self.accounts.confirm_product_call(session, cx, &self.connection, origin, call).await
 	}
 
 	/// Derive a contextual alias for an explicit registered ring-VRF key.

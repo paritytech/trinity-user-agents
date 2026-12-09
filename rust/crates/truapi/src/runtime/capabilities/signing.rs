@@ -6,7 +6,8 @@ use truapi::{
 	api::Signing,
 	latest,
 	versioned::signing::{
-		HostCreateTransactionError, HostCreateTransactionResponse,
+		HostCreateAndSubmitTransactionError, HostCreateAndSubmitTransactionRequest,
+		HostCreateAndSubmitTransactionResponse, HostCreateTransactionError, HostCreateTransactionResponse,
 		HostCreateTransactionWithLegacyAccountError,
 		HostCreateTransactionWithLegacyAccountResponse, HostSignPayloadError,
 		HostSignPayloadRequest, HostSignPayloadResponse, HostSignPayloadWithLegacyAccountError,
@@ -17,6 +18,10 @@ use truapi::{
 	},
 };
 
+use crate::{
+	chain::DecodedCall,
+	host_internal::extrinsic::{LocalTransactionError, local_transaction_metadata},
+};
 use crate::runtime::{
 	AccountHolder, LEGACY_ACCOUNT_UNAVAILABLE_REASON,
 	LEGACY_PRODUCT_ACCOUNT_MISMATCH_REASON, LegacySigner, ProductRuntimeHost,
@@ -24,7 +29,9 @@ use crate::runtime::{
 		AuthorityError, CreateTransactionAuthorityRequest, SignPayloadAuthorityRequest,
 		SignRawAuthorityRequest,
 	},
-	legacy_transaction_call_error, signing_call_error, transaction_call_error,
+	legacy_transaction_call_error,
+	review_content::ProductCallReview,
+	signing_call_error, transaction_call_error,
 	versioning::version,
 };
 
@@ -116,6 +123,20 @@ impl<H: AccountHolder> Signing for ProductRuntimeHost<H> {
 					.await
 					.map_err(transaction_call_error)
 			})
+			.await
+	}
+
+	#[instrument(skip_all, fields(runtime.method = "signing.create_and_submit_transaction"))]
+	async fn create_and_submit_transaction(
+		&self,
+		cx: &CallContext,
+		request: HostCreateAndSubmitTransactionRequest,
+	) -> Result<
+		HostCreateAndSubmitTransactionResponse,
+		CallError<HostCreateAndSubmitTransactionError>,
+	> {
+		version(request)
+			.exec(|request| async move { self.confirm_handed_over_call(cx, request).await })
 			.await
 	}
 
@@ -244,6 +265,53 @@ impl<H: AccountHolder> Signing for ProductRuntimeHost<H> {
 }
 
 impl<H: AccountHolder> ProductRuntimeHost<H> {
+	/// Check that the caller may use the call's origin, decode the call and
+	/// confirm it. Nothing is registered or broadcast.
+	async fn confirm_handed_over_call(
+		&self,
+		cx: &CallContext,
+		request: latest::HostCreateAndSubmitTransactionRequest,
+	) -> Result<(), CallError<latest::HostCreateAndSubmitTransactionError>> {
+		let request = self.connection.serve(request)?;
+		let session = self
+			.accounts
+			.current_session()
+			.ok_or(CallError::Domain(latest::HostCreateAndSubmitTransactionError::PermissionDenied))?;
+		let latest::TransactionOrigin::ProductAccount(origin) = &request.origin;
+		if !self.may_use_product_account(&origin.dot_ns_identifier, cx).await {
+			return Err(CallError::Domain(
+				latest::HostCreateAndSubmitTransactionError::PermissionDenied,
+			));
+		}
+		let metadata = self.product_call_metadata(request.genesis_hash).await?;
+		let call = DecodedCall::decode(&metadata, &request.call_data).map_err(|error| {
+			debug!(%error, "create_and_submit_transaction: the call does not decode");
+			CallError::Domain(latest::HostCreateAndSubmitTransactionError::FailedToDecode)
+		})?;
+		let review = ProductCallReview::new(&metadata, &call);
+		self.accounts
+			.confirm_product_call(&session, cx, origin, &review)
+			.await
+			.map_err(product_call_error)
+	}
+
+	/// The current metadata of `genesis_hash`, which must name the stack's
+	/// Asset Hub or People chain.
+	async fn product_call_metadata(
+		&self,
+		genesis_hash: [u8; 32],
+	) -> Result<subxt::ArcMetadata, CallError<latest::HostCreateAndSubmitTransactionError>> {
+		let chains = self.connection.services.stack().chains();
+		if genesis_hash != chains.asset_hub && genesis_hash != chains.people {
+			return Err(CallError::Domain(
+				latest::HostCreateAndSubmitTransactionError::UnsupportedChain,
+			));
+		}
+		local_transaction_metadata(&self.connection.services.chain, genesis_hash)
+			.await
+			.map_err(product_call_metadata_error)
+	}
+
 	async fn sign_raw_with_watermark(
 		&self,
 		cx: &CallContext,
@@ -299,6 +367,44 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 			.await
 			.map_err(raw_signing_call_error)
 	}
+}
+
+fn product_call_metadata_error(
+	error: LocalTransactionError,
+) -> CallError<latest::HostCreateAndSubmitTransactionError> {
+	let reason = error.to_string();
+	CallError::Domain(match error {
+		LocalTransactionError::NoChainConnection(_) | LocalTransactionError::ChainUnavailable(_) => {
+			latest::HostCreateAndSubmitTransactionError::ChainUnavailable { reason }
+		},
+		LocalTransactionError::UnsupportedTxExtVersion { .. } |
+		LocalTransactionError::UnsupportedExtensions(_) |
+		LocalTransactionError::Other(_) => latest::HostCreateAndSubmitTransactionError::Unknown { reason },
+	})
+}
+
+fn product_call_error(error: AuthorityError) -> CallError<latest::HostCreateAndSubmitTransactionError> {
+	CallError::Domain(match error {
+		AuthorityError::Rejected | AuthorityError::Disconnected => {
+			latest::HostCreateAndSubmitTransactionError::Rejected
+		},
+		AuthorityError::ConfirmationFailed(error) => {
+			return CallError::HostFailure {
+				reason: format!("product call confirmation failed: {error:?}"),
+			};
+		},
+		AuthorityError::ChainUnavailable { reason } => {
+			latest::HostCreateAndSubmitTransactionError::ChainUnavailable { reason }
+		},
+		AuthorityError::Cancelled(error) => {
+			latest::HostCreateAndSubmitTransactionError::Unknown { reason: error.to_string() }
+		},
+		AuthorityError::NotSupported { reason } |
+		AuthorityError::Unavailable { reason } |
+		AuthorityError::Unknown { reason } => {
+			latest::HostCreateAndSubmitTransactionError::Unknown { reason }
+		},
+	})
 }
 
 fn raw_signing_call_error(error: AuthorityError) -> CallError<latest::HostSignPayloadError> {

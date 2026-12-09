@@ -23,7 +23,7 @@ use super::{
 	services::RuntimeServices,
 };
 use crate::{
-	host_internal::product_manifest::ProductBrand,
+	platform::ProductBrand,
 	host_logic::{
 		funding_providers::{
 			FundingAmountLimits, FundingCandidate, FundingCountry, FundingNetworkLimits,
