@@ -91,7 +91,6 @@ private struct BaseKey: Equatable {
     let childrenState: MaterialsChildrenState
     let size: CGSize
     let renderer: ObjectIdentifier?
-    let baseRequests: Int
 }
 
 /// Holds the hosted children's view, so the snapshot can draw it.
@@ -169,12 +168,11 @@ private extension MaterialsNodeView {
             treeRevision: face.treeRevision,
             childrenState: childrenState,
             size: size,
-            renderer: renderer.map(ObjectIdentifier.init),
-            baseRequests: renderer?.baseRequests ?? 0
+            renderer: renderer.map(ObjectIdentifier.init)
         )
     }
 
-    /// Stays mounted after its Base is released, because the surface is what notices the window coming back.
+    /// Stays mounted once a Base exists, because the surface is what notices the window coming back.
     var isSurfaceMounted: Bool {
         (renderer?.baseRevision ?? 0) > 0
     }
@@ -216,7 +214,7 @@ private extension MaterialsNodeView {
     @MainActor
     func snapshotBase() {
         guard let renderer, size.width > 0, size.height > 0 else { return }
-        // Out of every window the Base stays freed; the return to a window raises baseRequests and reruns this.
+        // Out of every window the kept Base stays; a snapshot there would draw nothing.
         guard renderer.baseRevision == 0 || renderer.isInWindow else { return }
         do {
             guard let view = liveHost.view else { throw MaterialStackRendererError.snapshotUnavailable }

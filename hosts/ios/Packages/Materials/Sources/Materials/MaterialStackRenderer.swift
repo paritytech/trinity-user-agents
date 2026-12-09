@@ -37,9 +37,7 @@ public final class MaterialStackRenderer: GPURenderableProtocol {
     @ObservationIgnored public private(set) var compileMilliseconds: [Double] = []
     /// Counts the Bases uploaded. Views observe it to redraw once the first Base is in.
     private(set) var baseRevision = 0
-    /// Counts the times the renderer needs a new Base because it freed the last one.
-    private(set) var baseRequests = 0
-    /// Whether a Base is held now. Until one is, the renderer draws nothing over its node.
+    /// Whether a Base is held. Until one is, the renderer draws nothing over its node. Out of every window it is kept.
     private(set) var hasBase = false
     /// Whether the surface shows a frame drawn from a Base. Until it does the node's children stay visible; a Base that
     /// replaces a live one keeps it, because the frame before still covers the node.
@@ -147,8 +145,6 @@ public final class MaterialStackRenderer: GPURenderableProtocol {
             guard surfacesInWindow > 0 else { return }
             surfacesInWindow -= 1
             guard surfacesInWindow == 0 else { return }
-            base = nil
-            hasBase = false
             hasDrawnBase = false
             scratch = []
             scratchSize = nil
@@ -157,9 +153,6 @@ public final class MaterialStackRenderer: GPURenderableProtocol {
             return
         }
         surfacesInWindow += 1
-        if surfacesInWindow == 1, baseRevision > 0, !hasBase {
-            baseRequests += 1
-        }
     }
 
     public func encode(frame: GPUFrame, into commandBuffer: MTLCommandBuffer, target: MTLTexture) {

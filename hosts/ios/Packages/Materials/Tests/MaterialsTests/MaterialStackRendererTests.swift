@@ -152,7 +152,7 @@ struct MaterialStackRendererTests {
         #expect(renderer.hasBase == false)
     }
 
-    @Test func aBaseSurvivesWhileAnotherSurfaceShowsTheRenderer() async throws {
+    @Test func aBaseSurvivesItsLastSurfaceLeavingTheWindow() async throws {
         let gpu = try #require(GPUContext.shared)
         let renderer = try makeRenderer(fragment: OrientationLayerFixture.source("orientation.fragment"))
         try await renderer.prepare(context: gpu)
@@ -164,56 +164,27 @@ struct MaterialStackRendererTests {
         #expect(renderer.hasBase == true)
 
         renderer.surfaceDidChange(isInWindow: false)
-        #expect(renderer.hasBase == false)
+        #expect(renderer.hasBase == true)
     }
 
-    @Test func aRendererLeftOutOfItsWindowDrawsNothingOverItsNode() async throws {
-        let gpu = try #require(GPUContext.shared)
-        let renderer = try makeRenderer(fragment: OrientationLayerFixture.source("orientation.fragment"))
-        try await renderer.prepare(context: gpu)
-        renderer.surfaceDidChange(isInWindow: true)
-        try setBase(twoRowBase(), on: renderer)
-        let target = try makeTarget(on: gpu)
-        try await drawFrame(of: renderer, into: target, on: gpu, time: 0)
-
-        renderer.surfaceDidChange(isInWindow: false)
-        try await drawFrame(of: renderer, into: target, on: gpu, time: 0)
-
-        #expect(renderer.hasBase == false)
-        #expect(pixels(of: target) == [UInt8](repeating: 0, count: 16))
-
-        renderer.surfaceDidChange(isInWindow: false)
-        renderer.surfaceDidChange(isInWindow: true)
-        #expect(renderer.isInWindow == true)
-    }
-
-    @Test func returningToAWindowAsksForANewBaseThatDrawsTheSamePixels() async throws {
+    @Test func returningToAWindowDrawsTheKeptBaseWithoutANewOne() async throws {
         let gpu = try #require(GPUContext.shared)
         let fragment = try OrientationLayerFixture.source("orientation.fragment")
         let renderer = try makeRenderer(fragment: fragment, layerCount: 2, lastLayerReadsTime: true)
         try await renderer.prepare(context: gpu)
         renderer.surfaceDidChange(isInWindow: true)
-        let base = try twoRowBase()
-        try setBase(base, on: renderer)
+        try setBase(twoRowBase(), on: renderer)
         let target = try makeTarget(on: gpu)
         try await drawFrame(of: renderer, into: target, on: gpu, time: 0)
         let framePixels = pixels(of: target)
 
         renderer.surfaceDidChange(isInWindow: false)
         renderer.surfaceDidChange(isInWindow: true)
-        #expect(renderer.baseRequests == 1)
-
-        try setBase(base, on: renderer)
         try await drawFrame(of: renderer, into: target, on: gpu, time: 0)
+
+        #expect(renderer.isInWindow == true)
+        #expect(renderer.hasBase == true)
         #expect(pixels(of: target) == framePixels)
-    }
-
-    @Test func enteringAWindowBeforeAnyBaseDoesNotAskForOne() throws {
-        let renderer = try makeRenderer(fragment: OrientationLayerFixture.source("orientation.fragment"))
-
-        renderer.surfaceDidChange(isInWindow: true)
-
-        #expect(renderer.baseRequests == 0)
     }
 
     @Test func aBaseThatHasNotDrawnReportsNoDrawnBase() async throws {
