@@ -5,9 +5,9 @@ import TrUAPIHost
 /// Writes each status of the stack the core runs to the app's log, and shows the user what it needs them to know.
 final class AppStackHostBridge: StackHostBridge, @unchecked Sendable {
     private let logger: LoggerProtocol
-    private let notices: StackNoticePresenter
+    private let notices: StackNoticePresenting
 
-    init(logger: LoggerProtocol, notices: StackNoticePresenter) {
+    init(logger: LoggerProtocol, notices: StackNoticePresenting) {
         self.logger = logger
         self.notices = notices
     }
