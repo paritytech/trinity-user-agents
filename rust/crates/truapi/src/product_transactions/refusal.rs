@@ -13,10 +13,11 @@ use crate::{
 
 /// Why a product may not register a transaction under a name.
 #[derive(Debug, thiserror::Error)]
+#[must_use]
 pub enum RegistrationRefusal {
-	/// The product already named a transaction so.
-	#[error("the product already used this group and key")]
-	AlreadySubmitted,
+	/// The product already used this group and key.
+	#[error("the product already used group {:?} and key {:?}, expected an unused pair", .0.group, .0.key)]
+	AlreadySubmitted(DurableTransactionName),
 	/// The product has as many live transactions as it may.
 	#[error("the product has {MAX_LIVE_TRANSACTIONS} live transactions, the most it may have")]
 	TooManyLive,
@@ -33,7 +34,7 @@ pub fn check_registrable(
 	name: &DurableTransactionName,
 ) -> Result<(), RegistrationRefusal> {
 	if dao::name_taken(conn, product, name)? {
-		return Err(RegistrationRefusal::AlreadySubmitted);
+		return Err(RegistrationRefusal::AlreadySubmitted(name.clone()));
 	}
 	if dao::live_count(conn, product)? >= MAX_LIVE_TRANSACTIONS {
 		return Err(RegistrationRefusal::TooManyLive);
@@ -41,47 +42,34 @@ pub fn check_registrable(
 	Ok(())
 }
 
-impl From<RegistrationRefusal> for HostCreateAndSubmitTransactionError {
-	fn from(refusal: RegistrationRefusal) -> Self {
-		match refusal {
-			RegistrationRefusal::AlreadySubmitted => Self::AlreadySubmitted,
-			RegistrationRefusal::TooManyLive => {
-				Self::TooManyLiveTransactions { limit: MAX_LIVE_TRANSACTIONS }
-			},
-			RegistrationRefusal::Db(error) => Self::Unknown { reason: error.to_string() },
+/// How both registering calls report a refusal: they answer with errors of
+/// different types that share these variants.
+macro_rules! report_refusal_as {
+	($($error:ty),+) => {$(
+		impl From<RegistrationRefusal> for $error {
+			fn from(refusal: RegistrationRefusal) -> Self {
+				match refusal {
+					RegistrationRefusal::AlreadySubmitted(_) => Self::AlreadySubmitted,
+					RegistrationRefusal::TooManyLive => {
+						Self::TooManyLiveTransactions { limit: MAX_LIVE_TRANSACTIONS }
+					},
+					RegistrationRefusal::Db(error) => Self::Unknown { reason: error.to_string() },
+				}
+			}
 		}
-	}
+
+		impl From<RegistrationError<RegistrationRefusal>> for $error {
+			fn from(error: RegistrationError<RegistrationRefusal>) -> Self {
+				match error {
+					RegistrationError::Hook(refusal) => refusal.into(),
+					error => Self::Unknown { reason: error.to_string() },
+				}
+			}
+		}
+	)+};
 }
 
-impl From<RegistrationRefusal> for HostSubmitTransactionError {
-	fn from(refusal: RegistrationRefusal) -> Self {
-		match refusal {
-			RegistrationRefusal::AlreadySubmitted => Self::AlreadySubmitted,
-			RegistrationRefusal::TooManyLive => {
-				Self::TooManyLiveTransactions { limit: MAX_LIVE_TRANSACTIONS }
-			},
-			RegistrationRefusal::Db(error) => Self::Unknown { reason: error.to_string() },
-		}
-	}
-}
-
-impl From<RegistrationError<RegistrationRefusal>> for HostCreateAndSubmitTransactionError {
-	fn from(error: RegistrationError<RegistrationRefusal>) -> Self {
-		match error {
-			RegistrationError::Hook(refusal) => refusal.into(),
-			error => Self::Unknown { reason: error.to_string() },
-		}
-	}
-}
-
-impl From<RegistrationError<RegistrationRefusal>> for HostSubmitTransactionError {
-	fn from(error: RegistrationError<RegistrationRefusal>) -> Self {
-		match error {
-			RegistrationError::Hook(refusal) => refusal.into(),
-			error => Self::Unknown { reason: error.to_string() },
-		}
-	}
-}
+report_refusal_as!(HostCreateAndSubmitTransactionError, HostSubmitTransactionError);
 
 /// How `submit_transaction` reports a transaction that is not a mortal
 /// transaction of the chain.

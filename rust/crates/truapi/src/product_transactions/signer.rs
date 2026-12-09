@@ -16,7 +16,7 @@ pub trait ProductSigner: Send + Sync {
 
 /// For a signer that owns the durable engine, which must not keep it alive
 /// in turn. Once the signer is gone there is nothing to sign with.
-impl<Signer: ProductSigner> ProductSigner for Weak<Signer> {
+impl<S: ProductSigner> ProductSigner for Weak<S> {
 	fn product_signer(&self, origin: &ProductAccountId) -> Result<Sr25519Signer, AuthorityError> {
 		let Some(signer) = self.upgrade() else {
 			let reason = "the product signer was dropped".to_string();

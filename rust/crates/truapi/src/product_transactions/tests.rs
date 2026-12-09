@@ -75,7 +75,7 @@ impl Harness {
 		product: &str,
 		request: HostSubmitTransactionRequest,
 	) -> Result<(), HostSubmitTransactionError> {
-		block_on(self.transactions.submit(&ProductId::for_test(product), request))
+		block_on(self.transactions.register_signed(&ProductId::for_test(product), request))
 	}
 
 	fn group(&self, product: &str, group: &str) -> Result<DurableGroup, HostDurableGroupError> {
@@ -227,10 +227,12 @@ fn a_taken_name_is_refused_before_the_call_is_decoded() {
 	assert_eq!(refused, Err(HostCreateAndSubmitTransactionError::AlreadySubmitted));
 }
 
-/// A call on a chain without a product domain is never registered.
+/// The chain is checked first: a name is only taken on a chain the host
+/// keeps calls on.
 #[test]
-fn a_call_on_another_chain_is_unsupported() {
+fn the_chain_is_checked_before_the_name() {
 	let harness = Harness::new();
+	harness.hand_over("myapp.dot", remark_call("group", "key")).expect("taken");
 	let elsewhere = HostCreateAndSubmitTransactionRequest {
 		genesis_hash: [0x01; 32],
 		..remark_call("group", "key")
@@ -239,6 +241,37 @@ fn a_call_on_another_chain_is_unsupported() {
 	let refused = harness.prepare("myapp.dot", elsewhere).map(|_| ());
 
 	assert_eq!(refused, Err(HostCreateAndSubmitTransactionError::UnsupportedChain));
+}
+
+/// A product at its limit learns so before the call is looked at.
+#[test]
+fn the_live_limit_is_checked_before_the_call_is_decoded() {
+	let harness = Harness::new();
+	for key in 0..16 {
+		harness.hand_over("myapp.dot", remark_call("group", &key.to_string())).expect("taken");
+	}
+	let undecodable = HostCreateAndSubmitTransactionRequest {
+		call_data: vec![0xff],
+		..remark_call("group", "16")
+	};
+
+	let refused = harness.prepare("myapp.dot", undecodable).map(|_| ());
+
+	assert_eq!(refused, Err(HostCreateAndSubmitTransactionError::TooManyLiveTransactions { limit: 16 }));
+}
+
+/// The call is decoded before the request's fields are checked.
+#[test]
+fn the_call_is_decoded_before_the_name_is_checked() {
+	let harness = Harness::new();
+	let undecodable = HostCreateAndSubmitTransactionRequest {
+		call_data: vec![0xff],
+		..remark_call("a/b", "key")
+	};
+
+	let refused = harness.prepare("myapp.dot", undecodable).map(|_| ());
+
+	assert_eq!(refused, Err(HostCreateAndSubmitTransactionError::FailedToDecode));
 }
 
 /// The core must not confirm or register bytes that are not a call.

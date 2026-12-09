@@ -4,7 +4,7 @@
 use parity_scale_codec::Decode;
 use subxt::{
 	Metadata,
-	ext::frame_decode::extrinsics::{ExtrinsicDecodeError, decode_extrinsic},
+	ext::frame_decode::extrinsics::{Extrinsic, ExtrinsicDecodeError, decode_extrinsic},
 	utils::{Era, H256},
 };
 
@@ -69,31 +69,47 @@ impl EncodedExtrinsic {
 		let best = heads.heads(genesis).await?.best.number;
 		let number = birth_number(era.period, era.phase, best);
 		let hash = blocks.block_hash(genesis, number).await?;
-		let birth = HashAndNumber { hash: hash.ok_or(IntoMortalError::UnknownBirth(number))?, number };
+		let hash = hash.ok_or(IntoMortalError::UnknownBirth(number))?;
+		let birth = HashAndNumber { hash, number };
 		let mortality = Mortality::new(birth, era.period)?;
 		Ok(MortalExtrinsic { extrinsic: self, mortality })
 	}
 
 	/// The era of the one extrinsic the bytes hold.
 	fn mortal_era(&self, metadata: &Metadata) -> Result<MortalEra, IntoMortalError> {
-		let bytes = self.bytes();
-		let mut cursor = bytes;
-		let decoded = decode_extrinsic(&mut cursor, metadata, metadata.types())
-			.map_err(IntoMortalError::Malformed)?;
-		if !cursor.is_empty() {
-			return Err(IntoMortalError::LeftoverBytes(cursor.len()));
+		let mut era_bytes = self.mortality_bytes(metadata)?;
+		let era = Era::decode(&mut era_bytes).map_err(IntoMortalError::MalformedEra)?;
+		match era {
+			Era::Mortal { period, phase } => Ok(MortalEra { period, phase }),
+			Era::Immortal => Err(IntoMortalError::Immortal),
 		}
+	}
+
+	/// The `CheckMortality` value of the one extrinsic the bytes hold.
+	fn mortality_bytes(&self, metadata: &Metadata) -> Result<&[u8], IntoMortalError> {
+		let bytes = self.bytes();
+		let decoded = decode_whole_extrinsic(bytes, metadata)?;
 		let extensions = decoded.transaction_extension_payload().ok_or(IntoMortalError::Immortal)?;
 		let mortality = extensions
 			.iter()
 			.find(|extension| extension.name() == CHECK_MORTALITY)
 			.ok_or(IntoMortalError::Immortal)?;
-		let era_bytes = &bytes[mortality.range()];
-		match Era::decode(&mut &era_bytes[..]).map_err(IntoMortalError::MalformedEra)? {
-			Era::Mortal { period, phase } => Ok(MortalEra { period, phase }),
-			Era::Immortal => Err(IntoMortalError::Immortal),
-		}
+		Ok(&bytes[mortality.range()])
 	}
+}
+
+/// `bytes` decoded as exactly one extrinsic of `metadata`.
+fn decode_whole_extrinsic<'m>(
+	bytes: &[u8],
+	metadata: &'m Metadata,
+) -> Result<Extrinsic<'m, u32>, IntoMortalError> {
+	let mut cursor = bytes;
+	let decoded = decode_extrinsic(&mut cursor, metadata, metadata.types())
+		.map_err(IntoMortalError::Malformed)?;
+	if !cursor.is_empty() {
+		return Err(IntoMortalError::LeftoverBytes(cursor.len()));
+	}
+	Ok(decoded)
 }
 
 /// The block an era of `period` and `phase` started at, while it is open at

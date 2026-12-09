@@ -27,9 +27,9 @@ pub struct ProductCallPolicy {
 
 /// Why no attempt of a call is built now.
 enum NoAttempt {
-	/// None will ever be: the call fails as abandoned.
+	/// No attempt will be built, so the call fails as abandoned.
 	GiveUp,
-	/// None can be yet: the engine asks again later.
+	/// No attempt can be built yet, so the engine asks again later.
 	AskLater,
 }
 
@@ -52,16 +52,16 @@ impl ProductCallPolicy {
 			NoAttempt::GiveUp
 		})?;
 		refuse_spent_call(call, &params, now)?;
-		let signer = self.signer_of(&params)?;
+		let signer = self.registered_signer(&params)?;
 		self.build(&params, &signer).await
 	}
 
 	/// The signer of `params`'s origin, while it still derives the account
 	/// the call was registered with.
-	fn signer_of(&self, params: &ProductCallParams) -> Result<Sr25519Signer, NoAttempt> {
+	fn registered_signer(&self, params: &ProductCallParams) -> Result<Sr25519Signer, NoAttempt> {
 		let signer = self.signer.product_signer(&params.origin).map_err(signer_failure)?;
 		if signer.account_id() != params.account {
-			info!("a product call's origin derives another account, giving up");
+			info!("a product call's origin no longer derives its registered account, giving up");
 			return Err(NoAttempt::GiveUp);
 		}
 		Ok(signer)
@@ -98,12 +98,14 @@ fn refuse_spent_call(
 	Ok(())
 }
 
-/// A dropped signer may come back with the next process; anything else,
-/// such as no session, means no key signs the call again.
+/// A dropped signer may come back with the next process, and the engine
+/// starts before the session does, so neither ends the call. A session of
+/// another wallet ends it at the account check. Any other error means no key
+/// signs the call again.
 fn signer_failure(error: AuthorityError) -> NoAttempt {
 	match error {
-		AuthorityError::Unavailable { reason } => {
-			debug!(%reason, "no product signer yet, asking later");
+		AuthorityError::Unavailable { .. } | AuthorityError::Disconnected => {
+			debug!(%error, "no product signer yet, asking later");
 			NoAttempt::AskLater
 		},
 		error => {

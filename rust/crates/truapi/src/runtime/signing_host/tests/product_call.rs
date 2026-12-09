@@ -15,8 +15,8 @@ use super::{cross_product_account::cache_grant, *};
 use crate::{
 	durable::{DurableRegistry, FakeChain, engine_on},
 	product_transactions::{
-		ProductDomains, ProductTransactions, ProductTransactionsDeps, offline_asset_hub,
-		with_product_transactions,
+		ProductDomains, ProductTransactions, ProductTransactionsDeps,
+		testing::offline_asset_hub, with_product_transactions,
 	},
 	store::open_temporary_core_db,
 	test_support::remark_hand_over_request,
@@ -220,10 +220,11 @@ fn a_signed_transaction_without_a_signed_in_user_is_denied() {
 	let submitted =
 		futures::executor::block_on(runtime.submit_transaction(&CallContext::default(), request));
 
-	std::assert_matches!(
-		submitted.map_err(|error| error.map_domain(|error| match error {
+	let submitted = submitted.map_err(|error| {
+		error.map_domain(|error| match error {
 			truapi::versioned::signing::HostSubmitTransactionError::V1(error) => error,
-		})),
-		Err(CallError::Domain(HostSubmitTransactionError::PermissionDenied))
-	);
+		})
+	});
+
+	std::assert_matches!(submitted, Err(CallError::Domain(HostSubmitTransactionError::PermissionDenied)));
 }

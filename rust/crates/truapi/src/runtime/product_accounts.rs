@@ -19,6 +19,8 @@ use truapi::{
 #[cfg(test)]
 use crate::host_logic::session::SessionInfo;
 #[cfg(not(target_arch = "wasm32"))]
+use super::review_content::ProductCallDescription;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::platform::UserConfirmationReview;
 use crate::{host_internal::sso_messages::RingVrfError, platform::ProductId};
 
@@ -176,7 +178,7 @@ impl<H: AccountHolder> ProductAccounts<H> {
 		session: &AuthoritySession,
 		cx: &CallContext,
 		origin: &ProductAccountId,
-		call: &super::review_content::ProductCallDescription<'_>,
+		call: &ProductCallDescription<'_>,
 	) -> Result<(), AuthorityError> {
 		self.accounts
 			.confirm_product_call(session, cx, &self.connection, origin, call)

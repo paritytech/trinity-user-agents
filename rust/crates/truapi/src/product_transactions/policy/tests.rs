@@ -101,12 +101,13 @@ fn a_call_past_its_deadline_gives_up() {
 	assert_eq!(answer(&policy, waiting_call(1, params(4, Some(deadline)))), Some(Preparation::GiveUp));
 }
 
-/// Without a signed-in wallet no key may sign the call again.
+/// The engine starts before the session does, so a call still waiting at
+/// startup must survive until the wallet signs in.
 #[test]
-fn a_call_without_a_session_gives_up() {
+fn a_call_without_a_session_waits() {
 	let policy = policy_in(Session::SignedOut);
 
-	assert_eq!(answer(&policy, waiting_call(1, params(4, None))), Some(Preparation::GiveUp));
+	assert_eq!(answer(&policy, waiting_call(1, params(4, None))), None);
 }
 
 /// Another wallet's product account never signs a call the user confirmed

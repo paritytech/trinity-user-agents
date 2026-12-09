@@ -7,7 +7,7 @@ use crate::runtime::{AccountHolder, ProductRuntimeHost};
 
 impl<H: AccountHolder> ProductRuntimeHost<H> {
 	/// Answers `Unsupported`.
-	pub async fn hand_over_call(
+	pub async fn confirm_and_register_call(
 		&self,
 		_cx: &CallContext,
 		_request: latest::HostCreateAndSubmitTransactionRequest,
@@ -16,7 +16,7 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 	}
 
 	/// Answers `Unsupported`.
-	pub async fn submit_signed(
+	pub async fn register_signed_transaction(
 		&self,
 		_request: latest::HostSubmitTransactionRequest,
 	) -> Result<(), CallError<latest::HostSubmitTransactionError>> {

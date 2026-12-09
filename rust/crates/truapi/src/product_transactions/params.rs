@@ -7,7 +7,7 @@ use truapi::latest::{ProductAccountId, RetryRules, RetryableFailures};
 use crate::durable::PolicyParams;
 
 /// A call's policy params, SCALE-encoded in its ledger row.
-#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+#[derive(Encode, Decode)]
 pub struct ProductCallParams {
 	/// The product account that signs every attempt.
 	pub origin: ProductAccountId,

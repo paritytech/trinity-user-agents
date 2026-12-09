@@ -12,7 +12,6 @@ use crate::{
 };
 
 /// One transaction of a product's group: its key and its ledger state.
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyedState {
 	/// The product's key for the transaction within its group.
 	pub key: String,

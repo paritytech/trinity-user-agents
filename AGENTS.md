@@ -39,7 +39,7 @@ rust/crates/
                          destination, each built from the signed-in session;
                          its `product_transactions` module keeps the durable transactions
                          products hand over through `Signing`, on Asset Hub and People,
-                         built and retried by a product account's key or tracked as signed,
+                         signed and retried with a product account's key, or tracked as signed,
                          under each product's group and key;
                          its `public_profile` domain resolves and caches
                          profile records, and its `image_loader` reads the images they name

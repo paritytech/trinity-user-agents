@@ -17,6 +17,7 @@ const MAX_NAME_BYTES: usize = 64;
 
 /// A field of a request that is out of range.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[must_use]
 pub enum InvalidField {
 	/// A group or key is too long.
 	#[error("{field} is {bytes} bytes, expected at most {MAX_NAME_BYTES} bytes of UTF-8")]
@@ -46,7 +47,7 @@ pub enum InvalidField {
 		now: u64,
 	},
 	/// The deadline is too far ahead.
-	#[error("deadline {deadline} is more than 6 hours after now, {now}")]
+	#[error("deadline {deadline} is more than 6 hours after now, {now}, expected at most {MAX_DEADLINE_AHEAD_MS} ms ahead")]
 	DistantDeadline {
 		/// The deadline, in Unix milliseconds.
 		deadline: u64,

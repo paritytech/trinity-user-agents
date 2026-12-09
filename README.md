@@ -420,9 +420,10 @@ Native signing hosts serve the five `Signing` calls of the
 `createAndSubmitTransaction` registers a call the user confirmed, and the
 domain's policy builds, signs and broadcasts every attempt with the product
 account's key. It retries the failures the product's retry rules name, never a
-`DispatchFailed` one, and gives up as `Abandoned` once the retries or the
-deadline run out, nobody is signed in, the origin derives another account than
-at registration, or the call no longer decodes. `submitTransaction` registers a
+`DispatchFailed` one. It gives up as `Abandoned` once the retries or the
+deadline run out, once the origin's account differs from the one it had at
+registration, or once the call no longer decodes. A call waits while nobody is
+signed in. `submitTransaction` registers a
 mortal transaction the product signed, which the engine tracks and never
 rebuilds. Each transaction carries the product's group and key, which
 `product_durable_tx` holds over the ledger. A product reads only its own groups

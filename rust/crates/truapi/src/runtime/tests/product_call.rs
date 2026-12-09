@@ -84,9 +84,8 @@ fn a_pairing_host_serves_no_durable_transaction_calls() {
 
 	let submitted = futures::executor::block_on(host.submit_transaction(&cx, submission));
 	let queried = futures::executor::block_on(host.query_group(&cx, group()));
-	let observed: Vec<_> = futures::executor::block_on(
-		futures::executor::block_on(host.observe_group(&cx, group())).collect(),
-	);
+	let subscription = futures::executor::block_on(host.observe_group(&cx, group()));
+	let observed: Vec<_> = futures::executor::block_on(subscription.collect());
 	let listed = futures::executor::block_on(host.list_groups(&cx, list));
 
 	std::assert_matches!(submitted, Err(CallError::Unsupported));

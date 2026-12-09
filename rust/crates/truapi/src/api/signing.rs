@@ -479,7 +479,7 @@ pub trait Signing: Send + Sync {
 		Err(CallError::unavailable())
 	}
 
-	/// Follow one of the caller's groups: `queryGroup`, emitted again after
+	/// Emit `queryGroup` for one of the caller's groups, and again after
 	/// every change.
 	///
 	/// An error ends the subscription, such as `GroupNotFound` before the

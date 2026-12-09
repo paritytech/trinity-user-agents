@@ -39,21 +39,21 @@ use crate::{
 	},
 };
 
-pub const PEOPLE: &[u8] = include_bytes!(concat!(
+const PEOPLE: &[u8] = include_bytes!(concat!(
 	env!("CARGO_MANIFEST_DIR"),
 	"/tests/fixtures/paseo-next-v2-metadata-v16.scale"
 ));
-pub const ASSET_HUB: &[u8] = include_bytes!(concat!(
+pub(super) const ASSET_HUB: &[u8] = include_bytes!(concat!(
 	env!("CARGO_MANIFEST_DIR"),
 	"/tests/fixtures/paseo-next-asset-hub-3004000-metadata.scale"
 ));
 
-pub const GENESIS: [u8; 32] = [0xab; 32];
+pub(super) const GENESIS: [u8; 32] = [0xab; 32];
 const BIRTH: HashAndNumber = HashAndNumber { hash: H256([0x11; 32]), number: 100 };
 
-pub mod offline_source;
+pub(super) mod offline_source;
 
-pub fn runtime(metadata_bytes: &[u8]) -> RuntimeAtBirth {
+pub(super) fn runtime(metadata_bytes: &[u8]) -> RuntimeAtBirth {
 	RuntimeAtBirth {
 		birth: BIRTH,
 		spec_version: 1_000_000,
@@ -62,7 +62,7 @@ pub fn runtime(metadata_bytes: &[u8]) -> RuntimeAtBirth {
 	}
 }
 
-pub fn test_signer() -> Sr25519Signer {
+pub(super) fn test_signer() -> Sr25519Signer {
 	let keypair = schnorrkel::MiniSecretKey::from_bytes(&[3; 32])
 		.unwrap()
 		.expand_to_keypair(schnorrkel::ExpansionMode::Ed25519);
@@ -83,7 +83,7 @@ fn bulletin() -> OfflineSource {
 	OfflineSource::new(H256(bulletin_chain_state().genesis_hash), bulletin_runtime())
 }
 
-pub fn build_offline(builder: ExtrinsicBuilder<'_>) -> Result<MortalExtrinsic, ExtrinsicBuildError> {
+pub(super) fn build_offline(builder: ExtrinsicBuilder<'_>) -> Result<MortalExtrinsic, ExtrinsicBuildError> {
 	block_on(builder.build())
 }
 

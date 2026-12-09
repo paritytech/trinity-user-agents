@@ -138,7 +138,7 @@ impl<H: AccountHolder> Signing for ProductRuntimeHost<H> {
 		HostCreateAndSubmitTransactionResponse,
 		CallError<HostCreateAndSubmitTransactionError>,
 	> {
-		version(request).exec(|request| self.hand_over_call(cx, request)).await
+		version(request).exec(|request| self.confirm_and_register_call(cx, request)).await
 	}
 
 	#[instrument(skip_all, fields(runtime.method = "signing.submit_transaction"))]
@@ -147,7 +147,7 @@ impl<H: AccountHolder> Signing for ProductRuntimeHost<H> {
 		_cx: &CallContext,
 		request: HostSubmitTransactionRequest,
 	) -> Result<HostSubmitTransactionResponse, CallError<HostSubmitTransactionError>> {
-		version(request).exec(|request| self.submit_signed(request)).await
+		version(request).exec(|request| self.register_signed_transaction(request)).await
 	}
 
 	#[instrument(skip_all, fields(runtime.method = "signing.query_group"))]

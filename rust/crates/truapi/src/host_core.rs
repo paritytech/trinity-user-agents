@@ -1486,7 +1486,8 @@ fn start_durable_engine(
 		return None;
 	}
 	services.install_pgas_claims(crate::pgas_claims::PgasClaims::new(engine.clone()));
-	services.install_product_transactions(product_transactions(services, db, &engine, product_signer));
+	let transactions = product_transactions(services, db, &engine, product_signer);
+	services.install_product_transactions(transactions);
 	forward_durable_work(services, &engine);
 	Some(engine)
 }
@@ -1560,11 +1561,7 @@ fn durable_registry(
 	services: &RuntimeServices,
 	signers: DurableSigners,
 ) -> crate::durable::DurableRegistry {
-	use crate::{
-		nft::{ImportedSecretStore, ScarcityTransfersDeps, with_scarcity_transfers},
-		pgas_claims::with_pgas_claims,
-		product_transactions::with_product_transactions,
-	};
+	use crate::{pgas_claims::with_pgas_claims, product_transactions::with_product_transactions};
 
 	let genesis = services.asset_hub_chain_genesis_hash().into();
 	let registry =
@@ -1575,6 +1572,19 @@ fn durable_registry(
 		signers.products,
 		services.extrinsics.clone(),
 	);
+	with_nft_transfers(registry, services, signers.items)
+}
+
+/// `registry` with NFT transfers on the Scarcity pallet, signed by `items`,
+/// when encrypted storage keeps the secrets of imported item keys.
+#[cfg(not(target_arch = "wasm32"))]
+fn with_nft_transfers(
+	registry: crate::durable::DurableRegistry,
+	services: &RuntimeServices,
+	items: Arc<dyn crate::nft::ItemSigner>,
+) -> crate::durable::DurableRegistry {
+	use crate::nft::{ImportedSecretStore, ScarcityTransfersDeps, with_scarcity_transfers};
+
 	let Some(encrypted) = services.encrypted_storage() else {
 		tracing::warn!("no encrypted storage set, NFT transfers are off");
 		return registry;
@@ -1583,8 +1593,8 @@ fn durable_registry(
 	let deps = ScarcityTransfersDeps {
 		storage: chain.clone(),
 		heads: chain,
-		genesis,
-		signer: signers.items,
+		genesis: services.asset_hub_chain_genesis_hash().into(),
+		signer: items,
 		imported: ImportedSecretStore::new(encrypted),
 		extrinsics: services.extrinsics.clone(),
 		budget: scarcity_move_budget(services),

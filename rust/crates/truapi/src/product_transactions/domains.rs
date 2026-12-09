@@ -12,7 +12,6 @@ use crate::{
 };
 
 /// The chains a product registers transactions on: Asset Hub and People.
-#[derive(Clone, Debug)]
 pub struct ProductDomains {
 	/// Asset Hub's genesis hash.
 	pub asset_hub: H256,

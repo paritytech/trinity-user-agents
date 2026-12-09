@@ -262,8 +262,8 @@ pub enum DurableTransactionStatus {
 		/// Number of the block.
 		block_number: u64,
 	},
-	/// Terminal. Took effect at a finalized block, which the host names when
-	/// it saw it.
+	/// Terminal. Took effect at a finalized block. The host names the block
+	/// only if it saw it.
 	Finalized {
 		/// Hash of the block.
 		block_hash: Option<[u8; 32]>,

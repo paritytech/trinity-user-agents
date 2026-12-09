@@ -75,6 +75,14 @@ impl<'a> RawCall<'a> {
 		Self { call_data }
 	}
 
+	/// The pallet and call index, once the bytes decode as exactly one call
+	/// of `metadata`.
+	fn checked_indices(&self, metadata: &Metadata) -> Result<(u8, u8), ExtrinsicBuildError> {
+		decode_whole_call(metadata, self.call_data)?;
+		let (pallet_index, call_index, _) = self.split_indices()?;
+		Ok((pallet_index, call_index))
+	}
+
 	/// The pallet index, the call index and the encoded arguments.
 	fn split_indices(&self) -> Result<(u8, u8, &'a [u8]), CallDecodeError> {
 		match self.call_data {
@@ -89,8 +97,7 @@ impl AnyCall for RawCall<'_> {
 		&self,
 		metadata: &'m Metadata,
 	) -> Result<ExtrinsicCallInfo<'m, u32>, ExtrinsicBuildError> {
-		decode_whole_call(metadata, self.call_data)?;
-		let (pallet_index, call_index, _) = self.split_indices()?;
+		let (pallet_index, call_index) = self.checked_indices(metadata)?;
 		metadata
 			.extrinsic_call_info_by_index(pallet_index, call_index)
 			.map_err(|error| ExtrinsicBuildError::Metadata(error.to_string()))

@@ -25,14 +25,6 @@ fn a_group_without_transactions_is_not_found() {
 	assert_eq!(durable_group(vec![]), Err(HostDurableGroupError::GroupNotFound));
 }
 
-/// A product signed its transaction once, so it reads one attempt.
-#[test]
-fn a_presigned_transaction_reports_one_attempt() {
-	let state = product_state(keyed(DurableTxStatus::Pending, 0, None));
-
-	assert_eq!(state.attempts, 1);
-}
-
 /// A call reports the attempts the host built, and its latest hash.
 #[test]
 fn a_call_reports_the_attempts_its_policy_built() {

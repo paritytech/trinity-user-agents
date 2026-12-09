@@ -13,7 +13,7 @@ use crate::runtime::{
 impl<H: AccountHolder> ProductRuntimeHost<H> {
 	/// Checks that the caller may use the call's origin, has the product
 	/// domain check the call, asks the user to confirm it and registers it.
-	pub async fn hand_over_call(
+	pub async fn confirm_and_register_call(
 		&self,
 		cx: &CallContext,
 		request: latest::HostCreateAndSubmitTransactionRequest,
@@ -36,7 +36,7 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 	}
 
 	/// Registers a transaction the caller signed, once a user is signed in.
-	pub async fn submit_signed(
+	pub async fn register_signed_transaction(
 		&self,
 		request: latest::HostSubmitTransactionRequest,
 	) -> Result<(), CallError<latest::HostSubmitTransactionError>> {
@@ -45,7 +45,7 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 			return Err(CallError::Domain(latest::HostSubmitTransactionError::PermissionDenied));
 		}
 		let product = &self.connection.product.product_id;
-		transactions.submit(product, request).await.map_err(CallError::Domain)
+		transactions.register_signed(product, request).await.map_err(CallError::Domain)
 	}
 
 	/// One of the caller's groups.

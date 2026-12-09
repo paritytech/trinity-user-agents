@@ -14,12 +14,15 @@ mod policy;
 mod refusal;
 mod signer;
 #[cfg(test)]
-mod testing;
+pub(crate) mod testing;
 
 use std::sync::Arc;
 
 use futures::stream::{BoxStream, StreamExt};
-use subxt::{tx::Signer, utils::H256};
+use subxt::{
+	tx::Signer,
+	utils::{AccountId32, H256},
+};
 use truapi::latest::{
 	DurableGroup, DurableTransactionName, HostCreateAndSubmitTransactionError,
 	HostCreateAndSubmitTransactionRequest, HostDurableGroupError, HostDurableListError,
@@ -29,14 +32,12 @@ use truapi::latest::{
 
 pub use domains::{ProductDomains, with_product_transactions};
 pub use signer::ProductSigner;
-#[cfg(test)]
-pub use testing::offline_asset_hub;
 
 use self::{
 	group::durable_group,
 	limits::{check_name, check_retry_rules},
 	params::ProductCallParams,
-	refusal::{RegistrationRefusal, check_registrable},
+	refusal::RegistrationRefusal,
 };
 use crate::{
 	ProductId,
@@ -92,7 +93,7 @@ impl PreparedCall {
 }
 
 impl ProductTransactions {
-	/// Registers and reads through `deps`.
+	/// The service over `deps`.
 	pub fn new(deps: ProductTransactionsDeps) -> Self {
 		Self { deps }
 	}
@@ -135,7 +136,7 @@ impl ProductTransactions {
 	/// Registers a transaction `product` signed, after checking, in order:
 	/// the chain, the name is unused, the live limit, the bytes decode, the
 	/// era is mortal, then the name fits.
-	pub async fn submit(
+	pub async fn register_signed(
 		&self,
 		product: &ProductId,
 		request: HostSubmitTransactionRequest,
@@ -207,7 +208,7 @@ impl ProductTransactions {
 	) -> Result<(), RegistrationRefusal> {
 		let (product, name) = (product.clone(), name.clone());
 		let checked =
-			self.deps.db.read(move |conn| Ok(check_registrable(conn, &product, &name))).await;
+			self.deps.db.read(move |conn| Ok(refusal::check_registrable(conn, &product, &name))).await;
 		checked?
 	}
 
@@ -220,7 +221,7 @@ impl ProductTransactions {
 		name: DurableTransactionName,
 	) -> Result<(), RegistrationError<RegistrationRefusal>> {
 		let register_name = move |tx: &rusqlite::Transaction<'_>, ids: &[_]| {
-			check_registrable(tx, &product, &name)?;
+			refusal::check_registrable(tx, &product, &name)?;
 			let [id] = ids else { unreachable!("one transaction registers one row, got {ids:?}") };
 			Ok(dao::insert(tx, &product, &name, *id)?)
 		};
@@ -249,7 +250,7 @@ impl ProductTransactions {
 	fn origin_account(
 		&self,
 		origin: &ProductAccountId,
-	) -> Result<subxt::utils::AccountId32, HostCreateAndSubmitTransactionError> {
+	) -> Result<AccountId32, HostCreateAndSubmitTransactionError> {
 		let signer = self.deps.signer.product_signer(origin).map_err(|error| {
 			tracing::debug!(%error, "a product call's origin has no signer");
 			HostCreateAndSubmitTransactionError::PermissionDenied
