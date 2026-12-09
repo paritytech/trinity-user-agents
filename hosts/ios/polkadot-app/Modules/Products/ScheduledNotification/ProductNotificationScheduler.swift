@@ -54,8 +54,7 @@ actor ProductNotificationScheduler: ProductNotificationScheduling {
         storageFacade: StorageFacadeProtocol = UserDataStorageFacade.shared,
         notificationCenter: any ScheduledNotificationCentering = UNUserNotificationCenter.current(),
         diagnostics: ProductNotificationDiagnostics = ProductNotificationDiagnostics(
-            recorder: IssueMonitoringFactory.createHostEventRecorder(),
-            issues: IssueReportingFacade.shared
+            recorder: IssueMonitoringFactory.createHostEventRecorder()
         ),
         applicationStateStreams: ApplicationStateStreamFactory = ApplicationStateStreamFactory(),
         logger: LoggerProtocol = Logger.shared
@@ -153,7 +152,7 @@ private extension ProductNotificationScheduler {
         }
 
         guard currentCount < Self.globalSlotLimit else {
-            diagnostics.notScheduled(productId: productId, notificationId: nil, reason: .limitReached)
+            diagnostics.refused(productId: productId, booked: UInt64(currentCount))
             throw ProductNativeApiError.scheduleLimitReached
         }
 
@@ -176,7 +175,7 @@ private extension ProductNotificationScheduler {
     }
 
     func reporting<T>(
-        _ reason: ProductNotificationEvent.Reason,
+        _ reason: ProductNotificationDiagnostics.Reason,
         productId: ProductId,
         notificationId: UInt32? = nil,
         _ step: () async throws -> T
