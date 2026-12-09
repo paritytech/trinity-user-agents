@@ -29,8 +29,8 @@ public struct WidgetImageResolver: Sendable {
 
 /// Draws a Materials node in place of its children. It is handed the node's index in the face, its children laid
 /// out as they draw on their own, which is also how the node draws without a drawer, and a `WidgetMaterialsChildren`
-/// that changes whenever their pictures change. The children draw each image from the pictures their live copy holds,
-/// so a snapshot of them shows every image as the card does.
+/// that changes whenever their pictures change. Each image among the children reports its picture to the node's
+/// board, so a snapshot of them shows every image as the card does.
 public struct WidgetMaterialsDrawer: Sendable {
     public typealias Draw = @MainActor @Sendable (
         _ index: Int,
@@ -51,9 +51,9 @@ public struct WidgetMaterialsDrawer: Sendable {
 }
 
 /// What a Materials node's children look like now. `revision` changes whenever their pictures change or a child asks
-/// for a new Base, which takes a new snapshot of them. `isSettled` is true once no image among them is loading.
-/// `isLoading` is true while an image among the live children is loading, including one that comes back with a source
-/// it already showed; the Base waits for it.
+/// for a new Base, which takes a new snapshot of them. `isSettled` is true once every image among them has a picture,
+/// including one held from its last load while it loads again. `isLoading` is true while an image among the live
+/// children is loading; the Base waits for it.
 public struct WidgetMaterialsChildren: Equatable, Sendable {
     public let revision: Int
     public let isSettled: Bool
@@ -68,18 +68,6 @@ private enum Picture: Equatable {
 }
 
 private typealias WidgetPictures = [CustomMessageWidgetNode.ImageSource: Picture]
-
-/// The pictures the live image nodes among a Materials node's children publish, keyed by source.
-/// Image nodes that share a source merge to loading while any of them is loading.
-private struct WidgetPicturesKey: PreferenceKey {
-    static let defaultValue: WidgetPictures = [:]
-
-    static func reduce(value: inout WidgetPictures, nextValue: () -> WidgetPictures) {
-        value.merge(nextValue()) { earlier, later in
-            earlier == .loading ? earlier : later
-        }
-    }
-}
 
 extension EnvironmentValues {
     @Entry var widgetActionHandler: WidgetActionHandler? = nil
@@ -150,37 +138,112 @@ private struct WidgetNodeContent: View {
 
 // MARK: - Materials
 
+/// Collects the pictures the live image nodes among a Materials node's children report, keyed by source. Image nodes
+/// that share a source merge to loading while any of them is loading. A source that loads again, or whose view goes
+/// before its replacement comes, shows its last settled picture, so the layers keep their Base meanwhile.
+@MainActor
+@Observable
+private final class WidgetPictureBoard {
+    private(set) var pictures: WidgetPictures = [:]
+    private(set) var revision = 0
+    private(set) var isLoading = false
+    @ObservationIgnored private var reports: [UUID: WidgetPictures] = [:]
+    @ObservationIgnored private var settled: WidgetPictures = [:]
+
+    func report(_ pictures: WidgetPictures, from reporter: UUID) {
+        reports[reporter] = pictures
+        recompute()
+    }
+
+    func withdraw(_ reporter: UUID) {
+        guard reports.removeValue(forKey: reporter) != nil else { return }
+        recompute()
+    }
+
+    func keepSettled(only sources: Set<CustomMessageWidgetNode.ImageSource>) {
+        settled = settled.filter { sources.contains($0.key) }
+        recompute()
+    }
+
+    func requestNewBase() {
+        revision += 1
+    }
+
+    func isSettled(for sources: [CustomMessageWidgetNode.ImageSource]) -> Bool {
+        sources.allSatisfy { source in
+            guard let picture = pictures[source] else { return false }
+            return picture != .loading
+        }
+    }
+}
+
+private extension WidgetPictureBoard {
+    func recompute() {
+        let live = reports.values.reduce(into: WidgetPictures()) { merged, report in
+            merged.merge(report) { earlier, later in earlier == .loading ? earlier : later }
+        }
+        let nowLoading = live.values.contains(.loading)
+        if nowLoading != isLoading { isLoading = nowLoading }
+        for (source, picture) in live where picture != .loading {
+            settled[source] = picture
+        }
+        var shown = live
+        for (source, held) in settled where (shown[source] ?? .loading) == .loading {
+            shown[source] = held
+        }
+        if shown != pictures {
+            pictures = shown
+            revision += 1
+        }
+    }
+}
+
+private extension EnvironmentValues {
+    @Entry var widgetPictureBoard: WidgetPictureBoard? = nil
+}
+
 private struct NodeMaterialsView: View {
     let index: Int
     let children: [CustomMessageWidgetNode]
     @Environment(\.widgetMaterialsDrawer) private var drawer
     @Environment(\.widgetImageResolver) private var resolveImage
-    @State private var pictures: WidgetPictures = [:]
-    @State private var isLoading = false
-    @State private var revision = 0
+    @Environment(\.widgetPictureBoard) private var enclosingBoard
+    @State private var board = WidgetPictureBoard()
+    @State private var reporter = UUID()
 
     var body: some View {
         if let drawer {
             // Carried on the children themselves, so a drawer that renders them away from this
             // hierarchy still draws their images.
-            // Its children draw in a hosting view that preferences do not leave, so an enclosing Materials node
-            // learns their pictures from here.
+            // Children report pictures to this node's board, passed through the environment so it reaches
+            // them inside the hosting view. This node passes them on to an enclosing Materials node's board.
             drawer(
                 index,
                 AnyView(
                     childrenBox
                         .environment(\.widgetImageResolver, resolveImage)
-                        .environment(\.widgetMaterialsBaseNeedsUpdate) { revision += 1 }
-                        .onPreferenceChange(WidgetPicturesKey.self) { livePictures in
-                            isLoading = livePictures.values.contains(.loading)
-                            let updated = keepingSettledPictures(livePictures)
-                            if updated != pictures { revision += 1 }
-                            pictures = updated
-                        }
+                        .environment(\.widgetMaterialsBaseNeedsUpdate) { board.requestNewBase() }
+                        .environment(\.widgetPictureBoard, board)
                 ),
-                state: WidgetMaterialsChildren(revision: revision, isSettled: isSettled, isLoading: isLoading)
+                state: WidgetMaterialsChildren(
+                    revision: board.revision,
+                    isSettled: board.isSettled(for: imageSources),
+                    isLoading: board.isLoading
+                )
             )
-            .preference(key: WidgetPicturesKey.self, value: pictures)
+            .onAppear {
+                board.keepSettled(only: Set(imageSources))
+                enclosingBoard?.report(board.pictures, from: reporter)
+            }
+            .onChange(of: imageSources) { _, sources in
+                board.keepSettled(only: Set(sources))
+            }
+            .onChange(of: board.pictures) { _, pictures in
+                enclosingBoard?.report(pictures, from: reporter)
+            }
+            .onDisappear {
+                enclosingBoard?.withdraw(reporter)
+            }
         } else {
             childrenBox
         }
@@ -192,25 +255,8 @@ private struct NodeMaterialsView: View {
 }
 
 private extension NodeMaterialsView {
-    /// True once every image among the children has published a picture and none is loading.
-    var isSettled: Bool {
-        children.flatMap(\.imageSources).allSatisfy { source in
-            guard let picture = pictures[source] else { return false }
-            return picture != .loading
-        }
-    }
-
-    /// A view that comes back with a source it already showed publishes loading again; keeping the settled picture
-    /// stops its layers and its siblings dropping back to a spinner for that frame.
-    func keepingSettledPictures(_ livePictures: WidgetPictures) -> WidgetPictures {
-        livePictures.reduce(into: [:]) { result, entry in
-            let (source, live) = entry
-            if live == .loading, let held = pictures[source], held != .loading {
-                result[source] = held
-            } else {
-                result[source] = live
-            }
-        }
+    var imageSources: [CustomMessageWidgetNode.ImageSource] {
+        children.flatMap(\.imageSources)
     }
 }
 
@@ -240,6 +286,8 @@ private struct NodeImageView: View {
     let modifiers: CustomMessageWidgetNode.Modifiers
 
     @Environment(\.widgetImageResolver) private var resolveImage
+    @Environment(\.widgetPictureBoard) private var board
+    @State private var reporter = UUID()
     @State private var picture: Picture = .loading
     /// The source `picture` was resolved for. Appearing again with it keeps the picture while it resolves again, so
     /// the card does not flash a spinner.
@@ -250,10 +298,14 @@ private struct NodeImageView: View {
             .applyWidgetNodeModifiers(modifiers)
             .task(id: props.source) {
                 if resolvedSource != props.source { picture = .loading }
-                picture = await resolveImage?(props.source).map(Picture.loaded) ?? .unavailable
+                let image = await resolveImage?(props.source)
+                guard !Task.isCancelled else { return }
+                picture = image.map(Picture.loaded) ?? .unavailable
                 resolvedSource = props.source
             }
-            .preference(key: WidgetPicturesKey.self, value: [props.source: picture])
+            .onAppear { board?.report(report, from: reporter) }
+            .onChange(of: report) { _, report in board?.report(report, from: reporter) }
+            .onDisappear { board?.withdraw(reporter) }
     }
 
     /// Loading and failure both fill the space the node reserves, so a missing
@@ -298,6 +350,14 @@ private struct NodeImageView: View {
             maxWidth: modifiers.hasOwnWidth ? .infinity : nil,
             maxHeight: modifiers.hasOwnHeight ? .infinity : nil
         )
+    }
+}
+
+private extension NodeImageView {
+    /// The picture for the current source only. A source that has not resolved yet reports loading, so the board
+    /// never holds the previous source's picture for it.
+    var report: WidgetPictures {
+        [props.source: resolvedSource == props.source ? picture : .loading]
     }
 }
 

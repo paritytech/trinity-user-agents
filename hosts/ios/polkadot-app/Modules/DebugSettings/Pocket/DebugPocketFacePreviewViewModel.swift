@@ -88,12 +88,12 @@ final class DebugPocketFacePreviewViewModel {
                 throw DebugPocketFacePreviewError.notUtf8
             }
             let tree = try parseRendererNodeJson(json: json)
-            face = tree.toWidgetNode()
-            drawnURL = address
-            draws += 1
             refusal = nil
             await keepMaterials(of: tree, faceURL: address)
             drawMaterials(of: tree, faceURL: address)
+            face = tree.toWidgetNode()
+            drawnURL = address
+            draws += 1
         } catch {
             show(refusal: "\(error)")
         }
