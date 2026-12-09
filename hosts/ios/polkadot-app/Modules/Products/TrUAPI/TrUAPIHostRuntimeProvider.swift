@@ -201,8 +201,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         ))
         runtime.setStack(AppStackHostBridge(
             logger: logger,
-            notices: stackNotices,
-            audience: .ofThisBuild
+            notices: stackNotices
         ))
         paymentsBridge?.install(on: runtime)
         // Also before any execution opens, so a product's Funding request

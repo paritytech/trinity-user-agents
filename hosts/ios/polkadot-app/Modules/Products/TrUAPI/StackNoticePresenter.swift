@@ -2,10 +2,10 @@ import FoundationExt
 import TrUAPIHost
 import UIKit
 
-/// Takes the notice the core picks from each status of the stack it runs.
+/// Takes each status of the stack the core runs.
 @MainActor
 protocol StackNoticePresenting: AnyObject, Sendable {
-    func update(to notice: StackNotice?)
+    func update(to status: StackStatus)
 }
 
 /// Where a stack notice appears.
@@ -16,40 +16,54 @@ protocol StackNoticeDisplaying: AnyObject {
     func hide()
 }
 
-/// Shows the state of the stack the core runs that the user needs to know, as the core picks it from each
-/// status. One presenter serves the whole process, so a runtime built again does not show a second banner or
-/// bring back one the user closed. A notice the user closed stays closed until the app is launched again.
+/// Shows the state of the stack the core runs, as the core's tracker decides from each status. One presenter
+/// serves the whole process, so a runtime built again does not show a second banner or bring back one the user
+/// closed.
 @MainActor
 final class StackNoticePresenter: StackNoticePresenting {
-    static let shared = StackNoticePresenter(display: StackNoticeBanner(application: .shared))
+    static let shared = StackNoticePresenter(
+        display: StackNoticeBanner(application: .shared),
+        tracker: StackNoticeTracker(audience: .ofThisBuild)
+    )
 
     private let display: StackNoticeDisplaying
-    private var current: StackNotice?
-    private var closed: Set<StackNotice> = []
+    private let tracker: StackNoticeTracker
 
-    init(display: StackNoticeDisplaying) {
+    init(display: StackNoticeDisplaying, tracker: StackNoticeTracker) {
         self.display = display
+        self.tracker = tracker
     }
 
-    func update(to notice: StackNotice?) {
-        guard notice != current else { return }
-        current = notice
-
-        guard let notice, !closed.contains(notice) else {
-            display.hide()
-            return
-        }
-
-        display.show(notice) { [weak self] in
-            self?.close(notice)
-        }
+    func update(to status: StackStatus) {
+        apply(tracker.update(status: status))
     }
 }
 
 private extension StackNoticePresenter {
-    func close(_ notice: StackNotice) {
-        closed.insert(notice)
-        display.hide()
+    func apply(_ change: StackNoticeChange) {
+        switch change {
+        case let .show(notice):
+            display.show(notice) { [weak self] in
+                guard let self else { return }
+
+                apply(tracker.close(notice: notice))
+            }
+        case .hide:
+            display.hide()
+        case .keep:
+            break
+        }
+    }
+}
+
+extension StackNoticeAudience {
+    /// Testnet builds are run by testers, release builds by users.
+    static var ofThisBuild: StackNoticeAudience {
+        #if TESTNET_FEATURE
+            .testers
+        #else
+            .users
+        #endif
     }
 }
 

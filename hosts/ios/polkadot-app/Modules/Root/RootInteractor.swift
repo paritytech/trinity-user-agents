@@ -52,6 +52,7 @@ final class RootInteractor {
     let resolver: any DecisionResolver<RootDestination>
     let tokenManager: JWTTokenManaging
     let tldProvider: DotNsTldProviding
+    let savedTldCleanup: SavedDotNsTldCleanup
     let stackServices: StackServicesProviding
 
     let remoteConfigManager: RemoteConfigManaging
@@ -82,6 +83,7 @@ final class RootInteractor {
         productPrewarmer: ProductContentPrewarming,
         observer: RootSetupObserver,
         tldProvider: DotNsTldProviding = DotNsTldProviderFacade.shared,
+        savedTldCleanup: SavedDotNsTldCleanup = SavedDotNsTldCleanup(),
         stackServices: StackServicesProviding = StackServicesStore.shared,
         appliedConfigReader: @escaping () -> RemoteAppConfig? = { AppConfigProvider.shared.getRemoteConfig() },
         paymentAssetBranding: PaymentAssetBranding = .shared,
@@ -98,6 +100,7 @@ final class RootInteractor {
         self.productPrewarmer = productPrewarmer
         self.observer = observer
         self.tldProvider = tldProvider
+        self.savedTldCleanup = savedTldCleanup
         self.stackServices = stackServices
         self.appliedConfigReader = appliedConfigReader
         self.paymentAssetBranding = paymentAssetBranding
@@ -154,10 +157,12 @@ final class RootInteractor {
 
         setupJWTManager()
 
-        guard tldProvider.currentTld() != nil else {
+        guard let stackTld = tldProvider.currentTld() else {
             await reportFailure(fallback: .configuration(.tld))
             return
         }
+
+        savedTldCleanup.run(stackTld: stackTld)
 
         guard !Task.isCancelled, claimOutcome() else { return }
 

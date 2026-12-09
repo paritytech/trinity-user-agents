@@ -54,7 +54,7 @@ private extension RootViewModelFactory {
             makeIssue(
                 title: .rootInitFailureTldTitle,
                 subtitle: .rootInitFailureTldSubtitle,
-                actionTitle: .rootInitFailureAction
+                actionTitle: nil
             )
         }
     }

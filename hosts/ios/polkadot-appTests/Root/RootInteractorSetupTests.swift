@@ -3,6 +3,7 @@ import Testing
 import ChainRegistry
 import Products
 import Clocks
+import Keystore_iOS
 
 @testable import polkadot_app
 
@@ -44,9 +45,13 @@ struct RootInteractorSetupTests {
             makeChain(id: AppConfig.Chains.assethubChain)
         ]
 
+        let settings = InMemorySettingsManager()
+        settings.set(string: "dot", for: "dotNsTld")
+
         let interactor = makeInteractor(
             chainRegistry: chainRegistry,
-            tldProvider: StubDotNsTldProvider(tld: nil)
+            tldProvider: StubDotNsTldProvider(tld: nil),
+            settingsManager: settings
         )
         interactor.presenter = spy
 
@@ -57,6 +62,35 @@ struct RootInteractorSetupTests {
         #expect(kind == .configuration(.tld), "Expected the configuration failure at the tld stage")
         #expect(spy.didFailSetupCallCount == 1, "Expected one setup failure to be reported")
         #expect(spy.didDecideCallCount == 0, "Expected no destination decision (gate holds)")
+        #expect(
+            settings.string(for: "dotNsTld") == "dot",
+            "Expected the saved TLD kept while the stack's TLD is unknown"
+        )
+    }
+
+    /// The saved TLD is the only record of which TLD an older build derived accounts under,
+    /// so it is removed once setup knows the stack's TLD.
+    @Test("setup removes the TLD an older build saved")
+    @MainActor
+    func setupRemovesSavedTld() async throws {
+        let spy = RootSetupOutputSpy()
+        let chainRegistry = MockChainRegistry()
+        chainRegistry.chainsOnSubscribe = [
+            makeChain(id: AppConfig.Chains.peopleChain),
+            makeChain(id: AppConfig.Chains.bulletInChain),
+            makeChain(id: AppConfig.Chains.assethubChain)
+        ]
+        let settings = InMemorySettingsManager()
+        settings.set(string: "dot", for: "dotNsTld")
+
+        let interactor = makeInteractor(chainRegistry: chainRegistry, settingsManager: settings)
+        interactor.presenter = spy
+
+        interactor.setup()
+
+        await spy.nextDecision()
+
+        #expect(settings.string(for: "dotNsTld") == nil)
     }
 
     @Test("a hanging config does not fail at the setup deadline")
@@ -417,6 +451,7 @@ private extension RootInteractorSetupTests {
         pathMonitor: NetworkPathMonitoring = MockNetworkPathMonitor(),
         remoteConfigManager: MockRemoteConfigManager = MockRemoteConfigManager(),
         tldProvider: DotNsTldProviding = StubDotNsTldProvider(tld: "dot"),
+        settingsManager: SettingsManagerProtocol = InMemorySettingsManager(),
         stackServices: StackServicesProviding = StubStackServices(),
         appliedConfigReader: @escaping () -> RemoteAppConfig? = {
             RemoteAppConfig(
@@ -448,6 +483,7 @@ private extension RootInteractorSetupTests {
             productPrewarmer: MockProductContentPrewarmer(),
             observer: RootSetupObserver(pathMonitor: pathMonitor),
             tldProvider: tldProvider,
+            savedTldCleanup: SavedDotNsTldCleanup(settingsManager: settingsManager, logger: StubLogger()),
             stackServices: stackServices,
             appliedConfigReader: appliedConfigReader,
             clock: clock

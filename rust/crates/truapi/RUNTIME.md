@@ -355,8 +355,8 @@ to store it, at most 30 seconds after the fetch, and shows the copy from before
 the fetch until then. Its rustdoc covers the rest, including what a host keys
 the chain data it caches by.
 
-A native host shows the state of the stack that `StackStatus::notice` picks for
-its audience, users of a release build or testers.
+A native host passes each status to a `StackNoticeTracker`, which tells it what
+its stack banner shows users of a release build or testers.
 
 A native host's own features, such as sign-in through the DUB and dotNS
 resolution, take their services and contracts from
