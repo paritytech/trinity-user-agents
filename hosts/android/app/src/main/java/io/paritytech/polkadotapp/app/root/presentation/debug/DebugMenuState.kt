@@ -11,4 +11,7 @@ data class DebugMenuState(
     val showDevServerDialog: Boolean = false,
     val hasJWTToken: Boolean = false,
     val coinageDebugWidgetsEnabled: Boolean = true,
+    val lightClientEnabled: Boolean = false,
+    /** Non-null while the light client restart prompt is up; the value to restore if it is declined. */
+    val lightClientRestartRevertsTo: Boolean? = null,
 )

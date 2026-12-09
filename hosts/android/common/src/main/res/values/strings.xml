@@ -303,6 +303,10 @@
     <string name="debug_menu_clear_jwt_token">Clear JWT token (none)</string>
     <string name="debug_menu_clear_jwt_token_stored">Clear JWT token (stored)</string>
     <string name="debug_menu_coinage_debug_widgets">Coinage debug overlays</string>
+    <string name="debug_menu_runtime_restart_title">Restart required</string>
+    <string name="debug_menu_runtime_restart_confirm">Restart</string>
+    <string name="debug_menu_light_client">Light client for this build\'s network</string>
+    <string name="debug_menu_light_client_restart_message">The light client setting changed. Restart the app to apply it.</string>
     <string name="debug_spa_browser_title">Open SPA URL</string>
     <string name="debug_spa_browser_url_hint">Enter SPA URL</string>
     <string name="debug_spa_browser_open">Open</string>

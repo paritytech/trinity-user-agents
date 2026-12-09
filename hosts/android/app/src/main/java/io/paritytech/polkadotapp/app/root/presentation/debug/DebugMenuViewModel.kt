@@ -6,7 +6,9 @@ import io.paritytech.polkadotapp.app.root.domain.debug.CollectLogsUseCase
 import io.paritytech.polkadotapp.app.root.domain.debug.GetAddressUseCase
 import io.paritytech.polkadotapp.app.root.domain.debug.GetWalletMnemonicUseCase
 import io.paritytech.polkadotapp.app.root.domain.debug.RandomizeAccountUseCase
+import io.paritytech.polkadotapp.app.root.domain.debug.RestartAppUseCase
 import io.paritytech.polkadotapp.app.root.presentation.root.RootRouter
+import io.paritytech.polkadotapp.chains.multiNetwork.connection.provider.LightClientSettings
 import io.paritytech.polkadotapp.common.presentation.clipboard.ClipboardService
 import io.paritytech.polkadotapp.common.presentation.screens.BaseViewModel
 import io.paritytech.polkadotapp.common.utils.FeatureOption
@@ -35,6 +37,8 @@ class DebugMenuViewModel @Inject constructor(
     private val jwtTokenStore: JWTTokenStore,
     private val coinageDebugSettings: CoinageDebugSettings,
     private val devServerAddresses: DevServerAddresses,
+    private val lightClientSettings: LightClientSettings,
+    private val restartAppUseCase: RestartAppUseCase,
 ) : BaseViewModel(), DebugMenuContract {
     override val state = MutableStateFlow(
         DebugMenuState(
@@ -45,6 +49,7 @@ class DebugMenuViewModel @Inject constructor(
     init {
         refreshJWTTokenState()
         refreshCoinageDebugWidgetsState()
+        refreshLightClientState()
     }
 
     override fun onBackClick() {
@@ -131,6 +136,28 @@ class DebugMenuViewModel @Inject constructor(
     override fun onCoinageDebugWidgetsToggled(enabled: Boolean) = launchUnit {
         coinageDebugSettings.setWidgetsEnabled(enabled)
         state.update { it.copy(coinageDebugWidgetsEnabled = enabled) }
+    }
+
+    /** The light client is chosen once when the app starts, so a change only applies through a restart. */
+    override fun onLightClientToggled(enabled: Boolean) {
+        val previous = state.value.lightClientEnabled
+        lightClientSettings.setEnabled(enabled)
+        state.update { it.copy(lightClientRestartRevertsTo = previous) }
+        refreshLightClientState()
+    }
+
+    override fun onLightClientRestartConfirmed() {
+        restartAppUseCase()
+    }
+
+    override fun onLightClientRestartCancelled() {
+        state.value.lightClientRestartRevertsTo?.let(lightClientSettings::setEnabled)
+        state.update { it.copy(lightClientRestartRevertsTo = null) }
+        refreshLightClientState()
+    }
+
+    private fun refreshLightClientState() {
+        state.update { it.copy(lightClientEnabled = lightClientSettings.isEnabled()) }
     }
 
     private fun refreshJWTTokenState() {

@@ -62,6 +62,9 @@ fun DebugMenuScreen(contract: DebugMenuContract) {
         onClearDotNsCacheClick = contract::onClearDotNsCacheClick,
         onClearJWTTokenClick = contract::onClearJWTTokenClick,
         onCoinageDebugWidgetsToggled = contract::onCoinageDebugWidgetsToggled,
+        onLightClientToggled = contract::onLightClientToggled,
+        onLightClientRestartConfirmed = contract::onLightClientRestartConfirmed,
+        onLightClientRestartCancelled = contract::onLightClientRestartCancelled,
     )
 }
 
@@ -86,6 +89,9 @@ private fun DebugMenuScreenInternal(
     onClearDotNsCacheClick: () -> Unit,
     onClearJWTTokenClick: () -> Unit,
     onCoinageDebugWidgetsToggled: (Boolean) -> Unit,
+    onLightClientToggled: (Boolean) -> Unit,
+    onLightClientRestartConfirmed: () -> Unit,
+    onLightClientRestartCancelled: () -> Unit,
 ) {
     PolkadotSurface {
         Column(
@@ -109,6 +115,14 @@ private fun DebugMenuScreenInternal(
                 title = stringResource(RCommon.string.debug_menu_coinage_debug_widgets),
                 checked = state.coinageDebugWidgetsEnabled,
                 onCheckedChange = onCoinageDebugWidgetsToggled
+            )
+
+            VerticalSpacer { large }
+
+            DebugMenuToggleItem(
+                title = stringResource(RCommon.string.debug_menu_light_client),
+                checked = state.lightClientEnabled,
+                onCheckedChange = onLightClientToggled
             )
 
             VerticalSpacer { extraLargeIncreased }
@@ -226,6 +240,62 @@ private fun DebugMenuScreenInternal(
             onDismiss = onDevServerDialogDismissed,
             onConfirm = onDevServerAddressEntered,
         )
+    }
+
+    if (state.lightClientRestartRevertsTo != null) {
+        RestartDialog(
+            message = stringResource(RCommon.string.debug_menu_light_client_restart_message),
+            onDismiss = onLightClientRestartCancelled,
+            onConfirm = onLightClientRestartConfirmed,
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun RestartDialog(
+    message: String,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    BasicAlertDialog(onDismissRequest = onDismiss) {
+        PolkadotSurface(
+            color = PolkadotTheme.colors.bg.surface.container,
+            shape = RoundedCornerShape(28.dp),
+            shadowElevation = 5.dp
+        ) {
+            Column(
+                modifier = Modifier.padding(PolkadotTheme.spacings.large),
+            ) {
+                NovaText(
+                    text = stringResource(RCommon.string.debug_menu_runtime_restart_title),
+                    style = PolkadotTheme.typography.headline.small,
+                    color = PolkadotTheme.colors.fg.primary
+                )
+
+                VerticalSpacer { mediumIncreased }
+
+                NovaText(
+                    text = message,
+                    style = PolkadotTheme.typography.body.large,
+                    color = PolkadotTheme.colors.fg.secondary
+                )
+
+                VerticalSpacer { large }
+
+                Row(modifier = Modifier.align(Alignment.End)) {
+                    PolkadotTextButton(
+                        text = stringResource(RCommon.string.common_cancel),
+                        onClick = onDismiss,
+                    )
+
+                    PolkadotTextButton(
+                        text = stringResource(RCommon.string.debug_menu_runtime_restart_confirm),
+                        onClick = onConfirm,
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -348,6 +418,9 @@ private fun DebugMenuScreenPreview() {
             onClearDotNsCacheClick = {},
             onClearJWTTokenClick = {},
             onCoinageDebugWidgetsToggled = {},
+            onLightClientToggled = {},
+            onLightClientRestartConfirmed = {},
+            onLightClientRestartCancelled = {},
         )
     }
 }
