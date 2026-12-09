@@ -40,6 +40,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
 
         LegacyGameAlarmCleanup.run()
         LegacyOnrampStateCleanup.run()
+        SavedDotNsTldCleanup.run()
 
         PushKitService.shared.register(for: [.voIP])
         application.registerForRemoteNotifications()
