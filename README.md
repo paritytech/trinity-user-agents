@@ -237,7 +237,7 @@ native-only adapter types are limited to lifecycle and callback behavior.
 The core requests product worker transitions through `requestWorkerTransition`
 (`request_worker_transition` in Rust). `Start` requires the worker to run;
 `Stop` permits it to stop when no references remain.
-A native wallet that runs its own SSO transport opens one SSO service per peer with `openSsoService` and passes it each incoming message; `prepareDisconnectRequest` builds a wallet-initiated disconnect. The core binds each service to the wallet activation that authenticated the peer. The [iOS SDK guide](ios/truapi-host/README.md#sso-session-handling) gives the call sequence.
+A native wallet that runs its own SSO transport opens one SSO service per peer with `openSsoService` and passes it each incoming message; `prepareDisconnectRequest` builds a wallet-initiated disconnect. The core binds each service to the wallet activation that authenticated the peer. The [iOS SDK guide](ios/truapi-host/README.md#sso-session-handling) and the [Android SDK guide](android/truapi-host/README.md#sso-session-handling) give the call sequence.
 See the core's [inter-host SSO design](rust/crates/truapi/RUNTIME.md#inter-host-sso)
 for typed handlers, canonical resource types, and consent bound to the signing session.
 
@@ -613,6 +613,20 @@ so `make dev` leaves the board empty with no error.
 
 ## How it works
 
+A product calls `@parity/truapi`, which encodes each call as a SCALE frame and sends it to the Rust core. In a browser, `@parity/truapi-host` runs the core as WASM in a Worker and passes it the frames over a `MessagePort`. The iOS and Android apps open a localhost WebSocket bridge in the core for the product's WebView to connect to, and implement the core's platform callbacks through UniFFI. The `truapi-host` CLI links the core and takes frames over a WebSocket. Each host supplies the core's chain connections: dotli and the CLI through `truapi-provider`, the phone apps through their own WebSocket clients.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/truapi-architecture-dark.svg">
+  <img alt="A product calls @parity/truapi, which sends frames to the truapi core: over a MessagePort to @parity/truapi-host in the browser, over a localhost WebSocket from a WebView in the iOS and Android apps, and over a WebSocket to the truapi-host CLI. The core takes its chain configuration from a Trinity stack descriptor and runs ring-VRF operations through truapi-verifiable. dotli and the CLI reach chains through truapi-provider, and the iOS and Android apps use their own WebSocket clients. truapi-codegen generates the TypeScript client." src="docs/assets/truapi-architecture-light.svg">
+</picture>
+
+Inside the core, `ProductRuntime` hands each frame to the dispatcher, which routes it to a typed handler in `ProductRuntimeHost`. The handlers call the host roles, NFT purses and `ChainRuntime`. The red boxes are the platform callbacks a host implements: UI prompts, storage, the `ChainProvider` JSON-RPC connection, host services, `OptionalPlatform` and payments.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/truapi-core-dark.svg">
+  <img alt="Product frames reach ProductRuntime through the WASM or localhost WebSocket bridge, or directly from the CLI's frame server. The dispatcher routes each call to ProductRuntimeHost, which hands it to host roles, NFT purses or ChainRuntime. Red boxes are the platform callbacks the host implements: UI prompts, storage, the ChainProvider JSON-RPC connection, host services, OptionalPlatform and payments." src="docs/assets/truapi-core-light.svg">
+</picture>
+
 1. The protocol is defined as Rust traits in [`rust/crates/truapi/`](rust/crates/truapi/), with each trait tagged `#[wire_trait(id = N)]` and each method tagged `#[wire(id = N)]` for a stable byte-level `(trait, method)` dispatch table. Every method's doc comment must carry a ` ```ts ` example, which codegen extracts into the playground's EXAMPLE tab; the build fails if any method is missing one.
 2. `truapi-codegen` reads rustdoc JSON for that crate and generates the TypeScript client under git-ignored paths in `js/packages/truapi/`. The client keeps historical payload codecs only for wire versions its methods send or receive. Host callbacks use the latest protocol payloads.
 3. Higher-level SDKs wrap the typed client; the transport encodes SCALE frames and ships them over WebSocket, `MessagePort`, or `postMessage` in iframe mode to the host.
@@ -955,6 +969,23 @@ Installing it needs the device's UDID in the ad-hoc provisioning profile, which
 is Apple bookkeeping rather than CI. The workflows that register a device and
 regenerate the profile are held until the cutover, tracked on #764; the device
 preview itself is tracked on #681.
+
+### Trying the app on Xcode 27
+
+The app builds with Xcode 26.4.1. Building with Xcode 27 turns on support for
+screens the UI is not ready for yet, so one runner carries Xcode 27 under its
+own `parity-macos-xcode27` label and nothing runs there unless asked.
+
+Label a pull request `ci:ios-xcode27` to run the app's tests and the
+TrUAPIHost package check with Xcode 27, and to attach a signed device build
+made with it. The device build installs like the one above, onto a registered
+phone, and its comment says it was built with Xcode 27. It has the same
+bundle id as the other device build, so installing either replaces the one
+already on the phone, and nothing in the app says which Xcode built it. The
+warnings the build
+produces are attached to the run rather than checked against the baseline,
+which is Xcode 26's. With one runner, each push cancels the pull request's
+previous run.
 
 ### An Android build that installs on a phone
 
