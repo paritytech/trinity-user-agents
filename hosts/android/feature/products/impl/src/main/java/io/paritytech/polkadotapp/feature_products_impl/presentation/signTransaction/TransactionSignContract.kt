@@ -1,6 +1,8 @@
 package io.paritytech.polkadotapp.feature_products_impl.presentation.signTransaction
 
 import io.paritytech.polkadotapp.common.presentation.loading.LoadingState
+import io.paritytech.polkadotapp.feature_account_api.domain.derivation.asDisplayString
+import io.paritytech.polkadotapp.feature_products_impl.model.signing.SigningAccount
 import kotlinx.coroutines.flow.StateFlow
 import uniffi.truapi.ProductId
 
@@ -17,7 +19,7 @@ interface TransactionSignContract {
 }
 
 sealed interface SigningContent {
-    class Transaction(val callName: String, val detailsJson: String) : SigningContent
+    data class Transaction(val callName: String, val detailsJson: String) : SigningContent
     class RawMessage(val hexData: String) : SigningContent
     class VrfTranscript(val transcriptLabel: String, val itemsText: String) : SigningContent
 }
@@ -29,9 +31,19 @@ sealed interface SigningAccountUi {
 
 data class TransactionSignUiState(
     val requesterName: String,
-    val requesterIconUrl: String,
+    /** What the requester's icon loads from: a URL, or an `ImageReference` the Bulletin fetcher loads. */
+    val requesterIcon: Any?,
     val content: SigningContent,
     val signingAccount: SigningAccountUi,
     val signing: Boolean = false,
     val showingDetails: Boolean = false,
 )
+
+fun SigningAccount.toUi(): SigningAccountUi = when (this) {
+    is SigningAccount.Product -> SigningAccountUi.Product(
+        productId = accountId.productId,
+        derivationIndex = accountId.index.asDisplayString(),
+    )
+
+    SigningAccount.IdentityAccount -> SigningAccountUi.IdentityAccount
+}

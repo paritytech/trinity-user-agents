@@ -68,6 +68,7 @@ class TrUAPIConfirmationContextHolder @Inject constructor() {
 class TrUAPIConfirmationLauncher @Inject constructor(
     private val holder: TrUAPIConfirmationContextHolder,
     private val signingContextHolder: SigningContextHolder,
+    private val contentHolder: ContentConfirmationContextHolder,
     private val productsRouter: ProductsRouter,
     private val productIconUrlLookup: ProductIconUrlLookup,
 ) {
@@ -79,6 +80,7 @@ class TrUAPIConfirmationLauncher @Inject constructor(
     suspend fun awaitDecision(confirmation: TrUAPIConfirmation): Boolean = oneAtATime.withLock {
         when (confirmation) {
             is TrUAPIConfirmation.Signing -> awaitSigningDecision(confirmation)
+            is TrUAPIConfirmation.Content -> awaitContentDecision(confirmation)
             is TrUAPIConfirmation.Prompt -> awaitPromptDecision(confirmation)
         }
     }
@@ -97,6 +99,16 @@ class TrUAPIConfirmationLauncher @Inject constructor(
             productsRouter.openSignTransaction() && context.await()
         } finally {
             context.onAbandoned()
+        }
+    }
+
+    private suspend fun awaitContentDecision(confirmation: TrUAPIConfirmation.Content): Boolean {
+        val context = ContentConfirmationContext(confirmation)
+        contentHolder.set(context)
+        return try {
+            productsRouter.openContentConfirmation() && context.await()
+        } finally {
+            context.reject()
         }
     }
 

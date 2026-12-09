@@ -22,16 +22,18 @@ import uniffi.truapi.ProductId
 class TrUAPIConfirmationLauncherTest {
     private val signingContexts = SigningContextHolder()
     private val prompts = TrUAPIConfirmationContextHolder()
+    private val contents = ContentConfirmationContextHolder()
     private val router: ProductsRouter = mockk(relaxUnitFun = true) {
         coEvery { openSignTransaction() } returns true
         coEvery { openTrUAPIConfirmation() } returns true
+        coEvery { openContentConfirmation() } returns true
     }
     private val product = ProductId.parse("dapp.paseo").getOrThrow()
     private val iconUrlLookup = mockk<ProductIconUrlLookup> {
         coEvery { iconUrlOf(product) } returns PRODUCT_ICON_URL
     }
     private val launcher =
-        TrUAPIConfirmationLauncher(prompts, signingContexts, router, iconUrlLookup)
+        TrUAPIConfirmationLauncher(prompts, signingContexts, contents, router, iconUrlLookup)
 
     /**
      * The core withdraws a request by cancelling its confirmation. A sheet closes itself once its request has an
@@ -60,6 +62,26 @@ class TrUAPIConfirmationLauncherTest {
         sheet.approve()
 
         assertEquals(false, sheet.await())
+    }
+
+    @Test
+    fun `a withdrawn content confirmation is answered no`() = runTest {
+        val decision = async(start = CoroutineStart.UNDISPATCHED) { launcher.awaitDecision(content()) }
+        val sheet = checkNotNull(contents.get())
+
+        decision.cancelAndJoin()
+        sheet.approve()
+
+        assertEquals(false, sheet.await())
+    }
+
+    @Test
+    fun `an approved content confirmation is answered yes`() = runTest {
+        val decision = async(start = CoroutineStart.UNDISPATCHED) { launcher.awaitDecision(content()) }
+
+        checkNotNull(contents.get()).approve()
+
+        assertEquals(true, decision.await())
     }
 
     /**
@@ -91,6 +113,15 @@ class TrUAPIConfirmationLauncherTest {
         assertEquals(Pair("A connected app", ""), Pair(sheet.requesterName, sheet.requesterIconUrl))
         decision.cancelAndJoin()
     }
+
+    private fun content() = TrUAPIConfirmation.Content(
+        requesterProductId = product,
+        requesterName = "Dapp",
+        requesterIcon = null,
+        callName = "System.remark",
+        detailsJson = "{}",
+        account = SigningAccount.IdentityAccount,
+    )
 
     private fun signing(requester: ProductId?) = TrUAPIConfirmation.Signing(
         requesterProductId = requester,

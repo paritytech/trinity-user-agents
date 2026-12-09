@@ -39,6 +39,15 @@ interface ProductsRouter : ReturnableRouter, TabRouter {
     /** For the sheet to close itself, as [closeSignTransaction] is. */
     fun closeTrUAPIConfirmation()
 
+    /**
+     * The signing sheet for a confirmation the TrUAPI Rust core rendered in full. Returns whether the sheet is
+     * showing, as [openSignTransaction] does.
+     */
+    suspend fun openContentConfirmation(): Boolean
+
+    /** For the sheet to close itself, as [closeSignTransaction] is. */
+    fun closeContentConfirmation()
+
     /** Picker for the one contact a product asked the user to name. */
     suspend fun openTrUAPIContactPick()
     suspend fun closeTrUAPIContactPick()

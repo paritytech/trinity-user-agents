@@ -48,7 +48,7 @@ fun MainContent(
             modifier = Modifier
                 .size(64.dp)
                 .clip(PolkadotTheme.shapes.full),
-            model = state.requesterIconUrl,
+            model = state.requesterIcon,
             contentDescription = state.requesterName,
             contentScale = ContentScale.Crop
         )

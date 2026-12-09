@@ -15,6 +15,10 @@ import io.paritytech.polkadotapp.feature_products_impl.model.signing.SigningRequ
 import io.paritytech.polkadotapp.feature_products_impl.model.signing.createTransaction.TxPayload
 import io.paritytech.polkadotapp.feature_transactions.api.data.extensions.EncodedTransactionExtensionValue
 import uniffi.truapi.AllocatableResource
+import uniffi.truapi.ConfirmationBlock
+import uniffi.truapi.ConfirmationOrigin
+import uniffi.truapi.ConfirmationTitle
+import uniffi.truapi.ContentReview
 import uniffi.truapi.CreateTransactionReview
 import uniffi.truapi.DerivationIndex
 import uniffi.truapi.HostSignPayloadData
@@ -99,6 +103,29 @@ fun UserConfirmationReview.toConfirmation(): TrUAPIConfirmation = when (this) {
             itemCount = v1.itemCount,
             destination = v1.destination.toDomain(),
         )
+
+    is UserConfirmationReview.Content -> v1.toConfirmation()
+}
+
+private fun ContentReview.toConfirmation() = TrUAPIConfirmation.Content(
+    requesterProductId = requester.productId,
+    requesterName = requester.brand?.displayName ?: requester.productId.value,
+    requesterIcon = requester.brand?.icon,
+    callName = title.callName(),
+    detailsJson = blocks.joinToString(separator = "\n") { it.text() },
+    account = SigningAccount.Product(origin.productAccount().toDomain()),
+)
+
+private fun ConfirmationTitle.callName(): String = when (this) {
+    is ConfirmationTitle.Call -> "$moduleName.$functionName"
+}
+
+private fun ConfirmationBlock.text(): String = when (this) {
+    is ConfirmationBlock.Json -> v1
+}
+
+private fun ConfirmationOrigin.productAccount(): NativeProductAccountId = when (this) {
+    is ConfirmationOrigin.ProductAccount -> v1
 }
 
 @OptIn(ExperimentalStdlibApi::class)
