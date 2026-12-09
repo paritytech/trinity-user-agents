@@ -158,10 +158,11 @@ application…" notice.
 
 The identity backend and its TURN issuer, the IPFS gateway, the DotNS contracts, the `AccountDataStore` contract and
 the Coinage instance are not Remote Config parameters. They come from the Trinity stack the build ships (§4), or from a newer copy of it the
-core has fetched. The app reads them once per launch and asks the user to restart once the core runs a copy that names
-others. A service, the DotNS content resolver or the Coinage instance that copy does not name comes from the bundled
-copy, and a content resolver taken from it brings that copy's DotNS registry along. When the copy cannot be read at all
-the app runs on the bundled copy's for that launch. The identity backend is open source:
+core has fetched. The app reads them once per launch, from the copy the core starts from. A newer copy that names others
+runs from the next launch, and the app asks the user to restart once the core has stored it. What the copy lacks comes
+from the bundled copy: the identity backend together with its TURN issuer, the DotNS content resolver together with its
+registry, and the IPFS gateway and the Coinage instance each on their own. When the core database does not open, the
+app runs on the bundled copy's for that launch. The identity backend is open source:
 [device-uniqueness-backend-community](https://github.com/paritytech/device-uniqueness-backend-community).
 
 Required for the app to start:

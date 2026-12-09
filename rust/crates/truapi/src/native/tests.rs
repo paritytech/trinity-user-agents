@@ -8,8 +8,8 @@ use crate::platform::{
 	AuthPresenter, AuthState, ChainProvider, DevicePermissionStatus, ExecutableKind, LocaleHost,
 	PermissionAuthorizationRequest, PermissionAuthorizationStatus, PermissionDecision,
 	PreimageHost, ProductContext, ProductId, ProductStorage, ProductStorageKey, ProviderError,
-	StackFetchRequest, StackFetchResponse, StackRefreshOutcome, StackStatus, ThemeHost,
-	UserConfirmation, UserConfirmationReview,
+	StackFetchRequest, StackFetchResponse, StackRefreshOutcome, StackServices, StackStatus,
+	ThemeHost, UserConfirmation, UserConfirmationReview,
 };
 use futures::stream::{BoxStream, StreamExt};
 use parity_scale_codec::Encode;
@@ -2510,12 +2510,23 @@ fn a_rebuilt_runtime_runs_the_descriptor_the_last_one_fetched() {
 /// The app's own features start before its runtime, and must use the stack
 /// the runtime will run: after a wipe that is the copy the last runtime
 /// stored, not the bundled one, or the app would call the old stack's DUB
-/// while its core runs the new chains. The bundled copy stays readable on its
-/// own, for an app that cannot use the stored one.
+/// while its core runs the new chains. What that copy lacks still comes from
+/// the bundled copy, and a database that does not open leaves the bundled
+/// copy's services, so the app can start.
 #[test]
-fn a_host_reads_the_stack_its_next_runtime_starts_from() {
+fn a_host_takes_its_services_from_the_copy_its_next_runtime_starts_from() {
+	let address = |byte: u8| format!("0x{}", hex::encode([byte; 20]));
+	let mut bundled =
+		crate::test_support::test_descriptor("paseo", [0xa2; 32], [0xbb; 32], [0xcc; 32]);
+	bundled["services"] = serde_json::json!([
+		{ "kind": "dub", "urls": ["https://dub.bundled.invalid/"] },
+		{ "kind": "turn", "urls": ["https://turn.bundled.invalid/"] },
+		{ "kind": "ipfs-gateway", "urls": ["https://ipfs.bundled.invalid/ipfs/"] },
+	]);
+	bundled["dotns"] = serde_json::json!({ "contentResolver": address(0xb2) });
+	bundled["coinage"] = serde_json::json!({ "chain": "People", "instance": 3 });
 	let config = HostRuntimeConfig {
-		stack: native_bundled_paseo_stack(),
+		stack: native_bundled_stack(&bundled, serde_json::json!({ "allowed": false })),
 		local_session_secret: None,
 		local_session_lite_username: None,
 		..native_host_runtime_config()
@@ -2525,17 +2536,23 @@ fn a_host_reads_the_stack_its_next_runtime_starts_from() {
 		"second",
 		crate::test_support::TEST_STACK_WIPED_PEOPLE,
 	);
-	wiped["services"] =
-		serde_json::json!([{ "kind": "dub", "urls": ["https://dub.test.invalid/"] }]);
+	wiped["services"] = serde_json::json!([
+		{ "kind": "dub", "urls": ["https://dub.wiped.invalid/"] },
+		{ "kind": "turn", "urls": ["https://turn.wiped.invalid/"] },
+	]);
 	let (told, statuses) = mpsc::channel();
 	let published = PublishedStack {
 		document: crate::test_support::sign_test_descriptor(&wiped).1,
 		statuses: told,
 	};
-	let read_before_any_runtime = config
-		.stack
-		.read_status(config.database_directory.clone())
-		.expect("the bundled stack opens");
+	let not_a_directory = tempfile::NamedTempFile::new().expect("a temporary file");
+	let launch_services = |directory: &str| {
+		config
+			.stack
+			.launch_services(directory.to_owned())
+			.expect("the bundled stack opens")
+	};
+	let before_any_runtime = launch_services(&config.database_directory);
 	let first = build_runtime(config.clone()).expect("host runtime config should be valid");
 	assert!(
 		first.set_stack_callbacks(Arc::new(published)),
@@ -2550,25 +2567,35 @@ fn a_host_reads_the_stack_its_next_runtime_starts_from() {
 	.expect("the fetched copy waits for the next start");
 	drop(first);
 
-	let read_after_the_fetch = config
-		.stack
-		.read_status(config.database_directory.clone())
-		.expect("the stored stack opens");
-	let bundled_after_the_fetch = config.stack.bundled_status().expect("the bundled stack opens");
-	let next_runtime = build_runtime(config).expect("host runtime config should be valid");
+	let after_the_fetch = launch_services(&config.database_directory);
+	let without_a_database = launch_services(&not_a_directory.path().to_string_lossy());
+	let next_runtime = build_runtime(config.clone()).expect("host runtime config should be valid");
 
+	let bundled_services = StackServices {
+		dub: "https://dub.bundled.invalid/".to_owned(),
+		turn: "https://turn.bundled.invalid/".to_owned(),
+		ipfs_gateway: "https://ipfs.bundled.invalid/ipfs/".to_owned(),
+		dotns_content_resolver: [0xb2; 20],
+		dotns_registry: None,
+		account_data_store: None,
+		coinage_instance: 3,
+	};
 	assert_eq!(
 		(
-			read_before_any_runtime.generation.as_str(),
-			&bundled_after_the_fetch,
-			read_after_the_fetch.services().dub,
-			&read_after_the_fetch,
+			before_any_runtime,
+			after_the_fetch,
+			without_a_database,
+			next_runtime.stack_status().generation
 		),
 		(
-			"test",
-			&read_before_any_runtime,
-			vec!["https://dub.test.invalid/".to_owned()],
-			&next_runtime.stack_status()
+			bundled_services.clone(),
+			StackServices {
+				dub: "https://dub.wiped.invalid/".to_owned(),
+				turn: "https://turn.wiped.invalid/".to_owned(),
+				..bundled_services.clone()
+			},
+			bundled_services,
+			"second".to_owned(),
 		)
 	);
 }

@@ -347,24 +347,23 @@ describes.
 
 A newer descriptor the core takes applies from the next start if it changes the
 genesis hash of the relay, Asset Hub, People or Bulletin chain, the network, the
-`generation` or the `accountDataStore` contract. Once the core has stored such a
-descriptor, `StackStatus` sets `restart_required`, and the host should build the
-runtime again. Any other change needs no restart. `StackStatus` shows a fetched
-descriptor once the core has stored it or failed to store it, at most 30 seconds
-after the fetch, and shows the copy from before the fetch until then. Its rustdoc
-covers the rest, including what a host keys the chain data it caches by.
+`generation`, or a service or contract in `StackServices`. Once the core has
+stored such a descriptor, `StackStatus` sets `restart_required`, and the host
+should build the runtime again. Any other change needs no restart.
+`StackStatus` shows a fetched descriptor once the core has stored it or failed
+to store it, at most 30 seconds after the fetch, and shows the copy from before
+the fetch until then. Its rustdoc covers the rest, including what a host keys
+the chain data it caches by.
 
 A native host shows the state of the stack that `StackStatus::notice` picks for
 its audience, users of a release build or testers.
 
 A native host's own features, such as sign-in through the DUB and dotNS
-resolution, take their services and contracts from `StackStatus::services`.
-Before it builds the runtime, the host reads the status that runtime will start
-with from `BundledStack::read_status`, which loads the stack from the same
-database. When that fails, or gives a copy without a service its features need,
-`BundledStack::bundled_status` gives the bundled copy's, read without the
-database, to take what is missing from. The runtime still starts from the
-stored copy, or does not start when the database does not open.
+resolution, take their services and contracts from
+`BundledStack::launch_services` before the host builds the runtime. They are
+those of the copy the runtime will start from, read from the same database, with
+what that copy lacks taken from the bundled copy. The host keeps them until it
+is restarted, which is why a copy that changes one waits for the next start.
 
 #### After a wipe
 

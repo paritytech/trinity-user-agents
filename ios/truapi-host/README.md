@@ -117,14 +117,15 @@ descriptor the stack's operator publishes. The runtime fetches the descriptor
 again on the core's schedule and whenever the app returns to the foreground.
 It passes the bridge a `StackStatus` when the bridge is installed and each time
 the status changes. A status's `notice(audience:)` picks the state of the stack
-to show users or testers, and its `services()` names the services and contracts
-the app's own features use, such as the DUB and the dotNS contracts. Without a
-bridge, the runtime keeps the copy it started from.
-`BundledStack.readStatus(databaseDirectory:)` gives the status a runtime built
-on that stack and directory starts with, so the app can read the services
-before it builds the runtime, and `bundledStatus()` gives the bundled copy's
-alone, for the app to take what the stored copy lacks. `StackStatus` in
+to show users or testers. Without a bridge, the runtime keeps the copy it
+started from. `StackStatus` in
 [source.rs](../../rust/crates/truapi/src/stack/source.rs) documents its fields.
+
+Before it builds the runtime, the app reads the services and contracts its own
+features use, such as the DUB and the dotNS contracts, from
+`BundledStack.launchServices(databaseDirectory:)`. It gets those of the copy
+the runtime will start from, with what that copy lacks taken from the bundled
+copy. A newer copy that changes them sets `restartRequired`.
 
 Run the package tests in their UIKit host on an iOS simulator (the xcframework has no macOS slice). The helper installs pinned XcodeGen under `.agent/tools`, generates the project, and selects an available simulator:
 

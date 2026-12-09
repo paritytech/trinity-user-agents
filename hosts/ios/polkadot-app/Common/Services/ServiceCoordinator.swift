@@ -224,7 +224,6 @@ extension ServiceCoordinator {
             confirmationRouterFacade: ProductRoutersFacade.sso(),
             fundingHandler: fundingService,
             remoteConfig: FirebaseFacade.shared,
-            stackServices: StackServicesStore.shared,
             stackNotices: MainActor.assumeIsolated { StackNoticePresenter.shared },
             logger: logger
         )

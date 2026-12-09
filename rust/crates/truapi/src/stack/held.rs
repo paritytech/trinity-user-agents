@@ -5,7 +5,7 @@
 
 use trinity_stack::{Descriptor, Pointer, Refresh, StackReader, Verified, open};
 
-use super::{ReservedValuesPolicy, Stack, StackError, pinned::Pinned};
+use super::{NamedServices, ReservedValuesPolicy, Stack, StackError, pinned::Pinned};
 
 /// One verified copy of the descriptor, and the stack it names.
 pub struct HeldCopy {
@@ -18,9 +18,11 @@ pub struct HeldCopy {
 impl HeldCopy {
 	/// Whether the core can switch to `newer` while it runs: nothing it built
 	/// its services from differs, including the generation, so the chains did
-	/// not restart.
+	/// not restart, and nor does anything a host's own features took at
+	/// launch, [`StackServices`](super::StackServices).
 	pub fn runs_as(&self, newer: &Self) -> bool {
-		self.stack == newer.stack
+		self.stack == newer.stack &&
+			NamedServices::from(&self.descriptor) == NamedServices::from(&newer.descriptor)
 	}
 }
 

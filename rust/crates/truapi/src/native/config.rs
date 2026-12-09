@@ -7,8 +7,9 @@ use crate::{
 	platform::{
 		BuildConfig, BuildConfigError, ExecutableKind, HostIdentity, HostInfo, PlatformInfo,
 		ProductContext, ProductId, RuntimeConfigValidationError, StackError, StackRefresh,
-		StackStatus,
+		StackServices,
 	},
+	stack::NamedServices,
 	store::{Db, DbError, core_db_config},
 	time::{RealTimer, SystemClock},
 };
@@ -71,39 +72,44 @@ pub struct BundledStack {
 
 #[uniffi::export]
 impl BundledStack {
-	/// The status of the stack a runtime built on this stack and
-	/// `database_directory` starts with.
+	/// The services and contracts the host's own features use for this
+	/// launch.
 	///
-	/// That is the bundled copy, or a newer one the core stored in that
-	/// directory. A host reads it before it builds the runtime, so that its own
-	/// features use the stack its core runs from launch. It fetches nothing:
-	/// the runtime reports each later status to the stack callbacks. Fails as
-	/// building the runtime would, `Invalid` when the config or the copy is
-	/// refused and `DatabaseUnavailable` when the database does not open.
-	pub fn read_status(
+	/// They are those of the copy a runtime built on this stack and
+	/// `database_directory` starts with: the bundled copy, or a newer one the
+	/// core stored in that directory. What that copy lacks comes from the
+	/// bundled copy: the DUB together with its TURN issuer, the dotNS content
+	/// resolver together with its registry, and the IPFS gateway and the
+	/// Coinage instance each on their own. The `AccountDataStore` contract is
+	/// never taken from it. When the database does not open, all of them come
+	/// from the bundled copy, and building the runtime fails too. A host reads
+	/// them before it builds the runtime and keeps them until it is restarted:
+	/// a newer copy that names others sets
+	/// [`StackStatus::restart_required`](crate::platform::StackStatus::restart_required).
+	///
+	/// Blocks the calling thread while it opens the database, which creates
+	/// it and applies pending migrations, and reads the stored copy. Fails
+	/// with `Invalid` when the config or the bundled copy is refused, or when
+	/// neither copy names a service the host needs.
+	pub fn launch_services(
 		&self,
 		database_directory: String,
-	) -> Result<StackStatus, NativeRuntimeConfigError> {
-		let core_db = open_core_db(Path::new(&database_directory))?;
-		Ok(self.load(core_db)?.status())
-	}
-
-	/// The status of the bundled copy alone, which a runtime starts with when
-	/// its database holds no newer copy.
-	///
-	/// A host that cannot read the copy [`Self::read_status`] gives, or whose
-	/// own features need a service that copy lacks, can take what is missing
-	/// from this one. The runtime still starts from the stored copy, or does
-	/// not start when the database does not open. Reads no database. Fails
-	/// with `Invalid` when the config or the copy is refused.
-	pub fn bundled_status(&self) -> Result<StackStatus, NativeRuntimeConfigError> {
+	) -> Result<StackServices, NativeRuntimeConfigError> {
 		let config = BuildConfig::parse(&self.config)?;
-		Ok(StackRefresh::bundled_status(
+		let bundled = NamedServices::from(&StackRefresh::bundled_descriptor(
 			config.pointer().clone(),
 			&self.descriptor,
 			config.reserved_values().clone(),
 			&SystemClock,
-		)?)
+		)?);
+		let started_from = match open_core_db(Path::new(&database_directory)) {
+			Ok(core_db) => NamedServices::from(&self.load(core_db)?.descriptor()),
+			Err(error) => {
+				tracing::warn!("taking the host's services from the bundled stack: {error}");
+				return Ok(bundled.for_launch(&bundled)?);
+			},
+		};
+		Ok(started_from.for_launch(&bundled)?)
 	}
 }
 

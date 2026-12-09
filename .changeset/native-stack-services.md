@@ -2,10 +2,13 @@
 "@parity/truapi-host": minor
 ---
 
-Native hosts can take the services and contracts their own features use from the stack the core runs. `StackStatus`
-has a `services()` method in Swift and Kotlin that gives the DUB, TURN and IPFS gateway URLs, the dotNS registry and
-content resolver, the `AccountDataStore` contract and the Coinage instance its descriptor names. `BundledStack` has a
-`readStatus` method that takes the core's database directory and gives the status a runtime built on that stack and
-directory starts with: the bundled copy, or a newer one the core stored. A host reads it before it builds the runtime,
-so its features use the same stack as the core from launch. `bundledStatus` gives the bundled copy's status alone, for
-a host whose database does not open or whose stored copy lacks a service it needs. Web hosts are unchanged.
+Native hosts can take the services and contracts their own features use from the stack the core runs.
+`BundledStack.launchServices(databaseDirectory)` in Swift and Kotlin gives the DUB, TURN and IPFS gateway URLs, the
+dotNS content resolver and registry, the `AccountDataStore` contract and the Coinage instance of the copy a runtime
+built on that directory starts from. What that copy lacks comes from the bundled copy, the DUB together with its TURN
+issuer and the content resolver together with its registry. A host reads them before it builds the runtime. When the
+database does not open, they come from the bundled copy. It fails when neither copy names one the host needs.
+
+A newer copy that changes one of them runs from the next start, so the core and the host's features never call
+different services. `StackStatus` sets `restartRequired` once that copy is stored. Web hosts read no services, but they
+get `restartRequired` for such a copy too.

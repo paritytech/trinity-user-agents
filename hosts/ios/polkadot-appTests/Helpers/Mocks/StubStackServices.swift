@@ -2,26 +2,15 @@ import Foundation
 import TrUAPIHost
 @testable import polkadot_app
 
-/// Reports fixed stack services, or none, and whether the app runs those of the core, recording what it was asked.
+/// Reports fixed stack services, or none.
 final class StubStackServices: StackServicesProviding, @unchecked Sendable {
     let current: AppStackServices?
-    let runsTheCoresServices: Bool
-    private let lock = NSLock()
-    private var askedAbout: [StackServices] = []
 
-    init(_ current: AppStackServices? = .stub, runsTheCoresServices: Bool = true) {
+    init(_ current: AppStackServices? = .stub) {
         self.current = current
-        self.runsTheCoresServices = runsTheCoresServices
     }
-
-    var asked: [StackServices] { lock.withLock { askedAbout } }
 
     func services() -> AppStackServices? { current }
-
-    func runs(_ services: StackServices) -> Bool {
-        lock.withLock { askedAbout.append(services) }
-        return runsTheCoresServices
-    }
 }
 
 extension AppStackServices {

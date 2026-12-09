@@ -14,7 +14,7 @@ use trinity_stack::{
 use truapi::latest::ChainIdentifier;
 
 use super::{
-	ReplaceCheck, ReservedValuesPolicy, Stack, StackError, StackServices,
+	ReplaceCheck, ReservedValuesPolicy, Stack, StackError,
 	held::{CopyRules, HeldCopy},
 };
 use crate::chain_runtime::{GenesisHashes, encode_hex};
@@ -142,8 +142,7 @@ pub enum Listing {
 pub struct StackStatus {
 	/// The verified descriptor the core runs, as plain descriptor JSON with
 	/// the fields this core knows. The host's own features read their chains
-	/// and services from it, the services and contracts through
-	/// [`Self::services`]. On a stack allowed reserved values its light
+	/// and services from it. On a stack allowed reserved values its light
 	/// specs are the bundled copy's, or for an imported stack those of the copy
 	/// this run started from. It carries no signature, so a light client
 	/// opens from a signed copy instead. On a stack allowed reserved values
@@ -167,11 +166,12 @@ pub struct StackStatus {
 	/// start and after each fetch: the stack has shut down.
 	pub expired: bool,
 	/// The core stored a newer copy that changes the genesis hash of the
-	/// relay, Asset Hub, People or Bulletin chain, the network, the generation
-	/// or the `accountDataStore` contract. It runs that copy from its next
-	/// start, so build the runtime again to follow it. A copy that changes a
-	/// field the first copy pins, such as the TLD, never sets it: the
-	/// core refuses that copy.
+	/// relay, Asset Hub, People or Bulletin chain, the network, the
+	/// generation, or a service or contract a host's own features take at
+	/// launch, [`StackServices`](super::StackServices). It runs that copy
+	/// from its next start, so build the runtime and read the host's
+	/// services again to follow it. A copy that changes a field the first
+	/// copy pins, such as the TLD, never sets it: the core refuses that copy.
 	pub restart_required: bool,
 	/// The last finished fetch, or `None` before the first one. A fetch that
 	/// changed the stored record finishes once that record is stored or its
@@ -200,19 +200,6 @@ impl StackStatus {
 	/// or refused fetch shows only once the copy the core keeps goes stale.
 	pub fn notice(&self, audience: StackNoticeAudience) -> Option<StackNotice> {
 		self.notices().into_iter().find(|notice| audience.sees(notice))
-	}
-
-	/// The services and contracts [`Self::descriptor`] names, for the host's
-	/// own features.
-	///
-	/// # Panics
-	///
-	/// When `descriptor` is not one the core wrote, which only a status built
-	/// outside the core can carry.
-	pub fn services(&self) -> StackServices {
-		let descriptor: Descriptor = serde_json::from_str(&self.descriptor)
-			.expect("a status carries the descriptor the core runs");
-		StackServices::from(&descriptor)
 	}
 }
 

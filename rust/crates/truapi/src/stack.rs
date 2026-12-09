@@ -31,7 +31,7 @@ pub use build_config::{BuildConfig, BuildConfigError};
 pub use pinned::Pinned;
 pub use records::{CoreStorageRecords, ReplaceCheck, StackRecords};
 pub use refresh::{StackChecks, StackHost, StackRefresh};
-pub use services::StackServices;
+pub use services::{NamedServices, StackServices};
 pub use source::{
 	StackFetchRequest, StackFetchResponse, StackMismatch, StackNotice, StackNoticeAudience,
 	StackRefreshOutcome, StackStatus,
@@ -127,10 +127,11 @@ impl<D> From<UnservedProduct> for CallError<D> {
 /// chain a light client follows. Every stack also keeps its TLD, and nothing
 /// else is pinned. A newer copy can still change the RPC endpoints,
 /// `services` and `paraId`, so only reads through a light client are
-/// protected. It can also change `network`, `generation`, `validUntil` and
-/// `expiresAt`: a new `network` or `generation` makes the host restart, and a
-/// copy past `expiresAt` marks the stack expired. The core reads none of the
-/// other fields, such as `name`.
+/// protected, and a host restarts for a service in [`StackServices`]. It can
+/// also change `network`, `generation`, `validUntil` and `expiresAt`: a new
+/// `network` or `generation` makes the host restart, and a copy past
+/// `expiresAt` marks the stack expired. The core reads none of the other
+/// fields, such as `name`.
 ///
 /// The core refuses a policy that would reserve less than it says: `allowed`
 /// together with extra values, which the allowed stack may name anyway, and
@@ -409,6 +410,13 @@ pub enum StackError {
 		/// What differs: a top-level field by the name the descriptor gives
 		/// it, or a few words for a part of its `chains`.
 		field: &'static str,
+	},
+	/// Neither the copy a host starts from nor the bundled copy names a
+	/// service or contract the host's own features need.
+	#[display("stack descriptor names no {service}")]
+	MissingService {
+		/// What is missing, by the names the descriptor gives it.
+		service: &'static str,
 	},
 }
 

@@ -199,6 +199,49 @@ fn a_moved_account_data_store_runs_from_the_next_start() {
 	);
 }
 
+/// A host's own features take their services at launch and keep them, so a
+/// copy that moves one also runs from the next start, when the host takes the
+/// new ones. Switching at once would leave the core calling the new DUB while
+/// the app calls the old one.
+#[test]
+fn a_moved_service_runs_from_the_next_start() {
+	let bundled = published_test_descriptor(1, "first", TEST_STACK_PEOPLE);
+	let mut moved = published_test_descriptor(2, "first", TEST_STACK_PEOPLE);
+	moved["services"] =
+		serde_json::json!([{ "kind": "dub", "urls": ["https://dub.test.invalid/"] }]);
+	let mut source = load(&bundled, None);
+
+	serve(&mut source, &moved, START).expect("the newer copy is stored");
+	source.record_stored();
+
+	assert_eq!(
+		source.status(),
+		StackStatus {
+			restart_required: true,
+			..stack_status(&bundled, Some(StackRefreshOutcome::Current))
+		}
+	);
+}
+
+/// A host takes the URL a descriptor prefers for each service, so a copy that
+/// only adds a fallback changes nothing the host took, and the core switches
+/// to it at once.
+#[test]
+fn a_new_fallback_url_is_used_at_once() {
+	let mut bundled = published_test_descriptor(1, "first", TEST_STACK_PEOPLE);
+	bundled["services"] =
+		serde_json::json!([{ "kind": "dub", "urls": ["https://dub.test.invalid/"] }]);
+	let mut newer = published_test_descriptor(2, "first", TEST_STACK_PEOPLE);
+	newer["services"] = serde_json::json!([
+		{ "kind": "dub", "urls": ["https://dub.test.invalid/", "https://dub-2.test.invalid/"] }
+	]);
+	let mut source = load(&bundled, None);
+
+	serve_stored(&mut source, &newer, START);
+
+	assert_eq!(source.status(), stack_status(&newer, Some(StackRefreshOutcome::Current)));
+}
+
 /// A host told to restart before the record is stored would start from the
 /// old copy, fetch the new one and be told to restart again, for as long as
 /// the store fails.
@@ -1191,44 +1234,5 @@ fn chains_out_of_service_go_by_the_names_users_know() {
 				.map(str::to_owned)
 				.to_vec(),
 		}]
-	);
-}
-
-/// A host's own features call the services and contracts a status names, so
-/// each one has to come from its own entry: a DUB read from the TURN entry,
-/// or a registry read from another dotNS key, sends the app to the wrong
-/// endpoint or contract.
-#[test]
-fn a_status_names_the_services_and_contracts_of_its_descriptor() {
-	let address = |byte: u8| format!("0x{}", hex::encode([byte; 20]));
-	let mut descriptor = published_test_descriptor(1, "first", TEST_STACK_PEOPLE);
-	descriptor["services"] = serde_json::json!([
-		{ "kind": "dub", "urls": ["https://dub.test.invalid/", "https://dub-2.test.invalid/"] },
-		{ "kind": "turn", "urls": ["https://turn.test.invalid/"] },
-		{ "kind": "ipfs-gateway", "urls": ["https://ipfs.test.invalid/ipfs/"] },
-		{ "kind": "hop", "urls": ["https://hop.test.invalid/"] },
-	]);
-	descriptor["dotns"] = serde_json::json!({
-		"registry": address(0xd1),
-		"contentResolver": address(0xd2),
-		"resolver": address(0xd3),
-	});
-	descriptor["contracts"] = serde_json::json!({ "accountDataStore": address(0xa5) });
-	descriptor["coinage"] = serde_json::json!({ "chain": "People", "instance": 7 });
-
-	assert_eq!(
-		stack_status(&descriptor, None).services(),
-		StackServices {
-			dub: vec![
-				"https://dub.test.invalid/".to_owned(),
-				"https://dub-2.test.invalid/".to_owned()
-			],
-			turn: vec!["https://turn.test.invalid/".to_owned()],
-			ipfs_gateway: vec!["https://ipfs.test.invalid/ipfs/".to_owned()],
-			dotns_registry: Some([0xd1; 20]),
-			dotns_content_resolver: Some([0xd2; 20]),
-			account_data_store: Some([0xa5; 20]),
-			coinage_instance: Some(7),
-		}
 	);
 }
