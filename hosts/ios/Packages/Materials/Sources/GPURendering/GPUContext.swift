@@ -135,6 +135,7 @@ public final class GPUContext: GPUContextProtocol, @unchecked Sendable {
     private let sourceLibraries = OSAllocatedUnfairLock(initialState: [String: Task<CompiledLibrary, Error>]())
     private let libraries = OSAllocatedUnfairLock(uncheckedState: [Bundle: MTLLibrary]())
     private let scratch = OSAllocatedUnfairLock(uncheckedState: [ScratchKey: [WeakBox<MTLTexture>]]())
+    private let displayP3ToSRGBPipeline = OSAllocatedUnfairLock<MTLRenderPipelineState?>(uncheckedState: nil)
 
     init() throws {
         guard let device = MTLCreateSystemDefaultDevice() else { throw GPUContextError.noDevice }
@@ -184,17 +185,27 @@ public final class GPUContext: GPUContextProtocol, @unchecked Sendable {
     }
 
     public func texture(width: Int, height: Int, draw: (CGContext) -> Void) throws -> MTLTexture {
-        let bytes = try Self.straightBGRA(width: width, height: height, draw: draw)
-        let texture = try makeTexture(pixelFormat: .bgra8Unorm, width: width, height: height)
+        guard let displayP3 = CGColorSpace(name: CGColorSpace.displayP3) else {
+            throw GPUContextError.bitmapUnavailable
+        }
+        let bytes = try Self.straightBGRA(width: width, height: height, colorSpace: displayP3, draw: draw)
+        let source = try makeTexture(pixelFormat: .bgra8Unorm, width: width, height: height)
         bytes.withUnsafeBytes { buffer in
             guard let base = buffer.baseAddress else { return }
-            texture.replace(
+            source.replace(
                 region: MTLRegionMake2D(0, 0, width, height),
                 mipmapLevel: 0,
                 withBytes: base,
                 bytesPerRow: width * 4
             )
         }
+        let texture = try makeTexture(
+            pixelFormat: .bgra8Unorm,
+            width: width,
+            height: height,
+            usage: [.shaderRead, .renderTarget]
+        )
+        try convertToSRGB(source, into: texture)
         return texture
     }
 
@@ -252,11 +263,15 @@ public final class GPUContext: GPUContextProtocol, @unchecked Sendable {
 }
 
 extension GPUContext {
-    /// Straight-alpha BGRA bytes of what `draw` paints into an 8-bit sRGB bitmap of that size.
-    static func straightBGRA(width: Int, height: Int, draw: (CGContext) -> Void) throws -> [UInt8] {
+    /// Straight-alpha BGRA bytes of what `draw` paints into an 8-bit bitmap of that size in `colorSpace`.
+    static func straightBGRA(
+        width: Int,
+        height: Int,
+        colorSpace: CGColorSpace,
+        draw: (CGContext) -> Void
+    ) throws -> [UInt8] {
         let bytesPerRow = width * 4
         guard
-            let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
             let bitmap = CGContext(
                 data: nil,
                 width: width,
@@ -424,19 +439,106 @@ private extension GPUContext {
         guard status == kvImageNoError else { throw GPUContextError.unpremultiplyFailed(code: status) }
     }
 
-    func makeTexture(pixelFormat: MTLPixelFormat, width: Int, height: Int) throws -> MTLTexture {
+    func makeTexture(
+        pixelFormat: MTLPixelFormat,
+        width: Int,
+        height: Int,
+        usage: MTLTextureUsage = .shaderRead
+    ) throws -> MTLTexture {
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(
             pixelFormat: pixelFormat,
             width: width,
             height: height,
             mipmapped: false
         )
-        descriptor.usage = .shaderRead
+        descriptor.usage = usage
         guard let texture = device.makeTexture(descriptor: descriptor) else {
             throw GPUContextError.resourceUnavailable("texture")
         }
         return texture
     }
+
+    /// The screen is Display P3, so a Base drawn in its space skips Core Graphics' per-pixel conversion. This pass
+    /// converts those bytes to the sRGB the materials expect, on the materials queue so every frame reads it after.
+    func convertToSRGB(_ source: MTLTexture, into destination: MTLTexture) throws {
+        let pipeline = try displayP3ToSRGBPipelineState()
+        guard let commandBuffer = queue(for: .materials).makeCommandBuffer() else {
+            throw GPUContextError.resourceUnavailable("command buffer")
+        }
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = destination
+        pass.colorAttachments[0].loadAction = .dontCare
+        pass.colorAttachments[0].storeAction = .store
+        guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else {
+            throw GPUContextError.resourceUnavailable("render encoder")
+        }
+        encoder.setRenderPipelineState(pipeline)
+        encoder.setFragmentTexture(source, index: 0)
+        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        encoder.endEncoding()
+        commandBuffer.commit()
+    }
+
+    /// Compiled on first use. A pipeline is needed synchronously by `texture(width:height:draw:)`, so this cannot await
+    /// the async pipeline cache.
+    func displayP3ToSRGBPipelineState() throws -> MTLRenderPipelineState {
+        try displayP3ToSRGBPipeline.withLockUnchecked { cached in
+            if let cached { return cached }
+            let options = MTLCompileOptions()
+            options.languageVersion = .version3_1
+            let library: MTLLibrary
+            do {
+                library = try device.makeLibrary(source: Self.displayP3ToSRGBSource, options: options)
+            } catch {
+                throw GPUContextError.libraryFailed(function: "displayP3_to_sRGB", reason: "\(error)")
+            }
+            guard
+                let vertexFunction = library.makeFunction(name: "displayP3_to_sRGB_vertex"),
+                let fragmentFunction = library.makeFunction(name: "displayP3_to_sRGB_fragment")
+            else { throw GPUContextError.functionMissing("displayP3_to_sRGB") }
+            let descriptor = MTLRenderPipelineDescriptor()
+            descriptor.vertexFunction = vertexFunction
+            descriptor.fragmentFunction = fragmentFunction
+            descriptor.colorAttachments[0].pixelFormat = .bgra8Unorm
+            do {
+                let state = try device.makeRenderPipelineState(descriptor: descriptor)
+                cached = state
+                return state
+            } catch {
+                throw GPUContextError.pipelineFailed(reason: "\(error)")
+            }
+        }
+    }
+
+    static let displayP3ToSRGBSource = """
+    #include <metal_stdlib>
+    using namespace metal;
+
+    vertex float4 displayP3_to_sRGB_vertex(uint vertexID [[vertex_id]]) {
+        uint2 corner = uint2((vertexID << 1) & 2, vertexID & 2);
+        return float4(float2(corner) * 2.0 - 1.0, 0.0, 1.0);
+    }
+
+    float3 decodeSRGB(float3 c) {
+        return select(pow((c + 0.055) / 1.055, float3(2.4)), c / 12.92, c <= 0.04045);
+    }
+
+    float3 encodeSRGB(float3 c) {
+        return select(1.055 * pow(c, float3(1.0 / 2.4)) - 0.055, 12.92 * c, c <= 0.0031308);
+    }
+
+    fragment float4 displayP3_to_sRGB_fragment(float4 position [[position]],
+                                               texture2d<float> source [[texture(0)]]) {
+        float4 texel = source.read(uint2(position.xy));
+        float3 linearP3 = decodeSRGB(texel.rgb);
+        float3 linearSRGB = float3(
+            1.2249401 * linearP3.r - 0.2249404 * linearP3.g,
+            -0.0420569 * linearP3.r + 1.0420571 * linearP3.g,
+            -0.0196376 * linearP3.r - 0.0786361 * linearP3.g + 1.0982735 * linearP3.b
+        );
+        return float4(encodeSRGB(saturate(linearSRGB)), texel.a);
+    }
+    """
 
     func makeScratchTexture(width: Int, height: Int) throws -> MTLTexture {
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(

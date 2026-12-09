@@ -9,7 +9,8 @@ struct TexturePixelsTests {
     @Test func baseKeepsTheTopRowFirst() throws {
         let image = try Self.image(rgba: [255, 0, 0, 255, 0, 0, 255, 255], width: 1, height: 2)
 
-        let bytes = try GPUContext.straightBGRA(width: 1, height: 2) { bitmap in
+        let colorSpace = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+        let bytes = try GPUContext.straightBGRA(width: 1, height: 2, colorSpace: colorSpace) { bitmap in
             bitmap.draw(image, in: CGRect(x: 0, y: 0, width: 1, height: 2))
         }
 
@@ -20,7 +21,8 @@ struct TexturePixelsTests {
     @Test func baseHoldsStraightAlpha() throws {
         let image = try Self.image(rgba: [255, 0, 0, 128], width: 1, height: 1)
 
-        let bytes = try GPUContext.straightBGRA(width: 1, height: 1) { bitmap in
+        let colorSpace = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+        let bytes = try GPUContext.straightBGRA(width: 1, height: 1, colorSpace: colorSpace) { bitmap in
             bitmap.draw(image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
         }
 
