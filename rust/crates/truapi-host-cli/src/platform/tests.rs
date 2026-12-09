@@ -260,13 +260,7 @@ async fn auth_state_changed_does_not_inherit_storage_on_a_rejected_username() {
 	);
 }
 
-/// One undecodable value in `core-storage.json` must not cost the host the
-/// entries it never touched. Before the file was moved aside, a real
-/// `CliPlatform` discarded `PairingDeviceIdentity` and then overwrote it on
-/// the next unrelated write.
-///
-/// Keys on disk are hex of the SCALE-encoded `CoreStorageKey`, so
-/// `AuthSession` is `00` and `PairingDeviceIdentity` is `01`.
+/// A damaged core store must fail closed, without moving or rewriting its bytes.
 #[tokio::test]
 async fn cli_platform_preserves_unreadable_core_storage() {
 	use truapi::platform::CoreStorage;
@@ -277,7 +271,8 @@ async fn cli_platform_preserves_unreadable_core_storage() {
 	std::fs::create_dir_all(&state_dir).expect("state dir");
 	let core_path = state_dir.join("core-storage.json");
 
-	std::fs::write(&core_path, r#"{"values":{"00":"cafebabe","01":"deadbeef","ff":"zzzz"}}"#)
+	let original = r#"{"values":{"00":"cafebabe","01":"deadbeef","ff":"zzzz"}}"#;
+	std::fs::write(&core_path, original)
 		.expect("seed core storage");
 
 	let platform = CliPlatform::new(
@@ -287,36 +282,12 @@ async fn cli_platform_preserves_unreadable_core_storage() {
 		None,
 	);
 
-	// Nothing loaded: the good entries went with the bad one.
-	assert_eq!(
-		platform.read_core_storage(CoreStorageKey::AuthSession).await.expect("read"),
-		None,
-		"AuthSession should have loaded but the file was discarded"
-	);
-	assert_eq!(
-		platform
-			.read_core_storage(CoreStorageKey::PairingDeviceIdentity)
-			.await
-			.expect("read"),
-		None
-	);
-
-	// The host writes one unrelated key. That persists the whole map.
-	platform
-		.write_core_storage(CoreStorageKey::AuthSession, vec![0x42])
-		.await
-		.expect("write");
-
-	let after = std::fs::read_to_string(&core_path).expect("read back");
-	assert!(after.contains("42"), "the new AuthSession value should be persisted: {after}");
-
-	// The unreadable original is preserved beside it, so nothing is lost.
-	let preserved = std::fs::read_to_string(core_path.with_extension(UNREADABLE_SUFFIX))
-		.expect("the unreadable file should have been moved aside");
-	assert!(
-		preserved.contains("deadbeef") && preserved.contains("cafebabe"),
-		"the moved-aside file should still hold the original entries: {preserved}"
-	);
+	let key = CoreStorageKey::AuthSession;
+	assert!(platform.read_core_storage(key.clone()).await.is_err());
+	assert!(platform.write_core_storage(key.clone(), vec![0x42]).await.is_err());
+	assert!(platform.clear_core_storage(key.clone()).await.is_err());
+	assert!(platform.compare_exchange_core_storage(key, None, vec![0x42], true).await.is_err());
+	assert_eq!(std::fs::read_to_string(&core_path).expect("read original"), original);
 }
 
 #[tokio::test]
@@ -343,7 +314,7 @@ async fn pairing_switch_checkpoints_legacy_profile_keys_before_first_read() {
 	);
 	platform.switch_pairing_user_storage("alice.dot").expect("select alice");
 
-	let persisted = load_hex_key_map(&target);
+	let persisted = read_hex_key_map(&target).expect("read migrated storage");
 	assert!(!persisted.contains_key(&legacy_key));
 	assert_eq!(persisted.get(&new_key), Some(&value));
 	assert_eq!(platform.read_core_storage(key).await.expect("read migrated slot"), Some(value));
@@ -401,7 +372,7 @@ async fn cli_reads_and_checkpoints_deployed_chat_consent_once_without_touching_s
 		None,
 	);
 	assert_eq!(open().read_core_storage(chat.clone()).await.unwrap(), Some(vec![0]));
-	let mut saved = load_hex_key_map(&core_path);
+	let mut saved = read_hex_key_map(&core_path).unwrap();
 	assert!(!saved.contains_key(&legacy));
 	assert_eq!(saved.get(&signature), Some(&vec![1]));
 	assert_eq!(saved.get(CHAT_AUTHORITY_PERMISSION_MIGRATION_KEY), Some(&vec![1]));
@@ -409,7 +380,7 @@ async fn cli_reads_and_checkpoints_deployed_chat_consent_once_without_touching_s
 	saved.insert(CliPlatform::core_key(&chat), vec![2]);
 	save_hex_key_map(&core_path, &saved).unwrap();
 	assert_eq!(open().read_core_storage(chat).await.unwrap(), Some(vec![2]));
-	assert_eq!(load_hex_key_map(&core_path), saved);
+	assert_eq!(read_hex_key_map(&core_path).unwrap(), saved);
 }
 
 #[tokio::test]
@@ -433,60 +404,105 @@ async fn cli_rebind_checks_target_chat_consent_before_exposing_the_new_user_stor
 	assert!(platform.switch_pairing_user_storage("alice").is_err());
 	assert!(platform.read_core_storage(chat.clone()).await.is_err());
 	assert!(platform.write_core_storage(chat.clone(), vec![0]).await.is_err());
-	assert_eq!(load_hex_key_map(&destination), invalid);
+	assert_eq!(read_hex_key_map(&destination).unwrap(), invalid);
 
 	save_hex_key_map(&destination, &HashMap::from([(legacy.clone(), vec![1])])).unwrap();
 	platform.switch_pairing_user_storage("alice").unwrap();
 	assert_eq!(platform.read_core_storage(chat).await.unwrap(), Some(vec![1]));
-	let saved = load_hex_key_map(&destination);
+	let saved = read_hex_key_map(&destination).unwrap();
 	assert!(!saved.contains_key(&legacy));
 	assert_eq!(saved.get(CHAT_AUTHORITY_PERMISSION_MIGRATION_KEY), Some(&vec![1]));
 }
 
-/// `read_string_map` collects into a `Result`, so one undecodable value fails
-/// the whole file and the load yields nothing. That is survivable only
-/// because the file is moved aside first — otherwise the next write persists
-/// the empty map over it and every intact entry is gone.
 #[test]
-fn an_unreadable_storage_file_is_moved_aside_before_the_next_write() {
+fn independent_file_stores_compare_exchange_one_calling_grant() {
+	use truapi::platform::PermissionAuthorizationRequest;
+
 	let dir = tempdir().expect("tempdir");
-	let path = dir.path().join("core-storage.json");
+	let platforms = [0, 1].map(|_| CliPlatform::new(
+		&test_network(),
+		Some(CliStoragePaths::new(dir.path().join("state"), dir.path().join("products"))),
+		ApprovalPolicy::AutoAccept,
+		None,
+	));
+	let mut changes = platforms.each_ref().map(|platform| platform.subscribe_core_storage_changes());
+	let key = CoreStorageKey::permission_authorization(
+		&"calls.dot".parse().unwrap(),
+		PermissionAuthorizationRequest::Calling { network: [1; 32], account: [2; 32] },
+	);
+	let start = std::sync::Barrier::new(2);
+	std::thread::scope(|scope| {
+		let workers = platforms.each_ref().map(|platform| {
+			let start = &start;
+			let key = key.clone();
+			scope.spawn(move || {
+				start.wait();
+				futures::executor::block_on(platform.compare_exchange_core_storage(
+					key, None, vec![1], true,
+				)).expect("compare exchange")
+			})
+		});
+		assert_eq!(workers.map(|worker| worker.join().expect("storage thread"))
+			.into_iter().filter(|won| *won).count(), 1);
+	});
+	for receiver in &mut changes {
+		assert_eq!(receiver.try_recv().unwrap().key, key);
+	}
+	futures::executor::block_on(async {
+		platforms[0].write_core_storage(key.clone(), Vec::new()).await.unwrap();
+		assert!(!platforms[1].compare_exchange_core_storage(key.clone(), None, vec![2], true).await.unwrap());
+		assert!(platforms[1].compare_exchange_core_storage(key.clone(), Some(Vec::new()), vec![3], false).await.unwrap());
+		assert_eq!(platforms[0].read_core_storage(key.clone()).await.unwrap(), Some(vec![3]));
+		platforms[0].clear_core_storage(key.clone()).await.unwrap();
+		assert!(changes.iter_mut().all(|receiver| receiver.try_recv().is_err()));
+		platforms[1].core_storage_changed(key.clone());
+		for receiver in &mut changes {
+			assert_eq!(receiver.try_recv().unwrap().key, key);
+		}
+	});
+}
 
-	// Two entries the host cares about, plus one whose value is not hex.
-	let raw = r#"{"values":{
-        "6175746853657373696f6e":"cafebabe",
-        "70616972696e674964656e74697479":"deadbeef",
-        "62726f6b656e":"zzzz"
-    }}"#;
-	std::fs::write(&path, raw).expect("seed");
+#[tokio::test]
+async fn cli_core_store_retires_old_nested_calling_tag_before_permission_reads() {
+	use parity_scale_codec::Encode;
+	use truapi::platform::PermissionAuthorizationRequest;
 
-	// The two good entries are readable in isolation, so nothing about them
-	// is malformed — they are collateral.
-	assert!(raw.contains("cafebabe") && raw.contains("deadbeef"));
-
-	// Load: everything is dropped, not just the bad entry.
-	let loaded = load_hex_key_map(&path);
-	assert!(
-		loaded.is_empty(),
-		"expected the whole file to be discarded, got {} entries",
-		loaded.len()
+	let dir = tempdir().expect("tempdir");
+	let state = dir.path().join("state");
+	let path = state.join("core-storage.json");
+	let product = "calls.dot".parse::<ProductId>().unwrap();
+	let mut old_calling = vec![2];
+	product.as_str().encode_to(&mut old_calling);
+	old_calling.extend_from_slice(&[1, 6]);
+	let purse = CoreStorageKey::permission_authorization(
+		&product,
+		PermissionAuthorizationRequest::Remote(v01::RemotePermissionRequest {
+			permission: v01::RemotePermission::NftPurseRead { owner: v01::NftPurseOwner::Root },
+		}),
+	);
+	let calling = CoreStorageKey::permission_authorization(
+		&product,
+		PermissionAuthorizationRequest::Calling { network: [1; 32], account: [2; 32] },
+	);
+	save_hex_key_map(&path, &HashMap::from([
+		(old_calling.clone(), vec![0]),
+		(CliPlatform::core_key(&purse), vec![0]),
+		(CliPlatform::core_key(&calling), vec![1]),
+	])).unwrap();
+	let platform = CliPlatform::new(
+		&test_network(),
+		Some(CliStoragePaths::new(state, dir.path().join("products"))),
+		ApprovalPolicy::AutoAccept,
+		None,
 	);
 
-	// A later write persists the empty map plus whatever is new. The original
-	// is no longer at `path`, so this must not be able to destroy it.
-	let mut next: HashMap<Vec<u8>, Vec<u8>> = loaded;
-	next.insert(b"fresh".to_vec(), b"\x01".to_vec());
-	save_hex_key_map(&path, &next).expect("save");
-
-	let after = std::fs::read_to_string(&path).expect("read back");
-	assert!(after.contains(&hex::encode(b"fresh")));
-
-	let preserved = std::fs::read_to_string(path.with_extension(UNREADABLE_SUFFIX))
-		.expect("the unreadable file should have been moved aside");
-	assert!(
-		preserved.contains("cafebabe") && preserved.contains("deadbeef"),
-		"the moved-aside file should still hold the original entries: {preserved}"
-	);
+	assert_eq!(platform.read_core_storage(purse.clone()).await.unwrap(), None);
+	assert_eq!(platform.read_core_storage(calling).await.unwrap(), Some(vec![1]));
+	let stored = read_hex_key_map(&path).unwrap();
+	assert!(!stored.contains_key(&old_calling));
+	assert!(stored.contains_key(MEDIA_PERMISSION_MIGRATION_KEY));
+	platform.write_core_storage(purse.clone(), vec![2]).await.unwrap();
+	assert_eq!(platform.read_core_storage(purse).await.unwrap(), Some(vec![2]));
 }
 
 fn test_storage_paths(root: &Path, session: &str) -> CliStoragePaths {
@@ -891,7 +907,7 @@ async fn cli_migrates_retired_jam_permission_keys_only_once() {
 	assert_eq!(first.read_core_storage(balance.clone()).await.unwrap(), None);
 	assert_eq!(first.read_core_storage(jam.clone()).await.unwrap(), None);
 	assert_eq!(first.read_core_storage(submit.clone()).await.unwrap(), Some(vec![0]));
-	assert!(!load_hex_key_map(&path).contains_key(&old_jam));
+	assert!(!read_hex_key_map(&path).unwrap().contains_key(&old_jam));
 	first.write_core_storage(jam.clone(), vec![0]).await.unwrap();
 	first.write_core_storage(balance.clone(), vec![1]).await.unwrap();
 	drop(first);

@@ -15,6 +15,7 @@ struct CleanupStorage {
 	pause: Mutex<Option<(CoreStorageKey, oneshot::Receiver<()>)>>,
 	failure: Mutex<Option<CoreStorageKey>>,
 	write_pause: Mutex<Option<oneshot::Receiver<()>>>,
+	changes: Mutex<Vec<CoreStorageKey>>,
 }
 
 #[async_trait::async_trait]
@@ -56,6 +57,30 @@ impl CoreStorage for CleanupStorage {
 		}
 		self.values.lock().unwrap().remove(&key.encode());
 		Ok(())
+	}
+
+	async fn compare_exchange_core_storage(
+		&self,
+		key: CoreStorageKey,
+		expected: Option<Vec<u8>>,
+		replacement: Vec<u8>,
+		notify_on_success: bool,
+	) -> Result<bool, GenericError> {
+		let encoded = key.encode();
+		let mut values = self.values.lock().unwrap();
+		if values.get(&encoded) != expected.as_ref() {
+			return Ok(false);
+		}
+		values.insert(encoded, replacement);
+		drop(values);
+		if notify_on_success {
+			self.core_storage_changed(key);
+		}
+		Ok(true)
+	}
+
+	fn core_storage_changed(&self, key: CoreStorageKey) {
+		self.changes.lock().unwrap().push(key);
 	}
 }
 

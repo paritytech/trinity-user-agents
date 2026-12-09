@@ -1,7 +1,7 @@
 import { asProductId } from "@parity/truapi";
 import { describe, expect, it } from "bun:test";
 import { err, ok } from "neverthrow";
-import { hexToBytes, str, Vector } from "@parity/truapi/scale";
+import { _void, hexToBytes, Result, str, Vector } from "@parity/truapi/scale";
 
 import {
   ChatRoomRegistrationStatus,
@@ -13,6 +13,11 @@ import {
   HostPushNotificationRequest,
   HostPushNotificationResponse,
   HostThemeSubscribeItem,
+  HostValidatorCloseRequest,
+  HostValidatorError,
+  HostValidatorOpenRequest,
+  HostValidatorOpenResponse,
+  ValidatorAuthority,
   RemotePermissionRequest,
   ReceivingWatch,
   ReceivingReceiptKind,
@@ -58,32 +63,50 @@ it("keeps receiving state at its native SCALE slot rather than another host capa
   expect(CoreStorageKey.dec(new Uint8Array([20])).tag).toBe("NotificationReceiving");
 });
 
-it("preserves one-use permission decisions across the WASM callback", async () => {
-  const review = {
-    tag: "IdentityDisclosure" as const,
+const uploadReview = {
+  tag: "PreimageSubmit",
+  value: {
+    size: 42n,
+    productId: asProductId("playground.dot"),
+    rootPublicKey: `0x${"11".repeat(32)}`,
+    genesisHash: `0x${"22".repeat(32)}`,
+    automaticMaxBytes: 1024n,
+    automaticMaxUploads: 3,
+    automaticWindowSeconds: 60,
+  },
+} as const satisfies UserConfirmationReview;
+
+it.each([
+  {
+    tag: "IdentityDisclosure",
     value: { productId: asProductId("playground.dot") },
-  };
-  for (const decision of ["AllowOnce", "AllowAlways", "Deny"] as const) {
-    const reviews: UserConfirmationReview[] = [];
-    const raw = createWasmRawCallbacks(
-      makeHostCallbacks({
-        userConfirmation: {
-          confirmPermission: async (request) => {
-            reviews.push(request);
-            return decision;
+  },
+  uploadReview,
+] satisfies UserConfirmationReview[])(
+  "preserves the review scope and explicit consent for $tag",
+  async (review) => {
+    for (const decision of ["AllowOnce", "AllowAlways", "Deny"] as const) {
+      const reviews: UserConfirmationReview[] = [];
+      const raw = createWasmRawCallbacks(
+        makeHostCallbacks({
+          userConfirmation: {
+            confirmPermission: async (request) => {
+              reviews.push(request);
+              return decision;
+            },
           },
-        },
-      }),
-    );
-    const encoded = await raw.confirmPermission(
-      UserConfirmationReview.enc(review),
-    );
-    expect({ decision: PermissionDecision.dec(encoded), reviews }).toEqual({
-      decision,
-      reviews: [review],
-    });
-  }
-});
+        }),
+      );
+      const encoded = await raw.confirmPermission(
+        UserConfirmationReview.enc(review),
+      );
+      expect({ decision: PermissionDecision.dec(encoded), reviews }).toEqual({
+        decision,
+        reviews: [review],
+      });
+    }
+  },
+);
 
 const receivingAuthority: ReceivingAuthority = {
   productId: "playground.dot", account: "11".repeat(32), environment: "paseo",
@@ -153,6 +176,61 @@ it("preserves confirmed versus pending display in the receipt wire payload", () 
     .toEqual(new Uint8Array([0, 1]));
   expect(HostNotificationReceiptResult.dec(new Uint8Array([1, 0])))
     .toEqual({ displayed: true, displayPending: false });
+});
+
+it("preserves the deployed Validator permission discriminant", () => {
+  const request = {
+    permission: {
+      tag: "Validator" as const,
+      value: { genesis: GENESIS, account: GENESIS, execution: "7" },
+    },
+  };
+  const bytes = RemotePermissionRequest.enc(request);
+  expect(bytes).toEqual(Uint8Array.from([112, ...Array(64).fill(0x11), 4, 0x37]));
+  expect(RemotePermissionRequest.dec(bytes)).toEqual(request);
+});
+
+it("preserves custody refusals including close across the callback boundary", async () => {
+  const refuse = async () => ({
+    success: false as const,
+    value: { tag: "Poisoned" as const },
+  });
+  const raw = createWasmRawCallbacks({
+    ...makeHostCallbacks(),
+    validator: {
+      validatorOpen: refuse,
+      validatorCommit: refuse,
+      validatorSign: refuse,
+      validatorVrfOutput: refuse,
+      validatorTicketProve: refuse,
+      validatorEntropySource: refuse,
+      validatorSeal: refuse,
+      validatorFullSign: refuse,
+      validatorAuditProve: refuse,
+      validatorClose: refuse,
+      validatorRevoke: () => {},
+    },
+  });
+  const authority = ValidatorAuthority.enc({
+    productId: "validator.paseo",
+    account: GENESIS,
+    executionId: "7",
+  });
+  const opened = await raw.validatorOpen!(
+    authority,
+    HostValidatorOpenRequest.enc({
+      tag: "Acquire",
+      value: { genesis: GENESIS },
+    }),
+  );
+  expect(
+    Result(HostValidatorOpenResponse, HostValidatorError).dec(opened),
+  ).toEqual(await refuse());
+  const closed = await raw.validatorClose!(
+    authority,
+    HostValidatorCloseRequest.enc({ handle: "owner" }),
+  );
+  expect(Result(_void, HostValidatorError).dec(closed)).toEqual(await refuse());
 });
 
 const defaultTheme = (variant: ThemeVariant): HostThemeSubscribeItemValue => ({
@@ -542,7 +620,10 @@ describe("createWasmRawCallbacks", () => {
                   review.value.resources[0]?.tag === "StatementStoreAllowance"
                 );
               case "PreimageSubmit":
-                calls.push(["confirmUserAction:PreimageSubmit", review.value.size]);
+                calls.push([
+                  "confirmUserAction:PreimageSubmit",
+                  review.value.size,
+                ]);
                 return review.value.size === 42n;
               default:
                 return false;
@@ -686,10 +767,7 @@ describe("createWasmRawCallbacks", () => {
     ).toBe(true);
     expect(
       await raw.confirmUserAction?.(
-        UserConfirmationReview.enc({
-          tag: "PreimageSubmit",
-          value: { size: 42n },
-        }),
+        UserConfirmationReview.enc(uploadReview),
       ),
     ).toBe(true);
 

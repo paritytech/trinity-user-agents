@@ -34,7 +34,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -95,10 +94,18 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
     private val scope = CoroutineScope(SupervisorJob() + dispatchers.computation)
     private val bootMutex = Mutex()
     private var boot: Deferred<Result<TrUAPIHostRuntime>>? = null
+    private val sessionMutation = Mutex()
+    private val revision = MutableStateFlow(0L)
+    val sessionRevision: StateFlow<Long> = revision.asStateFlow()
+    @Volatile internal var sessionOwner: Long? = null
+        private set
+
+    internal suspend fun <T> withSessionMutation(block: suspend () -> T): T =
+        sessionMutation.withLock { block() }
 
     private val authState = MutableStateFlow<AuthState>(AuthState.Disconnected)
 
-    /** Core-owned session state. Nothing consumes it yet; see [HostBridge.authStateChanged]. */
+    /** Core-owned session state, also invalidated while the wallet account changes. */
     val sessionState: StateFlow<AuthState> = authState.asStateFlow()
 
     // Resolved once when the runtime boots: the core asks for chains on its
@@ -127,11 +134,14 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
     }
 
     private suspend fun build(): Result<TrUAPIHostRuntime> = runCatching {
+        val owner = accountRepository.getWalletAccount().id
         val handedOverKey = deviceKeyHandOver.keyToHandOver()
         val config = buildRuntimeConfig(handedOverKey)
         cachedChains.set(chainDirectory.resolve())
+        check(accountRepository.getWalletAccount().id == owner) { "Wallet changed while booting runtime" }
         TrUAPIHostRuntime(HostRuntimeBridge(), config).also {
             if (handedOverKey != null) deviceKeyHandOver.forgetHandedOverKey()
+            sessionOwner = owner
         }
     }
 
@@ -198,11 +208,21 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
             accountRepository.walletAccountFlow()
                 .map { it.id }
                 .distinctUntilChanged()
-                .drop(1)
-                .collect {
-                    localSessionSource.resolve()
-                        .mapCatching { session -> runtime.activateLocalSession(session.secret, session.liteUsername) }
-                        .logFailure("TrUAPI local session could not follow the wallet switch")
+                .collect { owner ->
+                    sessionMutation.withLock {
+                        if (sessionOwner == owner) return@withLock
+                        revision.value += 1
+                        sessionOwner = null
+                        authState.value = AuthState.Disconnected
+                        runtime.disconnect()
+                        localSessionSource.resolve()
+                            .mapCatching { session ->
+                                check(accountRepository.getWalletAccount().id == owner) { "Wallet changed" }
+                                runtime.activateLocalSession(session.secret, session.liteUsername)
+                                sessionOwner = owner
+                            }
+                            .logFailure("TrUAPI local session could not follow the wallet switch")
+                    }
                 }
         }
     }
@@ -303,14 +323,7 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
 
         override fun chainClose(connectionId: UInt) = chainProvider.close(connectionId)
 
-        /**
-         * Observed, not acted on. Rendering [AuthState.Pairing] as a pairing
-         * sheet needs a core-driven session, and `HostRuntime<PairingHost>` is not
-         * reachable from a native host yet (truapi#334, "Move SSO to the shared
-         * Rust core"), so the core never reaches a state worth showing. iOS
-         * stubs this the same way. Surfaced as state rather than a log line so
-         * wiring the UI later is a subscription, not a rewrite.
-         */
+        /** Settings observe these account transitions; no app-supplied scope is used. */
         override fun authStateChanged(state: AuthState) {
             authState.value = state
             Timber.tag("truapi.auth").i("%s", state.marker())

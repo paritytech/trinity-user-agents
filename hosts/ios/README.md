@@ -126,6 +126,11 @@ Profile sharing is a separate permission that can be revoked independently.
 The native prompt offers sharing once, always, or not at all. A prompt that
 cannot be presented does not record a denial.
 
+Native Media waits up to two seconds for optional TURN credentials before using
+direct ICE. The shared credential request continues for up to fifteen seconds
+and caches successful responses for later peers. Cancelling a caller releases
+only its own wait; a concurrent Chat request or Media cache warmup is preserved.
+
 ### What it doesn't do
 
 - There is no custodian, and nobody (including the developers) can freeze, recover, or move your account. If you lose your device and have no backup, the account is gone.
@@ -147,6 +152,22 @@ platform, OS version and TrUAPI host version used to correlate product diagnosti
 With the Rust runtime enabled, the SSO coordinator binds its transport keys to one wallet activation and retains a separate account-holder service for each peer. Ordinary requests share one FIFO queue; cancellation reaches its peer's service immediately. Replies validate the same wallet activation before posting.
 
 JAM peer consent displays the full network genesis and stays scoped to that network and product. It grants no account access.
+
+TrUAPI SPA and worker executions share the app's selected DesignSystem theme.
+Products receive that selection at startup and ordered updates thereafter,
+including when switching between two light themes. Updates stop when the
+execution closes.
+
+Bulletin upload reviews offer **Allow once**, **Allow bounded automatic uploads**,
+or **Deny**, displaying the reviewed product, byte count, root account and Bulletin
+genesis. Automatic approval is separate from AutoSigning and remote upload access:
+it covers at most 262144 bytes per upload and four uploads per rolling 3600 seconds.
+The app's permission settings read and update this grant through CoreAdmin, binding
+each edit to the displayed root account. Turning the automatic-upload toggle off
+resets that approval without blocking individual upload prompts or resetting the
+quota. Settings hide stale account rows on service/session transitions and reject
+late reads or edits. `ProductsRouterTests` and `AppPermissionsPresenterTests`
+cover decision lifetime, dismissal and account-transition/revocation behavior.
 
 This repository ships a **GitHub Actions + Fastlane CI/CD setup** — PR build and
 tests, plus maintainer-gated TestFlight and Firebase App Distribution. Build-time

@@ -42,6 +42,7 @@ use crate::Spawner;
 
 const MAX_BUFFERED_SUBSCRIPTIONS: usize = 64;
 const MAX_BUFFERED_ITEMS_PER_SUBSCRIPTION: usize = 256;
+const DEFAULT_REQUEST_ID_PREFIX: &str = "truapi:";
 
 /// How long a request may wait on a connection that delivers nothing at all.
 ///
@@ -76,6 +77,7 @@ pub struct HostRpcClient {
 
 struct HostRpcClientInner {
 	connection: Arc<dyn JsonRpcConnection>,
+    request_id_prefix: &'static str,
 	request_ids: AtomicU64,
 	user_handles: AtomicUsize,
 	closed: AtomicBool,
@@ -268,16 +270,36 @@ impl HostRpcClient {
 		Self::with_limits(connection, spawner, REQUEST_SILENCE_DEADLINE, MAX_REQUESTS_IN_FLIGHT)
 	}
 
+	/// Open a host RPC client with a recognizable request-id prefix.
+	pub fn with_request_id_prefix(
+		connection: Arc<dyn JsonRpcConnection>,
+		spawner: Spawner,
+		prefix: &'static str,
+	) -> Self {
+		Self::with_limits_and_prefix(connection, spawner, REQUEST_SILENCE_DEADLINE, MAX_REQUESTS_IN_FLIGHT, prefix)
+	}
+
 	fn with_limits(
 		connection: Arc<dyn JsonRpcConnection>,
 		spawner: Spawner,
 		silence_deadline: Duration,
 		max_requests_in_flight: usize,
 	) -> Self {
+		Self::with_limits_and_prefix(connection, spawner, silence_deadline, max_requests_in_flight, DEFAULT_REQUEST_ID_PREFIX)
+	}
+
+	fn with_limits_and_prefix(
+		connection: Arc<dyn JsonRpcConnection>,
+		spawner: Spawner,
+		silence_deadline: Duration,
+		max_requests_in_flight: usize,
+		request_id_prefix: &'static str,
+	) -> Self {
 		let (stop_response_tx, stop_response_rx) = oneshot::channel();
 		let client = Self {
 			inner: Arc::new(HostRpcClientInner {
 				connection,
+				request_id_prefix,
 				request_ids: AtomicU64::new(1),
 				user_handles: AtomicUsize::new(1),
 				closed: AtomicBool::new(false),
@@ -388,7 +410,11 @@ impl HostRpcClientInner {
 	}
 
 	fn next_request_id(&self) -> String {
-		format!("truapi:{}", self.request_ids.fetch_add(1, Ordering::Relaxed))
+        format!(
+            "{}{}",
+            self.request_id_prefix,
+            self.request_ids.fetch_add(1, Ordering::Relaxed)
+        )
 	}
 
 	fn send_request(

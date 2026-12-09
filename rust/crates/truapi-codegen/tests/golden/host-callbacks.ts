@@ -25,6 +25,15 @@ import {
   HostSignRawRequest,
   HostSignRawWithLegacyAccountRequest,
   LegacyAccountTxPayload,
+  MediaLocalState,
+  MediaLocalTracks,
+  MediaOperationFailure,
+  MediaOperationId,
+  MediaParticipantId,
+  MediaRemoteState,
+  MediaSessionId,
+  MediaSurface,
+  MediaViewport,
   NftPurseOwner,
   ProductAccountId,
   ProductAccountTxPayload,
@@ -69,10 +78,31 @@ import type {
   HostPushNotificationResponse,
   HostScannerScanRequest,
   HostThemeSubscribeItem,
+  HostValidatorAuditProveRequest,
+  HostValidatorAuditProveResponse,
+  HostValidatorCloseRequest,
+  HostValidatorCommitRequest,
+  HostValidatorCommitResponse,
+  HostValidatorEntropySourceRequest,
+  HostValidatorEntropySourceResponse,
+  HostValidatorError,
+  HostValidatorFullSignRequest,
+  HostValidatorFullSignResponse,
+  HostValidatorOpenRequest,
+  HostValidatorOpenResponse,
+  HostValidatorSealRequest,
+  HostValidatorSealResponse,
+  HostValidatorSignRequest,
+  HostValidatorSignResponse,
+  HostValidatorTicketProveRequest,
+  HostValidatorTicketProveResponse,
+  HostValidatorVrfOutputRequest,
+  HostValidatorVrfOutputResponse,
   HostWorkerBeginOperationResponse,
   NotificationActivationAcknowledgeRequest,
   NotificationActivations,
   Result,
+  ValidatorAuthority,
 } from "@parity/truapi";
 
 /**
@@ -140,6 +170,26 @@ export type AuthState =
    * in-progress presentation until a terminal state is emitted.
    */
   | { tag: "Authenticating"; value?: undefined };
+
+/**
+ * Immutable Calling consent resolved from the product's active authority.
+ */
+export interface CallingReview {
+  /**
+   * Exact canonical product requesting Calling.
+   */
+  productId: ProductId;
+
+  /**
+   * Genesis hash of the authenticated network.
+   */
+  network: Uint8Array;
+
+  /**
+   * Product's authority-derived `Index(0)` sr25519 public key.
+   */
+  account: Uint8Array;
+}
 
 /**
  * A chain the host builds as V5 general transactions, and the transaction
@@ -299,6 +349,18 @@ export type CoreStorageKey =
    * record in its own database instead.
    */
   | { tag: "StackRecord"; value: { stackId: string } }
+  /**
+   * Bounded upload consent and rolling quota. Revocation retains quota and
+   * advances a generation so outstanding confirmations cannot restore it.
+   */
+  | {
+      tag: "AutomaticPreimageUploads";
+      value: {
+        productId: string;
+        rootPublicKey: Bytes32;
+        genesisHash: Bytes32;
+      };
+    }
   /**
    * Encrypted Chat state scoped to a wallet, network and authenticated product.
    */
@@ -824,6 +886,350 @@ export interface MainPurseChatPaymentReview {
 }
 
 /**
+ * Complete backend availability and simultaneous live-resource limits.
+ *
+ * `supported` is true only when every mandatory facility is implemented,
+ * including microphone/camera capture, screen picking, RTC, audio playback and
+ * routing, trusted indicators, and unreadable compositing. Runtime device
+ * absence or user denial does not mean a facility is unimplemented. There are
+ * deliberately no per-facility public support flags.
+ */
+export interface MediaBackendCapabilities {
+  /**
+   * Whether the backend implements the complete Media contract.
+   */
+  supported: boolean;
+
+  /**
+   * Maximum simultaneous local sessions; at least one when supported.
+   */
+  maxSessions: number;
+
+  /**
+   * Remote endpoints per session, excluding the local endpoint; at least five.
+   */
+  maxRemoteParticipants: number;
+
+  /**
+   * Pictures per session; at least twice the total endpoint capacity.
+   */
+  maxSurfacesPerSession: number;
+}
+
+/**
+ * Trusted operations scoped by the method's product and runtime parameters.
+ *
+ * IDs are core-admitted handles, not globally addressable resources. The
+ * backend must fence delayed callbacks and release capture obtained after an
+ * operation was cancelled, superseded, or its session/runtime was closed.
+ */
+export type MediaBackendCommand =
+  /**
+   * Prepare a local session and authorized capture with a trusted pending
+   * indicator. Returns `Done`; does not attach/send tracks, create peers,
+   * or publish committed state before `CommitOperation`.
+   */
+  | {
+      tag: "OpenSession";
+      value: {
+        sessionId: MediaSessionId;
+        operationId: MediaOperationId;
+        tracks: MediaLocalTracks;
+      };
+    }
+  /**
+   * Prepare replacement capture without attaching/sending the new tracks
+   * or publishing committed state. Returns `Done`. A newer revision
+   * supersedes uncommitted work; failed or cancelled acquisition preserves
+   * the last committed intent until `CommitOperation`.
+   */
+  | {
+      tag: "SetTracks";
+      value: {
+        sessionId: MediaSessionId;
+        operationId: MediaOperationId;
+        intentRevision: bigint;
+        tracks: MediaLocalTracks;
+      };
+    }
+  /**
+   * Cancel pending picker/device work, drop prepared capture, and stop
+   * late-acquired resources. The core dispatches this only if cancellation
+   * won before its commit decision; it must not undo committed state.
+   */
+  | { tag: "CancelOperation"; value: { operationId: MediaOperationId } }
+  /**
+   * Stop capture/sending, clear surfaces, and release session resources.
+   * Cleanup is idempotent and must not ask permission or allocate quota.
+   */
+  | { tag: "CloseSession"; value: { sessionId: MediaSessionId } }
+  /**
+   * Create one participant's connection; local descriptions/candidates are
+   * returned through the trusted event stream, never through product frames.
+   */
+  | {
+      tag: "CreatePeer";
+      value: {
+        sessionId: MediaSessionId;
+        participantId: MediaParticipantId;
+        offerer: boolean;
+      };
+    }
+  /**
+   * Apply a description delivered by core-authenticated signaling.
+   */
+  | {
+      tag: "ApplyDescription";
+      value: {
+        sessionId: MediaSessionId;
+        participantId: MediaParticipantId;
+        description: MediaDescription;
+      };
+    }
+  /**
+   * Apply a candidate delivered by core-authenticated signaling.
+   */
+  | {
+      tag: "AddIceCandidate";
+      value: {
+        sessionId: MediaSessionId;
+        participantId: MediaParticipantId;
+        candidate: MediaIceCandidate;
+      };
+    }
+  /**
+   * Idempotently close and release one participant's connection.
+   */
+  | {
+      tag: "RemovePeer";
+      value: { sessionId: MediaSessionId; participantId: MediaParticipantId };
+    }
+  /**
+   * Atomically replace this session's pictures for the current viewport.
+   * An empty list clears its surfaces; no product-readable frame is returned.
+   */
+  | {
+      tag: "SetSurfaces";
+      value: {
+        sessionId: MediaSessionId;
+        viewportRevision: bigint;
+        layoutRevision: bigint;
+        surfaces: Array<MediaSurface>;
+      };
+    }
+  /**
+   * Idempotently release every resource owned by this product runtime and
+   * fence all late work so it cannot recreate capture, peers, or surfaces.
+   */
+  | { tag: "CloseRuntime"; value?: undefined }
+  /**
+   * Apply prepared tracks to all peer senders atomically, stop replaced/off
+   * tracks, and return `LocalState`. The core records its commit decision
+   * before dispatch; later cancellation waits for the committed/failed
+   * outcome and must never report the operation as cancelled.
+   */
+  | { tag: "CommitOperation"; value: { operationId: MediaOperationId } }
+  /**
+   * Present an operation-scoped trusted consent prompt only when the core
+   * has no stored decision. CancelOperation/CloseRuntime must dismiss it;
+   * a late answer must never prepare capture or write a permission grant.
+   */
+  | {
+      tag: "RequestConsent";
+      value: { operationId: MediaOperationId; request: MediaConsentRequest };
+    };
+
+/**
+ * Trusted events scoped to the product/runtime that opened the stream.
+ *
+ * The core converts observations into public lifecycle events. Descriptions
+ * and candidates go exclusively to core-authenticated signaling; they must
+ * never become product events, error diagnostics, or product debug logs.
+ */
+export type MediaBackendEvent =
+  /**
+   * Current host rendering attachment; ``undefined`` also clears its surfaces.
+   */
+  | { tag: "ViewportChanged"; value: { viewport?: MediaViewport } }
+  /**
+   * Observed capture state, fenced by the accepted track intent revision.
+   */
+  | {
+      tag: "LocalStateChanged";
+      value: {
+        sessionId: MediaSessionId;
+        intentRevision: bigint;
+        state: MediaLocalState;
+      };
+    }
+  /**
+   * Observed connectivity, not inferred media quality.
+   */
+  | {
+      tag: "PeerStateChanged";
+      value: {
+        sessionId: MediaSessionId;
+        participantId: MediaParticipantId;
+        state: MediaBackendPeerState;
+      };
+    }
+  /**
+   * Observed remote track availability.
+   */
+  | {
+      tag: "RemoteStateChanged";
+      value: {
+        sessionId: MediaSessionId;
+        participantId: MediaParticipantId;
+        state: MediaRemoteState;
+      };
+    }
+  /**
+   * Locally generated description for authenticated signaling.
+   */
+  | {
+      tag: "Description";
+      value: {
+        sessionId: MediaSessionId;
+        participantId: MediaParticipantId;
+        description: MediaDescription;
+      };
+    }
+  /**
+   * Locally generated candidate for authenticated signaling.
+   */
+  | {
+      tag: "IceCandidate";
+      value: {
+        sessionId: MediaSessionId;
+        participantId: MediaParticipantId;
+        candidate: MediaIceCandidate;
+      };
+    }
+  /**
+   * Trusted screen-stop control invalidated prior pending screen intent.
+   */
+  | { tag: "ScreenStopped"; value: { sessionId: MediaSessionId } }
+  /**
+   * Trusted host hangup control ended the session.
+   */
+  | { tag: "HostEnded"; value: { sessionId: MediaSessionId } }
+  /**
+   * End affected sessions without silently downgrading capture. Only an
+   * explicit product-setting withdrawal changes the persisted core grant.
+   */
+  | {
+      tag: "PermissionRevoked";
+      value: {
+        permission: MediaRevokedPermission;
+        source: MediaRevocationSource;
+      };
+    };
+
+/**
+ * Backend-observed connection state for one remote endpoint.
+ */
+export type MediaBackendPeerState =
+  | "Connecting"
+  | "Connected"
+  | "Reconnecting"
+  | "Failed"
+  | "Closed";
+
+/**
+ * Bounded result of a trusted backend command, without diagnostic strings.
+ */
+export type MediaBackendResponse =
+  /**
+   * Command completed without publishing new committed capture state.
+   */
+  | { tag: "Done"; value?: undefined }
+  /**
+   * Accepted capture intent's currently observed device state.
+   */
+  | { tag: "LocalState"; value: { state: MediaLocalState } }
+  /**
+   * Expected refusal or domain failure, such as picker cancellation or a
+   * missing device. Unexpected callback/IPC errors remain `GenericError`
+   * and are sanitized to `HostFailure` by the core.
+   */
+  | { tag: "Rejected"; value: { failure: MediaOperationFailure } }
+  /**
+   * A genuine user decision. Dismissal/cancellation is a rejected response,
+   * never a remembered denial; only the core persists this answer.
+   */
+  | { tag: "Consent"; value: { granted: boolean } };
+
+/**
+ * User decision presented by trusted host UI for one cancellable operation.
+ * The core alone reads and persists grants; these prompts never delegate
+ * browser capture permission or media objects into the product realm.
+ */
+export type MediaConsentRequest =
+  /**
+   * Calling under the immutable active authority.
+   */
+  | { tag: "Calling"; value: { network: Uint8Array; account: Uint8Array } }
+  /**
+   * Host-owned microphone capture, not raw product capture.
+   */
+  | { tag: "Microphone"; value?: undefined }
+  /**
+   * Host-owned camera capture, not raw product capture.
+   */
+  | { tag: "Camera"; value?: undefined };
+
+/**
+ * Host-only session description; Debug never includes SDP.
+ */
+export interface MediaDescription {
+  /**
+   * Negotiation role of this description.
+   */
+  kind: MediaDescriptionKind;
+
+  /**
+   * Sensitive transport description for trusted host signaling only.
+   */
+  sdp: string;
+}
+
+/**
+ * Negotiation role of a host-only description.
+ */
+export type MediaDescriptionKind = "Offer" | "Answer";
+
+/**
+ * Host-only ICE candidate; Debug never includes candidate or media-ID strings.
+ */
+export interface MediaIceCandidate {
+  /**
+   * Sensitive connectivity data for trusted host signaling only.
+   */
+  candidate: string;
+
+  /**
+   * Optional media section identifier.
+   */
+  mid?: string;
+
+  /**
+   * Optional media section index.
+   */
+  mlineIndex?: number;
+}
+
+/**
+ * OS gating must not overwrite a separately remembered product decision.
+ */
+export type MediaRevocationSource = "Product" | "OperatingSystem";
+
+/**
+ * Revocation observations; screen stopping is not a permission revocation.
+ */
+export type MediaRevokedPermission = "Calling" | "Microphone" | "Camera";
+
+/**
  * Trusted context for exporting a verified native Chat attachment.
  */
 export interface NativeChatFileExportRequest {
@@ -1202,7 +1608,16 @@ export type PermissionAuthorizationRequest =
   /**
    * Product-scoped approval to share a product-referenced profile.
    */
-  | { tag: "ProfileDisclosure"; value?: undefined };
+  | { tag: "ProfileDisclosure"; value?: undefined }
+  /**
+   * Calling consent for the active authority-derived network and account.
+   * An unscoped `Remote(Calling)` grant cannot authorize a call.
+   */
+  | { tag: "Calling"; value: { network: Uint8Array; account: Uint8Array } }
+  /**
+   * Bounded automatic Bulletin uploads for the rendered account.
+   */
+  | { tag: "AutomaticPreimageSubmit"; value: { rootPublicKey: Bytes32 } };
 
 /**
  * Authorization status for a permission request.
@@ -1330,6 +1745,36 @@ export interface PreimageSubmitReview {
    * Size of the preimage in bytes.
    */
   size: bigint;
+
+  /**
+   * Authenticated product requesting this upload.
+   */
+  productId: ProductId;
+
+  /**
+   * Root account to which any durable approval is restricted.
+   */
+  rootPublicKey: Bytes32;
+
+  /**
+   * Host-selected Bulletin network covered by the approval.
+   */
+  genesisHash: Bytes32;
+
+  /**
+   * Maximum bytes per automatically approved upload.
+   */
+  automaticMaxBytes: bigint;
+
+  /**
+   * Maximum automatic upload attempts in the rolling window.
+   */
+  automaticMaxUploads: number;
+
+  /**
+   * Length of the rolling automatic-upload window in seconds.
+   */
+  automaticWindowSeconds: number;
 }
 
 /**
@@ -1711,7 +2156,15 @@ export type StoredPermissionRequest =
   /**
    * Product-scoped approval to share a product-referenced profile.
    */
-  | { tag: "ProfileDisclosure"; value?: undefined };
+  | { tag: "ProfileDisclosure"; value?: undefined }
+  /**
+   * Consent scoped to the authority's network and account.
+   */
+  | { tag: "Calling"; value: { network: Uint8Array; account: Uint8Array } }
+  /**
+   * Bounded automatic Bulletin uploads for the rendered account.
+   */
+  | { tag: "AutomaticPreimageSubmit"; value: { rootPublicKey: Bytes32 } };
 
 /**
  * Review shown before a user-confirmed core action continues.
@@ -1780,7 +2233,11 @@ export type UserConfirmationReview =
   /**
    * Allow a product to disclose a profile reference.
    */
-  | { tag: "ProfileDisclosure"; value: ProfileDisclosureReview };
+  | { tag: "ProfileDisclosure"; value: ProfileDisclosureReview }
+  /**
+   * Allow Calling only for this authenticated product, account and network.
+   */
+  | { tag: "Calling"; value: CallingReview };
 
 /**
  * Review shown before a product asks to access another product account.
@@ -1822,6 +2279,18 @@ export const AuthState: S.Codec<AuthState> = S.lazy(
       }) as S.Codec<{ kind: LoginFailureKind; reason: string }>,
       Authenticating: S._void,
     }),
+);
+
+/**
+ * Immutable Calling consent resolved from the product's active authority.
+ */
+export const CallingReview: S.Codec<CallingReview> = S.lazy(
+  (): S.Codec<CallingReview> =>
+    S.Struct({
+      productId: ProductId,
+      network: S.Bytes(32),
+      account: S.Bytes(32),
+    }) as S.Codec<CallingReview>,
 );
 
 /**
@@ -1931,6 +2400,18 @@ export const CoreStorageKey: S.Codec<CoreStorageKey> = S.lazy(
       StackRecord: [
         17,
         S.Struct({ stackId: S.str }) as S.Codec<{ stackId: string }>,
+      ] as const,
+      AutomaticPreimageUploads: [
+        21,
+        S.Struct({
+          productId: S.str,
+          rootPublicKey: Bytes32,
+          genesisHash: Bytes32,
+        }) as S.Codec<{
+          productId: string;
+          rootPublicKey: Bytes32;
+          genesisHash: Bytes32;
+        }>,
       ] as const,
       NativeChatDevice: [
         23,
@@ -2315,6 +2796,282 @@ export const MainPurseChatPaymentReview: S.Codec<MainPurseChatPaymentReview> =
   );
 
 /**
+ * Complete backend availability and simultaneous live-resource limits.
+ *
+ * `supported` is true only when every mandatory facility is implemented,
+ * including microphone/camera capture, screen picking, RTC, audio playback and
+ * routing, trusted indicators, and unreadable compositing. Runtime device
+ * absence or user denial does not mean a facility is unimplemented. There are
+ * deliberately no per-facility public support flags.
+ */
+export const MediaBackendCapabilities: S.Codec<MediaBackendCapabilities> =
+  S.lazy(
+    (): S.Codec<MediaBackendCapabilities> =>
+      S.Struct({
+        supported: S.bool,
+        maxSessions: S.u16,
+        maxRemoteParticipants: S.u16,
+        maxSurfacesPerSession: S.u16,
+      }) as S.Codec<MediaBackendCapabilities>,
+  );
+
+/**
+ * Trusted operations scoped by the method's product and runtime parameters.
+ *
+ * IDs are core-admitted handles, not globally addressable resources. The
+ * backend must fence delayed callbacks and release capture obtained after an
+ * operation was cancelled, superseded, or its session/runtime was closed.
+ */
+export const MediaBackendCommand: S.Codec<MediaBackendCommand> = S.lazy(
+  (): S.Codec<MediaBackendCommand> =>
+    S.TaggedUnion({
+      OpenSession: S.Struct({
+        sessionId: MediaSessionId,
+        operationId: MediaOperationId,
+        tracks: MediaLocalTracks,
+      }) as S.Codec<{
+        sessionId: MediaSessionId;
+        operationId: MediaOperationId;
+        tracks: MediaLocalTracks;
+      }>,
+      SetTracks: S.Struct({
+        sessionId: MediaSessionId,
+        operationId: MediaOperationId,
+        intentRevision: S.u64,
+        tracks: MediaLocalTracks,
+      }) as S.Codec<{
+        sessionId: MediaSessionId;
+        operationId: MediaOperationId;
+        intentRevision: bigint;
+        tracks: MediaLocalTracks;
+      }>,
+      CancelOperation: S.Struct({ operationId: MediaOperationId }) as S.Codec<{
+        operationId: MediaOperationId;
+      }>,
+      CloseSession: S.Struct({ sessionId: MediaSessionId }) as S.Codec<{
+        sessionId: MediaSessionId;
+      }>,
+      CreatePeer: S.Struct({
+        sessionId: MediaSessionId,
+        participantId: MediaParticipantId,
+        offerer: S.bool,
+      }) as S.Codec<{
+        sessionId: MediaSessionId;
+        participantId: MediaParticipantId;
+        offerer: boolean;
+      }>,
+      ApplyDescription: S.Struct({
+        sessionId: MediaSessionId,
+        participantId: MediaParticipantId,
+        description: MediaDescription,
+      }) as S.Codec<{
+        sessionId: MediaSessionId;
+        participantId: MediaParticipantId;
+        description: MediaDescription;
+      }>,
+      AddIceCandidate: S.Struct({
+        sessionId: MediaSessionId,
+        participantId: MediaParticipantId,
+        candidate: MediaIceCandidate,
+      }) as S.Codec<{
+        sessionId: MediaSessionId;
+        participantId: MediaParticipantId;
+        candidate: MediaIceCandidate;
+      }>,
+      RemovePeer: S.Struct({
+        sessionId: MediaSessionId,
+        participantId: MediaParticipantId,
+      }) as S.Codec<{
+        sessionId: MediaSessionId;
+        participantId: MediaParticipantId;
+      }>,
+      SetSurfaces: S.Struct({
+        sessionId: MediaSessionId,
+        viewportRevision: S.u64,
+        layoutRevision: S.u64,
+        surfaces: S.Vector(MediaSurface),
+      }) as S.Codec<{
+        sessionId: MediaSessionId;
+        viewportRevision: bigint;
+        layoutRevision: bigint;
+        surfaces: Array<MediaSurface>;
+      }>,
+      CloseRuntime: S._void,
+      CommitOperation: S.Struct({ operationId: MediaOperationId }) as S.Codec<{
+        operationId: MediaOperationId;
+      }>,
+      RequestConsent: S.Struct({
+        operationId: MediaOperationId,
+        request: MediaConsentRequest,
+      }) as S.Codec<{
+        operationId: MediaOperationId;
+        request: MediaConsentRequest;
+      }>,
+    }),
+);
+
+/**
+ * Trusted events scoped to the product/runtime that opened the stream.
+ *
+ * The core converts observations into public lifecycle events. Descriptions
+ * and candidates go exclusively to core-authenticated signaling; they must
+ * never become product events, error diagnostics, or product debug logs.
+ */
+export const MediaBackendEvent: S.Codec<MediaBackendEvent> = S.lazy(
+  (): S.Codec<MediaBackendEvent> =>
+    S.TaggedUnion({
+      ViewportChanged: S.Struct({
+        viewport: S.Option(MediaViewport),
+      }) as S.Codec<{ viewport?: MediaViewport }>,
+      LocalStateChanged: S.Struct({
+        sessionId: MediaSessionId,
+        intentRevision: S.u64,
+        state: MediaLocalState,
+      }) as S.Codec<{
+        sessionId: MediaSessionId;
+        intentRevision: bigint;
+        state: MediaLocalState;
+      }>,
+      PeerStateChanged: S.Struct({
+        sessionId: MediaSessionId,
+        participantId: MediaParticipantId,
+        state: MediaBackendPeerState,
+      }) as S.Codec<{
+        sessionId: MediaSessionId;
+        participantId: MediaParticipantId;
+        state: MediaBackendPeerState;
+      }>,
+      RemoteStateChanged: S.Struct({
+        sessionId: MediaSessionId,
+        participantId: MediaParticipantId,
+        state: MediaRemoteState,
+      }) as S.Codec<{
+        sessionId: MediaSessionId;
+        participantId: MediaParticipantId;
+        state: MediaRemoteState;
+      }>,
+      Description: S.Struct({
+        sessionId: MediaSessionId,
+        participantId: MediaParticipantId,
+        description: MediaDescription,
+      }) as S.Codec<{
+        sessionId: MediaSessionId;
+        participantId: MediaParticipantId;
+        description: MediaDescription;
+      }>,
+      IceCandidate: S.Struct({
+        sessionId: MediaSessionId,
+        participantId: MediaParticipantId,
+        candidate: MediaIceCandidate,
+      }) as S.Codec<{
+        sessionId: MediaSessionId;
+        participantId: MediaParticipantId;
+        candidate: MediaIceCandidate;
+      }>,
+      ScreenStopped: S.Struct({ sessionId: MediaSessionId }) as S.Codec<{
+        sessionId: MediaSessionId;
+      }>,
+      HostEnded: S.Struct({ sessionId: MediaSessionId }) as S.Codec<{
+        sessionId: MediaSessionId;
+      }>,
+      PermissionRevoked: S.Struct({
+        permission: MediaRevokedPermission,
+        source: MediaRevocationSource,
+      }) as S.Codec<{
+        permission: MediaRevokedPermission;
+        source: MediaRevocationSource;
+      }>,
+    }),
+);
+
+/**
+ * Backend-observed connection state for one remote endpoint.
+ */
+export const MediaBackendPeerState: S.Codec<MediaBackendPeerState> = S.lazy(
+  (): S.Codec<MediaBackendPeerState> =>
+    S.Status("Connecting", "Connected", "Reconnecting", "Failed", "Closed"),
+);
+
+/**
+ * Bounded result of a trusted backend command, without diagnostic strings.
+ */
+export const MediaBackendResponse: S.Codec<MediaBackendResponse> = S.lazy(
+  (): S.Codec<MediaBackendResponse> =>
+    S.TaggedUnion({
+      Done: S._void,
+      LocalState: S.Struct({ state: MediaLocalState }) as S.Codec<{
+        state: MediaLocalState;
+      }>,
+      Rejected: S.Struct({ failure: MediaOperationFailure }) as S.Codec<{
+        failure: MediaOperationFailure;
+      }>,
+      Consent: S.Struct({ granted: S.bool }) as S.Codec<{ granted: boolean }>,
+    }),
+);
+
+/**
+ * User decision presented by trusted host UI for one cancellable operation.
+ * The core alone reads and persists grants; these prompts never delegate
+ * browser capture permission or media objects into the product realm.
+ */
+export const MediaConsentRequest: S.Codec<MediaConsentRequest> = S.lazy(
+  (): S.Codec<MediaConsentRequest> =>
+    S.TaggedUnion({
+      Calling: S.Struct({
+        network: S.Bytes(32),
+        account: S.Bytes(32),
+      }) as S.Codec<{ network: Uint8Array; account: Uint8Array }>,
+      Microphone: S._void,
+      Camera: S._void,
+    }),
+);
+
+/**
+ * Host-only session description; Debug never includes SDP.
+ */
+export const MediaDescription: S.Codec<MediaDescription> = S.lazy(
+  (): S.Codec<MediaDescription> =>
+    S.Struct({
+      kind: MediaDescriptionKind,
+      sdp: S.str,
+    }) as S.Codec<MediaDescription>,
+);
+
+/**
+ * Negotiation role of a host-only description.
+ */
+export const MediaDescriptionKind: S.Codec<MediaDescriptionKind> = S.lazy(
+  (): S.Codec<MediaDescriptionKind> => S.Status("Offer", "Answer"),
+);
+
+/**
+ * Host-only ICE candidate; Debug never includes candidate or media-ID strings.
+ */
+export const MediaIceCandidate: S.Codec<MediaIceCandidate> = S.lazy(
+  (): S.Codec<MediaIceCandidate> =>
+    S.Struct({
+      candidate: S.str,
+      mid: S.Option(S.str),
+      mlineIndex: S.Option(S.u16),
+    }) as S.Codec<MediaIceCandidate>,
+);
+
+/**
+ * OS gating must not overwrite a separately remembered product decision.
+ */
+export const MediaRevocationSource: S.Codec<MediaRevocationSource> = S.lazy(
+  (): S.Codec<MediaRevocationSource> => S.Status("Product", "OperatingSystem"),
+);
+
+/**
+ * Revocation observations; screen stopping is not a permission revocation.
+ */
+export const MediaRevokedPermission: S.Codec<MediaRevokedPermission> = S.lazy(
+  (): S.Codec<MediaRevokedPermission> =>
+    S.Status("Calling", "Microphone", "Camera"),
+);
+
+/**
  * Trusted context for exporting a verified native Chat attachment.
  */
 export const NativeChatFileExportRequest: S.Codec<NativeChatFileExportRequest> =
@@ -2574,6 +3331,19 @@ export const PermissionAuthorizationRequest: S.Codec<PermissionAuthorizationRequ
           }>,
         ] as const,
         ProfileDisclosure: [6, S._void] as const,
+        Calling: [
+          7,
+          S.Struct({ network: S.Bytes(32), account: S.Bytes(32) }) as S.Codec<{
+            network: Uint8Array;
+            account: Uint8Array;
+          }>,
+        ] as const,
+        AutomaticPreimageSubmit: [
+          8,
+          S.Struct({ rootPublicKey: Bytes32 }) as S.Codec<{
+            rootPublicKey: Bytes32;
+          }>,
+        ] as const,
       }),
   );
 
@@ -2655,7 +3425,15 @@ export const PlacedContactLabels: S.Codec<PlacedContactLabels> = S.lazy(
  */
 export const PreimageSubmitReview: S.Codec<PreimageSubmitReview> = S.lazy(
   (): S.Codec<PreimageSubmitReview> =>
-    S.Struct({ size: S.u64 }) as S.Codec<PreimageSubmitReview>,
+    S.Struct({
+      size: S.u64,
+      productId: ProductId,
+      rootPublicKey: Bytes32,
+      genesisHash: Bytes32,
+      automaticMaxBytes: S.u64,
+      automaticMaxUploads: S.u32,
+      automaticWindowSeconds: S.u32,
+    }) as S.Codec<PreimageSubmitReview>,
 );
 
 /**
@@ -2887,6 +3665,19 @@ export const StoredPermissionRequest: S.Codec<StoredPermissionRequest> = S.lazy(
         }>,
       ] as const,
       ProfileDisclosure: [6, S._void] as const,
+      Calling: [
+        7,
+        S.Struct({ network: S.Bytes(32), account: S.Bytes(32) }) as S.Codec<{
+          network: Uint8Array;
+          account: Uint8Array;
+        }>,
+      ] as const,
+      AutomaticPreimageSubmit: [
+        8,
+        S.Struct({ rootPublicKey: Bytes32 }) as S.Codec<{
+          rootPublicKey: Bytes32;
+        }>,
+      ] as const,
     }),
 );
 
@@ -2912,6 +3703,7 @@ export const UserConfirmationReview: S.Codec<UserConfirmationReview> = S.lazy(
       ChatAuthority: ChatAuthorityReview,
       MainPurseChatPayment: MainPurseChatPaymentReview,
       ProfileDisclosure: ProfileDisclosureReview,
+      Calling: CallingReview,
     }),
 );
 
@@ -3193,6 +3985,14 @@ export interface CoreAdmin {
   ): Promise<void>;
 
   /**
+   * Re-read a stored product decision and fence revoked Media authorization.
+   * Host-only, read-only, and never prompts or consults OS permission state.
+   */
+  refreshPermissionAuthorization(
+    request: PermissionAuthorizationRequest,
+  ): Promise<void>;
+
+  /**
    * Read the active session's X25519 chat identity private key, for hosts
    * that run their own P2P chat channel for the paired identity.
    *
@@ -3292,6 +4092,30 @@ export interface CoreStorage {
    * Clear a core-owned value by typed slot.
    */
   clearCoreStorage(key: CoreStorageKey): Promise<void>;
+
+  /**
+   * Atomically replace exactly `expected` decoded bytes in this physical slot.
+   * ``undefined`` differs from an empty value. Serialize with every write, clear and
+   * compare-exchange across all cores sharing the store, through actual
+   * persistence completion even if the requesting future is dropped.
+   * On persisted success, `notify_on_success` enqueues `core_storage_changed`
+   * before completion even if the requester was cancelled. Initial unanswered
+   * snapshots pass false; explicit policy decisions pass true.
+   */
+  compareExchangeCoreStorage(
+    key: CoreStorageKey,
+    expected: Uint8Array | undefined,
+    replacement: Uint8Array,
+    notifyOnSuccess: boolean,
+  ): Promise<boolean>;
+
+  /**
+   * Nonblocking notification after an explicit policy decision or reset.
+   * Queue deferred refreshes for every core group sharing the store and exact
+   * product, including the writer. Never await or reenter a core here. Raw
+   * writes/clears and CAS with `notify_on_success == false` must not emit this.
+   */
+  coreStorageChanged(key: CoreStorageKey): void;
 }
 
 /**
@@ -3529,6 +4353,48 @@ export interface LocaleHost {
   localizeTimestamps?(
     request: HostLocaleLocalizeTimestampsRequest,
   ): Promise<HostLocaleLocalizeTimestampsResponse>;
+}
+
+/**
+ * Optional complete Media backend, reachable only by the trusted runtime.
+ *
+ * The runtime supplies the authenticated product and its own runtime identity;
+ * commands cannot choose a different owner. Implementations must isolate all
+ * resources and event streams by both values. The core owns all public
+ * admission, resource budgets, permission, operation, and signaling authority.
+ *
+ * A host without every mandatory facility omits this entire capability or
+ * reports `supported: false`; the core answers public calls `Unsupported`.
+ * See `crate::platform::OptionalPlatform`. Generic backend failures must be sanitized
+ * and must never contain SDP, candidates, relay credentials, or device IDs.
+ */
+export interface MediaPlatform {
+  /**
+   * Probe complete backend availability without prompting or capturing.
+   */
+  mediaBackendCapabilities(
+    product: ProductContext,
+  ): Promise<MediaBackendCapabilities>;
+
+  /**
+   * Observe only this runtime's backend state. Emit its current viewport
+   * first. Dropping an event listener does not implicitly close sessions;
+   * runtime destruction explicitly issues `CloseRuntime`.
+   */
+  mediaBackendEvents(
+    product: ProductContext,
+    runtimeId: bigint,
+  ): AsyncIterable<Result<MediaBackendEvent, GenericError>>;
+
+  /**
+   * Execute one admitted command. Cancellation and teardown must remain
+   * actionable while a picker or other capture operation is pending.
+   */
+  mediaBackendCommand(
+    product: ProductContext,
+    runtimeId: bigint,
+    command: MediaBackendCommand,
+  ): Promise<MediaBackendResponse>;
 }
 
 /**
@@ -4052,6 +4918,130 @@ export interface UserConfirmation {
 }
 
 /**
+ * Optional protected validator custody backend. The runtime supplies authority,
+ * never the guest. The adapter must bind the verified artifact and live account
+ * to this execution, obtain fresh artifact consent, serialize accepted work and
+ * retain ownership until persistence, signing and peer transport are drained.
+ */
+export interface ValidatorPlatform {
+  /**
+   * Acquire existing enrolled custody, read recovery bytes, or acknowledge replay.
+   */
+  validatorOpen(
+    authority: ValidatorAuthority,
+    request: HostValidatorOpenRequest,
+  ): Promise<
+    | { success: true; value: HostValidatorOpenResponse }
+    | { success: false; value: HostValidatorError }
+  >;
+
+  /**
+   * Bounded immutable recovery upload or durable compare-and-append checkpoint.
+   */
+  validatorCommit(
+    authority: ValidatorAuthority,
+    request: HostValidatorCommitRequest,
+  ): Promise<
+    | { success: true; value: HostValidatorCommitResponse }
+    | { success: false; value: HostValidatorError }
+  >;
+
+  /**
+   * Guard and persist a typed intent before invoking the native signer.
+   */
+  validatorSign(
+    authority: ValidatorAuthority,
+    request: HostValidatorSignRequest,
+  ): Promise<
+    | { success: true; value: HostValidatorSignResponse }
+    | { success: false; value: HostValidatorError }
+  >;
+
+  /**
+   * Typed Safrole eligibility under the immutable authoring role.
+   */
+  validatorVrfOutput(
+    authority: ValidatorAuthority,
+    request: HostValidatorVrfOutputRequest,
+  ): Promise<
+    | { success: true; value: HostValidatorVrfOutputResponse }
+    | { success: false; value: HostValidatorError }
+  >;
+
+  /**
+   * Bounded ticket proof for the enrolled Bandersnatch identity.
+   */
+  validatorTicketProve(
+    authority: ValidatorAuthority,
+    request: HostValidatorTicketProveRequest,
+  ): Promise<
+    | { success: true; value: HostValidatorTicketProveResponse }
+    | { success: false; value: HostValidatorError }
+  >;
+
+  /**
+   * Typed JAM entropy-source signature.
+   */
+  validatorEntropySource(
+    authority: ValidatorAuthority,
+    request: HostValidatorEntropySourceRequest,
+  ): Promise<
+    | { success: true; value: HostValidatorEntropySourceResponse }
+    | { success: false; value: HostValidatorError }
+  >;
+
+  /**
+   * Durable one-payload-per-slot seal with complete recovery material.
+   */
+  validatorSeal(
+    authority: ValidatorAuthority,
+    request: HostValidatorSealRequest,
+  ): Promise<
+    | { success: true; value: HostValidatorSealResponse }
+    | { success: false; value: HostValidatorError }
+  >;
+
+  /**
+   * Explicit role-4 typed signing with durable conflict guards.
+   */
+  validatorFullSign(
+    authority: ValidatorAuthority,
+    request: HostValidatorFullSignRequest,
+  ): Promise<
+    | { success: true; value: HostValidatorFullSignResponse }
+    | { success: false; value: HostValidatorError }
+  >;
+
+  /**
+   * Typed Bandersnatch audit selection under explicit role-4 consent.
+   */
+  validatorAuditProve(
+    authority: ValidatorAuthority,
+    request: HostValidatorAuditProveRequest,
+  ): Promise<
+    | { success: true; value: HostValidatorAuditProveResponse }
+    | { success: false; value: HostValidatorError }
+  >;
+
+  /**
+   * Return only after accepted work and owned peer transport are drained/reaped.
+   */
+  validatorClose(
+    authority: ValidatorAuthority,
+    request: HostValidatorCloseRequest,
+  ): Promise<
+    | { success: true; value: undefined }
+    | { success: false; value: HostValidatorError }
+  >;
+
+  /**
+   * Immediately fence admission on teardown/revocation, then drain and reap
+   * asynchronously. Ambiguous completion must keep ownership or poison it.
+   */
+  validatorRevoke(executionId: string): void;
+}
+
+/**
  * Combined platform interface. A host must provide every capability trait
  * listed here. Optional capabilities are declared separately in
  * `OptionalPlatform`.
@@ -4078,10 +5068,12 @@ export interface HostCallbacks {
   contacts?: ContactsPlatform;
   game?: GamePlatform;
   identityBackend?: IdentityBackendHost;
+  media?: MediaPlatform;
   permissionStatus?: PermissionStatusHost;
   pocket?: PocketPlatform;
   profile?: ProfilePlatform;
   scanner?: ScannerPlatform;
+  validator?: ValidatorPlatform;
 }
 
 export interface RequiredHostCallbacks {
@@ -4107,8 +5099,10 @@ export interface RequiredHostCallbacks {
   contacts?: ContactsPlatform;
   game?: Required<GamePlatform>;
   identityBackend?: Required<IdentityBackendHost>;
+  media?: Required<MediaPlatform>;
   permissionStatus?: Required<PermissionStatusHost>;
   pocket?: Required<PocketPlatform>;
   profile?: ProfilePlatform;
   scanner?: Required<ScannerPlatform>;
+  validator?: Required<ValidatorPlatform>;
 }

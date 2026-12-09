@@ -13,6 +13,7 @@ mod allowances;
 /// Core-owned auth/session UI state machine.
 pub mod auth_state;
 mod authority;
+mod automatic_preimage;
 /// In-core Bulletin preimage submission over the shared Subxt client.
 pub mod bulletin_rpc;
 mod capabilities;
@@ -33,6 +34,9 @@ mod host_grants;
 mod host_session;
 mod identity;
 pub mod login_failure;
+mod media;
+mod media_identity;
+mod media_signaling;
 /// Transport-independent authenticated notification frames.
 pub mod notification_envelope;
 mod native_chat;
@@ -69,6 +73,7 @@ mod wallet_top_up;
 pub use statement_store_rpc::{LIVE_WAIT, LivePeopleStatements};
 #[cfg(feature = "test-host")]
 mod test_resource_controls;
+pub(crate) mod validator;
 mod versioning;
 mod vrf;
 
@@ -386,6 +391,17 @@ pub trait ProductRuntimeAdmin: truapi::api::TrUApi {
 	/// Shared connection state used by product control handles.
 	fn connection(&self) -> &Arc<ProductConnection>;
 
+	/// Read stored consent under this execution’s account holder.
+	async fn permission_authorization_status(
+		&self,
+		request: PermissionAuthorizationRequest,
+	) -> Result<PermissionAuthorizationStatus, latest::GenericError>;
+
+	/// Resolve the trusted Calling scope without prompting or starting Media.
+	async fn calling_permission_authorization_request(
+		&self,
+	) -> Result<PermissionAuthorizationRequest, latest::GenericError>;
+
 	/// Store `status` for one of this product's permissions. A changed answer about
 	/// another product's accounts also ends this product's Allow once answers.
 	async fn set_permission_authorization_status(
@@ -414,11 +430,32 @@ impl<H: AccountHolder> ProductRuntimeAdmin for ProductRuntimeHost<H> {
 		ProductRuntimeHost::connection(self)
 	}
 
+	async fn permission_authorization_status(
+		&self,
+		request: PermissionAuthorizationRequest,
+	) -> Result<PermissionAuthorizationStatus, latest::GenericError> {
+		match request {
+			PermissionAuthorizationRequest::AutomaticPreimageSubmit { root_public_key } => {
+				self.automatic_upload_status(root_public_key).await
+			},
+			_ => self.connection.permission_authorization_status(request).await,
+		}
+	}
+
+	async fn calling_permission_authorization_request(
+		&self,
+	) -> Result<PermissionAuthorizationRequest, latest::GenericError> {
+		ProductRuntimeHost::calling_permission_authorization_request(self).await
+	}
+
 	async fn set_permission_authorization_status(
 		&self,
 		request: PermissionAuthorizationRequest,
 		status: PermissionAuthorizationStatus,
 	) -> Result<(), latest::GenericError> {
+		if let PermissionAuthorizationRequest::AutomaticPreimageSubmit { root_public_key } = request {
+			return self.set_automatic_upload_status(root_public_key, status).await;
+		}
 		let account_access =
 			matches!(request, PermissionAuthorizationRequest::AccountAccess { .. });
 		let chat_authority = matches!(request, PermissionAuthorizationRequest::ChatAuthority);
@@ -476,6 +513,12 @@ pub struct ProductConnection {
 	renderer: Arc<ActionChannel<HostRendererActionSubscribeItem>>,
 	renderer_failures: Arc<ActionChannel<HostRendererFailureSubscribeItem>>,
 	pocket_platform: Option<Arc<dyn crate::platform::PocketPlatform>>,
+	media_platform: Option<Arc<dyn crate::platform::MediaPlatform>>,
+	media: std::sync::OnceLock<Arc<media::MediaService>>,
+	media_closed: std::sync::atomic::AtomicBool,
+	validator_platform: Option<Arc<dyn crate::platform::ValidatorPlatform>>,
+	validator_state: futures::lock::Mutex<validator::ValidatorState>,
+	validator_execution: std::sync::OnceLock<validator::ValidatorExecution>,
 	game_platform: Option<Arc<dyn crate::platform::GamePlatform>>,
 	scanner_platform: Option<Arc<dyn crate::platform::ScannerPlatform>>,
 	/// Control of the card face under this connection's Widget, when the host draws one.
@@ -496,10 +539,12 @@ pub const USER_TAP_WINDOW_SECS: u64 = 5;
 
 impl Drop for ProductConnection {
 	fn drop(&mut self) {
+		self.close_media();
 		// This runtime owns its chain connections outright, so they go with it.
 		self.chain.release_scope();
 		self.release_open_operations();
 		self.release_contact_overlays();
+		self.revoke_validator_on_drop();
 	}
 }
 
@@ -520,6 +565,11 @@ impl ProductConnection {
 	pub fn release_contact_overlays(&self) {
 		self.services.contact_avatars.release(self.core_instance, &self.services.spawner);
 		self.services.contact_labels.release(self.core_instance, &self.services.spawner);
+	}
+
+	/// Trusted connection identity; never supplied by a product frame.
+	pub(crate) fn runtime_id(&self) -> u64 {
+		self.core_instance
 	}
 
 	/// Permission service for this product.
@@ -648,8 +698,39 @@ impl ProductConnection {
 		request: PermissionAuthorizationRequest,
 		status: PermissionAuthorizationStatus,
 	) -> Result<(), latest::GenericError> {
-		let service = self.permissions_service();
-		service.set_authorization_status(&request, status).await
+		let media = media::is_media_permission(&request);
+		let revoked = media && status != PermissionAuthorizationStatus::Authorized;
+		if revoked {
+			self.services.notify_media_permission_revoked(self.product_id().as_str(), &request);
+		}
+		let _guard = if media { Some(self.services.media_permission_gate.lock().await) } else { None };
+		if media {
+			self.services.advance_media_permission_revision()?;
+		}
+		self.permissions_service().set_authorization_status(&request, status).await?;
+		if revoked {
+			self.services.notify_media_permission_revoked(self.product_id().as_str(), &request);
+		}
+		Ok(())
+	}
+
+	/// Apply an external storage notification. A grant is not a request to provision Media.
+	pub(crate) async fn refresh_permission_authorization(
+		&self,
+		request: PermissionAuthorizationRequest,
+	) -> Result<(), latest::GenericError> {
+		if !media::is_media_permission(&request) {
+			return Ok(());
+		}
+		let _guard = self.services.media_permission_gate.lock().await;
+		let status = self.permissions_service().stored_authorization_status(&request).await;
+		if matches!(&status, Ok(PermissionAuthorizationStatus::Authorized)) {
+			return Ok(());
+		}
+		let revision = self.services.advance_media_permission_revision();
+		self.services.notify_media_permission_revoked(self.product_id().as_str(), &request);
+		status?;
+		revision
 	}
 
 	#[instrument(skip_all, fields(runtime.method = "permissions.remote_authorization"))]
@@ -946,6 +1027,12 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 			renderer: adapters.renderer,
 			renderer_failures: adapters.renderer_failures,
 			pocket_platform: adapters.pocket_platform,
+			media_platform: adapters.media_platform,
+			media: std::sync::OnceLock::new(),
+			media_closed: std::sync::atomic::AtomicBool::new(false),
+			validator_platform: adapters.validator_platform,
+			validator_state: Default::default(),
+			validator_execution: Default::default(),
 			game_platform: adapters.game_platform,
 			scanner_platform: adapters.scanner_platform,
 			expanded_card: adapters.expanded_card,

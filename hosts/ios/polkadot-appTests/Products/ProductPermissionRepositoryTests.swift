@@ -584,6 +584,8 @@ private final class PermissionSettingsViewFixture: @MainActor AppPermissionsView
 private final class PermissionSettingsInteractorFixture: AppPermissionsInteractorInputProtocol {
     var requests: [[ProductPermission]] = []
     func setup() {}
+    func setMediaPermission(_: TrUAPIMediaPermissionSetting, allowed _: Bool) {}
+    func setAutomaticUploads(allowed _: Bool, scope _: TrUAPIAutomaticUploadScope) {}
     func revoke(permissions: [ProductPermission]) { requests.append(permissions) }
 }
 

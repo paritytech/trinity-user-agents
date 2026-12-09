@@ -99,6 +99,14 @@ fn an_existing_allowance_is_served_without_touching_the_ring() {
 		.expect("allowance derivation succeeds");
 	let platform = chain_with_allocated_slot();
 	let signing_host = active_signing_host(platform.clone());
+	let renewal_targets = || {
+		futures::executor::block_on(crate::platform::CoreStorage::read_core_storage(
+			platform.as_ref(),
+			crate::platform::CoreStorageKey::StatementRenewalTargets,
+		))
+		.unwrap()
+	};
+	let before = renewal_targets();
 
 	// Bounded, because the failure mode of losing the early return is a
 	// wait on a chain read the stub deliberately does not answer — an
@@ -122,6 +130,7 @@ fn an_existing_allowance_is_served_without_touching_the_ring() {
 	.expect("an existing allowance is returned");
 
 	assert_eq!(allocation.secret, allowance.secret.to_bytes().to_vec());
+	assert_eq!(renewal_targets(), before, "product grants are not renewed in the background");
 
 	let sent = platform.sent_rpc.lock().expect("rpc list mutex poisoned");
 	let methods: Vec<String> = sent

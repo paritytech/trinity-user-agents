@@ -14,12 +14,15 @@ import uniffi.truapi.RemotePermission
 class InertHostBridge(
     context: Context,
     private val onDurableWork: (Boolean) -> Unit = {},
+    productStorageName: String = "truapi_inert_bridge_product",
+    coreStorageName: String = "truapi_inert_bridge_core",
 ) : HostBridge {
     override val storage = PrefsHostStorage(
-        context.getSharedPreferences("truapi_inert_bridge_product", Context.MODE_PRIVATE),
+        context.getSharedPreferences(productStorageName, Context.MODE_PRIVATE),
     )
     override val coreStorage = PrefsHostCoreStorage(
-        context.getSharedPreferences("truapi_inert_bridge_core", Context.MODE_PRIVATE),
+        context.getSharedPreferences(coreStorageName, Context.MODE_PRIVATE),
+        java.io.File(context.applicationInfo.dataDir, "shared_prefs/$coreStorageName.xml").canonicalPath,
     )
 
     override suspend fun navigateTo(url: String) = Unit

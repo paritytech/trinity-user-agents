@@ -85,7 +85,7 @@ class ProductPermissionRepositoryTest {
             f.saved(product)[it.canonicalRequest()] = authorized
             f.saved(other)[it.canonicalRequest()] = authorized
         }
-        val interactor = ProductPermissionsInteractor(mockk(), f.repository)
+        val interactor = ProductPermissionsInteractor(mockk(), f.repository, mockk(), mockk())
         assertEquals(permissions, f.repository.getAllByProduct(product).map { it.permission })
         for (permission in permissions) {
             interactor.togglePermission(product, ProductPermissionStatus(permission, true))

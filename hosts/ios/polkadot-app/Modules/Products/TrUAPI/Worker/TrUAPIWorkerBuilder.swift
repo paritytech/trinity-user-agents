@@ -39,7 +39,7 @@ struct TrUAPIWorkerBuilder: TrUAPIWorkerBuilding {
         productId: ProductId,
         context: ProductWorkerContext
     ) async throws -> TrUAPIWorkerRuntime {
-        let (source, files) = try await workerSource(for: productId)
+        let (source, files, servesChat) = try await workerSource(for: productId)
 
         let engine = try ChatProductEngineFactory.makeContext(
             source: source,
@@ -49,10 +49,10 @@ struct TrUAPIWorkerBuilder: TrUAPIWorkerBuilding {
 
         return try TrUAPIWorkerRuntime(
             productUrl: engine.productUrl,
-            executionModel: environment().makeWorkerExecution(
+            executionModel: await environment().makeWorkerExecution(
                 productId: productId,
                 routers: context.routers,
-                chatMessaging: context.chat
+                chatMessaging: servesChat ? context.chat : nil
             ),
             engineFactory: engine.engineFactory,
             logger: logger
@@ -63,10 +63,12 @@ struct TrUAPIWorkerBuilder: TrUAPIWorkerBuilding {
     /// served from.
     func workerSource(
         for productId: ProductId
-    ) async throws -> (ProductWorkerSource, any ProductFileProviding) {
+    ) async throws -> (ProductWorkerSource, any ProductFileProviding, Bool) {
         // Its 1 s and 2 s backoffs fit inside the manager's startup window.
         let resolved = try await contentLoader.openWorker(productId, policy: .attempts(3))
-        return try await (workerSource(for: resolved, productId: productId), productFileProvider)
+        // Hand-installed workers retain Chat; a published worker only gets what it declares.
+        let servesChat = resolved.executables.worker?.serves(.chat) != false
+        return try await (workerSource(for: resolved, productId: productId), productFileProvider, servesChat)
     }
 
     /// The product's published worker, or the script installed by hand through

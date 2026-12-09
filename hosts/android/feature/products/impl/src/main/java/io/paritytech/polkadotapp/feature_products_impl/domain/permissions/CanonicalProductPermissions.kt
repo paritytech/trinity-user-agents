@@ -52,6 +52,8 @@ internal fun PermissionAuthorizationRequest.legacyPermission(): ProductPermissio
     is PermissionAuthorizationRequest.Device -> ProductPermission.DeviceCapability(DeviceCapabilityType.entries.single { it.native() == v1 })
     is PermissionAuthorizationRequest.AccountAccess -> ProductPermission.AccountAccess(targetProductId)
     PermissionAuthorizationRequest.IdentityDisclosure -> ProductPermission.UserIdentityAccess
+    is PermissionAuthorizationRequest.Calling -> null
+    is PermissionAuthorizationRequest.AutomaticPreimageSubmit -> null
     PermissionAuthorizationRequest.ChatAuthority -> ProductPermission.ChatAuthority
     PermissionAuthorizationRequest.ProfileDisclosure -> ProductPermission.ProfileDisclosure
     is PermissionAuthorizationRequest.StatementStoreAllowance -> ProductPermission.StatementStoreAllowance(
@@ -76,6 +78,8 @@ internal fun PermissionAuthorizationRequest.legacyPermission(): ProductPermissio
         is RemotePermission.JamPeers -> ProductPermission.RemotePermission.JamPeersAccess(remote.genesis.toHexString(withPrefix = true))
         RemotePermission.BalanceAccess -> ProductPermission.BalanceAccess
         is RemotePermission.NftPurseRead -> ProductPermission.NftPurseRead((remote.owner as? NftPurseOwner.Product)?.v1)
+        RemotePermission.Calling -> null
+        is RemotePermission.Validator -> null
     }
 }
 

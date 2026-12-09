@@ -39,28 +39,40 @@ class RustProductExecutionBridge: HostBridge, @unchecked Sendable {
 
     let storage: HostStorageBackend
     let coreStorage: HostCoreStorageBackend
+    let media: NativeMediaBackend
 
     private let dependencies: Dependencies
     private weak var execution: TrUAPIProductExecutionProtocol?
     /// Weak because the face owns the runtime that retains this bridge.
     private weak var cardFace: (any ExpandedCardFaceShowing)?
-    private let cachedTheme = OSAllocatedUnfairLock(
-        uncheckedState: HostThemeSubscribeItem(name: .default, variant: .dark)
-    )
+    private let cachedTheme: OSAllocatedUnfairLock<HostThemeSubscribeItem>
     private var themeObservation: Task<Void, Never>?
 
+    @MainActor
     init(dependencies: Dependencies, cardFace: (any ExpandedCardFaceShowing)? = nil) {
         self.dependencies = dependencies
+        media = NativeMediaBackend(productId: dependencies.productId.rawValue)
         self.cardFace = cardFace
         storage = ProductStorageBackend(storage: dependencies.productStorage)
         coreStorage = CoreStorageBackend(storage: dependencies.coreStorage)
+        cachedTheme = OSAllocatedUnfairLock(uncheckedState: dependencies.themeManager.theme.hostThemeSubscribeItem)
+        observeTheme()
     }
 
     /// Attach the opened execution so callbacks can notify it in place.
+    @MainActor
     func attach(_ execution: TrUAPIProductExecutionProtocol) {
         self.execution = execution
         dependencies.chainConnections.eventHandler = self
-        observeTheme()
+    }
+
+    /// Stop the subscription on its actor before the execution is closed.
+    @MainActor
+    func detach() {
+        themeObservation?.cancel()
+        themeObservation = nil
+        execution = nil
+        dependencies.chainConnections.eventHandler = nil
     }
 
     deinit {
@@ -121,7 +133,10 @@ class RustProductExecutionBridge: HostBridge, @unchecked Sendable {
         product _: ProductExecutionConfig,
         request: RemotePermission
     ) async throws -> TrUAPIPermissionDecision {
-        try await dependencies.permissionGuard.requestPermissionsDecision(
+        // This host has no protected validator custody.
+        if case .validator = request { return .deny }
+        guard request != .calling, request != .webRtc else { return .deny }
+        return try await dependencies.permissionGuard.requestPermissionsDecision(
             productId: dependencies.productId,
             permissions: request.toDomainPermissions()
         ).hostDecision
@@ -246,6 +261,10 @@ class RustProductExecutionBridge: HostBridge, @unchecked Sendable {
     }
 
     func authStateChanged(state: AuthState) {
+        switch state {
+        case .disconnected, .loginFailed: media.authorityLost()
+        default: break
+        }
         dependencies.logger.info("[truapi.auth] \(dependencies.productId): \(state.logMarker)")
     }
 }
@@ -253,15 +272,19 @@ class RustProductExecutionBridge: HostBridge, @unchecked Sendable {
 // MARK: - Theme
 
 private extension RustProductExecutionBridge {
+    @MainActor
     func observeTheme() {
-        themeObservation?.cancel()
-        let themeManager = dependencies.themeManager
+        let updates = dependencies.themeManager.observeTheme()
         themeObservation = Task { @MainActor [weak self] in
-            for await theme in themeManager.observeTheme() {
-                guard let self else { return }
+            for await theme in updates {
+                guard !Task.isCancelled, let self else { return }
                 let item = theme.hostThemeSubscribeItem
-                cachedTheme.withLock { $0 = item }
-                execution?.notifyThemeChanged(theme: item)
+                let changed = cachedTheme.withLock { cached in
+                    guard cached != item else { return false }
+                    cached = item
+                    return true
+                }
+                if changed { execution?.notifyThemeChanged(theme: item) }
             }
         }
     }
@@ -348,6 +371,7 @@ extension RemotePermission {
             Products.RemotePermissionRequest.jamPeers(genesis: genesis.toHex(includePrefix: true)).toDomainPermissions()
         case .balanceAccess: [.balanceAccess]
         case let .nftPurseRead(owner): [.nftPurseRead(ownerProductId: owner.productId)]
+        case .calling, .validator: []
         }
     }
 }

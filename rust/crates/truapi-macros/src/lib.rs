@@ -4,6 +4,7 @@
 //! public proc-macro entry points to be defined at the crate root.
 
 mod service;
+mod sso_response_indices;
 mod sso_service;
 mod versioned_type;
 mod wire;
@@ -119,4 +120,10 @@ pub fn versioned_type(item: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn sso_service(args: TokenStream, item: TokenStream) -> TokenStream {
     sso_service::expand(args, item)
+}
+
+/// Classify SSO response and disconnect prefixes from the enum's SCALE indices.
+#[proc_macro_attribute]
+pub fn sso_response_indices(args: TokenStream, item: TokenStream) -> TokenStream {
+    sso_response_indices::expand(args, item)
 }

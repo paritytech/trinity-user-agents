@@ -11,6 +11,7 @@ use super::{
 		CreateTransactionAuthorityRequest, GrantKeeping, PaymentTopUpAuthorityError,
 		ProductDeviceChatAuthorityError, ProductDeviceChatAuthorityRequest, SignPayloadAuthorityRequest,
 		SignRawAuthorityRequest, StatementStoreAllowanceKey, SubtreeResolution, WalletTopUpError,
+		media_statement_fields, sign_media_fields,
 		require_current_session,
 	},
 	ring_vrf_registry::{RingVrfRegistryStore, apply_ring_vrf_disclosure, validate_owner_listing},
@@ -23,6 +24,7 @@ use crate::{
 		sso_messages::{
 			CreateTransactionLegacyPayload, CreateTransactionPayload, CreateTransactionRequest,
 			CreateTransactionWithLegacyAccountRequest, OnExistingAllowancePolicy, PaymentTopUpError,
+			MediaEndpointCertificationError, MediaEndpointCertificationRequest,
 			PaymentTopUpPayload, PaymentTopUpRequest, ProductDeviceChatRequest, ProductRequest,
 			ProductSubtreeRequest, ResourceAllocationRequest, RingVrfError,
 			SignRawWithLegacyAccountRequest, SignRequest, SsoAllocatedResource,
@@ -33,14 +35,17 @@ use crate::{
 	},
 	host_logic::{
 		entropy::derive_product_entropy_from_source,
+		media_protocol::UnsignedAdvertisement,
 		session::{SessionInfo, SessionState},
 	},
 	platform::ProductId,
+	unix_time::current_unix_secs,
 };
 use futures::{
 	FutureExt, StreamExt,
 	stream::{self, BoxStream},
 };
+use parity_scale_codec::Encode;
 use std::{
 	collections::HashMap,
 	sync::{Arc, Mutex},
@@ -453,6 +458,52 @@ impl AccountHolder for RemoteAccountHolder {
 		)
 		.await?
 		.map_err(remote_authority_error)
+	}
+
+	async fn certify_media_endpoint(
+		&self,
+		cx: &CallContext,
+		session: &AuthoritySession,
+		unsigned: UnsignedAdvertisement,
+	) -> Result<[u8; 64], AuthorityError> {
+		let (current, epoch) =
+			self.service.with_media_session(session, |current, epoch| Ok((current, epoch)))?;
+		let request = MediaEndpointCertificationRequest {
+			product_id: unsigned.product_id.clone(),
+			unsigned_advertisement: unsigned.encode(),
+		};
+		let signature = self.service.call(cx, &current, request).await?
+			.map_err(|error| match error {
+				MediaEndpointCertificationError::Disconnected => AuthorityError::Disconnected,
+				MediaEndpointCertificationError::Rejected => AuthorityError::Rejected,
+				MediaEndpointCertificationError::Unavailable => AuthorityError::Unavailable {
+					reason: "Media certification unavailable".to_string(),
+				},
+			})?;
+		// An authenticated channel response alone is not a valid certificate:
+		// verify the signature and reject replies from a replaced activation.
+		let verified = unsigned.authenticate(signature, current_unix_secs());
+		self.service.with_media_session(session, |_, live_epoch| {
+			if live_epoch != epoch {
+				return Err(AuthorityError::Disconnected);
+			}
+			verified.map_err(|_| AuthorityError::Rejected)?;
+			Ok(signature)
+		})
+	}
+
+	fn sign_media_statement(
+		&self,
+		session: &AuthoritySession,
+		payload: Vec<u8>,
+		topics: Vec<[u8; 32]>,
+		expires_at: u64,
+	) -> Result<Vec<u8>, AuthorityError> {
+		let fields = media_statement_fields(payload, topics, expires_at)?;
+		self.service.with_media_session(session, |current, _| {
+			let sso = current.sso.ok_or(AuthorityError::Disconnected)?;
+			sign_media_fields(sso.ss_secret, sso.ss_public_key, fields)
+		})
 	}
 
 	async fn product_device_chat(

@@ -97,7 +97,7 @@ private func makeBridge(
         ? FailingProductStorage()
         : TrUAPILocalStorage.createProductLocalStorage(
             productId: productId,
-            defaults: makeTestDefaults()
+            defaults: makeTestDefaults(), storageDomain: UUID().uuidString
         )
     return RustProductExecutionBridge(dependencies: .init(
         productId: productId,
@@ -110,7 +110,7 @@ private func makeBridge(
         chainRegistry: chainRegistry,
         chainConnections: pool,
         productStorage: productStorage,
-        coreStorage: TrUAPILocalStorage.createCoreLocalStorage(defaults: makeTestDefaults()),
+        coreStorage: TrUAPILocalStorage.createCoreLocalStorage(defaults: makeTestDefaults(), storageDomain: UUID().uuidString),
         confirmationPresenter: confirmationPresenter,
         chatFiles: UnavailableNativeChatFiles(),
         preimageCache: preimageCache,
@@ -182,10 +182,10 @@ struct RustRuntimeBridgeTests {
                 let bridge = makeBridge(permissionGuard: guard_, osPermissionAsker: osAsker)
                 let expected: DevicePermissionStatus =
                     switch status {
-                    case .allowed: .granted
-                    case .denied: .denied
-                    case .notDetermined: .notDetermined
-                    }
+                case .allowed: .granted
+                case .denied: .denied
+                case .notDetermined: .notDetermined
+                }
 
                 #expect(try await bridge.devicePermissionStatus(request: request) == expected)
                 #expect(osAsker.checkedCapabilities == [request.deviceCapabilityType])
@@ -279,10 +279,10 @@ struct RustRuntimeBridgeTests {
 
         let expected: TrUAPIPermissionDecision =
             switch decision {
-            case .allowOnce: .allowOnce
-            case .allowAlways: .allowAlways
-            case .deny: .deny
-            }
+        case .allowOnce: .allowOnce
+        case .allowAlways: .allowAlways
+        case .deny: .deny
+        }
         #expect(result == expected)
         #expect(guard_.requestedBatchedPermissions == [.networkAccess(domain: "a.io")])
     }
@@ -619,12 +619,19 @@ struct RustRuntimeBridgeTests {
         )
 
         let productId = try! ProductId("test.product.dot")
-        for review in [
-            UserConfirmationReview.preimageSubmit(PreimageSubmitReview(size: 1_024)),
-            .productSubtree(ProductSubtreeReview(productId: productId))
-        ] {
-            #expect(await presenter.confirm(review: review, from: productId.rawValue) == false)
-        }
+        let upload = UserConfirmationReview.preimageSubmit(PreimageSubmitReview(
+            size: 1_024,
+            productId: productId,
+            rootPublicKey: Data(repeating: 1, count: 32),
+            genesisHash: Data(repeating: 2, count: 32),
+            automaticMaxBytes: 262_144,
+            automaticMaxUploads: 4,
+            automaticWindowSeconds: 3_600
+        ))
+        let subtree = UserConfirmationReview.productSubtree(ProductSubtreeReview(productId: productId))
+        #expect(await presenter.confirm(review: upload, from: productId.rawValue) == false)
+        #expect(await presenter.confirm(review: subtree, from: productId.rawValue) == false)
+        #expect((try? await presenter.confirmPermission(review: upload, from: productId.rawValue)) == .deny)
     }
 
     // MARK: setExpandedCardFaceShown
@@ -710,6 +717,7 @@ struct RustRuntimeBridgeTests {
         #expect(pool.eventHandler === bridge)
     }
 
+
     /// After `attach`, chain notify-backs route to the opened execution.
     @Test func chainEventForwardingRoutesToAttachedExecution() {
         let bridge = makeBridge()
@@ -725,44 +733,54 @@ struct RustRuntimeBridgeTests {
         #expect(execution.chainClosed == [7])
     }
 
-    @Test func currentThemeBeforeAttachIsDefaultDark() throws {
-        let bridge = makeBridge()
-
+    @Test(arguments: [ThemeSelection.berlinDay, .berlinNight, .lisbon])
+    func currentThemeReadsSelectionBeforeAttach(selection: ThemeSelection) throws {
+        let bridge = makeBridge(themeManager: MockThemeManager(selection: selection))
+        defer { bridge.detach() }
         let current = try bridge.currentTheme()
-        #expect(current == HostThemeSubscribeItem(name: ThemeName.default, variant: ThemeVariant.dark))
+        #expect(current.name == .custom(selection.rawValue))
+        #expect(current.variant == (selection == .berlinNight ? .dark : .light))
     }
 
-    @Test func attachReportsManagerThemeAndNotifiesExecution() async throws {
-        let themeManager = MockThemeManager(selection: .berlinDay)
-        let bridge = makeBridge(themeManager: themeManager)
+    @Test func themeChangesPreserveOrderIncludingNameOnlyChanges() async throws {
+        let manager = MockThemeManager(selection: .berlinNight)
         let execution = MockProductExecution()
+        let bridge = makeBridge(themeManager: manager)
         bridge.attach(execution)
+        defer { bridge.detach() }
 
-        try await withTimeout(.hangGuard) { await execution.awaitThemeChange() }
+        // Enqueue all transitions before the observation can run.
+        manager.select(.app(.berlinDay))
+        manager.select(.app(.lisbon))
+        manager.select(.app(.berlinNight))
+        for _ in 0 ..< 3 {
+            try await withTimeout(.hangGuard) { await execution.awaitThemeChange() }
+        }
+        let expected = [ThemeSelection.berlinDay, .lisbon, .berlinNight].map {
+            ThemesRegistry.makeTheme($0).hostThemeSubscribeItem
+        }
+        #expect(execution.themeChanges == expected)
+        #expect(try bridge.currentTheme() == expected.last)
+    }
 
-        let expected = HostThemeSubscribeItem(
-            name: ThemeName.custom(themeManager.theme.id),
-            variant: ThemeVariant.light
+    @Test func closingExecutionDiscardsBufferedThemeChanges() async throws {
+        let manager = MockThemeManager(selection: .berlinNight)
+        let execution = MockProductExecution()
+        let bridge = makeBridge(themeManager: manager)
+        bridge.attach(execution)
+        let model = RustRuntimeEnvironment.ExecutionModel(
+            execution: execution, chainConnections: MockChainConnections(), media: bridge.media, bridge: bridge
         )
-        let current = try bridge.currentTheme()
-        #expect(current == expected)
-        #expect(execution.themeChanges == [expected])
-    }
+        let before = try bridge.currentTheme()
+        manager.select(.app(.berlinDay))
+        model.close()
+        manager.select(.app(.lisbon))
+        try await withTimeout(.hangGuard) { await manager.waitForObservationToEnd() }
 
-    @Test func themeChangeNotifiesAttachedExecution() async throws {
-        let themeManager = MockThemeManager(selection: .berlinNight)
-        let bridge = makeBridge(themeManager: themeManager)
-        let execution = MockProductExecution()
-        bridge.attach(execution)
-        try await withTimeout(.hangGuard) { await execution.awaitThemeChange() }
-
-        themeManager.select(.app(.berlinDay))
-        try await withTimeout(.hangGuard) { await execution.awaitThemeChange() }
-
-        let current = try bridge.currentTheme()
-        #expect(execution.themeChanges.map(\.variant) == [ThemeVariant.dark, ThemeVariant.light])
-        #expect(execution.themeChanges.last?.name == ThemeName.custom(themeManager.theme.id))
-        #expect(current.variant == ThemeVariant.light)
+        #expect(try bridge.currentTheme() == before)
+        #expect(execution.themeChanges.isEmpty)
+        #expect(execution.stopWsBridgeCallCount == 1)
+        #expect(execution.closeCallCount == 1)
     }
 
     /// Core storage keys (`Data`) are hex-encoded for the underlying store;

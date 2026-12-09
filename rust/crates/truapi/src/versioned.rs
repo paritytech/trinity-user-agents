@@ -62,6 +62,7 @@ pub mod game;
 pub mod jam_peer_transport;
 pub mod local_storage;
 pub mod locale;
+pub mod media;
 pub mod nft_purse;
 pub mod notifications;
 pub mod payment;
@@ -77,6 +78,7 @@ pub mod statement_store;
 pub mod system;
 pub mod theme;
 pub mod worker;
+pub mod validator;
 
 #[cfg(test)]
 mod tests;

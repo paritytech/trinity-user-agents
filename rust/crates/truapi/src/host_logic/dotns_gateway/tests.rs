@@ -1,6 +1,7 @@
 use super::*;
 use crate::dotns_views::{TLD_WITHOUT_VIEW, network_tld};
 use alloy_sol_types::SolCall;
+use std::collections::HashMap;
 
 // Golden vectors from the validated reference implementation in
 // pop-dotns-testing: reservation.ts, proof.ts, verify.ts.
@@ -203,50 +204,112 @@ fn a_later_pending_claim_page_revert_keeps_complete_earlier_pages() {
 	assert_eq!(transport.pending_calls, 2);
 }
 
+const IDENTITY_ACCOUNT: [u8; 32] = [0xa1; 32];
+const CONTROLLER: [u8; 20] = [0xc0; 20];
+const PROTOCOL: [u8; 20] = [0xaa; 20];
+const REGISTRY: [u8; 20] = [0xbb; 20];
+
+type ScriptedFailure = fn() -> Result<Vec<u8>, EvmContractError>;
+
+#[derive(Default)]
+struct IdentityDirectory {
+	owners: HashMap<[u8; 32], [u8; 20]>,
+	default_owner: Option<[u8; 20]>,
+	denied: Vec<&'static str>,
+	failing_owner: Option<([u8; 32], ScriptedFailure)>,
+	failing_provenance: Option<(&'static str, ScriptedFailure)>,
+}
+
+#[async_trait::async_trait]
+impl DotnsTransport for IdentityDirectory {
+	async fn storage(&mut self, _: Vec<u8>) -> Result<Option<Vec<u8>>, DotnsError> {
+		unreachable!("pending name ownership does not read a reservation clock")
+	}
+
+	async fn view(&mut self, dest: &[u8; 20], input: Vec<u8>) -> Result<Vec<u8>, EvmContractError> {
+		match *dest {
+			CONTROLLER => {
+				if let Some(call) = decoded::<DotnsPopController::isPopIssuedCall>(&input) {
+					if let Some((label, fail)) = self.failing_provenance &&
+						call.label == label
+					{
+						return fail();
+					}
+					return returns::<DotnsPopController::isPopIssuedCall>(
+						!self.denied.contains(&call.label.as_str()),
+					);
+				}
+				if decoded::<DotnsPopController::protocolRegistryCall>(&input).is_some() {
+					return returns::<DotnsPopController::protocolRegistryCall>(PROTOCOL.into());
+				}
+				let page = decoded::<DotnsPopController::pendingClaimsCall>(&input)
+					.expect("pendingClaims; no reservationDuration view");
+				assert_eq!(page.user, Address::from(account_to_h160(&IDENTITY_ACCOUNT)));
+				returns::<DotnsPopController::pendingClaimsCall>(vec![
+					DotnsPopController::PendingClaim { label: "alice.01".into(), mintedAt: 1 },
+				])
+			},
+			PROTOCOL => {
+				if let Some(call) = decoded::<ProtocolRegistry::getCall>(&input) {
+					assert_eq!(call.key, B256::right_padding_from(b"registry"));
+					return returns::<ProtocolRegistry::getCall>(REGISTRY.into());
+				}
+				assert!(decoded::<ProtocolRegistry::tldCall>(&input).is_some());
+				returns::<ProtocolRegistry::tldCall>(".paseo".into())
+			},
+			REGISTRY => {
+				if let Some(call) = decoded::<DotnsRegistry::recordExistsCall>(&input) {
+					return returns::<DotnsRegistry::recordExistsCall>(
+						self.owners.contains_key(&call.node.0) || self.default_owner.is_some(),
+					);
+				}
+				let call = decoded::<DotnsRegistry::ownerCall>(&input).expect("owner");
+				if let Some((node, fail)) = self.failing_owner &&
+					call.node.0 == node
+				{
+					return fail();
+				}
+				returns::<DotnsRegistry::ownerCall>(
+					self.owners.get(&call.node.0).copied().or(self.default_owner).unwrap().into(),
+				)
+			},
+			_ => panic!("unscripted contract view"),
+		}
+	}
+
+	async fn views(
+		&mut self,
+		_dest: &[u8; 20],
+		_inputs: Vec<Vec<u8>>,
+	) -> Vec<Result<Vec<u8>, EvmContractError>> {
+		unreachable!("this lookup uses individual views")
+	}
+}
+
+async fn classify<I>(directory: &mut IdentityDirectory, labels: I) -> Option<DotnsIdentity>
+where
+	I: IntoIterator,
+	I::Item: AsRef<str>,
+{
+	classify_labels(directory, &CONTROLLER, &IDENTITY_ACCOUNT, labels).await.unwrap()
+}
+
 #[test]
 fn labels_classify_into_lite_and_full_usernames() {
 	futures::executor::block_on(async {
-		// Every label the transport is asked about counts as pop-issued
-		// unless listed; assertions below separate shape from provenance.
-		struct IssuedAll {
-			denied: Vec<&'static str>,
-		}
-		#[async_trait::async_trait]
-		impl DotnsTransport for IssuedAll {
-			async fn storage(&mut self, _key: Vec<u8>) -> Result<Option<Vec<u8>>, DotnsError> {
-				unreachable!("classify_labels reads no storage")
-			}
-			async fn view(
-				&mut self,
-				_dest: &[u8; 20],
-				input: Vec<u8>,
-			) -> Result<Vec<u8>, EvmContractError> {
-				let asked = DotnsPopController::isPopIssuedCall::abi_decode(&input)
-					.expect("only isPopIssued is scripted");
-				returns::<DotnsPopController::isPopIssuedCall>(
-					!self.denied.contains(&asked.label.as_str()),
-				)
-			}
-
-			async fn views(
-				&mut self,
-				_dest: &[u8; 20],
-				_inputs: Vec<Vec<u8>>,
-			) -> Vec<Result<Vec<u8>, EvmContractError>> {
-				unreachable!("this lookup uses individual views")
-			}
-		}
 		let identity = |lite: Option<&str>, full: Option<&str>| {
 			Some(DotnsIdentity {
 				lite_username: lite.map(str::to_owned),
 				full_username: full.map(str::to_owned),
 			})
 		};
-		let controller = [0xAA; 20];
-		let mut all = IssuedAll { denied: vec![] };
+		let mut all = IdentityDirectory {
+			default_owner: Some(account_to_h160(&IDENTITY_ACCOUNT)),
+			..Default::default()
+		};
 
 		assert_eq!(
-			classify_labels(&mut all, &controller, ["alice.01", "myproject"]).await.unwrap(),
+			classify(&mut all, ["alice.01", "myproject"]).await,
 			identity(Some("alice.01"), Some("myproject"))
 		);
 
@@ -254,49 +317,28 @@ fn labels_classify_into_lite_and_full_usernames() {
 		// hyphen in the stem is not a lite label. The flat spelling is an
 		// ordinary label, and dotted non-lite labels are subnames.
 		assert_eq!(
-			classify_labels(
-				&mut all,
-				&controller,
-				["app.web3app", "sub.alice.01", "aé.01", "a2b.34", "-x.01", "alice01"],
-			)
-			.await
-			.unwrap(),
+			classify(&mut all, ["app.web3app", "sub.alice.01", "aé.01", "a2b.34", "-x.01", "alice01"])
+				.await,
 			identity(None, Some("alice01"))
 		);
 
-		assert_eq!(
-			classify_labels(&mut all, &controller, Vec::<String>::new()).await.unwrap(),
-			None
-		);
+		assert_eq!(classify(&mut all, Vec::<String>::new()).await, None);
 
 		// Provenance gates every slot: a perfectly shaped label the
 		// controller did not issue is skipped.
-		let mut denying = IssuedAll { denied: vec!["app.42", "squatter"] };
+		all.denied = vec!["app.42", "squatter"];
 		assert_eq!(
-			classify_labels(
-				&mut denying,
-				&controller,
-				["app.42", "squatter", "alice.01", "myproject"],
-			)
-			.await
-			.unwrap(),
+			classify(&mut all, ["app.42", "squatter", "alice.01", "myproject"]).await,
 			identity(Some("alice.01"), Some("myproject"))
 		);
 		// An account whose labels are all unissued has no identity.
-		assert_eq!(
-			classify_labels(&mut denying, &controller, ["app.42", "squatter"])
-				.await
-				.unwrap(),
-			None
-		);
+		assert_eq!(classify(&mut all, ["app.42", "squatter"]).await, None);
 
-		// Hostile store data is dropped before the provenance read: the
-		// transport panics on storage and asserts the selector, so reaching
-		// it with garbage would fail loudly.
+		// Hostile store data is dropped before it can become a username, even
+		// when provenance and ownership would accept it.
 		assert_eq!(
-			classify_labels(
+			classify(
 				&mut all,
-				&controller,
 				[
 					"a".repeat(5000),
 					"admin\r\nx".to_string(),
@@ -306,8 +348,7 @@ fn labels_classify_into_lite_and_full_usernames() {
 					"Upper".to_string(),
 				],
 			)
-			.await
-			.unwrap(),
+			.await,
 			None
 		);
 
@@ -315,16 +356,162 @@ fn labels_classify_into_lite_and_full_usernames() {
 		// dotted form is capped by the 32-byte gateway bound.
 		let longest = "a".repeat(63);
 		assert_eq!(
-			classify_labels(&mut all, &controller, [longest.as_str()]).await.unwrap(),
+			classify(&mut all, [longest.as_str()]).await,
 			identity(None, Some(&longest))
 		);
-		assert_eq!(classify_labels(&mut all, &controller, ["a".repeat(64)]).await.unwrap(), None);
+		assert_eq!(classify(&mut all, ["a".repeat(64)]).await, None);
 		let oversized = format!("{}.01", "a".repeat(30));
-		assert_eq!(classify_labels(&mut all, &controller, [oversized]).await.unwrap(), None);
+		assert_eq!(classify(&mut all, [oversized]).await, None);
 
 		// One digit after the dot is not lite format; three digits neither.
 		for wrong in ["alice.1", "alice.012"] {
-			assert_eq!(classify_labels(&mut all, &controller, [wrong]).await.unwrap(), None);
+			assert_eq!(classify(&mut all, [wrong]).await, None);
+		}
+	});
+}
+
+#[test]
+fn old_pending_names_require_current_unambiguous_ownership_and_provenance() {
+	futures::executor::block_on(async {
+		let owner = account_to_h160(&IDENTITY_ACCOUNT);
+		let tld = tld_node(".paseo");
+		let atomic = namehash_under(&tld, "alice.01");
+		let nested = namehash_under(&namehash_under(&tld, "01"), "alice");
+		let mut directory = IdentityDirectory::default();
+		let labels = pending_claim_labels(&mut directory, &CONTROLLER, &owner).await.unwrap();
+		assert_eq!(labels, ["alice.01"]);
+		for node in [atomic, nested] {
+			directory.owners = HashMap::from([(node, owner)]);
+			let identity = classify(&mut directory, &labels).await.unwrap();
+			assert_eq!(identity.lite_username(), Some("alice.01"));
+		}
+		directory.owners.insert(atomic, [0xbb; 20]);
+		assert_eq!(classify(&mut directory, &labels).await, None, "conflicting owners");
+		directory.owners.remove(&nested);
+		assert_eq!(classify(&mut directory, &labels).await, None, "transferred name");
+		directory.owners.clear();
+		assert_eq!(classify(&mut directory, &labels).await, None, "missing record");
+		directory.owners.insert(atomic, owner);
+		directory.denied.push("alice.01");
+		assert_eq!(classify(&mut directory, &labels).await, None, "no PoP provenance");
+	});
+}
+
+#[test]
+fn unusable_candidate_does_not_poison_owned_identity() {
+	futures::executor::block_on(async {
+		let owner = account_to_h160(&IDENTITY_ACCOUNT);
+		let tld = tld_node(".paseo");
+		let atomic = namehash_under(&tld, "alice.01");
+		let nested = namehash_under(&namehash_under(&tld, "01"), "alice");
+		for invalid in [
+			vec![(atomic, owner), (nested, [0xbb; 20])],
+			vec![(atomic, [0; 20])],
+			vec![(atomic, owner), (nested, [0; 20])],
+		] {
+			let mut directory = IdentityDirectory {
+				owners: invalid.into_iter().collect(),
+				..Default::default()
+			};
+			assert_eq!(classify(&mut directory, ["alice.01"]).await, None);
+			directory.owners.insert(namehash_under(&tld, "bob.02"), owner);
+			directory.owners.insert(namehash_under(&tld, "charlie"), owner);
+			let identity =
+				classify(&mut directory, ["alice.01", "bob.02", "charlie"]).await.unwrap();
+			assert_eq!(identity.lite_username(), Some("bob.02"));
+			assert_eq!(identity.full_username(), Some("charlie"));
+		}
+	});
+}
+
+#[test]
+fn candidate_view_reverts_do_not_poison_owned_identity() {
+	futures::executor::block_on(async {
+		let owner = account_to_h160(&IDENTITY_ACCOUNT);
+		let tld = tld_node(".paseo");
+		let alice = namehash_under(&tld, "alice.01");
+		let nested_bob = namehash_under(&namehash_under(&tld, "02"), "bob");
+		let mut directory = IdentityDirectory {
+			owners: HashMap::from([
+				(alice, owner),
+				(nested_bob, owner),
+				(namehash_under(&tld, "bob.02"), owner),
+				(namehash_under(&tld, "carol.03"), owner),
+			]),
+			failing_provenance: Some(("alice.01", view_reverted)),
+			failing_owner: Some((nested_bob, view_reverted)),
+			..Default::default()
+		};
+		assert_eq!(classify(&mut directory, ["alice.01", "bob.02"]).await, None);
+		let identity =
+			classify(&mut directory, ["alice.01", "bob.02", "carol.03"]).await.unwrap();
+		assert_eq!(identity.lite_username(), Some("carol.03"));
+	});
+}
+
+fn offline_view() -> Result<Vec<u8>, EvmContractError> {
+	Err(EvmContractError::Simulation(subxt::Error::other_str("node unreachable").into()))
+}
+
+#[test]
+fn candidate_rpc_and_abi_failures_remain_errors() {
+	futures::executor::block_on(async {
+		let owner = account_to_h160(&IDENTITY_ACCOUNT);
+		let tld = tld_node(".paseo");
+		let failed = namehash_under(&tld, "alice.01");
+		for (malformed, failure) in [
+			(false, offline_view as ScriptedFailure),
+			(true, || Ok(vec![0xff])),
+		] {
+			let mut directory = IdentityDirectory {
+				owners: HashMap::from([(failed, owner), (namehash_under(&tld, "bob.02"), owner)]),
+				failing_owner: Some((failed, failure)),
+				..Default::default()
+			};
+			let error = classify_labels(
+				&mut directory,
+				&CONTROLLER,
+				&IDENTITY_ACCOUNT,
+				["alice.01", "bob.02"],
+			)
+			.await
+			.unwrap_err();
+			if malformed {
+				assert!(matches!(error, DotnsError::RegistryOwner(DotnsCallError::Decode(_))));
+			} else {
+				assert!(matches!(
+					error,
+					DotnsError::RegistryOwner(DotnsCallError::View(EvmContractError::Simulation(_)))
+				));
+			}
+		}
+	});
+}
+
+#[test]
+fn filled_identity_slots_preserve_first_owned_name_despite_late_failure() {
+	futures::executor::block_on(async {
+		let owner = account_to_h160(&IDENTITY_ACCOUNT);
+		let tld = tld_node(".paseo");
+		for (first, irrelevant, other) in [
+			("alice.01", "bob.02", "charlie"),
+			("charlie", "david", "alice.01"),
+		] {
+			for provenance_failure in [false, true] {
+				let mut directory = IdentityDirectory {
+					owners: [first, irrelevant, other]
+						.into_iter()
+						.map(|label| (namehash_under(&tld, label), owner))
+						.collect(),
+					failing_owner: (!provenance_failure)
+						.then_some((namehash_under(&tld, irrelevant), offline_view)),
+					failing_provenance: provenance_failure.then_some((irrelevant, offline_view)),
+					..Default::default()
+				};
+				let identity = classify(&mut directory, [first, irrelevant, other]).await.unwrap();
+				assert_eq!(identity.lite_username(), Some("alice.01"));
+				assert_eq!(identity.full_username(), Some("charlie"));
+			}
 		}
 	});
 }

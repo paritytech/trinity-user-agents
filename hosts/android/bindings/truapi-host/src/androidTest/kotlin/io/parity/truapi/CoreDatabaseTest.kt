@@ -22,16 +22,23 @@ import uniffi.truapi.NativeRuntimeConfigException
 class CoreDatabaseTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
     private val directory = context.noBackupFilesDir.resolve("truapi-test-${UUID.randomUUID()}")
+    private val productStorageName = "${directory.name}_product"
+    private val coreStorageName = "${directory.name}_core"
 
     @After
     fun cleanUp() {
         directory.deleteRecursively()
+        context.deleteSharedPreferences(productStorageName)
+        context.deleteSharedPreferences(coreStorageName)
     }
 
     @Test
     fun theCoreDatabaseOpensInTheConfiguredDirectory() {
         directory.mkdirs()
-        val runtime = TrUAPIHostRuntime(InertHostBridge(context), instrumentedRuntimeConfig(directory.absolutePath))
+        val runtime = TrUAPIHostRuntime(
+            InertHostBridge(context, productStorageName = productStorageName, coreStorageName = coreStorageName),
+            instrumentedRuntimeConfig(directory.absolutePath),
+        )
 
         val status = runtime.use { runBlocking { it.coreDatabaseStatus() } }
 
@@ -44,7 +51,10 @@ class CoreDatabaseTest {
     @Test
     fun aMissingDirectoryStopsTheRuntimeFromStarting() {
         assertThrows(NativeRuntimeConfigException.DatabaseUnavailable::class.java) {
-            TrUAPIHostRuntime(InertHostBridge(context), instrumentedRuntimeConfig(directory.absolutePath))
+            TrUAPIHostRuntime(
+                InertHostBridge(context, productStorageName = productStorageName, coreStorageName = coreStorageName),
+                instrumentedRuntimeConfig(directory.absolutePath),
+            )
         }
     }
 }

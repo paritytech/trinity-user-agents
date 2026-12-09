@@ -56,8 +56,12 @@ impl<H: AccountHolder> ProductAccounts<H> {
 		self.accounts.holder()
 	}
 
-	pub(crate) fn host_accounts(&self) -> &HostAccounts<H> {
+	pub(crate) fn host_accounts(&self) -> &Arc<HostAccounts<H>> {
 		&self.accounts
+	}
+
+	pub(super) fn media_authority(&self) -> Arc<dyn super::media_identity::MediaAuthority> {
+		self.accounts.clone()
 	}
 
 	/// Current account-authority session, if connected.

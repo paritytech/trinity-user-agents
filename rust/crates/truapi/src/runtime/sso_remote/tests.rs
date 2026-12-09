@@ -1,7 +1,8 @@
 use super::*;
 use crate::{
 	host_internal::sso_messages::{
-		ProductSubtreeRequest, ProductSubtreeResponse, RemoteMessage, RemoteMessageData,
+		PaymentTopUpRequest, ProductSubtreeRequest, ProductSubtreeResponse, RemoteMessage,
+		RemoteMessageData,
 		build_outgoing_request_statement, build_signed_session_response_statement,
 	},
 	host_logic::{
@@ -138,6 +139,18 @@ fn peer_page(statement: Vec<u8>) -> Value {
 	frame["params"]["result"].clone()
 }
 
+fn reply_page(responder: &SsoSessionInfo, data: Vec<Vec<u8>>) -> Value {
+	let encrypted = encrypt_session_statement_data(
+		responder,
+		&SsoStatementData::Request { request_id: "resp-statement".to_string(), data },
+	)
+	.unwrap();
+	peer_page(
+		build_signed_session_request_statement(responder, encrypted, fresh_statement_expiry())
+			.unwrap(),
+	)
+}
+
 fn subtree_response(responding_to: &str) -> RemoteMessage {
 	RemoteMessage {
 		message_id: "resp-1".to_string(),
@@ -146,6 +159,19 @@ fn subtree_response(responding_to: &str) -> RemoteMessage {
 			payload: Ok([7; 32]),
 		})),
 	}
+}
+
+fn truncated_payment_reply(responding_to: &str) -> Vec<u8> {
+	let mut reply = RemoteMessage {
+		message_id: "extension-response".to_string(),
+		data: RemoteMessageData::V1(v1::RemoteMessage::PaymentTopUpResponse(Response {
+			responding_to: responding_to.to_string(),
+			payload: Ok(()),
+		})),
+	}
+	.encode();
+	reply.pop();
+	reply
 }
 
 fn wait_for_subtree(
@@ -162,6 +188,102 @@ fn wait_for_subtree(
 		},
 		reply_matcher::<ProductSubtreeRequest>("request-1"),
 	))
+}
+
+#[test]
+fn a_malformed_foreign_reply_does_not_poison_the_current_request() {
+	let (host, responder) = sso_host_and_responder_sessions();
+	let ack = build_signed_session_response_statement(
+		&responder,
+		"request-1".to_string(),
+		0,
+		fresh_statement_expiry(),
+	)
+	.unwrap();
+	let mut foreign = subtree_response("another-request");
+	// The outer id can match even though the reply belongs to another request.
+	foreign.message_id = "request-1".to_string();
+	let mut foreign = foreign.encode();
+	foreign.pop();
+	// Extension index 205 and a two-byte compact string length follow the same rule.
+	let foreign_extension = truncated_payment_reply(&"ø".repeat(40));
+	let page = reply_page(
+		&responder,
+		vec![foreign, foreign_extension, subtree_response("request-1").encode()],
+	);
+
+	let response = wait_for_subtree(&host, vec![peer_page(ack), page]).unwrap();
+
+	assert_eq!(response, Response { responding_to: "request-1".to_string(), payload: Ok([7; 32]) });
+}
+
+#[test]
+fn a_malformed_correlated_reply_fails_without_waiting_for_the_stream_to_end() {
+	let (host, responder) = sso_host_and_responder_sessions();
+	let mut reply = subtree_response("request-1").encode();
+	reply.pop();
+	let page = reply_page(&responder, vec![reply, subtree_response("request-2").encode()]);
+	let cancel = CancellationToken::default();
+	let result = wait_for_sso_remote_response(
+		RemoteResponseWait {
+			peer_statements: stream::iter([Ok(page.clone())]).chain(stream::pending()).boxed(),
+			submit: futures::future::ready(Ok(())).boxed(),
+			..pending_wait(&host, &cancel)
+		},
+		reply_matcher::<ProductSubtreeRequest>("request-1"),
+	)
+	.now_or_never();
+	assert!(
+		matches!(result, Some(Err(SsoRemoteResponseError::Failure(reason)))
+			if reason.starts_with("invalid SSO remote message:")),
+	);
+
+	let ack = build_signed_session_response_statement(
+		&responder,
+		"submission-2".to_string(),
+		0,
+		fresh_statement_expiry(),
+	)
+	.unwrap();
+	let other = wait_for_sso_remote_response(
+		RemoteResponseWait {
+			peer_statements: stream::iter([Ok(peer_page(ack)), Ok(page)])
+				.chain(stream::pending())
+				.boxed(),
+			submit: futures::future::ready(Ok(())).boxed(),
+			statement_request_id: "submission-2",
+			remote_message_id: "request-2",
+			..pending_wait(&host, &cancel)
+		},
+		reply_matcher::<ProductSubtreeRequest>("request-2"),
+	)
+	.now_or_never();
+	assert_eq!(
+		other,
+		Some(Ok(Response { responding_to: "request-2".to_string(), payload: Ok([7; 32]) })),
+	);
+}
+
+#[test]
+fn a_malformed_correlated_extension_reply_reports_decode_failure() {
+	let (host, responder) = sso_host_and_responder_sessions();
+	let request_id = "ø".repeat(40);
+	let page = reply_page(&responder, vec![truncated_payment_reply(&request_id)]);
+	let cancel = CancellationToken::default();
+	let result = wait_for_sso_remote_response(
+		RemoteResponseWait {
+			peer_statements: stream::iter([Ok(page)]).chain(stream::pending()).boxed(),
+			remote_message_id: &request_id,
+			..pending_wait(&host, &cancel)
+		},
+		reply_matcher::<PaymentTopUpRequest>(&request_id),
+	)
+	.now_or_never();
+
+	assert!(
+		matches!(result, Some(Err(SsoRemoteResponseError::Failure(reason)))
+			if reason.starts_with("invalid SSO remote message:")),
+	);
 }
 
 /// A peer that answers with another response kind must fail the call at
@@ -223,11 +345,10 @@ fn a_matching_reply_earlier_in_a_batch_wins_over_a_later_disconnect() {
 	assert_eq!(response, Response { responding_to: "request-1".to_string(), payload: Ok([7; 32]) });
 }
 
-/// A message that does not decode, such as a stale reply from an older peer
-/// left on the session channel, is skipped wherever it sits, so it cannot
-/// fail a wait for another request.
+/// An uncorrelated message that does not decode cannot fail another request,
+/// regardless of its position in the session's message batch.
 #[test]
-fn an_undecodable_message_is_skipped() {
+fn an_uncorrelated_undecodable_message_is_skipped() {
 	let (host, responder) = sso_host_and_responder_sessions();
 	let ack = build_signed_session_response_statement(
 		&responder,
@@ -236,28 +357,23 @@ fn an_undecodable_message_is_skipped() {
 		fresh_statement_expiry(),
 	)
 	.unwrap();
-	let statement_with = |data: Vec<Vec<u8>>| {
-		let encrypted = encrypt_session_statement_data(
-			&responder,
-			&SsoStatementData::Request { request_id: "resp-statement".to_string(), data },
-		)
-		.unwrap();
-		build_signed_session_request_statement(&responder, encrypted, fresh_statement_expiry())
-			.unwrap()
-	};
 	let garbage = vec![0xff, 0xff, 0xff];
+	let mut unreadable_reply = subtree_response("request-1");
+	unreadable_reply.message_id = "request-1".to_string();
+	let mut unreadable = unreadable_reply.encode();
+	unreadable.truncate(unreadable_reply.message_id.encoded_size() + 2);
 	let reply = subtree_response("request-1").encode();
 
 	let after = wait_for_subtree(
 		&host,
 		vec![
 			peer_page(ack.clone()),
-			peer_page(statement_with(vec![reply.clone(), garbage.clone()])),
+			reply_page(&responder, vec![reply.clone(), garbage.clone(), unreadable.clone()]),
 		],
 	);
 	let before = wait_for_subtree(
 		&host,
-		vec![peer_page(ack), peer_page(statement_with(vec![garbage, reply]))],
+		vec![peer_page(ack), reply_page(&responder, vec![garbage, unreadable, reply])],
 	);
 
 	let expected = Ok(Response { responding_to: "request-1".to_string(), payload: Ok([7; 32]) });

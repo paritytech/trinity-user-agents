@@ -190,9 +190,29 @@ pub trait HostCallbacks: Send + Sync {
 	/// Clear a core-owned host-private storage slot by its opaque key bytes.
 	async fn core_storage_clear(&self, key: Vec<u8>) -> Result<(), HostRejection>;
 
-	/// Enumerate raw keys in the existing core store, including migration
-	/// markers. Report unavailable enumeration as an error, never as an
-	/// empty list. Startup uses enumeration before its first permission access.
+    /// Atomically compare exact decoded bytes (absent is distinct from empty)
+    /// and replace the slot. Serialize with every write and clear to the same
+    /// physical storage namespace, across runtime/callback instances, through
+    /// durable persistence completion; release storage gates before awaiting
+    /// errors or refresh work.
+    /// On successful persistence with `notify_on_success`, enqueue
+    /// `core_storage_changed` before completion even if the caller is cancelled.
+    /// There must be no cancellation point between persistence and enqueue.
+    async fn compare_exchange_core_storage(
+        &self,
+        key: Vec<u8>,
+        expected: Option<Vec<u8>>,
+        replacement: Vec<u8>,
+        notify_on_success: bool,
+    ) -> Result<bool, HostRejection>;
+
+    /// Queue a deferred stored-policy refresh for all core groups sharing this
+    /// store and exact product, including the writer. Return immediately without
+    /// waiting for or reentering a core.
+    fn core_storage_changed(&self, key: Vec<u8>);
+
+	/// Enumerate raw keys, including migration checkpoints. Report unavailable
+	/// enumeration as an error, never as an empty list.
 	async fn core_storage_keys(&self) -> Result<Vec<Vec<u8>>, HostRejection>;
 
 	/// A canonical decision changed. Refresh permission settings and invalidate

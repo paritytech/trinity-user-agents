@@ -81,6 +81,11 @@ class ProductTrUAPIHostBridgeTest {
             coEvery { current() } returns HostLocaleSubscribeItem("en-US", "UTC")
             every { updates } returns emptyFlow()
         },
+        context = mock(android.content.Context::class.java),
+        mediaFactory = mock(io.paritytech.polkadotapp.tools_media_connection_impl.nativeMedia.NativeMediaBackendFactory::class.java).also {
+            org.mockito.Mockito.`when`(it.create(ProductId.parse("game.dot").getOrThrow()))
+                .thenReturn(mock(io.paritytech.polkadotapp.tools_media_connection_impl.nativeMedia.NativeMediaBackend::class.java))
+        },
         permissionRepository = Lazy { mockk(relaxed = true) },
         permissionChanges = PermissionAuthorizationChanges(),
         productGameReminder = gameReminder,
@@ -166,7 +171,7 @@ class ProductTrUAPIHostBridgeTest {
             for (approved in listOf(true, false)) {
                 val launcher = mockk<TrUAPIConfirmationLauncher>()
                 val prompt = CompletableDeferred<TrUAPIConfirmation>()
-                val answer = CompletableDeferred<Boolean>()
+                val answer = CompletableDeferred<PermissionDecision>()
                 coEvery { launcher.awaitDecision(any()) } coAnswers {
                     prompt.complete(firstArg())
                     answer.await()
@@ -179,7 +184,7 @@ class ProductTrUAPIHostBridgeTest {
                 assertTrue(prompt.isCompleted)
                 assertFalse(pending.isCompleted)
                 assertEquals(requester, (prompt.await() as TrUAPIConfirmation.ProfileDisclosure).requesterProductId)
-                answer.complete(approved)
+                answer.complete(if (approved) PermissionDecision.ALLOW_ONCE else PermissionDecision.DENY)
                 val expected: Any = when {
                     !permissionCallback -> approved
                     approved -> PermissionDecision.ALLOW_ALWAYS
@@ -211,7 +216,7 @@ class ProductTrUAPIHostBridgeTest {
         val review = UserConfirmationReview.AccountAccess(AccountAccessReview(game, target))
         for (approved in listOf(true, false)) {
             val launcher = mockk<TrUAPIConfirmationLauncher>()
-            coEvery { launcher.awaitDecision(any()) } returns approved
+            coEvery { launcher.awaitDecision(any()) } returns if (approved) PermissionDecision.ALLOW_ONCE else PermissionDecision.DENY
             val callbacks = attachCapturingBridge(launcher = launcher, kind = ExecutableKind.APP)
 
             assertEquals(

@@ -109,6 +109,37 @@ describe("createMockHost callbacks", () => {
     expect(await callbacks.coreStorage.readCoreStorage(key)).toBeUndefined();
   });
 
+  it("compares exact core bytes and records only successful policy commits", async () => {
+    const host = createMockHost();
+    const storage = host.callbacks.coreStorage;
+    const key: CoreStorageKey = { tag: "AuthSession" };
+    const empty = new Uint8Array();
+    expect(
+      await storage.compareExchangeCoreStorage(key, empty, empty, true),
+    ).toBe(false);
+    expect(
+      await storage.compareExchangeCoreStorage(key, undefined, empty, false),
+    ).toBe(true);
+    expect(
+      await storage.compareExchangeCoreStorage(key, undefined, empty, true),
+    ).toBe(false);
+    expect(host.coreStorageChanges()).toEqual([]);
+
+    const replacement = new Uint8Array([1, 2]);
+    expect(
+      await Promise.all([
+        storage.compareExchangeCoreStorage(key, empty, replacement, true),
+        storage.compareExchangeCoreStorage(key, empty, new Uint8Array([3]), true),
+      ]),
+    ).toEqual([true, false]);
+    replacement[0] = 9;
+    const observed = (await storage.readCoreStorage(key))!;
+    observed[0] = 8;
+    expect(await storage.readCoreStorage(key)).toEqual(new Uint8Array([1, 2]));
+    await storage.clearCoreStorage(key);
+    expect(host.coreStorageChanges()).toEqual([key]);
+  });
+
   it("permissions follow per-capability policy", async () => {
     const { callbacks } = createMockHost({
       devicePermissions: "allow-all",
@@ -210,6 +241,26 @@ describe("createMockHost callbacks", () => {
         value: { callingProductId: asProductId("mock.dot"), resources: [] },
       }),
     ).toBe(false);
+  });
+
+  it("treats boolean upload approval as one use, not a recurring grant", async () => {
+    const host = createMockHost();
+    const review = {
+      tag: "PreimageSubmit",
+      value: {
+        size: 42n,
+        productId: PRODUCT.productId,
+        rootPublicKey: `0x${"11".repeat(32)}`,
+        genesisHash: `0x${"22".repeat(32)}`,
+        automaticMaxBytes: 1024n,
+        automaticMaxUploads: 3,
+        automaticWindowSeconds: 60,
+      },
+    } as const;
+    const { userConfirmation } = host.callbacks;
+    expect(await userConfirmation.confirmPermission(review)).toBe("AllowOnce");
+    host.setConfirmUserActions(false);
+    expect(await userConfirmation.confirmPermission(review)).toBe("Deny");
   });
 
   it("replays scripted chain frames", async () => {
@@ -445,7 +496,11 @@ describe("createMockHost with createWebWorkerPairingHostRuntime", () => {
       .reverse()
       .find((m) => m.kind === "createCore");
     expect(createCore).toBeDefined();
-    worker.emit({ kind: "coreReady", coreId: createCore!.coreId });
+    worker.emit({
+      kind: "coreReady",
+      coreId: createCore!.coreId,
+      trustedRemotePermissions: false,
+    });
 
     const provider = await providerPromise;
     expect(provider).toBeDefined();

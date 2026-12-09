@@ -4,6 +4,7 @@ import PolkadotUI
 import Products
 import UIKit
 import UIKitExt
+import SubstrateSdk
 
 @MainActor
 enum TrUAPIActionPromptViewFactory {
@@ -22,10 +23,6 @@ enum TrUAPIActionPromptViewFactory {
         let body: String
         let iconName: String
         switch context.request {
-        case let .preimageSubmit(productId, size):
-            title = String(localized: .Products.actionPreimageTitle)
-            body = String(localized: .Products.actionPreimageBody(productId: productId, size: size.formatted()))
-            iconName = "doc.text"
         case let .productSubtree(productId):
             title = String(localized: .Products.actionProductSubtreeTitle)
             body = String(localized: .Products.actionProductSubtreeBody(productId: productId.rawValue))
@@ -100,5 +97,47 @@ enum TrUAPIActionPromptViewFactory {
                 owner: owner
             ))
         }
+    }
+
+    static func createPreimageView(context: TrUAPIPreimageConfirmationContext) -> ControllerBackedProtocol {
+        let view = TitleDetailsSheetViewFactory.createView(
+            from: makePreimageViewModel(for: context),
+            styler: ProductPromptStyler(),
+            allowsSwipeDown: false
+        )
+        BottomSheetViewFacade.setupBottomSheet(from: view.controller)
+        return view
+    }
+
+    static func makePreimageViewModel(for context: TrUAPIPreimageConfirmationContext) -> TitleDetailsSheetViewModel {
+        let review = context.review
+        let body = String(localized: .Products.actionPreimageConsentBody(
+            productId: review.productId.rawValue,
+            size: review.size.formatted(),
+            rootAccount: review.rootPublicKey.toHex(includePrefix: true),
+            bulletinNetwork: review.genesisHash.toHex(includePrefix: true),
+            maxBytes: review.automaticMaxBytes.formatted(),
+            maxUploads: review.automaticMaxUploads.formatted(),
+            windowSeconds: review.automaticWindowSeconds.formatted()
+        ))
+        return TitleDetailsSheetViewModel(
+            graphics: UIImage(systemName: "doc.text", withConfiguration: UIImage.SymbolConfiguration(
+                pointSize: 60, weight: .regular
+            ))?.withTintColor(.fgPrimary, renderingMode: .alwaysOriginal),
+            title: LocalizableResource { _ in String(localized: .Products.actionPreimageTitle) },
+            message: LocalizableResource { _ in .normal(body) },
+            mainAction: MessageSheetAction(
+                title: LocalizableResource { _ in String(localized: .Products.permissionActionAllowOnce) },
+                handler: { context.deliver(.allowOnce) }
+            ),
+            secondaryAction: MessageSheetAction(
+                title: LocalizableResource { _ in String(localized: .Products.actionPreimageAllowAutomatic) },
+                handler: { context.deliver(.allowAlways) }
+            ),
+            tertiaryAction: MessageSheetAction(
+                title: LocalizableResource { _ in String(localized: .Products.permissionActionDeny) },
+                handler: { context.deliver(.deny) }
+            )
+        )
     }
 }

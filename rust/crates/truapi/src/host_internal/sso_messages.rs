@@ -23,7 +23,7 @@
 use core::fmt;
 use zeroize::Zeroizing;
 
-use parity_scale_codec::{Decode, Encode};
+use parity_scale_codec::{Compact, Decode, Encode, Input};
 use truapi::latest::{
     AllocatableResource, HostAccountCreateProofResponse, HostAccountGetAliasResponse,
     HostAccountSignVrfError, HostSignPayloadRequest, HostSignPayloadResponse, HostSignRawRequest,
@@ -38,6 +38,7 @@ use crate::host_logic::{
 };
 use crate::{
 	host_logic::{
+		media_protocol::{MAX_PRODUCT_ID_BYTES, MAX_UNSIGNED_ADVERTISEMENT_BYTES},
 		session::SsoSessionInfo,
 		sso::pairing::{
     SsoStatementData, decrypt_session_statement_data, encrypt_session_statement_data,
@@ -315,6 +316,64 @@ pub struct StatementStoreProductSignRequest {
 /// Account Holder response carrying the product-account sr25519 signature.
 pub type StatementStoreProductSignResponse = Result<[u8; 64], String>;
 
+/// Core-only request for a fixed-domain Media endpoint certificate.
+/// The outer canonical product must exactly match the encoded advertisement;
+/// the signer independently derives its Index(0) account.
+#[derive(Clone, PartialEq, Eq, Encode, derive_more::Debug)]
+#[debug("MediaEndpointCertificationRequest(<redacted>)")]
+pub struct MediaEndpointCertificationRequest {
+    pub product_id: String,
+    pub unsigned_advertisement: Vec<u8>,
+}
+
+impl Decode for MediaEndpointCertificationRequest {
+    fn decode<I: Input>(input: &mut I) -> Result<Self, parity_scale_codec::Error> {
+        fn bounded_bytes<I: Input>(
+            input: &mut I,
+            maximum: usize,
+        ) -> Result<Vec<u8>, parity_scale_codec::Error> {
+            let length = Compact::<u32>::decode(input)?.0 as usize;
+            if length == 0 || length > maximum {
+                return Err("Media certification field exceeds its bound".into());
+            }
+            if input.remaining_len()?.is_some_and(|remaining| remaining < length) {
+                return Err("Truncated Media certification field".into());
+            }
+            input.on_before_alloc_mem(length)?;
+            let mut bytes = vec![0; length];
+            input.read(&mut bytes)?;
+            Ok(bytes)
+        }
+        let product_id = String::from_utf8(bounded_bytes(input, MAX_PRODUCT_ID_BYTES)?)
+            .map_err(|_| parity_scale_codec::Error::from("Invalid Media product encoding"))?;
+        let unsigned_advertisement = bounded_bytes(input, MAX_UNSIGNED_ADVERTISEMENT_BYTES)?;
+        Ok(Self { product_id, unsigned_advertisement })
+    }
+}
+
+/// Finite diagnostics for the private certification channel.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, derive_more::Display)]
+pub enum MediaEndpointCertificationError {
+    #[display("Disconnected")]
+    #[codec(index = 0)]
+    Disconnected,
+    #[display("Rejected")]
+    #[codec(index = 1)]
+    Rejected,
+    #[display("Media certification unavailable")]
+    #[codec(index = 2)]
+    Unavailable,
+}
+
+impl crate::host_internal::sso_wire::SsoError for MediaEndpointCertificationError {
+    fn not_connected() -> Self {
+        Self::Disconnected
+    }
+}
+
+pub type MediaEndpointCertificationResponse =
+    Result<[u8; 64], MediaEndpointCertificationError>;
+
 /// Request sent when a product asks the signing host to create a transaction
 /// for a product-derived account.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
@@ -544,6 +603,16 @@ pub fn decode_sso_session_statement(
     statement: &[u8],
     expected_statement_request_id: &str,
 ) -> Result<Option<SsoSessionStatement>, String> {
+    decode_sso_session_statement_filtered(session, statement, expected_statement_request_id, None)
+}
+
+/// Decode a statement for a reply waiter, keeping only its own replies and disconnects.
+pub(crate) fn decode_sso_session_statement_filtered(
+    session: &SsoSessionInfo,
+    statement: &[u8],
+    expected_statement_request_id: &str,
+    expected_remote_message_id: Option<&str>,
+) -> Result<Option<SsoSessionStatement>, String> {
     let verified =
         decode_verified_statement_data(statement, None).map_err(|err| err.to_string())?;
     // Freshness gate against replay: a statement whose expiry is in the past
@@ -580,15 +649,52 @@ pub fn decode_sso_session_statement(
         SsoStatementData::Response { .. } => Ok(None),
         SsoStatementData::Request { data, .. } => Ok(Some(SsoSessionStatement::RemoteMessages(
             data.iter()
-                .map(|message| {
-                    decode_remote_message(message).map(|message| {
-                        let RemoteMessageData::V1(message) = message.data;
-                        message
-                    })
+                .filter_map(|message| {
+                    if let Some(expected) = expected_remote_message_id {
+                        decode_session_remote_reply(message, expected)
+                    } else {
+                        Some(decode_remote_message(message).map(|message| {
+                            let RemoteMessageData::V1(message) = message.data;
+                            message
+                        }))
+                    }
                 })
                 .collect(),
         ))),
     }
+}
+
+fn decode_session_remote_reply(
+    mut input: &[u8],
+    expected_remote_message_id: &str,
+) -> Option<Result<v1::RemoteMessage, String>> {
+    // The outer id identifies the reply, not the request it answers.
+    take_message_id(&mut input)?;
+    // The first discriminant selects RemoteMessageData::V1, the second a v1 message.
+    let [0, index, rest @ ..] = input else {
+        return None;
+    };
+    if *index == v1::RemoteMessage::DISCONNECTED_INDEX && rest.is_empty() {
+        return Some(Ok(v1::RemoteMessage::Disconnected));
+    }
+    if !v1::RemoteMessage::is_response_index(*index) {
+        return None;
+    }
+    let mut header = rest;
+    if take_message_id(&mut header)? != expected_remote_message_id {
+        return None;
+    }
+
+    // Only an error whose owner is known can fail this waiter.
+    Some(decode_remote_value(input).map(|RemoteMessageData::V1(reply)| reply))
+}
+
+/// Read a SCALE string in place; neither id needs to be allocated for matching.
+fn take_message_id<'a>(input: &mut &'a [u8]) -> Option<&'a str> {
+    let Compact(length) = Compact::<u32>::decode(input).ok()?;
+    let (value, rest) = input.split_at_checked(length as usize)?;
+    *input = rest;
+    core::str::from_utf8(value).ok()
 }
 
 fn classify_response_ack(
@@ -681,8 +787,12 @@ pub fn decode_incoming_sso_request(
 }
 
 pub fn decode_remote_message(message: &[u8]) -> Result<RemoteMessage, String> {
+    decode_remote_value(message)
+}
+
+fn decode_remote_value<T: Decode>(message: &[u8]) -> Result<T, String> {
     let mut input = message;
-    let decoded = RemoteMessage::decode(&mut input)
+    let decoded = T::decode(&mut input)
         .map_err(|error| format!("invalid SSO remote message: {error}"))?;
     if !input.is_empty() {
         return Err("invalid SSO remote message: trailing bytes".to_string());

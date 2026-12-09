@@ -12,7 +12,7 @@ use super::statement_store_rpc;
 use crate::{
 	chain_runtime::{retry_while_halted, says_chain_halted},
 	host_internal::{
-		sso_messages::{Response, SsoSessionStatement, decode_sso_session_statement, v1},
+		sso_messages::{Response, SsoSessionStatement, decode_sso_session_statement_filtered, v1},
 		sso_wire::SsoRequest,
 	},
 	host_logic::{session::SsoSessionInfo, statement_store::parse_new_statements_result},
@@ -25,7 +25,7 @@ use futures::{
 };
 use serde_json::Value;
 use subxt_rpcs::{RpcClient, client::RpcSubscription};
-use tracing::{debug, instrument};
+use tracing::instrument;
 use truapi::{CancellationReason, CancellationToken};
 
 /// Host-spec B.3.3 recommends seven-day statement expiry for session traffic:
@@ -254,9 +254,8 @@ pub fn reply_matcher<R: SsoRequest>(
 /// Wait for the reply `matches` accepts, racing the statement streams against
 /// submit failure, cancellation, and disconnect signals.
 ///
-/// `matches` sees every peer message in wire order: `None` skips a message
-/// meant for someone else, `Some(Err(reason))` fails the wait for a message
-/// addressed to this request but of the wrong kind.
+/// Replies are correlated before decoding. `matches` sees only decoded replies
+/// to this request, in wire order, and can reject a reply of the wrong kind.
 #[instrument(skip_all, fields(runtime.method = "sso.remote_response.wait"))]
 pub async fn wait_for_sso_remote_response<T>(
 	wait: RemoteResponseWait<'_>,
@@ -341,6 +340,7 @@ async fn wait_for_sso_remote_response_inner<T>(
 							session,
 							&value,
 							statement_request_id,
+							remote_message_id,
 							matches,
 							&mut request_accepted,
 							&mut pending_remote_response,
@@ -359,6 +359,7 @@ async fn wait_for_sso_remote_response_inner<T>(
 							session,
 							&value,
 							statement_request_id,
+							remote_message_id,
 							matches,
 							&mut request_accepted,
 							&mut pending_remote_response,
@@ -381,6 +382,7 @@ fn handle_sso_remote_statement_page<T>(
 	session: &SsoSessionInfo,
 	value: &Value,
 	statement_request_id: &str,
+	remote_message_id: &str,
 	matches: &impl Fn(v1::RemoteMessage) -> Option<Result<T, String>>,
 	request_accepted: &mut bool,
 	pending_remote_response: &mut Option<T>,
@@ -388,7 +390,12 @@ fn handle_sso_remote_statement_page<T>(
 	let page = parse_new_statements_result("sso-remote".to_string(), value)
 		.map_err(|err| SsoRemoteResponseError::Failure(err.to_string()))?;
 	for statement in page.statements {
-		match decode_sso_session_statement(session, &statement, statement_request_id)? {
+		match decode_sso_session_statement_filtered(
+			session,
+			&statement,
+			statement_request_id,
+			Some(remote_message_id),
+		)? {
 			Some(SsoSessionStatement::RequestAccepted) => {
 				*request_accepted = true;
 				if let Some(response) = pending_remote_response.take() {
@@ -397,13 +404,7 @@ fn handle_sso_remote_statement_page<T>(
 			},
 			Some(SsoSessionStatement::RemoteMessages(messages)) => {
 				for message in messages {
-					let message = match message {
-						Ok(message) => message,
-						Err(error) => {
-							debug!(%error, "skipping undecodable SSO remote message");
-							continue;
-						},
-					};
+					let message = message.map_err(SsoRemoteResponseError::Failure)?;
 					if message == v1::RemoteMessage::Disconnected {
 						return Err(SsoRemoteResponseError::PeerDisconnected);
 					}

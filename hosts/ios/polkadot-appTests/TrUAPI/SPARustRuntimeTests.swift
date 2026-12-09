@@ -97,7 +97,7 @@ private extension SPARustRuntime {
 // MARK: - Tests
 
 struct SPARustRuntimeTests {
-    @Test func startWithDirectURLStartsBridgeAndInitializesEngine() async throws {
+    @Test func startWithDirectURLReturnsProductURL() async throws {
         let directURL = try #require(URL(string: "http://localhost:3000"))
         let configuration = try makeConfiguration(contentSource: .directURL(directURL))
         let execution = MockProductExecution()
@@ -112,8 +112,10 @@ struct SPARustRuntimeTests {
         let url = try await runtime.start(with: engine).url
 
         #expect(url == directURL)
-        #expect(execution.startWsBridgeCallCount == 1)
         #expect(execution.permissionRequests.isEmpty)
+        let capture = try #require(engine.deviceCapabilityHandler)
+        #expect(try await capture(.camera) == .denied)
+        #expect(try await capture(.microphone) == .denied)
         #expect(engine.mediaHandlerWasInstalledAtInitialization)
 
         // Tests build IssueMonitoring without Sentry: bootstrap → container → zoom disable.

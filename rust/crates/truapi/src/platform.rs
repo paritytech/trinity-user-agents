@@ -9,6 +9,15 @@
 //! Async capability traits use `async_trait` so the combined [`Platform`]
 //! surface can be used as a trait object by the runtime.
 
+pub mod media;
+
+pub use media::{
+    MediaBackendCapabilities, MediaBackendCommand, MediaBackendEvent, MediaBackendPeerState,
+    MediaBackendResponse, MediaDescription, MediaDescriptionKind, MediaIceCandidate, MediaPlatform,
+    MediaConsentRequest, MediaRevocationSource,
+    MediaRevokedPermission,
+};
+
 use std::collections::BTreeSet;
 
 use futures::stream::BoxStream;
@@ -66,6 +75,17 @@ use truapi::{
 	},
 	v01::HostAccountSignVrfRequest,
 };
+use crate::latest::{
+	HostValidatorError, HostValidatorOpenRequest, HostValidatorOpenResponse,
+	HostValidatorCommitRequest, HostValidatorCommitResponse, HostValidatorSignRequest,
+	HostValidatorSignResponse, HostValidatorCloseRequest, ValidatorAuthority,
+	HostValidatorVrfOutputRequest, HostValidatorVrfOutputResponse,
+	HostValidatorTicketProveRequest, HostValidatorTicketProveResponse,
+	HostValidatorEntropySourceRequest, HostValidatorEntropySourceResponse,
+	HostValidatorSealRequest, HostValidatorSealResponse,
+	HostValidatorFullSignRequest, HostValidatorFullSignResponse,
+	HostValidatorAuditProveRequest, HostValidatorAuditProveResponse,
+};
 use url::{Host, Url};
 
 /// Role-neutral host identity supplied by the embedding host.
@@ -122,6 +142,7 @@ pub struct SigningHostConfig {
 /// runtime, each with its own product context.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct ProductContext {
 	/// Product identifier used for account derivation and product-scoped
 	/// storage/permission namespaces.
@@ -1065,6 +1086,21 @@ pub enum PermissionAuthorizationRequest {
 	/// Product-scoped approval to share a product-referenced profile.
 	#[codec(index = 6)]
 	ProfileDisclosure,
+	/// Calling consent for the active authority-derived network and account.
+	/// An unscoped `Remote(Calling)` grant cannot authorize a call.
+	#[codec(index = 7)]
+	Calling {
+		/// Genesis hash of the authenticated network.
+		network: [u8; 32],
+		/// Product's authority-derived `Index(0)` sr25519 public key.
+		account: [u8; 32],
+	},
+	/// Bounded automatic Bulletin uploads for the rendered account.
+	#[codec(index = 8)]
+	AutomaticPreimageSubmit {
+		/// Root account whose automatic-upload decision is being edited.
+		root_public_key: Bytes32,
+	},
 }
 
 /// A kind of signature a product makes with another product's account.
@@ -1138,6 +1174,13 @@ pub trait CoreAdmin: Send + Sync {
 		request: PermissionAuthorizationRequest,
 		status: PermissionAuthorizationStatus,
 	) -> Result<(), GenericError>;
+
+    /// Re-read a stored product decision and fence revoked Media authorization.
+    /// Host-only, read-only, and never prompts or consults OS permission state.
+    async fn refresh_permission_authorization(
+        &self,
+        request: PermissionAuthorizationRequest,
+    ) -> Result<(), GenericError>;
 
 	/// Read the active session's X25519 chat identity private key, for hosts
 	/// that run their own P2P chat channel for the paired identity.
@@ -1755,6 +1798,17 @@ pub enum CoreStorageKey {
 		/// The stack's `stack_id`, the key in its link.
 		stack_id: String,
 	},
+	/// Bounded upload consent and rolling quota. Revocation retains quota and
+	/// advances a generation so outstanding confirmations cannot restore it.
+	#[codec(index = 21)]
+	AutomaticPreimageUploads {
+		/// Authenticated requesting product (stored as its deployed SCALE string).
+		product_id: String,
+		/// Root account that explicitly granted consent.
+		root_public_key: Bytes32,
+		/// Host-selected Bulletin network.
+		genesis_hash: Bytes32,
+	},
 	/// Encrypted Chat state scoped to a wallet, network and authenticated product.
 	#[codec(index = 23)]
 	NativeChatDevice {
@@ -1872,6 +1926,20 @@ pub enum StoredPermissionRequest {
 	/// Product-scoped approval to share a product-referenced profile.
 	#[codec(index = 6)]
 	ProfileDisclosure,
+	/// Consent scoped to the authority's network and account.
+	#[codec(index = 7)]
+	Calling {
+		/// Genesis hash of the authenticated network.
+		network: [u8; 32],
+		/// Authority-derived product account public key.
+		account: [u8; 32],
+	},
+	/// Bounded automatic Bulletin uploads for the rendered account.
+	#[codec(index = 8)]
+	AutomaticPreimageSubmit {
+		/// Root account whose automatic-upload decision is being edited.
+		root_public_key: Bytes32,
+	},
 }
 
 impl From<PermissionAuthorizationRequest> for StoredPermissionRequest {
@@ -1891,7 +1959,40 @@ impl From<PermissionAuthorizationRequest> for StoredPermissionRequest {
 				Self::StatementStoreAllowance { derivation_index }
 			},
 			PermissionAuthorizationRequest::ProfileDisclosure => Self::ProfileDisclosure,
+			PermissionAuthorizationRequest::Calling { network, account } => {
+				Self::Calling { network, account }
+			},
+			PermissionAuthorizationRequest::AutomaticPreimageSubmit { root_public_key } => {
+				Self::AutomaticPreimageSubmit { root_public_key }
+			},
 		}
+	}
+}
+
+impl StoredPermissionRequest {
+	/// Interpret an exact authorization as a host admin request. Bare label
+	/// targets have no network here, so they cannot name a public request.
+	fn into_description(self) -> Option<PermissionAuthorizationRequest> {
+		use PermissionAuthorizationRequest as Request;
+		Some(match self {
+			Self::Device(permission) => Request::Device(permission),
+			Self::Remote(request) => Request::Remote(request),
+			Self::IdentityDisclosure => Request::IdentityDisclosure,
+			Self::AccountAccess { target } => Request::AccountAccess {
+				target_product_id: target.parse().ok()?,
+			},
+			Self::CrossProductSignature { target, kind } => Request::CrossProductSignature {
+				target_product_id: target.parse().ok()?,
+				kind,
+			},
+			Self::ChatAuthority => Request::ChatAuthority,
+			Self::StatementStoreAllowance { derivation_index } => {
+				Request::StatementStoreAllowance { derivation_index }
+			},
+			Self::ProfileDisclosure => Request::ProfileDisclosure,
+			Self::Calling { network, account } => Request::Calling { network, account },
+			Self::AutomaticPreimageSubmit { .. } => return None,
+		})
 	}
 }
 
@@ -1905,6 +2006,8 @@ pub struct CoreStorageKeyDescription {
 	pub kind: &'static str,
 	/// Product or manifest label that owns this slot.
 	pub owner: Option<CoreStorageKeyOwner>,
+	/// Exact authorization request, including a Calling network and account.
+	pub permission_request: Option<PermissionAuthorizationRequest>,
 }
 
 /// The identity used to scope a persisted slot.
@@ -1938,10 +2041,12 @@ pub fn describe_core_storage_key(
 	if !input.is_empty() {
 		return Err(CoreStorageKeyDescriptionError::TrailingBytes);
 	}
+	let mut permission_request = None;
 	let (kind, owner) = match key {
 		CoreStorageKey::AuthSession => ("AuthSession", None),
 		CoreStorageKey::PairingDeviceIdentity => ("PairingDeviceIdentity", None),
-		CoreStorageKey::PermissionAuthorization { scope, .. } => {
+		CoreStorageKey::PermissionAuthorization { scope, request } => {
+			permission_request = request.into_description();
 			let owner = match scope.parse() {
 				Ok(product_id) => CoreStorageKeyOwner::Product(product_id),
 				Err(_) if is_dns_label(&scope) => CoreStorageKeyOwner::ProductLabel(scope),
@@ -1988,11 +2093,23 @@ pub fn describe_core_storage_key(
 		CoreStorageKey::NativeChatFileChunk { product_id, .. } => {
 			("NativeChatFileChunk", Some(CoreStorageKeyOwner::Product(product_id)))
 		},
+		CoreStorageKey::AutomaticPreimageUploads { product_id, .. } => {
+			let owner = product_id.parse().map_err(|_| CoreStorageKeyDescriptionError::InvalidEncoding)?;
+			("AutomaticPreimageUploads", Some(CoreStorageKeyOwner::Product(owner)))
+		},
 	};
-	Ok(CoreStorageKeyDescription { kind, owner })
+	Ok(CoreStorageKeyDescription { kind, owner, permission_request })
 }
 
 impl CoreStorageKey {
+	/// Persist consent for one canonical product and authority network/account.
+	pub fn calling_authorization(product_id: &ProductId, network: [u8; 32], account: [u8; 32]) -> Self {
+		Self::permission_authorization(
+			product_id,
+			PermissionAuthorizationRequest::Calling { network, account },
+		)
+	}
+
 	/// Cache key for `product_id`'s root manifest.
 	///
 	/// Keyed by [`ProductId::bare_label`], which is what the lookup resolves on
@@ -2237,6 +2354,21 @@ pub trait CoreStorage: Send + Sync {
 
 	/// Clear a core-owned value by typed slot.
 	async fn clear_core_storage(&self, key: CoreStorageKey) -> Result<(), GenericError>;
+
+    /// Atomically replace exactly `expected` decoded bytes in this physical slot.
+    /// `None` differs from an empty value. Serialize with every write, clear and
+    /// compare-exchange across all cores sharing the store, through actual
+    /// persistence completion even if the requesting future is dropped.
+    /// On persisted success, `notify_on_success` enqueues `core_storage_changed`
+    /// before completion even if the requester was cancelled. Initial unanswered
+    /// snapshots pass false; explicit policy decisions pass true.
+    async fn compare_exchange_core_storage(&self, key: CoreStorageKey, expected: Option<Vec<u8>>, replacement: Vec<u8>, notify_on_success: bool) -> Result<bool, GenericError>;
+
+    /// Nonblocking notification after an explicit policy decision or reset.
+    /// Queue deferred refreshes for every core group sharing the store and exact
+    /// product, including the writer. Never await or reenter a core here. Raw
+    /// writes/clears and CAS with `notify_on_success == false` must not emit this.
+    fn core_storage_changed(&self, key: CoreStorageKey);
 }
 
 /// Decoded session fields a host shell needs to render account UI without
@@ -2590,6 +2722,18 @@ pub enum NftPurseDrainDestination {
 pub struct PreimageSubmitReview {
 	/// Size of the preimage in bytes.
 	pub size: u64,
+	/// Authenticated product requesting this upload.
+	pub product_id: ProductId,
+	/// Root account to which any durable approval is restricted.
+	pub root_public_key: Bytes32,
+	/// Host-selected Bulletin network covered by the approval.
+	pub genesis_hash: Bytes32,
+	/// Maximum bytes per automatically approved upload.
+	pub automatic_max_bytes: u64,
+	/// Maximum automatic upload attempts in the rolling window.
+	pub automatic_max_uploads: u32,
+	/// Length of the rolling automatic-upload window in seconds.
+	pub automatic_window_seconds: u32,
 }
 
 /// Review shown before a product discloses a profile reference to an app
@@ -2600,6 +2744,18 @@ pub struct PreimageSubmitReview {
 pub struct ProfileDisclosureReview {
 	/// Product asking to disclose the profile.
 	pub product_id: ProductId,
+}
+
+/// Immutable Calling consent resolved from the product's active authority.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct CallingReview {
+	/// Exact canonical product requesting Calling.
+	pub product_id: ProductId,
+	/// Genesis hash of the authenticated network.
+	pub network: [u8; 32],
+	/// Product's authority-derived `Index(0)` sr25519 public key.
+	pub account: [u8; 32],
 }
 
 /// Review shown before a user-confirmed core action continues.
@@ -2646,6 +2802,9 @@ pub enum UserConfirmationReview {
 	/// Allow a product to disclose a profile reference.
 	#[codec(index = 15)]
 	ProfileDisclosure(ProfileDisclosureReview),
+	/// Allow Calling only for this authenticated product, account and network.
+	#[codec(index = 16)]
+	Calling(CallingReview),
 }
 
 /// Local user confirmation UI for sensitive core-owned operations.
@@ -2656,10 +2815,11 @@ pub trait UserConfirmation: Send + Sync {
 		&self,
 		review: UserConfirmationReview,
 	) -> Result<PermissionDecision, GenericError> {
-		Ok(if self.confirm_user_action(review).await? {
-			PermissionDecision::AllowAlways
-		} else {
-			PermissionDecision::Deny
+		let upload = matches!(review, UserConfirmationReview::PreimageSubmit(_));
+		Ok(match (self.confirm_user_action(review).await?, upload) {
+			(true, true) => PermissionDecision::AllowOnce,
+			(true, false) => PermissionDecision::AllowAlways,
+			(false, _) => PermissionDecision::Deny,
 		})
 	}
 
@@ -3069,6 +3229,87 @@ pub trait PocketPlatform: Send + Sync {
 		product: &ProductContext,
 		request: HostPocketRemoveCardRequest,
 	) -> Result<(), HostPocketRemoveCardError>;
+}
+
+/// Optional protected validator custody backend. The runtime supplies authority,
+/// never the guest. The adapter must bind the verified artifact and live account
+/// to this execution, obtain fresh artifact consent, serialize accepted work and
+/// retain ownership until persistence, signing and peer transport are drained.
+#[async_trait::async_trait]
+pub trait ValidatorPlatform: Send + Sync {
+	/// Acquire existing enrolled custody, read recovery bytes, or acknowledge replay.
+	async fn validator_open(
+		&self,
+		authority: &ValidatorAuthority,
+		request: HostValidatorOpenRequest,
+	) -> Result<HostValidatorOpenResponse, HostValidatorError>;
+
+	/// Bounded immutable recovery upload or durable compare-and-append checkpoint.
+	async fn validator_commit(
+		&self,
+		authority: &ValidatorAuthority,
+		request: HostValidatorCommitRequest,
+	) -> Result<HostValidatorCommitResponse, HostValidatorError>;
+
+	/// Guard and persist a typed intent before invoking the native signer.
+	async fn validator_sign(
+		&self,
+		authority: &ValidatorAuthority,
+		request: HostValidatorSignRequest,
+	) -> Result<HostValidatorSignResponse, HostValidatorError>;
+
+	/// Typed Safrole eligibility under the immutable authoring role.
+	async fn validator_vrf_output(
+		&self,
+		authority: &ValidatorAuthority,
+		request: HostValidatorVrfOutputRequest,
+	) -> Result<HostValidatorVrfOutputResponse, HostValidatorError>;
+
+	/// Bounded ticket proof for the enrolled Bandersnatch identity.
+	async fn validator_ticket_prove(
+		&self,
+		authority: &ValidatorAuthority,
+		request: HostValidatorTicketProveRequest,
+	) -> Result<HostValidatorTicketProveResponse, HostValidatorError>;
+
+	/// Typed JAM entropy-source signature.
+	async fn validator_entropy_source(
+		&self,
+		authority: &ValidatorAuthority,
+		request: HostValidatorEntropySourceRequest,
+	) -> Result<HostValidatorEntropySourceResponse, HostValidatorError>;
+
+	/// Durable one-payload-per-slot seal with complete recovery material.
+	async fn validator_seal(
+		&self,
+		authority: &ValidatorAuthority,
+		request: HostValidatorSealRequest,
+	) -> Result<HostValidatorSealResponse, HostValidatorError>;
+
+	/// Explicit role-4 typed signing with durable conflict guards.
+	async fn validator_full_sign(
+		&self,
+		authority: &ValidatorAuthority,
+		request: HostValidatorFullSignRequest,
+	) -> Result<HostValidatorFullSignResponse, HostValidatorError>;
+
+	/// Typed Bandersnatch audit selection under explicit role-4 consent.
+	async fn validator_audit_prove(
+		&self,
+		authority: &ValidatorAuthority,
+		request: HostValidatorAuditProveRequest,
+	) -> Result<HostValidatorAuditProveResponse, HostValidatorError>;
+
+	/// Return only after accepted work and owned peer transport are drained/reaped.
+	async fn validator_close(
+		&self,
+		authority: &ValidatorAuthority,
+		request: HostValidatorCloseRequest,
+	) -> Result<(), HostValidatorError>;
+
+	/// Immediately fence admission on teardown/revocation, then drain and reap
+	/// asynchronously. Ambiguous completion must keep ownership or poison it.
+	fn validator_revoke(&self, execution_id: String);
 }
 
 /// Host-implemented adapter that holds a product's next-game reminder.
@@ -3698,8 +3939,10 @@ pub trait OptionalPlatform:
 	+ ProfilePlatform
         + IdentityBackendHost
         + CoinageWalletHost
+        + MediaPlatform
 	+ GamePlatform
 	+ ScannerPlatform
+	+ ValidatorPlatform
 {
 }
 
@@ -3711,7 +3954,9 @@ impl<T> OptionalPlatform for T where
 		+ ProfilePlatform
     + IdentityBackendHost
     + CoinageWalletHost
+    + MediaPlatform
 		+ GamePlatform
 		+ ScannerPlatform
+		+ ValidatorPlatform
 {
 }

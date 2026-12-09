@@ -9,7 +9,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.tooling.preview.Preview
-import androidx.compose.ui.viewinterop.AndroidView
+import io.paritytech.polkadotapp.feature_products_api.presentation.spaHost.ProductWebViewHost
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -46,10 +46,7 @@ private fun ExploreProductsScreenInternal(
                 .windowInsetsPadding(LocalAppNavigationBarInsets.current)
         ) {
             if (webView != null) {
-                AndroidView(
-                    modifier = Modifier.fillMaxSize(),
-                    factory = { webView },
-                )
+                ProductWebViewHost(modifier = Modifier.fillMaxSize(), webView = webView)
             }
         }
     }

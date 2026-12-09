@@ -163,7 +163,7 @@ const IDENTITY_LOOKUP_MAX_ATTEMPTS: usize = 3;
 enum LookupOutcome {
 	/// A username record was found.
 	Found(DotnsIdentity),
-	/// The account has no dotNS username. Definitive, not worth a retry.
+	/// The account has no usable owned dotNS username. Definitive, not worth a retry.
 	NoRecord,
 	/// The lookup failed transiently after exhausting retries.
 	Failed,
@@ -191,7 +191,7 @@ async fn lookup_with_retries(
 			Ok(None) => {
 				debug!(
 					account = %crate::logging::Account::new(&account).in_full(),
-					"dotNS {label} lookup found no username"
+					"dotNS {label} lookup found no usable owned username"
 				);
 				return LookupOutcome::NoRecord;
 			},
@@ -212,8 +212,8 @@ async fn lookup_with_retries(
 
 /// Resolves `account_id`'s usernames from the dotNS contracts at a fresh Asset
 /// Hub head. Each step carries the lookup transport's own step timeout; the caller's
-/// [`LOOKUP_BUDGET`] bounds the whole resolution. Returns `None` only when
-/// none of the account's labels is a username.
+/// [`LOOKUP_BUDGET`] bounds the whole resolution. Returns `None` when none of
+/// the account's candidates is a usable owned username.
 #[instrument(skip_all, fields(runtime.method = "session.identity.lookup"))]
 async fn lookup_dotns_identity(
 	chain: &ChainRuntime,
@@ -231,7 +231,7 @@ async fn lookup_dotns_identity(
 		let labels = resolve_labels(&mut lookup, &controller, &account_id)
 			.await
 			.map_err(|error| error.reason())?;
-		classify_labels(&mut lookup, &controller, labels)
+		classify_labels(&mut lookup, &controller, &account_id, labels)
 			.await
 			.map_err(|error| error.reason())
 	}
@@ -280,7 +280,7 @@ pub(super) async fn lookup_local_identity(
 				owned.push(label);
 			}
 		}
-		classify_labels(&mut lookup, &controller, owned)
+		classify_labels(&mut lookup, &controller, &account, owned)
 			.await
 			.map_err(|error| error.reason())
 	}

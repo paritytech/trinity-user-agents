@@ -7,17 +7,19 @@ import TrUAPIHost
 /// One headless worker runtime serves every modality, so a worker script is
 /// given the same engine whichever surface asked for it.
 struct TrUAPIWorkerRuntimeTests {
-    /// The handler is what turns a `getUserMedia` call into the host's own
-    /// permission prompt. Without it the engine denies the request outright, so
-    /// the same worker script would be prompted under chat and refused here.
+    /// Headless workers cannot capture directly or request host permission to do so.
     @Test
-    func letsTheWorkerAskForTheDeviceCapabilitiesItDeclares() async throws {
+    func refusesDirectWorkerCaptureBeforeInitialization() async throws {
         let engine = MockJSEngine()
-        let runtime = makeRuntime(engine: engine)
+        let execution = MockProductExecution()
+        let runtime = makeRuntime(engine: engine, execution: execution)
 
         try await runtime.start {}
 
-        #expect(engine.mediaHandlerWasInstalledAtInitialization)
+        let handler = try #require(engine.deviceCapabilityHandler)
+        #expect(try await handler(.camera) == .denied)
+        #expect(try await handler(.microphone) == .denied)
+        #expect(execution.permissionRequests.isEmpty)
 
         await runtime.dispose()
     }
@@ -114,7 +116,7 @@ private func makeRuntime(
         executionModel: RustRuntimeEnvironment.ExecutionModel(
             execution: execution,
             chainConnections: chainConnections,
-            osPermissionAsker: OSPermissionAsker()
+            media: NativeMediaBackend(productId: "test.dot")
         ),
         engineFactory: { engine }
     )

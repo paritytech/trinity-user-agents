@@ -12,9 +12,9 @@ use wasm_bindgen::JsValue;
 
 use super::{
     WasmPlatform, call_js_function, decode_bytes, decode_js_item, get_function,
-    get_optional_function, invoke_bool, invoke_bytes_return, invoke_js_subscription,
-    invoke_optional_bytes_return, invoke_optional_string_return, invoke_unit, missing_callback,
-    noop_function, parse_optional_bytes_item,
+    get_optional_function, invoke_bool, invoke_bytes_return, invoke_js_media_subscription,
+    invoke_js_subscription_args, invoke_optional_bytes_return, invoke_optional_string_return,
+    invoke_unit, missing_callback, noop_function, parse_optional_bytes_item,
 };
 
 /// JS-side callbacks invoked by the wasm platform bridge. The typed
@@ -42,6 +42,8 @@ pub struct JsBridge {
     pub read_core_storage: Function,
     pub write_core_storage: Function,
     pub clear_core_storage: Function,
+    pub compare_exchange_core_storage: Function,
+    pub core_storage_changed: Function,
     pub transaction_extension_versions: Function,
     pub feature_supported: Function,
     pub schedule_game_reminder: Function,
@@ -51,6 +53,9 @@ pub struct JsBridge {
     pub identity_username_candidates: Function,
     pub subscribe_locale: Function,
     pub localize_timestamps: Function,
+    pub media_backend_capabilities: Function,
+    pub media_backend_events: Function,
+    pub media_backend_command: Function,
     pub pick_chat_files: Function,
     pub read_chat_file: Function,
     pub release_chat_file: Function,
@@ -87,15 +92,28 @@ pub struct JsBridge {
     pub subscribe_theme: Function,
     pub confirm_permission: Function,
     pub confirm_user_action: Function,
+    pub validator_open: Function,
+    pub validator_commit: Function,
+    pub validator_sign: Function,
+    pub validator_vrf_output: Function,
+    pub validator_ticket_prove: Function,
+    pub validator_entropy_source: Function,
+    pub validator_seal: Function,
+    pub validator_full_sign: Function,
+    pub validator_audit_prove: Function,
+    pub validator_close: Function,
+    pub validator_revoke: Function,
     pub chat_present: bool,
     pub coinage_wallet_present: bool,
     pub contacts_present: bool,
     pub game_present: bool,
     pub identity_backend_present: bool,
+    pub media_present: bool,
     pub permission_status_present: bool,
     pub pocket_present: bool,
     pub profile_present: bool,
     pub scanner_present: bool,
+    pub validator_present: bool,
 }
 
 impl JsBridge {
@@ -128,6 +146,8 @@ impl JsBridge {
             read_core_storage: get_function(callbacks, "readCoreStorage")?,
             write_core_storage: get_function(callbacks, "writeCoreStorage")?,
             clear_core_storage: get_function(callbacks, "clearCoreStorage")?,
+            compare_exchange_core_storage: get_function(callbacks, "compareExchangeCoreStorage")?,
+            core_storage_changed: get_function(callbacks, "coreStorageChanged")?,
             transaction_extension_versions: get_function(
                 callbacks,
                 "transactionExtensionVersions",
@@ -146,6 +166,15 @@ impl JsBridge {
             .unwrap_or_else(|| missing_callback("identityUsernameCandidates")),
             subscribe_locale: get_function(callbacks, "subscribeLocale")?,
             localize_timestamps: get_function(callbacks, "localizeTimestamps")?,
+            media_backend_capabilities: get_optional_function(
+                callbacks,
+                "mediaBackendCapabilities",
+            )?
+            .unwrap_or_else(|| missing_callback("mediaBackendCapabilities")),
+            media_backend_events: get_optional_function(callbacks, "mediaBackendEvents")?
+                .unwrap_or_else(|| missing_callback("mediaBackendEvents")),
+            media_backend_command: get_optional_function(callbacks, "mediaBackendCommand")?
+                .unwrap_or_else(|| missing_callback("mediaBackendCommand")),
             pick_chat_files: get_function(callbacks, "pickChatFiles")?,
             read_chat_file: get_function(callbacks, "readChatFile")?,
             release_chat_file: get_function(callbacks, "releaseChatFile")?,
@@ -195,6 +224,28 @@ impl JsBridge {
             subscribe_theme: get_function(callbacks, "subscribeTheme")?,
             confirm_permission: get_function(callbacks, "confirmPermission")?,
             confirm_user_action: get_function(callbacks, "confirmUserAction")?,
+            validator_open: get_optional_function(callbacks, "validatorOpen")?
+                .unwrap_or_else(|| missing_callback("validatorOpen")),
+            validator_commit: get_optional_function(callbacks, "validatorCommit")?
+                .unwrap_or_else(|| missing_callback("validatorCommit")),
+            validator_sign: get_optional_function(callbacks, "validatorSign")?
+                .unwrap_or_else(|| missing_callback("validatorSign")),
+            validator_vrf_output: get_optional_function(callbacks, "validatorVrfOutput")?
+                .unwrap_or_else(|| missing_callback("validatorVrfOutput")),
+            validator_ticket_prove: get_optional_function(callbacks, "validatorTicketProve")?
+                .unwrap_or_else(|| missing_callback("validatorTicketProve")),
+            validator_entropy_source: get_optional_function(callbacks, "validatorEntropySource")?
+                .unwrap_or_else(|| missing_callback("validatorEntropySource")),
+            validator_seal: get_optional_function(callbacks, "validatorSeal")?
+                .unwrap_or_else(|| missing_callback("validatorSeal")),
+            validator_full_sign: get_optional_function(callbacks, "validatorFullSign")?
+                .unwrap_or_else(|| missing_callback("validatorFullSign")),
+            validator_audit_prove: get_optional_function(callbacks, "validatorAuditProve")?
+                .unwrap_or_else(|| missing_callback("validatorAuditProve")),
+            validator_close: get_optional_function(callbacks, "validatorClose")?
+                .unwrap_or_else(|| missing_callback("validatorClose")),
+            validator_revoke: get_optional_function(callbacks, "validatorRevoke")?
+                .unwrap_or_else(|| missing_callback("validatorRevoke")),
             chat_present: get_optional_function(callbacks, "createChatRoom")?.is_some()
                 && get_optional_function(callbacks, "registerChatBot")?.is_some()
                 && get_optional_function(callbacks, "postChatMessage")?.is_some()
@@ -213,6 +264,9 @@ impl JsBridge {
                 "identityUsernameCandidates",
             )?
             .is_some(),
+            media_present: get_optional_function(callbacks, "mediaBackendCapabilities")?.is_some()
+                && get_optional_function(callbacks, "mediaBackendEvents")?.is_some()
+                && get_optional_function(callbacks, "mediaBackendCommand")?.is_some(),
             permission_status_present: get_optional_function(callbacks, "devicePermissionStatus")?
                 .is_some(),
             pocket_present: get_optional_function(callbacks, "subscribePocketCards")?.is_some()
@@ -221,6 +275,17 @@ impl JsBridge {
                 && get_optional_function(callbacks, "presentContactProfile")?.is_some()
                 && get_optional_function(callbacks, "placeContactAvatars")?.is_some(),
             scanner_present: get_optional_function(callbacks, "scanCode")?.is_some(),
+            validator_present: get_optional_function(callbacks, "validatorOpen")?.is_some()
+                && get_optional_function(callbacks, "validatorCommit")?.is_some()
+                && get_optional_function(callbacks, "validatorSign")?.is_some()
+                && get_optional_function(callbacks, "validatorVrfOutput")?.is_some()
+                && get_optional_function(callbacks, "validatorTicketProve")?.is_some()
+                && get_optional_function(callbacks, "validatorEntropySource")?.is_some()
+                && get_optional_function(callbacks, "validatorSeal")?.is_some()
+                && get_optional_function(callbacks, "validatorFullSign")?.is_some()
+                && get_optional_function(callbacks, "validatorAuditProve")?.is_some()
+                && get_optional_function(callbacks, "validatorClose")?.is_some()
+                && get_optional_function(callbacks, "validatorRevoke")?.is_some(),
         })
     }
 
@@ -249,6 +314,11 @@ impl JsBridge {
         self.identity_backend_present
     }
 
+    /// Whether the host supplied every `media` callback.
+    pub fn has_media(&self) -> bool {
+        self.media_present
+    }
+
     /// Whether the host supplied every `permission_status` callback.
     pub fn has_permission_status(&self) -> bool {
         self.permission_status_present
@@ -267,6 +337,11 @@ impl JsBridge {
     /// Whether the host supplied every `scanner` callback.
     pub fn has_scanner(&self) -> bool {
         self.scanner_present
+    }
+
+    /// Whether the host supplied every `validator` callback.
+    pub fn has_validator(&self) -> bool {
+        self.validator_present
     }
 }
 
@@ -368,9 +443,9 @@ impl crate::platform::ChatPlatform for WasmPlatform {
         &self,
         product: &crate::platform::ProductContext,
     ) -> BoxStream<'static, Result<latest::HostChatListSubscribeItem, latest::GenericError>> {
-        invoke_js_subscription(
+        invoke_js_subscription_args(
             &self.bridge.subscribe_chat_rooms,
-            Some(Uint8Array::from(product.encode().as_slice()).into()),
+            &[Uint8Array::from(product.encode().as_slice()).into()],
             parse_host_chat_list_subscribe_item_item,
         )
     }
@@ -518,6 +593,36 @@ impl crate::platform::CoreStorage for WasmPlatform {
         .await?;
         Ok(())
     }
+
+    async fn compare_exchange_core_storage(
+        &self,
+        key: crate::platform::CoreStorageKey,
+        expected: Option<Vec<u8>>,
+        replacement: Vec<u8>,
+        notify_on_success: bool,
+    ) -> Result<bool, latest::GenericError> {
+        Ok(invoke_bool(
+            &self.bridge.compare_exchange_core_storage,
+            vec![
+                Uint8Array::from(key.encode().as_slice()).into(),
+                expected.as_ref().map_or(JsValue::UNDEFINED, |value| {
+                    Uint8Array::from(value.as_slice()).into()
+                }),
+                Uint8Array::from(replacement.as_slice()).into(),
+                JsValue::from_bool(notify_on_success),
+            ],
+        )
+        .await?)
+    }
+
+    fn core_storage_changed(&self, key: crate::platform::CoreStorageKey) {
+        if let Err(reason) = call_js_function(
+            &self.bridge.core_storage_changed,
+            &[Uint8Array::from(key.encode().as_slice()).into()],
+        ) {
+            web_sys::console::error_1(&JsValue::from_str(&reason));
+        }
+    }
 }
 
 #[async_trait::async_trait]
@@ -610,9 +715,9 @@ impl crate::platform::LocaleHost for WasmPlatform {
     fn subscribe_locale(
         &self,
     ) -> BoxStream<'static, Result<latest::HostLocaleSubscribeItem, latest::GenericError>> {
-        invoke_js_subscription(
+        invoke_js_subscription_args(
             &self.bridge.subscribe_locale,
-            None,
+            &[],
             parse_host_locale_subscribe_item_item,
         )
     }
@@ -631,6 +736,63 @@ impl crate::platform::LocaleHost for WasmPlatform {
                 bytes,
                 "localizeTimestamps response did not decode",
             )?,
+        )
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::platform::MediaPlatform for WasmPlatform {
+    async fn media_backend_capabilities(
+        &self,
+        product: &crate::platform::ProductContext,
+    ) -> Result<crate::platform::MediaBackendCapabilities, latest::GenericError> {
+        let bytes = invoke_bytes_return(
+            &self.bridge.media_backend_capabilities,
+            vec![Uint8Array::from(product.encode().as_slice()).into()],
+        )
+        .await
+        .map_err(|_| "media backend failure".to_string())?;
+        Ok(decode_bytes::<crate::platform::MediaBackendCapabilities>(
+            bytes,
+            "media backend failure",
+        )
+        .map_err(|_| "media backend failure".to_string())?)
+    }
+
+    fn media_backend_events(
+        &self,
+        product: &crate::platform::ProductContext,
+        runtime_id: u64,
+    ) -> BoxStream<'static, Result<crate::platform::MediaBackendEvent, latest::GenericError>> {
+        invoke_js_media_subscription(
+            &self.bridge.media_backend_events,
+            &[
+                Uint8Array::from(product.encode().as_slice()).into(),
+                js_sys::BigInt::from(runtime_id).into(),
+            ],
+            parse_media_backend_event_item,
+        )
+    }
+
+    async fn media_backend_command(
+        &self,
+        product: &crate::platform::ProductContext,
+        runtime_id: u64,
+        command: crate::platform::MediaBackendCommand,
+    ) -> Result<crate::platform::MediaBackendResponse, latest::GenericError> {
+        let bytes = invoke_bytes_return(
+            &self.bridge.media_backend_command,
+            vec![
+                Uint8Array::from(product.encode().as_slice()).into(),
+                js_sys::BigInt::from(runtime_id).into(),
+                Uint8Array::from(command.encode().as_slice()).into(),
+            ],
+        )
+        .await
+        .map_err(|_| "media backend failure".to_string())?;
+        Ok(
+            decode_bytes::<crate::platform::MediaBackendResponse>(bytes, "media backend failure")
+                .map_err(|_| "media backend failure".to_string())?,
         )
     }
 }
@@ -908,9 +1070,9 @@ impl crate::platform::PocketPlatform for WasmPlatform {
         &self,
         product: &crate::platform::ProductContext,
     ) -> BoxStream<'static, Result<latest::HostPocketListSubscribeItem, latest::GenericError>> {
-        invoke_js_subscription(
+        invoke_js_subscription_args(
             &self.bridge.subscribe_pocket_cards,
-            Some(Uint8Array::from(product.encode().as_slice()).into()),
+            &[Uint8Array::from(product.encode().as_slice()).into()],
             parse_host_pocket_list_subscribe_item_item,
         )
     }
@@ -938,9 +1100,9 @@ impl crate::platform::PreimageHost for WasmPlatform {
         &self,
         key: [u8; 32],
     ) -> BoxStream<'static, Result<Option<Vec<u8>>, latest::GenericError>> {
-        invoke_js_subscription(
+        invoke_js_subscription_args(
             &self.bridge.lookup_preimage,
-            Some(Uint8Array::from(key.as_slice()).into()),
+            &[Uint8Array::from(key.as_slice()).into()],
             parse_optional_bytes_item,
         )
     }
@@ -1043,9 +1205,9 @@ impl crate::platform::ProductStorage for WasmPlatform {
         &self,
         key: String,
     ) -> BoxStream<'static, Result<latest::HostLocalStorageChangeItem, latest::GenericError>> {
-        invoke_js_subscription(
+        invoke_js_subscription_args(
             &self.bridge.subscribe_storage,
-            Some(JsValue::from_str(&key)),
+            &[JsValue::from_str(&key)],
             parse_host_local_storage_change_item_item,
         )
     }
@@ -1131,9 +1293,9 @@ impl crate::platform::ThemeHost for WasmPlatform {
     fn subscribe_theme(
         &self,
     ) -> BoxStream<'static, Result<latest::HostThemeSubscribeItem, latest::GenericError>> {
-        invoke_js_subscription(
+        invoke_js_subscription_args(
             &self.bridge.subscribe_theme,
-            None,
+            &[],
             parse_host_theme_subscribe_item_item,
         )
     }
@@ -1168,6 +1330,222 @@ impl crate::platform::UserConfirmation for WasmPlatform {
     }
 }
 
+#[async_trait::async_trait]
+impl crate::platform::ValidatorPlatform for WasmPlatform {
+    async fn validator_open(
+        &self,
+        authority: &latest::ValidatorAuthority,
+        request: latest::HostValidatorOpenRequest,
+    ) -> Result<latest::HostValidatorOpenResponse, latest::HostValidatorError> {
+        let bytes = invoke_bytes_return(
+            &self.bridge.validator_open,
+            vec![
+                Uint8Array::from(authority.encode().as_slice()).into(),
+                Uint8Array::from(request.encode().as_slice()).into(),
+            ],
+        )
+        .await
+        .map_err(|_| latest::HostValidatorError::Unknown {
+            reason: "validator callback failed".into(),
+        })?;
+        <Result<latest::HostValidatorOpenResponse, latest::HostValidatorError> as parity_scale_codec::DecodeAll>::decode_all(&mut bytes.as_slice())
+        .map_err(|_| latest::HostValidatorError::Unknown { reason: "validator callback failed".into() })?
+    }
+
+    async fn validator_commit(
+        &self,
+        authority: &latest::ValidatorAuthority,
+        request: latest::HostValidatorCommitRequest,
+    ) -> Result<latest::HostValidatorCommitResponse, latest::HostValidatorError> {
+        let bytes = invoke_bytes_return(
+            &self.bridge.validator_commit,
+            vec![
+                Uint8Array::from(authority.encode().as_slice()).into(),
+                Uint8Array::from(request.encode().as_slice()).into(),
+            ],
+        )
+        .await
+        .map_err(|_| latest::HostValidatorError::Unknown {
+            reason: "validator callback failed".into(),
+        })?;
+        <Result<latest::HostValidatorCommitResponse, latest::HostValidatorError> as parity_scale_codec::DecodeAll>::decode_all(&mut bytes.as_slice())
+        .map_err(|_| latest::HostValidatorError::Unknown { reason: "validator callback failed".into() })?
+    }
+
+    async fn validator_sign(
+        &self,
+        authority: &latest::ValidatorAuthority,
+        request: latest::HostValidatorSignRequest,
+    ) -> Result<latest::HostValidatorSignResponse, latest::HostValidatorError> {
+        let bytes = invoke_bytes_return(
+            &self.bridge.validator_sign,
+            vec![
+                Uint8Array::from(authority.encode().as_slice()).into(),
+                Uint8Array::from(request.encode().as_slice()).into(),
+            ],
+        )
+        .await
+        .map_err(|_| latest::HostValidatorError::Unknown {
+            reason: "validator callback failed".into(),
+        })?;
+        <Result<latest::HostValidatorSignResponse, latest::HostValidatorError> as parity_scale_codec::DecodeAll>::decode_all(&mut bytes.as_slice())
+        .map_err(|_| latest::HostValidatorError::Unknown { reason: "validator callback failed".into() })?
+    }
+
+    async fn validator_vrf_output(
+        &self,
+        authority: &latest::ValidatorAuthority,
+        request: latest::HostValidatorVrfOutputRequest,
+    ) -> Result<latest::HostValidatorVrfOutputResponse, latest::HostValidatorError> {
+        let bytes = invoke_bytes_return(
+            &self.bridge.validator_vrf_output,
+            vec![
+                Uint8Array::from(authority.encode().as_slice()).into(),
+                Uint8Array::from(request.encode().as_slice()).into(),
+            ],
+        )
+        .await
+        .map_err(|_| latest::HostValidatorError::Unknown {
+            reason: "validator callback failed".into(),
+        })?;
+        <Result<latest::HostValidatorVrfOutputResponse, latest::HostValidatorError> as parity_scale_codec::DecodeAll>::decode_all(&mut bytes.as_slice())
+        .map_err(|_| latest::HostValidatorError::Unknown { reason: "validator callback failed".into() })?
+    }
+
+    async fn validator_ticket_prove(
+        &self,
+        authority: &latest::ValidatorAuthority,
+        request: latest::HostValidatorTicketProveRequest,
+    ) -> Result<latest::HostValidatorTicketProveResponse, latest::HostValidatorError> {
+        let bytes = invoke_bytes_return(
+            &self.bridge.validator_ticket_prove,
+            vec![
+                Uint8Array::from(authority.encode().as_slice()).into(),
+                Uint8Array::from(request.encode().as_slice()).into(),
+            ],
+        )
+        .await
+        .map_err(|_| latest::HostValidatorError::Unknown {
+            reason: "validator callback failed".into(),
+        })?;
+        <Result<latest::HostValidatorTicketProveResponse, latest::HostValidatorError> as parity_scale_codec::DecodeAll>::decode_all(&mut bytes.as_slice())
+        .map_err(|_| latest::HostValidatorError::Unknown { reason: "validator callback failed".into() })?
+    }
+
+    async fn validator_entropy_source(
+        &self,
+        authority: &latest::ValidatorAuthority,
+        request: latest::HostValidatorEntropySourceRequest,
+    ) -> Result<latest::HostValidatorEntropySourceResponse, latest::HostValidatorError> {
+        let bytes = invoke_bytes_return(
+            &self.bridge.validator_entropy_source,
+            vec![
+                Uint8Array::from(authority.encode().as_slice()).into(),
+                Uint8Array::from(request.encode().as_slice()).into(),
+            ],
+        )
+        .await
+        .map_err(|_| latest::HostValidatorError::Unknown {
+            reason: "validator callback failed".into(),
+        })?;
+        <Result<latest::HostValidatorEntropySourceResponse, latest::HostValidatorError> as parity_scale_codec::DecodeAll>::decode_all(&mut bytes.as_slice())
+        .map_err(|_| latest::HostValidatorError::Unknown { reason: "validator callback failed".into() })?
+    }
+
+    async fn validator_seal(
+        &self,
+        authority: &latest::ValidatorAuthority,
+        request: latest::HostValidatorSealRequest,
+    ) -> Result<latest::HostValidatorSealResponse, latest::HostValidatorError> {
+        let bytes = invoke_bytes_return(
+            &self.bridge.validator_seal,
+            vec![
+                Uint8Array::from(authority.encode().as_slice()).into(),
+                Uint8Array::from(request.encode().as_slice()).into(),
+            ],
+        )
+        .await
+        .map_err(|_| latest::HostValidatorError::Unknown {
+            reason: "validator callback failed".into(),
+        })?;
+        <Result<latest::HostValidatorSealResponse, latest::HostValidatorError> as parity_scale_codec::DecodeAll>::decode_all(&mut bytes.as_slice())
+        .map_err(|_| latest::HostValidatorError::Unknown { reason: "validator callback failed".into() })?
+    }
+
+    async fn validator_full_sign(
+        &self,
+        authority: &latest::ValidatorAuthority,
+        request: latest::HostValidatorFullSignRequest,
+    ) -> Result<latest::HostValidatorFullSignResponse, latest::HostValidatorError> {
+        let bytes = invoke_bytes_return(
+            &self.bridge.validator_full_sign,
+            vec![
+                Uint8Array::from(authority.encode().as_slice()).into(),
+                Uint8Array::from(request.encode().as_slice()).into(),
+            ],
+        )
+        .await
+        .map_err(|_| latest::HostValidatorError::Unknown {
+            reason: "validator callback failed".into(),
+        })?;
+        <Result<latest::HostValidatorFullSignResponse, latest::HostValidatorError> as parity_scale_codec::DecodeAll>::decode_all(&mut bytes.as_slice())
+        .map_err(|_| latest::HostValidatorError::Unknown { reason: "validator callback failed".into() })?
+    }
+
+    async fn validator_audit_prove(
+        &self,
+        authority: &latest::ValidatorAuthority,
+        request: latest::HostValidatorAuditProveRequest,
+    ) -> Result<latest::HostValidatorAuditProveResponse, latest::HostValidatorError> {
+        let bytes = invoke_bytes_return(
+            &self.bridge.validator_audit_prove,
+            vec![
+                Uint8Array::from(authority.encode().as_slice()).into(),
+                Uint8Array::from(request.encode().as_slice()).into(),
+            ],
+        )
+        .await
+        .map_err(|_| latest::HostValidatorError::Unknown {
+            reason: "validator callback failed".into(),
+        })?;
+        <Result<latest::HostValidatorAuditProveResponse, latest::HostValidatorError> as parity_scale_codec::DecodeAll>::decode_all(&mut bytes.as_slice())
+        .map_err(|_| latest::HostValidatorError::Unknown { reason: "validator callback failed".into() })?
+    }
+
+    async fn validator_close(
+        &self,
+        authority: &latest::ValidatorAuthority,
+        request: latest::HostValidatorCloseRequest,
+    ) -> Result<(), latest::HostValidatorError> {
+        let bytes = invoke_bytes_return(
+            &self.bridge.validator_close,
+            vec![
+                Uint8Array::from(authority.encode().as_slice()).into(),
+                Uint8Array::from(request.encode().as_slice()).into(),
+            ],
+        )
+        .await
+        .map_err(|_| latest::HostValidatorError::Unknown {
+            reason: "validator callback failed".into(),
+        })?;
+        <Result<(), latest::HostValidatorError> as parity_scale_codec::DecodeAll>::decode_all(
+            &mut bytes.as_slice(),
+        )
+        .map_err(|_| latest::HostValidatorError::Unknown {
+            reason: "validator callback failed".into(),
+        })?
+    }
+
+    fn validator_revoke(&self, execution_id: String) {
+        if let Err(reason) = call_js_function(
+            &self.bridge.validator_revoke,
+            &[JsValue::from_str(&execution_id)],
+        ) {
+            web_sys::console::error_1(&JsValue::from_str(&reason));
+        }
+    }
+}
+
 fn parse_host_chat_list_subscribe_item_item(
     value: JsValue,
 ) -> Result<latest::HostChatListSubscribeItem, String> {
@@ -1196,4 +1574,10 @@ fn parse_host_theme_subscribe_item_item(
     value: JsValue,
 ) -> Result<latest::HostThemeSubscribeItem, String> {
     decode_js_item::<latest::HostThemeSubscribeItem>(value, "HostThemeSubscribeItem")
+}
+
+fn parse_media_backend_event_item(
+    value: JsValue,
+) -> Result<crate::platform::MediaBackendEvent, String> {
+    decode_js_item::<crate::platform::MediaBackendEvent>(value, "MediaBackendEvent")
 }

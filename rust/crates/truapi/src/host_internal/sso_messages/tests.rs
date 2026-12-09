@@ -1,4 +1,5 @@
 mod chat;
+mod media;
 
 use super::*;
 use crate::{

@@ -99,7 +99,7 @@ final class StubWorkerBuilder: TrUAPIWorkerBuilding, @unchecked Sendable {
             executionModel: RustRuntimeEnvironment.ExecutionModel(
                 execution: execution,
                 chainConnections: MockChainConnections(),
-                osPermissionAsker: OSPermissionAsker()
+                media: NativeMediaBackend(productId: productId.rawValue)
             ),
             engineFactory: { [weak self] in
                 if engineFails { return FailingJSEngine() }

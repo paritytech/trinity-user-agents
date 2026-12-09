@@ -60,6 +60,9 @@ private struct Unavailable: Error {}
 
 private final class NoRuntime: TrUAPIHostRuntimeProviding {
     func sharedRuntime() throws -> TrUAPIHostRuntime { throw Unavailable() }
+    func automaticUploadScope() throws -> TrUAPIAutomaticUploadScope? { nil }
+    func observeAuthorizationScope() -> AsyncStream<UUID> { AsyncStream { $0.finish() } }
+    func setAuthorizationAvailable(_: Bool) {}
     func setCoinageAvailable(_: Bool) {}
     @MainActor func setPresentationView(_: ControllerBackedProtocol) {}
     @MainActor var presentationView: ControllerBackedProtocol? { nil }

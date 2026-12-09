@@ -7,7 +7,7 @@
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::{
 	collections::VecDeque,
-	sync::{Arc, Mutex, OnceLock},
+	sync::{Arc, Mutex, OnceLock, Weak},
 };
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -21,12 +21,14 @@ use crate::{
 	host_logic::{dotns_gateway::DotnsIdentity, worker::WorkerLedger},
 	platform::{
 		BalancePlatform, ChatPlatform, ContactsPlatform, GamePlatform, HostInfo, PaymentPlatform,
+		PermissionAuthorizationRequest,
 		CoinageWalletHost, IdentityBackendHost,
 		PermissionStatusHost, Platform, PocketPlatform, ScannerPlatform, Stack, TopUpPlatform,
 		ProfilePlatform,
 	},
 	runtime::{
 		bulletin_rpc::BulletinRpc, identity::SessionAccounts, product_manifest::ManifestSource,
+		media::MediaService,
 		single_flight::SingleFlight, sso_responder_service::DevicePairingObserver,
 		statement_store_rpc::StatementStoreRpc,
 	},
@@ -97,6 +99,7 @@ pub struct RuntimeServices {
 	/// Host Pocket adapter, installed once at startup by a host with a Pocket
 	/// surface. Unset leaves every product Pocket call `Unsupported`.
 	pocket_platform: OnceLock<Arc<dyn PocketPlatform>>,
+	validator_platform: OnceLock<Arc<dyn crate::platform::ValidatorPlatform>>,
 	/// Funding sessions shared by every product runtime of this host.
 	funding: Arc<crate::runtime::funding::FundingRegistry>,
 	/// Funding providers the host offers, kept current against dotNS.
@@ -146,6 +149,16 @@ pub struct RuntimeServices {
 	/// [`DbError::NotConfigured`].
 	#[cfg(not(target_arch = "wasm32"))]
 	core_db: OnceLock<Db>,
+    /// Complete optional capture/RTC/compositor backend; absent is Unsupported.
+    media_platform: OnceLock<Arc<dyn crate::platform::MediaPlatform>>,
+    /// Serializes Media's final authorization/commit with administrative revocation.
+    /// Never held while presenting consent UI.
+    pub(crate) media_permission_gate: futures::lock::Mutex<()>,
+    /// Invalidates outstanding consent on every permission mutation, including
+    /// an undetermined-to-undetermined administrative reset.
+    media_permission_revision: AtomicU64,
+    /// Live product Media services, without retaining product runtimes.
+    media: Mutex<Vec<Weak<MediaService>>>,
 	/// Durable transaction engine over the core database, installed with it.
 	#[cfg(not(target_arch = "wasm32"))]
 	durable_engine: OnceLock<Arc<DurableTxEngine>>,
@@ -187,6 +200,8 @@ pub struct RuntimeServices {
 	pub statement_store: StatementStoreRpc,
 	/// In-core Bulletin submission over the configured Bulletin chain.
 	pub bulletin: BulletinRpc,
+	/// Serializes persisted upload quota and revocation across product executions.
+	pub(crate) automatic_preimage_gate: futures::lock::Mutex<()>,
 	/// Runtime metadata and chain state shared by allowance paths, per chain.
 	pub chain_context: crate::runtime::statement_allowance::ChainContextCache,
 	/// Values from confirmed in-core submissions, served to `lookup_subscribe`
@@ -294,6 +309,7 @@ impl RuntimeServices {
 			coinage_instance_override,
 			permission_status: OnceLock::new(),
 			pocket_platform: OnceLock::new(),
+			validator_platform: OnceLock::new(),
 			funding: Arc::new(crate::runtime::funding::FundingRegistry::new(services.clone())),
 			funding_providers: Default::default(),
 			funding_quotes: Default::default(),
@@ -315,6 +331,10 @@ impl RuntimeServices {
 			device_pairing_observer: OnceLock::new(),
 			#[cfg(not(target_arch = "wasm32"))]
 			core_db: OnceLock::new(),
+            media_platform: OnceLock::new(),
+            media_permission_gate: futures::lock::Mutex::new(()),
+            media_permission_revision: AtomicU64::new(0),
+            media: Mutex::new(Vec::new()),
 			#[cfg(not(target_arch = "wasm32"))]
 			durable_engine: OnceLock::new(),
 			#[cfg(not(target_arch = "wasm32"))]
@@ -338,6 +358,7 @@ impl RuntimeServices {
 			extrinsics,
 			statement_store,
 			bulletin,
+			automatic_preimage_gate: futures::lock::Mutex::new(()),
 			chain_context: crate::runtime::statement_allowance::ChainContextCache::default(),
 			preimage_cache: Mutex::new(PreimageCache::default()),
 			#[cfg(feature = "test-host")]
@@ -400,6 +421,16 @@ impl RuntimeServices {
 	/// installed it.
 	pub fn install_pocket_platform(&self, platform: Arc<dyn PocketPlatform>) -> bool {
 		self.pocket_platform.set(platform).is_ok()
+	}
+
+	/// Install protected validator custody once, before creating connections.
+	pub fn install_validator_platform(&self, platform: Arc<dyn crate::platform::ValidatorPlatform>) -> bool {
+		self.validator_platform.set(platform).is_ok()
+	}
+
+	/// The host's protected validator custody adapter, when installed.
+	pub fn validator_platform(&self) -> Option<Arc<dyn crate::platform::ValidatorPlatform>> {
+		self.validator_platform.get().cloned()
 	}
 
 	/// Funding sessions shared by every product runtime of this host.
@@ -566,6 +597,67 @@ impl RuntimeServices {
 	pub(crate) fn core_db(&self) -> Result<Db, DbError> {
 		self.core_db.get().cloned().ok_or(DbError::NotConfigured)
 	}
+
+    /// Install the complete Media backend once, before serving products.
+    pub(crate) fn install_media_platform(
+        &self,
+        platform: Arc<dyn crate::platform::MediaPlatform>,
+    ) -> bool {
+        self.media_platform.set(platform).is_ok()
+    }
+
+    /// The complete host Media backend, when installed.
+    pub(crate) fn media_platform(&self) -> Option<Arc<dyn crate::platform::MediaPlatform>> {
+        self.media_platform.get().cloned()
+    }
+
+    pub(crate) fn register_media(&self, media: &Arc<MediaService>) {
+        let mut registry = self.media.lock().expect("media registry mutex poisoned");
+        registry.retain(|entry| entry.strong_count() != 0);
+        let media = Arc::downgrade(media);
+        if !registry.iter().any(|entry| entry.ptr_eq(&media)) {
+            registry.push(media);
+        }
+    }
+
+    pub(crate) fn media_permission_revision(&self) -> u64 {
+        self.media_permission_revision.load(Ordering::Acquire)
+    }
+
+    /// Reserve a fresh revision before a permission write while holding the
+    /// gate. Exhaustion fails closed rather than wrapping to an old prompt.
+    pub(crate) fn advance_media_permission_revision(&self) -> Result<(), latest::GenericError> {
+        self.media_permission_revision
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |revision| revision.checked_add(1))
+            .map(|_| ())
+            .map_err(|_| latest::GenericError {
+                reason: "Permission revision exhausted".into(),
+            })
+    }
+
+    /// Called after a successful administrative denial/reset, with the permission
+    /// gate still held. Each service synchronously fences matching resources
+    /// before arranging asynchronous backend cleanup.
+    pub(crate) fn notify_media_permission_revoked(
+        &self,
+        product_id: &str,
+        request: &PermissionAuthorizationRequest,
+    ) {
+        for media in self.media_for_product(product_id) {
+            media.permissions_revoked(request);
+        }
+    }
+
+    fn media_for_product(&self, product_id: &str) -> Vec<Arc<MediaService>> {
+        let mut media = {
+            let mut registry = self.media.lock().expect("media registry mutex poisoned");
+            registry.retain(|entry| entry.strong_count() != 0);
+            registry.iter().filter_map(Weak::upgrade).collect::<Vec<_>>()
+        };
+        // Dropping the last strong service can invoke the host spawner.
+        media.retain(|media| media.product_id() == product_id);
+        media
+    }
 
 	/// Install the durable transaction engine. Set-once, like the database it
 	/// runs on. Returns whether this call installed it.

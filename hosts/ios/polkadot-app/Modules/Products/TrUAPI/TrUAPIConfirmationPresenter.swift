@@ -56,6 +56,8 @@ final class TrUAPIConfirmationPresenter: TrUAPIConfirmationPresenting, @unchecke
         from _: String
     ) async throws -> TrUAPIPermissionDecision {
         switch review {
+        case let .preimageSubmit(preimageReview):
+            await presentPreimagePermission(preimageReview)
         case let .identityDisclosure(identityReview):
             try await presentPermission(
                 promptMapper.makePermissionRequest(from: identityReview)
@@ -85,6 +87,8 @@ final class TrUAPIConfirmationPresenter: TrUAPIConfirmationPresenting, @unchecke
 private extension TrUAPIConfirmationPresenter {
     func dispatch(review: UserConfirmationReview, from requesterName: String) async throws -> Bool {
         switch review {
+        case let .calling(calling):
+            await confirmCalling(calling)
         case .signPayload,
              .signRaw,
              .createTransaction:
@@ -95,10 +99,9 @@ private extension TrUAPIConfirmationPresenter {
             await confirmStatementSign(
                 promptMapper.makeStatementSignRequest(from: statementReview)
             )
-        case let .preimageSubmit(preimageReview):
-            try await confirmAction(
-                promptMapper.makeActionRequest(from: preimageReview, requester: ProductId(requesterName))
-            )
+        case .preimageSubmit:
+            // Only the typed permission callback can represent upload consent.
+            false
         case let .productSubtree(subtreeReview):
             await confirmAction(promptMapper.makeActionRequest(from: subtreeReview))
         case let .nftPurseDrain(drainReview):
@@ -121,6 +124,22 @@ private extension TrUAPIConfirmationPresenter {
             try await confirmSignVrf(
                 promptMapper.makeSignVrfRequest(from: vrfReview)
             )
+        }
+    }
+
+    func confirmCalling(_ review: CallingReview) async -> Bool {
+        let presentation = NativeMediaPresentation(productId: review.productId.rawValue)
+        return await withTaskCancellationHandler {
+            do {
+                let result = try await presentation.confirmCalling()
+                await presentation.close()
+                return !Task.isCancelled && result
+            } catch {
+                await presentation.close()
+                return false
+            }
+        } onCancel: {
+            Task { @MainActor in presentation.cancelPrompt() }
         }
     }
 
@@ -156,6 +175,20 @@ private extension TrUAPIConfirmationPresenter {
                 routerFacade.productsRouter.showStatementSignPrompt(context: context)
             }
             return decision == .approved
+        }
+    }
+
+    func presentPreimagePermission(_ review: PreimageSubmitReview) async -> TrUAPIPermissionDecision {
+        await awaitDecision(cancelled: .deny) { [routerFacade] pending in
+            await withCheckedContinuation { continuation in
+                let context = TrUAPIPreimageConfirmationContext(review: review)
+                context.setContinuation(continuation)
+                let prompt = TrUAPIActionPromptViewFactory.createPreimageView(context: context)
+                pending.screen = prompt.controller
+                if !routerFacade.productsRouter.present(view: prompt) {
+                    context.deliver(.deny)
+                }
+            }
         }
     }
 

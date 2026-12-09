@@ -1,5 +1,7 @@
 //! Shared runtime fixtures and cross-capability integration tests.
 
+mod automatic_preimage;
+
 use std::sync::{
 	Mutex,
 	atomic::{AtomicBool, Ordering},
@@ -4698,6 +4700,43 @@ fn permission_prompts_name_the_requesting_product_and_execution_kind() {
 	.expect("remote prompt answers");
 
 	assert_eq!(*platform.permission_prompt_products.lock().unwrap(), [product.clone(), product],);
+}
+
+#[test]
+fn stored_jam_peers_grant_never_enables_an_unsupported_listener() {
+	futures::executor::block_on(async {
+		use truapi::{
+			api::JamPeerTransport,
+			versioned::jam_peer_transport::{
+				HostJamPeerTransportListenError, HostJamPeerTransportListenRequest,
+			},
+		};
+
+		let genesis = [0x35; 32];
+		let platform = stub_platform();
+		let host = ProductRuntimeHost::new_compat(platform.clone(), Spawner::for_test());
+		host.connection()
+			.set_permission_authorization_status(
+				PermissionAuthorizationRequest::Remote(jam_peers(genesis)),
+				PermissionAuthorizationStatus::Authorized,
+			)
+			.await
+			.unwrap();
+
+		let request = HostJamPeerTransportListenRequest::V1(v01::HostJamPeerTransportListenRequest {
+			genesis,
+			ip: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 127, 0, 0, 1],
+			port: 43000,
+			allowed_peers: vec![[0x11; 32]],
+		});
+		assert_eq!(
+			host.listen(&CallContext::default(), request).await,
+			Err(CallError::Domain(HostJamPeerTransportListenError::V1(
+				v01::HostJamPeerTransportListenError::Refused,
+			))),
+		);
+		assert!(platform.remote_permission_requests.lock().unwrap().is_empty());
+	});
 }
 
 #[test]
@@ -12028,6 +12067,8 @@ fn a_top_up_needs_a_session() {
 		Err(CallError::Denied)
 	);
 }
+
+mod wallet_top_up_contract;
 
 #[derive(Default)]
 struct RecordingPaymentPlatform {

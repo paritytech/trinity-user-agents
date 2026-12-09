@@ -8,10 +8,13 @@
 use super::{NativeChatContext, normalize_username, rpc::Snapshot, schema};
 use crate::{
 	dotns_name::is_dns_label,
-	dotns_views::{network_tld, protocol_component, read_view, tld_node},
+	dotns_views::{
+		LabelOwner, is_candidate_revert, label_owner, network_tld, protocol_component, read_view,
+		tld_node,
+	},
 	host_logic::dotns_gateway::{
-		DotnsError, DotnsPopController, DotnsRegistry, DotnsTransport, account_to_h160,
-		discover_pop_controller, is_pop_issued, namehash_under, resolve_labels,
+		DotnsError, DotnsPopController, DotnsTransport, account_to_h160, discover_pop_controller,
+		is_pop_issued, resolve_labels,
 	},
 };
 
@@ -131,20 +134,26 @@ pub(super) async fn verified_label(
 ) -> Result<Option<String>, String> {
 	let mut directory = Directory::open(context).await?;
 	let labels = directory.labels(account).await?;
-	// Native preference is full then lite. Check EVERY candidate forwards:
+	// Native preference is full then lite. Verify each candidate forwards:
 	// transferred-away names survive forever in the append-only LabelStore.
+	let expected_owner = account_to_h160(account);
 	for lite in [false, true] {
 		for label in labels.iter().filter(|label| is_lite_username(label) == lite) {
-			let owner = forward_owner(
+			match candidate_owner(
 				&mut directory.snapshot,
 				&directory.controller,
 				&directory.registry,
 				&directory.tld,
 				label,
 			)
-			.await?;
-			if owner == Some(account_to_h160(account)) {
-				return Ok(Some(label.clone()));
+			.await
+			{
+				Ok(LabelOwner::Owned(owner)) if owner == expected_owner => {
+					return Ok(Some(label.clone()));
+				},
+				Ok(_) => {},
+				Err(error) if is_candidate_revert(&error) => {},
+				Err(error) => return Err(error.reason()),
 			}
 		}
 	}
@@ -207,56 +216,36 @@ async fn forward_owner<T: DotnsTransport + ?Sized>(
 	tld: &[u8; 32],
 	username: &str,
 ) -> Result<Option<[u8; 20]>, String> {
-	if !(is_dns_label(username) || is_lite_username(username)) ||
-		!is_pop_issued(transport, controller, username).await.map_err(|error| error.reason())?
+	match candidate_owner(transport, controller, registry, tld, username)
+		.await
+		.map_err(|error| error.reason())?
 	{
-		return Ok(None);
+		LabelOwner::Missing => Ok(None),
+		LabelOwner::Owned(owner) => Ok(Some(owner)),
+		LabelOwner::Unusable(reason) => Err(reason.to_string()),
 	}
-	let atomic = registry_owner(transport, registry, namehash_under(tld, username)).await?;
-	let Some((stem, suffix)) = username.split_once('.') else {
-		return Ok(atomic);
-	};
-	let nested = registry_owner(
-		transport,
-		registry,
-		namehash_under(&namehash_under(tld, suffix), stem),
-	)
-	.await?;
-	if let (Some(a), Some(b)) = (atomic, nested) &&
-		a != b
-	{
-		return Err("ambiguous dotNS lite name owner".into());
-	}
-	Ok(atomic.or(nested))
 }
 
-async fn registry_owner<T: DotnsTransport + ?Sized>(
+async fn candidate_owner<T: DotnsTransport + ?Sized>(
 	transport: &mut T,
+	controller: &[u8; 20],
 	registry: &[u8; 20],
-	node: [u8; 32],
-) -> Result<Option<[u8; 20]>, String> {
-	let node = node.into();
-	let exists = read_view(transport, registry, DotnsRegistry::recordExistsCall { node })
-		.await
-		.map_err(DotnsError::RecordExists)
-		.map_err(|error| error.reason())?;
-	if !exists {
-		return Ok(None);
+	tld: &[u8; 32],
+	username: &str,
+) -> Result<LabelOwner, DotnsError> {
+	if !(is_dns_label(username) || is_lite_username(username)) ||
+		!is_pop_issued(transport, controller, username).await?
+	{
+		return Ok(LabelOwner::Missing);
 	}
-	let owner = read_view(transport, registry, DotnsRegistry::ownerCall { node })
-		.await
-		.map_err(|error| format!("DotnsRegistry.owner: {error}"))?
-		.into_array();
-	if owner == [0; 20] {
-		return Err("existing dotNS record has a zero owner".into());
-	}
-	Ok(Some(owner))
+	label_owner(transport, registry, tld, username).await
 }
 
 #[cfg(test)]
 mod tests {
 	use super::*;
 	use crate::chain::EvmContractError;
+	use crate::host_logic::dotns_gateway::{DotnsRegistry, namehash_under};
 	use alloy_sol_types::SolCall;
 	use async_trait::async_trait;
 	use std::collections::HashMap;

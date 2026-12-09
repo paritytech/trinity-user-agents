@@ -12,6 +12,7 @@ final class RustChatExecutionBridge: RustProductExecutionBridge, ChatHostBridge,
     private let logger: LoggerProtocol
 
     init(dependencies: Dependencies, chatMessaging: any ProductChatMessaging) {
+    @MainActor
         self.chatMessaging = chatMessaging
         logger = dependencies.logger
         super.init(dependencies: dependencies)
