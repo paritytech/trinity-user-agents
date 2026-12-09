@@ -58,7 +58,8 @@ private extension StackCallbackAdapter {
         case 200:
             let bytes = try await Self.read(body, upTo: Int(request.maxBytes))
             return .document(bytes: bytes, etag: response.value(forHTTPHeaderField: "ETag"))
-        case 304:
+        // A 304 vouches for the copy whose ETag the request sent, so without one it vouches for none.
+        case 304 where request.ifNoneMatch != nil:
             return .notModified
         default:
             throw StackFetchError.status(response.statusCode)
