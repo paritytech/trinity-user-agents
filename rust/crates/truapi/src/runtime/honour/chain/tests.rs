@@ -11,7 +11,7 @@ use super::{
 };
 use crate::{
 	runtime::statement_allowance::extension::Metadata,
-	test_support::{PEOPLE_METADATA, PEOPLE_METADATA_WITHOUT_HONOUR},
+	test_support::{PEOPLE_METADATA, PEOPLE_METADATA_WITH_CLEAR, PEOPLE_METADATA_WITHOUT_HONOUR},
 };
 
 /// `Honour.Points` value types as runtimes declare them.
@@ -103,6 +103,17 @@ fn runtime_without_clear_detection() {
 	assert_eq!(
 		HonourPallet::read(&metadata),
 		Some(HonourPallet { runtime: HonourRuntime::WithoutClear, point_freeze: 86_400 }),
+	);
+}
+
+/// The runtime's `HonourPointFreezeDuration` is 24 hours.
+#[test]
+fn runtime_with_clear_detection() {
+	let metadata = Metadata::decode(PEOPLE_METADATA_WITH_CLEAR).unwrap();
+
+	assert_eq!(
+		HonourPallet::read(&metadata),
+		Some(HonourPallet { runtime: HonourRuntime::WithClear, point_freeze: 86_400 }),
 	);
 }
 
