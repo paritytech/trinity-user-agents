@@ -16,8 +16,42 @@ struct MaterialsBaseSchedulerTests {
         withExtendedLifetime(node) {
             scheduler.request(node: node, isVisible: true) { recorder.log.append("first") }
             scheduler.request(node: node, isVisible: true) { recorder.log.append("second") }
-            frames.tick()
+            frames.tickPastWait()
 
+            #expect(recorder.log == ["second"])
+        }
+    }
+
+    @Test func aRequestWaitsOneFullFrameBeforeItsBaseIsTaken() {
+        let recorder = Recorder()
+        let frames = FakeFrameSource()
+        let scheduler = MaterialsBaseScheduler(frameSource: frames, now: { recorder.elapsed })
+        let node = NSObject()
+
+        withExtendedLifetime(node) {
+            scheduler.request(node: node, isVisible: true) { recorder.log.append("a") }
+            frames.tick()
+            #expect(recorder.log == [])
+
+            frames.tick()
+            #expect(recorder.log == ["a"])
+        }
+    }
+
+    @Test func aNewClosureForAQueuedNodeRestartsItsWait() {
+        let recorder = Recorder()
+        let frames = FakeFrameSource()
+        let scheduler = MaterialsBaseScheduler(frameSource: frames, now: { recorder.elapsed })
+        let node = NSObject()
+
+        withExtendedLifetime(node) {
+            scheduler.request(node: node, isVisible: true) { recorder.log.append("first") }
+            frames.tick()
+            scheduler.request(node: node, isVisible: true) { recorder.log.append("second") }
+            frames.tick()
+            #expect(recorder.log == [])
+
+            frames.tick()
             #expect(recorder.log == ["second"])
         }
     }
@@ -33,7 +67,7 @@ struct MaterialsBaseSchedulerTests {
             scheduler.request(node: first, isVisible: true) { recorder.log.append("first") }
             scheduler.request(node: second, isVisible: true) { recorder.log.append("second") }
             scheduler.request(node: first, isVisible: true) { recorder.log.append("first again") }
-            frames.tick()
+            frames.tickPastWait()
 
             #expect(recorder.log == ["first again", "second"])
         }
@@ -51,7 +85,7 @@ struct MaterialsBaseSchedulerTests {
             scheduler.request(node: first, isVisible: true, take: costly("a", .milliseconds(3), recorder))
             scheduler.request(node: second, isVisible: true, take: costly("b", .milliseconds(3), recorder))
             scheduler.request(node: third, isVisible: true, take: costly("c", .milliseconds(3), recorder))
-            frames.tick()
+            frames.tickPastWait()
             #expect(recorder.log == ["a", "b"])
 
             frames.tick()
@@ -69,7 +103,7 @@ struct MaterialsBaseSchedulerTests {
         withExtendedLifetime((first, second)) {
             scheduler.request(node: first, isVisible: true, take: costly("a", .milliseconds(11), recorder))
             scheduler.request(node: second, isVisible: true, take: costly("b", .milliseconds(3), recorder))
-            frames.tick()
+            frames.tickPastWait()
 
             #expect(recorder.log == ["a"])
         }
@@ -86,7 +120,7 @@ struct MaterialsBaseSchedulerTests {
             scheduler.request(node: cancelled, isVisible: true) { recorder.log.append("cancelled") }
             scheduler.request(node: kept, isVisible: true) { recorder.log.append("kept") }
             scheduler.cancel(node: cancelled)
-            frames.tick()
+            frames.tickPastWait()
 
             #expect(recorder.log == ["kept"])
         }
@@ -102,7 +136,7 @@ struct MaterialsBaseSchedulerTests {
         withExtendedLifetime((hidden, shown)) {
             scheduler.request(node: hidden, isVisible: false) { recorder.log.append("hidden") }
             scheduler.request(node: shown, isVisible: true) { recorder.log.append("shown") }
-            frames.tick()
+            frames.tickPastWait()
             #expect(recorder.log == ["shown"])
 
             scheduler.setVisible(node: hidden, isVisible: true)
@@ -130,7 +164,7 @@ struct MaterialsBaseSchedulerTests {
             scheduler.request(node: node, isVisible: true) {}
             #expect(frames.isRunning)
 
-            frames.tick()
+            frames.tickPastWait()
             #expect(frames.isRunning == false)
         }
     }
@@ -180,7 +214,7 @@ struct MaterialsBaseSchedulerTests {
 
             hold = nil
             #expect(frames.isRunning)
-            frames.tick()
+            frames.tickPastWait()
             #expect(recorder.log == ["a"])
         }
     }
@@ -203,7 +237,7 @@ struct MaterialsBaseSchedulerTests {
 
             secondHold = nil
             #expect(frames.isRunning)
-            frames.tick()
+            frames.tickPastWait()
             #expect(recorder.log == ["a"])
         }
     }
@@ -232,5 +266,11 @@ private final class FakeFrameSource: MaterialsBaseFrameSource {
 
     func tick() {
         onFrame?()
+    }
+
+    /// Ticks the frames a request waits before its Base is taken, so the request runs on the last of them.
+    func tickPastWait() {
+        tick()
+        tick()
     }
 }

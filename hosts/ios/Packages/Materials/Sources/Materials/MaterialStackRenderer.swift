@@ -116,13 +116,13 @@ public final class MaterialStackRenderer: GPURenderableProtocol {
         try installBase(makeBaseTexture(width: width, height: height, draw: draw))
     }
 
-    /// Takes the Base from the live `view`, which must be in a window. It draws after pending screen updates, because a
-    /// hosted view's last committed render can still show what its state has already replaced, such as an image's
-    /// spinner.
+    /// Takes the Base from the live `view`, which must be in a window. It draws the view's last committed state
+    /// without forcing a commit. The scheduler takes it on the second display frame after the request, by which time
+    /// the node's settled children are committed.
     @MainActor
     func setBase(snapshotOf view: UIView, size: CGSize, scale: CGFloat) throws {
         guard view.window != nil else { throw MaterialStackRendererError.snapshotUnavailable }
-        try setBase(size: size, scale: scale) { view.drawHierarchy(in: $0, afterScreenUpdates: true) }
+        try setBase(size: size, scale: scale) { view.drawHierarchy(in: $0, afterScreenUpdates: false) }
     }
 
     /// Draws UIKit content, which is y-down, upright into the Base. A false from `draw` leaves the Base as it was.

@@ -214,8 +214,8 @@ private extension MaterialsNodeView {
         face.baseScheduler.request(node: liveHost, isVisible: isVisible) { snapshotBase() }
     }
 
-    /// Draws the live children into the Base. The scheduler calls it on a display frame, after Core Animation has
-    /// committed this turn's changes.
+    /// Draws the live children into the Base. The scheduler calls it on the second display frame after the request,
+    /// once the turn that settled the children has committed.
     @MainActor
     func snapshotBase() {
         guard let renderer, size.width > 0, size.height > 0 else { return }

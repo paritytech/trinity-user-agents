@@ -10,6 +10,7 @@ public final class MaterialsBaseScheduler {
     private struct Request {
         weak var node: AnyObject?
         var isVisible: Bool
+        var queuedAt: Int
         var take: @MainActor () -> Void
     }
 
@@ -18,6 +19,7 @@ public final class MaterialsBaseScheduler {
     private let now: @MainActor () -> Duration
     private var requests: [Request] = []
     private var holds = 0
+    private var frame = 0
 
     init(
         frameLimit: Duration = .milliseconds(4),
@@ -31,13 +33,16 @@ public final class MaterialsBaseScheduler {
         source.onFrame = { [weak self] in self?.runFrame() }
     }
 
-    /// Queues `take` for `node`. A node that is already queued keeps its place and takes the new closure.
+    /// Queues `take` for `node`. A node that is already queued keeps its place and takes the new closure. A Base drawn
+    /// without forcing a commit must wait until the turn that changed its node has committed, so a request runs on the
+    /// second frame after it is queued.
     func request(node: AnyObject, isVisible: Bool, take: @escaping @MainActor () -> Void) {
         if let index = index(of: node) {
             requests[index].isVisible = isVisible
             requests[index].take = take
+            requests[index].queuedAt = frame
         } else {
-            requests.append(Request(node: node, isVisible: isVisible, take: take))
+            requests.append(Request(node: node, isVisible: isVisible, queuedAt: frame, take: take))
         }
         updateFrameSource()
     }
@@ -67,13 +72,14 @@ private extension MaterialsBaseScheduler {
         requests.firstIndex { $0.node === node }
     }
 
-    /// Runs the visible requests queued at the start of the frame, in arrival order. The first always runs; each
+    /// Runs the visible requests that have waited a full frame, in arrival order. The first always runs; each
     /// further one waits while the frame has spent `frameLimit`. Requests whose node is gone are dropped.
     func runFrame() {
         guard holds == 0 else { return }
+        frame += 1
         requests.removeAll { $0.node == nil }
         let frameStart = now()
-        let waiting = requests.filter(\.isVisible).compactMap(\.node)
+        let waiting = requests.filter { $0.isVisible && frame > $0.queuedAt + 1 }.compactMap(\.node)
         var startedAny = false
         for node in waiting {
             if startedAny, now() - frameStart >= frameLimit { break }
