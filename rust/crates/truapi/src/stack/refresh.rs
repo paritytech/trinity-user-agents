@@ -120,11 +120,12 @@ impl StackRefresh {
 	/// Resolves the stack a host build runs. `pointer` is the stack's pointer,
 	/// which must carry a key when `reserved_values` allows reserved values,
 	/// `bundled` the copy the build ships, and `reserved_values` the build's
-	/// policy on reserved values. An unsigned stack trusts whoever serves its
-	/// descriptor, and a fetched copy with a lower `sequence` replaces the one
-	/// it holds. The bundled copy, a stored one and every fetched one are held
-	/// to the same policy, so a newer copy that names a reserved value the
-	/// build does not allow is refused and the core keeps the copy it holds.
+	/// policy on reserved values. For an unsigned stack the core trusts
+	/// whoever serves the descriptor, and a fetched copy with a lower
+	/// `sequence` replaces the one it holds. The bundled copy, a stored one and
+	/// every fetched one are held to the same policy, so a newer copy that
+	/// names a reserved value the build does not allow is refused and the core
+	/// keeps the copy it holds.
 	///
 	/// Starts from the copy `records` holds when it is newer than `bundled`,
 	/// and never waits on the network. Fails with a [`StackError`] naming the
