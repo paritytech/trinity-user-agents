@@ -110,6 +110,8 @@ interface DotnsRegistry {
 ///
 /// [`DotnsContentResolver.sol`](https://github.com/paritytech/dotns/blob/94a778e0d1187ee6c0c199378cae8d916af6ad68/contracts/resolvers/DotnsContentResolver.sol)
 interface ContentResolver {
+	/// Returns the EIP-1577 content hash of a node.
+	function contenthash(bytes32 node) external view returns (bytes);
 	/// Returns a text record for a node.
 	function text(bytes32 node, string key) external view returns (string);
 	/// Sets a text record for a node.

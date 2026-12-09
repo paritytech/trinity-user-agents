@@ -411,6 +411,10 @@ cfg_select! {
 		pub mod chain;
 		mod chain_runtime;
 		mod dispatcher;
+		mod dotns_release;
+		pub use dotns_release::{
+			DotnsAppRelease, DotnsReleaseContext, DotnsReleaseDeployment, DotnsReleaseError,
+		};
 		mod dotns_views;
 		mod dynamic_vrf;
 		mod evm_contract;

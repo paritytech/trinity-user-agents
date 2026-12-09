@@ -52,6 +52,7 @@ use crate::{
 	runtime::HostRole,
 };
 
+mod dotns_release;
 mod generated_bridge;
 mod stack;
 
