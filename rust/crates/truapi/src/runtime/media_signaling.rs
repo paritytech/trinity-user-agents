@@ -103,6 +103,8 @@ pub(super) enum MediaSignalingError {
 	Unavailable,
 	#[error("calling needs permission")]
 	PermissionRequired,
+	#[error("media signaling capacity is insufficient to answer")]
+	InsufficientIncomingCapacity,
 }
 
 // Deliberately neither Debug nor Clone: plaintext is private and moved once.
@@ -271,16 +273,20 @@ impl MediaSignaling {
 		self.check_calling_allowance(cx, revision, true).await
 	}
 
-	/// An answer may wait for preparation already in flight, but never starts
-	/// allowance reviews while the remote invitation is counting down.
+	/// Answer with existing capacity only; never queue behind wallet reviews.
 	pub(super) async fn require_calling(&self, cx: &CallContext, revision: u64) -> Result<()> {
 		self.check_calling_allowance(cx, revision, false).await
 	}
 
 	async fn check_calling_allowance(&self, cx: &CallContext, revision: u64, allow_increase: bool) -> Result<()> {
 		let inner = &self.inner;
-		inner.bounded(cx, CALL_ALLOWANCE_BUDGET, |operation| async move {
-			let _allowance = inner.allowance_gate.lock().await;
+		let budget = if allow_increase { CALL_ALLOWANCE_BUDGET } else { CALL_BUDGET };
+		inner.bounded(cx, budget, |operation| async move {
+			let _allowance = if allow_increase {
+				inner.allowance_gate.lock().await
+			} else {
+				inner.allowance_gate.try_lock().ok_or(MediaSignalingError::InsufficientIncomingCapacity)?
+			};
 			let check_permission = || {
 				if inner.services.media_permission_revision() == revision {
 					Ok(())
@@ -310,7 +316,8 @@ impl MediaSignaling {
 				Ok(())
 			})
 		}).await.map_err(|error| match error {
-			MediaSignalingError::TimedOut => MediaSignalingError::PermissionRequired,
+			MediaSignalingError::TimedOut if allow_increase => MediaSignalingError::PermissionRequired,
+			MediaSignalingError::TimedOut => MediaSignalingError::InsufficientIncomingCapacity,
 			error => error,
 		})
 	}
@@ -572,14 +579,14 @@ impl Inner {
 			None if allow_increase =>
 				self.request_calling_allowance(cx, product, OnExistingAllowancePolicy::Ignore).await?,
 			None => self.authority.kept_statement_allowance(&self.session, product).await
-				.map_err(allowance_error)?.ok_or(MediaSignalingError::PermissionRequired)?,
+				.map_err(allowance_error)?.ok_or(MediaSignalingError::InsufficientIncomingCapacity)?,
 		};
 		let client = self.services.statement_store.chain_client("Media signaling allowance").await
 			.map_err(|_| MediaSignalingError::Unavailable)?;
 		let rpc = client.rpc();
 		let mut capacity = allowance_capacity(rpc, &key.public_key).await?;
 		if !allow_increase && !fits_call(capacity) {
-			return Err(MediaSignalingError::PermissionRequired);
+			return Err(MediaSignalingError::InsufficientIncomingCapacity);
 		}
 		for _ in 0..MAX_ALLOWANCE_INCREASES {
 			if fits_call(capacity) {
@@ -1365,7 +1372,7 @@ pub(super) mod tests {
 			let cx = CallContext::default();
 			assert_eq!(endpoint.prepare_calling(&cx, 0).await, Err(MediaSignalingError::PermissionRequired));
 			assert_eq!(*grants.lock().unwrap(), 3);
-			assert_eq!(endpoint.require_calling(&cx, 0).await, Err(MediaSignalingError::PermissionRequired));
+			assert_eq!(endpoint.require_calling(&cx, 0).await, Err(MediaSignalingError::InsufficientIncomingCapacity));
 			assert_eq!(*grants.lock().unwrap(), 3, "answering never opens another review");
 			resume.store(true, Ordering::Release);
 			endpoint.prepare_calling(&cx, 0).await.unwrap();
