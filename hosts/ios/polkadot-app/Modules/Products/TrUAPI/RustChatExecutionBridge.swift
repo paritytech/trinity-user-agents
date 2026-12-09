@@ -35,6 +35,19 @@ final class RustChatExecutionBridge: RustProductExecutionBridge, ChatHostBridge,
         }
     }
 
+    /// The room and the configuration that the product declares for it arrive in one call. The room keeps the
+    /// configuration across restarts, also when it exists.
+    func createRoom(
+        roomId: String,
+        name: String,
+        icon: ImageSource?,
+        config: ChatRoomConfig
+    ) async throws -> ChatRoomRegistrationStatus {
+        let status = try await createRoom(roomId: roomId, name: name, icon: chatRoomIconText(icon: icon))
+        try await chatMessaging.setRoomConfig(roomId: roomId, config: Chat.RoomConfig(config))
+        return status
+    }
+
     func registerBot(botId: String, name _: String, icon _: String) async throws -> ChatBotRegistrationStatus {
         logger.debug("[truapi:chat-bridge] registerBot \(botId) -> rejecting")
         // No native bot registry; the container leaves it unimplemented too.
@@ -97,6 +110,57 @@ final class RustChatExecutionBridge: RustProductExecutionBridge, ChatHostBridge,
             return rooms.map { $0.toChatRoom() }
         }
         throw HostRejection.Rejected(reason: "the chat room list ended before it listed the rooms")
+    }
+
+    // MARK: - Chat Extension v2
+
+    /// The core reads `.unknown` as a room that the product never created, so a room that is gone by the time its
+    /// configuration is read answers `.unknown` too, never an error. A bot room has no configuration to read.
+    func room(roomId: String) async throws -> ChatRoomState {
+        guard let room = try await listRooms().first(where: { $0.roomId == roomId }) else { return .unknown }
+        if room.participatingAs == .bot { return .bot }
+        do {
+            let config = try await chatMessaging.roomDeclarations(roomId: roomId).effectiveConfig.wireValue
+            return .hosted(config: config)
+        } catch ChatRoomError.unknownRoom {
+            return .unknown
+        }
+    }
+
+    // The core checked that the product hosts each room and screened every value. A room that is gone by now
+    // answers `ChatRoomError.unknownRoom`, which the product receives as the reason of a rejection.
+
+    func setRoomMetadata(roomId: String, metadata: ChatRoomMetadata) async throws -> ChatRoomChangeOutcome {
+        logger.debug("[truapi:chat-bridge] setRoomMetadata \(roomId)")
+        // The room keeps a new icon in the text form of the icon of `createRoom`.
+        let icon: Chat.RoomIconChange =
+            switch metadata.icon {
+            case .keep: .keep
+            case .remove: .replace(nil)
+            case let .set(source): .replace(chatRoomIconText(icon: source).nilIfEmpty)
+            }
+        try await chatMessaging.setRoomMetadata(
+            roomId: requireRoomId(roomId),
+            name: metadata.name,
+            icon: icon,
+            placeholder: metadata.placeholder
+        )
+        return .applied
+    }
+
+    func setRoomPreview(roomId: String, preview: ChatRoomPreview) async throws -> ChatRoomChangeOutcome {
+        try await chatMessaging.setRoomPreview(roomId: requireRoomId(roomId), preview: Chat.RoomPreview(preview))
+        return .applied
+    }
+}
+
+private extension RustChatExecutionBridge {
+    /// The core never sends an empty room id. The check keeps a broken call away from the chat store.
+    func requireRoomId(_ roomId: String) throws -> String {
+        guard let roomId = roomId.nilIfEmpty else {
+            throw HostRejection.Rejected(reason: "a chat room needs an id")
+        }
+        return roomId
     }
 }
 
