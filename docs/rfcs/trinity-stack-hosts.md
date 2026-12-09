@@ -60,8 +60,9 @@ code with its own configuration, and Parity's testnet builds do the same with th
   PCF's production build takes Polkadot's from PCF's own key. The build step fetches and verifies the descriptor and
   bundles the copy, as `truapi-host stack bundle` does: it refuses an expired copy and never lowers a signed stack's
   `sequence` below the copy it replaces.
-- A Built-in stack that may use reserved values MUST be signed, because the host refreshes it unseen. Any other Built-in
-  stack MAY be unsigned, and then trusts whoever serves its descriptor.
+- A Built-in stack that may use reserved values MUST be signed: the host refreshes it unseen, and only the key ties a
+  new copy to the publisher of the copy the build pins. Any other Built-in stack MAY be unsigned, and the host then
+  trusts whoever serves its descriptor.
 
 ### Reserved values
 

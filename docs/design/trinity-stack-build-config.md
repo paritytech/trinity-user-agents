@@ -87,7 +87,8 @@ The design has five parts:
 - `name` matches `[a-z0-9][a-z0-9-]*` and names the descriptor copy, `<name>.json`, in the config's directory. It need
   not equal the descriptor's `id`.
 - `link` is what RFC 2 calls the stack's pointer. It must carry the key when `allowed` is true. Any other config may
-  name an unsigned stack, such as a local previewnet-engine network, which then trusts whoever serves its descriptor.
+  name an unsigned stack, such as a local previewnet-engine network, and the host then trusts whoever serves its
+  descriptor.
 - `reservedValues` has the fields of the core's `ReservedValuesPolicy`, and only `allowed` is required.
 - `extraGenesisHashes` and `extraTlds` name more genesis hashes and TLDs that the build's stack may not use. The core
   refuses them together with `allowed: true`.
@@ -189,7 +190,7 @@ An app update can ship a different config while the device still stores a descri
 three cases:
 
 - If the key changed, the core never reads the old record, because it stores a stack's record under the publisher's key.
-  It stores an unsigned stack's record under its URL, so for an unsigned stack a new URL means a new record too.
+  It stores an unsigned stack's record under its URL, so changing that URL also starts a new record.
 - If the stored copy breaks the new config's policy or changes a pinned field, the core ignores it and runs the bundled
   copy.
 - If only a signed stack's URL changed, the core reads the stored record, starts from whichever of the stored and
