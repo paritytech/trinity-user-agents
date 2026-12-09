@@ -125,7 +125,7 @@ class RealRequestPaymentUseCase @Inject constructor(
     }
 
     /**
-     * Checked with `check`, not `requestPermission`, so the user is never prompted for BalanceAccess just to be
+     * Checked with `check`, which never prompts, so the user is never asked for BalanceAccess just to be
      * told the payment cannot happen. Without it the product learns nothing about the balance: a rejection is
      * all it gets. With [ShortfallDisclosure.MASKED_BY_CORE] the core makes that call instead.
      */
