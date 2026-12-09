@@ -32,6 +32,14 @@
 //!   if (state.phase.kind === "syncing") showProgress(state.phase.at, state.phase.target);
 //! }
 //! ```
+//!
+//! Its counters and gauges are read with `metrics`, every interval the host
+//! gives in milliseconds:
+//!
+//! ```js
+//! const watch = provider.metrics("0x3740…", 5000);
+//! for (let reading; (reading = await watch.next()); ) report(reading.metrics);
+//! ```
 
 use std::sync::Arc;
 
@@ -458,8 +466,24 @@ impl ChainProviderHandle {
 	#[cfg(feature = "smoldot")]
 	pub fn lifecycle(&self, genesis_hash: &str) -> Result<LifecycleWatch, JsError> {
 		let states = self.inner.lifecycle(parse_genesis(genesis_hash)?)?;
-		let (states, stop) = futures::stream::abortable(states);
-		Ok(LifecycleWatch { states: Arc::new(Mutex::new(states.boxed())), stop })
+		Ok(LifecycleWatch(Watch::new(states)))
+	}
+
+	/// Watch the counters and gauges the light client keeps for the chain
+	/// identified by the `0x`-prefixed genesis hash, read at once and then at
+	/// least `interval_ms` milliseconds after the previous `next()` resolved.
+	/// Throws when nothing is connected to it or every connection slot is
+	/// taken. An `interval_ms` of 0 or over `2 ** 31 - 1` throws too.
+	///
+	/// The watch takes a connection slot until it is closed or ends. It does not
+	/// keep the chain running: it ends with the chain. An error answer from
+	/// smoldot, which the smoldot this crate builds with does not give, ends it
+	/// too.
+	#[cfg(feature = "smoldot")]
+	pub fn metrics(&self, genesis_hash: &str, interval_ms: u32) -> Result<MetricsWatch, JsError> {
+		let interval = core::time::Duration::from_millis(u64::from(interval_ms));
+		let readings = self.inner.metrics(parse_genesis(genesis_hash)?, interval)?;
+		Ok(MetricsWatch(Watch::new(readings)))
 	}
 
 	/// Snapshot the finalized state of the chain and write it to storage.
@@ -561,19 +585,79 @@ export interface ChainLifecycle {
     | { kind: "connecting" }
     | { kind: "syncing"; at: number; target: number }
     | { kind: "ready" };
-  peers: number;
+  /** Peers connected on the chain, per notifications protocol. */
+  peers: { blockAnnounces: number; transactions: number; grandpa: number; statement: number };
   health: { kind: "ok" } | { kind: "stalled"; reason: "noPeers" | "noProgress" };
 }
+
+/**
+ * One reading of every metric the light client reports for a chain. smoldot
+ * marks the list of metrics and their labels unstable.
+ */
+export interface ChainMetrics {
+  metrics: {
+    /** smoldot's name for the metric, such as `syncFinalizedBlockHeight`. */
+    name: string;
+    /** A counter only grows; a gauge is a current level. */
+    kind: "counter" | "gauge";
+    /** One value per combination of labels; a metric without labels has one entry. */
+    entries: { labels: Record<string, string>; value: number }[];
+  }[];
+}
 "#;
+
+/// The items of a watch handed to JS. Closing the watch, or JS freeing it,
+/// drops them, which is what hands a metrics watch's connection slot back.
+#[cfg(feature = "smoldot")]
+struct Watch<T> {
+	/// `None` once the watch is closed or its items have ended.
+	items: Mutex<Option<BoxStream<'static, T>>>,
+	/// Wakes a `next()` that is waiting on the items when the watch closes.
+	stop: futures::stream::AbortHandle,
+}
+
+#[cfg(feature = "smoldot")]
+impl<T: Send + 'static> Watch<T> {
+	fn new(items: BoxStream<'static, T>) -> Self {
+		let (items, stop) = futures::stream::abortable(items);
+		Watch { items: Mutex::new(Some(items.boxed())), stop }
+	}
+
+	/// The next item, or `None` once the watch is closed or its items end.
+	async fn next(&self) -> Option<T> {
+		let mut items = self.items.lock().await;
+		let item = items.as_mut()?.next().await;
+		if item.is_none() {
+			*items = None;
+		}
+		item
+	}
+}
+
+#[cfg(feature = "smoldot")]
+impl<T> Watch<T> {
+	/// Stop the watch. Its items are dropped here, or by the pending `next()`
+	/// that holds them once the stop wakes it.
+	fn close(&self) {
+		self.stop.abort();
+		if let Some(mut items) = self.items.try_lock() {
+			*items = None;
+		}
+	}
+}
+
+#[cfg(feature = "smoldot")]
+impl<T> Drop for Watch<T> {
+	fn drop(&mut self) {
+		self.close();
+	}
+}
 
 /// A live watch on one chain's lifecycle, from
 /// [`ChainProviderHandle::lifecycle`].
 #[cfg(feature = "smoldot")]
 #[wasm_bindgen]
-pub struct LifecycleWatch {
-	states: Arc<Mutex<BoxStream<'static, crate::ChainLifecycle>>>,
-	stop: futures::stream::AbortHandle,
-}
+pub struct LifecycleWatch(Watch<crate::ChainLifecycle>);
 
 #[cfg(feature = "smoldot")]
 #[wasm_bindgen]
@@ -583,21 +667,12 @@ impl LifecycleWatch {
 	/// chain stops running.
 	#[wasm_bindgen(unchecked_return_type = "ChainLifecycle | undefined")]
 	pub async fn next(&self) -> JsValue {
-		let states = Arc::clone(&self.states);
-		let mut states = states.lock().await;
-		states.next().await.map_or(JsValue::UNDEFINED, lifecycle_to_js)
+		self.0.next().await.map_or(JsValue::UNDEFINED, lifecycle_to_js)
 	}
 
 	/// Stop the watch; pending `next()` calls resolve to `undefined`.
 	pub fn close(&self) {
-		self.stop.abort();
-	}
-}
-
-#[cfg(feature = "smoldot")]
-impl Drop for LifecycleWatch {
-	fn drop(&mut self) {
-		self.stop.abort();
+		self.0.close();
 	}
 }
 
@@ -625,7 +700,60 @@ fn lifecycle_to_js(state: crate::ChainLifecycle) -> JsValue {
 			})
 		},
 	};
-	let object = serde_json::json!({ "phase": phase, "peers": state.peers, "health": health });
+	let peers = serde_json::json!({
+		"blockAnnounces": state.peers.block_announces,
+		"transactions": state.peers.transactions,
+		"grandpa": state.peers.grandpa,
+		"statement": state.peers.statement,
+	});
+	let object = serde_json::json!({ "phase": phase, "peers": peers, "health": health });
+	js_sys::JSON::parse(&object.to_string()).expect("serde_json emits valid JSON")
+}
+
+/// A live watch on one chain's metrics, from [`ChainProviderHandle::metrics`].
+#[cfg(feature = "smoldot")]
+#[wasm_bindgen]
+pub struct MetricsWatch(Watch<crate::ChainMetrics>);
+
+#[cfg(feature = "smoldot")]
+#[wasm_bindgen]
+impl MetricsWatch {
+	/// Resolve with the next reading, the first at once and each later one at
+	/// least the interval after the one before, or with `undefined` once the
+	/// watch is closed or the chain stops running.
+	#[wasm_bindgen(unchecked_return_type = "ChainMetrics | undefined")]
+	pub async fn next(&self) -> JsValue {
+		self.0.next().await.map_or(JsValue::UNDEFINED, metrics_to_js)
+	}
+
+	/// Stop the watch; pending `next()` calls resolve to `undefined`.
+	pub fn close(&self) {
+		self.0.close();
+	}
+}
+
+/// The `ChainMetrics` object the TypeScript declaration above describes.
+#[cfg(feature = "smoldot")]
+fn metrics_to_js(reading: crate::ChainMetrics) -> JsValue {
+	use crate::MetricKind;
+
+	let metrics: Vec<serde_json::Value> = reading
+		.metrics
+		.into_iter()
+		.map(|metric| {
+			let entries: Vec<serde_json::Value> = metric
+				.entries
+				.into_iter()
+				.map(|entry| serde_json::json!({ "labels": entry.labels, "value": entry.value }))
+				.collect();
+			let kind = match metric.kind {
+				MetricKind::Counter => "counter",
+				MetricKind::Gauge => "gauge",
+			};
+			serde_json::json!({ "name": metric.name, "kind": kind, "entries": entries })
+		})
+		.collect();
+	let object = serde_json::json!({ "metrics": metrics });
 	js_sys::JSON::parse(&object.to_string()).expect("serde_json emits valid JSON")
 }
 

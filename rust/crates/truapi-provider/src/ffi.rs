@@ -24,7 +24,7 @@
 //! `tracing-core`. Treat the returned errors as the whole contract: a native host
 //! learns nothing from the logs.
 
-use core::future::Future;
+use core::{future::Future, time::Duration};
 use std::{
 	fmt,
 	sync::{Arc, OnceLock, Weak},
@@ -37,7 +37,7 @@ use futures::{
 };
 
 use crate::{
-	ChainLifecycle, EmbeddedChainProvider, LightSpecSource, LightStack,
+	ChainLifecycle, ChainMetrics, EmbeddedChainProvider, LightSpecSource, LightStack,
 	storage::{StorageClient, StorageClientError},
 };
 
@@ -70,10 +70,32 @@ pub enum ChainProviderError {
 		/// Human-readable failure reason.
 		reason: String,
 	},
-	/// The lifecycle of a chain could not be watched: nothing is connected to
-	/// it, or no thread could be started to deliver it.
+	/// The light client is not running the chain to watch, so connect to it
+	/// first.
+	#[error(
+		"the light client is not running chain 0x{}; connect to it first",
+		hex::encode(genesis_hash)
+	)]
+	NotRunning {
+		/// Genesis hash of the chain asked for.
+		genesis_hash: Vec<u8>,
+	},
+	/// Every connection slot of the light client is taken. Connections and
+	/// metrics watches share them. A connection hands its slot back when it is
+	/// disconnected, and a metrics watch once its listener's `on_ended` fires.
+	#[error("the light client already holds {limit} connections and metrics watches")]
+	TooManyConnections {
+		/// How many slots there are.
+		limit: u32,
+	},
+	/// A metrics watch was asked for with an interval under 1 ms or over
+	/// `i32::MAX` ms (about 24.8 days).
+	#[error("a metrics watch interval must be from 1 ms to {} ms", i32::MAX)]
+	IntervalOutOfRange,
+	/// A watch could not start for a reason the variants above do not name,
+	/// such as no thread being available to deliver it.
 	#[error("{reason}")]
-	Lifecycle {
+	Watch {
 		/// Human-readable failure reason.
 		reason: String,
 	},
@@ -290,8 +312,19 @@ pub trait ChainMessageListener: Send + Sync {
 pub trait ChainLifecycleListener: Send + Sync {
 	/// Called with the current state, then once per change.
 	fn on_lifecycle(&self, state: ChainLifecycle) -> Result<(), ChainProviderError>;
-	/// Called once the watch has ended: stopped, the chain no longer running,
-	/// or `on_lifecycle` having failed.
+	/// Called once the watch has ended, for any reason. A watch ends when it is
+	/// stopped or the chain stops running, and when `on_lifecycle` fails.
+	fn on_ended(&self) -> Result<(), ChainProviderError>;
+}
+
+/// Sink for a chain's metrics, implemented on the foreign side.
+#[uniffi::export(foreign)]
+pub trait ChainMetricsListener: Send + Sync {
+	/// Called with a reading at once, then with each next one at least the
+	/// watch's interval after the call before returned.
+	fn on_metrics(&self, metrics: ChainMetrics) -> Result<(), ChainProviderError>;
+	/// Called once the watch has ended, for any reason. A watch ends when it is
+	/// stopped or the chain stops running, and when `on_metrics` fails.
 	fn on_ended(&self) -> Result<(), ChainProviderError>;
 }
 
@@ -535,8 +568,10 @@ impl ChainProvider {
 	) -> Result<Arc<ChainConnection>, ChainProviderError> {
 		refuse_inside_listener("connect")?;
 		let genesis = genesis_from(genesis_hash)?;
-		let connect_error =
-			|error: crate::ProviderError| ChainProviderError::Connect { reason: error.to_string() };
+		let connect_error = |error: crate::ProviderError| match error {
+			crate::ProviderError::TooManyConnections { limit } => too_many_connections(limit),
+			other => ChainProviderError::Connect { reason: other.to_string() },
+		};
 		let connection = match self.routes {
 			Routes::LightClient => block_on(async {
 				self.inner.load_database_for_connect(genesis).await?;
@@ -558,23 +593,86 @@ impl ChainProvider {
 	/// `genesis_hash` (32 bytes). `listener` receives the current state, then
 	/// every change, until the watch is stopped or the chain stops running.
 	///
-	/// Fails when nothing is connected to the chain, so connect first.
+	/// Fails with `NotRunning` when nothing is connected to the chain, so
+	/// connect first.
 	pub fn watch_lifecycle(
 		&self,
 		genesis_hash: Vec<u8>,
 		listener: Arc<dyn ChainLifecycleListener>,
 	) -> Result<Arc<LifecycleWatch>, ChainProviderError> {
-		let states = self
-			.inner
-			.lifecycle(genesis_from(genesis_hash)?)
-			.map_err(|error| ChainProviderError::Lifecycle { reason: error.to_string() })?;
+		let states = self.inner.lifecycle(genesis_from(genesis_hash)?).map_err(watch_error)?;
 		let (states, stop) = futures::stream::abortable(states);
-		spawn_pump("truapi-lifecycle", pump_lifecycle(states, listener)).map_err(|error| {
-			ChainProviderError::Lifecycle {
-				reason: format!("could not start the lifecycle pump: {error}"),
-			}
+		let pump = pump_watch(
+			"lifecycle",
+			states,
+			{
+				let listener = Arc::clone(&listener);
+				move |state| listener.on_lifecycle(state)
+			},
+			move || listener.on_ended(),
+		);
+		spawn_pump("truapi-lifecycle", pump).map_err(|error| ChainProviderError::Watch {
+			reason: format!("could not start the lifecycle pump: {error}"),
 		})?;
 		Ok(Arc::new(LifecycleWatch { stop }))
+	}
+
+	/// Watch the counters and gauges the light client keeps for the chain
+	/// identified by `genesis_hash` (32 bytes). `listener` receives a reading
+	/// at once, then each next one at least `interval_ms` milliseconds after
+	/// `on_metrics` returned, until the watch is stopped or the chain stops
+	/// running. An error answer from smoldot, which the smoldot this
+	/// crate builds with does not give, ends it too. The watch does not keep the
+	/// chain running.
+	///
+	/// The watch takes a connection slot until `on_ended` fires, and its own
+	/// readings count in `jsonrpcRequestsTotal`.
+	///
+	/// Fails with:
+	/// - `IntervalOutOfRange` for an `interval_ms` of 0 or over `i32::MAX`;
+	/// - `NotRunning` when nothing is connected to the chain, so connect first;
+	/// - `TooManyConnections` when every connection slot is taken.
+	pub fn watch_metrics(
+		&self,
+		genesis_hash: Vec<u8>,
+		interval_ms: u32,
+		listener: Arc<dyn ChainMetricsListener>,
+	) -> Result<Arc<MetricsWatch>, ChainProviderError> {
+		let interval = Duration::from_millis(u64::from(interval_ms));
+		let readings =
+			self.inner.metrics(genesis_from(genesis_hash)?, interval).map_err(watch_error)?;
+		let (readings, stop) = futures::stream::abortable(readings);
+		let pump = pump_watch(
+			"metrics",
+			readings,
+			{
+				let listener = Arc::clone(&listener);
+				move |reading| listener.on_metrics(reading)
+			},
+			move || listener.on_ended(),
+		);
+		spawn_pump("truapi-metrics", pump).map_err(|error| ChainProviderError::Watch {
+			reason: format!("could not start the metrics pump: {error}"),
+		})?;
+		Ok(Arc::new(MetricsWatch { stop }))
+	}
+}
+
+/// A watch that could not start, as the foreign caller sees it.
+fn watch_error(error: crate::ProviderError) -> ChainProviderError {
+	match error {
+		crate::ProviderError::NotRunning { genesis } => {
+			ChainProviderError::NotRunning { genesis_hash: genesis.to_vec() }
+		},
+		crate::ProviderError::TooManyConnections { limit } => too_many_connections(limit),
+		crate::ProviderError::IntervalOutOfRange => ChainProviderError::IntervalOutOfRange,
+		other => ChainProviderError::Watch { reason: other.to_string() },
+	}
+}
+
+fn too_many_connections(limit: usize) -> ChainProviderError {
+	ChainProviderError::TooManyConnections {
+		limit: u32::try_from(limit).expect("the connection ceiling is a small constant"),
 	}
 }
 
@@ -704,20 +802,25 @@ fn spawn_pump(name: &str, pump: impl Future<Output = ()> + Send + 'static) -> st
 		.map(drop)
 }
 
-/// Deliver lifecycle states to `listener` until the stream ends or the
-/// listener fails, then tell it the watch ended.
-async fn pump_lifecycle(
-	mut states: impl futures::Stream<Item = ChainLifecycle> + Unpin,
-	listener: Arc<dyn ChainLifecycleListener>,
+/// Hand each of `items` to `deliver` until the stream ends or a delivery
+/// fails, then drop `items` and tell the listener the watch ended through
+/// `end`. Dropping first is what lets a metrics watch's slot be free by the
+/// time the listener hears. `watch` names the watch in the log.
+async fn pump_watch<T>(
+	watch: &'static str,
+	mut items: impl futures::Stream<Item = T> + Unpin,
+	deliver: impl Fn(T) -> Result<(), ChainProviderError>,
+	end: impl FnOnce() -> Result<(), ChainProviderError>,
 ) {
-	while let Some(state) = states.next().await {
-		if let Err(error) = listener.on_lifecycle(state) {
-			tracing::warn!(%error, "lifecycle listener failed; ending the watch");
+	while let Some(item) = items.next().await {
+		if let Err(error) = deliver(item) {
+			tracing::warn!(%error, watch, "watch listener failed; ending the watch");
 			break;
 		}
 	}
-	if let Err(error) = listener.on_ended() {
-		tracing::warn!(%error, "lifecycle listener failed on end");
+	drop(items);
+	if let Err(error) = end() {
+		tracing::warn!(%error, watch, "watch listener failed on end");
 	}
 }
 
@@ -738,6 +841,29 @@ impl LifecycleWatch {
 }
 
 impl Drop for LifecycleWatch {
+	fn drop(&mut self) {
+		self.stop.abort();
+	}
+}
+
+/// A live watch on one chain's metrics. Dropping it stops the watch.
+#[derive(uniffi::Object)]
+pub struct MetricsWatch {
+	stop: futures::stream::AbortHandle,
+}
+
+#[uniffi::export]
+impl MetricsWatch {
+	/// Stop the watch; the listener's `on_ended` fires once the pump notices,
+	/// and the watch's connection slot is free by then.
+	///
+	/// Not named `close`, for the reason [`ChainConnection::disconnect`] gives.
+	pub fn stop(&self) {
+		self.stop.abort();
+	}
+}
+
+impl Drop for MetricsWatch {
 	fn drop(&mut self) {
 		self.stop.abort();
 	}

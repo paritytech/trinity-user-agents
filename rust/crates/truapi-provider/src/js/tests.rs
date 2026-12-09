@@ -67,7 +67,8 @@ fn connection_types_read_the_fields_a_host_names() {
 fn the_exported_names_match_the_documented_ones() {
 	let mut builder = ChainProviderBuilder::new();
 	let handle = JsValue::from(builder.build().expect("an empty builder builds"));
-	for name in ["connect", "lifecycle", "loadDatabase", "saveDatabase", "addLightSpec"] {
+	for name in ["connect", "lifecycle", "metrics", "loadDatabase", "saveDatabase", "addLightSpec"]
+	{
 		let found = js_sys::Reflect::get(&handle, &JsValue::from_str(name))
 			.expect("the handle is an object");
 		assert!(found.is_function(), "the provider does not export `{name}`");
@@ -99,7 +100,7 @@ fn the_exported_names_match_the_documented_ones() {
 fn a_lifecycle_crosses_as_the_declared_object() {
 	let state = crate::ChainLifecycle {
 		phase: crate::ChainPhase::Syncing { at: 7, target: 9 },
-		peers: 3,
+		peers: crate::ChainPeers { block_announces: 3, transactions: 2, grandpa: 1, statement: 0 },
 		health: crate::ChainHealth::Stalled { reason: crate::StallReason::NoProgress },
 	};
 	let json = js_sys::JSON::stringify(&super::lifecycle_to_js(state))
@@ -109,10 +110,77 @@ fn a_lifecycle_crosses_as_the_declared_object() {
 		crossed,
 		serde_json::json!({
 			"phase": { "kind": "syncing", "at": 7, "target": 9 },
-			"peers": 3,
+			"peers": { "blockAnnounces": 3, "transactions": 2, "grandpa": 1, "statement": 0 },
 			"health": { "kind": "stalled", "reason": "noProgress" },
 		})
 	);
+}
+
+/// A host reads these fields by name, so the shape the TypeScript
+/// declaration promises is the one that crosses the boundary.
+#[wasm_bindgen_test]
+fn metrics_cross_as_the_declared_object() {
+	let reading = crate::ChainMetrics {
+		metrics: vec![crate::Metric {
+			name: "networkRequestSecondsTotal".to_owned(),
+			kind: crate::MetricKind::Counter,
+			entries: vec![crate::MetricEntry {
+				labels: [("protocol".to_owned(), "blocks".to_owned())].into(),
+				value: 4.5,
+			}],
+		}],
+	};
+	let json = js_sys::JSON::stringify(&super::metrics_to_js(reading))
+		.expect("a plain object stringifies");
+	let crossed: serde_json::Value = serde_json::from_str(&String::from(json)).expect("valid JSON");
+	assert_eq!(
+		crossed,
+		serde_json::json!({
+			"metrics": [{
+				"name": "networkRequestSecondsTotal",
+				"kind": "counter",
+				"entries": [{ "labels": { "protocol": "blocks" }, "value": 4.5 }],
+			}],
+		})
+	);
+}
+
+/// Items that never end and hold `held` until they are dropped, standing in
+/// for a metrics watch's observer, which holds a connection slot.
+fn items_holding(held: &Arc<()>) -> BoxStream<'static, u32> {
+	let held = Arc::clone(held);
+	futures::stream::pending()
+		.map(move |item| {
+			let _held = &held;
+			item
+		})
+		.boxed()
+}
+
+/// A metrics watch holds a connection slot through its items, so closing it
+/// has to drop them then, not when JS gets round to freeing the handle.
+#[wasm_bindgen_test]
+async fn closing_a_watch_drops_its_items() {
+	let held = Arc::new(());
+	let watch = Watch::new(items_holding(&held));
+	watch.close();
+	assert_eq!(Arc::strong_count(&held), 1, "closing the watch dropped its items");
+	assert_eq!(watch.next().await, None);
+}
+
+/// A `next()` waiting when the watch closes holds the items, so it is the one
+/// that has to drop them once the close wakes it.
+#[wasm_bindgen_test]
+async fn closing_a_watch_while_next_waits_drops_its_items() {
+	let held = Arc::new(());
+	let watch = Watch::new(items_holding(&held));
+	let next = watch.next();
+	futures::pin_mut!(next);
+	assert!(futures::poll!(next.as_mut()).is_pending(), "nothing to read yet");
+
+	watch.close();
+	assert_eq!(next.await, None);
+	assert_eq!(Arc::strong_count(&held), 1, "the woken next() dropped the items");
 }
 
 /// The crate stores nothing, so a provider nobody gave storage to must say
