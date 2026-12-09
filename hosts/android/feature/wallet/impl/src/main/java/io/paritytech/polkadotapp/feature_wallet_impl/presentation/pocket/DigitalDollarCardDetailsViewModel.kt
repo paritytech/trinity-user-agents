@@ -11,6 +11,7 @@ import io.paritytech.polkadotapp.common.utils.disable
 import io.paritytech.polkadotapp.common.utils.enable
 import io.paritytech.polkadotapp.common.utils.isEnabled
 import io.paritytech.polkadotapp.common.utils.launchUnit
+import io.paritytech.polkadotapp.common.utils.stateInBackground
 import io.paritytech.polkadotapp.common.utils.withLoading
 import io.paritytech.polkadotapp.feature_coinage_api.domain.model.BackupProgress
 import io.paritytech.polkadotapp.feature_products_api.domain.funding.FundingDirection
@@ -47,7 +48,6 @@ class DigitalDollarCardDetailsViewModel @Inject constructor(
     private val tokenAmountMapper: TokenAmountMapper,
     fundingEntriesMixinFactory: FundingEntriesMixin.Factory,
 ) : BaseViewModel() {
-    private val fundInProgress = MutableStateFlow(false)
 
     /**
      * Owned here rather than remembered in the card, so the spread grid outlives the holdings updating
@@ -81,18 +81,13 @@ class DigitalDollarCardDetailsViewModel @Inject constructor(
 
     val coinageState: StateFlow<LoadingState<CoinageUiState>> = combine(
         holdingsFlow,
-        fundInProgress,
-        interactor.observeActionsEnabled(),
         presentation
-    ) { holdingsResult, inProgress, actionsEnabled, shown ->
+    ) { holdingsResult, shown ->
         val asset = interactor.asset()
 
         holdingsResult.map { holdings ->
             CoinageUiState(
                 tokensState = shown.debug.testData.applied(holdings.toTokensState(asset)),
-                autoFundAvailable = interactor.autoFundAvailable(),
-                fundInProgress = inProgress,
-                actionsEnabled = actionsEnabled,
                 shareLogsEnabled = BuildConfig.TESTNET_FUND_ENABLED,
                 detailsVisible = shown.expanded,
                 focusedCoin = shown.focused,
@@ -102,11 +97,7 @@ class DigitalDollarCardDetailsViewModel @Inject constructor(
         }
     }
         .withLoading("CoinageCard")
-        .stateIn(
-            scope = this,
-            started = SharingStarted.Eagerly,
-            initialValue = LoadingState.Loading
-        )
+        .stateInBackground(initialValue = LoadingState.Loading)
 
     val state: StateFlow<DigitalDollarCardDetailsUiState> = interactor.observeBackupProgress()
         .map { DigitalDollarCardDetailsUiState(balanceRestore = it.toBalanceRestoreUiState()) }
@@ -139,14 +130,6 @@ class DigitalDollarCardDetailsViewModel @Inject constructor(
     }
 
     fun onFundingRowClick(id: String) = funding.onRowClick(id)
-
-    fun onAutoFundClick() = launchUnit {
-        if (fundInProgress.value) return@launchUnit
-        fundInProgress.enable()
-        interactor.testnetFund()
-            .onFailure { showPresentationError(AutoFundFailedPresentationError(it)) }
-        fundInProgress.disable()
-    }
 
     fun onBackupUpdateClick() {
         interactor.startDeepSearch()

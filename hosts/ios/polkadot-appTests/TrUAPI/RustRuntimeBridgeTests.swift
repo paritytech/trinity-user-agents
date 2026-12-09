@@ -140,6 +140,32 @@ struct RustRuntimeBridgeTests {
         #expect(router.openedURL == URL(string: link))
     }
 
+    /// A player who refused notifications can only turn them back on in the
+    /// system settings, so the link has to reach them rather than the app-link
+    /// path, which knows no settings route.
+    @Test func navigateToOpensTheNotificationSettings() async throws {
+        let router = MockNavigationRouter()
+        let bridge = makeBridge(router: router)
+
+        try await bridge.navigateTo(url: "polkadotapp://settings/notifications")
+
+        #expect(router.openedNotificationSettings)
+        #expect(router.openedURL == nil)
+        #expect(router.navigatedPage == nil)
+    }
+
+    /// The core answers the product with what the host throws, so a settings
+    /// page that did not open has to come back as a navigation error.
+    @Test func navigateToReportsNotificationSettingsThatDidNotOpen() async {
+        let router = MockNavigationRouter()
+        router.errorToThrow = ProductNativeApiError.navigationForbidden
+        let bridge = makeBridge(router: router)
+
+        await #expect(throws: HostNavigateToError.self) {
+            try await bridge.navigateTo(url: "polkadotapp://settings/notifications")
+        }
+    }
+
     // MARK: devicePermission
 
     /// `devicePermission(.camera)` routes to
@@ -217,8 +243,8 @@ struct RustRuntimeBridgeTests {
         let gameReminders = MockGameReminderScheduler()
         let asker = MockReminderPermissionAsker()
         asker.alarmAllowed = true
-        let bridge = makeBridge(
-            productId: try ProductId("game.dot"),
+        let bridge = try makeBridge(
+            productId: ProductId("game.dot"),
             gameReminders: gameReminders,
             reminderPermissionAsker: asker
         )
@@ -227,7 +253,7 @@ struct RustRuntimeBridgeTests {
 
         #expect(reply == HostRemindNextGameResponse(alarm: .granted, notifications: .notAsked, calendar: .granted))
         #expect(asker.asked == [.alarm, .calendar])
-        #expect(gameReminders.scheduled == [try gameReminderCall(ringAlarm: true)])
+        #expect(try gameReminders.scheduled == [gameReminderCall(ringAlarm: true)])
     }
 
     /// Below iOS 26.1 there is no alarm, so notifications deliver the reminder.
@@ -236,8 +262,8 @@ struct RustRuntimeBridgeTests {
         let asker = MockReminderPermissionAsker()
         asker.alarmAvailable = false
         asker.notificationsAllowed = true
-        let bridge = makeBridge(
-            productId: try ProductId("game.dot"),
+        let bridge = try makeBridge(
+            productId: ProductId("game.dot"),
             gameReminders: gameReminders,
             reminderPermissionAsker: asker
         )
@@ -246,7 +272,7 @@ struct RustRuntimeBridgeTests {
 
         #expect(reply == HostRemindNextGameResponse(alarm: .notAsked, notifications: .granted, calendar: .granted))
         #expect(asker.asked == [.notifications, .calendar])
-        #expect(gameReminders.scheduled == [try gameReminderCall(ringAlarm: false)])
+        #expect(try gameReminders.scheduled == [gameReminderCall(ringAlarm: false)])
     }
 
     @Test func scheduleReminderRejectsWhenCalendarAccessIsRefused() async throws {
@@ -254,8 +280,8 @@ struct RustRuntimeBridgeTests {
         let asker = MockReminderPermissionAsker()
         asker.alarmAllowed = true
         asker.calendarAllowed = false
-        let bridge = makeBridge(
-            productId: try ProductId("game.dot"),
+        let bridge = try makeBridge(
+            productId: ProductId("game.dot"),
             gameReminders: gameReminders,
             reminderPermissionAsker: asker
         )
@@ -265,7 +291,7 @@ struct RustRuntimeBridgeTests {
         #expect(reason == "calendar access is turned off")
         #expect(asker.asked == [.alarm, .calendar])
         #expect(gameReminders.scheduled.isEmpty)
-        #expect(gameReminders.refused == [try gameReminderRefusal(.calendarRefused)])
+        #expect(try gameReminders.refused == [gameReminderRefusal(.calendarRefused)])
         #expect(gameReminders.cancelled.isEmpty)
     }
 
@@ -275,8 +301,8 @@ struct RustRuntimeBridgeTests {
         let asker = MockReminderPermissionAsker()
         asker.alarmAllowed = false
         asker.notificationsAllowed = true
-        let bridge = makeBridge(
-            productId: try ProductId("game.dot"),
+        let bridge = try makeBridge(
+            productId: ProductId("game.dot"),
             gameReminders: gameReminders,
             reminderPermissionAsker: asker
         )
@@ -286,7 +312,7 @@ struct RustRuntimeBridgeTests {
         #expect(reason == "alarms are turned off")
         #expect(asker.asked == [.alarm])
         #expect(gameReminders.scheduled.isEmpty)
-        #expect(gameReminders.refused == [try gameReminderRefusal(.alarmsRefused)])
+        #expect(try gameReminders.refused == [gameReminderRefusal(.alarmsRefused)])
         #expect(gameReminders.cancelled.isEmpty)
     }
 
@@ -295,8 +321,8 @@ struct RustRuntimeBridgeTests {
         let asker = MockReminderPermissionAsker()
         asker.alarmAvailable = false
         asker.notificationsAllowed = false
-        let bridge = makeBridge(
-            productId: try ProductId("game.dot"),
+        let bridge = try makeBridge(
+            productId: ProductId("game.dot"),
             gameReminders: gameReminders,
             reminderPermissionAsker: asker
         )
@@ -306,7 +332,7 @@ struct RustRuntimeBridgeTests {
         #expect(reason == "notifications are not allowed")
         #expect(asker.asked == [.notifications])
         #expect(gameReminders.scheduled.isEmpty)
-        #expect(gameReminders.refused == [try gameReminderRefusal(.notificationsRefused)])
+        #expect(try gameReminders.refused == [gameReminderRefusal(.notificationsRefused)])
         #expect(gameReminders.cancelled.isEmpty)
     }
 

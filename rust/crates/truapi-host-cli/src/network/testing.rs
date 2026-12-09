@@ -58,7 +58,8 @@ pub fn light_spec_genesis(spec: &str) -> [u8; 32] {
 }
 
 /// The stack `descriptor` names under `stack_id`, as the core reads a local
-/// file, connected to over `access`. Fails as [`Stack::new`] does.
+/// file given with `--allow-reserved-values`, connected to over `access`.
+/// Fails as [`Stack::new`] does.
 pub fn stack_on(
 	stack_id: &str,
 	descriptor: Descriptor,
@@ -286,7 +287,7 @@ pub async fn serve_stack_and_light_specs(copies: Vec<Vec<u8>>) -> (String, Arc<A
 				next_copy += 1;
 			}
 			let status = if body.is_empty() { "404 Not Found" } else { "200 OK" };
-			let etag = etag.map(|etag| format!("ETag: {etag}\r\n")).unwrap_or_default();
+			let etag = etag.map_or_default(|etag| format!("ETag: {etag}\r\n"));
 			let head = format!(
 				"HTTP/1.1 {status}\r\nContent-Length: {}\r\n{etag}Connection: close\r\n\r\n",
 				body.len()
