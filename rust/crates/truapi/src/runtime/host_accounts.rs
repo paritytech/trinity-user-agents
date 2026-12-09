@@ -33,8 +33,8 @@ use crate::{
 		session::SessionInfo,
 	},
 	platform::{
-		CrossProductSignatureKind, PermissionAuthorizationStatus, ProductContext, ProductId,
-		ProductSubtreeReview, ResourceAllocationReview, SignVrfReview,
+		CrossProductSignatureKind, PermissionAuthorizationStatus, Platform, ProductContext,
+		ProductId, ProductSubtreeReview, ResourceAllocationReview, SignVrfReview,
 		StatementStoreProductSignReview, UserConfirmationReview,
 	},
 };
@@ -365,21 +365,25 @@ impl<H: AccountHolder> HostAccounts<H> {
 		connection: &ProductConnection,
 		request: api::HostRequestResourceAllocationRequest,
 	) -> Result<api::HostRequestResourceAllocationResponse, AuthorityError> {
-		let revision = self.hold_session(session)?.0.revision();
 		let product = &connection.product;
-		let review = UserConfirmationReview::ResourceAllocation(ResourceAllocationReview {
-			calling_product_id: product.product_id.clone(),
-			resources: request.resources.clone(),
-		});
-		match self.confirm(cx, session, connection, review).await {
-			Ok(()) => {},
+		let revision = match self
+			.review_resource_allocation(
+				cx,
+				session,
+				product,
+				connection.platform.as_ref(),
+				request.resources.clone(),
+			)
+			.await
+		{
+			Ok(revision) => revision,
 			Err(AuthorityError::Rejected) => {
 				return Ok(api::HostRequestResourceAllocationResponse {
 					outcomes: vec![api::AllocationOutcome::Rejected; request.resources.len()],
 				});
 			},
 			Err(error) => return Err(error),
-		}
+		};
 		let cx = super::remote_authority_context_with_default(
 			cx,
 			super::RESOURCE_ALLOCATION_REMOTE_AUTHORITY_RESPONSE_TIMEOUT,
@@ -447,6 +451,29 @@ impl<H: AccountHolder> HostAccounts<H> {
 			Ok(api::HostRequestResourceAllocationResponse { outcomes })
 		})
 		.await
+	}
+
+	async fn review_resource_allocation(
+		&self,
+		cx: &CallContext,
+		session: &AuthoritySession,
+		product: &ProductContext,
+		prompt: &dyn Platform,
+		resources: Vec<api::AllocatableResource>,
+	) -> Result<u64, AuthorityError> {
+		let revision = self.hold_session(session)?.0.revision();
+		self.consent
+			.review(
+				cx,
+				AccountCaller::Local { product },
+				prompt,
+				UserConfirmationReview::ResourceAllocation(ResourceAllocationReview {
+					calling_product_id: product.product_id.clone(),
+					resources,
+				}),
+			)
+			.await?;
+		Ok(revision)
 	}
 
 	/// Retain one issued grant for the product, under the revision read before its review.
@@ -1256,6 +1283,48 @@ impl<H: AccountHolder> HostAccounts<H> {
 				return vrf.sign(&entropy, &request.message);
 			}
 			self.holder.ring_vrf_sign(local_invocation(cx, session, product), request).await
+		})
+		.await
+	}
+}
+
+#[cfg(all(target_arch = "wasm32", feature = "wasm-signing-host"))]
+impl HostAccounts<super::signing_host::WalletAccountHolder> {
+	pub(crate) async fn prewarm_smart_contract_allowance(
+		&self,
+		product_id: &ProductId,
+		index: api::DerivationIndex,
+	) -> Result<(), AuthorityError> {
+		self.services.stack().require_served(product_id)?;
+		let session = self.current_session().ok_or(AuthorityError::Disconnected)?;
+		let cx = CallContext::default();
+		let product = ProductContext::new(product_id.clone());
+		let revision = self
+			.review_resource_allocation(
+				&cx,
+				&session,
+				&product,
+				self.services.platform.as_ref(),
+				vec![api::AllocatableResource::SmartContractAllowance(index.clone())],
+			)
+			.await?;
+		let cx = super::remote_authority_context_with_default(
+			&cx,
+			super::RESOURCE_ALLOCATION_REMOTE_AUTHORITY_RESPONSE_TIMEOUT,
+		);
+		super::remote_authority_call(&cx, async {
+			self.hold_grant(&session, revision)?;
+			self.holder
+				.allocate_smart_contract_allowance(
+					&session,
+					product_id,
+					index,
+					OnExistingAllowancePolicy::Ignore,
+				)
+				.await
+				.map_err(|error| AuthorityError::Unknown { reason: error.to_string() })?;
+			self.hold_grant(&session, revision)?;
+			Ok(())
 		})
 		.await
 	}

@@ -73,10 +73,10 @@ js/packages/
                           `/testing/server` (node server), `/testing/client`
                           (no-iframe client), `/testing/dev-accounts`,
                           `/testing/host-page`.
-                          Two WASM bundles (gitignored) under dist/wasm/, built
-                          via `make wasm`: `web/` is the production browser host
-                          and `testing/` adds the `wasm-signing-host` and
-                          `test-host` Cargo features the test host needs
+                          Three WASM bundles (gitignored) under dist/wasm/, built
+                          via `make wasm`: `web/` pairs with a signing device,
+                          `desktop/` signs locally with `wasm-signing-host`,
+                          and `testing/` adds `test-host` shortcuts.
   truapi-debugger/        @parity/truapi-debugger (private, never published): the debugger.
                           Owns all decoding of the wire frames the Rust host tap
                           (truapi's DebugSink) streams out, and decodes
@@ -220,18 +220,18 @@ rust-toolchain.toml        pins every other cargo command in the repo to stable
   operations truapi uses (member, sign, alias, prove). Native builds link
   it; the browser core loads it as a separate WASM module,
   `truapi_verifiable.js` and `truapi_verifiable_bg.wasm` beside the core's own
-  files in each bundle (`dist/wasm/web/` or `dist/wasm/testing/`), in the
+  files in each bundle (`dist/wasm/web/`, `dist/wasm/desktop/`, or `dist/wasm/testing/`), in the
   background once a pairing session connects or when one of them first runs,
   through `truapi/src/runtime/vrf.rs`. Its loader names both files as
   literal `new URL(…, import.meta.url)` specifiers, so bundlers such as Vite
   emit them. `make wasm` builds the module first and compiles its SHA-256 into
-  both cores, which load no other.
+  every core, which loads only that module.
 - The runtime's WASM artifacts live under
-  `js/packages/truapi-host/dist/wasm/web/` and are gitignored.
+  `js/packages/truapi-host/dist/wasm/` and are gitignored.
   Build them locally with `make wasm` (rerun whenever
   `rust/crates/truapi/` changes). CI compiles the crate for
   `wasm32-unknown-unknown` to guard the wasm bridge and its offline subxt
-  surface, and the `@parity/truapi-host (wasm bridge)` job builds both bundles
+  surface, and the `@parity/truapi-host (wasm bridge)` job builds all three bundles
   and runs the package's bun tests against them with `REQUIRE_WASM=1`, so a
   suite needing a bundle fails instead of skipping. `release.yml` rebuilds the
   bundles for a `@parity/truapi-host` release and publishes them in the package.
