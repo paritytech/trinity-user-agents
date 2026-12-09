@@ -189,21 +189,16 @@ pub struct StackStatus {
 
 #[cfg_attr(not(target_arch = "wasm32"), uniffi::export)]
 impl StackStatus {
-	/// The one state of this status a host shows, or `None` when none needs
-	/// the user.
+	/// The states of this status a host may show the user, the most serious
+	/// first, or none when nothing needs the user.
 	///
-	/// A host that shows one notice at a time shows the most serious: a stack
-	/// that has shut down, then a copy that waits for the next start, chains
-	/// out of service, a fault in the stack and a stale copy, in that order. A
-	/// failed or refused fetch shows only once the copy the core keeps goes
-	/// stale.
-	pub fn notice(&self) -> Option<StackNotice> {
-		if self.expired {
-			return Some(StackNotice::Expired);
-		}
-		if self.restart_required {
-			return Some(StackNotice::RestartRequired);
-		}
+	/// The order is a stack that has shut down, then a copy that waits for the
+	/// next start, chains out of service, a fault in the stack and a stale
+	/// copy. A host that shows one notice at a time shows the first. A host
+	/// that leaves some states out shows the first of the rest, so a stale
+	/// copy still shows behind a state it leaves out. A failed or refused
+	/// fetch shows only once the copy the core keeps goes stale.
+	pub fn notices(&self) -> Vec<StackNotice> {
 		let chains: Vec<String> = self
 			.mismatches
 			.iter()
@@ -212,22 +207,25 @@ impl StackStatus {
 				StackMismatch::NetworkSuffix { .. } => None,
 			})
 			.collect();
-		if !chains.is_empty() {
-			return Some(StackNotice::ChainsOutOfService { chains });
-		}
-		if self
+		let misconfigured = self
 			.mismatches
 			.iter()
-			.any(|mismatch| matches!(mismatch, StackMismatch::NetworkSuffix { .. }))
-		{
-			return Some(StackNotice::Misconfigured);
-		}
-		self.stale.then_some(StackNotice::Stale)
+			.any(|mismatch| matches!(mismatch, StackMismatch::NetworkSuffix { .. }));
+		[
+			self.expired.then_some(StackNotice::Expired),
+			self.restart_required.then_some(StackNotice::RestartRequired),
+			(!chains.is_empty()).then_some(StackNotice::ChainsOutOfService { chains }),
+			misconfigured.then_some(StackNotice::Misconfigured),
+			self.stale.then_some(StackNotice::Stale),
+		]
+		.into_iter()
+		.flatten()
+		.collect()
 	}
 }
 
 /// What a host tells the user about the stack it runs, from
-/// [`StackStatus::notice`].
+/// [`StackStatus::notices`].
 #[cfg_attr(test, derive(Debug, PartialEq))]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 pub enum StackNotice {

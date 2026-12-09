@@ -7,12 +7,13 @@ import TrUAPIHost
 @MainActor
 struct AppStackHostBridgeTests {
     /// The core reports each status from its own thread, and the user has to end up with the notice of the last
-    /// one, so the presenter gets the notice of each status in the order the core reported them.
+    /// one, so the presenter gets the states of each status in the order the core reported them. It gets every
+    /// state of a status, since a release build that hides the first still shows the next.
     @Test
     func theNoticesReachThePresenterInTheOrderTheCoreReportedThem() async {
         let presenter = RecordingNoticePresenter()
         let bridge = AppStackHostBridge(logger: StubLogger(), notices: presenter)
-        let statuses = [status(expired: true), status(stale: true), status()]
+        let statuses = [status(stale: true, expired: true), status(stale: true), status()]
 
         await Task.detached {
             for status in statuses {
@@ -21,7 +22,7 @@ struct AppStackHostBridgeTests {
         }.value
         await mainQueueRan()
 
-        #expect(presenter.notices == [.expired, .stale, nil])
+        #expect(presenter.notices == [[.expired, .stale], [.stale], []])
     }
 }
 
@@ -48,9 +49,9 @@ private func mainQueueRan() async {
 
 @MainActor
 private final class RecordingNoticePresenter: StackNoticePresenting {
-    private(set) var notices: [StackNotice?] = []
+    private(set) var notices: [[StackNotice]] = []
 
-    func update(to notice: StackNotice?) {
-        notices.append(notice)
+    func update(to notices: [StackNotice]) {
+        self.notices.append(notices)
     }
 }

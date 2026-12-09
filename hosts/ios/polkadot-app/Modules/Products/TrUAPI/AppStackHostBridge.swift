@@ -21,11 +21,11 @@ final class AppStackHostBridge: StackHostBridge, @unchecked Sendable {
                 + "mismatches \(mismatches)"
         )
 
-        let notice = status.notice()
+        let states = status.notices()
         // The main queue keeps the order the core reported in, which separate main-actor tasks do not promise.
         DispatchQueue.main.async { [notices] in
             MainActor.assumeIsolated {
-                notices.update(to: notice)
+                notices.update(to: states)
             }
         }
     }

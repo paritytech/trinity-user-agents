@@ -1089,51 +1089,42 @@ fn the_suffix_is_listed_after_the_chains_and_as_text() {
 	);
 }
 
-/// A host shows one notice at a time, so the state the user can least work
-/// around wins: a stack that shut down hides a pending restart, which hides
-/// chains out of service, which hide a wrong suffix, which hides a stale copy.
-/// The chains out of service come in the descriptor's order.
+/// A host that shows one notice at a time shows the first state, so the one
+/// the user can least work around comes first: a stack that shut down, then a
+/// pending restart, chains out of service, a wrong suffix and a stale copy. A
+/// host that leaves some states out still finds every other one, so each
+/// state the status reports is listed. The chains out of service come in the
+/// descriptor's order.
 #[test]
-fn a_status_notices_its_most_serious_state() {
+fn a_status_lists_its_states_most_serious_first() {
 	let asset_hub_gave = StackMismatch::GenesisHash {
 		role: "AssetHub".to_owned(),
 		named: [0xb1; 32],
 		answered: [0xb9; 32],
 	};
-	let mut status = StackStatus {
+	let quiet = stack_status(&published_test_descriptor(1, "first", TEST_STACK_PEOPLE), None);
+	let troubled = StackStatus {
 		expired: true,
 		restart_required: true,
 		mismatches: vec![asset_hub_gave, people_gave(TEST_STACK_WIPED_PEOPLE), suffix_is("other")],
 		stale: true,
-		..stack_status(&published_test_descriptor(1, "first", TEST_STACK_PEOPLE), None)
+		..quiet.clone()
 	};
 
-	let mut notices = vec![status.notice()];
-	status.expired = false;
-	notices.push(status.notice());
-	status.restart_required = false;
-	notices.push(status.notice());
-	status
-		.mismatches
-		.retain(|mismatch| matches!(mismatch, StackMismatch::NetworkSuffix { .. }));
-	notices.push(status.notice());
-	status.mismatches.clear();
-	notices.push(status.notice());
-	status.stale = false;
-	notices.push(status.notice());
-
 	assert_eq!(
-		notices,
-		vec![
-			Some(StackNotice::Expired),
-			Some(StackNotice::RestartRequired),
-			Some(StackNotice::ChainsOutOfService {
-				chains: vec!["Asset Hub".to_owned(), "People Chain".to_owned()],
-			}),
-			Some(StackNotice::Misconfigured),
-			Some(StackNotice::Stale),
-			None,
-		]
+		(troubled.notices(), quiet.notices()),
+		(
+			vec![
+				StackNotice::Expired,
+				StackNotice::RestartRequired,
+				StackNotice::ChainsOutOfService {
+					chains: vec!["Asset Hub".to_owned(), "People Chain".to_owned()],
+				},
+				StackNotice::Misconfigured,
+				StackNotice::Stale,
+			],
+			vec![],
+		)
 	);
 }
 
@@ -1157,11 +1148,11 @@ fn chains_out_of_service_go_by_the_names_users_know() {
 	};
 
 	assert_eq!(
-		status.notice(),
-		Some(StackNotice::ChainsOutOfService {
+		status.notices(),
+		vec![StackNotice::ChainsOutOfService {
 			chains: ["Relay Chain", "Asset Hub", "People Chain", "Bulletin Chain", "Web3Storage"]
 				.map(str::to_owned)
 				.to_vec(),
-		})
+		}]
 	);
 }

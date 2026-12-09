@@ -2,10 +2,11 @@ import FoundationExt
 import TrUAPIHost
 import UIKit
 
-/// Takes the notice the core picks from each status of the stack it runs.
+/// Takes the states the core lists from each status of the stack it runs.
 @MainActor
 protocol StackNoticePresenting: AnyObject, Sendable {
-    func update(to notice: StackNotice?)
+    /// Takes the states of the latest status, the most serious first.
+    func update(to notices: [StackNotice])
 }
 
 /// Where a stack notice appears.
@@ -16,22 +17,37 @@ protocol StackNoticeDisplaying: AnyObject {
     func hide()
 }
 
-/// Shows the state of the stack the core runs that the user needs to know, as the core picks it from each
-/// status. One presenter serves the whole process, so a runtime built again does not show a second banner or
-/// bring back one the user closed. A notice the user closed stays closed until the app is launched again.
+/// Shows the most serious state of the stack the core runs that this build shows the user. One presenter serves
+/// the whole process, so a runtime built again does not show a second banner or bring back one the user closed. A
+/// notice the user closed stays closed until the app is launched again.
 @MainActor
 final class StackNoticePresenter: StackNoticePresenting {
-    static let shared = StackNoticePresenter(display: StackNoticeBanner(application: .shared))
+    #if TESTNET_FEATURE
+        private static let isTestnetBuild = true
+    #else
+        private static let isTestnetBuild = false
+    #endif
+
+    static let shared = StackNoticePresenter(
+        display: StackNoticeBanner(application: .shared),
+        showsOperatorNotices: isTestnetBuild
+    )
 
     private let display: StackNoticeDisplaying
+    private let showsOperatorNotices: Bool
     private var current: StackNotice?
     private var closed: Set<StackNotice> = []
 
-    init(display: StackNoticeDisplaying) {
+    /// `showsOperatorNotices` shows what only the stack's operator can change: a stack that has shut down, chains
+    /// out of service and a misconfigured stack. Testnet builds show them, so testers can tell why the app fails.
+    /// Release builds leave them out, since the user can do nothing about them.
+    init(display: StackNoticeDisplaying, showsOperatorNotices: Bool) {
         self.display = display
+        self.showsOperatorNotices = showsOperatorNotices
     }
 
-    func update(to notice: StackNotice?) {
+    func update(to notices: [StackNotice]) {
+        let notice = notices.first(where: shows)
         guard notice != current else { return }
         current = notice
 
@@ -47,6 +63,15 @@ final class StackNoticePresenter: StackNoticePresenting {
 }
 
 private extension StackNoticePresenter {
+    func shows(_ notice: StackNotice) -> Bool {
+        switch notice {
+        case .stale, .restartRequired:
+            true
+        case .expired, .chainsOutOfService, .misconfigured:
+            showsOperatorNotices
+        }
+    }
+
     func close(_ notice: StackNotice) {
         closed.insert(notice)
         display.hide()
