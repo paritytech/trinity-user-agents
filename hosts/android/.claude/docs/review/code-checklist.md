@@ -154,6 +154,12 @@ Walk this for every file the diff touches. Cite the rule's doc and section. Tag 
 
 ---
 
+## Device authentication (`architecture/device-auth.md`)
+
+- **major** — Any CASH spend, with or without a confirm control, runs without `PaymentAuthenticationUseCase.authenticateIfRequired`, or a non-payment confirm control adds a device authentication gate that iOS does not have.
+
+---
+
 ## Git / PR hygiene (always minor)
 
 - **minor** — PR mixes 2+ unrelated tasks without a justification in the description.
