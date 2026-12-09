@@ -39,7 +39,7 @@ pub struct RuntimeAtBirth {
 
 /// What a build reads from the chain and the host.
 #[async_trait::async_trait]
-pub trait BuildSource: Sync {
+pub trait BuildSource: Send + Sync {
 	/// The runtime at the block the extrinsic is born at.
 	async fn runtime_at_birth(&self, genesis: H256) -> Result<RuntimeAtBirth, ExtrinsicBuildError>;
 

@@ -176,3 +176,142 @@ pub enum HostCreateAndSubmitTransactionError {
 		reason: String,
 	},
 }
+
+/// A transaction the caller signed, for the host to broadcast and track.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub struct HostSubmitTransactionRequest {
+	/// The caller's name for the transaction.
+	pub name: DurableTransactionName,
+	/// Chain the transaction executes on.
+	pub genesis_hash: [u8; 32],
+	/// The signed transaction, with its length prefix.
+	pub transaction: Vec<u8>,
+}
+
+/// Why a signed transaction was not taken.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub enum HostSubmitTransactionError {
+	/// No user is signed in.
+	PermissionDenied,
+	/// The host does not track transactions on this chain.
+	UnsupportedChain,
+	/// The bytes do not decode as a transaction of the chain.
+	FailedToDecode,
+	/// The transaction is immortal. The host proves a failure by the era
+	/// running out, so it never reaches a verdict on one that cannot expire.
+	ImmortalTransaction,
+	/// The caller already used this key in this group.
+	AlreadySubmitted,
+	/// A field is out of range.
+	InvalidRequest {
+		/// The field and the shape it should have.
+		reason: String,
+	},
+	/// The product has as many live transactions as the host allows.
+	TooManyLiveTransactions {
+		/// How many live transactions a product may have.
+		limit: u32,
+	},
+	/// Catch-all.
+	Unknown {
+		/// Human-readable failure reason.
+		reason: String,
+	},
+}
+
+/// One of the caller's groups.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub struct HostDurableGroupRequest {
+	/// The group's name.
+	pub group: String,
+}
+
+/// The transactions of one of the caller's groups.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub struct DurableGroup {
+	/// In registration order.
+	pub transactions: Vec<DurableTransactionState>,
+}
+
+/// Where one transaction of a group stands.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub struct DurableTransactionState {
+	/// The caller's key for the transaction within its group.
+	pub key: String,
+	/// Where the transaction stands.
+	pub status: DurableTransactionStatus,
+	/// Attempts so far. Always 1 for a signed transaction.
+	pub attempts: u32,
+	/// Hash of the latest attempt's extrinsic. `None` until the host builds
+	/// the first attempt of a call.
+	pub tx_hash: Option<[u8; 32]>,
+}
+
+/// Where a durable transaction stands.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub enum DurableTransactionStatus {
+	/// No verdict yet. The latest attempt is submitted with no evidence either
+	/// way, or the host is building an attempt. A failure the host retries
+	/// keeps the transaction here.
+	Pending,
+	/// The latest attempt took effect at a block that is not finalized.
+	/// Returns to `Pending` when a reorg removes the block.
+	InBestBlock {
+		/// Hash of the block.
+		block_hash: [u8; 32],
+		/// Number of the block.
+		block_number: u64,
+	},
+	/// Terminal. Took effect at a finalized block, which the host names when
+	/// it saw it.
+	Finalized {
+		/// Hash of the block.
+		block_hash: Option<[u8; 32]>,
+		/// Number of the block.
+		block_number: Option<u64>,
+	},
+	/// Terminal. Can no longer take effect.
+	Failed(DurableTransactionFailure),
+}
+
+/// Why a durable transaction can no longer take effect.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub enum DurableTransactionFailure {
+	/// The era ended and no block included the latest attempt.
+	Expired,
+	/// A block included the latest attempt and its call failed.
+	DispatchFailed,
+	/// The node refused the latest attempt.
+	Rejected,
+	/// The host built no further attempt of a call: the attempts or the
+	/// deadline ran out, the origin's account is no longer available, or the
+	/// call no longer decodes.
+	Abandoned,
+}
+
+/// Why a group could not be read.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub enum HostDurableGroupError {
+	/// The caller has no group with this name.
+	GroupNotFound,
+	/// Catch-all.
+	Unknown {
+		/// Human-readable failure reason.
+		reason: String,
+	},
+}
+
+/// The caller's group names. Every method takes a request, so this one is
+/// empty.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub struct HostListDurableGroupsRequest {}
+
+/// Why the caller's groups could not be listed.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub enum HostDurableListError {
+	/// Catch-all.
+	Unknown {
+		/// Human-readable failure reason.
+		reason: String,
+	},
+}

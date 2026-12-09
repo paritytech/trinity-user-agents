@@ -41,6 +41,7 @@ use crate::{
 	nft::{HoldingTracker, NftLedger},
 	nft_purse::{NftPurses, NftPursesDeps, StaticReceiveSecret},
 	pgas_claims::PgasClaims,
+	product_transactions::ProductTransactions,
 };
 use truapi::latest;
 
@@ -135,6 +136,9 @@ pub struct RuntimeServices {
 	/// PGAS claims through the durable engine, installed with it.
 	#[cfg(not(target_arch = "wasm32"))]
 	pgas_claims: OnceLock<PgasClaims>,
+	/// Products' durable transactions, installed with the durable engine.
+	#[cfg(not(target_arch = "wasm32"))]
+	product_transactions: OnceLock<ProductTransactions>,
 	/// The NFT ledger (purse records and item keys) over the core database,
 	/// installed with it.
 	#[cfg(not(target_arch = "wasm32"))]
@@ -279,6 +283,8 @@ impl RuntimeServices {
 			durable_engine: OnceLock::new(),
 			#[cfg(not(target_arch = "wasm32"))]
 			pgas_claims: OnceLock::new(),
+			#[cfg(not(target_arch = "wasm32"))]
+			product_transactions: OnceLock::new(),
 			#[cfg(not(target_arch = "wasm32"))]
 			nft_ledger: OnceLock::new(),
 			#[cfg(not(target_arch = "wasm32"))]
@@ -541,6 +547,20 @@ impl RuntimeServices {
 	#[cfg(not(target_arch = "wasm32"))]
 	pub fn pgas_claims(&self) -> Option<PgasClaims> {
 		self.pgas_claims.get().cloned()
+	}
+
+	/// Install products' durable transactions. Set-once, like the engine they
+	/// register with. Returns whether this call installed them.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub fn install_product_transactions(&self, transactions: ProductTransactions) -> bool {
+		self.product_transactions.set(transactions).is_ok()
+	}
+
+	/// Products' durable transactions, once the durable engine is installed.
+	/// Only a signing host installs them.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub fn product_transactions(&self) -> Option<&ProductTransactions> {
+		self.product_transactions.get()
 	}
 
 	/// Install the materials on the device. Set-once, like the database they

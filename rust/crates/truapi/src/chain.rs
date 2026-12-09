@@ -39,9 +39,10 @@ pub use crate::evm_contract::{EvmContractCaller, EvmContractError, PreparedEvmTr
 pub use account_nonces::AccountNonces;
 pub use block_backend::{BlockBackend, DispatchOutcome};
 pub use extrinsic::{
-	CallDecodeError, DEFAULT_MORTALITY_PERIOD, DecodedCall, ExtensionError, ExtrinsicBuildError,
+	BuildSource, CallDecodeError, DEFAULT_MORTALITY_PERIOD, DecodedCall, ExtensionError, ExtrinsicBuildError,
 	ExtrinsicBuilder, ExtrinsicOrigin, ExtrinsicService, ExtrinsicServiceDeps, ExtrinsicVersion,
-	InheritedImplication, IntoMortalError, PreencodedCallArgs, SubstrateSigner, TransactionExtension,
+	InheritedImplication, IntoMortalError, PreencodedCallArgs, SubstrateSigner,
+	TransactionExtension, start_build,
 };
 pub use heads::{ChainHeads, HeadEvent, Heads};
 pub use mortality::{MortalExtrinsic, Mortality, MortalityError};

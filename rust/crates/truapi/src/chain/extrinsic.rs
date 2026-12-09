@@ -22,7 +22,9 @@ mod well_known;
 #[cfg(test)]
 mod tests;
 
-pub use builder::{DEFAULT_MORTALITY_PERIOD, ExtrinsicBuilder};
+pub use builder::{
+	BuildSource, DEFAULT_MORTALITY_PERIOD, ExtrinsicBuilder, start_build,
+};
 pub use call::PreencodedCallArgs;
 pub use decode::IntoMortalError;
 pub use decoded_call::{CallDecodeError, DecodedCall};
