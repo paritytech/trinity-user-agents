@@ -25,6 +25,7 @@ import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
+import androidx.compose.ui.unit.Density
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsAnimationCompat
@@ -65,6 +66,7 @@ import io.paritytech.polkadotapp.common.utils.isEnabled
 import io.paritytech.polkadotapp.common.utils.logFailure
 import io.paritytech.polkadotapp.common.utils.observe
 import io.paritytech.polkadotapp.common.utils.observeWhenCreated
+import io.paritytech.polkadotapp.design.components.docklet.DockletGestures
 import io.paritytech.polkadotapp.design.theme.PolkadotTheme
 import io.paritytech.polkadotapp.designsystem.themes.PolkadotAppTheme
 import io.paritytech.polkadotapp.feature_connection_status_api.presentation.ChainHealthBarDefaults
@@ -121,6 +123,13 @@ class RootActivity : AppCompatActivity(R.layout.activity_root) {
         DockletEdgeTouchGate(ViewConfiguration.get(this).scaledTouchSlop.toFloat())
     }
 
+    private val dockletStripTouches by lazy(LazyThreadSafetyMode.NONE) {
+        val pullSlop = with(Density(this)) { DockletGestures.StripPullSlop.toPx() }
+        DockletStripTouches(DockletStripTouchGate(pullSlop, DockletGestures.StripTapTimeout))
+    }
+
+    private val contentView: ViewGroup by lazy(LazyThreadSafetyMode.NONE) { findViewById(android.R.id.content) }
+
     private val navHostFragment: NavHostFragment by lazy(LazyThreadSafetyMode.NONE) {
         supportFragmentManager.findFragmentById(R.id.rootNavHost) as NavHostFragment
     }
@@ -176,7 +185,7 @@ class RootActivity : AppCompatActivity(R.layout.activity_root) {
             else -> null
         }
         touch?.let(dockletInputEvents::report)
-        return super.dispatchTouchEvent(ev)
+        return dockletStripTouches.dispatch(ev, contentView) { super.dispatchTouchEvent(it) }
     }
 
     private fun isOnBackGestureEdge(x: Float): Boolean {
@@ -345,12 +354,14 @@ class RootActivity : AppCompatActivity(R.layout.activity_root) {
                             chainsHealth = chainsHealth,
                             dockletInputs = dockletInputEvents.events,
                             backdropSource = navHost,
+                            onDockletCatchStrip = { dockletStripTouches.catchStrip = it },
                         )
                     }
                 }
             }
         }
         addContentView(composeView, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        dockletStripTouches.overlay = composeView
     }
 
     private fun setupChatExtensionOverlay() {

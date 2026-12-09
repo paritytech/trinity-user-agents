@@ -41,7 +41,8 @@ class HiddenDockBackCallbackTest {
 
     @Test
     fun `a cancelled pull settles the dock once and a later Back passes on`() {
-        val callback = callback(restoresOnBack = false)
+        every { dispatcher.hasEnabledCallbacks() } returns true
+        val callback = callback(restoresOnBack = true)
         callback.handleOnBackStarted(backEvent(x = 400f, y = bandY, edge = BackEventCompat.EDGE_RIGHT))
 
         callback.handleOnBackCancelled()
@@ -58,6 +59,67 @@ class HiddenDockBackCallbackTest {
 
         callback.handleOnBackStarted(backEvent(x = 2f, y = bandY, edge = BackEventCompat.EDGE_LEFT))
         callback.handleOnBackProgressed(backEvent(x = 100f, y = bandY, edge = BackEventCompat.EDGE_LEFT))
+        callback.handleOnBackPressed()
+
+        verify(exactly = 0) { hideState.startRestore(any(), any()) }
+        verify(exactly = 1) { dispatcher.onBackPressed() }
+    }
+
+    @Test
+    fun `on Main a left-edge swipe is a plain Back and leaves the dock hidden`() {
+        every { dispatcher.hasEnabledCallbacks() } returns false
+        val callback = callback(restoresOnBack = true)
+
+        callback.handleOnBackStarted(backEvent(x = 2f, y = bandY, edge = BackEventCompat.EDGE_LEFT))
+        callback.handleOnBackProgressed(backEvent(x = 100f, y = bandY, edge = BackEventCompat.EDGE_LEFT))
+        callback.handleOnBackPressed()
+
+        verify(exactly = 0) { hideState.restore() }
+        verify(exactly = 0) { hideState.startRestore(any(), any()) }
+        verify(exactly = 1) { dispatcher.onBackPressed() }
+    }
+
+    @Test
+    fun `on Main a Back key reported as a left edge with no progress restores the dock`() {
+        every { dispatcher.hasEnabledCallbacks() } returns false
+        val callback = callback(restoresOnBack = true)
+
+        callback.handleOnBackStarted(backEvent(x = 0f, y = 0f, edge = BackEventCompat.EDGE_LEFT))
+        callback.handleOnBackPressed()
+
+        verify(exactly = 1) { hideState.restore() }
+        verify(exactly = 0) { dispatcher.onBackPressed() }
+    }
+
+    @Test
+    fun `on Main a Back key after a cancelled left-edge swipe restores the dock`() {
+        every { dispatcher.hasEnabledCallbacks() } returns false
+        val callback = callback(restoresOnBack = true)
+        callback.handleOnBackStarted(backEvent(x = 2f, y = bandY, edge = BackEventCompat.EDGE_LEFT))
+        callback.handleOnBackProgressed(backEvent(x = 60f, y = bandY, edge = BackEventCompat.EDGE_LEFT))
+        callback.handleOnBackCancelled()
+
+        callback.handleOnBackPressed()
+
+        verify(exactly = 1) { hideState.restore() }
+    }
+
+    @Test
+    fun `a right-edge swipe outside the band does not pull the dock`() {
+        val callback = callback(restoresOnBack = true)
+
+        callback.handleOnBackStarted(backEvent(x = 400f, y = bridge.backBand().start - 10f, edge = BackEventCompat.EDGE_RIGHT))
+
+        verify(exactly = 0) { hideState.startRestore(any(), any()) }
+    }
+
+    @Test
+    fun `over a tucked screen a right-edge swipe in the band goes to the screen`() {
+        every { dispatcher.hasEnabledCallbacks() } returns true
+        val callback = callback(restoresOnBack = false)
+
+        callback.handleOnBackStarted(backEvent(x = 400f, y = bandY, edge = BackEventCompat.EDGE_RIGHT))
+        callback.handleOnBackProgressed(backEvent(x = 300f, y = bandY, edge = BackEventCompat.EDGE_RIGHT))
         callback.handleOnBackPressed()
 
         verify(exactly = 0) { hideState.startRestore(any(), any()) }

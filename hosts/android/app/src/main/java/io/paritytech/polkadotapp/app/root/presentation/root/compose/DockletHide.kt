@@ -17,6 +17,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -91,13 +92,26 @@ fun DockletAutoHideEffect(
 }
 
 @Composable
-fun HiddenDockGlow(hideState: DockletHideState, glowMasks: DockletGlowMasks, dockletTip: DockletTip?, onTipDismiss: () -> Unit) {
+fun HiddenDockGlow(
+    hideState: DockletHideState,
+    glowMasks: DockletGlowMasks,
+    dockletTip: DockletTip?,
+    onTipDismiss: () -> Unit,
+    onCatchStripBounds: (Rect?) -> Unit,
+) {
     LaunchedEffect(hideState.countsAsHidden, dockletTip) {
         if (!hideState.countsAsHidden && dockletTip != null) onTipDismiss()
     }
 
     val drawbridge = hideState.drawbridge
-    DockletEdgeGlow(state = hideState, grabZone = drawbridge.grabZone, masks = glowMasks, label = stringResource(RCommon.string.docklet_show_dock))
+    DockletEdgeGlow(
+        state = hideState,
+        glowFrame = drawbridge.glowFrame,
+        catchStrip = drawbridge.catchStrip,
+        masks = glowMasks,
+        label = stringResource(RCommon.string.docklet_show_dock),
+        onCatchStripBounds = onCatchStripBounds,
+    )
     val glow = drawbridge.glowFrame
     Box(modifier = Modifier.offset(glow.left, glow.top).size(TipAnchorWidth, glow.height)) {
         DockletTipPopup(tip = dockletTip.takeIf { hideState.countsAsHidden }, onRestore = hideState::restore, onDismiss = onTipDismiss)

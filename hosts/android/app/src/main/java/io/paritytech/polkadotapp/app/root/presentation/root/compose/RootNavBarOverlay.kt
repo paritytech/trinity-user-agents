@@ -40,6 +40,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -116,6 +117,7 @@ fun RootNavBarOverlay(
     dockletAutoHideEnabled: Boolean,
     dockletInputs: Flow<DockletInput>,
     backdropSource: View?,
+    onDockletCatchStrip: (Rect?) -> Unit,
     onTabSelected: (BottomTab) -> Unit,
     onScannerTooltipDismiss: () -> Unit,
     onDockletHidden: (DockletTip) -> Unit,
@@ -358,7 +360,13 @@ fun RootNavBarOverlay(
                     }
                 }
                 if (!keyboardUp) {
-                    HiddenDockGlow(hideState = hideState, glowMasks = glowMasks, dockletTip = dockletTip, onTipDismiss = onDockletTipDismiss)
+                    HiddenDockGlow(
+                        hideState = hideState,
+                        glowMasks = glowMasks,
+                        dockletTip = dockletTip,
+                        onTipDismiss = onDockletTipDismiss,
+                        onCatchStripBounds = onDockletCatchStrip,
+                    )
                 }
             }
         }

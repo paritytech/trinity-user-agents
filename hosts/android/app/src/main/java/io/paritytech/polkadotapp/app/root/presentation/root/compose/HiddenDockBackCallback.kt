@@ -17,21 +17,32 @@ class HiddenDockBackCallback(
     private val uptime: () -> Duration,
 ) : OnBackPressedCallback(true) {
     private var pullsDock = false
+    private var startedOnLeftEdge = false
+    private var progressed = false
 
     override fun handleOnBackStarted(backEvent: BackEventCompat) {
         val point = backEvent.dockletPoint()
-        pullsDock = backEvent.swipeEdge == BackEventCompat.EDGE_RIGHT && point.y in hideState.drawbridge.backBand()
+        startedOnLeftEdge = backEvent.swipeEdge == BackEventCompat.EDGE_LEFT
+        progressed = false
+        pullsDock = restoresOnBack && backEvent.swipeEdge == BackEventCompat.EDGE_RIGHT && point.y in hideState.drawbridge.backBand()
         if (pullsDock) hideState.startRestore(point, uptime())
     }
 
     override fun handleOnBackProgressed(backEvent: BackEventCompat) {
+        progressed = true
         if (pullsDock) hideState.moveRestore(backEvent.dockletPoint(), uptime())
     }
 
-    override fun handleOnBackCancelled() = settlePull()
+    override fun handleOnBackCancelled() {
+        settlePull()
+        forgetSwipe()
+    }
 
     override fun handleOnBackPressed() {
-        if (pullsDock) settlePull() else passOn()
+        // A Back key also starts as EDGE_LEFT before API 36; only a swipe reports progress.
+        val leftSwipe = startedOnLeftEdge && progressed
+        forgetSwipe()
+        if (pullsDock) settlePull() else passOn(restores = restoresOnBack && !leftSwipe)
     }
 
     private fun settlePull() {
@@ -39,10 +50,15 @@ class HiddenDockBackCallback(
         pullsDock = false
     }
 
-    private fun passOn() {
+    private fun forgetSwipe() {
+        startedOnLeftEdge = false
+        progressed = false
+    }
+
+    private fun passOn(restores: Boolean) {
         isEnabled = false
         try {
-            if (restoresOnBack && !dispatcher.hasEnabledCallbacks()) hideState.restore() else dispatcher.onBackPressed()
+            if (restores && !dispatcher.hasEnabledCallbacks()) hideState.restore() else dispatcher.onBackPressed()
         } finally {
             isEnabled = true
         }

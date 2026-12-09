@@ -3,6 +3,7 @@ package io.paritytech.polkadotapp.app.root.presentation.root.compose
 import android.view.View
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.geometry.Rect
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
@@ -21,6 +22,7 @@ fun RootNavBarHost(
     chainsHealth: ChainHealthIndicatorsModel,
     dockletInputs: Flow<DockletInput>,
     backdropSource: View,
+    onDockletCatchStrip: (Rect?) -> Unit,
 ) {
     val viewModel: RootNavBarViewModel = hiltViewModel()
 
@@ -46,6 +48,7 @@ fun RootNavBarHost(
         dockletAutoHideEnabled = dockletAutoHideEnabled,
         dockletInputs = dockletInputs,
         backdropSource = backdropSource,
+        onDockletCatchStrip = onDockletCatchStrip,
         onTabSelected = viewModel::onTabSelected,
         onScannerTooltipDismiss = viewModel::dismissScannerTooltip,
         onDockletHidden = viewModel::onDockletHidden,

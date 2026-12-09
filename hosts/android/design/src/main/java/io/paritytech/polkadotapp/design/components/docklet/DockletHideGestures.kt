@@ -70,16 +70,14 @@ fun rememberDockletHideSwipe(state: DockletHideState, enabled: () -> Boolean): M
 }
 
 @Composable
-fun rememberDockletRestoreDrag(state: DockletHideState, onHeld: (Boolean) -> Unit): Modifier {
+fun rememberDockletRestoreDrag(state: DockletHideState): Modifier {
     val placement = remember { DockletPlacement() }
-    val currentOnHeld by rememberUpdatedState(onHeld)
     return Modifier
         .onGloballyPositioned { placement.coordinates = it }
         .pointerInput(state) {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
                 down.consume()
-                currentOnHeld(true)
                 val downRoot = placement.rootOf(down.position)
                 var pulling = false
                 var released = false
@@ -94,7 +92,7 @@ fun rememberDockletRestoreDrag(state: DockletHideState, onHeld: (Boolean) -> Uni
                         }
                         val changeRoot = placement.rootOf(change.position)
                         val moved = changeRoot - downRoot
-                        if (!pulling && hypot(moved.x, moved.y).toDp() >= DockletGestures.DragSlop) {
+                        if (!pulling && hypot(moved.x, moved.y).toDp() >= DockletGestures.StripPullSlop) {
                             pulling = true
                             state.startRestore(dockletPoint(downRoot), down.uptimeMillis.milliseconds)
                         }
@@ -102,7 +100,6 @@ fun rememberDockletRestoreDrag(state: DockletHideState, onHeld: (Boolean) -> Uni
                         change.consume()
                     }
                 } finally {
-                    currentOnHeld(false)
                     if (pulling && !released) state.cancelDrag()
                 }
                 if (pulling && released) state.releaseRestore()
