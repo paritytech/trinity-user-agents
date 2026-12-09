@@ -6048,6 +6048,7 @@ dependencies = [
  "binary-merkle-tree",
  "bip39",
  "blake2b_simd",
+ "bs58",
  "chacha20poly1305",
  "console_error_panic_hook",
  "const_format",

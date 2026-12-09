@@ -417,6 +417,8 @@ cfg_select! {
 		#[cfg(not(target_arch = "wasm32"))]
 		mod gap_scan;
 		pub mod frame;
+		#[cfg(any(test, target_arch = "wasm32"))]
+		mod host_codecs;
 		mod host_core;
 		mod host_internal;
 		pub mod host_logic;
