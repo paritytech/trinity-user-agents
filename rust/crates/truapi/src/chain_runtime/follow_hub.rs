@@ -93,8 +93,9 @@ pub enum At {
 	/// The newest finalized block the hub has reported.
 	Finalized,
 	/// A block by hash, waited for within the deadline until the hub reports
-	/// it.
-	Hash(H256),
+	/// it. Unknown at once when the hub does not pin it and its number is at
+	/// or below the hub's finalized block, which the follow will not report.
+	Block(HashAndNumber),
 }
 
 /// Why a lease read failed.
@@ -248,8 +249,8 @@ impl FollowHub {
 	}
 
 	/// Runs `op` on a lease within one deadline. If the follow stops under it,
-	/// `op` runs once more on the new follow, for `Hash` only if the new
-	/// follow reports that block, so `op` must be safe to run twice.
+	/// `op` runs once more on the new follow, for `Block` only if the new
+	/// follow pins that block, so `op` must be safe to run twice.
 	pub async fn run<T, E, F, Fut>(&self, at: At, op: F) -> Result<T, RunError<E>>
 	where
 		F: FnMut(Lease) -> Fut + Send,

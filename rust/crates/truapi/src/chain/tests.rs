@@ -33,6 +33,7 @@ use crate::{
 
 mod evm_contract_caller;
 mod live_extrinsic_builder;
+mod live_follow_hub;
 mod live_storage_watch;
 
 pub use live_storage_watch::{
@@ -888,20 +889,47 @@ fn a_block_the_hub_missed_is_numbered_on_the_legacy_path_without_a_wait() {
 #[test]
 fn extrinsic_hashes_follow_block_order_and_are_none_for_an_unknown_block() {
 	let mut node = Node::new(3, 5);
-	let at = node.block(4).hash;
+	let at = node.block(4);
 	node.bodies
-		.insert(at, vec![extrinsic(1).bytes().to_vec(), extrinsic(2).bytes().to_vec()]);
+		.insert(at.hash, vec![extrinsic(1).bytes().to_vec(), extrinsic(2).bytes().to_vec()]);
 	let (_, provider, chain, timer) = serve_timed(node);
 
 	let hashes = finish(ANSWER_WAIT, chain.extrinsic_hashes(GENESIS, at)).unwrap();
 	let legacy_reads = legacy_requests(&provider);
-	let unknown = past_the_hub_deadline(&timer, async move {
-		chain.extrinsic_hashes(GENESIS, H256([7; 32])).await
-	});
+	// Above the hub's finalized block, so the hub waits for it to be reported.
+	let unknown = HashAndNumber { hash: H256([7; 32]), number: 9 };
+	let unknown =
+		past_the_hub_deadline(
+			&timer,
+			async move { chain.extrinsic_hashes(GENESIS, unknown).await },
+		);
 
 	assert_eq!(hashes, Some(vec![extrinsic(1).hash(), extrinsic(2).hash()]));
 	assert_eq!(legacy_reads, no_requests());
 	assert_eq!(unknown.unwrap(), None);
+}
+
+/// A block finalized before the follow opened is one the hub will never
+/// report, so reading it goes to the legacy path without waiting out the
+/// hub's deadline.
+#[test]
+fn a_block_below_the_follow_is_read_on_the_legacy_path_at_once() {
+	let mut node = Node::new(3, 5);
+	let at = node.block(2);
+	node.bodies.insert(at.hash, vec![extrinsic(1).bytes().to_vec()]);
+	node.events.insert(at.hash, system_events(&[(0, "ExtrinsicSuccess")]));
+	let (_, provider, chain, _timer) = serve_timed(node);
+	finish(ANSWER_WAIT, chain.finalized_block(GENESIS)).unwrap();
+
+	let hashes = finish(ANSWER_WAIT, chain.extrinsic_hashes(GENESIS, at)).unwrap();
+	let outcome = finish(ANSWER_WAIT, chain.dispatch_outcome(GENESIS, at, extrinsic(1).hash()));
+
+	assert_eq!(hashes, Some(vec![extrinsic(1).hash()]));
+	assert_eq!(outcome.unwrap(), Some(DispatchOutcome::Succeeded));
+	let bodies = legacy_requests(&provider)
+		.into_iter()
+		.filter(|method| method == "chain_getBlock");
+	assert_eq!(bodies.count(), 2);
 }
 
 #[test]
@@ -1105,7 +1133,7 @@ fn a_known_block_whose_body_the_node_cannot_serve_is_an_error() {
 	node.unservable_bodies.insert(at.hash);
 	let (_, _, chain) = serve(node);
 
-	assert!(block_on(chain.extrinsic_hashes(GENESIS, at.hash)).is_err());
+	assert!(block_on(chain.extrinsic_hashes(GENESIS, at)).is_err());
 	assert!(block_on(chain.dispatch_outcome(GENESIS, at, extrinsic(1).hash())).is_err());
 }
 

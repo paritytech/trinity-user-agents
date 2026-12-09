@@ -52,7 +52,7 @@ fn a_held_block_answers_with_its_outcomes_after_its_unpin_with_no_read_of_it() {
 
 	let hash = finish(ANSWER_WAIT, chain.block_hash(GENESIS, 4)).unwrap();
 	let number = finish(ANSWER_WAIT, chain.block_number(GENESIS, at.hash)).unwrap();
-	let hashes = finish(ANSWER_WAIT, chain.extrinsic_hashes(GENESIS, at.hash)).unwrap();
+	let hashes = finish(ANSWER_WAIT, chain.extrinsic_hashes(GENESIS, at)).unwrap();
 	let outcomes = [extrinsic(1), extrinsic(2), extrinsic(3)].map(|extrinsic| {
 		finish(ANSWER_WAIT, chain.dispatch_outcome(GENESIS, at, extrinsic.hash())).unwrap()
 	});
@@ -94,7 +94,7 @@ fn a_block_finalized_between_follows_is_read_on_the_legacy_path_at_once() {
 	let held = finish(ANSWER_WAIT, chain.block_hash(GENESIS, 4)).unwrap();
 	let legacy_before = legacy_requests(&provider);
 	let hash = finish(ANSWER_WAIT, chain.block_hash(GENESIS, 5)).unwrap();
-	let hashes = finish(ANSWER_WAIT, chain.extrinsic_hashes(GENESIS, gap.hash)).unwrap();
+	let hashes = finish(ANSWER_WAIT, chain.extrinsic_hashes(GENESIS, gap)).unwrap();
 	let outcome =
 		finish(ANSWER_WAIT, chain.dispatch_outcome(GENESIS, gap, extrinsic(1).hash())).unwrap();
 

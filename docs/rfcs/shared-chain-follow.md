@@ -100,13 +100,14 @@ pub enum At {
     Best,
     /// The newest finalized block the hub has reported.
     Finalized,
-    /// A block by hash, waited for within the deadline until the hub reports it.
-    Hash(H256),
+    /// A block by hash, waited for within the deadline until the hub reports it. Unknown at once when the hub does
+    /// not pin it and its number is at or below the hub's finalized block.
+    Block(HashAndNumber),
 }
 
 impl FollowHub {
     /// Runs `op` on a lease within one deadline. If the follow stops under it, `op` runs once more on the new follow,
-    /// for `Hash` only if the new follow reports that block, so `op` must be safe to run twice.
+    /// for `Block` only if the new follow pins that block, so `op` must be safe to run twice.
     pub async fn run<T, E, F, Fut>(&self, at: At, op: F) -> Result<T, RunError<E>>
     where
         F: FnMut(Lease) -> Fut + Send,
@@ -180,7 +181,7 @@ Every core legacy reader moves to the hub.
 | dotNS manifests, identities, public profiles | A lease wrapper implementing `DotnsTransport` and `RuntimeApiCaller`, used inside `run` |
 | Heads | `current` and `heads` |
 | Block header, body and events | `block`, `body` and `storage` on a lease |
-| Inclusion and allowance reads at a block | A lease at `At::Hash` |
+| Inclusion and allowance reads at a block | A lease at `At::Block` |
 | Durable transaction search | `body` on a lease for each finalized block the hub reports, and `finalized_hash` for the canonicity check |
 | Metadata, runtime version, extrinsic building | `metadata` and `call` on a lease |
 | Runtime code hash for the metadata cache | A `hash` storage read of `:code` on the follow the call runs on |
@@ -200,7 +201,7 @@ and treats a retraction as a wait, not a rejection.
 
 When the follow stops, the hub fails every lease's reads with `HubError::Stopped` and runs each operation's closure once
 more on a new follow, inside the same deadline. A `Best` or `Finalized` operation reruns on the new follow's block, and
-an `At::Hash` operation reruns only if the new follow reports that hash. The hub reopens after a backoff that grows
+an `At::Block` operation reruns only if the new follow pins that block. The hub reopens after a backoff that grows
 while the follow keeps stopping. Best head subscribers wait for the new follow's first `bestBlockChanged`, and finalized
 head subscribers take its newest finalized block and may see a gap.
 

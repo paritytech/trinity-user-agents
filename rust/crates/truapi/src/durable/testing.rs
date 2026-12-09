@@ -438,8 +438,9 @@ impl BlockBackend for FakeChain {
 	async fn extrinsic_hashes(
 		&self,
 		_genesis: H256,
-		at: H256,
+		at: HashAndNumber,
 	) -> Result<Option<Vec<H256>>, RuntimeFailure> {
+		let at = at.hash;
 		let mut state = self.state.lock();
 		state.body_reads += 1;
 		let let_go = state.number_of(at).is_some_and(|number| self.let_go(&state, number));

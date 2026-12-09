@@ -68,14 +68,14 @@ impl BlockBackend for ChainRuntime {
 	async fn extrinsic_hashes(
 		&self,
 		genesis: H256,
-		at: H256,
+		at: HashAndNumber,
 	) -> Result<Option<Vec<H256>>, RuntimeFailure> {
 		const METHOD: &str = "extrinsic_hashes";
 		match hub_body(&self.follow_hub(genesis)?, at).await {
 			Ok(hashes) => Ok(Some(hashes)),
 			Err(error) => {
-				debug!(block = ?at, "reading a block body on the legacy path: {error}");
-				let body = body(&self.legacy(genesis).await?, at, METHOD).await?;
+				debug!(block = ?at.hash, "reading a block body on the legacy path: {error}");
+				let body = body(&self.legacy(genesis).await?, at.hash, METHOD).await?;
 				Ok(body.as_deref().map(extrinsic_hashes))
 			},
 		}
@@ -88,7 +88,7 @@ impl BlockBackend for ChainRuntime {
 		extrinsic_hash: H256,
 	) -> Result<Option<DispatchOutcome>, RuntimeFailure> {
 		let hub = self.follow_hub(genesis)?;
-		let (phase, outcome) = match hub_dispatch(&hub, at.hash, extrinsic_hash).await {
+		let (phase, outcome) = match hub_dispatch(&hub, at, extrinsic_hash).await {
 			Ok(None) => return Ok(None),
 			Ok(Some(dispatch)) => dispatch,
 			Err(error) => {
@@ -167,7 +167,7 @@ impl HubInclusion {
 /// an error, which the legacy reads answer instead.
 async fn hub_dispatch(
 	hub: &FollowHub,
-	at: H256,
+	at: HashAndNumber,
 	extrinsic_hash: H256,
 ) -> Result<Option<(Phase, Option<DispatchOutcome>)>, RuntimeFailure> {
 	let inclusion = hub_inclusion(hub, at, extrinsic_hash)
@@ -186,11 +186,11 @@ fn extrinsic_hashes(body: &[Vec<u8>]) -> Vec<H256> {
 
 /// The extrinsic hashes of block `at`, from what the hub scanned of it, else
 /// read on the hub while its follow pins the block.
-async fn hub_body(hub: &FollowHub, at: H256) -> Result<Vec<H256>, HubError> {
-	if let Some(scanned) = hub.scanned(at).await? {
+async fn hub_body(hub: &FollowHub, at: HashAndNumber) -> Result<Vec<H256>, HubError> {
+	if let Some(scanned) = hub.scanned(at.hash).await? {
 		return Ok(scanned.extrinsics.clone());
 	}
-	hub.run(At::Hash(at), |lease| async move { lease.body().await })
+	hub.run(At::Block(at), |lease| async move { lease.body().await })
 		.await
 		.map(|body| extrinsic_hashes(&body))
 		.map_err(run_error)
@@ -204,10 +204,10 @@ async fn hub_body(hub: &FollowHub, at: H256) -> Result<Vec<H256>, HubError> {
 /// the body, then the events and the metadata they decode against.
 async fn hub_inclusion(
 	hub: &FollowHub,
-	at: H256,
+	at: HashAndNumber,
 	extrinsic_hash: H256,
 ) -> Result<Option<HubInclusion>, HubError> {
-	if let Some(scanned) = hub.scanned(at).await? {
+	if let Some(scanned) = hub.scanned(at.hash).await? {
 		let Some(index) = scanned.extrinsics.iter().position(|hash| *hash == extrinsic_hash) else {
 			return Ok(None);
 		};
@@ -216,7 +216,7 @@ async fn hub_inclusion(
 		let (block, events) = (scanned.block, scanned.events.clone());
 		return Ok(Some(HubInclusion { block, index, events, spec_version, metadata }));
 	}
-	hub.run(At::Hash(at), |lease| async move {
+	hub.run(At::Block(at), |lease| async move {
 		let hashes = extrinsic_hashes(&lease.body().await?);
 		let Some(index) = hashes.iter().position(|hash| *hash == extrinsic_hash) else {
 			return Ok(None);

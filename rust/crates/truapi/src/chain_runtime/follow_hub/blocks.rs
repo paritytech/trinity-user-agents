@@ -115,7 +115,7 @@ pub enum BlockRuntime {
 pub enum Resolved {
 	/// A pinned block.
 	Pinned(HashAndNumber),
-	/// A block the follow will never report.
+	/// A block the follow does not pin and will not report.
 	Unknown,
 	/// Nothing yet, since the follow may still report it.
 	Wait,
@@ -249,9 +249,11 @@ impl Blocks {
 		match at {
 			At::Best => pinned(self.best),
 			At::Finalized => pinned(self.finalized),
-			At::Hash(hash) => match self.pinned_block(hash) {
-				Some(block) => Resolved::Pinned(block),
-				None if self.finalized_at_or_below_head(hash) => Resolved::Unknown,
+			At::Block(block) => match self.pinned_block(block.hash) {
+				Some(pinned) => Resolved::Pinned(pinned),
+				None if self.finalized.is_some_and(|head| block.number <= head.number) => {
+					Resolved::Unknown
+				},
 				None => Resolved::Wait,
 			},
 		}
@@ -449,13 +451,6 @@ impl Blocks {
 		for dropped in mem::replace(&mut self.scanned, kept).into_values() {
 			self.scanned_numbers.remove(&dropped.block.hash);
 		}
-	}
-
-	/// Whether the finalized list holds `hash` at or below the current
-	/// follow's finalized block.
-	fn finalized_at_or_below_head(&self, hash: H256) -> bool {
-		let Some(head) = self.finalized else { return false };
-		self.finalized_list.range(..=head.number).any(|(_, listed)| *listed == hash)
 	}
 
 	/// The number of the current follow's finalized block.

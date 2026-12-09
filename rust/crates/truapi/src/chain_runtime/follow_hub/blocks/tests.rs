@@ -57,7 +57,7 @@ fn the_heads_and_the_blocks_of_a_follow_end_with_it() {
 	assert_eq!(blocks.heads(), None);
 	assert_eq!(blocks.head(WatchedHead::Best), None);
 	assert_eq!(blocks.resolve(At::Best), Resolved::Wait);
-	assert_eq!(blocks.resolve(At::Hash(hash(1))), Resolved::Wait);
+	assert_eq!(blocks.resolve(At::Block(block(1, 1))), Resolved::Wait);
 }
 
 #[test]
@@ -67,10 +67,12 @@ fn a_hash_is_pinned_unknown_or_still_to_come() {
 	blocks.initialized(block(3, 3), hash(0), valid(7));
 
 	assert_eq!(blocks.resolve(At::Finalized), Resolved::Pinned(block(3, 3)));
-	assert_eq!(blocks.resolve(At::Hash(hash(3))), Resolved::Pinned(block(3, 3)));
+	assert_eq!(blocks.resolve(At::Block(block(3, 3))), Resolved::Pinned(block(3, 3)));
 	// Finalized on the last follow, below this one's finalized block.
-	assert_eq!(blocks.resolve(At::Hash(hash(1))), Resolved::Unknown);
-	assert_eq!(blocks.resolve(At::Hash(hash(4))), Resolved::Wait);
+	assert_eq!(blocks.resolve(At::Block(block(1, 1))), Resolved::Unknown);
+	// Never reported, below this follow's finalized block.
+	assert_eq!(blocks.resolve(At::Block(block(0xa, 2))), Resolved::Unknown);
+	assert_eq!(blocks.resolve(At::Block(block(4, 4))), Resolved::Wait);
 }
 
 #[test]
@@ -88,8 +90,10 @@ fn a_block_is_due_once_released_long_enough_with_no_lease() {
 
 	blocks.release_lease(hash(1));
 	assert_eq!(blocks.take_due(finalized_at + KEPT_FOR, KEPT_FOR), vec![hash(1)]);
-	assert_eq!(blocks.resolve(At::Hash(hash(1))), Resolved::Unknown);
-	assert_eq!(blocks.resolve(At::Hash(hash(0xf))), Resolved::Wait);
+	assert_eq!(blocks.resolve(At::Block(block(1, 1))), Resolved::Unknown);
+	// The pruned fork block is unpinned at a height the chain has finalized.
+	assert_eq!(blocks.resolve(At::Block(block(0xf, 2))), Resolved::Unknown);
+	assert_eq!(blocks.resolve(At::Block(block(0xf, 3))), Resolved::Wait);
 }
 
 #[test]
@@ -105,10 +109,9 @@ fn the_finalized_list_keeps_the_newest_blocks() {
 	blocks.end_generation();
 	blocks.initialized(numbered(listed + 5), H256::zero(), BlockRuntime::Unknown);
 
-	// Block 0 fell off the list, so nothing says the follow will not report it.
-	assert_eq!(blocks.resolve(At::Hash(numbered(0).hash)), Resolved::Wait);
-	assert_eq!(blocks.resolve(At::Hash(numbered(6).hash)), Resolved::Unknown);
-	assert_eq!(blocks.resolve(At::Hash(numbered(listed).hash)), Resolved::Unknown);
+	assert_eq!(blocks.finalized_hash(0), None);
+	assert_eq!(blocks.finalized_hash(6), Some(numbered(6).hash));
+	assert_eq!(blocks.finalized_hash(listed), Some(numbered(listed).hash));
 }
 
 /// A `finalized` event that names a block the follow never reported is one

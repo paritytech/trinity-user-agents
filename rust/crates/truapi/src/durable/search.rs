@@ -82,8 +82,9 @@ async fn read_body(
 	number: u64,
 ) -> Option<(HashAndNumber, Vec<H256>)> {
 	let hash = blocks.block_hash(genesis, number).await.ok().flatten()?;
-	let body = blocks.extrinsic_hashes(genesis, hash).await.ok().flatten()?;
-	Some((HashAndNumber { hash, number }, body))
+	let block = HashAndNumber { hash, number };
+	let body = blocks.extrinsic_hashes(genesis, block).await.ok().flatten()?;
+	Some((block, body))
 }
 
 #[cfg(test)]

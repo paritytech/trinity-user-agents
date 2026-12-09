@@ -961,8 +961,8 @@ fn a_finalized_block_below_the_new_follow_is_unknown_at_once() {
 	let served = serve(Node::default());
 	let hub = served.hub();
 	served.wait_for_finalized(&hub, 1);
-	let finalized_before = served.block(1).hash;
-	assert_eq!(leased(&hub, At::Hash(finalized_before)), Ok(served.block(1)));
+	let finalized_before = served.block(1);
+	assert_eq!(leased(&hub, At::Block(finalized_before)), Ok(served.block(1)));
 
 	served.script(|node| node.initialized = vec![3]);
 	served.stop();
@@ -970,9 +970,28 @@ fn a_finalized_block_below_the_new_follow_is_unknown_at_once() {
 	served.wait_for_finalized(&hub, 3);
 
 	assert_eq!(
-		leased(&hub, At::Hash(finalized_before)),
+		leased(&hub, At::Block(finalized_before)),
 		Err(RunError::Hub(HubError::UnknownBlock))
 	);
+}
+
+/// A lease waiting on a block the follow has not reported ends as soon as
+/// the follow finalizes its height with another block.
+#[test]
+fn a_waiting_block_is_unknown_once_its_height_is_finalized() {
+	let served = serve(Node::default());
+	let hub = served.hub();
+	served.wait_for_finalized(&hub, 1);
+	let other = HashAndNumber { hash: H256([9; 32]), number: 2 };
+	let waiting = start(async move { hub.run(At::Block(other), |_| async { Ok(()) }).await });
+	wait_until(|| served.timer.remaining() == vec![DEADLINE], "the run starts its deadline");
+	assert!(waiting.is_running());
+
+	served.new_block(2);
+	served.finalized(&[2], &[]);
+
+	let outcome: Read<()> = waiting.finish();
+	assert_eq!(outcome, Err(RunError::Hub(HubError::UnknownBlock)));
 }
 
 #[test]
@@ -996,8 +1015,8 @@ fn the_deadline_ends_a_run_that_waits_on_a_slot() {
 fn the_deadline_ends_a_run_that_waits_on_a_lease() {
 	let served = serve(Node::default());
 	let hub = served.hub();
-	let unreported = H256([9; 32]);
-	let waiting = start(async move { hub.run(At::Hash(unreported), |_| async { Ok(()) }).await });
+	let unreported = HashAndNumber { hash: H256([9; 32]), number: 9 };
+	let waiting = start(async move { hub.run(At::Block(unreported), |_| async { Ok(()) }).await });
 	wait_until(|| served.timer.remaining() == vec![DEADLINE], "the run starts its deadline");
 	wait_until(|| served.sent("chainHead_v1_header").len() == 1, "the follow reports its heads");
 
@@ -1046,7 +1065,7 @@ fn a_block_is_unpinned_ten_seconds_after_it_is_finalized_past_or_pruned() {
 	served.wait_for_finalized(&hub, 2);
 	served.timer.advance(Duration::from_secs(9));
 	served.new_block(3);
-	assert_eq!(leased(&hub, At::Hash(served.block(3).hash)), Ok(served.block(3)));
+	assert_eq!(leased(&hub, At::Block(served.block(3))), Ok(served.block(3)));
 	assert_eq!(served.unpins(), Vec::<Vec<H256>>::new());
 
 	served.timer.advance(Duration::from_secs(1));
@@ -1068,7 +1087,7 @@ fn a_leased_block_is_not_unpinned() {
 	served.wait_for_finalized(&hub, 2);
 	served.timer.advance(Duration::from_secs(10));
 	served.new_block(3);
-	assert_eq!(leased(&hub, At::Hash(served.block(3).hash)), Ok(served.block(3)));
+	assert_eq!(leased(&hub, At::Block(served.block(3))), Ok(served.block(3)));
 	assert_eq!(served.unpins(), Vec::<Vec<H256>>::new());
 
 	served.end_operation();

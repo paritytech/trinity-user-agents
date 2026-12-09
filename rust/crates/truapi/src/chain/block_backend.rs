@@ -67,11 +67,11 @@ pub trait BlockBackend: Send + Sync {
 	/// Number of the block with `hash`.
 	async fn block_number(&self, genesis: H256, hash: H256) -> Result<Option<u64>, RuntimeFailure>;
 
-	/// Hashes of the extrinsics in the block with hash `at`, in block order.
+	/// Hashes of the extrinsics in block `at`, in block order.
 	async fn extrinsic_hashes(
 		&self,
 		genesis: H256,
-		at: H256,
+		at: HashAndNumber,
 	) -> Result<Option<Vec<H256>>, RuntimeFailure>;
 
 	/// How the extrinsic with hash `extrinsic_hash` dispatched in block `at`,
