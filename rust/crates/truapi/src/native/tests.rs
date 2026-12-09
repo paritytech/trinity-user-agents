@@ -4834,8 +4834,8 @@ fn host_text_is_escaped_and_bounded() {
 	);
 }
 
-/// Every marker a host raises, so a new one is held to the same checks
-/// without anyone remembering to add it here.
+/// Every marker a host raises, so each is held to the same checks. A marker
+/// added to the table joins this list for them to reach it.
 const HOST_RAISED: &[(markers::CoreMarker, markers::Marker)] = &[
 	(
 		markers::CoreMarker::ProductNotificationNotScheduled,
@@ -4845,6 +4845,9 @@ const HOST_RAISED: &[(markers::CoreMarker, markers::Marker)] = &[
 		markers::CoreMarker::ProductNotificationLimitReached,
 		markers::PRODUCT_NOTIFICATION_LIMIT_REACHED,
 	),
+	(markers::CoreMarker::ProductPaymentFailed, markers::PRODUCT_PAYMENT_FAILED),
+	(markers::CoreMarker::ProductPaymentRequestFailed, markers::PRODUCT_PAYMENT_REQUEST_FAILED),
+	(markers::CoreMarker::ProductPaymentStreamFailed, markers::PRODUCT_PAYMENT_STREAM_FAILED),
 ];
 
 /// A value of the shape `kind` admits, or `None` for a kind a host cannot
