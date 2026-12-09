@@ -2536,8 +2536,9 @@ pub enum UserConfirmationReview {
 	NftPurseDrain(NftPurseDrainReview),
 }
 
-/// The products a review names to the user: the caller, and the owner of each
-/// account, context or purse it asks about.
+/// The products a review names to the user: the caller first when it has one,
+/// then the owner of each account, context or purse it asks about. The order
+/// matters: [`UserConfirmationReview::asking_product`] returns the first.
 impl NamesProducts for UserConfirmationReview {
 	fn products(&mut self) -> Vec<&mut ProductId> {
 		fn account<'a>(
@@ -2593,6 +2594,18 @@ impl NamesProducts for UserConfirmationReview {
 				NftPurseOwner::Root => vec![&mut review.calling_product_id],
 			},
 		}
+	}
+}
+
+impl UserConfirmationReview {
+	/// The product a host names as asking for this confirmation.
+	///
+	/// The first product the review names: the caller when it has one,
+	/// otherwise the product whose account signs. `None` only for a signature
+	/// with the wallet's identity account relayed without a caller, which
+	/// names no product.
+	pub fn asking_product(&self) -> Option<ProductId> {
+		self.clone().products().into_iter().next().cloned()
 	}
 }
 
