@@ -22,8 +22,8 @@ Configuration comes from four places:
 - **Build-time secrets** (Sentry DSN) — environment variables baked
   into the app by `generate_secrets.sh` (§2).
 - **The Trinity stack** the build ships (§4), or a newer copy of it the core
-  has fetched: the identity backend, the IPFS gateway, the DotNS contracts, the
-  `AccountDataStore` contract and the Coinage instance.
+  has fetched: the identity backend and its TURN issuer, the IPFS gateway, the
+  DotNS contracts, the `AccountDataStore` contract and the Coinage instance.
 - **Runtime configuration**, fetched at launch from Firebase Remote Config (§3):
   the chain set and the other settings listed there. Nothing in this group is
   bundled with the app: without a Firebase project serving these keys the app
@@ -120,8 +120,8 @@ Tester groups are a workflow variable rather than a secret: `FIREBASE_GROUPS` is
 set in `ios-firebase-debug-distribution.yml` (default `polkadotapp-ios`) and can be
 overridden per run.
 
-Backend and on-chain endpoints (identity backend, IPFS gateway, DotNS
-contracts) are **not** separate build-time variables: they come from the Trinity
+Backend and on-chain endpoints (identity backend, TURN issuer, IPFS gateway,
+DotNS contracts) are **not** separate build-time variables: they come from the Trinity
 stack the build ships (§4).
 
 Keys the app no longer reads are listed in neither table. Retiring their entries in
@@ -156,8 +156,8 @@ for the chains below to come up before showing any UI. If the fetch fails or the
 chain set is missing, it stays on the startup screen with a "Configuring
 application…" notice.
 
-The identity backend, the IPFS gateway, the DotNS contracts, the `AccountDataStore` contract and the Coinage instance
-are not Remote Config parameters. They come from the Trinity stack the build ships (§4), or from a newer copy of it the
+The identity backend and its TURN issuer, the IPFS gateway, the DotNS contracts, the `AccountDataStore` contract and
+the Coinage instance are not Remote Config parameters. They come from the Trinity stack the build ships (§4), or from a newer copy of it the
 core has fetched. The app reads them once per launch and asks the user to restart once the core runs a copy that names
 others. A service, the DotNS content resolver or the Coinage instance that copy does not name comes from the bundled
 copy, and a content resolver taken from it brings that copy's DotNS registry along. When the copy cannot be read at all

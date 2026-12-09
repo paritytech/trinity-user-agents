@@ -22,8 +22,8 @@ final class AppStackHostBridge: StackHostBridge, @unchecked Sendable {
         self.audience = audience
     }
 
-    /// The core's notice, or a restart once the core runs a copy whose services the app does not, unless the stack
-    /// has shut down.
+    /// The core's notice, or a restart once the core runs a copy whose services the app does not. Only a stack that
+    /// has shut down outranks the restart, for an audience the core shows that to.
     static func notice(_ coreNotice: StackNotice?, appRunsTheCoresServices: Bool) -> StackNotice? {
         guard !appRunsTheCoresServices, coreNotice != .expired else {
             return coreNotice

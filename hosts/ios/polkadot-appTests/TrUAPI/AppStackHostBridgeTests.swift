@@ -31,7 +31,7 @@ struct AppStackHostBridgeTests {
     }
 
     /// A copy whose services the app does not run needs the app restarted, which only a stack that has shut down
-    /// outranks.
+    /// outranks, as in the core's own order.
     @Test
     func theAppAsksForARestartOnceItRunsOtherServicesThanTheCore() {
         #expect(
