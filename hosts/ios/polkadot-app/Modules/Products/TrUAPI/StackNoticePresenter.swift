@@ -57,9 +57,9 @@ private extension StackNoticePresenter {
 }
 
 extension StackNoticeAudience {
-    /// Testnet builds are run by testers, release builds by users.
+    /// Testnet builds are run by testers. Release builds are run by users, and Safetynet shows what Release ships.
     static var ofThisBuild: StackNoticeAudience {
-        #if TESTNET_FEATURE
+        #if TESTNET_FEATURE && !SAFETYNET
             .testers
         #else
             .users
