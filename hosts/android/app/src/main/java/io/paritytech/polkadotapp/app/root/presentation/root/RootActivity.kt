@@ -119,8 +119,8 @@ class RootActivity : AppCompatActivity(R.layout.activity_root) {
 
     private val dockletInputEvents = DockletInputEvents()
 
-    private val dockletEdgeTouchGate by lazy(LazyThreadSafetyMode.NONE) {
-        DockletEdgeTouchGate(ViewConfiguration.get(this).scaledTouchSlop.toFloat())
+    private val dockletAutoHideTouchGate by lazy(LazyThreadSafetyMode.NONE) {
+        DockletAutoHideTouchGate(ViewConfiguration.get(this).scaledTouchSlop.toFloat())
     }
 
     private val dockletStripTouches by lazy(LazyThreadSafetyMode.NONE) {
@@ -175,11 +175,14 @@ class RootActivity : AppCompatActivity(R.layout.activity_root) {
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         val touch = when (ev.actionMasked) {
-            MotionEvent.ACTION_DOWN -> dockletEdgeTouchGate.onDown(DockletInput.Touch(ev.x, ev.y), onBackGestureEdge = isOnBackGestureEdge(ev.x))
-            MotionEvent.ACTION_MOVE -> dockletEdgeTouchGate.onMove(ev.x, ev.y)
-            MotionEvent.ACTION_UP -> dockletEdgeTouchGate.onUp()
+            MotionEvent.ACTION_DOWN -> {
+                dockletAutoHideTouchGate.onDown(DockletInput.Touch(ev.x, ev.y), onBackGestureEdge = isOnBackGestureEdge(ev.x))
+                null
+            }
+            MotionEvent.ACTION_MOVE -> dockletAutoHideTouchGate.onMove(ev.x, ev.y)
+            MotionEvent.ACTION_UP -> dockletAutoHideTouchGate.onUp()
             MotionEvent.ACTION_CANCEL -> {
-                dockletEdgeTouchGate.onCancel()
+                dockletAutoHideTouchGate.onCancel()
                 null
             }
             else -> null
