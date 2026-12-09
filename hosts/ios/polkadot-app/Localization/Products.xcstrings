@@ -1424,6 +1424,39 @@
         }
       }
     },
+    "signing.polkadotAccount": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Polkadot account"
+          }
+        }
+      }
+    },
+    "signing.productAccount": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Product account %1$(productId)@ #%2$(index)@"
+          }
+        }
+      }
+    },
+    "signing.unknownCaller": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A connected app"
+          }
+        }
+      }
+    },
     "statementSign.body": {
       "extractionState": "manual",
       "localizations": {

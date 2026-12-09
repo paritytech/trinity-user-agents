@@ -237,7 +237,7 @@ native-only adapter types are limited to lifecycle and callback behavior.
 The core requests product worker transitions through `requestWorkerTransition`
 (`request_worker_transition` in Rust). `Start` requires the worker to run;
 `Stop` permits it to stop when no references remain.
-A native wallet that runs its own SSO transport opens one SSO service per peer with `openSsoService` and passes it each incoming message; `prepareDisconnectRequest` builds a wallet-initiated disconnect. The core binds each service to the wallet activation that authenticated the peer. The [iOS SDK guide](ios/truapi-host/README.md#sso-session-handling) gives the call sequence.
+A native wallet that runs its own SSO transport opens one SSO service per peer with `openSsoService` and passes it each incoming message; `prepareDisconnectRequest` builds a wallet-initiated disconnect. The core binds each service to the wallet activation that authenticated the peer. The [iOS SDK guide](ios/truapi-host/README.md#sso-session-handling) and the [Android SDK guide](android/truapi-host/README.md#sso-session-handling) give the call sequence.
 See the core's [inter-host SSO design](rust/crates/truapi/RUNTIME.md#inter-host-sso)
 for typed handlers, canonical resource types, and consent bound to the signing session.
 
@@ -613,6 +613,20 @@ so `make dev` leaves the board empty with no error.
 
 ## How it works
 
+A product calls `@parity/truapi`, which encodes each call as a SCALE frame and sends it to the Rust core. In a browser, `@parity/truapi-host` runs the core as WASM in a Worker and passes it the frames over a `MessagePort`. The iOS and Android apps open a localhost WebSocket bridge in the core for the product's WebView to connect to, and implement the core's platform callbacks through UniFFI. The `truapi-host` CLI links the core and takes frames over a WebSocket. Each host supplies the core's chain connections: dotli and the CLI through `truapi-provider`, the phone apps through their own WebSocket clients.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/truapi-architecture-dark.svg">
+  <img alt="A product calls @parity/truapi, which sends frames to the truapi core: over a MessagePort to @parity/truapi-host in the browser, over a localhost WebSocket from a WebView in the iOS and Android apps, and over a WebSocket to the truapi-host CLI. The core takes its chain configuration from a Trinity stack descriptor and runs ring-VRF operations through truapi-verifiable. dotli and the CLI reach chains through truapi-provider, and the iOS and Android apps use their own WebSocket clients. truapi-codegen generates the TypeScript client." src="docs/assets/truapi-architecture-light.svg">
+</picture>
+
+Inside the core, `ProductRuntime` hands each frame to the dispatcher, which routes it to a typed handler in `ProductRuntimeHost`. The handlers call the host roles, NFT purses and `ChainRuntime`. The red boxes are the platform callbacks a host implements: UI prompts, storage, the `ChainProvider` JSON-RPC connection, host services, `OptionalPlatform` and payments.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/truapi-core-dark.svg">
+  <img alt="Product frames reach ProductRuntime through the WASM or localhost WebSocket bridge, or directly from the CLI's frame server. The dispatcher routes each call to ProductRuntimeHost, which hands it to host roles, NFT purses or ChainRuntime. Red boxes are the platform callbacks the host implements: UI prompts, storage, the ChainProvider JSON-RPC connection, host services, OptionalPlatform and payments." src="docs/assets/truapi-core-light.svg">
+</picture>
+
 1. The protocol is defined as Rust traits in [`rust/crates/truapi/`](rust/crates/truapi/), with each trait tagged `#[wire_trait(id = N)]` and each method tagged `#[wire(id = N)]` for a stable byte-level `(trait, method)` dispatch table. Every method's doc comment must carry a ` ```ts ` example, which codegen extracts into the playground's EXAMPLE tab; the build fails if any method is missing one.
 2. `truapi-codegen` reads rustdoc JSON for that crate and generates the TypeScript client under git-ignored paths in `js/packages/truapi/`. The client keeps historical payload codecs only for wire versions its methods send or receive. Host callbacks use the latest protocol payloads.
 3. Higher-level SDKs wrap the typed client; the transport encodes SCALE frames and ships them over WebSocket, `MessagePort`, or `postMessage` in iframe mode to the host.
@@ -754,7 +768,7 @@ it from `TRUAPI_SCAN_TEXT`, or with a dismissal when it is unset, so the
 battery runs it. The playground's
 Diagnosis skips it, since dot.li has no viewfinder and answers `Unsupported`.
 
-`Honour` (`vote`, `clear`, `statusSubscribe`) casts or clears the user's Honour vote on a subject with the personhood key (RFC "Honour vote"). The device with the key shows the sheet, built from the user's points on the People chain, then submits the transaction through the durable engine. `statusSubscribe` reports each status of the product's latest vote or clear on a subject and ends after `None`, `Done` or `Failed`. The host queries the status again every second until the vote or clear is in a block, then every 6 seconds until it is finalized. `InBlock` carries the block's hash and number, so a product can read the subject's score at that block. In TypeScript the number is a `bigint`, which `JSON.stringify` rejects. A paired host forwards all three calls to the device with the key. An Android phone answers a forwarded call with `Unsupported`. The battery and the playground's Diagnosis skip the service, since a vote is a real vote on chain.
+`Honour` (`vote`, `clear`, `statusSubscribe`) casts or clears the user's Honour vote on a subject with the personhood key (RFC "Honour vote"). The device with the key shows the sheet, built from the user's points on the People chain, then submits the transaction through the durable engine. `statusSubscribe` reports each status of the product's latest vote or clear on a subject and ends after `None`, `Done` or `Failed`. The host queries the status again every second until the vote or clear is in a block, then every 6 seconds until it is finalized. `InBlock` carries the block's hash and number, so a product can read the subject's score at that block. In TypeScript the number is a `bigint`, which `JSON.stringify` rejects. A paired host forwards all three calls to the device with the key. The battery and the playground's Diagnosis skip the service, since a vote is a real vote on chain.
 
 To run the playground locally in a plain browser tab, against a signing host on
 your own machine:

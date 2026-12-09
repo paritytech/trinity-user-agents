@@ -16,8 +16,8 @@ struct TrUAPIAllowanceRequest: Equatable {
 }
 
 /// Maps rust-core prompt reviews into the request models of the existing
-/// native prompt surfaces (permission, create-proof, allowance, sign-vrf)
-/// and the statement-sign prompt.
+/// native prompt surfaces (permission, create-proof, allowance) and the
+/// statement-sign prompt.
 protocol TrUAPIReviewPromptMapping: Sendable {
     func makePermissionRequest(from review: IdentityDisclosureReview) -> TrUAPIPermissionRequest
     func makePermissionRequest(from review: AccountAccessReview) -> TrUAPIPermissionRequest
@@ -27,7 +27,6 @@ protocol TrUAPIReviewPromptMapping: Sendable {
     func makePermissionRequest(from review: AccountAliasReview) -> TrUAPIPermissionRequest
     func makeCreateProofRequest(from review: CreateProofReview) throws -> CreateProofConfirmationRequest
     func makeAllowanceRequest(from review: ResourceAllocationReview) throws -> TrUAPIAllowanceRequest
-    func makeSignVrfRequest(from review: SignVrfReview) throws -> SignVrfConfirmationRequest
     func makeStatementSignRequest(
         from review: StatementStoreProductSignReview
     ) -> StatementSignConfirmationRequest
@@ -113,17 +112,6 @@ struct TrUAPIReviewPromptMapper: TrUAPIReviewPromptMapping {
         )
     }
 
-    func makeSignVrfRequest(from review: SignVrfReview) throws -> SignVrfConfirmationRequest {
-        try SignVrfConfirmationRequest(
-            callingProductId: review.callingProductId,
-            payload: SignVrfPayload(
-                account: review.request.account.toAppAccount(),
-                transcriptLabel: review.request.transcriptLabel,
-                items: review.request.items.map(makeTranscriptItem)
-            )
-        )
-    }
-
     func makeStatementSignRequest(
         from review: StatementStoreProductSignReview
     ) -> StatementSignConfirmationRequest {
@@ -148,11 +136,5 @@ private extension TrUAPIReviewPromptMapper {
         case .autoSigning:
             .autoSigning
         }
-    }
-
-    func makeTranscriptItem(
-        from item: TrUAPIHostVrfTranscriptItem
-    ) -> KeyDerivation.VrfTranscriptItem {
-        KeyDerivation.VrfTranscriptItem(label: item.label, value: item.value)
     }
 }

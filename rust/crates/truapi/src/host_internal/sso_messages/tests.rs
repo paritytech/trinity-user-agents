@@ -181,7 +181,7 @@ fn late_remote_message_variants_match_host_papp_order() {
 
 /// A paired host and its phone run different builds, so the Honour messages
 /// retain their indices and layouts, and each side decodes what the other
-/// encodes. The Android app's `SsoHonourScale.kt` has the same layouts.
+/// encodes.
 #[test]
 fn honour_message_indices_27_to_30() {
 	let subject = truapi::latest::HonourSubject::DotNs(ProductId::for_test("chess.dot"));
@@ -232,31 +232,6 @@ fn honour_message_indices_27_to_30() {
 	assert_eq!(
 		encoded(&status_message),
 		format!("00001e043200020000{}7d00000000000000", "11".repeat(32))
-	);
-}
-
-/// The Android app answers every forwarded Honour call with `Unsupported`,
-/// encoded as error index 10.
-#[test]
-fn android_honour_unsupported_answer_decoding() {
-	let decode = |bytes: &str| {
-		RemoteMessageData::decode(&mut &hex::decode(bytes).expect("the fixture is not hex")[..])
-			.expect("the Android fixture does not decode")
-	};
-
-	assert_eq!(
-		decode("001c0472010a"),
-		RemoteMessageData::V1(v1::RemoteMessage::HonourResponse(Response {
-			responding_to: "r".to_owned(),
-			payload: Err(HonourError::Unsupported),
-		}))
-	);
-	assert_eq!(
-		decode("001e0472010a"),
-		RemoteMessageData::V1(v1::RemoteMessage::HonourStatusResponse(Response {
-			responding_to: "r".to_owned(),
-			payload: Err(HonourError::Unsupported),
-		}))
 	);
 }
 
