@@ -179,8 +179,8 @@ by hand with `npm run stacks:update`.
 
 `ProductRuntimeConfig.stack` takes only those two byte arrays. dotli therefore cannot move to the `@parity/truapi-host`
 release that takes a config until every network it offers has one. That includes each network of a deployment that
-offers several, such as its Docker image. How such a deployment bundles its configs and lets the person pick a network
-is up to dotli.
+offers several, such as dotli.dev and dotli's Docker image. How such a deployment bundles its configs and lets the
+person pick a network is up to dotli.
 
 polkadot-desktop uses the same web runtime as dotli. Once it moves to a release that takes a config, it passes one in
 `ProductRuntimeConfig.stack` the same way.
