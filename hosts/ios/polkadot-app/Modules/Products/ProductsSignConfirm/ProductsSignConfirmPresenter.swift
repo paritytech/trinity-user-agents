@@ -1,8 +1,8 @@
 import Foundation
 import PolkadotUI
 
-/// Drives the reused `PolkadotSigningViewController` for rust-core signing
-/// confirmations: the sign action approves the request instead of signing.
+/// Drives `PolkadotSigningViewController` for core signing confirmations: the sign action approves the request instead
+/// of signing.
 @MainActor
 final class ProductsSignConfirmPresenter {
     weak var view: PolkadotSigningViewProtocol?
