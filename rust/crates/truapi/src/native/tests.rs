@@ -720,6 +720,7 @@ pub fn native_host_runtime_config() -> HostRuntimeConfig {
 		local_session_secret: Some(vec![7; 32]),
 		local_session_lite_username: Some("alice".to_string()),
 		device_encryption_key: None,
+		launch_services: None,
 	}
 }
 
@@ -2512,7 +2513,9 @@ fn a_rebuilt_runtime_runs_the_descriptor_the_last_one_fetched() {
 /// stored, not the bundled one, or the app would call the old stack's DUB
 /// while its core runs the new chains. What that copy lacks still comes from
 /// the bundled copy, and a database that does not open leaves the bundled
-/// copy's services, so the app can start.
+/// copy's services, so the app can start. An app keeps its services for the
+/// process and can build a second runtime in it, so a runtime that starts
+/// from a copy giving other services than the app kept asks for a restart.
 #[test]
 fn a_host_takes_its_services_from_the_copy_its_next_runtime_starts_from() {
 	let address = |byte: u8| format!("0x{}", hex::encode([byte; 20]));
@@ -2569,7 +2572,17 @@ fn a_host_takes_its_services_from_the_copy_its_next_runtime_starts_from() {
 
 	let after_the_fetch = launch_services(&config.database_directory);
 	let without_a_database = launch_services(&not_a_directory.path().to_string_lossy());
-	let next_runtime = build_runtime(config.clone()).expect("host runtime config should be valid");
+	let next_runtime_keeping = |launch_services: &StackServices| {
+		let runtime = build_runtime(HostRuntimeConfig {
+			launch_services: Some(launch_services.clone()),
+			..config.clone()
+		})
+		.expect("host runtime config should be valid");
+		let status = runtime.stack_status();
+		(status.generation, status.restart_required)
+	};
+	let keeping_the_services_from_before = next_runtime_keeping(&before_any_runtime);
+	let keeping_the_services_read_again = next_runtime_keeping(&after_the_fetch);
 
 	let bundled_services = StackServices {
 		dub: "https://dub.bundled.invalid/".to_owned(),
@@ -2585,7 +2598,8 @@ fn a_host_takes_its_services_from_the_copy_its_next_runtime_starts_from() {
 			before_any_runtime,
 			after_the_fetch,
 			without_a_database,
-			next_runtime.stack_status().generation
+			keeping_the_services_from_before,
+			keeping_the_services_read_again,
 		),
 		(
 			bundled_services.clone(),
@@ -2595,7 +2609,8 @@ fn a_host_takes_its_services_from_the_copy_its_next_runtime_starts_from() {
 				..bundled_services.clone()
 			},
 			bundled_services,
-			"second".to_owned(),
+			("second".to_owned(), true),
+			("second".to_owned(), false),
 		)
 	);
 }

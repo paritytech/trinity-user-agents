@@ -10,7 +10,8 @@ use super::account_data_store_in;
 ///
 /// They serve features such as sign-in through the DUB and dotNS resolution.
 /// A service is the base URL its descriptor prefers.
-#[cfg_attr(test, derive(Clone, Debug, PartialEq))]
+#[derive(Clone, PartialEq)]
+#[cfg_attr(test, derive(Debug))]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct StackServices {
 	/// The Device Uniqueness Backend, which usernames and sign-in go through.
@@ -66,7 +67,7 @@ impl NamedServices {
 		let (dub, turn) = self
 			.dub_with_turn()
 			.or_else(|| bundled.dub_with_turn())
-			.ok_or(missing("dub and turn services"))?;
+			.ok_or(missing("dub service together with a turn service"))?;
 		let ipfs_gateway = self
 			.ipfs_gateway
 			.as_ref()

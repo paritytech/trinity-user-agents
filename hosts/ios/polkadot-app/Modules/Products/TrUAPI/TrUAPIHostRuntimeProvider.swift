@@ -46,6 +46,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
     private let remoteConfig: RemoteConfigObserving?
     private let appliedConfig: () -> RemoteAppConfig?
     private let deviceEncryptionKeys: DeviceEncryptionKeyManager
+    private let stackServices: StackServicesProviding
     private let stackNotices: StackNoticePresenting
     private let logger: CoreEventLoggerProtocol
 
@@ -72,6 +73,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         remoteConfig: RemoteConfigObserving? = nil,
         appliedConfig: @escaping () -> RemoteAppConfig? = { AppConfigProvider.shared.getRemoteConfig() },
         deviceEncryptionKeys: DeviceEncryptionKeyManager = .shared,
+        stackServices: StackServicesProviding,
         stackNotices: StackNoticePresenting,
         logger: CoreEventLoggerProtocol
     ) {
@@ -84,6 +86,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         self.remoteConfig = remoteConfig
         self.appliedConfig = appliedConfig
         self.deviceEncryptionKeys = deviceEncryptionKeys
+        self.stackServices = stackServices
         self.stackNotices = stackNotices
         self.logger = logger
     }
@@ -156,13 +159,14 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
 
         let secret = try entropyManager.fetchRootEntropy()
         let handedOverKey = try deviceEncryptionKeys.keyToHandOver()
-        let runtimeConfig = try Self.makeRuntimeConfig(
+        var runtimeConfig = try Self.makeRuntimeConfig(
             secret: secret,
             liteUsername: settingsManager.string(for: .username),
             databaseDirectory: Self.coreDatabaseDirectory(),
             deviceEncryptionKey: handedOverKey,
             materialsEnabled: appliedConfig()?.materialsEnabled ?? false
         )
+        runtimeConfig.launchServices = stackServices.launchServices()
 
         let chainConnections = TrUAPIV2SpecConnectionPool(
             chainRegistry: chainRegistry,

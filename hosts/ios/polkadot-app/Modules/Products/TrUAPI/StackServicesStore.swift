@@ -45,12 +45,16 @@ struct StackServicesUnavailable: Error {}
 protocol StackServicesProviding: AnyObject, Sendable {
     /// The services of the stack the core starts from, or `nil` when the app cannot read them.
     func services() -> AppStackServices?
+
+    /// The same services as the core gave them, for each runtime to check the copy it starts from against.
+    func launchServices() -> StackServices?
 }
 
 /// Reads, once per launch, the services of the stack the core will start from, as
 /// `BundledStack.launchServices(databaseDirectory:)` gives them. The app keeps them for the run, as features such as
 /// Coinage capture them when they start. A newer copy that names others runs from the next start, and the core's
-/// stack status asks the user to restart.
+/// stack status asks the user to restart. Each runtime gets them too, so one built later in the run on a copy that
+/// names others asks for the restart as well.
 final class StackServicesStore: StackServicesProviding, @unchecked Sendable {
     static let shared = StackServicesStore(
         read: {
@@ -71,36 +75,45 @@ final class StackServicesStore: StackServicesProviding, @unchecked Sendable {
     }
 
     func services() -> AppStackServices? {
-        lock.withLock {
-            if let launched {
-                return launched.services
-            }
-            let services = readServices()
-            launched = Launched(services: services)
-            return services
-        }
+        launch().services
+    }
+
+    func launchServices() -> StackServices? {
+        launch().read
     }
 }
 
-/// What the app read at launch, `nil` services included.
+/// What the app read at launch, failures included.
 private struct Launched {
+    let read: StackServices?
     let services: AppStackServices?
 }
 
 private extension StackServicesStore {
-    func readServices() -> AppStackServices? {
+    func launch() -> Launched {
+        lock.withLock {
+            if let launched {
+                return launched
+            }
+            let firstRead = readOnce()
+            launched = firstRead
+            return firstRead
+        }
+    }
+
+    func readOnce() -> Launched {
         let services: StackServices
         do {
             services = try read()
         } catch {
             logger.error("[truapi] the app cannot read its services from the stack: \(error)")
-            return nil
+            return Launched(read: nil, services: nil)
         }
 
         guard let usable = AppStackServices(services) else {
             logger.error("[truapi] the stack names a service that is not a URL: \(services)")
-            return nil
+            return Launched(read: services, services: nil)
         }
-        return usable
+        return Launched(read: services, services: usable)
     }
 }

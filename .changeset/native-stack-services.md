@@ -9,6 +9,8 @@ built on that directory starts from. What that copy lacks comes from the bundled
 issuer and the content resolver together with its registry. A host reads them before it builds the runtime. When the
 database does not open, they come from the bundled copy. It fails when neither copy names one the host needs.
 
-A newer copy that changes one of them runs from the next start, so the core and the host's features never call
-different services. `StackStatus` sets `restartRequired` once that copy is stored. Web hosts read no services, but they
+A newer copy that changes one of them runs from the next start, so the host's features always call the services of the
+copy the core runs. `StackStatus` sets `restartRequired` once that copy is stored. A host that passes the services it
+kept as `HostRuntimeConfig.launchServices` also gets `restartRequired` from the first status of a runtime whose copy
+gives others, as when an earlier runtime in the same process stored a newer copy. Web hosts read no services, but they
 get `restartRequired` for such a copy too.

@@ -13,6 +13,7 @@ use crate::{
 	store::{Db, DbError, core_db_config},
 	time::{RealTimer, SystemClock},
 };
+use trinity_stack::Descriptor;
 use truapi::{Bytes32, latest::HostPlatform};
 
 /// Process-owned native host configuration shared by every product execution.
@@ -55,6 +56,15 @@ pub struct HostRuntimeConfig {
 	/// core holds, or generates one.
 	#[uniffi(default)]
 	pub device_encryption_key: Option<Bytes32>,
+	/// The services and contracts the host's own features run with, as
+	/// [`BundledStack::launch_services`] gave them. When the copy the runtime
+	/// starts from gives others, as when an earlier runtime in the same
+	/// process stored a newer copy after the host read them,
+	/// [`StackStatus::restart_required`](crate::platform::StackStatus::restart_required)
+	/// is set from the first status. `None` for a host whose features read
+	/// none.
+	#[uniffi(default)]
+	pub launch_services: Option<StackServices>,
 }
 
 /// The stack a host build ships: the bytes of its build config and of the
@@ -95,21 +105,14 @@ impl BundledStack {
 		&self,
 		database_directory: String,
 	) -> Result<StackServices, NativeRuntimeConfigError> {
-		let config = BuildConfig::parse(&self.config)?;
-		let bundled = NamedServices::from(&StackRefresh::bundled_descriptor(
-			config.pointer().clone(),
-			&self.descriptor,
-			config.reserved_values().clone(),
-			&SystemClock,
-		)?);
 		let started_from = match open_core_db(Path::new(&database_directory)) {
-			Ok(core_db) => NamedServices::from(&self.load(core_db)?.descriptor()),
+			Ok(core_db) => Some(self.load(core_db)?.descriptor()),
 			Err(error) => {
 				tracing::warn!("taking the host's services from the bundled stack: {error}");
-				return Ok(bundled.for_launch(&bundled)?);
+				None
 			},
 		};
-		Ok(started_from.for_launch(&bundled)?)
+		self.services_for_launch(started_from.as_ref())
 	}
 }
 
@@ -130,6 +133,37 @@ impl BundledStack {
 			Box::new(SystemClock),
 		))?;
 		Ok(stack_refresh)
+	}
+
+	/// Whether `launch_services` are the services a host launches with when
+	/// its runtime runs `stack_refresh`.
+	///
+	/// Fails as [`Self::launch_services`] does when neither that copy nor the
+	/// bundled one names a service the host needs.
+	pub fn gives_launch_services(
+		&self,
+		stack_refresh: &StackRefresh,
+		launch_services: &StackServices,
+	) -> Result<bool, NativeRuntimeConfigError> {
+		let services = self.services_for_launch(Some(&stack_refresh.descriptor()))?;
+		Ok(services == *launch_services)
+	}
+
+	/// The services a host launches with when its runtime starts from
+	/// `started_from`, or from the bundled copy when `None`.
+	fn services_for_launch(
+		&self,
+		started_from: Option<&Descriptor>,
+	) -> Result<StackServices, NativeRuntimeConfigError> {
+		let config = BuildConfig::parse(&self.config)?;
+		let bundled = NamedServices::from(&StackRefresh::bundled_descriptor(
+			config.pointer().clone(),
+			&self.descriptor,
+			config.reserved_values().clone(),
+			&SystemClock,
+		)?);
+		let started_from = started_from.map(NamedServices::from);
+		Ok(started_from.as_ref().unwrap_or(&bundled).for_launch(&bundled)?)
 	}
 }
 
@@ -167,6 +201,8 @@ pub struct NativeResolvedHostRuntimeConfig {
 	pub local_session_lite_username: Option<String>,
 	/// Device encryption secret to adopt before that session activates.
 	pub device_encryption_key: Option<Bytes32>,
+	/// The services the host's own features run with.
+	pub launch_services: Option<StackServices>,
 	/// Directory the core database lives in.
 	pub database_directory: PathBuf,
 }
@@ -263,6 +299,7 @@ impl TryFrom<HostRuntimeConfig> for NativeResolvedHostRuntimeConfig {
 			local_session_secret: config.local_session_secret,
 			local_session_lite_username: config.local_session_lite_username,
 			device_encryption_key: config.device_encryption_key,
+			launch_services: config.launch_services,
 			database_directory: PathBuf::from(config.database_directory),
 		})
 	}

@@ -169,8 +169,11 @@ pub struct StackStatus {
 	/// generation, or a service or contract a host's own features take at
 	/// launch, [`StackServices`](super::StackServices). It runs that copy
 	/// from its next start, so build the runtime and read the host's
-	/// services again to follow it. A copy that changes a field the first
-	/// copy pins, such as the TLD, never sets it: the core refuses that copy.
+	/// services again to follow it. A native host whose features run other
+	/// services than the copy the core runs gives, as its `launch_services`
+	/// config says, gets it from the first status too. A copy that changes a
+	/// field the first copy pins, such as the TLD, never sets it: the core
+	/// refuses that copy.
 	pub restart_required: bool,
 	/// The last finished fetch, or `None` before the first one. A fetch that
 	/// changed the stored record finishes once that record is stored or its
@@ -220,6 +223,9 @@ pub struct StackSource {
 	/// Whether the last copy the server gave changes a pinned field. Only a
 	/// new build takes such a copy, so fetching it sooner brings nothing.
 	needs_a_new_build: bool,
+	/// Whether the host's own features run something the running copy does
+	/// not give them, which only a restart of the host brings in line.
+	host_must_restart: bool,
 	/// The `sequence` of the last copy refused for changing a pinned field.
 	/// The server keeps serving such a copy, and every hourly fetch refuses it
 	/// again, so the core warns about each copy once.
@@ -361,6 +367,7 @@ impl StackSource {
 			before_store: None,
 			record_drops_etag: false,
 			needs_a_new_build: false,
+			host_must_restart: false,
 			warned_of_pinned_change: None,
 		}
 	}
@@ -380,6 +387,12 @@ impl StackSource {
 		&self.running.stack
 	}
 
+	/// Asks the host to restart from now on: its own features run something
+	/// the running copy does not give them.
+	pub fn ask_host_to_restart(&mut self) {
+		self.host_must_restart = true;
+	}
+
 	/// What the host is told about the stack.
 	///
 	/// While the record a [`Self::fetched`] returned is being stored, this is
@@ -395,7 +408,7 @@ impl StackSource {
 			generation: self.running.descriptor.generation.clone(),
 			stale: self.stale,
 			expired: self.expired,
-			restart_required: self.next_start.is_some(),
+			restart_required: self.next_start.is_some() || self.host_must_restart,
 			last_refresh: self.last_refresh.clone(),
 			mismatches,
 		}

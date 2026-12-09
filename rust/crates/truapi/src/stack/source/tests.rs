@@ -201,8 +201,8 @@ fn a_moved_account_data_store_runs_from_the_next_start() {
 
 /// A host's own features take their services at launch and keep them, so a
 /// copy that moves one also runs from the next start, when the host takes the
-/// new ones. Switching at once would leave the core calling the new DUB while
-/// the app calls the old one.
+/// new ones. Switching at once would leave the core running a copy whose
+/// services the app does not call.
 #[test]
 fn a_moved_service_runs_from_the_next_start() {
 	let bundled = published_test_descriptor(1, "first", TEST_STACK_PEOPLE);

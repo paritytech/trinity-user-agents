@@ -125,7 +125,9 @@ Before it builds the runtime, the app reads the services and contracts its own
 features use, such as the DUB and the dotNS contracts, from
 `BundledStack.launchServices(databaseDirectory:)`. It gets those of the copy
 the runtime will start from, with what that copy lacks taken from the bundled
-copy. A newer copy that changes them sets `restartRequired`.
+copy. A newer copy that changes them sets `restartRequired`. Pass them to each
+runtime as `HostRuntimeConfig.launchServices`, so that one built later in the
+same process on a copy that gives others sets it too.
 
 Run the package tests in their UIKit host on an iOS simulator (the xcframework has no macOS slice). The helper installs pinned XcodeGen under `.agent/tools`, generates the project, and selects an available simulator:
 

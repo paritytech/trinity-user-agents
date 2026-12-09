@@ -250,6 +250,13 @@ impl StackRefresh {
 		self.shared.source().descriptor().clone()
 	}
 
+	/// Sets [`StackStatus::restart_required`] for the life of the runtime:
+	/// the host's own features run something the copy the core runs does not
+	/// give them. Call it before [`Self::start`], which reports the status.
+	pub fn ask_host_to_restart(&self) {
+		self.shared.source().ask_host_to_restart();
+	}
+
 	/// Whether the copy is due for a fetch: an hour old, or never fetched, as
 	/// a bundled copy is.
 	///

@@ -6,7 +6,8 @@ import TrUAPIHost
 
 struct StackServicesStoreTests {
     /// The app reads the copy its core will start from, so both call the same stack. Features such as Coinage capture
-    /// what they read when they start, so the store reads once and keeps it for the run.
+    /// what they read when they start, so the store reads once and keeps it for the run, and each runtime checks its
+    /// copy against that same read.
     @Test
     func theServicesAreReadOncePerRun() {
         let reads = CallCounter()
@@ -20,9 +21,11 @@ struct StackServicesStoreTests {
 
         let firstRead = store.services()
         let secondRead = store.services()
+        let forEachRuntime = store.launchServices()
 
         #expect(reads.count == 1)
         #expect([firstRead, secondRead] == [Self.expected, Self.expected])
+        #expect(forEachRuntime == Self.services)
     }
 
     /// The app's launch gates wait for services, so a read that fails, or a service the app cannot call, has to come
@@ -41,6 +44,7 @@ struct StackServicesStoreTests {
     @Test
     func aFreshInstallGetsEveryServiceTheAppNeeds() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
 
         let services = try TrUAPIBundledStack.load().launchServices(databaseDirectory: directory.path)

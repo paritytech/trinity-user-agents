@@ -363,7 +363,10 @@ resolution, take their services and contracts from
 `BundledStack::launch_services` before the host builds the runtime. They are
 those of the copy the runtime will start from, read from the same database, with
 what that copy lacks taken from the bundled copy. The host keeps them until it
-is restarted, which is why a copy that changes one waits for the next start.
+is restarted, which is why a copy that changes one waits for the next start. It
+passes them to each runtime it builds as `HostRuntimeConfig::launch_services`,
+and a runtime whose copy gives others, as one built later in the same process
+can, sets `restart_required` from its first status.
 
 #### After a wipe
 

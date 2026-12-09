@@ -11,6 +11,8 @@ final class StubStackServices: StackServicesProviding, @unchecked Sendable {
     }
 
     func services() -> AppStackServices? { current }
+
+    func launchServices() -> StackServices? { nil }
 }
 
 extension AppStackServices {

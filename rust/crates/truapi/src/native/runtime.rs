@@ -163,6 +163,11 @@ impl NativeTrUApiHostRuntime {
 		let directory = &runtime_config.database_directory;
 		let core_db = open_core_db(directory)?;
 		let stack_refresh = runtime_config.stack.load(core_db.clone())?;
+		if let Some(launch_services) = &runtime_config.launch_services &&
+			!runtime_config.stack.gives_launch_services(&stack_refresh, launch_services)?
+		{
+			stack_refresh.ask_host_to_restart();
+		}
 		let stack = stack_refresh.stack();
 		let pinned = PinnedPocketCard::privileged(stack.tld())
 			.expect("a verified stack names a dotNS TLD; qed");
