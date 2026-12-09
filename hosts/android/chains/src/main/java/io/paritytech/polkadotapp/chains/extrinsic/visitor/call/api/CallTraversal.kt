@@ -25,16 +25,3 @@ fun CallTraversal.collectAll(
         }
     }
 }
-
-fun CallTraversal.collectLeafs(
-    source: GenericCall.Instance,
-    initialOrigin: AccountId,
-): List<CallVisit> {
-    return buildList {
-        traverse(source, initialOrigin) {
-            if (it.isLeaf) {
-                add(it)
-            }
-        }
-    }
-}

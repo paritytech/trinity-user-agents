@@ -208,6 +208,29 @@ The `NativeAnnouncedPairing` that `notifyPairingAllowanceAllocation` returns ret
 
 On the execution: `publishChatAction` delivers a user's action back to the product (buffered until it subscribes), `notifyChatRoomsChanged` republishes the room list, `render` returns a `Flow` of `RendererNode` trees for one render context, `publishRendererAction` delivers a renderer action back to the product, and `sessionChatIdentityKey` reads the session's X25519 chat identity key. A feature takes a worker reference with `runtime.claimWorker(productId)` when it needs the product and calls `claim.release()` when that work ends. The runtime bridge receives the resulting `requestWorkerTransition` calls. Opening, replacing or closing a render stream leaves the feature's claim intact. Two rules the core cannot check are the host's to keep: send a render context only for a surface the product's manifest `includes`, and publish a renderer action only from the current tree of an open render stream.
 
+## SSO session handling
+
+A host that runs its own SSO transport, with its own pairing, statement store and encryption, hands the core each decrypted message. `openSsoService` binds one paired host to the active wallet. It takes the statement account id and the encryption public key the transport answers that host with, and the core rejects the call unless both are the active wallet's own. Activating a local session again, even with the same secret, invalidates every service opened before it.
+
+```kotlin
+val service = runtime.openSsoService(
+    ownStatementAccountId = statementAccountId,
+    ownEncryptionPublicKey = encryptionPublicKey,
+)
+```
+
+Keep one service per paired host. Call `service.handleSsoControl(message)` first for every decrypted SCALE message: a non-null outcome means the message was handled there, which is how a `Cancel` reaches a request that still waits on the user. Queue the messages it returns null for, in arrival order, for `service.handleSsoRequest(message)`. Both calls throw for a message the core cannot decode. The core neither drops redelivered messages nor answers one request at a time, so both are the host's.
+
+`SsoRequestOutcome` says what to do next:
+
+- `Response`: post its `message` over the same transport. A request the user refused, or one that arrived after the wallet changed, is answered this way too.
+- `Disconnected`: the paired host ended the session, so drop its transport and its stored pairing.
+- `Ignored`: nothing to post.
+
+A request that needs the user suspends on the runtime bridge's `confirmUserAction` or `confirmPermission`. When the paired host withdraws it, the coroutine behind that callback is cancelled, and the host closes the prompt it opened.
+
+`runtime.prepareDisconnectRequest()` builds the `Disconnected` message a wallet posts to end a session, and needs no active wallet. Posting it and dropping the stored pairing stay with the host.
+
 ## Architecture
 
 ```text
