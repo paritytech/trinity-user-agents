@@ -152,9 +152,9 @@ private extension TrUAPIActionPromptViewFactory {
         switch removal {
         case nil:
             String(localized: .Products.actionHonourStateNew)
-        case let .thisSubject(.up, voteTime)?:
+        case let .sameSubject(.up, voteTime)?:
             String(localized: .Products.actionHonourStateRemoveThisUp(date: formatDate(voteTime)))
-        case let .thisSubject(.down, voteTime)?:
+        case let .sameSubject(.down, voteTime)?:
             String(localized: .Products.actionHonourStateRemoveThisDown(date: formatDate(voteTime)))
         case let .otherSubject(.up, voteTime)?:
             String(localized: .Products.actionHonourStateRemoveOtherUp(date: formatDate(voteTime)))
