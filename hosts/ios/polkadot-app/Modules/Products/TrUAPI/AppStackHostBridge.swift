@@ -2,16 +2,24 @@ import Foundation
 import SubstrateSdk
 import TrUAPIHost
 
-/// Writes each status of the stack the core runs to the app's log, and shows the user what it needs them to know.
+/// Writes each status of the stack the core runs to the app's log, and shows the notice the core picks from it for
+/// `audience`, or a restart once the core runs services the app does not.
 final class AppStackHostBridge: StackHostBridge, @unchecked Sendable {
     private let logger: LoggerProtocol
     private let services: StackServicesProviding
-    private let notices: StackNoticePresenter
+    private let notices: StackNoticePresenting
+    private let audience: StackNoticeAudience
 
-    init(logger: LoggerProtocol, services: StackServicesProviding, notices: StackNoticePresenter) {
+    init(
+        logger: LoggerProtocol,
+        services: StackServicesProviding,
+        notices: StackNoticePresenting,
+        audience: StackNoticeAudience
+    ) {
         self.logger = logger
         self.services = services
         self.notices = notices
+        self.audience = audience
     }
 
     /// The core's notice, or a restart once the core runs a copy whose services the app does not, unless the stack
@@ -24,8 +32,8 @@ final class AppStackHostBridge: StackHostBridge, @unchecked Sendable {
     }
 
     func stackChanged(status: StackStatus) {
-        let lastRefresh = status.lastRefresh.map { "\($0)" } ?? "none yet"
-        let mismatches = status.mismatches.map(\.logDescription)
+        let lastRefresh = status.lastRefresh.map(String.init(describing:)) ?? "none yet"
+        let mismatches = status.mismatches.map(\.description)
         let appRunsTheCoresServices = services.runs(status.services())
         logger.info(
             "[truapi] stack generation \(status.generation): stale \(status.stale), expired \(status.expired), "
@@ -33,7 +41,7 @@ final class AppStackHostBridge: StackHostBridge, @unchecked Sendable {
                 + "mismatches \(mismatches), app runs its services \(appRunsTheCoresServices)"
         )
 
-        let notice = Self.notice(status.notice(), appRunsTheCoresServices: appRunsTheCoresServices)
+        let notice = Self.notice(status.notice(audience: audience), appRunsTheCoresServices: appRunsTheCoresServices)
         // The main queue keeps the order the core reported in, which separate main-actor tasks do not promise.
         DispatchQueue.main.async { [notices] in
             MainActor.assumeIsolated {
@@ -43,14 +51,13 @@ final class AppStackHostBridge: StackHostBridge, @unchecked Sendable {
     }
 }
 
-private extension StackMismatch {
-    var logDescription: String {
-        switch self {
-        case let .genesisHash(role, named, answered):
-            "the \(role) chain gave genesis hash \(answered.toHex(includePrefix: true)), "
-                + "not \(named.toHex(includePrefix: true))"
-        case let .networkSuffix(named, answered):
-            "People's NetworkSuffix is \"\(answered)\", not the stack's tld \"\(named)\""
-        }
+extension StackNoticeAudience {
+    /// Testnet builds are run by testers, release builds by users.
+    static var ofThisBuild: StackNoticeAudience {
+        #if TESTNET_FEATURE
+            .testers
+        #else
+            .users
+        #endif
     }
 }

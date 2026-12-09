@@ -22,6 +22,8 @@ pub use truapi_provider::{
 
 use truapi::Bytes32;
 
+use crate::BulletinCid;
+
 /// In-memory mock platform for tests and host simulators (enable the `mock` feature).
 #[cfg(feature = "mock")]
 pub mod mock;
@@ -34,32 +36,39 @@ pub use crate::{
 	stack::{
 		BuildConfig, BuildConfigError, CoreStorageRecords, Pinned, ReplaceCheck,
 		ReservedValuesPolicy, Stack, StackChains, StackError, StackFetchRequest,
-		StackFetchResponse, StackHost, StackIdentity, StackMismatch, StackNotice, StackRecords,
-		StackRefresh, StackRefreshOutcome, StackRun, StackServices, StackStatus, UnservedProduct,
+		StackFetchResponse, StackHost, StackIdentity, StackMismatch, StackNotice,
+		StackNoticeAudience, StackRecords, StackRefresh, StackRefreshOutcome, StackRun,
+		StackServices, StackStatus, UnservedProduct,
 	},
 };
 
 use truapi::{
 	latest::{
-		AllocatableResource, ChatAction, ChatActions, ChatCustomMessage, ChatFile, ChatMedia,
-		ChatMessageContent, ChatReaction, ChatRichText, ChatRoomRegistrationStatus, CodeFormat,
+		AllocatableResource, ChatAction, ChatActions, ChatCustomBody, ChatCustomMessage,
+		ChatFeedUpdate, ChatFile, ChatIconChange, ChatMedia, ChatMediaItem, ChatMediaMeta,
+		ChatMessage, ChatMessageBody, ChatMessageContent, ChatMessageOrigin, ChatPreviewMessage,
+		ChatPreviewReaction, ChatReaction, ChatReactionSummary, ChatReply, ChatReplyPreview,
+		ChatResource, ChatRichText, ChatRoomActivity, ChatRoomBadge, ChatRoomConfig,
+		ChatRoomMetadata, ChatRoomPreview, ChatRoomRegistrationStatus, CodeFormat,
 		FundingDirection, FundingQuote, FundingQuoteRefusal, GenericError, HostChatCreateRoomError,
-		HostChatCreateRoomRequest, HostChatListSubscribeItem, HostChatPostMessageError,
-		HostChatPostMessageRequest, HostChatPostMessageResponse, HostChatRegisterBotError,
-		HostChatRegisterBotRequest, HostChatRegisterBotResponse, HostChatSetRoomFooterRequest,
-		HostDevicePermissionRequest, HostFeatureSupportedRequest, HostFeatureSupportedResponse,
-		HostFundingStatusSubscribeItem, HostLocalStorageChangeItem, HostLocaleSubscribeItem,
-		HostNavigateToError, HostPaymentBalanceSubscribeError, HostPaymentBalanceSubscribeItem,
-		HostPaymentError, HostPaymentRequest, HostPaymentStatusSubscribeError,
-		HostPaymentStatusSubscribeItem, HostPaymentTopUpError, HostPaymentTopUpRequest,
-		HostPaymentTopUpStatusSubscribeError, HostPaymentTopUpStatusSubscribeItem, HostPlatform,
-		HostPocketListSubscribeItem, HostPocketRemoveCardError, HostPocketRemoveCardRequest,
-		HostPushNotificationRequest, HostPushNotificationResponse, HostRemindNextGameResponse,
-		HostScannerScanRequest,
+		HostChatCreateRoomRequest, HostChatDeleteRoomRequest, HostChatListSubscribeItem,
+		HostChatPostMessageError, HostChatPostMessageRequest, HostChatPostMessageResponse,
+		HostChatRegisterBotError, HostChatRegisterBotRequest, HostChatRegisterBotResponse,
+		HostChatSetRoomFooterRequest, HostChatSetRoomMetadataRequest,
+		HostChatSetRoomPreviewRequest, HostChatUpdateFeedRequest, HostDevicePermissionRequest,
+		HostFeatureSupportedRequest, HostFeatureSupportedResponse, HostFundingStatusSubscribeItem,
+		HostLocalStorageChangeItem, HostLocaleSubscribeItem, HostNavigateToError,
+		HostPaymentBalanceSubscribeError, HostPaymentBalanceSubscribeItem, HostPaymentError,
+		HostPaymentRequest, HostPaymentStatusSubscribeError, HostPaymentStatusSubscribeItem,
+		HostPaymentTopUpError, HostPaymentTopUpRequest, HostPaymentTopUpStatusSubscribeError,
+		HostPaymentTopUpStatusSubscribeItem, HostPlatform, HostPocketListSubscribeItem,
+		HostPocketRemoveCardError, HostPocketRemoveCardRequest, HostPushNotificationRequest,
+		HostPushNotificationResponse, HostRemindNextGameResponse, HostScannerScanRequest,
 		HostSignPayloadRequest, HostSignPayloadWithLegacyAccountRequest, HostSignRawRequest,
-		HostSignRawWithLegacyAccountRequest, HostThemeSubscribeItem, LegacyAccountTxPayload,
-		NftPurseOwner, PocketCardSide, ProductAccountId, ProductAccountTxPayload,
-		ProductProofContext, RemotePermission, RemotePermissionRequest, RingLocation,
+		HostSignRawWithLegacyAccountRequest, HostThemeSubscribeItem, ImageSource,
+		LegacyAccountTxPayload, NftPurseOwner, PocketCardSide, ProductAccountId,
+		ProductAccountTxPayload, ProductProofContext, RemotePermission, RemotePermissionRequest,
+		RingLocation,
 	},
 	v01::HostAccountSignVrfRequest,
 };
@@ -267,7 +276,7 @@ const ALLOWED_ICON_DATA_TYPES: [&str; 5] =
 /// variation selectors, soft hyphens and non-ASCII spaces — which would
 /// otherwise let two distinct ids render identically.
 pub fn normalize_chat_identifier(field: &'static str, id: &str) -> Result<String, ChatFieldError> {
-	let normalized = normalize_chat_text(field, id)?;
+	let normalized = validate_chat_name(field, id)?;
 	if normalized.is_empty() {
 		return Err(ChatFieldError::Empty { field });
 	}
@@ -277,24 +286,57 @@ pub fn normalize_chat_identifier(field: &'static str, id: &str) -> Result<String
 	Ok(normalized)
 }
 
-/// Validate a product-supplied chat display name.
-pub fn validate_chat_name(field: &'static str, name: &str) -> Result<String, ChatFieldError> {
-	normalize_chat_text(field, name)
+/// Screen a product-supplied Chat Extension v2 identifier, and answer it as
+/// the product wrote it.
+///
+/// The product reads its ids back, so the core refuses an id instead of
+/// rewriting it: one that [`normalize_chat_identifier`] would change, by
+/// trimming whitespace or by NFC, is `NotCanonical`. Every other rule of
+/// [`normalize_chat_identifier`] applies. Unicode ids are accepted.
+pub fn check_chat_identifier(field: &'static str, id: &str) -> Result<String, ChatFieldError> {
+	require_canonical(field, id, normalize_chat_identifier(field, id)?)
 }
 
-/// Trim, NFC-normalize and screen one product-supplied chat string.
+/// `screened`, the value a screen made of `sent`, or `NotCanonical` when the
+/// screen changed it.
+fn require_canonical(
+	field: &'static str,
+	sent: &str,
+	screened: String,
+) -> Result<String, ChatFieldError> {
+	if screened != sent {
+		return Err(ChatFieldError::NotCanonical { field });
+	}
+	Ok(screened)
+}
+
+/// Trim, NFC-normalize and screen a product-supplied chat display name.
 ///
 /// The byte budget applies to the normalized value, which is what a host
-/// receives: NFC can expand the input.
-fn normalize_chat_text(field: &'static str, value: &str) -> Result<String, ChatFieldError> {
-	let normalized = value.trim().nfc().collect::<String>();
-	if normalized.len() > CHAT_FIELD_MAX_BYTES {
+/// receives: NFC can expand the input. A value past [`CHAT_FIELD_MAX_BYTES`]
+/// is `TooLong`, and one with a character that lets two names render alike is
+/// `UnsafeCharacter`.
+pub fn validate_chat_name(field: &'static str, name: &str) -> Result<String, ChatFieldError> {
+	validate_chat_name_as_written(field, &name.trim().nfc().collect::<String>())
+}
+
+/// Trim and screen a product-supplied Chat Extension v2 display name, and keep
+/// its characters as the product wrote them.
+///
+/// It has the rules of [`validate_chat_name`] without NFC: both spellings of an
+/// accented letter draw the same, so the core passes either one on.
+pub fn validate_chat_name_as_written(
+	field: &'static str,
+	name: &str,
+) -> Result<String, ChatFieldError> {
+	let trimmed = name.trim();
+	if trimmed.len() > CHAT_FIELD_MAX_BYTES {
 		return Err(ChatFieldError::TooLong { field, limit: CHAT_FIELD_MAX_BYTES });
 	}
-	if normalized.chars().any(is_display_unsafe) {
+	if trimmed.chars().any(is_display_unsafe) {
 		return Err(ChatFieldError::UnsafeCharacter { field });
 	}
-	Ok(normalized)
+	Ok(trimmed.to_string())
 }
 
 /// Largest accepted length for a product-supplied message body, in bytes.
@@ -355,24 +397,31 @@ pub fn validate_chat_message_content(
 		Content::ReactionRemoved(reaction) => {
 			Content::ReactionRemoved(validate_chat_reaction(reaction)?)
 		},
-		Content::Custom(custom) => Content::Custom(validate_chat_custom_message(custom)?),
+		Content::Custom(custom) => Content::Custom(ChatCustomMessage {
+			message_type: validate_chat_custom_type(&custom.message_type, &custom.payload)?,
+			..custom
+		}),
 	})
 }
 
-/// Screen a product-drawn custom message, wherever a host renders it.
-pub fn validate_chat_custom_message(
-	custom: ChatCustomMessage,
-) -> Result<ChatCustomMessage, ChatFieldError> {
-	if custom.payload.len() > CHAT_CUSTOM_PAYLOAD_MAX_BYTES {
+/// Validate the type and payload of a message that the product draws through
+/// `Renderer::render`, and answer the normalized type.
+///
+/// Such a message is a `Custom` message content, a footer card or a v2
+/// `Custom` message body. A payload over [`CHAT_CUSTOM_PAYLOAD_MAX_BYTES`]
+/// fails as `payload`, and a type that [`normalize_chat_identifier`] refuses
+/// fails as `messageType`.
+pub fn validate_chat_custom_type(
+	message_type: &str,
+	payload: &[u8],
+) -> Result<String, ChatFieldError> {
+	if payload.len() > CHAT_CUSTOM_PAYLOAD_MAX_BYTES {
 		return Err(ChatFieldError::TooLong {
 			field: "payload",
 			limit: CHAT_CUSTOM_PAYLOAD_MAX_BYTES,
 		});
 	}
-	Ok(ChatCustomMessage {
-		message_type: normalize_chat_identifier("messageType", &custom.message_type)?,
-		payload: custom.payload,
-	})
+	normalize_chat_identifier("messageType", message_type)
 }
 
 /// Validate a product-supplied file name.
@@ -466,6 +515,27 @@ fn validate_chat_emoji(field: &'static str, value: &str) -> Result<String, ChatF
 	Ok(normalized)
 }
 
+/// Bound a product-supplied v2 reaction and answer the emoji it names, in its
+/// fully qualified spelling.
+///
+/// A reaction is one emoji or emoji sequence of the Unicode emoji data, such as
+/// a ZWJ sequence, a flag or a keycap, not text or a run of separate emoji. A
+/// minimally qualified or unqualified spelling names the same emoji as the
+/// fully qualified one, so a bare U+2764 and U+2764 U+FE0F are one reaction. A
+/// skin tone makes another emoji. Leading and trailing whitespace is trimmed.
+fn validate_chat_reaction_emoji(
+	field: &'static str,
+	value: &str,
+) -> Result<String, ChatFieldError> {
+	let trimmed = value.trim();
+	if trimmed.len() > CHAT_FIELD_MAX_BYTES {
+		return Err(ChatFieldError::TooLong { field, limit: CHAT_FIELD_MAX_BYTES });
+	}
+	emojis::get(trimmed)
+		.map(|emoji| emoji.as_str().to_string())
+		.ok_or(ChatFieldError::NotAnEmoji { field })
+}
+
 /// Resolve a product-supplied `https` URL to what a host will actually be
 /// handed, or reject it.
 ///
@@ -554,6 +624,418 @@ pub fn validate_chat_icon(field: &'static str, icon: &str) -> Result<String, Cha
 	}
 }
 
+/// Validate a product-supplied Chat Extension v2 image: a room icon, the icon
+/// of a metadata change, or an image badge.
+///
+/// An inline image is PNG, JPEG or WebP, recognised by its first bytes, and at
+/// most [`CHAT_ICON_MAX_BYTES`]; a larger one is `TooLong`. A Bulletin image
+/// names a [`BulletinCid`] in its one text form, and text longer than
+/// [`CHAT_ICON_MAX_BYTES`] is `TooLong` before it is parsed. An archive image
+/// names a file of the product's archive by a relative path of at most
+/// [`CHAT_URL_MAX_BYTES`], with no empty, `.` or `..` segment, no `\`, and no
+/// control or bidi character. Any other value is `NotAResource`, and the core
+/// passes an accepted one on unchanged.
+pub fn validate_chat_image(
+	field: &'static str,
+	image: ImageSource,
+) -> Result<ImageSource, ChatFieldError> {
+	let accepted = match &image {
+		ImageSource::Inline(bytes) => {
+			if bytes.len() > CHAT_ICON_MAX_BYTES {
+				return Err(ChatFieldError::TooLong { field, limit: CHAT_ICON_MAX_BYTES });
+			}
+			inline_image_type(bytes).is_some()
+		},
+		ImageSource::Bulletin(cid) => {
+			if cid.len() > CHAT_ICON_MAX_BYTES {
+				return Err(ChatFieldError::TooLong { field, limit: CHAT_ICON_MAX_BYTES });
+			}
+			cid.parse::<BulletinCid>().is_ok()
+		},
+		ImageSource::Archive(path) => is_archive_path(path),
+	};
+	if !accepted {
+		return Err(ChatFieldError::NotAResource { field });
+	}
+	Ok(image)
+}
+
+/// Screen the icon text of a v0.1 `create_room` by the rules it shipped
+/// with, [`validate_chat_icon`], and answer the image it names.
+///
+/// An icon that [`validate_chat_icon`] refuses is its error. Of the icons it
+/// accepts, an inline PNG, JPEG or WebP image, as a `data:` URL with a Base64
+/// payload, that [`validate_chat_image`] accepts becomes its bytes. Every other
+/// accepted icon means no icon, so the product still gets its room: an empty
+/// icon, an `https` URL, an image `data:` URL without a Base64 payload, and an
+/// inline image that has no image source, such as a GIF or an AVIF image.
+pub fn legacy_chat_room_icon(icon: &str) -> Result<Option<ImageSource>, ChatFieldError> {
+	let icon = validate_chat_icon("icon", icon)?;
+	let image = inline_chat_image_bytes(&icon)
+		.map(ImageSource::Inline)
+		.and_then(|image| validate_chat_image("icon", image).ok());
+	Ok(image)
+}
+
+/// The text form of a room icon, for a host whose `create_room` takes the icon
+/// as text.
+///
+/// An inline PNG, JPEG or WebP image becomes a `data:` URL with a Base64
+/// payload, and a Bulletin image its CID. The answer is empty for no icon, for
+/// an archive image, which has no text form, and for inline bytes that are not
+/// PNG, JPEG or WebP.
+pub fn chat_room_icon_text(icon: Option<&ImageSource>) -> String {
+	use base64::{Engine, engine::general_purpose::STANDARD};
+
+	match icon {
+		Some(ImageSource::Inline(bytes)) => inline_image_type(bytes)
+			.map(|media_type| format!("data:{media_type};base64,{}", STANDARD.encode(bytes)))
+			.unwrap_or_default(),
+		Some(ImageSource::Bulletin(cid)) => cid.clone(),
+		Some(ImageSource::Archive(_)) | None => String::new(),
+	}
+}
+
+/// The media type of an inline image, read from its first bytes: PNG, JPEG or
+/// WebP, the inline formats of an [`ImageSource`].
+fn inline_image_type(bytes: &[u8]) -> Option<&'static str> {
+	if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+		Some("image/png")
+	} else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+		Some("image/jpeg")
+	} else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+		Some("image/webp")
+	} else {
+		None
+	}
+}
+
+/// Whether `path` names a file inside an archive: relative, separated by `/`,
+/// with no empty, `.` or `..` segment, no `\`, and no control or bidi
+/// character.
+fn is_archive_path(path: &str) -> bool {
+	path.len() <= CHAT_URL_MAX_BYTES &&
+		!path.contains('\\') &&
+		!path.chars().any(is_display_unsafe) &&
+		path.split('/').all(|segment| !matches!(segment, "" | "." | ".."))
+}
+
+/// The bytes of an inline image: `data:`, an allowed media type, `;base64,`
+/// and standard padded Base64 data of at least one byte. `None` for any other
+/// text.
+fn inline_chat_image_bytes(candidate: &str) -> Option<Vec<u8>> {
+	use base64::{Engine, engine::general_purpose::STANDARD};
+
+	let (header, data) = candidate.split_once(',')?;
+	let header = header.to_ascii_lowercase();
+	let media_type = header.strip_prefix("data:")?.strip_suffix(";base64")?;
+	if !ALLOWED_ICON_DATA_TYPES.contains(&media_type) {
+		return None;
+	}
+	STANDARD.decode(data).ok().filter(|bytes| !bytes.is_empty())
+}
+
+/// Validate the resource of a media item against `hop_nodes`, the HOP nodes of
+/// the stack the host runs.
+///
+/// A host connects to the node of a HOP file to read it, so the node must be
+/// one of `hop_nodes`, exactly as the stack writes it, and reaches the host
+/// unchanged. Any other node is `UnlistedHopNode`, also when the stack lists
+/// none.
+fn validate_chat_media_resource(
+	field: &'static str,
+	resource: ChatResource,
+	hop_nodes: &[String],
+) -> Result<ChatResource, ChatFieldError> {
+	let ChatResource::Hop { node, .. } = &resource;
+	if !hop_nodes.contains(node) {
+		return Err(ChatFieldError::UnlistedHopNode { field });
+	}
+	Ok(resource)
+}
+
+/// Hosts compare a media type with allowlists. Thus the core screens it as a
+/// name and makes it lower case.
+fn validate_chat_mime_type(field: &'static str, mime_type: &str) -> Result<String, ChatFieldError> {
+	let mime_type = validate_chat_name(field, mime_type)?.to_ascii_lowercase();
+	if mime_type.is_empty() {
+		return Err(ChatFieldError::Empty { field });
+	}
+	Ok(mime_type)
+}
+
+/// Reject a list longer than `limit`.
+fn check_chat_count<T>(
+	field: &'static str,
+	items: &[T],
+	limit: usize,
+) -> Result<(), ChatFieldError> {
+	if items.len() > limit {
+		return Err(ChatFieldError::TooMany { field, limit });
+	}
+	Ok(())
+}
+
+/// Validate the name, description, icon and empty-room text of a room.
+///
+/// A new icon passes [`validate_chat_image`]. A description or an empty-room
+/// text can have more than one line, so it has the rules of a message body.
+pub fn validate_chat_room_metadata(
+	metadata: ChatRoomMetadata,
+) -> Result<ChatRoomMetadata, ChatFieldError> {
+	Ok(ChatRoomMetadata {
+		name: validate_chat_name_as_written("name", &metadata.name)?,
+		description: metadata
+			.description
+			.map(|description| validate_chat_body("description", &description))
+			.transpose()?,
+		icon: match metadata.icon {
+			ChatIconChange::Set(icon) => ChatIconChange::Set(validate_chat_image("icon", icon)?),
+			keep_or_remove @ (ChatIconChange::Keep | ChatIconChange::Remove) => keep_or_remove,
+		},
+		placeholder: metadata
+			.placeholder
+			.map(|placeholder| validate_chat_body("placeholder", &placeholder))
+			.transpose()?,
+	})
+}
+
+/// Validate how a room shows in the chat list. `hop_nodes` are the HOP nodes
+/// of the stack the host runs, the only nodes a media item may name.
+pub fn validate_chat_room_preview(
+	preview: ChatRoomPreview,
+	hop_nodes: &[String],
+) -> Result<ChatRoomPreview, ChatFieldError> {
+	let preview_message = |message| validate_chat_preview_message(message, hop_nodes);
+	Ok(ChatRoomPreview {
+		last_message: preview.last_message.map(preview_message).transpose()?,
+		last_reaction: preview
+			.last_reaction
+			.map(|reaction| {
+				Ok::<_, ChatFieldError>(ChatPreviewReaction {
+					emoji: validate_chat_reaction_emoji("emoji", &reaction.emoji)?,
+					by_user: reaction.by_user,
+					message: reaction.message.map(preview_message).transpose()?,
+					removed: reaction.removed,
+				})
+			})
+			.transpose()?,
+		badge: preview.badge.map(validate_chat_room_badge).transpose()?,
+		activity: preview
+			.activity
+			.map(|activity| {
+				let text = validate_chat_name_as_written("activity", &activity.text)?;
+				if text.is_empty() {
+					return Err(ChatFieldError::Empty { field: "activity" });
+				}
+				Ok(ChatRoomActivity { text, ..activity })
+			})
+			.transpose()?,
+		..preview
+	})
+}
+
+/// An image badge has the sources and limits of a room icon.
+fn validate_chat_room_badge(badge: ChatRoomBadge) -> Result<ChatRoomBadge, ChatFieldError> {
+	match badge {
+		ChatRoomBadge::Image { icon } => {
+			Ok(ChatRoomBadge::Image { icon: validate_chat_image("badge", icon)? })
+		},
+		badge @ ChatRoomBadge::UnreadCount { .. } => Ok(badge),
+	}
+}
+
+/// Validate what a message says. A media item names one of `hop_nodes`.
+///
+/// A size rejection of the text or of a custom payload names `text` or
+/// `payload`, the content a product shrinks by sending less.
+fn validate_chat_message_body(
+	body: ChatMessageBody,
+	hop_nodes: &[String],
+) -> Result<ChatMessageBody, ChatFieldError> {
+	Ok(match body {
+		ChatMessageBody::Text { text } => {
+			ChatMessageBody::Text { text: validate_chat_body("text", &text)? }
+		},
+		ChatMessageBody::RichText { text, media } => {
+			check_chat_count("media", &media, CHAT_MEDIA_MAX)?;
+			ChatMessageBody::RichText {
+				text: text.map(|text| validate_chat_body("text", &text)).transpose()?,
+				media: media
+					.into_iter()
+					.map(|item| validate_chat_media_item(item, hop_nodes))
+					.collect::<Result<_, _>>()?,
+			}
+		},
+		ChatMessageBody::Custom { message, alt } => ChatMessageBody::Custom {
+			message: ChatCustomBody {
+				message_type: require_canonical(
+					"messageType",
+					&message.message_type,
+					validate_chat_custom_type(&message.message_type, &message.payload)?,
+				)?,
+				..message
+			},
+			alt: alt
+				.map(|alt| validate_chat_name_as_written("alt", &alt))
+				.transpose()?
+				.filter(|alt| !alt.is_empty()),
+		},
+		body @ (ChatMessageBody::Event(_) |
+		ChatMessageBody::Call(_) |
+		ChatMessageBody::Payment(_)) => body,
+	})
+}
+
+fn validate_chat_media_item(
+	item: ChatMediaItem,
+	hop_nodes: &[String],
+) -> Result<ChatMediaItem, ChatFieldError> {
+	let resource = |resource| validate_chat_media_resource("media", resource, hop_nodes);
+	Ok(match item {
+		ChatMediaItem::Image { resource: image, meta } => ChatMediaItem::Image {
+			resource: resource(image)?,
+			meta: validate_chat_media_meta(meta)?,
+		},
+		ChatMediaItem::Video { resource: video, meta } => ChatMediaItem::Video {
+			resource: resource(video)?,
+			meta: validate_chat_media_meta(meta)?,
+		},
+		ChatMediaItem::File { resource: file, meta, file_name } => ChatMediaItem::File {
+			resource: resource(file)?,
+			meta: validate_chat_media_meta(meta)?,
+			file_name: validate_chat_file_name("fileName", &file_name)?,
+		},
+	})
+}
+
+fn validate_chat_media_meta(meta: ChatMediaMeta) -> Result<ChatMediaMeta, ChatFieldError> {
+	Ok(ChatMediaMeta {
+		mime_type: validate_chat_mime_type("mimeType", &meta.mime_type)?,
+		placeholder: meta
+			.placeholder
+			.map(|placeholder| validate_chat_name("placeholder", &placeholder))
+			.transpose()?,
+		alt: meta.alt.map(|alt| validate_chat_name_as_written("alt", &alt)).transpose()?,
+		..meta
+	})
+}
+
+/// Validate one message, as a product writes it into a feed or answers it in
+/// a page. A media item names one of `hop_nodes`.
+fn validate_chat_message(
+	message: ChatMessage,
+	hop_nodes: &[String],
+) -> Result<ChatMessage, ChatFieldError> {
+	let mut seen = BTreeSet::new();
+	let reactions: Vec<ChatReactionSummary> = message
+		.reactions
+		.into_iter()
+		.map(|reaction| {
+			let emoji = validate_chat_reaction_emoji("emoji", &reaction.emoji)?;
+			if !seen.insert(emoji.clone()) {
+				return Err(ChatFieldError::Duplicate { field: "emoji" });
+			}
+			Ok(ChatReactionSummary { emoji, ..reaction })
+		})
+		.collect::<Result<_, _>>()?;
+	Ok(ChatMessage {
+		message_id: check_chat_identifier("messageId", &message.message_id)?,
+		origin: ChatMessageOrigin {
+			participant_id: check_chat_identifier("participantId", &message.origin.participant_id)?,
+		},
+		timestamp: message.timestamp,
+		body: validate_chat_message_body(message.body, hop_nodes)?,
+		status: message.status,
+		reply: message
+			.reply
+			.map(|reply| {
+				let preview = reply
+					.preview
+					.map(|preview| {
+						Ok::<_, ChatFieldError>(ChatReplyPreview {
+							origin: ChatMessageOrigin {
+								participant_id: check_chat_identifier(
+									"participantId",
+									&preview.origin.participant_id,
+								)?,
+							},
+							body: validate_chat_message_body(preview.body, hop_nodes)?,
+						})
+					})
+					.transpose()?;
+				Ok::<_, ChatFieldError>(ChatReply {
+					message_id: check_chat_identifier("reply", &reply.message_id)?,
+					preview,
+				})
+			})
+			.transpose()?,
+		edited_at: message.edited_at,
+		reactions,
+		request: message.request,
+	})
+}
+
+/// Validate a message as the chat list shows it in the preview line of a room.
+/// A media item names one of `hop_nodes`.
+fn validate_chat_preview_message(
+	message: ChatPreviewMessage,
+	hop_nodes: &[String],
+) -> Result<ChatPreviewMessage, ChatFieldError> {
+	Ok(ChatPreviewMessage {
+		message_id: check_chat_identifier("messageId", &message.message_id)?,
+		origin: ChatMessageOrigin {
+			participant_id: check_chat_identifier("participantId", &message.origin.participant_id)?,
+		},
+		body: validate_chat_message_body(message.body, hop_nodes)?,
+		reply_to: message.reply_to.map(|id| check_chat_identifier("reply", &id)).transpose()?,
+		..message
+	})
+}
+
+/// Validate one change to the messages of a room. `hop_nodes` are the HOP
+/// nodes of the stack the host runs, the only nodes a media item may name.
+pub fn validate_chat_feed_update(
+	update: ChatFeedUpdate,
+	hop_nodes: &[String],
+) -> Result<ChatFeedUpdate, ChatFieldError> {
+	let message_id = |id: &str| check_chat_identifier("messageId", id);
+	let participant_id = |id: &str| check_chat_identifier("participantId", id);
+	Ok(match update {
+		ChatFeedUpdate::New(message) => {
+			ChatFeedUpdate::New(validate_chat_message(message, hop_nodes)?)
+		},
+		ChatFeedUpdate::Edited { message_id: id, body, edited_at } => ChatFeedUpdate::Edited {
+			message_id: message_id(&id)?,
+			body: validate_chat_message_body(body, hop_nodes)?,
+			edited_at,
+		},
+		ChatFeedUpdate::ReactionPlaced { message_id: id, participant_id: by, emoji } => {
+			ChatFeedUpdate::ReactionPlaced {
+				message_id: message_id(&id)?,
+				participant_id: participant_id(&by)?,
+				emoji: validate_chat_reaction_emoji("emoji", &emoji)?,
+			}
+		},
+		ChatFeedUpdate::ReactionRemoved { message_id: id, participant_id: by, emoji } => {
+			ChatFeedUpdate::ReactionRemoved {
+				message_id: message_id(&id)?,
+				participant_id: participant_id(&by)?,
+				emoji: validate_chat_reaction_emoji("emoji", &emoji)?,
+			}
+		},
+		ChatFeedUpdate::StatusChanged { message_id: id, status } => {
+			ChatFeedUpdate::StatusChanged { message_id: message_id(&id)?, status }
+		},
+		ChatFeedUpdate::Replaced(message) => {
+			ChatFeedUpdate::Replaced(validate_chat_message(message, hop_nodes)?)
+		},
+		ChatFeedUpdate::Deleted { message_id: id } => {
+			ChatFeedUpdate::Deleted { message_id: message_id(&id)? }
+		},
+	})
+}
+
 /// Scheme a URL parser would resolve, with the characters parsers ignore
 /// removed so `java\tscript:` and a leading NUL cannot hide one.
 fn icon_scheme(candidate: &str) -> Option<String> {
@@ -605,11 +1087,13 @@ fn is_identifier_unsafe(character: char) -> bool {
 	) || (character.is_whitespace() && character != ' ')
 }
 
-/// Line breaks and tabs a message body legitimately carries. A body is written
-/// text, so these are content; every other character
-/// [`is_display_unsafe`] rejects still applies.
+/// Characters a message body legitimately carries: line breaks and tabs, the
+/// zero width space that Thai and Khmer text use to mark word breaks, and the
+/// tag characters that encode subdivision flags. A body is written text, so
+/// these are content; every other character [`is_display_unsafe`] rejects
+/// still applies.
 fn is_body_unsafe(character: char) -> bool {
-	if matches!(character, '\n' | '\r' | '\t') {
+	if matches!(character, '\n' | '\r' | '\t' | '\u{200b}' | '\u{e0020}'..='\u{e007f}') {
 		return false;
 	}
 	is_display_unsafe(character)
@@ -694,6 +1178,38 @@ pub enum ChatFieldError {
 	/// The icon carried a scheme a host must not render.
 	#[display("{field} carries a scheme that cannot be rendered")]
 	RejectedScheme {
+		/// Offending field name.
+		field: &'static str,
+	},
+	/// The image is not an inline PNG, JPEG or WebP image, a Bulletin CID, or
+	/// a path inside the product's archive.
+	#[display(
+		"{field} must be an inline PNG, JPEG or WebP image, a Bulletin CID or a path in the \
+		 product archive"
+	)]
+	NotAResource {
+		/// Offending field name.
+		field: &'static str,
+	},
+	/// The HOP node is not one the stack lists, which a host must not connect
+	/// to.
+	#[display("{field} must name a HOP node of the stack")]
+	UnlistedHopNode {
+		/// Offending field name.
+		field: &'static str,
+	},
+	/// The reaction is not one emoji or emoji sequence of the Unicode emoji
+	/// data.
+	#[display("{field} must be one emoji")]
+	NotAnEmoji {
+		/// Offending field name.
+		field: &'static str,
+	},
+	/// The id has surrounding whitespace or is not in Unicode NFC, so the
+	/// core would have to rewrite it, and the product would not read back the
+	/// id it wrote.
+	#[display("{field} must have no surrounding whitespace and be in Unicode NFC")]
+	NotCanonical {
 		/// Offending field name.
 		field: &'static str,
 	},
@@ -950,6 +1466,9 @@ pub enum PermissionAuthorizationRequest {
 	/// Product-scoped permission to disclose the user's primary identity.
 	IdentityDisclosure,
 	/// Product-scoped permission to access another product's account context.
+	///
+	/// One decision covers every executable of both products, so any executable
+	/// id of either names the same decision.
 	AccountAccess {
 		/// Product whose account context may be accessed.
 		target_product_id: ProductId,
@@ -987,7 +1506,7 @@ impl NamesProducts for PermissionAuthorizationRequest {
 pub enum CrossProductSignatureKind {
 	/// `sign_payload`.
 	Payload,
-	/// `create_transaction` naming no contacts.
+	/// `create_transaction`.
 	Transaction,
 	/// Watermarked `sign_raw`.
 	Raw,
@@ -1288,10 +1807,25 @@ pub enum CoreStorageKey {
 		/// The stack's `stack_id`, the key in its link.
 		stack_id: String,
 	},
-	/// When the pairing host's paired session began. Kept beside
-	/// [`Self::AuthSession`] rather than inside it, and shared the same way.
+	/// When the pairing host's paired session began and when its keys last
+	/// changed. Kept beside [`Self::AuthSession`] rather than inside it, and
+	/// shared the same way.
 	#[codec(index = 18)]
 	SessionTimes,
+	/// The pairing host's change to new session keys while the signing host
+	/// has not answered it, holding those keys. Kept beside
+	/// [`Self::AuthSession`] and shared the same way, so whichever instance
+	/// finds it finishes the same change.
+	#[codec(index = 19)]
+	PendingSessionRotation,
+	/// Allowances the signing host registered for a product that no
+	/// request has yet carried to it: recorded as each registration lands,
+	/// cleared when a request granted the allowance ends with its answer on
+	/// the way to the product. The next request for the same product and
+	/// resource delivers the registered allowance instead of spending
+	/// another of the person's slots.
+	#[codec(index = 20)]
+	UndeliveredGrants,
 }
 
 /// Permission storage payload, whose targets can be bare manifest labels.
@@ -1412,6 +1946,8 @@ pub fn describe_core_storage_key(
 		},
 		CoreStorageKey::StackRecord { .. } => ("StackRecord", None),
 		CoreStorageKey::SessionTimes => ("SessionTimes", None),
+		CoreStorageKey::PendingSessionRotation => ("PendingSessionRotation", None),
+		CoreStorageKey::UndeliveredGrants => ("UndeliveredGrants", None),
 	};
 	Ok(CoreStorageKeyDescription { kind, owner })
 }
@@ -1484,7 +2020,11 @@ impl CoreStorageKey {
 		)
 	}
 
-	/// Persist an account decision under exact executable identities.
+	/// An account decision filed under exact executable identities.
+	///
+	/// Only a refusal here still acts, by blocking the publisher's manifest
+	/// grant. Settings read it when the product has no decision of its own, and
+	/// clear it on every change.
 	pub fn account_access_authorization(
 		product_id: &ProductId,
 		target_product_id: &ProductId,
@@ -1763,7 +2303,7 @@ pub enum SignPayloadReview {
 		/// `context` grant, and the user is the one who has to see that.
 		calling_product_id: Option<ProductId>,
 		/// Signing request.
-		request: HostSignPayloadRequest,
+		request: Box<HostSignPayloadRequest>,
 	},
 	/// Legacy-account signing request, which only the product's account at
 	/// index 0 may sign.
@@ -1771,7 +2311,7 @@ pub enum SignPayloadReview {
 		/// Account that will sign.
 		account: ProductAccountId,
 		/// Signing request.
-		request: HostSignPayloadWithLegacyAccountRequest,
+		request: Box<HostSignPayloadWithLegacyAccountRequest>,
 	},
 }
 
@@ -1998,8 +2538,9 @@ pub enum UserConfirmationReview {
 	NftPurseDrain(NftPurseDrainReview),
 }
 
-/// The products a review names to the user: the caller, and the owner of each
-/// account, context or purse it asks about.
+/// The products a review names to the user: the caller first when it has one,
+/// then the owner of each account, context or purse it asks about. The order
+/// matters: [`UserConfirmationReview::asking_product`] returns the first.
 impl NamesProducts for UserConfirmationReview {
 	fn products(&mut self) -> Vec<&mut ProductId> {
 		fn account<'a>(
@@ -2055,6 +2596,18 @@ impl NamesProducts for UserConfirmationReview {
 				NftPurseOwner::Root => vec![&mut review.calling_product_id],
 			},
 		}
+	}
+}
+
+impl UserConfirmationReview {
+	/// The product a host names as asking for this confirmation.
+	///
+	/// The first product the review names: the caller when it has one,
+	/// otherwise the product whose account signs. `None` only for a signature
+	/// with the wallet's identity account relayed without a caller, which
+	/// names no product.
+	pub fn asking_product(&self) -> Option<ProductId> {
+		self.clone().products().into_iter().next().cloned()
 	}
 }
 
@@ -2115,14 +2668,23 @@ pub trait PreimageHost: Send + Sync {
 /// storage and UI. Optional: a host that omits it leaves Chat requests
 /// answered `Unsupported`. See [`OptionalPlatform`].
 ///
-/// The core bounds and screens the product-supplied fields it forwards. Ids,
-/// names and icons on `create_chat_room`, `register_chat_bot`,
-/// `post_chat_message` and `set_chat_room_footer` are NFC-normalized and rejected for control and
-/// bidi characters. Message bodies are bounded and screened but pass through
-/// byte-for-byte, keeping line breaks and tabs, so a product reads back the
-/// bytes it sent. Counts and byte budgets are enforced, and any URL a host may
-/// fetch or open is restricted to `https` or an inline raster image and
-/// delivered as the parser resolved it.
+/// The core bounds and screens the product-supplied fields it forwards. Ids and
+/// names on `register_chat_bot`, `post_chat_message`, `set_chat_room_footer` and a
+/// v1 `create_chat_room` are NFC-normalized and rejected for control and bidi
+/// characters. The icons of `register_chat_bot` and a v1 `create_chat_room` are
+/// trimmed and rejected for the same characters, without NFC. A v2
+/// `create_chat_room` keeps the room id source as the product wrote it and refuses
+/// one that NFC or trimming would change; its name is trimmed and has the rules of
+/// a display name without NFC, so it keeps the characters the product wrote.
+/// Message bodies are bounded and screened but pass through byte-for-byte, keeping
+/// line breaks and tabs, so a product reads back the bytes it sent. Counts and byte
+/// budgets are enforced, and any URL a host may fetch or open is restricted to
+/// `https` or an inline raster image and delivered as the parser resolved it. The
+/// one exception is the node of a HOP media item: it must be one of the HOP nodes
+/// the stack lists, exactly as the stack writes it, and reaches the host unchanged.
+/// The icon of a v2 `create_chat_room`, the icon of the room metadata and an image
+/// badge are an
+/// [`ImageSource`] that [`validate_chat_image`] accepted, never a URL to fetch.
 ///
 /// The core screens a URL's shape, not its reachability. `https://127.0.0.1`,
 /// `https://[::1]`, a private range and `https://169.254.169.254` (the cloud
@@ -2142,6 +2704,26 @@ pub trait ChatPlatform: Send + Sync {
 	/// for a product built against the earlier client, the id that the product
 	/// gave. The host stores the room under this id, and every later call names
 	/// the room with it.
+	///
+	/// A room id is unique only among the rooms of one product, so the host
+	/// keeps each room under the product and the id. A product built against
+	/// the earlier client chooses its room ids freely. The host never changes a
+	/// room that the product does not host: a room of another product with the
+	/// same id, or a room that the product takes part in as a bot.
+	///
+	/// The icon is an image that [`validate_chat_image`] accepted, or `None`
+	/// for no icon. The icon of a product built against the earlier client is
+	/// an inline PNG, JPEG or WebP image or `None`: its `https` URL, GIF or
+	/// AVIF icon has no image source, so its room has no icon.
+	///
+	/// In the same step the host keeps `request.config` for the room, across
+	/// restarts, for a new room and for a room that exists: the configuration
+	/// replaces the one the host keeps, and [`Self::chat_room`] answers it. A
+	/// change of `product_source` discards the stored messages or the cached
+	/// pages of the room, and its preview. A host that cannot keep a
+	/// configuration other than the default refuses it with `Unknown`, before
+	/// it creates or changes anything. A request from a product built against
+	/// the earlier client carries the default configuration.
 	async fn create_chat_room(
 		&self,
 		product: &ProductContext,
@@ -2180,6 +2762,117 @@ pub trait ChatPlatform: Send + Sync {
 		&self,
 		product: &ProductContext,
 	) -> BoxStream<'static, Result<HostChatListSubscribeItem, GenericError>>;
+
+	/// How the product takes part in one room, read one time.
+	///
+	/// The core calls it once before each change to a room: to check that the
+	/// product hosts the room, and to read whether the host stores its
+	/// messages. The host looks the room up among the rooms of the product
+	/// only. A host that cannot read its rooms returns an error, not
+	/// [`ChatRoomState::Unknown`].
+	async fn chat_room(
+		&self,
+		product: &ProductContext,
+		room_id: String,
+	) -> Result<ChatRoomState, GenericError>;
+
+	/// Replace the name, description, icon and empty-room text of a room.
+	///
+	/// The icon change keeps, removes or replaces the icon. If a Rust
+	/// host does not implement this method, it answers `Unsupported`, and so
+	/// does the product's request.
+	async fn set_chat_room_metadata(
+		&self,
+		_product: &ProductContext,
+		_request: HostChatSetRoomMetadataRequest,
+	) -> Result<ChatRoomChangeOutcome, GenericError> {
+		Ok(ChatRoomChangeOutcome::Unsupported)
+	}
+
+	/// Replace how a room shows in the chat list.
+	///
+	/// If a Rust host does not implement this method, it answers
+	/// `Unsupported`, and so does the product's request.
+	async fn set_chat_room_preview(
+		&self,
+		_product: &ProductContext,
+		_request: HostChatSetRoomPreviewRequest,
+	) -> Result<ChatRoomChangeOutcome, GenericError> {
+		Ok(ChatRoomChangeOutcome::Unsupported)
+	}
+
+	/// Delete a room with its messages, cache and declarations, and close its
+	/// screen.
+	///
+	/// The core calls it for every room except one that the product takes
+	/// part in as a bot, so a room that does not exist is not an error. The
+	/// core has not checked that the product created the room, so the host
+	/// deletes only a room that the product hosts, and does nothing for any
+	/// other id. If a Rust host does not implement this method, it answers
+	/// `Unsupported`.
+	async fn delete_chat_room(
+		&self,
+		_product: &ProductContext,
+		_request: HostChatDeleteRoomRequest,
+	) -> Result<ChatRoomChangeOutcome, GenericError> {
+		Ok(ChatRoomChangeOutcome::Unsupported)
+	}
+
+	/// Apply one change to the messages of a room.
+	///
+	/// With `persist` the host stores the change, because it keeps the
+	/// messages of the room. Without it the host applies the change only to an
+	/// open room screen and the chat list preview. A failure of the host
+	/// reaches the product as `HostFailure`. If a Rust host does not implement
+	/// this method, it answers `Unsupported`.
+	///
+	/// The core decides `persist` from the room it read just before this call.
+	/// A product that changes the `product_source` of a room with
+	/// `create_chat_room` while it sends updates to that room can have an
+	/// update applied with the configuration the room had before. Only that
+	/// product's own room is affected.
+	async fn update_chat_feed(
+		&self,
+		_product: &ProductContext,
+		_request: HostChatUpdateFeedRequest,
+		_persist: bool,
+	) -> Result<ChatRoomChangeOutcome, GenericError> {
+		Ok(ChatRoomChangeOutcome::Unsupported)
+	}
+}
+
+/// How the product takes part in one room, as the host keeps it.
+///
+/// [`ChatPlatform::chat_room`] answers it, so the core reads the room and its
+/// configuration in one host call.
+#[derive(Debug, PartialEq, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+pub enum ChatRoomState {
+	/// The product never created the room.
+	Unknown,
+	/// The product takes part in the room as a bot.
+	Bot,
+	/// The product hosts the room.
+	Hosted {
+		/// The configuration of the last `create_chat_room` of the room.
+		config: ChatRoomConfig,
+	},
+}
+
+/// What the host did with a change to a room: a metadata change, a preview, a
+/// delete or a feed update.
+///
+/// It is the answer of the host, not an error, so a host returns it as it
+/// returns any other value. A host that does not serve the request answers
+/// `Unsupported`, and the product receives the `Unsupported` call error. An
+/// error that the host returns reaches the product as `HostFailure`.
+#[derive(Debug, PartialEq, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+pub enum ChatRoomChangeOutcome {
+	/// The host applied the change.
+	Applied,
+	/// The host does not serve this request.
+	Unsupported,
 }
 
 /// Host-implemented balance view: what a payment request can spend right now,
@@ -2585,35 +3278,6 @@ pub trait ExpandedCardHost: Send + Sync {
 	) -> Result<ExpandedCardTurnOutcome, GenericError>;
 }
 
-/// Contact handles the core needs turned back into accounts, and the key they
-/// were minted under.
-///
-/// A handle is `BLAKE2b-256(key = handle_key, message = account)`, the account
-/// being its 32 raw bytes. The host holds the accounts, so it is the one that
-/// can match: hash each contact's account under `handle_key` and look the
-/// handles up. The key differs per product and per session, so a host that
-/// keeps the hashes keeps them per key.
-#[derive(Clone, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
-pub struct HostContactLookup {
-	/// The key every handle here was minted under. Per session and product,
-	/// and never given to a product.
-	pub handle_key: Bytes32,
-	/// The handles to resolve, in the order the answer must follow.
-	pub handles: Vec<Bytes32>,
-}
-
-/// The host's answer to a [`HostContactLookup`].
-///
-/// A named wrapper because the callback emitter cannot return a bare `Vec`.
-#[derive(Debug, Clone, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
-pub struct HostContactMatches {
-	/// One entry per requested handle, in order: the contact's account, or
-	/// `None` when no current contact hashes to it.
-	pub accounts: Vec<Option<Bytes32>>,
-}
-
 /// How a host's contact picker ended.
 #[derive(Debug, Clone, Copy, Encode, Decode)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
@@ -2658,31 +3322,18 @@ pub enum HostContactUsernames {
 /// Optional, and listed on [`OptionalPlatform`] as [`ChatPlatform`] is.
 ///
 /// The host owns the UI and the list. It draws the names, so nothing it renders
-/// reaches the product, and the accounts on the list never cross to the core:
-/// the core asks only about the handles a transaction names. Usernames cross
-/// only through [`Self::contact_usernames`], for the game product. A
-/// host omits contacts the user has blocked, from the picker, from lookups and
+/// reaches the product, and the accounts on the list never cross to the core.
+/// Usernames cross only through [`Self::contact_usernames`], for the game
+/// product. A host omits contacts the user has blocked, from the picker and
 /// from usernames alike.
 #[async_trait::async_trait]
 pub trait ContactsPlatform: Send + Sync {
-	/// Resolve `lookup.handles` to the contacts they name.
-	///
-	/// The one method a host has to write. Answer one entry per handle, in
-	/// order, with `None` for a handle no current contact hashes to — a
-	/// removed or blocked contact, or a handle a product made up. The core
-	/// re-hashes every account returned and refuses one that does not match
-	/// its handle, so a wrong answer is caught rather than trusted.
-	async fn contacts(
-		&self,
-		lookup: &HostContactLookup,
-	) -> Result<HostContactMatches, GenericError>;
-
 	/// Present the contact picker on behalf of `product` and return the user's
 	/// choice.
 	///
-	/// Defaults to [`HostContactPick::Unsupported`], so a Rust host that
-	/// implements [`Self::contacts`] alone still compiles and its products get
-	/// a truthful answer rather than a dismissal they would retry forever.
+	/// Defaults to [`HostContactPick::Unsupported`], so a Rust host that serves
+	/// no picker still compiles and its products get a truthful answer rather
+	/// than a dismissal they would retry forever.
 	///
 	/// A JS host reaches the same answer by another route: the generated
 	/// surface types this method optional, but a capability group counts as

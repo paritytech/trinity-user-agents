@@ -15,8 +15,9 @@ enum TrUAPIBundledStack {
 
     /// The stack this build runs, opened on first use, which may come before the
     /// runtime starts, so links and trust are judged by the core's stack. `nil`
-    /// when the bundled copy is missing or refused; the error is logged here and
-    /// the runtime reports it again when it starts.
+    /// when the bundled copy is missing or refused. The error is logged only
+    /// here: the app takes its TLD from this stack, so it stops at the root
+    /// screen and never starts the runtime.
     static let opened: Stack? = {
         do {
             return try Stack.openBundled(stack: load())

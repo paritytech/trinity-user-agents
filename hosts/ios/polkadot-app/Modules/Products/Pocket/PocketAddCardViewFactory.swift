@@ -1,3 +1,4 @@
+import Materials
 import Products
 import SwiftUI
 import UIKit
@@ -16,7 +17,14 @@ enum PocketAddCardViewFactory {
             productId: link.productHost,
             cardId: link.cardId,
             interactor: makeInteractor(store: pocket.collection, flowState: flowState),
-            images: { pocket.images(of: $0) }
+            images: { pocket.images(of: $0) },
+            makeMaterialsFace: { offer in
+                MaterialsFace.pocketCard(
+                    cardId: offer.key.cardId.value,
+                    images: pocket.images(of: offer.key.productId),
+                    privileged: false
+                )
+            }
         )
 
         let controller = UIHostingController(rootView: PocketAddCardView(viewModel: viewModel))

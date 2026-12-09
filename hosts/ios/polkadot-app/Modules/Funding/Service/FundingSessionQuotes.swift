@@ -13,6 +13,16 @@ struct FundingSessionQuotes {
     var requestId: UInt64?
     /// The ask the core was last told to start the session on.
     var startedOn: UInt64?
+    /// The user chose a provider and the core is selecting it.
+    var selectsProvider = false
+    /// The user closed the screens while the session was starting; it runs
+    /// on, and its presentation is answered once the start settles.
+    var screensClosed = false
+
+    /// The user asked for the session to start, and it has not yet.
+    var isStarting: Bool {
+        startsWhenQuoted || selectsProvider
+    }
 
     mutating func ask() -> (number: Int, shownId: UInt64?) {
         isAwaiting = true

@@ -19,10 +19,6 @@ import io.paritytech.polkadotapp.design.components.avatar.PublicProfileAvatarSou
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.ExternalExtensionProvider
 import io.paritytech.polkadotapp.feature_chats_api.domain.search.ChatSearchResultProvider
 import io.paritytech.polkadotapp.feature_dotns_api.presentation.DotNsServingHostResolver
-import io.paritytech.polkadotapp.feature_products_api.domain.ProductAccountIdProvider
-import io.paritytech.polkadotapp.feature_products_api.domain.ProductRequestAccountResolver
-import io.paritytech.polkadotapp.feature_products_api.domain.accountsProtocol.AccountsProtocol
-import io.paritytech.polkadotapp.feature_products_api.domain.accountsProtocol.MembersRingLocator
 import io.paritytech.polkadotapp.feature_products_api.domain.browser.DevServerAddresses
 import io.paritytech.polkadotapp.feature_products_api.domain.browser.ProductSessionController
 import io.paritytech.polkadotapp.feature_products_api.domain.deriveEntropy.DeriveEntropyUseCase
@@ -31,9 +27,7 @@ import io.paritytech.polkadotapp.feature_products_api.domain.pocket.PocketCardCo
 import io.paritytech.polkadotapp.feature_products_api.domain.pocket.PocketCollection
 import io.paritytech.polkadotapp.feature_products_api.domain.pocket.PocketFaceSource
 import io.paritytech.polkadotapp.feature_products_api.domain.product.ProductContentWarmUp
-import io.paritytech.polkadotapp.feature_products_api.domain.sponsoring.PreimageSubmitSponsoring
-import io.paritytech.polkadotapp.feature_products_api.domain.sponsoring.StatementStoreSubmissionSponsoring
-import io.paritytech.polkadotapp.feature_products_api.domain.sponsoring.TransactionSponsoring
+import io.paritytech.polkadotapp.feature_products_api.domain.sso.PairedHostCore
 import io.paritytech.polkadotapp.feature_products_api.presentation.SpaBrowserFragmentClass
 import io.paritytech.polkadotapp.feature_products_api.presentation.deeplink.ProductDeepLinkGate
 import io.paritytech.polkadotapp.feature_products_api.presentation.spaHost.SpaHost
@@ -48,9 +42,7 @@ import io.paritytech.polkadotapp.feature_products_impl.data.repository.ProductRe
 import io.paritytech.polkadotapp.feature_products_impl.data.repository.RealBrowserTabRepository
 import io.paritytech.polkadotapp.feature_products_impl.data.repository.RealProductIntegrationRepository
 import io.paritytech.polkadotapp.feature_products_impl.data.repository.RealProductRepository
-import io.paritytech.polkadotapp.feature_products_impl.data.repository.RealRingVrfKeyRegistrationRepository
 import io.paritytech.polkadotapp.feature_products_impl.data.repository.RealTopUpRepository
-import io.paritytech.polkadotapp.feature_products_impl.data.repository.RingVrfKeyRegistrationRepository
 import io.paritytech.polkadotapp.feature_products_impl.data.repository.TopUpRepository
 import io.paritytech.polkadotapp.feature_products_impl.data.scheduledNotification.RealScheduledProductNotificationRepository
 import io.paritytech.polkadotapp.feature_products_impl.data.scheduledNotification.ScheduledProductNotificationRepository
@@ -58,14 +50,6 @@ import io.paritytech.polkadotapp.feature_products_impl.data.storage.ProductRoomF
 import io.paritytech.polkadotapp.feature_products_impl.data.storage.RealProductRoomFooterStorage
 import io.paritytech.polkadotapp.feature_products_impl.data.storage.RealTopUpSourceStorage
 import io.paritytech.polkadotapp.feature_products_impl.data.storage.TopUpSourceStorage
-import io.paritytech.polkadotapp.feature_products_impl.domain.ProductAccountDerivationUseCase
-import io.paritytech.polkadotapp.feature_products_impl.domain.RealProductRequestAccountResolver
-import io.paritytech.polkadotapp.feature_products_impl.domain.accountsProtocol.RealAccountsProtocol
-import io.paritytech.polkadotapp.feature_products_impl.domain.accountsProtocol.RealRingVrfKeySource
-import io.paritytech.polkadotapp.feature_products_impl.domain.accountsProtocol.RingVrfKeySource
-import io.paritytech.polkadotapp.feature_products_impl.domain.accountsProtocol.locator.RealMembersRingLocator
-import io.paritytech.polkadotapp.feature_products_impl.domain.accountsProtocol.registry.RealRingVrfKeyRegistry
-import io.paritytech.polkadotapp.feature_products_impl.domain.accountsProtocol.registry.RingVrfKeyRegistry
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.external.ProductExternalExtensionProvider
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.menu.ProductChatMenuInteractor
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.menu.RealProductChatMenuInteractor
@@ -84,11 +68,6 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.funding.FundingSes
 import io.paritytech.polkadotapp.feature_products_impl.domain.funding.RealFundingProviderFrames
 import io.paritytech.polkadotapp.feature_products_impl.domain.funding.RealFundingQuotes
 import io.paritytech.polkadotapp.feature_products_impl.domain.funding.RealFundingSessions
-import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.allowance.AllowanceKeyStorage
-import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.allowance.RealAllowanceKeyStorage
-import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.sponsoring.RealStatementStoreSubmissionSponsoring
-import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.sponsoring.SponsorPreimageWithBulletin
-import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.sponsoring.SponsorReviveCallsWithPgas
 import io.paritytech.polkadotapp.feature_products_impl.domain.image.BulletinImageLoaderRegistrar
 import io.paritytech.polkadotapp.feature_products_impl.domain.notifications.ProductNotificationScheduler
 import io.paritytech.polkadotapp.feature_products_impl.domain.notifications.RealProductNotificationScheduler
@@ -144,6 +123,7 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.topUpRequest.TopUp
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIFundingCore
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIHostFunding
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIOurDeviceKeypairProvider
+import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIPairedHostCore
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIStack
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker.TrUAPIPocketFaceStreams
 import io.paritytech.polkadotapp.feature_products_impl.domain.usecase.RealResolveProductUseCase
@@ -168,7 +148,6 @@ import io.paritytech.polkadotapp.feature_statement_store_api.domain.OurDeviceKey
 import okhttp3.Call
 import okhttp3.OkHttpClient
 import uniffi.truapi.Stack
-import java.util.concurrent.TimeUnit
 import javax.inject.Singleton
 
 @Module
@@ -205,10 +184,6 @@ internal interface ProductsModule {
     @Binds
     @Singleton
     fun bindSpaHost(impl: TrUAPISpaHost): SpaHost
-
-    @Binds
-    @Singleton
-    fun bindProductAccountIdProvider(impl: ProductAccountDerivationUseCase): ProductAccountIdProvider
 
     @Binds
     @Singleton
@@ -312,20 +287,6 @@ internal interface ProductsModule {
     fun bindProductAccountOrigins(impl: RealProductAccountOrigins): ProductAccountOrigins
 
     @Binds
-    fun bindMembersRingLocator(impl: RealMembersRingLocator): MembersRingLocator
-
-    @Binds
-    fun bindRingVrfKeyRegistrationRepository(
-        impl: RealRingVrfKeyRegistrationRepository
-    ): RingVrfKeyRegistrationRepository
-
-    @Binds
-    fun bindRingVrfKeyRegistry(impl: RealRingVrfKeyRegistry): RingVrfKeyRegistry
-
-    @Binds
-    fun bindRingVrfKeySource(impl: RealRingVrfKeySource): RingVrfKeySource
-
-    @Binds
     @Singleton
     fun bindProductPermissionRepository(impl: RealProductPermissionRepository): ProductPermissionRepository
 
@@ -381,23 +342,6 @@ internal interface ProductsModule {
     fun bindProductChatMenuInteractor(impl: RealProductChatMenuInteractor): ProductChatMenuInteractor
 
     @Binds
-    @Singleton
-    fun bindAllowanceKeyStorage(impl: RealAllowanceKeyStorage): AllowanceKeyStorage
-
-    @Binds
-    @Singleton
-    fun bindAccountsProtocol(impl: RealAccountsProtocol): AccountsProtocol
-
-    @Binds
-    fun bindTransactionSponsoring(impl: SponsorReviveCallsWithPgas): TransactionSponsoring
-
-    @Binds
-    fun bindPreimageSubmitSponsoring(impl: SponsorPreimageWithBulletin): PreimageSubmitSponsoring
-
-    @Binds
-    fun bindStatementStoreSubmissionSponsoring(impl: RealStatementStoreSubmissionSponsoring): StatementStoreSubmissionSponsoring
-
-    @Binds
     fun bindExploreProductsService(impl: RealExploreProductsService): ExploreProductsService
 
     @Binds
@@ -406,6 +350,9 @@ internal interface ProductsModule {
 
     @Binds
     fun bindHostFunding(impl: TrUAPIHostFunding): HostFunding
+
+    @Binds
+    fun bindPairedHostCore(impl: TrUAPIPairedHostCore): PairedHostCore
 
     @Binds
     fun bindFundingSessionScreens(impl: FundingSessionPresenter): FundingSessionScreens
@@ -436,9 +383,6 @@ internal interface ProductsModule {
     fun bindProductNotificationScheduler(impl: RealProductNotificationScheduler): ProductNotificationScheduler
 
     @Binds
-    fun bindProductRequestAccountResolver(impl: RealProductRequestAccountResolver): ProductRequestAccountResolver
-
-    @Binds
     fun bindDeriveEntropyUseCase(impl: RealDeriveEntropyUseCase): DeriveEntropyUseCase
 
     @Binds
@@ -457,20 +401,6 @@ internal interface ProductsModule {
         @Provides
         @Singleton
         fun provideStack(@ApplicationContext context: Context): Stack? = TrUAPIStack.openedOrNull(context)
-
-        @Provides
-        @Singleton
-        @TrUAPIChainHttpClient
-        fun provideTrUAPIChainHttpClient(shared: OkHttpClient): OkHttpClient =
-            shared.newBuilder()
-                // Chain sockets are long-lived subscriptions: the shared client's
-                // read timeout would kill them when idle, so detect dead peers
-                // with pings instead. newBuilder keeps the shared pool/dispatcher.
-                .readTimeout(0, TimeUnit.SECONDS)
-                .pingInterval(CHAIN_SOCKET_PING_SECONDS, TimeUnit.SECONDS)
-                .build()
-
-        private const val CHAIN_SOCKET_PING_SECONDS = 30L
 
         @Provides
         @SpaBrowserFragmentClass

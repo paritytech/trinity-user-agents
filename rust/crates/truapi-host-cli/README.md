@@ -495,7 +495,8 @@ The base is saved with the pending account, so retrying unfinished setup keeps
 the same identity.
 `--reserved-username <label>` additionally reserves a
 full-person base name on dotNS for a newly created account, to be claimed later
-with `register-name`; the CLI refuses labels the registrar has already minted.
+with `register-name`; the CLI refuses labels the registrar has already minted and,
+on dotNS 2.0.1 and later, labels under a live governance grant.
 The selected username and last script reference are cached in `session.json`
 inside the displayed session path. Legacy session-local scripts use a portable
 filename; managed projects and explicit scripts use an absolute path. On restart
@@ -1089,8 +1090,8 @@ Parity's: `nightly.build.json`, `preview.build.json` and `release.build.json`.
 fields of the core's `ReservedValuesPolicy`: `allowed`, and optionally
 `extraGenesisHashes` and `extraTlds`. `truapi-host stack verify --config
 stacks/nightly.build.json` checks a config and its copy together without the
-network, and exits non-zero on anything a build should not ship, such as a copy
-the core would refuse under the config or one past `expiresAt`.
+network, and exits non-zero on, for instance, a copy the core would refuse
+under the config or one past `expiresAt`. It cannot check the link's URL.
 [SPEC.md](SPEC.md#67-top-level-stack) lists every check.
 
 ## Statement-store allowance

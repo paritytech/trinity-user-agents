@@ -27,8 +27,10 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import uniffi.truapi.BundledStack
+import uniffi.truapi.HostCallbacks
 import uniffi.truapi.HostRuntimeConfig
 import uniffi.truapi.NativeTrUApiHostRuntime
+import uniffi.truapi.ProductId
 import uniffi.truapi.Stack
 import java.io.File
 import java.util.Base64
@@ -37,13 +39,14 @@ class TrUAPIHostRuntimeProviderTest {
     @get:Rule
     val tempFolder = TemporaryFolder()
 
+    private val callbacks = slot<HostCallbacks>()
     private val runtimeConfig = slot<HostRuntimeConfig>()
     private val nativeRuntime = mockk<NativeTrUApiHostRuntime>(relaxed = true)
 
     @Before
     fun captureRuntimeConfig() {
         mockkObject(NativeTrUApiHostRuntime.Companion)
-        every { NativeTrUApiHostRuntime.withRuntimeConfig(any(), capture(runtimeConfig)) } returns nativeRuntime
+        every { NativeTrUApiHostRuntime.withRuntimeConfig(capture(callbacks), capture(runtimeConfig)) } returns nativeRuntime
     }
 
     @After
@@ -82,23 +85,37 @@ class TrUAPIHostRuntimeProviderTest {
         assertEquals(tld, stack.tld())
     }
 
+    /** The runtime's sheet must agree with a product's: see `ProductTrUAPIHostBridgeTest`. */
+    @Test
+    fun `a signature with no caller is titled with the signing account's product`() = runTest {
+        val signer = ProductId.parse("signer.dot").getOrThrow()
+        val asked = slot<TrUAPIConfirmation>()
+        provider(confirmationLauncher = mockk { coEvery { awaitDecision(capture(asked)) } returns false })
+            .runtime().getOrThrow()
+
+        callbacks.captured.confirmUserAction(signRawReview(callingProductId = null, signer = signer))
+
+        assertEquals(signer, asked.captured.requesterProductId)
+    }
+
     private fun BundledStack.tld(): String {
         val envelope = Json.parseToJsonElement(descriptor.decodeToString()).jsonObject
         val payload = Base64.getDecoder().decode(envelope.getValue("payload").jsonPrimitive.content)
         return Json.parseToJsonElement(payload.decodeToString()).jsonObject.getValue("tld").jsonPrimitive.content
     }
 
-    private fun TestScope.provider() = TrUAPIHostRuntimeProvider(
+    private fun TestScope.provider(
+        confirmationLauncher: TrUAPIConfirmationLauncher = mockk(relaxed = true),
+    ) = TrUAPIHostRuntimeProvider(
         context = context(),
         chainDirectory = mockk(relaxed = true),
         localSessionSource = mockk { coEvery { resolve() } returns Result.failure(IllegalStateException()) },
         accountRepository = mockk { every { walletAccountFlow() } returns emptyFlow() },
         encryptedPreferences = mockk(relaxed = true),
-        chainHttpClient = mockk(relaxed = true),
-        confirmationLauncher = mockk(relaxed = true),
+        confirmationLauncher = confirmationLauncher,
         appLifecycleObserver = mockk { every { subscribe() } returns emptyFlow() },
         networkStateService = mockk { every { defaultNetwork } returns MutableStateFlow(null) },
-        contactsBridge = mockk { every { contactRemovals() } returns emptyFlow() },
+        contactsBridge = mockk { every { observeContacts() } returns emptyFlow() },
         fundingBridge = mockk(relaxed = true),
         fundingProviders = mockk(relaxed = true),
         paymentPlatforms = mockk(relaxed = true),

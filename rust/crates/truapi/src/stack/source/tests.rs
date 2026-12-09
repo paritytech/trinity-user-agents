@@ -1090,50 +1090,107 @@ fn the_suffix_is_listed_after_the_chains_and_as_text() {
 }
 
 /// A host shows one notice at a time, so the state the user can least work
-/// around wins: a stack that shut down hides a pending restart, which hides
-/// chains out of service, which hide a wrong suffix, which hides a stale copy.
-/// The chains out of service come in the descriptor's order.
+/// around comes first: a stack that shut down, then a pending restart, chains
+/// out of service, a wrong suffix and a stale copy. Every state the status
+/// reports is listed, so an audience that does not see the first still finds
+/// the next. The chains out of service come in the descriptor's order.
 #[test]
-fn a_status_notices_its_most_serious_state() {
+fn a_status_lists_its_states_most_serious_first() {
 	let asset_hub_gave = StackMismatch::GenesisHash {
 		role: "AssetHub".to_owned(),
 		named: [0xb1; 32],
 		answered: [0xb9; 32],
 	};
-	let mut status = StackStatus {
+	let quiet = stack_status(&published_test_descriptor(1, "first", TEST_STACK_PEOPLE), None);
+	let troubled = StackStatus {
 		expired: true,
 		restart_required: true,
 		mismatches: vec![asset_hub_gave, people_gave(TEST_STACK_WIPED_PEOPLE), suffix_is("other")],
 		stale: true,
+		..quiet.clone()
+	};
+
+	assert_eq!(
+		(troubled.notices(), quiet.notices()),
+		(
+			vec![
+				StackNotice::Expired,
+				StackNotice::RestartRequired,
+				StackNotice::ChainsOutOfService {
+					chains: vec!["Asset Hub".to_owned(), "People Chain".to_owned()],
+				},
+				StackNotice::Misconfigured,
+				StackNotice::Stale,
+			],
+			vec![],
+		)
+	);
+}
+
+/// A user of a release build can do nothing about a stack that shut down,
+/// chains out of service or a fault in the stack, so they see only a pending
+/// restart and a stale copy, even behind a state they do not see. Testers see
+/// the most serious state, since it tells them why the app fails.
+#[test]
+fn users_see_only_what_they_can_act_on() {
+	let quiet = stack_status(&published_test_descriptor(1, "first", TEST_STACK_PEOPLE), None);
+	let shut_down = StackStatus { expired: true, stale: true, ..quiet.clone() };
+	let wiped =
+		StackStatus { mismatches: vec![people_gave(TEST_STACK_WIPED_PEOPLE)], ..quiet.clone() };
+	let updated = StackStatus { expired: true, restart_required: true, ..quiet.clone() };
+	let misconfigured =
+		StackStatus { mismatches: vec![suffix_is("other")], stale: true, ..quiet.clone() };
+	let notices = |audience| {
+		[&shut_down, &wiped, &updated, &misconfigured, &quiet].map(|status| status.notice(audience))
+	};
+
+	assert_eq!(
+		(notices(StackNoticeAudience::Users), notices(StackNoticeAudience::Testers)),
+		(
+			[
+				Some(StackNotice::Stale),
+				None,
+				Some(StackNotice::RestartRequired),
+				Some(StackNotice::Stale),
+				None,
+			],
+			[
+				Some(StackNotice::Expired),
+				Some(StackNotice::ChainsOutOfService { chains: vec!["People Chain".to_owned()] }),
+				Some(StackNotice::Expired),
+				Some(StackNotice::Misconfigured),
+				None,
+			],
+		)
+	);
+}
+
+/// Each host shows the chains out of service in a sentence of its own, so the
+/// core names them as users know them and no host keeps a table of roles. A
+/// chain of a role the core has no name for, such as previewnet's
+/// `Web3Storage`, still shows, under its role.
+#[test]
+fn chains_out_of_service_go_by_the_names_users_know() {
+	let gave = |role: &str| StackMismatch::GenesisHash {
+		role: role.to_owned(),
+		named: [0xb1; 32],
+		answered: [0xb9; 32],
+	};
+	let status = StackStatus {
+		mismatches: ["Relay", "AssetHub", "People", "Bulletin", "Web3Storage"]
+			.into_iter()
+			.map(gave)
+			.collect(),
 		..stack_status(&published_test_descriptor(1, "first", TEST_STACK_PEOPLE), None)
 	};
 
-	let mut notices = vec![status.notice()];
-	status.expired = false;
-	notices.push(status.notice());
-	status.restart_required = false;
-	notices.push(status.notice());
-	status
-		.mismatches
-		.retain(|mismatch| matches!(mismatch, StackMismatch::NetworkSuffix { .. }));
-	notices.push(status.notice());
-	status.mismatches.clear();
-	notices.push(status.notice());
-	status.stale = false;
-	notices.push(status.notice());
-
 	assert_eq!(
-		notices,
-		vec![
-			Some(StackNotice::Expired),
-			Some(StackNotice::RestartRequired),
-			Some(StackNotice::ChainsOutOfService {
-				roles: vec!["AssetHub".to_owned(), "People".to_owned()],
-			}),
-			Some(StackNotice::Misconfigured),
-			Some(StackNotice::Stale),
-			None,
-		]
+		status.notices(),
+		vec![StackNotice::ChainsOutOfService {
+			chains: ["Relay Chain", "Asset Hub", "People Chain", "Bulletin Chain", "Web3Storage"]
+				.map(str::to_owned)
+				.to_vec(),
+		}]
 	);
 }
 

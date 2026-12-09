@@ -28,6 +28,17 @@ struct StackCallbackAdapterTests {
         #expect(try await Self.fetch(ifNoneMatch: "\"7\"") == .notModified)
     }
 
+    /// The core takes a 304 as the server vouching for the copy it holds, which
+    /// only the ETag sent with the request names.
+    @Test
+    func aNotModifiedNobodyAskedForFails() async throws {
+        StubServer.answer { _ in .init(status: 304) }
+
+        let error = await #expect(throws: HostRejection.self) { try await Self.fetch(ifNoneMatch: nil) }
+
+        #expect(error == .Rejected(reason: "the server answered HTTP 304"))
+    }
+
     @Test
     func aBodyPastTheLimitFails() async throws {
         StubServer.answer { _ in .init(status: 200, body: Data("abcd".utf8)) }
@@ -48,8 +59,7 @@ struct StackCallbackAdapterTests {
         #expect(error == .Rejected(reason: "the server answered HTTP 503"))
     }
 
-    /// The descriptor's URL rules hold for the URL the stack's link names, not
-    /// for wherever that server points.
+    /// The descriptor's URL rules cover only the URL in the stack's link.
     @Test
     func aRedirectIsNotFollowed() async throws {
         let elsewhere = "https://elsewhere.example/trinity-stack.json"
@@ -79,8 +89,7 @@ private final class IgnoredStatus: StackHostBridge {
     func stackChanged(status _: StackStatus) {}
 }
 
-/// Answers every request of a session built with it, as `answer` was last
-/// told to, and records each request it saw.
+/// Answers each request with the last `answer` handler and records it.
 private final class StubServer: URLProtocol {
     struct Answer {
         var status: Int

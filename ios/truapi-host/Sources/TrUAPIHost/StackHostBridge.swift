@@ -1,31 +1,26 @@
 import Foundation
 
-/// Follows the Trinity stack the runtime runs.
-///
-/// Installed once on the runtime with ``TrUAPIHostRuntime/setStack(_:)``.
+/// Receives the status of the Trinity stack the runtime runs. Install it with
+/// ``TrUAPIHostRuntime/setStack(_:)``.
 public protocol StackHostBridge: AnyObject, Sendable {
-    /// The stack's status, once when the bridge is installed and again
-    /// whenever it changes. Arrives on a core thread: hand it off rather than
-    /// blocking.
+    /// Called on install and on every change, on a core thread, so don't block.
     func stackChanged(status: StackStatus)
 }
 
-/// Serves the core's stack callbacks: fetches the stack's descriptor with
-/// URLSession, under the rules `StackFetchRequest` sets, and hands each
-/// status the core reports to the host's ``StackHostBridge``.
+/// Fetches the stack descriptor with URLSession and passes each status to the
+/// host's ``StackHostBridge``.
 final class StackCallbackAdapter: NativeStackCallbacks, Sendable {
     private let bridge: StackHostBridge
     private let session: URLSession
 
-    /// `protocolClasses` replaces the session's protocol handlers, so tests can
-    /// answer its requests.
-    init(bridge: StackHostBridge, protocolClasses: [AnyClass]? = nil) {
+    /// Tests pass `protocolClasses` to answer the session's requests.
+    init(bridge: StackHostBridge, protocolClasses: [URLProtocol.Type] = []) {
         self.bridge = bridge
         let configuration = URLSessionConfiguration.ephemeral
         // URLCache would answer a 304 with its own copy, and the core keeps the copy itself.
         configuration.urlCache = nil
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-        if let protocolClasses {
+        if !protocolClasses.isEmpty {
             configuration.protocolClasses = protocolClasses
         }
         session = URLSession(configuration: configuration, delegate: RedirectRefusal(), delegateQueue: nil)
@@ -39,7 +34,7 @@ final class StackCallbackAdapter: NativeStackCallbacks, Sendable {
         do {
             return try await fetch(request)
         } catch {
-            throw HostRejection.Rejected(reason: error.localizedDescription)
+            throw HostRejection.Rejected(reason: hostRejectionReason(error))
         }
     }
 
@@ -63,7 +58,8 @@ private extension StackCallbackAdapter {
         case 200:
             let bytes = try await Self.read(body, upTo: Int(request.maxBytes))
             return .document(bytes: bytes, etag: response.value(forHTTPHeaderField: "ETag"))
-        case 304:
+        // A 304 vouches for the copy whose ETag the request sent, so without one it vouches for none.
+        case 304 where request.ifNoneMatch != nil:
             return .notModified
         default:
             throw StackFetchError.status(response.statusCode)
@@ -102,8 +98,8 @@ private enum StackFetchError: LocalizedError {
     }
 }
 
-/// Hands a redirect back as the answer: the descriptor's URL rules hold only
-/// for the URL the stack's link names.
+/// Refuses redirects, because the descriptor's URL rules cover only the URL in
+/// the stack's link.
 private final class RedirectRefusal: NSObject, URLSessionTaskDelegate {
     func urlSession(
         _: URLSession,

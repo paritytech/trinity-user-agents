@@ -23,6 +23,7 @@ DEEPLINK        = $(BRAND_DEEPLINK)
 // than running Polkadot with reserved values allowed by default.
 TRINITY_STACK_BUILD_CONFIG =
 
-// Release claims only the dot.li share domain, so the "Bundle Trinity stacks" build phase fails
-// when the build config names a stack on another TLD.
+// The TLD of the stack that config names. The "Bundle Trinity stacks" build phase fails when the
+// bundled stack runs another TLD. Release claims only BRAND_SHARE_ROOT, dot.li for Parity, so a
+// fork that ships Release on another TLD also adds <tld>.li to polkadotAppRelease.entitlements.
 TRINITY_STACK_TLD = dot

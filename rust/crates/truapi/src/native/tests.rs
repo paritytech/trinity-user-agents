@@ -21,8 +21,8 @@ use crate::{
 	host_internal::bulletin::preimage_key,
 	host_logic::worker::WorkerTransition,
 	markers::{
-		CHAIN_FOLLOW_BUDGET_REACHED, MARKERS, MarkerClass, NATIVE_PUSH_NOTIFICATION, Severity,
-		WIRE_UNKNOWN_DISCRIMINANT,
+		self, CHAIN_FOLLOW_BUDGET_REACHED, MARKERS, MarkerClass, NATIVE_PUSH_NOTIFICATION,
+		Severity, WIRE_UNKNOWN_DISCRIMINANT,
 	},
 };
 
@@ -106,13 +106,26 @@ pub struct EventCallbacks {
 	pub cover_requests: Mutex<Vec<bool>>,
 	pub turn_requests: Mutex<Vec<truapi::latest::PocketCardSide>>,
 	pub chat_room_status: Mutex<truapi::latest::ChatRoomRegistrationStatus>,
-	pub chat_created_rooms: Mutex<Vec<(String, String, String)>>,
+	/// The refusal of `create_room`, if any.
+	pub chat_room_refusal: Mutex<Option<truapi::latest::HostChatCreateRoomError>>,
+	pub chat_created_rooms: Mutex<Vec<(String, String, Option<truapi::latest::ImageSource>)>>,
 	pub chat_bot_status: Mutex<v01::ChatBotRegistrationStatus>,
 	pub chat_registered_bots: Mutex<Vec<(String, String, String)>>,
 	pub chat_bot_rejection: Mutex<Option<String>>,
 	pub chat_post_rejection: Mutex<Option<String>>,
 	pub chat_posted: Mutex<Vec<(String, v01::ChatMessageContent, Option<String>)>>,
 	pub chat_room_footers: Mutex<Vec<(String, truapi::latest::ChatRoomFooter)>>,
+	/// The rejection reason of `list_rooms`, and so of `room`, if any.
+	pub chat_list_rejection: Mutex<Option<String>>,
+	/// Chat declarations the core handed over, as `"<callback> <room>"`.
+	pub chat_declared: Mutex<Vec<String>>,
+	pub chat_room_configs: Mutex<HashMap<String, truapi::latest::ChatRoomConfig>>,
+	pub chat_feed: Mutex<Vec<(String, truapi::latest::ChatFeedUpdate, bool)>>,
+	/// The rejection reason of `update_feed`, if any.
+	pub chat_feed_rejection: Mutex<Option<String>>,
+	/// The host serves no metadata change, preview, delete or feed update, as
+	/// a host that keeps the defaults of its bridge.
+	pub chat_unserved: Mutex<bool>,
 	pub theme: Mutex<v01::HostThemeSubscribeItem>,
 	pub locale: Mutex<v01::HostLocaleSubscribeItem>,
 	pub preimages: Mutex<PreimageFixtureEntries>,
@@ -155,17 +168,37 @@ impl EventCallbacks {
 		Self { os_refused: Some(capability), ..Self::new() }
 	}
 
+	/// Record that the core handed `callback` a declaration for `room_id`.
+	fn declare(&self, callback: &str, room_id: &str) {
+		self.chat_declared
+			.lock()
+			.expect("declared mutex poisoned")
+			.push(format!("{callback} {room_id}"));
+	}
+
+	/// Whether the host serves the room changes, or answers `Unsupported`.
+	fn serves_room_changes(&self) -> bool {
+		!*self.chat_unserved.lock().expect("unserved mutex poisoned")
+	}
+
 	pub fn new() -> Self {
 		Self {
 			logs: Mutex::new(Vec::new()),
 			events: Mutex::new(Vec::new()),
 			chat_room_status: Mutex::new(truapi::latest::ChatRoomRegistrationStatus::New),
+			chat_room_refusal: Mutex::new(None),
 			chat_created_rooms: Mutex::new(Vec::new()),
 			chat_bot_status: Mutex::new(v01::ChatBotRegistrationStatus::New),
 			chat_registered_bots: Mutex::new(Vec::new()),
 			chat_bot_rejection: Mutex::new(None),
 			chat_post_rejection: Mutex::new(None),
 			chat_room_footers: Mutex::new(Vec::new()),
+			chat_list_rejection: Mutex::new(None),
+			chat_declared: Mutex::new(Vec::new()),
+			chat_room_configs: Mutex::new(HashMap::new()),
+			chat_feed: Mutex::new(Vec::new()),
+			chat_feed_rejection: Mutex::new(None),
+			chat_unserved: Mutex::new(false),
 			chat_posted: Mutex::new(Vec::new()),
 			theme: Mutex::new(v01::HostThemeSubscribeItem {
 				name: v01::ThemeName::Default,
@@ -437,8 +470,19 @@ impl NativeChatCallbacks for EventCallbacks {
 		&self,
 		room_id: String,
 		name: String,
-		icon: String,
-	) -> Result<truapi::latest::ChatRoomRegistrationStatus, HostRejection> {
+		icon: Option<truapi::latest::ImageSource>,
+		config: truapi::latest::ChatRoomConfig,
+	) -> Result<truapi::latest::ChatRoomRegistrationStatus, truapi::latest::HostChatCreateRoomError>
+	{
+		if let Some(refusal) =
+			self.chat_room_refusal.lock().expect("room refusal mutex poisoned").clone()
+		{
+			return Err(refusal);
+		}
+		self.chat_room_configs
+			.lock()
+			.expect("room configs mutex poisoned")
+			.insert(room_id.clone(), config);
 		self.chat_created_rooms
 			.lock()
 			.expect("created rooms mutex poisoned")
@@ -495,6 +539,11 @@ impl NativeChatCallbacks for EventCallbacks {
 	}
 
 	async fn list_rooms(&self) -> Result<Vec<v01::ChatRoom>, HostRejection> {
+		if let Some(reason) =
+			self.chat_list_rejection.lock().expect("list rejection mutex poisoned").clone()
+		{
+			return Err(HostRejection::Rejected { reason });
+		}
 		let mut room_ids: Vec<String> = self
 			.chat_created_rooms
 			.lock()
@@ -511,6 +560,85 @@ impl NativeChatCallbacks for EventCallbacks {
 				participating_as: v01::ChatRoomParticipation::RoomHost,
 			})
 			.collect())
+	}
+
+	async fn room(&self, room_id: String) -> Result<crate::platform::ChatRoomState, HostRejection> {
+		let rooms = self.list_rooms().await?;
+		let Some(room) = rooms.into_iter().find(|room| room.room_id == room_id) else {
+			return Ok(crate::platform::ChatRoomState::Unknown);
+		};
+		Ok(match room.participating_as {
+			v01::ChatRoomParticipation::Bot => crate::platform::ChatRoomState::Bot,
+			v01::ChatRoomParticipation::RoomHost => crate::platform::ChatRoomState::Hosted {
+				config: self
+					.chat_room_configs
+					.lock()
+					.expect("room configs mutex poisoned")
+					.get(&room_id)
+					.cloned()
+					.unwrap_or_default(),
+			},
+		})
+	}
+
+	async fn set_room_metadata(
+		&self,
+		room_id: String,
+		_metadata: truapi::latest::ChatRoomMetadata,
+	) -> Result<crate::platform::ChatRoomChangeOutcome, HostRejection> {
+		if !self.serves_room_changes() {
+			return Ok(crate::platform::ChatRoomChangeOutcome::Unsupported);
+		}
+		self.declare("metadata", &room_id);
+		Ok(crate::platform::ChatRoomChangeOutcome::Applied)
+	}
+
+	async fn set_room_preview(
+		&self,
+		room_id: String,
+		_preview: truapi::latest::ChatRoomPreview,
+	) -> Result<crate::platform::ChatRoomChangeOutcome, HostRejection> {
+		if !self.serves_room_changes() {
+			return Ok(crate::platform::ChatRoomChangeOutcome::Unsupported);
+		}
+		self.declare("preview", &room_id);
+		Ok(crate::platform::ChatRoomChangeOutcome::Applied)
+	}
+
+	async fn delete_room(
+		&self,
+		room_id: String,
+	) -> Result<crate::platform::ChatRoomChangeOutcome, HostRejection> {
+		if !self.serves_room_changes() {
+			return Ok(crate::platform::ChatRoomChangeOutcome::Unsupported);
+		}
+		self.declare("delete", &room_id);
+		self.chat_created_rooms
+			.lock()
+			.expect("created rooms mutex poisoned")
+			.retain(|(created, _, _)| *created != room_id);
+		Ok(crate::platform::ChatRoomChangeOutcome::Applied)
+	}
+
+	async fn update_feed(
+		&self,
+		room_id: String,
+		update: truapi::latest::ChatFeedUpdate,
+		persist: bool,
+	) -> Result<crate::platform::ChatRoomChangeOutcome, HostRejection> {
+		if !self.serves_room_changes() {
+			return Ok(crate::platform::ChatRoomChangeOutcome::Unsupported);
+		}
+		if let Some(reason) =
+			self.chat_feed_rejection.lock().expect("feed rejection mutex poisoned").clone()
+		{
+			return Err(HostRejection::Rejected { reason });
+		}
+		self.chat_feed
+			.lock()
+			.expect("feed mutex poisoned")
+			.push((room_id, update, persist));
+		Ok(crate::platform::ChatRoomChangeOutcome::Applied)
 	}
 }
 
@@ -1602,26 +1730,21 @@ fn a_posted_action_set_round_trips_to_the_product_that_posted_it() {
 
 	let mut actions = connection.subscribe::<truapi::latest::GenericError>(1);
 	connection
-		.publish(truapi::versioned::chat::HostChatActionSubscribeItem::V1(
-			v01::HostChatActionSubscribeItem {
-				room_id: "support".to_string(),
-				peer: "alice".to_string(),
-				payload: v01::ChatActionPayload::ActionTriggered(v01::ActionTrigger {
-					message_id: posted.message_id.clone(),
-					action_id: "approve".to_string(),
-					payload: None,
-				}),
-			},
-		))
+		.publish(v01::HostChatActionSubscribeItem {
+			room_id: "support".to_string(),
+			peer: "alice".to_string(),
+			payload: v01::ChatActionPayload::ActionTriggered(v01::ActionTrigger {
+				message_id: posted.message_id.clone(),
+				action_id: "approve".to_string(),
+				payload: None,
+			}),
+		})
 		.expect("a trigger on a live subscription must be delivered");
 
 	let mut cx = core::task::Context::from_waker(core::task::Waker::noop());
 	let delivered = match actions.poll_next_unpin(&mut cx) {
-		core::task::Poll::Ready(Some(item)) => item,
+		core::task::Poll::Ready(Some(Ok(item))) => item,
 		other => panic!("a published trigger must be ready, got {other:?}"),
-	};
-	let Ok(truapi::versioned::chat::HostChatActionSubscribeItem::V1(delivered)) = delivered else {
-		panic!("expected a chat action item")
 	};
 	let v01::ChatActionPayload::ActionTriggered(trigger) = delivered.payload else {
 		panic!("expected an ActionTriggered payload, got {:?}", delivered.payload);
@@ -1780,7 +1903,7 @@ fn native_chat_adapter_preserves_room_status_and_message_room() {
 	let request = truapi::latest::HostChatCreateRoomRequest {
 		room_id_source: "support".to_string(),
 		name: "Support".to_string(),
-		icon: String::new(),
+		icon: None,
 		config: Default::default(),
 	};
 	let mut rooms = crate::platform::ChatPlatform::subscribe_chat_rooms(&platform, &product);
@@ -1826,8 +1949,8 @@ fn native_chat_adapter_preserves_room_status_and_message_room() {
 			.expect("created rooms mutex poisoned")
 			.as_slice(),
 		&[
-			("support".to_string(), "Support".to_string(), String::new()),
-			("support".to_string(), "Support".to_string(), String::new()),
+			("support".to_string(), "Support".to_string(), None),
+			("support".to_string(), "Support".to_string(), None),
 		]
 	);
 	assert_eq!(
@@ -1837,6 +1960,325 @@ fn native_chat_adapter_preserves_room_status_and_message_room() {
 			v01::ChatMessageContent::Text { text: "Echo: hello".to_string() },
 			None,
 		)]
+	);
+}
+
+fn chat_adapter() -> (Arc<EventCallbacks>, ChatCallbackPlatform, ProductContext) {
+	let callbacks = Arc::new(EventCallbacks::new());
+	let platform = ChatCallbackPlatform {
+		chat: callbacks.clone(),
+		events: Arc::new(NativeEventBus::default()),
+	};
+	let product = ProductContext::new_with_execution(
+		ProductId::for_test("chat.dot"),
+		crate::platform::ExecutableKind::Worker,
+	);
+	(callbacks, platform, product)
+}
+
+fn room_request(room_id_source: &str) -> truapi::latest::HostChatCreateRoomRequest {
+	truapi::latest::HostChatCreateRoomRequest {
+		room_id_source: room_id_source.to_string(),
+		name: "Support".to_string(),
+		icon: None,
+		config: Default::default(),
+	}
+}
+
+fn room_metadata() -> truapi::latest::ChatRoomMetadata {
+	truapi::latest::ChatRoomMetadata {
+		name: "Support".to_string(),
+		description: None,
+		icon: truapi::latest::ChatIconChange::Keep,
+		placeholder: None,
+	}
+}
+
+fn room_config() -> truapi::latest::ChatRoomConfig {
+	truapi::latest::ChatRoomConfig { product_source: true, ..Default::default() }
+}
+
+fn room_preview() -> truapi::latest::ChatRoomPreview {
+	truapi::latest::ChatRoomPreview {
+		timestamp: Some(5),
+		badge: None,
+		last_message: None,
+		last_reaction: None,
+		unseen_reactions: 0,
+		pinned: false,
+		activity: None,
+	}
+}
+
+// The core reads a room before it deletes the room. If the host cannot read
+// it, the core must get an error, not a room that does not exist.
+#[test]
+fn native_chat_adapter_surfaces_a_room_rejection() {
+	let (callbacks, platform, product) = chat_adapter();
+	*callbacks.chat_list_rejection.lock().expect("list rejection mutex poisoned") =
+		Some("store locked".to_string());
+
+	assert_eq!(
+		futures::executor::block_on(crate::platform::ChatPlatform::chat_room(
+			&platform,
+			&product,
+			"support".to_string(),
+		)),
+		Err(truapi::latest::GenericError { reason: "store locked".to_string() })
+	);
+}
+
+// `create_room` hands the host the configuration in the same call, for a new
+// room and for a room that exists, so the room never has a configuration that
+// the product did not declare.
+#[test]
+fn native_chat_adapter_creates_a_room_with_its_configuration() {
+	let (callbacks, platform, product) = chat_adapter();
+	let create = |config: truapi::latest::ChatRoomConfig| {
+		futures::executor::block_on(crate::platform::ChatPlatform::create_chat_room(
+			&platform,
+			&product,
+			"support".to_string(),
+			truapi::latest::HostChatCreateRoomRequest { config, ..room_request("support") },
+		))
+	};
+	let read = || {
+		futures::executor::block_on(crate::platform::ChatPlatform::chat_room(
+			&platform,
+			&product,
+			"support".to_string(),
+		))
+	};
+	let hosted = |config: truapi::latest::ChatRoomConfig| {
+		Ok(crate::platform::ChatRoomState::Hosted { config })
+	};
+
+	assert_eq!(read(), Ok(crate::platform::ChatRoomState::Unknown));
+	create(room_config()).unwrap();
+	assert_eq!(read(), hosted(room_config()));
+	*callbacks.chat_room_status.lock().expect("room status mutex poisoned") =
+		truapi::latest::ChatRoomRegistrationStatus::Exists;
+	create(truapi::latest::ChatRoomConfig::default()).unwrap();
+	assert_eq!(read(), hosted(truapi::latest::ChatRoomConfig::default()));
+	assert!(
+		callbacks.chat_declared.lock().expect("declared mutex poisoned").is_empty(),
+		"the configuration reaches the host with `create_room`, in no call of its own"
+	);
+}
+
+// The host's own refusal of a configuration reaches the product as the host
+// wrote it, and no room is left behind.
+#[test]
+fn native_chat_adapter_passes_a_refused_configuration_through() {
+	let (callbacks, platform, product) = chat_adapter();
+	let refusal = || truapi::latest::HostChatCreateRoomError::Unknown {
+		reason: "this host keeps only the default configuration".to_string(),
+	};
+	*callbacks.chat_room_refusal.lock().expect("room refusal mutex poisoned") = Some(refusal());
+
+	let created = futures::executor::block_on(crate::platform::ChatPlatform::create_chat_room(
+		&platform,
+		&product,
+		"support".to_string(),
+		truapi::latest::HostChatCreateRoomRequest {
+			config: room_config(),
+			..room_request("support")
+		},
+	));
+
+	assert_eq!(created, Err(refusal()));
+	assert!(
+		callbacks
+			.chat_created_rooms
+			.lock()
+			.expect("created rooms mutex poisoned")
+			.is_empty(),
+		"a room left behind would have a behaviour that the product did not ask for"
+	);
+}
+
+// A host text reaches the product, so a refusal that `create_room` does not
+// declare keeps only the bounded text, as every other host error does.
+#[test]
+fn native_chat_adapter_bounds_an_undeclared_room_refusal() {
+	let thrown = format!("SQLiteFullException\n\tat Foo.bar{}", "e".repeat(400));
+	let refusal = <truapi::latest::HostChatCreateRoomError as uniffi::ConvertError<
+		crate::UniFfiTag,
+	>>::try_convert_unexpected_callback_error(
+		uniffi::UnexpectedUniFFICallbackError::new(&thrown)
+	)
+	.expect("an unexpected foreign error must convert");
+
+	assert_eq!(
+		refusal,
+		truapi::latest::HostChatCreateRoomError::Unknown {
+			reason: crate::logging::bound_host_text(&thrown)
+		}
+	);
+}
+
+#[test]
+fn native_chat_adapter_forwards_every_declaration() {
+	let (callbacks, platform, product) = chat_adapter();
+	let room = || "support".to_string();
+	futures::executor::block_on(crate::platform::ChatPlatform::create_chat_room(
+		&platform,
+		&product,
+		"support".to_string(),
+		room_request("support"),
+	))
+	.unwrap();
+	let mut rooms = crate::platform::ChatPlatform::subscribe_chat_rooms(&platform, &product);
+	assert_eq!(ready_rooms(rooms.as_mut(), "the room list").rooms.len(), 1);
+
+	use crate::platform::ChatPlatform as _;
+	let outcomes = futures::executor::block_on(async {
+		let metadata = platform
+			.set_chat_room_metadata(
+				&product,
+				truapi::latest::HostChatSetRoomMetadataRequest {
+					room_id: room(),
+					metadata: room_metadata(),
+				},
+			)
+			.await?;
+		let preview = platform
+			.set_chat_room_preview(
+				&product,
+				truapi::latest::HostChatSetRoomPreviewRequest {
+					room_id: room(),
+					preview: room_preview(),
+				},
+			)
+			.await?;
+		let deleted = platform
+			.delete_chat_room(
+				&product,
+				truapi::latest::HostChatDeleteRoomRequest { room_id: room() },
+			)
+			.await?;
+		Ok::<_, truapi::latest::GenericError>([metadata, preview, deleted])
+	})
+	.expect("every declaration reaches the host");
+	let applied = || crate::platform::ChatRoomChangeOutcome::Applied;
+	assert_eq!(outcomes, [applied(), applied(), applied()]);
+
+	assert_eq!(
+		*callbacks.chat_declared.lock().expect("declared mutex poisoned"),
+		["metadata support", "preview support", "delete support"]
+	);
+	// A deletion publishes the room list again, without the room.
+	assert!(
+		ready_rooms(rooms.as_mut(), "the list after the delete").rooms.is_empty(),
+		"a subscriber would keep showing the deleted room"
+	);
+}
+
+// A host that does not serve a room change answers `Unsupported`, and the
+// product must receive it to tell it from a failure. A delete that the host
+// did not apply changes no room, so no room list follows it.
+#[test]
+fn native_chat_adapter_passes_an_unsupported_change_on() {
+	let (callbacks, platform, product) = chat_adapter();
+	let room = || "support".to_string();
+	futures::executor::block_on(crate::platform::ChatPlatform::create_chat_room(
+		&platform,
+		&product,
+		room(),
+		room_request("support"),
+	))
+	.unwrap();
+	let mut rooms = crate::platform::ChatPlatform::subscribe_chat_rooms(&platform, &product);
+	assert_eq!(ready_rooms(rooms.as_mut(), "the room list").rooms.len(), 1);
+	*callbacks.chat_unserved.lock().expect("unserved mutex poisoned") = true;
+
+	use crate::platform::ChatPlatform as _;
+	let outcomes = futures::executor::block_on(async {
+		let metadata = platform
+			.set_chat_room_metadata(
+				&product,
+				truapi::latest::HostChatSetRoomMetadataRequest {
+					room_id: room(),
+					metadata: room_metadata(),
+				},
+			)
+			.await?;
+		let preview = platform
+			.set_chat_room_preview(
+				&product,
+				truapi::latest::HostChatSetRoomPreviewRequest {
+					room_id: room(),
+					preview: room_preview(),
+				},
+			)
+			.await?;
+		let deleted = platform
+			.delete_chat_room(
+				&product,
+				truapi::latest::HostChatDeleteRoomRequest { room_id: room() },
+			)
+			.await?;
+		let fed = platform
+			.update_chat_feed(
+				&product,
+				truapi::latest::HostChatUpdateFeedRequest {
+					room_id: room(),
+					update: truapi::latest::ChatFeedUpdate::Deleted {
+						message_id: "m1".to_string(),
+					},
+				},
+				true,
+			)
+			.await?;
+		Ok::<_, truapi::latest::GenericError>([metadata, preview, deleted, fed])
+	})
+	.expect("an unsupported change is an answer of the host, not a failure");
+	let unsupported = || crate::platform::ChatRoomChangeOutcome::Unsupported;
+	assert_eq!(outcomes, [unsupported(), unsupported(), unsupported(), unsupported()]);
+
+	let mut cx = core::task::Context::from_waker(futures::task::noop_waker_ref());
+	assert!(
+		matches!(rooms.as_mut().poll_next(&mut cx), core::task::Poll::Pending),
+		"the room still exists, so a new list would tell a subscriber of a change that did not happen"
+	);
+}
+
+#[test]
+fn native_chat_adapter_applies_a_feed_update_or_reports_the_host_failure() {
+	let (callbacks, platform, product) = chat_adapter();
+	let update = || truapi::latest::HostChatUpdateFeedRequest {
+		room_id: "support".to_string(),
+		update: truapi::latest::ChatFeedUpdate::StatusChanged {
+			message_id: "m1".to_string(),
+			status: truapi::latest::ChatMessageStatus::Read,
+		},
+	};
+
+	let apply = |persist: bool| {
+		futures::executor::block_on(crate::platform::ChatPlatform::update_chat_feed(
+			&platform,
+			&product,
+			update(),
+			persist,
+		))
+	};
+	assert_eq!(apply(false), Ok(crate::platform::ChatRoomChangeOutcome::Applied));
+	assert_eq!(apply(true), Ok(crate::platform::ChatRoomChangeOutcome::Applied));
+	// The host stores the update only when the core says so, so the flag
+	// reaches it as the core set it.
+	assert_eq!(
+		*callbacks.chat_feed.lock().expect("feed mutex poisoned"),
+		[
+			("support".to_string(), update().update, false),
+			("support".to_string(), update().update, true)
+		]
+	);
+
+	*callbacks.chat_feed_rejection.lock().expect("feed rejection mutex poisoned") =
+		Some("store locked".to_string());
+	assert_eq!(
+		apply(true),
+		Err(truapi::latest::GenericError { reason: "store locked".to_string() })
 	);
 }
 
@@ -3557,9 +3999,9 @@ fn expanded_card_calls_log_registered_markers() {
 		.lock()
 		.expect("logs mutex poisoned")
 		.iter()
-		.map(|(target, _)| crate::markers::class_of(target))
+		.map(|(target, _)| markers::class_of(target))
 		.collect();
-	assert_eq!(classes, vec![Some(crate::markers::MarkerClass::Local); 2]);
+	assert_eq!(classes, vec![Some(markers::MarkerClass::Local); 2]);
 }
 
 /// `depth` boxes around an empty node, three brackets per box.
@@ -4011,7 +4453,7 @@ fn render_outcome(execution: &NativeProductExecution) -> Result<(), crate::Produ
 
 fn bridge_closed_leaving(callbacks: &EventCallbacks, open: u64) -> bool {
 	callbacks.events.lock().expect("events mutex poisoned").iter().any(|(marker, attributes)| {
-		marker == crate::markers::WS_BRIDGE_CONNECTION_CLOSED.target &&
+		marker == markers::WS_BRIDGE_CONNECTION_CLOSED.target &&
 			attributes.iter().any(|attribute| {
 				attribute.key == "open" &&
 					attribute.value == crate::logging::CoreAttributeValue::Count { value: open }
@@ -4333,18 +4775,32 @@ fn exported_keys(record: &HostEventRecord) -> Vec<&str> {
 	record.attributes.iter().map(|attribute| attribute.key.as_str()).collect()
 }
 
+/// The names and the table come from one list, so a name cannot stand for an
+/// entry the table does not hold. A host spells no target, which is what makes
+/// an unlisted one unwritable rather than silently unreported.
 #[test]
-fn a_marker_the_table_does_not_list_is_not_exported() {
-	assert!(
-		export_host_event("host.process.started".to_string(), vec![]).is_none(),
-		"a host named a marker nobody declared and was told to send it"
+fn every_name_the_table_offers_stands_for_the_entry_it_lists() {
+	for name in markers::CoreMarker::ALL {
+		let listed = name.marker();
+		assert_eq!(
+			markers::marker_of(listed.target),
+			Some(listed),
+			"{name:?} names {} and the table answers otherwise",
+			listed.target
+		);
+	}
+
+	assert_eq!(
+		markers::CoreMarker::ALL.len(),
+		markers::MARKERS.len(),
+		"a name and an entry stopped being one list"
 	);
 }
 
 #[test]
 fn a_marker_the_table_keeps_on_the_device_is_not_exported() {
 	assert!(
-		export_host_event(crate::markers::CORE_STARTED.target.to_string(), vec![]).is_none(),
+		export_host_event(markers::CoreMarker::CoreStarted, vec![]).is_none(),
 		"a local marker was handed back for a host to send"
 	);
 }
@@ -4354,24 +4810,24 @@ fn a_marker_the_table_keeps_on_the_device_is_not_exported() {
 #[test]
 fn the_severity_is_the_tables_rather_than_the_callers() {
 	let record = export_host_event(
-		crate::markers::CHAIN_CALL_FAILED.target.to_string(),
+		markers::CoreMarker::ChainCallFailed,
 		vec![host_count("seen", 3)],
 	)
 	.expect("an exported marker is handed back");
 
 	assert_eq!(record.marker, "truapi.chain.call_failed");
-	assert_eq!(record.severity, crate::markers::Severity::Warn);
+	assert_eq!(record.severity, markers::Severity::Warn);
 	assert_eq!(exported_keys(&record), ["seen"]);
 
 	// A second marker at the other severity. One alone cannot tell a table
 	// lookup from a constant, and the constant passes every other test here.
 	let louder = export_host_event(
-		crate::markers::WIRE_UNDECODABLE_FRAME.target.to_string(),
+		markers::CoreMarker::WireUndecodableFrame,
 		vec![host_count("frame_len", 12)],
 	)
 	.expect("an exported marker is handed back");
 
-	assert_eq!(louder.severity, crate::markers::Severity::Error);
+	assert_eq!(louder.severity, markers::Severity::Error);
 }
 
 /// A field a host added before the table names it costs that field and not the
@@ -4379,7 +4835,7 @@ fn the_severity_is_the_tables_rather_than_the_callers() {
 #[test]
 fn an_attribute_the_table_does_not_declare_is_dropped_and_the_rest_kept() {
 	let record = export_host_event(
-		crate::markers::CHAIN_CALL_FAILED.target.to_string(),
+		markers::CoreMarker::ChainCallFailed,
 		vec![host_count("seen", 1), host_text("invented", "whatever"), host_text("chain", "ab")],
 	)
 	.expect("an exported marker is handed back");
@@ -4392,7 +4848,7 @@ fn an_attribute_the_table_does_not_declare_is_dropped_and_the_rest_kept() {
 #[test]
 fn a_key_declared_as_a_label_cannot_be_filled_by_a_host() {
 	let record = export_host_event(
-		crate::markers::CHAIN_CALL_FAILED.target.to_string(),
+		markers::CoreMarker::ChainCallFailed,
 		vec![host_text("kind", "unavailable"), host_text("method", "get_head_header")],
 	)
 	.expect("an exported marker is handed back");
@@ -4409,7 +4865,7 @@ fn a_key_declared_as_a_label_cannot_be_filled_by_a_host() {
 #[test]
 fn a_value_whose_shape_is_not_the_declared_kind_is_dropped() {
 	let record = export_host_event(
-		crate::markers::CHAIN_CALL_FAILED.target.to_string(),
+		markers::CoreMarker::ChainCallFailed,
 		vec![host_text("seen", "3"), host_count("chain", 7)],
 	)
 	.expect("an exported marker is handed back");
@@ -4431,7 +4887,7 @@ fn a_value_whose_shape_is_not_the_declared_kind_is_dropped() {
 fn host_text_is_escaped_and_bounded() {
 	let unruly = format!("one\ntwo\u{202e}{}", "é".repeat(400));
 	let record = export_host_event(
-		crate::markers::CHAIN_CALL_FAILED.target.to_string(),
+		markers::CoreMarker::ChainCallFailed,
 		vec![host_text("chain", &unruly)],
 	)
 	.expect("an exported marker is handed back");
@@ -4450,6 +4906,114 @@ fn host_text_is_escaped_and_bounded() {
 	);
 }
 
+/// Every marker a host raises, so a new one is held to the same checks
+/// without anyone remembering to add it here.
+const HOST_RAISED: &[(markers::CoreMarker, markers::Marker)] = &[
+	(
+		markers::CoreMarker::ProductNotificationNotScheduled,
+		markers::PRODUCT_NOTIFICATION_NOT_SCHEDULED,
+	),
+	(
+		markers::CoreMarker::ProductNotificationLimitReached,
+		markers::PRODUCT_NOTIFICATION_LIMIT_REACHED,
+	),
+];
+
+/// A value of the shape `kind` admits, or `None` for a kind a host cannot
+/// fill at all.
+fn host_value_of(key: &str, kind: markers::AttributeKind) -> Option<crate::logging::CoreAttribute> {
+	match kind {
+		markers::AttributeKind::Text => Some(host_text(key, "a")),
+		markers::AttributeKind::Count => Some(host_count(key, 1)),
+		markers::AttributeKind::Flag => Some(host_flag(key, true)),
+		markers::AttributeKind::Label => None,
+	}
+}
+
+/// Every key a host marker declares is one a host can fill, entry and group
+/// alike. A label is written in the core's own source, so a key declared as
+/// one is dropped from everything crossing this boundary and the field is
+/// absent rather than wrong.
+#[test]
+fn every_key_a_host_marker_declares_is_one_a_host_can_fill() {
+	for (name, listed) in HOST_RAISED {
+		let declared: Vec<&str> =
+			listed.carries.iter().flat_map(|group| group.iter()).map(|a| a.key).collect();
+		let offered: Vec<_> = listed
+			.carries
+			.iter()
+			.flat_map(|group| group.iter())
+			.map(|a| {
+				host_value_of(a.key, a.kind)
+					.unwrap_or_else(|| panic!("{} declares {} as a kind no host can fill", listed.target, a.key))
+			})
+			.collect();
+
+		let record = export_host_event(*name, offered).expect("an exported marker is handed back");
+		assert_eq!(
+			exported_keys(&record),
+			declared,
+			"{} dropped a key it declares",
+			listed.target
+		);
+	}
+}
+
+/// Every marker a host raises names the shared group, so one host signal
+/// carries the same fields a query groups by as the next. Read against the
+/// group rather than against the entry, because an entry that stopped naming
+/// it would otherwise agree with itself.
+#[test]
+fn every_host_marker_names_the_shared_group() {
+	for (_, listed) in HOST_RAISED {
+		for attribute in markers::HOST_ORIGIN {
+			assert!(
+				listed.declares(attribute.key, attribute.kind),
+				"{} does not carry {}, which a query groups by",
+				listed.target,
+				attribute.key
+			);
+		}
+	}
+}
+
+/// A marker keeps the group's fields only where it names the group, which is
+/// what stops one becoming a field only some signals carry.
+#[test]
+fn a_marker_that_names_no_group_keeps_none_of_its_fields() {
+	let offered = markers::HOST_ORIGIN
+		.iter()
+		.map(|a| host_value_of(a.key, a.kind).expect("the group is fillable"))
+		.collect();
+
+	let elsewhere = export_host_event(markers::CoreMarker::ChainCallFailed, offered)
+		.expect("an exported marker is handed back");
+	assert!(
+		exported_keys(&elsewhere).is_empty(),
+		"a marker naming no group kept {:?}",
+		exported_keys(&elsewhere)
+	);
+}
+
+/// A refusal and a failure are separate entries, so each carries its own
+/// severity and neither can be raised at the other's.
+#[test]
+fn a_refusal_and_a_failure_carry_their_own_severity() {
+	let refused = export_host_event(
+		markers::CoreMarker::ProductNotificationLimitReached,
+		vec![host_text("product", "notes-worker-demo.paseo")],
+	)
+	.expect("an exported marker is handed back");
+	assert_eq!(refused.severity, markers::Severity::Warn);
+
+	let failed = export_host_event(
+		markers::CoreMarker::ProductNotificationNotScheduled,
+		vec![host_text("product", "notes-worker-demo.paseo")],
+	)
+	.expect("an exported marker is handed back");
+	assert_eq!(failed.severity, markers::Severity::Error);
+}
+
 /// The cap counts what the table admitted rather than what the host offered,
 /// so a host sending a cap's worth of keys nobody declared still reports the
 /// one key its marker is grouped by.
@@ -4460,7 +5024,7 @@ fn attributes_the_table_refuses_do_not_crowd_out_one_it_declares() {
 		.collect();
 	offered.push(host_count("seen", 9));
 
-	let record = export_host_event(crate::markers::CHAIN_CALL_FAILED.target.to_string(), offered)
+	let record = export_host_event(markers::CoreMarker::ChainCallFailed, offered)
 		.expect("an exported marker is handed back");
 
 	assert_eq!(exported_keys(&record), ["seen"]);
@@ -4470,7 +5034,7 @@ fn attributes_the_table_refuses_do_not_crowd_out_one_it_declares() {
 #[test]
 fn a_flag_the_table_declares_is_carried() {
 	let record = export_host_event(
-		crate::markers::FUNDING_ENDED_UNEXPECTEDLY.target.to_string(),
+		markers::CoreMarker::FundingEndedUnexpectedly,
 		vec![host_flag("money_moved", true), host_flag("invented", false)],
 	)
 	.expect("an exported marker is handed back");
@@ -4486,12 +5050,12 @@ fn a_flag_the_table_declares_is_carried() {
 #[test]
 fn the_table_does_not_say_which_side_raises_a_marker() {
 	let record = export_host_event(
-		crate::markers::WIRE_UNDECODABLE_FRAME.target.to_string(),
+		markers::CoreMarker::WireUndecodableFrame,
 		vec![host_count("frame_len", 4)],
 	)
 	.expect("a marker only the core raises was handed back to a host");
 
-	assert_eq!(record.severity, crate::markers::Severity::Error);
+	assert_eq!(record.severity, markers::Severity::Error);
 }
 
 /// The record is capped as a core event is, so a host repeating a declared key
@@ -4502,7 +5066,7 @@ fn a_record_carries_no_more_than_the_attribute_cap() {
 		.map(|seen| host_count("seen", seen as u64))
 		.collect();
 	let record =
-		export_host_event(crate::markers::CHAIN_CALL_FAILED.target.to_string(), repeated)
+		export_host_event(markers::CoreMarker::ChainCallFailed, repeated)
 			.expect("an exported marker is handed back");
 
 	assert_eq!(record.attributes.len(), crate::logging::CORE_EVENT_MAX_ATTRIBUTES);

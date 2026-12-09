@@ -24,6 +24,9 @@ plugins {
 // produces missing sources rather than an error.
 val truapiDir: String = rootProject.file("../..").path
 
+// Cargo feature of the core that compiles truapi-provider into `libtruapi.so`.
+val chainProviderFeature = "embedded-chain-provider"
+
 // Handwritten Kotlin adapters and value types synced from the core checkout.
 val hostShellDir: Provider<Directory> = layout.buildDirectory.dir("truapi-shell")
 
@@ -64,13 +67,9 @@ val syncHostShell by tasks.registering(Sync::class) {
     into(hostShellDir)
 }
 
-// truapi owns the signed stack descriptors and Parity's build configs too.
-// Each build type ships the config its `truapi.stackBuildConfig.<buildType>`
-// property selects as the `stacks/stack.build.json` asset, and the descriptor
-// copy the config names, `<name>.json` beside it, as `stacks/stack.json`, so
-// this tree holds no copy of either. The app reads those two names and the
-// core reads the stack's link and policy from the config. A build type without
-// a config fails only when a task that reads its stack runs.
+// Each build type ships two files synced from the core, like the host shell:
+// the build config `truapi.stackBuildConfig.<buildType>` points to, and the
+// descriptor copy that config names.
 android.buildTypes.names.forEach { buildType ->
     val variantName = buildType.replaceFirstChar { it.uppercase() }
     val property = "truapi.stackBuildConfig.$buildType"
@@ -82,8 +81,9 @@ android.buildTypes.names.forEach { buildType ->
         }
         coreDir.resolve(path).also { if (!it.isFile) throw GradleException("$property names $it, which is not a file") }
     }
-    val descriptor = config.map { file ->
-        val name = (JsonSlurper().parse(file) as? Map<*, *>)?.get("name")
+    val configText = providers.fileContents(objects.fileProperty().fileProvider(config)).asText
+    val descriptor = config.zip(configText) { file, text ->
+        val name = (JsonSlurper().parseText(text) as? Map<*, *>)?.get("name")
         file.resolveSibling("$name.json").also {
             if (!it.isFile) throw GradleException("$file names $name, but $it is not a file")
         }
@@ -114,6 +114,9 @@ tasks.withType<KotlinCompile>().configureEach {
 cargo {
     module = "$truapiDir/rust/crates/truapi"
     libname = "truapi"
+    // Also ships truapi-provider's bindings in this library: the host serves the
+    // core's chain connections through it.
+    features { defaultAnd(arrayOf(chainProviderFeature)) }
     // Narrows the convention's four ABIs to the three truapi itself builds.
     // The core is ~9MB per ABI, by far the largest binding here, and 32-bit x86
     // only ever serves a long-obsolete emulator image.
@@ -185,7 +188,7 @@ val generateCoreDispatcher by tasks.registering(Exec::class) {
 val buildHostCdylib by tasks.registering(Exec::class) {
     dependsOn(generateCoreDispatcher)
     workingDir = file(truapiDir)
-    commandLine("cargo", "build", "-p", "truapi", "--profile", "codegen")
+    commandLine("cargo", "build", "-p", "truapi", "--profile", "codegen", "--features", chainProviderFeature)
     inputs.files(
         fileTree("$truapiDir/rust/crates") { include("**/*.rs", "**/*.js", "**/Cargo.toml") },
         "$truapiDir/Cargo.toml",
@@ -220,6 +223,14 @@ val generateUniffiKotlin by tasks.registering(Exec::class) {
 tasks.matching { it.name.startsWith("cargoBuild") }
     .configureEach { dependsOn(generateCoreDispatcher) }
 
+// JVM unit tests load the host cdylib, as gradle/truapi-unit-tests.gradle.kts
+// does for the modules that depend on this one.
+dependencies.add("testRuntimeOnly", "net.java.dev.jna:jna:5.14.0")
+tasks.withType<Test>().configureEach {
+    dependsOn(buildHostCdylib)
+    systemProperty("jna.library.path", "$truapiDir/target/codegen")
+}
+
 extra["truapiSourceDir"] = file(truapiDir)
 apply(from = file("$truapiDir/android/truapi-container.gradle"))
 
@@ -230,14 +241,21 @@ dependencies {
     // The generated bindings bridge the core's async callbacks onto coroutines.
     api(libs.kotlinx.coroutines.core)
 
-    // OkHttp WebSocket backs the chain JSON-RPC transport (WebSocketChainProvider).
-    implementation(libs.squareup.okhttp3.core)
-
     testImplementation(libs.junit)
+    testImplementation(libs.squareup.okhttp3.core)
     testImplementation(libs.squareup.okhttp3.mockwebserver)
+    // The Android JNA artifact lacks the desktop dispatch library used by JVM tests.
+    testRuntimeOnly("net.java.dev.jna:jna:5.14.0")
 
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.androidx.webkit)
     androidTestImplementation(libs.squareup.okhttp3.mockwebserver)
+}
+
+// The shell's defaults call the core, so JVM tests load the host cdylib, as
+// gradle/truapi-unit-tests.gradle.kts sets up for the modules that consume this one.
+tasks.withType<Test>().configureEach {
+    dependsOn(buildHostCdylib)
+    systemProperty("jna.library.path", file("$truapiDir/target/codegen").path)
 }

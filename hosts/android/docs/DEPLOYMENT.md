@@ -384,7 +384,9 @@ The Trinity stack the TrUAPI core runs comes from a build config, which the Grad
 (`gradle.properties` sets the defaults): `debug` ships `stacks/preview.build.json` (previewnet),
 `nightly` and `safetynet` ship `stacks/nightly.build.json` (paseo-next-v2). `release` has no default,
 so a release build fails until it is given one, as the release commands below do. A build's config
-has to name the stack on the network its `TESTNET_ENVIRONMENT` runs.
+has to name the stack on the network its `TESTNET_ENVIRONMENT` runs. Before a release build, run
+`truapi-host stack verify --config stacks/release.build.json` in the core checkout, as the iOS TestFlight
+Release pipeline does. It fails, for instance, on a copy that expired after the last refresh.
 
 ### 6.1 `gp` edition (Google Play)
 

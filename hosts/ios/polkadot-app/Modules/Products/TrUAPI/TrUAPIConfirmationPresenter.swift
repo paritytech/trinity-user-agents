@@ -3,12 +3,8 @@ import Products
 import TrUAPIHost
 
 protocol TrUAPIConfirmationPresenting: Sendable {
-    /// Present an action review, using the bridge's requester name when the review omits it.
-    func confirm(review: UserConfirmationReview, from requesterName: String) async -> Bool
-    func confirmPermission(
-        review: UserConfirmationReview,
-        from requesterName: String
-    ) async -> TrUAPIPermissionDecision
+    func confirm(review: UserConfirmationReview) async -> Bool
+    func confirmPermission(review: UserConfirmationReview) async -> TrUAPIPermissionDecision
 }
 
 /// Routes core-reviewed actions to the native confirmation surfaces exposed
@@ -32,19 +28,16 @@ final class TrUAPIConfirmationPresenter: TrUAPIConfirmationPresenting, @unchecke
         self.logger = logger
     }
 
-    func confirm(review: UserConfirmationReview, from requesterName: String) async -> Bool {
+    func confirm(review: UserConfirmationReview) async -> Bool {
         do {
-            return try await dispatch(review: review, from: requesterName)
+            return try await dispatch(review: review)
         } catch {
             logger.error("Failed to map confirmation review: \(error)")
             return false
         }
     }
 
-    func confirmPermission(
-        review: UserConfirmationReview,
-        from _: String
-    ) async -> TrUAPIPermissionDecision {
+    func confirmPermission(review: UserConfirmationReview) async -> TrUAPIPermissionDecision {
         switch review {
         case let .identityDisclosure(identityReview):
             await presentPermission(
@@ -65,12 +58,13 @@ final class TrUAPIConfirmationPresenter: TrUAPIConfirmationPresenting, @unchecke
 }
 
 private extension TrUAPIConfirmationPresenter {
-    func dispatch(review: UserConfirmationReview, from requesterName: String) async throws -> Bool {
+    func dispatch(review: UserConfirmationReview) async throws -> Bool {
         switch review {
         case .signPayload,
              .signRaw,
-             .createTransaction:
-            try await confirmSigning(for: review, from: requesterName)
+             .createTransaction,
+             .signVrf:
+            try await confirmSigning(for: review)
         case let .statementStoreProductSign(statementReview):
             await confirmStatementSign(
                 promptMapper.makeStatementSignRequest(from: statementReview)
@@ -82,7 +76,7 @@ private extension TrUAPIConfirmationPresenter {
         case .identityDisclosure,
              .accountAccess,
              .accountAlias:
-            await confirmPermission(review: review, from: requesterName) != .deny
+            await confirmPermission(review: review) != .deny
         case let .createProof(proofReview):
             try await confirmCreateProof(
                 promptMapper.makeCreateProofRequest(from: proofReview)
@@ -91,22 +85,21 @@ private extension TrUAPIConfirmationPresenter {
             try await confirmAllowance(
                 promptMapper.makeAllowanceRequest(from: allocationReview)
             )
-        case let .signVrf(vrfReview):
-            try await confirmSignVrf(
-                promptMapper.makeSignVrfRequest(from: vrfReview)
-            )
         }
     }
 
     /// Wraps the signing review as a confirm input and presents the sheet. The
     /// sheet renders the review directly (no wallet lookup); the rust core signs
     /// after approval.
-    func confirmSigning(for review: UserConfirmationReview, from requesterName: String) async throws -> Bool {
+    func confirmSigning(for review: UserConfirmationReview) async throws -> Bool {
         guard let input = ProductsSignConfirmInput(review: review) else {
             throw TrUAPIReviewMappingError.notASigningReview
         }
 
-        return await presentSigning(input: input, requester: requesterName)
+        let askingProductName = confirmationAskingProduct(review: review)?.rawValue
+            ?? String(localized: .Products.signingUnknownCaller)
+
+        return await presentSigning(input: input, requester: askingProductName)
     }
 
     func presentSigning(input: ProductsSignConfirmInput, requester: String) async -> Bool {
@@ -178,17 +171,6 @@ private extension TrUAPIConfirmationPresenter {
                 )
                 context.setContinuation(continuation)
                 routerFacade.productsRouter.showAllowancePrompt(context: context)
-            }
-            return decision == .approved
-        }
-    }
-
-    func confirmSignVrf(_ request: SignVrfConfirmationRequest) async -> Bool {
-        await awaitDecision(cancelled: false) { [routerFacade] _ in
-            let decision: SignVrfDecision = await withCheckedContinuation { continuation in
-                let context = SignVrfConfirmationContext(request: request)
-                context.setContinuation(continuation)
-                routerFacade.productsRouter.showSignVrfPrompt(context: context)
             }
             return decision == .approved
         }

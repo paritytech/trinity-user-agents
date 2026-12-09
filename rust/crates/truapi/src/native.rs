@@ -55,7 +55,8 @@ pub use config::{
 	BundledStack, HostRuntimeConfig, NativeRuntimeConfigError, ProductExecutionConfig,
 };
 pub use errors::{
-	HostRejection, NativeChatFieldError, NativeCoreDatabaseError, NativeRendererError,
+	HostRejection, NativeChatFieldError, NativeCoreDatabaseError, NativeKeepMaterialError,
+	NativeRendererError,
 };
 pub use funding::funding_status_in_flight;
 pub use funding_feed::{FundingChangeKind, funding_resume_pending};
@@ -86,6 +87,7 @@ use truapi::latest;
 use crate::{
 	PairingProposal, PrivilegedProduct, ProductId, ProductIdError,
 	host_logic::dotns,
+	platform::UserConfirmationReview,
 	stack::{BuildConfig, Stack},
 };
 
@@ -170,6 +172,15 @@ pub fn product_content_scheme() -> String {
 	dotns::PRODUCT_SCHEME.to_owned()
 }
 
+/// The product a confirmation of `review` names as asking.
+///
+/// Every host titles its prompt by this one rule. See
+/// [`UserConfirmationReview::asking_product`].
+#[uniffi::export]
+pub fn confirmation_asking_product(review: UserConfirmationReview) -> Option<ProductId> {
+	review.asking_product()
+}
+
 /// The `@parity/truapi-host` release this core was built from, which the
 /// native host packages share.
 #[uniffi::export]
@@ -215,7 +226,9 @@ pub fn privileged_product_label(product: PrivilegedProduct) -> String {
 ///
 /// Fails when `network_suffix` is not a dotNS TLD.
 #[uniffi::export]
-pub fn pinned_pocket_cards(network_suffix: String) -> Result<Vec<PinnedPocketCard>, ProductIdError> {
+pub fn pinned_pocket_cards(
+	network_suffix: String,
+) -> Result<Vec<PinnedPocketCard>, ProductIdError> {
 	PinnedPocketCard::privileged(&network_suffix)
 }
 
@@ -439,8 +452,8 @@ pub fn screen_pocket_card_title(title: String) -> Result<String, NativeChatField
 	crate::platform::validate_chat_name("title", &title).map_err(Into::into)
 }
 
-/// Screen a product-supplied chat icon with the rules `create_room` and
-/// `register_bot` apply.
+/// Screen a product-supplied chat icon with the rules `register_bot` and the
+/// `create_room` of the earlier client apply.
 ///
 /// Hosts call this wherever they take a room icon from a product instead of
 /// screening it themselves: the rules are the core's, and a host that guesses
@@ -449,6 +462,18 @@ pub fn screen_pocket_card_title(title: String) -> Result<String, NativeChatField
 #[uniffi::export]
 pub fn screen_chat_icon(icon: String) -> Result<String, NativeChatFieldError> {
 	crate::platform::validate_chat_icon("icon", &icon).map_err(Into::into)
+}
+
+/// The text form of the room icon that `create_room` carries, for a host that
+/// takes the icon as text.
+///
+/// An inline PNG, JPEG or WebP image becomes a `data:` URL with a Base64
+/// payload, and a Bulletin image its CID. The answer is empty for no icon, for
+/// an archive image, which has no text form, and for inline bytes that are not
+/// PNG, JPEG or WebP.
+#[uniffi::export]
+pub fn chat_room_icon_text(icon: Option<latest::ImageSource>) -> String {
+	crate::platform::chat_room_icon_text(icon.as_ref())
 }
 
 /// Set the live log level (`off`/`error`/`warn`/`info`/`debug`/`trace`) for
@@ -554,13 +579,15 @@ pub struct HostEventRecord {
 	pub attributes: Vec<crate::logging::CoreAttribute>,
 }
 
-/// The record to send for a host signal, or `None` where the table does not
-/// export the marker.
+/// The record to send for a host signal, or `None` where the table keeps the
+/// marker on the device.
 ///
 /// This is the only thing a host asks before it reports, so neither host keeps
-/// a list of its own and one signal lands at one severity on both. A marker
-/// the table keeps on the device, or does not list at all, answers `None` and
-/// the host reports nothing.
+/// a list of its own and one signal lands at one severity on both. The marker
+/// is named rather than spelled, so a host cannot ask about a target the table
+/// does not list and a misspelling is a compile error where it is written. A
+/// marker the table keeps on the device answers `None` and the host reports
+/// nothing.
 ///
 /// An attribute the table does not declare for that marker is dropped rather
 /// than refused, as the core's own builder drops one, so a host that adds a
@@ -570,18 +597,19 @@ pub struct HostEventRecord {
 /// built is worth no more trust than a value a product sent.
 ///
 /// The table records what a marker carries rather than which side raises it,
-/// so a host naming one the core raises is answered like any other. No host
-/// names one today, and an owner column is what would settle it.
+/// so a host naming one the core raises is answered like any other. Which
+/// markers a host raises is settled where its call is written rather than
+/// here.
 ///
 /// A key the table declares as a label is dropped too. A label is written in
 /// the core's own source, and everything arriving here was handed to the core,
 /// so nothing crossing this boundary can satisfy one.
 #[uniffi::export]
 pub fn export_host_event(
-	marker: String,
+	marker: crate::markers::CoreMarker,
 	attributes: Vec<crate::logging::CoreAttribute>,
 ) -> Option<HostEventRecord> {
-	let listed = crate::markers::marker_of(&marker)?;
+	let listed = marker.marker();
 	let crate::markers::MarkerClass::Export { severity } = listed.class else {
 		return None;
 	};

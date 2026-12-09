@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import TrUAPIHost
 import UIKit
 
@@ -51,7 +52,7 @@ final class FundingFlowRouter: FundingFlowRouting {
     }
 
     func present(_ entry: FundingEntry) {
-        show(entry, on: [.amount])
+        show(entry, on: .amount)
     }
 
     func reopen(entryId: String) {
@@ -62,7 +63,7 @@ final class FundingFlowRouter: FundingFlowRouting {
             if entry.hasEnded {
                 showEnded(entry)
             } else if entry.hasStarted {
-                show(entry, on: resumedScreens(of: entry))
+                show(entry, on: .progress, pushing: screensOverProgress(of: entry))
             }
         }
     }
@@ -97,7 +98,7 @@ final class FundingFlowRouter: FundingFlowRouting {
 extension FundingFlowRouter: FundingToastPresentable {}
 
 private extension FundingFlowRouter {
-    func show(_ entry: FundingEntry, on screens: [FundingFlowScreen]) {
+    func show(_ entry: FundingEntry, on root: FundingFlowScreen, pushing pushed: [FundingFlowScreen] = []) {
         let flowState = FundingFlowState(
             entry: entry,
             cashInfo: environment.cashInfo,
@@ -118,33 +119,35 @@ private extension FundingFlowRouter {
         )
         flows[entry.id] = flow
 
-        guard environment.present(flow.makeSheet(screens)) else {
+        guard environment.present(flow.makeSheet(root, pushing: pushed)) else {
             flow.close()
             return
         }
         tracker.flowOpened(entryId: entry.id)
     }
 
-    /// A session left running shows its progress, with the crypto deposit
-    /// over it while the funds have not been seen.
-    func resumedScreens(of entry: FundingEntry) -> [FundingFlowScreen] {
+    /// What a session left running shows over its progress: the crypto
+    /// deposit while the funds have not been seen.
+    func screensOverProgress(of entry: FundingEntry) -> [FundingFlowScreen] {
         let paysByDeposit = entry.direction == .in && entry.session?.choice?.rail == .crypto
-        return paysByDeposit && !entry.hasReached(.received) ? [.progress, .deposit] : [.progress]
+        return paysByDeposit && !entry.hasReached(.received) ? [.deposit] : []
     }
 
     /// An ended session, drawn from its summary in the core's history.
     func showEnded(_ entry: FundingEntry) {
         guard let ended = entry.ended else { return }
 
-        let sheet = FundingEndedSheetController(
+        let screen = UIHostingController(rootView: FundingEndedSheetView(
             ended: ended,
             viewModel: makeViewModelFactory().makeEndedViewModel(for: ended),
             branding: environment.branding
-        )
-        sheet.onStartOver = { [weak self, weak sheet] in
+        ))
+        let sheet = AppNavigationController.pageSheet(root: screen, background: .bgSurfaceContainer)
+        screen.rootView.onClose = { [weak sheet] in sheet?.dismissIfPresented {} }
+        screen.rootView.onStartOver = { [weak self, weak sheet] in
             sheet?.dismissIfPresented { self?.startOver(direction: entry.direction) }
         }
-        sheet.onCopy = { [weak self] in self?.showCopied() }
+        screen.rootView.onCopy = { [weak self] in self?.showCopied() }
         if environment.present(sheet) {
             Task { [service] in await service.acknowledge(entry.id) }
         }

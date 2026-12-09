@@ -170,8 +170,7 @@ each product connection. Role-specific operations live only on the matching hand
 `activate_local_session` on the signing handle. Both handles expose
 `clear_product_state` to revoke one product's capability material and remove
 the values it wrote to product storage, through `ProductStorage::clear_product`,
-without touching the session or other products, and `notify_contacts_changed` to drop
-the contact handles the core cached once a contact is removed or blocked. Calling the wrong operation is
+without touching the session or other products. Calling the wrong operation is
 a compile error, not a runtime `Unavailable`. Stop a product's executions
 before clearing its state, since a value written after the clear is kept.
 
@@ -298,13 +297,15 @@ belong to, so the host has to keep stacks apart. A host that can run more than
 one stack gives each one its own `CoreStorage`, `ProductStorage`, encrypted
 store and core database directory, and chooses them before it starts the core.
 
-It chooses them by the stack's pointer, from the link in its build config, not
-by anything in the descriptor. A
-fork has the same genesis hashes and TLD as its source, and its descriptor can
-declare any `id`, its source's included.
+It chooses them by the stack's pointer. The descriptor cannot tell stacks
+apart: a fork has the same genesis hashes and TLD as its source, and its
+descriptor can declare any `id`, its source's included.
 
 The CLI keeps each stack's state in a directory of its own, as its
-[README](../truapi-host-cli/README.md#state-directory) describes.
+[README](../truapi-host-cli/README.md#state-directory) describes. A native or
+browser shell hands the core its build config as bytes, and the core never
+gives the shell the pointer, only the URL in a fetch request once it has
+started, so a shell has no pointer to choose storage by yet.
 
 #### Descriptor refresh
 
@@ -353,8 +354,8 @@ descriptor once the core has stored it or failed to store it, at most 30 seconds
 after the fetch, and shows the copy from before the fetch until then. Its rustdoc
 covers the rest, including what a host keys the chain data it caches by.
 
-A native host that tells the user about the stack shows one state at a time,
-the one `StackStatus::notice` picks.
+A native host shows the state of the stack that `StackStatus::notice` picks for
+its audience, users of a release build or testers.
 
 A native host's own features, such as sign-in through the DUB and dotNS
 resolution, take their services and contracts from `StackStatus::services`.
@@ -1036,16 +1037,13 @@ for raw bytes signed inside the `<Bytes>` watermark.
 - `ExpandedCardHost`: show or hide the card face drawn above an opened card's
   Widget, and turn that card to its back or front. It is carried per product connection on `ConnectionAdapters`, so only
   the Widget under a card reaches that card.
-- `ContactsPlatform`: resolve the handles a transaction names to contacts,
-  render the picker that selects one, and list the dotNS usernames of the
-  contacts the picker would offer. `contacts` is the only required method.
-  `pick_contact` defaults to `Unsupported`, so a host serving no picker says so
-  rather than looking like a user who declined, and `contact_usernames`
-  defaults to `Unsupported` the same way. The host owns the UI, so no account
-  on the list reaches the product. A product gets a handle for the selection,
-  and the game product may also read the usernames. The core caches resolved
-  handles. A host calls `notify_contacts_changed` on its runtime when a contact
-  is removed or blocked.
+- `ContactsPlatform`: render the picker that selects one contact, and list the
+  dotNS usernames of the contacts the picker would offer. `pick_contact`
+  defaults to `Unsupported`, so a host serving no picker says so rather than
+  looking like a user who declined, and `contact_usernames` defaults to
+  `Unsupported` the same way. The host owns the UI, so no account on the list
+  reaches the product. A product gets a handle for the selection, and the game
+  product may also read the usernames.
   The core serves `contacts.usernames` only to the game product, `dim2` on
   every network, and answers `Unsupported` to any other product without
   calling the host. While nobody is signed in it answers a domain error

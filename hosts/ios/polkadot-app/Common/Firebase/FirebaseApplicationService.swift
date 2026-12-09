@@ -103,7 +103,8 @@ final class FirebaseApplicationService: RemoteConfigManaging {
             paymentAsset: paymentAssetConfig(),
             appSharingUrl: url(for: .appSharingUrl),
             coinagePrivacyConfig: coinagePrivacyConfigData(),
-            fundingProviders: fundingProviders()
+            fundingProviders: fundingProviders(),
+            materialsEnabled: materialsEnabled()
         )
     }
 
@@ -187,6 +188,10 @@ private extension FirebaseApplicationService {
         FundingConfig.providers(in: remoteConfig[.fundingConfig].jsonValue as? [String: Any], logger: logger)
     }
 
+    func materialsEnabled() -> Bool {
+        remoteConfig[.materialsEnabled].boolValue
+    }
+
     func asyncWaitForRemoteConfigValues<T: Decodable>(for key: String) -> CompoundOperationWrapper<T> {
         CompoundOperationWrapper(targetOperation: AsyncClosureOperation<T>(
             operationClosure: { [logger, weak self] closure in
@@ -253,6 +258,7 @@ private extension String {
     static let paymentAssetConfig = "payment_asset_config"
     static let coinagePrivacyConfig = "coinage_privacy_config"
     static let appSharingUrl = "app_sharing_url"
+    static let materialsEnabled = "materials_enabled"
     static let issueProxyUrl = "issue_proxy_url"
     static let issueProxyApiKey = "issue_proxy_api_key"
 }

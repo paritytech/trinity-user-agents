@@ -87,6 +87,39 @@ jobs:
         if: ${{ !cancelled() && steps.diff.outputs.changed == 'true' }}
         run: bash scripts/write-refresh-changeset.sh "$GITHUB_RUN_ID"
 
+      # A copy is one line of base64, and the core pins a stack allowed reserved values to
+      # the copy its build bundles, so the PR shows whoever approves it what changed inside.
+      - name: Decode the changed copies
+        id: copies
+        if: ${{ !cancelled() && steps.diff.outputs.changed == 'true' }}
+        run: |
+          decode() { jq -r .payload | base64 -d | jq -S .; }
+          section="$RUNNER_TEMP/copies.md"
+          : >"$section"
+          for copy in $(git status --porcelain --untracked-files=all -- 'stacks/*.json' ':(exclude)stacks/light-specs/*' ':(exclude)stacks/*.build.json' | cut -c4-); do
+            {
+              echo "\`$copy\`:"
+              echo
+              echo '```diff'
+              diff -u --label main --label refreshed \
+                <(git show "HEAD:$copy" 2>/dev/null | decode) \
+                <([ ! -f "$copy" ] || decode <"$copy") || true
+              echo '```'
+              echo
+            } >>"$section"
+          done
+          cat "$section"
+          if [ -s "$section" ]; then
+            delimiter="copies-$(openssl rand -hex 8)"
+            {
+              echo "diff<<$delimiter"
+              echo "Each changed descriptor, decoded and compared with main:"
+              echo
+              cat "$section"
+              echo "$delimiter"
+            } >>"$GITHUB_OUTPUT"
+          fi
+
       - name: Create Pull Request
         if: ${{ !cancelled() && steps.diff.outputs.changed == 'true' }}
         uses: peter-evans/create-pull-request@5f6978faf089d4d20b00c7766989d076bb2fc7f1 # v8.1.1
@@ -110,15 +143,19 @@ jobs:
             file.
 
             If `test_stacks_build_configs` fails, a refreshed copy no longer passes a host build
-            config in `stacks/`, for instance because it now names a reserved value. Put that
-            stack's previous copy, and its `stacks/light-specs/` file if it has one, back on this
-            branch so the other refreshes can merge.
+            config in `stacks/`, for instance because it now names a reserved value.
+            `scripts/update-stacks.sh` keeps the previous copy of such a stack when the released
+            truapi-host can check that config. Otherwise put that stack's previous copy, and
+            its `stacks/light-specs/` file if it has one, back on this branch so the other
+            refreshes can merge.
 
             If `test_built_in_network_hosts` fails, a stack moved an endpoint: confirm the new
             host is a test network before adding it to `TEST_NETWORK_HOSTS` in
             `rust/crates/truapi-host-cli/src/network/tests.rs`.
 
             Users get the refreshed stack descriptors with the next truapi-host release.
+
+            ${{ steps.copies.outputs.diff }}
           branch: auto/stack-update
           commit-message: "chore: refresh bundled stack descriptors"
           delete-branch: true

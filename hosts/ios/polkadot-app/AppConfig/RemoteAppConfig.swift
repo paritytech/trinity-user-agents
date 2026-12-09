@@ -2,7 +2,7 @@ import Foundation
 
 // Built from individual Firebase RemoteConfig keys:
 //   chains_v2, coinage_privacy_config, payment_asset_config { symbol, iconSquareUrl, iconWideUrl },
-//   app_sharing_url, funding_config { providers }
+//   app_sharing_url, funding_config { providers }, materials_enabled
 // Each field nil (or empty) if the corresponding key is missing or empty.
 struct RemoteAppConfig {
     /// Whether `chains_v2`, the app's chain list, is set.
@@ -17,6 +17,8 @@ struct RemoteAppConfig {
     /// remote object, the only published ones the overlay offers. Empty when
     /// none are configured.
     var fundingProviders: [String] = []
+    /// The `materials_enabled` remote switch. A missing key turns Materials off.
+    var materialsEnabled = false
 }
 
 extension RemoteAppConfig {
