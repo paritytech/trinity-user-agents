@@ -87,8 +87,7 @@ The design has five parts:
 - `name` matches `[a-z0-9][a-z0-9-]*` and names the descriptor copy, `<name>.json`, in the config's directory. It need
   not equal the descriptor's `id`.
 - `link` is what RFC 2 calls the stack's pointer. It must carry the key when `allowed` is true. Any other config may
-  name an unsigned stack, such as a local previewnet-engine network, and the host then trusts whoever serves its
-  descriptor.
+  name an unsigned stack, such as a local previewnet-engine network.
 - `reservedValues` has the fields of the core's `ReservedValuesPolicy`, and only `allowed` is required.
 - `extraGenesisHashes` and `extraTlds` name more genesis hashes and TLDs that the build's stack may not use. The core
   refuses them together with `allowed: true`.
