@@ -11,7 +11,6 @@ use trinity_stack::{
 	Accepted, CurrentStack, Descriptor, FetchRequest, Pointer, Refresh, Served, StackReader,
 	Status, open,
 };
-use truapi::latest::ChainIdentifier;
 
 use super::{
 	ReplaceCheck, ReservedValuesPolicy, Stack, StackError,
@@ -185,120 +184,6 @@ pub struct StackStatus {
 	/// `restart_required` or the published copy changes a pinned field,
 	/// which only a new build takes.
 	pub mismatches: Vec<StackMismatch>,
-}
-
-#[cfg_attr(not(target_arch = "wasm32"), uniffi::export)]
-impl StackStatus {
-	/// The one state of this status a host shows `audience`, or `None` when
-	/// none needs it.
-	///
-	/// It is the most serious state the audience sees: a stack that has shut
-	/// down, then a copy that waits for the next start, chains out of service,
-	/// a fault in the stack and a stale copy, in that order. A stale copy
-	/// still shows to users when a state they do not see outranks it. A failed
-	/// or refused fetch shows only once the copy the core keeps goes stale.
-	pub fn notice(&self, audience: StackNoticeAudience) -> Option<StackNotice> {
-		self.notices().into_iter().find(|notice| audience.sees(notice))
-	}
-}
-
-impl StackStatus {
-	/// Every state of this status that needs someone, the most serious first.
-	fn notices(&self) -> Vec<StackNotice> {
-		let chains: Vec<String> = self
-			.mismatches
-			.iter()
-			.filter_map(|mismatch| match mismatch {
-				StackMismatch::GenesisHash { role, .. } => Some(chain_name(role).to_owned()),
-				StackMismatch::NetworkSuffix { .. } => None,
-			})
-			.collect();
-		let misconfigured = self
-			.mismatches
-			.iter()
-			.any(|mismatch| matches!(mismatch, StackMismatch::NetworkSuffix { .. }));
-		[
-			self.expired.then_some(StackNotice::Expired),
-			self.restart_required.then_some(StackNotice::RestartRequired),
-			(!chains.is_empty()).then_some(StackNotice::ChainsOutOfService { chains }),
-			misconfigured.then_some(StackNotice::Misconfigured),
-			self.stale.then_some(StackNotice::Stale),
-		]
-		.into_iter()
-		.flatten()
-		.collect()
-	}
-}
-
-/// Who a host shows stack notices to, which decides what
-/// [`StackStatus::notice`] picks.
-#[derive(Clone, Copy)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
-pub enum StackNoticeAudience {
-	/// People using a release build. They see a copy that waits for the next
-	/// start and a stale copy, and nothing that only the stack's operator can
-	/// change, since they can do nothing about it.
-	Users,
-	/// People testing a build on a test network. They see every state, so a
-	/// stack that has shut down, chains out of service and a fault in the
-	/// stack tell them why the app fails.
-	Testers,
-}
-
-impl StackNoticeAudience {
-	fn sees(self, notice: &StackNotice) -> bool {
-		match (self, notice) {
-			(Self::Testers, _) => true,
-			(Self::Users, StackNotice::RestartRequired | StackNotice::Stale) => true,
-			(
-				Self::Users,
-				StackNotice::Expired |
-				StackNotice::ChainsOutOfService { .. } |
-				StackNotice::Misconfigured,
-			) => false,
-		}
-	}
-}
-
-/// What a host tells the user about the stack it runs, from
-/// [`StackStatus::notice`].
-#[cfg_attr(test, derive(Debug, PartialEq))]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
-pub enum StackNotice {
-	/// The stack has shut down, as [`StackStatus::expired`] says.
-	Expired,
-	/// The core stored a newer copy it runs from its next start, as
-	/// [`StackStatus::restart_required`] says.
-	RestartRequired,
-	/// These chains answered with another genesis hash than the descriptor's,
-	/// so the core refused them: the host shows them as out of service.
-	ChainsOutOfService {
-		/// Their names for the user, in the descriptor's order: Relay Chain,
-		/// Asset Hub, People Chain and Bulletin Chain, and the role for a chain
-		/// of any other role.
-		chains: Vec<String>,
-	},
-	/// People's `NetworkSuffix` is not the stack's TLD, a fault in the stack
-	/// that only its operator corrects. People stays in service.
-	Misconfigured,
-	/// The copy is past `validUntil` and no newer one has been fetched. The
-	/// stack keeps running on it.
-	Stale,
-}
-
-/// The name users know the chain of `role` by.
-fn chain_name(role: &str) -> &str {
-	use core::str::FromStr;
-
-	let Ok(chain) = ChainIdentifier::from_str(role) else {
-		return role;
-	};
-	match chain {
-		ChainIdentifier::Relay => "Relay Chain",
-		ChainIdentifier::AssetHub => "Asset Hub",
-		ChainIdentifier::People => "People Chain",
-		ChainIdentifier::Bulletin => "Bulletin Chain",
-	}
 }
 
 /// The stack a host build runs: the copy the core started from, and each

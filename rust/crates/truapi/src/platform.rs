@@ -36,9 +36,8 @@ pub use crate::{
 	stack::{
 		BuildConfig, BuildConfigError, CoreStorageRecords, Pinned, ReplaceCheck,
 		ReservedValuesPolicy, Stack, StackChains, StackError, StackFetchRequest,
-		StackFetchResponse, StackHost, StackIdentity, StackMismatch, StackNotice,
-		StackNoticeAudience, StackRecords, StackRefresh, StackRefreshOutcome, StackRun,
-		StackStatus, UnservedProduct,
+		StackFetchResponse, StackHost, StackIdentity, StackMismatch, StackRecords, StackRefresh,
+		StackRefreshOutcome, StackRun, StackStatus, UnservedProduct,
 	},
 };
 
