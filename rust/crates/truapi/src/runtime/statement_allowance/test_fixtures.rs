@@ -4,7 +4,7 @@
 use std::sync::LazyLock;
 
 use super::{extension::Metadata, view_cache::MetadataViewCache};
-pub use crate::test_support::PEOPLE_METADATA;
+use crate::test_support::PEOPLE_METADATA;
 
 /// `MembersSubscriber.RingRoots[(LitePeople, 5)]` captured alongside the
 /// metadata, at block
