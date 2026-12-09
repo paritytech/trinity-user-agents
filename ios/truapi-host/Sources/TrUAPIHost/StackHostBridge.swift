@@ -14,13 +14,13 @@ final class StackCallbackAdapter: NativeStackCallbacks, Sendable {
     private let session: URLSession
 
     /// Tests pass `protocolClasses` to answer the session's requests.
-    init(bridge: StackHostBridge, protocolClasses: [AnyClass]? = nil) {
+    init(bridge: StackHostBridge, protocolClasses: [URLProtocol.Type] = []) {
         self.bridge = bridge
         let configuration = URLSessionConfiguration.ephemeral
         // URLCache would answer a 304 with its own copy, and the core keeps the copy itself.
         configuration.urlCache = nil
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-        if let protocolClasses {
+        if !protocolClasses.isEmpty {
             configuration.protocolClasses = protocolClasses
         }
         session = URLSession(configuration: configuration, delegate: RedirectRefusal(), delegateQueue: nil)
@@ -34,7 +34,7 @@ final class StackCallbackAdapter: NativeStackCallbacks, Sendable {
         do {
             return try await fetch(request)
         } catch {
-            throw HostRejection.Rejected(reason: error.localizedDescription)
+            throw HostRejection.Rejected(reason: hostRejectionReason(error))
         }
     }
 
