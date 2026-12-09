@@ -86,8 +86,8 @@ The design has five parts:
 
 - `name` matches `[a-z0-9][a-z0-9-]*` and names the descriptor copy, `<name>.json`, in the config's directory. It need
   not equal the descriptor's `id`.
-- `link` is what RFC 2 calls the stack's pointer. It must carry the key, because RFC 2 requires a built-in stack to be
-  signed.
+- `link` is what RFC 2 calls the stack's pointer. It must carry the key when `allowed` is true. Any other config may
+  name an unsigned stack, such as a local previewnet-engine network, which then trusts whoever serves its descriptor.
 - `reservedValues` has the fields of the core's `ReservedValuesPolicy`, and only `allowed` is required.
 - `extraGenesisHashes` and `extraTlds` name more genesis hashes and TLDs that the build's stack may not use. The core
   refuses them together with `allowed: true`.
@@ -114,13 +114,13 @@ changed in its pull request's body.
 
 The builds listed in [#1899](https://github.com/paritytech/trinity-user-agents/issues/1899) would have these configs:
 
-| Build               | Config                    | `name`          | `allowed` |
-| ------------------- | ------------------------- | --------------- | --------- |
-| Parity nightly      | `nightly.build.json`      | `paseo-next-v2` | `false`   |
-| Parity preview      | `preview.build.json`      | `previewnet`    | `false`   |
-| Parity release      | `release.build.json`      | `polkadot`      | `true`    |
-| Parity mainnet fork | `mainnet-fork.build.json` | `polkadot-test` | `true`    |
-| PCF production      | `production.build.json`   | `polkadot`      | `true`    |
+| Build               | Config                    | `name`          | `reservedValues.allowed` |
+| ------------------- | ------------------------- | --------------- | ------------------------ |
+| Parity nightly      | `nightly.build.json`      | `paseo-next-v2` | `false`                  |
+| Parity preview      | `preview.build.json`      | `previewnet`    | `false`                  |
+| Parity release      | `release.build.json`      | `polkadot`      | `true`                   |
+| Parity mainnet fork | `mainnet-fork.build.json` | `polkadot-test` | `true`                   |
+| PCF production      | `production.build.json`   | `polkadot`      | `true`                   |
 
 Parity's configs live in `stacks/` next to the descriptor copies. Each names a signed stack from `known-stacks.json`
 with the link it has there. The Release config gives the reserved-values permission to the key PCF signs `polkadot`
@@ -179,8 +179,8 @@ by hand with `npm run stacks:update`.
 
 `ProductRuntimeConfig.stack` takes only those two byte arrays. dotli therefore cannot move to the `@parity/truapi-host`
 release that takes a config until every network it offers has one. That includes each network of a deployment that
-offers several, such as its Docker image. How such a deployment bundles its configs and lets the person pick a network
-is up to dotli.
+offers several, such as dotli.dev and dotli's Docker image. How such a deployment bundles its configs and lets the
+person pick a network is up to dotli.
 
 polkadot-desktop uses the same web runtime as dotli. Once it moves to a release that takes a config, it passes one in
 `ProductRuntimeConfig.stack` the same way.
@@ -188,12 +188,12 @@ polkadot-desktop uses the same web runtime as dotli. Once it moves to a release 
 An app update can ship a different config while the device still stores a descriptor from the old one. The core handles
 three cases:
 
-- If the key changed, the core never reads the old record, because it stores a stack's record under the publisher's
-  key.
+- If the key changed, the core never reads the old record, because it stores a stack's record under the publisher's key.
+  It stores an unsigned stack's record under its URL, so for an unsigned stack a new URL means a new record too.
 - If the stored copy breaks the new config's policy or changes a pinned field, the core ignores it and runs the bundled
   copy.
-- If only the URL changed, the core reads the stored record, starts from whichever of the stored and bundled copies has
-  the higher `sequence`, and fetches from the new URL.
+- If only a signed stack's URL changed, the core reads the stored record, starts from whichever of the stored and
+  bundled copies has the higher `sequence`, and fetches from the new URL.
 
 ## Checking a config
 
@@ -201,7 +201,8 @@ three cases:
 next to it and checks them together, without using the network:
 
 - The core's reader accepts the config.
-- The descriptor verifies under the key in the config's link and has not passed its `expiresAt`.
+- The descriptor verifies under the key in the config's link, when the link carries one, and has not passed its
+  `expiresAt`.
 - The descriptor passes the config's policy, which the command checks with the core's own `Stack::bundled`.
 - A config with `allowed: true` is refused if its descriptor names no reserved genesis hash or TLD.
 
