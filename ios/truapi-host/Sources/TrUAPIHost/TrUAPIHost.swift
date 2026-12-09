@@ -2048,7 +2048,7 @@ private func withHostRejection<T>(_ operation: () async throws -> T) async throw
 /// completed. (Module.Type error 1.)" — which names the host's module and says
 /// nothing about the failure. That string reaches the product, so prefer what
 /// the host actually wrote.
-private func hostRejectionReason(_ error: Error) -> String {
+func hostRejectionReason(_ error: Error) -> String {
     let reason: String
     if let described = (error as? LocalizedError)?.errorDescription {
         reason = described

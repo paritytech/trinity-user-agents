@@ -113,11 +113,12 @@ one the wallet's reserved identities derive under. An invalid stack makes
 `NativeRuntimeConfigError.Invalid(reason:)`.
 
 Install a `StackHostBridge` with `runtime.setStack(_:)` to follow the
-descriptor the stack's operator publishes. The runtime refetches it on the
-core's schedule and when the app returns to the foreground, and reports each
-`StackStatus` to the bridge. A status's `notices()` lists the states of the
-stack the app may show the user, the most serious first. Without the bridge the
-runtime keeps the copy it started from. `StackStatus` in
+descriptor the stack's operator publishes. The runtime fetches the descriptor
+again on the core's schedule and whenever the app returns to the foreground.
+It passes the bridge a `StackStatus` when the bridge is installed and each time
+the status changes. A status's `notices()` lists the states of the stack the
+app may show the user, the most serious first. Without a bridge, the runtime
+keeps the copy it started from. `StackStatus` in
 [source.rs](../../rust/crates/truapi/src/stack/source.rs) documents its fields.
 
 Run the package tests in their UIKit host on an iOS simulator (the xcframework has no macOS slice). The helper installs pinned XcodeGen under `.agent/tools`, generates the project, and selects an available simulator:

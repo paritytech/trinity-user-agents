@@ -214,8 +214,10 @@ refresh fails the run. When the installed `truapi-host` cannot check a build con
 without the check. A fork's pipeline needs the same step with its own config.
 
 `TRINITY_STACK_TLD` names that stack's TLD: `testnet` for Debug and DevCI, `paseo` for Nightly and Safetynet, and
-`dot` for Release. Every build claims the `dot.li` share domain, and a build on another TLD also claims `<tld>.li`.
-The "Bundle Trinity stacks" build phase fails when the bundled stack runs a TLD other than the one this setting names.
+`dot` for Release. Every build claims the `dot.li` share domain, and Debug, DevCI, Nightly and Safetynet also claim
+`<tld>.li`. Release claims only `dot.li`, so a fork that ships Release on another TLD sets `TRINITY_STACK_TLD` to it
+and adds `<tld>.li` to `polkadot-app/polkadotAppRelease.entitlements`. The "Bundle Trinity stacks" build phase fails
+when the bundled stack runs a TLD other than the one this setting names.
 
 Brand identity lives in `Configs/brand.xcconfig`, included by every
 `Configs/base.*.xcconfig`. Change it to your own identifiers before signing or
