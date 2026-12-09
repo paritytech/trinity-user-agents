@@ -1128,11 +1128,40 @@ fn a_status_notices_its_most_serious_state() {
 			Some(StackNotice::Expired),
 			Some(StackNotice::RestartRequired),
 			Some(StackNotice::ChainsOutOfService {
-				roles: vec!["AssetHub".to_owned(), "People".to_owned()],
+				chains: vec!["Asset Hub".to_owned(), "People Chain".to_owned()],
 			}),
 			Some(StackNotice::Misconfigured),
 			Some(StackNotice::Stale),
 			None,
 		]
+	);
+}
+
+/// Each host shows the chains out of service in a sentence of its own, so the
+/// core names them as users know them and no host keeps a table of roles. A
+/// chain of a role the core has no name for, such as previewnet's
+/// `Web3Storage`, still shows, under its role.
+#[test]
+fn chains_out_of_service_go_by_the_names_users_know() {
+	let gave = |role: &str| StackMismatch::GenesisHash {
+		role: role.to_owned(),
+		named: [0xb1; 32],
+		answered: [0xb9; 32],
+	};
+	let status = StackStatus {
+		mismatches: ["Relay", "AssetHub", "People", "Bulletin", "Web3Storage"]
+			.into_iter()
+			.map(gave)
+			.collect(),
+		..stack_status(&published_test_descriptor(1, "first", TEST_STACK_PEOPLE), None)
+	};
+
+	assert_eq!(
+		status.notice(),
+		Some(StackNotice::ChainsOutOfService {
+			chains: ["Relay Chain", "Asset Hub", "People Chain", "Bulletin Chain", "Web3Storage"]
+				.map(str::to_owned)
+				.to_vec(),
+		})
 	);
 }

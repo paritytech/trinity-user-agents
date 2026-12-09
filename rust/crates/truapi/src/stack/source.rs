@@ -11,6 +11,7 @@ use trinity_stack::{
 	Accepted, CurrentStack, Descriptor, FetchRequest, Pointer, Refresh, Served, StackReader,
 	Status, open,
 };
+use truapi::latest::ChainIdentifier;
 
 use super::{
 	ReplaceCheck, ReservedValuesPolicy, Stack, StackError,
@@ -203,16 +204,16 @@ impl StackStatus {
 		if self.restart_required {
 			return Some(StackNotice::RestartRequired);
 		}
-		let roles: Vec<String> = self
+		let chains: Vec<String> = self
 			.mismatches
 			.iter()
 			.filter_map(|mismatch| match mismatch {
-				StackMismatch::GenesisHash { role, .. } => Some(role.clone()),
+				StackMismatch::GenesisHash { role, .. } => Some(chain_name(role).to_owned()),
 				StackMismatch::NetworkSuffix { .. } => None,
 			})
 			.collect();
-		if !roles.is_empty() {
-			return Some(StackNotice::ChainsOutOfService { roles });
+		if !chains.is_empty() {
+			return Some(StackNotice::ChainsOutOfService { chains });
 		}
 		if self
 			.mismatches
@@ -238,8 +239,10 @@ pub enum StackNotice {
 	/// These chains answered with another genesis hash than the descriptor's,
 	/// so the core refused them: the host shows them as out of service.
 	ChainsOutOfService {
-		/// Their roles in the descriptor, in its order.
-		roles: Vec<String>,
+		/// Their names for the user, in the descriptor's order: Relay Chain,
+		/// Asset Hub, People Chain and Bulletin Chain, and the role for a chain
+		/// of any other role.
+		chains: Vec<String>,
 	},
 	/// People's `NetworkSuffix` is not the stack's TLD, a fault in the stack
 	/// that only its operator corrects. People stays in service.
@@ -247,6 +250,21 @@ pub enum StackNotice {
 	/// The copy is past `validUntil` and no newer one has been fetched. The
 	/// stack keeps running on it.
 	Stale,
+}
+
+/// The name users know the chain of `role` by.
+fn chain_name(role: &str) -> &str {
+	use core::str::FromStr;
+
+	let Ok(chain) = ChainIdentifier::from_str(role) else {
+		return role;
+	};
+	match chain {
+		ChainIdentifier::Relay => "Relay Chain",
+		ChainIdentifier::AssetHub => "Asset Hub",
+		ChainIdentifier::People => "People Chain",
+		ChainIdentifier::Bulletin => "Bulletin Chain",
+	}
 }
 
 /// The stack a host build runs: the copy the core started from, and each
