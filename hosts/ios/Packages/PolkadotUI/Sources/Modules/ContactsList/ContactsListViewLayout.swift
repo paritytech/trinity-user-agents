@@ -49,6 +49,23 @@ public final class ContactsListViewLayout: DiffableCollectionViewProviderView<St
         }
     }
 
+    override public func layoutSubviews() {
+        super.layoutSubviews()
+        updateTopEdgeEffect()
+    }
+
+    /// Hides the system top scroll edge effect while the list rests at the top.
+    ///
+    /// On return from a chat, the navigation bar hiding over the list carries the effect,
+    /// so the first row stays blurred for the whole pop and clears in a single frame when
+    /// the bar goes. At the top nothing sits under the status strip, so the effect has
+    /// nothing to do: it stays off until content scrolls beneath the strip.
+    private func updateTopEdgeEffect() {
+        guard #available(iOS 26.0, *) else { return }
+        let isContentUnderBar = collectionView.contentOffset.y + collectionView.adjustedContentInset.top > 0.5
+        collectionView.topEdgeEffect.isHidden = !isContentUnderBar
+    }
+
     override public func registerCells() {
         super.registerCells()
 
@@ -181,6 +198,10 @@ private extension ContactsListViewLayout {
 }
 
 extension ContactsListViewLayout: UICollectionViewDelegate {
+    public func scrollViewDidScroll(_: UIScrollView) {
+        updateTopEdgeEffect()
+    }
+
     public func collectionView(_ collectionView: UICollectionView, didHighlightItemAt indexPath: IndexPath) {
         collectionView.cellForItem(at: indexPath)?.contentView.backgroundColor = .bgSelectionContainerHover
     }
