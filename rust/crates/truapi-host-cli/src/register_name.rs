@@ -79,9 +79,12 @@ pub async fn register_name(config: &RegisterNameConfig) -> Result<()> {
 	let who_public = who.public.to_bytes();
 
 	let mut reader = AssetHubReader::connect(&config.network).await?;
-	// Registered names (any flow) fail only at submission otherwise.
+	// Registered and granted names fail only at submission otherwise.
 	if !reader.label_available(label).await? {
-		bail!("label {label:?} is already registered on dotNS and cannot be registered again");
+		bail!(
+			"label {label:?} is already registered on dotNS or held by a governance grant, so the \
+             gateway cannot issue it"
+		);
 	}
 	// A claim the reservation queue refuses reverts in the gateway call, and the
 	// alias wait below would only time out, so a name another account holds
