@@ -20,6 +20,8 @@ use crate::{
 			CreateTransactionRequest, CreateTransactionResponse,
 			CreateTransactionWithLegacyAccountRequest, GetAccountAliasResponse,
 			ListRingVrfKeysResponse, PaymentTopUpError, PaymentTopUpRequest, PaymentTopUpResponse,
+			MediaEndpointCertificationError, MediaEndpointCertificationRequest,
+			MediaEndpointCertificationResponse,
 			ProductDeviceChatRequest, ProductDeviceChatResponse, ProductRequest, ProductSubtreeRequest,
 			ProductSubtreeResponse, RegisterRingVrfKeyResponse, RemoteMessage, ResourceAllocationRequest,
 			ResourceAllocationResponse, RingVrfSignResponse, SignRawWithLegacyAccountRequest,
@@ -549,6 +551,25 @@ impl SsoAccountHolderService {
 		})
 		.await
 		.map_err(AuthorityError::into_sso_reason)
+	}
+
+	/// Certify a host-owned endpoint without exposing a generic signing operation.
+	async fn media_endpoint_certification(
+		&self,
+		cx: &SsoRequestContext,
+		request: MediaEndpointCertificationRequest,
+	) -> MediaEndpointCertificationResponse {
+		self.wallet
+			.certify_encoded_media_endpoint(
+				&cx.session,
+				&request.product_id,
+				&request.unsigned_advertisement,
+			)
+			.map_err(|error| match error {
+				AuthorityError::Disconnected => MediaEndpointCertificationError::Disconnected,
+				AuthorityError::Rejected => MediaEndpointCertificationError::Rejected,
+				_ => MediaEndpointCertificationError::Unavailable,
+			})
 	}
 
 	/// The legacy wire replies after wallet custody has finished, not at acceptance.

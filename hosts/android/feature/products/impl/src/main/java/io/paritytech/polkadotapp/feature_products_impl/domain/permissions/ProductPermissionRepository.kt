@@ -187,9 +187,20 @@ class RealProductPermissionRepository @Inject constructor(
         combine(dao.observeAllByProduct(productId), changes.observe(productId)) { _, _ -> getAllByProduct(productId) }
 
     override fun observeHasAnyPermissionRequested(productId: ProductId): Flow<Boolean> =
-        observeAllByProduct(productId).map { it.isNotEmpty() }
+        combine(dao.observeAllByProduct(productId), changes.observe(productId)) { _, _ ->
+            canonicalEntries(productId).any { it.status != PermissionAuthorizationStatus.NOT_DETERMINED }
+        }
 
     override suspend fun revokeAllByProduct(productId: ProductId) {
-        getAllByProduct(productId).forEach { revoke(productId, it.permission) }
+        val entries = canonicalEntries(productId)
+        val runtime = runtime()
+        for (entry in entries) {
+            if (entry.status == PermissionAuthorizationStatus.NOT_DETERMINED) continue
+            if (entry.request is PermissionAuthorizationRequest.Calling) {
+                runtime.setPermissionAuthorizationStatus(productId, entry.request, PermissionAuthorizationStatus.DENIED)
+            } else {
+                entry.request.legacyPermission()?.let { revoke(productId, it) }
+            }
+        }
     }
 }

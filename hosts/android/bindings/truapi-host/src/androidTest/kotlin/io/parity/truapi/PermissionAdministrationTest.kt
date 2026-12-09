@@ -120,6 +120,7 @@ class PermissionAdministrationTest {
     }
 
     private class Storage : HostCoreStorage, HostStorage {
+        override val storageIdentifier = "permission-admin-${java.util.UUID.randomUUID()}"
         private val core = ConcurrentHashMap<List<Byte>, ByteArray>()
         private val product = ConcurrentHashMap<String, ByteArray>()
         @Volatile var failWrites = false

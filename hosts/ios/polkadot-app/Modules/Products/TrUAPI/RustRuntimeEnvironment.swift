@@ -27,7 +27,7 @@ struct RustRuntimeEnvironment {
     struct ExecutionModel {
         let execution: TrUAPIProductExecutionProtocol
         let chainConnections: TrUAPIChainConnecting
-        let osPermissionAsker: OSPermissionAsking
+        let media: NativeMediaBackend
 
         /// Start the localhost ws-bridge and return the bootstrap script to
         /// inject. Called from the runtime's `start`; opening the execution
@@ -70,7 +70,7 @@ struct RustRuntimeEnvironment {
     func makeWorkerExecution(
         productId: ProductId,
         routers: ProductRoutersFacadeProtocol,
-        chatMessaging: any ProductChatMessaging
+        chatMessaging: (any ProductChatMessaging)? = nil
     ) throws -> ExecutionModel {
         try makeExecution(
             productId: productId,
@@ -85,7 +85,7 @@ enum ExecutionPurpose {
     case app
     case expandedCard(face: any ExpandedCardFaceShowing)
     /// The product's one worker, serving its chat bot and its Pocket cards.
-    case worker(chatMessaging: any ProductChatMessaging)
+    case worker(chatMessaging: (any ProductChatMessaging)?)
 }
 
 private extension RustRuntimeEnvironment {
@@ -115,15 +115,14 @@ private extension RustRuntimeEnvironment {
             bridge: bridges.host,
             configuration: ProductExecutionConfig(productId: productId, executionKind: purpose.executionKind),
             chat: bridges.chat,
-            game: gameReminders == nil ? nil : bridges.host
+            game: gameReminders == nil ? nil : bridges.host,
+            media: bridges.host.media
         )
 
         bridges.host.attach(execution)
 
         return ExecutionModel(
-            execution: execution,
-            chainConnections: chainConnections,
-            osPermissionAsker: osPermissionAsker
+            execution: execution, chainConnections: chainConnections, media: bridges.host.media
         )
     }
 
@@ -187,6 +186,9 @@ private extension ExecutionPurpose {
         case let .expandedCard(face):
             return (RustProductExecutionBridge(dependencies: dependencies, cardFace: face), nil)
         case let .worker(chatMessaging):
+            guard let chatMessaging else {
+                return (RustProductExecutionBridge(dependencies: dependencies), nil)
+            }
             let chat = RustChatExecutionBridge(dependencies: dependencies, chatMessaging: chatMessaging)
             return (chat, chat)
         }

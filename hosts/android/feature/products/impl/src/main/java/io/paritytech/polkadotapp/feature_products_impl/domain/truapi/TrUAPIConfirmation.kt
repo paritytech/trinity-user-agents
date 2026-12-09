@@ -94,6 +94,10 @@ sealed interface TrUAPIConfirmation {
         override val requesterProductId: ProductId,
     ) : TrUAPIConfirmation.Prompt
 
+    class Calling(
+        override val requesterProductId: ProductId,
+    ) : TrUAPIConfirmation.Prompt
+
     /** Move NFT items out of a purse the requesting product does not own. */
     data class NftPurseDrain(
         override val requesterProductId: ProductId,

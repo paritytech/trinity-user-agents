@@ -33,6 +33,9 @@ import java.time.format.FormatStyle
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.channels.ProducerScope
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -131,6 +134,7 @@ import uniffi.truapi.HostContactMatches
 import uniffi.truapi.HostContactPick
 import uniffi.truapi.HostContactUsernames
 import uniffi.truapi.NativeContactsCallbacks
+import uniffi.truapi.NativeMediaCallbacks
 import uniffi.truapi.HostPaymentException
 import uniffi.truapi.HostPaymentRequest
 import uniffi.truapi.HostPaymentStatusSubscribeException
@@ -175,6 +179,13 @@ interface HostStorage {
  * [HostRejection] on failure.
  */
 interface HostCoreStorage {
+    /**
+     * Stable physical-store namespace, including any account/tenant prefix.
+     * Distinct adapters accessing the same physical slots MUST use the same value.
+     * All access to those slots must go through the SDK's coordinated callbacks.
+     */
+    val storageIdentifier: String
+
     @Throws(HostRejection::class)
     suspend fun read(key: ByteArray): ByteArray?
 
@@ -695,7 +706,11 @@ interface GameHostBridge {
  * [HostCallbacks] interface. Keeps the public API stable even if uniffi-bindgen
  * renames generated symbols.
  */
-private class HostCallbackAdapter(private val bridge: HostBridge) : HostCallbacks {
+private class HostCallbackAdapter(
+    private val bridge: HostBridge,
+    private val storageGroup: Any,
+) : HostCallbacks {
+    private val coreStorage get() = bridge.coreStorage
     // The core declares this and `authStateChanged` infallible, so uniffi has
     // no error type to convert a throw into and panics -- which aborts under
     // `panic = "abort"`. Neither may let a host exception reach the FFI.
@@ -790,13 +805,46 @@ private class HostCallbackAdapter(private val bridge: HostBridge) : HostCallback
     }
 
     override suspend fun coreStorageRead(key: ByteArray): ByteArray? =
-        withHostRejection { bridge.coreStorage.read(key) }
+        withHostRejection { CoreStorageAccess.serialized(coreStorage, key) { coreStorage.read(key) } }
 
     override suspend fun coreStorageWrite(key: ByteArray, value: ByteArray) =
-        withHostRejection { bridge.coreStorage.write(key, value) }
+        withHostRejection { CoreStorageAccess.serialized(coreStorage, key) { coreStorage.write(key, value) } }
 
     override suspend fun coreStorageClear(key: ByteArray) =
-        withHostRejection { bridge.coreStorage.clear(key) }
+        withHostRejection { CoreStorageAccess.serialized(coreStorage, key) { coreStorage.clear(key) } }
+
+    override suspend fun compareExchangeCoreStorage(
+        key: ByteArray,
+        expected: ByteArray?,
+        replacement: ByteArray,
+        notifyOnSuccess: Boolean,
+    ): Boolean = withContext(NonCancellable + Dispatchers.IO) {
+        withHostRejection {
+            CoreStorageAccess.serialized(coreStorage, key) {
+                val current = coreStorage.read(key)
+                if (current == null && expected != null || current != null && (expected == null || !current.contentEquals(expected))) {
+                    false
+                } else {
+                    coreStorage.write(key, replacement)
+                    if (notifyOnSuccess) enqueueCoreStorageChange(key)
+                    true
+                }
+            }
+        }
+    }
+
+    private fun enqueueCoreStorageChange(key: ByteArray) {
+        CoreStorageAccess.changed(coreStorage, storageGroup, key) {
+            onCoreLog("host.permission_refresh.failed", "Permission refresh failed")
+        }
+    }
+
+    // Infallible, nonblocking, and never reenters a core from the FFI callback.
+    override fun coreStorageChanged(key: ByteArray) {
+        runCatching { enqueueCoreStorageChange(key) }.onFailure {
+            onCoreLog("host.permission_refresh.failed", "Permission refresh failed")
+        }
+    }
 
     override suspend fun coreStorageKeys(): List<ByteArray> =
         withHostRejection { bridge.coreStorage.keys() }
@@ -1216,7 +1264,8 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
 ) : AutoCloseable {
     // Co-owns the adapter alongside the generated FfiConverter handle map,
     // which is what actually keeps the callback object alive for the runtime.
-    private val callbackRetainer: HostCallbacks = HostCallbackAdapter(bridge)
+    private val storageGroup = Any()
+    private val callbackRetainer: HostCallbacks = HostCallbackAdapter(bridge, storageGroup)
     private val nativeWalletRetainer: NativeCoinageCallbacks? =
         nativeWallet?.let { NativeCoinageCallbackAdapter(it) }
     private val inner: NativeTrUApiHostRuntime =
@@ -1236,7 +1285,10 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
         productId: ProductId,
         request: PermissionAuthorizationRequest,
         status: PermissionAuthorizationStatus,
-    ) = inner.setPermissionAuthorizationStatus(productId, request, status)
+    ) {
+        inner.setPermissionAuthorizationStatus(productId, request, status)
+        CoreStorageAccess.awaitChanges(storageGroup)
+    }
 
     /** Import missing legacy decisions only. Existing canonical decisions always win. */
     @Throws(HostRejection::class)
@@ -1258,7 +1310,11 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
         request: PermissionAuthorizationRequest,
         status: PermissionAuthorizationStatus,
         revision: ULong,
-    ): Boolean = inner.setPermissionAuthorizationStatusIfCurrent(productId, request, status, revision)
+    ): Boolean {
+        val applied = inner.setPermissionAuthorizationStatusIfCurrent(productId, request, status, revision)
+        if (applied) CoreStorageAccess.awaitChanges(storageGroup)
+        return applied
+    }
 
     /**
      * Install the host's contacts adapter, which owns the contact list and
@@ -1352,7 +1408,8 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
      * Open one executable connection with a host-assigned immutable context.
      * Pass [chat] to install the host's Chat adapter; hosts without the Chat
      * modality omit it. Pass [game] to hold game reminders, and omit it where
-     * the host cannot.
+     * the host cannot. Pass [media] only for a complete trusted capture,
+     * RTC and compositor backend, retained until execution close.
      */
     @Throws(NativeRuntimeConfigException::class)
     fun openProductExecution(
@@ -1360,8 +1417,9 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
         configuration: ProductExecutionConfig,
         chat: ChatHostBridge? = null,
         game: GameHostBridge? = null,
+        media: NativeMediaCallbacks? = null,
     ): TrUAPIProductExecution {
-        val adapter = HostCallbackAdapter(bridge)
+        val adapter = HostCallbackAdapter(bridge, storageGroup)
         val chatAdapter = chat?.let { ChatCallbackAdapter(it) }
         val gameAdapter = game?.let { GameCallbackAdapter(it) }
         val execution =
@@ -1369,9 +1427,14 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
                 adapter,
                 chatAdapter,
                 gameAdapter,
+                media,
                 configuration,
             )
-        return TrUAPIProductExecution(execution, adapter, chatAdapter, gameAdapter)
+        return TrUAPIProductExecution(
+            execution, adapter, chatAdapter, gameAdapter, media, storageGroup, inner,
+        ).also {
+            CoreStorageAccess.register(it, bridge.coreStorage.storageIdentifier, storageGroup, execution.productContext().productId)
+        }
     }
 
     /**
@@ -1747,8 +1810,12 @@ class TrUAPIProductExecution internal constructor(
     private val callbackRetainer: HostCallbacks,
     private val chatRetainer: NativeChatCallbacks?,
     private val gameRetainer: NativeGameCallbacks?,
+    private val mediaRetainer: NativeMediaCallbacks?,
+    private val storageGroup: Any,
+    private val runtimeRetainer: NativeTrUApiHostRuntime,
 ) : AutoCloseable {
     private val shutDown = AtomicBoolean(false)
+    internal val isClosed: Boolean get() = shutDown.get()
 
     /**
      * Register this execution against the host runtime's shared localhost
@@ -1860,16 +1927,38 @@ class TrUAPIProductExecution internal constructor(
     suspend fun authorizeDevicePermission(request: HostDevicePermissionRequest): Boolean =
         inner.authorizeDevicePermission(request)
 
+    /** Current core-derived Calling scope for trusted permission settings. */
+    @Throws(HostRejection::class)
+    suspend fun callingPermissionAuthorizationRequest(): PermissionAuthorizationRequest =
+        inner.callingPermissionAuthorizationRequest()
+
+    /** Re-read shared policy and fence this core's exact affected Media scope, without prompting. */
+    @Throws(HostRejection::class)
+    suspend fun refreshPermissionAuthorization(request: PermissionAuthorizationRequest) {
+        inner.refreshPermissionAuthorization(request)
+    }
+
     /**
-     * Update a stored permission authorization status. Passing `NotDetermined`
-     * clears the stored value so the next product request prompts again.
+     * Wait for already-enqueued cross-core permission refreshes from this runtime.
+     * Call only after a policy setter returns, outside host lifecycle/storage locks.
+     * A failed refresh has already fenced its affected core scope and is reported here.
      */
     @Throws(HostRejection::class)
-    fun setPermissionAuthorizationStatus(
+    suspend fun awaitCoreStorageChanges() {
+        CoreStorageAccess.awaitChanges(storageGroup)
+    }
+
+    /**
+     * Update a stored permission authorization status. Passing `NotDetermined`
+     * records a fresh Ask generation so the next product request prompts again.
+     * UI callers may then await [awaitCoreStorageChanges] outside their own locks.
+     */
+    @Throws(HostRejection::class)
+    suspend fun setPermissionAuthorizationStatus(
         request: PermissionAuthorizationRequest,
         status: PermissionAuthorizationStatus,
     ) {
-        inner.setPermissionAuthorizationStatus(request, status)
+        runtimeRetainer.setPermissionAuthorizationStatus(inner.productContext().productId, request, status)
     }
 
     /** Push a host theme update to active TrUAPI theme subscriptions. */
@@ -1919,6 +2008,7 @@ class TrUAPIProductExecution internal constructor(
         // as well as guarded: a concurrent close could otherwise free the
         // handle between the guard and the call.
         if (shutDown.compareAndSet(false, true)) {
+            CoreStorageAccess.unregister(this)
             inner.shutdown()
         }
         inner.close()

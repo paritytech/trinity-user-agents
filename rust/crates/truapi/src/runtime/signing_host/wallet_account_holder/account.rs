@@ -10,6 +10,7 @@ use crate::{
 		transaction::sign_extrinsic_payload,
 	},
 	host_logic::{
+		media_protocol::UnsignedAdvertisement,
 		product_account::{SR25519_SIGNING_CONTEXT, personhood_product_id},
 		raw_signing::raw_payload_bytes,
 		session::{SessionInfo, SessionState},
@@ -43,6 +44,7 @@ use futures::{
 	stream::{self, BoxStream},
 };
 use truapi::{
+	CallContext,
 	latest as api,
 	latest::{
 		DerivationIndex, HostAccountCreateProofRequest, HostAccountGetAliasRequest,
@@ -764,6 +766,25 @@ impl AccountHolder for WalletAccountHolder {
 			})
 		})
 		.await
+	}
+
+	async fn certify_media_endpoint(
+		&self,
+		_cx: &CallContext,
+		session: &AuthoritySession,
+		unsigned: UnsignedAdvertisement,
+	) -> Result<[u8; 64], AuthorityError> {
+		self.certify_local_media_endpoint(session, unsigned)
+	}
+
+	fn sign_media_statement(
+		&self,
+		session: &AuthoritySession,
+		payload: Vec<u8>,
+		topics: Vec<[u8; 32]>,
+		expires_at: u64,
+	) -> Result<Vec<u8>, AuthorityError> {
+		self.sign_local_media_statement(session, payload, topics, expires_at)
 	}
 
 	fn derive_entropy(

@@ -29,6 +29,7 @@ import {
   NativeChatFilePickRequest,
   NativeCoinageRequest,
   NativeCoinageResponse,
+  PermissionAuthorizationRequest,
   ProductContext,
 } from "../generated/host-callbacks.js";
 import type {
@@ -278,6 +279,7 @@ describe("createWebWorkerPairingHostRuntime", () => {
         coinageWallet: false,
         game: false,
         contacts: false,
+        media: false,
         scanner: false,
       },
       // Null under `bun test`: the `import.meta.env.DEV` gate reads undefined,
@@ -455,6 +457,7 @@ describe("createWebWorkerPairingHostRuntime", () => {
       coinageWallet: false,
       game: false,
       contacts: false,
+      media: false,
       scanner: false,
     });
   });
@@ -481,6 +484,7 @@ describe("createWebWorkerPairingHostRuntime", () => {
       coinageWallet: false,
       game: false,
       contacts: false,
+      media: false,
       scanner: false,
     });
   });
@@ -756,6 +760,7 @@ describe("createWebWorkerPairingHostRuntime", () => {
       coinageWallet: false,
       contacts: false,
       scanner: false,
+      media: false,
     });
   });
 
@@ -780,6 +785,7 @@ describe("createWebWorkerPairingHostRuntime", () => {
       identityBackend: false,
       coinageWallet: false,
       scanner: false,
+      media: false,
     });
     const provider = await finishProviderReady(worker, providerPromise);
     provider.dispose();
@@ -1170,6 +1176,39 @@ describe("createWebWorkerPairingHostRuntime", () => {
     expect(await provider.getDeviceEncryptionKey()).toBeUndefined();
   });
 
+  it("refreshes only the Calling authorization for the provider's product and account", async () => {
+    const worker = new FakeWorker();
+    const runtime = await readyRuntime(worker);
+    const productId = asProductId("media.dot");
+    const provider = await finishProviderReady(
+      worker,
+      runtime.createProvider({ productId }),
+    );
+    const request = {
+      tag: "Calling" as const,
+      value: {
+        network: new Uint8Array(32).fill(1),
+        account: new Uint8Array(32).fill(2),
+      },
+    };
+    try {
+      const pending = provider.refreshPermissionAuthorization(request);
+      const message = lastMessageOfKind(worker, "refreshPermissionAuthorization");
+      expect(message.productId).toBe(productId);
+      expect(PermissionAuthorizationRequest.dec(message.request)).toEqual(request);
+      worker.emit({
+        kind: "refreshPermissionAuthorizationResponse",
+        requestId: message.requestId,
+        ok: true,
+      });
+      await pending;
+      expect(indexOfKind(worker, "setPermissionAuthorizationStatus")).toBe(-1);
+    } finally {
+      provider.dispose();
+      runtime.dispose();
+    }
+  });
+
   it("rejects permission changes after the product connection closes", async () => {
     const worker = new FakeWorker();
     const provider = await readyProvider(worker);
@@ -1180,6 +1219,12 @@ describe("createWebWorkerPairingHostRuntime", () => {
         { tag: "Device", value: "Camera" },
         "Denied",
       ),
+    ).rejects.toThrow();
+    await expect(
+      provider.refreshPermissionAuthorization({
+        tag: "Device",
+        value: "Camera",
+      }),
     ).rejects.toThrow();
   });
 
@@ -1898,7 +1943,7 @@ describe("createWebWorkerPairingHostRuntime", () => {
       kind: "subscriptionStart",
       subId: 1,
       name: "subscribeTheme",
-      payload: null,
+      args: [],
     });
     worker.emit({
       kind: "chainConnectStart",
@@ -2144,41 +2189,67 @@ describe("createWebWorkerPairingHostRuntime", () => {
     expect(worker.terminated).toBe(true);
   });
 
-  it("routes payload-carrying subscriptions by name", async () => {
+  it("bounds unacknowledged Media events and closes the private stream", async () => {
     const worker = new FakeWorker();
-    const keys: Uint8Array[] = [];
-    const providerPromise = createProviderFromRuntime(
+    let closes = 0;
+    const runtimePromise = createWebWorkerPairingHostRuntime(
       asWorker(worker),
       makeHostCallbacks({
-        preimage: {
-          lookupPreimage: async function* (key) {
-            keys.push(key);
-            yield ok(new Uint8Array([1]));
+        media: {
+          mediaBackendCapabilities: async () => ({
+            supported: true,
+            maxSessions: 1,
+            maxRemoteParticipants: 5,
+            maxSurfacesPerSession: 12,
+          }),
+          mediaBackendCommand: async () => ({ tag: "Done" }),
+          async *mediaBackendEvents() {
+            try {
+              for (let index = 0; index < 129; index++) {
+                yield ok({
+                  tag: "PermissionRevoked" as const,
+                  value: {
+                    permission: "Camera" as const,
+                    source: "Product" as const,
+                  },
+                });
+              }
+            } finally {
+              closes++;
+            }
           },
         },
       }),
-      { runtimeConfig: runtimeConfig() },
+      { hostConfig: hostConfigFromRuntimeConfig(runtimeConfig()) },
     );
     worker.emit({ kind: "loaded" });
+    expect(lastMessageOfKind(worker, "init").capabilities?.media).toBe(true);
     worker.emit({ kind: "ready" });
-    const provider = await finishProviderReady(worker, providerPromise);
-
+    const runtime = await runtimePromise;
     worker.emit({
       kind: "subscriptionStart",
-      subId: 4,
-      name: "lookupPreimage",
-      payload: new Uint8Array([9, 9]),
+      subId: 8,
+      name: "mediaBackendEvents",
+      args: [
+        ProductContext.enc({
+          productId: asProductId("media.dot"),
+          executionKind: "App",
+        }),
+        1n,
+      ],
     });
-
     await settle();
-    expect(keys).toEqual([new Uint8Array([9, 9])]);
+    expect(
+      worker.messages.filter((message) => message.kind === "subscriptionItem"),
+    ).toHaveLength(128);
     expect(worker.messages.at(-1)).toEqual({
-      kind: "subscriptionItem",
-      subId: 4,
-      value: new Uint8Array([1]),
+      kind: "subscriptionError",
+      subId: 8,
+      error: "media event overflow",
     });
-
-    provider.dispose();
+    expect(closes).toBe(1);
+    runtime.dispose();
+    expect(closes).toBe(1);
   });
 
   it("propagates host subscription stream errors to the worker", async () => {
@@ -2204,7 +2275,7 @@ describe("createWebWorkerPairingHostRuntime", () => {
       kind: "subscriptionStart",
       subId: 7,
       name: "subscribeTheme",
-      payload: null,
+      args: [],
     });
 
     await settle();
@@ -2241,7 +2312,7 @@ describe("createWebWorkerPairingHostRuntime", () => {
       kind: "subscriptionStart",
       subId: 5,
       name: "someFutureSubscribe",
-      payload: new Uint8Array([1, 2, 3]),
+      args: [new Uint8Array([1, 2, 3])],
     });
 
     expect(preimageStarts).toBe(0);
@@ -2252,7 +2323,7 @@ describe("createWebWorkerPairingHostRuntime", () => {
     provider.dispose();
   });
 
-  it("does not dispatch a payload-carrying subscription without payload", async () => {
+  it("does not dispatch a subscription with missing arguments", async () => {
     const worker = new FakeWorker();
     let preimageStarts = 0;
     const providerPromise = createProviderFromRuntime(
@@ -2275,7 +2346,7 @@ describe("createWebWorkerPairingHostRuntime", () => {
       kind: "subscriptionStart",
       subId: 6,
       name: "lookupPreimage",
-      payload: null,
+      args: [],
     });
 
     expect(preimageStarts).toBe(0);

@@ -123,6 +123,15 @@ extension ProductPermissionRepository: ProductPermissionRepositoryProtocol {
     }
 
     func revokeAllByProduct(productId: ProductId) async throws {
+        let runtime = try authority()
+        let entries = try await runtime.permissionAuthorizations(productId: productId)
+        for entry in entries {
+            if case .calling = entry.request {
+                try await runtime.setPermissionAuthorizationStatus(
+                    productId: productId, request: entry.request, status: .notDetermined
+                )
+            }
+        }
         let grants = try await getAllByProduct(productId: productId)
         try await revoke(productId: productId, permissions: grants.map(\.permission))
     }
@@ -371,7 +380,7 @@ extension ProductPermission {
             return [try .statementStoreAllowance(derivationIndex: derivationIndex?.toSelector())]
         case let .accountAccess(targetProductId):
             return [.accountAccess(targetProductId: targetProductId)]
-        case .crossProductSignature:
+        case .crossProductSignature, .calling:
             return []
         }
     }

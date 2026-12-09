@@ -3,6 +3,7 @@ import { describe, expect, it } from "bun:test";
 import { ok } from "neverthrow";
 
 import { createHeadlessHostCallbacks } from "./default-callbacks.js";
+import { makeHostCallbacks } from "../test-support.js";
 
 const PEOPLE =
   "0x4a2b5b737de1da59e209b0000a876ec2fa20035dc34fd292a848da32d255ad48";
@@ -10,13 +11,7 @@ const OTHER =
   "0x1111111111111111111111111111111111111111111111111111111111111111";
 
 const hostCallbacks = {
-  coreStorage: {
-    async readCoreStorage() {
-      return undefined;
-    },
-    async writeCoreStorage() {},
-    async clearCoreStorage() {},
-  },
+  coreStorage: makeHostCallbacks().coreStorage,
   chain: {
     async connect(): Promise<never> {
       throw new Error("not used");

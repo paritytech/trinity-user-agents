@@ -1,6 +1,6 @@
 //! Product-facing platform capability adapters.
 
-use std::sync::Arc;
+use std::sync::{Arc, atomic::{AtomicU64, Ordering}};
 
 use crate::platform::{ExecutableKind, PermissionAuthorizationStatus};
 use futures::StreamExt;
@@ -46,15 +46,49 @@ use truapi::{
 		},
 	},
 };
-
 use crate::{
-	host_internal::product_manifest::Granted,
+    platform::{PermissionAuthorizationRequest, PermissionDecision},
+    host_internal::{
+        permissions::PermissionAuthorizationSnapshot,
+        product_manifest::Granted,
+    },
 	host_logic::{
 		dotns::{NavigateDecision, parse_navigate},
 		features::feature_supported,
 	},
 	runtime::{AccountHolder, PERMISSION_DENIED_REASON, ProductRuntimeHost, versioning::version},
 };
+
+impl<H: AccountHolder> ProductRuntimeHost<H> {
+	async fn commit_media_permission_answer(
+		&self,
+		request: &PermissionAuthorizationRequest,
+		snapshot: &PermissionAuthorizationSnapshot,
+		decision: PermissionDecision,
+		revision: &AtomicU64,
+		current: &(impl Fn() -> bool + Sync),
+	) -> Result<PermissionAuthorizationStatus, latest::GenericError> {
+		let connection = &self.connection;
+		let services = connection.services();
+		let _guard = services.media_permission_gate.lock().await;
+		if !current() {
+			return Ok(PermissionAuthorizationStatus::NotDetermined);
+		}
+		let permissions = connection.permissions_service();
+		if permissions.media_authorization_status(request).await? != PermissionAuthorizationStatus::NotDetermined ||
+			!current()
+		{
+			return Ok(PermissionAuthorizationStatus::NotDetermined);
+		}
+		services.advance_media_permission_revision()?;
+		revision.store(services.media_permission_revision(), Ordering::Release);
+		let status = permissions.record_permission_decision_if_unchanged(snapshot, decision, false).await?;
+		if status == PermissionAuthorizationStatus::Denied {
+			services.notify_media_permission_revoked(connection.product_id().as_str(), request);
+		}
+		Ok(status)
+	}
+}
 
 #[async_trait::async_trait]
 impl<H: AccountHolder> System for ProductRuntimeHost<H> {
@@ -240,13 +274,42 @@ impl<H: AccountHolder> Permissions for ProductRuntimeHost<H> {
 	#[instrument(skip_all, fields(runtime.method = "permissions.request_device_permission"))]
 	async fn request_device_permission(
 		&self,
-		_cx: &CallContext,
+		cx: &CallContext,
 		request: HostDevicePermissionRequest,
 	) -> Result<HostDevicePermissionResponse, CallError<HostDevicePermissionError>> {
 		version(request)
 			.exec(|inner| async move {
 				let service = self.connection.permissions_service();
-				match service.check_or_prompt_device(inner).await {
+				let request = PermissionAuthorizationRequest::Device(inner);
+				let answer = if super::super::media::is_media_permission(&request) {
+					let services = self.connection.services();
+					let session = self.accounts.current_session();
+					let revision = AtomicU64::new(services.media_permission_revision());
+					let current = || {
+						services.media_permission_revision() == revision.load(Ordering::Acquire) &&
+							same_permission_session(self.accounts.current_session().as_ref(), session.as_ref()) &&
+							!cx.cancel().is_cancelled()
+					};
+					let answer = service.check_or_prompt_device_fenced(inner, |snapshot, decision| {
+						let (request, revision, current) = (&request, &revision, &current);
+						async move { self.commit_media_permission_answer(request, &snapshot, decision, revision, current).await }
+					}).await;
+					let _guard = services.media_permission_gate.lock().await;
+					if !current() {
+						return Err(CallError::Denied);
+					}
+					let answer = match answer {
+						Ok(_) => service.authorization_status(&request).await,
+						Err(error) => Err(error),
+					};
+					if !current() {
+						return Err(CallError::Denied);
+					}
+					answer
+				} else {
+					service.check_or_prompt_device(inner).await
+				};
+				match answer {
 					Ok(decision) => Ok(latest::HostDevicePermissionResponse {
 						granted: decision == PermissionAuthorizationStatus::Authorized,
 					}),
@@ -261,13 +324,63 @@ impl<H: AccountHolder> Permissions for ProductRuntimeHost<H> {
 	#[instrument(skip_all, fields(runtime.method = "permissions.request_remote_permission"))]
 	async fn request_remote_permission(
 		&self,
-		_cx: &CallContext,
+		cx: &CallContext,
 		request: RemotePermissionRequest,
 	) -> Result<RemotePermissionResponse, CallError<RemotePermissionError>> {
 		version(request)
 			.exec(|inner| async move {
 				let service = self.connection.permissions_service();
-				match service.check_or_prompt_remote(inner).await {
+				let answer = if matches!(inner.permission, latest::RemotePermission::Calling) {
+					let connection = &self.connection;
+					let services = connection.services();
+					let (session, identity) = super::super::media_identity::resolve_identity(
+						services,
+						self.accounts.host_accounts(),
+						&connection.product,
+						cx,
+					).await.map_err(|_| CallError::Denied)?;
+					let request = PermissionAuthorizationRequest::Calling { network: identity.network, account: identity.account };
+					let revision = AtomicU64::new(services.media_permission_revision());
+					let current = || {
+						services.media_permission_revision() == revision.load(Ordering::Acquire) &&
+							same_permission_session(self.accounts.current_session().as_ref(), Some(&session)) &&
+							!cx.cancel().is_cancelled()
+					};
+					let answer = service.check_or_prompt_calling(identity.network, identity.account, |snapshot, status| {
+						let (request, revision, current) = (&request, &revision, &current);
+						async move {
+							let decision = match status {
+								PermissionAuthorizationStatus::Authorized => PermissionDecision::AllowAlways,
+								PermissionAuthorizationStatus::Denied => PermissionDecision::Deny,
+								PermissionAuthorizationStatus::NotDetermined => return Ok(status),
+							};
+							self.commit_media_permission_answer(request, &snapshot, decision, revision, current).await
+						}
+					}).await;
+					let _guard = services.media_permission_gate.lock().await;
+					if !current() {
+						return Err(CallError::Denied);
+					}
+					let answer = match answer {
+						Ok(_) => service.authorization_status(&request).await,
+						Err(error) => Err(error),
+					};
+					if !current() {
+						return Err(CallError::Denied);
+					}
+					drop(_guard);
+					if matches!(answer, Ok(PermissionAuthorizationStatus::Authorized)) {
+						self.prepare_calling_permission(cx, &session, &request).await.map_err(|error| match error {
+							CallError::Denied => CallError::Denied,
+							CallError::Unsupported => CallError::Unsupported,
+							_ => CallError::HostFailure { reason: "calling is unavailable".into() },
+						})?;
+					}
+					answer
+				} else {
+					service.check_or_prompt_remote(inner).await
+				};
+				match answer {
 					Ok(decision) => Ok(latest::RemotePermissionResponse {
 						granted: decision == PermissionAuthorizationStatus::Authorized,
 					}),
@@ -277,6 +390,17 @@ impl<H: AccountHolder> Permissions for ProductRuntimeHost<H> {
 				}
 			})
 			.await
+	}
+}
+
+fn same_permission_session(
+	current: Option<&crate::runtime::AuthoritySession>,
+	captured: Option<&crate::runtime::AuthoritySession>,
+) -> bool {
+	match (current, captured) {
+		(Some(current), Some(captured)) => super::super::media_identity::same_session(current, captured),
+		(None, None) => true,
+		_ => false,
 	}
 }
 

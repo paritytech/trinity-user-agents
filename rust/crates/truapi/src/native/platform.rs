@@ -85,7 +85,10 @@ impl NativeChatFilesHost for CallbackPlatform {
         offset: u64,
         length: u32,
     ) -> Result<Vec<u8>, v01::GenericError> {
-        self.callbacks.read_chat_file(source_id, offset, length).await.map_err(Into::into)
+		self.callbacks
+			.read_chat_file(source_id, offset, length)
+			.await
+			.map_err(Into::into)
     }
 
     async fn release_chat_file(&self, source_id: String) -> Result<(), v01::GenericError> {
@@ -105,7 +108,10 @@ impl NativeChatFilesHost for CallbackPlatform {
         offset: u64,
         data: Vec<u8>,
     ) -> Result<(), v01::GenericError> {
-        self.callbacks.write_chat_file_export(export_id, offset, data).await.map_err(Into::into)
+		self.callbacks
+			.write_chat_file_export(export_id, offset, data)
+			.await
+			.map_err(Into::into)
     }
 
     async fn finish_chat_file_export(&self, export_id: String) -> Result<(), v01::GenericError> {
@@ -124,7 +130,8 @@ impl crate::platform::IdentityBackendHost for CallbackPlatform {
         username: String,
         people_chain_genesis_hash: [u8; 32],
     ) -> Result<Vec<[u8; 32]>, v01::GenericError> {
-        let candidates = self.callbacks
+		let candidates = self
+			.callbacks
             .identity_username_candidates(username, people_chain_genesis_hash.to_vec())
             .await
             .map_err(v01::GenericError::from)?;
@@ -132,17 +139,20 @@ impl crate::platform::IdentityBackendHost for CallbackPlatform {
     }
 }
 
-fn decode_identity_candidates(candidates: Vec<Vec<u8>>) -> Result<Vec<[u8; 32]>, v01::GenericError> {
+fn decode_identity_candidates(
+	candidates: Vec<Vec<u8>>,
+) -> Result<Vec<[u8; 32]>, v01::GenericError> {
     if candidates.len() > 32 {
-        return Err(v01::GenericError {
-            reason: "too many username candidates".into(),
-        });
+		return Err(v01::GenericError { reason: "too many username candidates".into() });
     }
-    candidates.into_iter().map(|candidate| {
+	candidates
+		.into_iter()
+		.map(|candidate| {
         candidate.try_into().map_err(|_| v01::GenericError {
             reason: "username candidate is not AccountId32".into(),
         })
-    }).collect()
+		})
+		.collect()
 }
 
 /// [`crate::platform::ContactsPlatform`] served by host-provided
@@ -561,6 +571,28 @@ impl CoreStorage for CallbackPlatform {
 		self.notify_permission_key_changed(key);
 		Ok(())
 	}
+
+	async fn compare_exchange_core_storage(
+		&self,
+		key: CoreStorageKey,
+		expected: Option<Vec<u8>>,
+		replacement: Vec<u8>,
+		notify_on_success: bool,
+	) -> Result<bool, v01::GenericError> {
+		let exchanged = self
+			.callbacks
+			.compare_exchange_core_storage(key.encode(), expected, replacement, notify_on_success)
+			.await
+			.map_err(v01::GenericError::from)?;
+		if exchanged {
+			self.notify_permission_key_changed(key);
+		}
+		Ok(exchanged)
+	}
+
+	fn core_storage_changed(&self, key: CoreStorageKey) {
+		self.callbacks.core_storage_changed(key.encode());
+	}
 }
 
 struct NativeJsonRpcConnection {
@@ -695,9 +727,7 @@ impl HopProvider for CallbackPlatform {
             .hop_connect(bulletin_genesis_hash.to_vec(), endpoint)
             .map_err(v01::GenericError::from)?
         else {
-            return Err(v01::GenericError {
-                reason: "HOP provider unavailable".to_string(),
-            });
+			return Err(v01::GenericError { reason: "HOP provider unavailable".to_string() });
         };
         let response_rx = self.events.register_chain(connection_id, close_generation);
         let registered = response_rx.is_some();
@@ -1238,10 +1268,7 @@ mod tests {
 
     #[test]
     fn native_identity_candidates_reject_malformed_accounts_and_oversized_sets() {
-        assert_eq!(
-            decode_identity_candidates(vec![vec![3; 32]]).unwrap(),
-            vec![[3; 32]]
-        );
+		assert_eq!(decode_identity_candidates(vec![vec![3; 32]]).unwrap(), vec![[3; 32]]);
         assert!(decode_identity_candidates(vec![vec![3; 31]]).is_err());
         assert!(decode_identity_candidates(vec![vec![3; 33]]).is_err());
         assert!(decode_identity_candidates(vec![vec![3; 32]; 33]).is_err());

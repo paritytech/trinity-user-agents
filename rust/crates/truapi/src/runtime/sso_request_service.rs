@@ -8,7 +8,7 @@ mod tests;
 use super::{
 	HostSession,
 	auth_state::AuthStateMachine,
-	authority::{AuthoritySession, authority_session},
+	authority::{AuthorityError, AuthoritySession, authority_session, require_current_session},
 	connected_session_ui_info, device_enc_public_key,
 	host_grants::GrantBarrier,
 	identity::resolve_session_identity_with_chain,
@@ -213,6 +213,23 @@ impl SsoRequestService {
 
 	fn session_epoch(&self) -> u64 {
 		self.selection.lock().expect("session selection mutex poisoned").session_epoch
+	}
+
+	/// Inspect or use the paired statement key under the same lock that replaces
+	/// the selected channel. The epoch fences replies even when pairing IDs recur.
+	pub(super) fn with_media_session<T>(
+		&self,
+		session: &AuthoritySession,
+		use_session: impl FnOnce(SessionInfo, u64) -> Result<T, AuthorityError>,
+	) -> Result<T, AuthorityError> {
+		let selection = self.selection.lock().expect("session selection mutex poisoned");
+		let current = require_current_session(&self.session_state, session)?;
+		if current.public_key != session.public_key ||
+			current.identity_account_id != session.identity_account_id
+		{
+			return Err(AuthorityError::Disconnected);
+		}
+		use_session(current, selection.session_epoch)
 	}
 
 	/// `message_id` of the request the session's request channel carries.

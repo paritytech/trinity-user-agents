@@ -8,6 +8,7 @@ mod data_store;
 mod features;
 #[cfg(not(target_arch = "wasm32"))]
 mod item_key_range;
+mod media;
 mod pairing;
 #[cfg(test)]
 mod tests;

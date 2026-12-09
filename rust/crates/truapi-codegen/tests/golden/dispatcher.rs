@@ -20,6 +20,7 @@ use truapi::api::{
     FundingProvider,
     LocalStorage,
     Locale,
+    Media,
     NftPurse,
     Notifications,
     Payment,
@@ -63,6 +64,7 @@ where
     register_funding_provider(dispatcher, host.clone());
     register_local_storage(dispatcher, host.clone());
     register_locale(dispatcher, host.clone());
+    register_media(dispatcher, host.clone());
     register_nft_purse(dispatcher, host.clone());
     register_notifications(dispatcher, host.clone());
     register_payment(dispatcher, host.clone());
@@ -1589,6 +1591,226 @@ where
                 let result: Result<versioned::locale::HostLocaleLocalizeTimestampsResponse, truapi::CallError<versioned::locale::HostLocaleLocalizeTimestampsError>> =
                     match host.localize_timestamps(&cx, request).await {
                         Ok(response) => Ok(<versioned::locale::HostLocaleLocalizeTimestampsResponse as truapi::versioned::FromLatest>::from_latest(
+                            truapi::versioned::IntoLatest::into_latest(response),
+                            target_version,
+                        )),
+                        Err(err) => Err(downgrade_call_error(err, target_version)),
+                    };
+                result.encode()
+            })
+        });
+    }
+}
+
+fn register_media<P>(dispatcher: &mut Dispatcher, host: Arc<P>)
+where
+    P: Media + Send + Sync + 'static,
+{
+    {
+        let host = host.clone();
+        dispatcher.on_request(wire_table::MEDIA_GET_CAPABILITIES, move |request_id: String, request: versioned::media::HostMediaGetCapabilitiesRequest, cancel: truapi::CancellationToken| {
+            let host = host.clone();
+            Box::pin(async move {
+                let target_version = request.version();
+                let cx = CallContext::with_parts(request_id, cancel);
+                let result: Result<versioned::media::HostMediaGetCapabilitiesResponse, truapi::CallError<versioned::media::HostMediaGetCapabilitiesError>> =
+                    match host.get_capabilities(&cx, request).await {
+                        Ok(response) => Ok(<versioned::media::HostMediaGetCapabilitiesResponse as truapi::versioned::FromLatest>::from_latest(
+                            truapi::versioned::IntoLatest::into_latest(response),
+                            target_version,
+                        )),
+                        Err(err) => Err(downgrade_call_error(err, target_version)),
+                    };
+                result.encode()
+            })
+        });
+    }
+    {
+        let host = host.clone();
+        dispatcher.on_subscription(wire_table::MEDIA_SESSION_SUBSCRIBE, move |request_id: String, request: versioned::media::HostMediaSessionSubscribeRequest| {
+            let host = host.clone();
+            Box::pin(async move {
+                let target_version = request.version();
+                let cx = CallContext::with_request_id(request_id);
+                let stream = host.session_subscribe(&cx, request).await;
+                let stream = futures::StreamExt::map(
+                    stream,
+                    move |item: Result<versioned::media::HostMediaSessionSubscribeItem, truapi::CallError<versioned::media::HostMediaSessionSubscribeError>>| {
+                        item.map(|item| {
+                            <versioned::media::HostMediaSessionSubscribeItem as truapi::versioned::FromLatest>::from_latest(
+                                truapi::versioned::IntoLatest::into_latest(item),
+                                target_version,
+                            )
+                        })
+                        .map_err(|error| downgrade_call_error(error, target_version))
+                    },
+                );
+                Ok(subscription_stream(stream))
+            })
+        });
+    }
+    {
+        let host = host.clone();
+        dispatcher.on_request(wire_table::MEDIA_CREATE_SESSION, move |request_id: String, request: versioned::media::HostMediaCreateSessionRequest, cancel: truapi::CancellationToken| {
+            let host = host.clone();
+            Box::pin(async move {
+                let target_version = request.version();
+                let cx = CallContext::with_parts(request_id, cancel);
+                let result: Result<versioned::media::HostMediaCreateSessionResponse, truapi::CallError<versioned::media::HostMediaCreateSessionError>> =
+                    match host.create_session(&cx, request).await {
+                        Ok(response) => Ok(<versioned::media::HostMediaCreateSessionResponse as truapi::versioned::FromLatest>::from_latest(
+                            truapi::versioned::IntoLatest::into_latest(response),
+                            target_version,
+                        )),
+                        Err(err) => Err(downgrade_call_error(err, target_version)),
+                    };
+                result.encode()
+            })
+        });
+    }
+    {
+        let host = host.clone();
+        dispatcher.on_request(wire_table::MEDIA_ADD_PARTICIPANT, move |request_id: String, request: versioned::media::HostMediaAddParticipantRequest, cancel: truapi::CancellationToken| {
+            let host = host.clone();
+            Box::pin(async move {
+                let target_version = request.version();
+                let cx = CallContext::with_parts(request_id, cancel);
+                let result: Result<versioned::media::HostMediaAddParticipantResponse, truapi::CallError<versioned::media::HostMediaAddParticipantError>> =
+                    match host.add_participant(&cx, request).await {
+                        Ok(response) => Ok(<versioned::media::HostMediaAddParticipantResponse as truapi::versioned::FromLatest>::from_latest(
+                            truapi::versioned::IntoLatest::into_latest(response),
+                            target_version,
+                        )),
+                        Err(err) => Err(downgrade_call_error(err, target_version)),
+                    };
+                result.encode()
+            })
+        });
+    }
+    {
+        let host = host.clone();
+        dispatcher.on_request(wire_table::MEDIA_RESPOND_INCOMING, move |request_id: String, request: versioned::media::HostMediaRespondIncomingRequest, cancel: truapi::CancellationToken| {
+            let host = host.clone();
+            Box::pin(async move {
+                let target_version = request.version();
+                let cx = CallContext::with_parts(request_id, cancel);
+                let result: Result<versioned::media::HostMediaRespondIncomingResponse, truapi::CallError<versioned::media::HostMediaRespondIncomingError>> =
+                    match host.respond_incoming(&cx, request).await {
+                        Ok(response) => Ok(<versioned::media::HostMediaRespondIncomingResponse as truapi::versioned::FromLatest>::from_latest(
+                            truapi::versioned::IntoLatest::into_latest(response),
+                            target_version,
+                        )),
+                        Err(err) => Err(downgrade_call_error(err, target_version)),
+                    };
+                result.encode()
+            })
+        });
+    }
+    {
+        let host = host.clone();
+        dispatcher.on_request(wire_table::MEDIA_REMOVE_PARTICIPANT, move |request_id: String, request: versioned::media::HostMediaRemoveParticipantRequest, cancel: truapi::CancellationToken| {
+            let host = host.clone();
+            Box::pin(async move {
+                let target_version = request.version();
+                let cx = CallContext::with_parts(request_id, cancel);
+                let result: Result<versioned::media::HostMediaRemoveParticipantResponse, truapi::CallError<versioned::media::HostMediaRemoveParticipantError>> =
+                    match host.remove_participant(&cx, request).await {
+                        Ok(_) => Ok(<versioned::media::HostMediaRemoveParticipantResponse as truapi::versioned::FromLatest>::from_latest(
+                            (),
+                            target_version,
+                        )),
+                        Err(err) => Err(downgrade_call_error(err, target_version)),
+                    };
+                result.encode()
+            })
+        });
+    }
+    {
+        let host = host.clone();
+        dispatcher.on_request(wire_table::MEDIA_SET_LOCAL_TRACKS, move |request_id: String, request: versioned::media::HostMediaSetLocalTracksRequest, cancel: truapi::CancellationToken| {
+            let host = host.clone();
+            Box::pin(async move {
+                let target_version = request.version();
+                let cx = CallContext::with_parts(request_id, cancel);
+                let result: Result<versioned::media::HostMediaSetLocalTracksResponse, truapi::CallError<versioned::media::HostMediaSetLocalTracksError>> =
+                    match host.set_local_tracks(&cx, request).await {
+                        Ok(response) => Ok(<versioned::media::HostMediaSetLocalTracksResponse as truapi::versioned::FromLatest>::from_latest(
+                            truapi::versioned::IntoLatest::into_latest(response),
+                            target_version,
+                        )),
+                        Err(err) => Err(downgrade_call_error(err, target_version)),
+                    };
+                result.encode()
+            })
+        });
+    }
+    {
+        let host = host.clone();
+        dispatcher.on_request(wire_table::MEDIA_SET_SURFACES, move |request_id: String, request: versioned::media::HostMediaSetSurfacesRequest, cancel: truapi::CancellationToken| {
+            let host = host.clone();
+            Box::pin(async move {
+                let target_version = request.version();
+                let cx = CallContext::with_parts(request_id, cancel);
+                let result: Result<versioned::media::HostMediaSetSurfacesResponse, truapi::CallError<versioned::media::HostMediaSetSurfacesError>> =
+                    match host.set_surfaces(&cx, request).await {
+                        Ok(response) => Ok(<versioned::media::HostMediaSetSurfacesResponse as truapi::versioned::FromLatest>::from_latest(
+                            truapi::versioned::IntoLatest::into_latest(response),
+                            target_version,
+                        )),
+                        Err(err) => Err(downgrade_call_error(err, target_version)),
+                    };
+                result.encode()
+            })
+        });
+    }
+    {
+        let host = host.clone();
+        dispatcher.on_request(wire_table::MEDIA_END_SESSION, move |request_id: String, request: versioned::media::HostMediaEndSessionRequest, cancel: truapi::CancellationToken| {
+            let host = host.clone();
+            Box::pin(async move {
+                let target_version = request.version();
+                let cx = CallContext::with_parts(request_id, cancel);
+                let result: Result<versioned::media::HostMediaEndSessionResponse, truapi::CallError<versioned::media::HostMediaEndSessionError>> =
+                    match host.end_session(&cx, request).await {
+                        Ok(_) => Ok(<versioned::media::HostMediaEndSessionResponse as truapi::versioned::FromLatest>::from_latest(
+                            (),
+                            target_version,
+                        )),
+                        Err(err) => Err(downgrade_call_error(err, target_version)),
+                    };
+                result.encode()
+            })
+        });
+    }
+    {
+        let host = host.clone();
+        dispatcher.on_request(wire_table::MEDIA_GET_OPERATION, move |request_id: String, request: versioned::media::HostMediaGetOperationRequest, cancel: truapi::CancellationToken| {
+            let host = host.clone();
+            Box::pin(async move {
+                let target_version = request.version();
+                let cx = CallContext::with_parts(request_id, cancel);
+                let result: Result<versioned::media::HostMediaGetOperationResponse, truapi::CallError<versioned::media::HostMediaGetOperationError>> =
+                    match host.get_operation(&cx, request).await {
+                        Ok(response) => Ok(<versioned::media::HostMediaGetOperationResponse as truapi::versioned::FromLatest>::from_latest(
+                            truapi::versioned::IntoLatest::into_latest(response),
+                            target_version,
+                        )),
+                        Err(err) => Err(downgrade_call_error(err, target_version)),
+                    };
+                result.encode()
+            })
+        });
+    }
+    {
+        let host = host;
+        dispatcher.on_request(wire_table::MEDIA_CANCEL_OPERATION, move |request_id: String, request: versioned::media::HostMediaCancelOperationRequest, cancel: truapi::CancellationToken| {
+            let host = host.clone();
+            Box::pin(async move {
+                let target_version = request.version();
+                let cx = CallContext::with_parts(request_id, cancel);
+                let result: Result<versioned::media::HostMediaCancelOperationResponse, truapi::CallError<versioned::media::HostMediaCancelOperationError>> =
+                    match host.cancel_operation(&cx, request).await {
+                        Ok(response) => Ok(<versioned::media::HostMediaCancelOperationResponse as truapi::versioned::FromLatest>::from_latest(
                             truapi::versioned::IntoLatest::into_latest(response),
                             target_version,
                         )),

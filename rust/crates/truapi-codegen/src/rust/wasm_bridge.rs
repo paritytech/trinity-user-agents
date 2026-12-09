@@ -51,9 +51,9 @@ pub fn generate_wasm_bridge(
 
         use super::{{
             WasmPlatform, call_js_function, decode_bytes, decode_js_item, get_function,
-            get_optional_function, invoke_bool, invoke_bytes_return, invoke_js_subscription,
-            invoke_optional_bytes_return, invoke_optional_string_return, invoke_unit, missing_callback,
-            parse_optional_bytes_item,
+            get_optional_function, invoke_bool, invoke_bytes_return, invoke_js_media_subscription,
+            invoke_js_subscription_args, invoke_optional_bytes_return, invoke_optional_string_return,
+            invoke_unit, missing_callback, parse_optional_bytes_item,
         }};
 
         /// JS-side callbacks invoked by the wasm platform bridge. Methods with
@@ -255,11 +255,12 @@ fn emit_trait_impl(
 		out.push_str("#[async_trait::async_trait]\n");
 	}
 	writeln!(out, "impl crate::platform::{} for WasmPlatform {{", trait_def.name).unwrap();
+	let private_media = trait_def.name == "MediaPlatform";
 	for (idx, method) in trait_def.methods.iter().enumerate() {
 		if idx != 0 {
 			out.push('\n');
 		}
-		out.push_str(&emit_method(method, ctx, parse_fns)?);
+		out.push_str(&emit_method(method, ctx, parse_fns, private_media)?);
 	}
 	out.push_str("}\n");
 	Ok(out)
@@ -269,10 +270,11 @@ fn emit_method(
 	method: &PlatformMethod,
 	ctx: &BridgeCtx<'_>,
 	parse_fns: &mut BTreeMap<String, String>,
+	private_media: bool,
 ) -> Result<String> {
 	match &method.return_shape.inner {
-		PlatformInner::Result { ok, err } => emit_result_method(method, ok, err, ctx),
-		PlatformInner::Stream(item) => emit_stream_method(method, item, ctx, parse_fns),
+		PlatformInner::Result { ok, err } => emit_result_method(method, ok, err, ctx, private_media),
+		PlatformInner::Stream(item) => emit_stream_method(method, item, ctx, parse_fns, private_media),
 		PlatformInner::Unit => emit_unit_method(method, ctx),
 		PlatformInner::Plain(ok) => emit_plain_method(method, ok, ctx),
 		PlatformInner::TraitObject(_) => {
@@ -286,29 +288,37 @@ fn emit_result_method(
 	ok: &TypeRef,
 	err: &TypeRef,
 	ctx: &BridgeCtx<'_>,
+	private_media: bool,
 ) -> Result<String> {
 	let raw = raw_callback_name(method);
 	let args = js_arg_vec(method, ctx)?;
 	let ret = format!("Result<{}, {}>", rust_type(ok, ctx)?, rust_type(err, ctx)?);
 	let params = rust_params(method, ctx)?;
+	// Rejections from these host-private callbacks may contain transport
+	// details. Do not let host-supplied diagnostics cross into the runtime.
+	let propagate = if private_media {
+		".map_err(|_| \"media backend failure\".to_string())?"
+	} else {
+		"?"
+	};
 	let body = if is_unit(ok) {
 		formatdoc! {
-			"{call}.await?;
+			"{call}.await{propagate};
 			Ok(())",
 			call = bridge_call("invoke_unit", &method.name, &args, &[]),
 		}
 	} else if is_bool(ok) {
-		format!("Ok({}.await?)", bridge_call("invoke_bool", &method.name, &args, &[]),)
+		format!("Ok({}.await{propagate})", bridge_call("invoke_bool", &method.name, &args, &[]))
 	} else if is_bytes(ok) {
-		format!("Ok({}.await?)", bridge_call("invoke_bytes_return", &method.name, &args, &[]),)
+		format!("Ok({}.await{propagate})", bridge_call("invoke_bytes_return", &method.name, &args, &[]))
 	} else if matches!(ok, TypeRef::Option(inner) if is_string(inner)) {
 		format!(
-			"Ok({}.await?)",
+			"Ok({}.await{propagate})",
 			bridge_call("invoke_optional_string_return", &method.name, &args, &[])
 		)
 	} else if is_optional_bytes(ok) {
 		format!(
-			"Ok({}.await?)",
+			"Ok({}.await{propagate})",
 			bridge_call(
 				"invoke_optional_bytes_return",
 				&method.name,
@@ -317,7 +327,12 @@ fn emit_result_method(
 			),
 		)
 	} else if ctx.is_api_codec(ok) || ctx.is_local_codec(ok) || is_scale_vector_result(ok) {
-		formatdoc_decode_result(method, ok, &raw, &args, ctx)?
+		let message = if private_media {
+			"media backend failure".to_string()
+		} else {
+			format!("{raw} response did not decode")
+		};
+		formatdoc_decode_result(method, ok, &message, &args, propagate, ctx)?
 	} else {
 		bail!("unsupported wasm bridge result type for `{raw}`: {ok:?}");
 	};
@@ -368,6 +383,7 @@ fn emit_stream_method(
 	item: &TypeRef,
 	ctx: &BridgeCtx<'_>,
 	parse_fns: &mut BTreeMap<String, String>,
+	private_media: bool,
 ) -> Result<String> {
 	let raw = raw_callback_name(method);
 	let TypeRef::Named { name, args } = item else {
@@ -381,13 +397,14 @@ fn emit_stream_method(
 	let ret =
 		format!("BoxStream<'static, Result<{}, {}>>", rust_type(ok, ctx)?, rust_type(err, ctx)?);
 	let params = rust_params(method, ctx)?;
-	let payload = subscription_payload(method, ctx)?;
+	let args = format!("&[{}]", js_args(method, ctx)?.join(", "));
 	let parser = stream_parser(ok, ctx, parse_fns)?;
-	let body = if payload == "None" {
-		format!("invoke_js_subscription(&self.bridge.{}, None, {parser})", method.name)
+	let helper = if private_media {
+		"invoke_js_media_subscription"
 	} else {
-		bridge_call("invoke_js_subscription", &method.name, &payload, std::slice::from_ref(&parser))
+		"invoke_js_subscription_args"
 	};
+	let body = bridge_call(helper, &method.name, &args, &[parser]);
 	Ok(format!(
 		"{header}\n{body}\n    }}\n",
 		header = method_header("", &method.name, &params, Some(&ret)),
@@ -398,19 +415,19 @@ fn emit_stream_method(
 fn formatdoc_decode_result(
 	method: &PlatformMethod,
 	ok: &TypeRef,
-	raw: &str,
+	message: &str,
 	args: &str,
+	propagate: &str,
 	ctx: &BridgeCtx<'_>,
 ) -> Result<String> {
 	let ty = rust_type(ok, ctx)?;
 	let call = bridge_call("invoke_bytes_return", &method.name, args, &[]);
 	Ok(formatdoc! {
-		"let bytes = {call}.await?;
+		"let bytes = {call}.await{propagate};
         Ok(decode_bytes::<{ty}>(
             bytes,
             {message:?},
         )?)",
-		message = format!("{raw} response did not decode"),
 	})
 }
 
@@ -536,6 +553,12 @@ fn js_arg_vec(method: &PlatformMethod, ctx: &BridgeCtx<'_>) -> Result<String> {
 }
 
 fn js_arg_expr(name: &str, ty: &TypeRef, ctx: &BridgeCtx<'_>) -> Result<String> {
+	if let TypeRef::Option(inner) = ty {
+		let value = js_arg_expr("value", inner, ctx)?;
+		return Ok(format!(
+			"match {name} {{ Some(value) => {value}, None => JsValue::UNDEFINED }}"
+		));
+	}
 	if is_string(ty) {
 		return Ok(format!("JsValue::from_str(&{name})"));
 	}
@@ -565,19 +588,6 @@ fn numeric_js_arg(name: &str, primitive: &str) -> Result<String> {
 		"u64" | "i64" | "u128" | "i128" => Ok(format!("js_sys::BigInt::from({name}).into()")),
 		"bool" => Ok(format!("JsValue::from_bool({name})")),
 		other => bail!("numeric callback parameter `{name}: {other}` is not JS-number safe"),
-	}
-}
-
-/// The `JsValue` a subscription hands its JS callback, or `None` when it takes
-/// no payload. Shares [`js_arg_expr`] with request callbacks, so a subscription
-/// accepts every parameter type a request already does.
-fn subscription_payload(method: &PlatformMethod, ctx: &BridgeCtx<'_>) -> Result<String> {
-	match method.params.as_slice() {
-		[] => Ok("None".to_string()),
-		[param] => Ok(format!("Some({})", js_arg_expr(&param.name, &param.type_ref, ctx)?)),
-		_ => {
-			bail!("subscription `{}` has more than one payload parameter", method.name)
-		},
 	}
 }
 

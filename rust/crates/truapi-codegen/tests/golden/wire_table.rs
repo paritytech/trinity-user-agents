@@ -42,7 +42,7 @@ pub enum WireKind {
 /// `TRUAPI_WIRE_SCHEMA_HASH`. A host stamps it on each debug envelope so
 /// the debugger refuses to decode a frame whose contract differs from
 /// its own, even when the coarse handshake codec version is unchanged.
-pub const TRUAPI_WIRE_SCHEMA_HASH: &str = "3d3b878e11631a58";
+pub const TRUAPI_WIRE_SCHEMA_HASH: &str = "3993ea75c455a8ca";
 
 /// Wire discriminants for `system_handshake`.
 pub const SYSTEM_HANDSHAKE: MethodIds = MethodIds {
@@ -800,6 +800,72 @@ pub const NFT_PURSE_LIST_CHEQUES: MethodIds = MethodIds {
     method_id: 15,
 };
 
+/// Wire discriminants for `media_get_capabilities`.
+pub const MEDIA_GET_CAPABILITIES: MethodIds = MethodIds {
+    trait_id: 218,
+    method_id: 0,
+};
+
+/// Wire discriminants for `media_session_subscribe`.
+pub const MEDIA_SESSION_SUBSCRIBE: MethodIds = MethodIds {
+    trait_id: 218,
+    method_id: 1,
+};
+
+/// Wire discriminants for `media_create_session`.
+pub const MEDIA_CREATE_SESSION: MethodIds = MethodIds {
+    trait_id: 218,
+    method_id: 2,
+};
+
+/// Wire discriminants for `media_add_participant`.
+pub const MEDIA_ADD_PARTICIPANT: MethodIds = MethodIds {
+    trait_id: 218,
+    method_id: 3,
+};
+
+/// Wire discriminants for `media_respond_incoming`.
+pub const MEDIA_RESPOND_INCOMING: MethodIds = MethodIds {
+    trait_id: 218,
+    method_id: 4,
+};
+
+/// Wire discriminants for `media_remove_participant`.
+pub const MEDIA_REMOVE_PARTICIPANT: MethodIds = MethodIds {
+    trait_id: 218,
+    method_id: 5,
+};
+
+/// Wire discriminants for `media_set_local_tracks`.
+pub const MEDIA_SET_LOCAL_TRACKS: MethodIds = MethodIds {
+    trait_id: 218,
+    method_id: 6,
+};
+
+/// Wire discriminants for `media_set_surfaces`.
+pub const MEDIA_SET_SURFACES: MethodIds = MethodIds {
+    trait_id: 218,
+    method_id: 7,
+};
+
+/// Wire discriminants for `media_end_session`.
+pub const MEDIA_END_SESSION: MethodIds = MethodIds {
+    trait_id: 218,
+    method_id: 8,
+};
+
+/// Wire discriminants for `media_get_operation`.
+pub const MEDIA_GET_OPERATION: MethodIds = MethodIds {
+    trait_id: 218,
+    method_id: 9,
+};
+
+/// Wire discriminants for `media_cancel_operation`.
+pub const MEDIA_CANCEL_OPERATION: MethodIds = MethodIds {
+    trait_id: 218,
+    method_id: 10,
+};
+
 /// The full wire table. Trait ids and per-trait method ordering are
 /// part of the wire protocol; only ever append within a trait.
 /// Removed methods leave their slot empty.
@@ -1307,5 +1373,49 @@ pub const WIRE_TABLE: &[WireEntry] = &[
     WireEntry {
         method: "nft_purse_list_cheques",
         kind: WireKind::Request(NFT_PURSE_LIST_CHEQUES),
+    },
+    WireEntry {
+        method: "media_get_capabilities",
+        kind: WireKind::Request(MEDIA_GET_CAPABILITIES),
+    },
+    WireEntry {
+        method: "media_session_subscribe",
+        kind: WireKind::Subscription(MEDIA_SESSION_SUBSCRIBE),
+    },
+    WireEntry {
+        method: "media_create_session",
+        kind: WireKind::Request(MEDIA_CREATE_SESSION),
+    },
+    WireEntry {
+        method: "media_add_participant",
+        kind: WireKind::Request(MEDIA_ADD_PARTICIPANT),
+    },
+    WireEntry {
+        method: "media_respond_incoming",
+        kind: WireKind::Request(MEDIA_RESPOND_INCOMING),
+    },
+    WireEntry {
+        method: "media_remove_participant",
+        kind: WireKind::Request(MEDIA_REMOVE_PARTICIPANT),
+    },
+    WireEntry {
+        method: "media_set_local_tracks",
+        kind: WireKind::Request(MEDIA_SET_LOCAL_TRACKS),
+    },
+    WireEntry {
+        method: "media_set_surfaces",
+        kind: WireKind::Request(MEDIA_SET_SURFACES),
+    },
+    WireEntry {
+        method: "media_end_session",
+        kind: WireKind::Request(MEDIA_END_SESSION),
+    },
+    WireEntry {
+        method: "media_get_operation",
+        kind: WireKind::Request(MEDIA_GET_OPERATION),
+    },
+    WireEntry {
+        method: "media_cancel_operation",
+        kind: WireKind::Request(MEDIA_CANCEL_OPERATION),
     },
 ];

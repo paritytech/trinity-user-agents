@@ -104,6 +104,13 @@ pub enum RemotePermission {
 		/// Whose purses.
 		owner: NftPurseOwner,
 	},
+	/// Host-owned Media calling, scoped to the authenticated network and account.
+	///
+	/// Receive-only sessions also require Calling. Camera and microphone need
+	/// separate capture grants, and only the trusted screen picker can select a screen.
+	#[display("media calling")]
+	#[codec(index = 8)]
+	Calling,
 }
 
 /// remote-permission request (RFC 0002).

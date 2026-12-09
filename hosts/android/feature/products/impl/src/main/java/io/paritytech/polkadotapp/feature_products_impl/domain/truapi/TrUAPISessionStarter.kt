@@ -90,12 +90,14 @@ class TrUAPISessionStarter @Inject constructor(
                 val setup = installBootstrap(bootstrap)
                 provider.addWebViewSetup { webView ->
                     setup(webView)
+                    bridge.attachMediaView(webView)
                     if (webViewEventReported.compareAndSet(false, true)) {
                         hostWebViewCreatedTelemetry.report(hostSessionId)
                     }
                 }
             }
             .mapCatching { execution ->
+                provider.bindTrUAPILifecycle(bridge)
                 provider.useTrUAPIPermissions(productId, execution)
                 provider.loadInitialContent()
             }

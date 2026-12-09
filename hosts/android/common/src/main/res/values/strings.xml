@@ -1037,6 +1037,10 @@
     <string name="truapi_confirm_title_main_purse_payment">Approve main-purse payment?</string>
     <string name="truapi_confirm_title_account_access">Allow account access?</string>
     <string name="truapi_confirm_title_product_subtree">Allow own-account access?</string>
+    <string name="truapi_confirm_title_calling">Allow calls for this account?</string>
+    <string name="product_permission_type_calling">Calling</string>
+    <string name="product_permission_calling_description">Make and receive calls for this account</string>
+    <string name="product_permission_capture_description">For calls</string>
     <string name="truapi_confirm_title_nft_purse_drain">Move NFT items?</string>
     <string name="truapi_confirm_label_request">Request</string>
     <string name="truapi_confirm_label_call">Call</string>

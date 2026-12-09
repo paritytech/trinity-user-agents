@@ -21,6 +21,7 @@ use truapi::{
 	},
 };
 
+use parity_scale_codec::Encode;
 use crate::{
 	host_internal::{
 		extrinsic::LocalTransactionError,
@@ -28,11 +29,18 @@ use crate::{
 		transaction::ExtrinsicPayloadError,
 	},
 	host_logic::{
+		media_protocol::{
+			CLOCK_SKEW, MAX_ADVERTISEMENT_LIFETIME, MAX_PACKET_BYTES, UnsignedAdvertisement,
+		},
 		product_account::ProductAccountError,
 		raw_signing::RawPayloadError,
 		session::{SessionInfo, SessionState},
-		statement_store::statement_public_key_from_secret,
+		statement_store::{
+			StatementField, sign_statement_fields, statement_fields_from_v01,
+			statement_public_key_from_secret,
+		},
 	},
+	unix_time::current_unix_secs,
 };
 
 use super::sso_remote::{
@@ -813,6 +821,25 @@ pub trait AccountHolder: Send + Sync + 'static {
 		payload: Vec<u8>,
 	) -> Result<[u8; 64], AuthorityError>;
 
+	/// Certify a core-owned endpoint with the canonical product's Index(0) key.
+	/// This private domain is never reachable through product raw signing.
+	async fn certify_media_endpoint(
+		&self,
+		cx: &CallContext,
+		session: &AuthoritySession,
+		unsigned: UnsignedAdvertisement,
+	) -> Result<[u8; 64], AuthorityError>;
+
+	/// Sign private Media transport with the existing network identity
+	/// (wallet) or session statement key (paired).
+	fn sign_media_statement(
+		&self,
+		session: &AuthoritySession,
+		payload: Vec<u8>,
+		topics: Vec<[u8; 32]>,
+		expires_at: u64,
+	) -> Result<Vec<u8>, AuthorityError>;
+
 	/// Derive product-scoped entropy for a connected session.
 	fn derive_entropy(
 		&self,
@@ -830,6 +857,56 @@ pub trait AccountHolder: Send + Sync + 'static {
 		session: &AuthoritySession,
 		product_id: &ProductId,
 	) -> Result<super::contacts::ContactHandleKey, AuthorityError>;
+}
+
+// Phase 1 accepts priorities on receive but sends zero for deployed V1 hosts.
+// Phase 2 can prioritize control over candidates once every receiver accepts
+// the low word; the high word remains the authenticated expiry in UTC seconds.
+const MEDIA_STATEMENT_PRIORITY: u32 = 0;
+
+/// Bound the private transport independently of the eventual network submit.
+/// No channel is set: multiple live packets on one inbox must not replace one another.
+pub(super) fn media_statement_fields(
+	payload: Vec<u8>,
+	topics: Vec<[u8; 32]>,
+	expires_at: u64,
+) -> Result<Vec<StatementField>, AuthorityError> {
+	let now = current_unix_secs();
+	let latest = now
+		.checked_add(MAX_ADVERTISEMENT_LIFETIME)
+		.and_then(|time| time.checked_add(CLOCK_SKEW))
+		.ok_or(AuthorityError::Rejected)?;
+	if payload.is_empty() ||
+		payload.len() > MAX_PACKET_BYTES ||
+		topics.is_empty() ||
+		topics.len() > 4 ||
+		expires_at <= now ||
+		expires_at > latest ||
+		expires_at > u32::MAX as u64
+	{
+		return Err(AuthorityError::Rejected);
+	}
+	statement_fields_from_v01(truapi::v01::Statement {
+		expiry: Some((expires_at << 32) | u64::from(MEDIA_STATEMENT_PRIORITY)),
+		topics,
+		data: Some(payload),
+		proof: None,
+		decryption_key: None,
+		channel: None,
+	})
+	.map_err(|_| AuthorityError::Rejected)
+}
+
+pub(super) fn sign_media_fields(
+	secret: [u8; 64],
+	public_key: [u8; 32],
+	fields: Vec<StatementField>,
+) -> Result<Vec<u8>, AuthorityError> {
+	sign_statement_fields(secret, public_key, fields)
+		.map(|fields| fields.encode())
+		.map_err(|_| AuthorityError::Unavailable {
+			reason: "Media statement signing unavailable".to_string(),
+		})
 }
 
 /// Build the neutral authority-session snapshot for `session`.

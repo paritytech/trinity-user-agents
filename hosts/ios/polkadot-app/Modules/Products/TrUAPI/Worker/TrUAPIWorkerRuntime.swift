@@ -15,7 +15,7 @@ import TrUAPIHost
 /// `dispose` flips `disposed` before its first await and `start` re-checks it
 /// after every one: a half-booted worker left behind would swallow every later
 /// start while the core keeps counting the reference its holder took.
-actor TrUAPIWorkerRuntime {
+actor TrUAPIWorkerRuntime: ProductWorkerRunning {
     private let productUrl: URL
     private let executionModel: RustRuntimeEnvironment.ExecutionModel
     private let engineFactory: @Sendable () -> JSEngineProtocol
@@ -67,6 +67,7 @@ actor TrUAPIWorkerRuntime {
 
         engineMonitor?.stop()
         engineMonitor = nil
+        await executionModel.media.close()
 
         let moduleBridge = moduleBridge
         self.moduleBridge = nil
@@ -83,8 +84,7 @@ actor TrUAPIWorkerRuntime {
         logger.debug("[truapi] worker stopped: \(productUrl)")
     }
 
-    /// The capability handler is installed before the page exists, so a script
-    /// that asks for a camera on its first line is prompted rather than denied.
+    /// Install the motion gate before the page exists. Raw capture stays denied.
     private func bootEngine(
         scripts: [JSEngineScript],
         onEngineLost: @escaping @Sendable () -> Void
@@ -92,9 +92,7 @@ actor TrUAPIWorkerRuntime {
         let jsEngine = engineFactory()
         do {
             await jsEngine.registerJSDeviceCapabilityHandler(
-                executionModel.osPermissionAsker.makeDeviceCapabilityHandler(
-                    execution: executionModel.execution
-                )
+                executionModel.execution.makeDeviceCapabilityHandler()
             )
             await jsEngine.onTermination(onEngineLost)
             try checkNotDisposed()
@@ -104,6 +102,16 @@ actor TrUAPIWorkerRuntime {
         } catch {
             await jsEngine.destroy()
             throw error
+        }
+        await executionModel.media.watchEngine {
+            switch await jsEngine.getState() {
+            case .destroyed, .error: return false
+            default: return true
+            }
+        }
+        guard !disposed else {
+            await jsEngine.destroy()
+            throw CancellationError()
         }
 
         let monitor = JSEngineMonitor(

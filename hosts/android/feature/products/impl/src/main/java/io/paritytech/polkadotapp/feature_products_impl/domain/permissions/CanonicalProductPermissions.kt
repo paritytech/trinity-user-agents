@@ -46,6 +46,7 @@ internal fun PermissionAuthorizationRequest.legacyPermission(): ProductPermissio
     is PermissionAuthorizationRequest.Device -> ProductPermission.DeviceCapability(DeviceCapabilityType.entries.single { it.native() == v1 })
     is PermissionAuthorizationRequest.AccountAccess -> ProductPermission.AccountAccess(targetProductId)
     PermissionAuthorizationRequest.IdentityDisclosure -> ProductPermission.UserIdentityAccess
+    is PermissionAuthorizationRequest.Calling -> null
     PermissionAuthorizationRequest.ChatAuthority -> ProductPermission.ChatAuthority
     is PermissionAuthorizationRequest.StatementStoreAllowance -> ProductPermission.StatementStoreAllowance(
         when (val selector = derivationIndex) {
@@ -68,6 +69,7 @@ internal fun PermissionAuthorizationRequest.legacyPermission(): ProductPermissio
         RemotePermission.PreimageSubmit -> ProductPermission.RemotePermission.PreimageSubmitAccess
         RemotePermission.BalanceAccess -> ProductPermission.BalanceAccess
         is RemotePermission.NftPurseRead -> ProductPermission.NftPurseRead((remote.owner as? NftPurseOwner.Product)?.v1)
+        RemotePermission.Calling -> null
     }
 }
 

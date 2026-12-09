@@ -17,6 +17,50 @@ use truapi::{
 	versioned::{account::HostAccountConnectionStatusSubscribeItem, signing::HostSignRawRequest},
 };
 
+#[test]
+fn media_transport_uses_the_existing_paired_key_and_fences_an_identity_change() {
+	use crate::{
+		host_logic::statement_store::decode_verified_statement_data,
+		runtime::media_identity::MediaAuthority,
+		unix_time::current_unix_secs,
+	};
+	use futures::executor::block_on;
+
+	let (_, pairing) = ProductRuntimeHost::new_compat_with_pairing(
+		Arc::new(StubPlatform::default()),
+		Spawner::for_test(),
+	);
+	let private_session = sso_session_info();
+	let expected_signer = private_session.sso.as_ref().unwrap().ss_public_key;
+	block_on(pairing.session().set_connected_session_for_tests(private_session.clone()));
+	let authority: &dyn MediaAuthority = pairing.accounts().as_ref();
+	let session = authority.current_session().unwrap();
+	let expires_at = current_unix_secs() + 60;
+	let bytes = authority
+		.sign_media_statement(&session, vec![3, 2, 1], vec![[9; 32]], expires_at)
+		.unwrap();
+	let verified = decode_verified_statement_data(&bytes, Some(expected_signer)).unwrap();
+	assert_eq!(verified.data, vec![3, 2, 1]);
+	assert_eq!(verified.expiry, Some(expires_at << 32));
+
+	// A change of identity must fence the old call even if the channel IDs were
+	// kept, for example in a restored session.
+	let mut next = private_session;
+	next.identity_account_id = Some([0x55; 32]);
+	block_on(pairing.session().set_connected_session_for_tests(next));
+	assert_eq!(
+		authority.sign_media_statement(&session, vec![1], vec![[9; 32]], expires_at),
+		Err(AuthorityError::Disconnected),
+	);
+	let session = authority.current_session().unwrap();
+
+	block_on(pairing.session().disconnect());
+	assert_eq!(
+		authority.sign_media_statement(&session, vec![1], vec![[9; 32]], expires_at),
+		Err(AuthorityError::Disconnected),
+	);
+}
+
 /// The phone may already be prompting for a request this host has published.
 /// Withdrawing the call has to reach it there, or the person is left
 /// approving a request nobody is waiting for.

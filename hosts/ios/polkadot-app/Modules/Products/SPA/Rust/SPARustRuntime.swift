@@ -7,9 +7,8 @@ import UIKitExt
 /// Rust SPA runtime: opens the product content its strategy names, publishes the scheme
 /// handler, injects the bootstrap + container scripts into the engine, and
 /// returns the page URL. The TrUAPI core serves product requests over its
-/// localhost ws-bridge; no ContainerBridge is installed in rust mode. Camera/mic
-/// media capture (getUserMedia) and WebKit's motion request are answered by a
-/// `JSDeviceCapabilityHandler` registered on the engine.
+/// localhost ws-bridge. Capture and RTC belong exclusively to native Media;
+/// WebKit motion permission still follows the product's core decision.
 ///
 /// An actor so `start`/`dispose` never race on runtime state. Actors are
 /// reentrant, so `dispose()` can interleave while `start` is suspended:
@@ -101,9 +100,7 @@ extension SPARustRuntime: SPARuntimeProtocol {
         )
 
         await engine.registerJSDeviceCapabilityHandler(
-            executionModel.osPermissionAsker.makeDeviceCapabilityHandler(
-                execution: executionModel.execution
-            )
+            executionModel.execution.makeDeviceCapabilityHandler()
         )
 
         try await engine.initialize(with: scriptsFactory.makeScripts() + [.disableZoom])
@@ -117,6 +114,25 @@ extension SPARustRuntime: SPARuntimeProtocol {
 
         // Disposed while initializing: dispose captured nil for the engine,
         // so this start is the only owner left — destroy before bailing.
+        guard !disposed else {
+            await engine.destroy()
+            throw CancellationError()
+        }
+        await MainActor.run {
+            if let spaEngine = engine as? SPAJSEngine {
+                executionModel.media.attach(spaEngine.webView)
+                spaEngine.onProcessTerminated = { [weak media = executionModel.media, weak execution = executionModel.execution] in
+                    media?.authorityLost()
+                    execution?.close()
+                }
+            }
+        }
+        await executionModel.media.watchEngine {
+            switch await engine.getState() {
+            case .destroyed, .error: return false
+            default: return true
+            }
+        }
         guard !disposed else {
             await engine.destroy()
             throw CancellationError()
@@ -143,6 +159,7 @@ extension SPARustRuntime: SPARuntimeProtocol {
         engineMonitor = nil
 
         let engine = engine
+        await executionModel.media.close()
         self.engine = nil
         await engine?.destroy()
 

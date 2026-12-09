@@ -9,6 +9,30 @@ generated from [Conventional Commits](https://www.conventionalcommits.org/).
 
 ### Changed
 
+- notify native permission-list observers once after a successful permission
+  compare/exchange write, including device permission answers; failed exchanges
+  and unrelated storage writes do not emit permission-list notifications.
+- connect Media peers directly when possible, with optional TURN fallback;
+  keep SDP, ICE candidates, network addresses and statistics inside hosts,
+  never in product-facing responses or events. Bound the wait for optional TURN
+  discovery to two seconds and continue directly when its configuration is
+  invalid. Shared credential requests may finish within their own 15-second
+  timeout and populate the cache for subsequent peers without delaying the first
+  peer or cancelling concurrent Chat requests. Android Chat keeps its 5-second
+  TURN wait. iOS Chat now fails a TURN request that takes longer than 15 seconds
+  (previously the 60-second URLSession default).
+- bound bundled multi-interface Media ICE bursts to 66 pending messages per
+  peer (64 candidates plus two description/control messages) and 264 per
+  runtime queue, retaining the 256 KiB peer, 1 MiB queue and per-message byte
+  protections. Delivery releases capacity; this is not a lifetime quota.
+  Standalone Chromium complete gathering with three transceivers, STUN and
+  coturn measured 90 candidates before max-bundle (54 host, 12 srflx, 24 relay)
+  and 30 after (18 host, 4 srflx, 8 relay), with no errors. The candidate budget
+  provides about twice the measured bundled burst's headroom, not a universal
+  WebRTC maximum or mobile qualification. Synthetic tests cover 64 candidates
+  across eight interfaces on one bundled transport over four drain cycles.
+  Stalled or flooded queues still fail closed; signaling is neither batched
+  nor changed on the wire.
 - isolate the optional PolkaVM runtime in `truapi-polkavm-host`; keep the base
   server and browser asset distribution independent, and pin cooperative update
   deadlines, multi-touch input, and image clipboard output (#540)
@@ -22,6 +46,8 @@ generated from [Conventional Commits](https://www.conventionalcommits.org/).
 
 ### Added
 
+- Let products use host-owned Media calls and previews, with Calling consent
+  scoped to the product, network, and account.
 - Let products use a host-owned native Chat device with dedicated consent,
   reviewed main-purse payments, and durable claim recovery (#709).
 - Let signing hosts read authenticated Chat contacts without exposing the
@@ -38,6 +64,13 @@ generated from [Conventional Commits](https://www.conventionalcommits.org/).
 
 ### Fixed
 
+- Include early ICE candidates in Media offers and answers. Limit late
+  candidates to six per link per packet lifetime, reserving two slots for
+  relays so direct candidates cannot crowd them out.
+- Accept future Statement Store priorities without changing the outgoing
+  zero priority.
+- Discard old unscoped Calling records that would otherwise conflict with
+  NFT-purse permissions. Existing scoped Calling decisions stay in place.
 - Persist Statement Store consent per product and allowance account. The host
   always reviews requests for additional quota and no longer renews product
   allocations in the background.
