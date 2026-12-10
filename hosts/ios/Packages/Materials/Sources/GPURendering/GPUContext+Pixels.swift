@@ -49,13 +49,17 @@ extension GPUContext {
     static func keptFloats(of rgba: vImage_Buffer, width: Int, height: Int, kept: Int) -> [Float] {
         var values = [Float](repeating: 0, count: width * height * kept)
         values.withUnsafeMutableBufferPointer { output in
+            guard let outputBase = output.baseAddress else { return }
             for row in 0 ..< height {
                 let input = rgba.data.advanced(by: row * rgba.rowBytes).assumingMemoryBound(to: Float.self)
-                for column in 0 ..< width {
-                    for channel in 0 ..< kept {
-                        output[(row * width + column) * kept + channel] = input[column * 4 + channel]
-                    }
-                }
+                vDSP_mmov(
+                    input,
+                    outputBase.advanced(by: row * width * kept),
+                    vDSP_Length(kept),
+                    vDSP_Length(width),
+                    4,
+                    vDSP_Length(kept)
+                )
             }
         }
         return values
