@@ -9,10 +9,6 @@ import javax.inject.Inject
 class ClaimUnavailableViewModel @Inject constructor(
     private val router: UsernamesRouter
 ) : BaseViewModel() {
-    fun onRecoverClicked() {
-        router.openRecoverOptionsFromClaimUnavailable()
-    }
-
     fun backPressed() {
         router.back()
     }

@@ -22,7 +22,6 @@ protocol AssetDetailsViewProtocol: ControllerBackedProtocol {
 protocol AssetDetailsPresenterProtocol: AnyObject {
     func setup()
     func onSendMoney()
-    func onAddMoney()
     func onOpenBackupSettings()
     func onTopUp()
 }
@@ -57,8 +56,6 @@ protocol AssetDetailsInteractorOutputProtocol: AnyObject {
 @MainActor
 protocol AssetDetailsWireframeProtocol: AlertPresentable, ErrorPresentable {
     func showTransfer(from view: ControllerBackedProtocol?, chainAsset: ChainAsset)
-
-    func showAddTokens(from view: ControllerBackedProtocol?)
 
     func showBackupSettings()
 }

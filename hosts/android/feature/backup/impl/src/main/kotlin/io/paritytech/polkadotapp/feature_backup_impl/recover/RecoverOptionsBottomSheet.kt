@@ -8,6 +8,7 @@ import dagger.hilt.android.AndroidEntryPoint
 import io.paritytech.polkadotapp.common.presentation.screens.BaseComposeBottomSheet
 import io.paritytech.polkadotapp.common.utils.observeWhenStarted
 import io.paritytech.polkadotapp.feature_backup_impl.recover.compose.RecoverOptionsScreen
+import io.paritytech.polkadotapp.feature_backup_impl.recover.model.RecoverOptionsUiState
 
 @AndroidEntryPoint
 class RecoverOptionsBottomSheet : BaseComposeBottomSheet<RecoverOptionsViewModel>() {
@@ -21,9 +22,10 @@ class RecoverOptionsBottomSheet : BaseComposeBottomSheet<RecoverOptionsViewModel
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
 
-        viewModel.isRecovering.observeWhenStarted { isRecovering ->
-            isCancelable = !isRecovering
-            bottomSheetBehavior?.isDraggable = !isRecovering
+        viewModel.state.observeWhenStarted { state ->
+            val isRestoring = state == RecoverOptionsUiState.Restoring
+            isCancelable = !isRestoring
+            bottomSheetBehavior?.isDraggable = !isRestoring
         }
     }
 }

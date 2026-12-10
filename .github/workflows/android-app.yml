@@ -93,6 +93,7 @@ jobs:
           GOOGLE_PROJECT_ID: "0"
           LOG_COLLECTION_EMAIL: ci@example.invalid
           NIGHTLY_FUNDING_MNEMONIC: ci
+          PASSKEY_RP_ID: passkeys.example.invalid
           PRIVACY_POLICY_URL: https://example.invalid/privacy
           SENTRY_ORG: ci
           SENTRY_PROJECT: ci
@@ -143,6 +144,7 @@ jobs:
           GOOGLE_PROJECT_ID: "0"
           LOG_COLLECTION_EMAIL: ci@example.invalid
           NIGHTLY_FUNDING_MNEMONIC: ci
+          PASSKEY_RP_ID: passkeys.example.invalid
           PRIVACY_POLICY_URL: https://example.invalid/privacy
           SENTRY_ORG: ci
           SENTRY_PROJECT: ci
