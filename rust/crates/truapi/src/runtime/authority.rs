@@ -226,6 +226,9 @@ impl From<SsoRemoteResponseError> for AuthorityError {
 			SsoRemoteResponseError::LocalDisconnected |
 			SsoRemoteResponseError::PeerDisconnected => Self::Disconnected,
 			SsoRemoteResponseError::ChainUnavailable(reason) => Self::ChainUnavailable { reason },
+			SsoRemoteResponseError::NotUnderstood => {
+				Self::NotSupported { reason: reason.to_string() }
+			},
 			SsoRemoteResponseError::Failure(reason) => match reason.as_str() {
 				"Rejected" | "User rejected" => Self::Rejected,
 				SSO_LOCAL_DISCONNECT_REASON | SSO_PEER_DISCONNECT_REASON => Self::Disconnected,
@@ -396,11 +399,11 @@ impl SignPayloadAuthorityRequest {
 		UserConfirmationReview::SignPayload(match self {
 			Self::Product(request) => SignPayloadReview::Product {
 				calling_product_id: caller.product_id().cloned(),
-				request: HostSignPayloadRequest::clone(request),
+				request: Box::new(HostSignPayloadRequest::clone(request)),
 			},
 			Self::LegacyAccount { product_account, request } => SignPayloadReview::LegacyAccount {
 				account: ProductAccountId::clone(product_account),
-				request: request.clone(),
+				request: Box::new(request.clone()),
 			},
 		})
 	}
@@ -575,9 +578,6 @@ pub enum GrantKeeping {
 /// Wallet account operations bound to a selected session.
 #[async_trait::async_trait]
 pub trait AccountHolder: Send + Sync + 'static {
-	/// How the host keeps the grants this holder issues.
-	const GRANT_KEEPING: GrantKeeping;
-
 	/// Current account-authority session, if connected.
 	fn current_session(&self) -> Option<AuthoritySession>;
 

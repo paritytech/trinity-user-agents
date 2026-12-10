@@ -1,9 +1,5 @@
 package io.paritytech.polkadotapp.feature_chats_impl.presentation.transfer
 
-import android.content.Context
-import android.net.Uri
-import dagger.hilt.android.qualifiers.ApplicationContext
-import io.paritytech.polkadotapp.common.utils.openImage
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageId
 import io.paritytech.polkadotapp.feature_chats_api.presentation.transfer.FileTransferUiState
 import io.paritytech.polkadotapp.feature_chats_api.presentation.transfer.MultimediaMessageController
@@ -24,8 +20,7 @@ class MultimediaMessageStateHolder @Inject constructor(
     uploadRepository: FileUploadRepository,
     downloadRepository: FileDownloadRepository,
     mapper: FileTransferUiStateMapper,
-    private val interactor: MultimediaMessageControlInteractor,
-    @param:ApplicationContext private val appContext: Context
+    private val interactor: MultimediaMessageControlInteractor
 ) : PerMessageStateHolder<FileTransferUiState>(
     scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
     source = combine(
@@ -47,9 +42,5 @@ class MultimediaMessageStateHolder @Inject constructor(
         scope.launch {
             interactor.cancel(messageId, inProgress.direction)
         }
-    }
-
-    override fun openImage(uri: Uri) {
-        appContext.openImage(uri)
     }
 }

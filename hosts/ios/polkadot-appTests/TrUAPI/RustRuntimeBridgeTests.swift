@@ -243,8 +243,8 @@ struct RustRuntimeBridgeTests {
         let gameReminders = MockGameReminderScheduler()
         let asker = MockReminderPermissionAsker()
         asker.alarmAllowed = true
-        let bridge = makeBridge(
-            productId: try ProductId("game.dot"),
+        let bridge = try makeBridge(
+            productId: ProductId("game.dot"),
             gameReminders: gameReminders,
             reminderPermissionAsker: asker
         )
@@ -253,7 +253,7 @@ struct RustRuntimeBridgeTests {
 
         #expect(reply == HostRemindNextGameResponse(alarm: .granted, notifications: .notAsked, calendar: .granted))
         #expect(asker.asked == [.alarm, .calendar])
-        #expect(gameReminders.scheduled == [try gameReminderCall(ringAlarm: true)])
+        #expect(try gameReminders.scheduled == [gameReminderCall(ringAlarm: true)])
     }
 
     /// Below iOS 26.1 there is no alarm, so notifications deliver the reminder.
@@ -262,8 +262,8 @@ struct RustRuntimeBridgeTests {
         let asker = MockReminderPermissionAsker()
         asker.alarmAvailable = false
         asker.notificationsAllowed = true
-        let bridge = makeBridge(
-            productId: try ProductId("game.dot"),
+        let bridge = try makeBridge(
+            productId: ProductId("game.dot"),
             gameReminders: gameReminders,
             reminderPermissionAsker: asker
         )
@@ -272,7 +272,7 @@ struct RustRuntimeBridgeTests {
 
         #expect(reply == HostRemindNextGameResponse(alarm: .notAsked, notifications: .granted, calendar: .granted))
         #expect(asker.asked == [.notifications, .calendar])
-        #expect(gameReminders.scheduled == [try gameReminderCall(ringAlarm: false)])
+        #expect(try gameReminders.scheduled == [gameReminderCall(ringAlarm: false)])
     }
 
     @Test func scheduleReminderRejectsWhenCalendarAccessIsRefused() async throws {
@@ -280,8 +280,8 @@ struct RustRuntimeBridgeTests {
         let asker = MockReminderPermissionAsker()
         asker.alarmAllowed = true
         asker.calendarAllowed = false
-        let bridge = makeBridge(
-            productId: try ProductId("game.dot"),
+        let bridge = try makeBridge(
+            productId: ProductId("game.dot"),
             gameReminders: gameReminders,
             reminderPermissionAsker: asker
         )
@@ -291,7 +291,7 @@ struct RustRuntimeBridgeTests {
         #expect(reason == "calendar access is turned off")
         #expect(asker.asked == [.alarm, .calendar])
         #expect(gameReminders.scheduled.isEmpty)
-        #expect(gameReminders.refused == [try gameReminderRefusal(.calendarRefused)])
+        #expect(try gameReminders.refused == [gameReminderRefusal(.calendarRefused)])
         #expect(gameReminders.cancelled.isEmpty)
     }
 
@@ -301,8 +301,8 @@ struct RustRuntimeBridgeTests {
         let asker = MockReminderPermissionAsker()
         asker.alarmAllowed = false
         asker.notificationsAllowed = true
-        let bridge = makeBridge(
-            productId: try ProductId("game.dot"),
+        let bridge = try makeBridge(
+            productId: ProductId("game.dot"),
             gameReminders: gameReminders,
             reminderPermissionAsker: asker
         )
@@ -312,7 +312,7 @@ struct RustRuntimeBridgeTests {
         #expect(reason == "alarms are turned off")
         #expect(asker.asked == [.alarm])
         #expect(gameReminders.scheduled.isEmpty)
-        #expect(gameReminders.refused == [try gameReminderRefusal(.alarmsRefused)])
+        #expect(try gameReminders.refused == [gameReminderRefusal(.alarmsRefused)])
         #expect(gameReminders.cancelled.isEmpty)
     }
 
@@ -321,8 +321,8 @@ struct RustRuntimeBridgeTests {
         let asker = MockReminderPermissionAsker()
         asker.alarmAvailable = false
         asker.notificationsAllowed = false
-        let bridge = makeBridge(
-            productId: try ProductId("game.dot"),
+        let bridge = try makeBridge(
+            productId: ProductId("game.dot"),
             gameReminders: gameReminders,
             reminderPermissionAsker: asker
         )
@@ -332,7 +332,7 @@ struct RustRuntimeBridgeTests {
         #expect(reason == "notifications are not allowed")
         #expect(asker.asked == [.notifications])
         #expect(gameReminders.scheduled.isEmpty)
-        #expect(gameReminders.refused == [try gameReminderRefusal(.notificationsRefused)])
+        #expect(try gameReminders.refused == [gameReminderRefusal(.notificationsRefused)])
         #expect(gameReminders.cancelled.isEmpty)
     }
 
@@ -481,7 +481,7 @@ struct RustRuntimeBridgeTests {
     @Test func confirmUserActionReturnsTrueWhenConfirmed() async throws {
         let presenter = MockConfirmationPresenter()
         presenter.verdictToReturn = true
-        let bridge = makeBridge(productId: try! ProductId("confirm.product.dot"), confirmationPresenter: presenter)
+        let bridge = makeBridge(confirmationPresenter: presenter)
 
         let review = UserConfirmationReview.signRaw(
             .legacyAccount(
@@ -494,7 +494,6 @@ struct RustRuntimeBridgeTests {
 
         #expect(result)
         #expect(presenter.receivedReview == review)
-        #expect(presenter.receivedRequesterName == "confirm.product.dot")
     }
 
     @Test func confirmUserActionReturnsFalseWhenDenied() async throws {
@@ -539,7 +538,7 @@ struct RustRuntimeBridgeTests {
     func confirmPermissionPreservesLifetime(decision: TrUAPIPermissionDecision) async throws {
         let presenter = MockConfirmationPresenter()
         presenter.permissionDecisionToReturn = decision
-        let bridge = makeBridge(productId: try! ProductId("caller.dot"), confirmationPresenter: presenter)
+        let bridge = makeBridge(confirmationPresenter: presenter)
         let review = UserConfirmationReview.accountAccess(
             AccountAccessReview(
                 requestingProductId: try! ProductId("caller.dot"),
@@ -551,7 +550,6 @@ struct RustRuntimeBridgeTests {
 
         #expect(result == decision)
         #expect(presenter.receivedReview == review)
-        #expect(presenter.receivedRequesterName == "caller.dot")
     }
 
     // MARK: lookupPreimage
@@ -636,7 +634,7 @@ struct RustRuntimeBridgeTests {
             )
         )
         let task = Task {
-            await presenter.confirm(review: review, from: "test.product.dot")
+            await presenter.confirm(review: review)
         }
         task.cancel()
         let verdict = await task.value
@@ -650,7 +648,7 @@ struct RustRuntimeBridgeTests {
 
         let review = UserConfirmationReview
             .productSubtree(ProductSubtreeReview(productId: try! ProductId("test.product.dot")))
-        #expect(await presenter.confirm(review: review, from: "test.product.dot") == false)
+        #expect(await presenter.confirm(review: review) == false)
     }
 
     // MARK: setExpandedCardCovered

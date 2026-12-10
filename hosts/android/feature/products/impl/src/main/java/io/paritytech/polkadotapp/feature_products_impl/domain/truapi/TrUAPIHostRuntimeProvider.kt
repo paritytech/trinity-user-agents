@@ -6,8 +6,8 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import io.parity.truapi.HostBridge
 import io.parity.truapi.HostCoreStorage
 import io.parity.truapi.HostStorage
+import io.parity.truapi.RpcChainProvider
 import io.parity.truapi.TrUAPIHostRuntime
-import io.parity.truapi.WebSocketChainProvider
 import io.paritytech.polkadotapp.common.data.app.AppLifecycleState
 import io.paritytech.polkadotapp.common.data.network.TestnetEnvironment
 import io.paritytech.polkadotapp.common.data.storage.preferences.encrypted.EncryptedPreferences
@@ -18,7 +18,6 @@ import io.paritytech.polkadotapp.common.utils.network.NetworkStateService
 import io.paritytech.polkadotapp.feature_account_api.data.repository.AccountRepository
 import io.paritytech.polkadotapp.feature_coinage_api.domain.service.CurrentInstallationProvider
 import io.paritytech.polkadotapp.feature_products_impl.data.config.RemoteConfigMaterialsSwitch
-import io.paritytech.polkadotapp.feature_products_impl.di.TrUAPIChainHttpClient
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker.CoreDurableRecoveryWorker
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker.TrUAPIWorkerSupervisor
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker.WorkerCrashes
@@ -30,13 +29,13 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import okhttp3.OkHttpClient
 import timber.log.Timber
 import uniffi.truapi.AuthState
 import uniffi.truapi.CoreAttribute
@@ -70,7 +69,6 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
     private val localSessionSource: TrUAPILocalSessionSource,
     private val accountRepository: AccountRepository,
     private val encryptedPreferences: EncryptedPreferences,
-    @param:TrUAPIChainHttpClient private val chainHttpClient: OkHttpClient,
     private val confirmationLauncher: TrUAPIConfirmationLauncher,
     private val appLifecycleObserver: AppLifecycleObserver,
     private val networkStateService: NetworkStateService,
@@ -102,9 +100,8 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
     // dispatcher thread, where a suspending registry lookup is not allowed.
     private val cachedChains = AtomicReference(EMPTY_CHAINS)
 
-    private val chainProvider = WebSocketChainProvider(
+    private val chainProvider = RpcChainProvider(
         resolver = { genesisHash -> cachedChains.get().endpoints[genesisHash.hexKey()].orEmpty() },
-        client = chainHttpClient,
         onLog = { Timber.tag("truapi.chain").i("%s", it) },
     )
 
@@ -140,7 +137,7 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
         runtime.setFunding(fundingBridge)
         fundingProviders.install(runtime, scope)
         runtime.setScanner(scannerBridge)
-        observeContactRemovals(runtime)
+        observeContacts()
         chainProvider.attach(
             onResponse = runtime::notifyChainResponse,
             onClosed = runtime::notifyChainClosed,
@@ -175,11 +172,11 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
         return "${packageInfo.versionName.orEmpty()} (${packageInfo.longVersionCode})"
     }
 
-    // The core caches the contact handles it resolves; a removed or blocked
-    // contact has to reach it, or their handle keeps resolving.
-    private fun observeContactRemovals(runtime: TrUAPIHostRuntime) {
+    // Keeps the contacts bridge's snapshot current, so the picker and the
+    // usernames answer from the host's latest list rather than a stale one.
+    private fun observeContacts() {
         scope.launch {
-            contactsBridge.contactRemovals().collect { runtime.notifyContactsChanged() }
+            contactsBridge.observeContacts().collect()
         }
     }
 

@@ -5,6 +5,7 @@ import Foundation
 /// core performs the signing itself after the user approves.
 struct ProductsSignConfirmModel {
     let requester: PolkadotSigningRequester
+    let signingAccountText: String
     let descriptionText: String
     let detailsText: String
     let isTransaction: Bool

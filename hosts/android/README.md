@@ -29,7 +29,7 @@
 - **Deeplinks** — Navigate the app and dApps through links and QR codes.
 - **Remote signing** — Connect to Polkadot Desktop and Polkadot Web and use Mobile as a signer.
 - **Multi-device sync** — Sync contacts and chats between Polkadot Mobile and Polkadot Desktop.
-- **Cloud backups** — Back up your account using Google Drive.
+- **Passkey backups** — Your account comes from a passkey in Google Password Manager, so it is restored on a new phone.
 - **Manual backups** — Keep your account stored only in the secure enclave storage locally.
 - **Customization** — Fully customizable UI design system with 5 default themes.
 
@@ -87,9 +87,8 @@ CURRENCY_SYMBOL=CASH
 FIAT_SYMBOL=$
 
 # Your Google Cloud / Firebase project (docs/DEPLOYMENT.md §4, §5.2)
-GOOGLE_OAUTH_ID=<OAuth 2.0 web client id used for Google Sign-In>
 GOOGLE_PROJECT_ID=<Google Cloud project number used for Play Integrity>
-FIRESTORE_DATABASE_ID=(default)
+PASSKEY_RP_ID=<domain hosting /.well-known/assetlinks.json for wallet passkeys>
 
 # Sentry slugs are mandatory for the Gradle plugin; reporting stays off while SENTRY_DSN is unset
 SENTRY_ORG=my-org
@@ -156,7 +155,7 @@ Polkadot Android is a self-custodial superapp: your keys are created on your pho
 
 ### What it does
 
-1. **Keeps your keys on your device.** Your account is generated locally and encrypted with Android's hardware-backed keystore. You choose how to back it up: an encrypted backup in your own Google Drive, or no backup at all — keys stored only on the device.
+1. **Keeps your keys on your device.** Your account is generated locally and encrypted with Android's hardware-backed keystore. You choose how to back it up: a passkey in Google Password Manager that recreates the account on a new phone, or a recovery phrase you write down.
 2. **Gives you an on-chain name.** You register a username on Polkadot's [People Chain](https://wiki.polkadot.com/learn/learn-system-chains/). Your phone proves it's a unique device, which earns you an allowance for free transactions — no tokens needed to start.
 3. **Lets you chat without a messaging server.** Messages are end-to-end encrypted and delivered through the People Chain statement store, so there is no company inbox holding your conversations. Voice and video calls are encrypted and go directly peer-to-peer over WebRTC.
 4. **Sends money to names, not addresses.** Pick a username (or scan a QR code, or pay right inside a chat) — the app resolves it to an account on-chain and sends the payment. Swaps and auto-conversion run on [Asset Hub](https://wiki.polkadot.com/learn/learn-assets/)'s liquidity pools.

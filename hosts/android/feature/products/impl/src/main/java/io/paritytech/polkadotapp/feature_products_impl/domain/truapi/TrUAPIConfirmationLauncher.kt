@@ -1,7 +1,7 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.truapi
 
-import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningContextHolder
 import io.paritytech.polkadotapp.feature_products_impl.domain.product.ProductIconUrlLookup
+import io.paritytech.polkadotapp.feature_products_impl.model.signing.SigningContextHolder
 import io.paritytech.polkadotapp.feature_products_impl.presentation.productBotManagement.ProductsRouter
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.sync.Mutex
@@ -58,6 +58,9 @@ class TrUAPIConfirmationContextHolder @Inject constructor() {
 /**
  * Opens the confirmation prompt for a core-initiated action and awaits the
  * user's decision.
+ *
+ * A request ends with a no when its sheet cannot be shown, because nobody could answer it, and when the core
+ * withdraws it by cancelling. The sheet closes itself once its request has an answer.
  */
 // Singleton because the holder is: a launcher per bridge would mean one mutex
 // per tab, and up to MAX_LIVE_TABS + Explore bridges racing on the shared holder.
@@ -84,20 +87,26 @@ class TrUAPIConfirmationLauncher @Inject constructor(
     // same way a native one is, decoded call and all.
     private suspend fun awaitSigningDecision(confirmation: TrUAPIConfirmation.Signing): Boolean {
         val context = TrUAPISigningContext(
-            requesterName = confirmation.requesterProductId?.value ?: "host",
+            requesterName = confirmation.requesterProductId?.value ?: "A connected app",
             requesterIconUrl = confirmation.requesterProductId?.let { productIconUrlLookup.iconUrlOf(it) }.orEmpty(),
             signingRequestBody = confirmation.request,
             signingAccount = confirmation.account,
         )
         signingContextHolder.set(context)
-        productsRouter.openSignTransaction()
-        return context.await()
+        return try {
+            productsRouter.openSignTransaction() && context.await()
+        } finally {
+            context.onAbandoned()
+        }
     }
 
     private suspend fun awaitPromptDecision(confirmation: TrUAPIConfirmation.Prompt): Boolean {
         val context = TrUAPIConfirmationContext(confirmation)
         holder.set(context)
-        productsRouter.openTrUAPIConfirmation()
-        return context.await()
+        return try {
+            productsRouter.openTrUAPIConfirmation() && context.await()
+        } finally {
+            context.reject()
+        }
     }
 }

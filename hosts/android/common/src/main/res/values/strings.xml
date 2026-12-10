@@ -81,6 +81,7 @@
     <string name="pick_username_state_taken">Taken. Try another.</string>
     <string name="pick_username_state_invalid">Try another.</string>
     <string name="pick_username_state_available">It\'s yours!</string>
+    <string name="pick_username_state_checking">Still checking username availability…</string>
     <string name="pick_username_digits_taken">Digits taken. Try again.</string>
     <string name="pick_username_just_claimed_new_digit">This username was just claimed. We picked a new number for you.</string>
     <string name="pick_username_just_claimed_taken">This username was just claimed. Try another.</string>
@@ -94,15 +95,44 @@
     <string name="username_error_verification_busy">Device verification is temporarily unavailable. Try again in a moment.</string>
     <string name="username_error_unknown">Couldn\'t check this username. Try again.</string>
 
-    <string name="backup_found_title">We found an existing backup</string>
-    <string name="backup_found_description">Restore from the existing backup or remove it and create a new one</string>
-    <string name="backup_found_date_created">Created</string>
-    <string name="backup_found_recover_action">Recover this backup</string>
-    <string name="backup_found_remove_action">Replace with a new backup</string>
-    <string name="backup_not_found_error">No backup was found in Google Drive. Recover with your recovery phrase instead.</string>
-    <string name="backup_corrupted_error">This backup is damaged and can\'t be read. Recover with your recovery phrase instead.</string>
+    <string name="create_wallet_toolbar_title">Account Recovery</string>
+    <string name="create_wallet_intro_title">Only you hold your keys</string>
+    <string name="create_wallet_intro_description">Nobody, not even Polkadot, can reach them. A passkey brings your wallet back if this phone is lost.</string>
+    <string name="create_wallet_intro_action">Great, continue</string>
+    <string name="create_wallet_waiting_title">Waiting for your phone</string>
+    <string name="create_wallet_waiting_description">The passkey prompt is open. It takes a few seconds.</string>
+    <string name="create_wallet_waiting_action">Waiting for passkey</string>
+    <string name="create_wallet_cancelled_title">No passkey yet</string>
+    <string name="create_wallet_cancelled_description">The passkey prompt closed before it finished. Nothing was saved.</string>
+    <string name="create_wallet_transient_title">That didn\'t go through</string>
+    <string name="create_wallet_transient_description">Password Manager stopped before the passkey was made. Nothing was saved.</string>
+    <string name="create_wallet_no_screen_lock_title">No screen lock yet</string>
+    <string name="create_wallet_no_screen_lock_description">Passkeys need a screen lock: face, fingerprint, PIN or pattern. You\'ll come back here after.</string>
+    <string name="create_wallet_password_manager_locked_title">Password Manager is locked</string>
+    <string name="create_wallet_password_manager_locked_description">A Chrome sync passphrase locks your Google passwords. In Chrome, open Settings, tap your account and enter the passphrase. You\'ll come back here after.</string>
+    <string name="create_wallet_open_chrome_action">I\'ll open Chrome</string>
+    <string name="create_wallet_unavailable_title">Passkeys aren\'t supported</string>
+    <string name="create_wallet_unavailable_description">Password Manager on this phone can\'t make the passkeys Polkadot needs. A 12-word recovery phrase keeps your wallet safe instead.</string>
+    <string name="create_wallet_try_again_action">I\'d like to try again</string>
+    <string name="create_wallet_set_screen_lock_action">I\'ll set a screen lock</string>
+    <string name="create_wallet_use_phrase_action">I\'ll use a 12-word recovery phrase</string>
+    <string name="passkey_try_again_action">Try again</string>
+    <string name="passkey_set_screen_lock_action">Set a screen lock</string>
+    <string name="wallet_setup_phrase_toolbar_title">Recovery phrase</string>
+    <string name="write_down_phrase_title">Your 12 words</string>
+    <string name="write_down_phrase_description">On paper, in this order, they bring your wallet back. Anyone with these words has full access to it.</string>
+    <string name="write_down_phrase_done_action">I\'ve written them down</string>
+    <string name="confirm_phrase_first_word_title">Which word comes first?</string>
+    <string name="confirm_phrase_next_word_title">Which word is {0, selectordinal, one{#st} two{#nd} few{#rd} other{#th}}?</string>
+    <string name="confirm_phrase_all_placed_title">Check the order</string>
+    <string name="confirm_phrase_placed_count">%1$d of %2$d placed</string>
+    <string name="confirm_phrase_put_back_hint">Tapping a placed word puts it back.</string>
+    <plurals name="confirm_phrase_words_to_go">
+        <item quantity="one">%d word to go</item>
+        <item quantity="other">%d words to go</item>
+    </plurals>
+    <string name="phrase_written_down_action">I\'ve written it down</string>
     <string name="backup_error_wrong_mnemonic">Those words don\'t match your recovery phrase. Try again.</string>
-    <string name="backup_error_authentication_failed">Couldn\'t confirm it\'s you. Try again.</string>
 
     <string name="claim_username_creating_account">Creating new account</string>
     <string name="claim_username_already_have_account">Already using Polkadot? %1$s</string>
@@ -131,13 +161,9 @@
     <string name="integrity_failed_title">App safety check failed</string>
     <string name="integrity_failed_description">We couldn\'t confirm that this app is safe to use on this device</string>
 
-    <string name="backup_override_title">Replacing this backup is permanent.</string>
-    <string name="backup_override_description">The account, money, collectables and all information tied to this backup will be lost unless you\'ve already written down the recovery phrase.</string>
-    <string name="backup_override_confirmation">I\'ve written down the recovery phrase for the old account.</string>
-    <string name="backup_override_continue_action">Replace backup</string>
-
     <string name="authentication_title">Verify it\'s you</string>
     <string name="authentication_description">Use your device screen lock to verify it\'s you</string>
+    <string name="authentication_failed">Couldn\'t confirm it\'s you. Try again.</string>
 
     <string name="bottom_nav_menu_chats">Chats</string>
     <string name="bottom_nav_menu_pocket">Pocket</string>
@@ -150,17 +176,21 @@
 
     <string name="create_or_recover_options_recover_title">Recover Account</string>
     <string name="create_or_recover_options_create_title">Create New Account</string>
-    <string name="create_or_recover_options_recover_google_drive_action_title">Backup from Google Drive</string>
-    <string name="create_or_recover_options_recover_google_drive_action_description">Import your recovery phrase from a Google Drive backup</string>
+    <string name="create_or_recover_options_recover_passkey_action_title">Use passkey</string>
+    <string name="create_or_recover_options_recover_passkey_action_description">From Google Password Manager</string>
     <string name="create_or_recover_options_recover_phrase_action_title">Import recovery phrase</string>
     <string name="create_or_recover_options_recover_phrase_action_description">Type in your recovery phrase</string>
+    <string name="recover_options_failed_not_found_title">No passkey found</string>
+    <string name="recover_options_failed_not_found_message">Sign in to the Google account you used on your old phone.</string>
+    <string name="recover_options_failed_title">Couldn\'t use your passkey</string>
+    <string name="recover_options_failed_no_screen_lock_message">This phone has no screen lock. Set one, then try again.</string>
+    <string name="recover_options_failed_transient_message">Check your connection and try again.</string>
+    <string name="recover_options_failed_unavailable_message">Passkeys aren\'t available on this phone. Import your recovery phrase instead.</string>
     <string name="create_or_recover_options_create_manually_action_title">Create Manually</string>
     <string name="create_or_recover_options_create_manually_action_description">Write down your recovery phrase</string>
 
     <string name="manual_backup_write_down_title">Write Down Your\nrecovery phrase</string>
     <string name="manual_backup_write_down_description">Never share the recovery phrase.</string>
-    <string name="manual_backup_confirm_title">Confirm your\nrecovery phrase</string>
-    <string name="manual_backup_confirm_description">Tap on the words below</string>
     <string name="manual_backup_confirm_reveal_action_title">Tap to reveal</string>
     <string name="manual_backup_confirm_reveal_action_description">Make sure no one can see your screen and do not take a screenshot</string>
     <string name="manual_backup_confirm_warning">Keep your recovery phrase stored in a safe place and never share it with anyone</string>
@@ -218,33 +248,24 @@
     <string name="workers_notification_channel_name">Background service workers</string>
 
     <string name="settings_backup_title">Backup</string>
-    <string name="settings_backup_no_backup_header">Backup your account</string>
-    <string name="settings_backup_no_backup_description">Securely back up your account to Google Drive so you can restore them if lose your device or get a new one.</string>
-    <string name="settings_backup_no_backup_action">Backup Your account</string>
-    <string name="settings_backup_in_progress_header">Backup your account</string>
-    <string name="settings_backup_in_progress_action">Creating backup</string>
-    <string name="settings_backup_exists_header">Account is backed up</string>
-    <string name="settings_backup_exists_description">Your account is backed up to Google Drive. If you lose your device or get a new one, you\'ll be able to restore the account.</string>
-    <string name="settings_backup_no_google_drive_permission_header">Enable Google Drive</string>
-    <string name="settings_backup_no_google_drive_permission_description">We need to access Google Drive to save your backup. Switch it on in your phone settings.</string>
-    <string name="settings_backup_no_google_drive_permission_allow_action">Enable Google Drive</string>
-    <string name="settings_backup_no_google_drive_permission_decline_action">Don\'t enable</string>
-    <string name="settings_backup_checking_for_backup_header">Checking for an existing backup</string>
     <string name="settings_backup_secret_phrase_action">View recovery phrase</string>
-    <string name="settings_backup_exists_conflict_header">Backup conflict</string>
-    <string name="settings_backup_exists_conflict_description">You have another account backed up on Google Drive. You may want to override the existing backup.</string>
-    <string name="settings_backup_exists_conflict_action">Override existing backup</string>
-
-    <string name="settings_backup_conflict_title">Backup found</string>
-    <string name="settings_backup_conflict_description">You already have another account backed up. Remove it and create a new one or cancel.</string>
-    <string name="settings_backup_conflict_timestamp">Created</string>
-    <string name="settings_backup_conflict_action">Remove and create new backup</string>
-    <string name="settings_backup_override_title">Remove the existing backup and create a new one?</string>
-    <string name="settings_backup_override_description">If you haven\'t written down the recovery phrase for the account being replaced, you will no longer be able to access it.</string>
-    <string name="settings_backup_override_confirmation">I fully understand the risk</string>
-    <string name="settings_backup_override_continue_action">Create a new backup</string>
-
-    <string name="settings_backup_not_backed_up">Not backed up.\nSet up a backup to stay protected</string>
+    <string name="settings_backup_check_passkey_action">Check my passkey</string>
+    <string name="settings_backup_passkey_check_failed">Couldn\'t check your passkey. Try again.</string>
+    <string name="settings_backup_passkey_check_found">Your passkey is in place</string>
+    <string name="settings_backup_passkey_last_checked">Last checked %1$s.</string>
+    <string name="settings_backup_passkey_header">Backed up with your passkey</string>
+    <string name="settings_backup_passkey_description">Saved in Google Password Manager. Use it on a new phone.</string>
+    <string name="settings_backup_passkey_missing_header">Passkey not found</string>
+    <string name="settings_backup_passkey_missing_description">It may have been deleted. Write down your recovery phrase to keep access.</string>
+    <string name="settings_backup_passkey_missing_note">Turned off Google Password Manager? Turn it back on and we\'ll find the passkey again.</string>
+    <string name="settings_backup_phrase_header">Backed up with your recovery phrase</string>
+    <string name="settings_backup_phrase_description">You wrote it down. Keep it safe.</string>
+    <string name="settings_backup_imported_phrase_header">Restored from a recovery phrase</string>
+    <string name="settings_backup_imported_phrase_description">Keep that phrase safe: it restores your wallet.</string>
+    <string name="settings_backup_row_passkey">Backed up with passkey</string>
+    <string name="settings_backup_row_passkey_not_found">Passkey not found</string>
+    <string name="settings_backup_row_phrase">Backed up with recovery phrase</string>
+    <string name="settings_backup_row_imported_phrase">Recovery phrase</string>
 
     <string name="settings_payments_backup">Payments backup</string>
     <string name="settings_payments_backup_in_progress">In progress</string>
@@ -260,7 +281,6 @@
     <string name="settings_backup_recovery_phrase_warning_proceed_action">Show recovery phrase</string>
 
     <string name="debug_menu_title">Debug menu</string>
-    <string name="debug_menu_clear_backup">Clear backup</string>
     <string name="debug_menu_share_logs">Share logs</string>
     <string name="debug_menu_copy_deposit_account">Copy wallet account address</string>
     <string name="debug_menu_copy_deposit_mnemonic">Copy wallet mnemonic</string>
@@ -293,7 +313,6 @@
     <string name="product_resolution_error_unknown">Couldn\'t load this product.</string>
     <string name="debug_menu_enable_retro_mode">Enable retro mode</string>
     <string name="debug_menu_disable_retro_mode">Disable retro mode</string>
-    <string name="debug_menu_randomize_account">Randomize account (Test Dev Reset)</string>
     <string name="debug_menu_dotns_browser">DotNS Browser</string>
     <string name="debug_dotns_browser_title">DotNS Browser</string>
     <string name="debug_dotns_browser_domain_hint">Enter .dot domain</string>
@@ -340,7 +359,7 @@
 
 
     <string name="send_payment_toolbar_title">Send Payment</string>
-    <string name="send_payment_search_placeholder">Type username or wallet address</string>
+    <string name="send_payment_search_placeholder">Type username</string>
     <string name="send_payment_to">To:</string>
     <string name="send_payment_open_chat_message">You need to first establish a chat before sending a payment</string>
     <string name="send_payment_send_to_yourself">Send to yourself</string>
@@ -465,21 +484,6 @@
     <string name="product_top_up_failed_message">The funds could not be moved into your balance.</string>
     <string name="product_top_up_accepted_title">Accepted funds from %1$s</string>
     <string name="product_top_up_amount_mismatch_warning">The detected amount differs from the amount stated by the product.</string>
-    <string name="product_resource_allocation_title">Product %1$s requests resource allocation</string>
-    <string name="product_resource_allocation_in_progress">Allocating resources</string>
-    <string name="product_resource_allocation_approve">Approve</string>
-    <string name="product_resource_allocation_reject">Reject</string>
-    <string name="product_resource_allocation_bullet">• %1$s</string>
-    <string name="product_resource_allocation_bulletin">Bulletin allowance</string>
-    <string name="product_resource_allocation_statement_store">Statement store allowance</string>
-    <string name="product_resource_allocation_smart_contract">Smart contract allowance</string>
-    <string name="product_resource_allocation_auto_signing">Auto-signing</string>
-    <string name="product_cross_product_proof_title">%1$s wants to execute an anonymous action on behalf of %2$s</string>
-    <string name="product_cross_product_proof_on_behalf_of">On behalf of: %1$s</string>
-    <string name="product_cross_product_proof_suffix">Context: %1$s</string>
-    <string name="product_cross_product_proof_message">Message: %1$s</string>
-    <string name="product_cross_product_proof_approve">Approve</string>
-    <string name="product_cross_product_proof_reject">Reject</string>
     <string name="product_permission_device_camera_title">%1$s would like to access the camera</string>
     <string name="product_permission_device_camera_subtitle">Camera access is required to take photos. %1$s</string>
     <string name="product_permission_device_bluetooth_title">%1$s Would like to use bluetooth</string>
@@ -558,6 +562,12 @@
     <string name="sso_sessions_list_delete_confirmation_positive">Disconnect</string>
     <string name="sso_sessions_list_delete_confirmation_negative">Cancel</string>
 
+    <!-- Chat Media Viewer -->
+    <string name="chat_media_viewer_date_time">%1$s, %2$s</string>
+    <string name="chat_media_viewer_saved">Saved to Photos</string>
+    <string name="video_player_position_duration">%1$s / %2$s</string>
+    <string name="chat_media_viewer_save_failed">Couldn\'t save to Photos</string>
+
     <!-- Chat Requests -->
     <string name="chat_request_new_requests">New requests</string>
     <string name="chat_request_message_requests">Message requests</string>
@@ -591,7 +601,6 @@
     <string name="chat_request_invite_description">You can only send one message in this request.</string>
     <string name="chat_request_waiting_description">Wait for %s to accept your request message before sending the next message.</string>
 
-    <string name="call_incoming">Incoming call</string>
     <string name="call_initializing">Initializing\u2026</string>
     <string name="call_requesting">Contacting\u2026</string>
     <string name="call_ringing">Ringing\u2026</string>
@@ -658,7 +667,8 @@
 
     <string name="chat_search_empty_state_title">No results</string>
     <string name="chat_search_empty_state_message">There is no result for “%1$s”. Try a new search</string>
-    <string name="chat_search_prompt_message">Search by username or in messages</string>
+    <string name="chat_search_placeholder">Search contacts and messages</string>
+    <string name="chat_search_prompt_message">Type a name or a word from a message</string>
     <string name="chat_search_section_apps">APPS</string>
     <string name="chat_search_section_chats">CHATS AND CONTACTS</string>
     <string name="chat_search_section_messages">MESSAGES</string>
@@ -711,9 +721,21 @@
     <string name="chat_payment_status_failed_recipient">Payment didn\'t arrive</string>
     <string name="chat_payment_amount_differs_sender">%1$s received %2$s of %3$s</string>
     <string name="chat_payment_amount_differs_recipient">You received %1$s of %2$s</string>
+    <string name="chat_payment_status_claim_window_expired_sender">%1$s didn\'t receive it in time</string>
+    <string name="chat_payment_status_reclaiming">Returning to your balance…</string>
+    <string name="chat_payment_status_reclaimed">Returned to your balance</string>
+    <string name="chat_payment_status_reclaimed_partially">Reclaimed %1$s</string>
+    <string name="chat_payment_status_reclaim_failed">Couldn\'t return it</string>
+    <string name="chat_payment_reclaim_action">Return to my balance</string>
+    <string name="chat_payment_reclaim_retry_action">Try again</string>
+    <string name="chat_payment_reclaim_error_nothing_to_reclaim">There are no funds left to reclaim</string>
+    <string name="chat_payment_reclaim_error_claim_window_open">The recipient can still claim this payment</string>
+    <string name="chat_payment_status_claim_window_expired_recipient">Expired · you didn\'t receive it in time</string>
     <string name="chat_last_message_payment_incoming">%1$s sent you %2$s</string>
     <string name="chat_last_message_payment_incoming_sending">%1$s is sending you %2$s</string>
     <string name="chat_last_message_payment_outgoing">You sent %1$s</string>
+    <string name="chat_last_message_payment_claim_window_expired">%2$s from %1$s expired</string>
+    <string name="chat_last_message_payment_reclaimed">You reclaimed %1$s</string>
     <string name="chat_reply_transfer_incoming">Sent you %1$s</string>
     <string name="chat_reply_transfer_outgoing">You sent %1$s</string>
     <string name="chat_last_message_token_incoming">%1$s shared a push token with you</string>
@@ -902,6 +924,7 @@
     <string name="chain_health_state_broken">Chain broken</string>
     <string name="chain_health_state_disconnected">Disconnected</string>
     <string name="chain_health_state_offline">No internet</string>
+    <string name="chain_health_state_unavailable">Connection unavailable</string>
     <string name="chain_health_connected_summary">%1$s · Live %2$s · Block %3$s</string>
     <string name="chain_health_live_percent">%1$d%%</string>
     <string name="chain_health_block_interval">~%1$s</string>

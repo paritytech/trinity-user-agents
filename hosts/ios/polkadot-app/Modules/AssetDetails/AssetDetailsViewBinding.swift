@@ -42,10 +42,6 @@ final class AssetDetailsViewBinding: AssetDetailsViewProtocol {
             presenter?.onSendMoney()
         }
 
-        viewModel.onAddMoney = { [weak presenter] in
-            presenter?.onAddMoney()
-        }
-
         viewModel.onOpenBackupSettings = { [weak presenter] in
             presenter?.onOpenBackupSettings()
         }
