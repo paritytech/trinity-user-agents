@@ -2,12 +2,16 @@ package io.paritytech.polkadotapp.feature_chats_impl.data.storage
 
 import android.net.Uri
 import android.webkit.MimeTypeMap
+import io.novasama.substrate_sdk_android.extensions.toHexString
 import io.paritytech.polkadotapp.common.data.storage.file.ContentResolver
 import io.paritytech.polkadotapp.common.data.storage.file.FileProvider
+import io.paritytech.polkadotapp.common.domain.model.DataByteArray
 import io.paritytech.polkadotapp.common.utils.CoroutineDispatchers
 import io.paritytech.polkadotapp.common.utils.InformationSize
+import io.paritytech.polkadotapp.common.utils.InformationSize.Companion.megabytes
 import io.paritytech.polkadotapp.common.utils.readNBytesCompat
 import io.paritytech.polkadotapp.common.utils.skipNBytesCompat
+import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageId
 import io.paritytech.polkadotapp.feature_chats_impl.data.hop.HopService
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
@@ -16,6 +20,10 @@ import java.io.File
 import java.io.FileNotFoundException
 import javax.inject.Inject
 
+internal val MAX_ATTACHMENT_SIZE = 128.megabytes
+
+internal const val UPLOADS_DIRECTORY = "uploads"
+
 class AttachmentFileStorage @Inject constructor(
     private val contentResolver: ContentResolver,
     private val fileProvider: FileProvider,
@@ -23,7 +31,7 @@ class AttachmentFileStorage @Inject constructor(
 ) {
     suspend fun copyToLocalStorage(contentUri: Uri, mimeType: String): Uri = withContext(coroutineDispatchers.io) {
         val extension = MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType)
-        val localFile = fileProvider.getFileInScopedStorage("uploads/${System.currentTimeMillis()}.$extension")
+        val localFile = fileProvider.getFileInScopedStorage("$UPLOADS_DIRECTORY/${System.currentTimeMillis()}.$extension")
 
         contentResolver.openInputStream(contentUri)?.use { input ->
             localFile.outputStream().use { output ->
@@ -62,6 +70,16 @@ class AttachmentFileStorage @Inject constructor(
     fun createDownloadFile(mimeType: String): File {
         val extension = MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType)
         return fileProvider.getFileInScopedStorage("downloads/${System.currentTimeMillis()}.$extension")
+    }
+
+    fun getAttachmentDownloadFile(messageId: ChatMessageId, identifier: DataByteArray, mimeType: String): File {
+        val extension = MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType)
+        val name = "${messageId.replace(UNSAFE_FILE_NAME_CHARACTERS, "_")}-${identifier.value.toHexString()}"
+        return fileProvider.getFileInScopedStorage("downloads/$name.$extension")
+    }
+
+    private companion object {
+        val UNSAFE_FILE_NAME_CHARACTERS = Regex("[^A-Za-z0-9-]")
     }
 }
 

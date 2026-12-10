@@ -20,6 +20,11 @@
         android:label="ChatSearchFragment" />
 
     <fragment
+        android:id="@+id/shareToChatFragment"
+        android:name="io.paritytech.polkadotapp.feature_chats_impl.presentation.shareToChat.ShareToChatFragment"
+        android:label="ShareToChatFragment" />
+
+    <fragment
         android:id="@+id/CurrencyFragment"
         android:name="io.paritytech.polkadotapp.feature_settings_impl.presentation.currency.CurrencyFragment"
         android:label="CurrencyFragment" />
@@ -178,6 +183,12 @@
         app:exitAnim="@anim/no_op"
         app:popEnterAnim="@anim/fade_in"
         app:popExitAnim="@anim/no_op" />
+
+    <action
+        android:id="@+id/action_global_to_shareToChatFragment"
+        app:destination="@id/shareToChatFragment"
+        app:popUpTo="@id/shareToChatFragment"
+        app:popUpToInclusive="true" />
 
     <action
         android:id="@+id/action_global_to_chatRequestsListFragment"
