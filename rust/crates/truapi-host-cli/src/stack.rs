@@ -18,6 +18,7 @@ use trinity_stack::{
 use zeroize::Zeroizing;
 
 use crate::{
+	build_config,
 	file_access::{self, FileAccess},
 	network::ensure_built_in_runnable,
 	stack_descriptor::{
@@ -66,15 +67,22 @@ pub enum StackCommand {
 	/// monitoring job can rely on the exit code. A stale copy is reported, not failed.
 	Verify {
 		/// A link, a URL or a local file.
-		stack: String,
+		#[arg(required_unless_present = "config")]
+		stack: Option<String>,
 		/// The public key the descriptor must be signed with.
-		#[arg(long)]
+		#[arg(long, conflicts_with = "config")]
 		key: Option<String>,
+		/// A host build config to check, with the descriptor copy it names in the same
+		/// directory, in place of a stack. Also exits non-zero when the core would refuse
+		/// the copy under the config, and reads no network.
+		#[arg(long, conflicts_with = "stack")]
+		config: Option<PathBuf>,
 	},
-	/// Fetch and verify a signed stack, and write the copy a host build ships.
+	/// Fetch and verify a stack, and write the copy a host build ships.
 	///
-	/// The previous copy at `--out` counts as stored, so a rebundle never lowers
-	/// `sequence`, and pins the `tld`. Refuses an expired copy.
+	/// The previous copy at `--out` counts as stored: it pins the `tld`, and a
+	/// rebundle of a signed stack never lowers `sequence`. Refuses an expired
+	/// copy.
 	Bundle {
 		/// A link or a URL.
 		stack: String,
@@ -113,7 +121,13 @@ pub async fn run(command: StackCommand) -> Result<()> {
 			let secret = secret.as_deref();
 			publish(&model, &generation, &out, secret, state.as_deref(), url.as_deref())
 		},
-		StackCommand::Verify { stack, key } => verify(&stack, key.as_deref()).await,
+		StackCommand::Verify { config: Some(config), .. } => verify_config(&config),
+		StackCommand::Verify { stack: Some(stack), key, config: None } => {
+			verify(&stack, key.as_deref()).await
+		},
+		StackCommand::Verify { stack: None, config: None, .. } => {
+			unreachable!("clap requires a stack or --config")
+		},
 		StackCommand::Bundle { stack, key, out, skip_same_projection, light_specs } => {
 			bundle(&stack, key.as_deref(), &out, skip_same_projection, light_specs.as_deref()).await
 		},
@@ -211,9 +225,24 @@ fn publish(
 
 async fn verify(stack: &str, key: Option<&str>) -> Result<()> {
 	let (pointer, bytes) = read_stack(stack, key).await?;
-	let bytes = bytes.as_slice();
+	print_report(stack, &pointer, &bytes)
+}
+
+/// Checks the build config at `path` with its descriptor copy, then prints the copy as
+/// [`verify`] prints a stack.
+fn verify_config(path: &Path) -> Result<()> {
+	let config = build_config::read(path)?;
+	let copy_path = path.with_file_name(config.descriptor_file_name());
+	let copy = fs::read(&copy_path).with_context(|| format!("read {}", copy_path.display()))?;
+	build_config::check(&config, &copy)?;
+	print_report(&copy_path.display().to_string(), config.pointer(), &copy)
+}
+
+/// Prints the descriptor in `bytes`, read under `pointer` from `stack`, with whether it is
+/// signed, stale or expired. Fails when it breaks a rule or is past `expiresAt`.
+fn print_report(stack: &str, pointer: &Pointer, bytes: &[u8]) -> Result<()> {
 	let accepted =
-		accept(&pointer, None, Fetched::Document(bytes), unix_now() as i64).map_err(refused)?;
+		accept(pointer, None, Fetched::Document(bytes), unix_now() as i64).map_err(refused)?;
 	// `signed` means a signature was checked against a key; `envelope` says the file carries one,
 	// so a signed stack read without `--key` is not mistaken for an unsigned one.
 	let envelope = matches!(Document::parse(bytes), Ok(Document::Envelope { .. }));
@@ -238,8 +267,8 @@ async fn bundle(
 	skip_same_projection: bool,
 	light_specs_out: Option<&Path>,
 ) -> Result<()> {
-	let Some(pointer) = pointer_of(stack, key)?.filter(|pointer| pointer.key().is_some()) else {
-		bail!("bundle needs a signed stack: a link or URL with a key");
+	let Some(pointer) = pointer_of(stack, key)? else {
+		bail!("bundle needs a link or URL to fetch the stack from");
 	};
 	let previous = match fs::read(out) {
 		Ok(bytes) => Some(bytes),
