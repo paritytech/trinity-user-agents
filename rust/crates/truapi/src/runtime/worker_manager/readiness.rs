@@ -232,7 +232,7 @@ pub struct Readiness {
 impl Drop for Readiness {
 	fn drop(&mut self) {
 		if let Some(execution) = &self.execution {
-			execution.revocation().store(true, core::sync::atomic::Ordering::Release);
+			execution.revoke();
 		}
 	}
 }

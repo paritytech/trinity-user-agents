@@ -47,7 +47,7 @@ use crate::{
 		LocalActivation, PairedSsoPeer, PairingHost, ProductConnection, ProductRuntimeAdmin,
 		ProductRuntimeHost, ResponderExit, ResumePairingError, RuntimeServices, SigningHost,
 		SsoAccountHolderService,
-		worker_manager::{self, WorkerChatRooms, WorkerManager},
+		worker_manager::{WorkerChatRooms, WorkerManager},
 	},
 	subscription::HostInitiatedSubscriptionManager,
 	transport::Transport,
@@ -1928,7 +1928,7 @@ fn subtree_timeout(timeout_ms: Option<u32>) -> Duration {
 /// connection and handles byte-frame ingress, response/subscription egress, and
 /// in-flight dispatch cancellation on dispose.
 pub struct ProductRuntime {
-	worker_socket: OnceLock<Arc<dyn worker_manager::WorkerSocket>>,
+	worker_socket: OnceLock<Arc<WorkerSocket>>,
 	activity: Arc<ConnectionActivity>,
 	admin: HostAdmin,
 	transport: Arc<SinkTransport>,
@@ -1949,13 +1949,17 @@ struct ConnectionActivity {
 	in_flight: Mutex<HashMap<u64, AbortHandle>>,
 }
 
-struct WorkerSocket {
+/// One product connection of a worker, as its execution calls it.
+pub struct WorkerSocket {
 	control: ProductRuntimeControl,
 	activity: Arc<ConnectionActivity>,
 }
 
-impl worker_manager::WorkerSocket for WorkerSocket {
-	fn render(
+impl WorkerSocket {
+	/// Ask the worker to draw a body over this connection and stream its redraws.
+	///
+	/// Fails as [`ProductRuntimeControl::render`] does.
+	pub fn render(
 		&self,
 		request: latest::ProductRendererRenderRequest,
 	) -> Result<
@@ -1965,7 +1969,8 @@ impl worker_manager::WorkerSocket for WorkerSocket {
 		self.control.render(request)
 	}
 
-	fn dispose(&self) {
+	/// End this connection.
+	pub fn dispose(&self) {
 		self.activity.dispose(&self.control);
 	}
 }
@@ -2426,7 +2431,7 @@ impl ProductRuntime {
 		// after `dispose` has drained the active requests.
 		{
 			let mut in_flight =
-				self.activity.in_flight.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+				self.activity.in_flight.lock().expect("in-flight dispatch mutex poisoned");
 			if self.transport.is_closed() {
 				return Ok(());
 			}
@@ -2437,11 +2442,14 @@ impl ProductRuntime {
 		let _ = Abortable::new(self.activity.core.dispatch(message, transport), abort_registration)
 			.await;
 
-		self.activity
+		let finished = self
+			.activity
 			.in_flight
 			.lock()
-			.unwrap_or_else(|poisoned| poisoned.into_inner())
+			.expect("in-flight dispatch mutex poisoned")
 			.remove(&dispatch_id);
+		// The handle holds the executor's waker, which is dropped outside the lock.
+		drop(finished);
 		if self.transport.is_closed() {
 			self.activity.core.cancel_subscriptions();
 		}
@@ -2529,8 +2537,7 @@ impl ProductRuntime {
 impl ConnectionActivity {
 	fn dispose(&self, control: &ProductRuntimeControl) {
 		let pending = {
-			let mut in_flight =
-				self.in_flight.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+			let mut in_flight = self.in_flight.lock().expect("in-flight dispatch mutex poisoned");
 			if control.disposed.swap(true, Ordering::AcqRel) {
 				return;
 			}

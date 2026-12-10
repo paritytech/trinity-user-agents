@@ -469,7 +469,7 @@ impl ProductConnection {
 	pub fn bind_worker(
 		&self,
 		execution: &Arc<crate::WorkerExecution>,
-		socket: &Arc<dyn worker_manager::WorkerSocket>,
+		socket: &Arc<crate::host_core::WorkerSocket>,
 		disposed: Arc<std::sync::atomic::AtomicBool>,
 	) {
 		self.worker_transport

@@ -11,27 +11,13 @@ use truapi::{CallError, Subscription, latest};
 use super::{WorkerAttempt, WorkerFailure, WorkerManager};
 use crate::{
 	BackgroundTask, ProductId, ProductRuntimeError,
-	host_core::ConnectionActions,
+	host_core::{ConnectionActions, WorkerSocket},
 	host_logic::session::SessionState,
 	runtime::{
 		chat::chat_access_for,
 		renderer::{RendererObserver, deliver_render},
 	},
 };
-
-/// One product connection of a worker, as its execution calls it.
-pub trait WorkerSocket: Send + Sync {
-	/// Ask the worker to draw a body over this connection and stream its redraws.
-	fn render(
-		&self,
-		request: latest::ProductRendererRenderRequest,
-	) -> Result<
-		Subscription<latest::RendererNode, CallError<latest::GenericError>>,
-		ProductRuntimeError,
-	>;
-	/// End this connection.
-	fn dispose(&self);
-}
 
 /// Owns the platform resource opened for one worker attempt.
 pub trait WorkerTransport: Send + Sync {
@@ -121,7 +107,7 @@ impl WorkerExecution {
 	///
 	/// Repeated calls leave an already closed endpoint alone.
 	pub fn close(&self) {
-		self.revoked.store(true, Ordering::Release);
+		self.revoke();
 		let (connections, resource) = {
 			let mut endpoint = self.endpoint.lock().expect("worker endpoint mutex poisoned");
 			if endpoint.closed {
@@ -157,7 +143,15 @@ impl WorkerExecution {
 		attached
 	}
 
-	/// The flag set once this execution is revoked, shared with its connections.
+	/// Stop this execution from taking calls.
+	///
+	/// Its channels and transport stay open until [`Self::close`].
+	pub fn revoke(&self) {
+		self.revoked.store(true, Ordering::Release);
+	}
+
+	/// The flag set once this execution is revoked, for a connection to read without holding
+	/// its execution.
 	pub fn revocation(&self) -> &Arc<AtomicBool> {
 		&self.revoked
 	}
@@ -193,7 +187,7 @@ impl WorkerExecution {
 		if self.is_current() { Ok(()) } else { Err(ProductRuntimeError::Closed) }
 	}
 
-	fn live_control(&self) -> Option<Arc<dyn WorkerSocket>> {
+	fn live_control(&self) -> Option<Arc<WorkerSocket>> {
 		self.endpoint
 			.lock()
 			.expect("worker endpoint mutex poisoned")
@@ -309,7 +303,7 @@ impl WorkerExecution {
 /// The connection reports its own readiness without keeping its execution or host alive.
 pub struct WorkerConnection {
 	execution: Weak<WorkerExecution>,
-	socket: Weak<dyn WorkerSocket>,
+	socket: Weak<WorkerSocket>,
 	disposed: Arc<AtomicBool>,
 	reported: OnceLock<()>,
 }
@@ -321,7 +315,7 @@ impl WorkerConnection {
 	/// registers nothing.
 	pub fn new(
 		execution: &Arc<WorkerExecution>,
-		socket: &Arc<dyn WorkerSocket>,
+		socket: &Arc<WorkerSocket>,
 		disposed: Arc<AtomicBool>,
 	) -> Arc<Self> {
 		let connection = Arc::new(Self {
