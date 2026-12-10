@@ -103,8 +103,10 @@ as a `BundledStack` of two byte arrays, each a file the build ships as is:
   [build_config.rs](../../rust/crates/truapi/src/stack/build_config.rs) has the
   format, and `truapi-host stack verify --config` checks a config against its
   descriptor before a build ships them.
-- `descriptor` is the signed descriptor the config names, byte for byte as
-  served. The core verifies it under the key in the config's link.
+- `descriptor` is the descriptor copy the config names, byte for byte as
+  served. When the config's link carries a key, the core verifies the copy
+  under it. Only a config that does not allow reserved values may name an
+  unsigned stack.
 
 The core takes every chain it uses from the descriptor, and answers products'
 chain info queries from its `chains` and `network`. The descriptor's TLD is the

@@ -54,6 +54,9 @@ use truapi::{
 };
 
 impl WalletAccountHolder {
+	/// Keep grants for the current wallet activation.
+	pub const GRANT_KEEPING: GrantKeeping = GrantKeeping::Wallet;
+
 	fn caller_key_handle(
 		invocation: &AccountInvocation<'_>,
 		index: DerivationIndex,
@@ -262,8 +265,6 @@ impl WalletAccountHolder {
 
 #[async_trait::async_trait]
 impl AccountHolder for WalletAccountHolder {
-	const GRANT_KEEPING: GrantKeeping = GrantKeeping::Wallet;
-
 	fn current_session(&self) -> Option<AuthoritySession> {
 		let state = self.lifecycle.lock().expect("wallet lifecycle mutex poisoned");
 		let session = self.session_state.current()?;

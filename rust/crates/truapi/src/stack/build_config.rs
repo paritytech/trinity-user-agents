@@ -5,7 +5,7 @@
 use serde::{Deserialize, de::IgnoredAny};
 use trinity_stack::Pointer;
 
-use super::{ReservedValuesPolicy, StackError, signed_pointer};
+use super::ReservedValuesPolicy;
 
 /// The format version this core reads.
 const VERSION: u32 = 1;
@@ -46,9 +46,9 @@ pub enum BuildConfigError {
 		/// The config's `name`.
 		name: String,
 	},
-	/// `link` is not a stack link, or carries no key.
-	#[display("build config link is refused: {_0}")]
-	Link(#[error(not(source))] StackError),
+	/// `link` is not a stack link.
+	#[display("build config link is not a stack link: {_0}")]
+	Link(#[error(not(source))] trinity_stack::Error),
 	/// An extra genesis hash is not 32 bytes of 0x-prefixed hex.
 	#[display("extra genesis hash {value} is not 32 bytes of 0x-prefixed hex")]
 	InvalidGenesisHash {
@@ -100,7 +100,7 @@ impl BuildConfig {
 		if !is_descriptor_name(&file.name) {
 			return Err(BuildConfigError::InvalidName { name: file.name });
 		}
-		let pointer = signed_pointer(&file.link).map_err(BuildConfigError::Link)?;
+		let pointer = Pointer::from_link(&file.link).map_err(BuildConfigError::Link)?;
 		let extra_genesis_hashes = file
 			.reserved_values
 			.extra_genesis_hashes
@@ -121,7 +121,7 @@ impl BuildConfig {
 		&self.name
 	}
 
-	/// The stack's pointer, from the config's `link`. It carries a key.
+	/// The stack's pointer, from the config's `link`.
 	pub fn pointer(&self) -> &Pointer {
 		&self.pointer
 	}

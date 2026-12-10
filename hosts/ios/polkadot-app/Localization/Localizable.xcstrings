@@ -1,17 +1,6 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
-    "%@ ≈ %@" : {
-      "comment" : "A value showing the exchange rate between two currencies. The first argument is the first currency code. The second argument is the second currency code.",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "new",
-            "value" : "%1$@ ≈ %2$@"
-          }
-        }
-      }
-    },
     "%@: %@" : {
       "localizations" : {
         "en" : {
@@ -93,9 +82,6 @@
           }
         }
       }
-    },
-    "≈ %@" : {
-      "comment" : "A label displaying the fee amount."
     },
     "account.create.option.manual" : {
       "extractionState" : "manual",
@@ -1832,204 +1818,6 @@
         }
       }
     },
-    "deposit.copy.action" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Copy Address"
-          }
-        }
-      }
-    },
-    "deposit.description" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Send %@ on %@ to your wallet address below."
-          }
-        }
-      }
-    },
-    "deposit.dismiss.message" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "If any funds are still pending, closing this screen could mean losing them"
-          }
-        }
-      }
-    },
-    "deposit.dismiss.title" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Are you finished?"
-          }
-        }
-      }
-    },
-    "deposit.fee.title" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Fee"
-          }
-        }
-      }
-    },
-    "deposit.fund.from" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Fund from"
-          }
-        }
-      }
-    },
-    "deposit.minimum.amount" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Send %@ or more"
-          }
-        }
-      }
-    },
-    "deposit.network.title" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Network"
-          }
-        }
-      }
-    },
-    "deposit.rate.title" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Rate"
-          }
-        }
-      }
-    },
-    "deposit.to.title" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "To"
-          }
-        }
-      }
-    },
-    "deposit.transaction.complete" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Complete"
-          }
-        }
-      }
-    },
-    "deposit.transaction.funding.complete" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Funding complete"
-          }
-        }
-      }
-    },
-    "deposit.transaction.funding.incomplete" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Funding incomplete"
-          }
-        }
-      }
-    },
-    "deposit.transaction.funding.pending" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Funding in progress"
-          }
-        }
-      }
-    },
-    "deposit.transaction.incomplete" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Incomplete"
-          }
-        }
-      }
-    },
-    "deposit.transaction.pending" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Pending"
-          }
-        }
-      }
-    },
-    "deposit.transaction.pending.info" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Keep the app open until this finishes, or you may lose funds."
-          }
-        }
-      }
-    },
-    "deposit.transaction.success.info" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Funding is complete. Check your balance and start spending in the Polkadot app."
-          }
-        }
-      }
-    },
     "fee.title" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -2965,17 +2753,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Make sure nobody can see your screen when viewing your recovery phrase."
-          }
-        }
-      }
-    },
-    "select.currency.main.title" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Fund Digital Dollar"
           }
         }
       }

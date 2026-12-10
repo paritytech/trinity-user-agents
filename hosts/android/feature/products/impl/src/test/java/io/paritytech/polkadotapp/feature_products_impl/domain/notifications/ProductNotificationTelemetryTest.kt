@@ -5,13 +5,11 @@ package io.paritytech.polkadotapp.feature_products_impl.domain.notifications
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
-import io.paritytech.polkadotapp.common.data.telemetry.CriticalIssue
-import io.paritytech.polkadotapp.common.data.telemetry.CriticalIssueCapture
 import io.paritytech.polkadotapp.common.data.telemetry.HostEvent
 import io.paritytech.polkadotapp.common.data.telemetry.HostEventCapture
 import io.paritytech.polkadotapp.common.data.telemetry.HostEventLevel
-import io.paritytech.polkadotapp.common.data.telemetry.HostEventOrigin
 import io.paritytech.polkadotapp.common.data.telemetry.HostEventOriginProvider
+import io.paritytech.polkadotapp.common.data.telemetry.HostMarkerReporter
 import io.paritytech.polkadotapp.common.data.time.TimeProvider
 import io.paritytech.polkadotapp.feature_products_impl.data.scheduledNotification.ScheduledProductNotification
 import org.junit.Assert.assertEquals
@@ -27,14 +25,7 @@ class ProductNotificationTelemetryTest {
         every { now() } returns Instant.fromEpochMilliseconds(NOW)
     }
     private val originProvider = mockk<HostEventOriginProvider> {
-        every { current() } returns HostEventOrigin(
-            appVariant = "nightly",
-            appFlavor = "gp",
-            nativeAppVersion = "1.2.3",
-            platform = "android",
-            osVersion = "35",
-            appBuild = 42,
-        )
+        every { current() } returns testOrigin
     }
 
     @Test
@@ -66,19 +57,18 @@ class ProductNotificationTelemetryTest {
     }
 
     @Test
-    fun `not scheduled without an id has no id tag`() {
+    fun `a refused booking names the product and how many the store held`() {
         // When
-        val events = captured {
-            notScheduled(product, notificationId = null, NotScheduledReason.LIMIT_REACHED, error = null)
-        }
+        val events = captured { refused(product, booked = 64) }
 
         // Then
         assertEquals(
             listOf(
-                event(
-                    ProductNotificationStep.NOT_SCHEDULED,
-                    tags = productTags + ("product_notification.reason" to "limit_reached"),
-                    extras = baseExtras,
+                productNotificationMarker(
+                    "limit_reached",
+                    HostEventLevel.WARNING,
+                    tags = mapOf("product" to "acme.dot"),
+                    extras = mapOf("booked" to 64L),
                 ),
             ),
             events,
@@ -86,66 +76,60 @@ class ProductNotificationTelemetryTest {
     }
 
     @Test
-    fun `a booking that broke is an error and one the host refused is info`() {
-        // When
-        val levels = NotScheduledReason.entries.associateWith { reason ->
-            captured { notScheduled(product, booking, reason, error = null) }.single().level
-        }
-
-        // Then
-        assertEquals(
-            mapOf(
-                NotScheduledReason.LIMIT_REACHED to HostEventLevel.INFO,
-                NotScheduledReason.ID_COLLISION to HostEventLevel.ERROR,
-                NotScheduledReason.ADD_FAILED to HostEventLevel.ERROR,
-                NotScheduledReason.STORE_FAILED to HostEventLevel.ERROR,
-                NotScheduledReason.READ_FAILED to HostEventLevel.ERROR,
-            ),
-            levels,
-        )
-    }
-
-    @Test
-    fun `a booking that broke reports an issue with its error and one refused at the limit does not`() {
+    fun `a failed booking is an error naming its step its error and the booking id`() {
         // Given
         val error = IllegalStateException("disk full")
 
         // When
-        val issues = NotScheduledReason.entries.associateWith { reason ->
-            capturedIssues { notScheduled(product, booking, reason, error) }
+        val events = NotScheduledReason.entries.associateWith { reason ->
+            captured { notScheduled(product, booking, reason, error) }.single()
         }
 
         // Then
         assertEquals(
             mapOf(
-                NotScheduledReason.LIMIT_REACHED to emptyList(),
-                NotScheduledReason.ID_COLLISION to listOf(issue("id-collision", error)),
-                NotScheduledReason.ADD_FAILED to listOf(issue("add-failed", error)),
-                NotScheduledReason.STORE_FAILED to listOf(issue("store-failed", error)),
-                NotScheduledReason.READ_FAILED to listOf(issue("read-failed", error)),
+                NotScheduledReason.ID_COLLISION to failed("id_collision"),
+                NotScheduledReason.ADD_FAILED to failed("add_failed"),
+                NotScheduledReason.STORE_FAILED to failed("store_failed"),
+                NotScheduledReason.READ_FAILED to failed("read_failed"),
             ),
-            issues,
+            events,
         )
     }
 
     @Test
-    fun `suppressed is info and reports no issue`() {
-        // Given
-        val issues = mutableListOf<CriticalIssue>()
-        val events = mutableListOf<HostEvent>()
-        val telemetry = ProductNotificationTelemetry(
-            timeProvider,
-            originProvider,
-            HostEventCapture { events += it() },
-            CriticalIssueCapture { issues += it },
-        )
-
+    fun `a failure before the booking had an id carries none`() {
         // When
-        SuppressedReason.entries.forEach { reason -> telemetry.suppressed(product, booking, scheduledAt = null, reason) }
+        val events = captured {
+            notScheduled(product, notificationId = null, NotScheduledReason.READ_FAILED, IllegalStateException("gone"))
+        }
+
+        // Then
+        assertEquals(
+            listOf(
+                productNotificationMarker(
+                    "not_scheduled",
+                    HostEventLevel.ERROR,
+                    tags = mapOf(
+                        "product" to "acme.dot",
+                        "reason" to "read_failed",
+                        "error_type" to "java.lang.IllegalStateException",
+                    ),
+                ),
+            ),
+            events,
+        )
+    }
+
+    @Test
+    fun `suppressed is info`() {
+        // When
+        val events = captured {
+            SuppressedReason.entries.forEach { reason -> suppressed(product, booking, scheduledAt = null, reason) }
+        }
 
         // Then
         assertEquals(List(SuppressedReason.entries.size) { HostEventLevel.INFO }, events.map { it.level })
-        assertEquals(emptyList<CriticalIssue>(), issues)
     }
 
     @Test
@@ -240,7 +224,6 @@ class ProductNotificationTelemetryTest {
         assertEquals(
             listOf(
                 "host.product_notification.scheduled",
-                "host.product_notification.not_scheduled",
                 "host.product_notification.shown",
                 "host.product_notification.suppressed",
                 "host.product_notification.cancelled",
@@ -251,59 +234,61 @@ class ProductNotificationTelemetryTest {
     }
 
     @Test
-    fun `a disabled capture never builds the event`() {
+    fun `a disabled capture never builds a step event`() {
         // Given
-        val telemetry =
-            ProductNotificationTelemetry(timeProvider, originProvider, HostEventCapture { }, CriticalIssueCapture { })
+        val telemetry = telemetry(HostEventCapture { })
 
         // When
         telemetry.shown(product, booking, Instant.fromEpochMilliseconds(DUE))
 
         // Then
-        verify(exactly = 0) { originProvider.current() }
         verify(exactly = 0) { timeProvider.now() }
+    }
+
+    @Test
+    fun `a disabled capture never builds a marker event`() {
+        // Given
+        val telemetry = telemetry(HostEventCapture { })
+
+        // When
+        telemetry.refused(product, booked = 64)
+
+        // Then
+        verify(exactly = 0) { originProvider.current() }
     }
 
     private fun captured(report: ProductNotificationTelemetry.() -> Unit): List<HostEvent> {
         val events = mutableListOf<HostEvent>()
-        ProductNotificationTelemetry(
-            timeProvider,
-            originProvider,
-            HostEventCapture { events += it() },
-            CriticalIssueCapture { },
-        ).report()
+        telemetry(HostEventCapture { build -> build()?.let { events += it } }).report()
         return events
     }
 
-    private fun capturedIssues(report: ProductNotificationTelemetry.() -> Unit): List<CriticalIssue> {
-        val issues = mutableListOf<CriticalIssue>()
-        ProductNotificationTelemetry(
-            timeProvider,
-            originProvider,
-            HostEventCapture { },
-            CriticalIssueCapture { issues += it },
-        ).report()
-        return issues
-    }
-
-    private fun issue(kind: String, error: Throwable) =
-        CriticalIssue(flow = "product-notification", kind = kind, error = error)
+    private fun telemetry(capture: HostEventCapture) = ProductNotificationTelemetry(
+        timeProvider,
+        originProvider,
+        capture,
+        HostMarkerReporter(originProvider, capture),
+    )
 
     private fun event(step: ProductNotificationStep, tags: Map<String, String>, extras: Map<String, Any>) =
         HostEvent(name = step.eventName, tags = tags, extras = extras, level = HostEventLevel.INFO)
+
+    /** The event a booking that failed at [reason] reports, for an IllegalStateException on booking seven. */
+    private fun failed(reason: String) = productNotificationMarker(
+        "not_scheduled",
+        HostEventLevel.ERROR,
+        tags = mapOf(
+            "product" to "acme.dot",
+            "reason" to reason,
+            "error_type" to "java.lang.IllegalStateException",
+        ),
+        extras = mapOf("notification_id" to 7L),
+    )
 
     private companion object {
         const val NOW = 1_000_000_000_000L
         const val DUE = 2_000_000_000_000L
 
-        val productTags = mapOf(
-            "host.platform" to "android",
-            "host.app_variant" to "nightly",
-            "host.app_flavor" to "gp",
-            "host.native_app_version" to "1.2.3",
-            "product_notification.product_id" to "acme.dot",
-        )
-        val baseExtras = mapOf<String, Any>("host.app_build" to 42L)
         val bookingExtras = baseExtras + ("product_notification.id" to 7L)
     }
 }
