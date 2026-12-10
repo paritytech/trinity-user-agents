@@ -7,14 +7,10 @@ use alloy_sol_types::SolCall;
 use crate::{
 	chain::EvmContractError,
 	host_logic::dotns_gateway::{
-		DotnsCallError, DotnsError, DotnsPopController, DotnsRegistry, DotnsTransport,
-		ProtocolRegistry, discover_pop_controller, namehash_under,
+		DotnsCallError, DotnsError, DotnsPopController, DotnsTransport, ProtocolRegistry,
+		discover_pop_controller, namehash_under,
 	},
 };
-
-/// The TLD of networks whose `DotnsProtocolRegistry` has no `tld()` view;
-/// previewnet is one.
-pub const TLD_WITHOUT_VIEW: &str = ".dot";
 
 /// Runs a contract view and decodes its return data, retaining which stage failed.
 pub async fn read_view<T: DotnsTransport + ?Sized, Call: SolCall>(
@@ -89,59 +85,26 @@ pub async fn declares_release_at_least<T: DotnsTransport + ?Sized>(
 	Ok(parts.is_some_and(|parts| parts.len() == 3 && parts.as_slice() >= minimum.as_slice()))
 }
 
-/// The network TLD with its leading dot (`.paseo`), read from
-/// `ProtocolRegistry.tld()`. A registry without that view reverts; the fall
-/// back to [`TLD_WITHOUT_VIEW`] is then verified rather than guessed —
-/// `DotnsRegistry.recordExists(namehash("dot"))` must hold the TLD's own
-/// record, or the resolution errors. Any other failure is an error: a wrong
-/// TLD would drop every label carrying the real one.
+/// The network TLD with its leading dot (`.paseo`), read from `ProtocolRegistry.tld()`.
+///
+/// Every failure to read the TLD, including the revert of a registry without
+/// `tld()`, returns [`DotnsError::Tld`], because a wrong TLD would drop every
+/// label that carries the real one.
 pub async fn network_tld<T: DotnsTransport + ?Sized>(
 	transport: &mut T,
 	registry: &[u8; 20],
 ) -> Result<String, DotnsError> {
 	let output = transport.view(registry, ProtocolRegistry::tldCall {}.abi_encode()).await;
-	if let Some(tld) = decode_tld(output)? {
-		return Ok(tld);
-	}
-	let dotns_registry = protocol_component(transport, registry, "registry").await?;
-	verified_fallback_tld(transport, &dotns_registry).await
+	network_tld_from_view(output)
 }
 
-/// Resolves a completed TLD view against a known registry.
+/// Decodes a completed `ProtocolRegistry.tld()` view.
 ///
-/// A reverted view uses `.dot` only when the registry contains that TLD's record.
-/// Other view failures and a missing fallback record return errors.
-pub async fn network_tld_from_view<T: DotnsTransport + ?Sized>(
-	transport: &mut T,
+/// Returns [`DotnsError::Tld`] when [`decode_view`] fails.
+pub fn network_tld_from_view(
 	output: Result<Vec<u8>, EvmContractError>,
-	registry: &[u8; 20],
 ) -> Result<String, DotnsError> {
-	if let Some(tld) = decode_tld(output)? {
-		return Ok(tld);
-	}
-	verified_fallback_tld(transport, registry).await
-}
-
-fn decode_tld(output: Result<Vec<u8>, EvmContractError>) -> Result<Option<String>, DotnsError> {
-	match decode_view::<ProtocolRegistry::tldCall>(output) {
-		Ok(tld) => Ok(Some(tld)),
-		Err(DotnsCallError::View(EvmContractError::Reverted { .. })) => Ok(None),
-		Err(error) => Err(DotnsError::Tld(error)),
-	}
-}
-
-async fn verified_fallback_tld<T: DotnsTransport + ?Sized>(
-	transport: &mut T,
-	registry: &[u8; 20],
-) -> Result<String, DotnsError> {
-	let exists = read_view(
-		transport,
-		registry,
-		DotnsRegistry::recordExistsCall { node: tld_node(TLD_WITHOUT_VIEW).into() },
-	)
-	.await
-	.map_err(DotnsError::RecordExists)?;
-	if exists { Ok(TLD_WITHOUT_VIEW.to_string()) } else { Err(DotnsError::MissingTld) }
+	decode_view::<ProtocolRegistry::tldCall>(output).map_err(DotnsError::Tld)
 }
 
 /// The node of the network TLD: `namehash(tld)` for a single-label TLD.

@@ -501,9 +501,6 @@ pub enum DotnsError {
 		/// Failure reading the owner.
 		source: DotnsCallError,
 	},
-	/// The fallback top-level domain could not be checked.
-	#[error("DotnsRegistry.recordExists")]
-	RecordExists(#[source] DotnsCallError),
 	/// A name's content resolver could not be located.
 	#[error("DotnsRegistry.resolver()")]
 	Resolver(#[source] DotnsCallError),
@@ -525,12 +522,6 @@ pub enum DotnsError {
 		/// Address that answered neither discovery call.
 		address: [u8; 20],
 	},
-	/// Neither the TLD view nor the fallback registry record identifies the network.
-	#[error(
-		"ProtocolRegistry has no tld() view and the registry holds no record for {:?}; the network TLD cannot be determined",
-		crate::dotns_views::TLD_WITHOUT_VIEW
-	)]
-	MissingTld,
 }
 
 impl DotnsError {

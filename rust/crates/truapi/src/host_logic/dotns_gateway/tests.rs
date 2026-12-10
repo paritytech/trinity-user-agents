@@ -1,5 +1,5 @@
 use super::*;
-use crate::dotns_views::{TLD_WITHOUT_VIEW, network_tld};
+use crate::dotns_views::network_tld;
 use alloy_sol_types::SolCall;
 
 /// The account whose usernames the classification tests resolve.
@@ -501,18 +501,15 @@ fn registry_reads_propagate_a_transport_failure_instead_of_guessing() {
 	}
 }
 
-/// A transport answering views by selector: `tld()` with a scripted
-/// result, `get(bytes32)` with a registry address, `recordExists(bytes32)`
-/// with a scripted bool.
+/// A transport answering only `tld()`, with a scripted result.
 struct ScriptedTld {
 	tld: fn() -> Result<Vec<u8>, EvmContractError>,
-	dot_record_exists: bool,
 }
 
 #[async_trait::async_trait]
 impl DotnsTransport for ScriptedTld {
 	async fn storage(&mut self, _key: Vec<u8>) -> Result<Option<Vec<u8>>, DotnsError> {
-		Ok(None)
+		panic!("network_tld reads no storage")
 	}
 
 	async fn view(
@@ -522,11 +519,6 @@ impl DotnsTransport for ScriptedTld {
 	) -> Result<Vec<u8>, EvmContractError> {
 		if decoded::<ProtocolRegistry::tldCall>(&input).is_some() {
 			(self.tld)()
-		} else if decoded::<ProtocolRegistry::getCall>(&input).is_some() {
-			returns::<ProtocolRegistry::getCall>(Address::repeat_byte(0xd0))
-		} else if let Some(asked) = decoded::<DotnsRegistry::recordExistsCall>(&input) {
-			assert_eq!(asked.node, tld_node(TLD_WITHOUT_VIEW));
-			returns::<DotnsRegistry::recordExistsCall>(self.dot_record_exists)
 		} else {
 			panic!("unscripted view {}", hex::encode(input));
 		}
@@ -542,41 +534,24 @@ impl DotnsTransport for ScriptedTld {
 }
 
 #[test]
-fn the_tld_falls_back_only_when_the_view_reverts_and_the_record_exists() {
-	let registry = [0x9e; 20];
-	let reverted = view_reverted;
+fn the_network_tld_comes_from_its_view_or_fails() {
+	let run = |tld: fn() -> Result<Vec<u8>, EvmContractError>| {
+		futures::executor::block_on(network_tld(&mut ScriptedTld { tld }, &[0x9e; 20]))
+	};
 
-	let served = futures::executor::block_on(network_tld(
-		&mut ScriptedTld {
-			tld: || returns::<ProtocolRegistry::tldCall>(".paseo".to_string()),
-			dot_record_exists: false,
-		},
-		&registry,
-	));
-	assert_eq!(served.unwrap(), ".paseo");
-
-	// The fallback is verified: the registry must hold the ".dot" record.
-	let verified = futures::executor::block_on(network_tld(
-		&mut ScriptedTld { tld: reverted, dot_record_exists: true },
-		&registry,
-	));
-	assert_eq!(verified.unwrap(), TLD_WITHOUT_VIEW);
-
-	let unverified = futures::executor::block_on(network_tld(
-		&mut ScriptedTld { tld: reverted, dot_record_exists: false },
-		&registry,
-	));
-	assert!(unverified.is_err(), "{unverified:?}");
-
-	// A transport failure is not an answer: no guessing.
-	let failed = futures::executor::block_on(network_tld(
-		&mut ScriptedTld {
-			tld: || Err(EvmContractError::Simulation(subxt::Error::other_str("timed out").into())),
-			dot_record_exists: true,
-		},
-		&registry,
-	));
-	assert!(failed.is_err(), "{failed:?}");
+	assert_eq!(
+		run(|| returns::<ProtocolRegistry::tldCall>(".paseo".to_string())).unwrap(),
+		".paseo"
+	);
+	std::assert_matches!(
+		run(view_reverted),
+		Err(DotnsError::Tld(DotnsCallError::View(EvmContractError::Reverted { detail })))
+			if detail == "(empty)"
+	);
+	std::assert_matches!(
+		run(|| Err(EvmContractError::Simulation(subxt::Error::other_str("timed out").into()))),
+		Err(DotnsError::Tld(DotnsCallError::View(EvmContractError::Simulation(_))))
+	);
 }
 
 /// The full availability walk, scripted: tld → get(registrar) → exists, then
