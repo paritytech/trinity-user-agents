@@ -312,9 +312,13 @@ surfaces it in the existing statement-submit error and classifies it as unsent:
 SSO request and responder retries keep their existing bounds; products can retry
 later without requesting another allocation. Nothing is broadcast in either
 failure case.
-A usable allowance permits smoldot to broadcast and return its normal `new`
-result. This verifies capacity, not remote retention or delivery: peer-local
-priority, occupancy and subsequent allowance changes can still prevent retention.
+A usable allowance permits smoldot to broadcast, and the provider adds
+`"retention":"unverified"` to smoldot's `new` or `known` result. This verifies
+capacity, not remote retention or delivery: peer-local priority, occupancy and
+subsequent allowance changes can still prevent retention. A remote node's result
+carries no such field, so the core answers `statementStore.submit` version 2 with
+`Stored` for a node's acceptance and `Broadcast` for the light client's, and a
+version 1 caller gets an empty success for both.
 The remote-node RPC backend and statement subscriptions are unchanged.
 On native targets every `wss` connection, to a remote node or a light-client bootnode, checks the
 certificate against the webpki roots compiled into the crate, not the operating system's store.

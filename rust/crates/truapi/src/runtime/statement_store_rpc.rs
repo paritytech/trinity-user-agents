@@ -25,6 +25,7 @@ use subxt_rpcs::{
 };
 use thiserror::Error;
 use tracing::warn;
+use truapi::latest;
 
 use crate::{
 	Spawner,
@@ -185,8 +186,7 @@ impl StatementStoreRpc {
 		statement: &[u8],
 		label: &'static str,
 	) -> Result<(), StatementSubmitError> {
-		let rpc_client = self.request_client(label).await?;
-		submit(&RpcClient::new(rpc_client), statement).await
+		self.submit_once(statement, label).await.map(drop)
 	}
 
 	/// Submit an SSO statement, tolerating the short propagation window after
@@ -197,7 +197,26 @@ impl StatementStoreRpc {
 		statement: &[u8],
 		label: &'static str,
 	) -> Result<(), StatementSubmitError> {
-		retry_until_allowance_visible(label, || self.submit(statement, label)).await
+		self.submit_reporting(statement, label).await.map(drop)
+	}
+
+	/// Submit a statement as [`Self::submit_sso`] does, and report how far it
+	/// got.
+	pub async fn submit_reporting(
+		&self,
+		statement: &[u8],
+		label: &'static str,
+	) -> Result<latest::RemoteStatementStoreSubmitResponse, StatementSubmitError> {
+		retry_until_allowance_visible(label, || self.submit_once(statement, label)).await
+	}
+
+	async fn submit_once(
+		&self,
+		statement: &[u8],
+		label: &'static str,
+	) -> Result<latest::RemoteStatementStoreSubmitResponse, StatementSubmitError> {
+		let rpc_client = self.request_client(label).await?;
+		submit(&RpcClient::new(rpc_client), statement).await
 	}
 
 	/// Submit a SCALE-encoded statement without waiting for the JSON-RPC ack.
@@ -387,7 +406,7 @@ pub async fn subscribe_match_all(
 	subscribe(rpc_client, TopicFilterKind::MatchAll, topics).await
 }
 
-/// Submit a SCALE-encoded statement and confirm the store accepted it.
+/// Submit a SCALE-encoded statement and report how far it got.
 ///
 /// `statement_submit` returns an RPC error only for internal failures; a
 /// rejected or invalid statement (e.g. `NoAllowance`, `BadProof`) comes back as
@@ -395,7 +414,14 @@ pub async fn subscribe_match_all(
 /// checks best-block allowance before gossip; `unknown`/`allowanceUnavailable`
 /// means it could not read verified capacity and did not broadcast. It remains
 /// an error, classified as unsent for the existing SSO retry paths.
-async fn submit(rpc_client: &RpcClient, statement: &[u8]) -> Result<(), StatementSubmitError> {
+///
+/// A node answers `new`/`known` for a statement its store holds. The light
+/// provider marks its own `new`/`known` as [`UNVERIFIED_RETENTION`]: the
+/// statement went to its peers and no store answered for it.
+async fn submit(
+	rpc_client: &RpcClient,
+	statement: &[u8],
+) -> Result<latest::RemoteStatementStoreSubmitResponse, StatementSubmitError> {
 	let result = rpc_client
 		.request::<Value>(
 			SUBMIT_STATEMENT_METHOD,
@@ -404,32 +430,39 @@ async fn submit(rpc_client: &RpcClient, statement: &[u8]) -> Result<(), Statemen
 		.await
 		.map_err(|error| rpc_failure(SUBMIT_STATEMENT_METHOD, error))?;
 	match result.get("status").and_then(Value::as_str) {
-		Some("new") | Some("known") => Ok(()),
+		Some("new" | "known") if result["retention"] == UNVERIFIED_RETENTION => {
+			Ok(latest::RemoteStatementStoreSubmitResponse::Broadcast)
+		},
+		Some("new" | "known") => Ok(latest::RemoteStatementStoreSubmitResponse::Stored),
 		_ => Err(StatementSubmitError::Rejected(result)),
 	}
 }
+
+/// Value of the `retention` field the light provider adds to a
+/// `statement_submit` result for a statement it only broadcast.
+const UNVERIFIED_RETENTION: &str = "unverified";
 
 pub async fn submit_sso(
 	rpc_client: &RpcClient,
 	statement: &[u8],
 	label: &'static str,
 ) -> Result<(), StatementSubmitError> {
-	retry_until_allowance_visible(label, || submit(rpc_client, statement)).await
+	retry_until_allowance_visible(label, || submit(rpc_client, statement)).await.map(drop)
 }
 
 /// Run `submit` until it succeeds, fails with anything but `noAllowance`, or
 /// runs out of attempts.
-async fn retry_until_allowance_visible<SubmitFn, SubmitFuture>(
+async fn retry_until_allowance_visible<SubmitFn, SubmitFuture, Submitted>(
 	label: &'static str,
 	submit: SubmitFn,
-) -> Result<(), StatementSubmitError>
+) -> Result<Submitted, StatementSubmitError>
 where
 	SubmitFn: Fn() -> SubmitFuture,
-	SubmitFuture: Future<Output = Result<(), StatementSubmitError>>,
+	SubmitFuture: Future<Output = Result<Submitted, StatementSubmitError>>,
 {
 	for attempt in 1..=SSO_NO_ALLOWANCE_RETRY_ATTEMPTS {
 		match submit().await {
-			Ok(()) => return Ok(()),
+			Ok(submitted) => return Ok(submitted),
 			Err(error) if error.is_no_allowance() && attempt < SSO_NO_ALLOWANCE_RETRY_ATTEMPTS => {
 				warn!(
 					label,

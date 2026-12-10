@@ -406,6 +406,51 @@ fn statement_store_submit_posts_signed_statement_and_waits_for_ack() {
 	);
 }
 
+/// A node's `new` is its store's verdict. The light provider marks its own,
+/// which means only that the statement went to its peers.
+#[test]
+fn statement_store_submit_answers_how_far_the_statement_got() {
+	for (result, verdict) in [
+		(r#"{"status":"new"}"#, latest::RemoteStatementStoreSubmitResponse::Stored),
+		(r#"{"status":"known"}"#, latest::RemoteStatementStoreSubmitResponse::Stored),
+		(
+			r#"{"status":"new","retention":"unverified"}"#,
+			latest::RemoteStatementStoreSubmitResponse::Broadcast,
+		),
+	] {
+		let platform = Arc::new(StubPlatform {
+			rpc_responses: vec![format!(r#"{{"jsonrpc":"2.0","id":"truapi:1","result":{result}}}"#)],
+			..Default::default()
+		});
+		let host =
+			ProductRuntimeHost::new(platform, runtime_config("myapp.dot"), Spawner::for_test());
+		let cx = CallContext::with_request_id("submit-1".to_string());
+		let request = RemoteStatementStoreSubmitRequest::V2(signed_statement([7; 32]));
+
+		let answer = futures::executor::block_on(StatementStore::submit(&host, &cx, request));
+
+		assert_eq!(answer, Ok(RemoteStatementStoreSubmitResponse::V2(verdict)));
+	}
+}
+
+#[test]
+fn statement_store_submit_answers_a_version_1_caller_with_an_empty_success() {
+	let platform = Arc::new(StubPlatform {
+		rpc_responses: vec![
+			r#"{"jsonrpc":"2.0","id":"truapi:1","result":{"status":"new","retention":"unverified"}}"#
+				.to_string(),
+		],
+		..Default::default()
+	});
+	let host = ProductRuntimeHost::new(platform, runtime_config("myapp.dot"), Spawner::for_test());
+	let cx = CallContext::with_request_id("submit-1".to_string());
+	let request = RemoteStatementStoreSubmitRequest::V1(signed_statement([7; 32]));
+
+	let answer = futures::executor::block_on(StatementStore::submit(&host, &cx, request));
+
+	assert_eq!(answer, Ok(RemoteStatementStoreSubmitResponse::V1));
+}
+
 /// The permission prompt ends on its own terms, but a call withdrawn while
 /// it was up must not go on to publish the statement.
 #[test]

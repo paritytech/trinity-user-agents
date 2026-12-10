@@ -19,6 +19,13 @@ use smoldot::{
 const CLIENT_ID_PREFIX: &str = "client:";
 const CHECK_ID_PREFIX: &str = "allowance:";
 
+/// Field the light client adds to a `statement_submit` result it answers
+/// `new` or `known`: the statement was queued for gossip and no Statement
+/// Store confirmed holding it. A remote node's result has no such field.
+const RETENTION_FIELD: &str = "retention";
+/// Value of [`RETENTION_FIELD`].
+const RETENTION_UNVERIFIED: &str = "unverified";
+
 /// A frame to send to smoldot or return to the consumer.
 pub enum Action {
 	/// Continue a private check or hand a permitted request to smoldot.
@@ -29,11 +36,22 @@ pub enum Action {
 	Ignore,
 }
 
+/// How far a submission is through admission.
+enum Stage {
+	/// Waiting for the best block hash, to read this allowance key at it.
+	Head { key: String },
+	/// Waiting for the allowance at that block.
+	Allowance,
+	/// Handed to smoldot for gossip, waiting for its answer.
+	Broadcast,
+}
+
 struct Check {
 	request: Value,
-	key: Option<String>,
+	stage: Stage,
 	data_len: usize,
-	_cancel: oneshot::Sender<()>,
+	/// Dropped to cancel the deadline, which bounds the allowance read only.
+	cancel: Option<oneshot::Sender<()>>,
 }
 
 /// Pending submissions, bounded by the connection's undelivered-frame budget.
@@ -96,9 +114,9 @@ impl Admission {
 			id,
 			Check {
 				request: value,
-				key: Some(key),
+				stage: Stage::Head { key },
 				data_len: statement.data.as_ref().map_or(0, Vec::len),
-				_cancel: cancel,
+				cancel: Some(cancel),
 			},
 		);
 		(Action::Forward(rpc(id, "chain_getBlockHash", json!([]))), Some((id, cancelled)))
@@ -125,31 +143,69 @@ impl Admission {
 		let Some(mut check) = self.pending.remove(&id) else {
 			return Action::Ignore;
 		};
-		if let Some(key) = check.key.take() {
-			let Some(hash) = value.get("result").and_then(Value::as_str).filter(|hash| {
-				hash.strip_prefix("0x").is_some_and(|hex| {
-					hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit())
-				})
-			}) else {
-				return reply(&check.request, unknown());
-			};
-			let request = rpc(id, "state_getStorage", json!([key, hash]));
-			self.pending.insert(id, check);
-			return Action::Forward(request);
-		}
-		match allowance(value.get("result"), check.data_len) {
-			Ok(()) => Action::Forward(check.request.to_string()),
-			Err(result) => reply(&check.request, result),
+		// A check waiting for the head waits for the allowance next.
+		match core::mem::replace(&mut check.stage, Stage::Allowance) {
+			Stage::Head { key } => {
+				let Some(hash) = value.get("result").and_then(Value::as_str).filter(|hash| {
+					hash.strip_prefix("0x").is_some_and(|hex| {
+						hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit())
+					})
+				}) else {
+					return reply(&check.request, unknown());
+				};
+				let request = rpc(id, "state_getStorage", json!([key, hash]));
+				self.pending.insert(id, check);
+				Action::Forward(request)
+			},
+			Stage::Allowance => {
+				if let Err(result) = allowance(value.get("result"), check.data_len) {
+					return reply(&check.request, result);
+				}
+				// Sent under the private id, so smoldot's answer comes back here.
+				let mut request = check.request.clone();
+				request["id"] = Value::String(format!("{CHECK_ID_PREFIX}{id}"));
+				check.stage = Stage::Broadcast;
+				check.cancel = None;
+				self.pending.insert(id, check);
+				Action::Forward(request.to_string())
+			},
+			Stage::Broadcast => {
+				let Some(original) = consumer_id(&check.request) else {
+					return Action::Ignore;
+				};
+				value["id"] = original;
+				// smoldot answers once the statement is queued for its peers, which
+				// is no store's verdict.
+				if matches!(value["result"]["status"].as_str(), Some("new" | "known")) {
+					value["result"][RETENTION_FIELD] =
+						Value::String(RETENTION_UNVERIFIED.to_owned());
+				}
+				Action::Reply(value.to_string())
+			},
 		}
 	}
 
 	/// Fail a check without broadcasting when verified storage did not answer.
+	/// A statement already handed to smoldot keeps waiting for its answer.
 	pub fn expire(&mut self, id: u64) -> Action {
+		if matches!(self.pending.get(&id), Some(Check { stage: Stage::Broadcast, .. })) {
+			return Action::Ignore;
+		}
 		match self.pending.remove(&id) {
 			Some(check) => reply(&check.request, unknown()),
 			None => Action::Ignore,
 		}
 	}
+}
+
+/// The id the consumer sent `request` with, if it sent one.
+fn consumer_id(request: &Value) -> Option<Value> {
+	let id = request.get("id")?;
+	let escaped = id
+		.as_str()
+		.and_then(|id| id.strip_prefix(CLIENT_ID_PREFIX))
+		.and_then(|id| serde_json::from_str::<Value>(id).ok());
+	Some(escaped.unwrap_or_else(|| id.clone()))
 }
 
 fn rpc(id: u64, method: &str, params: Value) -> String {
@@ -161,17 +217,10 @@ fn unknown() -> Value {
 }
 
 fn reply(request: &Value, result: Value) -> Action {
-	let Some(id) = request.get("id") else {
+	let Some(id) = consumer_id(request) else {
 		return Action::Ignore;
 	};
-	let original = id
-		.as_str()
-		.and_then(|id| id.strip_prefix(CLIENT_ID_PREFIX))
-		.and_then(|id| serde_json::from_str::<Value>(id).ok());
-	Action::Reply(
-		json!({"jsonrpc": "2.0", "id": original.as_ref().unwrap_or(id), "result": result})
-			.to_string(),
-	)
+	Action::Reply(json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string())
 }
 
 fn allowance(result: Option<&Value>, data_len: usize) -> Result<(), Value> {

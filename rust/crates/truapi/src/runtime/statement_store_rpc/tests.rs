@@ -46,6 +46,8 @@ enum Upstream {
 	Fails(&'static str),
 	/// The light provider could not establish verified capacity.
 	UnknownAllowance,
+	/// The light provider handed the statement to its peers.
+	Broadcasts,
 }
 
 /// Chain whose n-th connection behaves as the n-th scripted [`Upstream`],
@@ -119,6 +121,11 @@ impl JsonRpcConnection for PeopleChainConnection {
 				"jsonrpc": "2.0",
 				"id": request["id"],
 				"result": { "status": "unknown", "reason": "allowanceUnavailable" },
+			}),
+			Upstream::Broadcasts => json!({
+				"jsonrpc": "2.0",
+				"id": request["id"],
+				"result": { "status": "new", "retention": "unverified" },
 			}),
 		};
 		if let Some(sender) = sender.as_ref() {
@@ -199,6 +206,24 @@ fn an_unverified_allowance_is_not_success_or_an_allocation_request() {
 			1
 		)
 	);
+}
+
+/// A node answers for its own store. The light provider only hands the
+/// statement to its peers, so its acceptance is no store's verdict.
+#[test]
+fn a_submit_reports_whether_a_store_or_only_the_network_took_the_statement() {
+	use truapi::latest::RemoteStatementStoreSubmitResponse as Verdict;
+
+	for (upstream, verdict) in [
+		(Upstream::Answers("new"), Verdict::Stored),
+		(Upstream::Answers("known"), Verdict::Stored),
+		(Upstream::Broadcasts, Verdict::Broadcast),
+	] {
+		let chain = PeopleChain::new(vec![upstream]);
+		let store = statement_store(&chain);
+		let result = block_on(store.submit_reporting(&[1], "submit"));
+		assert_eq!((result, chain.requests()), (Ok(verdict), 1));
+	}
 }
 
 #[test]

@@ -696,11 +696,7 @@ impl Pipe {
 				)
 			},
 			Action::Reply(frame) => {
-				let _ = self
-					.errors_tx
-					.lock()
-					.expect("error frames mutex poisoned")
-					.try_send(frame);
+				let _ = self.errors_tx.lock().expect("error frames mutex poisoned").try_send(frame);
 				Ok(())
 			},
 			Action::Ignore => Ok(()),

@@ -54,6 +54,22 @@ fn storage_request(
 	(storage, deadline.unwrap().1)
 }
 
+/// The submission smoldot is handed once `allowance` admits `storage`'s
+/// statement, checked to be `submit` under a private id.
+fn broadcast(
+	admission: &mut Admission,
+	storage: &Value,
+	submit: &Value,
+	allowance: Value,
+) -> Value {
+	let sent = forwarded(answer(admission, storage, allowance));
+	assert_eq!(
+		(sent["method"].clone(), sent["params"].clone(), sent["id"].clone()),
+		(submit["method"].clone(), submit["params"].clone(), storage["id"].clone())
+	);
+	sent
+}
+
 fn capacity(count: u32, bytes: u32) -> Value {
 	let mut allowance = count.to_le_bytes().to_vec();
 	allowance.extend(bytes.to_le_bytes());
@@ -76,21 +92,53 @@ fn absent_or_depleted_allowance_rejects_without_broadcasting() {
 }
 
 #[test]
-fn usable_allowance_broadcasts_then_preserves_smoldots_result() {
+fn usable_allowance_broadcasts_then_marks_smoldots_acceptance_unverified() {
+	for status in ["new", "known"] {
+		let mut admission = Admission::default();
+		let submit = signed_request(4);
+		let (storage, cancelled) = storage_request(&mut admission, &submit);
+		assert_eq!(
+			storage["params"][0],
+			format!("0x{}{}", hex::encode(b":statement_allowance:"), "09".repeat(32))
+		);
+		let sent = broadcast(&mut admission, &storage, &submit, capacity(1, 4));
+		assert!(block_on(cancelled).is_err());
+		assert_eq!(
+			replied(answer(&mut admission, &sent, json!({"status": status}))),
+			json!({
+				"jsonrpc": "2.0", "id": 42, "result": {"status": status, "retention": "unverified"}
+			})
+		);
+	}
+}
+
+#[test]
+fn a_broadcast_smoldot_refuses_is_answered_unmarked_under_the_consumers_id() {
 	let mut admission = Admission::default();
 	let submit = signed_request(4);
-	let (storage, cancelled) = storage_request(&mut admission, &submit);
+	let (storage, _cancelled) = storage_request(&mut admission, &submit);
+	let sent = broadcast(&mut admission, &storage, &submit, capacity(1, 4));
+	let error =
+		json!({"code": -32000, "message": "No connected peers to broadcast the statement to"});
+	let refused = json!({"jsonrpc": "2.0", "id": sent["id"], "error": error});
 	assert_eq!(
-		storage["params"][0],
-		format!("0x{}{}", hex::encode(b":statement_allowance:"), "09".repeat(32))
+		replied(admission.response(refused.to_string())),
+		json!({"jsonrpc": "2.0", "id": 42, "error": error})
 	);
-	assert_eq!(forwarded(answer(&mut admission, &storage, capacity(1, 4))), submit);
-	assert!(block_on(cancelled).is_err());
+}
+
+#[test]
+fn a_deadline_does_not_answer_for_a_statement_already_broadcast() {
+	let mut admission = Admission::default();
+	let submit = signed_request(4);
+	let (action, deadline) = admission.request(submit.to_string());
+	let head = forwarded(action);
+	let storage = forwarded(answer(&mut admission, &head, json!(format!("0x{}", "ab".repeat(32)))));
+	let sent = broadcast(&mut admission, &storage, &submit, capacity(1, 4));
+	assert!(matches!(admission.expire(deadline.unwrap().0), Action::Ignore));
 	assert_eq!(
-		replied(answer(&mut admission, &submit, json!({"status": "new"}))),
-		json!({
-			"jsonrpc": "2.0", "id": 42, "result": {"status": "new"}
-		})
+		replied(answer(&mut admission, &sent, json!({"status": "new"})))["result"]["status"],
+		"new"
 	);
 }
 
@@ -223,7 +271,7 @@ fn an_allowance_granted_at_best_need_not_be_finalized() {
 	};
 	let storage = forwarded(answer(&mut admission, &head, json!(hash)));
 	let allowance = if storage["params"][1] == best { capacity(1, 4) } else { Value::Null };
-	assert_eq!(forwarded(answer(&mut admission, &storage, allowance)), submit);
+	broadcast(&mut admission, &storage, &submit, allowance);
 }
 
 #[test]
