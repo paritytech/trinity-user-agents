@@ -2,8 +2,7 @@
 
 use std::sync::{Arc, Weak};
 
-use super::RuntimeServices;
-use crate::{ProductId, stack::UnservedProduct};
+use crate::{ProductId, runtime::RuntimeServices, stack::UnservedProduct};
 
 /// One reference held on a product's worker. Acquiring and dropping it may call
 /// into the host, so neither operation should run under a lock.
