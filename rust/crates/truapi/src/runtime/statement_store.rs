@@ -142,7 +142,9 @@ impl<H: AccountHolder> StatementStore for ProductRuntimeHost<H> {
 							reason: format!("statement-store submit failed: {error}"),
 						})
 					})?;
-				self.connection.services.cache_statement(statement);
+				self.connection
+					.services
+					.cache_statement(self.connection.product_id(), statement);
 				Ok(submitted)
 			})
 			.await
@@ -237,7 +239,11 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 		};
 		let remote_stream =
 			statement_store_subscription_stream(subscription, remote_subscription_id);
-		let cached = self.connection.services.cached_statements(kind, &topics);
+		let cached = self.connection.services.cached_statements(
+			self.connection.product_id(),
+			kind,
+			&topics,
+		);
 		let cached_page = (!cached.is_empty()).then(|| latest::RemoteStatementStoreSubscribeItem {
 			statements: cached.clone(),
 			is_complete: false,

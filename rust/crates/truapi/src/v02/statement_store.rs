@@ -14,7 +14,8 @@ pub enum RemoteStatementStoreSubmitResponse {
 	Stored,
 	/// The statement was handed to the network and no Statement Store confirmed
 	/// holding it. A store can still drop it, for instance when the signer's
-	/// account is full, and the product is not told. A subscription to its
-	/// topic receives it from the store once one serves it.
+	/// account is full, and the product is not told. The product's own
+	/// subscriptions show the statement until it expires, whether or not a
+	/// store holds it. Another product receives it once a store serves it.
 	Broadcast,
 }
