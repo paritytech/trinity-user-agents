@@ -4,9 +4,12 @@ use crate::product_id::ProductId;
 
 /// What an Honour vote is about. The host shows it on the sheet.
 ///
-/// The subject id on chain is the `blake2_256` of
-/// `"honour/subject/dotns:" ++ name`, `"honour/subject/tag:" ++ tag` or
-/// `"honour/subject/item:" ++ scope ++ "/" ++ id`.
+/// The host reads each dotNS name under the stack's TLD, as it reads every
+/// product name a product writes: on a `paseo` stack `chess.dot` is
+/// `chess.paseo`, and a name under another TLD is not a subject. The subject
+/// id on chain is the `blake2_256` of `"honour/subject/dotns:" ++ name`,
+/// `"honour/subject/tag:" ++ tag` or `"honour/subject/item:" ++ scope ++ "/"
+/// ++ id`, with each name as the host reads it.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 pub enum HonourSubject {
