@@ -3540,7 +3540,7 @@
       }
     },
     "stack.notice.misconfigured" : {
-      "comment" : "Notice at the top of the app when the network's People chain names another TLD than the network's published details",
+      "comment" : "Notice at the top of the app when the network's People chain names a different TLD from the network's published details",
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
