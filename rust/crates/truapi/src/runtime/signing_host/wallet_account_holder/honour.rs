@@ -81,7 +81,7 @@ impl WalletAccountHolder {
 		operation: HonourOperation,
 		prompt: &ReviewPrompt<'_>,
 	) -> Result<(), HonourError> {
-		let subject_id = subject_id(&operation.subject).ok_or(HonourError::InvalidSubject)?;
+		let (subject, subject_id) = self.serve_subject(operation.subject)?;
 		let product = honour_caller(&invocation)?;
 		let people = self.services.statement_store.chain_client("Honour").await;
 		let people = people.map_err(|error| {
@@ -116,7 +116,7 @@ impl WalletAccountHolder {
 		let review = |sheet| {
 			UserConfirmationReview::Honour(HonourReview {
 				calling_product_id: product.clone(),
-				subject: operation.subject.clone(),
+				subject: subject.clone(),
 				action: operation.action,
 				sheet,
 			})
@@ -222,7 +222,7 @@ impl WalletAccountHolder {
 		invocation: AccountInvocation<'_>,
 		subject: HonourSubject,
 	) -> Result<HostHonourStatusSubscribeItem, HonourError> {
-		let subject_id = subject_id(&subject).ok_or(HonourError::InvalidSubject)?;
+		let (_, subject_id) = self.serve_subject(subject)?;
 		let product = honour_caller(&invocation)?;
 		let ledger = self.honour_ledger()?;
 		let signer = self.personhood_signer(invocation.session).await?;
@@ -230,6 +230,15 @@ impl WalletAccountHolder {
 			signer.alias(PersonhoodCollection::People, &subject_context(&subject_id))?;
 		let _registration = self.honour_registrations.lock().await;
 		ledger.read_status(&product, &subject_alias).await.map_err(ledger_failure)
+	}
+
+	/// `subject` with each dotNS name under the id the stack serves it under,
+	/// and its id on chain. Fails with `InvalidSubject` for a subject that
+	/// breaks a rule of [`HonourSubject`].
+	fn serve_subject(&self, subject: HonourSubject) -> Result<(HonourSubject, [u8; 32]), HonourError> {
+		let subject = self.serve(subject).map_err(|_| HonourError::InvalidSubject)?.into_inner();
+		let subject_id = subject_id(&subject).ok_or(HonourError::InvalidSubject)?;
+		Ok((subject, subject_id))
 	}
 
 	/// Replaces the time a confirmed vote or clear may take until its
