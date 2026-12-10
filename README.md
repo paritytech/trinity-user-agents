@@ -288,9 +288,8 @@ spec, and a parachain also until the relay's is added; the chains that have
 what they need run meanwhile. The crate also bundles
 a chain-spec catalog for `paseo-next-v2` and `previewnet`, which a stack's
 provider never consults. The light
-client holds at most 32 connections and metrics watches at once and refuses a `connect` or
-a metrics watch past that, so a consumer that leaks them fails instead of growing; closing
-either hands its slot back.
+client holds at most 32 connections at once and refuses a `connect` past that, so a
+consumer that leaks them fails instead of growing; closing one hands its slot back.
 The limit covers only light-client connections; connections to a remote node are
 not capped. Only a provider built with `catalog()` resolves a genesis nobody
 registered from the catalog, so one for remote nodes never starts the light client
@@ -303,7 +302,7 @@ On native targets every `wss` connection, to a remote node or a light-client boo
 certificate against the webpki roots compiled into the crate, not the operating system's store.
 Every artifact exposes the sync progress of a running chain (its phase, its peers on
 each protocol and a stall verdict) as a watch, and the counters and gauges smoldot keeps
-for it as a second watch read at an interval.
+for it as a read.
 The crate
 compiles to one binary artifact per platform, each exposing the same
 `ChainProvider` contract, so a consumer needs neither a Rust toolchain nor a

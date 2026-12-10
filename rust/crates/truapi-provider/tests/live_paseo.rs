@@ -149,10 +149,10 @@ async fn light_lifecycle_reaches_ready() {
 
 	// A synced chain has finalized past genesis, which only the metrics read
 	// from the chain's own sync can show.
-	let mut metrics = provider
-		.metrics(PASEO_GENESIS, Duration::from_secs(1))
+	let reading = provider
+		.read_metrics(PASEO_GENESIS)
+		.await
 		.expect("a connected chain has metrics");
-	let reading = metrics.next().await.expect("the first reading is taken at once");
 	let finalized = reading
 		.metrics
 		.iter()

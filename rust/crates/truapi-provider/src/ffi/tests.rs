@@ -908,103 +908,28 @@ fn watching_a_chain_nothing_is_connected_to_fails() {
 	);
 }
 
-/// Foreign metrics listener stand-in.
-struct MetricsCollector {
-	readings: Sender<ChainMetrics>,
-	ended: Sender<()>,
-}
-
-impl ChainMetricsListener for MetricsCollector {
-	fn on_metrics(&self, metrics: ChainMetrics) -> Result<(), ChainProviderError> {
-		let _ = self.readings.send(metrics);
-		Ok(())
-	}
-
-	fn on_ended(&self) -> Result<(), ChainProviderError> {
-		let _ = self.ended.send(());
-		Ok(())
-	}
-}
-
-/// A host reads metrics only while the chain runs: the first reading comes
-/// at once, and the watch ends when the chain does rather than holding it.
+/// A host reads metrics on a timer of its own while the chain runs.
 #[test]
-fn a_metrics_watch_reports_at_once_and_ends_with_the_chain() {
+fn metrics_are_read_from_a_connected_chain() {
 	let provider = ChainProvider::new();
 	let (listener, _messages, _closed) = Collector::new();
-	let connection = provider
+	let _connection = provider
 		.connect(catalog_relay(), listener)
 		.expect("the catalog resolves its own relay genesis");
 
-	let (readings, reading_rx) = channel();
-	let (ended, ended_rx) = channel();
-	let _watch = provider
-		.watch_metrics(catalog_relay(), 1000, Arc::new(MetricsCollector { readings, ended }))
-		.expect("a connected chain can be watched");
-	let reading = reading_rx
-		.recv_timeout(Duration::from_secs(30))
-		.expect("the first reading is delivered at once");
+	let reading =
+		block_on(provider.read_metrics(catalog_relay())).expect("a connected chain has metrics");
 	assert!(!reading.metrics.is_empty(), "smoldot reports its metrics");
-
-	connection.disconnect();
-	ended_rx
-		.recv_timeout(Duration::from_secs(30))
-		.expect("the chain stopping fires on_ended");
 }
 
 #[test]
-fn watching_the_metrics_of_a_chain_nothing_is_connected_to_fails() {
-	let (readings, _reading_rx) = channel();
-	let (ended, _ended_rx) = channel();
-	let error = ChainProvider::new()
-		.watch_metrics(catalog_relay(), 1000, Arc::new(MetricsCollector { readings, ended }))
-		.err()
-		.expect("an unconnected chain has no metrics");
+fn reading_the_metrics_of_a_chain_nothing_is_connected_to_fails() {
+	let error = block_on(ChainProvider::new().read_metrics(catalog_relay()))
+		.expect_err("an unconnected chain has no metrics");
 	std::assert_matches!(
 		error,
 		ChainProviderError::NotRunning { genesis_hash } if genesis_hash == catalog_relay()
 	);
-}
-
-/// A host at the connection cap stops a metrics watch to make room, and can
-/// connect as soon as `on_ended` tells it the watch is gone.
-#[test]
-fn a_stopped_metrics_watch_frees_its_slot_by_on_ended() {
-	// The light client's connection cap, which the READMEs document.
-	const SLOTS: usize = 32;
-	let provider = ChainProvider::new();
-	let held: Vec<_> = (1..SLOTS)
-		.map(|_| {
-			let (listener, _messages, _closed) = Collector::new();
-			provider.connect(catalog_relay(), listener).expect("connect under the cap")
-		})
-		.collect();
-	let (readings, _reading_rx) = channel();
-	let (ended, ended_rx) = channel();
-	let watch = provider
-		.watch_metrics(catalog_relay(), 1000, Arc::new(MetricsCollector { readings, ended }))
-		.expect("the last slot is free");
-
-	watch.stop();
-	ended_rx.recv_timeout(Duration::from_secs(30)).expect("stopping fires on_ended");
-	let (listener, _messages, _closed) = Collector::new();
-	provider
-		.connect(catalog_relay(), listener)
-		.expect("the stopped watch freed its slot");
-	drop(held);
-}
-
-/// A host that computes an interval of zero gets an error it can handle, not a
-/// watch that reads back to back.
-#[test]
-fn a_zero_metrics_interval_is_refused() {
-	let (readings, _reading_rx) = channel();
-	let (ended, _ended_rx) = channel();
-	let error = ChainProvider::new()
-		.watch_metrics(catalog_relay(), 0, Arc::new(MetricsCollector { readings, ended }))
-		.err()
-		.expect("a zero interval is refused");
-	std::assert_matches!(error, ChainProviderError::IntervalOutOfRange);
 }
 
 #[test]

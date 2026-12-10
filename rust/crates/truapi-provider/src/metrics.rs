@@ -1,6 +1,6 @@
 //! Counters and gauges the embedded light client keeps for one chain, as
-//! reported by smoldot's `sudo_unstable_metrics` and watched through
-//! [`EmbeddedChainProvider::metrics`](crate::EmbeddedChainProvider::metrics).
+//! reported by smoldot's `sudo_unstable_metrics` and read through
+//! [`EmbeddedChainProvider::read_metrics`](crate::EmbeddedChainProvider::read_metrics).
 //!
 //! smoldot marks the list of metrics and their labels unstable, so these types
 //! carry each metric by the name smoldot gives it rather than as a field of
@@ -9,6 +9,8 @@
 use std::collections::HashMap;
 
 use smoldot::json_rpc::{methods, parse};
+
+use crate::ProviderError;
 
 /// One reading of every metric smoldot reports for a chain.
 ///
@@ -57,13 +59,29 @@ pub struct MetricEntry {
 	pub value: f64,
 }
 
-/// The metrics a `sudo_unstable_metrics` response frame carries, or `None`
-/// for an error answer or a frame that is not one.
-pub fn from_response(frame: &str) -> Option<ChainMetrics> {
-	let parse::Response::Success { result_json, .. } = parse::parse_response(frame).ok()? else {
-		return None;
+/// The `sudo_unstable_metrics` request with id `request_id`.
+pub fn request(request_id: u64) -> String {
+	format!(r#"{{"jsonrpc":"2.0","id":{request_id},"method":"sudo_unstable_metrics","params":[]}}"#)
+}
+
+/// What `frame` answers to the [`request`] with id `request_id`, or `None`
+/// when it answers another request.
+pub fn answer(frame: &str, request_id: u64) -> Option<Result<ChainMetrics, ProviderError>> {
+	let unreadable = || ProviderError::UnreadableMetrics { answer: frame.to_owned() };
+	let (id_json, result_json) = match parse::parse_response(frame) {
+		Ok(parse::Response::Success { id_json, result_json }) => (id_json, Some(result_json)),
+		Ok(parse::Response::Error { id_json, .. }) => (id_json, None),
+		_ => return Some(Err(unreadable())),
 	};
-	let snapshot: methods::MetricsSnapshot = serde_json::from_str(result_json).ok()?;
+	if id_json != request_id.to_string() {
+		return None;
+	}
+	let snapshot =
+		result_json.and_then(|json| serde_json::from_str::<methods::MetricsSnapshot>(json).ok());
+	Some(snapshot.map(reading).ok_or_else(unreadable))
+}
+
+fn reading(snapshot: methods::MetricsSnapshot) -> ChainMetrics {
 	let metrics = snapshot
 		.metrics
 		.into_iter()
@@ -87,7 +105,7 @@ pub fn from_response(frame: &str) -> Option<ChainMetrics> {
 				.collect(),
 		})
 		.collect();
-	Some(ChainMetrics { metrics })
+	ChainMetrics { metrics }
 }
 
 #[cfg(test)]

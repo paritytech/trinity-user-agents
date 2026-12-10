@@ -42,16 +42,16 @@ pub enum ProviderError {
 		/// The underlying failure.
 		reason: String,
 	},
-	/// The light client already holds as many connections and metrics watches
-	/// as the provider allows.
-	#[display("the light client already holds {limit} connections and metrics watches")]
+	/// The light client already holds as many connections as the provider
+	/// allows.
+	#[display("the light client already holds {limit} connections")]
 	TooManyConnections {
 		/// The ceiling that was reached.
 		limit: usize,
 	},
 	/// The embedded light client is not running this chain, so there is
-	/// nothing to watch on it until something connects to it. A chain served by
-	/// a remote node never runs in it.
+	/// nothing to watch or read on it until something connects to it. A chain
+	/// served by a remote node never runs in it.
 	#[display(
 		"the light client is not running chain 0x{}; connect to it first, since only light-client chains run in it",
 		hex::encode(genesis)
@@ -60,11 +60,13 @@ pub enum ProviderError {
 		/// The queried genesis hash.
 		genesis: [u8; 32],
 	},
-	/// A metrics watch was asked for with an interval outside 1 ms to
-	/// `i32::MAX` ms (about 24.8 days). Browser timers wait at most that long
-	/// and fire at once past it, so a longer interval would read back to back.
-	#[display("a metrics watch interval must be from 1 ms to {} ms", i32::MAX)]
-	IntervalOutOfRange,
+	/// smoldot answered a metrics read with an error, or with something this
+	/// crate cannot read. The smoldot this crate builds with does neither.
+	#[display("smoldot did not report metrics: {answer}")]
+	UnreadableMetrics {
+		/// smoldot's answer, as it gave it.
+		answer: String,
+	},
 	/// The native WebSocket backend was called without an ambient tokio
 	/// runtime to drive its transport.
 	#[display("the WebSocket backend requires an ambient tokio runtime")]

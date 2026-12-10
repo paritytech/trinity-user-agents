@@ -432,77 +432,25 @@ impl EmbeddedChainProvider {
 		.boxed())
 	}
 
-	/// Watch the counters and gauges the embedded light client keeps for
-	/// `genesis_hash`: the first item is read at once, and each later one at
-	/// least `interval` after the previous one was taken from the stream. The
-	/// stream ends when the client stops running the chain, and
-	/// on an error answer from smoldot, which the smoldot this crate builds
-	/// with does not give to this request.
+	/// Read the counters and gauges the embedded light client keeps for
+	/// `genesis_hash`. A host that follows them reads on a timer of its own.
 	///
-	/// The watch does not keep the chain running, and takes a connection slot
-	/// until it ends. Each reading is a JSON-RPC request on the chain, so the
-	/// watch's own readings count in `jsonrpcRequestsTotal`.
+	/// Reading does not keep the chain running. Each read is a JSON-RPC
+	/// request on the chain, so reads count in `jsonrpcRequestsTotal`.
 	///
-	/// Fails with:
-	/// - [`ProviderError::IntervalOutOfRange`] for an `interval` under 1 ms or over `i32::MAX` ms;
-	/// - [`ProviderError::NotRunning`] when the client is not running the chain, so connect first;
-	/// - [`ProviderError::TooManyConnections`] when every connection slot is taken.
-	pub fn metrics(
+	/// Fails with [`ProviderError::NotRunning`] when the client is not running
+	/// the chain, so connect first, or stops running it before it answers.
+	pub async fn read_metrics(
 		&self,
 		genesis_hash: [u8; 32],
-		interval: core::time::Duration,
-	) -> Result<futures::stream::BoxStream<'static, crate::ChainMetrics>, ProviderError> {
-		use futures::{
-			future::{self, Either},
-			stream::{self, StreamExt},
-		};
-
-		const REQUEST: &str = concat!(
-			r#"{"jsonrpc":"2.0","id":"truapi-provider:metrics","#,
-			r#""method":"sudo_unstable_metrics","params":[]}"#
-		);
-
-		let longest = core::time::Duration::from_millis(u64::from(i32::MAX.unsigned_abs()));
-		if !(core::time::Duration::from_millis(1)..=longest).contains(&interval) {
-			return Err(ProviderError::IntervalOutOfRange);
-		}
+	) -> Result<crate::ChainMetrics, ProviderError> {
 		// A chain the provider cannot resolve was never connected, so the client
 		// is not running it.
 		let resolved = self
 			.resolve(genesis_hash)
 			.map_err(|_| ProviderError::NotRunning { genesis: genesis_hash })?;
 		let relay = resolved.relay.map(|(relay, _)| relay);
-		let observer = self.light.observe(genesis_hash, &resolved.source, relay)?;
-		Ok(stream::unfold((observer, false), move |(mut observer, wait)| async move {
-			if wait {
-				let delay = futures_timer::Delay::new(interval);
-				// No request is in flight, so the responses can only end, which
-				// they do as soon as the chain stops.
-				let stopped = observer.next_response();
-				futures::pin_mut!(delay, stopped);
-				match future::select(delay, stopped).await {
-					Either::Left(_) => {},
-					Either::Right((None, _)) => return None,
-					Either::Right((Some(frame), _)) => {
-						tracing::warn!(%frame, "unasked-for frame on the metrics watch; ending it");
-						return None;
-					},
-				}
-			}
-			if !observer.send(REQUEST.to_owned()) {
-				return None;
-			}
-			let frame = observer.next_response().await?;
-			// smoldot writes the answer with the type `from_response` reads it
-			// with, so only an error answer gets here.
-			let Some(metrics) = crate::metrics::from_response(&frame) else {
-				tracing::warn!(%frame, "unreadable sudo_unstable_metrics answer; ending the metrics watch");
-				return None;
-			};
-			Some((metrics, (observer, true)))
-		})
-		.fuse()
-		.boxed())
+		self.light.read_metrics(genesis_hash, &resolved.source, relay).await
 	}
 
 	/// The relay a connect to `genesis_hash` brings up, from where the chain

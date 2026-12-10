@@ -5,7 +5,7 @@ use futures::{
 	FutureExt,
 	executor::block_on,
 	future::{self, Either},
-	stream::{BoxStream, StreamExt},
+	stream::StreamExt,
 };
 
 use super::LightState;
@@ -481,45 +481,30 @@ fn reports_finalized_height(reading: &crate::ChainMetrics) -> bool {
 	reading.metrics.iter().any(|metric| metric.name == "syncFinalizedBlockHeight")
 }
 
-/// A host reads metrics while the chain runs, and a watch it forgot must not
-/// keep the chain running after its last connection closes.
+/// A host reads on a timer of its own, so every read while the chain runs
+/// answers, and a read once it has stopped says so rather than keeping the
+/// chain running.
 #[test]
-fn metrics_start_with_a_reading_and_end_with_the_chain() {
+fn metrics_are_read_while_the_chain_runs_and_not_after() {
 	let provider = offline_provider();
 	let connection = block_on(provider.connect(RELAY_GENESIS)).expect("offline add_chain succeeds");
-	let mut metrics = provider
-		.metrics(RELAY_GENESIS, Duration::from_millis(10))
-		.expect("a connected chain has metrics");
-	let first = block_on(metrics.next()).expect("the first reading comes at once");
+	let first =
+		block_on(provider.read_metrics(RELAY_GENESIS)).expect("a connected chain has metrics");
 	assert!(reports_finalized_height(&first), "unexpected reading: {first:?}");
-	block_on(metrics.next()).expect("readings repeat every interval");
+	block_on(provider.read_metrics(RELAY_GENESIS)).expect("a later read answers too");
 
 	connection.close();
-	assert!(!provider.is_connected(RELAY_GENESIS), "the watch does not hold the chain");
-	assert!(ends_promptly(metrics), "the stream ends once the chain stops running");
+	assert!(!provider.is_connected(RELAY_GENESIS), "reading does not hold the chain");
+	assert_eq!(
+		block_on(provider.read_metrics(RELAY_GENESIS)),
+		Err(ProviderError::NotRunning { genesis: RELAY_GENESIS })
+	);
 }
 
-/// Whether `metrics` ends within ten seconds, far sooner than any interval
-/// the tests use after the first reading.
-fn ends_promptly(metrics: BoxStream<'static, crate::ChainMetrics>) -> bool {
-	let deadline = futures_timer::Delay::new(Duration::from_secs(10));
-	matches!(block_on(future::select(metrics.count(), deadline)), Either::Left(_))
-}
-
-/// Whether `provider` still has every connection slot free, by spending them.
-fn every_slot_is_free(provider: &EmbeddedChainProvider) -> bool {
-	(0..super::MAX_CONNECTIONS)
-		.map(|_| block_on(provider.connect(RELAY_GENESIS)))
-		.collect::<Result<Vec<_>, _>>()
-		.is_ok()
-}
-
-/// A parachain's add names its relay, which the watch has to find among the
-/// chains the client runs. When the parachain stops, the watch has to go with
-/// it, or it would hold the parachain's add, and its slot, with nothing left
-/// to end it.
+/// A parachain's reader names its relay, which it has to find among the
+/// chains the client runs.
 #[test]
-fn a_parachain_watch_ends_with_the_parachain_and_hands_its_slot_back() {
+fn a_parachain_has_metrics_while_it_runs() {
 	let provider = EmbeddedChainProvider::builder()
 		.chain(RELAY_GENESIS, ChainSource::light_client(RELAY_SPEC).build())
 		.parachain(
@@ -529,118 +514,69 @@ fn a_parachain_watch_ends_with_the_parachain_and_hands_its_slot_back() {
 		)
 		.build();
 	let connection = block_on(provider.connect(PARACHAIN_GENESIS)).expect("parachain connects");
-	let mut metrics = provider
-		.metrics(PARACHAIN_GENESIS, Duration::from_secs(3600))
-		.expect("a connected parachain has metrics");
-	let first = block_on(metrics.next()).expect("the parachain reports a reading");
-	assert!(reports_finalized_height(&first), "unexpected reading: {first:?}");
+	let reading = block_on(provider.read_metrics(PARACHAIN_GENESIS))
+		.expect("the parachain reports a reading");
+	assert!(reports_finalized_height(&reading), "unexpected reading: {reading:?}");
 
 	connection.close();
-	assert!(every_slot_is_free(&provider), "the stopped parachain took its watch's slot with it");
-	assert!(ends_promptly(metrics), "the watch ends once the parachain stops running");
+	assert_eq!(
+		block_on(provider.read_metrics(PARACHAIN_GENESIS)),
+		Err(ProviderError::NotRunning { genesis: PARACHAIN_GENESIS })
+	);
 }
 
-/// A watch waiting out a long interval still ends as soon as the chain stops,
-/// so a host learns the chain is gone without waiting for the next reading.
+/// The reader of a run that stopped names an add smoldot has removed, so a
+/// later run of the same chain has to read through a reader of its own.
 #[test]
-fn a_watch_ends_when_the_chain_stops_not_at_the_next_reading() {
-	let provider = offline_provider();
-	let connection = block_on(provider.connect(RELAY_GENESIS)).expect("offline add_chain succeeds");
-	let mut metrics = provider
-		.metrics(RELAY_GENESIS, Duration::from_secs(3600))
-		.expect("a connected chain has metrics");
-	block_on(metrics.next()).expect("the first reading comes at once");
-
-	connection.close();
-	assert!(ends_promptly(metrics), "the watch ends within the interval");
-}
-
-/// A host that keeps a watch on a chain that stopped must not keep its slot
-/// spent: the chain's stop hands it back, before the watch is dropped.
-#[test]
-fn a_watch_on_a_chain_that_stops_hands_its_slot_back() {
-	let provider = offline_provider();
-	let connection = block_on(provider.connect(RELAY_GENESIS)).expect("offline add_chain succeeds");
-	let _metrics = provider
-		.metrics(RELAY_GENESIS, Duration::from_secs(1))
-		.expect("a connected chain has metrics");
-
-	connection.close();
-	assert!(every_slot_is_free(&provider), "the stopped chain took its watch's slot with it");
-}
-
-/// A watch left over from a run of a chain that stopped must not end a watch
-/// on a later run of the same chain when it is dropped.
-#[test]
-fn dropping_a_watch_from_an_earlier_run_leaves_a_later_one_running() {
+fn a_later_run_of_a_chain_reads_through_its_own_reader() {
 	let provider = offline_provider();
 	let first_run = block_on(provider.connect(RELAY_GENESIS)).expect("first run");
-	let earlier = provider
-		.metrics(RELAY_GENESIS, Duration::from_secs(1))
-		.expect("the first run has metrics");
+	block_on(provider.read_metrics(RELAY_GENESIS)).expect("the first run has metrics");
 	first_run.close();
 
 	let _second_run = block_on(provider.connect(RELAY_GENESIS)).expect("second run");
-	let mut later = provider
-		.metrics(RELAY_GENESIS, Duration::from_millis(10))
-		.expect("the second run has metrics");
-	block_on(later.next()).expect("the later watch reads at once");
-	drop(earlier);
-	block_on(later.next()).expect("the later watch still reads after the earlier one is dropped");
+	block_on(provider.read_metrics(RELAY_GENESIS)).expect("the second run has metrics");
 }
 
-/// An interval a browser timer cannot wait would read the metrics back to
-/// back: zero and anything under a millisecond round down to no wait, and
-/// anything over `i32::MAX` ms wraps to a negative one. Both are refused
-/// rather than spinning, on every target alike.
+/// A host at the connection cap can still read: a chain has one reader at
+/// most, so readers cannot leak the way connections can.
 #[test]
-fn intervals_a_browser_timer_cannot_wait_are_refused() {
+fn reading_takes_no_connection_slot() {
+	let provider = offline_provider();
+	let _held: Vec<_> = (0..super::MAX_CONNECTIONS)
+		.map(|_| block_on(provider.connect(RELAY_GENESIS)).expect("connect under the cap"))
+		.collect();
+	block_on(provider.read_metrics(RELAY_GENESIS)).expect("a read at the cap answers");
+}
+
+/// Reads of one chain share its reader, so each has to get its own answer
+/// rather than one taking both and the other waiting forever.
+#[test]
+fn concurrent_reads_each_get_an_answer() {
 	let provider = offline_provider();
 	let _connection =
 		block_on(provider.connect(RELAY_GENESIS)).expect("offline add_chain succeeds");
-	let longest = Duration::from_millis(i32::MAX.unsigned_abs().into());
-	for interval in [Duration::ZERO, Duration::from_micros(999), longest + Duration::from_millis(1)]
-	{
-		let error = provider.metrics(RELAY_GENESIS, interval).err();
-		assert_eq!(error, Some(ProviderError::IntervalOutOfRange), "{interval:?}");
-	}
-	for interval in [Duration::from_millis(1), longest] {
-		assert!(provider.metrics(RELAY_GENESIS, interval).is_ok(), "{interval:?} is waitable");
-	}
-}
-
-/// A watch costs the client what a connection does, so a consumer that leaks
-/// watches hits the same ceiling, and dropping one hands its slot back.
-#[test]
-fn a_metrics_watch_spends_a_slot_until_dropped() {
-	let provider = offline_provider();
-	let mut held = Vec::new();
-	for _ in 1..super::MAX_CONNECTIONS {
-		held.push(block_on(provider.connect(RELAY_GENESIS)).expect("connect under the cap"));
-	}
-	let metrics = provider
-		.metrics(RELAY_GENESIS, Duration::from_secs(1))
-		.expect("the last slot is free");
-	let error = block_on(provider.connect(RELAY_GENESIS))
-		.err()
-		.expect("the watch took the last slot");
-	assert_eq!(error, ProviderError::TooManyConnections { limit: super::MAX_CONNECTIONS });
-
-	drop(metrics);
-	block_on(provider.connect(RELAY_GENESIS)).expect("the dropped watch freed its slot");
+	let reads =
+		future::join(provider.read_metrics(RELAY_GENESIS), provider.read_metrics(RELAY_GENESIS));
+	let deadline = futures_timer::Delay::new(Duration::from_secs(10));
+	let Either::Left(((first, second), _)) = block_on(future::select(Box::pin(reads), deadline))
+	else {
+		panic!("a read never got its answer");
+	};
+	first.expect("the first read answers");
+	second.expect("the second read answers");
 }
 
 #[test]
 fn an_unconnected_chain_has_no_metrics() {
 	let provider = offline_provider();
-	let error = provider
-		.metrics(RELAY_GENESIS, Duration::from_secs(1))
-		.err()
-		.expect("nothing runs the chain");
-	assert_eq!(error, ProviderError::NotRunning { genesis: RELAY_GENESIS });
+	assert_eq!(
+		block_on(provider.read_metrics(RELAY_GENESIS)),
+		Err(ProviderError::NotRunning { genesis: RELAY_GENESIS })
+	);
 }
 
-/// A parachain's watch also needs its relay, but the error names the chain
+/// A parachain's read also needs its relay, but the error names the chain
 /// the host asked about, which is the one it has to connect.
 #[test]
 fn an_unconnected_parachain_is_the_chain_named_as_not_running() {
@@ -652,11 +588,10 @@ fn an_unconnected_parachain_is_the_chain_named_as_not_running() {
 			RELAY_GENESIS,
 		)
 		.build();
-	let error = provider
-		.metrics(PARACHAIN_GENESIS, Duration::from_secs(1))
-		.err()
-		.expect("nothing runs the parachain");
-	assert_eq!(error, ProviderError::NotRunning { genesis: PARACHAIN_GENESIS });
+	assert_eq!(
+		block_on(provider.read_metrics(PARACHAIN_GENESIS)),
+		Err(ProviderError::NotRunning { genesis: PARACHAIN_GENESIS })
+	);
 }
 
 #[test]

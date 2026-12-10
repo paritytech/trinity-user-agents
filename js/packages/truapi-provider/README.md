@@ -10,10 +10,9 @@ You connect to a chain by its genesis hash. A provider built for a Trinity stack
 fetched for it. Without a stack, the bundled catalog provides the spec and relay
 wiring of `paseo-next-v2` and `previewnet`. One light client is shared across all
 connections, and its synced state is kept between launches, so a launch resumes
-from finalized state instead of syncing from scratch. It holds at most 32
-connections and metrics watches at once and rejects a `connect` or a `metrics`
-watch past that, so a client that leaks them fails instead of growing; closing
-either hands its slot back. Connections to a
+from finalized state instead of syncing from scratch. It holds at most 32 of them
+at once and rejects a `connect` past that, so a client that leaks connections
+fails instead of growing; closing one hands its slot back. Connections to a
 remote node you registered with `addRpcChain` are not counted against it. A
 provider with an `addRpcChain` registration connects only to chains registered
 on it. The catalog does not resolve any other genesis hash for it, so a host on
@@ -155,26 +154,19 @@ the chain. A parachain goes from `connecting` straight to `ready`, so watch its
 relay for warp sync progress. `lifecycle` throws for a chain nothing is
 connected to.
 
-The counters and gauges the light client keeps for a chain are read the same
-way, at an interval given in milliseconds:
+The counters and gauges the light client keeps for a chain are read on
+request. To follow them, read on a timer of your own:
 
 ```js
-const watch = provider.metrics(chains.relay, 5000);
-for (let reading; (reading = await watch.next()); ) {
-  // reading.metrics: [{ name, kind: "counter" | "gauge", entries: [{ labels, value }] }]
-}
+const reading = await provider.readMetrics(chains.relay);
+// reading.metrics: [{ name, kind: "counter" | "gauge", entries: [{ labels, value }] }]
 ```
 
-The first `next()` resolves at once, and each later one at least the interval
-after the one before. The
-names are smoldot's, such as `syncFinalizedBlockHeight`, and smoldot marks the
-list of metrics and their labels unstable, so match on names and tolerate ones
-you do not know. The watch takes one of the 32 slots until it ends, and its own
-readings count in `jsonrpcRequestsTotal`. It does not keep the chain running: it
-resolves `undefined` after `watch.close()`, which hands the slot back, or once
-nothing holds the chain. `metrics` throws for a chain nothing is connected to,
-and for an interval of 0 or over `2 ** 31 - 1`, the longest a browser timer
-waits. It also throws when every slot is taken.
+The names are smoldot's, such as `syncFinalizedBlockHeight`, and smoldot marks
+the list of metrics and their labels unstable, so match on names and tolerate
+ones you do not know. Reading does not keep the chain running, and reads count
+in `jsonrpcRequestsTotal`. `readMetrics` rejects for a chain nothing is
+connected to.
 
 ## Native hosts
 

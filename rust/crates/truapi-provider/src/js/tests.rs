@@ -67,7 +67,8 @@ fn connection_types_read_the_fields_a_host_names() {
 fn the_exported_names_match_the_documented_ones() {
 	let mut builder = ChainProviderBuilder::new();
 	let handle = JsValue::from(builder.build().expect("an empty builder builds"));
-	for name in ["connect", "lifecycle", "metrics", "loadDatabase", "saveDatabase", "addLightSpec"]
+	for name in
+		["connect", "lifecycle", "readMetrics", "loadDatabase", "saveDatabase", "addLightSpec"]
 	{
 		let found = js_sys::Reflect::get(&handle, &JsValue::from_str(name))
 			.expect("the handle is an object");
@@ -143,44 +144,6 @@ fn metrics_cross_as_the_declared_object() {
 			}],
 		})
 	);
-}
-
-/// Items that never end and hold `held` until they are dropped, standing in
-/// for a metrics watch's observer, which holds a connection slot.
-fn items_holding(held: &Arc<()>) -> BoxStream<'static, u32> {
-	let held = Arc::clone(held);
-	futures::stream::pending()
-		.map(move |item| {
-			let _held = &held;
-			item
-		})
-		.boxed()
-}
-
-/// A metrics watch holds a connection slot through its items, so closing it
-/// has to drop them then, not when JS gets round to freeing the handle.
-#[wasm_bindgen_test]
-async fn closing_a_watch_drops_its_items() {
-	let held = Arc::new(());
-	let watch = Watch::new(items_holding(&held));
-	watch.close();
-	assert_eq!(Arc::strong_count(&held), 1, "closing the watch dropped its items");
-	assert_eq!(watch.next().await, None);
-}
-
-/// A `next()` waiting when the watch closes holds the items, so it is the one
-/// that has to drop them once the close wakes it.
-#[wasm_bindgen_test]
-async fn closing_a_watch_while_next_waits_drops_its_items() {
-	let held = Arc::new(());
-	let watch = Watch::new(items_holding(&held));
-	let next = watch.next();
-	futures::pin_mut!(next);
-	assert!(futures::poll!(next.as_mut()).is_pending(), "nothing to read yet");
-
-	watch.close();
-	assert_eq!(next.await, None);
-	assert_eq!(Arc::strong_count(&held), 1, "the woken next() dropped the items");
 }
 
 /// The crate stores nothing, so a provider nobody gave storage to must say
