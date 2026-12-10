@@ -60,33 +60,17 @@ struct ProductPaymentDiagnosticsTests {
         case boom
     }
 
-    /// The event the table builds for a payment signal, spelled out field by field, so a key the
-    /// table stops declaring or one it never declared fails the test that asserts it.
+    /// The event the table builds for a payment signal, which names the product except where the
+    /// signal is scoped to none.
     private func expectedPaymentMarkerEvent(
         _ marker: String,
         level: HostLogLevel,
         product: String? = "example.dot",
         tags: [String: String] = [:]
     ) -> HostEvent {
-        let name = "truapi.product_payment.\(marker)"
-
-        var expectedTags = [
-            "host.platform": "ios",
-            "host.app_variant": "test",
-            "host.native_app_version": "1.2.3",
-            "host.os_version": "26.5",
-            "host.launch_id": "d93fe846-8f3c-4cfa-a440-402b6f7b43d3"
-        ]
+        var expectedTags = tags
         expectedTags["product"] = product
-        expectedTags.merge(tags) { _, new in new }
 
-        return HostEvent(
-            name: name,
-            level: level,
-            fingerprint: [name],
-            tags: expectedTags,
-            extras: ["host.app_build": .integer(456)],
-            counters: [:]
-        )
+        return expectedHostMarkerEvent("truapi.product_payment.\(marker)", level: level, tags: expectedTags)
     }
 }
