@@ -121,6 +121,20 @@ const suite = wasmIsBuilt("web/truapi_server_bg.wasm")
   : describe.skip;
 
 suite("real WASM core ↔ createMockHost bridge", () => {
+  it("constructs normalized product IDs through the existing Rust core", async () => {
+    const { parseProductId } = await import("@parity/truapi-host/product-id");
+    expect([
+      parseProductId(" PEOPL.DOT "),
+      parseProductId("localhost:3000"),
+      parseProductId("worker.truapi-playground.paseo"),
+    ]).toEqual([
+      "peopl.dot",
+      "localhost:3000",
+      "worker.truapi-playground.paseo",
+    ]);
+    expect(() => parseProductId("not a product")).toThrow();
+  });
+
   it("opens a product only under an id the stack serves, and names that id", async () => {
     const { WasmPairingHostRuntime, initSync } = await import(glueUrl.href);
     const { createWasmRawCallbacks } =
