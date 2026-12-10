@@ -12,7 +12,7 @@ use parity_scale_codec::Decode;
 use serde_json::Value;
 use subxt_rpcs::client::{RpcClient, rpc_params};
 use truapi::{
-	chain::{EvmContractCaller, EvmContractError},
+	chain::EvmContractError,
 	host_logic::dotns_gateway::{
 		ClaimBlocker, DotnsError, DotnsIdentity, DotnsTransport, account_alias_key,
 		account_names_key, claim_blocker, classify_labels, label_available, lite_label_owner_key,
@@ -180,7 +180,9 @@ impl DotnsTransport for AssetHubReader {
 	}
 
 	async fn view(&mut self, dest: &[u8; 20], input: Vec<u8>) -> Result<Vec<u8>, EvmContractError> {
-		EvmContractCaller::read(&mut self.rpc, dest, &input).await
+		use truapi::chain::RuntimeApiCallerExt as _;
+
+		self.rpc.read(dest, &input).await
 	}
 
 	async fn views(
@@ -188,9 +190,11 @@ impl DotnsTransport for AssetHubReader {
 		dest: &[u8; 20],
 		inputs: Vec<Vec<u8>>,
 	) -> Vec<Result<Vec<u8>, EvmContractError>> {
+		use truapi::chain::RuntimeApiCallerExt as _;
+
 		futures::future::join_all(inputs.into_iter().map(|input| {
 			let mut rpc = self.rpc.clone();
-			async move { EvmContractCaller::read(&mut rpc, dest, &input).await }
+			async move { rpc.read(dest, &input).await }
 		}))
 		.await
 	}

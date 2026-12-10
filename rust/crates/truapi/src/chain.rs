@@ -10,7 +10,8 @@
 //! shared chainHead client.
 //!
 //! Contract calls are the exception: a [`RuntimeApiCaller`] is taken as
-//! `&mut impl` and its transport selects the chain and block, and an
+//! `&mut impl`, its transport selects the chain and block and
+//! [`RuntimeApiCallerExt`] reads contracts over it, and an
 //! [`EvmContractCaller`] prepares and executes writes on the one chain it
 //! was built for.
 //!
@@ -35,7 +36,9 @@ mod subxt_chain;
 mod tx_submitter;
 mod tx_validator;
 
-pub use crate::evm_contract::{EvmContractCaller, EvmContractError, PreparedEvmTransaction};
+pub use crate::evm_contract::{
+	EvmContractCaller, EvmContractError, PreparedEvmTransaction, RuntimeApiCallerExt,
+};
 pub use account_nonces::AccountNonces;
 pub use block_backend::{BlockBackend, DispatchOutcome};
 pub use extrinsic::{

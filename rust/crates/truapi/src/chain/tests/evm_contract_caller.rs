@@ -21,7 +21,7 @@ use crate::{
 	chain::{
 		ContractResult, DEFAULT_MORTALITY_PERIOD, EvmContractCaller, EvmContractError,
 		ExecReturnValue, ExtrinsicService, MortalExtrinsic, Mortality, RawDispatchError,
-		RuntimeApiCaller, StorageDeposit, Weight,
+		RuntimeApiCaller, RuntimeApiCallerExt as _, StorageDeposit, Weight,
 	},
 	host_internal::extrinsic::{Sr25519Signer, tests::split_v4},
 };
@@ -487,7 +487,7 @@ fn a_runtime_call_failure_preserves_the_rpc_error() {
 	let client = block_on(chain.rpc_client("contract_read", &GENESIS.0)).unwrap();
 	let mut rpc = subxt_rpcs::RpcClient::new(client);
 
-	let error = block_on(EvmContractCaller::read(&mut rpc, &CONTRACT, INPUT)).unwrap_err();
+	let error = block_on(rpc.read(&CONTRACT, INPUT)).unwrap_err();
 
 	let source = std::error::Error::source(&error)
 		.and_then(|source| source.downcast_ref::<Box<subxt::Error>>())
@@ -539,11 +539,8 @@ fn only_a_contract_revert_reads_as_reverted() {
 		),
 		(Ok(vec![0xff]), "ReviveApi_call output is not a ContractResult"),
 	] {
-		let result = block_on(EvmContractCaller::read(
-			&mut ScriptedRuntimeApi(VecDeque::from([answer])),
-			&CONTRACT,
-			INPUT,
-		));
+		let result =
+			block_on(ScriptedRuntimeApi(VecDeque::from([answer])).read(&CONTRACT, INPUT));
 
 		assert_eq!(result.map_err(|error| error.to_string()), Err(expected.to_string()));
 	}
@@ -560,12 +557,9 @@ fn a_contract_read_batch_keeps_successes_and_each_failure_in_request_order() {
 		Ok(simulation_result(Ok(ExecReturnValue { flags: 0, data: vec![6] }))),
 	]);
 	let inputs = vec![INPUT.to_vec(); answers.len()];
-	let results = {
-		let mut runtime = ScriptedRuntimeApi(answers);
-		let contract = CONTRACT;
-		block_on(crate::evm_contract::read_batch(&mut runtime, &contract, inputs))
-	};
+	let results = block_on(ScriptedRuntimeApi(answers).read_batch(&CONTRACT, inputs));
 	let outcomes: Vec<_> = results
+		.into_iter()
 		.map(|result| {
 			result.map_err(|error| match error {
 				EvmContractError::Reverted { .. } => "reverted",
@@ -623,13 +617,10 @@ fn a_simulated_module_error_matches_its_metadata_indices() {
 	);
 	let encoded = module_error.encode_as_type(dispatch_error_type, metadata.types()).unwrap();
 
-	let error = block_on(EvmContractCaller::read(
-		&mut ScriptedRuntimeApi(VecDeque::from([Ok(simulation_result(Err(RawDispatchError(
-			encoded,
-		))))])),
-		&CONTRACT,
-		INPUT,
-	))
+	let error = block_on(
+		ScriptedRuntimeApi(VecDeque::from([Ok(simulation_result(Err(RawDispatchError(encoded))))]))
+			.read(&CONTRACT, INPUT),
+	)
 	.unwrap_err();
 
 	assert!(error.is_module_error(unfunded));
