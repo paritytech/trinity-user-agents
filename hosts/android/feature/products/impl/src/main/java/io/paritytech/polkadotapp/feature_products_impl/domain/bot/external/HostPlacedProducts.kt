@@ -22,8 +22,8 @@ class HostPlacedProducts @Inject constructor(
     private val dotNsTldProvider: DotNsTldProvider,
 ) {
     /**
-     * Nothing until the TLD is known, so the chats a device already has are not held back by a
-     * chain read; a TLD persisted by a previous process costs none.
+     * Nothing until the TLD is known, so the chats a device already has are not held back waiting
+     * for it.
      */
     fun observe(): Flow<List<Product>> = flow {
         val tld = dotNsTldProvider.currentTldOrNull() ?: run {
