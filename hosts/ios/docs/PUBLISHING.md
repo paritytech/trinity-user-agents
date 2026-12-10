@@ -164,12 +164,10 @@ starts from. When a newer copy changes one of them, the change takes effect at
 the next launch, and the app asks the user to restart once the core has stored
 that copy.
 
-A service the copy lacks comes from the bundled copy. The identity backend and
-its TURN issuer come as a pair, and so do the DotNS content resolver and its
-registry, while the IPFS gateway and the Coinage instance come on their own. The
-app never takes the `AccountDataStore` contract from the bundled copy. When the
-core database does not open, the app takes all of them from the bundled copy, and
-building the runtime then fails as well.
+A service the copy lacks comes from the bundled copy, as
+[`StackServices`](../../../rust/crates/truapi/src/stack/services.rs) describes.
+When the core database does not open, the app takes all of them from the bundled
+copy, and building the runtime then fails as well.
 
 The identity backend is
 [device-uniqueness-backend-community](https://github.com/paritytech/device-uniqueness-backend-community),

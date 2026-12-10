@@ -4,25 +4,23 @@ import TrUAPIHost
 
 /// Reports fixed stack services, or none.
 final class StubStackServices: StackServicesProviding, @unchecked Sendable {
-    let current: AppStackServices?
+    let current: StackServices?
 
-    init(_ current: AppStackServices? = .stub) {
+    init(_ current: StackServices? = .stub) {
         self.current = current
     }
 
-    func services() -> AppStackServices? { current }
-
-    func launchServices() -> StackServices? { nil }
+    func services() -> StackServices? { current }
 }
 
-extension AppStackServices {
-    static let stub = AppStackServices(
-        dubUrl: URL(string: "https://dub.example.com/")!,
-        turnUrl: URL(string: "https://turn.example.com/")!,
-        ipfsGatewayUrl: URL(string: "https://ipfs.example.com/ipfs/")!,
-        dotNsContentResolver: Data(repeating: 0xD2, count: 20),
-        dotNsRegistry: nil,
+extension StackServices {
+    static let stub = StackServices(
+        dub: "https://dub.example.com/",
+        turn: "https://turn.example.com/",
+        ipfsGateway: "https://ipfs.example.com/ipfs/",
+        dotnsContentResolver: Data(repeating: 0xD2, count: 20),
+        dotnsRegistry: nil,
         accountDataStore: nil,
-        coinageInstanceId: 0
+        coinageInstance: 0
     )
 }

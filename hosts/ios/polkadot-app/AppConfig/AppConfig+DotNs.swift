@@ -22,8 +22,8 @@ extension AppConfig {
 
             return DotNsConfig(
                 contractsChainId: AppConfig.Chains.assethubChain,
-                resolverContractAddress: services.dotNsContentResolver,
-                nameRegistryContractAddress: services.dotNsRegistry,
+                resolverContractAddress: services.dotnsContentResolver,
+                nameRegistryContractAddress: services.dotnsRegistry,
                 ipfsGatewayBaseUrl: services.ipfsGatewayUrl
             )
         }

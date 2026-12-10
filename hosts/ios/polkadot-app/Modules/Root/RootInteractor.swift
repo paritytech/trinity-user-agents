@@ -175,16 +175,11 @@ final class RootInteractor {
 
             // The wait tolerates non-invalidity errors, so reaching this point does not by itself
             // prove a config was applied.
-            guard appliedConfigReader()?.isValid == true else {
-                return .configurationBroken
+            switch MissingLaunchInput.first(appliedConfig: appliedConfigReader(), stackServices: stackServices) {
+            case .remoteConfig: return .configurationBroken
+            case .stackServices: return .stackServicesUnavailable
+            case nil: return .ready
             }
-
-            // The service accessors trap without the stack's services.
-            guard stackServices.services() != nil else {
-                return .stackServicesUnavailable
-            }
-
-            return .ready
         } catch RemoteConfigError.invalidConfig {
             return .configurationBroken
         } catch {

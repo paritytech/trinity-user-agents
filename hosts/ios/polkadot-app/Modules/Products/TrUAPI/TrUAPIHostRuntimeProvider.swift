@@ -166,7 +166,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
             deviceEncryptionKey: handedOverKey,
             materialsEnabled: appliedConfig()?.materialsEnabled ?? false
         )
-        runtimeConfig.launchServices = stackServices.launchServices()
+        runtimeConfig.launchServices = stackServices.services()
 
         let chainConnections = TrUAPIV2SpecConnectionPool(
             chainRegistry: chainRegistry,

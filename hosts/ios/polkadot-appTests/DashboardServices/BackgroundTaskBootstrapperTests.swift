@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import ChainRegistry
+import TrUAPIHost
 
 @testable import polkadot_app
 
@@ -70,7 +71,7 @@ private extension BackgroundTaskBootstrapperTests {
         tld: String? = "dot",
         destination: RootDestination = .dashboard,
         appliedConfig: RemoteAppConfig? = Self.validConfig,
-        stackServices: AppStackServices? = .stub
+        stackServices: StackServices? = .stub
     ) -> BackgroundTaskBootstrapper {
         let chainRegistry = MockChainRegistry()
         chainRegistry.chainsOnSubscribe = [
