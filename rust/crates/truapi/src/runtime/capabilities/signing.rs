@@ -25,7 +25,7 @@ use crate::{
 		AccountHolder, LEGACY_ACCOUNT_UNAVAILABLE_REASON, LEGACY_PRODUCT_ACCOUNT_MISMATCH_REASON,
 		LegacySigner, ProductRuntimeHost,
 		authority::{
-			AuthorityError, CreateTransactionAuthorityRequest, GrantKeeping,
+			AuthorityError, CreateTransactionAuthorityRequest,
 			SignPayloadAuthorityRequest, SignRawAuthorityRequest,
 		},
 		legacy_transaction_call_error,
@@ -137,7 +137,7 @@ impl<H: AccountHolder> Signing for ProductRuntimeHost<H> {
 	> {
 		version(request)
 			.exec(|request| async move {
-				if !Self::SERVES_PRODUCT_CALLS {
+				if !self.serves_product_calls() {
 					return Err(CallError::Unsupported);
 				}
 				self.confirm_product_call(cx, request).await
@@ -270,10 +270,18 @@ impl<H: AccountHolder> Signing for ProductRuntimeHost<H> {
 }
 
 impl<H: AccountHolder> ProductRuntimeHost<H> {
-	/// Whether this host serves product calls. Only a signing host does, and
-	/// not in the browser, where no durable engine runs.
-	const SERVES_PRODUCT_CALLS: bool =
-		!cfg!(target_arch = "wasm32") && matches!(H::GRANT_KEEPING, GrantKeeping::Wallet);
+	/// Whether this host serves product calls. Only a host whose durable
+	/// engine runs does, which is a signing host outside the browser.
+	#[cfg(not(target_arch = "wasm32"))]
+	fn serves_product_calls(&self) -> bool {
+		self.connection.services.durable_engine().is_some()
+	}
+
+	/// The browser runs no durable engine, so it serves no product calls.
+	#[cfg(target_arch = "wasm32")]
+	fn serves_product_calls(&self) -> bool {
+		false
+	}
 
 	/// Checks that the caller may use the call's origin, decodes the call and
 	/// asks the user to confirm it. The call is not registered or broadcast.
