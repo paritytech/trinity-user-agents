@@ -1,0 +1,238 @@
+---
+title: "Trinity stack build config"
+type: design
+status: draft
+author: Mikelle
+created: 2026-11-18
+pr: 2200
+---
+
+# Trinity stack build config
+
+## Problem
+
+Right now each host decides in code which stack it runs. Every build carries the descriptors of three stacks, and the
+code picks one. iOS picks by compiler flags, Android by the `TestnetEnvironment` its build type sets, and dotli by the
+network the person selects. If the Polkadot Community Foundation (PCF) or anyone else wants to ship a different stack,
+they have to change that code.
+
+The mobile apps take their descriptors from `stacks/` in this repository, where a daily refresh job updates them through
+a pull request. dotli keeps its own copies in `packages/config/.trinity/`, and its deployment sets
+`VITE_NETWORKS` to say which of them the page offers.
+
+```mermaid
+flowchart LR
+  S1["stacks/ in this repository<br/>committed descriptor copies<br/>refreshed daily through a pull request"]
+  B1["iOS and Android build<br/>copies three stacks into the app"]
+  C1["code picks one per build<br/>iOS: compiler flags<br/>Android: TestnetEnvironment"]
+  S2[".trinity/ in dotli<br/>committed descriptor copies<br/>updated with trinity-stack update"]
+  B2["dotli build<br/>bundles three stacks"]
+  C2["loadStack.ts loads the selected one<br/>from the networks in VITE_NETWORKS<br/>and sets reserved values from a table"]
+  K["core"]
+  S1 --> B1 --> C1 --> K
+  S2 --> B2 --> C2 --> K
+```
+
+[RFC 2](https://github.com/paritytech/trinity-user-agents/blob/main/docs/rfcs/trinity-stack-hosts.md), "Hosts load
+stacks from descriptors", moves this choice out of host code. Each build ships its stack's pointer, a copy of the
+stack's descriptor, and whether the stack may use reserved values, such as Polkadot's genesis hashes and the `dot` TLD.
+RFC 2 does not give these a file format, and [#1899](https://github.com/paritytech/trinity-user-agents/issues/1899)
+needs one.
+
+## Proposal
+
+A build config is a small JSON file that names one stack by its link, which holds the descriptor's URL and the
+publisher's key. A build has one config for each stack it offers. Every mobile build offers one stack, and some dotli
+deployments offer several.
+
+```mermaid
+flowchart LR
+  URL["publisher's URL<br/>signed descriptor"]
+  R["refresh, daily<br/>downloads and verifies"]
+  PR["pull request<br/>CI checks every config"]
+  C["committed copy<br/>next to the config"]
+  CFG["build config<br/>one stack: name, link, policy"]
+  B["app build<br/>copies both files"]
+  A["app<br/>passes both files"]
+  K["core<br/>reads the config"]
+  URL --> R --> PR --> C --> B
+  CFG --> B
+  B --> A --> K
+```
+
+The design has five parts:
+
+- A config is a JSON file with the stack's name, its link and its reserved-values policy.
+- The refresh commits each descriptor copy, and an app build downloads nothing.
+- Each build system has one setting that holds the path to a config.
+- A host copies the config and its descriptor into the app and passes their bytes to the core, which reads the config.
+- `truapi-host stack verify --config` checks a config against its descriptor. The refresh and every pipeline that ships
+  a build to users run it.
+
+## The format
+
+```json
+{
+  "$v": 1,
+  "name": "paseo-next-v2",
+  "link": "polkadotapp://stack?key=0x2b89d8ca74aa2e11ab55f5af1168cd6929b88d1998aecd979b42cfc1078d5377&url=https%3A%2F%2Fstack-paseo-next.parity-testnet.parity.io%2F.well-known%2Ftrinity-stack.json",
+  "reservedValues": {
+    "allowed": false,
+    "extraGenesisHashes": [],
+    "extraTlds": []
+  }
+}
+```
+
+- `name` matches `[a-z0-9][a-z0-9-]*` and names the descriptor copy, `<name>.json`, in the config's directory. It need
+  not equal the descriptor's `id`.
+- `link` is what RFC 2 calls the stack's pointer. It must carry the key when `allowed` is true. Any other config may
+  name an unsigned stack, such as a local previewnet-engine network.
+- `reservedValues` has the fields of the core's `ReservedValuesPolicy`, and only `allowed` is required.
+- `extraGenesisHashes` and `extraTlds` name more genesis hashes and TLDs that the build's stack may not use. The core
+  refuses them together with `allowed: true`.
+- The core refuses a config with an unknown field or a `$v` other than 1. It reads `$v` first, so a config in a newer
+  format gets a version error instead of an unknown-field error.
+
+A stack allowed reserved values is pinned to its bundled copy: a newer copy may not change the fields that the doc
+comment on `ReservedValuesPolicy` lists, such as the genesis hashes. Every stack's TLD is pinned too. The core takes
+these fields from the bundled descriptor, so the config does not list them.
+
+## Where the descriptor comes from
+
+The descriptor is a separate file, `<name>.json`, in the same directory as the config and committed like it.
+
+We read RFC 2's build step, which fetches, verifies and bundles a descriptor, as the refresh. The refresh runs
+`scripts/update-stacks.sh`, which calls `truapi-host stack bundle` for every signed stack in
+`rust/crates/trinity-stack/known-stacks.json`, the list of known stacks' names and links. An app build takes the copy
+in the tree and downloads nothing.
+
+A pull request shows a descriptor copy as one line of base64, so the refresh puts a decoded diff of each copy it
+changed in its pull request's body.
+
+## Selecting a config
+
+The builds listed in [#1899](https://github.com/paritytech/trinity-user-agents/issues/1899) would have these configs:
+
+| Build               | Config                    | `name`          | `reservedValues.allowed` |
+| ------------------- | ------------------------- | --------------- | ------------------------ |
+| Parity nightly      | `nightly.build.json`      | `paseo-next-v2` | `false`                  |
+| Parity preview      | `preview.build.json`      | `previewnet`    | `false`                  |
+| Parity release      | `release.build.json`      | `polkadot`      | `true`                   |
+| Parity mainnet fork | `mainnet-fork.build.json` | `polkadot-test` | `true`                   |
+| PCF production      | `production.build.json`   | `polkadot`      | `true`                   |
+
+Parity's configs live in `stacks/` next to the descriptor copies. Each names a signed stack from `known-stacks.json`
+with the link it has there. The Release config gives the reserved-values permission to the key PCF signs `polkadot`
+with.
+
+In `.github/CODEOWNERS`, the testnet copies, `paseo-next-v2.json` and `previewnet.json`, can be approved without
+`@paritytech/host-sdk-team` or `@paritytech/hosts-team`. Every other file in `stacks/` needs one of the two teams. That
+includes the configs and every copy the core pins a stack to, such as `polkadot.json`.
+
+The mainnet-fork build is Safetynet ([#2424](https://github.com/paritytech/trinity-user-agents/issues/2424)). Its stack,
+polkadot-test, is a Polkadot fork that the PreviewNet Engine publishes at `polkadot-test.substrate.dev`. We add its
+config once [#2442](https://github.com/paritytech/trinity-user-agents/pull/2442) adds polkadot-test to
+`known-stacks.json`, and until then Safetynet uses the nightly config.
+
+The setting and its default config in each build system:
+
+| Build system | Setting                                               | Default                                                           |
+| ------------ | ----------------------------------------------------- | ----------------------------------------------------------------- |
+| Xcode        | build setting `TRINITY_STACK_BUILD_CONFIG`            | Debug, DevCI: preview. Nightly, Safetynet: nightly. Release: none |
+| Gradle       | Gradle property `truapi.stackBuildConfig.<buildType>` | debug: preview. nightly, safetynet: nightly. release: none        |
+| Web          | environment variable `TRINITY_STACK_BUILD_CONFIG`     | none                                                              |
+
+Release has no default, so a release build with an empty setting fails. The release TestFlight builds and Android's
+release unit tests in CI set it to `stacks/release.build.json`.
+
+The config selects only the core's stack. Other parts of the mobile apps choose their chains per Xcode configuration or
+Gradle build type, in files such as `KnownChains.swift` and `KnownChains.kt`, so a build's config has to name the same
+stack as those files, as the defaults do. Nothing checks this. The requirement goes away once those files take their
+chains by role from the stack the core runs, which is a task in
+[#1903](https://github.com/paritytech/trinity-user-agents/issues/1903) and
+[#1904](https://github.com/paritytech/trinity-user-agents/issues/1904).
+
+PCF keeps its own `production.build.json` outside this repository, with `polkadot.json` next to it, and passes its path
+through the same setting. It refreshes `polkadot.json` in its own pipeline with `truapi-host stack bundle`. Whether that
+refresh goes through a review is up to PCF.
+
+## What each host does
+
+The core takes the config and the descriptor as byte arrays in `BundledStack`, which a host passes in its runtime config
+and to `Stack.openBundled`. It reads the config with `BuildConfig` in `truapi`
+([#2514](https://github.com/paritytech/trinity-user-agents/pull/2514)).
+
+On iOS, the xcconfig files in `hosts/ios/Configs/` set `TRINITY_STACK_BUILD_CONFIG`, and a value passed on the
+`xcodebuild` command line overrides them. The "Bundle Trinity stacks" build phase copies the selected config as
+`stack.build.json` and its descriptor as `stack.json`, and `TrUAPIBundledStack` passes the bytes of both to the core. If
+the core refuses the config, everything that needs the core, such as products, fails with an error, and the rest of the
+app keeps running.
+
+On Android, `:bindings:truapi-host` has one sync task per build type, which copies that build type's config and
+descriptor into its `stacks/` assets under the same two names. `TrUAPIStack` passes their bytes to the core.
+
+On the web, the page passes the two byte arrays in `ProductRuntimeConfig.stack`, and the core reads the config in the
+worker. A dotli deployment that offers one network has its bundler read `TRINITY_STACK_BUILD_CONFIG` and import that
+config and its descriptor as bytes. dotli's descriptor copies are committed in `.trinity/`, and someone refreshes them
+by hand with `npm run stacks:update`.
+
+`ProductRuntimeConfig.stack` takes only those two byte arrays. dotli therefore cannot move to the `@parity/truapi-host`
+release that takes a config until every network it offers has one. That includes each network of a deployment that
+offers several, such as dotli.dev and dotli's Docker image. How such a deployment bundles its configs and lets the
+person pick a network is up to dotli.
+
+polkadot-desktop uses the same web runtime as dotli. Once it moves to a release that takes a config, it passes one in
+`ProductRuntimeConfig.stack` the same way.
+
+An app update can ship a different config while the device still stores a descriptor from the old one. The core handles
+three cases:
+
+- If the key changed, the core never reads the old record, because it stores a stack's record under the publisher's key.
+  It stores an unsigned stack's record under its URL, so changing that URL also starts a new record.
+- If the stored copy breaks the new config's policy or changes a pinned field, the core ignores it and runs the bundled
+  copy.
+- If only a signed stack's URL changed, the core reads the stored record, starts from whichever of the stored and
+  bundled copies has the higher `sequence`, and fetches from the new URL.
+
+## Checking a config
+
+`truapi-host stack verify --config <file>` takes a config in place of a stack. It reads the config and the descriptor
+next to it and checks them together, without using the network:
+
+- The core's reader accepts the config.
+- The descriptor verifies under the key in the config's link, when the link carries one, and has not passed its
+  `expiresAt`.
+- The descriptor passes the config's policy, which the command checks with the core's own `Stack::bundled`.
+- A config with `allowed: true` is refused if its descriptor names no reserved genesis hash or TLD.
+
+The refresh refuses an expired descriptor, but a copy can expire after the last refresh. Every pipeline that ships a
+build to users runs `stack verify --config` on its config first, and fails on an expired copy or on a config the core
+would refuse. In this repository that is the iOS Release pipeline, on `stacks/release.build.json`. The Android Release
+app, PCF's production build and dotli's deployments need the same step in their own pipelines. A copy past
+`validUntil` only gets a warning on the pipeline run. Such a copy still works in the app, and its publisher has nothing
+newer for us to bundle.
+
+A test in `truapi-host-cli` runs the same checks, except the one on `expiresAt`, on every `stacks/*.build.json` in each
+pull request. It also checks each config's stack and link against `known-stacks.json`.
+
+After it bundles a stack, `scripts/update-stacks.sh` runs `stack verify --config` on each config in `stacks/` that names
+that stack. If the new copy fails one, the script puts back the previous copy and its `stacks/light-specs/` file, and
+reports the stack as not refreshed, as it does for a stack it cannot fetch. The pull request then carries the other
+stacks, and the run goes red. The first scheduled run after that pull request is merged or closed tries the stack again,
+so the stack comes in once its publisher fixes it.
+
+The refresh and the iOS Release pipeline run the released `truapi-host`. While that release has no `--config`, both skip
+the check.
+
+## Alternatives we rejected
+
+- Each host could read the config itself, but then a config the CLI accepts could still fail in one of the apps.
+- Every app build could download its descriptor, but then every build would need the `truapi-host` binary and network
+  access, and a new descriptor would reach a release without a pull request.
+- One config could hold several stacks, but in RFC 2 a build runs one stack at a time.
+- The config could name only the stack and take the link from `known-stacks.json`. Then a config with `allowed: true`
+  would not show whose key gets the permission, and a publisher outside this repository would first have to add its
+  stack to Parity's list.
+- dotli's `.trinity/stacks.json`, which `@parity/trinity-stack` writes with each stack's link, could take the policy
+  too. That would change a format the package publishes for any project, host or not.
