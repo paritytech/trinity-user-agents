@@ -17,7 +17,9 @@ use crate::{
 /// confirms them on a sheet. The product receives only the status, never a
 /// proof or an alias. A paired host forwards the calls to the device with the
 /// personhood key. On a host without Honour on its People chain, `vote` and
-/// `clear` answer `Unsupported` and `statusSubscribe` reports `None`.
+/// `clear` answer `Unsupported` and `statusSubscribe` reports `None`. A
+/// device with the key but without the durable engine answers `Unsupported`
+/// to all three, also when a paired host forwards them.
 #[wire_trait(id = 27)]
 #[async_trait::async_trait]
 pub trait Honour: Send + Sync {
