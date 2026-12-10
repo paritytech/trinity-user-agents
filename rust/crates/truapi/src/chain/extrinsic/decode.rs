@@ -88,7 +88,7 @@ impl EncodedExtrinsic {
 	/// The `CheckMortality` value of the one extrinsic the bytes hold.
 	fn mortality_bytes(&self, metadata: &Metadata) -> Result<&[u8], IntoMortalError> {
 		let bytes = self.bytes();
-		let decoded = decode_whole_extrinsic(bytes, metadata)?;
+		let decoded = decode_extrinsic_checked(bytes, metadata)?;
 		let extensions = decoded.transaction_extension_payload().ok_or(IntoMortalError::Immortal)?;
 		let mortality = extensions
 			.iter()
@@ -99,7 +99,7 @@ impl EncodedExtrinsic {
 }
 
 /// `bytes` decoded as exactly one extrinsic of `metadata`.
-fn decode_whole_extrinsic<'m>(
+fn decode_extrinsic_checked<'m>(
 	bytes: &[u8],
 	metadata: &'m Metadata,
 ) -> Result<Extrinsic<'m, u32>, IntoMortalError> {

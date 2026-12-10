@@ -78,10 +78,11 @@ impl Harness {
 	}
 
 	fn group(&self, product: &str, group: &str) -> Result<DurableGroup, HostDurableGroupError> {
-		block_on(self.transactions.query_group(&ProductId::for_test(product), group))
+		let group_id = ProductTransactionGroupId::new(group);
+		block_on(self.transactions.query_group(&ProductId::for_test(product), &group_id))
 	}
 
-	fn groups(&self, product: &str) -> Vec<String> {
+	fn groups(&self, product: &str) -> Vec<ProductTransactionGroupId> {
 		block_on(self.transactions.list_groups(&ProductId::for_test(product))).expect("listed")
 	}
 
@@ -92,7 +93,7 @@ impl Harness {
 			tx.execute(
 				"UPDATE durable_tx SET status = 'FAILURE', failure_kind = 'ABANDONED'
 				WHERE id = (SELECT tx FROM product_durable_tx
-					WHERE product = ?1 AND group_name = ?2 AND key = ?3)",
+					WHERE product = ?1 AND group_id = ?2 AND key = ?3)",
 				[product, group, key],
 			)?;
 			Ok(())
@@ -119,8 +120,10 @@ fn remark_call(group: &str, key: &str) -> HostCreateAndSubmitTransactionRequest 
 fn signed_remark() -> MortalExtrinsic {
 	let extrinsics = offline_asset_hub();
 	let signer = wallet_signer(1);
+	let metadata = block_on(extrinsics.build_metadata(GENESIS)).expect("the metadata reads");
+	let remark = DecodedCall::decode(&metadata, &REMARK_HI_CALL).expect("the remark decodes");
 	let builder =
-		extrinsics.build_mortal_extrinsic(GENESIS).with_encoded_call(&REMARK_HI_CALL).with_origin(&signer);
+		extrinsics.build_mortal_extrinsic(GENESIS).with_decoded_call(remark).with_origin(&signer);
 	block_on(builder.build()).expect("the remark builds")
 }
 
@@ -196,7 +199,7 @@ fn a_product_reads_none_of_another_products_groups() {
 	harness.hand_over("myapp.dot", remark_call("group", "key")).expect("taken");
 
 	assert_eq!(harness.group("other.dot", "group"), Err(HostDurableGroupError::GroupNotFound));
-	assert_eq!(harness.groups("other.dot"), Vec::<String>::new());
+	assert_eq!(harness.groups("other.dot"), Vec::<ProductTransactionGroupId>::new());
 }
 
 /// A product lists its groups in the order it started them.
@@ -207,7 +210,8 @@ fn groups_are_listed_by_their_first_transaction() {
 		harness.hand_over("myapp.dot", remark_call(group, key)).expect("taken");
 	}
 
-	assert_eq!(harness.groups("myapp.dot"), vec!["second".to_owned(), "first".to_owned()]);
+	let expected = ["second", "first"].map(ProductTransactionGroupId::new);
+	assert_eq!(harness.groups("myapp.dot"), expected);
 }
 
 /// The checks run in the RFC's order, so a taken name answers before the
@@ -338,8 +342,8 @@ fn forgetting_a_product_leaves_other_products_groups() {
 	block_on(harness.transactions.forget_product(&ProductId::for_test("myapp.dot")))
 		.expect("forgotten");
 
-	assert_eq!(harness.groups("myapp.dot"), Vec::<String>::new());
-	assert_eq!(harness.groups("other.dot"), vec!["theirs".to_owned()]);
+	assert_eq!(harness.groups("myapp.dot"), Vec::<ProductTransactionGroupId>::new());
+	assert_eq!(harness.groups("other.dot"), vec![ProductTransactionGroupId::new("theirs")]);
 }
 
 /// A group that does not exist ends the subscription with its error.
@@ -347,9 +351,9 @@ fn forgetting_a_product_leaves_other_products_groups() {
 fn observing_a_missing_group_ends_with_group_not_found() {
 	let harness = Harness::new();
 	let product = ProductId::for_test("myapp.dot");
+	let group_id = ProductTransactionGroupId::new("group");
 
-	let items: Vec<_> =
-		block_on(harness.transactions.observe_group(product, "group".into()).collect());
+	let items: Vec<_> = block_on(harness.transactions.observe_group(product, group_id).collect());
 
 	assert_eq!(items, vec![Err(HostDurableGroupError::GroupNotFound)]);
 }

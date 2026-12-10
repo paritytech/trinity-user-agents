@@ -6,9 +6,12 @@ use std::{collections::HashMap, sync::Arc};
 use subxt::{tx::Signer, utils::H256};
 use tracing::{debug, info};
 
-use super::{params::ProductCallParams, signer::ProductSigner};
+use super::{
+	params::{ProductCallOriginParams, ProductCallParams},
+	signer::ProductSigner,
+};
 use crate::{
-	chain::{ExtrinsicBuildError, ExtrinsicService, MortalExtrinsic},
+	chain::{DecodedCall, ExtrinsicBuildError, ExtrinsicService, MortalExtrinsic},
 	durable::{
 		DeferredDurableTx, DurableTxEntry, DurableTxId, PolicyError, PolicyParams, Preparation,
 		SubmissionPolicy, VerdictFailureKind,
@@ -55,16 +58,20 @@ impl ProductCallPolicy {
 			info!(%error, id = call.id.0, "a product call's params do not decode, giving up");
 			NoAttempt::GiveUp
 		})?;
-		refuse_spent_call(call, &params, now)?;
-		let signer = self.registered_signer(&params)?;
+		refuse_exhausted_retry_limits(call, &params, now)?;
+		let signer = self.registered_signer(&params.origin)?;
 		self.build(&params, &signer).await
 	}
 
-	/// The signer of `params`'s origin, while it still derives the account
-	/// the call was registered with.
-	fn registered_signer(&self, params: &ProductCallParams) -> Result<Sr25519Signer, NoAttempt> {
-		let signer = self.signer.product_signer(&params.origin).map_err(signer_failure)?;
-		if signer.account_id() != params.account {
+	/// The signer of `origin`, while it still derives the account the call
+	/// was registered with.
+	fn registered_signer(
+		&self,
+		origin: &ProductCallOriginParams,
+	) -> Result<Sr25519Signer, NoAttempt> {
+		let ProductCallOriginParams::ProductAccount { requested, resolved_at_registration } = origin;
+		let signer = self.signer.product_signer(requested).map_err(signer_failure)?;
+		if signer.account_id() != *resolved_at_registration {
 			info!("a product call's origin no longer derives its registered account, giving up");
 			return Err(NoAttempt::GiveUp);
 		}
@@ -76,20 +83,32 @@ impl ProductCallPolicy {
 		params: &ProductCallParams,
 		signer: &Sr25519Signer,
 	) -> Result<MortalExtrinsic, NoAttempt> {
+		let call = self.decode_call(&params.call_data).await?;
 		self.extrinsics
 			.build_mortal_extrinsic(self.genesis)
-			.with_encoded_call(&params.call_data)
+			.with_decoded_call(call)
 			.with_origin(signer)
 			.build()
 			.await
 			.map_err(build_failure)
+	}
+
+	/// `call_data` decoded against the metadata the attempt is built with.
+	/// A call that no longer decodes, such as after a runtime upgrade,
+	/// never will.
+	async fn decode_call(&self, call_data: &[u8]) -> Result<DecodedCall, NoAttempt> {
+		let metadata = self.extrinsics.build_metadata(self.genesis).await.map_err(build_failure)?;
+		DecodedCall::decode(&metadata, call_data).map_err(|error| {
+			info!(%error, "a product call no longer decodes, giving up");
+			NoAttempt::GiveUp
+		})
 	}
 }
 
 /// Refuses a call whose attempts or deadline ran out. Every attempt is a
 /// build, so the first one is attempt 0 and the last retry is
 /// `max_retries`.
-fn refuse_spent_call(
+fn refuse_exhausted_retry_limits(
 	call: &DeferredDurableTx,
 	params: &ProductCallParams,
 	now: u64,

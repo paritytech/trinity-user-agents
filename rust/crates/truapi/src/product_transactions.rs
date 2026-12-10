@@ -31,12 +31,13 @@ use truapi::latest::{
 };
 
 pub use domains::{ProductDomains, with_product_transactions};
+pub use group::ProductTransactionGroupId;
 pub use signer::ProductSigner;
 
 use self::{
 	group::durable_group,
 	limits::{check_name, check_retry_rules},
-	params::ProductCallParams,
+	params::{ProductCallOriginParams, ProductCallParams},
 	refusal::RegistrationRefusal,
 };
 use crate::{
@@ -116,9 +117,10 @@ impl ProductTransactions {
 		check_name(&request.name).map_err(invalid_call)?;
 		check_retry_rules(&request.retry_rules, current_unix_millis()).map_err(invalid_call)?;
 		let TransactionOrigin::ProductAccount(origin) = request.origin;
-		let account = self.origin_account(&origin)?;
-		let params =
-			ProductCallParams::new(origin, account, request.call_data, request.retry_rules);
+		let resolved_at_registration = self.origin_account(&origin)?;
+		let origin =
+			ProductCallOriginParams::ProductAccount { requested: origin, resolved_at_registration };
+		let params = ProductCallParams::new(origin, request.call_data, request.retry_rules);
 		Ok(PreparedCall { product: product.clone(), name: request.name, domain, call, params })
 	}
 
@@ -147,7 +149,7 @@ impl ProductTransactions {
 			.product_domain(request.genesis_hash)
 			.ok_or(HostSubmitTransactionError::UnsupportedChain)?;
 		self.check_registrable(product, &request.name).await?;
-		let extrinsic = self.read_signed(request.genesis_hash, request.transaction).await?;
+		let extrinsic = self.decode_signed_tx(request.genesis_hash, request.transaction).await?;
 		check_name(&request.name).map_err(|field| HostSubmitTransactionError::InvalidRequest {
 			reason: field.to_string(),
 		})?;
@@ -157,14 +159,14 @@ impl ProductTransactions {
 		Ok(self.register(durable, product.clone(), request.name).await?)
 	}
 
-	/// Every transaction of `product`'s group `group`.
+	/// Every transaction of `product`'s group `group_id`.
 	pub async fn query_group(
 		&self,
 		product: &ProductId,
-		group: &str,
+		group_id: &ProductTransactionGroupId,
 	) -> Result<DurableGroup, HostDurableGroupError> {
-		let (product, group) = (product.clone(), group.to_owned());
-		let states = self.deps.db.read(move |conn| dao::group(conn, &product, &group)).await;
+		let (product, group_id) = (product.clone(), group_id.clone());
+		let states = self.deps.db.read(move |conn| dao::group(conn, &product, &group_id)).await;
 		states.map_err(group_read_error).and_then(durable_group)
 	}
 
@@ -173,22 +175,22 @@ impl ProductTransactions {
 	pub fn observe_group(
 		&self,
 		product: ProductId,
-		group: String,
+		group_id: ProductTransactionGroupId,
 	) -> BoxStream<'static, Result<DurableGroup, HostDurableGroupError>> {
-		dao::observe_group(&self.deps.db, product, group)
+		dao::observe_group(&self.deps.db, product, group_id)
 			.map(|states| states.map_err(group_read_error).and_then(durable_group))
 			.take_until_inclusive(Result::is_err)
 	}
 
-	/// `product`'s group names, in the order of each group's first
+	/// `product`'s group ids, in the order of each group's first
 	/// transaction.
 	pub async fn list_groups(
 		&self,
 		product: &ProductId,
-	) -> Result<Vec<String>, HostDurableListError> {
+	) -> Result<Vec<ProductTransactionGroupId>, HostDurableListError> {
 		let product = product.clone();
-		let names = self.deps.db.read(move |conn| dao::group_names(conn, &product)).await;
-		names.map_err(|error| HostDurableListError::Unknown { reason: error.to_string() })
+		let group_ids = self.deps.db.read(move |conn| dao::group_ids(conn, &product)).await;
+		group_ids.map_err(|error| HostDurableListError::Unknown { reason: error.to_string() })
 	}
 
 	/// Removes `product`'s groups. Its transactions that are still live run
@@ -261,7 +263,7 @@ impl ProductTransactions {
 	}
 
 	/// The signed transaction `bytes`, with the era it was signed with.
-	async fn read_signed(
+	async fn decode_signed_tx(
 		&self,
 		genesis_hash: [u8; 32],
 		bytes: Vec<u8>,

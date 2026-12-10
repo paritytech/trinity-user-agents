@@ -6,7 +6,7 @@ use truapi::{
 	latest::{HostCreateAndSubmitTransactionError, HostDurableGroupError},
 	versioned::signing::{
 		HostCreateAndSubmitTransactionError as VersionedError,
-		HostDurableGroupError as VersionedGroupError, HostDurableGroupRequest,
+		HostDurableGroupError as VersionedGroupError, HostDurableGroupItem, HostDurableGroupRequest,
 		HostDurableGroupResponse, HostListDurableGroupsRequest, HostListDurableGroupsResponse,
 	},
 };
@@ -68,6 +68,24 @@ fn group_keys(
 	let group = futures::executor::block_on(runtime.query_group(&CallContext::default(), request));
 	group
 		.map(|HostDurableGroupResponse::V1(group)| {
+			group.transactions.into_iter().map(|transaction| transaction.key).collect()
+		})
+		.map_err(|error| error.map_domain(|VersionedGroupError::V1(error)| error))
+}
+
+/// The keys of the group "group" in the first item `runtime`'s observation
+/// of it yields.
+fn first_observed_keys(
+	runtime: &ProductRuntimeHost<WalletAccountHolder>,
+) -> Result<Vec<String>, CallError<HostDurableGroupError>> {
+	use futures::StreamExt;
+
+	let request = HostDurableGroupRequest::V1(v01::HostDurableGroupRequest { group: "group".into() });
+	let mut observed =
+		futures::executor::block_on(runtime.observe_group(&CallContext::default(), request));
+	let first = futures::executor::block_on(observed.next()).expect("the observation yields");
+	first
+		.map(|HostDurableGroupItem::V1(group)| {
 			group.transactions.into_iter().map(|transaction| transaction.key).collect()
 		})
 		.map_err(|error| error.map_domain(|VersionedGroupError::V1(error)| error))
@@ -180,6 +198,22 @@ fn a_call_on_another_chain_is_unsupported_chain() {
 	std::assert_matches!(
 		error,
 		CallError::Domain(HostCreateAndSubmitTransactionError::UnsupportedChain)
+	);
+}
+
+/// A product follows its call's progress by observing its group, and another
+/// product finds no such group.
+#[test]
+fn a_product_observes_only_its_own_group() {
+	let (_dir, host) = signed_in_host(Arc::new(StubPlatform::default()));
+	let runtime = product_runtime_for(host.services.clone(), host.clone(), "myapp.dot");
+	let other = product_runtime_for(host.services.clone(), host, "other.dot");
+	hand_over(&runtime, "myapp.dot", asset_hub(&runtime)).expect("the call is kept");
+
+	assert_eq!(first_observed_keys(&runtime), Ok(vec!["key".to_owned()]));
+	assert_eq!(
+		first_observed_keys(&other),
+		Err(CallError::Domain(HostDurableGroupError::GroupNotFound))
 	);
 }
 

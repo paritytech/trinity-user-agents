@@ -44,7 +44,12 @@ fn changed(extrinsic: &EncodedExtrinsic, change: impl FnOnce(&mut Vec<u8>)) -> E
 }
 
 fn read_back(extrinsic: EncodedExtrinsic) -> Result<MortalExtrinsic, IntoMortalError> {
-	let chain = FakeChain::new(120, 130);
+	read_back_at(extrinsic, 130)
+}
+
+/// `extrinsic` read back while the chain's best block is `best`.
+fn read_back_at(extrinsic: EncodedExtrinsic, best: u64) -> Result<MortalExtrinsic, IntoMortalError> {
+	let chain = FakeChain::new(best.saturating_sub(10), best);
 	block_on(extrinsic.into_mortal(H256(GENESIS), &metadata(), &*chain, &*chain))
 }
 
@@ -96,4 +101,14 @@ fn an_immortal_transaction_is_refused() {
 	});
 
 	std::assert_matches!(read_back(immortal), Err(IntoMortalError::Immortal));
+}
+
+/// Without the birth block's hash the engine cannot prove the era over its
+/// window. A node behind the signer, at block 30, has no block 36 yet, where
+/// the remark's era of phase 36 starts.
+#[test]
+fn a_transaction_born_after_the_best_block_is_refused() {
+	let remark = signed_remark();
+
+	std::assert_matches!(read_back_at(remark, 30), Err(IntoMortalError::UnknownBirth(36)));
 }

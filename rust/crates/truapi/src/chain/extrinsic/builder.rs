@@ -9,7 +9,8 @@ use subxt::{
 
 use super::{
 	ExtrinsicBuildError, ExtrinsicOrigin, ExtrinsicVersion, TransactionExtension,
-	call::{AnyCall, RawCall},
+	DecodedCall,
+	call::AnyCall,
 	extension::SuppliedExtension,
 	signature::{SubstrateSigner, VerifySignatureExtension},
 	well_known::{VERIFY_MULTI_SIGNATURE, restrict_origins},
@@ -105,12 +106,11 @@ impl<'a> ExtrinsicBuilder<'a> {
 		self.with_call(StaticPayload::new(pallet, call, args))
 	}
 
-	/// Sets the call from `call_data`, which a caller encoded already: the
-	/// pallet index, the call index, then the arguments. The build fails when
-	/// it is not exactly one call of the runtime at birth. Replaces any
-	/// earlier call.
-	pub fn with_encoded_call(mut self, call_data: &'a [u8]) -> Self {
-		self.call = Some(Box::new(RawCall::new(call_data)));
+	/// Sets the call to `call`, encoded against the runtime at birth. The
+	/// build fails when that runtime has no such call or its arguments do not
+	/// fit. Replaces any earlier call.
+	pub fn with_decoded_call(mut self, call: DecodedCall) -> Self {
+		self.call = Some(Box::new(call));
 		self
 	}
 

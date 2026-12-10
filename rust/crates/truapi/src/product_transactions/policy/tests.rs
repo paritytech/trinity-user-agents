@@ -9,10 +9,12 @@ use crate::{
 };
 
 fn params(max_retries: u8, deadline: Option<u64>) -> ProductCallParams {
-	let origin = account_id("myapp.dot", 0);
+	let origin = ProductCallOriginParams::ProductAccount {
+		requested: account_id("myapp.dot", 0),
+		resolved_at_registration: wallet_account(1),
+	};
 	ProductCallParams {
 		origin,
-		account: wallet_account(1),
 		call_data: REMARK_HI_CALL.to_vec(),
 		max_retries,
 		deadline,

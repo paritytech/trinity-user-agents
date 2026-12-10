@@ -9,6 +9,28 @@ use truapi::latest::{
 use super::dao::KeyedState;
 use crate::durable::{DurableTxFailureKind, DurableTxState, DurableTxStatus};
 
+/// A product's id for the transactions it reads together, the `group` of a
+/// transaction's name. Unique per product, across chains.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProductTransactionGroupId(String);
+
+impl ProductTransactionGroupId {
+	/// The group `id`.
+	pub fn new(id: impl Into<String>) -> Self {
+		Self(id.into())
+	}
+
+	/// The id as `product_durable_tx` stores it.
+	pub fn as_str(&self) -> &str {
+		&self.0
+	}
+
+	/// The id as the protocol carries it.
+	pub fn into_string(self) -> String {
+		self.0
+	}
+}
+
 /// The group whose transactions are `states`. A group with none does not
 /// exist.
 pub fn durable_group(states: Vec<KeyedState>) -> Result<DurableGroup, HostDurableGroupError> {

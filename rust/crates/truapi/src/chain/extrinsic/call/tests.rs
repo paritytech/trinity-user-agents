@@ -7,9 +7,12 @@ use subxt::{
 	utils::{AccountId32, H256},
 };
 
-use crate::chain::extrinsic::{
-	CallDecodeError, ExtrinsicBuildError, ExtrinsicBuilder,
-	tests::{ASSET_HUB, GENESIS, offline_source::OfflineSource, runtime, test_signer},
+use crate::{
+	chain::extrinsic::{
+		DecodedCall, ExtrinsicBuilder,
+		tests::{ASSET_HUB, GENESIS, offline_source::OfflineSource, runtime, test_signer},
+	},
+	test_support::asset_hub_fixture_metadata,
 };
 
 fn asset_hub() -> OfflineSource {
@@ -51,42 +54,16 @@ fn signed_call_bytes(builder: ExtrinsicBuilder<'_>) -> Vec<u8> {
 	bytes[decoded.call_data_range()].to_vec()
 }
 
-fn encoded_build_error(call_data: &[u8]) -> ExtrinsicBuildError {
-	let source = asset_hub();
-	let signer = test_signer();
-	let builder = source.start_build().with_encoded_call(call_data).with_origin(&signer);
-	block_on(builder.build()).expect_err("the call data is refused")
-}
-
 /// A product's call must reach the chain exactly as the product encoded it.
 #[test]
-fn an_encoded_call_signs_the_same_call_as_its_payload() {
-	let metadata = Metadata::decode_from(ASSET_HUB).expect("the fixture decodes");
+fn a_decoded_call_signs_the_same_call_as_its_payload() {
+	let metadata = asset_hub_fixture_metadata();
 	let call_data = encoded_transfer(&metadata);
 	let source = asset_hub();
 
 	let from_payload = signed_call_bytes(source.start_build().with_call(transfer()));
-	let from_bytes = signed_call_bytes(source.start_build().with_encoded_call(&call_data));
+	let decoded = DecodedCall::decode(&metadata, &call_data).expect("the transfer decodes");
+	let from_bytes = signed_call_bytes(source.start_build().with_decoded_call(decoded));
 
 	assert_eq!(from_bytes, from_payload);
-}
-
-/// Bytes after the call would be signed and broadcast as part of it.
-#[test]
-fn an_encoded_call_with_trailing_bytes_is_refused() {
-	let metadata = Metadata::decode_from(ASSET_HUB).expect("the fixture decodes");
-	let mut call_data = encoded_transfer(&metadata);
-	call_data.push(0);
-
-	let error = encoded_build_error(&call_data);
-
-	std::assert_matches!(error, ExtrinsicBuildError::UndecodableCall(CallDecodeError::LeftoverBytes(1)));
-}
-
-/// A pallet the runtime does not have is no call at all.
-#[test]
-fn an_encoded_call_of_an_unknown_pallet_is_refused() {
-	let error = encoded_build_error(&[0xff, 0x00]);
-
-	std::assert_matches!(error, ExtrinsicBuildError::UndecodableCall(CallDecodeError::Malformed(_)));
 }

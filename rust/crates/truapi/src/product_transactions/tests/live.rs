@@ -67,7 +67,7 @@ async fn a_product_call_finalizes_on_asset_hub() {
 	let prepared = transactions.prepare_call(&product, call).await.unwrap();
 	transactions.register_call(prepared).await.unwrap();
 	let finalized = transactions
-		.observe_group(product, "live".into())
+		.observe_group(product, ProductTransactionGroupId::new("live"))
 		.filter(|group| ready(matches!(group, Ok(group) if is_finalized(group))));
 	let first = tokio::time::timeout(Duration::from_mins(4), Box::pin(finalized).next()).await;
 

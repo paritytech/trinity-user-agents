@@ -10,10 +10,10 @@ pub fn create_product_durable_tx() -> M<'static> {
 	M::up(
 		"CREATE TABLE product_durable_tx (
 			product TEXT NOT NULL,
-			group_name TEXT NOT NULL,
+			group_id TEXT NOT NULL,
 			key TEXT NOT NULL,
 			tx INTEGER NOT NULL UNIQUE REFERENCES durable_tx(id),
-			PRIMARY KEY (product, group_name, key)
+			PRIMARY KEY (product, group_id, key)
 		);",
 	)
 }

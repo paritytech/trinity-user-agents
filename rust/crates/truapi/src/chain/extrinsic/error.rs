@@ -1,6 +1,6 @@
 //! Why an extrinsic could not be built.
 
-use super::{CallDecodeError, ExtensionError, ExtrinsicVersion};
+use super::{ExtensionError, ExtrinsicVersion};
 use crate::{chain::MortalityError, chain_runtime::RuntimeFailure};
 
 /// Why an extrinsic could not be built.
@@ -14,7 +14,7 @@ pub enum ExtrinsicBuildError {
 	HostVersions(String),
 	/// The builder was given no call.
 	#[error(
-		"no call was given, expected one call through with_call, with_call_args or with_encoded_call"
+		"no call was given, expected one call through with_call, with_call_args or with_decoded_call"
 	)]
 	NoCall,
 	/// A call could not be encoded against the runtime's metadata.
@@ -27,9 +27,6 @@ pub enum ExtrinsicBuildError {
 		/// The encoder's message.
 		reason: String,
 	},
-	/// Encoded call data is not exactly one call of the runtime.
-	#[error("the encoded call is not a call of the runtime: {0}")]
-	UndecodableCall(#[from] CallDecodeError),
 	/// The metadata could not answer a question the build needs.
 	#[error("metadata: {0}")]
 	Metadata(String),

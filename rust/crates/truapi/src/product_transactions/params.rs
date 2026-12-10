@@ -6,14 +6,24 @@ use truapi::latest::{ProductAccountId, RetryRules, RetryableFailures};
 
 use crate::durable::PolicyParams;
 
+/// What authorizes every attempt of a call, as its ledger row keeps it.
+#[derive(Encode, Decode)]
+pub enum ProductCallOriginParams {
+	/// Signed by a product account of the caller.
+	ProductAccount {
+		/// The product account the caller asked to sign with.
+		requested: ProductAccountId,
+		/// The account `requested` derived at registration. An attempt signed
+		/// by another account, such as after a wallet switch, is never built.
+		resolved_at_registration: AccountId32,
+	},
+}
+
 /// A call's policy params, SCALE-encoded in its ledger row.
 #[derive(Encode, Decode)]
 pub struct ProductCallParams {
-	/// The product account that signs every attempt.
-	pub origin: ProductAccountId,
-	/// The account `origin` derived at registration. An attempt signed by
-	/// another account, such as after a wallet switch, is never built.
-	pub account: AccountId32,
+	/// What authorizes every attempt.
+	pub origin: ProductCallOriginParams,
 	/// The SCALE-encoded call.
 	pub call_data: Vec<u8>,
 	/// Attempts after the first one.
@@ -25,16 +35,10 @@ pub struct ProductCallParams {
 }
 
 impl ProductCallParams {
-	/// The params of a call signed by `origin`, whose key is `account`, under
-	/// `rules`.
-	pub fn new(
-		origin: ProductAccountId,
-		account: AccountId32,
-		call_data: Vec<u8>,
-		rules: RetryRules,
-	) -> Self {
+	/// The params of a call authorized by `origin`, under `rules`.
+	pub fn new(origin: ProductCallOriginParams, call_data: Vec<u8>, rules: RetryRules) -> Self {
 		let RetryRules { max_retries, deadline, retry_on } = rules;
-		Self { origin, account, call_data, max_retries, deadline, retry_on }
+		Self { origin, call_data, max_retries, deadline, retry_on }
 	}
 }
 

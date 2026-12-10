@@ -5,9 +5,12 @@
 use futures::StreamExt;
 use truapi::{CallContext, CallError, Subscription, latest};
 
-use crate::runtime::{
-	AccountHolder, ProductRuntimeHost, authority::AuthorityError,
-	review_content::ProductCallDescription,
+use crate::{
+	product_transactions::ProductTransactionGroupId,
+	runtime::{
+		AccountHolder, ProductRuntimeHost, authority::AuthorityError,
+		review_content::ProductCallDescription,
+	},
 };
 
 impl<H: AccountHolder> ProductRuntimeHost<H> {
@@ -55,7 +58,8 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 	) -> Result<latest::DurableGroup, CallError<latest::HostDurableGroupError>> {
 		let transactions = self.connection.product_transactions()?;
 		let product = &self.connection.product.product_id;
-		transactions.query_group(product, &request.group).await.map_err(CallError::Domain)
+		let group_id = ProductTransactionGroupId::new(request.group);
+		transactions.query_group(product, &group_id).await.map_err(CallError::Domain)
 	}
 
 	/// One of the caller's groups, and again after every change.
@@ -68,17 +72,21 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 			Err(error) => return Subscription::interrupted(error),
 		};
 		let product = self.connection.product.product_id.clone();
-		let groups = transactions.observe_group(product, request.group);
+		let group_id = ProductTransactionGroupId::new(request.group);
+		let groups = transactions.observe_group(product, group_id);
 		Subscription::new(groups.map(|group| group.map_err(CallError::Domain)))
 	}
 
-	/// The caller's group names.
+	/// The caller's group ids.
 	pub async fn list_product_groups(
 		&self,
 	) -> Result<Vec<String>, CallError<latest::HostDurableListError>> {
 		let transactions = self.connection.product_transactions()?;
 		let product = &self.connection.product.product_id;
-		transactions.list_groups(product).await.map_err(CallError::Domain)
+		let group_ids = transactions.list_groups(product).await.map_err(CallError::Domain)?;
+		let group_names: Vec<String> =
+			group_ids.into_iter().map(ProductTransactionGroupId::into_string).collect();
+		Ok(group_names)
 	}
 
 	async fn require_origin_access(
