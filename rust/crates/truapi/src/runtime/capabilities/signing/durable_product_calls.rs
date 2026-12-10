@@ -1,6 +1,5 @@
-//! The `Signing` calls over a product's durable transactions, which a host
-//! serves only once its durable engine runs: a signing host outside the
-//! browser.
+//! The `Signing` calls over a product's durable transactions. Only a signing
+//! host outside the browser serves them, once its durable engine runs.
 
 use futures::StreamExt;
 use truapi::{CallContext, CallError, Subscription, latest};

@@ -502,7 +502,7 @@ pub trait Signing: Send + Sync {
 		Subscription::interrupted(CallError::unavailable())
 	}
 
-	/// List the caller's group names, in the order of each group's first
+	/// List the caller's groups, in the order of each group's first
 	/// transaction.
 	///
 	/// ```ts

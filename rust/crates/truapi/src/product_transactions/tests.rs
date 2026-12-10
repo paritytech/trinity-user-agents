@@ -135,7 +135,7 @@ fn signed_submission(group: &str, key: &str, transaction: Vec<u8>) -> HostSubmit
 	}
 }
 
-/// The name is the product's idempotency key: a product that calls again
+/// The name is the product's idempotency key. A product that calls again
 /// after a reload must not get a second transaction.
 #[test]
 fn a_name_used_twice_is_already_submitted() {
@@ -192,7 +192,7 @@ fn products_do_not_share_names_or_limits() {
 	assert_eq!(taken, Ok(()));
 }
 
-/// Isolation is an RFC requirement: a product sees only its own groups.
+/// The RFC requires that a product sees only its own groups.
 #[test]
 fn a_product_reads_none_of_another_products_groups() {
 	let harness = Harness::new();
@@ -214,8 +214,8 @@ fn groups_are_listed_by_their_first_transaction() {
 	assert_eq!(harness.groups("myapp.dot"), expected);
 }
 
-/// The checks run in the RFC's order, so a taken name answers before the
-/// call is looked at.
+/// The checks run in the RFC's order, so a taken name is reported before
+/// the call is decoded.
 #[test]
 fn a_taken_name_is_refused_before_the_call_is_decoded() {
 	let harness = Harness::new();
@@ -230,7 +230,7 @@ fn a_taken_name_is_refused_before_the_call_is_decoded() {
 	assert_eq!(refused, Err(HostCreateAndSubmitTransactionError::AlreadySubmitted));
 }
 
-/// The chain is checked first: a name is only taken on a chain the host
+/// The chain is checked first, so a name is taken only on a chain the host
 /// keeps calls on.
 #[test]
 fn the_chain_is_checked_before_the_name() {
@@ -246,7 +246,8 @@ fn the_chain_is_checked_before_the_name() {
 	assert_eq!(refused, Err(HostCreateAndSubmitTransactionError::UnsupportedChain));
 }
 
-/// A product at its limit learns so before the call is looked at.
+/// A product at its limit gets `TooManyLiveTransactions` before the call is
+/// decoded.
 #[test]
 fn the_live_limit_is_checked_before_the_call_is_decoded() {
 	let harness = Harness::new();

@@ -18,7 +18,7 @@ fn a_name_of_64_bytes_fits() {
 	assert_eq!(check_name(&name(&"g".repeat(64), &"k".repeat(64))), Ok(()));
 }
 
-/// The host's own names and the RFC keep names short.
+/// The RFC limits a group and a key to 64 bytes, so a longer key is refused.
 #[test]
 fn a_key_of_65_bytes_is_refused() {
 	let refused = check_name(&name("group", &"k".repeat(65)));
@@ -34,7 +34,7 @@ fn a_group_with_a_slash_is_refused() {
 	assert_eq!(refused, Err(InvalidField::NameWithSlash { field: "group", value: "a/b".into() }));
 }
 
-/// The RFC's limits protect the user's fees: 1 to 4 retries.
+/// The RFC allows 1 to 4 retries, to protect the user's fees.
 #[test]
 fn retries_outside_1_to_4_are_refused() {
 	let refused: Vec<_> = [0, 1, 4, 5].into_iter().map(|max| check_retry_rules(&rules(max, None), NOW)).collect();

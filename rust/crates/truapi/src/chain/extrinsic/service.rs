@@ -85,8 +85,8 @@ impl ExtrinsicService {
 		start_build(self, genesis)
 	}
 
-	/// The metadata [`Self::build_mortal_extrinsic`] builds an extrinsic on
-	/// the chain `genesis` with.
+	/// The metadata that [`Self::build_mortal_extrinsic`] uses for an
+	/// extrinsic on the chain `genesis`.
 	///
 	/// It is the cached runtime's metadata when this service caches
 	/// `genesis`, and the finalized head's otherwise. Fails when that runtime

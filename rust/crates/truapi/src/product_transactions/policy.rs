@@ -139,8 +139,9 @@ fn signer_failure(error: AuthorityError) -> NoAttempt {
 	}
 }
 
-/// A chain or host read may succeed later; any other build error, such as a
-/// call a runtime upgrade no longer decodes, stays.
+/// A chain or host read may succeed later, so the engine asks again. Any
+/// other build error, such as a call the runtime at birth no longer has,
+/// gives the call up.
 fn build_failure(error: ExtrinsicBuildError) -> NoAttempt {
 	match error {
 		ExtrinsicBuildError::Chain(_) | ExtrinsicBuildError::HostVersions(_) => {

@@ -73,8 +73,8 @@ fn group_keys(
 		.map_err(|error| error.map_domain(|VersionedGroupError::V1(error)| error))
 }
 
-/// The keys of the group "group" in the first item `runtime`'s observation
-/// of it yields.
+/// The keys in the first item that observing the group "group" through
+/// `runtime` yields.
 fn first_observed_keys(
 	runtime: &ProductRuntimeHost<WalletAccountHolder>,
 ) -> Result<Vec<String>, CallError<HostDurableGroupError>> {

@@ -6,7 +6,7 @@ use truapi::latest::{DurableTransactionName, RetryRules};
 /// Attempts after the first one a call may ask for.
 const MAX_RETRIES: u8 = 4;
 
-/// How far ahead of now a call's deadline may be: 6 hours.
+/// How far ahead of now a call's deadline may be, which is 6 hours.
 const MAX_DEADLINE_AHEAD_MS: u64 = 6 * 60 * 60 * 1000;
 
 /// Transactions a product may have that are not terminal yet.
@@ -39,7 +39,7 @@ pub enum InvalidField {
 	#[error("max_retries is {0}, expected 1 to {MAX_RETRIES}")]
 	MaxRetries(u8),
 	/// The deadline has passed.
-	#[error("deadline {deadline} is not after now, {now}, expected a later Unix time in ms")]
+	#[error("deadline {deadline} is not after now, {now}, expected a later Unix time in milliseconds")]
 	PastDeadline {
 		/// The deadline, in Unix milliseconds.
 		deadline: u64,
@@ -47,7 +47,7 @@ pub enum InvalidField {
 		now: u64,
 	},
 	/// The deadline is too far ahead.
-	#[error("deadline {deadline} is more than 6 hours after now, {now}, expected at most {MAX_DEADLINE_AHEAD_MS} ms ahead")]
+	#[error("deadline {deadline} is more than 6 hours after now, {now}, expected at most {MAX_DEADLINE_AHEAD_MS} milliseconds ahead")]
 	DistantDeadline {
 		/// The deadline, in Unix milliseconds.
 		deadline: u64,

@@ -222,7 +222,7 @@ pub enum HostSubmitTransactionError {
 /// One of the caller's groups.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub struct HostDurableGroupRequest {
-	/// The group's name.
+	/// The group to read.
 	pub group: String,
 }
 
@@ -301,7 +301,7 @@ pub enum HostDurableGroupError {
 	},
 }
 
-/// The caller's group names. Every method takes a request, so this one is
+/// The caller's groups. Every method takes a request, so this one is
 /// empty.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub struct HostListDurableGroupsRequest {}

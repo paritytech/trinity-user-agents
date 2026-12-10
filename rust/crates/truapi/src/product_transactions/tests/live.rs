@@ -3,7 +3,7 @@
 //! `cargo test -p truapi --all-features --lib product_transactions::tests::live -- --ignored --nocapture`.
 //!
 //! Needs a wallet whose `myapp.dot` product account holds native tokens on
-//! the Asset Hub: `TRUAPI_LIVE_PRODUCT_MNEMONIC` names it, and the test skips
+//! the Asset Hub. `TRUAPI_LIVE_PRODUCT_MNEMONIC` names it, and the test skips
 //! without it. Each run pays the fee of one remark.
 
 use core::time::Duration;

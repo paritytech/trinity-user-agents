@@ -311,7 +311,8 @@ pub struct DurableTxState {
 	pub status: DurableTxStatus,
 	/// Hash of the extrinsic of its latest attempt, `None` before the first.
 	pub tx_hash: Option<H256>,
-	/// How many attempts its policy built: 0 for a presigned transaction.
+	/// How many attempts its policy built, which is 0 for a presigned
+/// transaction.
 	pub attempts: u32,
 	/// How it is built, when a policy builds it.
 	pub plan: Option<SubmissionPlan>,

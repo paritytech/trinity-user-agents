@@ -42,7 +42,7 @@ pub fn check_registrable(
 	Ok(())
 }
 
-/// How both registering calls report a refusal: they answer with errors of
+/// How both registering calls report a refusal. They answer with errors of
 /// different types that share these variants.
 macro_rules! report_refusal_as {
 	($($error:ty),+) => {$(
