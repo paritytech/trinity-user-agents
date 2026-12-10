@@ -199,7 +199,7 @@ impl WorkerExecution {
 	}
 
 	/// Ask this worker to draw a body and stream its redraws.
-	pub fn render(
+	pub fn render_stream(
 		&self,
 		request: latest::ProductRendererRenderRequest,
 	) -> Result<
@@ -224,7 +224,7 @@ impl WorkerExecution {
 		observer: Arc<dyn RendererObserver>,
 	) -> Result<BackgroundTask, ProductRuntimeError> {
 		let manager = self.attempt.manager().ok_or(ProductRuntimeError::Closed)?;
-		let stream = self.render(request)?;
+		let stream = self.render_stream(request)?;
 		Ok(manager.spawner.create_task(deliver_render(stream, observer)))
 	}
 }

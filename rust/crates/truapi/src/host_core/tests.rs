@@ -1055,7 +1055,7 @@ fn worker_handshakes_route_calls_only_after_attachment_and_to_the_live_socket() 
 	);
 	let (second, second_sink) = connect(&execution);
 	let render = || {
-		execution.render(latest::ProductRendererRenderRequest {
+		execution.render_stream(latest::ProductRendererRenderRequest {
 			context: latest::RenderContext::PocketCard { card_id: "weather".into() },
 			payload: vec![],
 		})

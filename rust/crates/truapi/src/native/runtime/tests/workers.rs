@@ -146,7 +146,7 @@ async fn render_over(
 ) -> Arc<NativeSubscription> {
 	use parity_scale_codec::Decode;
 	let subscription = execution
-		.render_for_observer(
+		.render(
 			latest::ProductRendererRenderRequest {
 				context: latest::RenderContext::PocketCard { card_id: "weather".into() },
 				payload: vec![],

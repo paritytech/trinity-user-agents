@@ -3886,7 +3886,7 @@ fn render_outcome(worker: &crate::WorkerExecution) -> Result<(), crate::ProductR
 		},
 		payload: Vec::new(),
 	};
-	worker.render_for_observer(request, Arc::new(IgnoredRender)).map(drop)
+	worker.render(request, Arc::new(IgnoredRender)).map(drop)
 }
 
 pub fn bridge_closed_leaving(callbacks: &EventCallbacks, open: u64) -> bool {

@@ -1371,17 +1371,6 @@ impl NativeProductExecution {
 		float_filterable: bool,
 		observer: Box<dyn NativeMaterialsObserver>,
 	) -> Arc<NativeMaterialsResolution> {
-		if let Some(worker) = &self.worker {
-			return worker_execution::resolve_materials_for_observer(
-				worker,
-				&self.runtime,
-				&self.spawner,
-				tree,
-				context,
-				float_filterable,
-				observer,
-			);
-		}
 		let channel = self.transport.adapters.actions.renderer_failures.clone();
 		resolve_materials(
 			&self.runtime,
