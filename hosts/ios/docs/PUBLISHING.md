@@ -156,14 +156,24 @@ for the chains below to come up before showing any UI. If the fetch fails or the
 chain set is missing, it stays on the startup screen with a "Configuring
 application…" notice.
 
-The identity backend and its TURN issuer, the IPFS gateway, the DotNS contracts, the `AccountDataStore` contract and
-the Coinage instance are not Remote Config parameters. They come from the Trinity stack the build ships (§4), or from a newer copy of it the
-core has fetched. The app reads them once per launch, from the copy the core starts from. A newer copy that names others
-runs from the next launch, and the app asks the user to restart once the core has stored it. What the copy lacks comes
-from the bundled copy: the identity backend together with its TURN issuer, the DotNS content resolver together with its
-registry, and the IPFS gateway and the Coinage instance each on their own. When the core database does not open, the
-app runs on the bundled copy's for that launch. The identity backend is open source:
-[device-uniqueness-backend-community](https://github.com/paritytech/device-uniqueness-backend-community).
+The identity backend and its TURN issuer, the IPFS gateway, the DotNS contracts,
+the `AccountDataStore` contract and the Coinage instance come from the Trinity
+stack the build ships (§4), or from a newer copy the core fetched and stored on an
+earlier run. The app reads them once per launch, from whichever copy the core
+starts from. When a newer copy changes one of them, the change takes effect at
+the next launch, and the app asks the user to restart once the core has stored
+that copy.
+
+A service the copy lacks comes from the bundled copy. The identity backend and
+its TURN issuer come as a pair, and so do the DotNS content resolver and its
+registry, while the IPFS gateway and the Coinage instance come on their own. The
+app never takes the `AccountDataStore` contract from the bundled copy. When the
+core database does not open, the app takes all of them from the bundled copy, and
+building the runtime then fails as well.
+
+The identity backend is
+[device-uniqueness-backend-community](https://github.com/paritytech/device-uniqueness-backend-community),
+which is open source.
 
 Required for the app to start:
 
