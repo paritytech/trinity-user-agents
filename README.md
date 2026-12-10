@@ -296,12 +296,13 @@ registered from the catalog, so one for remote nodes never starts the light clie
 for a chain its host did not name. Built with `keep_chains_running()`, a provider keeps each light-client chain
 running after its last connection closes. A light-client connection holds its requests until the chain first
 syncs and then forwards them in order; chain-spec queries, statement-store and
-Bitswap calls, and the `lifecycle_unstable_*` subscription that reports the sync are forwarded at
-once.
+Bitswap calls, the `lifecycle_unstable_*` subscription that reports the sync, and the
+`sudo_unstable_*` calls answered from the client's own state are forwarded at once.
 On native targets every `wss` connection, to a remote node or a light-client bootnode, checks the
 certificate against the webpki roots compiled into the crate, not the operating system's store.
-Every artifact exposes the sync progress of a running chain (phase, peer count,
-stall verdict) as a watch.
+Every artifact exposes the sync progress of a running chain (its phase, its peers on
+each protocol and a stall verdict) as a watch, and the counters and gauges smoldot keeps
+for it as a read.
 The crate
 compiles to one binary artifact per platform, each exposing the same
 `ChainProvider` contract, so a consumer needs neither a Rust toolchain nor a
