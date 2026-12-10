@@ -18,13 +18,13 @@ class DockletStripTouchGateTest {
     }
 
     @Test
-    fun `moving past 8 dp is a pull that replays the held down, so the glow wakes only then`() {
+    fun `moving past 8 dp starts a pull that follows the finger until it lifts, so the glow wakes only then`() {
         gate.onDown(X, Y, at(0), onStrip = true)
 
         assertEquals(DockletStripAction.Hold, gate.onMove(X - 8f, Y, at(50)))
-        assertEquals(DockletStripAction.Replay, gate.onMove(X - 9f, Y, at(80)))
-        assertEquals(DockletStripAction.Pass, gate.onMove(X - 100f, Y, at(120)))
-        assertEquals(DockletStripAction.Pass, gate.onUp(at(200)))
+        assertEquals(DockletStripAction.StartPull, gate.onMove(X - 9f, Y, at(80)))
+        assertEquals(DockletStripAction.Pull, gate.onMove(X - 100f, Y, at(120)))
+        assertEquals(DockletStripAction.ReleasePull, gate.onUp(at(200)))
     }
 
     @Test
@@ -39,7 +39,7 @@ class DockletStripTouchGateTest {
     }
 
     @Test
-    fun `a cancel or a second finger while holding drops the gesture`() {
+    fun `a cancel or a second finger drops a held touch, and a cancel ends a pull`() {
         gate.onDown(X, Y, at(0), onStrip = true)
         assertEquals(DockletStripAction.Drop, gate.onCancel())
 
@@ -47,6 +47,10 @@ class DockletStripTouchGateTest {
         assertEquals(DockletStripAction.Drop, gate.onSecondPointer())
         assertEquals(DockletStripAction.Drop, gate.onOther())
         assertEquals(DockletStripAction.Drop, gate.onUp(at(1_100)))
+
+        gate.onDown(X, Y, at(2_000), onStrip = true)
+        gate.onMove(X - 20f, Y, at(2_050))
+        assertEquals(DockletStripAction.CancelPull, gate.onCancel())
     }
 
     @Test

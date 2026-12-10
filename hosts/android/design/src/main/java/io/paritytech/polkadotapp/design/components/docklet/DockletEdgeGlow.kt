@@ -168,7 +168,6 @@ fun DockletEdgeGlow(
                         Modifier
                     },
                 )
-                .then(rememberDockletRestoreDrag(state)),
         )
     }
 }

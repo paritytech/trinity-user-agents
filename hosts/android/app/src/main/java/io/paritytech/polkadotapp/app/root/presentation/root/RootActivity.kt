@@ -128,8 +128,6 @@ class RootActivity : AppCompatActivity(R.layout.activity_root) {
         DockletStripTouches(DockletStripTouchGate(pullSlop, DockletGestures.StripTapTimeout))
     }
 
-    private val contentView: ViewGroup by lazy(LazyThreadSafetyMode.NONE) { findViewById(android.R.id.content) }
-
     private val navHostFragment: NavHostFragment by lazy(LazyThreadSafetyMode.NONE) {
         supportFragmentManager.findFragmentById(R.id.rootNavHost) as NavHostFragment
     }
@@ -188,7 +186,7 @@ class RootActivity : AppCompatActivity(R.layout.activity_root) {
             else -> null
         }
         touch?.let(dockletInputEvents::report)
-        return dockletStripTouches.dispatch(ev, contentView) { super.dispatchTouchEvent(it) }
+        return dockletStripTouches.dispatch(ev) { super.dispatchTouchEvent(it) }
     }
 
     private fun isOnBackGestureEdge(x: Float): Boolean {
@@ -364,7 +362,6 @@ class RootActivity : AppCompatActivity(R.layout.activity_root) {
             }
         }
         addContentView(composeView, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        dockletStripTouches.overlay = composeView
     }
 
     private fun setupChatExtensionOverlay() {

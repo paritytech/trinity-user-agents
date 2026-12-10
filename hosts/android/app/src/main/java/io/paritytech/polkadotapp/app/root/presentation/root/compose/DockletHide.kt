@@ -17,7 +17,6 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -26,6 +25,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
 import io.paritytech.polkadotapp.app.root.domain.main.DockletTip
 import io.paritytech.polkadotapp.app.root.presentation.main.compose.components.DockletTipPopup
+import io.paritytech.polkadotapp.app.root.presentation.root.DockletCatchStrip
 import io.paritytech.polkadotapp.app.root.presentation.root.DockletInput
 import io.paritytech.polkadotapp.design.components.docklet.DockletAutoHide
 import io.paritytech.polkadotapp.design.components.docklet.DockletAutoHideBlockers
@@ -97,8 +97,9 @@ fun HiddenDockGlow(
     glowMasks: DockletGlowMasks,
     dockletTip: DockletTip?,
     onTipDismiss: () -> Unit,
-    onCatchStripBounds: (Rect?) -> Unit,
+    onCatchStrip: (DockletCatchStrip?) -> Unit,
 ) {
+    val density = LocalDensity.current
     LaunchedEffect(hideState.countsAsHidden, dockletTip) {
         if (!hideState.countsAsHidden && dockletTip != null) onTipDismiss()
     }
@@ -110,7 +111,7 @@ fun HiddenDockGlow(
         catchStrip = drawbridge.catchStrip,
         masks = glowMasks,
         label = stringResource(RCommon.string.docklet_show_dock),
-        onCatchStripBounds = onCatchStripBounds,
+        onCatchStripBounds = { bounds -> onCatchStrip(bounds?.let { DockletCatchStrip(it, hideState, density) }) },
     )
     val glow = drawbridge.glowFrame
     Box(modifier = Modifier.offset(glow.left, glow.top).size(TipAnchorWidth, glow.height)) {

@@ -40,7 +40,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -55,6 +54,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.paritytech.polkadotapp.app.root.domain.main.DockletTip
+import io.paritytech.polkadotapp.app.root.presentation.root.DockletCatchStrip
 import io.paritytech.polkadotapp.app.root.presentation.root.DockletInput
 import io.paritytech.polkadotapp.common.presentation.tabbar.DockletSlotAction
 import io.paritytech.polkadotapp.common.presentation.tabbar.TabBarBaseInset
@@ -117,7 +117,7 @@ fun RootNavBarOverlay(
     dockletAutoHideEnabled: Boolean,
     dockletInputs: Flow<DockletInput>,
     backdropSource: View?,
-    onDockletCatchStrip: (Rect?) -> Unit,
+    onDockletCatchStrip: (DockletCatchStrip?) -> Unit,
     onTabSelected: (BottomTab) -> Unit,
     onScannerTooltipDismiss: () -> Unit,
     onDockletHidden: (DockletTip) -> Unit,
@@ -365,7 +365,7 @@ fun RootNavBarOverlay(
                         glowMasks = glowMasks,
                         dockletTip = dockletTip,
                         onTipDismiss = onDockletTipDismiss,
-                        onCatchStripBounds = onDockletCatchStrip,
+                        onCatchStrip = onDockletCatchStrip,
                     )
                 }
             }
