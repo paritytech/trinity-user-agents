@@ -12,12 +12,12 @@ struct StackNoticePresenterTests {
         let display = RecordingNoticeDisplay()
         let presenter = StackNoticePresenter(display: display, tracker: StackNoticeTracker(audience: .testers))
 
-        presenter.update(to: .stub(stale: true))
-        presenter.update(to: .stub(stale: true))
+        presenter.update(to: makeStackStatus(stale: true))
+        presenter.update(to: makeStackStatus(stale: true))
         display.closeByUser()
-        presenter.update(to: .stub())
-        presenter.update(to: .stub(stale: true))
-        presenter.update(to: .stub(restartRequired: true))
+        presenter.update(to: makeStackStatus())
+        presenter.update(to: makeStackStatus(stale: true))
+        presenter.update(to: makeStackStatus(restartRequired: true))
 
         #expect(display.events == [.shown(.stale), .hidden, .shown(.restartRequired)])
     }

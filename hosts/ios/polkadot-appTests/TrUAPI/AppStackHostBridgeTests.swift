@@ -12,7 +12,7 @@ struct AppStackHostBridgeTests {
     func theStatusesReachThePresenterInTheOrderTheCoreReportedThem() async {
         let presenter = RecordingNoticePresenter()
         let bridge = AppStackHostBridge(logger: StubLogger(), notices: presenter)
-        let statuses = ["1", "2", "3"].map { StackStatus.stub(generation: $0) }
+        let statuses = ["1", "2", "3"].map { makeStackStatus(generation: $0) }
 
         await Task.detached {
             for status in statuses {
