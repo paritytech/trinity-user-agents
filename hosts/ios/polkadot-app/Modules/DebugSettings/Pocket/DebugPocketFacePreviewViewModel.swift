@@ -18,7 +18,13 @@ import TrUAPIHost
 @Observable
 @MainActor
 final class DebugPocketFacePreviewViewModel {
-    var url = "http://127.0.0.1:5173/pocket/devicehood.json"
+    #if targetEnvironment(simulator)
+        private static let defaultURL = "http://localhost:5173/many-images.json"
+    #else
+        private static let defaultURL = "http://192.168.2.157:5173/many-images.json"
+    #endif
+
+    var url = DebugPocketFacePreviewViewModel.defaultURL
     private(set) var face: CustomMessageWidgetNode?
     private(set) var refusal: String?
     private(set) var isLoading = false
@@ -147,7 +153,8 @@ private extension DebugPocketFacePreviewViewModel {
             imageLoader: DebugPocketFacePreviewMaterialImages(faceURL: faceURL, fetch: fetch),
             noiseCache: noiseCache,
             logger: Logger.shared,
-            recorder: IssueMonitoringFactory.createHostEventRecorder()
+            recorder: IssueMonitoringFactory.createHostEventRecorder(),
+            baseScheduler: .shared
         )
         materialsFace.show(tree)
         self.materialsFace = materialsFace

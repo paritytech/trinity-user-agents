@@ -51,11 +51,13 @@ struct PocketCollectionCardView: View {
     }
 
     private func draw() async {
+        var bundledImage: (@Sendable (String) -> URL?)?
+        if card.privileged { bundledImage = { AssetPinnedPocketCards.image(at: $0) } }
         materialsFace = pocket?.materialsFaces.face(for: card.key) {
             pocket?.materialsFaceFactory?.face(
-                cardId: card.key.cardId.value,
+                context: .pocketCard(cardId: card.key.cardId.value),
                 images: pocket?.images(of: card.key.productId),
-                privileged: card.privileged
+                bundledImage: bundledImage
             )
         }
         if let tree = card.tree {

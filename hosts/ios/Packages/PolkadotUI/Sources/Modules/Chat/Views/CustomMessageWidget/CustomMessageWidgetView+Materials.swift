@@ -82,7 +82,6 @@ struct NodeMaterialsView: View {
                 AnyView(
                     childrenBox
                         .environment(\.widgetImageResolver, resolveImage)
-                        .environment(\.widgetMaterialsBaseNeedsUpdate) { board.requestNewBase() }
                         .environment(\.widgetPictureBoard, board)
                 ),
                 state: WidgetMaterialsChildren(

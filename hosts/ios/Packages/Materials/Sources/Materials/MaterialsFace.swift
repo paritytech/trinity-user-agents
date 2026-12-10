@@ -40,7 +40,7 @@ public final class MaterialsFace {
         noiseCache: MaterialNoiseCache,
         logger: SDKLoggerProtocol,
         recorder: any HostEventRecording = NoopHostEventRecorder(),
-        baseScheduler: MaterialsBaseScheduler = .shared
+        baseScheduler: MaterialsBaseScheduler
     ) {
         self.context = context
         self.resolver = resolver
@@ -83,7 +83,6 @@ public final class MaterialsFace {
         let nodes = materials?.nodes ?? []
         return MaterialsNodeModel(
             node: nodes.indices.contains(index) ? nodes[index] : nil,
-            context: context,
             compile: prepared[index]?.compile ?? .notStarted,
             childrenSettled: childrenSettled
         )
@@ -156,7 +155,7 @@ private extension MaterialsFace {
 
     /// Compiles a ready node's layers once. The same layers again keep their renderer.
     func prepareIfNeeded(_ node: NodeMaterials, at index: Int, noiseSeed: UInt32) {
-        guard context.drawsMaterials, case let .ready(layers) = node, !layers.isEmpty else {
+        guard case let .ready(layers) = node, !layers.isEmpty else {
             drop(at: index)
             return
         }

@@ -143,7 +143,8 @@ private func makeHarness() throws -> Harness {
         gpuContext: gpu,
         imageLoader: StubMaterialImageLoader(),
         noiseCache: noiseCache,
-        logger: SilentLogger()
+        logger: SilentLogger(),
+        baseScheduler: .shared
     )
     return Harness(face: face, resolver: resolver, noiseSeeds: noiseSeeds)
 }

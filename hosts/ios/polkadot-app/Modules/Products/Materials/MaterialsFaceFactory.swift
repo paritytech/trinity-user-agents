@@ -1,4 +1,3 @@
-import FoundationExt
 import GPURendering
 import IssueMonitoring
 import Materials
@@ -7,8 +6,8 @@ import SDKLogger
 import SwiftUI
 import TrUAPIHost
 
-/// Builds the Materials face of a Pocket card from the dependencies the Pocket was given.
-struct PocketMaterialsFaceFactory {
+/// Builds the Materials face of a product-rendered body.
+struct MaterialsFaceFactory {
     let runtimeProvider: any TrUAPIHostRuntimeProviding
     let gpuContext: GPUContextProtocol
     let noiseCache: MaterialNoiseCache
@@ -16,11 +15,11 @@ struct PocketMaterialsFaceFactory {
     let recorder: any HostEventRecording
 
     /// Nil where the device cannot draw Materials, which leaves every Materials node Plain.
-    static func make(runtimeProvider: any TrUAPIHostRuntimeProviding) -> PocketMaterialsFaceFactory? {
+    static func make(runtimeProvider: any TrUAPIHostRuntimeProviding) -> MaterialsFaceFactory? {
         guard let gpuContext = GPUContext.shared,
               let noiseCache = MaterialNoiseCache.shared
         else { return nil }
-        return PocketMaterialsFaceFactory(
+        return MaterialsFaceFactory(
             runtimeProvider: runtimeProvider,
             gpuContext: gpuContext,
             noiseCache: noiseCache,
@@ -30,19 +29,24 @@ struct PocketMaterialsFaceFactory {
     }
 
     @MainActor
-    func face(cardId: String, images: ProductImageResolver?, privileged: Bool) -> MaterialsFace {
+    func face(
+        context: RenderContext,
+        images: ProductImageResolver?,
+        bundledImage: (@Sendable (String) -> URL?)? = nil
+    ) -> MaterialsFace {
         MaterialsFace(
-            context: .pocketCard(cardId: cardId),
+            context: context,
             resolver: CoreMaterialsResolver(runtimeProvider: runtimeProvider),
             gpuContext: gpuContext,
-            imageLoader: PocketMaterialImageLoader(
+            imageLoader: ProductMaterialImageLoader(
                 runtimeProvider: runtimeProvider,
                 images: images,
-                privileged: privileged
+                bundledImage: bundledImage
             ),
             noiseCache: noiseCache,
             logger: logger,
-            recorder: recorder
+            recorder: recorder,
+            baseScheduler: .shared
         )
     }
 }
@@ -78,20 +82,5 @@ extension MaterialsChildrenState {
         } else {
             self = .settled(revision: revision)
         }
-    }
-}
-
-/// The Materials face of each Pocket card on display, shared by every view that draws the card, so opening a card
-/// reuses the face its Pocket row already resolved. A face lives only while a view holds it.
-@MainActor
-final class PocketMaterialsFaceCache {
-    private var faces: [PocketCardKey: WeakBox<MaterialsFace>] = [:]
-
-    func face(for key: PocketCardKey, make: () -> MaterialsFace?) -> MaterialsFace? {
-        if let face = faces[key]?.value { return face }
-        let made = make()
-        faces = faces.filter { $0.value.value != nil }
-        faces[key] = made.map(WeakBox.init)
-        return made
     }
 }

@@ -20,9 +20,8 @@ enum PocketAddCardViewFactory {
             images: { pocket.images(of: $0) },
             makeMaterialsFace: { offer in
                 pocket.materialsFaceFactory?.face(
-                    cardId: offer.key.cardId.value,
-                    images: pocket.images(of: offer.key.productId),
-                    privileged: false
+                    context: .pocketCard(cardId: offer.key.cardId.value),
+                    images: pocket.images(of: offer.key.productId)
                 )
             }
         )

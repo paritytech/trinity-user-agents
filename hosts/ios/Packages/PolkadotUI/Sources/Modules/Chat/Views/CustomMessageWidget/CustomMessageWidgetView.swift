@@ -73,8 +73,6 @@ extension EnvironmentValues {
     @Entry var widgetActionHandler: WidgetActionHandler? = nil
     @Entry var widgetImageResolver: WidgetImageResolver? = nil
     @Entry var widgetMaterialsDrawer: WidgetMaterialsDrawer? = nil
-    /// A child calls this after a change that keeps the tree, so the enclosing Materials node takes a new Base.
-    @Entry var widgetMaterialsBaseNeedsUpdate: (@MainActor () -> Void)? = nil
 }
 
 // MARK: - Public Entry Point
@@ -327,7 +325,7 @@ private struct NodeTextFieldView: View {
     let props: CustomMessageWidgetNode.TextFieldProps
     let modifiers: CustomMessageWidgetNode.Modifiers
     @Environment(\.widgetActionHandler) private var actionHandler
-    @Environment(\.widgetMaterialsBaseNeedsUpdate) private var materialsBaseNeedsUpdate
+    @Environment(\.widgetPictureBoard) private var pictureBoard
     @State private var text: String
 
     init(props: CustomMessageWidgetNode.TextFieldProps, modifiers: CustomMessageWidgetNode.Modifiers) {
@@ -353,7 +351,7 @@ private struct NodeTextFieldView: View {
                 if let actionId = props.valueChangeAction {
                     actionHandler?(actionId, newValue)
                 }
-                materialsBaseNeedsUpdate?()
+                pictureBoard?.requestNewBase()
             }
         }
         .applyWidgetNodeModifiers(modifiers)

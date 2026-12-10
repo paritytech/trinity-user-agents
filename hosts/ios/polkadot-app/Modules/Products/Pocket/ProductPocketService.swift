@@ -18,7 +18,7 @@ final class ProductPocketService: @unchecked Sendable {
     /// The cards the host holds, which every surface reads and writes.
     let collection: any PocketCardStore
     /// Nil where the device cannot draw Materials, which leaves every Materials node Plain.
-    let materialsFaceFactory: PocketMaterialsFaceFactory?
+    let materialsFaceFactory: MaterialsFaceFactory?
     /// The product held behind the card that was opened last. On the main
     /// actor because what it holds is a web view.
     @MainActor let cardHosts = PocketCardHosts()
@@ -50,7 +50,7 @@ final class ProductPocketService: @unchecked Sendable {
     init(
         collection: any PocketCardStore,
         logger: CoreEventLoggerProtocol = Logger.shared,
-        materialsFaceFactory: PocketMaterialsFaceFactory? = nil
+        materialsFaceFactory: MaterialsFaceFactory? = nil
     ) {
         self.collection = collection
         self.logger = logger
@@ -64,7 +64,7 @@ final class ProductPocketService: @unchecked Sendable {
         ProductPocketService(
             collection: CorePocketCardStore(runtimeProvider: runtimeProvider, pinned: AssetPinnedPocketCards()),
             logger: logger,
-            materialsFaceFactory: PocketMaterialsFaceFactory.make(runtimeProvider: runtimeProvider)
+            materialsFaceFactory: MaterialsFaceFactory.make(runtimeProvider: runtimeProvider)
         )
     }
 
