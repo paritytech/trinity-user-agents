@@ -6,13 +6,14 @@
 //! every operation on it, and a handle only sends it requests, so a caller
 //! that goes away leaves nothing running on the node.
 
-use core::{future::Future, time::Duration};
+use core::{
+	future::Future,
+	sync::atomic::{AtomicU64, Ordering},
+	time::Duration,
+};
 use std::{
 	collections::HashMap,
-	sync::{
-		Arc, Mutex, Weak,
-		atomic::{AtomicU64, Ordering},
-	},
+	sync::{Arc, Mutex, Weak},
 };
 
 use derive_more::Display;

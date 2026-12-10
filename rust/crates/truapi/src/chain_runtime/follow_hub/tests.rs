@@ -283,6 +283,23 @@ fn a_block_below_a_new_follow_is_unknown_at_once() {
 }
 
 #[test]
+fn a_block_below_the_last_follow_is_unknown_while_the_follow_is_down() {
+	let served = serve(Node::new(3, 5), false);
+	block_on(served.hub.current()).unwrap();
+	let stop = served.node().stop_follows();
+	served.deliver(stop);
+	let paused = || served.timer.remaining().contains(&REOPEN_PAUSE);
+	wait_until(paused, "the hub pauses before it reopens");
+
+	let below = served.read(At::Block(served.node().block(2)), 1, 0);
+	let above = served.read(At::Block(served.node().block(4)), 1, 0);
+
+	assert_eq!(below.finish(), Err(RunError::Hub(HubError::UnknownBlock)));
+	thread::sleep(SETTLE);
+	assert!(above.is_running(), "a block above the last finalized one may still be reported");
+}
+
+#[test]
 fn an_abandoned_read_is_stopped_and_frees_its_slot_once_the_node_answers() {
 	let mut node = Node::new(1, 1);
 	node.holds_stops = true;

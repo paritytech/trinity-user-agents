@@ -146,7 +146,16 @@ impl Blocks {
 	/// What `at` names on the current follow.
 	pub fn resolve(&self, at: At) -> Resolved {
 		if !self.following {
-			return Resolved::Wait;
+			// A block below the last follow's finalized block is read on
+			// the legacy path rather than waited for across the gap.
+			return match at {
+				At::Block(block)
+					if self.finalized.is_some_and(|head| block.number < head.number) =>
+				{
+					Resolved::Unknown
+				},
+				_ => Resolved::Wait,
+			};
 		}
 		let pinned = |head: Option<HashAndNumber>| {
 			head.filter(|head| self.pinned.contains_key(&head.hash))

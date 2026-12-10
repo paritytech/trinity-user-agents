@@ -10,10 +10,12 @@
 //! goes into `pending`, and its answer comes back as a [`Done`] beside the
 //! follow's events and the handles' commands.
 
-use core::{future::Future, iter, mem, ops::ControlFlow, task::Poll, time::Duration};
+use core::{
+	future::Future, iter, mem, ops::ControlFlow, sync::atomic::Ordering, task::Poll, time::Duration,
+};
 use std::{
 	collections::{HashMap, VecDeque},
-	sync::{Arc, atomic::Ordering},
+	sync::Arc,
 };
 
 use futures::{
@@ -637,9 +639,12 @@ impl Task {
 		});
 	}
 
-	/// Grants every waiting lease the follow can now decide.
+	/// Answers every waiting lease the record can now decide.
 	fn grant_leases(&mut self) {
-		let State::Live(follow) = &self.state else { return };
+		let follow = match &self.state {
+			State::Live(follow) => Some(follow),
+			_ => None,
+		};
 		let generation = self.generation;
 		for waiter in mem::take(&mut self.waiters) {
 			match self.blocks.resolve(waiter.at) {
@@ -648,6 +653,10 @@ impl Task {
 					let _ = waiter.reply.send(Err(HubError::UnknownBlock));
 				},
 				Resolved::Pinned(block) => {
+					let Some(follow) = follow else {
+						self.waiters.push(waiter);
+						continue;
+					};
 					// A caller that leaves after this sends a release for the
 					// lease, as it does for one it holds.
 					let spec_version = self.blocks.spec_version(block.hash);

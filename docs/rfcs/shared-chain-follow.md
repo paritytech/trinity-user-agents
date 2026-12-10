@@ -52,8 +52,8 @@ operation. The deadline bounds how long a lease holds a block past finality, whi
 pin age and inside smoldot's 31 finalized or pruned pins per follow.
 
 The hub tracks every block the follow reports. It unpins all but the newest `initialized` hash at once, and any other
-block once it has been finalized past or pruned for the length of the deadline and no lease holds it, so a reader that
-learns a hash from a transaction watch can still lease it.
+block once it has been finalized past or pruned for 10 s and no lease holds it, so a reader that learns a hash from a
+transaction watch can still lease it.
 
 ### Operations
 
@@ -62,9 +62,10 @@ key counts against the limit, so the hub splits a read's keys into storage opera
 the same lease. Reads made for a product have a smaller cap inside the limit, so the host's own reads always find a
 slot. When a lease ends with operations running, the hub sends `chainHead_v1_stopOperation` for each.
 
-`operationError` and `operationInaccessible` fail the lease. `limitReached` and `null` from `chainHead_v1_header` mean
-the follow is stale, `-32801` means the node no longer holds a block the hub pinned, and the hub handles all three as a
-stop.
+`operationError` and `operationInaccessible` fail the lease. `-32801` means the node no longer holds the block, and
+fails that read with `HubError::UnknownBlock`. `limitReached` while other operations run waits for one to end.
+`limitReached` with none running and `null` from `chainHead_v1_header` mean the follow is stale, and the hub handles
+both as a stop.
 
 ### Block events
 
@@ -202,8 +203,8 @@ and treats a retraction as a wait, not a rejection.
 When the follow stops, the hub fails every lease's reads with `HubError::Stopped` and runs each operation's closure once
 more on a new follow, inside the same deadline. A `Best` or `Finalized` operation reruns on the new follow's block, and
 an `At::Block` operation reruns only if the new follow pins that block. The hub reopens after a backoff that grows
-while the follow keeps stopping. Best head subscribers wait for the new follow's first `bestBlockChanged`, and finalized
-head subscribers take its newest finalized block and may see a gap.
+while opening keeps failing. Best head subscribers take the new follow's best block, its finalized block until it
+reports a `bestBlockChanged`, and finalized head subscribers take its newest finalized block and may see a gap.
 
 ### Enforcement
 
