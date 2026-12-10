@@ -21,6 +21,9 @@ impl NativeTrUApiHostRuntime {
 	}
 
 	/// Resolve a tree's materials and report any fallback to the worker that drew it.
+	///
+	/// Fails with `Denied` for an execution another host issued: material services belong to
+	/// one host.
 	pub fn resolve_worker_materials(
 		&self,
 		execution: Arc<WorkerExecution>,

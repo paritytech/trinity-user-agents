@@ -25,10 +25,13 @@ pub use readiness::{WorkerAttempt, WorkerObserver, WorkerOpenError, WorkerState}
 use wasm_bindgen::JsValue;
 pub use worker_hold::WorkerHold;
 
+/// What a recording test engine was asked to do.
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkerTransition {
+	/// The manager started an attempt.
 	Start,
+	/// The manager stopped a launch.
 	Stop,
 }
 

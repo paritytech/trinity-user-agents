@@ -19,11 +19,17 @@ use crate::{
 	},
 };
 
+/// One product connection of a worker, as its execution calls it.
 pub trait WorkerSocket: Send + Sync {
+	/// Ask the worker to draw a body over this connection and stream its redraws.
 	fn render(
 		&self,
 		request: latest::ProductRendererRenderRequest,
-	) -> Result<Subscription<latest::RendererNode, CallError<latest::GenericError>>, ProductRuntimeError>;
+	) -> Result<
+		Subscription<latest::RendererNode, CallError<latest::GenericError>>,
+		ProductRuntimeError,
+	>;
+	/// End this connection.
 	fn dispose(&self);
 }
 
@@ -42,6 +48,7 @@ struct Endpoint {
 
 /// The host's room updates for the subscribers of one worker.
 pub trait WorkerChatRooms: Send + Sync {
+	/// Deliver a full room-list replacement to every live Chat subscriber.
 	fn notify_rooms_changed(&self, rooms: Vec<latest::ChatRoom>);
 }
 
@@ -201,8 +208,10 @@ impl WorkerExecution {
 	pub fn render(
 		&self,
 		request: latest::ProductRendererRenderRequest,
-	) -> Result<Subscription<latest::RendererNode, CallError<latest::GenericError>>, ProductRuntimeError>
-	{
+	) -> Result<
+		Subscription<latest::RendererNode, CallError<latest::GenericError>>,
+		ProductRuntimeError,
+	> {
 		self.check_open()?;
 		let control = self.live_control().ok_or(ProductRuntimeError::NotConnected)?;
 		control.render(request).map_err(|error| match error {
@@ -306,6 +315,10 @@ pub struct WorkerConnection {
 }
 
 impl WorkerConnection {
+	/// Register `socket` as a connection of `execution`.
+	///
+	/// It takes calls once it reports [`Self::connected`]. A closed or retired execution
+	/// registers nothing.
 	pub fn new(
 		execution: &Arc<WorkerExecution>,
 		socket: &Arc<dyn WorkerSocket>,
@@ -329,10 +342,16 @@ impl WorkerConnection {
 		self.reported.get().is_some() && !self.disposed.load(Ordering::Acquire)
 	}
 
+	/// Report that this connection can take the core's calls.
+	///
+	/// Only the first report counts, and none does after the connection is disposed.
 	pub fn connected(self: &Arc<Self>) {
 		self.update(true);
 	}
 
+	/// Report that this connection ended.
+	///
+	/// The worker stays available while another connection is live.
 	pub fn disconnected(self: &Arc<Self>) {
 		self.update(false);
 	}

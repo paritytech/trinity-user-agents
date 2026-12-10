@@ -219,6 +219,7 @@ impl WorkerManager {
 	}
 }
 
+/// What an attempt has reported so far, and the execution it reserved.
 #[derive(Default)]
 pub struct Readiness {
 	execution: Option<Arc<WorkerExecution>>,
@@ -237,6 +238,9 @@ impl Drop for Readiness {
 }
 
 impl Readiness {
+	/// Reserve the attempt's one execution.
+	///
+	/// Fails with `AlreadyOpened` on a second call.
 	pub fn reserve(
 		&mut self,
 		attempt: &WorkerAttempt,
@@ -249,6 +253,9 @@ impl Readiness {
 		Ok(execution)
 	}
 
+	/// The execution, once the worker runs.
+	///
+	/// That needs its transport attached, its module started and a live connection.
 	pub fn running(&self) -> Option<&Arc<WorkerExecution>> {
 		if self.attached && self.module_started && self.connected {
 			self.execution.as_ref()
@@ -257,19 +264,23 @@ impl Readiness {
 		}
 	}
 
+	/// The generation of the wait in progress, or `None` while the worker runs.
 	pub fn pending_generation(&self) -> Option<u64> {
 		self.running().is_none().then_some(self.generation)
 	}
 
+	/// Whether the wait that `generation` identifies is still in progress.
 	pub fn waiting(&self, generation: u64) -> bool {
 		self.pending_generation() == Some(generation)
 	}
 }
 
+/// The listeners following each product's worker state.
 #[derive(Default)]
 pub struct Observers(HashMap<ProductId, Vec<mpsc::UnboundedSender<WorkerState>>>);
 
 impl Observers {
+	/// Deliver `state` to the product's listeners, dropping the ones that went away.
 	pub fn send(&mut self, product: &ProductId, state: WorkerState) {
 		if let Some(listeners) = self.0.get_mut(product) {
 			listeners.retain(|listener| listener.unbounded_send(state.clone()).is_ok());
@@ -279,6 +290,7 @@ impl Observers {
 		}
 	}
 
+	/// Add a listener for the product and forget the cancelled listeners of every product.
 	pub fn register(&mut self, product: &ProductId, listener: mpsc::UnboundedSender<WorkerState>) {
 		self.0.retain(|_, listeners| {
 			listeners.retain(|listener| !listener.is_closed());
@@ -287,6 +299,7 @@ impl Observers {
 		self.0.entry(product.clone()).or_default().push(listener);
 	}
 
+	/// Whether the product has a listener.
 	#[cfg(test)]
 	pub fn contains(&self, product: &ProductId) -> bool {
 		self.0.contains_key(product)
