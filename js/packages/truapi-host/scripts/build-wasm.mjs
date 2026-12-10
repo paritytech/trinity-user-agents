@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { execFile } from "node:child_process";
-import { buildBindings } from "./build-bindings.mjs";
+import { buildBindings, reuseBindings } from "./build-bindings.mjs";
 import { prepareWasmOpt } from "./install-wasm-opt.mjs";
 import { createHash } from "node:crypto";
 import { cp, readFile, rm, writeFile } from "node:fs/promises";
@@ -279,7 +279,13 @@ if (
   process.argv[1] &&
   resolve(process.argv[1]) === fileURLToPath(import.meta.url)
 ) {
-  await buildHostWasm(
-    process.argv.includes("--web-only") ? ["web"] : ["web", "testing"],
-  );
+  const bundles = process.argv.includes("--web-only")
+    ? ["web"]
+    : ["web", "testing"];
+  if (
+    !process.argv.includes("--if-missing") ||
+    !(await reuseBindings(bundles))
+  ) {
+    await buildHostWasm(bundles);
+  }
 }

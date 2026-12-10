@@ -230,31 +230,20 @@ export async function buildBindings(bundle, profile, env) {
   return resolve(output, "truapi.wasm");
 }
 
-if (
-  process.argv[1] &&
-  resolve(process.argv[1]) === fileURLToPath(import.meta.url)
-) {
-  const bundles = process.argv.includes("--web-only")
-    ? ["web"]
-    : ["web", "testing"];
-  if (process.argv.includes("--if-missing")) {
-    const files = bundles.flatMap((bundle) => [
-      ...[
-        "truapi.wasm",
-        "index.js",
-        "truapi.js",
-        "truapi_verifiable.js",
-        "truapi_verifiable_bg.wasm",
-      ].map((file) => resolve(packageRoot, "dist/wasm", bundle, file)),
-      ...["index.d.ts", "truapi.d.ts"].map((file) =>
-        resolve(packageRoot, "dist/wasm", bundle, file),
-      ),
-    ]);
-    if ((await Promise.all(files.map(exists))).every(Boolean)) {
-      for (const bundle of bundles) await linkSources(bundle);
-      process.exit(0);
-    }
-  }
-  const { buildHostWasm } = await import("./build-wasm.mjs");
-  await buildHostWasm(bundles);
+export async function reuseBindings(bundles) {
+  const files = bundles.flatMap((bundle) => [
+    ...[
+      "truapi.wasm",
+      "index.js",
+      "truapi.js",
+      "truapi_verifiable.js",
+      "truapi_verifiable_bg.wasm",
+    ].map((file) => resolve(packageRoot, "dist/wasm", bundle, file)),
+    ...["index.d.ts", "truapi.d.ts"].map((file) =>
+      resolve(packageRoot, "dist/wasm", bundle, file),
+    ),
+  ]);
+  if (!(await Promise.all(files.map(exists))).every(Boolean)) return false;
+  for (const bundle of bundles) await linkSources(bundle);
+  return true;
 }

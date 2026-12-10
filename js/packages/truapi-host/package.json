@@ -92,11 +92,11 @@
     "LICENSE"
   ],
   "scripts": {
-    "build": "node scripts/build-bindings.mjs --if-missing && tsc -b && node scripts/build-cjs.mjs",
+    "build": "node scripts/build-wasm.mjs --if-missing && tsc -b && node scripts/build-cjs.mjs",
     "format": "prettier --write \"src/**/*.{ts,tsx}\" \"scripts/**/*.{js,mjs,ts}\" \"!src/generated/**\" \"!src/wasm/**\"",
     "format:check": "prettier --check \"src/**/*.{ts,tsx}\" \"scripts/**/*.{js,mjs,ts}\" \"!src/generated/**\" \"!src/wasm/**\"",
     "typecheck:harness": "tsc -p tsconfig.harness.json",
-    "build:bindings": "node scripts/build-bindings.mjs",
+    "build:bindings": "node scripts/build-wasm.mjs",
     "build:wasm": "node scripts/build-wasm.mjs",
     "test": "bun test && npm run test:node",
     "test:node": "node --test --test-timeout=60000 --test-force-exit test/node/*.mjs"
