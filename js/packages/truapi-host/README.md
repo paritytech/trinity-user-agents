@@ -38,12 +38,13 @@ core storage, which answers asynchronously.
 - `config`: the bytes of the build config, a `*.build.json` file. The core reads the stack's link and the build's policy
   on reserved values from it. The [truapi-host CLI README](../../../rust/crates/truapi-host-cli/README.md#trinity-stacks)
   describes the format.
-- `descriptor`: the bytes of the signed copy the config names. The core checks it against the key in the config's link.
+- `descriptor`: the bytes of the descriptor copy the config names, as served. When the config's link carries a key, the
+  core checks the copy against it. Only a config that does not allow reserved values may name an unsigned stack.
 
 The core takes every chain it uses, the network `getChainInfo` reports and the signing host's TLD from the descriptor.
-It refuses a config it cannot read, a link without a key, a descriptor without an Asset Hub, People or Bulletin chain, a
-field `stack` does not have, and the TLDs `li`, which share hosts end in, and `localhost`, whose names all resolve to the
-local machine.
+It refuses a config it cannot read, a link without a key in a config that allows reserved values, a descriptor without
+an Asset Hub, People or Bulletin chain, a field `stack` does not have, and the TLDs `li`, which share hosts end in, and
+`localhost`, whose names all resolve to the local machine.
 
 The core runs products under the stack's TLD. A product can also be named under `dot`: on a stack with another TLD that
 name is the stack's own product, so on `paseo` `chat-bot.dot` is `chat-bot.paseo`. `runtime.parseProductId(name)`

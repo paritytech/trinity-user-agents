@@ -6,8 +6,9 @@ import TrUAPIHost
 /// The app target's "Bundle Trinity stacks" build phase copies the build config
 /// that `TRINITY_STACK_BUILD_CONFIG` names as `stack.build.json`, and the
 /// descriptor copy the config names as `stack.json`. The core reads the stack's
-/// link and the build's policy on reserved values from the config, and checks
-/// the descriptor against the link's key when the runtime starts.
+/// link and the build's policy on reserved values from the config. When the
+/// runtime starts, it checks the descriptor against the link's key if the link
+/// carries one.
 enum TrUAPIBundledStack {
     enum Error: Swift.Error, Equatable {
         case missingResource(name: String)
