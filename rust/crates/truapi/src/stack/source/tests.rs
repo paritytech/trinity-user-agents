@@ -2,10 +2,10 @@ use trinity_stack::{FetchRequest, Served};
 
 use super::*;
 use crate::test_support::{
-	TEST_STACK_PEOPLE, TEST_STACK_WIPED_PEOPLE, on_testnet, published_test_descriptor,
-	redeployed_reserved_test_descriptor, refused_for_pinned, reserved_test_descriptor,
-	sign_test_descriptor, stack_status, stored_test_record, test_chain, test_light_spec,
-	without_bulletin,
+	TEST_STACK_DUB, TEST_STACK_PEOPLE, TEST_STACK_WIPED_PEOPLE, on_testnet,
+	published_test_descriptor, published_test_descriptor_at, redeployed_reserved_test_descriptor,
+	refused_for_pinned, reserved_test_descriptor, sign_test_descriptor, stack_status,
+	stored_test_record, test_chain, test_light_spec, with_dub, without_bulletin,
 };
 
 const START: i64 = 1_800_000_000;
@@ -1165,5 +1165,152 @@ fn the_suffix_is_listed_after_the_chains_and_as_text() {
 	assert_eq!(
 		source.status().mismatches,
 		vec![people_gave(TEST_STACK_WIPED_PEOPLE), suffix_is(r"\xffx")]
+	);
+}
+
+/// The account the test DUB gives as its attester.
+const ATTESTER: [u8; 32] = [0xa7; 32];
+
+/// The test DUB's entry once People held no attestations for its attester.
+fn unattested(dub: &str) -> StackMismatch {
+	StackMismatch::DubAttester { dub: dub.to_string(), attester: ATTESTER }
+}
+
+/// A stack on [`TEST_STACK_DUB`] whose bundled copy the core has just fetched
+/// again, as [`fetched_at_start`] does.
+fn fetched_with_a_dub() -> (serde_json::Value, StackSource) {
+	let bundled =
+		with_dub(published_test_descriptor(1, "first", TEST_STACK_PEOPLE), TEST_STACK_DUB);
+	let mut source = load(&bundled, None);
+	source.due_fetch(START).expect("a build copy is due at once");
+	serve_stored(&mut source, &bundled, START);
+	(bundled, source)
+}
+
+/// After People is wiped, a DUB its operator has not attested again cannot
+/// claim usernames, so the host is told. The operator may publish a copy
+/// that names an attested DUB, so the descriptor is fetched once the copy is
+/// five minutes old rather than an hour.
+#[test]
+fn an_unattested_dub_is_reported_and_brings_the_fetch_forward() {
+	let (bundled, mut source) = fetched_with_a_dub();
+
+	let listing = source.dub_attester_answered(ATTESTER, 0);
+
+	assert_eq!(
+		(listing, source.status(), source.next_fetch_in(START)),
+		(
+			Listing::Listed(unattested(TEST_STACK_DUB)),
+			StackStatus {
+				mismatches: vec![unattested(TEST_STACK_DUB)],
+				..stack_status(&bundled, Some(StackRefreshOutcome::Current))
+			},
+			Some(Duration::from_mins(5)),
+		)
+	);
+}
+
+/// An attested DUB is the usual answer, and it changes nothing the host is
+/// told or when it fetches.
+#[test]
+fn an_attested_dub_is_not_reported() {
+	let (bundled, mut source) = fetched_with_a_dub();
+
+	let listing = source.dub_attester_answered(ATTESTER, 1);
+
+	assert_eq!(
+		(listing, source.status(), source.next_fetch_in(START)),
+		(
+			Listing::Unchanged,
+			stack_status(&bundled, Some(StackRefreshOutcome::Current)),
+			Some(Duration::from_hours(1)),
+		)
+	);
+}
+
+/// Once the operator attests the DUB again, the host stops showing it as out
+/// of service and the descriptor is fetched hourly again.
+#[test]
+fn a_dub_attested_again_is_no_longer_reported() {
+	let (bundled, mut source) = fetched_with_a_dub();
+	source.dub_attester_answered(ATTESTER, 0);
+
+	let listing = source.dub_attester_answered(ATTESTER, 3);
+
+	assert_eq!(
+		(listing, source.status(), source.next_fetch_in(START)),
+		(
+			Listing::Cleared,
+			stack_status(&bundled, Some(StackRefreshOutcome::Current)),
+			Some(Duration::from_hours(1)),
+		)
+	);
+}
+
+/// A copy that names another DUB is what the sooner fetches were for. Once it
+/// waits for the next start the host is told to restart, and the
+/// descriptor's server is asked hourly again. A copy that moves only another
+/// service fixes nothing, so the fetches stay five minutes apart.
+#[test]
+fn only_a_waiting_copy_that_names_another_dub_ends_the_sooner_fetches() {
+	let (_, mut source) = fetched_with_a_dub();
+	source.dub_attester_answered(ATTESTER, 0);
+	let mut other_service = with_dub(published_test_descriptor_at(2), TEST_STACK_DUB);
+	other_service["services"].as_array_mut().expect("services is an array").push(
+		serde_json::json!({ "kind": "ipfs-gateway", "urls": ["https://ipfs.test.invalid/"] }),
+	);
+	let another_dub = with_dub(published_test_descriptor_at(3), "https://dub2.test.invalid/");
+
+	let waits = [other_service, another_dub].map(|copy| {
+		source.forced_fetch(START).expect("no fetch is out");
+		serve_stored(&mut source, &copy, START).expect("the newer copy is stored");
+		(source.status().restart_required, source.next_fetch_in(START))
+	});
+
+	assert_eq!(
+		waits,
+		[(true, Some(Duration::from_mins(5))), (true, Some(Duration::from_hours(1)))]
+	);
+}
+
+/// A copy that names no DUB has nothing to check, so an answer for one is
+/// not news to the host.
+#[test]
+fn a_stack_that_names_no_dub_reports_none() {
+	let (bundled, mut source) = fetched_at_start();
+
+	let listing = source.dub_attester_answered(ATTESTER, 0);
+
+	assert_eq!(
+		(listing, source.status()),
+		(Listing::Unchanged, stack_status(&bundled, Some(StackRefreshOutcome::Current)))
+	);
+}
+
+/// A host shows the chains it must keep off first, then the suffix, then the
+/// DUB, and a native host is handed the DUB's entry as the warning it logs.
+#[test]
+fn the_dub_is_listed_last_and_reads_as_the_warning_the_core_logs() {
+	let (_, mut source) = fetched_with_a_dub();
+
+	source.dub_attester_answered(ATTESTER, 0);
+	source.people_suffix_answered(b"testnet");
+	source.chain_answered(PEOPLE_WIPED);
+
+	let mismatches = source.status().mismatches;
+	let warning = mismatches.last().map(ToString::to_string);
+	assert_eq!(
+		(mismatches, warning),
+		(
+			vec![
+				people_gave(TEST_STACK_WIPED_PEOPLE),
+				suffix_is("testnet"),
+				unattested(TEST_STACK_DUB)
+			],
+			Some(format!(
+				"the DUB at {TEST_STACK_DUB} gave attester 0x{}, which holds no attestations on People",
+				hex::encode(ATTESTER)
+			)),
+		)
 	);
 }

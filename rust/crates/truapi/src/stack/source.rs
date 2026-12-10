@@ -24,19 +24,23 @@ use crate::chain_runtime::{GenesisHashes, encode_hex};
 const REFRESH_MAX_AGE_SECS: u64 = 60 * 60;
 
 /// How old a copy gets before the next fetch while one of its chains gives a
-/// different genesis hash from the one it names.
+/// different genesis hash from the one it names, or its DUB's attester holds
+/// no attestations on People.
 ///
-/// Chains that restart from genesis get new hashes, which the operator
-/// publishes. Until the core has them the chain is out of use.
+/// Chains that restart from genesis get new hashes, and after People is wiped
+/// the operator may name another DUB. The operator publishes both. Until the
+/// core has them, it refuses the chain, and People refuses the usernames the
+/// DUB attests.
 const MISMATCH_REFRESH_MAX_AGE_SECS: u64 = 5 * 60;
 
-/// A fetch of the stack's descriptor for the host to make.
+/// A fetch for the host to make: the stack's descriptor, or the attester of
+/// the stack's DUB.
 ///
-/// Send a `GET` to `url`. Do not follow redirects: the descriptor's URL rules
-/// hold only for the URL the stack's link names.
+/// Send a `GET` to `url`. Do not follow redirects: the URL rules hold only for
+/// the URL the stack's link or its descriptor names.
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct StackFetchRequest {
-	/// The descriptor's URL.
+	/// The URL to fetch.
 	pub url: String,
 	/// The `ETag` to send as `If-None-Match`, when the core holds one.
 	pub if_none_match: Option<String>,
@@ -45,9 +49,9 @@ pub struct StackFetchRequest {
 	pub max_bytes: u32,
 }
 
-/// What a fetch of the stack's descriptor got. Anything but these two is a
-/// failed fetch: a transport error, a timeout, a redirect, another status, or
-/// a body larger than [`StackFetchRequest::max_bytes`].
+/// What a fetch of the stack's descriptor or its DUB's attester got. Anything
+/// but these two is a failed fetch: a transport error, a timeout, a redirect,
+/// another status, or a body larger than [`StackFetchRequest::max_bytes`].
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 pub enum StackFetchResponse {
 	/// `200 OK`.
@@ -87,7 +91,8 @@ pub enum StackRefreshOutcome {
 	},
 }
 
-/// A difference between the stack's descriptor and what one of its chains answered.
+/// A difference between the stack's descriptor and what one of its chains or
+/// its DUB answered.
 #[cfg_attr(not(target_arch = "wasm32"), uniffi::export(Display))]
 #[derive(Debug, Clone, PartialEq, Eq, derive_more::Display)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
@@ -123,9 +128,24 @@ pub enum StackMismatch {
 		/// other byte is written as `\t`, `\r`, `\n` or `\xNN`.
 		answered: String,
 	},
+	/// The account the DUB gave as its attester holds no attestations on
+	/// People: People has no `PeopleLite.AttestationAllowance` entry for it,
+	/// or one with none left. That happens after People is wiped, until the
+	/// DUB is attested again. People refuses the usernames such a DUB
+	/// attests, so the DUB is out of service.
+	#[display(
+		"the DUB at {dub} gave attester {}, which holds no attestations on People",
+		encode_hex(attester)
+	)]
+	DubAttester {
+		/// The DUB's base URL, as the descriptor names it.
+		dub: String,
+		/// The account the DUB gave as its attester.
+		attester: [u8; 32],
+	},
 }
 
-/// What an answer from a chain did to [`StackStatus::mismatches`].
+/// What an answer from a chain or the DUB did to [`StackStatus::mismatches`].
 #[cfg_attr(test, derive(Debug, PartialEq))]
 pub enum Listing {
 	/// Nothing: the list is as it was.
@@ -181,13 +201,14 @@ pub struct StackStatus {
 	/// changed the stored record finishes once that record is stored or its
 	/// store fails; the whole status shows it only from then on.
 	pub last_refresh: Option<StackRefreshOutcome>,
-	/// Where a chain's last answer differed from the descriptor the core
-	/// runs: its chains in the descriptor's order, then People's
-	/// `NetworkSuffix`. The suffix is listed only once this runtime has read
-	/// it, so a suffix that is not listed may not have been read yet. While a
-	/// chain is listed, a refresh that was started fetches the descriptor
-	/// every five minutes instead of every hour, until a newer copy that
-	/// names another genesis hash for it waits for the next start or the
+	/// Where a chain's or the DUB's last answer differed from the descriptor
+	/// the core runs: its chains in the descriptor's order, then People's
+	/// `NetworkSuffix`, then the DUB's attester. The suffix and the attester
+	/// are listed only once this runtime has read them, so one that is not
+	/// listed may not have been read yet. While a chain or the DUB is listed,
+	/// a refresh that was started fetches the descriptor every five minutes
+	/// instead of every hour, until a newer copy that names another genesis
+	/// hash for that chain, or another DUB, waits for the next start, or the
 	/// published copy changes a pinned field, which only a new build takes.
 	pub mismatches: Vec<StackMismatch>,
 }
@@ -215,6 +236,10 @@ pub struct StackSource {
 	/// People's `NetworkSuffix` as last read, or `None` before any read. It is
 	/// not stored, so each runtime starts without one.
 	people_suffix: Option<Vec<u8>>,
+	/// The attester the DUB gave at its last check, when People held no
+	/// attestations for it. It is not stored, so each runtime starts without
+	/// one.
+	unattested_attester: Option<[u8; 32]>,
 	/// The status from before the last [`Self::fetched`], shown until the
 	/// record it returned is stored or fails to store, so that the host is
 	/// never told `Current` for a copy whose store may still fail.
@@ -368,6 +393,7 @@ impl StackSource {
 			last_refresh: None,
 			wrong_genesis: Vec::new(),
 			people_suffix: None,
+			unattested_attester: None,
 			before_store: None,
 			record_drops_etag: false,
 			needs_a_new_build: false,
@@ -389,6 +415,14 @@ impl StackSource {
 	/// The stack the core runs.
 	pub fn stack(&self) -> &Stack {
 		&self.running.stack
+	}
+
+	/// The DUB the core runs with: the running copy's when that copy also
+	/// names a TURN server, the bundled copy's otherwise, and `None` when
+	/// neither names one. A copy that names another DUB waits for the next
+	/// start, so it stays the same while the core runs.
+	pub fn dub(&self) -> Option<&str> {
+		self.running.services.dub()
 	}
 
 	/// The [`StackServices`] of the copy the core runs. A copy that changes
@@ -429,7 +463,18 @@ impl StackSource {
 	}
 
 	fn mismatches(&self) -> Vec<StackMismatch> {
-		self.wrong_chains().chain(self.wrong_suffix()).collect()
+		self.wrong_chains()
+			.chain(self.wrong_suffix())
+			.chain(self.unattested_dub())
+			.collect()
+	}
+
+	/// The DUB, when the attester it gave at its last check held no
+	/// attestations on People.
+	fn unattested_dub(&self) -> Option<StackMismatch> {
+		let attester = self.unattested_attester?;
+		let dub = self.dub()?.to_owned();
+		Some(StackMismatch::DubAttester { dub, attester })
 	}
 
 	/// People's suffix as last read, when it is not the running copy's `tld`.
@@ -484,6 +529,24 @@ impl StackSource {
 		}
 	}
 
+	/// Takes what the DUB's check found: `attester`, the account the DUB gave
+	/// as its attester, and `attestations_left`, the attestations People holds
+	/// for it, `0` when People holds no entry.
+	///
+	/// Returns what that did to [`Self::status`], which lists the DUB while
+	/// the last check found no attestations. While it is listed and no copy
+	/// that names another DUB waits for the next start,
+	/// [`Self::next_fetch_in`] counts to five minutes instead of an hour.
+	pub fn dub_attester_answered(&mut self, attester: [u8; 32], attestations_left: u32) -> Listing {
+		let listed = self.unattested_dub();
+		self.unattested_attester = (attestations_left == 0).then_some(attester);
+		match self.unattested_dub() {
+			wrong if wrong == listed => Listing::Unchanged,
+			Some(wrong) => Listing::Listed(wrong),
+			None => Listing::Cleared,
+		}
+	}
+
 	/// Records the genesis hash a new connection's chain gave.
 	///
 	/// Returns what that did to [`Self::status`]. A chain the running copy
@@ -529,14 +592,19 @@ impl StackSource {
 			return Some(Duration::ZERO);
 		}
 		let until_an_hour_old = self.reader.due_in(self.rules.pointer(), now_unix_seconds)?;
-		// Once a copy that names other genesis hashes for the wrong chains
-		// waits for the next start, fetching sooner has done its job. One
-		// that only moves a service waits too, but fixes no chain.
+		// Once a copy that names other genesis hashes for the wrong chains,
+		// and another DUB for an unattested one, waits for the next start,
+		// fetching sooner has done its job. One that only moves another
+		// service waits too, but fixes nothing.
 		let chain_is_wrong = self.wrong_chains().next().is_some();
-		let waiting_copy_fixes =
-			self.next_start.as_ref().is_some_and(|next| !self.names_a_wrong_chain(next));
+		let dub_is_wrong = self.unattested_dub().is_some();
+		let waiting_copy_fixes = self.next_start.as_ref().is_some_and(|next| {
+			let fixes_chains = !chain_is_wrong || !self.names_a_wrong_chain(next);
+			let fixes_dub = !dub_is_wrong || next.services.dub() != self.dub();
+			fixes_chains && fixes_dub
+		});
 		let sooner_helps = !waiting_copy_fixes && !self.needs_a_new_build;
-		let max_age = if chain_is_wrong && sooner_helps {
+		let max_age = if (chain_is_wrong || dub_is_wrong) && sooner_helps {
 			MISMATCH_REFRESH_MAX_AGE_SECS
 		} else {
 			REFRESH_MAX_AGE_SECS

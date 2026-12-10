@@ -290,6 +290,27 @@ sixteen bytes long: a suffix listed before stays listed, and the allowance work
 fails with that error. A pairing host does no allowance work, so it never lists
 a suffix.
 
+The core also checks the DUB that the copy it runs names. When a host starts
+the refresh through `set_stack_callbacks` or with `fetchStackDescriptor`, the
+core asks the DUB for its attester at `<dub>api/v1/attester` through that
+same callback. It then reads the attester's `PeopleLite.AttestationAllowance`
+entry on People, over the connections the genesis check vouches for. If People
+holds no entry, or one with no attestations left, `StackStatus::mismatches`
+lists `StackMismatch::DubAttester`. That happens after People is wiped, until
+the DUB is attested again, and People refuses the usernames such a DUB attests.
+`StackNoticeTracker` shows the DUB as out of service to testers only.
+
+While the DUB is listed, the core fetches the descriptor every five minutes,
+as it does for a chain, and asks the DUB and People again as often. Once
+People holds attestations for the attester, the entry goes and the check
+stops. A DUB or People that cannot be reached, or does not answer within 30
+seconds, is unavailable and changes nothing: a DUB listed before stays listed,
+and the core asks again five minutes later. In a browser the core can read
+the DUB's answer only when the DUB allows the page's origin through CORS. The
+answer is kept in memory only, so a runtime built again lists no DUB until it
+checks it. Neither a host that only takes status reports nor the CLI checks
+the DUB.
+
 #### Storage per stack
 
 Apart from `StackRecord`, the core's storage keys do not say which stack they

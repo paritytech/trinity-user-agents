@@ -7,8 +7,8 @@ public protocol StackHostBridge: AnyObject, Sendable {
     func stackChanged(status: StackStatus)
 }
 
-/// Fetches the stack descriptor with URLSession and passes each status to the
-/// host's ``StackHostBridge``.
+/// Fetches the stack descriptor and the attester of the stack's DUB with
+/// URLSession, and passes each status to the host's ``StackHostBridge``.
 final class StackCallbackAdapter: NativeStackCallbacks, Sendable {
     private let bridge: StackHostBridge
     private let session: URLSession

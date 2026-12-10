@@ -677,7 +677,8 @@ impl NativeTrUApiHostRuntime {
 
 	/// Install the host's HTTP client for the stack's descriptor and its
 	/// stack status observer, and start refreshing the descriptor in the
-	/// background. Reports the current status to `callbacks` first.
+	/// background and checking the stack's DUB against People. Reports the
+	/// current status to `callbacks` first.
 	///
 	/// Set-once: answers whether this call installed them. A runtime without
 	/// them stays on the copy it started from.
@@ -686,8 +687,9 @@ impl NativeTrUApiHostRuntime {
 	/// runtime weakly from them: a strong reference keeps it, and its
 	/// refresh, running after the host builds a new one.
 	pub fn set_stack_callbacks(&self, callbacks: Arc<dyn NativeStackCallbacks>) -> bool {
-		self.stack_refresh
-			.start(Box::new(StackCallbackHost { stack: callbacks }), &self.spawner)
+		let host = Box::new(StackCallbackHost { stack: callbacks });
+		let allowances = self.runtime.attestation_allowances();
+		self.stack_refresh.start(host, Some(allowances), &self.spawner)
 	}
 
 	/// The stack the runtime runs: its verified descriptor, whether it is

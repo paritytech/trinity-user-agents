@@ -1,14 +1,14 @@
 use std::{
 	collections::{HashMap, VecDeque},
 	sync::{
-		atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+		atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering},
 		mpsc::{Receiver, RecvTimeoutError, Sender, channel},
 	},
 	time::Instant,
 };
 
 use parity_scale_codec::Encode;
-use sp_crypto_hashing::twox_128;
+use sp_crypto_hashing::{blake2_128, twox_128};
 use truapi::{CallContext, latest::GenericError};
 
 use super::*;
@@ -22,10 +22,11 @@ use crate::{
 	},
 	stack::{ReplaceCheck, StackMismatch, StackRefreshOutcome},
 	test_support::{
-		StubPlatform, TEST_STACK_PEOPLE, TEST_STACK_WIPED_PEOPLE, finish, on_testnet,
-		published_test_descriptor, published_test_descriptor_at, recorded_rpc_method_count,
-		redeployed_reserved_test_descriptor, refused_for_its_tld, reserved_test_descriptor,
-		sign_test_descriptor, stack_status, stored_test_record, wait_until, without_bulletin,
+		StubPlatform, TEST_STACK_DUB, TEST_STACK_PEOPLE, TEST_STACK_WIPED_PEOPLE, finish,
+		on_testnet, published_test_descriptor, published_test_descriptor_at,
+		recorded_rpc_method_count, redeployed_reserved_test_descriptor, refused_for_its_tld,
+		reserved_test_descriptor, sign_test_descriptor, stack_status, stored_test_record,
+		wait_until, with_dub, without_bulletin,
 	},
 	time::ManualTimer,
 };
@@ -296,7 +297,7 @@ fn start_loaded(
 		responses: Mutex::new(responses.into()),
 		statuses: Mutex::new(told),
 	};
-	assert!(refresh.start(Box::new(host), &Spawner::for_test()));
+	assert!(refresh.start(Box::new(host), None, &Spawner::for_test()));
 	Started { refresh, fetches, timer, clock, statuses }
 }
 
@@ -797,7 +798,7 @@ fn the_refresh_starts_once() {
 		statuses: Mutex::new(told),
 	};
 
-	assert!(!started.refresh.start(Box::new(second), &Spawner::for_test()));
+	assert!(!started.refresh.start(Box::new(second), None, &Spawner::for_test()));
 }
 
 const FIVE_MINUTES: Duration = Duration::from_mins(5);
@@ -1032,7 +1033,7 @@ fn a_stack_reports_or_refreshes_but_not_both() {
 	};
 	let refreshing = start(Arc::default(), vec![]);
 
-	let refresh_too = reporting.start(Box::new(host), &Spawner::for_test());
+	let refresh_too = reporting.start(Box::new(host), None, &Spawner::for_test());
 	let reports_too = refreshing.refresh.start_reporting(Box::new(|_| ()), &Spawner::for_test());
 
 	assert_eq!((reports, refresh_too, reports_too), (true, false, false));
@@ -1076,7 +1077,23 @@ fn runtime_on(
 	suffix: Option<&'static str>,
 ) -> (Arc<RuntimeServices>, Arc<StubPlatform>) {
 	let suffix_key = [twox_128(b"NetworkSuffix"), twox_128(b"NetworkSuffix")].concat();
-	let suffix_key = format!("0x{}", hex::encode(suffix_key));
+	let stored_suffix = suffix.map(|suffix| (suffix_key, suffix.as_bytes().to_vec().encode()));
+	runtime_storing(refresh, genesis, stored_suffix.into_iter().collect())
+}
+
+/// [`runtime_on`], with People holding `people_storage`, each value under
+/// its key, and nothing else.
+fn runtime_storing(
+	refresh: &StackRefresh,
+	genesis: [u8; 32],
+	people_storage: Vec<(Vec<u8>, Vec<u8>)>,
+) -> (Arc<RuntimeServices>, Arc<StubPlatform>) {
+	let people_storage: HashMap<String, String> = people_storage
+		.into_iter()
+		.map(|(key, value)| {
+			(format!("0x{}", hex::encode(key)), format!("0x{}", hex::encode(value)))
+		})
+		.collect();
 	let node = Arc::new(StubPlatform {
 		chain_rpc_responder: Some(Arc::new(move |chain, request| {
 			let request: serde_json::Value =
@@ -1092,10 +1109,9 @@ fn runtime_on(
 				(Some("state_call"), Some("Metadata_metadata_at_version")) if people => {
 					Ok(as_hex(&Some(PEOPLE_METADATA.to_vec()).encode()))
 				},
-				(Some("state_getStorage"), Some(key)) if people && key == suffix_key => {
-					let stored = suffix.map(|suffix| as_hex(&suffix.as_bytes().to_vec().encode()));
-					Ok(stored.unwrap_or(serde_json::Value::Null))
-				},
+				(Some("state_getStorage"), Some(key)) if people => Ok(people_storage
+					.get(key)
+					.map_or(serde_json::Value::Null, |value| value.as_str().into())),
 				(Some("state_getStorage"), _) => Ok(serde_json::Value::Null),
 				(method, _) => Err(format!("the node serves no {method:?}")),
 			};
@@ -1633,4 +1649,221 @@ fn a_fetch_is_due_for_a_copy_never_fetched_and_not_right_after_one() {
 	let _ = futures::executor::block_on(refresh.fetch_now(&host));
 
 	assert_eq!((due_at_start, refresh.fetch_is_due()), (true, false));
+}
+
+/// The account the test DUB gives as its attester.
+const ATTESTER: [u8; 32] = [0xa7; 32];
+
+/// The test stack's descriptor as bundled, with a DUB at [`TEST_STACK_DUB`].
+fn bundled_with_a_dub() -> serde_json::Value {
+	with_dub(bundled(), TEST_STACK_DUB)
+}
+
+/// A host whose descriptor server always serves [`bundled_with_a_dub`], and
+/// whose DUB gives [`ATTESTER`], or fails while `dub_down` is set.
+#[derive(Default)]
+struct DubHost {
+	descriptor_fetches: AtomicUsize,
+	dub_asks: AtomicUsize,
+	dub_down: AtomicBool,
+	statuses: Mutex<Option<Sender<StackStatus>>>,
+}
+
+#[async_trait::async_trait]
+impl StackHost for Arc<DubHost> {
+	async fn fetch_stack_descriptor(
+		&self,
+		request: StackFetchRequest,
+	) -> Result<StackFetchResponse, GenericError> {
+		if request.url != format!("{TEST_STACK_DUB}api/v1/attester") {
+			self.descriptor_fetches.fetch_add(1, Ordering::SeqCst);
+			return published(&bundled_with_a_dub());
+		}
+		self.dub_asks.fetch_add(1, Ordering::SeqCst);
+		if self.dub_down.load(Ordering::SeqCst) {
+			return unreachable();
+		}
+		let answer = format!(r#"{{"attester":"0x{}"}}"#, hex::encode(ATTESTER));
+		Ok(StackFetchResponse::Document { bytes: answer.into_bytes(), etag: None })
+	}
+
+	fn stack_changed(&self, status: StackStatus) {
+		let statuses = self.statuses.lock().expect("statuses mutex poisoned");
+		if let Some(statuses) = statuses.as_ref() {
+			let _ = statuses.send(status);
+		}
+	}
+}
+
+/// People as the DUB check reads it: `attestations_left` for [`ATTESTER`],
+/// none for any other account, and no answer at all while `hung` is set.
+#[derive(Default)]
+struct People {
+	attestations_left: AtomicU32,
+	hung: AtomicBool,
+	reads: AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl AttestationAllowances for Arc<People> {
+	async fn attestations_left(&self, verifier: [u8; 32]) -> Result<u32, GenericError> {
+		self.reads.fetch_add(1, Ordering::SeqCst);
+		if self.hung.load(Ordering::SeqCst) {
+			return core::future::pending().await;
+		}
+		Ok(if verifier == ATTESTER { self.attestations_left.load(Ordering::SeqCst) } else { 0 })
+	}
+}
+
+/// A refresh of [`bundled_with_a_dub`] that checks its DUB through `host`
+/// and `people`.
+struct CheckingDub {
+	refresh: StackRefresh,
+	host: Arc<DubHost>,
+	people: Arc<People>,
+	timer: Arc<ManualTimer>,
+	clock: Arc<ManualClock>,
+	statuses: Receiver<StackStatus>,
+}
+
+impl CheckingDub {
+	fn start(host: DubHost, people: People) -> Self {
+		let timer = Arc::new(ManualTimer::default());
+		let clock = manual_clock();
+		let refresh = load_stack(
+			&bundled_with_a_dub(),
+			ReservedValuesPolicy::default(),
+			Arc::default(),
+			timer.clone(),
+			clock.clone(),
+		);
+		let (told, statuses) = channel();
+		let host = Arc::new(DubHost { statuses: Mutex::new(Some(told)), ..host });
+		let people = Arc::new(people);
+		let allowances: Box<dyn AttestationAllowances> = Box::new(people.clone());
+		assert!(refresh.start(Box::new(host.clone()), Some(allowances), &Spawner::for_test()));
+		Self { refresh, host, people, timer, clock, statuses }
+	}
+
+	/// The first status the host is told from now on that `matches`.
+	fn status_where(&self, matches: impl Fn(&StackStatus) -> bool) -> StackStatus {
+		loop {
+			let status = self
+				.statuses
+				.recv_timeout(ANSWER_WAIT)
+				.expect("the host is told the status it waits for");
+			if matches(&status) {
+				return status;
+			}
+		}
+	}
+
+	/// Waits until `waits` sleeps of five minutes are started and not over.
+	fn wait_for_five_minute_waits(&self, waits: usize) {
+		let started = || {
+			let remaining = self.timer.remaining();
+			remaining.iter().filter(|left| **left == FIVE_MINUTES).count() >= waits
+		};
+		wait_until(started, "the five-minute waits did not start");
+	}
+
+	/// Lets `by` pass on the clock and the timer.
+	fn advance(&self, by: Duration) {
+		self.clock.0.fetch_add(by.as_secs(), Ordering::SeqCst);
+		self.timer.advance(by);
+	}
+}
+
+fn unattested() -> Vec<StackMismatch> {
+	vec![StackMismatch::DubAttester { dub: TEST_STACK_DUB.to_string(), attester: ATTESTER }]
+}
+
+/// After a wipe of People the DUB stays unattested until its operator
+/// attests it again, or publishes a copy that names an attested DUB. The
+/// host is told, the descriptor is fetched every five minutes, and the DUB is
+/// asked again as often, until People holds attestations for it.
+#[test]
+fn an_unattested_dub_is_reported_until_it_is_attested_again() {
+	let checking = CheckingDub::start(DubHost::default(), People::default());
+	let listed = checking.status_where(|status| !status.mismatches.is_empty());
+	// The refresh loop's next fetch, and the DUB check's next ask.
+	checking.wait_for_five_minute_waits(2);
+
+	checking.advance(FIVE_MINUTES);
+	let asked_again = || {
+		checking.host.descriptor_fetches.load(Ordering::SeqCst) == 2 &&
+			checking.host.dub_asks.load(Ordering::SeqCst) == 2
+	};
+	wait_until(asked_again, "the descriptor and the DUB were not asked again after five minutes");
+	checking.wait_for_five_minute_waits(2);
+
+	checking.people.attestations_left.store(2, Ordering::SeqCst);
+	checking.advance(FIVE_MINUTES);
+	let attested = checking.status_where(|status| status.mismatches.is_empty());
+
+	assert_eq!((listed.mismatches, attested.mismatches), (unattested(), vec![]));
+}
+
+/// A DUB that cannot be reached is unavailable, not wrong, so the host is
+/// told nothing about it. The core asks again five minutes later, and
+/// reports what the DUB then gives.
+#[test]
+fn a_dub_out_of_reach_is_not_reported_and_is_asked_again() {
+	let host = DubHost { dub_down: AtomicBool::new(true), ..DubHost::default() };
+	let checking = CheckingDub::start(host, People::default());
+	wait_until(|| checking.host.dub_asks.load(Ordering::SeqCst) == 1, "the DUB was not asked");
+	checking.wait_for_five_minute_waits(1);
+	let while_down = checking.refresh.status().mismatches;
+
+	checking.host.dub_down.store(false, Ordering::SeqCst);
+	checking.advance(FIVE_MINUTES);
+	let once_up = checking.status_where(|status| !status.mismatches.is_empty());
+
+	assert_eq!((while_down, once_up.mismatches), (vec![], unattested()));
+}
+
+/// People that never answers is unavailable too, as a host's light client
+/// still syncing can be. The read gives up after half a minute, and the DUB
+/// is asked again five minutes later rather than never.
+#[test]
+fn people_that_never_answers_counts_as_out_of_reach() {
+	let people = People { hung: AtomicBool::new(true), ..People::default() };
+	let checking = CheckingDub::start(DubHost::default(), people);
+	wait_until(|| checking.people.reads.load(Ordering::SeqCst) == 1, "People was not read");
+	checking.advance(PEOPLE_READ_TIMEOUT);
+	checking.wait_for_five_minute_waits(1);
+	let while_hung = checking.refresh.status().mismatches;
+
+	checking.people.hung.store(false, Ordering::SeqCst);
+	checking.advance(FIVE_MINUTES);
+	let once_read = checking.status_where(|status| !status.mismatches.is_empty());
+
+	assert_eq!((while_hung, once_read.mismatches), (vec![], unattested()));
+}
+
+/// The runtime reads the attester's entry on the stack's People chain, the
+/// one its genesis check vouches for, and an account with no entry holds no
+/// attestations.
+#[test]
+fn the_runtime_reads_the_attesters_allowance_on_people() {
+	let refresh = load(Arc::default(), Arc::default(), manual_clock());
+	let key = [
+		twox_128(b"PeopleLite").as_slice(),
+		&twox_128(b"AttestationAllowance"),
+		&blake2_128(&ATTESTER),
+		&ATTESTER,
+	]
+	.concat();
+	let (services, _node) =
+		runtime_storing(&refresh, TEST_STACK_PEOPLE, vec![(key, 7u32.encode())]);
+	let allowances = services.attestation_allowances();
+
+	let read = finish(ANSWER_WAIT, async {
+		(
+			allowances.attestations_left(ATTESTER).await,
+			allowances.attestations_left([0x01; 32]).await,
+		)
+	});
+
+	assert_eq!(read, (Ok(7), Ok(0)));
 }

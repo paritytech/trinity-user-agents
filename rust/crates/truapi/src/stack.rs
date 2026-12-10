@@ -9,10 +9,12 @@
 //! a field the first copy pins: the TLD on every stack, and more on a stack
 //! the policy allows reserved values. A runtime built on the resulting
 //! [`Stack`] checks the genesis hash of each chain it connects to and, on a
-//! signing host, People's `NetworkSuffix`, and the refresh reports what
-//! differs from the descriptor.
+//! signing host, People's `NetworkSuffix`. A refresh started with the
+//! runtime's People reads checks that the DUB's attester holds attestations
+//! on People. The refresh reports what differs from the descriptor.
 
 mod build_config;
+mod dub_attester;
 mod held;
 mod pinned;
 mod records;
@@ -31,7 +33,7 @@ use crate::{CallError, ProductId, dotns_name::is_dns_label, product_id::PRODUCT_
 pub use build_config::{BuildConfig, BuildConfigError};
 pub use pinned::Pinned;
 pub use records::{CoreStorageRecords, ReplaceCheck, StackRecords};
-pub use refresh::{StackChecks, StackHost, StackRefresh};
+pub use refresh::{AttestationAllowances, StackChecks, StackHost, StackRefresh};
 pub use services::StackServices;
 pub use source::{
 	StackFetchRequest, StackFetchResponse, StackMismatch, StackRefreshOutcome, StackStatus,

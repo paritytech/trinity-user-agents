@@ -534,6 +534,19 @@ pub fn published_test_descriptor_at(sequence: u32) -> serde_json::Value {
 	published_test_descriptor(sequence, "first", TEST_STACK_PEOPLE)
 }
 
+/// The DUB [`with_dub`] names.
+pub const TEST_STACK_DUB: &str = "https://dub.test.invalid/";
+
+/// `descriptor` with a DUB at `dub`, which also issues TURN credentials, and
+/// no other service.
+pub fn with_dub(mut descriptor: serde_json::Value, dub: &str) -> serde_json::Value {
+	descriptor["services"] = serde_json::json!([
+		{ "kind": "dub", "urls": [dub] },
+		{ "kind": "turn", "urls": [dub] },
+	]);
+	descriptor
+}
+
 /// `descriptor` moved to the `testnet` TLD.
 pub fn on_testnet(mut descriptor: serde_json::Value) -> serde_json::Value {
 	descriptor["tld"] = "testnet".into();

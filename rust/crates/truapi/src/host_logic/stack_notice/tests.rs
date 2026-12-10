@@ -13,6 +13,10 @@ fn suffix_is(answered: &str) -> StackMismatch {
 	StackMismatch::NetworkSuffix { named: "paseo".to_owned(), answered: answered.to_owned() }
 }
 
+fn dub_unattested() -> StackMismatch {
+	StackMismatch::DubAttester { dub: "https://dub.test.invalid/".to_owned(), attester: [0xa7; 32] }
+}
+
 fn out_of_service(chains: &[&str]) -> StackNotice {
 	StackNotice::ChainsOutOfService {
 		chains: chains.iter().map(|&chain| chain.to_owned()).collect(),
@@ -21,15 +25,20 @@ fn out_of_service(chains: &[&str]) -> StackNotice {
 
 /// A host shows one notice at a time, so the state the user can least work
 /// around comes first: a stack that shut down, then a pending restart, chains
-/// out of service, a wrong suffix and a stale copy. Every state is listed, so
-/// once the user closes the first the banner still has the next. The chains
-/// out of service come in the descriptor's order.
+/// out of service, the DUB out of service, a wrong suffix and a stale copy.
+/// Every state is listed, so once the user closes the first the banner still
+/// has the next. The chains out of service come in the descriptor's order.
 #[test]
 fn a_status_lists_its_states_most_serious_first() {
 	let troubled = StackStatus {
 		expired: true,
 		restart_required: true,
-		mismatches: vec![chain_gave("AssetHub"), chain_gave("People"), suffix_is("other")],
+		mismatches: vec![
+			chain_gave("AssetHub"),
+			chain_gave("People"),
+			suffix_is("other"),
+			dub_unattested(),
+		],
 		stale: true,
 		..quiet()
 	};
@@ -44,6 +53,7 @@ fn a_status_lists_its_states_most_serious_first() {
 				StackNotice::Expired,
 				StackNotice::RestartRequired,
 				out_of_service(&["Hub Chain", "People Chain"]),
+				StackNotice::DubOutOfService,
 				StackNotice::Misconfigured,
 				StackNotice::Stale,
 			],
@@ -53,9 +63,9 @@ fn a_status_lists_its_states_most_serious_first() {
 }
 
 /// A user of a release build can do nothing about a stack that shut down,
-/// chains out of service or a fault in the stack, so they see only a pending
-/// restart and a stale copy, even under a state they do not see. Testers see
-/// every state, since each tells them why the app fails.
+/// chains or the DUB out of service, or a fault in the stack, so they see
+/// only a pending restart and a stale copy, even under a state they do not
+/// see. Testers see every state, since each tells them why the app fails.
 #[test]
 fn users_see_only_what_they_can_act_on() {
 	let statuses = [
@@ -63,6 +73,7 @@ fn users_see_only_what_they_can_act_on() {
 		StackStatus { mismatches: vec![chain_gave("People")], ..quiet() },
 		StackStatus { expired: true, restart_required: true, ..quiet() },
 		StackStatus { mismatches: vec![suffix_is("other")], stale: true, ..quiet() },
+		StackStatus { mismatches: vec![dub_unattested()], ..quiet() },
 	];
 	let seen = |audience| statuses.each_ref().map(|status| notices(status, audience));
 
@@ -74,12 +85,14 @@ fn users_see_only_what_they_can_act_on() {
 				vec![],
 				vec![StackNotice::RestartRequired],
 				vec![StackNotice::Stale],
+				vec![],
 			],
 			[
 				vec![StackNotice::Expired, StackNotice::Stale],
 				vec![out_of_service(&["People Chain"])],
 				vec![StackNotice::Expired, StackNotice::RestartRequired],
 				vec![StackNotice::Misconfigured, StackNotice::Stale],
+				vec![StackNotice::DubOutOfService],
 			],
 		)
 	);

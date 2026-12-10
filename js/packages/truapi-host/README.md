@@ -66,7 +66,8 @@ as `StackCallbacks`. A `WasmProductRuntime` built on its own starts from the sto
 - `fetchStackDescriptor(request)`: fetch `request.url` with a `GET`, without following redirects, and answer `document`
   or `notModified`. Throw for anything else. The core asks once its copy is an hour old, which is at start unless the
   copy it stored was fetched less than an hour ago, and on `refreshStack()`. A sleeping device can stretch that hour, so
-  call `refreshStack()` when the page becomes visible again.
+  call `refreshStack()` when the page becomes visible again. The core also fetches the attester of the stack's DUB
+  through this callback, as described below.
 - `stackChanged(status)`: the `StackStatus` at start, and on each change. For a host without `fetchStackDescriptor` only
   `mismatches` changes, when a chain's answer changes it. `restartRequired` means a newer copy changes the genesis hash
   of the relay, Asset Hub, People or Bulletin chain, the network, the generation, or a service or contract a native
@@ -76,7 +77,8 @@ as `StackCallbacks`. A `WasmProductRuntime` built on its own starts from the sto
   restarts its chains: key cached chain data by it. `mismatches` lists each chain whose last connection reached one with
   a different genesis hash from the descriptor's. On a signing host it also lists People's `NetworkSuffix` once the
   runtime's allowance work has read one that is not the descriptor's `tld`. The suffix is kept in memory only, so a
-  runtime built again lists none until it reads the suffix itself.
+  runtime built again lists none until it reads the suffix itself. With `fetchStackDescriptor` it also lists the DUB as
+  `dubAttester` while its attester holds no attestations on People.
 
 After a stack's chains restart from genesis, the same endpoints serve new chains with new genesis hashes. To catch that,
 the core asks every chain connection for its genesis hash before anything else uses it. If the hash is not the
@@ -89,6 +91,14 @@ minutes instead of every hour, until it stores a descriptor that names another g
 A chain that cannot be reached is unavailable and is not listed. A light client never lists a restarted chain either,
 because it answers from its own chain spec. A `WasmProductRuntime` built on its own also refuses a chain with a
 different hash, but has no status to report it in.
+
+For a host with `fetchStackDescriptor`, the core also checks the stack's DUB. It fetches `<dub>api/v1/attester` through
+that callback and reads the attester's `PeopleLite.AttestationAllowance` entry on People. If People holds no
+attestations for it, as after People is wiped and before the DUB is attested again, `mismatches` lists the DUB and the
+core asks `fetchStackDescriptor` every five minutes, as it does for a chain. It asks the DUB and People again as often,
+and stops once the DUB passes. A DUB or People that cannot be reached changes nothing: a DUB listed before stays listed,
+and the core asks again five minutes later. A browser can read the DUB's answer only when the DUB allows the page's
+origin through CORS. Without that, the fetch fails and the DUB counts as unreachable.
 
 The core keeps the last copy it verified in core storage, under the `StackRecord` key. It starts from that copy when it
 passes the checks a fetched copy has to pass and is newer than the bundled one. For an unsigned stack, whose server may

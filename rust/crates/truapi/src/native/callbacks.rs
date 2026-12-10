@@ -571,10 +571,11 @@ pub trait NativeScannerCallbacks: Send + Sync {
 #[uniffi::export(rust, foreign)]
 #[async_trait::async_trait]
 pub trait NativeStackCallbacks: Send + Sync {
-	/// Fetch the stack's descriptor over HTTP, as `request` describes, with
-	/// the host's HTTP client. Fail when the server gave no usable answer:
-	/// the status reports the failure's reason. The core awaits this on a
-	/// background thread, and counts a fetch that takes too long as failed.
+	/// Fetch the stack's descriptor, or the attester of the stack's DUB, over
+	/// HTTP, as `request` describes, with the host's HTTP client. Fail when
+	/// the server gave no usable answer. The status reports why a descriptor
+	/// fetch failed, and the core asks the DUB again later. It awaits this on
+	/// a background thread, and counts a fetch that takes too long as failed.
 	async fn fetch_stack_descriptor(
 		&self,
 		request: StackFetchRequest,

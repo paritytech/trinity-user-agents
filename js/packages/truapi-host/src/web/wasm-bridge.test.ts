@@ -353,6 +353,13 @@ suite("real WASM core ↔ createMockHost bridge", () => {
       await import("../generated/host-callbacks-adapter.js");
     initSync({ module: readFileSync(wasmUrl) });
     const { productId: _productId, ...hostConfig } = bundledRuntimeConfig();
+    const { link } = JSON.parse(
+      new TextDecoder().decode(hostConfig.stack.config),
+    );
+    const request = {
+      url: new URL(link).searchParams.get("url"),
+      maxBytes: 1024 * 1024,
+    };
     const requests: StackFetchRequest[] = [];
     const statuses: StackStatus[] = [];
     const answers: StackFetchResponse[] = [
@@ -360,8 +367,11 @@ suite("real WASM core ↔ createMockHost bridge", () => {
     ];
     let online = false;
     const stackCallbacks: StackCallbacks = {
-      fetchStackDescriptor: async (request) => {
-        requests.push(request);
+      fetchStackDescriptor: async (asked) => {
+        // The core also asks the stack's DUB for its attester through this
+        // callback. This test follows the descriptor alone.
+        if (asked.url !== request.url) throw new Error("no DUB here");
+        requests.push(asked);
         const answer = online ? answers.shift() : undefined;
         if (!answer) throw new Error("offline");
         return answer;
@@ -388,13 +398,6 @@ suite("real WASM core ↔ createMockHost bridge", () => {
     runtime.refreshStack();
     await settled();
 
-    const { link } = JSON.parse(
-      new TextDecoder().decode(hostConfig.stack.config),
-    );
-    const request = {
-      url: new URL(link).searchParams.get("url"),
-      maxBytes: 1024 * 1024,
-    };
     expect(requests).toEqual([request, request]);
     expect(statuses.map((status) => status.lastRefresh)).toEqual([
       undefined,

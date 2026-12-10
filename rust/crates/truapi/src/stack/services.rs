@@ -59,6 +59,11 @@ pub struct NamedServices {
 }
 
 impl NamedServices {
+	/// The DUB's base URL, or `None` when the copy names none.
+	pub fn dub(&self) -> Option<&str> {
+		self.dub.as_deref()
+	}
+
 	/// These, with what they lack taken from `bundled` as [`StackServices`]
 	/// says.
 	pub fn filled_from(&self, bundled: &Self) -> Self {

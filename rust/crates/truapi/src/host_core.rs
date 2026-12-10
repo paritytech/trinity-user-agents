@@ -19,11 +19,11 @@ use std::{
 };
 
 use crate::platform::{
-	BalancePlatform, ChatPlatform, ContactsPlatform, CoreAdmin, ExecutableKind, ExpandedCardHost,
-	FundingPlatform, GamePlatform, PairingHostAdmin, PairingHostConfig, PaymentPlatform,
-	PermissionAuthorizationRequest, PermissionAuthorizationStatus, PermissionStatusHost, Platform,
-	PocketPlatform, ProductContext, ProductId, ScannerPlatform, SigningHostConfig, Stack,
-	TopUpPlatform,
+	AttestationAllowances, BalancePlatform, ChatPlatform, ContactsPlatform, CoreAdmin,
+	ExecutableKind, ExpandedCardHost, FundingPlatform, GamePlatform, PairingHostAdmin,
+	PairingHostConfig, PaymentPlatform, PermissionAuthorizationRequest,
+	PermissionAuthorizationStatus, PermissionStatusHost, Platform, PocketPlatform, ProductContext,
+	ProductId, ScannerPlatform, SigningHostConfig, Stack, TopUpPlatform,
 };
 use futures::{
 	StreamExt,
@@ -308,6 +308,14 @@ impl<Role> HostRuntime<Role> {
 	/// The stack this host runs.
 	pub fn stack(&self) -> &Stack {
 		self.services.stack()
+	}
+
+	/// Reads of the attestations an account holds on the stack's People
+	/// chain, which [`StackRefresh::start`] takes to check the stack's DUB.
+	///
+	/// [`StackRefresh::start`]: crate::platform::StackRefresh::start
+	pub fn attestation_allowances(&self) -> Box<dyn AttestationAllowances> {
+		self.services.attestation_allowances()
 	}
 
 	/// Whether `product_id` gets every `RemotePermission` without a prompt:
