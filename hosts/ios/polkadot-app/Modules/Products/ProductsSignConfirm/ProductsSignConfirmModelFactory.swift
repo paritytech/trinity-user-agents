@@ -206,7 +206,7 @@ private extension ConfirmationTitle {
     /// The call's pallet and function, as `Balances.transfer_keep_alive`.
     var callName: String {
         switch self {
-        case let .call(moduleName, functionName): "\(moduleName).\(functionName)"
+        case let .call(palletName, callName): "\(palletName).\(callName)"
         }
     }
 }

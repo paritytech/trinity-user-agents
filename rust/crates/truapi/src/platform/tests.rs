@@ -2026,8 +2026,8 @@ fn a_review_names_the_caller_and_every_product_it_asks_about() {
 				},
 				origin: ConfirmationOrigin::ProductAccount(account_id("owner.dot", 0)),
 				title: ConfirmationTitle::Call {
-					module_name: "System".into(),
-					function_name: "remark".into(),
+					pallet_name: "System".into(),
+					call_name: "remark".into(),
 				},
 				blocks: vec![],
 			}),

@@ -117,7 +117,7 @@ private fun ContentReview.toConfirmation() = TrUAPIConfirmation.Content(
 )
 
 private fun ConfirmationTitle.callName(): String = when (this) {
-    is ConfirmationTitle.Call -> "$moduleName.$functionName"
+    is ConfirmationTitle.Call -> "$palletName.$callName"
 }
 
 private fun ConfirmationBlock.text(): String = when (this) {

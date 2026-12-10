@@ -229,8 +229,8 @@ fn product_call_review(caller: &ProductId, owner: &str) -> UserConfirmationRevie
 		requester: ConfirmationRequester { product_id: caller.clone(), brand: None },
 		origin: ConfirmationOrigin::ProductAccount(account_id(owner, 0)),
 		title: ConfirmationTitle::Call {
-			module_name: String::from("System"),
-			function_name: String::from("remark"),
+			pallet_name: String::from("System"),
+			call_name: String::from("remark"),
 		},
 		blocks: vec![],
 	})

@@ -35,7 +35,7 @@ pub fn content_review(
 }
 
 /// A call a product hands over through `create_and_submit_transaction`. It
-/// shows as the call's pallet and function, with the whole call as text.
+/// shows as the call's pallet and call name, with the whole call as text.
 pub struct ProductCallDescription<'a> {
 	call: &'a DecodedCall,
 }
@@ -50,8 +50,8 @@ impl<'a> ProductCallDescription<'a> {
 impl DescribeForReview for ProductCallDescription<'_> {
 	fn title(&self) -> ConfirmationTitle {
 		ConfirmationTitle::Call {
-			module_name: self.call.module_name().to_owned(),
-			function_name: self.call.function_name().to_owned(),
+			pallet_name: self.call.pallet_name().to_owned(),
+			call_name: self.call.call_name().to_owned(),
 		}
 	}
 

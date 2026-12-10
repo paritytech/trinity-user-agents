@@ -19,8 +19,8 @@ const GENERIC_SS58_PREFIX: u16 = 42;
 /// A call of a chain, with the metadata it was decoded against.
 #[derive(Debug)]
 pub struct DecodedCall {
-	module_name: String,
-	function_name: String,
+	pallet_name: String,
+	call_name: String,
 	value: Value<u32>,
 	metadata: ArcMetadata,
 }
@@ -59,19 +59,19 @@ impl DecodedCall {
 		else {
 			return Err(CallDecodeError::NotPalletCall);
 		};
-		let module_name = pallet.name.clone();
-		let function_name = call.name.clone();
-		Ok(Self { module_name, function_name, value, metadata })
+		let pallet_name = pallet.name.clone();
+		let call_name = call.name.clone();
+		Ok(Self { pallet_name, call_name, value, metadata })
 	}
 
 	/// The pallet the call belongs to, such as `Balances`.
-	pub fn module_name(&self) -> &str {
-		&self.module_name
+	pub fn pallet_name(&self) -> &str {
+		&self.pallet_name
 	}
 
 	/// The call within the pallet, such as `transfer_keep_alive`.
-	pub fn function_name(&self) -> &str {
-		&self.function_name
+	pub fn call_name(&self) -> &str {
+		&self.call_name
 	}
 
 	/// The whole call as text, in scale-value's notation with indentation.

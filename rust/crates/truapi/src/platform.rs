@@ -2547,9 +2547,9 @@ pub enum ConfirmationTitle {
 	/// A runtime call, such as `Balances` and `transfer_keep_alive`.
 	Call {
 		/// Pallet the call belongs to.
-		module_name: String,
+		pallet_name: String,
 		/// The call within it.
-		function_name: String,
+		call_name: String,
 	},
 }
 
