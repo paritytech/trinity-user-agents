@@ -95,10 +95,11 @@ different hash, but has no status to report it in.
 For a host with `fetchStackDescriptor`, the core also checks the stack's DUB. It fetches `<dub>api/v1/attester` through
 that callback and reads the attester's `PeopleLite.AttestationAllowance` entry on People. If People holds no
 attestations for it, as after People is wiped and before the DUB is attested again, `mismatches` lists the DUB and the
-core asks `fetchStackDescriptor` every five minutes, as it does for a chain. It asks the DUB and People again as often,
-and stops once the DUB passes. A DUB or People that cannot be reached changes nothing: a DUB listed before stays listed,
-and the core asks again five minutes later. A browser can read the DUB's answer only when the DUB allows the page's
-origin through CORS. Without that, the fetch fails and the DUB counts as unreachable.
+core asks `fetchStackDescriptor` every five minutes, as it does for a chain. It asks the DUB and People again as often.
+Once the DUB passes, the core asks again every hour, since its attestations can run out, and on each `refreshStack()`. A
+DUB or People that cannot be reached changes nothing: a DUB listed before stays listed, and the core asks again five
+minutes later. A browser can read the DUB's answer only when the DUB allows the page's origin through CORS. Without
+that, the fetch fails and the DUB counts as unreachable.
 
 The core keeps the last copy it verified in core storage, under the `StackRecord` key. It starts from that copy when it
 passes the checks a fetched copy has to pass and is newer than the bundled one. For an unsigned stack, whose server may

@@ -302,10 +302,12 @@ the DUB is attested again, and People refuses the usernames such a DUB attests.
 
 While the DUB is listed, the core fetches the descriptor every five minutes,
 as it does for a chain, and asks the DUB and People again as often. Once
-People holds attestations for the attester, the entry goes and the check
-stops. A DUB or People that cannot be reached, or does not answer within 30
-seconds, is unavailable and changes nothing: a DUB listed before stays listed,
-and the core asks again five minutes later. In a browser the core can read
+People holds attestations for the attester, the entry goes, and the core asks
+again an hour later, since the attestations can run out while it runs. It
+also asks again whenever the host calls `refresh_stack`. A DUB or People that
+cannot be reached, or does not answer within 30 seconds, is unavailable and
+changes nothing: a DUB listed before stays listed, and the core asks again
+five minutes later. In a browser the core can read
 the DUB's answer only when the DUB allows the page's origin through CORS. The
 answer is kept in memory only, so a runtime built again lists no DUB until it
 checks it. Neither a host that only takes status reports nor the CLI checks

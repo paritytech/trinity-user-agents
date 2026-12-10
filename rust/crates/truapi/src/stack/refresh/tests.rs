@@ -1758,13 +1758,13 @@ impl CheckingDub {
 		}
 	}
 
-	/// Waits until `waits` sleeps of five minutes are started and not over.
-	fn wait_for_five_minute_waits(&self, waits: usize) {
+	/// Waits until `waits` sleeps of `length` are started and not over.
+	fn wait_for_waits(&self, length: Duration, waits: usize) {
 		let started = || {
 			let remaining = self.timer.remaining();
-			remaining.iter().filter(|left| **left == FIVE_MINUTES).count() >= waits
+			remaining.iter().filter(|left| **left == length).count() >= waits
 		};
-		wait_until(started, "the five-minute waits did not start");
+		wait_until(started, "the waits did not start");
 	}
 
 	/// Lets `by` pass on the clock and the timer.
@@ -1787,7 +1787,7 @@ fn an_unattested_dub_is_reported_until_it_is_attested_again() {
 	let checking = CheckingDub::start(DubHost::default(), People::default());
 	let listed = checking.status_where(|status| !status.mismatches.is_empty());
 	// The refresh loop's next fetch, and the DUB check's next ask.
-	checking.wait_for_five_minute_waits(2);
+	checking.wait_for_waits(FIVE_MINUTES, 2);
 
 	checking.advance(FIVE_MINUTES);
 	let asked_again = || {
@@ -1795,7 +1795,7 @@ fn an_unattested_dub_is_reported_until_it_is_attested_again() {
 			checking.host.dub_asks.load(Ordering::SeqCst) == 2
 	};
 	wait_until(asked_again, "the descriptor and the DUB were not asked again after five minutes");
-	checking.wait_for_five_minute_waits(2);
+	checking.wait_for_waits(FIVE_MINUTES, 2);
 
 	checking.people.attestations_left.store(2, Ordering::SeqCst);
 	checking.advance(FIVE_MINUTES);
@@ -1812,7 +1812,7 @@ fn a_dub_out_of_reach_is_not_reported_and_is_asked_again() {
 	let host = DubHost { dub_down: AtomicBool::new(true), ..DubHost::default() };
 	let checking = CheckingDub::start(host, People::default());
 	wait_until(|| checking.host.dub_asks.load(Ordering::SeqCst) == 1, "the DUB was not asked");
-	checking.wait_for_five_minute_waits(1);
+	checking.wait_for_waits(FIVE_MINUTES, 1);
 	let while_down = checking.refresh.status().mismatches;
 
 	checking.host.dub_down.store(false, Ordering::SeqCst);
@@ -1831,7 +1831,7 @@ fn people_that_never_answers_counts_as_out_of_reach() {
 	let checking = CheckingDub::start(DubHost::default(), people);
 	wait_until(|| checking.people.reads.load(Ordering::SeqCst) == 1, "People was not read");
 	checking.advance(PEOPLE_READ_TIMEOUT);
-	checking.wait_for_five_minute_waits(1);
+	checking.wait_for_waits(FIVE_MINUTES, 1);
 	let while_hung = checking.refresh.status().mismatches;
 
 	checking.people.hung.store(false, Ordering::SeqCst);
@@ -1839,6 +1839,40 @@ fn people_that_never_answers_counts_as_out_of_reach() {
 	let once_read = checking.status_where(|status| !status.mismatches.is_empty());
 
 	assert_eq!((while_hung, once_read.mismatches), (vec![], unattested()));
+}
+
+/// A DUB that passed can run out of attestations while the core runs, so it is
+/// asked again an hour later, alongside the descriptor's hourly fetch, and
+/// listed once People holds none for its attester.
+#[test]
+fn an_attested_dub_is_asked_again_an_hour_later() {
+	let people = People { attestations_left: AtomicU32::new(1), ..People::default() };
+	let checking = CheckingDub::start(DubHost::default(), people);
+	// The refresh loop's next fetch, and the DUB check's next ask.
+	checking.wait_for_waits(Duration::from_hours(1), 2);
+	let while_attested = checking.refresh.status().mismatches;
+
+	checking.people.attestations_left.store(0, Ordering::SeqCst);
+	checking.advance(Duration::from_hours(1));
+	let ran_out = checking.status_where(|status| !status.mismatches.is_empty());
+
+	assert_eq!((while_attested, ran_out.mismatches), (vec![], unattested()));
+}
+
+/// A sleeping device stretches the hour the check waits. A host asks for a
+/// refresh as its app returns to the foreground, and the core then asks the DUB
+/// and People again at once.
+#[test]
+fn a_refresh_the_host_asks_for_checks_the_dub_again() {
+	let people = People { attestations_left: AtomicU32::new(1), ..People::default() };
+	let checking = CheckingDub::start(DubHost::default(), people);
+	checking.wait_for_waits(Duration::from_hours(1), 2);
+
+	checking.people.attestations_left.store(0, Ordering::SeqCst);
+	checking.refresh.refresh_now();
+	let ran_out = checking.status_where(|status| !status.mismatches.is_empty());
+
+	assert_eq!(ran_out.mismatches, unattested());
 }
 
 /// The runtime reads the attester's entry on the stack's People chain, the

@@ -700,8 +700,9 @@ impl NativeTrUApiHostRuntime {
 	}
 
 	/// Fetch the stack's descriptor now instead of when the copy is an hour
-	/// old, as when the app returns to the foreground. Returns at once; the
-	/// result arrives through [`NativeStackCallbacks::stack_changed`].
+	/// old, and check the stack's DUB again, as when the app returns to the
+	/// foreground. Returns at once; the result arrives through
+	/// [`NativeStackCallbacks::stack_changed`].
 	/// Nothing is fetched until [`Self::set_stack_callbacks`] installed the
 	/// callbacks.
 	pub fn refresh_stack(&self) {

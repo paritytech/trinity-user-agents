@@ -279,7 +279,8 @@ export interface StackCallbacks {
    * descriptor once its copy is an hour old, which is at start unless the
    * copy it stored was fetched less than an hour ago. It asks for the
    * attester at start, then every five minutes while the DUB cannot be
-   * reached or is listed. A browser can read the DUB's answer only when the
+   * reached or is listed, every hour once it passes, and on
+   * `refreshStack()`. A browser can read the DUB's answer only when the
    * DUB allows the page's origin through CORS.
    */
   fetchStackDescriptor?(

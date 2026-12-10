@@ -1045,9 +1045,10 @@ impl WasmPairingHostRuntime {
 	}
 
 	/// Fetch the stack's descriptor now instead of when the copy is an hour
-	/// old. Returns at once. A status the fetch changes arrives through
-	/// `stackChanged`, and `stackStatus()` reads it at any time. Does nothing
-	/// for a test stack or without a `fetchStackDescriptor` callback.
+	/// old, and check the stack's DUB again. Returns at once. A status the
+	/// fetch or the check changes arrives through `stackChanged`, and
+	/// `stackStatus()` reads it at any time. Does nothing for a test stack or
+	/// without a `fetchStackDescriptor` callback.
 	#[wasm_bindgen(js_name = refreshStack)]
 	pub fn refresh_stack(&self) {
 		if let Some(refresh) = &self.stack_refresh {
@@ -1382,9 +1383,10 @@ impl WasmSigningHostRuntime {
 	}
 
 	/// Fetch the stack's descriptor now instead of when the copy is an hour
-	/// old. Returns at once. A status the fetch changes arrives through
-	/// `stackChanged`, and `stackStatus()` reads it at any time. Does nothing
-	/// for a test stack or without a `fetchStackDescriptor` callback.
+	/// old, and check the stack's DUB again. Returns at once. A status the
+	/// fetch or the check changes arrives through `stackChanged`, and
+	/// `stackStatus()` reads it at any time. Does nothing for a test stack or
+	/// without a `fetchStackDescriptor` callback.
 	#[wasm_bindgen(js_name = refreshStack)]
 	pub fn refresh_stack(&self) {
 		if let Some(refresh) = &self.stack_refresh {
