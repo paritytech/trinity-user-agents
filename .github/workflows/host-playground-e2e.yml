@@ -60,6 +60,8 @@ on:
         required: false
       E2E_IOS_MNEMONIC:
         required: false
+      E2E_IOS_PEER_MNEMONIC:
+        required: false
 
 permissions:
   contents: read
@@ -116,6 +118,7 @@ jobs:
           GOOGLE_OAUTH_ID: ${{ secrets.GOOGLE_OAUTH_ID }}
           GOOGLE_PROJECT_ID: ${{ secrets.GOOGLE_PROJECT_ID }}
           NIGHTLY_FUNDING_MNEMONIC: ${{ secrets.NIGHTLY_FUNDING_MNEMONIC }}
+          PASSKEY_RP_ID: ${{ vars.PASSKEY_RP_ID }}
           CI_KEYSTORE_PASS: ${{ secrets.CI_KEYSTORE_PASS }}
           CI_KEYSTORE_KEY_ALIAS: ${{ secrets.CI_KEYSTORE_KEY_ALIAS }}
           CI_KEYSTORE_KEY_PASS: ${{ secrets.CI_KEYSTORE_KEY_PASS }}
@@ -294,6 +297,19 @@ jobs:
           umask 077
           printf '%s' "${MNEMONIC}" > "${RUNNER_TEMP}/ios.mnemonic"
 
+      # The account the native UI chat steps invite and pay, on a second simulator.
+      - name: Write the peer account's mnemonic
+        env:
+          MNEMONIC: ${{ secrets.E2E_IOS_PEER_MNEMONIC }}
+        run: |
+          set -euo pipefail
+          if [ -z "${MNEMONIC}" ]; then
+            echo "::error::E2E_IOS_PEER_MNEMONIC is not set"
+            exit 1
+          fi
+          umask 077
+          printf '%s' "${MNEMONIC}" > "${RUNNER_TEMP}/ios-peer.mnemonic"
+
       - name: Run host-playground in the simulator
         id: host-playground
         run: |
@@ -312,19 +328,21 @@ jobs:
       - name: Run the native UI flows in the simulator
         if: ${{ !cancelled() && steps.host-playground.outcome != 'skipped' }}
         env:
-          # The lite username E2E_IOS_MNEMONIC's account holds.
+          # The lite usernames E2E_IOS_MNEMONIC's and E2E_IOS_PEER_MNEMONIC's accounts hold.
           NATIVE_UI_USERNAME: hpeiosthree.10
+          NATIVE_UI_PEER_USERNAME: hpeiospeer.82
         run: |
           set -euo pipefail
           node e2e/native-ui/run.mjs --platform ios --app-id "${IOS_BUNDLE_ID}" \
             --username "${NATIVE_UI_USERNAME}" --mnemonic-file "${RUNNER_TEMP}/ios.mnemonic" \
-            --out "${OUT}/native-ui"
+            --peer-username "${NATIVE_UI_PEER_USERNAME}" \
+            --peer-mnemonic-file "${RUNNER_TEMP}/ios-peer.mnemonic" --out "${OUT}/native-ui"
 
       - name: Summary
         if: always()
         run: |
           set -euo pipefail
-          rm -f "${RUNNER_TEMP}/ios.mnemonic"
+          rm -f "${RUNNER_TEMP}/ios.mnemonic" "${RUNNER_TEMP}/ios-peer.mnemonic"
           if [ -f "${OUT}/report.md" ]; then
             cat "${OUT}/report.md" >> "$GITHUB_STEP_SUMMARY"
           else

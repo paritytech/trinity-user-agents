@@ -55,8 +55,7 @@ pub use config::{
 	BundledStack, HostRuntimeConfig, NativeRuntimeConfigError, ProductExecutionConfig,
 };
 pub use errors::{
-	HostRejection, NativeChatFieldError, NativeCoreDatabaseError, NativeKeepMaterialError,
-	NativeRendererError,
+	HostRejection, NativeChatFieldError, NativeCoreDatabaseError, NativeKeepMaterialError, NativeRendererError,
 };
 pub use funding::funding_status_in_flight;
 pub use funding_feed::{FundingChangeKind, funding_resume_pending};
@@ -101,9 +100,10 @@ use crate::{
 #[uniffi::export]
 impl Stack {
 	/// Open the bundled copy alone, under the same checks the runtime applies
-	/// to it. Fails `Invalid` when the config is not a build config, or the
-	/// descriptor does not verify under the key in the config's link or breaks
-	/// the build's reserved-value rule.
+	/// to it. Fails `Invalid` when the config is not a build config, when it
+	/// allows reserved values but its link carries no key, or when the
+	/// descriptor does not verify under the link's key or breaks the build's
+	/// reserved-value rule.
 	#[uniffi::constructor]
 	pub fn open_bundled(stack: BundledStack) -> Result<Arc<Self>, NativeRuntimeConfigError> {
 		let config = BuildConfig::parse(&stack.config)?;
@@ -216,9 +216,7 @@ pub fn privileged_product_label(product: PrivilegedProduct) -> String {
 ///
 /// Fails when `network_suffix` is not a dotNS TLD.
 #[uniffi::export]
-pub fn pinned_pocket_cards(
-	network_suffix: String,
-) -> Result<Vec<PinnedPocketCard>, ProductIdError> {
+pub fn pinned_pocket_cards(network_suffix: String) -> Result<Vec<PinnedPocketCard>, ProductIdError> {
 	PinnedPocketCard::privileged(&network_suffix)
 }
 

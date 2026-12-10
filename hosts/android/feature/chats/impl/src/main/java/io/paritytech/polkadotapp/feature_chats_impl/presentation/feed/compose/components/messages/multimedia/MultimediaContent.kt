@@ -6,22 +6,16 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.painter.ColorPainter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
-import androidx.media3.ui.compose.ContentFrame
-import io.paritytech.polkadotapp.common.presentation.compose.video.VideoPlayerControlsContainer
-import io.paritytech.polkadotapp.common.presentation.compose.video.rememberExoPlayer
-import io.paritytech.polkadotapp.common.presentation.compose.video.toDefaultMediaSource
+import coil.request.ImageRequest
 import io.paritytech.polkadotapp.design.components.icon.NovaIcon
 import io.paritytech.polkadotapp.design.components.icon.NovaIcons
 import io.paritytech.polkadotapp.design.components.icon.vectors.VideoPlay
@@ -32,6 +26,7 @@ import io.paritytech.polkadotapp.design.theme.PolkadotTheme
 import io.paritytech.polkadotapp.feature_chats_api.presentation.common.getMaxMessageHeight
 import io.paritytech.polkadotapp.feature_chats_api.presentation.common.getMaxMessageWidth
 import io.paritytech.polkadotapp.feature_chats_api.presentation.model.ChatMessageUiModel.Multimedia.MultimediaType
+import io.paritytech.polkadotapp.feature_chats_impl.presentation.mediaViewer.compose.chatMediaMemoryCacheKey
 
 internal val MULTIMEDIA_CONTROL_DIAMETER = 60.dp
 internal val MULTIMEDIA_CONTROL_ICON_SIZE = 30.dp
@@ -42,12 +37,24 @@ internal fun ImagePreview(
     uri: Uri?,
     blurHash: String?
 ) {
-    val placeholder = rememberBlurHashPlaceholder(blurHash)
+    // Media has no bubble behind it, so an image that hasn't loaded needs a fill of its own.
+    val emptyColor = PolkadotTheme.colors.bg.surface.container
+    val placeholder = rememberBlurHashPlaceholder(blurHash) ?: remember(emptyColor) { ColorPainter(emptyColor) }
+    val context = LocalContext.current
+    val imageRequest = remember(uri) {
+        uri?.let {
+            ImageRequest.Builder(context)
+                .data(it)
+                .memoryCacheKey(chatMediaMemoryCacheKey(it))
+                .build()
+        }
+    }
 
     NovaAsyncImage(
         modifier = modifier,
-        model = uri,
+        model = imageRequest,
         placeholder = placeholder,
+        error = placeholder,
         fallback = placeholder,
         contentScale = ContentScale.Crop
     )
@@ -58,53 +65,22 @@ internal fun VideoContent(
     modifier: Modifier,
     uri: Uri?,
     blurHash: String?,
-    canPlay: Boolean
+    canPlay: Boolean,
+    onPlayClick: () -> Unit
 ) {
-    var playerAttached by remember(uri) { mutableStateOf(false) }
-
     Box(modifier) {
-        if (playerAttached && uri != null) {
-            VideoPlayer(
-                modifier = Modifier.fillMaxSize(),
-                uri = uri
-            )
-        } else {
-            ImagePreview(
-                modifier = Modifier.fillMaxSize(),
-                uri = uri,
-                blurHash = blurHash
-            )
-
-            if (uri != null && canPlay) {
-                PlayButton(
-                    modifier = Modifier.align(Alignment.Center),
-                    onClick = { playerAttached = true }
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun VideoPlayer(
-    modifier: Modifier,
-    uri: Uri
-) {
-    val context = LocalContext.current
-    val mediaSource = remember(uri) { uri.toDefaultMediaSource(context) }
-    val player = rememberExoPlayer(mediaSource = mediaSource, playWhenReady = true)
-
-    VideoPlayerControlsContainer(
-        modifier = modifier,
-        player = player
-    ) {
-        ContentFrame(
-            modifier = Modifier
-                .fillMaxSize()
-                .clipToBounds(),
-            player = player,
-            contentScale = ContentScale.Crop
+        ImagePreview(
+            modifier = Modifier.fillMaxSize(),
+            uri = uri,
+            blurHash = blurHash
         )
+
+        if (uri != null && canPlay) {
+            PlayButton(
+                modifier = Modifier.align(Alignment.Center),
+                onClick = onPlayClick
+            )
+        }
     }
 }
 
