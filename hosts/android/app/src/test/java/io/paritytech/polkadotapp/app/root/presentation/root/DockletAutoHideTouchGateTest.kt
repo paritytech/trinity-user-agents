@@ -3,29 +3,32 @@ package io.paritytech.polkadotapp.app.root.presentation.root
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
-class DockletEdgeTouchGateTest {
-    private val gate = DockletEdgeTouchGate(touchSlop = Slop)
+class DockletAutoHideTouchGateTest {
+    private val gate = DockletAutoHideTouchGate(touchSlop = Slop)
 
     @Test
-    fun `a touch away from the Back edges counts at once`() {
-        assertEquals(Inside, gate.onDown(Inside, onBackGestureEdge = false))
+    fun `a tap counts when the finger lifts, not when it lands`() {
+        gate.onDown(Inside, onBackGestureEdge = false)
+        assertEquals(null, gate.onMove(Inside.x + Slop, Inside.y))
+
+        assertEquals(Inside, gate.onUp())
+        assertEquals(null, gate.onUp())
+    }
+
+    @Test
+    fun `a scroll away from the Back edges counts once it moves past the slop in any direction`() {
+        gate.onDown(Inside, onBackGestureEdge = false)
+
+        assertEquals(Inside, gate.onMove(Inside.x + Slop + 1f, Inside.y))
         assertEquals(null, gate.onUp())
     }
 
     @Test
     fun `a Back swipe the system takes never counts`() {
-        assertEquals(null, gate.onDown(Edge, onBackGestureEdge = true))
+        gate.onDown(Edge, onBackGestureEdge = true)
         assertEquals(null, gate.onMove(Edge.x + 40f, Edge.y + Slop + 4f))
         gate.onCancel()
 
-        assertEquals(null, gate.onUp())
-    }
-
-    @Test
-    fun `a tap on a Back edge counts when the finger lifts`() {
-        gate.onDown(Edge, onBackGestureEdge = true)
-
-        assertEquals(Edge, gate.onUp())
         assertEquals(null, gate.onUp())
     }
 
