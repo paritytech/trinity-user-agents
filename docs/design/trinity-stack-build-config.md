@@ -223,7 +223,9 @@ stacks, and the run goes red. The first scheduled run after that pull request is
 so the stack comes in once its publisher fixes it.
 
 The refresh and the iOS Release pipeline run the released `truapi-host`. While that release has no `--config`, both skip
-the check.
+the check. The refresh also skips a config that the released `truapi-host` already refuses with the committed copy, such
+as one whose copy is past `expiresAt`. The script keeps a refreshed copy that fails such a config, and the test in
+`truapi-host-cli` fails on the refresh's pull request.
 
 ## Alternatives we rejected
 
