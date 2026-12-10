@@ -2,10 +2,8 @@ import Foundation
 import IssueMonitoring
 @testable import polkadot_app
 
-/// The host event the core's marker table builds for a product notification signal, spelled out field by field.
-///
-/// Every key is written here rather than read back from the record, so a key the table stops declaring, or one it
-/// never declared, fails the test that asserts it.
+/// The host event the core's marker table builds for a product notification signal, which names the
+/// product alongside the shared origin group.
 func expectedProductNotificationMarkerEvent(
     _ marker: String,
     level: HostLogLevel,
@@ -13,27 +11,11 @@ func expectedProductNotificationMarkerEvent(
     tags: [String: String] = [:],
     extras: [String: HostEventValue] = [:]
 ) -> HostEvent {
-    let name = "truapi.product_notification.\(marker)"
-
-    let originTags = [
-        "host.platform": "ios",
-        "host.app_variant": "test",
-        "host.native_app_version": "1.2.3",
-        "host.os_version": "26.5",
-        "host.launch_id": "d93fe846-8f3c-4cfa-a440-402b6f7b43d3",
-        "product": productId
-    ]
-
-    var expectedExtras: [String: HostEventValue] = ["host.app_build": .integer(456)]
-    expectedExtras.merge(extras) { _, new in new }
-
-    return HostEvent(
-        name: name,
+    expectedHostMarkerEvent(
+        "truapi.product_notification.\(marker)",
         level: level,
-        fingerprint: [name],
-        tags: originTags.merging(tags) { _, new in new },
-        extras: expectedExtras,
-        counters: [:]
+        tags: ["product": productId].merging(tags) { _, new in new },
+        extras: extras
     )
 }
 
