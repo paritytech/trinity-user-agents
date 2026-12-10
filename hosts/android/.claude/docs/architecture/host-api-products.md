@@ -210,6 +210,16 @@ fetch each time the app returns to the foreground, and the bridge writes each
 `StackStatus` to the app's log. That line stays on the device, since a failed
 fetch names what the device could not reach.
 
+The bridge also passes each status to `StackNotices`, which asks the core's
+`StackNoticeTracker` what the stack banner shows and holds the answer.
+`RootActivity` shows it above the payments notice, under the chain health bar.
+Release and Safetynet builds make the tracker for users, the other builds for
+testers, who also see a stack that has shut down, chains out of service and a
+fault in the stack. The app builds `StackNotices` on the main thread at start,
+so it makes the tracker, which loads the core, only when the first status
+arrives off the main thread. One `StackNotices` serves the whole process, so a
+notice the user closed stays closed until the app is started again.
+
 The app's dotNS TLD is the bundled stack's: `BundledStackTldProvider`, which
 `ProductsModule` binds as the `DotNsTldProvider`, reads `tld()` from the
 `Stack` it opens, and reads no chain. It opens the stack, which loads the core,

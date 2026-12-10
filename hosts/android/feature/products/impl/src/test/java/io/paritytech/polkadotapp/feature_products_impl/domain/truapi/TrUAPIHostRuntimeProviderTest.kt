@@ -151,6 +151,7 @@ class TrUAPIHostRuntimeProviderTest {
         fundingProviders = mockk(relaxed = true),
         paymentPlatforms = mockk(relaxed = true),
         scannerBridge = mockk(),
+        stackBridge = mockk(relaxed = true),
         installations = mockk(),
         extensionVersions = mockk(),
         coreEventLogger = CoreEventLogger { _, _, _, _ -> },

@@ -76,6 +76,7 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
     private val fundingProviders: TrUAPIFundingProviders,
     private val paymentPlatforms: TrUAPIPaymentPlatforms,
     private val scannerBridge: TrUAPIProductScans,
+    private val stackBridge: AppStackHostBridge,
     private val installations: CurrentInstallationProvider,
     private val extensionVersions: TrUAPIExtensionVersions,
     private val coreEventLogger: CoreEventLogger,
@@ -136,7 +137,7 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
         runtime.setFunding(fundingBridge)
         fundingProviders.install(runtime, scope)
         runtime.setScanner(scannerBridge)
-        runtime.setStack(AppStackHostBridge)
+        runtime.setStack(stackBridge)
         observeContacts()
         chainProvider.attach(
             onResponse = runtime::notifyChainResponse,

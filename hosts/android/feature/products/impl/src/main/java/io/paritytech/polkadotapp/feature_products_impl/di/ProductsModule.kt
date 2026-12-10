@@ -150,6 +150,8 @@ import io.paritytech.polkadotapp.feature_statement_store_api.domain.OurDeviceKey
 import okhttp3.Call
 import okhttp3.OkHttpClient
 import uniffi.truapi.Stack
+import uniffi.truapi.StackNoticeAudience
+import uniffi.truapi.StackNoticeTracker
 import javax.inject.Singleton
 
 @Module
@@ -406,6 +408,13 @@ internal interface ProductsModule {
         @Provides
         @Singleton
         fun provideStack(@ApplicationContext context: Context): Stack? = TrUAPIStack.openedOrNull(context)
+
+        // Release builds are run by users, and Safetynet shows what Release ships. The other builds are run by
+        // testers, who see every state of the stack.
+        @Provides
+        @Singleton
+        fun provideStackNoticeTracker(): StackNoticeTracker =
+            StackNoticeTracker(if (BuildConfig.SAFETY_MODE) StackNoticeAudience.USERS else StackNoticeAudience.TESTERS)
 
         @Provides
         @SpaBrowserFragmentClass

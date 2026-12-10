@@ -45,7 +45,9 @@ import io.paritytech.polkadotapp.app.root.presentation.root.compose.DevResetOver
 import io.paritytech.polkadotapp.app.root.presentation.root.compose.IdBar
 import io.paritytech.polkadotapp.app.root.presentation.root.compose.PaymentsSetupNotice
 import io.paritytech.polkadotapp.app.root.presentation.root.compose.RootNavBarHost
+import io.paritytech.polkadotapp.app.root.presentation.root.compose.StackNoticeBanner
 import io.paritytech.polkadotapp.app.root.presentation.root.compose.StatusBarRow
+import io.paritytech.polkadotapp.app.root.presentation.root.compose.TopNotices
 import io.paritytech.polkadotapp.app.root.presentation.root.compose.chatoverlay.ChatExtensionOverlayHost
 import io.paritytech.polkadotapp.common.data.telemetry.isFreshNotificationLaunch
 import io.paritytech.polkadotapp.common.presentation.deeplink.DeeplinkProcessingOutcome
@@ -160,7 +162,7 @@ class RootActivity : AppCompatActivity(R.layout.activity_root) {
         setupAppNotificationOverlay()
 
         setupChatExtensionOverlay()
-        setupPaymentsSetupNotice()
+        setupTopNotices()
         setupChainHealthBar()
     }
 
@@ -370,16 +372,19 @@ class RootActivity : AppCompatActivity(R.layout.activity_root) {
         addContentView(composeView, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
     }
 
-    private fun setupPaymentsSetupNotice() {
+    private fun setupTopNotices() {
         val composeView = ComposeView(this).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent {
-                val isVisible by viewModel.isPaymentsSetupNoticeVisible.collectAsStateWithLifecycle()
-                PaymentsSetupNotice(
-                    modifier = Modifier.fillMaxSize(),
-                    isVisible = isVisible,
-                    onDismissClick = viewModel::dismissPaymentsSetupNotice,
-                )
+                val stackNotice by viewModel.stackNotice.collectAsStateWithLifecycle()
+                val isPaymentsSetupNoticeVisible by viewModel.isPaymentsSetupNoticeVisible.collectAsStateWithLifecycle()
+                TopNotices(modifier = Modifier.fillMaxSize()) {
+                    StackNoticeBanner(notice = stackNotice, onCloseClick = viewModel::closeStackNotice)
+                    PaymentsSetupNotice(
+                        isVisible = isPaymentsSetupNoticeVisible,
+                        onDismissClick = viewModel::dismissPaymentsSetupNotice,
+                    )
+                }
             }
         }
         addContentView(composeView, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))

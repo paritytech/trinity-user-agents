@@ -252,6 +252,11 @@
     <string name="settings_payments_backup_done">Done</string>
 
     <string name="payments_setup_notice_message">We\'re still setting up payments. You can keep using them, but settlement will be delayed until setup is finished.</string>
+    <string name="stack_notice_expired">This network has shut down. Features that use it stop working.</string>
+    <string name="stack_notice_restart_required">The network was updated. Close the app from your recent apps and open it again to use it.</string>
+    <string name="stack_notice_chains_out_of_service">Out of service on this network: %1$s.</string>
+    <string name="stack_notice_misconfigured">This network is misconfigured. Some features may not work.</string>
+    <string name="stack_notice_stale">Network details are out of date. The app keeps working on the ones it has.</string>
 
     <string name="settings_backup_recovery_phrase_warning_title">View Private Key</string>
     <string name="settings_backup_recovery_phrase_warning_recommendation_1">Never share your recovery phrase or enter it into other apps or websites.</string>
