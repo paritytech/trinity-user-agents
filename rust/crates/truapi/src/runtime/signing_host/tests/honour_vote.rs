@@ -314,7 +314,8 @@ fn people_chain_without_honour_unsupported() {
 }
 
 /// A malformed subject depends only on the call, so the host rejects it
-/// without a sheet.
+/// without a sheet. A name under a TLD the stack does not serve is not a
+/// dotNS name.
 #[test]
 fn malformed_subject_rejection() {
 	let platform = Arc::new(StubPlatform {
@@ -328,6 +329,7 @@ fn malformed_subject_rejection() {
 			scope: ProductId::for_test("localhost:3000"),
 			id: "item-8f3a".to_owned(),
 		},
+		v01::HonourSubject::DotNs(ProductId::for_test("example.com")),
 	];
 
 	for subject in subjects {
