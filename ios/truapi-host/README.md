@@ -121,13 +121,11 @@ status into what the app's stack banner shows. Without a bridge, the runtime
 keeps the copy it started from. `StackStatus` in
 [source.rs](../../rust/crates/truapi/src/stack/source.rs) documents its fields.
 
-Before it builds the runtime, the app reads the services and contracts its own
-features use, such as the DUB and the dotNS contracts, from
-`BundledStack.launchServices(databaseDirectory:)`. It gets those of the copy
-the runtime will start from, with what that copy lacks taken from the bundled
-copy. A newer copy that changes them sets `restartRequired`. Pass them to each
-runtime as `HostRuntimeConfig.launchServices`, so that one built later in the
-same process on a copy that gives others sets it too.
+Before building the runtime, read the services and contracts the app's own
+features use, such as the DUB and the dotNS contracts, with
+`BundledStack.launchServices(databaseDirectory:)`, and pass them to each runtime
+as `HostRuntimeConfig.launchServices`. Both are documented in
+[config.rs](../../rust/crates/truapi/src/native/config.rs).
 
 Run the package tests in their UIKit host on an iOS simulator (the xcframework has no macOS slice). The helper installs pinned XcodeGen under `.agent/tools`, generates the project, and selects an available simulator:
 

@@ -146,34 +146,35 @@ impl StackRefresh {
 		timer: Arc<dyn Timer>,
 		clock: Box<dyn Clock>,
 	) -> Result<Self, StackError> {
-		reserved_values.refuse_extras_that_reserve_nothing()?;
-		require_key(&pointer)?;
-		let stored = stored_record(records.as_ref(), &pointer.stack_id(), timer.as_ref()).await;
-		let source = StackSource::load(
+		let source = start_source(
 			pointer,
 			bundled,
-			stored.as_deref(),
 			reserved_values,
-			unix_now(clock.as_ref()),
-		)?;
+			Some(records.as_ref()),
+			timer.as_ref(),
+			clock.as_ref(),
+		)
+		.await?;
 		Ok(Self::running(source, records, timer, clock))
 	}
 
-	/// What [`Self::launch_services`] gives for a runtime started from
-	/// `bundled`, read without the store.
+	/// What [`Self::launch_services`] gives for a runtime that [`Self::load`]
+	/// would start on `records`, or on `bundled` alone when there are none,
+	/// without building that runtime.
 	///
 	/// Fails as [`Self::load`] does, or as [`Self::launch_services`] does.
 	#[cfg(not(target_arch = "wasm32"))]
-	pub fn bundled_launch_services(
+	pub async fn launch_services_on(
 		pointer: Pointer,
 		bundled: &[u8],
 		reserved_values: ReservedValuesPolicy,
+		records: Option<&dyn StackRecords>,
+		timer: &dyn Timer,
 		clock: &dyn Clock,
 	) -> Result<StackServices, StackError> {
-		reserved_values.refuse_extras_that_reserve_nothing()?;
-		require_key(&pointer)?;
-		let source = StackSource::load(pointer, bundled, None, reserved_values, unix_now(clock))?;
-		source.launch_services()
+		start_source(pointer, bundled, reserved_values, records, timer, clock)
+			.await?
+			.launch_services()
 	}
 
 	/// Resolves a stack its build ships no copy of, from its link.
@@ -254,11 +255,8 @@ impl StackRefresh {
 		self.shared.source().descriptor().clone()
 	}
 
-	/// The services and contracts a host's own features launch with when this
-	/// runtime runs: those of the copy it started from, with what that copy
-	/// lacks taken from the bundled one when the build ships one. They stay
-	/// the same for the life of the runtime, as a copy that changes them runs
-	/// from the next start.
+	/// The [`StackServices`] of the copy this runtime started from, which stay
+	/// the same while it runs.
 	///
 	/// Fails with [`StackError::MissingService`] when one the host needs is
 	/// missing.
@@ -474,6 +472,26 @@ impl Shared {
 			},
 		}
 	}
+}
+
+/// The source of `pointer`'s stack: the copy `records` holds when it is newer
+/// than `bundled`, or else `bundled`. Checks the policy and the pointer before
+/// it reads `records`, and fails as [`StackRefresh::load`] says.
+async fn start_source(
+	pointer: Pointer,
+	bundled: &[u8],
+	reserved_values: ReservedValuesPolicy,
+	records: Option<&dyn StackRecords>,
+	timer: &dyn Timer,
+	clock: &dyn Clock,
+) -> Result<StackSource, StackError> {
+	reserved_values.refuse_extras_that_reserve_nothing()?;
+	require_key(&pointer)?;
+	let stored = match records {
+		Some(records) => stored_record(records, &pointer.stack_id(), timer).await,
+		None => None,
+	};
+	StackSource::load(pointer, bundled, stored.as_deref(), reserved_values, unix_now(clock))
 }
 
 /// The record `records` holds for `stack_id`, or `None` when there is none,

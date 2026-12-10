@@ -80,20 +80,15 @@ pub struct BundledStack {
 
 #[uniffi::export]
 impl BundledStack {
-	/// The services and contracts the host's own features use for this
-	/// launch.
+	/// The [`StackServices`] the host's own features use for this launch.
 	///
 	/// They are those of the copy a runtime built on this stack and
 	/// `database_directory` starts with: the bundled copy, or a newer one the
-	/// core stored in that directory. What that copy lacks comes from the
-	/// bundled copy: the DUB together with its TURN issuer, the dotNS content
-	/// resolver together with its registry, and the IPFS gateway and the
-	/// Coinage instance each on their own. The `AccountDataStore` contract is
-	/// never taken from it. When the database does not open, all of them come
-	/// from the bundled copy, and building the runtime fails too. A host reads
-	/// them before it builds the runtime and keeps them until it is restarted:
-	/// a newer copy that names others sets
-	/// [`StackStatus::restart_required`](crate::platform::StackStatus::restart_required).
+	/// core stored in that directory. When the database does not open, they
+	/// come from the bundled copy, and building the runtime fails too. A host
+	/// reads them before it builds the runtime, keeps them until it restarts,
+	/// and passes them to each runtime as
+	/// [`HostRuntimeConfig::launch_services`].
 	///
 	/// Blocks the calling thread while it opens the database, which creates
 	/// it and applies pending migrations, and reads the stored copy. Fails
@@ -103,19 +98,22 @@ impl BundledStack {
 		&self,
 		database_directory: String,
 	) -> Result<StackServices, NativeRuntimeConfigError> {
-		let services = match open_core_db(Path::new(&database_directory)) {
-			Ok(core_db) => self.load(core_db)?.launch_services()?,
-			Err(error) => {
+		use crate::platform::StackRecords;
+
+		let core_db = open_core_db(Path::new(&database_directory))
+			.inspect_err(|error| {
 				tracing::warn!("taking the host's services from the bundled stack: {error}");
-				let config = BuildConfig::parse(&self.config)?;
-				StackRefresh::bundled_launch_services(
-					config.pointer().clone(),
-					&self.descriptor,
-					config.reserved_values().clone(),
-					&SystemClock,
-				)?
-			},
-		};
+			})
+			.ok();
+		let config = BuildConfig::parse(&self.config)?;
+		let services = futures::executor::block_on(StackRefresh::launch_services_on(
+			config.pointer().clone(),
+			&self.descriptor,
+			config.reserved_values().clone(),
+			core_db.as_ref().map(|core_db| core_db as &dyn StackRecords),
+			&RealTimer,
+			&SystemClock,
+		))?;
 		Ok(services)
 	}
 }

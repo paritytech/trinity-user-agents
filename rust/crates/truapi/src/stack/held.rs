@@ -13,8 +13,8 @@ pub struct HeldCopy {
 	pub descriptor: Descriptor,
 	/// The stack the descriptor names.
 	pub stack: Stack,
-	/// What a host's own features take from this copy at launch, with what
-	/// it lacks taken from the bundled copy when the build ships one.
+	/// The services this copy names, with what it lacks taken from the
+	/// bundled copy when the build ships one.
 	pub services: NamedServices,
 }
 

@@ -171,9 +171,9 @@ pub struct StackStatus {
 	/// generation, or a service or contract a host's own features take at
 	/// launch, [`StackServices`]. It runs that copy
 	/// from its next start, so build the runtime and read the host's
-	/// services again to follow it. A native host whose features run other
-	/// services than the copy the core runs gives, as its `launch_services`
-	/// config says, gets it from the first status too. A copy that changes a
+	/// services again to follow it. A native host also gets it from the first
+	/// status when the `launch_services` it passes differ from those of the
+	/// copy the runtime starts from. A copy that changes a
 	/// field the first copy pins, such as the TLD, never sets it: the core
 	/// refuses that copy.
 	pub restart_required: bool,
@@ -389,17 +389,14 @@ impl StackSource {
 		&self.running.stack
 	}
 
-	/// The services and contracts a host's own features launch with from the
-	/// copy the core runs, [filled](super::services::NamedServices::filled_from)
-	/// from the bundled copy when the build ships one. A copy that changes
-	/// them waits for the next start, so they stay the same while the core
-	/// runs.
+	/// The [`StackServices`] of the copy the core runs. A copy that changes
+	/// them waits for the next start, so they stay the same while it runs.
 	///
 	/// Fails with [`StackError::MissingService`] when one the host needs is
 	/// still missing.
 	#[cfg(not(target_arch = "wasm32"))]
 	pub fn launch_services(&self) -> Result<StackServices, StackError> {
-		StackServices::try_from(&self.running.services)
+		StackServices::try_from(&self.running)
 	}
 
 	/// Asks the host to restart from now on: its own features run something
@@ -444,13 +441,19 @@ impl StackSource {
 		})
 	}
 
+	/// The last answer of the chain named by the genesis hash `named`, when
+	/// that answer was a different hash.
+	fn wrong_answer(&self, named: [u8; 32]) -> Option<&GenesisHashes> {
+		self.wrong_genesis.iter().find(|wrong| wrong.named == named)
+	}
+
 	/// Whether `copy` names a genesis hash that its chain's last answer did
 	/// not give.
 	fn names_a_wrong_chain(&self, copy: &HeldCopy) -> bool {
-		copy.descriptor.chains.iter().any(|chain| {
-			let named = chain.genesis();
-			self.wrong_genesis.iter().any(|wrong| wrong.named == named)
-		})
+		copy.descriptor
+			.chains
+			.iter()
+			.any(|chain| self.wrong_answer(chain.genesis()).is_some())
 	}
 
 	/// The chains of the running copy whose last answer was a different
@@ -458,8 +461,7 @@ impl StackSource {
 	fn wrong_chains(&self) -> impl Iterator<Item = StackMismatch> {
 		self.running.descriptor.chains.iter().filter_map(|chain| {
 			let named = chain.genesis();
-			let wrong = self.wrong_genesis.iter().find(|wrong| wrong.named == named)?;
-			let answered = wrong.answered;
+			let answered = self.wrong_answer(named)?.answered;
 			Some(StackMismatch::GenesisHash { role: chain.role.clone(), named, answered })
 		})
 	}
