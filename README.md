@@ -183,7 +183,8 @@ e2e/host-playground/       host-playground suite run inside the native host apps
 e2e/native-ui/             Maestro flows through the native host apps' own screens; see its README
 stacks/                    Generated link and signed descriptor of each signed known Trinity stack, which
                            host builds bundle, and in light-specs/ the light specs truapi-host ships for
-                           its built-ins; scripts/update-stacks.sh writes them from the crate's list
+                           its built-ins; scripts/update-stacks.sh writes them from the crate's list.
+                           Also Parity's host build configs (*.build.json), each naming one of those stacks
 docs/                      Design docs, RFCs, feature proposals
 scripts/codegen.sh         Regenerate the TS client from the Rust source
 scripts/refresh-host-import.sh

@@ -430,12 +430,21 @@ instead. Change them there if your fork needs a different cut.
 
 | Field | `debug` | `nightly` | `safetynet` | `release` | Effect |
 |-------|---------|-----------|-------------|-----------|--------|
-| `TESTNET_ENVIRONMENT` | `TESTNET` | `NIGHTLY` | `NIGHTLY` | `PRODUCTION` | Chain environment. Only `PRODUCTION` reads the `chains` Remote Config key; the others read `chains_v2` (§4.1). Also picks the Trinity stack the TrUAPI core runs (`TESTNET` previewnet, `NIGHTLY` paseo-next-v2, `PRODUCTION` Polkadot). |
+| `TESTNET_ENVIRONMENT` | `TESTNET` | `NIGHTLY` | `NIGHTLY` | `PRODUCTION` | Chain environment. Only `PRODUCTION` reads the `chains` Remote Config key; the others read `chains_v2` (§4.1). |
 | `SAFETY_MODE` | off | off | on | on | On hides the full feature set: arbitrary `.dot` products, browse tab, full tab bar, all chat extensions, linked devices, product settings, personhood, collectibles. |
 | `TAB_BAR_CONNECTIVITY_INDICATOR` | on | on | on | on | Chain-health indicators in the tab bar. The docklet has four item slots, so the browse tab shows only when this is off; it is the switch that brings the browse tab back. |
 | `COINAGE_DEBUG_FEATURES` | on | on | on | off | "Debug features" card under the balance card (breakdown, log sharing). |
 | `TESTNET_FUND_ENABLED` | on | on | on | off | Log-sharing action on the Coinage card. |
 | `SAMPLE_BOT` | on | off | off | off | Sample bot chat pre-created for a new account. |
+
+The Trinity stack the TrUAPI core runs comes from a build config, which the Gradle property
+`truapi.stackBuildConfig.<buildType>` selects as a path relative to the core checkout two levels up
+(`gradle.properties` sets the defaults): `debug` ships `stacks/preview.build.json` (previewnet),
+`nightly` and `safetynet` ship `stacks/nightly.build.json` (paseo-next-v2). `release` has no default,
+so a release build fails until it is given one, as the release commands below do. A build's config
+has to name the stack on the network its `TESTNET_ENVIRONMENT` runs. Before a release build, run
+`truapi-host stack verify --config stacks/release.build.json` in the core checkout, as the iOS TestFlight
+Release pipeline does. It fails, for instance, on a copy that expired after the last refresh.
 
 ### 6.1 `gp` edition (Google Play)
 
@@ -450,7 +459,7 @@ at `app/google-services.json` (§4) and all secrets in §5.
 ./gradlew assembleGpNightly
 
 # Release (release signing) — requires the release keystore + secrets
-./gradlew assembleGpRelease
+./gradlew assembleGpRelease -Ptruapi.stackBuildConfig.release=stacks/release.build.json
 ```
 
 Outputs land in `app/build/outputs/apk/gp/<buildType>/`.
@@ -480,7 +489,7 @@ Prerequisites that differ from the `gp` edition:
 ./gradlew assembleVanillaNightly
 
 # Release (release signing) — requires the release keystore + secrets
-./gradlew assembleVanillaRelease
+./gradlew assembleVanillaRelease -Ptruapi.stackBuildConfig.release=stacks/release.build.json
 ```
 
 Outputs land in `app/build/outputs/apk/vanilla/<buildType>/`.
