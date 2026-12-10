@@ -42,10 +42,9 @@ enum TrUAPIActionPromptViewFactory {
             )
             iconName = "square.stack.3d.up"
         case let .honour(productId, subject, action, sheet):
-            title = makeHonourTitle(action)
-            body = makeHonourRequestLine(productId: productId.rawValue, subject: subject, action: action)
-                + "\n\n" + makeHonourStateLine(sheet)
-            iconName = makeHonourIconName(action)
+            title = action.promptTitle
+            body = action.requestLine(productId: productId.rawValue, subject: subject) + "\n\n" + sheet.stateLine
+            iconName = action.promptIconName
             if case .notice = sheet { isNotice = true }
         }
 
@@ -114,16 +113,24 @@ enum TrUAPIActionPromptViewFactory {
     }
 }
 
-private extension TrUAPIActionPromptViewFactory {
-    static func makeHonourTitle(_ action: HonourAction) -> String {
-        switch action {
+private extension HonourAction {
+    var promptTitle: String {
+        switch self {
         case .vote: String(localized: .Products.actionHonourVoteTitle)
         case .clear: String(localized: .Products.actionHonourClearTitle)
         }
     }
 
-    static func makeHonourRequestLine(productId: String, subject: String, action: HonourAction) -> String {
-        switch action {
+    var promptIconName: String {
+        switch self {
+        case .vote(.up): "hand.thumbsup"
+        case .vote(.down): "hand.thumbsdown"
+        case .clear: "hand.raised.slash"
+        }
+    }
+
+    func requestLine(productId: String, subject: String) -> String {
+        switch self {
         case .vote(.up):
             String(localized: .Products.actionHonourVoteUpBody(productId: productId, subject: subject))
         case .vote(.down):
@@ -132,39 +139,36 @@ private extension TrUAPIActionPromptViewFactory {
             String(localized: .Products.actionHonourClearBody(productId: productId, subject: subject))
         }
     }
+}
 
-    static func makeHonourIconName(_ action: HonourAction) -> String {
-        switch action {
-        case .vote(.up): "hand.thumbsup"
-        case .vote(.down): "hand.thumbsdown"
-        case .clear: "hand.raised.slash"
+private extension HonourSheet {
+    var stateLine: String {
+        switch self {
+        case .confirm(nil): String(localized: .Products.actionHonourStateNew)
+        case let .confirm(removal?): removal.confirmLine
+        case let .notice(reason): reason.noticeLine
         }
     }
+}
 
-    static func makeHonourStateLine(_ sheet: HonourSheet) -> String {
-        switch sheet {
-        case let .confirm(removal): makeConfirmLine(removal)
-        case let .notice(reason): makeNoticeLine(reason)
-        }
-    }
-
-    static func makeConfirmLine(_ removal: HonourVoteRemoval?) -> String {
-        switch removal {
-        case nil:
-            String(localized: .Products.actionHonourStateNew)
-        case let .sameSubject(.up, voteTime)?:
+private extension HonourVoteRemoval {
+    var confirmLine: String {
+        switch self {
+        case let .sameSubject(.up, voteTime):
             String(localized: .Products.actionHonourStateRemoveThisUp(date: formatDate(voteTime)))
-        case let .sameSubject(.down, voteTime)?:
+        case let .sameSubject(.down, voteTime):
             String(localized: .Products.actionHonourStateRemoveThisDown(date: formatDate(voteTime)))
-        case let .otherSubject(.up, voteTime)?:
+        case let .otherSubject(.up, voteTime):
             String(localized: .Products.actionHonourStateRemoveOtherUp(date: formatDate(voteTime)))
-        case let .otherSubject(.down, voteTime)?:
+        case let .otherSubject(.down, voteTime):
             String(localized: .Products.actionHonourStateRemoveOtherDown(date: formatDate(voteTime)))
         }
     }
+}
 
-    static func makeNoticeLine(_ reason: HonourNotice) -> String {
-        switch reason {
+private extension HonourNotice {
+    var noticeLine: String {
+        switch self {
         case .alreadyVoted: String(localized: .Products.actionHonourStateAlready)
         case let .changeTooSoon(availableAt):
             String(localized: .Products.actionHonourStateChangeTooSoon(date: formatDate(availableAt)))
@@ -177,8 +181,8 @@ private extension TrUAPIActionPromptViewFactory {
         case .notEligible: String(localized: .Products.actionHonourStateNotEligible)
         }
     }
+}
 
-    static func formatDate(_ seconds: UInt64) -> String {
-        Date(timeIntervalSince1970: TimeInterval(seconds)).formatted(date: .abbreviated, time: .shortened)
-    }
+private func formatDate(_ seconds: UInt64) -> String {
+    Date(timeIntervalSince1970: TimeInterval(seconds)).formatted(date: .abbreviated, time: .shortened)
 }
