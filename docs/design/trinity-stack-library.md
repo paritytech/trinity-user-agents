@@ -95,7 +95,7 @@ It also reports a new generation, so the caller drops its chain caches, and whet
 
   ```rust
   let mut reader = StackReader::new(Refresh::MaxAge(3600));
-  reader.load(&pointer, build, stored)?; // the store only moves a stack forward
+  reader.load(&pointer, build, stored)?; // starts from the build copy or the stored one
   let read = reader.get(&pointer, now);  // { current: Option<CurrentStack>, fetch: Option<FetchRequest> }
   // the caller fetches read.fetch's url with its If-None-Match
   let refreshed = reader.fetched(&pointer, served, now)?; // Document { bytes, etag } | NotModified | Unreachable
@@ -170,9 +170,10 @@ They write one directory in the project:
   behind. Without a link, `<name>` must be one of the signed known stacks the crate lists, and `add` uses its link;
   `known` prints each known stack's name and link, and marks an unsigned one, which is listed for its link only.
 - **`update`** fetches each stack and runs `accept` with the committed copy as stored, so it refuses an unsigned stack,
-  an expired one and anything that would lower `sequence`, as `truapi-host stack bundle` does. It then regenerates the
-  module. It exits 0 when no committed file changed, 1 on an error and 2 when one did, so a scheduled CI job can open a
-  pull request whenever a stack moved and leave it to review.
+  an expired one and anything that would lower `sequence`. It then regenerates the module. It exits 0 when no committed
+  file changed, 1 on an error and 2 when one did, so a scheduled CI job can open a pull request whenever a stack moved
+  and leave it to review. `truapi-host stack bundle` applies the same checks, except that it also writes an unsigned
+  stack, even at a lower `sequence`.
 - **`generate`** rebuilds the module from the committed files and fetches nothing, so a project's `prepare` script runs
   it, as dotns-sdk runs `papi generate`. `prepare` never runs when someone installs the published package. `postinstall`
   would, and would fail there when `@parity/trinity-stack` is only a dev dependency. `generate` fails when a stack in
@@ -245,11 +246,15 @@ never connects to a chain itself, so it leaves that check to the client, which a
   itself only drops the `ETag` after a failed conditional fetch, so any driver's next fetch is plain; a native host
   never meets that CORS rule.
 - **The copy it starts from** is the store's when it has a higher `sequence` than the build's, or the same content, and
-  otherwise the build's, signed or not: the store can only move a stack forward from the build copy, never back.
+  otherwise the build's, so the store moves a stack forward from the build copy, never back. An unsigned stack's server
+  may lower `sequence`, so its store's copy also wins at any `sequence` when the server served it after a reader on the
+  store had this build copy or one with a higher `sequence`. Against any other build copy the higher `sequence` wins, as
+  for a signed stack.
 - **The store is the project's own, and optional.** A web app passes one over `localStorage` or IndexedDB, so a reload
   starts from the last good copy. A service can keep everything in memory. A CLI needs none: it has the build copy, and
   a run lasts one process. The reader keeps one record per stack, under a key of its own in that store: the document,
-  when it was fetched and its `ETag`.
+  when it was fetched, its `ETag`, and the `sequence` and content hash of the newest build copy a reader on the store
+  had when the server served the document.
 - **`onChange`** reports each update with the new descriptor and whether the generation changed, so a long-running
   consumer reconnects without restarting.
 - **`require`** checks that the stack has the chains and services the project needs, and fails naming what is missing,
@@ -291,8 +296,8 @@ truapi-host stack link    <url> [--key 0x..]
 ```
 
 - `publish` writes `<dir>/.well-known/trinity-stack.json`, ready for a static host, and updates the state file.
-- `bundle` is the build step of the host RFC. A Built-in stack must be signed, so it refuses a pointer without a key, an
-  expired copy, and anything that would lower the bundled `sequence`.
+- `bundle` is the build step of the host RFC. It refuses an expired copy, and anything that would lower a signed stack's
+  bundled `sequence`.
 - A secret key is only ever read from a file, never from an argument, so it stays out of shell history.
 
 ## Conformance vectors

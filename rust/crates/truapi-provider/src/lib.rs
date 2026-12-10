@@ -16,9 +16,10 @@
 //!   WebSocket dialing), which declines `wss`, so those bootnodes are reached through the loopback
 //!   TLS tunnels in `wss_tunnel`; on `wasm32` it runs on a vendored browser platform (JS event
 //!   loop, browser `WebSocket`, which speaks TLS itself). `EmbeddedChainProvider::lifecycle`
-//!   reports its sync progress per chain. A provider built with a `LightStack` runs the chains of a
-//!   Trinity stack descriptor from the light specs the host fetched, each checked against the
-//!   descriptor before it is loaded.
+//!   reports its sync progress per chain, and `EmbeddedChainProvider::read_metrics` reads its
+//!   counters and gauges. A provider built with a `LightStack` runs the chains of a Trinity stack
+//!   descriptor from the light specs the host fetched, each checked against the descriptor before
+//!   it is loaded.
 //! - `networks` feature — a bundled catalog: `add_network` registers a whole network by name, and a
 //!   provider built with `catalog()` resolves any bundled network from its genesis hash.
 //! - `js` feature — a JavaScript-facing API (the `js` module) on `wasm32`, so web hosts can consume
@@ -56,6 +57,8 @@ mod light_platform_web;
 mod logging;
 #[cfg(all(feature = "smoldot", not(target_arch = "wasm32")))]
 mod logging_native;
+#[cfg(feature = "smoldot")]
+mod metrics;
 #[cfg(feature = "networks")]
 mod networks;
 pub mod platform;
@@ -87,7 +90,9 @@ pub use config::LightClientBuilder;
 pub use connection_types::ConnectionTypes;
 pub use error::ProviderError;
 #[cfg(feature = "smoldot")]
-pub use lifecycle::{ChainHealth, ChainLifecycle, ChainPhase, StallReason};
+pub use lifecycle::{ChainHealth, ChainLifecycle, ChainPeers, ChainPhase, StallReason};
+#[cfg(feature = "smoldot")]
+pub use metrics::{ChainMetrics, Metric, MetricEntry, MetricKind};
 #[cfg(feature = "networks")]
 pub use networks::{NetworkChains, known_networks};
 #[cfg(any(feature = "ws", feature = "smoldot"))]

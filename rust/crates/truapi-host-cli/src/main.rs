@@ -14,6 +14,7 @@
 mod accounts;
 mod attestation;
 mod bootstrap;
+mod build_config;
 mod bulletin_lookup;
 mod chain;
 mod chat;

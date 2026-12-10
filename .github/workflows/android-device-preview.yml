@@ -72,6 +72,7 @@ jobs:
           CONTACT_EMAIL: preview@example.invalid
           LOG_COLLECTION_EMAIL: preview@example.invalid
           NIGHTLY_FUNDING_MNEMONIC: preview
+          PASSKEY_RP_ID: ${{ vars.PASSKEY_RP_ID }}
           PRIVACY_POLICY_URL: https://example.invalid/privacy
           SENTRY_ORG: preview
           SENTRY_PROJECT: preview
@@ -82,7 +83,22 @@ jobs:
           # Goes into the version name, so the installed app can say which
           # commit it came from. Verified below rather than assumed.
           PREVIEW_COMMIT: ${{ github.event.pull_request.head.sha }}
-        run: ./gradlew assembleGpDebug --no-daemon
+        # gradle.properties gives Gradle and the Kotlin daemon 8 GB each, which
+        # would fill this runner's 16 GB before Cargo and KSP. Capped here as
+        # the nightly is, so local builds keep their settings. Memory is printed
+        # every 30 seconds so a runner that still dies leaves its last reading.
+        run: |
+          set -euo pipefail
+          free -m
+          while sleep 30; do
+            free -m | awk '/^Mem:/ { m = "used=" $3 "M available=" $7 "M" }
+              /^Swap:/ { print "memory: " m " swap=" $3 "M" }'
+          done &
+          sampler=$!
+          trap 'kill "${sampler}" 2>/dev/null || true' EXIT
+          ./gradlew assembleGpDebug --no-daemon \
+            "-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g" \
+            "-Pkotlin.daemon.jvmargs=-Xmx4g"
 
       - name: Check exactly one APK came out, and that it is signed
         id: package

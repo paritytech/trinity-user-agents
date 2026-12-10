@@ -600,9 +600,6 @@ pub enum GrantKeeping {
 /// Wallet account operations bound to a selected session.
 #[async_trait::async_trait]
 pub trait AccountHolder: Send + Sync + 'static {
-	/// How the host keeps the grants this holder issues.
-	const GRANT_KEEPING: GrantKeeping;
-
 	/// Current account-authority session, if connected.
 	fn current_session(&self) -> Option<AuthoritySession>;
 

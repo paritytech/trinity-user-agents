@@ -672,10 +672,7 @@ fn an_execution_opens_only_for_a_product_the_stack_serves() {
 		let descriptor =
 			crate::test_support::test_descriptor(tld, [0xa2; 32], [0xbb; 32], [0xcc; 32]);
 		let config = HostRuntimeConfig {
-			stack: crate::native::BundledStack {
-				reserved_values: crate::platform::ReservedValuesPolicy::ALLOWED,
-				..native_bundled_stack(&descriptor)
-			},
+			stack: native_bundled_stack(&descriptor, serde_json::json!({ "allowed": true })),
 			local_session_secret: None,
 			local_session_lite_username: None,
 			..native_host_runtime_config()
@@ -724,7 +721,7 @@ fn a_worker_claim_for_an_unserved_product_starts_nothing() {
 	let host = NativeTrUApiHostRuntime::with_runtime_config(
 		callbacks.clone(),
 		HostRuntimeConfig {
-			stack: native_bundled_stack(&descriptor),
+			stack: native_bundled_stack(&descriptor, serde_json::json!({ "allowed": false })),
 			..native_host_runtime_config()
 		},
 	)

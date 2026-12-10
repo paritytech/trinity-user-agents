@@ -8,7 +8,7 @@ struct WebDeeplinkNormalizerTests {
     private let normalizer: WebDeeplinkNormalizer
 
     init() throws {
-        let stack = try TrUAPIBundledStack.paseoNextV2.open()
+        let stack = try TestStacks.paseoNextV2()
         normalizer = WebDeeplinkNormalizer(appScheme: "polkadotapp", stack: stack)
     }
 

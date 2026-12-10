@@ -1,3 +1,4 @@
+import groovy.json.JsonSlurper
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 
 // TrUAPI Android host adapter binding.
@@ -29,7 +30,8 @@ val chainProviderFeature = "embedded-chain-provider"
 // Handwritten Kotlin adapters and value types synced from the core checkout.
 val hostShellDir: Provider<Directory> = layout.buildDirectory.dir("truapi-shell")
 
-// The signed stacks the app can run, synced from the core checkout as `stacks/` assets.
+// The stack each build type runs, synced from the core checkout as that build
+// type's `stacks/` assets, under a directory named after the build type.
 val stackAssetsDir: Provider<Directory> = layout.buildDirectory.dir("truapi-stacks")
 
 android {
@@ -42,7 +44,6 @@ android {
                 "src/main/kotlin/generated",
                 hostShellDir.get().asFile.path,
             )
-            assets.srcDir(stackAssetsDir.get().asFile.path)
         }
         getByName("test") { java.srcDirs("src/test/kotlin") }
         getByName("androidTest") { java.srcDirs("src/androidTest/kotlin") }
@@ -66,17 +67,41 @@ val syncHostShell by tasks.registering(Sync::class) {
     into(hostShellDir)
 }
 
-// truapi owns the signed stack descriptors too. The app ships the three it can
-// run as `stacks/<name>.link` and `stacks/<name>.json` assets, synced from the
-// core so this tree holds no copy of them either.
-val syncStacks by tasks.registering(Sync::class) {
-    from("$truapiDir/stacks") { include("previewnet.*", "paseo-next-v2.*", "polkadot.*") }
-    into(stackAssetsDir.map { it.dir("stacks") })
-}
+// Each build type ships two files synced from the core, like the host shell:
+// the build config `truapi.stackBuildConfig.<buildType>` points to, and the
+// descriptor copy that config names.
+android.buildTypes.names.forEach { buildType ->
+    val variantName = buildType.replaceFirstChar { it.uppercase() }
+    val property = "truapi.stackBuildConfig.$buildType"
+    // A local, so the lambdas below capture a file rather than this script.
+    val coreDir = File(truapiDir)
+    val config = providers.gradleProperty(property).orElse("").map { path ->
+        if (path.isEmpty()) {
+            throw GradleException("$property is not set: pass the build config this build ships, -P$property=<path>")
+        }
+        coreDir.resolve(path).also { if (!it.isFile) throw GradleException("$property names $it, which is not a file") }
+    }
+    val configText = providers.fileContents(objects.fileProperty().fileProvider(config)).asText
+    val descriptor = config.zip(configText) { file, text ->
+        val name = (JsonSlurper().parseText(text) as? Map<*, *>)?.get("name")
+        file.resolveSibling("$name.json").also {
+            if (!it.isFile) throw GradleException("$file names $name, but $it is not a file")
+        }
+    }
+    val assetsDir = stackAssetsDir.map { it.dir(buildType) }
+    val syncStack = tasks.register<Sync>("sync${variantName}Stack") {
+        from(config) { rename { "stack.build.json" } }
+        from(descriptor) { rename { "stack.json" } }
+        into(assetsDir.map { it.dir("stacks") })
+    }
+    android.sourceSets.getByName(buildType).assets.srcDir(assetsDir.get().asFile.path)
 
-// Asset merging and lint both read the synced stacks.
-tasks.matching { (it.name.startsWith("merge") && it.name.endsWith("Assets")) || "lint" in it.name.lowercase() }
-    .configureEach { dependsOn(syncStacks) }
+    // Asset merging and lint both read the synced stack.
+    tasks.matching {
+        variantName in it.name &&
+            ((it.name.startsWith("merge") && it.name.endsWith("Assets")) || "lint" in it.name.lowercase())
+    }.configureEach { dependsOn(syncStack) }
+}
 
 // Every Kotlin compilation here consumes the synced shell and the generated
 // bindings, across all four build types and both test source sets.

@@ -49,16 +49,23 @@ pub enum ProviderError {
 		/// The ceiling that was reached.
 		limit: usize,
 	},
-	/// The embedded light client is not running this chain, so there is no
-	/// lifecycle to watch until something connects to it. A chain served by a
-	/// remote node never has one.
+	/// The embedded light client is not running this chain, so there is
+	/// nothing to watch or read on it until something connects to it. A chain
+	/// served by a remote node never runs in it.
 	#[display(
-		"the light client is not running chain 0x{}; connect to it first, since only light-client chains have a lifecycle",
+		"the light client is not running chain 0x{}; connect to it first, since only light-client chains run in it",
 		hex::encode(genesis)
 	)]
 	NotRunning {
 		/// The queried genesis hash.
 		genesis: [u8; 32],
+	},
+	/// smoldot answered a metrics read with an error, or with something this
+	/// crate cannot read. The smoldot this crate builds with does neither.
+	#[display("smoldot did not report metrics: {answer}")]
+	UnreadableMetrics {
+		/// smoldot's answer, as it gave it.
+		answer: String,
 	},
 	/// The native WebSocket backend was called without an ambient tokio
 	/// runtime to drive its transport.
