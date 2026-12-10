@@ -46,6 +46,7 @@ impl LocalActivation for SigningHost {
 		let services = self.services.clone();
 		let session_state = self.wallet.session_state();
 		let auth_state = self.auth_state.clone();
+		let wallet = self.wallet.clone();
 		self.services.spawner.spawn(async move {
 			let LookupOutcome::Found(identity) = lookup_session_identity(
 				&services.dotns_reads,
@@ -60,7 +61,13 @@ impl LocalActivation for SigningHost {
 			let (lite_username, full_username) = identity.into_usernames();
 			let named = SessionInfo { lite_username, full_username, ..session.clone() };
 			if session_state.replace_session_if_current(&session, named.clone()) {
-				auth_state.connected(&connected_session_ui_info(&named, device_enc_public_key));
+				let Ok(device_enc_secret) = wallet.device_encryption_secret().await else {
+					return;
+				};
+				auth_state.connected(&connected_session_ui_info(
+					&named,
+					device_enc_secret.map(crate::runtime::device_enc_public_key),
+				));
 			}
 		});
 		Ok(())
