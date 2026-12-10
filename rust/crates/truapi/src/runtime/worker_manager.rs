@@ -60,9 +60,12 @@ impl<F: Fn() + Send + Sync> WorkerLaunch for F {
 	}
 }
 
-/// Opens the transport offered by the host that issued a worker attempt.
+/// Opens the platform transport for an engine that runs outside the core.
 ///
-/// The associated types describe the platform's channel and error contract.
+/// A host engine, such as a WebView or a Web Worker, holds only its [`WorkerAttempt`] and
+/// reaches its host through this. An engine inside the core holds its host and calls
+/// [`WorkerManager::open_execution`] itself. The associated types describe the platform's
+/// channel and error contract.
 pub trait WorkerExecutionOpener: Send + Sync {
 	/// Host callbacks for the platform channel.
 	type Callbacks;
@@ -250,8 +253,8 @@ impl WorkerManager {
 
 	/// Install the platform callbacks for this manager.
 	///
-	/// Bind the opener first because a queued start may open an execution before installation
-	/// returns.
+	/// Only an engine outside the core opens through `opener`. Bind the opener first because
+	/// a queued start may open an execution before installation returns.
 	///
 	/// # Panics
 	///
@@ -305,7 +308,10 @@ impl WorkerManager {
 	}
 
 	/// Build and attach the transport for a start issued by this manager.
-	/// A resource created after retirement is closed before this call returns.
+	///
+	/// Every execution opens here: a platform opener calls it for an engine outside the core,
+	/// and an engine inside the core calls it with its own transport. A resource created
+	/// after retirement is closed before this call returns.
 	pub fn open_execution<T, E>(
 		&self,
 		attempt: &WorkerAttempt,
