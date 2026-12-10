@@ -14,9 +14,12 @@ struct DotNsTldResolutionTests {
     /// which is the stack the core runs, and from nowhere else.
     @Test
     func theTldIsTheBundledStacksOwn() throws {
-        let envelope = try JSONDecoder().decode(SignedDescriptor.self, from: TrUAPIBundledStack.load().descriptor)
-        let payload = try #require(Data(base64Encoded: envelope.payload))
-        let descriptor = try JSONDecoder().decode(DescriptorTld.self, from: payload)
+        let bundled = try TrUAPIBundledStack.load().descriptor
+        var plain = bundled
+        if let payload = try JSONDecoder().decode(StackDocument.self, from: bundled).payload {
+            plain = try #require(Data(base64Encoded: payload))
+        }
+        let descriptor = try JSONDecoder().decode(DescriptorTld.self, from: plain)
 
         #expect(BundledStackTldProvider().currentTld() == descriptor.tld)
     }
@@ -77,8 +80,8 @@ private extension DotNsTldResolutionTests {
     }
 }
 
-private struct SignedDescriptor: Decodable {
-    let payload: String
+private struct StackDocument: Decodable {
+    let payload: String?
 }
 
 private struct DescriptorTld: Decodable {
