@@ -100,9 +100,10 @@ use crate::{
 #[uniffi::export]
 impl Stack {
 	/// Open the bundled copy alone, under the same checks the runtime applies
-	/// to it. Fails `Invalid` when the config is not a build config, or the
-	/// descriptor does not verify under the key in the config's link or breaks
-	/// the build's reserved-value rule.
+	/// to it. Fails `Invalid` when the config is not a build config, when it
+	/// allows reserved values but its link carries no key, or when the
+	/// descriptor does not verify under the link's key or breaks the build's
+	/// reserved-value rule.
 	#[uniffi::constructor]
 	pub fn open_bundled(stack: BundledStack) -> Result<Arc<Self>, NativeRuntimeConfigError> {
 		let config = BuildConfig::parse(&stack.config)?;

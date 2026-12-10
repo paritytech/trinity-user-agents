@@ -24,7 +24,7 @@ import { wasmIsBuilt } from "../testing/require-wasm.js";
 
 /**
  * {@link mockRuntimeConfig} with the bundled previewnet stack in place of its
- * test stack: the production bundle reads only a signed `stack`. The product
+ * test stack: the production bundle reads only a `stack`. The product
  * is one previewnet serves.
  */
 function bundledRuntimeConfig() {
