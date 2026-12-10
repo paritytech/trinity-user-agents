@@ -66,11 +66,12 @@ jobs:
       # all of it, building :bindings:truapi-host on the way.
       #
       # The products module's release tests and the instrumentation compiles of
-      # the bindings and the app run for every call. A change to the app tree adds testGpDebugUnitTest, the
-      # app module and the only one with flavours, and testDebugUnitTest, every
-      # library module. Without those the build configures only what it runs.
-      # Release has no default build config, so the release tests are given
-      # Parity's, which selects the stack they start the core on.
+      # the bindings and the app run for every call. A change to the app tree
+      # adds testGpDebugUnitTest, the app module and the only one with flavours,
+      # and testDebugUnitTest, every library module. Without those the build
+      # configures only what it runs. Release has no default build config, so
+      # the release tests are given Parity's, which selects the stack they start
+      # the core on.
       #
       # These values are configuration rather than credentials, and the app tree
       # reads each of them from the environment when it is absent from
