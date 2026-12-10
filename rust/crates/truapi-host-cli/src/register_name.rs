@@ -79,9 +79,12 @@ pub async fn register_name(config: &RegisterNameConfig) -> Result<()> {
 	let who_public = who.public.to_bytes();
 
 	let mut reader = AssetHubReader::connect(&config.network).await?;
-	// Registered names (any flow) fail only at submission otherwise.
+	// Registered and granted names fail only at submission otherwise.
 	if !reader.label_available(label).await? {
-		bail!("label {label:?} is already registered on dotNS and cannot be registered again");
+		bail!(
+			"label {label:?} is already registered on dotNS or held by a governance grant, so the \
+             gateway cannot issue it"
+		);
 	}
 	// A claim the reservation queue refuses reverts in the gateway call, and the
 	// alias wait below would only time out, so a name another account holds
@@ -94,7 +97,7 @@ pub async fn register_name(config: &RegisterNameConfig) -> Result<()> {
 	}
 	let link = resolve_link(config, &mut reader, &who_public).await?;
 	if let Link::LiteUsername(lite) = &link {
-		let lite = core::str::from_utf8(lite).unwrap_or_default();
+		let lite = str::from_utf8(lite).unwrap_or_default();
 		match reader.lite_label_owner(lite).await? {
 			Some(owner) if owner == who_public => {},
 			Some(_) => {
@@ -236,8 +239,7 @@ pub async fn register_name(config: &RegisterNameConfig) -> Result<()> {
 	let extrinsic = extrinsics
 		.build_mortal_extrinsic(H256(config.network.genesis().asset_hub))
 		.with_call_args("DotnsGateway", "register_name", call)
-		.with_extension(authorizer)
-		.with_restrict_origins(true)
+		.with_origin(&authorizer)
 		.build()
 		.await?;
 

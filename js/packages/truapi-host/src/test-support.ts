@@ -103,6 +103,12 @@ export function makeHostCallbacks(
             postChatMessage: async () => ({ messageId: "message" }),
             setChatRoomFooter: async () => {},
             async *subscribeChatRooms() {},
+            // No room exists until a fixture overrides this.
+            chatRoom: async () => ({ tag: "Unknown" }),
+            setChatRoomMetadata: async () => "Applied",
+            setChatRoomPreview: async () => "Applied",
+            deleteChatRoom: async () => "Applied",
+            updateChatFeed: async () => "Applied",
             ...overrides.chat,
           },
         }
@@ -133,7 +139,11 @@ export function makeHostCallbacks(
     ...(overrides.game
       ? {
           game: {
-            scheduleGameReminder: async () => {},
+            scheduleGameReminder: async () => ({
+              alarm: "NotAsked",
+              notifications: "NotAsked",
+              calendar: "NotAsked",
+            }),
             cancelGameReminder: async () => {},
             ...overrides.game,
           },

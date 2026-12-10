@@ -22,7 +22,6 @@ import io.paritytech.polkadotapp.common.presentation.resources.ContextManager
 import io.paritytech.polkadotapp.common.presentation.tabs.BottomTabSelection
 import io.paritytech.polkadotapp.feature_backup_impl.BackupRouter
 import io.paritytech.polkadotapp.feature_chats_impl.ChatsRouter
-import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningRouter
 import io.paritytech.polkadotapp.feature_products_impl.presentation.productBotManagement.ProductsRouter
 import io.paritytech.polkadotapp.feature_scan_impl.ScanRouter
 import io.paritytech.polkadotapp.feature_settings_impl.SettingsRouter
@@ -87,10 +86,6 @@ interface NavigatorsModule {
     @Binds
     @Singleton
     fun bindProductsRouter(impl: ProductsNavigator): ProductsRouter
-
-    @Binds
-    @Singleton
-    fun bindSigningRouter(impl: ProductsNavigator): SigningRouter
 
     @Binds
     @Singleton

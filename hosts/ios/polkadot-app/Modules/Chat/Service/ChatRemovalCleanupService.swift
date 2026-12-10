@@ -9,15 +9,18 @@ protocol ChatRemovalCleanupServicing {
 final class ChatRemovalCleanupService {
     private let allowanceCleanupService: AllowanceCleanupServicing
     private let signingConsentStore: ChatSigningConsentStoring
+    private let notificationsCleaner: PushNotificationsCleaning
     private let removedChatRepository: AnyDataProviderRepository<Chat.RemovedChat>
 
     init(
         allowanceCleanupService: AllowanceCleanupServicing,
         signingConsentStore: ChatSigningConsentStoring,
+        notificationsCleaner: PushNotificationsCleaning,
         storageFacade: StorageFacadeProtocol = UserDataStorageFacade.shared
     ) {
         self.allowanceCleanupService = allowanceCleanupService
         self.signingConsentStore = signingConsentStore
+        self.notificationsCleaner = notificationsCleaner
 
         removedChatRepository = AnyDataProviderRepository(
             storageFacade.createRepository(
@@ -35,6 +38,7 @@ extension ChatRemovalCleanupService: ChatRemovalCleanupServicing {
         try await signingConsentStore.revoke(for: accountId)
 
         await allowanceCleanupService.cleanup()
+        await notificationsCleaner.cleanNotifications(from: [accountId])
     }
 }
 

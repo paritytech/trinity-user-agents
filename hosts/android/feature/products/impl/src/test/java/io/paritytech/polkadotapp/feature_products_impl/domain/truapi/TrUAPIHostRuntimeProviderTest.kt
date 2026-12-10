@@ -8,6 +8,7 @@ import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.slot
 import io.mockk.unmockkObject
+import io.mockk.verify
 import io.paritytech.polkadotapp.common.data.network.TestnetEnvironment
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker.WorkerCrashes
 import io.paritytech.polkadotapp.test_shared.testDispatchers
@@ -25,8 +26,10 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import uniffi.truapi.BundledStack
+import uniffi.truapi.HostCallbacks
 import uniffi.truapi.HostRuntimeConfig
 import uniffi.truapi.NativeTrUApiHostRuntime
+import uniffi.truapi.ProductId
 import java.io.File
 import java.util.Base64
 
@@ -34,13 +37,14 @@ class TrUAPIHostRuntimeProviderTest {
     @get:Rule
     val tempFolder = TemporaryFolder()
 
+    private val callbacks = slot<HostCallbacks>()
     private val runtimeConfig = slot<HostRuntimeConfig>()
     private val nativeRuntime = mockk<NativeTrUApiHostRuntime>(relaxed = true)
 
     @Before
     fun captureRuntimeConfig() {
         mockkObject(NativeTrUApiHostRuntime.Companion)
-        every { NativeTrUApiHostRuntime.withRuntimeConfig(any(), capture(runtimeConfig)) } returns nativeRuntime
+        every { NativeTrUApiHostRuntime.withRuntimeConfig(capture(callbacks), capture(runtimeConfig)) } returns nativeRuntime
     }
 
     @After
@@ -51,6 +55,15 @@ class TrUAPIHostRuntimeProviderTest {
         provider().runtime().getOrThrow()
 
         assertEquals("1.0.0 (1022)", runtimeConfig.captured.hostVersion)
+    }
+
+    // Products open through the runtime this hands out, so the core must already have the funding callbacks: a product
+    // asking for funding before them would be told the host does not support it.
+    @Test
+    fun `installs the funding callbacks before handing the runtime out`() = runTest {
+        provider().runtime().getOrThrow()
+
+        verify(exactly = 1) { nativeRuntime.setFundingCallbacks(any()) }
     }
 
     // The core derives the wallet's identities under the stack's TLD, so a build on another
@@ -72,6 +85,19 @@ class TrUAPIHostRuntimeProviderTest {
         )
     }
 
+    /** The runtime's sheet must agree with a product's: see `ProductTrUAPIHostBridgeTest`. */
+    @Test
+    fun `a signature with no caller is titled with the signing account's product`() = runTest {
+        val signer = ProductId.parse("signer.dot").getOrThrow()
+        val asked = slot<TrUAPIConfirmation>()
+        provider(confirmationLauncher = mockk { coEvery { awaitDecision(capture(asked)) } returns false })
+            .runtime().getOrThrow()
+
+        callbacks.captured.confirmUserAction(signRawReview(callingProductId = null, signer = signer))
+
+        assertEquals(signer, asked.captured.requesterProductId)
+    }
+
     private data class StartedStack(val tld: String, val allowsReservedValues: Boolean)
 
     private fun BundledStack.tld(): String {
@@ -82,6 +108,7 @@ class TrUAPIHostRuntimeProviderTest {
 
     private fun TestScope.provider(
         environment: TestnetEnvironment = TestnetEnvironment.NIGHTLY,
+        confirmationLauncher: TrUAPIConfirmationLauncher = mockk(relaxed = true),
     ) = TrUAPIHostRuntimeProvider(
         context = context(),
         environment = environment,
@@ -89,11 +116,11 @@ class TrUAPIHostRuntimeProviderTest {
         localSessionSource = mockk { coEvery { resolve() } returns Result.failure(IllegalStateException()) },
         accountRepository = mockk { every { walletAccountFlow() } returns emptyFlow() },
         encryptedPreferences = mockk(relaxed = true),
-        chainHttpClient = mockk(relaxed = true),
-        confirmationLauncher = mockk(relaxed = true),
+        confirmationLauncher = confirmationLauncher,
         appLifecycleObserver = mockk { every { subscribe() } returns emptyFlow() },
         networkStateService = mockk { every { defaultNetwork } returns MutableStateFlow(null) },
-        contactsBridge = mockk { every { contactRemovals() } returns emptyFlow() },
+        contactsBridge = mockk { every { observeContacts() } returns emptyFlow() },
+        fundingBridge = mockk(relaxed = true),
         fundingProviders = mockk(relaxed = true),
         paymentPlatforms = mockk(relaxed = true),
         scannerBridge = mockk(),

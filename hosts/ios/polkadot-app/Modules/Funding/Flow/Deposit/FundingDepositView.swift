@@ -1,4 +1,3 @@
-import CoreImage.CIFilterBuiltins
 import DesignSystem
 import PolkadotUI
 import SwiftUI
@@ -7,27 +6,34 @@ import TrUAPIHost
 /// Where to send the funds, as the provider reported it, while the session
 /// waits for them.
 struct FundingDepositView: View {
+    struct Actions {
+        let close: () -> Void
+        let confirmCancel: () -> Void
+        let showProgress: () -> Void
+        let didCopy: () -> Void
+    }
+
     let viewModel: FundingDepositViewModel
-    let presenter: FundingDepositPresenterProtocol
+    /// The deposit's QR code, once drawn.
+    let qrCode: UIImage?
+    let actions: Actions
 
     var body: some View {
         VStack(spacing: DSSpacings.mediumIncreased) {
-            FundingScreenHeader(title: viewModel.title, onBack: presenter.back)
-
             ScrollView {
                 content
             }
 
             switch viewModel.action {
             case .close:
-                DSButton(.Common.close, expands: true, action: presenter.close)
+                DSButton(.Common.close, expands: true, action: actions.close)
             case .cancel:
                 HStack(spacing: DSSpacings.small) {
                     DSButton(
                         .Common.cancel,
                         style: .destructive,
                         expands: true,
-                        action: presenter.confirmCancel
+                        action: actions.confirmCancel
                     )
                     waitingPill
                 }
@@ -36,9 +42,10 @@ struct FundingDepositView: View {
             }
         }
         .onChange(of: viewModel.paymentSeen, initial: true) { _, seen in
-            if seen { presenter.showProgress() }
+            if seen { actions.showProgress() }
         }
         .fundingScreen()
+        .navigationTitle(viewModel.title)
     }
 }
 
@@ -77,10 +84,7 @@ private extension FundingDepositView {
 
     func cryptoDeposit(_ deposit: FundingDepositViewModel.Crypto) -> some View {
         VStack(spacing: DSSpacings.mediumIncreased) {
-            FundingQRCode(payload: deposit.payload)
-                .frame(width: 220, height: 220)
-                .padding(DSSpacings.medium)
-                .background(.white, in: RoundedRectangle(cornerRadius: DSRadii.large))
+            QRCodeTile(image: qrCode, side: FundingDepositConstants.qrSide)
 
             VStack(spacing: DSSpacings.small) {
                 if let amount = deposit.amount {
@@ -92,14 +96,14 @@ private extension FundingDepositView {
     }
 
     func copyRow(_ title: String, _ value: String, shown: String? = nil) -> some View {
-        FundingCopyRow(title: title, text: value, onCopy: presenter.didCopy, shown: shown)
+        CopyValueRow(title: title, text: value, shown: shown, onCopy: actions.didCopy)
             .padding(.vertical, DSSpacings.small)
             .overlay(alignment: .bottom) { Divider().overlay(Color.strokePrimary) }
     }
 
     /// Opens the progress screen the deposit sits over.
     var waitingPill: some View {
-        Button(action: presenter.showProgress) {
+        Button(action: actions.showProgress) {
             HStack(spacing: DSSpacings.extraSmall) {
                 ProgressView().controlSize(.small).tint(.fgPrimary)
                 Text(.Funding.depositWaiting)
@@ -112,39 +116,5 @@ private extension FundingDepositView {
     static func shortened(_ address: String) -> String {
         guard address.count > 14 else { return address }
         return "\(address.prefix(6))…\(address.suffix(5))"
-    }
-}
-
-/// A QR code for `payload`, drawn sharp at any size. Each payload's image is
-/// built once, not on every redraw of the deposit screen.
-struct FundingQRCode: View {
-    let payload: String
-
-    private static let images = NSCache<NSString, UIImage>()
-
-    var body: some View {
-        if let image = Self.cachedImage(for: payload) {
-            Image(uiImage: image)
-                .interpolation(.none)
-                .resizable()
-                .scaledToFit()
-        }
-    }
-
-    static func cachedImage(for payload: String) -> UIImage? {
-        if let image = images.object(forKey: payload as NSString) { return image }
-        guard let image = image(for: payload) else { return nil }
-
-        images.setObject(image, forKey: payload as NSString)
-        return image
-    }
-
-    static func image(for payload: String) -> UIImage? {
-        let filter = CIFilter.qrCodeGenerator()
-        filter.message = Data(payload.utf8)
-        filter.correctionLevel = "M"
-        guard let output = filter.outputImage,
-              let cgImage = CIContext().createCGImage(output, from: output.extent) else { return nil }
-        return UIImage(cgImage: cgImage)
     }
 }

@@ -178,10 +178,10 @@ struct TrUAPIWsBridgeTests {
 
         let rebound = "truapi.ws_bridge.relistened port=\(endpoint.port)"
         let deadline = Date().addingTimeInterval(5)
-        while !bridge.coreLogs.contains(rebound), Date() < deadline {
+        while !bridge.coreEvents.contains(rebound), Date() < deadline {
             try await Task.sleep(for: .milliseconds(20))
         }
-        #expect(bridge.coreLogs.contains(rebound))
+        #expect(bridge.coreEvents.contains(rebound))
         let url = try #require(URL(string: "ws://127.0.0.1:\(endpoint.port)/?t=\(endpoint.token)"))
         let task = URLSession.shared.webSocketTask(with: url)
         task.resume()
@@ -315,6 +315,7 @@ final class StubHostBridge: HostBridge, @unchecked Sendable {
     let coreStorage: HostCoreStorageBackend = StubCoreStorage()
     private let logLock = NSLock()
     private var logs: [String] = []
+    private var events: [String] = []
     private let permissionLock = NSLock()
     private var remoteDecisions: [PermissionDecision]
     private var deviceDecisions: [PermissionDecision]
@@ -333,8 +334,17 @@ final class StubHostBridge: HostBridge, @unchecked Sendable {
         logLock.withLock { logs }
     }
 
+    var coreEvents: [String] {
+        logLock.withLock { events }
+    }
+
     func onCoreLog(marker: String, detail: String) {
         logLock.withLock { logs.append("\(marker) \(detail)") }
+    }
+
+    func onCoreEvent(marker: String, attributes: [CoreAttribute]) {
+        let fields = attributes.map { "\($0.key)=\($0.value.testText)" }.joined(separator: " ")
+        logLock.withLock { events.append("\(marker) \(fields)") }
     }
 
     private func nextDeviceDecision(request: HostDevicePermissionRequest) -> PermissionDecision {
@@ -371,13 +381,20 @@ final class StubHostBridge: HostBridge, @unchecked Sendable {
     func localStorageClear(key: String) throws { try storage.clear(key: key) }
 }
 
-// Conforms to `ChatHostBridge` so a new requirement there fails this job.
-// Every member is written out: the protocol supplies no defaults.
+// Conforms to `ChatHostBridge`, so a new requirement without a default fails
+// this job. The stub writes each member, also the members that have a default.
 final class StubChatHostBridge: ChatHostBridge {
     func createRoom(
         roomId _: String,
         name _: String,
         icon _: String
+    ) async throws -> ChatRoomRegistrationStatus { .new }
+
+    func createRoom(
+        roomId _: String,
+        name _: String,
+        icon _: ImageSource?,
+        config _: ChatRoomConfig
     ) async throws -> ChatRoomRegistrationStatus { .new }
 
     func registerBot(
@@ -393,4 +410,33 @@ final class StubChatHostBridge: ChatHostBridge {
     func setRoomFooter(roomId _: String, footer _: ChatRoomFooter) async throws {}
 
     func listRooms() async throws -> [ChatRoom] { [] }
+
+    func room(roomId _: String) async throws -> ChatRoomState { .unknown }
+
+    func setRoomMetadata(roomId _: String, metadata _: ChatRoomMetadata) async throws -> ChatRoomChangeOutcome {
+        .applied
+    }
+
+    func setRoomPreview(roomId _: String, preview _: ChatRoomPreview) async throws -> ChatRoomChangeOutcome {
+        .applied
+    }
+
+    func deleteRoom(roomId _: String) async throws -> ChatRoomChangeOutcome { .applied }
+
+    func updateFeed(
+        roomId _: String,
+        update _: ChatFeedUpdate,
+        persist _: Bool
+    ) async throws -> ChatRoomChangeOutcome { .applied }
+}
+
+private extension CoreAttributeValue {
+    /// What an attribute reads as in an expectation here.
+    var testText: String {
+        switch self {
+        case let .text(value): value
+        case let .count(value): String(value)
+        case let .flag(value): String(value)
+        }
+    }
 }

@@ -18,8 +18,8 @@ use trinity_stack::{
 use zeroize::Zeroizing;
 
 use crate::{
+	file_access::{self, FileAccess},
 	network::ensure_built_in_runnable,
-	platform,
 	stack_descriptor::{
 		FETCH_TIMEOUT, bundles_same, describe_pin_change, fetch, light_client_chains, pointer_of,
 		read_stack, refused, unix_now,
@@ -85,7 +85,7 @@ pub enum StackCommand {
 		#[arg(long)]
 		out: PathBuf,
 		/// Leave `--out` untouched when the fetched copy differs from it only in
-		/// fields truapi-host does not read.
+		/// fields truapi-host does not read and the core does not pin.
 		#[arg(long)]
 		skip_same_projection: bool,
 		/// Also fetch and check the light specs of the relay, People, Asset Hub
@@ -136,7 +136,7 @@ pub async fn run(command: StackCommand) -> Result<()> {
 fn keygen(out: &Path) -> Result<()> {
 	let mut secret = Zeroizing::new([0u8; 32]);
 	getrandom::getrandom(secret.as_mut()).map_err(|error| anyhow!("no randomness: {error}"))?;
-	if let Some(parent) = out.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+	if let Some(parent) = out.parent().filter(|parent| !parent.is_empty()) {
 		fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
 	}
 	let mut options = fs::OpenOptions::new();
@@ -198,9 +198,10 @@ fn publish(
 	// The state goes first: if the descriptor write then fails, a retry repeats the same
 	// `sequence` rather than skipping one the readers never saw.
 	if let Some(state_file) = state_file {
-		write_atomically(state_file, &serde_json::to_vec_pretty(&state)?)?;
+		let encoded = serde_json::to_vec_pretty(&state)?;
+		file_access::write_atomically(state_file, &encoded, FileAccess::Shared)?;
 	}
-	write_atomically(&path, &document)?;
+	file_access::write_atomically(&path, &document, FileAccess::Shared)?;
 	println!("wrote {}, sequence {}", path.display(), state.sequence);
 	if let Some(link) = link {
 		println!("{link}");
@@ -208,15 +209,8 @@ fn publish(
 	Ok(())
 }
 
-/// Replaces `path` in one step, so a web root or a build never sees half a file. The file gets the
-/// umask's permissions, so a web server running as another user can serve it.
-fn write_atomically(path: &Path, contents: &[u8]) -> Result<()> {
-	platform::atomic_write(path, contents)?;
-	Ok(())
-}
-
 async fn verify(stack: &str, key: Option<&str>) -> Result<()> {
-	let (pointer, bytes, _) = read_stack(stack, key).await?;
+	let (pointer, bytes) = read_stack(stack, key).await?;
 	let bytes = bytes.as_slice();
 	let accepted =
 		accept(&pointer, None, Fetched::Document(bytes), unix_now() as i64).map_err(refused)?;
@@ -306,19 +300,19 @@ async fn bundle(
 			.map_err(|error| anyhow!("not bundled: {error}, {} is unchanged", out.display()))?;
 		let mut written = serde_json::to_vec_pretty(&specs)?;
 		written.push(b'\n');
-		write_atomically(light_specs_out, &written)?;
+		file_access::write_atomically(light_specs_out, &written, FileAccess::Shared)?;
 		println!("wrote {}, {} light specs", light_specs_out.display(), specs.len());
 	}
 	if is_current {
 		println!(
-			"{} is current: {} sequence {} changes no field truapi-host reads",
+			"{} is current: {} sequence {} changes no field truapi-host reads or a build pins",
 			out.display(),
 			descriptor.id,
 			descriptor.sequence
 		);
 		return Ok(());
 	}
-	write_atomically(out, &accepted.document)?;
+	file_access::write_atomically(out, &accepted.document, FileAccess::Shared)?;
 	println!("wrote {}, {} sequence {}", out.display(), descriptor.id, descriptor.sequence);
 	Ok(())
 }

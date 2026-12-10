@@ -45,13 +45,14 @@ as a `BundledStack`:
   served. The core verifies it under the pointer's key.
 - `reservedValues` is the build's `ReservedValuesPolicy`. Its
   [doc](../../rust/crates/truapi/src/stack.rs) says what the core reserves and
-  which policies it refuses.
+  which policies it refuses. Each `extraGenesisHashes` entry must be 32 bytes:
+  the bindings reject any other length before the core sees the config, so the
+  constructor throws `InternalException` without naming the field.
 
 The core takes every chain it uses from the descriptor, and answers products'
 chain info queries from its `chains` and `network`. The descriptor's TLD is the
 one the wallet's reserved identities derive under. An invalid stack makes the
 `TrUAPIHostRuntime` constructor throw `NativeRuntimeConfigException.Invalid`.
-Include this configuration update in the embedding app's package upgrade.
 
 ### Compatibility
 
@@ -84,40 +85,57 @@ Host callbacks and lifecycle APIs live in [`src/main/kotlin/io/parity/truapi/TrU
 - `ChatHostBridge` - native Chat storage and UI, implemented by hosts that serve the Chat modality and passed to `openProductExecution`. Hosts without it pass nothing and Chat calls answer unsupported.
 - Pocket - the core keeps the collection in its database: the cards in the Pocket and the newest face of each. The runtime pins the privileged products' cards on its stack's network (`pinnedPocketCards(networkSuffix)` lists them), and the host follows the collection with `pocketCards()` (pinned first, after every change), and calls `addPocketCard`, `removePocketCard` (returning `PocketCardRemoval.REMOVED`, `ABSENT` or `PRIVILEGED`) and `pocketCardFace` on the runtime. The core keeps the newest face from every Pocket card render. Like Chat, Pocket is reachable only from a Worker execution with an active session, so without `activateLocalSession` every Pocket call answers `Denied`.
 - Materials - with `HostRuntimeConfig.materialsEnabled`, `resolveMaterials(tree, context, floatFilterable)` on the runtime (a saved face or a preview) or on an execution (a body its product rendered, whose failures also reach the product) returns `MaterialsResolution`: the newest materials as a `StateFlow` (`resolved`), with each `Materials` node loading, ready with its GLSL ES shaders, or plain with a reason, and `report(node, material, reason)` for a shader that did not compile or an image argument `checkMaterialImage` refused. `materialNoise(seed)` makes the body's noise image. Start resolving a new tree before closing the old one, so shared materials keep their fetch.
-- `GameHostBridge` - the host's game-reminder surface, implemented by hosts that can hold reminders and passed as `game` to `openProductExecution`. The host holds one reminder per product: a `scheduleReminder` replaces the reminder the same product already holds. The core asks for no per-product consent: the host asks the OS for what it needs, rings an alarm where the OS allows one and delivers a notification otherwise, may add the game to the user's calendar, keeps the reminder across app kill and reboot, and drops it once the game starts. A `scheduleReminder` that throws reaches the product as a host failure carrying its reason. Hosts without the bridge pass nothing and Game calls answer unsupported, as they do for every product but the game product, `dim2`.
+- `GameHostBridge` - the game-reminder surface of the host, implemented by hosts that can hold reminders and passed as `game` to `openProductExecution`. The host holds one reminder per product: a `scheduleReminder` replaces the reminder the same product already holds. The core asks for no per-product consent. On every schedule the host asks the OS for the permission that delivers the reminder on that device and then for the calendar, adds the game to the calendar whatever the lead time, keeps the reminder across app kill and reboot, and drops it once the game starts. When the OS refuses the calendar or the permission that delivers the reminder, the host drops the reminder the product held and throws. The reasons are `notifications are not allowed`, `alarms are turned off` and `calendar access is turned off`, and `the app is not open to ask for alarms` when the app cannot show the exact alarm prompt. A `scheduleReminder` that throws reaches the product as a host failure carrying its reason, and one that returns gives a `HostRemindNextGameResponse` saying what the OS answered for the alarm, notifications and the calendar. Hosts without the bridge pass nothing and Game calls answer unsupported, as they do for every product but the game product, `dim2`.
 - `FundingHostBridge` - the host's funding overlay, installed once with `TrUAPIHostRuntime.setFunding` before any execution opens. `presentFunding` shows the overlay for a session and answers `STARTED` or `DISMISSED`; the session stays open in the core while it suspends. The overlay reports the user's rail, asset, network and country with `selectFundingOptions`, asks for quotes of an amount with `getFundingQuote`, and hands the session over with `selectFundingProvider`, or `startFundingWhenQuoted` to start on the best quote once every provider answered. A provider asking for a screen arrives as `providerFrameRequested`; the core holds it until the host calls `openProviderFrame`, at once while the user looks at that session or once the user taps a notice, and `fundingFrameWaiting` says whether one still waits after a redraw. `presentProviderFrame` then shows the provider's App route or an external https page, answering `Returned` once it reaches its return URL; `closeProviderFrame` closes it once the provider is done, answering it `Closed`. `detectedCountry` answers the country quotes go by, without asking for a permission. The core tells the host what changed with `fundingChanged(intent, kind)`, and the host reads it back: `fundingSession`, `fundingProgress`, `fundingOptions`, `fundingQuotes`, `fundingEntries`, `fundingSummary`, `fundingHistory`, and `fundingAvailable` for `PROVIDERS`. `cancelFunding` answers what the cancel did: once money has moved it is a request, answered by an offer on the session's `cancel` that the host answers with `confirmFundingCancel`. Call `acknowledgeFundingSession` once the user has been told how a session ended. Without the bridge, Funding calls answer unsupported.
 - `TopUpHostBridge`, `PaymentHostBridge`, `BalanceHostBridge` - the host's top-up, payment and balance engines, installed once on the runtime with `setTopUp`, `setPayments` and `setBalance` before any execution opens. The core checks the session, amounts, source keys and balance access, and hashes the product into every id it passes. It calls `followTopUp`, `followPayment` and `followBalance` for what it follows, and the host pushes what its engine reports through `notifyTopUpStatus`, `notifyPaymentStatus` and `notifyBalance` until the call returns or is cancelled. `requestPayment` answers `InsufficientBalance` whenever the balance is short, and the core turns that into `Rejected` for a product without balance access. A runtime without a bridge answers those calls unsupported.
 
 ## Chat
 
-A host serving the Chat modality implements `ChatHostBridge` (`createRoom`, `registerBot`, `postMessage`, `setRoomFooter`, `listRooms`) and opens the execution with `ExecutableKind.WORKER`:
+A host serving the Chat modality implements `ChatHostBridge` and passes it when it opens the product's `ExecutableKind.WORKER` execution. The bridge carries the requests of Chat Extension v2. `registerBot`, `postMessage`, `setRoomFooter` and `listRooms` have no default, and a host implements one of the two `createRoom` methods: the default three-argument `createRoom` refuses the room. The other requests have defaults for a host that does not serve them yet: the four-argument `createRoom` creates the room only with `HOST_DEFAULT_CHAT_ROOM_CONFIG`, through the three-argument one, and refuses any other configuration before it creates anything, `room` finds the room in `listRooms` and pairs a room that the product hosts with `HOST_DEFAULT_CHAT_ROOM_CONFIG`, and every other request answers `ChatRoomChangeOutcome.UNSUPPORTED`, which the product receives as `Unsupported`. A host that serves one of them answers `ChatRoomChangeOutcome.APPLIED`. A room the product declares nothing for is a room the host stores, with the name and icon of `createRoom` and the text input.
+
+| Request | What the host does |
+| --- | --- |
+| `createRoom(roomId, name, icon, config)` | Creates or resolves the room and keeps its configuration in the same step, across restarts. A room id is unique only among the rooms of one product, so the host keeps each room under the product and the id, and never changes a room that the product does not host: a room of another product with the same id, or a room that the product takes part in as a bot. The icon is an `ImageSource` the core accepted (inline PNG, JPEG or WebP bytes of at most 64 KiB, a Bulletin CID, or a path in the product archive), or null for no icon. For a request of the earlier client, an icon that the earlier rules refuse still fails the request. Of the icons they accept, an inline PNG, JPEG or WebP image sent as a `data:` URL with a Base64 payload arrives as its bytes, and any other, such as an `https` URL, an inline GIF or AVIF image, or an image `data:` URL without a Base64 payload, creates the room without a custom icon. The default passes the icon to the three-argument `createRoom` as text, made by `chatRoomIconText`. Throw `HostChatCreateRoomException.Unknown` for a configuration the host cannot keep, before it creates anything |
+| `room` | Answers how the product takes part in the room: `ChatRoomState.Unknown` for a room the product never created, `ChatRoomState.Bot` for a room it takes part in as a bot, or `ChatRoomState.Hosted` with the configuration of the last `createRoom` of a room it hosts. The host looks the room up among the rooms of the product only, and throws when it cannot read its rooms. The core reads it once before each change to a room |
+| `setRoomMetadata`, `setRoomPreview` | Replace the name, description and empty-room text, and keep, remove or replace the icon (`ChatIconChange`); and how the room shows in the chat list (sort time, pinning, badge, which can be an image, the newest message and reaction the preview line is made from, or an activity line that replaces it) |
+| `deleteRoom` | Deletes the room with its messages, cache and declarations, and closes its screen. The core has not checked that the product created the room, so the host deletes only a room that the product hosts, and does nothing for any other id |
+| `updateFeed` | Applies one change to the messages, a deletion included; `persist` is `true` for a room the host stores |
+| `setRoomFooter` | Shows the text input, nothing, or a card that the product draws |
+
+The core checks that the product created the room before it calls any of these, except `createRoom` and `deleteRoom`. It calls `deleteRoom` for every room except one that the product takes part in as a bot, so a room that does not exist is not an error.
 
 ```kotlin
 import io.parity.truapi.*
 import uniffi.truapi.ChatBotRegistrationStatus
+import uniffi.truapi.ChatFeedUpdate
 import uniffi.truapi.ChatMessageContent
 import uniffi.truapi.ChatRoom
+import uniffi.truapi.ChatRoomChangeOutcome
+import uniffi.truapi.ChatRoomConfig
 import uniffi.truapi.ChatRoomFooter
 import uniffi.truapi.ChatRoomParticipation
 import uniffi.truapi.ChatRoomRegistrationStatus
+import uniffi.truapi.ChatRoomState
 import uniffi.truapi.ExecutableKind
 import uniffi.truapi.HostRejection
 import uniffi.truapi.HostRuntimeConfig
+import uniffi.truapi.ImageSource
 import uniffi.truapi.ProductExecutionConfig
 import uniffi.truapi.ProductId
 
 // Called from a shared dispatch pool, so the backing store must be
 // thread-safe, and a slow call here stalls other product executions.
 class MyChatBridge(private val store: ChatStore) : ChatHostBridge {
-    override fun createRoom(roomId: String, name: String, icon: String) =
-        if (store.putRoom(roomId, name, icon)) ChatRoomRegistrationStatus.NEW
+    // The room and its configuration land in one write.
+    override suspend fun createRoom(roomId: String, name: String, icon: ImageSource?, config: ChatRoomConfig) =
+        if (store.putRoom(roomId, name, icon, config)) ChatRoomRegistrationStatus.NEW
         else ChatRoomRegistrationStatus.EXISTS
 
-    override fun registerBot(botId: String, name: String, icon: String) =
+    override suspend fun registerBot(botId: String, name: String, icon: String) =
         if (store.putBot(botId, name, icon)) ChatBotRegistrationStatus.NEW
         else ChatBotRegistrationStatus.EXISTS
 
-    override fun postMessage(roomId: String, content: ChatMessageContent, alt: String?): String {
+    override suspend fun postMessage(roomId: String, content: ChatMessageContent, alt: String?): String {
         if (content is ChatMessageContent.File) {
             // Declining a variant is how a host opts out of rendering one.
             throw HostRejection.Rejected("this host cannot render file cards")
@@ -125,9 +143,18 @@ class MyChatBridge(private val store: ChatStore) : ChatHostBridge {
         return store.append(roomId, content, alt)
     }
 
-    override fun setRoomFooter(roomId: String, footer: ChatRoomFooter) = store.setFooter(roomId, footer)
+    override suspend fun setRoomFooter(roomId: String, footer: ChatRoomFooter) = store.setFooter(roomId, footer)
 
-    override fun listRooms(): List<ChatRoom> = store.rooms()
+    override suspend fun listRooms(): List<ChatRoom> = store.rooms()
+
+    // How the product takes part in the room, and its configuration, in one
+    // read: `Unknown`, `Bot` or `Hosted(config)`.
+    override suspend fun room(roomId: String): ChatRoomState = store.room(roomId)
+
+    override suspend fun updateFeed(roomId: String, update: ChatFeedUpdate, persist: Boolean): ChatRoomChangeOutcome {
+        store.apply(roomId, update, persist)
+        return ChatRoomChangeOutcome.APPLIED
+    }
 }
 
 val runtime = TrUAPIHostRuntime(
@@ -181,6 +208,29 @@ The `NativeAnnouncedPairing` that `notifyPairingAllowanceAllocation` returns ret
 
 On the execution: `publishChatAction` delivers a user's action back to the product (buffered until it subscribes), `notifyChatRoomsChanged` republishes the room list, `render` returns a `Flow` of `RendererNode` trees for one render context, `publishRendererAction` delivers a renderer action back to the product, and `sessionChatIdentityKey` reads the session's X25519 chat identity key. A feature takes a worker reference with `runtime.claimWorker(productId)` when it needs the product and calls `claim.release()` when that work ends. The runtime bridge receives the resulting `requestWorkerTransition` calls. Opening, replacing or closing a render stream leaves the feature's claim intact. Two rules the core cannot check are the host's to keep: send a render context only for a surface the product's manifest `includes`, and publish a renderer action only from the current tree of an open render stream.
 
+## SSO session handling
+
+A host that runs its own SSO transport, with its own pairing, statement store and encryption, hands the core each decrypted message. `openSsoService` binds one paired host to the active wallet. It takes the statement account id and the encryption public key the transport answers that host with, and the core rejects the call unless both are the active wallet's own. Activating a local session again, even with the same secret, invalidates every service opened before it.
+
+```kotlin
+val service = runtime.openSsoService(
+    ownStatementAccountId = statementAccountId,
+    ownEncryptionPublicKey = encryptionPublicKey,
+)
+```
+
+Keep one service per paired host. Call `service.handleSsoControl(message)` first for every decrypted SCALE message: a non-null outcome means the message was handled there, which is how a `Cancel` reaches a request that still waits on the user. Queue the messages it returns null for, in arrival order, for `service.handleSsoRequest(message)`. Both calls throw for a message the core cannot decode. The core neither drops redelivered messages nor answers one request at a time, so both are the host's.
+
+`SsoRequestOutcome` says what to do next:
+
+- `Response`: post its `message` over the same transport. A request the user refused, or one that arrived after the wallet changed, is answered this way too.
+- `Disconnected`: the paired host ended the session, so drop its transport and its stored pairing.
+- `Ignored`: nothing to post.
+
+A request that needs the user suspends on the runtime bridge's `confirmUserAction` or `confirmPermission`. When the paired host withdraws it, the coroutine behind that callback is cancelled, and the host closes the prompt it opened.
+
+`runtime.prepareDisconnectRequest()` builds the `Disconnected` message a wallet posts to end a session, and needs no active wallet. Posting it and dropping the stored pairing stay with the host.
+
 ## Architecture
 
 ```text
@@ -221,6 +271,8 @@ To disable WebRTC, call `execution.setPermissionAuthorizationStatus` with a remo
 The vendored Android host retains its native HTTP checks for fetch, XHR and subresources. Its installer adds `nativeHttp: true` to the private bootstrap configuration in every frame before the container runs, disabling duplicate JavaScript HTTP checks. Embedders without native HTTP enforcement must leave this flag unset.
 
 Identity and account access reviews use `confirmPermission(review)`, which also returns `PermissionDecision`. Override it to preserve Allow once. Its compatibility default maps `confirmUserAction`'s Boolean approval to `ALLOW_ALWAYS`; signing and other single-action reviews continue to use that Boolean callback.
+
+Title each prompt with the product `confirmationAskingProduct(review)` returns, so every host names the same product for the same review. It is null only for a relayed signature with the wallet's identity account, which names no product.
 
 ## Device encryption key
 

@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import TrUAPIHost
 import UIKit
 
@@ -52,7 +53,7 @@ final class FundingFlowRouter: FundingFlowRouting {
     }
 
     func present(_ entry: FundingEntry) {
-        show(entry, on: [.amount])
+        show(entry, on: .amount)
     }
 
     func reopen(entryId: String) {
@@ -63,7 +64,7 @@ final class FundingFlowRouter: FundingFlowRouting {
             if entry.hasEnded {
                 showEnded(entry)
             } else if entry.hasStarted {
-                show(entry, on: resumedScreens(of: entry))
+                show(entry, on: .progress, pushing: screensOverProgress(of: entry))
             }
         }
     }
@@ -98,52 +99,54 @@ final class FundingFlowRouter: FundingFlowRouting {
 extension FundingFlowRouter: FundingToastPresentable {}
 
 private extension FundingFlowRouter {
-    func show(_ entry: FundingEntry, on screens: [FundingFlowScreen]) {
-        let context = FundingFlowContext(
+    func show(_ entry: FundingEntry, on root: FundingFlowScreen, pushing pushed: [FundingFlowScreen] = []) {
+        let flowState = FundingFlowState(
             entry: entry,
             cashInfo: environment.cashInfo,
             branding: environment.branding,
             iconLoader: environment.iconLoader
         )
+        flowState.onClose = { [weak self] in
+            self?.flows[entry.id] = nil
+            self?.tracker.flowClosed(entryId: entry.id)
+        }
+        flowState.onHistory = { [weak self] in self?.showHistory() }
+        flowState.onStartOver = { [weak self] direction in self?.startOver(direction: direction) }
         let flow = FundingFlowWireframe(
-            context: context,
+            flowState: flowState,
             service: service,
             environment: environment,
             viewModelFactory: makeViewModelFactory()
         )
-        flow.onClose = { [weak self] in
-            self?.flows[entry.id] = nil
-            self?.tracker.flowClosed(entryId: entry.id)
-        }
-        flow.onHistory = { [weak self] in self?.showHistory() }
-        flow.onStartOver = { [weak self] direction in self?.startOver(direction: direction) }
         flows[entry.id] = flow
 
         tracker.flowOpened(entryId: entry.id)
-        environment.present(flow.makeSheet(screens)) { flow.close() }
+        environment.present(flow.makeSheet(root, pushing: pushed)) { flow.close() }
     }
 
-    /// A session left running shows its progress, with the crypto deposit
-    /// over it while the funds have not been seen.
-    func resumedScreens(of entry: FundingEntry) -> [FundingFlowScreen] {
+    /// What a session left running shows over its progress: the crypto
+    /// deposit while the funds have not been seen.
+    func screensOverProgress(of entry: FundingEntry) -> [FundingFlowScreen] {
         let paysByDeposit = entry.direction == .in && entry.session?.choice?.rail == .crypto
-        return paysByDeposit && !entry.hasReached(.received) ? [.progress, .deposit] : [.progress]
+        return paysByDeposit && !entry.hasReached(.received) ? [.deposit] : []
     }
 
     /// An ended session, drawn from its summary in the core's history.
     func showEnded(_ entry: FundingEntry) {
         guard let ended = entry.ended else { return }
 
-        let sheet = FundingEndedSheetController(
+        let screen = UIHostingController(rootView: FundingEndedSheetView(
             ended: ended,
             viewModel: makeViewModelFactory().makeEndedViewModel(for: ended),
             branding: environment.branding
-        )
-        sheet.onStartOver = { [weak self, weak sheet] in
+        ))
+        let sheet = AppNavigationController.pageSheet(root: screen, background: .bgSurfaceContainer)
+        screen.rootView.onClose = { [weak sheet] in sheet?.dismissIfPresented {} }
+        screen.rootView.onStartOver = { [weak self, weak sheet] in
             sheet?.dismissIfPresented { self?.startOver(direction: entry.direction) }
         }
-        sheet.onCopy = { [weak self] in self?.showCopied() }
-        sheet.onShown = { [service] in
+        screen.rootView.onCopy = { [weak self] in self?.showCopied() }
+        screen.rootView.onShown = { [service] in
             Task { await service.acknowledge(entry.id) }
         }
         environment.present(sheet) {}

@@ -86,7 +86,7 @@ fn an_owner_is_found_however_the_product_spells_its_id() {
 fn names_are_capped_at_64_bytes_without_using_an_id() {
 	let (_dir, purses) = purses();
 	let refused = block_on(purses.create_purse(&product_id(PRODUCT), "x".repeat(65)));
-	assert!(matches!(refused, Err(CreateProductPurseError::NameTooLong { len: 65 })));
+	std::assert_matches!(refused, Err(CreateProductPurseError::NameTooLong { len: 65 }));
 	assert_eq!(create(&purses, PRODUCT, &"x".repeat(64)), PurseId(0));
 }
 
@@ -102,10 +102,10 @@ fn creating_past_the_last_id_is_refused() {
 	}))
 	.unwrap();
 	let refused = block_on(purses.create_purse(&product_id(PRODUCT), "one more".to_owned()));
-	assert!(matches!(
+	std::assert_matches!(
 		refused,
 		Err(CreateProductPurseError::Ledger(CreatePurseError::IdsExhausted))
-	));
+	);
 }
 
 /// A grant is never asked for a product's own purses, and never skipped for
@@ -149,8 +149,8 @@ fn a_tag_naming_no_product_is_an_error() {
 	}))
 	.expect("odd purse is written");
 	let read = block_on(purses.owner_of(PurseId(0)));
-	assert!(matches!(
+	std::assert_matches!(
 		read,
 		Err(OwnerLookupError::UnreadableTag { purse: PurseId(0), tag }) if tag == [0xff]
-	));
+	);
 }

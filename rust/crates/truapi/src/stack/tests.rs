@@ -95,7 +95,7 @@ fn a_pointer_that_is_not_a_stack_link_is_refused() {
 
 	let refused =
 		Stack::bundled("https://example.invalid", &bytes, &ReservedValuesPolicy::default());
-	assert!(matches!(refused, Err(StackError::Pointer(_))), "{refused:?}");
+	std::assert_matches!(refused, Err(StackError::Pointer(_)), "{refused:?}");
 }
 
 /// A later copy is checked against the pointer's key, so a pointer without
@@ -121,8 +121,8 @@ fn a_copy_signed_by_another_key_is_refused() {
 
 	let refused = Stack::bundled(&other_key, &bytes, &ReservedValuesPolicy::default())
 		.expect_err("another key's copy");
-	assert!(
-		matches!(&refused, StackError::Descriptor(error) if error.code() == "bad-signature"),
+	std::assert_matches!(
+		&refused, StackError::Descriptor(error) if error.code() == "bad-signature",
 		"{refused:?}"
 	);
 }
@@ -165,6 +165,7 @@ fn a_tld_that_is_not_a_dns_label_is_refused() {
 			"paseo".into(),
 			tld.into(),
 			chains.clone(),
+			Vec::new(),
 			&ReservedValuesPolicy::ALLOWED
 		)),
 		tlds.map(|tld| Err(StackError::InvalidTld { tld: tld.into() })),
@@ -189,6 +190,7 @@ fn a_tld_whose_names_mean_something_else_is_refused() {
 			"paseo".into(),
 			tld.into(),
 			chains.clone(),
+			Vec::new(),
 			&ReservedValuesPolicy::ALLOWED,
 		);
 		let bundled = bundled(
@@ -224,6 +226,7 @@ fn a_stack_serves_its_own_tld_and_reads_the_reserved_one_as_it() {
 		"fork".into(),
 		"fork".into(),
 		chains,
+		Vec::new(),
 		&ReservedValuesPolicy::default(),
 	)
 	.expect("fork starts");
@@ -398,6 +401,7 @@ fn a_stack_from_parts_is_held_to_the_reserved_values() {
 				"polkadot".into(),
 				"paseo".into(),
 				chains.clone(),
+				Vec::new(),
 				&ReservedValuesPolicy::default()
 			)
 			.err(),
@@ -406,6 +410,7 @@ fn a_stack_from_parts_is_held_to_the_reserved_values() {
 				"polkadot".into(),
 				"paseo".into(),
 				chains,
+				Vec::new(),
 				&ReservedValuesPolicy::ALLOWED
 			)
 			.is_ok(),
@@ -478,8 +483,15 @@ fn allowed_reserved_values_with_extra_ones_are_refused() {
 		policies.map(|policy| {
 			(
 				bundled(&descriptor, &policy).err(),
-				Stack::new(identity(), "paseo".into(), "paseo".into(), chains.clone(), &policy)
-					.err(),
+				Stack::new(
+					identity(),
+					"paseo".into(),
+					"paseo".into(),
+					chains.clone(),
+					Vec::new(),
+					&policy,
+				)
+				.err(),
 			)
 		}),
 		[(); 2]
@@ -522,7 +534,14 @@ fn a_policy_fault_is_reported_before_the_stacks() {
 		[
 			bundled(&on_li, &policy),
 			Stack::bundled(&test_stack_link(None), &bytes, &policy),
-			Stack::new(identity(), "paseo".into(), "li".into(), zero_asset_hub, &policy),
+			Stack::new(
+				identity(),
+				"paseo".into(),
+				"li".into(),
+				zero_asset_hub,
+				Vec::new(),
+				&policy
+			),
 		],
 		[(); 3].map(|()| Err(StackError::UnsupportedReservedTld { tld: "li".to_string() })),
 	);
@@ -539,6 +558,7 @@ fn an_all_zero_relay_or_asset_hub_is_refused() {
 			"paseo".into(),
 			"paseo".into(),
 			chains,
+			Vec::new(),
 			&ReservedValuesPolicy::ALLOWED,
 		)
 	};
@@ -587,6 +607,7 @@ fn a_stack_without_an_id_or_a_generation_is_refused() {
 			"paseo".into(),
 			"paseo".into(),
 			chains.clone(),
+			Vec::new(),
 			&ReservedValuesPolicy::default(),
 		)
 		.err()
@@ -598,6 +619,87 @@ fn a_stack_without_an_id_or_a_generation_is_refused() {
 			Some(StackError::EmptyIdentity { field: "id" }),
 			Some(StackError::EmptyIdentity { field: "generation" }),
 		)
+	);
+}
+
+/// A stack in `generation` over `chains`.
+fn stack_in_run(generation: &str, chains: StackChains) -> Stack {
+	stack_with_id("stack", generation, chains)
+}
+
+/// [`stack_in_run`] for the stack with this `id`, such as a fork's.
+fn stack_with_id(id: &str, generation: &str, chains: StackChains) -> Stack {
+	let identity = StackIdentity { id: id.to_string(), generation: generation.to_string() };
+	let policy = ReservedValuesPolicy::default();
+	Stack::new(identity, "paseo".to_string(), "paseo".to_string(), chains, Vec::new(), &policy)
+		.expect("stack is valid")
+}
+
+/// The chains of the stamp tests.
+fn stamp_test_chains() -> StackChains {
+	StackChains { relay: None, asset_hub: [0xc3; 32], people: [0xa1; 32], bulletin: [0xb2; 32] }
+}
+
+/// What the core read from one run's chains names accounts and blocks another
+/// run does not have, so a value is read back only in the run that stamped it.
+/// The relay chain, which the core never reads, is not part of the run.
+#[test]
+fn a_stamped_value_is_read_back_in_its_own_run_only() {
+	let chains = stamp_test_chains();
+	let run = stack_in_run("g1", chains.clone()).run();
+	let stamped = run.stamp(b"value");
+	let read_in = |stack: Stack| stack.run().read_stamped(&stamped).map(<[u8]>::to_vec);
+	let mut other_tag = stamped.clone();
+	other_tag[0] = 1;
+
+	assert_eq!(
+		[
+			read_in(stack_in_run("g1", chains.clone())),
+			read_in(stack_in_run("g1", StackChains { relay: Some([0x01; 32]), ..chains.clone() })),
+			read_in(stack_in_run("g2", chains.clone())),
+			read_in(stack_in_run("g1", StackChains { asset_hub: [0xc4; 32], ..chains.clone() })),
+			read_in(stack_in_run("g1", StackChains { people: [0xa2; 32], ..chains.clone() })),
+			read_in(stack_in_run("g1", StackChains { bulletin: [0xb3; 32], ..chains.clone() })),
+			read_in(stack_with_id("fork", "g1", chains)),
+			run.read_stamped(&other_tag).map(<[u8]>::to_vec),
+		],
+		[Some(b"value".to_vec()), Some(b"value".to_vec()), None, None, None, None, None, None]
+	);
+}
+
+/// A descriptor refresh the core takes while it runs, such as new RPC
+/// endpoints, keeps the stack and so the run its stored values carry. One that
+/// restarts the chains, by a new generation or a new genesis hash, waits for
+/// the next start and is another run, so that start ignores what the old run
+/// stored.
+#[test]
+fn a_refresh_keeps_the_run_unless_it_restarts_the_chains() {
+	let base = test_descriptor("paseo", [0xa1; 32], [0xb2; 32], [0xc3; 32]);
+	let edited = |edit: fn(&mut serde_json::Value)| {
+		let mut descriptor = base.clone();
+		edit(&mut descriptor);
+		bundled(&descriptor, &ReservedValuesPolicy::default()).expect("stack is valid")
+	};
+	let running = bundled(&base, &ReservedValuesPolicy::default()).expect("stack is valid");
+	let republished = |descriptor: &mut serde_json::Value| {
+		let sequence = descriptor["sequence"].as_u64().expect("the descriptor has a sequence");
+		descriptor["sequence"] = (sequence + 1).into();
+	};
+	let refreshed = [
+		edited(|descriptor| {
+			descriptor["chains"][1]["rpc"] = serde_json::json!(["wss://other.test.invalid"]);
+		}),
+		edited(republished),
+		edited(|descriptor| descriptor["generation"] = "next".into()),
+		edited(|descriptor| {
+			descriptor["chains"][2]["genesisHash"] =
+				format!("0x{}", hex::encode([0xa9; 32])).into();
+		}),
+	];
+
+	assert_eq!(
+		refreshed.map(|stack| (stack == running, stack.run() == running.run())),
+		[(true, true), (true, true), (false, false), (false, false)]
 	);
 }
 
@@ -622,4 +724,98 @@ fn the_account_data_store_comes_from_the_descriptor() {
 	assert_eq!(account_data_store(named(format!("0x{}", "00".repeat(20)))), None);
 	assert_eq!(account_data_store(Some(other_contract)), None);
 	assert_eq!(account_data_store(None), None);
+}
+
+/// The core refuses a HOP node of product media that the stack does not list,
+/// so the stack keeps the nodes as its descriptor writes them, and keeps none
+/// when the descriptor lists no `hop` service.
+#[test]
+fn the_hop_nodes_come_from_the_descriptor() {
+	let hop_nodes = |services: serde_json::Value| {
+		let mut descriptor = test_descriptor("paseo", [0xa1; 32], [0xb2; 32], [0xc3; 32]);
+		descriptor["services"] = services;
+		bundled(&descriptor, &ReservedValuesPolicy::default())
+			.expect("stack is valid")
+			.hop_nodes()
+			.to_vec()
+	};
+	let nodes = ["wss://hop-0.test.invalid", "wss://hop-1.test.invalid:8443"];
+	let turn = serde_json::json!({ "kind": "turn", "urls": ["wss://turn.test.invalid"] });
+
+	assert_eq!(
+		hop_nodes(serde_json::json!([turn, { "kind": "hop", "urls": nodes }])),
+		nodes.map(str::to_string)
+	);
+	assert_eq!(hop_nodes(serde_json::json!([turn])), Vec::<String>::new());
+	assert_eq!(hop_nodes(serde_json::json!([])), Vec::<String>::new());
+}
+
+/// A stack built from parts, such as a test host's, has no descriptor to list
+/// HOP nodes, so it lists exactly the ones its host gives when it is built,
+/// and none when the host gives none.
+#[test]
+fn a_stack_from_parts_lists_the_hop_nodes_its_host_gives() {
+	let chains = StackChains {
+		relay: None,
+		asset_hub: [0xc3; 32],
+		people: [0xa1; 32],
+		bulletin: [0xb2; 32],
+	};
+	let from_parts = |hop_nodes: Vec<String>| {
+		Stack::new(
+			identity(),
+			"paseo".into(),
+			"paseo".into(),
+			chains.clone(),
+			hop_nodes,
+			&ReservedValuesPolicy::default(),
+		)
+		.expect("stack is valid")
+	};
+	let nodes = vec!["wss://hop-0.test.invalid".to_string()];
+
+	assert_eq!(from_parts(Vec::new()).hop_nodes(), &[] as &[String]);
+	assert_eq!(from_parts(nodes.clone()).hop_nodes(), nodes);
+	assert_ne!(from_parts(nodes), from_parts(Vec::new()));
+}
+
+/// A local descriptor file has no pointer, so the tool that reads it names
+/// the stack.
+#[test]
+fn a_local_descriptor_runs_under_the_id_its_tool_gives_it() {
+	let descriptor: Descriptor =
+		serde_json::from_value(test_descriptor("paseo", [0xa1; 32], [0xb2; 32], [0xc3; 32]))
+			.expect("test descriptor is valid");
+
+	let stack = Stack::local(
+		"file:/stacks/fork.json".to_string(),
+		&descriptor,
+		&ReservedValuesPolicy::default(),
+	)
+	.expect("the descriptor is a stack the core runs");
+
+	assert_eq!(
+		(stack.id(), stack.generation()),
+		("file:/stacks/fork.json", descriptor.generation.as_str())
+	);
+}
+
+/// A host that serves no relay offers products none, as a stack whose
+/// descriptor names no relay would.
+#[test]
+fn a_stack_without_its_relay_names_none() {
+	let descriptor: Descriptor =
+		serde_json::from_value(test_descriptor("paseo", [0xa1; 32], [0xb2; 32], [0xc3; 32]))
+			.expect("test descriptor is valid");
+	let stack = Stack::local(
+		"file:/stacks/fork.json".to_string(),
+		&descriptor,
+		&ReservedValuesPolicy::default(),
+	)
+	.expect("the descriptor is a stack the core runs");
+
+	assert_eq!(
+		(stack.chains().relay.is_some(), stack.without_relay().chains().relay),
+		(true, None)
+	);
 }

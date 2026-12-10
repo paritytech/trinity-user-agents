@@ -15,6 +15,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.annotation.StyleRes
 import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -22,11 +23,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsAnimationCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation.NavController
 import androidx.navigation.fragment.DialogFragmentNavigator
 import androidx.navigation.fragment.NavHostFragment
@@ -41,12 +47,7 @@ import io.paritytech.polkadotapp.app.root.presentation.root.compose.PaymentsSetu
 import io.paritytech.polkadotapp.app.root.presentation.root.compose.RootNavBarHost
 import io.paritytech.polkadotapp.app.root.presentation.root.compose.StatusBarRow
 import io.paritytech.polkadotapp.app.root.presentation.root.compose.chatoverlay.ChatExtensionOverlayHost
-import io.paritytech.polkadotapp.common.data.telemetry.HostEventCapture
-import io.paritytech.polkadotapp.common.data.telemetry.HostEventOriginProvider
-import io.paritytech.polkadotapp.common.data.telemetry.PRODUCT_NOTIFICATION_INTENT_MARKER
-import io.paritytech.polkadotapp.common.data.telemetry.PRODUCT_NOTIFICATION_INTENT_PRODUCT_ID
 import io.paritytech.polkadotapp.common.data.telemetry.isFreshNotificationLaunch
-import io.paritytech.polkadotapp.common.data.telemetry.productNotificationTapped
 import io.paritytech.polkadotapp.common.presentation.deeplink.DeeplinkProcessingOutcome
 import io.paritytech.polkadotapp.common.presentation.formatters.time.LocalTimeFormatter
 import io.paritytech.polkadotapp.common.presentation.formatters.time.TimeFormatter
@@ -68,6 +69,13 @@ import io.paritytech.polkadotapp.design.theme.PolkadotTheme
 import io.paritytech.polkadotapp.designsystem.themes.PolkadotAppTheme
 import io.paritytech.polkadotapp.feature_connection_status_api.presentation.ChainHealthBarDefaults
 import io.paritytech.polkadotapp.feature_connection_status_api.presentation.ChainHealthIndicatorsWithTooltip
+import io.paritytech.polkadotapp.feature_products_api.domain.funding.HostFunding
+import io.paritytech.polkadotapp.feature_products_impl.domain.notifications.NotificationId
+import io.paritytech.polkadotapp.feature_products_impl.domain.notifications.PRODUCT_NOTIFICATION_INTENT_MARKER
+import io.paritytech.polkadotapp.feature_products_impl.domain.notifications.PRODUCT_NOTIFICATION_INTENT_NOTIFICATION_ID
+import io.paritytech.polkadotapp.feature_products_impl.domain.notifications.PRODUCT_NOTIFICATION_INTENT_PRODUCT_ID
+import io.paritytech.polkadotapp.feature_products_impl.domain.notifications.ProductNotificationTelemetry
+import kotlinx.coroutines.launch
 import uniffi.truapi.ProductId
 import javax.inject.Inject
 import kotlin.math.roundToInt
@@ -100,10 +108,10 @@ class RootActivity : AppCompatActivity(R.layout.activity_root) {
     lateinit var statusBarTitleHolder: StatusBarTitleHolder
 
     @Inject
-    lateinit var hostEventOriginProvider: HostEventOriginProvider
+    lateinit var productNotificationTelemetry: ProductNotificationTelemetry
 
     @Inject
-    lateinit var hostEventCapture: HostEventCapture
+    lateinit var hostFunding: HostFunding
 
     private val viewModel by viewModels<RootViewModel>()
 
@@ -131,6 +139,7 @@ class RootActivity : AppCompatActivity(R.layout.activity_root) {
 
         navigationHolder.attach(navController)
         contextManager.attachActivity(this)
+        lifecycleScope.launch { repeatOnLifecycle(Lifecycle.State.STARTED) { hostFunding.presentScreens() } }
 
         intent?.let {
             if (isFreshNotificationLaunch(isRestored = savedInstanceState != null, intentFlags = it.flags)) {
@@ -247,7 +256,7 @@ class RootActivity : AppCompatActivity(R.layout.activity_root) {
                     PolkadotTheme {
                         ObserveViewModelEvents(viewModel, appNotifier)
 
-                        AppNotificationHost(notifier = appNotifier)
+                        AppNotificationHost(modifier = Modifier.fillMaxSize(), notifier = appNotifier)
                     }
                 }
             }
@@ -330,12 +339,14 @@ class RootActivity : AppCompatActivity(R.layout.activity_root) {
             setContent {
                 val chainsHealth by viewModel.chainsHealth.collectAsStateWithLifecycle()
                 PolkadotTheme {
-                    RootNavBarHost(
-                        navController = navController,
-                        chainsHealth = chainsHealth,
-                        dockletInputs = dockletInputEvents.events,
-                        backdropSource = navHost,
-                    )
+                    Box(modifier = Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }) {
+                        RootNavBarHost(
+                            navController = navController,
+                            chainsHealth = chainsHealth,
+                            dockletInputs = dockletInputEvents.events,
+                            backdropSource = navHost,
+                        )
+                    }
                 }
             }
         }
@@ -388,10 +399,13 @@ class RootActivity : AppCompatActivity(R.layout.activity_root) {
             val productId = intent.getStringExtra(PRODUCT_NOTIFICATION_INTENT_PRODUCT_ID)
                 ?.let { ProductId.parse(it).getOrNull() }
                 ?: return@runCatching
-
-            hostEventCapture.capture {
-                hostEventOriginProvider.current().productNotificationTapped(productId.value)
+            val notificationId = if (intent.hasExtra(PRODUCT_NOTIFICATION_INTENT_NOTIFICATION_ID)) {
+                NotificationId(intent.getIntExtra(PRODUCT_NOTIFICATION_INTENT_NOTIFICATION_ID, 0))
+            } else {
+                null
             }
+
+            productNotificationTelemetry.tapped(productId, notificationId)
         }.logFailure("Failed to capture product notification tapped event")
     }
 

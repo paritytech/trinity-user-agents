@@ -2,6 +2,7 @@ package io.paritytech.polkadotapp.design.components.docklet
 
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.coerceIn
 import androidx.compose.ui.unit.dp
 import kotlin.math.max
 import kotlin.math.min
@@ -49,6 +50,7 @@ object DockletGeometry {
     internal val CutoutRadius = 34.dp
     internal val CutoutOverhang = CutoutRadius - CutoutCenterY
     val SlotWidth = 80.dp
+    val SlotIconSize = 28.dp
     val ItemRowPadding = 4.dp
     val ItemRowHeight = 54.dp
     val CardCornerRadius = 32.dp
@@ -68,6 +70,8 @@ object DockletGeometry {
     private val GestureInsetTrim = 7.dp
     private val MinBottomGap = 12.dp
     private val ThreeButtonGap = 8.dp
+    private val HighlightIconClearance = 4.dp
+    private val MinHighlightWidth = SlotIconSize + HighlightIconClearance * 2
 
     val FieldHeight = 48.dp
     val Step2ContentTop = 18.dp
@@ -133,6 +137,13 @@ object DockletGeometry {
             centre + CutoutHalfWidth + half,
             dockWidth - ItemRowPadding - half,
         )
+    }
+
+    // On narrow docks neighbouring icons sit closer than SlotWidth; shrink only enough to clear the neighbour's glyph.
+    fun highlightWidth(dockWidth: Dp): Dp {
+        val centres = slotCentres(dockWidth)
+        val clearHalfWidth = centres[1] - centres[0] - SlotIconSize / 2 - HighlightIconClearance
+        return (clearHalfWidth * 2).coerceIn(MinHighlightWidth, SlotWidth)
     }
 
     fun touchSpans(dockWidth: Dp): List<DockletSpan> {

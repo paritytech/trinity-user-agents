@@ -47,12 +47,6 @@ use crate::{
 	provider::{EmbeddedChainProvider, EmbeddedChainProviderBuilder},
 };
 
-/// Lock a mutex, recovering the guard if a previous holder panicked.
-#[cfg(feature = "smoldot")]
-fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-	mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
 /// Route the embedded provider's (and smoldot's) `tracing` output to the
 /// browser console at `level` (`error`|`warn`|`info`|`debug`|`trace`; anything
 /// else disables it). Installs the console subscriber on the first call and is
@@ -321,18 +315,11 @@ const FIRST_SNAPSHOT_DELAY: core::time::Duration = core::time::Duration::from_se
 /// because the finalized state of a chain stops being newsworthy long before the
 /// snapshot stops costing a round trip and a multi-megabyte write.
 #[cfg(feature = "smoldot")]
-const SNAPSHOT_INTERVAL: core::time::Duration = core::time::Duration::from_secs(60);
+const SNAPSHOT_INTERVAL: core::time::Duration = core::time::Duration::from_mins(1);
 
 /// Longest gap the backoff reaches.
 #[cfg(feature = "smoldot")]
-const SNAPSHOT_INTERVAL_MAX: core::time::Duration = core::time::Duration::from_secs(600);
-
-/// How long storage gets to answer before a chain gives up and syncs
-/// from the chain-spec checkpoint. A host-supplied store is arbitrary JS whose
-/// promise may never settle, and a stored blob must not be able to wedge a
-/// connection that would otherwise work.
-#[cfg(feature = "smoldot")]
-const STORAGE_DEADLINE: core::time::Duration = core::time::Duration::from_secs(5);
+const SNAPSHOT_INTERVAL_MAX: core::time::Duration = core::time::Duration::from_mins(10);
 
 /// A built provider; hand out one per page/worker and stack.
 ///
@@ -371,7 +358,12 @@ impl ChainProviderHandle {
 		if !self.inner.has_storage() {
 			return;
 		}
-		if !lock(&self.persisting).insert(genesis) {
+		if !self
+			.persisting
+			.lock()
+			.expect("persisting chains mutex poisoned")
+			.insert(genesis)
+		{
 			return;
 		}
 
@@ -407,7 +399,7 @@ impl ChainProviderHandle {
 			// starting a second loop that doubles the snapshot cost and resets
 			// the backoff. The break paths above reach this too, which is what
 			// lets a later connect restart persistence once the chain is gone.
-			lock(&persisting).remove(&genesis);
+			persisting.lock().expect("persisting chains mutex poisoned").remove(&genesis);
 		});
 	}
 }
@@ -419,42 +411,8 @@ impl ChainProviderHandle {
 	/// the light client already holds as many connections as it allows.
 	pub async fn connect(&self, genesis_hash: &str) -> Result<Connection, JsError> {
 		let genesis = parse_genesis(genesis_hash)?;
-		// Stored state is an optimisation, so storage that cannot answer leaves
-		// the chain to sync from the checkpoint rather than failing the connect.
-		// A host that supplied no storage is not asked at all, and neither is
-		// a chain that is already up, whose blob smoldot would discard anyway.
 		#[cfg(feature = "smoldot")]
-		if self.inner.has_storage() && !self.inner.is_connected(genesis) {
-			let deadline = futures_timer::Delay::new(STORAGE_DEADLINE);
-			futures::pin_mut!(deadline);
-			match futures::future::select(
-				core::pin::pin!(self.inner.load_database(genesis)),
-				deadline,
-			)
-			.await
-			{
-				futures::future::Either::Left((
-					Err(
-						error @ (crate::ProviderError::UnknownGenesis { .. } |
-						crate::ProviderError::UnknownRelay { .. }),
-					),
-					_,
-				)) => return Err(error.into()),
-				futures::future::Either::Left((Err(error), _)) => {
-					tracing::warn!(
-						reason = %error,
-						"storage unavailable, syncing from the chain-spec checkpoint"
-					)
-				},
-				futures::future::Either::Left((Ok(_), _)) => {},
-				futures::future::Either::Right(((), _)) => {
-					tracing::warn!(
-						"storage did not answer in {}s, syncing from the chain-spec checkpoint",
-						STORAGE_DEADLINE.as_secs()
-					)
-				},
-			}
-		}
+		self.inner.load_database_for_connect(genesis).await?;
 		let connection = self.inner.connect(genesis).await?;
 		#[cfg(feature = "smoldot")]
 		{
@@ -473,9 +431,9 @@ impl ChainProviderHandle {
 	/// provider, so the next [`connect`](ChainProviderHandle::connect) to that
 	/// chain resumes from it. Resolves with whether a blob is now in hand.
 	///
-	/// Call this before connecting. The store is read at most once per chain,
-	/// because only the first add of a chain consumes a blob. Rejects for a
-	/// chain this provider cannot connect to, as `connect` does.
+	/// `connect` reads the store itself for a chain that is not running, so
+	/// calling this first only moves the read earlier. Rejects for a chain
+	/// this provider cannot connect to, as `connect` does.
 	#[cfg(feature = "smoldot")]
 	#[wasm_bindgen(js_name = loadDatabase)]
 	pub async fn load_database(&self, genesis_hash: &str) -> Result<bool, JsError> {

@@ -24,7 +24,7 @@ use crate::{
 const LITE_PEOPLE: PersonhoodCollection = PersonhoodCollection::LitePeople;
 
 /// How long a live test waits for the chain to answer.
-pub const LIVE_WAIT: core::time::Duration = core::time::Duration::from_secs(60);
+pub const LIVE_WAIT: core::time::Duration = core::time::Duration::from_mins(1);
 
 /// A connection to the live People chain's statement store.
 pub struct LivePeopleStatements {

@@ -140,10 +140,11 @@ async fn a_statement_store_registration_is_judged_by_people() {
 		RingProof { signer: &UnverifiableProofs, ring: &ring, context: [0; 32], revision: 0 };
 	let call = SetStatementStoreAccountCallArgs { period: 1, seq: 0, target_account: [0x22; 32] };
 
+	let authorizer = AsResourcesExtension::statement_store_allowance(proof);
 	let built = extrinsics
 		.build_mortal_extrinsic(PEOPLE.genesis())
 		.with_call_args("Resources", "set_statement_store_account", call)
-		.with_extension(AsResourcesExtension::statement_store_allowance(proof))
+		.with_origin(&authorizer)
 		.build()
 		.await
 		.expect("build");
@@ -161,10 +162,11 @@ async fn a_pgas_claim_is_judged_by_asset_hub() {
 		RingProof { signer: &UnverifiableProofs, ring: &ring, context: [0; 32], revision: 0 };
 	let call = ClaimPgasCallArgs { slot_index: 0, target: [0x22; 32] };
 
+	let authorizer = AsPgasExtension::new(proof, 1);
 	let built = extrinsics
 		.build_mortal_extrinsic(ASSET_HUB.genesis())
 		.with_call_args("Pgas", "claim_pgas", call)
-		.with_extension(AsPgasExtension::new(proof, 1))
+		.with_origin(&authorizer)
 		.build()
 		.await
 		.expect("build");
@@ -196,8 +198,7 @@ async fn a_dotns_registration_is_judged_by_asset_hub() {
 	let built = extrinsics
 		.build_mortal_extrinsic(ASSET_HUB.genesis())
 		.with_call_args("DotnsGateway", "register_name", call)
-		.with_extension(authorizer)
-		.with_restrict_origins(true)
+		.with_origin(&authorizer)
 		.build()
 		.await
 		.expect("build");

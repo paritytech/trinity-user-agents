@@ -5,7 +5,10 @@ use std::{
 	sync::{Arc, Mutex},
 };
 
-use truapi::{CallContext, latest::GenericError};
+use truapi::{
+	CallContext,
+	latest::{GenericError, ProductAccountId},
+};
 
 use super::{
 	ProductConnection,
@@ -16,7 +19,8 @@ use crate::{
 		authorization_status, cross_product_signature_key, set_authorization_status,
 	},
 	platform::{
-		AccountAccessReview, CoreStorageKey, CreateTransactionReview, CrossProductSignatureKind,
+		AccountAccessReview, CoreStorageKey, CreateTransactionReview, LegacySigningAccount,
+		CrossProductSignatureKind,
 		PermissionAuthorizationStatus, PermissionDecision, Platform, ProductId, SignPayloadReview,
 		SignRawReview, UserConfirmationReview,
 	},
@@ -89,6 +93,12 @@ impl ProductConsent {
 		)
 		.await
 		.map_err(AccountAccessError::PermissionStorage)?;
+		// A refusal stored for this executable alone would otherwise outlive the
+		// answer and keep overriding the publisher's manifest grant.
+		self.platform
+			.clear_core_storage(CoreStorageKey::account_access_authorization(requester, target))
+			.await
+			.map_err(AccountAccessError::PermissionStorage)?;
 		Ok(status)
 	}
 
@@ -106,7 +116,7 @@ impl ProductConsent {
 		let approved = super::until_cancelled(cx, prompt.confirm_user_action(review))
 			.await?
 			.map_err(AuthorityError::ConfirmationFailed)?;
-		if approved { Ok(()) } else { Err(AuthorityError::Rejected) }
+		approved.ok_or(AuthorityError::Rejected)
 	}
 
 	/// Confirm a signature by `connection`'s product with an account `owner` holds,
@@ -193,31 +203,64 @@ pub enum AccountAccessError {
 	Confirmation(GenericError),
 }
 
-/// Reviews a product bound by this host may skip when `stack` trusts it; a
-/// paired caller never skips one.
+/// Reviews a product bound by this host may skip: any signature with its own
+/// account, and its own operations when `stack` trusts it. A paired caller
+/// never skips one.
 fn skips_review(stack: &Stack, caller: AccountCaller<'_>, review: &UserConfirmationReview) -> bool {
 	let AccountCaller::Local { product } = caller else {
 		return false;
 	};
-	let first_party = stack.trusts(&product.product_id);
+	let own_account = signing_account(review)
+		.is_some_and(|account| account.dot_ns_identifier == product.product_id);
+	own_account || (stack.trusts(&product.product_id) && first_party_skips(review))
+}
+
+/// The product account that signs what `review` asks for, if it asks for a
+/// signature by one. The wallet's identity account is no product's.
+fn signing_account(review: &UserConfirmationReview) -> Option<&ProductAccountId> {
 	match review {
-		UserConfirmationReview::SignPayload(SignPayloadReview::Product { .. }) |
-		UserConfirmationReview::SignRaw(SignRawReview::Product { .. }) |
-		UserConfirmationReview::SignVrf(_) |
-		UserConfirmationReview::CreateTransaction(CreateTransactionReview::Product { .. }) |
-		UserConfirmationReview::ResourceAllocation(_) |
-		UserConfirmationReview::ProductSubtree(_) |
-		UserConfirmationReview::NftPurseDrain(_) => first_party,
-		// Watermarked bytes cannot pass for a transaction's signing payload, so a
-		// trusted product signs them the way it signs with its own accounts.
-		UserConfirmationReview::SignRaw(SignRawReview::LegacyAccount {
-			watermarked: true, ..
-		}) => first_party,
-		UserConfirmationReview::StatementStoreProductSign(review) => {
-			first_party || review.account.dot_ns_identifier == product.product_id
+		UserConfirmationReview::SignPayload(SignPayloadReview::Product { request, .. }) => {
+			Some(&request.account)
 		},
-		_ => false,
+		UserConfirmationReview::SignPayload(SignPayloadReview::LegacyAccount { account, .. }) => {
+			Some(account)
+		},
+		UserConfirmationReview::CreateTransaction(CreateTransactionReview::Product {
+			payload, ..
+		}) => Some(&payload.signer),
+		UserConfirmationReview::SignRaw(SignRawReview::Product { request, .. }) => {
+			Some(&request.account)
+		},
+		UserConfirmationReview::CreateTransaction(CreateTransactionReview::LegacyAccount {
+			account: LegacySigningAccount::Product(account),
+			..
+		}) |
+		UserConfirmationReview::SignRaw(SignRawReview::LegacyAccount {
+			account: LegacySigningAccount::Product(account),
+			..
+		}) => Some(account),
+		UserConfirmationReview::SignVrf(review) => Some(&review.request.account),
+		UserConfirmationReview::StatementStoreProductSign(review) => Some(&review.account),
+		_ => None,
 	}
+}
+
+/// Reviews a product the stack trusts skips for its own operations.
+fn first_party_skips(review: &UserConfirmationReview) -> bool {
+	matches!(
+		review,
+		UserConfirmationReview::SignPayload(SignPayloadReview::Product { .. }) |
+			UserConfirmationReview::SignRaw(SignRawReview::Product { .. }) |
+			UserConfirmationReview::SignVrf(_) |
+			UserConfirmationReview::CreateTransaction(CreateTransactionReview::Product { .. }) |
+			UserConfirmationReview::ResourceAllocation(_) |
+			UserConfirmationReview::ProductSubtree(_) |
+			UserConfirmationReview::NftPurseDrain(_) |
+			UserConfirmationReview::StatementStoreProductSign(_) |
+			// Watermarked bytes cannot pass for a transaction's signing payload, so a
+			// trusted product signs them the way it signs with its own accounts.
+			UserConfirmationReview::SignRaw(SignRawReview::LegacyAccount { watermarked: true, .. })
+	)
 }
 
 #[cfg(test)]
