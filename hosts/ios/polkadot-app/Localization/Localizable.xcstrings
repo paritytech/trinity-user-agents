@@ -3326,6 +3326,18 @@
         }
       }
     },
+    "stack.notice.dubOutOfService" : {
+      "comment" : "Notice at the top of the app when the network's username service is no longer allowed to attest usernames on the People Chain, as after the chain was reset, so new usernames cannot be claimed",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Usernames are out of service on this network."
+          }
+        }
+      }
+    },
     "stack.notice.expired" : {
       "comment" : "Notice at the top of the app when the network the app runs on has shut down",
       "extractionState" : "manual",
