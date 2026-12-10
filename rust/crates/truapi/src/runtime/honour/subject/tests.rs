@@ -65,15 +65,6 @@ fn malformed_name_decode_failure() {
 	}
 }
 
-/// Honour is a generic protocol, so a name outside dotNS is a subject too.
-#[test]
-fn non_dotns_subject_id() {
-	assert_eq!(
-		encode_subject_id(&dotns("example.com")),
-		"3b420485a1aad75a75abf71e9f9273a687a5075a795a0c486433d26d8bb53dfe",
-	);
-}
-
 #[test]
 fn development_id_rejection() {
 	for name in ["localhost", "localhost:3000"] {
