@@ -12,6 +12,7 @@ import UIKit
 /// The renderer drives the core's own orientation Material on the simulator's GPU. The Base decides each row, so the
 /// colours at the top and bottom of the target show which way the Base was drawn.
 @Suite("Material stack renderer on the GPU", .timeLimit(.minutes(2)))
+@MainActor
 struct MaterialStackRendererTests {
     @Test func aBrokenFragmentFailsToPrepare() async throws {
         let fragment = try OrientationLayerFixture.source("orientation.fragment")
@@ -211,7 +212,7 @@ struct MaterialStackRendererTests {
         renderer.encode(frame: GPUFrame(time: 0, motion: nil), into: commandBuffer, target: target)
         #expect(renderer.hasDrawnBase == false)
         try await completed(commandBuffer)
-        try await awaitDrawnBase(renderer)
+        try await awaitUntil { renderer.hasDrawnBase }
         #expect(renderer.hasDrawnBase == true)
 
         renderer.surfaceDidChange(isInWindow: false)
@@ -324,22 +325,6 @@ private extension MaterialStackRendererTests {
                 return
             }
             throw CancellationError()
-        }
-    }
-
-    /// Returns once `renderer` has drawn its Base, failing rather than hanging if it never does. Observation is armed
-    /// before each check, so a change between two checks wakes the wait rather than being missed.
-    @MainActor
-    func awaitDrawnBase(_ renderer: MaterialStackRenderer) async throws {
-        try await withTimeout(.hangGuard) { @MainActor in
-            let (changes, signal) = AsyncStream.makeStream(of: Void.self)
-            while true {
-                try Task.checkCancellation()
-                if withObservationTracking({ renderer.hasDrawnBase }, onChange: { signal.yield() }) { return }
-                for await _ in changes {
-                    break
-                }
-            }
         }
     }
 

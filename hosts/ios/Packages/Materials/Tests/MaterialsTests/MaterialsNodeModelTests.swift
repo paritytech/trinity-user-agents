@@ -144,6 +144,14 @@ struct MaterialsNodeModelTests {
                 report: nil
             ),
             PlainCase(
+                testDescription: "GPU failure draws plain with no report",
+                node: .ready(layers: layers),
+                context: pocket,
+                compile: .gpuFailed,
+                childrenSettled: true,
+                report: nil
+            ),
+            PlainCase(
                 testDescription: "failed layer index past the last layer is reported without a material",
                 node: .ready(layers: layers),
                 context: pocket,

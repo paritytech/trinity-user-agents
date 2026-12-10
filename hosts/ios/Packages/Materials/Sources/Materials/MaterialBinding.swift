@@ -125,7 +125,7 @@ private struct StageBlock {
                 frameUniforms.append(frameUniform)
                 continue
             }
-            let staticValues = Self.staticWords(for: uniform.role, layer: layer, shaderFiltered: shaderFiltered)
+            let staticValues = uniform.role.staticWords(in: layer, shaderFiltered: shaderFiltered)
             for (position, word) in staticValues.enumerated() where start + position < words.count {
                 words[start + position] = word
             }
@@ -135,13 +135,13 @@ private struct StageBlock {
     }
 }
 
-private extension StageBlock {
-    static func staticWords(for role: UniformRole, layer: ReadyLayer, shaderFiltered: [Bool]) -> [UInt32] {
-        switch role {
+private extension UniformRole {
+    func staticWords(in layer: ReadyLayer, shaderFiltered: [Bool]) -> [UInt32] {
+        switch self {
         case let .argument(position):
             layer.argumentWords(at: position)
         case let .samplingMode(slot):
-            [samplingMode(ofSlot: slot, shaderFiltered: shaderFiltered)]
+            [shaderFiltered.indices.contains(Int(slot)) && shaderFiltered[Int(slot)] ? 1 : 0]
         case .targetFlip:
             [Float(-1).bitPattern]
         case .time,
@@ -151,11 +151,6 @@ private extension StageBlock {
              .resolution:
             []
         }
-    }
-
-    static func samplingMode(ofSlot slot: UInt32, shaderFiltered: [Bool]) -> UInt32 {
-        guard shaderFiltered.indices.contains(Int(slot)) else { return 0 }
-        return shaderFiltered[Int(slot)] ? 1 : 0
     }
 }
 

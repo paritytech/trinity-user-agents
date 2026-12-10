@@ -190,6 +190,7 @@ private extension MaterialsFace {
             appendLog("node \(index) compile: \(error)")
             compile = MaterialsCompileState(failure: error)
         }
+        guard !Task.isCancelled else { return }
         guard prepared[index]?.layers == layers, prepared[index]?.noiseSeed == noiseSeed else { return }
         prepared[index]?.compile = compile
         prepared[index]?.renderer = renderer
@@ -230,8 +231,10 @@ private extension MaterialsCompileState {
     init(failure error: Error) {
         if let image = error as? MaterialImageFailure {
             self = .imageFailed(layer: image.layer, reason: image.reason)
+        } else if let layer = error as? MaterialLayerFailure {
+            self = .failed(layer: layer.layer)
         } else {
-            self = .failed(layer: (error as? MaterialLayerFailure)?.layer ?? 0)
+            self = .gpuFailed
         }
     }
 }

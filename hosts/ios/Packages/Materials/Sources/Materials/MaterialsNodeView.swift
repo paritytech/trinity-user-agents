@@ -51,6 +51,7 @@ public struct MaterialsNodeView: View {
 
     @State private var size: CGSize = .zero
     @State private var liveHost = LiveHost()
+    @State private var windowGeneration = 0
     @Environment(\.displayScale) private var displayScale
     @Environment(\.materialsVisible) private var isVisible
 
@@ -72,12 +73,17 @@ public struct MaterialsNodeView: View {
             isCovered: areLayersCoveringChildren,
             host: liveHost,
             onWindowChange: { [face, liveHost] isInWindow in
-                if !isInWindow { face.baseScheduler.cancel(node: liveHost) }
+                if isInWindow {
+                    windowGeneration += 1
+                } else {
+                    face.baseScheduler.cancel(node: liveHost)
+                }
             }
         )
         .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
         .overlay { surface }
         .onChange(of: currentBaseKey, initial: true) { updateBaseRequest() }
+        .onChange(of: windowGeneration) { updateBaseRequest() }
         .onChange(of: isVisible) { _, isNowVisible in
             face.baseScheduler.setVisible(node: liveHost, isVisible: isNowVisible)
         }
@@ -141,6 +147,7 @@ private struct LiveChildren: UIViewRepresentable {
     }
 
     func updateUIView(_ container: UIView, context: Context) {
+        (container as? WindowObservingView)?.onWindowChange = onWindowChange
         context.coordinator.hostingController.rootView = AnyView(children.environment(\.self, context.environment))
         // A mask hides the covered children on screen. Hit testing ignores layer masks, so their buttons still take
         // touches, and the snapshot draws the hosted view itself, so the Base keeps them.
@@ -163,8 +170,7 @@ private extension MaterialsNodeView {
     }
 
     var currentBaseKey: BaseKey {
-        let renderer = renderer
-        return BaseKey(
+        BaseKey(
             treeRevision: face.treeRevision,
             childrenState: childrenState,
             size: size,
@@ -203,11 +209,7 @@ private extension MaterialsNodeView {
     /// changes takes one Base. A renderer that already holds a Base taken for this key needs none, so a node that
     /// appears again takes no snapshot.
     func updateBaseRequest() {
-        guard case .settled = childrenState else {
-            face.baseScheduler.cancel(node: liveHost)
-            return
-        }
-        guard renderer?.baseKey != currentBaseKey else {
+        guard case .settled = childrenState, renderer?.baseKey != currentBaseKey else {
             face.baseScheduler.cancel(node: liveHost)
             return
         }

@@ -1,9 +1,7 @@
 import CoreGraphics
-import Foundation
 import GPURendering
 import Metal
 import Observation
-import simd
 import TrUAPIHost
 import UIKit
 
@@ -79,7 +77,8 @@ public final class MaterialStackRenderer: GPURenderableProtocol {
     /// Uploads the images and compiles the layers, and runs only once because success releases the decoded images.
     public func prepare(context: GPUContextProtocol) async throws {
         let layers = layers
-        let layerTextures = try Self.uploadImages(images, context: context)
+        let layerTextures = try images.uploadedTextures(context: context)
+        try await context.prepareBaseConversion()
         let compilations = await withTaskGroup(of: LayerCompilation.self) { group in
             for (index, layer) in layers.enumerated() {
                 group.addTask {
@@ -112,6 +111,7 @@ public final class MaterialStackRenderer: GPURenderableProtocol {
         self.context = context
     }
 
+    @MainActor
     func setBase(width: Int, height: Int, draw: (CGContext) -> Void) throws {
         try installBase(makeBaseTexture(width: width, height: height, draw: draw))
     }
@@ -196,26 +196,6 @@ public final class MaterialStackRenderer: GPURenderableProtocol {
     }
 }
 
-private struct CompiledLayer {
-    let binding: MaterialBinding
-    let pipeline: MTLRenderPipelineState
-    /// Only the stack's last layer blends over the frame, so only it starts from a cleared texture.
-    let loadAction: MTLLoadAction
-    /// By argument index. `prepare` checks every image slot has one.
-    let images: [UInt32: MTLTexture]
-}
-
-private struct ImageTextureKey: Hashable {
-    let source: ImageSource
-    let channels: Int
-}
-
-private struct LayerCompilation: Sendable {
-    let index: Int
-    let outcome: Result<CompiledLayer, MaterialLayerFailure>
-    let milliseconds: Double
-}
-
 /// What every layer of one frame reads.
 private struct FrameResources {
     let base: MTLTexture
@@ -235,89 +215,6 @@ private extension MaterialStackRenderer {
         base = texture
         hasBase = true
         baseRevision += 1
-    }
-
-    /// Uploads each distinct image once. Each layer gets the textures of its own image arguments, by argument index.
-    /// A failed upload names the lowest layer that uses the image.
-    static func uploadImages(
-        _ images: MaterialImages,
-        context: GPUContextProtocol
-    ) throws -> [Int: [UInt32: MTLTexture]] {
-        var textures: [ImageTextureKey: MTLTexture] = [:]
-        for (layer, layerImages) in images.sorted(by: { $0.key < $1.key }) {
-            for image in layerImages.values {
-                let key = ImageTextureKey(source: image.source, channels: image.channels)
-                guard textures[key] == nil else { continue }
-                do {
-                    textures[key] = try context.texture(floatChannels: image.channels, from: image.image)
-                } catch {
-                    throw MaterialLayerFailure(layer: layer, cause: error)
-                }
-            }
-        }
-        return images.mapValues { layerImages in
-            layerImages.compactMapValues { textures[ImageTextureKey(source: $0.source, channels: $0.channels)] }
-        }
-    }
-
-    static func compileLayer(
-        _ layer: ReadyLayer,
-        index: Int,
-        isLastLayer: Bool,
-        textures: [UInt32: MTLTexture],
-        context: GPUContextProtocol
-    ) async -> LayerCompilation {
-        let started = Date()
-        let outcome: Result<CompiledLayer, MaterialLayerFailure>
-        do {
-            let compiled = try await compile(
-                layer,
-                index: index,
-                isLastLayer: isLastLayer,
-                textures: textures,
-                context: context
-            )
-            outcome = .success(compiled)
-        } catch {
-            outcome = .failure(MaterialLayerFailure(layer: index, cause: error))
-        }
-        let milliseconds = Date().timeIntervalSince(started) * 1_000
-        return LayerCompilation(index: index, outcome: outcome, milliseconds: milliseconds)
-    }
-
-    static func compile(
-        _ layer: ReadyLayer,
-        index: Int,
-        isLastLayer: Bool,
-        textures: [UInt32: MTLTexture],
-        context: GPUContextProtocol
-    ) async throws -> CompiledLayer {
-        let binding = MaterialBinding(
-            layer: layer,
-            inputIsFloat: index > 0,
-            floatFilterable: context.device.supports32BitFloatFiltering
-        )
-        for case let .image(argument) in binding.slots where textures[argument] == nil {
-            throw MaterialStackRendererError.imageMissing(argument: argument)
-        }
-        let pipeline = try await context.pipeline(
-            GPUPipelineDescription(
-                vertexSource: layer.shader.vertex,
-                vertexFunction: "material_vertex",
-                fragmentSource: layer.shader.fragment,
-                fragmentFunction: "material_fragment",
-                // Intermediate layers keep 32-bit float; only the last one writes the 8-bit surface.
-                pixelFormat: isLastLayer ? .bgra8Unorm : .rgba32Float,
-                vertexLayout: .float2Position,
-                blending: isLastLayer ? .sourceOver : .none
-            )
-        )
-        return CompiledLayer(
-            binding: binding,
-            pipeline: pipeline,
-            loadAction: isLastLayer ? .clear : .dontCare,
-            images: textures
-        )
     }
 
     /// Encodes the layers in `indices` in order. The first reads `source`, the last writes `destination`, and the
@@ -478,19 +375,8 @@ private extension MaterialFrameInputs {
             time: Float(frame.time),
             tilt: motion.tilt,
             orientation: motion.orientation,
-            rotation: simd_float3x3(columns: motion.rotation),
+            rotation: motion.rotation,
             resolution: SIMD2(Float(target.width), Float(target.height))
-        )
-    }
-}
-
-private extension simd_float3x3 {
-    /// `values` holds the matrix column after column, as `MaterialMotion.rotation` does.
-    init(columns values: [Float]) {
-        self.init(
-            SIMD3(values[0], values[1], values[2]),
-            SIMD3(values[3], values[4], values[5]),
-            SIMD3(values[6], values[7], values[8])
         )
     }
 }

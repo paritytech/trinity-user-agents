@@ -19,7 +19,7 @@ enum PocketAddCardViewFactory {
             interactor: makeInteractor(store: pocket.collection, flowState: flowState),
             images: { pocket.images(of: $0) },
             makeMaterialsFace: { offer in
-                MaterialsFace.pocketCard(
+                pocket.materialsFaceFactory?.face(
                     cardId: offer.key.cardId.value,
                     images: pocket.images(of: offer.key.productId),
                     privileged: false

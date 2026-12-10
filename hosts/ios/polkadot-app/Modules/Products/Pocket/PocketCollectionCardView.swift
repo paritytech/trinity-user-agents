@@ -52,7 +52,7 @@ struct PocketCollectionCardView: View {
 
     private func draw() async {
         materialsFace = pocket?.materialsFaces.face(for: card.key) {
-            MaterialsFace.pocketCard(
+            pocket?.materialsFaceFactory?.face(
                 cardId: card.key.cardId.value,
                 images: pocket?.images(of: card.key.productId),
                 privileged: card.privileged

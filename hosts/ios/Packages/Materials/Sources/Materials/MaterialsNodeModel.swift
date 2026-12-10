@@ -11,6 +11,8 @@ enum MaterialsCompileState: Equatable {
     case imageFailed(layer: Int, reason: MaterialFailure)
     /// Its layers drew, but stayed over the GPU budget at the cheapest step.
     case overBudget
+    /// The GPU could not prepare the node for a reason no material caused.
+    case gpuFailed
 }
 
 /// What one Materials node draws, and what the app reports to the core about it.
@@ -38,7 +40,8 @@ struct MaterialsNodeModel: Equatable {
         }
 
         switch compile {
-        case .notStarted:
+        case .notStarted,
+             .gpuFailed:
             self.init(draw: .plain, report: nil)
         case .ready:
             self.init(draw: childrenSettled ? .layers(layers) : .plain, report: nil)

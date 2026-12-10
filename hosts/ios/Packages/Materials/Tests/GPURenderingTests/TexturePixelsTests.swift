@@ -33,7 +33,7 @@ struct TexturePixelsTests {
     @Test func imageArgumentKeepsTheChannelsTheShaderReads() throws {
         let image = try Self.image(rgba: [255, 0, 51, 255, 0, 102, 255, 255], width: 2, height: 1)
 
-        let values = try GPUContext.floatChannels(2, from: image)
+        let values = try image.floatChannels(2)
 
         #expect(values.count == 4)
         #expect(zip(values, [1, 0, 0, 0.4]).allSatisfy { abs($0 - $1) < 0.002 })

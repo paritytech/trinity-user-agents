@@ -3,17 +3,35 @@ import GPURendering
 import IssueMonitoring
 import Materials
 import PolkadotUI
+import SDKLogger
 import SwiftUI
 import TrUAPIHost
 
-extension MaterialsFace {
-    /// A Pocket card's face, or nil where Materials cannot draw, which leaves every Materials node Plain.
-    static func pocketCard(cardId: String, images: ProductImageResolver?, privileged: Bool) -> MaterialsFace? {
-        guard let runtimeProvider: TrUAPIHostRuntimeProviding = RootDependencyLocator.getDependency(),
-              let gpuContext = GPUContext.shared,
+/// Builds the Materials face of a Pocket card from the dependencies the Pocket was given.
+struct PocketMaterialsFaceFactory {
+    let runtimeProvider: any TrUAPIHostRuntimeProviding
+    let gpuContext: GPUContextProtocol
+    let noiseCache: MaterialNoiseCache
+    let logger: SDKLoggerProtocol
+    let recorder: any HostEventRecording
+
+    /// Nil where the device cannot draw Materials, which leaves every Materials node Plain.
+    static func make(runtimeProvider: any TrUAPIHostRuntimeProviding) -> PocketMaterialsFaceFactory? {
+        guard let gpuContext = GPUContext.shared,
               let noiseCache = MaterialNoiseCache.shared
         else { return nil }
-        return MaterialsFace(
+        return PocketMaterialsFaceFactory(
+            runtimeProvider: runtimeProvider,
+            gpuContext: gpuContext,
+            noiseCache: noiseCache,
+            logger: Logger.shared,
+            recorder: IssueMonitoringFactory.createHostEventRecorder()
+        )
+    }
+
+    @MainActor
+    func face(cardId: String, images: ProductImageResolver?, privileged: Bool) -> MaterialsFace {
+        MaterialsFace(
             context: .pocketCard(cardId: cardId),
             resolver: CoreMaterialsResolver(runtimeProvider: runtimeProvider),
             gpuContext: gpuContext,
@@ -23,8 +41,8 @@ extension MaterialsFace {
                 privileged: privileged
             ),
             noiseCache: noiseCache,
-            logger: Logger.shared,
-            recorder: IssueMonitoringFactory.createHostEventRecorder()
+            logger: logger,
+            recorder: recorder
         )
     }
 }

@@ -125,14 +125,6 @@ private extension Harness {
     }
 }
 
-private struct MissingImageLoader: MaterialImageLoaderProtocol {
-    struct Missing: Error {}
-
-    func bytes(for _: ImageSource) async throws -> Data {
-        throw Missing()
-    }
-}
-
 @MainActor
 private func makeHarness() throws -> Harness {
     let gpu = try #require(GPUContext.shared)
@@ -149,7 +141,7 @@ private func makeHarness() throws -> Harness {
         context: .pocketCard(cardId: "card"),
         resolver: resolver,
         gpuContext: gpu,
-        imageLoader: MissingImageLoader(),
+        imageLoader: StubMaterialImageLoader(),
         noiseCache: noiseCache,
         logger: SilentLogger()
     )
@@ -172,22 +164,6 @@ private func awaitChange(
             return
         }
         throw CancellationError()
-    }
-}
-
-/// Returns once `holds` is true. Observation is armed before each check, so a change between two checks wakes the
-/// wait rather than being missed.
-@MainActor
-private func awaitUntil(_ holds: @escaping @Sendable @MainActor () -> Bool) async throws {
-    try await withTimeout(.hangGuard) { @MainActor in
-        let (changes, signal) = AsyncStream.makeStream(of: Void.self)
-        while true {
-            try Task.checkCancellation()
-            if withObservationTracking(holds, onChange: { signal.yield() }) { return }
-            for await _ in changes {
-                break
-            }
-        }
     }
 }
 

@@ -243,34 +243,11 @@ struct MaterialsBaseSchedulerTests {
     }
 }
 
-/// The time and the take log a test's scheduler and take closures share.
-@MainActor
-private final class Recorder {
-    var elapsed = Duration.zero
-    var log: [String] = []
-}
-
 /// A take that records its name and spends `cost` of the frame's time.
 @MainActor
 private func costly(_ name: String, _ cost: Duration, _ recorder: Recorder) -> @MainActor () -> Void {
     {
         recorder.log.append(name)
         recorder.elapsed += cost
-    }
-}
-
-@MainActor
-private final class FakeFrameSource: MaterialsBaseFrameSource {
-    var onFrame: (@MainActor () -> Void)?
-    var isRunning = false
-
-    func tick() {
-        onFrame?()
-    }
-
-    /// Ticks the frames a request waits before its Base is taken, so the request runs on the last of them.
-    func tickPastWait() {
-        tick()
-        tick()
     }
 }
