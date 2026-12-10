@@ -1,8 +1,11 @@
 use super::SigningHost;
 use crate::{
-	host_logic::{root_entropy::RootEntropy, session::SessionInfo},
+	host_logic::{
+		root_entropy::RootEntropy,
+		session::{SessionInfo, SessionState},
+	},
 	runtime::{
-		AccountHolder,
+		AccountHolder, RuntimeServices,
 		authority::AuthorityError,
 		connected_session_ui_info, device_enc_public_key,
 		identity::{LookupOutcome, lookup_session_identity},
@@ -47,22 +50,42 @@ impl LocalActivation for SigningHost {
 		let session_state = self.wallet.session_state();
 		let auth_state = self.auth_state.clone();
 		self.services.spawner.spawn(async move {
-			let LookupOutcome::Found(identity) = lookup_session_identity(
-				&services.dotns_reads,
-				&services.chain,
-				services.asset_hub_chain_genesis_hash(),
-				&session,
-			)
-			.await
-			else {
-				return;
-			};
-			let (lite_username, full_username) = identity.into_usernames();
-			let named = SessionInfo { lite_username, full_username, ..session.clone() };
-			if session_state.replace_session_if_current(&session, named.clone()) {
-				auth_state.connected(&connected_session_ui_info(&named, device_enc_public_key));
+			if let Some(session_with_usernames) =
+				apply_dotns_usernames(&services, &session_state, &session).await
+			{
+				auth_state.connected(&connected_session_ui_info(
+					&session_with_usernames,
+					device_enc_public_key,
+				));
 			}
 		});
 		Ok(())
 	}
+}
+
+/// Stores the usernames of `session`'s dotNS record on it while it is the
+/// current session, and returns the updated session.
+///
+/// `None` when dotNS has no username for it, the lookup failed, or another
+/// session replaced it.
+pub async fn apply_dotns_usernames(
+	services: &RuntimeServices,
+	session_state: &SessionState,
+	session: &SessionInfo,
+) -> Option<SessionInfo> {
+	let LookupOutcome::Found(identity) = lookup_session_identity(
+		&services.dotns_reads,
+		&services.chain,
+		services.asset_hub_chain_genesis_hash(),
+		session,
+	)
+	.await
+	else {
+		return None;
+	};
+	let (lite_username, full_username) = identity.into_usernames();
+	let session_with_usernames = SessionInfo { lite_username, full_username, ..session.clone() };
+	session_state
+		.replace_session_if_current(session, session_with_usernames.clone())
+		.then_some(session_with_usernames)
 }

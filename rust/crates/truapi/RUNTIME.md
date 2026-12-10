@@ -174,8 +174,7 @@ without touching the session or other products. Calling the wrong operation is
 a compile error, not a runtime `Unavailable`. Stop a product's executions
 before clearing its state, since a value written after the clear is kept.
 
-A local session's usernames come from the dotNS contracts on Asset Hub, read
-after activation. A name the host passes is shown until a record answers.
+A local session's usernames come from the dotNS contracts on Asset Hub, read after activation and again on each `getUserId` while the session has none. A name the host passes is shown until a record answers.
 
 ### Stack
 

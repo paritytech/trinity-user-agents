@@ -310,7 +310,28 @@ impl HostSession for SigningHost {
 		self.auth_state.store_disconnected();
 	}
 
+	/// The current session's primary username, read from dotNS while the session
+	/// has none. A username found there is stored on the session and reported to
+	/// the host as connected.
 	async fn primary_username(&self) -> Option<String> {
+		use crate::session_usernames::SessionUsernames;
+
+		let session_state = self.wallet.session_state();
+		let session = session_state.current()?;
+		if !session.has_username()
+			&& let Some(session_with_usernames) =
+				local_activation::apply_dotns_usernames(&self.services, &session_state, &session).await
+		{
+			match self.wallet.device_encryption_secret().await {
+				Ok(secret) => self.auth_state.connected(&connected_session_ui_info(
+					&session_with_usernames,
+					secret.map(device_enc_public_key),
+				)),
+				Err(error) => {
+					tracing::warn!(%error, "reading the device key to report the session's usernames failed");
+				},
+			}
+		}
 		self.wallet.current_session()?.primary_username().map(str::to_string)
 	}
 }
