@@ -10,15 +10,21 @@ public protocol ProductsRouting: AnyObject {
     var isReady: Bool { get }
     /// Puts `view` on screen once nothing is in its way. `onDrop` runs
     /// instead when it never gets there: nothing is anchored, the anchor went
-    /// away or the router did, so a caller waiting on the view's answer
-    /// delivers its own rejection rather than hanging.
-    func present(view: ControllerBackedProtocol, onDrop: @escaping @MainActor () -> Void)
+    /// away or the router did, or the view was cancelled while it waited, so a
+    /// caller waiting on the view's answer delivers its own rejection rather
+    /// than hanging.
+    @discardableResult
+    func present(
+        view: ControllerBackedProtocol,
+        onDrop: @escaping @MainActor () -> Void
+    ) -> ProductPresentationCancellation
 }
 
 /// A product router: holds the presentation anchor and hands views to the
-/// ``ProductPresentationQueue``, which presents them on the anchor's topmost
-/// controller in turn. Per-flow presentation lives in `ProductsRouting`
-/// extensions co-located with each flow's view factory.
+/// ``ProductPresentationQueue`` of the window the anchor is in, which presents
+/// them on the anchor's topmost controller in turn. Per-flow presentation
+/// lives in `ProductsRouting` extensions co-located with each flow's view
+/// factory.
 @MainActor
 public final class ProductsRouter: ProductsRouting {
     public private(set) weak var presentationView: ControllerBackedProtocol?
@@ -26,21 +32,19 @@ public final class ProductsRouter: ProductsRouting {
     /// Where to present while nothing is anchored, for a flow with no screen
     /// of its own, such as a worker running headless.
     private let fallback: (@MainActor @Sendable () -> ControllerBackedProtocol?)?
-    private let stacksViews: Bool
-    private let queue: ProductPresentationQueue
+    private let holdsQueue: Bool
     private let id = UUID()
+    private weak var queue: ProductPresentationQueue?
 
-    /// - Parameter stacksViews: present each view over the ones before it
-    ///   instead of waiting for them to close, for a flow that opens its own
-    ///   screens over each other.
+    /// - Parameter holdsQueue: false for a flow that opens its own screens
+    ///   over each other, so they neither wait for each other nor hold up
+    ///   other views once on screen.
     public nonisolated init(
         fallback: (@MainActor @Sendable () -> ControllerBackedProtocol?)? = nil,
-        stacksViews: Bool = false,
-        queue: ProductPresentationQueue = .shared
+        holdsQueue: Bool = true
     ) {
         self.fallback = fallback
-        self.stacksViews = stacksViews
-        self.queue = queue
+        self.holdsQueue = holdsQueue
     }
 
     /// The views still waiting stay in the queue until their `onDrop` has
@@ -49,7 +53,7 @@ public final class ProductsRouter: ProductsRouting {
         let queue = queue
         let id = id
         Task { @MainActor in
-            queue.dropRequests(of: id)
+            queue?.dropRequests(of: id)
         }
     }
 
@@ -61,34 +65,34 @@ public final class ProductsRouter: ProductsRouting {
         anchor != nil
     }
 
-    public func present(view: ControllerBackedProtocol, onDrop: @escaping @MainActor () -> Void) {
-        present(view: view, isWanted: { true }, onDrop: onDrop)
-    }
-
-    /// `isWanted` is asked when the view's turn comes; the view is dropped
-    /// when the request it answers no longer waits.
+    @discardableResult
     public func present(
         view: ControllerBackedProtocol,
-        isWanted: @escaping @MainActor () -> Bool,
         onDrop: @escaping @MainActor () -> Void
-    ) {
-        queue.enqueue(ProductPresentationQueue.Request(
+    ) -> ProductPresentationCancellation {
+        guard let queue = anchor.flatMap({ queueProvider(around: $0.controller) })?.productPresentationQueue else {
+            onDrop()
+            return .none
+        }
+        self.queue = queue
+        return queue.enqueue(ProductPresentationQueue.Request(
             controller: view.controller,
             owner: id,
             anchor: { [weak self] in self?.anchor?.controller },
-            stacks: stacksViews,
-            isWanted: isWanted,
+            holdsQueue: holdsQueue,
             onDrop: onDrop
         ))
     }
+}
 
-    /// Takes `view` out of the queue if it is still waiting, and runs its
-    /// `onDrop`. A view already on screen is left alone.
-    public func withdraw(view: UIViewController) {
-        queue.withdraw(view)
+private extension ProductsRouter {
+    var anchor: ControllerBackedProtocol? {
+        presentationView ?? fallback?()
     }
 
-    private var anchor: ControllerBackedProtocol? {
-        presentationView ?? fallback?()
+    /// The anchor's window, or the window of the screen covering it.
+    func queueProvider(around anchor: UIViewController) -> ProductPresentationQueueProviding? {
+        let window = anchor.viewIfLoaded?.window ?? anchor.topmostPresented.viewIfLoaded?.window
+        return window as? ProductPresentationQueueProviding
     }
 }

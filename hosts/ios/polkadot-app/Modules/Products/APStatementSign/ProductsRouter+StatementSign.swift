@@ -3,9 +3,10 @@ import UIKitExt
 
 /// Presents the statement-sign confirmation; delivers a rejection when it cannot be shown.
 extension ProductsRouting {
-    func showStatementSignPrompt(context: StatementSignConfirmationContext) {
+    @discardableResult
+    func showStatementSignPrompt(context: StatementSignConfirmationContext) -> ProductPresentationCancellation {
         let promptView = StatementSignPromptViewFactory.createView(context: context)
 
-        present(view: promptView) { context.deliver(.rejected) }
+        return present(view: promptView) { context.deliver(.rejected) }
     }
 }

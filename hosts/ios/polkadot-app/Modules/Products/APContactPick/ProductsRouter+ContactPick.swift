@@ -9,15 +9,16 @@ import UIKitExt
 /// are drawn by code the host already owns.
 extension ProductsRouting {
     @MainActor
-    func showContactPick(context: ContactPickContext) {
+    @discardableResult
+    func showContactPick(context: ContactPickContext) -> ProductPresentationCancellation {
         guard let view = ContactPickViewFactory.createView(context: context) else {
             context.deliver(nil)
-            return
+            return .none
         }
 
         view.controller.modalPresentationStyle = .fullScreen
         view.controller.modalTransitionStyle = .crossDissolve
 
-        present(view: view) { context.deliver(nil) }
+        return present(view: view) { context.deliver(nil) }
     }
 }

@@ -4,10 +4,11 @@ import UIKitExt
 /// Presents ``ProductPermissionPrompt`` as a bottom sheet above the host
 /// product view controller; delivers a denial when it cannot be shown.
 public extension ProductsRouting {
-    func showPrompt(context: ProductPermissionContext) {
+    @discardableResult
+    func showPrompt(context: ProductPermissionContext) -> ProductPresentationCancellation {
         let promptView = ProductPermissionPromptViewFactory.createView(context: context)
 
-        present(view: promptView) { context.deliver(.deny) }
+        return present(view: promptView) { context.deliver(.deny) }
     }
 }
 

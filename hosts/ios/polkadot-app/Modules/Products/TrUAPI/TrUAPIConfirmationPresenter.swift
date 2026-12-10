@@ -110,7 +110,7 @@ private extension TrUAPIConfirmationPresenter {
                     input: input
                 )
                 context.setContinuation(continuation)
-                pending.presenting(on: routerFacade.productsRouter).showSignConfirmation(with: context)
+                pending.track(routerFacade.productsRouter.showSignConfirmation(with: context))
             }
         }
     }
@@ -120,7 +120,7 @@ private extension TrUAPIConfirmationPresenter {
             let decision: StatementSignDecision = await withCheckedContinuation { continuation in
                 let context = StatementSignConfirmationContext(request: request)
                 context.setContinuation(continuation)
-                pending.presenting(on: routerFacade.productsRouter).showStatementSignPrompt(context: context)
+                pending.track(routerFacade.productsRouter.showStatementSignPrompt(context: context))
             }
             return decision == .approved
         }
@@ -134,7 +134,7 @@ private extension TrUAPIConfirmationPresenter {
                     permissions: request.permissions
                 )
                 context.setContinuation(continuation)
-                pending.presenting(on: routerFacade.productsRouter).showPrompt(context: context)
+                pending.track(routerFacade.productsRouter.showPrompt(context: context))
             }
 
             return decision.hostDecision
@@ -146,7 +146,7 @@ private extension TrUAPIConfirmationPresenter {
             await withCheckedContinuation { continuation in
                 let context = TrUAPIActionConfirmationContext(request: request)
                 context.setContinuation(continuation)
-                pending.presenting(on: routerFacade.productsRouter).showActionConfirmation(context: context)
+                pending.track(routerFacade.productsRouter.showActionConfirmation(context: context))
             }
         }
     }
@@ -156,7 +156,7 @@ private extension TrUAPIConfirmationPresenter {
             let decision: CreateProofDecision = await withCheckedContinuation { continuation in
                 let context = CreateProofConfirmationContext(request: request)
                 context.setContinuation(continuation)
-                pending.presenting(on: routerFacade.productsRouter).showCreateProofPrompt(context: context)
+                pending.track(routerFacade.productsRouter.showCreateProofPrompt(context: context))
             }
             return decision == .approved
         }
@@ -170,7 +170,7 @@ private extension TrUAPIConfirmationPresenter {
                     resources: request.resources
                 )
                 context.setContinuation(continuation)
-                pending.presenting(on: routerFacade.productsRouter).showAllowancePrompt(context: context)
+                pending.track(routerFacade.productsRouter.showAllowancePrompt(context: context))
             }
             return decision == .approved
         }

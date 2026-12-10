@@ -25,7 +25,10 @@ final class ProductsNavigationRouter: ProductsNavigationRouting, WebPresentable 
         anchor.isReady
     }
 
-    func present(view: ControllerBackedProtocol, onDrop: @escaping @MainActor () -> Void) {
+    func present(
+        view: ControllerBackedProtocol,
+        onDrop: @escaping @MainActor () -> Void
+    ) -> ProductPresentationCancellation {
         anchor.present(view: view, onDrop: onDrop)
     }
 
@@ -77,8 +80,12 @@ final class ForbiddenNavigationRouter: ProductsNavigationRouting {
 
     var isReady: Bool { false }
 
-    func present(view _: ControllerBackedProtocol, onDrop: @escaping @MainActor () -> Void) {
+    func present(
+        view _: ControllerBackedProtocol,
+        onDrop: @escaping @MainActor () -> Void
+    ) -> ProductPresentationCancellation {
         onDrop()
+        return .none
     }
 
     func navigateTo(destination _: ProductPage) async throws {
