@@ -20,12 +20,16 @@ export interface HostPresenter {
   confirm(request: ConfirmRequest): Promise<boolean>;
   /**
    * Ask the user to approve something whose consent has a LIFETIME: allow it
-   * once, allow it from now on, or refuse. Permissions and identity
-   * disclosures take this path.
+   * once, allow it from now on, or refuse it from now on. Permissions and
+   * identity disclosures take this path. The core stores `AllowAlways` and
+   * `Deny`, and nothing in this host clears either.
    *
-   * Optional. A presenter that answers only yes/no still works: the host
-   * treats a yes as the lasting grant, which is what the pre-0.21 boolean
-   * permission callbacks recorded.
+   * Reject when the user gave no answer: the core then stores nothing, the
+   * call is refused this time, and the app may ask again.
+   *
+   * Optional. A presenter that answers only yes/no still works: the host reads
+   * its yes as `AllowOnce` and its no as no answer, so such a presenter never
+   * stores a decision.
    */
   confirmPermission?(request: ConfirmRequest): Promise<PermissionDecision>;
   /** Show a product notification. */
@@ -45,7 +49,8 @@ export interface TerminalPresenterOptions {
    * inside a git remote helper where git owns stdin/stdout: each prompt then
    * opens the controlling terminal (`/dev/tty`) for the question and answer,
    * the way ssh, sudo and git itself prompt. Without a controlling terminal
-   * (CI, daemons) prompts deny, exactly like a non-TTY stdin.
+   * (CI, daemons) nothing can be approved, exactly as with a non-TTY stdin:
+   * reviews are denied and permission prompts are left unanswered.
    */
   input?: NodeJS.ReadStream | "tty";
   /** Override the QR renderer (tests, exotic terminals). */
@@ -61,7 +66,7 @@ export interface TerminalPresenterOptions {
    * Off by default: confirm prompts are deny-by-default, so a stray Enter
    * never approves a signature or allocation. Enable it only for trusted,
    * high-volume flows (e.g. a dogfooding CLI where the operator wants to hold
-   * Enter through a batch). A non-TTY still denies regardless.
+   * Enter through a batch). Without a terminal nothing is approved regardless.
    */
   defaultYes?: boolean;
 }
@@ -84,20 +89,25 @@ export function createTerminalPresenter(
     const trimmed = answer.trim();
     return trimmed === "" ? defaultYes : /^y(es)?$/i.test(trimmed);
   };
-  // A lasting grant must be asked for explicitly, so a bare Enter under
-  // `defaultYes` gives the narrowest approval rather than the broadest.
+  const permissionLabel = defaultYes
+    ? "  Allow? [o]nce / [a]lways / [n]ever (Enter: once) "
+    : "  Allow? [o]nce / [a]lways / [n]ever (Enter: not now) ";
+  // The core stores `AllowAlways` and `Deny` for good, so each takes its own
+  // word. A yes or a bare Enter under `defaultYes` gives the narrowest grant,
+  // and any other answer stores nothing.
   const readPermissionAnswer = (answer: string): PermissionDecision => {
     const trimmed = answer.trim();
-    if (trimmed === "") {
-      return defaultYes ? "AllowOnce" : "Deny";
-    }
-    if (/^o(nce)?$/i.test(trimmed)) {
+    if ((trimmed === "" && defaultYes) || /^(o(nce)?|y(es)?)$/i.test(trimmed)) {
       return "AllowOnce";
     }
-    if (/^(a(lways)?|y(es)?)$/i.test(trimmed)) {
+    if (/^a(lways)?$/i.test(trimmed)) {
       return "AllowAlways";
     }
-    return "Deny";
+    if (/^(n(o)?|never)$/i.test(trimmed)) {
+      return "Deny";
+    }
+    write("  Not answered: nothing is stored, and the app may ask again.\n");
+    throw new Error("permission prompt not answered");
   };
 
   // Word-wrap a note without ever dropping text: unbroken runs longer than
@@ -166,19 +176,19 @@ export function createTerminalPresenter(
    * Render one prompt and read one answer, whatever shape that answer takes.
    *
    * Prompts are serialized so queued reviews cannot interleave their
-   * questions, and every path that cannot reach a human returns `refusal`:
-   * a host that cannot ask must not approve.
+   * questions. Every path that cannot reach a human ends in `unanswered`,
+   * which must not approve; `outcome` tells the user what that means.
    */
   function ask<T>(
     request: ConfirmRequest,
     label: string,
     interpret: (answer: string) => T,
-    refusal: T,
+    unanswered: { outcome: string; answer: () => T },
   ): Promise<T> {
     pendingConfirms += 1;
     const decision = promptChain.then(async () => {
       if (disposed) {
-        return refusal;
+        return unanswered.answer();
       }
       clearProgress();
       const lines = [
@@ -209,8 +219,8 @@ export function createTerminalPresenter(
         // prompt so an idle host holds no terminal descriptors.
         const tty = openTty();
         if (tty === undefined) {
-          write("  No controlling terminal, denying automatically.\n");
-          return refusal;
+          write(`  No controlling terminal: ${unanswered.outcome}.\n`);
+          return unanswered.answer();
         }
         const rl = readline.createInterface({
           input: tty.input,
@@ -224,8 +234,8 @@ export function createTerminalPresenter(
         }
       }
       if (!input.isTTY) {
-        write("  No interactive terminal, denying automatically.\n");
-        return refusal;
+        write(`  No interactive terminal: ${unanswered.outcome}.\n`);
+        return unanswered.answer();
       }
       const rl = readline.createInterface({ input, output });
       try {
@@ -301,20 +311,21 @@ export function createTerminalPresenter(
     },
 
     confirm(request) {
-      return ask(request, promptLabel, isApproval, false);
+      return ask(request, promptLabel, isApproval, {
+        outcome: "denied automatically",
+        answer: () => false,
+      });
     },
 
     confirmPermission(request) {
-      // Consent with a lifetime. Deny stays the default on every
-      // cannot-ask path, and a bare Enter never grants the lasting form.
-      return ask(
-        request,
-        defaultYes
-          ? "  Allow? [o]nce / [a]lways / [N]o (Enter: once) "
-          : "  Allow? [o]nce / [a]lways / [N]o ",
-        readPermissionAnswer,
-        "Deny" as PermissionDecision,
-      );
+      // A refusal is stored for good, so a prompt nobody could answer must
+      // not become one. Rejecting leaves the question open.
+      return ask(request, permissionLabel, readPermissionAnswer, {
+        outcome: "not answered, nothing is stored",
+        answer: () => {
+          throw new Error("permission prompt not answered");
+        },
+      });
     },
 
     notify(text) {

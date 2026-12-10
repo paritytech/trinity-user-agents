@@ -3,7 +3,9 @@
 
 // The prompt-routing contract. Inside embedded contexts (a git remote
 // helper) the standard streams belong to someone else, so prompts must reach
-// the controlling terminal instead, and a host that cannot ask must deny.
+// the controlling terminal instead. A host that cannot ask must approve
+// nothing, and since the core stores a permission refusal for good, it must
+// not refuse a permission on the user's behalf either.
 
 import { describe, it, expect } from "bun:test";
 import { PassThrough } from "node:stream";
@@ -232,9 +234,9 @@ describe("createTerminalPresenter prompt routing", () => {
     presenter.dispose();
   });
 
-  it("As a CLI user granting a permission, I can allow it once, allow it always, or refuse", async () => {
+  it("As a CLI user granting a permission, I can allow it once, allow it always, or refuse it for good", async () => {
     // Given
-    const answers = ["o\n", "a\n", "nope\n"];
+    const answers = ["o\n", "a\n", "n\n"];
     const out = sink();
     const presenter = createTerminalPresenter({
       output: out.stream,
@@ -258,10 +260,10 @@ describe("createTerminalPresenter prompt routing", () => {
     presenter.dispose();
   });
 
-  it("As a CLI user, a bare Enter never grants a permission for good", async () => {
+  it("As a CLI user, a bare Enter never stores a lasting answer to a permission", async () => {
     // Given
     // defaultYes exists so an operator can hold Enter through a batch. A
-    // lasting authority grant must still be asked for explicitly.
+    // lasting grant or refusal must still be asked for explicitly.
     const out = sink();
     const withDefault = createTerminalPresenter({
       output: out.stream,
@@ -285,24 +287,62 @@ describe("createTerminalPresenter prompt routing", () => {
 
     // Then
     expect(await withDefault.confirmPermission?.(REQUEST)).toBe("AllowOnce");
-    expect(await withoutDefault.confirmPermission?.(REQUEST)).toBe("Deny");
+    await expect(withoutDefault.confirmPermission?.(REQUEST)).rejects.toThrow(
+      "not answered",
+    );
     withDefault.dispose();
     withoutDefault.dispose();
   });
 
-  it("As a process with no controlling terminal, a permission prompt denies", async () => {
+  it("As a CLI user, yes grants a permission this once and an answer that is not a choice stores nothing", async () => {
     // Given
-    const out = sink();
+    // The choices are once, always and never. A yes must not stand for the
+    // lasting grant, and a stray word must not stand for the lasting refusal.
+    const answers = ["y\n", "nope\n"];
     const presenter = createTerminalPresenter({
+      output: sink().stream,
+      input: "tty",
+      openTty: () => {
+        const tty = fakeTty();
+        setTimeout(() => tty.type(answers.shift() ?? "\n"), 5);
+        return tty.streams;
+      },
+    });
+
+    // Then
+    expect(await presenter.confirmPermission?.(REQUEST)).toBe("AllowOnce");
+    await expect(presenter.confirmPermission?.(REQUEST)).rejects.toThrow(
+      "not answered",
+    );
+    presenter.dispose();
+  });
+
+  it("As a process with no terminal, a permission prompt approves nothing and stores no refusal", async () => {
+    // Given
+    // Rejecting is how a presenter leaves the question open: the core stores
+    // a Deny for good, and nobody refused here.
+    const out = sink();
+    const noControllingTerminal = createTerminalPresenter({
       output: out.stream,
       input: "tty",
       defaultYes: true,
       openTty: () => undefined,
     });
+    const pipedStdin = createTerminalPresenter({
+      output: out.stream,
+      input: new PassThrough() as unknown as NodeJS.ReadStream,
+      defaultYes: true,
+    });
 
     // Then
-    expect(await presenter.confirmPermission?.(REQUEST)).toBe("Deny");
-    presenter.dispose();
+    await expect(
+      noControllingTerminal.confirmPermission?.(REQUEST),
+    ).rejects.toThrow("not answered");
+    await expect(pipedStdin.confirmPermission?.(REQUEST)).rejects.toThrow(
+      "not answered",
+    );
+    noControllingTerminal.dispose();
+    pipedStdin.dispose();
   });
 
   it("As a CI process with piped stdin, prompts deny automatically", async () => {

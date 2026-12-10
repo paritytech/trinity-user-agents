@@ -51,42 +51,102 @@ describe("coreSlot", () => {
   });
 });
 
+/** Typed callbacks over in-memory stores, with no chains. */
+function callbacksWith(
+  overrides: Partial<Parameters<typeof createHostCallbacks>[0]> = {},
+) {
+  return createHostCallbacks({
+    coreStore: new InMemoryKeyValueStore(),
+    productStore: new InMemoryKeyValueStore(),
+    pool: createChainPool({ endpoints: {} }),
+    presenter: silentPresenter,
+    endpoints: {},
+    extensionVersions: { chains: [] },
+    theme: "Dark",
+    locale: "en",
+    onAuthState() {},
+    ...overrides,
+  });
+}
+
+const APP = {
+  productId: asProductId("app.dot"),
+  executionKind: "App" as const,
+};
+
 describe("permissions.remotePermission", () => {
-  it("As a CLI user, the Bulletin upload permission tells me approval is final and never promises a phone checkpoint", async () => {
+  it("As a CLI user, the Bulletin upload permission tells me what my phone does and does not see", async () => {
     // Given
-    // Bulletin uploads sign in-core with the allowance key. Measured with the
-    // phone off: phone-dependent operations time out, Bulletin writes
-    // succeed. The prompt must not claim otherwise.
+    // The core signs each upload with the app's allowance key and raises no
+    // review for it; the phone is asked only for the allowance itself. A
+    // prompt that promised a phone checkpoint would make this answer look
+    // less final than it is.
     const asked: ConfirmRequest[] = [];
-    const callbacks = createHostCallbacks({
-      coreStore: new InMemoryKeyValueStore(),
-      productStore: new InMemoryKeyValueStore(),
-      pool: createChainPool({ endpoints: {} }),
+    const callbacks = callbacksWith({
       presenter: {
         ...silentPresenter,
-        async confirm(request) {
+        async confirmPermission(request) {
           asked.push(request);
-          return false;
+          return "AllowOnce";
         },
       },
-      endpoints: {},
-      extensionVersions: { chains: [] },
-      theme: "Dark",
-      locale: "en",
-      onAuthState() {},
     });
 
     // When
-    await callbacks.permissions.remotePermission(
-      { productId: asProductId("app.dot"), executionKind: "App" },
-      { permission: { tag: "PreimageSubmit" } },
-    );
+    await callbacks.permissions.remotePermission(APP, {
+      permission: { tag: "PreimageSubmit" },
+    });
 
     // Then
     const [request] = asked;
     expect(request?.phoneVerifies).toBe(false);
-    expect(request?.phoneNote).toMatch(/final/i);
-    expect(request?.phoneNote).not.toMatch(/phone/i);
+    expect(request?.phoneNote).toMatch(/not shown on your phone/i);
+    expect(request?.phoneNote).toMatch(/set up or renew .*allowance/i);
+    expect(request?.phoneNote).toMatch(/once covers one upload/i);
+    expect(request?.phoneNote).toMatch(/always covers every later upload/i);
+  });
+});
+
+describe("permissions with a yes/no presenter", () => {
+  it("As a CLI user of a yes/no presenter, my yes grants once and my no stores nothing", async () => {
+    // Given
+    // Such a presenter cannot say "always" or "never", and its no cannot be
+    // told from a prompt it could not show, so it must never leave a lasting
+    // answer behind.
+    const answers = [true, false];
+    const callbacks = callbacksWith({
+      presenter: {
+        ...silentPresenter,
+        async confirm() {
+          return answers.shift() ?? false;
+        },
+      },
+    });
+
+    // Then
+    expect(await callbacks.permissions.devicePermission(APP, "Camera")).toBe(
+      "AllowOnce",
+    );
+    await expect(
+      callbacks.permissions.devicePermission(APP, "Camera"),
+    ).rejects.toThrow("nothing stored");
+  });
+});
+
+describe("extrinsicVersion.transactionExtensionVersions", () => {
+  it("As the core, I build V5 transactions for exactly the chains the host was configured with", async () => {
+    // Given
+    const extensionVersions = {
+      chains: [
+        { genesisHash: `0x${"ab".repeat(32)}` as const, extensionVersion: 1 },
+      ],
+    };
+    const callbacks = callbacksWith({ extensionVersions });
+
+    // Then
+    expect(
+      await callbacks.extrinsicVersion.transactionExtensionVersions(),
+    ).toEqual(extensionVersions);
   });
 });
 
@@ -94,17 +154,7 @@ describe("productStorage.clearProduct", () => {
   it("As a product, my values are forgotten while another product's are kept, and my subscription sees them go", async () => {
     // Given
     const productStore = new InMemoryKeyValueStore();
-    const callbacks = createHostCallbacks({
-      coreStore: new InMemoryKeyValueStore(),
-      productStore,
-      pool: createChainPool({ endpoints: {} }),
-      presenter: silentPresenter,
-      endpoints: {},
-      extensionVersions: { chains: [] },
-      theme: "Dark",
-      locale: "en",
-      onAuthState() {},
-    });
+    const callbacks = callbacksWith({ productStore });
     // The byte length in the prefix is what keeps `game.dot` from matching
     // the keys of `game.dotx`.
     const forgotten = "truapi:product-storage:v1:8:game.dot:score";

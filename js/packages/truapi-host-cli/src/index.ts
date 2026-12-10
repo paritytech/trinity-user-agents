@@ -1,10 +1,10 @@
 // Copyright 2026 Parity Technologies (UK) Ltd.
 // SPDX-License-Identifier: MIT
 
-// @dotli/host-cli, the terminal host for the TrUAPI Rust/WASM core.
+// @parity/truapi-host-cli, the terminal host for the TrUAPI Rust/WASM core.
 //
 // A peer of dotli's web host, not a layer on top of it: both depend directly
-// on `@parity/truapi-host` (the host engine) and implement its 18 platform
+// on `@parity/truapi-host` (the host engine) and implement its platform
 // callbacks. The web host answers with modals and localStorage. This one
 // answers with a pairing QR, readline prompts, owner-only files, and pooled
 // sockets.

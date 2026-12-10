@@ -162,6 +162,8 @@ js/packages/
                           `/testing/dev-accounts`, `/testing/host-page`
   truapi-provider/         @parity/truapi-provider: WASM ChainProvider backends
                           (embedded smoldot light client + remote WebSocket RPC)
+  truapi-host-cli/         @parity/truapi-host-cli: terminal host running the core
+                          in-process for CLI products (pairing QR, prompts, files)
   trinity-stack/           @parity/trinity-stack: the trinity-stack crate as WASM, plus
                           reading with a store and publishing; `/reader` keeps stacks
                           current from build copies the `trinity-stack` CLI writes

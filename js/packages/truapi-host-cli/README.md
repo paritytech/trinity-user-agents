@@ -32,6 +32,8 @@ transactions. Nothing here is dotli- or network-specific.
 ## Usage
 
 ```ts
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { createCliHost } from "@parity/truapi-host-cli";
 import { createClient, createTransport } from "@parity/truapi";
 
@@ -46,9 +48,12 @@ const host = await createCliHost({
   extensionVersions: {
     chains: [{ genesisHash: "0x…", extensionVersion: 1 }],
   },
-  storageDir: "~/.my-cli/truapi",
+  storageDir: join(homedir(), ".my-cli", "truapi"),
 });
 
+// The core serves the product under the stack's TLD: `product.productId`
+// is "my-app.paseo" on the Paseo stacks, and its accounts, storage and
+// permissions key on that id.
 const product = host.createProduct({ productId: "my-app.dot" });
 const client = createClient(createTransport(product.provider));
 
@@ -58,6 +63,14 @@ await client.account.requestLogin({ reason: "sign in to my-cli" });
 ```
 
 `examples/pair.ts` is the runnable version (network and phone required).
+
+### Keeping the stack current
+
+The core starts from the bundled descriptor and takes a newer one only
+through `fetchStackDescriptor`, which `CliHostConfig` passes to it along with
+`stackChanged`. Without a fetcher, a chain of the stack that restarts from
+genesis stays unreachable until the app ships a build with the new
+descriptor. `StackCallbacks` in `@parity/truapi-host` documents both.
 
 ### Wiring into `@parity/product-sdk-*`: via a TEST seam, knowingly
 
@@ -104,7 +117,7 @@ const presenter = createTerminalPresenter({ input: "tty" });
 Progress and prompt text still render on stderr, which git forwards to the
 user's terminal. The question and answer go through `/dev/tty`, opened per
 prompt and released after. Without a controlling terminal (CI, daemons)
-prompts deny, like every other cannot-ask situation.
+nothing is approved, as in every other case where the host cannot ask.
 
 ## What the host owns beyond the callbacks
 
@@ -145,24 +158,33 @@ Two kinds of prompt differ in where the real decision happens:
 - **Wallet-verified reviews** (`SignRaw`, `SignPayload`, `CreateTransaction`,
   `SignVrf`, `StatementStoreProductSign`, allocations): the paired wallet
   decodes and displays the authoritative content before signing, so the
-  terminal prompt is a local pre-confirmation and defers to the phone.
+  terminal prompt is a local pre-confirmation and defers to the phone. The
+  core raises no terminal prompt when a product signs with its own account;
+  the phone still reviews it.
 - **Locally-final permissions** (`PreimageSubmit`): Bulletin uploads raise
   no review of their own. The `PreimageSubmit` permission authorizes them,
-  `AllowAlways` for every upload and `AllowOnce` for one, and they are
-  signed in-core with the allowance key granted at login, so they never
-  reach the wallet. Answering that permission at the terminal IS the
-  decision.
+  `AllowAlways` for every upload and `AllowOnce` for one. The core signs
+  each upload with the app's Bulletin allowance key, so the phone sees only
+  that allowance being set up or renewed, never the uploads. Answering that
+  permission at the terminal IS the decision.
 
 Consequences to accept knowingly:
 
 - **Authority originates on the wallet, always.** The core exposes no local
   keypair API. A signature either round-trips to the paired phone, or runs
   under a scoped capability a human approved on that phone earlier (the
-  Bulletin allowance at login). With no wallet ever paired, nothing signs,
+  app's Bulletin allowance). With no wallet ever paired, nothing signs,
   so there is no from-scratch CI path.
-- **Non-interactive terminals deny.** A host that cannot ask must not
-  approve: prompts auto-deny when stdin is not a TTY and when no
-  controlling terminal exists, even with `defaultYes` set.
+- **Non-interactive terminals approve nothing.** When stdin is not a TTY or
+  no controlling terminal exists, even with `defaultYes` set, reviews are
+  denied and permission prompts are left unanswered: the core stores
+  nothing, and the app may ask again on the next run.
+- **Permission answers last.** At a permission prompt `o` or `y` allows
+  once, `a` always and `n` never, and a bare Enter allows once under
+  `defaultYes`. The core keeps "always" and "never", and this host offers no
+  way to undo either short of removing its storage directory. Any other
+  answer stores nothing. A presenter that answers only yes/no can do
+  neither: its yes allows once and its no stores nothing.
 
 ## Known seams (candidate upstream asks for `@parity/truapi-host`)
 
@@ -176,8 +198,7 @@ Consequences to accept knowingly:
 
 ## Versioning and releases
 
-This package versions **independently** of the dotli app (semver, starting
-0.1.0, breaking host-API changes bump minor pre-1.0). It is excluded from the
-repo's app-release version sync (`scripts/set-version.ts` skips published
-packages). Releases are cut by tagging `host-cli-vX.Y.Z`, which builds,
-tests, and publishes from CI. See `CHANGELOG.md`.
+The package is versioned with changesets like the repo's other `@parity`
+packages, starting at 0.1.0. It is not published yet:
+`.github/workflows/release.yml` has no entry for it, and no CI job runs its
+tests. See `CHANGELOG.md`.

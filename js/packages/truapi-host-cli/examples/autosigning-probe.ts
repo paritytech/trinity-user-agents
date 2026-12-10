@@ -24,6 +24,9 @@
 //      deploy takes 2.5 minutes of pure signing.
 //
 // This probe measures both, before/after the grant, and prints a verdict.
+// It signs with the product's own account, for which the core raises no
+// terminal prompt at all, so both phases count zero prompts and every
+// verdict comes out INCONCLUSIVE. Only the timings still answer question 2.
 //
 // HOW IT MEASURES
 //

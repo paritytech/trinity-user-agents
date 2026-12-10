@@ -100,10 +100,9 @@ export function createHostCallbacks(
   };
 
   /**
-   * Ask for consent that carries a lifetime. Presenters may answer with a
-   * duration; one that only answers yes/no gets its yes read as the lasting
-   * grant, which is what the boolean permission callbacks recorded before
-   * the core could express "once".
+   * Ask for consent that carries a lifetime. A presenter that answers only
+   * yes/no cannot say "always" or "never", nor tell a refusal from a prompt
+   * it could not show, so its yes covers this once and its no stores nothing.
    */
   const askPermission = async (
     request: ConfirmRequest,
@@ -111,7 +110,10 @@ export function createHostCallbacks(
     if (presenter.confirmPermission !== undefined) {
       return presenter.confirmPermission(request);
     }
-    return (await presenter.confirm(request)) ? "AllowAlways" : "Deny";
+    if (await presenter.confirm(request)) {
+      return "AllowOnce";
+    }
+    throw new Error("permission refused on a yes/no prompt; nothing stored");
   };
 
   return {
@@ -154,17 +156,20 @@ export function createHostCallbacks(
           `permission: ${JSON.stringify(request.permission)}`,
         ];
         if (request.permission.tag === "PreimageSubmit") {
-          // Bulletin uploads are signed in-core with the allowance key granted
-          // at login and never reach the wallet, so this answer is the only
-          // decision the user makes about them.
+          // The core signs each upload with the app's Bulletin allowance key
+          // and raises no review for it. The phone sees only the allowance
+          // being set up or renewed, so this answer is the user's only say
+          // over what is uploaded.
           return askPermission({
             title: "Let this app publish data to the Bulletin chain",
             details,
             phoneVerifies: false,
             phoneNote:
-              "Approving here is final. Each upload is signed locally with " +
-              "the Bulletin allowance you approved at login and goes to the " +
-              "chain at once. Always covers every later upload from this app.",
+              "Uploads are not shown on your phone: each one is signed on " +
+              "this computer and goes to the chain at once. Your phone is " +
+              "asked only to set up or renew this app's Bulletin allowance. " +
+              "Once covers one upload; always covers every later upload from " +
+              "this app.",
           });
         }
         return askPermission({

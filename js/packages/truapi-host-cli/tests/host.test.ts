@@ -17,7 +17,12 @@ import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createClient, createTransport } from "@parity/truapi";
-import type { AuthState } from "@parity/truapi-host";
+import type {
+  AuthState,
+  BundledStack,
+  StackFetchRequest,
+  StackStatus,
+} from "@parity/truapi-host";
 
 import { createCliHost, type CliHost } from "../src/host.js";
 import type { ConfirmRequest } from "../src/reviews.js";
@@ -25,6 +30,16 @@ import type { HostPresenter } from "../src/presenter.js";
 
 /** The stacks this repository bundles, each a link and a signed descriptor. */
 const STACKS = join(import.meta.dir, "..", "..", "..", "..", "stacks");
+
+/** The Paseo Next v2 stack as this repository bundles it. */
+async function bundledStack(): Promise<BundledStack> {
+  return {
+    pointer: (
+      await readFile(join(STACKS, "paseo-next-v2.link"), "utf8")
+    ).trim(),
+    descriptor: await readFile(join(STACKS, "paseo-next-v2.json")),
+  };
+}
 
 /** A presenter with scripted decisions and a full recording. */
 function createScriptedPresenter(decide: (request: ConfirmRequest) => boolean) {
@@ -59,12 +74,7 @@ describe("createCliHost against the real wasm core", () => {
     host = await createCliHost({
       host: { name: "host-cli tests", version: "0.0.0-test" },
       pairing: { deeplinkScheme: "polkadotapp" },
-      stack: {
-        pointer: (
-          await readFile(join(STACKS, "paseo-next-v2.link"), "utf8")
-        ).trim(),
-        descriptor: await readFile(join(STACKS, "paseo-next-v2.json")),
-      },
+      stack: await bundledStack(),
       // No endpoints: the test must stay offline. featureSupported and
       // chain.connect both answer from this map.
       chains: {},
@@ -115,6 +125,20 @@ describe("createCliHost against the real wasm core", () => {
       expect(key.startsWith(prefix)).toBe(true);
     }
 
+    product.dispose();
+  });
+
+  it("As a host embedder, a product runs under the stack's TLD and one the stack does not serve is refused", () => {
+    // Given
+    // Product accounts, storage and permissions key on the id the core
+    // serves, so the host must report that id rather than the one it was given.
+    const product = host.createProduct({ productId: "host-cli-test.dot" });
+
+    // Then
+    expect(String(product.productId)).toBe("host-cli-test.paseo");
+    expect(() =>
+      host.createProduct({ productId: "host-cli-test.testnet" }),
+    ).toThrow();
     product.dispose();
   });
 
@@ -204,5 +228,54 @@ describe("createCliHost against the real wasm core", () => {
     // Core storage (the host's own slots) survives. Only the product side is
     // identity-tainted.
     product.dispose();
+  });
+});
+
+describe("createCliHost stack refresh", () => {
+  it("As a host embedder, the core fetches the stack's descriptor through my fetcher and tells me how it went", async () => {
+    // Given
+    // Without a fetcher the core never leaves its bundled copy, so a chain
+    // that restarts from genesis stays unreachable until a new build ships.
+    const dir = await mkdtemp(join(tmpdir(), "host-cli-stack-"));
+    const stack = await bundledStack();
+    const requests: StackFetchRequest[] = [];
+    const statuses: StackStatus[] = [];
+    const host = await createCliHost({
+      host: { name: "host-cli tests", version: "0.0.0-test" },
+      pairing: { deeplinkScheme: "polkadotapp" },
+      stack,
+      chains: {},
+      extensionVersions: { chains: [] },
+      storageDir: dir,
+      presenter: createScriptedPresenter(() => false).presenter,
+      logLevel: "off",
+      fetchStackDescriptor: async (request) => {
+        requests.push(request);
+        throw new Error("offline");
+      },
+      stackChanged: (status) => statuses.push(status),
+    });
+
+    // When
+    // A core whose storage holds no fetched copy asks at start.
+    for (let i = 0; i < 300 && statuses.length < 2; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+
+    // Then
+    expect({
+      requests,
+      refreshes: statuses.map((status) => status.lastRefresh),
+    }).toEqual({
+      requests: [
+        {
+          url: new URL(stack.pointer).searchParams.get("url") ?? "",
+          maxBytes: 1024 * 1024,
+        },
+      ],
+      refreshes: [undefined, { outcome: "unreachable", reason: "offline" }],
+    });
+    host.dispose();
+    await rm(dir, { recursive: true, force: true });
   });
 });

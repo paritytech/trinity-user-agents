@@ -17,6 +17,7 @@ import type {
   BundledStack,
   ExtensionVersionMap,
   ProductId,
+  StackCallbacks,
   WireProvider,
 } from "@parity/truapi-host";
 import { createChainPool, type ChainEndpoints } from "./chain-pool.js";
@@ -34,10 +35,26 @@ export interface CliHostConfig {
   /**
    * The Trinity stack this host runs: its link and the signed descriptor the
    * app bundles. Every chain the core uses and the network products see in
-   * `getChainInfo` come from it. The core stays on this copy for the life of
-   * the process.
+   * `getChainInfo` come from it. The core starts from this copy. Without
+   * `fetchStackDescriptor` it never takes a newer one, so once a chain of the
+   * stack restarts from genesis the core refuses that chain until a build
+   * ships the new descriptor.
    */
   stack: BundledStack;
+  /**
+   * Fetch the stack's descriptor over HTTP. Throw or reject when the server
+   * gave no usable answer: the core keeps its copy and reports
+   * `unreachable`. The core gives up after 30 seconds. It asks once its
+   * copy is an hour old, which is at start unless the copy it stored was
+   * fetched less than an hour ago, and every five minutes while a chain's
+   * genesis differs from the descriptor's.
+   */
+  fetchStackDescriptor?: StackCallbacks["fetchStackDescriptor"];
+  /**
+   * The stack's status when the runtime starts, and on each change. For a
+   * host without `fetchStackDescriptor` only `mismatches` can change.
+   */
+  stackChanged?: StackCallbacks["stackChanged"];
   /**
    * Chains this host serves, keyed by genesis hash. Also answers the core's
    * `featureSupported` probes.
@@ -209,12 +226,19 @@ export async function createCliHost(config: CliHostConfig): Promise<CliHost> {
     log: config.log,
   });
 
-  // The runtime expects one callback OUTSIDE the typed platform surface:
-  // `requestWorkerTransition`, the core's signal to start or stop a product's
-  // worker. Workers are how browsers deploy product cores. This host runs the
-  // core in-process, so the request is acknowledged as a no-op.
+  // The runtime takes three callbacks OUTSIDE the typed platform surface: the
+  // optional stack hooks, and `requestWorkerTransition`, the core's signal to
+  // start or stop a product's worker. Workers are how browsers deploy product
+  // cores. This host runs the core in-process, so the request is acknowledged
+  // as a no-op.
   const rawCallbacks = {
     ...(core.createRawCallbacks(callbacks) as Record<string, unknown>),
+    ...(config.fetchStackDescriptor !== undefined && {
+      fetchStackDescriptor: config.fetchStackDescriptor,
+    }),
+    ...(config.stackChanged !== undefined && {
+      stackChanged: config.stackChanged,
+    }),
     requestWorkerTransition: (productId: ProductId, transition: string) => {
       config.log?.(`requestWorkerTransition(${productId}, ${transition})`);
     },
