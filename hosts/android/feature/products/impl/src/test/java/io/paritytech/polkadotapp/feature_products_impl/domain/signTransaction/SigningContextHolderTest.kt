@@ -2,14 +2,14 @@ package io.paritytech.polkadotapp.feature_products_impl.domain.signTransaction
 
 import io.paritytech.polkadotapp.feature_account_api.domain.derivation.DerivationIndex32
 import io.paritytech.polkadotapp.feature_products_api.model.ProductAccountId
-import io.paritytech.polkadotapp.feature_products_api.model.signing.SignedTransaction
-import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningAccount
-import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningContext
-import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningContextHolder
-import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningRequestBody
+import io.paritytech.polkadotapp.feature_products_impl.model.signing.SigningAccount
+import io.paritytech.polkadotapp.feature_products_impl.model.signing.SigningContext
+import io.paritytech.polkadotapp.feature_products_impl.model.signing.SigningContextHolder
+import io.paritytech.polkadotapp.feature_products_impl.model.signing.SigningRequestBody
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Test
+import uniffi.truapi.ProductId
 
 class SigningContextHolderTest {
     @Test
@@ -42,15 +42,16 @@ class SigningContextHolderTest {
         override val requesterName = "product.dot"
         override val requesterIconUrl = ""
         override val signingRequestBody = SigningRequestBody.SignVrf(
-            account = ProductAccountId("product.dot", DerivationIndex32.default()),
+            account = ProductAccountId(ProductId.parse("product.dot").getOrThrow(), DerivationIndex32.default()),
             transcriptLabel = ByteArray(0),
             items = emptyList(),
         )
         override val signingAccount = SigningAccount.Product(signingRequestBody.account)
 
-        override suspend fun approve(sign: suspend () -> Result<SignedTransaction>) =
-            Result.success(Unit)
+        override suspend fun approve() = Result.success(Unit)
 
         override suspend fun deliverRejection() = Result.success(Unit)
+
+        override suspend fun await() = false
     }
 }

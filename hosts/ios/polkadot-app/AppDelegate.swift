@@ -9,6 +9,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     let issueMonitoringService: IssueMonitoringServiceProtocol = IssueMonitoringFactory.createService(
         dsn: GeneratedSecrets.sentryDSN
     )
+    let deviceReadingsMonitor = IssueMonitoringFactory.createDeviceReadingsMonitor { Logger.shared.info($0) }
 
     var apnsTokenProvider: APNSTokenProviding {
         APNSTokenProviderFacade.sharedManager
@@ -28,12 +29,17 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         configureTips()
 
         issueMonitoringService.setup()
+        addHostLogSink()
+        deviceReadingsMonitor.start()
 
+        // The OS requires every background task handler to be registered before launch finishes.
+        StatementRenewalBackgroundTask.shared?.register()
         CoreDurableRecoveryTask.shared.register()
 
         UserNotificationService.shared.startGatheringNotifications()
 
         LegacyGameAlarmCleanup.run()
+        LegacyOnrampStateCleanup.run()
 
         PushKitService.shared.register(for: [.voIP])
         application.registerForRemoteNotifications()
@@ -62,9 +68,22 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     ) {
         logger.error("DidFailToRegisterForRemoteNotificationsWithError \(error)")
     }
+
+    func application(
+        _: UIApplication,
+        shouldAllowExtensionPointIdentifier extensionPointIdentifier: UIApplication.ExtensionPointIdentifier
+    ) -> Bool {
+        extensionPointIdentifier != .keyboard || !ThirdPartyKeyboardPolicy.isRestricted
+    }
 }
 
 private extension AppDelegate {
+    func addHostLogSink() {
+        guard let sink = IssueMonitoringFactory.createLogSink(dsn: GeneratedSecrets.sentryDSN) else { return }
+
+        Logger.shared.log.addDestination(HostLogSinkDestination(sink: sink))
+    }
+
     func configureTips() {
         #if TESTNET_FEATURE
             resetTipsDatastoreIfRequested()

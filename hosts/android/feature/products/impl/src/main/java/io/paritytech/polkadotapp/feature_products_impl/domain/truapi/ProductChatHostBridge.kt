@@ -1,29 +1,39 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.truapi
 
 import io.parity.truapi.ChatHostBridge
+import io.parity.truapi.HOST_DEFAULT_CHAT_ROOM_CONFIG
 import io.paritytech.polkadotapp.common.domain.model.toDataByteArray
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.CreateRoomStatus
 import io.paritytech.polkadotapp.feature_products_api.model.ProductChatIdParameter
-import io.paritytech.polkadotapp.feature_products_api.model.ProductId
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.ProductBotMessage
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.ProductChatMessaging
+import io.paritytech.polkadotapp.feature_products_impl.domain.bot.ProductRoomFooter
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.model.CreateProductRoomRequest
+import io.paritytech.polkadotapp.feature_products_impl.domain.bot.model.ProductChatIcon
 import kotlinx.coroutines.flow.firstOrNull
 import timber.log.Timber
 import uniffi.truapi.ChatBotRegistrationStatus
 import uniffi.truapi.ChatMessageContent
 import uniffi.truapi.ChatRoom
+import uniffi.truapi.ChatRoomConfig
 import uniffi.truapi.ChatRoomFooter
 import uniffi.truapi.ChatRoomRegistrationStatus
+import uniffi.truapi.HostChatCreateRoomException
 import uniffi.truapi.HostRejection
+import uniffi.truapi.ImageSource
+import uniffi.truapi.ProductId
 
 class ProductChatHostBridge(
     private val productId: ProductId,
     private val chatMessaging: ProductChatMessaging,
 ) : ChatHostBridge {
-    override suspend fun createRoom(roomId: String, name: String, icon: String): ChatRoomRegistrationStatus {
+    override suspend fun createRoom(roomId: String, name: String, icon: ImageSource?, config: ChatRoomConfig): ChatRoomRegistrationStatus {
+        if (config != HOST_DEFAULT_CHAT_ROOM_CONFIG) {
+            throw HostChatCreateRoomException.Unknown("this host keeps only the default room configuration")
+        }
         if (roomId.isEmpty()) throw HostRejection.Rejected("a chat room needs an id")
-        return chatMessaging.createRoom(CreateProductRoomRequest(ProductChatIdParameter(roomId), name, icon))
+        val roomIcon = ProductChatIcon.fromCoreImage(icon)
+        return chatMessaging.createRoom(CreateProductRoomRequest(ProductChatIdParameter(roomId), name, roomIcon))
             .orReject()
             .status
             .toCoreStatus()
@@ -43,11 +53,12 @@ class ProductChatHostBridge(
 
     override suspend fun setRoomFooter(roomId: String, footer: ChatRoomFooter) {
         if (roomId.isEmpty()) throw HostRejection.Rejected("a chat room needs an id")
-        val showsTextInput = when (footer) {
-            ChatRoomFooter.TEXT_INPUT -> true
-            ChatRoomFooter.EMPTY -> false
+        val roomFooter = when (footer) {
+            ChatRoomFooter.TextInput -> ProductRoomFooter.TextInput
+            ChatRoomFooter.Empty -> ProductRoomFooter.Empty
+            is ChatRoomFooter.Card -> ProductRoomFooter.Card(footer.v1.messageType, footer.v1.payload.toDataByteArray())
         }
-        chatMessaging.setRoomFooter(ProductChatIdParameter(roomId), showsTextInput).orReject()
+        chatMessaging.setRoomFooter(ProductChatIdParameter(roomId), roomFooter).orReject()
     }
 
     override suspend fun listRooms(): List<ChatRoom> =

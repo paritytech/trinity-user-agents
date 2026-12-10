@@ -10,9 +10,16 @@ protocol ContactsLocalStorageServicing {
         by accountId: AccountId
     ) -> BaseOperation<Chat.Contact?>
 
+    func getContacts(
+        by accountIds: [AccountId]
+    ) -> BaseOperation<[Chat.Contact]>
+
     func getContact(
         byPushId pushId: String
     ) -> CompoundOperationWrapper<Chat.Contact?>
+
+    /// Contacts whose chat request has been accepted, blocked contacts included.
+    func getEstablishedContacts() -> BaseOperation<[Chat.Contact]>
 
     func updateOugoingSettings(_ settingsList: [Chat.ContactOutgoingSettings]) -> BaseOperation<Void>
     func updateVoIPOugoingSettings(_ settingsList: [Chat.VoIPContactOutgoingSettings]) -> BaseOperation<Void>
@@ -44,6 +51,23 @@ final class ContactsLocalStorageService: ContactsLocalStorageServicing {
         return repository.fetchOperation(by: { accountId.toHex() }, options: .init())
     }
 
+    func getContacts(
+        by accountIds: [AccountId]
+    ) -> BaseOperation<[Chat.Contact]> {
+        let filter = NSPredicate(
+            format: "%K IN %@",
+            #keyPath(CDChatContact.identifier),
+            accountIds.map { $0.toHex() }
+        )
+
+        return storageFacade.createRepository(
+            filter: filter,
+            sortDescriptors: [],
+            mapper: AnyCoreDataMapper(ChatContactMapper())
+        )
+        .fetchAllOperation(with: .init())
+    }
+
     func getContact(
         byPushId pushId: String
     ) -> CompoundOperationWrapper<Chat.Contact?> {
@@ -66,6 +90,15 @@ final class ContactsLocalStorageService: ContactsLocalStorageServicing {
             targetOperation: mappingOperation,
             dependencies: [fetchOperation]
         )
+    }
+
+    func getEstablishedContacts() -> BaseOperation<[Chat.Contact]> {
+        storageFacade.createRepository(
+            filter: NSPredicate(format: "%K == nil", #keyPath(CDChatContact.chatRequest)),
+            sortDescriptors: [],
+            mapper: AnyCoreDataMapper(ChatContactMapper())
+        )
+        .fetchAllOperation(with: .init())
     }
 
     func updateOugoingSettings(_ settingsList: [Chat.ContactOutgoingSettings]) -> BaseOperation<Void> {

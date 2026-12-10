@@ -68,14 +68,15 @@ fun PolkadotMenuListItem(
 
 @Composable
 fun PolkadotMenuListScope.PolkadotMenuListItem(
+    modifier: Modifier = Modifier,
     leading: (@Composable BoxScope.() -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
     title: @Composable () -> Unit,
     description: (@Composable () -> Unit)? = null,
-    onClick: () -> Unit,
+    onClick: (() -> Unit)?,
 ) {
     PolkadotMenuListItemInternal(
-        modifier = Modifier,
+        modifier = modifier,
         shape = menuItemShape(),
         leading = leading,
         trailing = trailing,
@@ -102,7 +103,7 @@ private fun PolkadotMenuListItemInternal(
     trailing: (@Composable () -> Unit)?,
     title: @Composable () -> Unit,
     description: (@Composable () -> Unit)?,
-    onClick: () -> Unit,
+    onClick: (() -> Unit)?,
 ) {
     PolkadotSurface(
         modifier = modifier,

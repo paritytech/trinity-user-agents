@@ -5,7 +5,6 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import io.parity.truapi.TrUAPIProductExecution
 import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsTldProvider
-import io.paritytech.polkadotapp.feature_products_api.model.ProductId
 import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.CallingProductIdProvider
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.ProductPermissionGuard
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.models.ProductPermission
@@ -14,11 +13,13 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -26,12 +27,14 @@ import org.mockito.Mockito.mock
 import org.mockito.Mockito.verify
 import org.mockito.Mockito.verifyNoInteractions
 import org.mockito.Mockito.verifyNoMoreInteractions
+import uniffi.truapi.ProductId
 import uniffi.truapi.RemotePermission
 import uniffi.truapi.RemotePermissionRequest
 import java.net.URI
+import java.util.concurrent.Executors
 
 class WebViewPermissionClientTest {
-    private val productId = ProductId.fromStoredValue("product.paseo")
+    private val productId = ProductId.parse("product.paseo").getOrThrow()
     private var currentProduct = productId
     private val guard = mock(ProductPermissionGuard::class.java)
     private val execution = mock(TrUAPIProductExecution::class.java)
@@ -82,7 +85,7 @@ class WebViewPermissionClientTest {
     @Test
     fun `a different current product cannot borrow the execution authorization`() = runBlocking<Unit> {
         client.useTrUAPIPermissions(productId, execution, scope)
-        currentProduct = ProductId.fromStoredValue("other.paseo")
+        currentProduct = ProductId.parse("other.paseo").getOrThrow()
 
         assertNotNull(client.shouldInterceptRequest(view, resource("https://api.example.com/data")))
 
@@ -118,6 +121,28 @@ class WebViewPermissionClientTest {
 
         assertNotNull(withTimeout(5_000) { response.await() })
         verifyRustAuthorization()
+    }
+
+    @Test
+    fun `authorization runs off the product scope's thread`() = runBlocking<Unit> {
+        val productThread = Executors.newSingleThreadExecutor { task -> Thread(task, "product-scope") }
+        val productScope = CoroutineScope(SupervisorJob() + productThread.asCoroutineDispatcher())
+        try {
+            client.useTrUAPIPermissions(productId, execution, productScope)
+            var authorizingThread: String? = null
+            whenever(execution.authorizeRemotePermission(permission)).thenAnswer {
+                authorizingThread = Thread.currentThread().name
+                true
+            }
+
+            assertNull(client.shouldInterceptRequest(view, resource("https://api.example.com/data")))
+
+            assertNotEquals("product-scope", authorizingThread)
+            verifyRustAuthorization()
+        } finally {
+            productScope.cancel()
+            productThread.shutdown()
+        }
     }
 
     @Test

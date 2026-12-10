@@ -3,7 +3,6 @@ import Keystore_iOS
 import SubstrateSdk
 import Coinage
 import ChainRegistry
-import BackgroundExecution
 
 @MainActor
 enum AssetDetailsViewFactory {
@@ -21,24 +20,19 @@ enum AssetDetailsViewFactory {
         context: WalletFlowContextProtocol,
         chainAsset: ChainAsset
     ) -> AssetDetailsScene {
-        let fundingDomainProvider = FundingDomainProvider(hostProvider: context.flowState.hostProvider)
         let interactor = AssetDetailsInteractor(
             priceLocalSubscriptionFactory: PriceProviderFactory.shared,
-            fiatOnrampTrackingService: context.fiatOnrampTrackingService,
             chainAsset: chainAsset,
             coinageService: context.coinageService,
             coinageBackupSyncService: context.coinageBackupSyncService,
-            fundingDomainProvider: fundingDomainProvider
+            fundingOpener: ServiceFundingOpener(
+                service: context.fundingService,
+                activity: context.fundingActivityCenter,
+                logger: Logger.shared
+            )
         )
 
-        #if TESTNET_FEATURE
-            interactor.backgroundExecutor = ConnectionRetainingExecutor(
-                provider: ChainRegistryFacade.sharedRegistry
-            )
-            interactor.topupService = TopUpService.create(for: chainAsset.chainAssetId)
-        #endif
-
-        let wireframe = AssetDetailsWireframe(context: context, fundingDomainProvider: fundingDomainProvider)
+        let wireframe = AssetDetailsWireframe(context: context)
         let presenter = AssetDetailsPresenter(
             interactor: interactor,
             wireframe: wireframe,

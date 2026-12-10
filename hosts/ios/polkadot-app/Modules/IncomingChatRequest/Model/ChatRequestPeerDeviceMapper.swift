@@ -66,13 +66,24 @@ extension ChatRequest.PeerDeviceForRequest: Identifiable {
 }
 
 extension NSManagedObjectContext {
+    /// Adds a peer device to a contact inside the caller's transaction.
+    func addPeerDevice(_ device: Chat.PeerDevice, to contact: CDChatContact) throws {
+        guard let contactAccountId = try contact.identifier?.fromHex() else { return }
+
+        try ContactDeviceSettingsMapper().populate(
+            entity: contact,
+            from: Chat.ContactDeviceSettings(accountId: contactAccountId, changes: [.added(device)]),
+            using: self
+        )
+    }
+
     func setupIncomingRequestPeerDeviceState(model: ChatRequest.ValidatedRemoteModel) throws {
         guard let peerDevice = model.peerDevice else {
             return
         }
 
         let predicate = NSPredicate.chatRequestPeerDeviceByRequestId(model.requestId)
-        let entity: CDChatRequestPeerDevice = try first(for: predicate) ?? CDChatRequestPeerDevice(context: self)
+        let entity: CDChatRequestPeerDevice = try first(for: predicate) ?? insertNew(CDChatRequestPeerDevice.self)
         let requestPeerDevice = ChatRequest.PeerDeviceForRequest(
             requestId: model.requestId,
             peerDevice: peerDevice
@@ -147,7 +158,7 @@ extension NSManagedObjectContext {
             relatedMessages: []
         )
 
-        let entity = CDChatMessage(context: self)
+        let entity = try insertNew(CDChatMessage.self)
 
         try ChatMessageEntityMapper().populate(
             entity: entity,

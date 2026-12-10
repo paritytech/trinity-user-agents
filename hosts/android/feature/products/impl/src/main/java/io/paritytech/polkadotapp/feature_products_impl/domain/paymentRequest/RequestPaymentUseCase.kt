@@ -3,6 +3,7 @@ package io.paritytech.polkadotapp.feature_products_impl.domain.paymentRequest
 import io.paritytech.polkadotapp.chains.network.binding.Balance
 import io.paritytech.polkadotapp.common.domain.model.AccountId
 import io.paritytech.polkadotapp.common.utils.flatMap
+import io.paritytech.polkadotapp.common.utils.mapError
 import io.paritytech.polkadotapp.common.utils.mapErrorInstance
 import io.paritytech.polkadotapp.feature_coinage_api.domain.externalPayment.ExternalPaymentError
 import io.paritytech.polkadotapp.feature_coinage_api.domain.externalPayment.ExternalPaymentKey
@@ -12,16 +13,16 @@ import io.paritytech.polkadotapp.feature_coinage_api.domain.externalPayment.Paym
 import io.paritytech.polkadotapp.feature_coinage_api.domain.model.CoinageBalance
 import io.paritytech.polkadotapp.feature_coinage_api.domain.recycling.CoinageRecyclingStrategySettings
 import io.paritytech.polkadotapp.feature_coinage_api.domain.recycling.RecyclingStrategyType
+import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.PaymentAuthenticationUseCase
 import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.TotalBalanceUseCase
-import io.paritytech.polkadotapp.feature_products_api.model.ProductId
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.ProductPermissionGuard
-import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.WhitelistedProductsProvider
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.models.ProductPermission
 import io.paritytech.polkadotapp.feature_products_impl.presentation.productBotManagement.ProductsRouter
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
+import uniffi.truapi.ProductId
 import javax.inject.Inject
 
 /** Which side hides a short balance from a product that lacks BalanceAccess. */
@@ -62,10 +63,10 @@ class RealRequestPaymentUseCase @Inject constructor(
     private val externalPaymentPlanner: ExternalPaymentPlanner,
     private val totalBalanceUseCase: TotalBalanceUseCase,
     private val permissionGuard: ProductPermissionGuard,
-    private val whitelistedProductsProvider: WhitelistedProductsProvider,
     private val recyclingStrategySettings: CoinageRecyclingStrategySettings,
     private val paymentRequestContextHolder: PaymentRequestContextHolder,
     private val productsRouter: ProductsRouter,
+    private val paymentAuthenticationUseCase: PaymentAuthenticationUseCase,
 ) : RequestPaymentUseCase {
     override suspend fun requestPayment(
         productId: ProductId,
@@ -100,14 +101,15 @@ class RealRequestPaymentUseCase @Inject constructor(
         }
 
         return privacyWarningNeeded(amount).flatMap { warn ->
-            val steps = buildList {
-                if (productId !in whitelistedProductsProvider.whitelistedProducts()) add(PaymentRequestStep.Confirm)
-                if (warn) add(PaymentRequestStep.PrivacyWarning)
-            }
-
-            prompt(productId, amount, steps)
+            prompt(productId, amount, PaymentRequestStep.Confirm)
+                .flatMap { authenticateDeviceOwner(amount) }
+                .flatMap { if (warn) prompt(productId, amount, PaymentRequestStep.PrivacyWarning) else Result.success(Unit) }
         }
     }
+
+    private suspend fun authenticateDeviceOwner(amount: Balance): Result<Unit> =
+        paymentAuthenticationUseCase.authenticateIfRequired(amount)
+            .mapError { PaymentRequestError.Rejected() }
 
     private suspend fun privacyWarningNeeded(amount: Balance): Result<Boolean> {
         if (recyclingStrategySettings.getStrategy() == RecyclingStrategyType.MIN_PRIVACY) return Result.success(false)
@@ -115,12 +117,14 @@ class RealRequestPaymentUseCase @Inject constructor(
         return externalPaymentPlanner.canPayPrivately(amount).map { !it }
     }
 
-    private suspend fun prompt(productId: ProductId, amount: Balance, steps: List<PaymentRequestStep>): Result<Unit> {
-        if (steps.isEmpty()) return Result.success(Unit)
-
-        val context = PaymentRequestContext(productId = productId, amount = amount, steps = steps)
+    private suspend fun prompt(productId: ProductId, amount: Balance, step: PaymentRequestStep): Result<Unit> {
+        val context = PaymentRequestContext(productId = productId, amount = amount, step = step)
         paymentRequestContextHolder.set(context)
-        productsRouter.openPaymentRequestPrompt()
+
+        if (!productsRouter.openPaymentRequestPrompt()) {
+            paymentRequestContextHolder.clear(context)
+            return Result.failure(PaymentRequestError.Rejected())
+        }
 
         return when (context.awaitDecision()) {
             PaymentRequestContext.Decision.Approved -> Result.success(Unit)
@@ -129,7 +133,7 @@ class RealRequestPaymentUseCase @Inject constructor(
     }
 
     /**
-     * Checked with `check`, not `requestPermission`, so the user is never prompted for BalanceAccess just to be
+     * Checked with `check`, which never prompts, so the user is never asked for BalanceAccess just to be
      * told the payment cannot happen. Without it the product learns nothing about the balance: a rejection is
      * all it gets. With [ShortfallDisclosure.MASKED_BY_CORE] the core makes that call instead.
      */

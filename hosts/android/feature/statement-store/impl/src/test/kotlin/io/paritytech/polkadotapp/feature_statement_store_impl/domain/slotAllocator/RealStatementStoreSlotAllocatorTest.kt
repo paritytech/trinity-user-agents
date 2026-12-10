@@ -11,11 +11,13 @@ import io.paritytech.polkadotapp.common.domain.model.CurrentTimeContext
 import io.paritytech.polkadotapp.common.domain.model.toDataByteArray
 import io.paritytech.polkadotapp.common.utils.progressStallReport.StalenessReportCollector
 import io.paritytech.polkadotapp.feature_people_api.domain.PeopleCollection
+import io.paritytech.polkadotapp.feature_statement_store_api.domain.slotAllocator.CollectionSlot
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.slotAllocator.OnExistingAllocationStrategy
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.slotAllocator.SlotPriority
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.slotAllocator.StatementSlotsForCollection
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.slotAllocator.StatementStoreSlot
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.slotAllocator.StatementStoreSlotAllocationError
+import io.paritytech.polkadotapp.feature_statement_store_api.domain.slotAllocator.StatementStoreSlotHolder
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.slotAllocator.StatementStoreSlots
 import io.paritytech.polkadotapp.feature_statement_store_impl.data.repository.StatementStoreSlotAllocationRepository
 import io.paritytech.polkadotapp.feature_statement_store_impl.data.repository.StatementStoreSlotRepository
@@ -33,10 +35,12 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import org.mockito.Mockito.inOrder
 import org.mockito.Mockito.mock
 import org.mockito.Mockito.never
 import org.mockito.Mockito.times
 import org.mockito.Mockito.verify
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.ExperimentalTime
 import kotlin.time.Instant
@@ -48,9 +52,11 @@ class RealStatementStoreSlotAllocatorTest {
     private val period = 100u
 
     private val target: AccountId = byteArrayOf(0x01).toDataByteArray()
+    private val targetHolder = StatementStoreSlotHolder.Local(target, derivationPath = "//target")
     private val accountHigh: AccountId = byteArrayOf(0x02).toDataByteArray()
     private val accountNormal: AccountId = byteArrayOf(0x03).toDataByteArray()
     private val accountUntracked: AccountId = byteArrayOf(0x04).toDataByteArray()
+    private val accountCritical: AccountId = byteArrayOf(0x05).toDataByteArray()
 
     private val fixedNow: Instant = Instant.fromEpochSeconds(1_000_000)
     private val fixedTimeContext = CurrentTimeContext { fixedNow }
@@ -66,6 +72,7 @@ class RealStatementStoreSlotAllocatorTest {
     private val allocationRepository: StatementStoreSlotAllocationRepository =
         mock(StatementStoreSlotAllocationRepository::class.java)
     private val renewer: StatementStoreSlotRenewer = mock(StatementStoreSlotRenewer::class.java)
+    private val slotReplacer: StatementStoreSlotReplacer = mock(StatementStoreSlotReplacer::class.java)
     private val lock = StatementStoreSlotRenewalLock()
     private val knownChains = KnownChains(people = chainId, assetHub = "assetHub", bulletIn = "bulletIn", hydration = null)
 
@@ -81,6 +88,8 @@ class RealStatementStoreSlotAllocatorTest {
         renewer = renewer,
         renewalLock = lock,
         currentTimeContext = fixedTimeContext,
+        currentPeriodProvider = { period },
+        slotReplacer = slotReplacer,
     )
 
     @Before
@@ -106,8 +115,8 @@ class RealStatementStoreSlotAllocatorTest {
     }
 
     @Test
-    fun `target-priority invocation - stale rows for target trigger renewer with priorityAccount = target`() = runBlocking<Unit> {
-        withStaleAllocationsFor(target)
+    fun `stale rows trigger renewer with priorityAccount = target`() = runBlocking<Unit> {
+        withStaleAllocations()
         withSlotTakenBy(target)
 
         allocate(OnExistingAllocationStrategy.IGNORE, SlotPriority.Normal)
@@ -116,7 +125,7 @@ class RealStatementStoreSlotAllocatorTest {
     }
 
     @Test
-    fun `no renewer call when target rows are fresh`() = runBlocking<Unit> {
+    fun `no renewer call when no rows are stale`() = runBlocking<Unit> {
         withNoStaleAllocations()
         withSlotTakenBy(target)
 
@@ -141,6 +150,46 @@ class RealStatementStoreSlotAllocatorTest {
     }
 
     @Test
+    fun `stale rows of other accounts are renewed before target picks a free seq`() = runBlocking<Unit> {
+        withStaleAllocations()
+        withFreeSlot()
+        withSuccessfulSubmission()
+
+        allocate(OnExistingAllocationStrategy.INCREASE, SlotPriority.Critical)
+
+        verifyRenewedBeforeLoadingSlots()
+    }
+
+    @Test
+    fun `Critical caller cannot evict Critical slot - NoAllocationAvailable`() = runBlocking<Unit> {
+        withNoStaleAllocations()
+        withZeroCooldown()
+        withSlotTakenBy(accountCritical)
+        withTrackedPriorities(accountCritical to SlotPriority.Critical)
+
+        val result = allocate(OnExistingAllocationStrategy.INCREASE, SlotPriority.Critical)
+
+        assertNoAllocationAvailable(result)
+        verifyNoEvictionPerformed()
+        verifyNoExtrinsicSubmitted()
+    }
+
+    @Test
+    fun `Critical caller evicts High slot`() = runBlocking<Unit> {
+        withNoStaleAllocations()
+        withZeroCooldown()
+        withSlotTakenBy(accountHigh)
+        withTrackedPriorities(accountHigh to SlotPriority.High)
+        withSuccessfulSubmission()
+
+        val result = allocate(OnExistingAllocationStrategy.INCREASE, SlotPriority.Critical)
+
+        assertSuccess(result)
+        verifySlotDeletedFor(accountHigh, seq = 0u)
+        verifyAllocationInsertedFor(targetHolder, seq = 0u, priority = SlotPriority.Critical)
+    }
+
+    @Test
     fun `Normal caller evicts Normal slot - delete oldest + insert target row`() = runBlocking<Unit> {
         withNoStaleAllocations()
         withZeroCooldown()
@@ -152,7 +201,7 @@ class RealStatementStoreSlotAllocatorTest {
 
         assertSuccess(result)
         verifySlotDeletedFor(accountNormal, seq = 0u)
-        verifyAllocationInsertedFor(target, seq = 0u, priority = SlotPriority.Normal)
+        verifyAllocationInsertedFor(targetHolder, seq = 0u, priority = SlotPriority.Normal)
     }
 
     @Test
@@ -167,7 +216,7 @@ class RealStatementStoreSlotAllocatorTest {
 
         assertSuccess(result)
         verifySlotDeletedFor(accountHigh, seq = 0u)
-        verifyAllocationInsertedFor(target, seq = 0u, priority = SlotPriority.High)
+        verifyAllocationInsertedFor(targetHolder, seq = 0u, priority = SlotPriority.High)
     }
 
     @Test
@@ -203,6 +252,57 @@ class RealStatementStoreSlotAllocatorTest {
     }
 
     @Test
+    fun `old runtime - evictable slot still in replacement cooldown fails with Unknown`() = runBlocking<Unit> {
+        withNoStaleAllocations()
+        withSlotTakenBy(accountNormal)
+        withReplacementCooldown(2000.seconds)
+
+        val result = allocate(OnExistingAllocationStrategy.INCREASE, SlotPriority.Normal)
+
+        assertTrue(
+            "expected Unknown but was ${result.exceptionOrNull()}",
+            result.exceptionOrNull() is StatementStoreSlotAllocationError.Unknown,
+        )
+        verifyNoEvictionPerformed()
+        verifyNoExtrinsicSubmitted()
+    }
+
+    @Test
+    fun `old runtime - candidate still in cooldown is passed over for an older one past it`() = runBlocking<Unit> {
+        withNoStaleAllocations()
+        withSlotsTakenBy(accountHigh, accountNormal)
+        withTrackedPriorities(
+            accountHigh to SlotPriority.High,
+            accountNormal to SlotPriority.Normal,
+        )
+        withReplacementCooldown(950.seconds)
+        withSuccessfulSubmission()
+
+        val result = allocate(OnExistingAllocationStrategy.INCREASE, SlotPriority.High)
+
+        assertSuccess(result)
+        verifySlotDeletedFor(accountHigh, seq = 0u)
+        verifyNoEvictionOf(accountNormal)
+    }
+
+    @Test
+    fun `new runtime - slot handed over by the replacer is recorded without a ring proof submission`() = runBlocking<Unit> {
+        withNoStaleAllocations()
+        withSlotTakenBy(accountNormal)
+        whenever(slotRepository.supportsSlotReplacement()).thenReturn(Result.success(true))
+        val handedOver = CollectionSlot(collection, StatementStoreSlot.Taken(seq = 0u, accountId = accountNormal, since = fixedNow - 1000.seconds))
+        whenever(with(any<StalenessReportCollector>()) { slotReplacer.replaceFirstAvailable(any(), any(), eq(target)) })
+            .thenReturn(Result.success(handedOver))
+
+        val result = allocate(OnExistingAllocationStrategy.INCREASE, SlotPriority.Normal)
+
+        assertSuccess(result)
+        verifySlotDeletedFor(accountNormal, seq = 0u)
+        verifyAllocationInsertedFor(targetHolder, seq = 0u, priority = SlotPriority.Normal)
+        verifyNoExtrinsicSubmitted()
+    }
+
+    @Test
     fun `free seq path - no eviction, just insert target row with caller priority`() = runBlocking<Unit> {
         withNoStaleAllocations()
         withFreeSlot()
@@ -212,7 +312,7 @@ class RealStatementStoreSlotAllocatorTest {
 
         assertSuccess(result)
         verifyNoEvictionPerformed()
-        verifyAllocationInsertedFor(target, seq = 0u, priority = SlotPriority.High)
+        verifyAllocationInsertedFor(targetHolder, seq = 0u, priority = SlotPriority.High)
     }
 
     @Test
@@ -240,7 +340,7 @@ class RealStatementStoreSlotAllocatorTest {
 
         assertSuccess(result)
         verifyNoEvictionPerformed()
-        verifyAllocationInsertedFor(target, seq = 0u, priority = SlotPriority.High, inCollection = liteCollection)
+        verifyAllocationInsertedFor(targetHolder, seq = 0u, priority = SlotPriority.High, inCollection = liteCollection)
     }
 
     @Test
@@ -279,7 +379,7 @@ class RealStatementStoreSlotAllocatorTest {
         assertSuccess(result)
         verifySlotDeletedFor(accountNormal, seq = 0u, inCollection = liteCollection)
         verifyNoEvictionOf(accountHigh)
-        verifyAllocationInsertedFor(target, seq = 0u, priority = SlotPriority.High, inCollection = liteCollection)
+        verifyAllocationInsertedFor(targetHolder, seq = 0u, priority = SlotPriority.High, inCollection = liteCollection)
     }
 
     // -- setup helpers (every used method gets an explicit stub) --
@@ -299,11 +399,11 @@ class RealStatementStoreSlotAllocatorTest {
     }
 
     private suspend fun withNoStaleAllocations() {
-        whenever(allocationRepository.hasStaleFor(any(), any(), anyUInt())).thenReturn(false)
+        whenever(allocationRepository.hasAnyStale(any(), anyUInt())).thenReturn(false)
     }
 
-    private suspend fun withStaleAllocationsFor(account: AccountId) {
-        whenever(allocationRepository.hasStaleFor(any(), eq(account), anyUInt())).thenReturn(true)
+    private suspend fun withStaleAllocations() {
+        whenever(allocationRepository.hasAnyStale(any(), anyUInt())).thenReturn(true)
     }
 
     /** The chain has a single slot at seq 0, taken by [account]; no free seqs. */
@@ -335,9 +435,15 @@ class RealStatementStoreSlotAllocatorTest {
         }
     }
 
-    /** Cooldown is zero, so any taken slot is immediately replaceable. */
+    /** The runtime has no replace call and the cooldown is zero, so any taken slot is immediately replaceable. */
     private suspend fun withZeroCooldown() {
+        whenever(slotRepository.supportsSlotReplacement()).thenReturn(Result.success(false))
         whenever(slotRepository.replacementCooldown()).thenReturn(Result.success(0.seconds))
+    }
+
+    private suspend fun withReplacementCooldown(cooldown: Duration) {
+        whenever(slotRepository.supportsSlotReplacement()).thenReturn(Result.success(false))
+        whenever(slotRepository.replacementCooldown()).thenReturn(Result.success(cooldown))
     }
 
     private suspend fun withChainSlots(slots: StatementStoreSlots) {
@@ -383,12 +489,18 @@ class RealStatementStoreSlotAllocatorTest {
         verify(renewer, times(1)).renew(any(), eq(priorityAccount))
     }
 
+    private suspend fun verifyRenewedBeforeLoadingSlots() {
+        val order = inOrder(renewer, slotLoader)
+        order.verify(renewer).renew(any(), eq(target))
+        order.verify(slotLoader).loadSlots(any())
+    }
+
     private suspend fun assertRenewerNotInvoked() {
         verify(renewer, never()).renew(any(), any())
     }
 
     private suspend fun verifyNoAllocationInsertions() {
-        verify(allocationRepository, never()).insert(any(), any(), any(), anyUInt(), anyUInt(), any(), any())
+        verify(allocationRepository, never()).insert(any(), any(), any(), anyUInt(), anyUInt(), any(), any(), any())
     }
 
     private suspend fun verifyNoEvictionPerformed() {
@@ -404,7 +516,7 @@ class RealStatementStoreSlotAllocatorTest {
     }
 
     private suspend fun verifyAllocationInsertedFor(
-        account: AccountId,
+        holder: StatementStoreSlotHolder,
         seq: UInt,
         priority: SlotPriority,
         inCollection: PeopleCollection = collection,
@@ -412,11 +524,12 @@ class RealStatementStoreSlotAllocatorTest {
         verify(allocationRepository, times(1)).insert(
             chainId = eq(chainId),
             collection = eq(inCollection),
-            accountId = eq(account),
+            holder = eq(holder),
             seq = eqUInt(seq),
             latestRenewedPeriod = anyUInt(),
             since = any(),
             priority = eq(priority),
+            tag = any(),
         )
     }
 
@@ -433,6 +546,6 @@ class RealStatementStoreSlotAllocatorTest {
     )
 
     private suspend fun allocate(strategy: OnExistingAllocationStrategy, priority: SlotPriority): Result<Unit> {
-        return with(StalenessReportCollector.NoOp) { allocator.allocate(target, strategy, priority) }
+        return with(StalenessReportCollector.NoOp) { allocator.allocate(targetHolder, strategy, priority) }
     }
 }

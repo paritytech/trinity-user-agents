@@ -328,9 +328,13 @@ private class InMemoryCoinageAssetLedger(private val store: InMemoryLedger) : Co
         }
 
         val handedOff = inputKeys.filterTo(mutableSetOf()) { it in store.handoffs }
-        inputs.firstOrNull { it.publicKey in handedOff }?.let {
+        inputs.firstOrNull { it.publicKey in handedOff && it.input !is CoinageInput.Coin.Reclaimed }?.let {
             return io.paritytech.polkadotapp.feature_coinage_api.domain.transaction.model
                 .CoinageRegistrationError.InputHandedOff(it.input)
+        }
+        inputs.firstOrNull { it.publicKey !in handedOff && it.input is CoinageInput.Coin.Reclaimed }?.let {
+            return io.paritytech.polkadotapp.feature_coinage_api.domain.transaction.model
+                .CoinageRegistrationError.ReclaimedInputNotHandedOff(it.input)
         }
 
         val claimed = store.filterClaimed(inputKeys) + inputKeys.duplicates()
@@ -342,7 +346,12 @@ private class InMemoryCoinageAssetLedger(private val store: InMemoryLedger) : Co
         return null
     }
 
-    override suspend fun markHandedOff(assets: List<LedgerAsset>): Result<Unit> = store.transaction {
+    override suspend fun markHandedOff(assets: List<LedgerAsset>): Result<Unit> = mark(assets, committed = false)
+
+    override suspend fun markHandedOffCommitted(assets: List<LedgerAsset>): Result<Unit> =
+        mark(assets, committed = true)
+
+    private suspend fun mark(assets: List<LedgerAsset>, committed: Boolean): Result<Unit> = store.transaction {
         val claimed = store.filterClaimed(assets.map { it.publicKey })
         assets.firstOrNull { it.publicKey in claimed }?.asset?.let {
             throw io.paritytech.polkadotapp.feature_coinage_api.domain.transaction.model
@@ -357,7 +366,7 @@ private class InMemoryCoinageAssetLedger(private val store: InMemoryLedger) : Co
         assets.forEach { asset ->
             val owned = asset.asset ?: return@forEach
             if (asset.publicKey !in store.handoffs) {
-                store.handoffs = store.handoffs + (asset.publicKey to HandoffRow(owned, committed = false))
+                store.handoffs = store.handoffs + (asset.publicKey to HandoffRow(owned, committed = committed))
             }
         }
     }
@@ -494,6 +503,7 @@ private fun CoinageInput.kind() = when (this) {
 
 private fun CoinageInput.ownOrNull(): OwnAsset? = when (this) {
     is CoinageInput.Coin.Own -> OwnAsset.Coin(derivationIndex)
+    is CoinageInput.Coin.Reclaimed -> OwnAsset.Coin(derivationIndex)
     is CoinageInput.Coin.Received -> null
     is CoinageInput.Voucher -> OwnAsset.Voucher(ringVrfIndex)
 }

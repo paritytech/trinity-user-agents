@@ -51,6 +51,7 @@ sealed interface ChatMessageUiModel {
         override val status: ChatMessageUiModel.Status,
         override val origin: ChatMessageOrigin,
         val paymentStatus: Status,
+        val isReclaimRequested: Boolean,
         val amount: TokenAmountModel,
         val reactions: ImmutableList<Reaction>
     ) : ChatMessageUiModel {
@@ -77,7 +78,12 @@ sealed interface ChatMessageUiModel {
 
                     is Transferred,
                     is FailedDetection,
-                    is FailedTransfer -> false
+                    is FailedTransfer,
+                    is Reclaiming,
+                    is Reclaimed,
+                    is PartiallyReclaimed,
+                    is ReclaimFailed,
+                    is ClaimWindowExpired -> false
                 }
 
             data object Detecting : Status
@@ -86,6 +92,11 @@ sealed interface ChatMessageUiModel {
             data class Transferred(val transferred: TokenAmountModel) : Status
             data object FailedDetection : Status
             data object FailedTransfer : Status
+            data object Reclaiming : Status
+            data object Reclaimed : Status
+            data class PartiallyReclaimed(val reclaimed: TokenAmountModel) : Status
+            data object ReclaimFailed : Status
+            data object ClaimWindowExpired : Status
         }
     }
 
@@ -194,7 +205,7 @@ sealed interface ChatMessageUiModel {
         val chatId: ChatId,
     ) : ChatMessageUiModel
 
-    enum class Status { PENDING, SENT, READ, FAILED }
+    enum class Status { PENDING, SENT, DELIVERED, SEEN, FAILED }
     enum class Direction { INCOMING, OUTGOING }
 
     data class Reaction(val count: Int, val emoji: String, val reactedByUser: Boolean)
@@ -249,7 +260,7 @@ sealed class MessagePopUpUiState {
 }
 
 fun ChatMessageUiModel.isUnread(): Boolean {
-    return direction == ChatMessageUiModel.Direction.INCOMING && status != ChatMessageUiModel.Status.READ
+    return direction == ChatMessageUiModel.Direction.INCOMING && status != ChatMessageUiModel.Status.SEEN
 }
 
 fun ChatMessageUiModel.isOutgoing(): Boolean {
@@ -275,6 +286,7 @@ sealed interface MessageAction {
     data class ShowReactionDetails(val message: ChatMessageUiModel) : MessageAction
     data class ReplyPreviewTap(val messageId: ChatMessageId) : MessageAction
     data class ViewEditHistory(val message: ChatMessageUiModel) : MessageAction
+    data class ReclaimPayment(val message: ChatMessageUiModel.CoinagePayment) : MessageAction
     data object DismissActionMenu : MessageAction
 }
 

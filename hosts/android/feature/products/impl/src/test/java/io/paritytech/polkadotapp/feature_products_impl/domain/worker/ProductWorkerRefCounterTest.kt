@@ -7,9 +7,7 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageId
 import io.paritytech.polkadotapp.feature_products_api.model.JsUiEvent
 import io.paritytech.polkadotapp.feature_products_api.model.JsWidget
 import io.paritytech.polkadotapp.feature_products_api.model.ProductChatIdParameter
-import io.paritytech.polkadotapp.feature_products_api.model.ProductId
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.BindableProductsBotApi
-import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.HostApiInteractor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -27,16 +25,17 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import org.mockito.Mockito.mock
+import uniffi.truapi.ProductId
 import java.util.concurrent.atomic.AtomicInteger
 
 class ProductWorkerRefCounterTest {
-    private val productId = ProductId.fromStoredValue("coinflip.dot")
-    private val hostApiInteractor: HostApiInteractor = mock()
+    private val productId = ProductId.parse("coinflip.dot").getOrThrow()
 
     private class FakeWorker : ProductWorker {
         override suspend fun onUserMessage(roomId: ProductChatIdParameter?, text: String): Result<Unit> = Result.success(Unit)
         override fun renderMessage(roomId: ProductChatIdParameter?, messageId: ChatMessageId, messageType: String, messageData: DataByteArray): Flow<Result<JsWidget>> = emptyFlow()
+        override fun renderRoomFooter(roomId: ProductChatIdParameter, messageType: String, payload: DataByteArray): Flow<Result<JsWidget>> = emptyFlow()
+        override fun dispatchRoomFooterEvent(roomId: ProductChatIdParameter, messageType: String, actionId: String, eventType: JsUiEvent.Type) = Unit
         override fun dispatchEvent(event: JsUiEvent) = Unit
     }
 
@@ -67,7 +66,7 @@ class ProductWorkerRefCounterTest {
             override val io: CoroutineDispatcher = dispatcher
             override val computation: CoroutineDispatcher = dispatcher
         }
-        return RealProductWorkerRefCounter(hostApiInteractor, Lazy { factory }, dispatchers)
+        return RealProductWorkerRefCounter(Lazy { factory }, dispatchers)
     }
 
     @Test

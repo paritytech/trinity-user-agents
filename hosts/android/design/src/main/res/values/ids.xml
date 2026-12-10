@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="overlay_hiding_count" type="id" />
+    <item name="capture_protection_count" type="id" />
+</resources>

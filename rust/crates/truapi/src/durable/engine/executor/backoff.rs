@@ -1,21 +1,25 @@
-//! How long a bucket waits: between rounds that decide nothing, and before
-//! building a row again.
+//! How long a worker waits: after a failed read, before asking its policy
+//! again about a row it did not answer, and before building a row again.
 
 use core::time::Duration;
 
-/// The wait after the first round that decided nothing.
+/// The wait after the first failed read.
 pub const INITIAL_BACKOFF: Duration = Duration::from_secs(2);
-/// The longest wait between rounds that decide nothing.
-pub const MAX_BACKOFF: Duration = Duration::from_secs(120);
+/// The longest wait between failed reads.
+pub const MAX_BACKOFF: Duration = Duration::from_mins(2);
+/// How long a row the policy did not answer waits before it is asked about
+/// again, unless a change in its domain comes first.
+pub const ASK_AGAIN: Duration = Duration::from_secs(30);
+
 /// The wait before building a row again after its first attempt.
 pub const REBUILD_COOLDOWN: Duration = Duration::from_secs(5);
 /// The longest wait before building a row again.
-pub const MAX_REBUILD_COOLDOWN: Duration = Duration::from_secs(600);
+pub const MAX_REBUILD_COOLDOWN: Duration = Duration::from_mins(10);
 /// Enough doublings for every base here to pass its cap, and few enough that
 /// the multiplication cannot overflow.
 const MAX_DOUBLINGS: u32 = 10;
 
-/// The wait after `rounds` rounds in a row that decided nothing.
+/// The wait after `rounds` failed reads in a row.
 pub fn backoff(rounds: u32) -> Duration {
 	let doublings = rounds.saturating_sub(1);
 	exponential(INITIAL_BACKOFF, MAX_BACKOFF, doublings)
@@ -37,22 +41,4 @@ fn exponential(base: Duration, max: Duration, doublings: u32) -> Duration {
 }
 
 #[cfg(test)]
-mod tests {
-	use super::*;
-
-	#[test]
-	fn the_backoff_doubles_from_two_seconds_up_to_two_minutes() {
-		let waits: Vec<u64> = (1..=9).map(|rounds| backoff(rounds).as_secs()).collect();
-
-		assert_eq!(waits, vec![2, 4, 8, 16, 32, 64, 120, 120, 120]);
-		assert_eq!(backoff(u32::MAX), MAX_BACKOFF);
-	}
-
-	#[test]
-	fn the_rebuild_cooldown_doubles_from_five_seconds_up_to_ten_minutes() {
-		let waits: Vec<u64> = (0..=9).map(|rebuilds| cooldown(rebuilds).as_secs()).collect();
-
-		assert_eq!(waits, vec![0, 5, 10, 20, 40, 80, 160, 320, 600, 600]);
-		assert_eq!(cooldown(u32::MAX), MAX_REBUILD_COOLDOWN);
-	}
-}
+mod tests;

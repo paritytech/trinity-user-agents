@@ -32,7 +32,7 @@ final class MixnetUploadService: @unchecked Sendable {
 
     let context: MixnetUploadContext
     let senderProvider: AttachmentsSenderProviding
-    let allowanceManager: AllowanceManaging
+    let allowanceManager: any AllowanceManaging<AccountId>
     let retryPolicy: UploadRetryPolicy
 
     private var uploadTask: Task<Void, Never>?
@@ -42,7 +42,7 @@ final class MixnetUploadService: @unchecked Sendable {
         storageFacade: StorageFacadeProtocol,
         uploadContextFactory: UploadFileContextFactory,
         senderProvider: AttachmentsSenderProviding,
-        allowanceManager: AllowanceManaging,
+        allowanceManager: any AllowanceManaging<AccountId>,
         retryPolicy: UploadRetryPolicy = .default,
         operationQueue: OperationQueue = OperationManagerFacade.sharedDefaultQueue,
         logger: LoggerProtocol = Logger.shared
@@ -109,10 +109,10 @@ private extension MixnetUploadService {
         let fileLoader = try loaderFactory.makeLoader(for: credentials.node)
         let recipients = try FileRecipients(ticket: credentials.ticket)
 
-        let proofWallet = try await senderProvider.getWallet(for: uploadData.chatId)
+        let proofWallet = try await senderProvider.getWallet()
 
         let accountId = try proofWallet.getRawPublicKey()
-        try await allowanceManager.ensureCanSubmit(accountId: accountId, priority: .normal)
+        try await allowanceManager.ensureCanSubmit(accountId: accountId, priority: .normal, domain: .chat)
 
         let sender = try proofWallet.getMultiSigner()
         let proofProvider = SenderProofProvider(sender: sender) { data in

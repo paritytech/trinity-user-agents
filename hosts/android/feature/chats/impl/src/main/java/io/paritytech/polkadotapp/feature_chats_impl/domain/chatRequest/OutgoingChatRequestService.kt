@@ -16,13 +16,15 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.model.IdentityProof
 import io.paritytech.polkadotapp.feature_chats_impl.data.chatRequest.ChatRequestProver
 import io.paritytech.polkadotapp.feature_chats_impl.data.chatRequest.model.ChatRequestDecrypted
 import io.paritytech.polkadotapp.feature_chats_impl.data.chatRequest.model.ChatRequestMessage
-import io.paritytech.polkadotapp.feature_chats_impl.data.chatRequest.model.IdentityProofScale
-import io.paritytech.polkadotapp.feature_chats_impl.data.chatRequest.model.VersionedRequestContent
 import io.paritytech.polkadotapp.feature_chats_impl.domain.chatRequest.transport.ChatRequestTopic
 import io.paritytech.polkadotapp.feature_chats_impl.domain.chatRequest.transport.ChatRequestTransport
 import io.paritytech.polkadotapp.feature_chats_impl.domain.chatRequest.transport.OutgoingChatRequestTopics
+import io.paritytech.polkadotapp.feature_chats_impl.domain.chatRequest.transport.StoredChatRequestCopy
+import io.paritytech.polkadotapp.feature_chats_transport_protocol.scale.IdentityProofScale
+import io.paritytech.polkadotapp.feature_chats_transport_protocol.scale.RequestContentCancel
 import io.paritytech.polkadotapp.feature_chats_transport_protocol.scale.RichTextContent
 import io.paritytech.polkadotapp.feature_chats_transport_protocol.scale.TokenContent
+import io.paritytech.polkadotapp.feature_chats_transport_protocol.scale.VersionedRequestContent
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.OurDeviceKeypairProvider
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.StatementStoreMessageProver
 import java.util.UUID
@@ -36,23 +38,18 @@ class OutgoingChatRequestPayload(
     val welcomeMessage: ChatMessage.Content.RichText?,
 )
 
-fun newOutgoingChatRequest(delivery: ChatRequest.Delivery): ChatRequest {
+fun newOutgoingChatRequest(peer: AccountId): ChatRequest {
     return ChatRequest(
         welcomeMessageId = UUID.randomUUID().toString(),
+        peer = peer,
         timestamp = System.currentTimeMillis(),
         direction = ChatRequest.Direction.OUTGOING,
         status = ChatRequest.Status.PENDING,
-        delivery = delivery,
+        delivery = ChatRequest.Delivery.Undelivered,
     )
 }
 
 interface OutgoingChatRequestService {
-    /**
-     * Creates a new chat request and submits it signed by the contact's own meta account.
-     * [OutgoingChatRequestPayload.contact] does not have to be present in db.
-     */
-    suspend fun sendChatRequest(payload: OutgoingChatRequestPayload): Result<ChatRequest>
-
     /**
      * Submits the already recorded [request]. Its inner proof stays with the contact's meta account; only the
      * outer statement is signed by [statementProver], which is what the statement store shows publicly.
@@ -70,6 +67,17 @@ interface OutgoingChatRequestService {
     ): Result<Boolean>
 
     suspend fun isStoredBy(contact: Contact, signer: AccountId): Result<Boolean>
+
+    suspend fun composeRequestContent(payload: OutgoingChatRequestPayload): Result<VersionedRequestContent>
+
+    suspend fun fetchCopiesToCancel(contact: Contact): Result<List<StoredChatRequestCopy>>
+
+    suspend fun deliverChatRequestCancel(
+        request: ChatRequest,
+        contact: Contact,
+        statementProver: StatementStoreMessageProver,
+        replacedCopyExpiry: ULong,
+    ): Result<Unit>
 }
 
 @Singleton
@@ -79,16 +87,7 @@ class RealOutgoingChatRequestService @Inject constructor(
     private val accountRepository: AccountRepository,
     private val ourDeviceKeypairProvider: OurDeviceKeypairProvider,
     private val identityProofCodec: IdentityProofCodec,
-    private val statementProverFactory: StatementStoreMessageProver.Factory,
 ) : OutgoingChatRequestService {
-    override suspend fun sendChatRequest(payload: OutgoingChatRequestPayload): Result<ChatRequest> {
-        val request = newOutgoingChatRequest(ChatRequest.Delivery.Delivered)
-
-        return identityAccountOf(payload.contact)
-            .flatMap { identity -> deliverChatRequest(request, payload, statementProverFactory.createKeyPairProver(identity)) }
-            .map { request }
-    }
-
     override suspend fun deliverChatRequest(
         request: ChatRequest,
         payload: OutgoingChatRequestPayload,
@@ -118,6 +117,53 @@ class RealOutgoingChatRequestService @Inject constructor(
         return identityAccountOf(contact).flatMap { identityAccount ->
             val session = constructChatRequestTopics(contact, identityAccount.defaultAccountId()).session
             chatRequestTransport.isChatRequestStored(session, contact.sharedSecretDerivationDomain, signer)
+        }
+    }
+
+    override suspend fun composeRequestContent(payload: OutgoingChatRequestPayload): Result<VersionedRequestContent> {
+        return identityAccountOf(payload.contact).flatMap { identityAccount ->
+            constructRequestContent(identityAccount, payload)
+        }
+    }
+
+    override suspend fun fetchCopiesToCancel(contact: Contact): Result<List<StoredChatRequestCopy>> {
+        return identityAccountOf(contact).flatMap { identityAccount ->
+            val session = constructChatRequestTopics(contact, identityAccount.defaultAccountId()).session
+            chatRequestTransport.fetchChatRequestCopiesToCancel(session, contact.sharedSecretDerivationDomain)
+        }
+    }
+
+    override suspend fun deliverChatRequestCancel(
+        request: ChatRequest,
+        contact: Contact,
+        statementProver: StatementStoreMessageProver,
+        replacedCopyExpiry: ULong,
+    ): Result<Unit> {
+        return identityAccountOf(contact).flatMap { identityAccount ->
+            constructCancelMessage(request, contact)
+                .flatMap { cancel ->
+                    chatRequestProver.createProof(cancel, identityAccount, contact.accountId)
+                        .map { proof -> ChatRequestDecrypted(cancel, proof) }
+                }
+                .flatMap { decrypted ->
+                    chatRequestTransport.submitChatRequestCancel(
+                        topics = constructChatRequestTopics(contact, identityAccount.defaultAccountId()),
+                        cancel = decrypted,
+                        derivationDomain = contact.sharedSecretDerivationDomain,
+                        statementProver = statementProver,
+                        replacedCopyExpiry = replacedCopyExpiry,
+                    )
+                }
+        }
+    }
+
+    private suspend fun constructCancelMessage(request: ChatRequest, contact: Contact): Result<ChatRequestMessage> {
+        return identityProofCodec.produceCancel(requestId = request.id, peerIdentityChatPubKey = contact.chatKey).map { cancelProof ->
+            ChatRequestMessage(
+                messageId = request.id,
+                timestamp = maxOf(System.currentTimeMillis(), request.timestamp + 1).toULong(),
+                content = VersionedRequestContent.Cancel(RequestContentCancel(cancelProof.toScale())),
+            )
         }
     }
 
@@ -157,35 +203,42 @@ class RealOutgoingChatRequestService @Inject constructor(
         request: ChatRequest,
         payload: OutgoingChatRequestPayload,
     ): Result<ChatRequestDecrypted> {
-        val requestMessage = ChatRequestMessage(
-            messageId = request.id,
-            timestamp = request.timestamp.toULong(),
-            content = constructRequestContent(identityAccount, payload),
-        )
+        return constructRequestContent(identityAccount, payload).flatMap { content ->
+            val requestMessage = ChatRequestMessage(
+                messageId = request.id,
+                timestamp = request.timestamp.toULong(),
+                content = content,
+            )
 
-        return chatRequestProver.createProof(requestMessage, identityAccount, payload.contact.accountId)
-            .map { proof -> ChatRequestDecrypted(requestMessage, proof) }
+            chatRequestProver.createProof(requestMessage, identityAccount, payload.contact.accountId)
+                .map { proof -> ChatRequestDecrypted(requestMessage, proof) }
+        }
     }
 
     private suspend fun constructRequestContent(
         identityAccount: MetaAccount,
         payload: OutgoingChatRequestPayload,
-    ): VersionedRequestContent {
+    ): Result<VersionedRequestContent> {
         val welcomeMessage = payload.welcomeMessage?.toRemote()
         if (!payload.contact.isMultiDeviceChatSupported(accountRepository.getWalletAccount())) {
-            return VersionedRequestContent.V1.new(pushToken = payload.pushToken, welcomeMessage = welcomeMessage)
+            return Result.success(VersionedRequestContent.V1.new(pushToken = payload.pushToken, welcomeMessage = welcomeMessage))
         }
 
-        val identityProof = identityProofCodec.produce(
+        return identityProofOf(identityAccount, payload.contact).map { identityProof ->
+            VersionedRequestContent.V2.new(
+                identityProof = identityProof,
+                deviceEncPubKey = ourDeviceKeypairProvider.publicKey().toScale(),
+                pushToken = payload.pushToken,
+                welcomeMessage = welcomeMessage,
+            )
+        }
+    }
+
+    private suspend fun identityProofOf(identityAccount: MetaAccount, contact: Contact): Result<IdentityProofScale> {
+        return identityProofCodec.produce(
             statementAccountId = identityAccount.defaultAccountId(),
-            peerIdentityChatPubKey = payload.contact.chatKey,
-        )
-        return VersionedRequestContent.V2.new(
-            identityProof = identityProof.toScale(),
-            deviceEncPubKey = ourDeviceKeypairProvider.publicKey().toScale(),
-            pushToken = payload.pushToken,
-            welcomeMessage = welcomeMessage,
-        )
+            peerIdentityChatPubKey = contact.chatKey,
+        ).map { it.toScale() }
     }
 
     private fun IdentityProof.toScale(): IdentityProofScale {

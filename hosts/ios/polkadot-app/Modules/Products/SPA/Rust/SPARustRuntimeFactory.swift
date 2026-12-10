@@ -1,3 +1,4 @@
+import struct TrUAPIHost.ProductId
 import Foundation
 import Products
 import UIKitExt
@@ -7,7 +8,7 @@ final class SPARustRuntimeFactory {
     struct Environment {
         let rust: RustRuntimeEnvironment
         let configuration: SPAConfiguration
-        let dotNsResolver: DotNsResolverProtocol
+        let contentLoader: ProductContentLoading
         let productResolver: ProductResolving
         let schemeHandlerProxy: SchemeHandlerProxy
         let routers: ProductRoutersFacadeProtocol
@@ -37,15 +38,17 @@ extension SPARustRuntimeFactory: SPARuntimeFactoryProtocol {
 
         let executionModel = try environment.rust.makeSPAExecution(
             productId: productId,
-            routers: environment.routers,
-            cardFace: environment.configuration.cardFace
+            routers: environment.routers
         )
 
         return SPARustRuntime(
             executionModel: executionModel,
             configuration: environment.configuration,
-            dotNsResolver: environment.dotNsResolver,
-            productResolver: environment.productResolver,
+            productOpening: SPARustRuntime.ProductOpening(
+                loader: environment.contentLoader,
+                strategy: .fixed(.app),
+                resolver: environment.productResolver
+            ),
             schemeHandlerProxy: environment.schemeHandlerProxy,
             logger: environment.rust.logger
         )

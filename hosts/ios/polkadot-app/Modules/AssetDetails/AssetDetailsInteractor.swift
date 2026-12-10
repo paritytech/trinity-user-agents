@@ -6,12 +6,10 @@ import SubstrateSdk
 import StructuredConcurrency
 import Coinage
 import CommonService
-import KeyDerivation
 import AsyncExtensions
 import AsyncAlgorithms
 import ChainRegistry
-import BackgroundExecution
-import Products
+import TrUAPIHost
 import UIKitExt
 
 final class AssetDetailsInteractor: AnyProviderAutoCleaning {
@@ -19,9 +17,6 @@ final class AssetDetailsInteractor: AnyProviderAutoCleaning {
 
     let priceLocalSubscriptionFactory: PriceProviderFactoryProtocol
     let chainAsset: ChainAsset
-
-    private let fiatOnrampTrackingService: FiatOnrampTrackingServiceProtocol
-    private var fiatOnrampTrackingTask: Task<Void, Never>?
 
     private var balanceSubscriptionTask: Task<Void, Error>?
     private var priceProvider: StreamableProvider<PriceData>?
@@ -31,111 +26,52 @@ final class AssetDetailsInteractor: AnyProviderAutoCleaning {
 
     private var recoveryStateTask: Task<Void, Error>?
     private var recoveredBalanceTask: Task<Void, Error>?
-    private var accountBackupStatusTask: Task<Void, Error>?
 
-    private let fundingDomainProvider: FundingDomainProviding
-    private var topUpProductTask: Task<Void, Never>?
-
-    #if TESTNET_FEATURE
-        var backgroundExecutor: BackgroundExecuting?
-        var topupService: TopUpService?
-        var faucetTask: Task<Void, Error>?
-    #endif
+    private let fundingOpener: FundingOpening
+    private var topUpTask: Task<Void, Never>?
 
     init(
         priceLocalSubscriptionFactory: PriceProviderFactoryProtocol,
-        fiatOnrampTrackingService: FiatOnrampTrackingServiceProtocol,
         chainAsset: ChainAsset,
         coinageService: CoinageServicing,
         coinageBackupSyncService: any CoinageBackupSyncServicing,
-        fundingDomainProvider: FundingDomainProviding
+        fundingOpener: FundingOpening
     ) {
         self.priceLocalSubscriptionFactory = priceLocalSubscriptionFactory
-        self.fiatOnrampTrackingService = fiatOnrampTrackingService
         self.chainAsset = chainAsset
         self.coinageService = coinageService
         self.coinageBackupSyncService = coinageBackupSyncService
-        self.fundingDomainProvider = fundingDomainProvider
+        self.fundingOpener = fundingOpener
     }
 
     deinit {
-        fiatOnrampTrackingTask?.cancel()
         balanceSubscriptionTask?.cancel()
         recoveryStateTask?.cancel()
         recoveredBalanceTask?.cancel()
-        accountBackupStatusTask?.cancel()
         priceSubscriptionTask?.cancel()
-        topUpProductTask?.cancel()
+        topUpTask?.cancel()
     }
 }
 
 extension AssetDetailsInteractor: AssetDetailsInteractorInputProtocol {
     func setup() {
-        subscribeToFiatOnrampTracking()
         subscribeToPrice()
         subscribeToBalances()
         subscribeToRecoveryState()
         subscribeToRecoveredBalance()
-        subscribeToAccountBackupStatus()
     }
 
-    func triggerSync() {
-        coinageBackupSyncService.triggerRecovery()
-    }
-
-    func cancelBackupNotification() {
-        coinageBackupSyncService.acknowledgeRecovery()
-    }
-
-    func removeCompletedFiatOnrampTransactions() {
-        fiatOnrampTrackingService.removeCompletedTransactions()
-    }
-
-    func removeFailedFiatOnrampTransactions() {
-        fiatOnrampTrackingService.removeFailedTransactions()
-    }
-
-    func openTopUpProduct() {
-        topUpProductTask?.cancel()
-        topUpProductTask = Task { [weak presenter, fundingDomainProvider] in
+    func openTopUp() {
+        topUpTask?.cancel()
+        topUpTask = Task { [weak presenter, fundingOpener] in
             do {
-                let page = try await RampAction.topUp.resolvePage(using: fundingDomainProvider)
-                await presenter?.didResolveTopUpProduct(.success(page))
+                let session = try await fundingOpener.openFunding(direction: .in)
+                await presenter?.didOpenTopUp(.success(session))
             } catch {
-                await presenter?.didResolveTopUpProduct(.failure(error))
+                await presenter?.didOpenTopUp(.failure(error))
             }
         }
     }
-
-    #if TESTNET_FEATURE
-        func topUp() {
-            faucetTask?.cancel()
-            faucetTask = Task { [weak presenter, topupService, backgroundExecutor, coinageService] in
-                guard let topupService, let backgroundExecutor else {
-                    return
-                }
-                do {
-                    guard let amount = Decimal(5).toSubstrateAmount(precision: chainAsset.asset.decimalPrecision) else {
-                        return
-                    }
-
-                    let randomSeed = try Data.randomOrError(of: 32)
-                    let depositWallet = try DynamicDerivedWallet(seedBytes: randomSeed)
-
-                    try await backgroundExecutor.execute {
-                        try await markStallActivity("Topup") {
-                            try await topupService.topUp(depositWallet, amount: .plank(amount))
-                            try await coinageService.loadVouchers(amount: amount, externalAssetHolder: depositWallet)
-                        }
-                    }
-
-                    await presenter?.didCompleteTopUp(.success(()))
-                } catch {
-                    await presenter?.didCompleteTopUp(.failure(error))
-                }
-            }
-        }
-    #endif
 
     /// Reads the balance and the holdings behind it as one value. Two subscriptions would let the
     /// figures and the rows come from different evaluations, so the breakdown would briefly show
@@ -187,34 +123,6 @@ private extension AssetDetailsInteractor {
         recoveredBalanceTask = Task { [weak presenter, coinageBackupSyncService] in
             for try await shows in coinageBackupSyncService.showsRecoveredBalanceStream {
                 await presenter?.didReceive(showsRecoveredBalance: shows)
-            }
-        }
-    }
-
-    func subscribeToAccountBackupStatus() {
-        accountBackupStatusTask?.cancel()
-        accountBackupStatusTask = Task { [weak presenter, coinageService] in
-            for try await status in coinageService.subscribeAccountBackupStatus() {
-                await presenter?.didReceive(isAccountBackupPending: status.needsAttention)
-            }
-        }
-    }
-
-    func subscribeToFiatOnrampTracking() {
-        fiatOnrampTrackingTask?.cancel()
-        fiatOnrampTrackingTask = Task { [weak self] in
-            guard let self else {
-                return
-            }
-
-            let stream = await fiatOnrampTrackingService.subscribeToTransactionStatuses()
-
-            do {
-                for try await statuses in stream {
-                    await presenter?.didReceive(fiatOnrampStatuses: statuses)
-                }
-            } catch {
-                // No-op: tracking updates are best-effort
             }
         }
     }

@@ -6,6 +6,7 @@ import androidx.room.Transaction
 import androidx.room.Upsert
 import io.paritytech.polkadotapp.database.model.ContactLocal
 import io.paritytech.polkadotapp.database.model.ContactWithChatRequestLocal
+import io.paritytech.polkadotapp.database.model.ContactWithDevicePresenceLocal
 import io.paritytech.polkadotapp.database.model.ContactWithRequestTimestampLocal
 import kotlinx.coroutines.flow.Flow
 
@@ -17,7 +18,9 @@ private const val CONTACT_WITH_REQUEST_COLUMNS = """
             chat_requests.status as request_status,
             chat_requests.deliveryStatus as request_deliveryStatus,
             chat_requests.deliveredVia as request_deliveredVia,
-            chat_requests.lastDeliveredPeriod as request_lastDeliveredPeriod
+            chat_requests.lastDeliveredPeriod as request_lastDeliveredPeriod,
+            chat_requests.peerAccountId as request_peerAccountId,
+            chat_requests.statusChangedAt as request_statusChangedAt
 """
 
 @Dao
@@ -48,6 +51,12 @@ abstract class ContactDao {
 
     @Query("SELECT * FROM contacts WHERE isBlocked = 1")
     abstract fun subscribeBlocked(): Flow<List<ContactLocal>>
+
+    @Query("SELECT * FROM contacts WHERE isBlocked = 1")
+    abstract suspend fun getBlocked(): List<ContactLocal>
+
+    @Query("SELECT * FROM contacts WHERE blockChangedAt > :after")
+    abstract suspend fun getBlockChangedAfter(after: Long): List<ContactLocal>
 
     @Query("SELECT EXISTS (SELECT 1 FROM contacts WHERE isBlocked = 1)")
     abstract fun subscribeHasBlockedContacts(): Flow<Boolean>
@@ -81,8 +90,11 @@ abstract class ContactDao {
     @Query("UPDATE contacts SET isPeerLeft = :isLeft WHERE accountId = :accountId")
     abstract suspend fun updatePeerLeft(accountId: ByteArray, isLeft: Boolean)
 
+    @Query("UPDATE contacts SET isBlocked = :isBlocked, blockChangedAt = :changedAt WHERE accountId = :accountId")
+    abstract suspend fun updateIsBlocked(accountId: ByteArray, isBlocked: Boolean, changedAt: Long)
+
     @Query("UPDATE contacts SET isBlocked = :isBlocked WHERE accountId = :accountId")
-    abstract suspend fun updateIsBlocked(accountId: ByteArray, isBlocked: Boolean)
+    abstract suspend fun updateIsBlockedFromSync(accountId: ByteArray, isBlocked: Boolean)
 
     @Query("UPDATE contacts SET voipPushToken = :voipPushToken WHERE accountId = :accountId")
     abstract suspend fun updateVoipPushToken(accountId: ByteArray, voipPushToken: ByteArray)
@@ -90,7 +102,9 @@ abstract class ContactDao {
     @Query("UPDATE contacts SET chatRequestId = :chatRequestId WHERE accountId = :accountId")
     abstract suspend fun updateChatRequestId(accountId: ByteArray, chatRequestId: String?)
 
-    @Query("UPDATE contacts SET chatRequestId = NULL, establishedAt = :establishedAt WHERE accountId = :accountId")
+    // The token shared inside the chat request is shared again on the device route: the acceptor stops re-publishing
+    // its acceptance only once it sees us there (chat-spec RFC-0005 §2).
+    @Query("UPDATE contacts SET chatRequestId = NULL, establishedAt = :establishedAt, lastSharedPushToken = NULL WHERE accountId = :accountId")
     abstract suspend fun markChatRequestAccepted(accountId: ByteArray, establishedAt: Long)
 
     @Query("SELECT * FROM contacts WHERE establishedAt IS NOT NULL AND establishedAt > :after")
@@ -151,6 +165,16 @@ abstract class ContactDao {
     )
     abstract fun subscribeContactsWithChatRequests(): Flow<List<ContactWithChatRequestLocal>>
 
+    // One query, so a contact and its devices always come from the same committed state.
+    @Query(
+        """
+        SELECT contacts.*,
+            EXISTS(SELECT 1 FROM contact_devices WHERE contact_devices.contactAccountId = contacts.accountId) AS hasDevices
+        FROM contacts
+        """
+    )
+    abstract fun subscribeContactsWithDevicePresence(): Flow<List<ContactWithDevicePresenceLocal>>
+
     @Query(
         """
         SELECT $CONTACT_WITH_REQUEST_COLUMNS
@@ -179,11 +203,12 @@ abstract class ContactDao {
         WHERE chat_requests.direction = 'OUTGOING'
             AND chat_requests.status = 'PENDING'
             AND chat_requests.deliveryStatus = 'DELIVERED'
-            AND chat_requests.deliveredVia = 'NOTIFICATION'
+            AND chat_requests.lastDeliveredPeriod IS NOT NULL
+            AND contacts.isBlocked = 0
         ORDER BY chat_requests.timestamp DESC
         """
     )
-    abstract suspend fun getContactsWithAnonymouslyDeliveredPendingRequests(): List<ContactWithChatRequestLocal>
+    abstract suspend fun getContactsWithRenewablePendingRequests(): List<ContactWithChatRequestLocal>
 
     @Transaction
     open suspend fun withTransaction(action: suspend () -> Unit) {

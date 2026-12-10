@@ -7,6 +7,8 @@ import MessageExchangeKit
 import Operation_iOS
 import SubstrateSdk
 
+private let ownSignKeyId = try! WalletDerivationPath.main(for: "dot")
+
 extension DeviceSyncExchangeTests {
     func makeSession(
         peerAccountId: Data,
@@ -23,7 +25,6 @@ extension DeviceSyncExchangeTests {
         sleep: @escaping DeviceSyncSleep = liveDeviceSyncSleep,
         entityChunker: DeviceSyncEntityChunker = .init()
     ) -> DeviceSyncExchange {
-        let messageExchangeModeProvider = ChatMessageExchangeModeProvider(tld: "dot")
         let storageFacade = UnusedDeviceSyncStorageFacade()
 
         return DeviceSyncExchange(
@@ -39,11 +40,12 @@ extension DeviceSyncExchangeTests {
                 outgoingUpdateTimeRepositoryFactory: outgoingUpdateTimeRepositoryFactory,
                 contactDataProviderFactory: MockChatContactDataProviderFactory(),
                 messageDataProviderFactory: MockChatMessageDataProviderFactory(),
-                messageExchangeModeProvider: messageExchangeModeProvider,
+                ownSignKeyIds: [ownSignKeyId],
                 contactsStorageService: ContactsLocalStorageService(
                     storageFacade: storageFacade,
                     logger: MockLogger()
                 ),
+                notificationsCleaner: StubPushNotificationsCleaner(),
                 storageFacade: storageFacade,
                 updateIdProvider: MockDeviceSyncUpdateIdProvider()
             ),

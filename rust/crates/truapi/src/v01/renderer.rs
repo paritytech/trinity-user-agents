@@ -4,7 +4,6 @@ use parity_scale_codec::{Compact, Decode, Encode, OptionBool};
 
 /// SCALE spells an optional bool as its own type; JSON spells it as an absent
 /// or present boolean, which is what the generated client describes.
-#[cfg(feature = "runtime")]
 mod option_bool_json {
 	use parity_scale_codec::OptionBool;
 	use serde::{Deserialize, Deserializer};
@@ -23,17 +22,37 @@ mod option_bool_json {
 	}
 }
 
+/// SCALE carries bytes as they are; JSON carries them as the generated client
+/// spells them, a hex string with a `0x` prefix.
+mod hex_bytes_json {
+	use serde::{Deserialize, Deserializer, de::Error};
+
+	/// Reads a hex string into bytes, or into a fixed array of exactly as many.
+	pub fn deserialize<'de, D, Bytes>(deserializer: D) -> Result<Bytes, D::Error>
+	where
+		D: Deserializer<'de>,
+		Bytes: TryFrom<Vec<u8>>,
+	{
+		let text = String::deserialize(deserializer)?;
+		let digits = text
+			.strip_prefix("0x")
+			.ok_or_else(|| D::Error::custom("hex bytes need a 0x prefix"))?;
+		let bytes = hex::decode(digits).map_err(D::Error::custom)?;
+		Bytes::try_from(bytes).map_err(|_| D::Error::custom("wrong number of hex bytes"))
+	}
+}
+
 /// A size in logical pixels, SCALE-encoded as `Compact<u64>`.
 pub type Size = Compact<u64>;
 
-#[cfg(all(feature = "runtime", not(target_arch = "wasm32")))]
+#[cfg(not(target_arch = "wasm32"))]
 uniffi::custom_type!(Size, u64, {
 	remote,
 	lower: |size| size.0,
 	try_lift: |size| Ok(Compact(size)),
 });
 
-#[cfg(all(feature = "runtime", not(target_arch = "wasm32")))]
+#[cfg(not(target_arch = "wasm32"))]
 uniffi::custom_type!(OptionBool, Option<bool>, {
 	remote,
 	lower: |value| value.0,
@@ -41,10 +60,9 @@ uniffi::custom_type!(OptionBool, Option<bool>, {
 });
 
 /// Edge dimensions. `bottom` defaults to `top` and `start` to `end` when absent.
-#[cfg_attr(feature = "runtime", derive(serde::Deserialize))]
-#[cfg_attr(feature = "runtime", serde(rename_all = "camelCase"))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Record))]
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct Dimensions {
 	/// Top edge.
 	pub top: Size,
@@ -57,9 +75,11 @@ pub struct Dimensions {
 }
 
 /// Typography presets, resolved by the host's design system.
-#[cfg_attr(feature = "runtime", derive(serde::Deserialize))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Enum))]
+///
+/// The variants keep their SCALE index, so a preset added later goes at the
+/// end whatever its size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, serde::Deserialize)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 pub enum TypographyStyle {
 	/// Large headline text.
 	HeadlineLarge,
@@ -71,12 +91,19 @@ pub enum TypographyStyle {
 	BodyMediumRegular,
 	/// Small body text, regular weight.
 	BodySmallRegular,
+	/// Medium headline text, one step below `HeadlineLarge`.
+	HeadlineMedium,
+	/// Small headline text, one step below `HeadlineMedium`.
+	HeadlineSmall,
+	/// Extra large title text, one step below `HeadlineSmall`.
+	TitleExtraLarge,
+	/// Large title text, one step below `TitleExtraLarge`.
+	TitleLarge,
 }
 
 /// Button emphasis.
-#[cfg_attr(feature = "runtime", derive(serde::Deserialize))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Enum))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, serde::Deserialize)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 pub enum ButtonVariant {
 	/// Emphasized button for the primary action.
 	Primary,
@@ -87,9 +114,8 @@ pub enum ButtonVariant {
 }
 
 /// Semantic color tokens, resolved by the host's theme.
-#[cfg_attr(feature = "runtime", derive(serde::Deserialize))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Enum))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, serde::Deserialize)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 pub enum ColorToken {
 	/// Primary foreground.
 	FgPrimary,
@@ -112,9 +138,8 @@ pub enum ColorToken {
 }
 
 /// Placement of content within a `Box`.
-#[cfg_attr(feature = "runtime", derive(serde::Deserialize))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Enum))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, serde::Deserialize)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 pub enum ContentAlignment {
 	/// Top edge, start side.
 	TopStart,
@@ -137,9 +162,8 @@ pub enum ContentAlignment {
 }
 
 /// Cross-axis alignment of `Column` children.
-#[cfg_attr(feature = "runtime", derive(serde::Deserialize))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Enum))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, serde::Deserialize)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 pub enum HorizontalAlignment {
 	/// Align to the start edge.
 	Start,
@@ -150,9 +174,8 @@ pub enum HorizontalAlignment {
 }
 
 /// Cross-axis alignment of `Row` children.
-#[cfg_attr(feature = "runtime", derive(serde::Deserialize))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Enum))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, serde::Deserialize)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 pub enum VerticalAlignment {
 	/// Align to the top.
 	Top,
@@ -163,9 +186,8 @@ pub enum VerticalAlignment {
 }
 
 /// Main-axis distribution of children.
-#[cfg_attr(feature = "runtime", derive(serde::Deserialize))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Enum))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, serde::Deserialize)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 pub enum Arrangement {
 	/// Pack children at the start.
 	Start,
@@ -175,17 +197,16 @@ pub enum Arrangement {
 	Center,
 	/// Distribute with space between children.
 	SpaceBetween,
-	/// Distribute with space around each child.
+	/// Distribute with space around each child: half a gap at each end.
 	SpaceAround,
 	/// Distribute with equal space between and around children.
 	SpaceEvenly,
 }
 
 /// Outline of a background or border.
-#[cfg_attr(feature = "runtime", derive(serde::Deserialize))]
-#[cfg_attr(feature = "runtime", serde(tag = "tag", content = "value"))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Enum))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, serde::Deserialize)]
+#[serde(tag = "tag", content = "value")]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 pub enum Shape {
 	/// Rounded corners with the given radius.
 	Rounded(Size),
@@ -195,11 +216,10 @@ pub enum Shape {
 	Square,
 }
 
-/// Border styling.
-#[cfg_attr(feature = "runtime", derive(serde::Deserialize))]
-#[cfg_attr(feature = "runtime", serde(rename_all = "camelCase"))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Record))]
+/// Border styling. Drawn inside the node, so it never covers a neighbour.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct BorderStyle {
 	/// Border width.
 	pub width: Size,
@@ -209,11 +229,10 @@ pub struct BorderStyle {
 	pub shape: Option<Shape>,
 }
 
-/// Background styling.
-#[cfg_attr(feature = "runtime", derive(serde::Deserialize))]
-#[cfg_attr(feature = "runtime", serde(rename_all = "camelCase"))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Record))]
+/// Background styling. A shaped background also clips the node's content to its shape.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct Background {
 	/// Background color.
 	pub color: ColorToken,
@@ -223,9 +242,8 @@ pub struct Background {
 
 /// How a node composites with what is behind it. The values are those common
 /// to CSS `mix-blend-mode`, SwiftUI `BlendMode` and Compose `BlendMode`.
-#[cfg_attr(feature = "runtime", derive(serde::Deserialize))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Enum))]
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, serde::Deserialize)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 pub enum BlendingMode {
 	/// Source over destination.
 	Normal,
@@ -262,14 +280,13 @@ pub enum BlendingMode {
 }
 
 /// Layout and styling applied to one node.
-#[cfg_attr(feature = "runtime", derive(serde::Deserialize))]
-#[cfg_attr(feature = "runtime", serde(tag = "tag", content = "value"))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Enum))]
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, serde::Deserialize)]
+#[serde(tag = "tag", content = "value")]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 pub enum Modifier {
 	/// Outer spacing.
 	Margin(Dimensions),
-	/// Inner spacing.
+	/// Inner spacing, around the content: a fixed or minimum size is the content's.
 	Padding(Dimensions),
 	/// Background fill.
 	Background(Background),
@@ -285,7 +302,8 @@ pub enum Modifier {
 	MinHeight(Size),
 	/// Fill the available width.
 	FillWidth(bool),
-	/// Fill the available height.
+	/// Fill the available height. In a `Row` with no height of its own, that is its tallest
+	/// child's.
 	FillHeight(bool),
 	/// 0 is transparent, 255 is opaque.
 	Opacity(u8),
@@ -294,44 +312,42 @@ pub enum Modifier {
 }
 
 /// Properties of a `Box`.
-#[cfg_attr(feature = "runtime", derive(serde::Deserialize))]
-#[cfg_attr(feature = "runtime", serde(rename_all = "camelCase"))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Record))]
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct BoxProps {
-	/// Placement of content within the box.
+	/// Placement of content within the box. Top start when absent.
 	pub content_alignment: Option<ContentAlignment>,
 }
 
 /// Properties of a `Column`.
-#[cfg_attr(feature = "runtime", derive(serde::Deserialize))]
-#[cfg_attr(feature = "runtime", serde(rename_all = "camelCase"))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Record))]
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct ColumnProps {
 	/// Cross-axis alignment of children.
 	pub horizontal_alignment: Option<HorizontalAlignment>,
-	/// Main-axis distribution of children.
+	/// Main-axis distribution of the height the column was given. Children
+	/// have no gap between them, and a column with no height of its own hugs them.
 	pub vertical_arrangement: Option<Arrangement>,
 }
 
 /// Properties of a `Row`.
-#[cfg_attr(feature = "runtime", derive(serde::Deserialize))]
-#[cfg_attr(feature = "runtime", serde(rename_all = "camelCase"))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Record))]
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct RowProps {
 	/// Cross-axis alignment of children.
 	pub vertical_alignment: Option<VerticalAlignment>,
-	/// Main-axis distribution of children.
+	/// Main-axis distribution of the width the row was given. Children have no
+	/// gap between them, and a row with no width of its own hugs them.
 	pub horizontal_arrangement: Option<Arrangement>,
 }
 
 /// Properties of a `Text`.
-#[cfg_attr(feature = "runtime", derive(serde::Deserialize))]
-#[cfg_attr(feature = "runtime", serde(rename_all = "camelCase"))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Record))]
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct TextProps {
 	/// Typography preset.
 	pub style: Option<TypographyStyle>,
@@ -340,57 +356,52 @@ pub struct TextProps {
 }
 
 /// Properties of a `Button`.
-#[cfg_attr(feature = "runtime", derive(serde::Deserialize))]
-#[cfg_attr(feature = "runtime", serde(rename_all = "camelCase"))]
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Record))]
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct ButtonProps {
 	/// Button label.
 	pub text: String,
 	/// Button emphasis.
 	pub variant: Option<ButtonVariant>,
 	/// Whether the button accepts presses. Absent leaves the default to the host.
-	#[cfg_attr(
-		feature = "runtime",
-		serde(
-			default = "option_bool_json::absent",
-			deserialize_with = "option_bool_json::deserialize"
-		)
+	#[serde(
+		default = "option_bool_json::absent",
+		deserialize_with = "option_bool_json::deserialize"
 	)]
 	pub enabled: OptionBool,
 	/// Whether the button shows a loading state. A loading button accepts no
 	/// presses. Absent leaves the default to the host.
-	#[cfg_attr(
-		feature = "runtime",
-		serde(
-			default = "option_bool_json::absent",
-			deserialize_with = "option_bool_json::deserialize"
-		)
+	#[serde(
+		default = "option_bool_json::absent",
+		deserialize_with = "option_bool_json::deserialize"
 	)]
 	pub loading: OptionBool,
 	/// Action triggered on press. A button without one is inert.
 	pub click_action: Option<String>,
 }
 
-/// Where image bytes come from. The host fetches them; the tree carries no URL.
-#[cfg_attr(feature = "runtime", derive(serde::Deserialize))]
-#[cfg_attr(feature = "runtime", serde(tag = "tag", content = "value"))]
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Enum))]
+/// Where image bytes come from: a place the host fetches them from, or the
+/// tree itself. The tree carries no URL. Fetched bytes are PNG, JPEG, WebP or
+/// SVG; inline bytes leave out SVG.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, serde::Deserialize)]
+#[serde(tag = "tag", content = "value")]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 pub enum ImageSource {
 	/// A Bulletin chain blob, addressed by its CID.
 	Bulletin(String),
 	/// A file inside the product's executable archive, as a path relative to
 	/// the archive root.
 	Archive(String),
+	/// An image carried in the tree itself: PNG, JPEG or WebP, at most 64 KiB.
+	Inline(#[serde(deserialize_with = "hex_bytes_json::deserialize")] Vec<u8>),
 }
 
 /// How an image meets the box its modifiers size.
-#[cfg_attr(feature = "runtime", derive(serde::Deserialize))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Enum))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, serde::Deserialize)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 pub enum ImageFit {
-	/// The image is not resized.
+	/// The image is not resized: one image pixel to a point.
 	None,
 	/// Resized to fill the container without preserving the aspect ratio.
 	Fill,
@@ -404,10 +415,9 @@ pub enum ImageFit {
 }
 
 /// Properties of an `Image`.
-#[cfg_attr(feature = "runtime", derive(serde::Deserialize))]
-#[cfg_attr(feature = "runtime", serde(rename_all = "camelCase"))]
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Record))]
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct ImageProps {
 	/// Where the image bytes come from.
 	pub source: ImageSource,
@@ -415,30 +425,63 @@ pub struct ImageProps {
 	pub fit: Option<ImageFit>,
 }
 
-/// A visual effect. Each variant names one effect and carries its parameters.
-#[cfg_attr(feature = "runtime", derive(serde::Deserialize))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Enum))]
-pub enum Effect {
-	/// Animated rainbow tint over the children.
-	Rainbow,
+/// Properties of a `Materials` node.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, serde::Deserialize)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct MaterialsProps {
+	/// Layers in drawing order.
+	pub layers: Vec<MaterialInstance>,
 }
 
-/// Properties of an `Effect`.
-#[cfg_attr(feature = "runtime", derive(serde::Deserialize))]
-#[cfg_attr(feature = "runtime", serde(rename_all = "camelCase"))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Record))]
-pub struct EffectProps {
-	/// The effect applied to the children.
-	pub effect: Effect,
+/// One material applied with its arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, serde::Deserialize)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct MaterialInstance {
+	/// Material ID: the BLAKE2b-256 hash of its canonical text.
+	#[serde(deserialize_with = "hex_bytes_json::deserialize")]
+	pub material: [u8; 32],
+	/// One argument per declared parameter, in declaration order.
+	pub args: Vec<Parameter>,
+}
+
+/// One argument. Numbers are IEEE 754 single-precision bit patterns.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, serde::Deserialize)]
+#[serde(tag = "tag", content = "value")]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+pub enum Parameter {
+	/// A `float` parameter.
+	Float(u32),
+	/// A `vec2` parameter.
+	Vec2([u32; 2]),
+	/// A `vec3` parameter.
+	Vec3([u32; 3]),
+	/// A `vec4` parameter.
+	Vec4([u32; 4]),
+	/// A `samplerFloat` parameter, reading the image's first channel.
+	SamplerFloat(ImageRef),
+	/// A `samplerVec2` parameter, reading the image's first two channels.
+	SamplerVec2(ImageRef),
+	/// A `samplerVec3` parameter, reading the image's first three channels.
+	SamplerVec3(ImageRef),
+	/// A `samplerVec4` parameter, reading all four channels.
+	SamplerVec4(ImageRef),
+}
+
+/// Where an image argument comes from.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, serde::Deserialize)]
+#[serde(tag = "tag", content = "value")]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+pub enum ImageRef {
+	/// A PNG, JPEG or WebP image, loaded like an `Image` node's source.
+	Source(ImageSource),
+	/// The host's noise image for this body, the same as `r_noise`.
+	Noise,
 }
 
 /// Properties of a `TextField`.
-#[cfg_attr(feature = "runtime", derive(serde::Deserialize))]
-#[cfg_attr(feature = "runtime", serde(rename_all = "camelCase"))]
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Record))]
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct TextFieldProps {
 	/// Current value.
 	pub text: String,
@@ -447,12 +490,9 @@ pub struct TextFieldProps {
 	/// Field label.
 	pub label: Option<String>,
 	/// Whether the field accepts input. Absent leaves the default to the host.
-	#[cfg_attr(
-		feature = "runtime",
-		serde(
-			default = "option_bool_json::absent",
-			deserialize_with = "option_bool_json::deserialize"
-		)
+	#[serde(
+		default = "option_bool_json::absent",
+		deserialize_with = "option_bool_json::deserialize"
 	)]
 	pub enabled: OptionBool,
 	/// Action triggered on every value change. The action carries the new
@@ -462,10 +502,9 @@ pub struct TextFieldProps {
 
 /// A node in a product-rendered tree. Container variants recurse through
 /// `children`.
-#[cfg_attr(feature = "runtime", derive(serde::Deserialize))]
-#[cfg_attr(feature = "runtime", serde(tag = "tag", content = "value"))]
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Enum))]
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, serde::Deserialize)]
+#[serde(tag = "tag", content = "value")]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 pub enum RendererNode {
 	/// Draws nothing.
 	Nil,
@@ -501,7 +540,8 @@ pub enum RendererNode {
 		/// Child nodes.
 		children: Vec<RendererNode>,
 	},
-	/// Flexible space.
+	/// Flexible space: shares out what its stack has left, unless sized along
+	/// the stack's axis.
 	Spacer {
 		/// Layout and styling.
 		modifiers: Vec<Modifier>,
@@ -515,7 +555,7 @@ pub enum RendererNode {
 		/// Child nodes.
 		children: Vec<RendererNode>,
 	},
-	/// Interactive button.
+	/// Interactive button, as wide as the space it is given unless sized.
 	Button {
 		/// Layout and styling.
 		modifiers: Vec<Modifier>,
@@ -531,31 +571,35 @@ pub enum RendererNode {
 		/// Text-field properties.
 		props: TextFieldProps,
 	},
-	/// Image, sized by modifiers.
+	/// Image, sized by modifiers. Without any it takes its natural size, one
+	/// image pixel to a point.
 	Image {
 		/// Layout and styling.
 		modifiers: Vec<Modifier>,
 		/// Image properties.
 		props: ImageProps,
 	},
-	/// Applies its effect to its children.
-	Effect {
-		/// Effect properties.
-		props: EffectProps,
-		/// Child nodes.
+	/// Draws its children, then runs its layers over them, as the materials
+	/// RFC defines. As large as its children, which it places at the top start
+	/// like a `Box`.
+	#[codec(index = 11)]
+	Materials {
+		/// The layers to run.
+		props: MaterialsProps,
+		/// The content the layers draw over.
 		children: Vec<RendererNode>,
 	},
 }
 
 /// Where a product-rendered body lives, and the id that names it there.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Enum))]
 pub enum RenderContext {
 	/// A message in a chat room.
 	ChatMessage {
 		/// Room the message was posted in.
 		room_id: String,
-		/// Message id, as returned by `Chat::post_message`.
+		/// Message id, as returned by `Chat::post_message`, or the
+		/// `message_id` of a `ChatMessage` with a `Custom` body.
 		message_id: String,
 		/// Product-defined discriminator, as stored in
 		/// `ChatCustomMessage::message_type`.
@@ -571,11 +615,16 @@ pub enum RenderContext {
 		/// Card id, as declared in the product's worker manifest.
 		card_id: String,
 	},
+	/// The back of a card in the host's Pocket collection, for a card whose
+	/// definition declares `back`.
+	PocketCardBack {
+		/// Card id, as declared in the product's worker manifest.
+		card_id: String,
+	},
 }
 
 /// A body the host needs drawn.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Record))]
 pub struct ProductRendererRenderRequest {
 	/// Where the body lives.
 	pub context: RenderContext,
@@ -585,7 +634,6 @@ pub struct ProductRendererRenderRequest {
 
 /// An action triggered inside a product-rendered body.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Record))]
 pub struct HostRendererActionSubscribeItem {
 	/// Where the body lives.
 	pub context: RenderContext,
@@ -597,101 +645,88 @@ pub struct HostRendererActionSubscribeItem {
 	pub payload: Vec<u8>,
 }
 
-#[cfg(test)]
-mod tests {
-	use super::*;
+/// A `Materials` node that fell back.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub struct HostRendererFailureSubscribeItem {
+	/// Where the body lives.
+	pub context: RenderContext,
+	/// The node's position among the tree's `Materials` nodes, depth first,
+	/// starting at 0.
+	pub node: u32,
+	/// The material that failed, when the failure belongs to one.
+	pub material: Option<[u8; 32]>,
+	/// Why the node fell back.
+	pub reason: MaterialFailure,
+}
 
-	#[derive(Encode)]
-	struct RendererWireComponent<P> {
-		modifiers: Vec<Modifier>,
-		props: P,
-		children: Vec<RendererNode>,
-	}
+/// Why a `Materials` node fell back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+pub enum MaterialFailure {
+	/// A material or image argument cannot be fetched, or has expired.
+	NotFound,
+	/// Fetched bytes do not match their ID.
+	Integrity,
+	/// The material breaks the format, with any format code but
+	/// `unsupported-version` and `unsupported-feature`.
+	InvalidMaterial,
+	/// The arguments do not match the declared parameters, an image is not
+	/// PNG, JPEG or WebP, or the noise image fills a parameter other than
+	/// `samplerFloat`.
+	InvalidStack,
+	/// The node breaks a limit.
+	LimitExceeded,
+	/// The host does not read the version or a required feature, cannot
+	/// compile the material, does not draw materials on this surface, or has
+	/// materials switched off.
+	Unsupported,
+}
 
-	#[derive(Encode)]
-	enum RendererWireNode<P> {
-		#[codec(index = 3)]
-		Column(RendererWireComponent<P>),
-	}
-
-	fn renderer_node() -> RendererNode {
-		RendererNode::Column {
-			modifiers: vec![Modifier::Padding(Dimensions {
-				top: Compact(12),
-				end: Compact(8),
-				bottom: None,
-				start: Some(Compact(4)),
-			})],
-			props: ColumnProps {
-				horizontal_alignment: Some(HorizontalAlignment::Center),
-				vertical_arrangement: Some(Arrangement::SpaceBetween),
+impl RendererNode {
+	/// Empty the bytes of every inline image a host must not draw, so it
+	/// draws as empty space at its size.
+	///
+	/// An inline image may be drawn only as PNG, JPEG or WebP, recognised by
+	/// its first bytes, and at most 64 KiB. SVG is refused because it can load
+	/// outside addresses.
+	pub fn clear_refused_inline_images(&mut self) {
+		match self {
+			Self::Image { props, .. } => props.source.clear_if_refused(),
+			Self::Materials { props, children } => {
+				for argument in props.layers.iter_mut().flat_map(|layer| &mut layer.args) {
+					if let Parameter::SamplerFloat(ImageRef::Source(source)) |
+					Parameter::SamplerVec2(ImageRef::Source(source)) |
+					Parameter::SamplerVec3(ImageRef::Source(source)) |
+					Parameter::SamplerVec4(ImageRef::Source(source)) = argument
+					{
+						source.clear_if_refused();
+					}
+				}
+				children.iter_mut().for_each(Self::clear_refused_inline_images);
 			},
-			children: vec![
-				RendererNode::String { text: "Votes: 1".to_string() },
-				RendererNode::Button {
-					modifiers: Vec::new(),
-					props: ButtonProps {
-						text: "Vote".to_string(),
-						variant: Some(ButtonVariant::Primary),
-						enabled: OptionBool(Some(true)),
-						loading: OptionBool(None),
-						click_action: Some("vote".to_string()),
-					},
-					children: Vec::new(),
-				},
-				RendererNode::Spacer { modifiers: vec![Modifier::Opacity(128)] },
-				RendererNode::Image {
-					modifiers: vec![Modifier::Width(Compact(40))],
-					props: ImageProps {
-						source: ImageSource::Bulletin("bafy".to_string()),
-						fit: Some(ImageFit::Cover),
-					},
-				},
-				RendererNode::Effect {
-					props: EffectProps { effect: Effect::Rainbow },
-					children: vec![RendererNode::Nil],
-				},
-			],
+			Self::Box { children, .. } |
+			Self::Column { children, .. } |
+			Self::Row { children, .. } |
+			Self::Text { children, .. } |
+			Self::Button { children, .. } => children.iter_mut().for_each(Self::clear_refused_inline_images),
+			Self::Nil | Self::String { .. } | Self::Spacer { .. } | Self::TextField { .. } => {},
 		}
 	}
+}
 
-	#[test]
-	fn column_preserves_the_component_wire_shape() {
-		let node = renderer_node();
-		let RendererNode::Column { modifiers, props, children } = node.clone() else {
-			unreachable!();
-		};
-		let wire = RendererWireNode::Column(RendererWireComponent { modifiers, props, children });
-
-		assert_eq!(node.encode(), wire.encode());
-	}
-
-	#[test]
-	fn variants_encode_only_the_fields_they_carry() {
-		let spacer = RendererNode::Spacer { modifiers: Vec::new() };
-		assert_eq!(spacer.encode(), vec![5, 0]);
-
-		let effect = RendererNode::Effect {
-			props: EffectProps { effect: Effect::Rainbow },
-			children: Vec::new(),
-		};
-		assert_eq!(effect.encode(), vec![10, 0, 0]);
-	}
-
-	#[test]
-	fn tree_round_trips_through_scale() {
-		let node = renderer_node();
-		let decoded = RendererNode::decode(&mut node.encode().as_slice()).unwrap();
-		assert_eq!(decoded, node);
-	}
-
-	#[cfg(all(feature = "runtime", not(target_arch = "wasm32")))]
-	#[test]
-	fn tree_round_trips_through_uniffi() {
-		let node = renderer_node();
-		let ffi = <RendererNode as uniffi::Lower<crate::UniFfiTag>>::lower(node.clone());
-		let lifted = <RendererNode as uniffi::Lift<crate::UniFfiTag>>::try_lift(ffi).unwrap();
-
-		assert_eq!(lifted, node);
+impl ImageSource {
+	fn clear_if_refused(&mut self) {
+		const MAX_INLINE_IMAGE_BYTES: usize = 64 * 1024;
+		if let Self::Inline(bytes) = self {
+			let png = bytes.starts_with(b"\x89PNG\r\n\x1a\n");
+			let jpeg = bytes.starts_with(&[0xff, 0xd8, 0xff]);
+			let webp = bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP");
+			if bytes.len() > MAX_INLINE_IMAGE_BYTES || !(png || jpeg || webp) {
+				bytes.clear();
+			}
+		}
 	}
 }
+
+#[cfg(test)]
+mod tests;

@@ -2,28 +2,37 @@ use derive_more::Display;
 use parity_scale_codec::{Decode, Encode};
 
 use super::common::GenericError;
+use crate::product_id::ProductId;
 
 /// Response containing the product context bound to the current host runtime.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub struct HostGetProductContextResponse {
 	/// Full canonical identifier used for authorization and account derivation.
-	pub product_id: String,
+	pub product_id: ProductId,
 }
 
 /// Request to query whether a feature is supported by the host.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Enum))]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 pub enum HostFeatureSupportedRequest {
 	/// Ask whether the host can interact with the chain identified by genesis hash.
 	Chain {
 		/// Chain genesis hash.
 		genesis_hash: Vec<u8>,
 	},
+	/// Ask whether the host draws materials of one format version, requiring
+	/// these features.
+	Materials {
+		/// Format version, as on the `// @material` line.
+		format_version: u32,
+		/// Feature names, as on the `// @requires` line.
+		features: Vec<String>,
+	},
 }
 
 /// Error from [`crate::api::System::navigate_to`].
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Display)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Error))]
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Display, derive_more::From)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Error))]
 pub enum HostNavigateToError {
 	/// The target host is not authorized for outbound access: the user answered
 	/// no to the prompt, a stored decision already refused it, or no prompt
@@ -32,6 +41,7 @@ pub enum HostNavigateToError {
 	PermissionDenied,
 	/// Catch-all.
 	#[display("{reason}")]
+	#[from]
 	Unknown {
 		/// Human-readable failure reason.
 		reason: String,
@@ -74,7 +84,7 @@ pub struct HostNavigateToRequest {
 }
 
 /// Platform category a host runs on.
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Enum))]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub enum HostPlatform {
 	/// Browser-embedded product (an iframe inside a web host).
@@ -108,4 +118,10 @@ pub struct HostInfo {
 	/// Host-native version string, e.g. a semver such as `"1.2.3"`. Hosts
 	/// should report a non-empty value; the format is the host's own.
 	pub version: String,
+	/// Version of the TrUAPI release whose runtime the host embeds, e.g.
+	/// `"0.25.0"`.
+	///
+	/// A product built before this field ignores it, since it decodes the
+	/// first three fields and leaves the trailing bytes unread.
+	pub truapi_version: String,
 }

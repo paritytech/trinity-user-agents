@@ -1,4 +1,5 @@
 import Foundation
+import FoundationExt
 import UniqueDevice
 import MessageExchangeKit
 import SubstrateSdk
@@ -8,22 +9,21 @@ import Keystore_iOS
 import Operation_iOS
 import Products
 import Individuality
+import StatementStore
 
 protocol MessageExchangeCoordinatorMaking {
     func makeChatCoordinator() throws -> MessageExchangeChatCoordinating
     func makeTrUAPIHostCoordinator(
         runtimeProvider: TrUAPIHostRuntimeProviding
     ) throws -> MessageExchangeSignInHostCoordinating
-    func makeNativeHostCoordinator(
-        accountManager: ProductsAccountManaging,
-        sponsorFactory: TransactionSponsorMaking
-    ) throws -> MessageExchangeSignInHostCoordinating
 }
 
 final class MessageExchangeCoordinatorFactory {
     private let entropyManager: RootEntropyManaging
     private let storageFacade: StorageFacadeProtocol
-    private let bulletInManager: AllowanceManaging
+    private let bulletInManager: any AllowanceManaging<AccountId>
+    private let statementAccountFunding: StatementAccountFunding
+    private let identitySigningFallback: NonPrivateSigningFallbacking
     private let statementStoreMonitor: StatementStoreActivityMonitoring
     private let operationQueue: OperationQueue
     private let logger: LoggerProtocol
@@ -31,7 +31,9 @@ final class MessageExchangeCoordinatorFactory {
     init(
         entropyManager: RootEntropyManaging = RootEntropyManager.shared,
         storageFacade: StorageFacadeProtocol = UserDataStorageFacade.shared,
-        bulletInManager: AllowanceManaging,
+        bulletInManager: any AllowanceManaging<AccountId>,
+        statementAccountFunding: StatementAccountFunding,
+        identitySigningFallback: NonPrivateSigningFallbacking,
         statementStoreMonitor: StatementStoreActivityMonitoring,
         operationQueue: OperationQueue = OperationManagerFacade.sharedDefaultQueue,
         logger: LoggerProtocol = Logger.shared
@@ -39,6 +41,8 @@ final class MessageExchangeCoordinatorFactory {
         self.entropyManager = entropyManager
         self.storageFacade = storageFacade
         self.bulletInManager = bulletInManager
+        self.statementAccountFunding = statementAccountFunding
+        self.identitySigningFallback = identitySigningFallback
         self.statementStoreMonitor = statementStoreMonitor
         self.operationQueue = operationQueue
         self.logger = logger
@@ -47,9 +51,9 @@ final class MessageExchangeCoordinatorFactory {
 
 extension MessageExchangeCoordinatorFactory: MessageExchangeCoordinatorMaking {
     enum Constants {
-        static let maxChatStatementSize = 500 * 1_024
-        static let maxSSOStatementSize = 500 * 1_024
-        static let maxDeviceSyncStatementSize = 500 * 1_024
+        static let maxChatStatementSize = 50 * 1_024
+        static let maxSSOStatementSize = 50 * 1_024
+        static let maxDeviceSyncStatementSize = 50 * 1_024
     }
 
     func makeChatCoordinator() throws -> MessageExchangeChatCoordinating {
@@ -68,10 +72,6 @@ extension MessageExchangeCoordinatorFactory: MessageExchangeCoordinatorMaking {
 
         let tokenProvider = JWTTokenManager.shared
         let deviceKeyManager = DeviceEncryptionKeyManager.shared
-        let messageExchangeModeProvider = try ChatMessageExchangeModeProvider(
-            tld: DotNsTldProviderFacade.shared.currentTldOrError()
-        )
-
         let compactorFactory = ChatMessageCompactorFactory(
             allowanceManager: bulletInManager,
             logger: logger
@@ -79,12 +79,11 @@ extension MessageExchangeCoordinatorFactory: MessageExchangeCoordinatorMaking {
 
         return try MessageExchangeChatCoordinator(
             serviceFactory: MessageExchangeServiceFactory(
-                messageExchangeModeProvider: messageExchangeModeProvider,
+                messageExchangeModeProvider: FixedMessageExchangeModeProvider(mode: .multidevice),
                 entropyManager: entropyManager,
                 deviceEncryptionKeyFactory: MultideviceComponentFactory.makeDeviceEncryptionKeyFactory(
                     deviceEncryptionKeyManager: deviceKeyManager
                 ),
-                messageRouteSelector: ChatMessageRouteSelector.makeSelector(),
                 maxStatementSize: Constants.maxChatStatementSize,
                 operationQueue: operationQueue,
                 logger: logger
@@ -92,20 +91,20 @@ extension MessageExchangeCoordinatorFactory: MessageExchangeCoordinatorMaking {
             pushIdFactory: pushIdFactory,
             pushMessageCoder: ChatPushMessageCoder(encryptionManager: encryptionManager),
             notificationPayloadBuilder: ChatNotificationPayloadBuilder(logger: logger),
-            chatRequestStoreService: ChatRequestStoreService(
-                messageExchangeModeProvider: messageExchangeModeProvider,
-                storageFacade: storageFacade,
-                pushIdFactory: pushIdFactory,
-                deviceEncryptionKeyManager: deviceKeyManager
-            ),
             messageCompacterFactory: compactorFactory,
+            signerResolver: ChatAccountFunding(
+                funding: statementAccountFunding,
+                signerManager: signerManager,
+                identityFallback: identitySigningFallback,
+                dateProvider: NowDateProvider(),
+                issueDiagnostics: .make(reporter: IssueReportingFacade.shared)
+            ),
             tokenProvider: tokenProvider,
             chatContactDataProviderFactory: ChatContactDataProviderFactory(
                 repositoryFactory: ChatContactRepositoryFactory(storageFacade: storageFacade),
                 operationQueue: operationQueue,
                 logger: logger
             ),
-            messageExchangeModeProvider: messageExchangeModeProvider,
             statementStoreMonitor: statementStoreMonitor
         )
     }
@@ -113,37 +112,32 @@ extension MessageExchangeCoordinatorFactory: MessageExchangeCoordinatorMaking {
     func makeTrUAPIHostCoordinator(
         runtimeProvider: TrUAPIHostRuntimeProviding
     ) throws -> MessageExchangeSignInHostCoordinating {
-        try SSOTruAPICoordinator(
-            ownKeyId: Chat.Contact.Own.sso(),
-            serviceFactory: makeSSOServiceFactory(),
-            runtimeProvider: runtimeProvider
-        )
-    }
+        let ownKeyId = try Chat.Contact.Own.sso()
+        let signer = try ChatSignerManager(entropyManager: entropyManager)
+            .makeSigner(for: ownKeyId.signKeyId)
+        let encryptor = try ChatEncryptionManager(entropyManager: entropyManager)
+            .makeEncryptorFactory(ownEncryptionKeyId: ownKeyId.encryptionKeyId)
+        let signManager = ClosureSignerManager { _ in signer }
 
-    func makeNativeHostCoordinator(
-        accountManager: ProductsAccountManaging,
-        sponsorFactory: TransactionSponsorMaking
-    ) throws -> MessageExchangeSignInHostCoordinating {
-        try MessageExchangeSignInHostCoordinator(
-            ownKeyId: Chat.Contact.Own.sso(),
-            serviceFactory: makeSSOServiceFactory(),
-            accountManager: accountManager,
-            sponsorFactory: sponsorFactory,
-            routers: ProductRoutersFacade.sso()
-        )
-    }
-}
-
-private extension MessageExchangeCoordinatorFactory {
-    func makeSSOServiceFactory() -> MessageExchageServiceMaking {
-        MessageExchangeServiceFactory(
-            messageExchangeModeProvider: FixedMessageExchangeModeProvider(mode: .identity),
-            entropyManager: entropyManager,
-            deviceEncryptionKeyFactory: nil,
-            messageRouteSelector: { _ in .identity },
-            maxStatementSize: Constants.maxSSOStatementSize,
-            operationQueue: operationQueue,
-            logger: logger
+        return SSOTruAPICoordinator(
+            ownKeyId: ownKeyId,
+            serviceFactory: MessageExchangeServiceFactory(
+                messageExchangeModeProvider: FixedMessageExchangeModeProvider(mode: .identity),
+                signManager: signManager,
+                encryptionManager: ClosureEncryptionManager { _ in encryptor },
+                deviceEncryptionKeyFactory: nil,
+                maxStatementSize: Constants.maxSSOStatementSize,
+                operationQueue: operationQueue,
+                logger: logger
+            ),
+            signerResolver: IdentitySignerResolver(signManager: signManager),
+            runtimeProvider: runtimeProvider,
+            makeAccountHolderService: {
+                try runtimeProvider.sharedRuntime().openSsoService(
+                    ownStatementAccountId: signer.accountId,
+                    ownEncryptionPublicKey: encryptor.localPublicKey
+                )
+            }
         )
     }
 }

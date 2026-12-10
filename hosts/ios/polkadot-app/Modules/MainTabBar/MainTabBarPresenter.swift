@@ -1,5 +1,6 @@
 import UIKit
 import PolkadotUI
+import TrUAPIHost
 
 @MainActor
 final class MainTabBarPresenter {
@@ -7,75 +8,79 @@ final class MainTabBarPresenter {
     let wireframe: MainTabBarWireframeProtocol
     let interactor: MainTabBarInteractorInputProtocol
 
-    /// `.spaTabs` is dropped by the chrome while no apps are open; it is declared here so its
-    /// position next to `.scan` is owned by the slot list rather than by insertion order.
+    /// The four visible slots, left to right. The centre control is not a slot.
     #if FEATURE_PRODUCTS
-        let slots: [TabBarSlot] = [
-            .tab(.chat), .tab(.wallet), .action(.scan), .action(.spaTabs),
-            .tab(.browse), .tab(.settings)
-        ]
+        let slots: [TabBarSlot] = [.tab(.chat), .tab(.wallet), .tab(.browse), .action(.spaTabs)]
     #else
-        let slots: [TabBarSlot] = [
-            .tab(.chat), .tab(.wallet), .action(.scan), .action(.spaTabs), .tab(.settings),
-            .action(.connectionStatus)
-        ]
+        let slots: [TabBarSlot] = [.tab(.chat), .tab(.wallet), .tab(.settings), .action(.connectionStatus)]
     #endif
 
     private let chipViewModelFactory: SPATabChipViewModelFactory
-    private var settingsBadge: TabBarBadge?
-    private var chainStatusRows: [ChainConnectionStatusViewModel] = []
+    private let fundingActivity: FundingActivityCenterProtocol
+    private let connectionStatusViewModel = ConnectionStatusSheetViewModel()
 
     init(
         interactor: MainTabBarInteractorInputProtocol,
         wireframe: MainTabBarWireframeProtocol,
-        chipViewModelFactory: SPATabChipViewModelFactory
+        chipViewModelFactory: SPATabChipViewModelFactory,
+        fundingActivity: FundingActivityCenterProtocol
     ) {
         self.interactor = interactor
         self.wireframe = wireframe
         self.chipViewModelFactory = chipViewModelFactory
+        self.fundingActivity = fundingActivity
     }
 }
 
 extension MainTabBarPresenter: MainTabBarPresenterProtocol {
     func setup() {
+        wireframe.attachFunding(view: view)
         interactor.setup()
     }
 
     func configureViews() {
         view?.show(slots: slots, selecting: .chat)
-        view?.setBadge(settingsBadge, for: .settings)
     }
 
-    func didRequestContentPanel(for action: TabBarAction) {
-        switch action {
-        case .scan:
-            view?.showScanPanel()
-        case .spaTabs:
-            break
-        case .connectionStatus:
-            showConnectionStatusPanel()
-        }
+    func didRequestConnectionStatus() {
+        wireframe.showConnectionStatus(connectionStatusViewModel, from: view)
     }
 
-    #if FEATURE_INPUT
-        func didFindChat(_ model: ChatOpenModel) {
-            wireframe.openChat(model)
-        }
-    #else
-        func didRequestContactSearch() {
-            wireframe.showSearchContact(from: view)
-        }
-    #endif
+    func didRequestSettings() {
+        wireframe.showSettings(from: view)
+    }
+
+    func didRequestBackupSettings() {
+        wireframe.showBackupSettings(from: view)
+    }
+
+    func didFindChat(_ model: ChatOpenModel) {
+        wireframe.openChat(model)
+    }
 }
 
 extension MainTabBarPresenter: MainTabBarInteractorOutputProtocol {
-    func didUpdateSettingsAttention(isVisible: Bool) {
-        let nextBadge = isVisible ? TabBarBadge.attention : nil
-        guard settingsBadge != nextBadge else {
-            return
+    func didReceive(fundingEvent: FundingEvent) {
+        switch fundingEvent {
+        case let .presentationRequested(entry):
+            wireframe.presentFunding(entry)
+        case let .frameRequested(request):
+            openWhenOnScreen(request)
+        case let .presentFrame(frame):
+            wireframe.presentProviderFrame(frame)
+        case let .frameClosed(entryId):
+            wireframe.closeProviderFrames(entryId: entryId)
+        case let .providerNotWorking(providerId):
+            wireframe.showProviderNotWorking(providerId)
         }
-        settingsBadge = nextBadge
-        view?.setBadge(settingsBadge, for: .settings)
+    }
+
+    func didReceivePaymentsSetupWaiting(_ isWaiting: Bool) {
+        wireframe.showPaymentsSetupNotice(isVisible: isWaiting)
+    }
+
+    func didReceiveRestoredBalanceWaiting(_ isWaiting: Bool) {
+        view?.showSettingsAttention(isWaiting)
     }
 
     func didReceiveWidget(
@@ -102,9 +107,7 @@ extension MainTabBarPresenter: MainTabBarInteractorOutputProtocol {
 
     func didReceiveChainStatus(_ rows: [ChainConnectionStatusViewModel]) {
         view?.showChainStatus(rows)
-
-        chainStatusRows = rows
-        showConnectionStatusPanel()
+        connectionStatusViewModel.rows = rows
     }
 
     func didReceiveTabBarLabelsEnabled(_ isEnabled: Bool) {
@@ -125,11 +128,16 @@ extension MainTabBarPresenter: MainTabBarInteractorOutputProtocol {
 }
 
 private extension MainTabBarPresenter {
-    /// `setContentPanel` ignores pushes unless its panel is open, so this is a no-op while closed.
-    func showConnectionStatusPanel() {
-        view?.showTabBarPanelContent(
-            SwiftUIContentConfiguration(view: ConnectionStatusPanelView(rows: chainStatusRows)),
-            for: .connectionStatus
-        )
+    /// Opens the screen a provider asked for at once while its session is on
+    /// screen, and otherwise after the user taps the notice about it. A
+    /// closed notice leaves the screen waiting in the core.
+    func openWhenOnScreen(_ request: FundingFrameRequest) {
+        if fundingActivity.isShowingFlow(entryId: request.entryId) {
+            interactor.openProviderFrame(request)
+        } else {
+            wireframe.showProviderFrameNotice(for: request) { [interactor] in
+                interactor.openProviderFrame(request)
+            }
+        }
     }
 }

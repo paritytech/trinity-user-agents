@@ -23,13 +23,13 @@ use futures::{
 use parity_scale_codec::Encode;
 use truapi::{
 	latest::{
-		ChatBotRegistrationStatus, ChatMessageContent, ChatRoomRegistrationStatus, GenericError,
-		HostChatCreateRoomError, HostChatCreateRoomRequest, HostChatCreateRoomResponse,
-		HostChatListSubscribeItem, HostChatPostMessageError, HostChatPostMessageRequest,
-		HostChatPostMessageResponse, HostChatRegisterBotError, HostChatRegisterBotRequest,
-		HostChatRegisterBotResponse, HostChatSetRoomFooterRequest,
+		ChatBotRegistrationStatus, ChatRoomConfig, ChatRoomRegistrationStatus, GenericError,
+		HostChatCreateRoomError, HostChatCreateRoomRequest, HostChatListSubscribeItem,
+		HostChatPostMessageError, HostChatPostMessageRequest, HostChatPostMessageResponse,
+		HostChatRegisterBotError, HostChatRegisterBotRequest, HostChatRegisterBotResponse,
+		HostChatSetRoomFooterRequest,
 	},
-	platform::{ChatPlatform, ProductContext, async_trait},
+	platform::{ChatPlatform, ChatRoomState, ProductContext, chat_room_icon_text},
 	v01::{ChatRoom, ChatRoomParticipation},
 };
 
@@ -101,7 +101,7 @@ impl CliChatHost {
 			"kind": "message",
 			"messageId": message_id,
 			"roomId": request.room_id,
-			"variant": variant_name(&request.payload),
+			"variant": <&str>::from(&request.payload),
 			// The payload as the host received it. A summary would let a
 			// difference between what a product sent and what a host stored
 			// hide behind the summary.
@@ -123,37 +123,34 @@ impl CliChatHost {
 	}
 }
 
-/// The variant name a transcript reader matches on.
-fn variant_name(content: &ChatMessageContent) -> &'static str {
-	match content {
-		ChatMessageContent::Text { .. } => "Text",
-		ChatMessageContent::RichText(_) => "RichText",
-		ChatMessageContent::Actions(_) => "Actions",
-		ChatMessageContent::File(_) => "File",
-		ChatMessageContent::Reaction(_) => "Reaction",
-		ChatMessageContent::ReactionRemoved(_) => "ReactionRemoved",
-		ChatMessageContent::Custom(_) => "Custom",
-	}
-}
-
-#[async_trait]
+#[async_trait::async_trait]
 impl ChatPlatform for CliChatHost {
 	async fn create_chat_room(
 		&self,
 		_product: &ProductContext,
+		room_id: String,
 		request: HostChatCreateRoomRequest,
-	) -> Result<HostChatCreateRoomResponse, HostChatCreateRoomError> {
+	) -> Result<ChatRoomRegistrationStatus, HostChatCreateRoomError> {
+		// This host stores the messages of every room and serves no part of a
+		// room for the product, so it keeps only the default configuration. It
+		// refuses another one before it creates anything.
+		if request.config != ChatRoomConfig::default() {
+			return Err(HostChatCreateRoomError::Unknown {
+				reason: "this host keeps only the default room configuration".to_string(),
+			});
+		}
 		let mut state = self.lock();
-		let status = if state.rooms.contains_key(&request.room_id) {
+		let status = if state.rooms.contains_key(&room_id) {
 			ChatRoomRegistrationStatus::Exists
 		} else {
-			state.rooms.insert(request.room_id.clone(), ChatRoomParticipation::RoomHost);
+			state.rooms.insert(room_id.clone(), ChatRoomParticipation::RoomHost);
 			Self::republish(&mut state);
 			ChatRoomRegistrationStatus::New
 		};
 		drop(state);
-		self.record_registration("room", &request.room_id, &request.name, &request.icon);
-		Ok(HostChatCreateRoomResponse { status })
+		let icon = chat_room_icon_text(request.icon.as_ref());
+		self.record_registration("room", &room_id, &request.name, &icon);
+		Ok(status)
 	}
 
 	async fn register_chat_bot(
@@ -211,104 +208,23 @@ impl ChatPlatform for CliChatHost {
 		// subscribes before creating a room still sees the room it creates.
 		stream::once(async move { Ok(snapshot) }).chain(receiver.map(Ok)).boxed()
 	}
+
+	async fn chat_room(
+		&self,
+		_product: &ProductContext,
+		room_id: String,
+	) -> Result<ChatRoomState, GenericError> {
+		Ok(match self.lock().rooms.get(&room_id) {
+			None => ChatRoomState::Unknown,
+			Some(ChatRoomParticipation::Bot) => ChatRoomState::Bot,
+			// `create_chat_room` refuses every configuration but the default,
+			// so each room this host keeps has it.
+			Some(ChatRoomParticipation::RoomHost) => {
+				ChatRoomState::Hosted { config: ChatRoomConfig::default() }
+			},
+		})
+	}
 }
 
 #[cfg(test)]
-mod tests {
-	use super::*;
-	use std::fs::read_to_string;
-
-	fn product() -> ProductContext {
-		ProductContext::new("chat.dot".to_string()).expect("valid product id")
-	}
-
-	fn text(text: &str) -> ChatMessageContent {
-		ChatMessageContent::Text { text: text.to_string() }
-	}
-
-	fn room(room_id: &str) -> HostChatCreateRoomRequest {
-		HostChatCreateRoomRequest {
-			room_id: room_id.to_string(),
-			name: "Support".to_string(),
-			icon: String::new(),
-		}
-	}
-
-	#[test]
-	fn a_message_needs_a_room_this_host_created() {
-		let transcript = tempfile::NamedTempFile::new().expect("a temp transcript");
-		let host = CliChatHost::new(Transcript::new(Some(transcript.path().to_path_buf()), "chat"));
-
-		let posted = futures::executor::block_on(host.post_chat_message(
-			&product(),
-			HostChatPostMessageRequest {
-				room_id: "support".to_string(),
-				payload: text("hello"),
-				alt: None,
-			},
-		));
-
-		assert!(matches!(posted, Err(HostChatPostMessageError::Unknown { .. })));
-		// A refused message is not one this host was willing to store, so it
-		// must not appear in the record a battery reads.
-		assert_eq!(read_to_string(transcript.path()).expect("the transcript is readable"), "");
-	}
-
-	#[test]
-	fn a_stored_message_is_recorded_as_the_host_received_it() {
-		let transcript = tempfile::NamedTempFile::new().expect("a temp transcript");
-		let host = CliChatHost::new(Transcript::new(Some(transcript.path().to_path_buf()), "chat"));
-		futures::executor::block_on(host.create_chat_room(&product(), room("support")))
-			.expect("a new room is created");
-
-		let payload = text("line one\nline two");
-		let posted = futures::executor::block_on(host.post_chat_message(
-			&product(),
-			HostChatPostMessageRequest {
-				room_id: "support".to_string(),
-				payload: payload.clone(),
-				alt: Some("Two lines".to_string()),
-			},
-		))
-		.expect("a message posts into a room this host created");
-
-		assert_eq!(posted.message_id, "m1");
-		let transcript_text =
-			read_to_string(transcript.path()).expect("the transcript is readable");
-		let recorded: serde_json::Value = serde_json::from_str(
-			transcript_text
-				.lines()
-				.next_back()
-				.expect("the message is the last line, after the room"),
-		)
-		.expect("each line is one JSON object");
-		assert_eq!(recorded["kind"], "message");
-		assert_eq!(recorded["messageId"], "m1");
-		assert_eq!(recorded["roomId"], "support");
-		assert_eq!(recorded["variant"], "Text");
-		// The payload as bytes, so a difference between what a product sent
-		// and what the host received cannot hide behind a rendering.
-		assert_eq!(recorded["payload"], hex::encode(payload.encode()));
-		assert_eq!(recorded["alt"], "Two lines");
-	}
-
-	#[test]
-	fn a_room_appears_in_the_list_a_subscriber_already_holds() {
-		let host = CliChatHost::new(Transcript::new(None, "chat"));
-		let mut rooms = host.subscribe_chat_rooms(&product());
-
-		let snapshot = futures::executor::block_on(rooms.next())
-			.expect("a subscription emits its snapshot")
-			.expect("the snapshot is not an error");
-		assert!(snapshot.rooms.is_empty());
-
-		futures::executor::block_on(host.create_chat_room(&product(), room("support")))
-			.expect("a new room is created");
-
-		let replacement = futures::executor::block_on(rooms.next())
-			.expect("creating a room republishes the list")
-			.expect("the replacement is not an error");
-		assert_eq!(replacement.rooms.len(), 1);
-		assert_eq!(replacement.rooms[0].room_id, "support");
-	}
-}
+mod tests;

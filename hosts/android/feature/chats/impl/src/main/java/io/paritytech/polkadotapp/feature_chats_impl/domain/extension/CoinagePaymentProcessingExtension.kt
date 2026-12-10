@@ -1,33 +1,38 @@
 package io.paritytech.polkadotapp.feature_chats_impl.domain.extension
 
 import io.paritytech.polkadotapp.chains.network.binding.Balance
+import io.paritytech.polkadotapp.common.data.time.TimeProvider
 import io.paritytech.polkadotapp.common.domain.model.AccountId
-import io.paritytech.polkadotapp.common.domain.model.intoAccountId
-import io.paritytech.polkadotapp.common.domain.model.toDataByteArray
 import io.paritytech.polkadotapp.common.utils.logFailure
+import io.paritytech.polkadotapp.common.utils.runCancellableCatching
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.ChatExtension
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.ChatExtensionContext
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.markMessageProcessed
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessage
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessage.Content.CoinagePayment
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessage.Content.CoinagePayment.Status
-import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageId
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.isIncoming
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.paymentContentOrNull
 import io.paritytech.polkadotapp.feature_coinage_api.domain.common.formatCoinsToBalance
 import io.paritytech.polkadotapp.feature_coinage_api.domain.model.Coin
 import io.paritytech.polkadotapp.feature_coinage_api.domain.model.CoinPrivateKey
 import io.paritytech.polkadotapp.feature_coinage_api.domain.model.CoinageTransferDetection
-import io.paritytech.polkadotapp.feature_coinage_api.domain.model.deriveKeypair
-import io.paritytech.polkadotapp.feature_coinage_api.domain.transaction.model.CoinageOperationGroupId
+import io.paritytech.polkadotapp.feature_coinage_api.domain.model.HandedOffCoinsClaimWindow
 import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.ClaimReceivedCoinsUseCase
 import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.CoinageBalanceConverterUseCase
 import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.CoinagePaymentState
 import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.CoinagePaymentStatus
 import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.CoinagePaymentStatusUseCase
+import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.ReclaimHandedOffCoinsUseCase
 import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.isTerminal
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.lastOrNull
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
@@ -53,11 +58,13 @@ private val CLAIM_RETRY_WINDOW = 7.days
  * again from the message's id. That is why a restart mid-payment needs nothing to resume from: the message
  * says which coins, and the ledger says what happened to them.
  */
-@OptIn(ExperimentalTime::class)
+@OptIn(ExperimentalTime::class, ExperimentalCoroutinesApi::class)
 class CoinagePaymentProcessingExtension @Inject constructor(
     private val paymentStatusUseCase: CoinagePaymentStatusUseCase,
     private val claimReceivedCoinsUseCase: ClaimReceivedCoinsUseCase,
     private val balanceConverterUseCase: CoinageBalanceConverterUseCase,
+    private val reclaimHandedOffCoinsUseCase: ReclaimHandedOffCoinsUseCase,
+    private val timeProvider: TimeProvider,
 ) : ChatExtension {
     override val id = "CoinagePaymentProcessing"
 
@@ -83,24 +90,63 @@ class CoinagePaymentProcessingExtension @Inject constructor(
             .d("Payment processing message=${message.id} incoming=${message.isIncoming} coins=${content.coinKeys.size}")
 
         chatExtensionContext.scope.launch {
-            val coinKeys = content.coinKeys.map { it.toDataByteArray() }
+            runCancellableCatching {
+                val accountIdsByCoinKey = accountIdsByCoinKey(message, content)
 
-            val outcome = if (message.isIncoming) {
-                claimStatuses(message, content, coinKeys)
-            } else {
-                handoffStatuses(coinKeys)
-            }
-                .distinctUntilChanged()
-                .onEach { status -> modifyPaymentContent(message, status) }
-                .lastOrNull()
-
-            // Reaching the end of the flow is the finish, not any status seen along the way. An incoming
-            // payment's claim keeps retrying while a coin is still there to be claimed, so a partial
-            // Transferred is a progress report; treating it as the end is what settled a 1.00 payment as
-            // 0.12. A claim cut short by shutdown throws instead, leaving the message for the next launch.
-            logSettled(message, outcome)
-            with(chatExtensionContext) { markMessageProcessed(message) }
+                if (accountIdsByCoinKey.isEmpty()) {
+                    closeAsUnusable(message)
+                } else {
+                    settle(message, content, accountIdsByCoinKey)
+                }
+            }.onFailure { Timber.tag(COINAGE_LOG_TAG).e(it, "Payment processing failed message=${message.id}") }
         }
+    }
+
+    private fun accountIdsByCoinKey(message: ChatMessage, content: CoinagePayment): Map<CoinPrivateKey, AccountId> {
+        val accountIdsByCoinKey = content.accountIdsByCoinKey()
+
+        val unusable = content.coinKeys.size - accountIdsByCoinKey.size
+        if (unusable > 0) {
+            Timber.tag(COINAGE_LOG_TAG).w("Payment has unusable coin keys message=${message.id} unusable=$unusable")
+        }
+
+        return accountIdsByCoinKey
+    }
+
+    context(chatExtensionContext: ChatExtensionContext)
+    private suspend fun closeAsUnusable(message: ChatMessage) {
+        val status = if (message.isIncoming) Status.FailedTransfer else Status.FailedDetection
+
+        modifyPaymentContent(message, status)
+        with(chatExtensionContext) { markMessageProcessed(message) }
+    }
+
+    context(chatExtensionContext: ChatExtensionContext)
+    private suspend fun settle(
+        message: ChatMessage,
+        content: CoinagePayment,
+        accountIdsByCoinKey: Map<CoinPrivateKey, AccountId>,
+    ) {
+        val outcome = if (message.isIncoming) {
+            claimStatuses(message, content, accountIdsByCoinKey.keys.toList())
+        } else {
+            handoffStatuses(message, accountIdsByCoinKey.values.toList()).map { Result.success(it) }
+        }
+            .distinctUntilChanged()
+            .onEach { result -> result.onSuccess { status -> modifyPaymentContent(message, status) } }
+            .lastOrNull()
+
+        if (outcome?.isFailure == true) {
+            Timber.tag(COINAGE_LOG_TAG).w("Payment claim could not be valued message=${message.id}")
+            return
+        }
+
+        // Reaching the end of the flow is the finish, not any status seen along the way. An incoming
+        // payment's claim keeps retrying while a coin is still there to be claimed, so a partial
+        // Transferred is a progress report; treating it as the end is what settled a 1.00 payment as
+        // 0.12. A claim cut short by shutdown throws instead, leaving the message for the next launch.
+        logSettled(message, outcome?.getOrNull())
+        with(chatExtensionContext) { markMessageProcessed(message) }
     }
 
     /**
@@ -114,7 +160,7 @@ class CoinagePaymentProcessingExtension @Inject constructor(
         message: ChatMessage,
         content: CoinagePayment,
         coinKeys: List<CoinPrivateKey>,
-    ): Flow<Status> {
+    ): Flow<Result<Status>> {
         val groupId = claimGroupOf(message.id)
         // TODO: this deadline is persisted in every durable claim's submission params. If it is ever changed,
         //  add a migration that updates the stored deadlines too
@@ -124,24 +170,71 @@ class CoinagePaymentProcessingExtension @Inject constructor(
             .i("Payment claiming message=${message.id} group=${groupId.value} coins=${coinKeys.size} until=$retryUntil")
 
         return claimReceivedCoinsUseCase.claim(coinKeys, groupId, retryUntil)
-            .map { it.toPaymentStatus(expected = content.totalValue) }
+            .flatMapLatest { detection ->
+                detection.fold(
+                    onSuccess = { claimStatusesOf(it, message, expected = content.totalValue).map { status -> Result.success(status) } },
+                    onFailure = { flowOf(Result.failure(it)) },
+                )
+            }
+    }
+
+    private fun claimStatusesOf(
+        detection: CoinageTransferDetection,
+        message: ChatMessage,
+        expected: Balance,
+    ): Flow<Status> = flow {
+        val remainingTime = claimWindowClosesAt(message) - timeProvider.now()
+
+        when (detection) {
+            is CoinageTransferDetection.NoCoinsOnChain -> {
+                if (remainingTime.isPositive()) {
+                    emit(detection.toPaymentStatus(expected))
+                    delay(remainingTime)
+                }
+
+                emit(Status.ClaimWindowExpired)
+            }
+
+            is CoinageTransferDetection.NotClaimed ->
+                emit(if (remainingTime.isPositive()) detection.toPaymentStatus(expected) else Status.ClaimWindowExpired)
+
+            else -> emit(detection.toPaymentStatus(expected))
+        }
     }
 
     /**
      * Ours until the peer takes them. Stops once every coin has been claimed or proven never to have existed,
      * since nothing after that can change.
      */
-    private fun handoffStatuses(coinKeys: List<CoinPrivateKey>): Flow<Status> {
-        val accountIds = coinKeys.map { it.deriveKeypair().publicKey.intoAccountId() }
-
+    private fun handoffStatuses(message: ChatMessage, accountIds: List<AccountId>): Flow<Status> {
         // Watched until every coin is beyond recall, not until it merely looks settled: a claim seen only
         // in a best-chain block can be forked away, and a closed message is one nothing is watching.
-        return paymentStatusUseCase.subscribeStatuses(accountIds).transformWhile { states ->
-            emit(states.toPaymentStatus())
+        return combine(
+            paymentStatusUseCase.subscribeStatuses(accountIds),
+            reclaimHandedOffCoinsUseCase.subscribeFailedReclaims(reclaimGroupOf(message.id)),
+            claimWindowClosed(message),
+        ) { states, failedReclaims, windowClosed ->
+            states to states.toPaymentStatus(failedReclaims, windowClosed)
+        }.transformWhile { (states, status) ->
+            emit(status)
 
             states.isEmpty() || states.hasOngoing()
         }
     }
+
+    private fun claimWindowClosed(message: ChatMessage): Flow<Boolean> = flow {
+        val remainingTime = claimWindowClosesAt(message) - timeProvider.now()
+
+        if (remainingTime.isPositive()) {
+            emit(false)
+            delay(remainingTime)
+        }
+
+        emit(true)
+    }
+
+    private fun claimWindowClosesAt(message: ChatMessage): Instant =
+        HandedOffCoinsClaimWindow.closesAt(message.timestampInstant)
 
     /**
      * Whether anything about this payment could still change.
@@ -161,9 +254,14 @@ class CoinagePaymentProcessingExtension @Inject constructor(
      * rather than a whole finality later. Whether it may be *closed* is [hasOngoing]'s business, and that
      * one does wait for finality.
      */
-    private suspend fun Map<AccountId, CoinagePaymentState>.toPaymentStatus(): Status {
+    private suspend fun Map<AccountId, CoinagePaymentState>.toPaymentStatus(
+        failedReclaims: Set<AccountId>,
+        claimWindowClosed: Boolean,
+    ): Status {
         val claimed = coinsMatching { it is CoinagePaymentStatus.Claimed }
         val awaiting = coinsMatching { it is CoinagePaymentStatus.AwaitingClaim }
+        val reclaiming = coinsMatching { it is CoinagePaymentStatus.Reclaiming }
+        val reclaimed = coinsMatching { it is CoinagePaymentStatus.Reclaimed }
 
         // Coins the peer has yet to take: on chain waiting, or not yet minted. Not the same as unproven —
         // a claim seen in a best block has been taken, whether or not it can still be rolled back.
@@ -173,6 +271,14 @@ class CoinagePaymentProcessingExtension @Inject constructor(
 
         return when {
             isEmpty() -> Status.Detecting
+
+            reclaiming.isNotEmpty() -> Status.Reclaiming
+
+            awaiting.any { it.accountId in failedReclaims } -> Status.ReclaimFailed
+
+            claimWindowClosed && awaiting.isNotEmpty() -> Status.ClaimWindowExpired
+
+            reclaimed.isNotEmpty() -> Status.Reclaimed(valueOf(reclaimed))
 
             // Something is still to be taken. A large payment is minted by several transactions, so its
             // coins appear in waves; calling it transferred for the wave already taken makes the message
@@ -211,25 +317,23 @@ class CoinagePaymentProcessingExtension @Inject constructor(
     }
 
     private fun logSettled(message: ChatMessage, status: Status?) {
-        val outcome = if (message.isIncoming) "claimed" else "collectedByPeer"
-        val group = if (message.isIncoming) claimGroupOf(message.id).value else "none"
+        val (outcome, group) = when {
+            message.isIncoming -> "claimed" to claimGroupOf(message.id).value
+            status is Status.Reclaimed -> "reclaimed" to reclaimGroupOf(message.id).value
+            else -> "collectedByPeer" to "none"
+        }
 
         Timber.tag(COINAGE_LOG_TAG).i("Payment settled message=${message.id} outcome=$outcome group=$group status=$status")
     }
 }
 
 /**
- * Derived from the message rather than stored, so a retry after process death rejoins the claims the previous
- * attempt registered instead of submitting a second set.
- */
-private fun claimGroupOf(messageId: ChatMessageId) = CoinageOperationGroupId("chat-claim:$messageId")
-
-/**
  * [expected] stands in for the amount while claiming is still under way: what is worth reporting then is the
  * whole payment we are working towards, not the nothing that has landed so far.
  */
 private fun CoinageTransferDetection.toPaymentStatus(expected: Balance): Status = when (this) {
-    is CoinageTransferDetection.Detecting -> Status.Detecting
+    is CoinageTransferDetection.Detecting,
+    is CoinageTransferDetection.NoCoinsOnChain -> Status.Detecting
     is CoinageTransferDetection.Claiming -> Status.Detected(expected)
     is CoinageTransferDetection.ClaimingRest -> Status.PartiallyClaimed(claimed)
 

@@ -21,14 +21,29 @@ interface ChatRequestDao {
     @Query("SELECT * FROM chat_requests WHERE id = :id")
     fun subscribeById(id: String): Flow<ChatRequestLocal?>
 
+    @Query("SELECT * FROM chat_requests")
+    suspend fun getAll(): List<ChatRequestLocal>
+
+    @Query("SELECT * FROM chat_requests WHERE statusChangedAt > :after")
+    suspend fun getStatusChangedAfter(after: Long): List<ChatRequestLocal>
+
+    @Query("SELECT MAX(statusChangedAt) FROM chat_requests")
+    fun observeLastStatusChangedAt(): Flow<Long?>
+
+    @Query("UPDATE chat_requests SET status = :status, statusChangedAt = :changedAt WHERE id = :id")
+    suspend fun updateStatus(id: String, status: Status, changedAt: Long)
+
     @Query("UPDATE chat_requests SET status = :status WHERE id = :id")
-    suspend fun updateStatus(id: String, status: Status)
+    suspend fun updateStatusFromSync(id: String, status: Status)
+
+    @Query("UPDATE chat_requests SET statusChangedAt = :changedAt WHERE id = :id")
+    suspend fun updateStatusChangedAt(id: String, changedAt: Long)
 
     @Query(
         """
         UPDATE chat_requests
         SET deliveryStatus = :deliveryStatus, deliveredVia = :deliveredVia, lastDeliveredPeriod = :lastDeliveredPeriod
-        WHERE id = :id
+        WHERE id = :id AND status != 'CANCELLED'
         """
     )
     suspend fun updateDelivery(
@@ -37,6 +52,15 @@ interface ChatRequestDao {
         deliveredVia: DeliveredVia?,
         lastDeliveredPeriod: Long?,
     )
+
+    @Query(
+        """
+        UPDATE chat_requests
+        SET status = 'CANCELLED', deliveryStatus = 'DELIVERED', deliveredVia = NULL, lastDeliveredPeriod = NULL
+        WHERE id = :id AND direction = 'OUTGOING' AND status = 'PENDING'
+        """
+    )
+    suspend fun markOutgoingCancelled(id: String): Int
 
     @Query("DELETE FROM chat_requests WHERE id = :id")
     suspend fun delete(id: String)

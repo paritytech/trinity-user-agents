@@ -3,13 +3,10 @@ package io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.compose.c
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -17,20 +14,16 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import io.paritytech.polkadotapp.common.presentation.compose.withCurrencyTickerStyle
 import io.paritytech.polkadotapp.common.presentation.paymentAsset.LocalPaymentAssetBrand
 import io.paritytech.polkadotapp.common.presentation.paymentAsset.PaymentAssetBrand
-import io.paritytech.polkadotapp.design.components.icon.NovaIcon
-import io.paritytech.polkadotapp.design.components.icon.NovaIcons
-import io.paritytech.polkadotapp.design.components.icon.vectors.ArrowDownward
-import io.paritytech.polkadotapp.design.components.icon.vectors.ArrowUpward
-import io.paritytech.polkadotapp.design.components.icon.vectors.CheckDouble
-import io.paritytech.polkadotapp.design.components.icon.vectors.Close
+import io.paritytech.polkadotapp.design.components.button.common.PolkadotButtonShape
+import io.paritytech.polkadotapp.design.components.button.common.PolkadotButtonStyle
+import io.paritytech.polkadotapp.design.components.button.default.PolkadotButtonSize
+import io.paritytech.polkadotapp.design.components.button.default.PolkadotTextButton
 import io.paritytech.polkadotapp.design.components.spacer.VerticalSpacer
 import io.paritytech.polkadotapp.design.components.surface.PolkadotSurface
 import io.paritytech.polkadotapp.design.components.text.NovaText
@@ -44,11 +37,11 @@ import io.paritytech.polkadotapp.feature_chats_api.presentation.model.MessageAct
 import io.paritytech.polkadotapp.feature_chats_api.presentation.model.MessageLayoutInfo
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.compose.components.messages.components.FlatMessageTimestamp
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.compose.components.messages.components.PaymentAmounts
+import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.compose.components.messages.components.PaymentStatusIndicator
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.formatter.ChatMessageTimeFormatter
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.formatter.LocalChatMessageTimeFormatter
 import io.paritytech.polkadotapp.feature_tokens_api.presentation.formatter.LocalTokenAmountFormatter
 import io.paritytech.polkadotapp.feature_tokens_api.presentation.formatter.TokenAmountFormatter
-import io.paritytech.polkadotapp.feature_tokens_api.presentation.model.RoundPrecision
 import io.paritytech.polkadotapp.feature_tokens_api.presentation.model.TokenAmountModel
 import kotlinx.collections.immutable.persistentListOf
 import io.paritytech.polkadotapp.common.R as RCommon
@@ -74,7 +67,7 @@ fun PaymentMessage(
         onMessageAction = onMessageAction,
         onLongPress = onLongPress,
         reactions = message.reactions,
-        surfaceStyle = customBubbleStyle ?: ChatMessageSurfaceStyle.default(message.direction),
+        surfaceStyle = customBubbleStyle ?: paymentSurfaceStyle(message),
     ) {
         val isIncoming = message.direction == ChatMessageUiModel.Direction.INCOMING
         val headerText = if (isIncoming) {
@@ -91,16 +84,34 @@ fun PaymentMessage(
         PaymentMessageContent(
             message = message,
             isIncoming = isIncoming,
-            headerText = headerText
+            headerText = headerText,
+            username = username,
+            onReclaim = { onMessageAction(MessageAction.ReclaimPayment(message)) }
         )
     }
 }
 
 @Composable
+private fun paymentSurfaceStyle(message: ChatMessageUiModel.CoinagePayment): ChatMessageSurfaceStyle {
+    val default = ChatMessageSurfaceStyle.default(message.direction)
+
+    return if (message.paymentStatus.isReclaimed()) {
+        default.copy(alpha = DIMMED_BUBBLE_ALPHA)
+    } else {
+        default
+    }
+}
+
+private fun ChatMessageUiModel.CoinagePayment.Status.isReclaimed() =
+    this is ChatMessageUiModel.CoinagePayment.Status.Reclaimed || this is ChatMessageUiModel.CoinagePayment.Status.PartiallyReclaimed
+
+@Composable
 private fun PaymentMessageContent(
     message: ChatMessageUiModel.CoinagePayment,
     isIncoming: Boolean,
-    headerText: String
+    headerText: String,
+    username: String,
+    onReclaim: () -> Unit
 ) {
     val headerColor: Color
     val amountBoxColor: Color
@@ -121,18 +132,14 @@ private fun PaymentMessageContent(
 
     val differingAmount = message.differingAmount
 
-    val bubbleMaxWidth = minOf(PaymentMessageMaxWidth, getMaxMessageWidth())
+    val bubbleWidth = minOf(PaymentMessageWidth, getMaxMessageWidth())
     val boxHorizontalInset = PolkadotTheme.spacings.extraMedium
     val amountPadding = PolkadotTheme.spacings.mediumIncreased
     val amountMaxWidthPx = with(LocalDensity.current) {
-        bubbleMaxWidth.roundToPx() - 2 * boxHorizontalInset.roundToPx() - 2 * amountPadding.roundToPx()
+        bubbleWidth.roundToPx() - 2 * boxHorizontalInset.roundToPx() - 2 * amountPadding.roundToPx()
     }
 
-    Column(
-        modifier = Modifier
-            .width(IntrinsicSize.Max)
-            .widthIn(max = PaymentMessageMaxWidth)
-    ) {
+    Column(modifier = Modifier.width(bubbleWidth)) {
         VerticalSpacer { extraMedium }
 
         NovaText(
@@ -154,14 +161,14 @@ private fun PaymentMessageContent(
             color = amountBoxColor
         ) {
             Column(
-                modifier = Modifier
-                    .widthIn(min = 154.dp)
-                    .padding(amountPadding),
+                modifier = Modifier.padding(amountPadding),
                 horizontalAlignment = Alignment.Start
             ) {
                 PaymentAmounts(
                     amount = message.amount,
                     differingAmount = differingAmount,
+                    struckThrough = message.paymentStatus.isReclaimed() ||
+                        isIncoming && message.paymentStatus is ChatMessageUiModel.CoinagePayment.Status.ClaimWindowExpired,
                     maxWidthPx = amountMaxWidthPx,
                     primaryTextColor = primaryTextColor,
                     secondaryTextColor = secondaryTextColor
@@ -170,12 +177,39 @@ private fun PaymentMessageContent(
         }
 
         PaymentStatusIndicator(
-            modifier = Modifier.padding(horizontal = PolkadotTheme.spacings.extraMedium),
+            modifier = Modifier.padding(horizontal = PolkadotTheme.spacings.extraMedium + PolkadotTheme.spacings.tiny),
             status = message.paymentStatus,
             baseStatusColor = secondaryTextColor,
             isIncoming = isIncoming,
-            amountsDiffer = differingAmount != null
+            username = username,
+            amount = message.amount,
+            differingAmount = differingAmount
         )
+
+        val canReclaim = message.paymentStatus is ChatMessageUiModel.CoinagePayment.Status.ClaimWindowExpired ||
+            message.paymentStatus is ChatMessageUiModel.CoinagePayment.Status.ReclaimFailed
+
+        if (!isIncoming && canReclaim) {
+            VerticalSpacer { small }
+
+            PolkadotTextButton(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = PolkadotTheme.spacings.extraMedium),
+                enabled = !message.isReclaimRequested,
+                text = stringResource(
+                    if (message.paymentStatus is ChatMessageUiModel.CoinagePayment.Status.ReclaimFailed) {
+                        RCommon.string.chat_payment_reclaim_retry_action
+                    } else {
+                        RCommon.string.chat_payment_reclaim_action
+                    }
+                ),
+                style = PolkadotButtonStyle.secondaryInverted(),
+                size = PolkadotButtonSize.medium(),
+                shape = PolkadotButtonShape.rounded,
+                onClick = onReclaim
+            )
+        }
 
         VerticalSpacer { tiny }
 
@@ -195,106 +229,6 @@ private fun PaymentMessageContent(
         }
 
         VerticalSpacer { small }
-    }
-}
-
-@Composable
-private fun PaymentStatusIndicator(
-    modifier: Modifier = Modifier,
-    status: ChatMessageUiModel.CoinagePayment.Status,
-    baseStatusColor: Color,
-    isIncoming: Boolean,
-    amountsDiffer: Boolean
-) {
-    val arrowIcon = if (isIncoming) {
-        NovaIcons.ArrowDownward
-    } else {
-        NovaIcons.ArrowUpward
-    }
-
-    val formatter = LocalTokenAmountFormatter.current
-
-    val icon: ImageVector?
-    val text: String
-    val color: Color
-
-    when {
-        amountsDiffer -> {
-            icon = null
-            text = stringResource(RCommon.string.chat_payment_amount_differs)
-            color = PolkadotTheme.colors.fg.warning
-        }
-
-        status is ChatMessageUiModel.CoinagePayment.Status.Detecting -> {
-            icon = arrowIcon
-            text = stringResource(
-                if (isIncoming) {
-                    RCommon.string.chat_payment_status_detecting_recipient
-                } else {
-                    RCommon.string.chat_payment_status_detecting_sender
-                }
-            )
-            color = baseStatusColor
-        }
-
-        status is ChatMessageUiModel.CoinagePayment.Status.Detected -> {
-            icon = arrowIcon
-            text = stringResource(
-                if (isIncoming) {
-                    RCommon.string.chat_payment_status_detected_on_chain_recipient
-                } else {
-                    RCommon.string.chat_payment_status_detected_on_chain_sender
-                }
-            )
-            color = baseStatusColor
-        }
-
-        status is ChatMessageUiModel.CoinagePayment.Status.PartiallyClaimed -> {
-            icon = arrowIcon
-            text = stringResource(
-                RCommon.string.chat_payment_status_partially_claimed,
-                formatter.formatTokenAmount(status.claimed, RoundPrecision.DEFAULT)
-            )
-            color = baseStatusColor
-        }
-
-        status is ChatMessageUiModel.CoinagePayment.Status.Transferred -> {
-            icon = NovaIcons.CheckDouble
-            text = stringResource(RCommon.string.chat_payment_status_claimed)
-            color = baseStatusColor
-        }
-
-        status is ChatMessageUiModel.CoinagePayment.Status.FailedDetection -> {
-            icon = NovaIcons.Close
-            text = stringResource(RCommon.string.chat_payment_status_not_detected)
-            color = PolkadotTheme.colors.fg.error
-        }
-
-        else -> {
-            icon = NovaIcons.Close
-            text = stringResource(RCommon.string.chat_payment_status_failed)
-            color = PolkadotTheme.colors.fg.error
-        }
-    }
-
-    Row(
-        modifier = modifier,
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(PolkadotTheme.spacings.tiny)
-    ) {
-        if (icon != null) {
-            NovaIcon(
-                modifier = Modifier.size(14.dp),
-                imageVector = icon,
-                tint = color
-            )
-        }
-
-        NovaText(
-            text = text.withCurrencyTickerStyle(PolkadotTheme.typography.body.small),
-            style = PolkadotTheme.typography.body.small,
-            color = color
-        )
     }
 }
 
@@ -368,6 +302,28 @@ private fun MessagesPreview(direction: ChatMessageUiModel.Direction) {
                     paymentStatus = ChatMessageUiModel.CoinagePayment.Status.Detected(TokenAmountModel.mock),
                     deliveryStatus = ChatMessageUiModel.Status.FAILED,
                 )
+                PaymentMessagePreview(
+                    direction = direction,
+                    paymentStatus = ChatMessageUiModel.CoinagePayment.Status.ClaimWindowExpired,
+                )
+                if (direction == ChatMessageUiModel.Direction.OUTGOING) {
+                    PaymentMessagePreview(
+                        direction = direction,
+                        paymentStatus = ChatMessageUiModel.CoinagePayment.Status.Reclaiming,
+                    )
+                    PaymentMessagePreview(
+                        direction = direction,
+                        paymentStatus = ChatMessageUiModel.CoinagePayment.Status.Reclaimed,
+                    )
+                    PaymentMessagePreview(
+                        direction = direction,
+                        paymentStatus = ChatMessageUiModel.CoinagePayment.Status.PartiallyReclaimed(TokenAmountModel.mock),
+                    )
+                    PaymentMessagePreview(
+                        direction = direction,
+                        paymentStatus = ChatMessageUiModel.CoinagePayment.Status.ReclaimFailed,
+                    )
+                }
             }
         }
     }
@@ -389,6 +345,7 @@ private fun PaymentMessagePreview(
             timestamp = System.currentTimeMillis(),
             amount = amount,
             paymentStatus = paymentStatus,
+            isReclaimRequested = false,
             origin = ChatMessageOrigin.User,
             reactions = persistentListOf()
         ),
@@ -401,7 +358,9 @@ private fun PaymentMessagePreview(
     )
 }
 
-private val PaymentMessageMaxWidth = 200.dp
+private val PaymentMessageWidth = 250.dp
+
+private const val DIMMED_BUBBLE_ALPHA = 0.55f
 
 /** Tall enough for the whole status gallery; the scroll is for the interactive preview. */
-private const val PREVIEW_HEIGHT = 2100
+private const val PREVIEW_HEIGHT = 3000

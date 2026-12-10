@@ -1,11 +1,9 @@
-import BigInt
 import Foundation
 import Foundation_iOS
 import SubstrateSdk
 import PolkadotUI
 import Coinage
 import ChainRegistry
-import Products
 
 @MainActor
 final class AssetDetailsPresenter {
@@ -17,10 +15,6 @@ final class AssetDetailsPresenter {
     let viewModelFactory: WalletCardViewModelFactoryProtocol
     let paymentAssetViewModelFactory: PaymentAssetViewModelMaking
     private let balanceFormatterFactory: AssetBalanceFormatterFactoryProtocol
-    private var balanceFormatter: LocalizableDecimalFormatting?
-    private var priceFormatter: LocalizableDecimalFormatting?
-    private lazy var fundingConfiguration: AssetFundingStatusView.Configuration =
-        .fundingDigitalDollarConfiguration()
 
     private let chainAsset: ChainAsset
     private var balance: Decimal = 0
@@ -90,18 +84,8 @@ final class AssetDetailsPresenter {
 }
 
 extension AssetDetailsPresenter: AssetDetailsPresenterProtocol {
-    func onBackupSync() {
-        interactor?.triggerSync()
-    }
-
-    func onBackupCancel() {
-        wireframe.showCancelBackupConfirmation(from: view) { [weak self] in
-            self?.interactor?.cancelBackupNotification()
-        }
-    }
-
-    func onBackupWhyUpdate() {
-        wireframe.showWhyBackupUpdate(from: view)
+    func onOpenBackupSettings() {
+        wireframe.showBackupSettings()
     }
 
     func setup() {
@@ -119,40 +103,20 @@ extension AssetDetailsPresenter: AssetDetailsPresenterProtocol {
         wireframe.showAddTokens(from: view)
     }
 
-    func onFundingCompletedAction() {
-        interactor?.removeCompletedFiatOnrampTransactions()
-    }
-
-    func onFundingFailedAction() {
-        interactor?.removeFailedFiatOnrampTransactions()
-    }
-
     func onTopUp() {
         view?.didReceive(topUpLoading: true)
 
-        interactor?.openTopUpProduct()
+        interactor?.openTopUp()
     }
-
-    #if TESTNET_FEATURE
-        func onTestnetTopUp() {
-            view?.didReceive(testnetTopUpLoading: true)
-
-            interactor?.topUp()
-        }
-    #endif
 }
 
 extension AssetDetailsPresenter: AssetDetailsInteractorOutputProtocol {
-    func didResolveTopUpProduct(_ result: Result<ProductPage, Error>) {
+    func didOpenTopUp(_ result: Result<String?, Error>) {
         view?.didReceive(topUpLoading: false)
 
-        switch result {
-        case let .success(page):
-            wireframe.showProduct(page: page)
-        case let .failure(error):
-            guard !(error is CancellationError) else { return }
-            wireframe.present(error: RampAction.topUp.errorContent(for: error), from: view)
-        }
+        guard case let .failed(error) = FundingOpened(result) else { return }
+
+        wireframe.present(error: error, from: view)
     }
 
     func didReceive(
@@ -165,22 +129,6 @@ extension AssetDetailsPresenter: AssetDetailsInteractorOutputProtocol {
         self.denominations = denominations
         provideAssetBalance()
         provideCoinageBreakdown()
-    }
-
-    #if TESTNET_FEATURE
-        func didCompleteTopUp(_ result: Result<Void, Error>) {
-            view?.didReceive(testnetTopUpLoading: false)
-
-            guard case let .failure(error) = result else {
-                return
-            }
-
-            wireframe.present(error: error, from: view)
-        }
-    #endif
-
-    func didReceive(fiatOnrampStatuses: Set<FiatOnrampTransactionStatusPayload>) {
-        provideFundingStates(from: fiatOnrampStatuses)
     }
 
     func didReceive(balance: Decimal) {
@@ -200,92 +148,8 @@ extension AssetDetailsPresenter: AssetDetailsInteractorOutputProtocol {
         view?.didReceive(isRecoveryInProgress: isRecoveryInProgress)
     }
 
-    func didReceive(isAccountBackupPending: Bool) {
-        view?.didReceive(isAccountBackupPending: isAccountBackupPending)
-    }
-
     func didReceive(showsRecoveredBalance: Bool) {
-        if showsRecoveredBalance {
-            view?.didShowBackupNotification()
-        } else {
-            view?.didHideBackupNotification()
-        }
-    }
-}
-
-private extension AssetDetailsPresenter {
-    func provideFundingStates(from statuses: Set<FiatOnrampTransactionStatusPayload>) {
-        let sortedStatuses = statuses.sorted { lhs, rhs in
-            lhs.id.value < rhs.id.value
-        }
-
-        let states: [AssetFundingStatusView.FundingState] = sortedStatuses.map { status in
-            switch status.status {
-            case .funding:
-                .init(id: status.id.value, status: .waiting)
-            case let .inProgress(remainedTime, inAmount, outAmount):
-                .init(
-                    id: status.id.value,
-                    status: .inProgress(
-                        totalSeconds: Int(ceil(remainedTime)),
-                        amountIn: formatAmount(inAmount),
-                        amountOut: formatUsdAmount(outAmount)
-                    )
-                )
-            case let .completed(inAmount, outAmount):
-                .init(
-                    id: status.id.value,
-                    status: .completed(
-                        amountIn: formatAmount(inAmount),
-                        amountOut: formatUsdAmount(outAmount)
-                    )
-                )
-            case .failed:
-                .init(id: status.id.value, status: .failed)
-            }
-        }
-
-        view?.didReceive(fundingStates: states)
-    }
-
-    func formatAmount(_ amount: Balance) -> String {
-        let formatter = getBalanceFormatter()
-        let decimalAmount = amount.decimal(assetInfo: chainAsset.assetDisplayInfo)
-        return formatter.stringFromDecimal(decimalAmount) ?? ""
-    }
-
-    func getBalanceFormatter() -> LocalizableDecimalFormatting {
-        if let balanceFormatter {
-            return balanceFormatter
-        }
-
-        let formatter = balanceFormatterFactory
-            .createTokenFormatter(for: chainAsset.assetDisplayInfo)
-            .value(for: .current)
-
-        balanceFormatter = formatter
-
-        return formatter
-    }
-
-    func getPriceFormatter() -> LocalizableDecimalFormatting {
-        if let priceFormatter {
-            return priceFormatter
-        }
-
-        let formatter = balanceFormatterFactory
-            .createAssetPriceFormatter(for: .usd)
-            .value(for: .current)
-
-        priceFormatter = formatter
-
-        return formatter
-    }
-
-    func formatUsdAmount(_ amount: Balance) -> String {
-        let formatter = getPriceFormatter()
-        let decimalAmount = amount.decimal(assetInfo: chainAsset.assetDisplayInfo)
-        return formatter.stringFromDecimal(decimalAmount) ?? ""
+        view?.didReceive(showsRestoredBalanceHint: showsRecoveredBalance)
     }
 }
 

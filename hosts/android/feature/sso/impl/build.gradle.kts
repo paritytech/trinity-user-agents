@@ -21,11 +21,13 @@ dependencies {
     implementation(project(":feature:sso:api"))
     implementation(project(":feature:scan:api"))
     implementation(project(":feature:account:api"))
-    implementation(project(":feature:usernames:api"))
     implementation(project(":feature:statement-store:api"))
     implementation(project(":feature:products:api"))
     implementation(project(":feature:chats:api"))
     implementation(project(":feature:chain-resources:api"))
 
     testImplementation(project(":test-shared"))
+    testImplementation(libs.mockk)
 }
+
+apply(from = rootProject.file("gradle/truapi-unit-tests.gradle.kts"))

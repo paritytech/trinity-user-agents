@@ -12,6 +12,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import io.paritytech.polkadotapp.common.presentation.calls.ringingCallTitleRes
 import io.paritytech.polkadotapp.common.presentation.formatters.time.LocalTimeFormatter
 import io.paritytech.polkadotapp.common.presentation.formatters.time.TimeFormatter
 import io.paritytech.polkadotapp.design.components.icon.NovaIcon
@@ -170,12 +171,7 @@ private fun ChatMessageUiModel.Call.titleRes(): Int {
     val isOutgoing = direction == ChatMessageUiModel.Direction.OUTGOING
 
     return when (state) {
-        is ChatMessageUiModel.Call.State.Ringing -> when {
-            isOutgoing && isVideo -> RCommon.string.chat_message_call_outgoing_video
-            isOutgoing -> RCommon.string.chat_message_call_outgoing_voice
-            isVideo -> RCommon.string.chat_message_call_incoming_video
-            else -> RCommon.string.chat_message_call_incoming_voice
-        }
+        is ChatMessageUiModel.Call.State.Ringing -> ringingCallTitleRes(isOutgoing = isOutgoing, isVideo = isVideo)
         is ChatMessageUiModel.Call.State.Ongoing -> {
             if (isVideo) RCommon.string.chat_message_call_ongoing_video else RCommon.string.chat_message_call_ongoing_voice
         }
@@ -231,7 +227,7 @@ private fun CallMessagePreview() {
                             id = "1",
                             timestamp = System.currentTimeMillis(),
                             direction = ChatMessageUiModel.Direction.INCOMING,
-                            status = ChatMessageUiModel.Status.READ,
+                            status = ChatMessageUiModel.Status.SEEN,
                             origin = ChatMessageOrigin.User,
                             purpose = ChatMessageUiModel.Call.Purpose.VIDEO_CALL,
                             state = state
@@ -247,7 +243,7 @@ private fun CallMessagePreview() {
                             id = "2",
                             timestamp = System.currentTimeMillis(),
                             direction = ChatMessageUiModel.Direction.OUTGOING,
-                            status = ChatMessageUiModel.Status.READ,
+                            status = ChatMessageUiModel.Status.SEEN,
                             origin = ChatMessageOrigin.User,
                             purpose = ChatMessageUiModel.Call.Purpose.AUDIO_CALL,
                             state = state

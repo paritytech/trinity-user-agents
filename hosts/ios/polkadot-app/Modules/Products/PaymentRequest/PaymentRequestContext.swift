@@ -1,3 +1,4 @@
+import struct TrUAPIHost.ProductId
 import Foundation
 import Products
 import SubstrateSdk
@@ -15,6 +16,10 @@ final class PaymentRequestContext {
         self.productId = productId
         self.amountInPlanks = amountInPlanks
         self.destination = destination
+    }
+
+    deinit {
+        continuation?.resume(returning: .rejected)
     }
 
     func setContinuation(_ continuation: CheckedContinuation<PaymentApprovalDecision, Never>) {

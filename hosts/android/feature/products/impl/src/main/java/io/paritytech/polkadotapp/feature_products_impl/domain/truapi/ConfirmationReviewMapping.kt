@@ -4,19 +4,23 @@ import io.novasama.substrate_sdk_android.extensions.fromHex
 import io.novasama.substrate_sdk_android.ss58.SS58Encoder.toAccountId
 import io.paritytech.polkadotapp.common.domain.model.toDataByteArray
 import io.paritytech.polkadotapp.feature_account_api.domain.derivation.DerivationIndex32
-import io.paritytech.polkadotapp.feature_products_api.domain.accountsProtocol.VrfTranscriptItem
 import io.paritytech.polkadotapp.feature_products_api.model.ProductAccountId
-import io.paritytech.polkadotapp.feature_products_api.model.signing.RawPayloadContent
-import io.paritytech.polkadotapp.feature_products_api.model.signing.SignerPayloadJson
-import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningRawLegacyPayload
-import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningRawPayload
-import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningRequestBody
-import io.paritytech.polkadotapp.feature_products_api.model.signing.createTransaction.TxPayload
+import io.paritytech.polkadotapp.feature_products_impl.domain.accountsProtocol.VrfTranscriptItem
+import io.paritytech.polkadotapp.feature_products_impl.model.signing.RawPayloadContent
+import io.paritytech.polkadotapp.feature_products_impl.model.signing.SignerPayloadJson
+import io.paritytech.polkadotapp.feature_products_impl.model.signing.SigningAccount
+import io.paritytech.polkadotapp.feature_products_impl.model.signing.SigningRawLegacyPayload
+import io.paritytech.polkadotapp.feature_products_impl.model.signing.SigningRawPayload
+import io.paritytech.polkadotapp.feature_products_impl.model.signing.SigningRequestBody
+import io.paritytech.polkadotapp.feature_products_impl.model.signing.createTransaction.TxPayload
 import io.paritytech.polkadotapp.feature_transactions.api.data.extensions.EncodedTransactionExtensionValue
 import uniffi.truapi.AllocatableResource
 import uniffi.truapi.CreateTransactionReview
 import uniffi.truapi.DerivationIndex
 import uniffi.truapi.HostSignPayloadData
+import uniffi.truapi.LegacySigningAccount
+import uniffi.truapi.NftPurseDrainDestination
+import uniffi.truapi.NftPurseOwner
 import uniffi.truapi.RawPayload
 import uniffi.truapi.RingLocation
 import uniffi.truapi.SignPayloadReview
@@ -24,6 +28,7 @@ import uniffi.truapi.SignRawReview
 import uniffi.truapi.SignVrfReview
 import uniffi.truapi.TxPayloadExtension
 import uniffi.truapi.UserConfirmationReview
+import uniffi.truapi.confirmationAskingProduct
 import uniffi.truapi.ProductAccountId as NativeProductAccountId
 
 /**
@@ -33,15 +38,19 @@ import uniffi.truapi.ProductAccountId as NativeProductAccountId
  * this compile rather than silently become a denial, which is how seven of the
  * eleven variants were being refused.
  */
-fun UserConfirmationReview.toConfirmation(callingProductId: String): TrUAPIConfirmation = when (this) {
+fun UserConfirmationReview.toConfirmation(): TrUAPIConfirmation = when (this) {
     is UserConfirmationReview.SignPayload ->
-        TrUAPIConfirmation.Signing(callingProductId, v1.toSigningRequestBody())
+        TrUAPIConfirmation.Signing(confirmationAskingProduct(this), v1.toSigningRequestBody(), v1.signingAccount())
     is UserConfirmationReview.SignRaw ->
-        TrUAPIConfirmation.Signing(callingProductId, v1.toSigningRequestBody())
+        TrUAPIConfirmation.Signing(confirmationAskingProduct(this), v1.toSigningRequestBody(), v1.signingAccount())
     is UserConfirmationReview.CreateTransaction ->
-        TrUAPIConfirmation.Signing(callingProductId, v1.toSigningRequestBody())
+        TrUAPIConfirmation.Signing(confirmationAskingProduct(this), v1.toSigningRequestBody(), v1.signingAccount())
     is UserConfirmationReview.SignVrf ->
-        TrUAPIConfirmation.Signing(v1.callingProductId, v1.toSigningRequestBody())
+        TrUAPIConfirmation.Signing(
+            confirmationAskingProduct(this),
+            v1.toSigningRequestBody(),
+            SigningAccount.Product(v1.request.account.toDomain()),
+        )
 
     is UserConfirmationReview.StatementStoreProductSign ->
         TrUAPIConfirmation.StatementSign(
@@ -81,6 +90,23 @@ fun UserConfirmationReview.toConfirmation(callingProductId: String): TrUAPIConfi
 
     is UserConfirmationReview.ProductSubtree ->
         TrUAPIConfirmation.ProductSubtree(requesterProductId = v1.productId)
+
+    is UserConfirmationReview.NftPurseDrain ->
+        TrUAPIConfirmation.NftPurseDrain(
+            requesterProductId = v1.callingProductId,
+            fromPurse = v1.fromPurse,
+            ownerProductId = (v1.owner as? NftPurseOwner.Product)?.v1,
+            itemCount = v1.itemCount,
+            destination = v1.destination.toDomain(),
+        )
+}
+
+@OptIn(ExperimentalStdlibApi::class)
+private fun NftPurseDrainDestination.toDomain(): TrUAPIConfirmation.NftPurseDrain.Destination = when (this) {
+    is NftPurseDrainDestination.Purse -> TrUAPIConfirmation.NftPurseDrain.Destination.Purse(purse)
+    is NftPurseDrainDestination.ExternalKey -> TrUAPIConfirmation.NftPurseDrain.Destination.ExternalKey(key.toHexString())
+    NftPurseDrainDestination.Cheque -> TrUAPIConfirmation.NftPurseDrain.Destination.Cheque
+    NftPurseDrainDestination.Refund -> TrUAPIConfirmation.NftPurseDrain.Destination.Refund
 }
 
 @OptIn(ExperimentalStdlibApi::class)
@@ -129,8 +155,28 @@ private fun SignPayloadReview.toSigningRequestBody(): SigningRequestBody = when 
         SigningRequestBody.Transaction(request.payload.toSignerPayloadJson(request.account.toDomain()))
     is SignPayloadReview.LegacyAccount ->
         SigningRequestBody.TransactionLegacy(
-            v1.payload.toSignerPayloadJson(v1.signer.parseLegacySigner().toDataByteArray()),
+            request.payload.toSignerPayloadJson(request.signer.parseLegacySigner().toDataByteArray()),
         )
+}
+
+private fun SignPayloadReview.signingAccount(): SigningAccount = when (this) {
+    is SignPayloadReview.Product -> SigningAccount.Product(request.account.toDomain())
+    is SignPayloadReview.LegacyAccount -> SigningAccount.Product(account.toDomain())
+}
+
+private fun SignRawReview.signingAccount(): SigningAccount = when (this) {
+    is SignRawReview.Product -> SigningAccount.Product(request.account.toDomain())
+    is SignRawReview.LegacyAccount -> account.toDomain()
+}
+
+private fun CreateTransactionReview.signingAccount(): SigningAccount = when (this) {
+    is CreateTransactionReview.Product -> SigningAccount.Product(payload.signer.toDomain())
+    is CreateTransactionReview.LegacyAccount -> account.toDomain()
+}
+
+private fun LegacySigningAccount.toDomain(): SigningAccount = when (this) {
+    LegacySigningAccount.Identity -> SigningAccount.IdentityAccount
+    is LegacySigningAccount.Product -> SigningAccount.Product(v1.toDomain())
 }
 
 private fun RawPayload.toContent(): RawPayloadContent = when (this) {
@@ -141,9 +187,8 @@ private fun RawPayload.toContent(): RawPayloadContent = when (this) {
 /**
  * An unwatermarked payload carries no `<Bytes>` protection, so a signature over it can authorize a
  * transaction; the core requires a host to say so. This sheet shows a raw payload as an ordinary
- * message and has nowhere to put that warning, and carrying the flag into the domain model would
- * reach the SSO SCALE mappers, which encode a wire message to the paired wallet. So the request is
- * refused rather than presented as the harmless thing it is not; a sheet that can warn lifts this.
+ * message and has nowhere to put that warning. So the request is refused rather than presented as
+ * the harmless thing it is not; a sheet that can warn lifts this.
  */
 private fun SignRawReview.toSigningRequestBody(): SigningRequestBody = when (this) {
     is SignRawReview.Product -> {
@@ -182,11 +227,11 @@ private fun CreateTransactionReview.toSigningRequestBody(): SigningRequestBody =
     )
     is CreateTransactionReview.LegacyAccount -> SigningRequestBody.CreateTransactionLegacy(
         TxPayload(
-            signer = v1.signer.toDataByteArray(),
-            genesisHash = v1.genesisHash.toDataByteArray(),
-            callData = v1.callData.toDataByteArray(),
-            extensions = v1.extensions.map { it.toDomain() },
-            txExtVersion = v1.txExtVersion,
+            signer = payload.signer.toDataByteArray(),
+            genesisHash = payload.genesisHash.toDataByteArray(),
+            callData = payload.callData.toDataByteArray(),
+            extensions = payload.extensions.map { it.toDomain() },
+            txExtVersion = payload.txExtVersion,
         ),
     )
 }
@@ -201,8 +246,7 @@ private fun SignVrfReview.toSigningRequestBody(): SigningRequestBody = SigningRe
  * Parse a hex/SS58 legacy signer string from the wire into a raw AccountId.
  *
  * The non-hex branch must SS58-decode: taking the string's UTF-8 bytes yields a
- * 47-byte value that `ProductRequestAccountResolver` can never match, so every
- * SS58-addressed legacy request would be refused as an unknown account.
+ * 47-byte value rather than the account id the request names.
  */
 private fun String.parseLegacySigner(): ByteArray =
     runCatching { if (startsWith("0x")) fromHex() else toAccountId() }

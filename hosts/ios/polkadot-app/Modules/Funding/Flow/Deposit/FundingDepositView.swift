@@ -1,0 +1,120 @@
+import DesignSystem
+import PolkadotUI
+import SwiftUI
+import TrUAPIHost
+
+/// Where to send the funds, as the provider reported it, while the session
+/// waits for them.
+struct FundingDepositView: View {
+    struct Actions {
+        let close: () -> Void
+        let confirmCancel: () -> Void
+        let showProgress: () -> Void
+        let didCopy: () -> Void
+    }
+
+    let viewModel: FundingDepositViewModel
+    /// The deposit's QR code, once drawn.
+    let qrCode: UIImage?
+    let actions: Actions
+
+    var body: some View {
+        VStack(spacing: DSSpacings.mediumIncreased) {
+            ScrollView {
+                content
+            }
+
+            switch viewModel.action {
+            case .close:
+                DSButton(.Common.close, expands: true, action: actions.close)
+            case .cancel:
+                HStack(spacing: DSSpacings.small) {
+                    DSButton(
+                        .Common.cancel,
+                        style: .destructive,
+                        expands: true,
+                        action: actions.confirmCancel
+                    )
+                    waitingPill
+                }
+            case .none:
+                EmptyView()
+            }
+        }
+        .onChange(of: viewModel.paymentSeen, initial: true) { _, seen in
+            if seen { actions.showProgress() }
+        }
+        .fundingScreen()
+        .navigationTitle(viewModel.title)
+    }
+}
+
+private extension FundingDepositView {
+    @ViewBuilder
+    var content: some View {
+        switch viewModel.content {
+        case let .error(text):
+            errorText(text)
+        case let .crypto(deposit):
+            cryptoDeposit(deposit)
+        case let .bank(lines):
+            VStack(spacing: DSSpacings.small) {
+                ForEach(lines, id: \.title) { line in
+                    copyRow(line.title, line.text)
+                }
+            }
+        case let .pending(text):
+            VStack(spacing: DSSpacings.medium) {
+                ProgressView().tint(.fgPrimary)
+                Text(text)
+                    .typography(.bodyMedium)
+                    .foregroundStyle(.fgSecondary)
+            }
+            .padding(.top, DSSpacings.extraLarge)
+        }
+    }
+
+    func errorText(_ text: String) -> some View {
+        Text(verbatim: text)
+            .typography(.bodyMedium)
+            .foregroundStyle(.fgError)
+            .multilineTextAlignment(.center)
+            .padding(.top, DSSpacings.large)
+    }
+
+    func cryptoDeposit(_ deposit: FundingDepositViewModel.Crypto) -> some View {
+        VStack(spacing: DSSpacings.mediumIncreased) {
+            QRCodeTile(image: qrCode, side: FundingDepositConstants.qrSide)
+
+            VStack(spacing: DSSpacings.small) {
+                if let amount = deposit.amount {
+                    copyRow(deposit.amountTitle, amount)
+                }
+                copyRow(deposit.addressTitle, deposit.address, shown: Self.shortened(deposit.address))
+            }
+        }
+    }
+
+    func copyRow(_ title: String, _ value: String, shown: String? = nil) -> some View {
+        CopyValueRow(title: title, text: value, shown: shown, onCopy: actions.didCopy)
+            .padding(.vertical, DSSpacings.small)
+            .overlay(alignment: .bottom) { Divider().overlay(Color.strokePrimary) }
+    }
+
+    /// Opens the progress screen the deposit sits over.
+    var waitingPill: some View {
+        Button(action: actions.showProgress) {
+            HStack(spacing: DSSpacings.extraSmall) {
+                ProgressView().controlSize(.small).tint(.fgPrimary)
+                Text(.Funding.depositWaiting)
+            }
+            .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.ds(style: .tertiary, shape: .pill, size: .large))
+    }
+
+    static func shortened(_ address: String) -> String {
+        guard address.count > 14 else { return address }
+        return "\(address.prefix(6))…\(address.suffix(5))"
+    }
+}

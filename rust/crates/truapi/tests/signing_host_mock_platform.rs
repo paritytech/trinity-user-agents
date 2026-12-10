@@ -10,7 +10,7 @@
 //! *permission* named `ChainSubmit` — a policy question the platform answers
 //! locally, not an RPC — so the only host calls on the path are ones the mock
 //! already implements. This drives a real `signing_sign_raw` product frame
-//! through the dispatcher into a `SigningHostRuntime` whose entire platform is
+//! through the dispatcher into a `HostRuntime<SigningHost>` whose entire platform is
 //! the mock, and verifies the returned sr25519 signature against a key derived
 //! independently from the activation entropy. Nothing is stubbed between the
 //! seed and the signature.
@@ -26,17 +26,17 @@ use parity_scale_codec::{Decode, Encode};
 use schnorrkel::Signature;
 
 use truapi::{
-	FrameSink, SigningHostRuntime,
+	FrameSink, HostRuntime, SigningHost,
 	frame::{
 		MESSAGE_TYPE_RECEIVE, MESSAGE_TYPE_REQUEST, MESSAGE_TYPE_RESPONSE, MESSAGE_TYPE_START,
 		Payload, ProtocolMessage, request_ids, subscription_ids,
 	},
-	host_logic::product_account::{
-		SR25519_SIGNING_CONTEXT, derivation_index_bytes, derive_product_keypair,
-		derive_root_keypair_from_entropy,
+	host_logic::{
+		product_account::{SR25519_SIGNING_CONTEXT, derivation_index_bytes},
+		root_entropy::RootEntropy,
 	},
 	platform::{
-		HostInfo, PlatformInfo, ProductContext, SigningHostConfig,
+		HostInfo, PlatformInfo, ProductContext, ProductId, SigningHostConfig,
 		mock::{ConfirmKind, MockConfig, MockPlatform},
 	},
 	v01,
@@ -48,8 +48,10 @@ use spawner::test_spawner;
 
 /// BIP-39 entropy the local session is activated from.
 const ENTROPY: [u8; 32] = [0xab; 32];
+/// Network suffix of the mock stack, which names the identity account.
+const NETWORK_SUFFIX: &str = "paseo";
 /// dotNS identifier of the product doing the signing.
-const PRODUCT_ID: &str = "myapp.dot";
+const PRODUCT_ID: &str = "myapp.paseo";
 /// Message the product asks to have signed.
 const MESSAGE: &[u8] = b"keystone";
 /// Content seeded into the mock's preimage store.
@@ -87,6 +89,19 @@ impl FrameSink for RecordingSink {
 	}
 }
 
+/// The chain RPC `platform` has recorded, once it has recorded any or
+/// `timeout` has passed.
+fn first_sent_rpc(platform: &MockPlatform, timeout: Duration) -> Vec<String> {
+	let deadline = Instant::now() + timeout;
+	loop {
+		let sent = platform.sent_rpc();
+		if !sent.is_empty() || Instant::now() >= deadline {
+			return sent;
+		}
+		std::thread::sleep(Duration::from_millis(5));
+	}
+}
+
 /// Signing-host configuration on the `paseo` network suffix.
 fn signing_config() -> SigningHostConfig {
 	SigningHostConfig::new(
@@ -97,11 +112,7 @@ fn signing_config() -> SigningHostConfig {
 			platform: truapi::latest::HostPlatform::Unknown,
 		},
 		PlatformInfo::default(),
-		[0; 32],
-		[0xbb; 32],
-		// No dotNS Asset Hub, so activation looks up no username.
-		[0; 32],
-		"paseo".to_string(),
+		truapi::platform::mock::mock_stack([0; 32], [0xbb; 32], [0xcc; 32]),
 	)
 	.expect("signing host config is valid")
 }
@@ -109,7 +120,7 @@ fn signing_config() -> SigningHostConfig {
 /// The account selector the product signs with.
 fn account() -> v01::ProductAccountId {
 	v01::ProductAccountId {
-		dot_ns_identifier: PRODUCT_ID.to_string(),
+		dot_ns_identifier: ProductId::for_test(PRODUCT_ID),
 		derivation_index: v01::DerivationIndex::Index(0),
 	}
 }
@@ -117,11 +128,12 @@ fn account() -> v01::ProductAccountId {
 #[test]
 fn a_signing_host_on_the_mock_platform_returns_a_verifiable_signature() {
 	let platform = Arc::new(MockPlatform::new());
-	let runtime = SigningHostRuntime::new(platform.clone(), signing_config(), test_spawner());
-	futures::executor::block_on(runtime.activate_local_session(ENTROPY.to_vec()))
+	let runtime =
+		HostRuntime::<SigningHost>::new(platform.clone(), signing_config(), test_spawner());
+	futures::executor::block_on(runtime.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("a signing host activates a local session from raw entropy");
 
-	let product = ProductContext::new(PRODUCT_ID.to_string()).expect("product context is valid");
+	let product = ProductContext::new(ProductId::for_test(PRODUCT_ID));
 	let sink = Arc::new(RecordingSink::default());
 	let product_runtime = runtime.product_runtime(product, sink.clone());
 
@@ -164,13 +176,12 @@ fn a_signing_host_on_the_mock_platform_returns_a_verifiable_signature() {
 	// The signature has to verify against the key the activation entropy
 	// derives, not merely against whatever the runtime happens to hold: that is
 	// what makes this a signature by *the user's* product account.
-	let root = derive_root_keypair_from_entropy(&ENTROPY).expect("root keypair derives");
-	let keypair = derive_product_keypair(
-		&root,
-		PRODUCT_ID,
-		derivation_index_bytes(&v01::DerivationIndex::Index(0)),
-	)
-	.expect("product keypair derives");
+	let keypair = RootEntropy::new(ENTROPY)
+		.derive_product_keypair(
+			&ProductId::for_test(PRODUCT_ID),
+			derivation_index_bytes(&v01::DerivationIndex::Index(0)),
+		)
+		.expect("product keypair derives");
 
 	// `sign_raw` watermarks the payload before signing, so the signed message
 	// is the wrapped form rather than the bytes the product handed over.
@@ -186,22 +197,35 @@ fn a_signing_host_on_the_mock_platform_returns_a_verifiable_signature() {
 	// have built one.
 	assert_eq!(payload.signed_transaction, None);
 
-	// The user was asked, through the mock, before the key was used.
-	assert_eq!(platform.confirmations(), vec![ConfirmKind::SignRaw]);
+	// A product signing with its own account approves nothing the user has not
+	// already granted, so the mock was not asked.
+	assert_eq!(platform.confirmations(), vec![]);
 }
 
 #[test]
 fn the_mock_platform_never_reaches_the_chain_to_sign_raw() {
 	// The mock's default chain behavior records requests and never answers, so
 	// any genuine chain dependency on this path would park the test rather than
-	// fail it. Asserting the recording is empty is what distinguishes "signing
-	// is local" from "signing got lucky".
+	// fail it. Asserting that signing sent nothing is what distinguishes
+	// "signing is local" from "signing got lucky".
 	let platform = Arc::new(MockPlatform::new());
-	let runtime = SigningHostRuntime::new(platform.clone(), signing_config(), test_spawner());
-	futures::executor::block_on(runtime.activate_local_session(ENTROPY.to_vec()))
+	let runtime =
+		HostRuntime::<SigningHost>::new(platform.clone(), signing_config(), test_spawner());
+	futures::executor::block_on(runtime.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("local activation succeeds");
+	// Activation looks the session's username up on Asset Hub in the
+	// background. Nothing answers its request for the best block, so once
+	// that is sent the lookup waits out its step budget, seconds longer than
+	// signing takes.
+	let sent_by_activation = first_sent_rpc(&platform, Duration::from_secs(5));
+	std::assert_matches!(
+		sent_by_activation.as_slice(),
+		[head] if head.contains(r#""method":"chain_getBlockHash""#),
+		"the username lookup must send one best block request and then wait, or what it sends next can \
+		 land while signing and be counted against it; it sent {sent_by_activation:?}",
+	);
 
-	let product = ProductContext::new(PRODUCT_ID.to_string()).expect("product context is valid");
+	let product = ProductContext::new(ProductId::for_test(PRODUCT_ID));
 	let sink = Arc::new(RecordingSink::default());
 	let product_runtime = runtime.product_runtime(product, sink);
 
@@ -223,36 +247,38 @@ fn the_mock_platform_never_reaches_the_chain_to_sign_raw() {
 	futures::executor::block_on(product_runtime.receive_frame(frame.encode()))
 		.expect("dispatcher accepted the sign_raw frame");
 
-	assert!(
-		platform.sent_rpc().is_empty(),
-		"signing a raw payload sent chain RPC: {:?}",
-		platform.sent_rpc(),
-	);
+	assert_eq!(platform.sent_rpc(), sent_by_activation, "signing a raw payload sent chain RPC");
 }
 
 #[test]
 fn a_declined_confirmation_withholds_the_signature() {
-	// The mock auto-confirms by default, which is the only reason the signing
-	// test above gets a signature at all. Unless declining actually withholds
-	// one, that default is indistinguishable from a review that is never
-	// consulted, and the passing test above would prove nothing about consent.
+	// The mock auto-confirms by default. Unless declining actually withholds a
+	// signature, that default is indistinguishable from a review that is never
+	// consulted. A product's own account signs without a review, so this signs
+	// with the wallet's identity account, which is always reviewed.
 	let platform = Arc::new(MockPlatform::with_config(MockConfig {
 		confirm_user_actions: false,
 		..MockConfig::default()
 	}));
-	let runtime = SigningHostRuntime::new(platform.clone(), signing_config(), test_spawner());
-	futures::executor::block_on(runtime.activate_local_session(ENTROPY.to_vec()))
+	let runtime =
+		HostRuntime::<SigningHost>::new(platform.clone(), signing_config(), test_spawner());
+	futures::executor::block_on(runtime.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("local activation succeeds");
 
-	let product = ProductContext::new(PRODUCT_ID.to_string()).expect("product context is valid");
+	let product = ProductContext::new(ProductId::for_test(PRODUCT_ID));
 	let sink = Arc::new(RecordingSink::default());
 	let product_runtime = runtime.product_runtime(product, sink.clone());
 
-	let ids = request_ids("signing_sign_raw").expect("known request method");
-	let value = truapi::versioned::signing::HostSignRawRequest::V1(v01::HostSignRawRequest {
-		account: account(),
-		payload: v01::RawPayload::Bytes { bytes: MESSAGE.to_vec() },
-	})
+	let identity = RootEntropy::new(ENTROPY)
+		.derive_identity_keypair(NETWORK_SUFFIX)
+		.expect("identity keypair derives");
+	let ids = request_ids("signing_sign_raw_with_legacy_account").expect("known request method");
+	let value = truapi::versioned::signing::HostSignRawWithLegacyAccountRequest::V1(
+		v01::HostSignRawWithLegacyAccountRequest {
+			signer: subxt::utils::AccountId32(identity.public.to_bytes()).to_string(),
+			payload: v01::RawPayload::Bytes { bytes: MESSAGE.to_vec() },
+		},
+	)
 	.encode();
 	let frame = ProtocolMessage {
 		request_id: "sign:1".to_string(),
@@ -264,7 +290,7 @@ fn a_declined_confirmation_withholds_the_signature() {
 		},
 	};
 	futures::executor::block_on(product_runtime.receive_frame(frame.encode()))
-		.expect("dispatcher accepted the sign_raw frame");
+		.expect("dispatcher accepted the sign_raw_with_legacy_account frame");
 
 	let frames = sink.frames.lock().unwrap().clone();
 	let response = frames
@@ -273,20 +299,20 @@ fn a_declined_confirmation_withholds_the_signature() {
 		.find(|message| {
 			message.payload.trait_id == ids.trait_id && message.payload.method_id == ids.method_id
 		})
-		.expect("dispatcher emitted a sign_raw response");
+		.expect("dispatcher emitted a sign_raw_with_legacy_account response");
 
 	let decoded: Result<
-		truapi::versioned::signing::HostSignRawResponse,
-		truapi::CallError<truapi::versioned::signing::HostSignRawError>,
+		truapi::versioned::signing::HostSignRawWithLegacyAccountResponse,
+		truapi::CallError<truapi::versioned::signing::HostSignRawWithLegacyAccountError>,
 	> = Decode::decode(&mut &response.payload.value[..])
-		.expect("sign_raw response decodes at the wire shape");
-	assert!(
-		matches!(
-			decoded,
-			Err(truapi::CallError::Domain(truapi::versioned::signing::HostSignRawError::V1(
+		.expect("sign_raw_with_legacy_account response decodes at the wire shape");
+	std::assert_matches!(
+		decoded,
+		Err(truapi::CallError::Domain(
+			truapi::versioned::signing::HostSignRawWithLegacyAccountError::V1(
 				v01::HostSignPayloadError::Rejected
-			)))
-		),
+			)
+		)),
 		"a declined review still produced {decoded:?}",
 	);
 	assert_eq!(platform.confirmations(), vec![ConfirmKind::SignRaw]);
@@ -303,8 +329,9 @@ fn a_seeded_preimage_is_reachable_through_the_core() {
 	let platform = Arc::new(MockPlatform::new());
 	let key = platform.insert_preimage(PREIMAGE.to_vec());
 
-	let runtime = SigningHostRuntime::new(platform.clone(), signing_config(), test_spawner());
-	let product = ProductContext::new(PRODUCT_ID.to_string()).expect("product context is valid");
+	let runtime =
+		HostRuntime::<SigningHost>::new(platform.clone(), signing_config(), test_spawner());
+	let product = ProductContext::new(ProductId::for_test(PRODUCT_ID));
 	let sink = Arc::new(RecordingSink::default());
 	let product_runtime = runtime.product_runtime(product, sink.clone());
 

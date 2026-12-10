@@ -2,20 +2,17 @@ import UIKit
 import Combine
 import Foundation
 import PushKit
-import EventCenter
 import PolkadotUI
+import TrUAPIHost
 
 final class MainTabBarInteractor {
     weak var presenter: MainTabBarInteractorOutputProtocol?
 
-    private let serviceCoordinator: ServiceCoordinatorProtocol
+    private let servicesLease: DashboardServicesLease<ServiceCoordinator>
     private let chainStatusProvider: ChainStatusProviding
 
     private let userNotificationService: UserNotificationServicing
-    private let mnemonicBackupHelper: MnemonicBackupHelperProtocol
-    private let notificationCenter: NotificationCenter
     private let logger: LoggerProtocol
-    private let eventCenter: EventCenterProtocol
     private let urlHandlingService: URLHandlingServiceProtocol
     private let deferredLinkHandler: DeferredLinkHandling
     private let extensionWidgetStreamProvider: ChatExtensionWidgetStreaming
@@ -23,40 +20,36 @@ final class MainTabBarInteractor {
     private let browserCoordinator: SPABrowserCoordinating
     private let tabBarLabelsStore: any TabBarLabelsProviding
 
-    private var availabilityObserver: NSObjectProtocol?
     private var extensionWidgetSubscription: Task<Void, Never>?
     private var productGamePillSubscription: Task<Void, Never>?
     private var chainStatusSubscription: Task<Void, Never>?
     private var tabBarLabelsSubscription: Task<Void, Never>?
+    private var paymentsSetupSubscription: Task<Void, Never>?
+    private var fundingSubscription: Task<Void, Never>?
+    private var restoredBalanceSubscription: Task<Void, Never>?
 
     init(
-        serviceCoordinator: ServiceCoordinatorProtocol,
+        servicesLease: DashboardServicesLease<ServiceCoordinator>,
         chainStatusProvider: ChainStatusProviding,
         userNotificationService: UserNotificationServicing,
         urlHandlingService: URLHandlingServiceProtocol,
         deferredLinkHandler: DeferredLinkHandling,
-        mnemonicBackupHelper: MnemonicBackupHelperProtocol,
         browserCoordinator: SPABrowserCoordinating,
         productGamePills: ProductGamePillProviding?,
-        notificationCenter: NotificationCenter = .default,
         logger: LoggerProtocol = Logger.shared,
-        eventCenter: EventCenterProtocol = EventCenter.shared,
         extensionWidgetStreamProvider: ChatExtensionWidgetStreaming? = nil,
         tabBarLabelsStore: any TabBarLabelsProviding = TabBarLabelsStore.shared
     ) {
-        self.serviceCoordinator = serviceCoordinator
+        self.servicesLease = servicesLease
         self.chainStatusProvider = chainStatusProvider
         self.userNotificationService = userNotificationService
-        self.mnemonicBackupHelper = mnemonicBackupHelper
-        self.notificationCenter = notificationCenter
         self.logger = logger
-        self.eventCenter = eventCenter
         self.urlHandlingService = urlHandlingService
         self.deferredLinkHandler = deferredLinkHandler
         self.browserCoordinator = browserCoordinator
         self.productGamePills = productGamePills
         self.extensionWidgetStreamProvider = extensionWidgetStreamProvider ?? ChatExtensionWidgetStreamProvider(
-            registry: serviceCoordinator.chatExtensionsRegistry,
+            registry: servicesLease.coordinator.chatExtensionsRegistry,
             logger: logger
         )
         self.tabBarLabelsStore = tabBarLabelsStore
@@ -65,30 +58,81 @@ final class MainTabBarInteractor {
     deinit {
         unsubscribeFromExtensionWidgets()
         productGamePillSubscription?.cancel()
-        serviceCoordinator.throttle()
-        removeBackupObservers()
+        servicesLease.release()
         chainStatusSubscription?.cancel()
         tabBarLabelsSubscription?.cancel()
+        paymentsSetupSubscription?.cancel()
+        fundingSubscription?.cancel()
+        restoredBalanceSubscription?.cancel()
     }
 }
 
 extension MainTabBarInteractor: MainTabBarInteractorInputProtocol {
     func setup() {
-        serviceCoordinator.setup()
         requestNotificationsAuthorization()
-        subscribeToBackupAvailability()
-        subscribeToBackupStatusChanges()
         subscribeToExtensionWidgets()
         subscribeToProductGamePill()
-        evaluateBackupRequirement()
         deferredLinkHandler.register(urlHandlingService)
         subscribeToSPATabs()
         subscribeToChainStatus()
         subscribeToTabBarLabels()
+        subscribeToPaymentsSetup()
+        subscribeToFunding()
+        subscribeToRestoredBalance()
+    }
+
+    func openProviderFrame(_ request: FundingFrameRequest) {
+        servicesLease.coordinator.fundingService.openProviderFrame(request)
     }
 }
 
 private extension MainTabBarInteractor {
+    /// Hands on what the core asks of the app's screens for as long as the
+    /// tab bar is up, once the runtime is built.
+    func subscribeToFunding() {
+        let fundingService = servicesLease.coordinator.fundingService
+        fundingSubscription = Task { [weak self, fundingService, logger] in
+            // Screens providers asked for before the tab bar was drawn get
+            // their notice again.
+            for request in await fundingService.waitingFrames() {
+                await self?.presenter?.didReceive(fundingEvent: .frameRequested(request))
+            }
+            do {
+                for try await event in fundingService.events {
+                    await self?.presenter?.didReceive(fundingEvent: event)
+                }
+            } catch {
+                logger.error("Funding events stream failed: \(error)")
+            }
+        }
+    }
+
+    func subscribeToPaymentsSetup() {
+        let coinageService = servicesLease.coordinator.coinageService
+        paymentsSetupSubscription = Task { [weak self, coinageService, logger] in
+            do {
+                for try await isWaiting in coinageService.subscribeAwaitingInstallationBackup() {
+                    await self?.presenter?.didReceivePaymentsSetupWaiting(isWaiting)
+                }
+            } catch {
+                logger.error("Payments setup stream failed: \(error)")
+            }
+        }
+    }
+
+    func subscribeToRestoredBalance() {
+        let backupSyncService = servicesLease.coordinator.coinageBackupSyncService
+        restoredBalanceSubscription = Task { [weak self, backupSyncService, logger] in
+            do {
+                for try await isWaiting in backupSyncService.showsRecoveredBalanceStream {
+                    await self?.presenter?.didReceiveRestoredBalanceWaiting(isWaiting)
+                }
+            } catch {
+                logger.error("Restored balance stream failed: \(error)")
+            }
+        }
+    }
+
     func subscribeToChainStatus() {
         chainStatusSubscription = Task { [weak self, chainStatusProvider, logger] in
             do {
@@ -105,49 +149,6 @@ private extension MainTabBarInteractor {
 
     func requestNotificationsAuthorization() {
         userNotificationService.requestNotificationsAuthorization(completion: nil)
-    }
-
-    func subscribeToBackupAvailability() {
-        guard availabilityObserver == nil else {
-            return
-        }
-        availabilityObserver = notificationCenter.addObserver(
-            forName: mnemonicBackupHelper.didChangeAvailabilityNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            self?.evaluateBackupRequirement()
-        }
-    }
-
-    func removeBackupObservers() {
-        if let availabilityObserver {
-            notificationCenter.removeObserver(availabilityObserver)
-        }
-        availabilityObserver = nil
-    }
-
-    func evaluateBackupRequirement() {
-        Task { [self] in
-            let needsAttention: Bool
-
-            if !mnemonicBackupHelper.isAvailable {
-                needsAttention = true
-            } else {
-                do {
-                    needsAttention = try !mnemonicBackupHelper.checkForBackup()
-                } catch {
-                    logger.warning("Failed to check backup status: \(error.localizedDescription)")
-                    needsAttention = true
-                }
-            }
-
-            await presenter?.didUpdateSettingsAttention(isVisible: needsAttention)
-        }
-    }
-
-    func subscribeToBackupStatusChanges() {
-        eventCenter.add(observer: self, dispatchIn: .main)
     }
 
     func subscribeToExtensionWidgets() {
@@ -237,12 +238,6 @@ private extension MainTabBarInteractor {
 
     func handleChainStatusUpdate(_ rows: [ChainConnectionStatusViewModel]) {
         presenter?.didReceiveChainStatus(rows)
-    }
-}
-
-extension MainTabBarInteractor: AppEventVisiting {
-    func processBackupStatusChanged(event _: BackupStatusChanged) {
-        evaluateBackupRequirement()
     }
 }
 

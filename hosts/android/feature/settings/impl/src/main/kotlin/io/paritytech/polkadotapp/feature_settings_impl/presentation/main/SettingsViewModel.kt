@@ -4,6 +4,7 @@ import android.os.Build
 import dagger.hilt.android.lifecycle.HiltViewModel
 import io.paritytech.polkadotapp.common.presentation.screens.BaseViewModel
 import io.paritytech.polkadotapp.common.utils.FeatureOption
+import io.paritytech.polkadotapp.common.utils.combineToPair
 import io.paritytech.polkadotapp.common.utils.isEnabled
 import io.paritytech.polkadotapp.common.utils.launchUnit
 import io.paritytech.polkadotapp.common.utils.logFailure
@@ -12,9 +13,11 @@ import io.paritytech.polkadotapp.designsystem.themes.PolkadotAppTheme
 import io.paritytech.polkadotapp.feature_coinage_api.domain.recycling.RecyclingStrategyType
 import io.paritytech.polkadotapp.feature_settings_impl.SettingsRouter
 import io.paritytech.polkadotapp.feature_settings_impl.domain.settings.SettingsInteractor
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import javax.inject.Inject
 
@@ -26,20 +29,26 @@ class SettingsViewModel @Inject constructor(
 ) : BaseViewModel() {
     private val isLanguageSettingsAvailable = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
 
+    private val observedBackupRow: Flow<BackupRowUiState?> = interactor.observeBackupStatus()
+        .map { status -> status.getOrNull()?.toBackupRowUiState() }
+
     val state: StateFlow<SettingsUiState> = combine(
-        interactor.observeBackupExists(),
+        observedBackupRow,
         interactor.subscribeHasBlockedContacts(),
         interactor.observePrivacyMode(),
-        appThemeSelector.selectedTheme
-    ) { backupExists, hasBlockedUsers, privacyMode, selectedTheme ->
+        interactor.observePaymentsBackupStatus(),
+        combineToPair(appThemeSelector.selectedTheme, interactor.observeDockletAutoHide())
+    ) { backupRow, hasBlockedUsers, privacyMode, paymentsBackupStatus, (selectedTheme, dockletAutoHideEnabled) ->
         SettingsUiState(
             debugMenuEnabled = FeatureOption.DEBUG_MENU.isEnabled,
             linkedDevicesEnabled = FeatureOption.LINKED_DEVICES.isEnabled,
             productSettingsEnabled = FeatureOption.PRODUCT_SETTINGS.isEnabled,
             isLanguageSettingsAvailable = isLanguageSettingsAvailable,
             selectedTheme = selectedTheme,
+            dockletAutoHideEnabled = dockletAutoHideEnabled,
             privacyMode = privacyMode,
-            isBackupMissing = !backupExists,
+            paymentsBackupStatus = paymentsBackupStatus,
+            backupRow = backupRow,
             hasBlockedUsers = hasBlockedUsers
         )
     }
@@ -52,8 +61,10 @@ class SettingsViewModel @Inject constructor(
                 productSettingsEnabled = FeatureOption.PRODUCT_SETTINGS.isEnabled,
                 isLanguageSettingsAvailable = isLanguageSettingsAvailable,
                 selectedTheme = PolkadotAppTheme.DEFAULT,
+                dockletAutoHideEnabled = interactor.observeDockletAutoHide().value,
                 privacyMode = null,
-                isBackupMissing = false,
+                paymentsBackupStatus = null,
+                backupRow = null,
                 hasBlockedUsers = false
             )
         )
@@ -61,6 +72,10 @@ class SettingsViewModel @Inject constructor(
     fun onPrivacyModeSelected(mode: RecyclingStrategyType) = launchUnit {
         interactor.setPrivacyMode(mode)
             .logFailure("Failed to change payment privacy mode")
+    }
+
+    fun onDockletAutoHideChange(enabled: Boolean) {
+        interactor.setDockletAutoHide(enabled)
     }
 
     fun onBackupClick() {

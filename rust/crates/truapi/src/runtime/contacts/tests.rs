@@ -1,0 +1,114 @@
+use super::*;
+
+const ALICE: [u8; 32] = [10u8; 32];
+const BOB: [u8; 32] = [11u8; 32];
+
+fn product(id: &str) -> ProductId {
+	ProductId::for_test(id)
+}
+
+/// One identity's handle key in `product_id`, derived the way a live session's is.
+fn handle_key_in(product_id: &ProductId) -> ContactHandleKey {
+	ContactHandleKey::from_root_entropy_source(&[1u8; 32], product_id)
+}
+
+/// The handle key a host holds for one identity in one product.
+fn handle_key() -> ContactHandleKey {
+	handle_key_in(&product("voting.dot"))
+}
+
+/// The bytes of [`handle_key`].
+fn raw_handle_key() -> [u8; 32] {
+	product_handle_key(&user_handle_key(&[1u8; 32]), &product("voting.dot"))
+}
+
+/// The bytes of the same product's handle key for another identity.
+fn other_raw_handle_key() -> [u8; 32] {
+	product_handle_key(&user_handle_key(&[2u8; 32]), &product("voting.dot"))
+}
+
+#[test]
+fn the_handle_key_mints_under_the_product_key() {
+	assert_eq!(handle_key().mint(&ALICE), contact_handle(&raw_handle_key(), &ALICE));
+}
+
+#[test]
+fn one_contact_has_one_handle_within_a_product() {
+	// Stable across the user's hosts: the same root source and product give
+	// the same handle.
+	assert_eq!(handle_key_in(&product("voting.dot")).mint(&ALICE), handle_key_in(&product("voting.dot")).mint(&ALICE));
+}
+
+#[test]
+fn one_contact_has_a_different_handle_in_each_product() {
+	assert_ne!(handle_key_in(&product("voting.dot")).mint(&ALICE), handle_key_in(&product("games.dot")).mint(&ALICE));
+}
+
+#[test]
+fn two_contacts_have_different_handles() {
+	assert_ne!(contact_handle(&raw_handle_key(), &ALICE), contact_handle(&raw_handle_key(), &BOB));
+}
+
+#[test]
+fn two_users_have_different_handles_for_one_contact() {
+	// Keyed per identity, so the same person is a different pseudonym to a
+	// different user.
+	assert_ne!(contact_handle(&raw_handle_key(), &ALICE), contact_handle(&other_raw_handle_key(), &ALICE));
+}
+
+#[test]
+fn the_handle_key_is_not_the_root_source_it_came_from() {
+	// Domain separation: the key is not the raw entropy source, so it cannot
+	// collide with another use of the same secret.
+	let source = [1u8; 32];
+	assert_ne!(user_handle_key(&source), source);
+}
+
+#[test]
+fn a_handle_does_not_reveal_the_account() {
+	// Not a strength claim -- just that the account is not passed through.
+	assert_ne!(contact_handle(&raw_handle_key(), &ALICE), ALICE);
+}
+
+#[test]
+fn the_handle_matches_the_published_host_vector() {
+	// A product keeps the handles it holds across releases and hosts, so the
+	// derivation is fixed: BLAKE2b-256, keyed with the handle key, over the
+	// account's 32 raw bytes. This vector was produced by Python's `hashlib`,
+	// not by this code.
+	assert_eq!(
+		hex::encode(contact_handle(&[0x11; 32], &[0x22; 32])),
+		"d48c96fce9805f689b0bfa602feacdf3c7770d27e76c25d980eff0955e3714d2"
+	);
+}
+
+#[test]
+fn the_product_wire_surface_is_the_picker_and_the_game_username_read() {
+	// No product reaches contact accounts or the list, and only the game
+	// product reaches usernames, which the refusal tests in `runtime/tests.rs`
+	// hold for every other product. This asserts the dispatch table itself, so
+	// any other `Contacts` method fails here rather than shipping.
+	let contacts: Vec<&str> = crate::generated::wire_table::WIRE_TABLE
+		.iter()
+		.map(|entry| entry.method)
+		.filter(|method| method.starts_with("contacts_"))
+		.collect();
+	assert_eq!(contacts, vec!["contacts_pick", "contacts_usernames"]);
+}
+
+#[test]
+fn a_picked_outcome_carries_nothing_but_a_handle() {
+	// Encoded width pins the payload: one discriminant plus 32 bytes leaves
+	// no room for a name, an account, or a count to ride along.
+	let picked = truapi::latest::ContactPickOutcome::Picked {
+		handle: truapi::latest::ContactHandle { bytes: contact_handle(&raw_handle_key(), &ALICE) },
+	};
+	assert_eq!(picked.encode().len(), 33);
+}
+
+#[test]
+fn the_outcomes_that_disclose_nothing_encode_to_one_byte() {
+	// Dismissed and NoContacts carry a discriminant and nothing else.
+	assert_eq!(truapi::latest::ContactPickOutcome::Dismissed.encode().len(), 1);
+	assert_eq!(truapi::latest::ContactPickOutcome::NoContacts.encode().len(), 1);
+}

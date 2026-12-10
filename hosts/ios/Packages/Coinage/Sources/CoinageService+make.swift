@@ -50,6 +50,7 @@ public extension CoinageService {
         incomingPaymentAcknowledger: IncomingPaymentAcknowledging,
         backgroundExecutor: any BackgroundExecuting,
         recyclingStrategySettings: any CoinageRecyclingStrategyProviding,
+        privacyConfigProvider: any CoinagePrivacyConfigProviding,
         personOriginProvider: any OriginPersonProviding,
         viewFunctionFetcher: any ViewFunctionFetching,
         installation: CoinageInstallationDependency,
@@ -72,13 +73,51 @@ public extension CoinageService {
         let currentInstallationStore = installation.currentInstallationStore
         let coinKeypairFactory = CoinKeypairFactory(entropyManager: rootEntropyManager)
         let voucherKeypairFactory = VoucherKeypairFactory(entropyManager: rootEntropyManager)
+        let dataStoreRepository = AccountDataStoreRepository(
+            accountKeys: DataStoreAccountKeys(entropyManager: rootEntropyManager),
+            reviveApi: installation.reviveApi,
+            logger: logger
+        )
+        durable.oracles.register(
+            CoinageInstallationRegistrationOracle.make(
+                chainId: installation.chainId,
+                dataStoreRepository: dataStoreRepository,
+                logger: logger
+            ),
+            for: .coinageInstallation
+        )
+        let installationRegistrar = CoinageInstallationRegistrar(
+            currentInstallationStore: currentInstallationStore,
+            configProvider: installation.configProvider,
+            engine: durable.txService,
+            submitter: InstallationRegistrationSubmitter(
+                dataStoreRepository: dataStoreRepository,
+                reviveApi: installation.reviveApi,
+                pgasProvisioner: installation.pgasProvisioner,
+                feeEstimator: installation.feeEstimator,
+                callArguments: RuntimeReviveCallArguments(runtimeService: installation.runtimeService),
+                chainId: installation.chainId,
+                originFactory: originFactory,
+                engine: durable.txService,
+                logger: logger
+            ),
+            backgroundExecutor: backgroundExecutor,
+            logger: logger
+        )
+
+        let backedUpInstallation = CoinageBackedUpInstallationProvider(
+            installationStore: currentInstallationStore,
+            backupObserver: installationRegistrar
+        )
         // One allocator per Coinage instance: each serialises its own reserve-then-save.
         let coinAllocator = CoinAllocator(
+            installationProvider: backedUpInstallation,
             installationStore: currentInstallationStore,
             coinRepository: coinRepository,
             keyFactory: coinKeypairFactory
         )
         let voucherAllocator = VoucherAllocator(
+            installationProvider: backedUpInstallation,
             installationStore: currentInstallationStore,
             delayProvider: VoucherDelayProvider(),
             voucherRepository: voucherRepository,
@@ -118,6 +157,7 @@ public extension CoinageService {
         )
 
         let coinOnChainQuery = CoinOnChainQueryService(
+            instanceId: instanceId,
             connection: connection,
             runtimeService: runtimeService,
             storageRequestFactory: storageRequestFactory
@@ -192,38 +232,6 @@ public extension CoinageService {
             logger: logger
         )
 
-        let dataStoreRepository = AccountDataStoreRepository(
-            accountKeys: DataStoreAccountKeys(entropyManager: rootEntropyManager),
-            reviveApi: installation.reviveApi,
-            logger: logger
-        )
-        durable.oracles.register(
-            CoinageInstallationRegistrationOracle.make(
-                chainId: installation.chainId,
-                dataStoreRepository: dataStoreRepository,
-                logger: logger
-            ),
-            for: .coinageInstallation
-        )
-        let installationRegistrar = CoinageInstallationRegistrar(
-            currentInstallationStore: currentInstallationStore,
-            configProvider: installation.configProvider,
-            engine: durable.txService,
-            submitter: InstallationRegistrationSubmitter(
-                dataStoreRepository: dataStoreRepository,
-                reviveApi: installation.reviveApi,
-                pgasProvisioner: installation.pgasProvisioner,
-                feeEstimator: installation.feeEstimator,
-                callArguments: RuntimeReviveCallArguments(runtimeService: installation.runtimeService),
-                chainId: installation.chainId,
-                originFactory: originFactory,
-                engine: durable.txService,
-                logger: logger
-            ),
-            backgroundExecutor: backgroundExecutor,
-            logger: logger
-        )
-
         let recoveryService = CoinageBackupRecoveryService(
             currentInstallationStore: currentInstallationStore,
             installationRepository: installationRepository,
@@ -262,6 +270,15 @@ public extension CoinageService {
             logger: logger
         )
 
+        let reclaimCoinsService = ReclaimCoinsService(
+            txService: txService,
+            databaseFactory: databaseFactory,
+            minter: coinageMinter,
+            snKeyFactory: SNKeyFactory(),
+            dateProvider: dateProvider,
+            logger: logger
+        )
+
         // Coinage's three submission policies, registered before anything carrying one is submitted:
         // a row naming an unregistered policy is abandoned rather than left waiting for ever.
         CoinageSubmissionPolicies.register(
@@ -295,6 +312,7 @@ public extension CoinageService {
                     factory: durable.factory,
                     chainId: chain.chainId
                 ),
+                coinKeyFactory: coinKeypairFactory,
                 snKeyFactory: SNKeyFactory(),
                 dateProvider: dateProvider,
                 logger: logger
@@ -318,6 +336,7 @@ public extension CoinageService {
             databaseFactory: databaseFactory,
             connection: connection,
             runtimeService: runtimeService,
+            instanceId: instanceId,
             logger: logger
         )
 
@@ -349,7 +368,10 @@ public extension CoinageService {
             logger: logger
         )
 
-        let recyclingStrategyResolver = RecyclingStrategyProvider(quotaTracker: quotaTracker)
+        let recyclingStrategyResolver = RecyclingStrategyProvider(
+            quotaTracker: quotaTracker,
+            privacyConfigProvider: privacyConfigProvider
+        )
         let preClassificator = CoinageAssetPreClassificator()
 
         let externalPaymentDependency = ExternalPaymentDependency(
@@ -386,6 +408,7 @@ public extension CoinageService {
             chainViewFactory: chainViewFactory,
             chainId: chain.chainId,
             coinOnChainQuery: coinOnChainQuery,
+            txService: txService,
             snKeyFactory: SNKeyFactory(),
             logger: logger
         )
@@ -435,6 +458,7 @@ public extension CoinageService {
             ongoingTransferService: recipientService,
             txService: txService,
             claimCoinsService: claimCoinsService,
+            reclaimCoinsService: reclaimCoinsService,
             transferStatusService: transferStatusService,
             externalPaymentService: externalPaymentService,
             contextLoader: contextLoader,
@@ -442,6 +466,7 @@ public extension CoinageService {
             voucherLocationService: voucherLocationService,
             recyclingService: recyclingService,
             recyclingStrategySettings: recyclingStrategySettings,
+            privacyConfigProvider: privacyConfigProvider,
             recyclingStrategyResolver: recyclingStrategyResolver,
             ringCapacityProvider: ringCapacityProvider,
             preClassificator: preClassificator,
@@ -449,6 +474,7 @@ public extension CoinageService {
             databaseFactory: databaseFactory,
             recoveryService: recoveryService,
             installationRegistrar: installationRegistrar,
+            backedUpInstallation: backedUpInstallation,
             incomingPaymentService: incomingPaymentService,
             logger: logger
         )

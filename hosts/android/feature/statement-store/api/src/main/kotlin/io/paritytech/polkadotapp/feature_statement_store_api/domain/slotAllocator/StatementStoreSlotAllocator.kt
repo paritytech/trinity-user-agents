@@ -4,29 +4,39 @@ import io.paritytech.polkadotapp.common.domain.model.AccountId
 import io.paritytech.polkadotapp.common.utils.progressStallReport.StalenessReportCollector
 
 interface StatementStoreSlotAllocator {
+    /** The period slots are allocated in right now. */
+    fun currentPeriod(): UInt
+
     /**
-     * Allocates a statement store slot for [target] in the current period.
+     * Allocates a statement store slot for [holder] in the current period.
      *
-     * When [strategy] is [OnExistingAllocationStrategy.IGNORE] and [target] already
+     * When [strategy] is [OnExistingAllocationStrategy.IGNORE] and [holder] already
      * holds a slot in this period the call is a no-op.
      *
-     * Otherwise, picks the first free seq; if the slot table is full, LRU-evicts the
-     * oldest slot not owned by [target] whose `StmtStoreReplacementCooldown` has
-     * elapsed and whose effective priority is `<= priority.level`. Fails with
-     * [StatementStoreSlotAllocationError.NoAllocationAvailable] if neither a free
-     * nor an evictable slot exists.
+     * Otherwise, first renews every stale local row, then picks the first free seq. If the
+     * slot table is full, it evicts a slot not owned by [holder] whose effective priority can be
+     * evicted by [priority] (see [canBeEvictedBy]), lowest priority and oldest first. A runtime
+     * with `replace_statement_store_account` takes only a slot whose current holder signs the
+     * replacement, so only slots allocated for a [StatementStoreSlotHolder.Local] qualify; an older
+     * runtime takes any slot whose `StmtStoreReplacementCooldown` has elapsed.
+     *
+     * Fails with [StatementStoreSlotAllocationError.NoAllocationAvailable] if neither a free nor an
+     * evictable slot exists, and with [StatementStoreSlotAllocationError.Unknown] when evictable
+     * slots exist but none may be replaced yet.
      *
      * [priority] is also persisted on the local accounting row so renewal across
-     * period rollovers can preserve higher-tier claims under capacity pressure.
+     * period rollovers can preserve higher-tier claims under capacity pressure. So is [tag],
+     * which lets its owner find the row again with [allocatedTargets].
      *
      * Reports its progress into [diagnostics]; callers with no UI attached pass
      * [StalenessReportCollector.NoOp].
      */
     context(diagnostics: StalenessReportCollector)
     suspend fun allocate(
-        target: AccountId,
+        holder: StatementStoreSlotHolder,
         strategy: OnExistingAllocationStrategy,
         priority: SlotPriority,
+        tag: StatementStoreSlotTag? = null,
     ): Result<Unit>
 
     /**
@@ -35,6 +45,20 @@ interface StatementStoreSlotAllocator {
      * period ends. Purely local — nothing is released on-chain.
      */
     suspend fun deallocateAllSlots(target: AccountId): Result<Unit>
+
+    /**
+     * Local-only check: whether [target] has a slot-accounting row allocated or renewed in the
+     * current period. Optimistic — does not consult the chain, so an on-chain eviction by another
+     * device is not reflected.
+     */
+    suspend fun hasCurrentAllocation(target: AccountId): Result<Boolean>
+
+    /**
+     * Local-only: accounts holding a slot-accounting row allocated with [tag], so its owner can drop rows it no
+     * longer needs even when it lost track of them (e.g. a crash between its own state change and
+     * [deallocateAllSlots]).
+     */
+    suspend fun allocatedTargets(tag: StatementStoreSlotTag): Result<Set<AccountId>>
 
     /**
      * Snapshot of all slots taken in the current period across the available collections,

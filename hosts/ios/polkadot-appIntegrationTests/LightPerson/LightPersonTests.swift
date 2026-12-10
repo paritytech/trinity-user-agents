@@ -50,11 +50,16 @@ final class LightPersonTests: XCTestCase {
                 )
             )
 
-            let params = try factory.deriveLitePersonParams(
+            let params = try factory.deriveRegistrationParams(
                 for: username,
-                verifier: verifierAddress,
-                reservedUsername: nil
-            )
+                attester: verifierAddress,
+                signedAt: 0,
+                reservedUsername: nil,
+                signingRuntime: LitePersonSigningRuntime(
+                    contexts: AccountSigningContexts(peopleLite: nil, dotnsGateway: nil),
+                    consumerRegistrationFormat: .accountOnly
+                )
+            ).litePerson
 
             let mainAddress = try params.accountId.toAddress(using: .substrate(42))
             logger.info("main: \(mainAddress)")
@@ -167,7 +172,7 @@ private extension LightPersonTests {
         let mnemonic = try IRMnemonicCreator().mnemonic(fromList: mnemonic)
         try manager.createWallets(with: .init(mnemonic: mnemonic))
 
-        return SetupParams(
+        return try SetupParams(
             main: DynamicDerivedWallet(
                 derivationPath: WalletDerivationPath.main(for: "dot"),
                 entropyManager: entropyManager

@@ -1,3 +1,5 @@
+import { asProductId } from "@parity/truapi";
+import { hexToBytes } from "@parity/truapi/scale";
 import { describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -10,6 +12,12 @@ import {
 import { createMockClient } from "./create-mock-client.js";
 import { wasmIsBuilt } from "./require-wasm.js";
 import { PASEO_ASSET_HUB, LIVE_CHAINS } from "./dev-accounts.js";
+import {
+  MOCK_GENESIS,
+  mockTestStack,
+  withChainsGeneration,
+} from "../web/create-mock-host.js";
+import { stackGenesisHashes } from "./networks.js";
 
 const SAMPLE_CHAIN = {
   id: "paseo-asset-hub",
@@ -48,29 +56,94 @@ async function hostPageUrlFor(
 }
 
 describe("host-api-test-sdk option compatibility", () => {
-  it("expands `networks` into the three settings that must agree", () => {
-    const { mock, runtimeConfig } = fromNetworks([SAMPLE_CHAIN]);
-    expect(mock.supportedChains).toEqual({
-      network: "paseo",
-      chains: [{ identifier: "AssetHub", genesisHash: "0x23e730eb" }],
-    });
+  it("expands `networks` into the settings that must agree", () => {
     // Unhashed on purpose: an unhashed proxy takes every request, so routing
-    // survives a chain reset even when the declared hash goes stale.
-    expect(mock.chainProxies).toEqual([{ rpcUrl: SAMPLE_CHAIN.rpcUrl }]);
-    expect(runtimeConfig).toEqual({ assetHub: { genesisHash: "0x23e730eb" } });
+    // survives a chain reset even when the declared hash goes stale. The test
+    // stack keeps the mock People and Bulletin, which the core needs to start,
+    // and its generation names the chains it runs, so it is not the mock's.
+    expect(fromNetworks([SAMPLE_CHAIN])).toEqual({
+      mock: {
+        chainProxies: [{ rpcUrl: SAMPLE_CHAIN.rpcUrl }],
+        servedChains: ["0x23e730eb"],
+      },
+      runtimeConfig: {
+        testStack: {
+          ...mockTestStack(),
+          generation: `none:0x23e730eb:${MOCK_GENESIS.people}:${MOCK_GENESIS.bulletin}`,
+          network: "paseo",
+          assetHub: { genesisHash: "0x23e730eb" },
+        },
+      },
+    });
   });
 
   it("reads the chain's role from the id suffix", () => {
-    expect(
-      fromNetworks([{ ...SAMPLE_CHAIN, id: "paseo-people" }]).runtimeConfig,
-    ).toEqual({ people: { genesisHash: "0x23e730eb" } });
-    const relay = fromNetworks([{ ...SAMPLE_CHAIN, id: "previewnet" }]);
-    expect(relay.mock.supportedChains).toEqual({
-      network: "previewnet",
-      chains: [{ identifier: "Relay", genesisHash: "0x23e730eb" }],
-    });
-    // The runtime config has no relay slot, so there is nothing to declare.
-    expect(relay.runtimeConfig).toEqual({});
+    const stackOf = (id: string) =>
+      fromNetworks([{ ...SAMPLE_CHAIN, id }]).runtimeConfig.testStack;
+    expect([stackOf("paseo-people"), stackOf("previewnet")]).toEqual([
+      {
+        ...mockTestStack(),
+        generation: `none:${MOCK_GENESIS.assetHub}:0x23e730eb:${MOCK_GENESIS.bulletin}`,
+        network: "paseo",
+        people: { genesisHash: "0x23e730eb" },
+      },
+      {
+        ...mockTestStack(),
+        generation: `0x23e730eb:${MOCK_GENESIS.assetHub}:${MOCK_GENESIS.people}:${MOCK_GENESIS.bulletin}`,
+        network: "previewnet",
+        relay: { genesisHash: "0x23e730eb" },
+      },
+    ]);
+  });
+
+  it("names a stack's generation after its chains, in one case", () => {
+    // The generation tells one run of the chains from another, so the case a
+    // suite spells a hash in must not make it another run, and a suite on the
+    // mock chains runs the mock stack's generation.
+    const generationOf = (chains: (typeof SAMPLE_CHAIN)[]) =>
+      fromNetworks(chains).runtimeConfig.testStack.generation;
+    const hub = (genesisHash: string) => ({ ...SAMPLE_CHAIN, genesisHash });
+    const mockPeople = {
+      ...SAMPLE_CHAIN,
+      id: "paseo-people",
+      genesisHash: MOCK_GENESIS.people,
+    };
+    const live = `none:0xabcd:${MOCK_GENESIS.people}:${MOCK_GENESIS.bulletin}`;
+    expect([
+      generationOf([hub("0xABCD")]),
+      generationOf([hub("0xabcd")]),
+      generationOf([]),
+      generationOf([mockPeople]),
+    ]).toEqual([live, live, "mock", "mock"]);
+  });
+
+  it("names a stack's generation after its chains, however a hash is written", () => {
+    // A genesis hash may be hex with or without `0x`, or bytes. None of them
+    // may make the same chains another run, or take a stack on the mock
+    // chains off the mock stack's generation.
+    const writings = [
+      (hash: string) => hash,
+      (hash: string) => hash.slice(2),
+      (hash: string) => hexToBytes(hash),
+    ];
+    const generationOf = (people: string) =>
+      writings.map(
+        (write) =>
+          withChainsGeneration({
+            ...mockTestStack(),
+            people: { genesisHash: write(people) },
+            bulletin: { genesisHash: write(MOCK_GENESIS.bulletin) },
+            assetHub: { genesisHash: write(MOCK_GENESIS.assetHub) },
+          }).generation,
+      );
+    const replaced = `0x${"44".repeat(32)}`;
+    const live = `none:${MOCK_GENESIS.assetHub}:${replaced}:${MOCK_GENESIS.bulletin}`;
+    expect([generationOf(MOCK_GENESIS.people), generationOf(replaced)]).toEqual(
+      [
+        ["mock", "mock", "mock"],
+        [live, live, live],
+      ],
+    );
   });
 
   it("rejects a pinned product account, and says why", () => {
@@ -103,8 +176,8 @@ describe("host-api-test-sdk option compatibility", () => {
   it("exports PASEO_ASSET_HUB, carrying the hash we actually proxy to", () => {
     expect(PASEO_ASSET_HUB.id).toBe("paseo-asset-hub");
     const expanded = fromNetworks([PASEO_ASSET_HUB]);
-    expect(expanded.runtimeConfig).toEqual({
-      assetHub: { genesisHash: LIVE_CHAINS.paseoAssetHub.genesisHash },
+    expect(expanded.runtimeConfig.testStack.assetHub).toEqual({
+      genesisHash: LIVE_CHAINS.paseoAssetHub.genesisHash,
     });
   });
 
@@ -242,7 +315,7 @@ describe("reading a stored value back the way the old package spelled it", () =>
       // id up to the next separator instead of by its length stops at
       // `localhost`, and every lookup answers `undefined`.
       const { client, host, dispose } = await createMockClient({
-        runtimeConfig: { productId: "localhost:3000" },
+        runtimeConfig: { productId: asProductId("localhost:3000") },
       });
       try {
         await client.localStorage.write({ key: "greeting", value: "0x6869" });
@@ -549,5 +622,25 @@ describe("withholding one resource while the rest stay granted", () => {
   it("sets nothing when the option is absent", async () => {
     const url = new URL(await hostPageUrlFor({}));
     expect(url.searchParams.has("withheld")).toBe(false);
+  });
+});
+
+describe("the chains a test host serves by default", () => {
+  it("are every chain in its test stack", () => {
+    // A suite that writes its own stack without naming servedChains is
+    // answering for those chains, so featureSupported has to agree.
+    const relay = new Uint8Array(32).fill(0xab);
+    expect(
+      stackGenesisHashes({
+        ...mockTestStack(),
+        assetHub: { genesisHash: "0xCAFE" },
+        relay: { genesisHash: relay },
+      }),
+    ).toEqual([
+      mockTestStack().people.genesisHash,
+      mockTestStack().bulletin.genesisHash,
+      "0xcafe",
+      `0x${"ab".repeat(32)}`,
+    ]);
   });
 });

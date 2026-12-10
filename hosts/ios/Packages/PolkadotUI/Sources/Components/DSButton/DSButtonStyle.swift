@@ -7,6 +7,7 @@ public struct DSButtonStyle: ButtonStyle {
     public enum Style {
         case primary
         case secondary
+        case secondaryInverted
         case tertiary
         case destructive
         case ghost
@@ -22,16 +23,19 @@ public struct DSButtonStyle: ButtonStyle {
         case large
         case mediumIncreased
         case medium
+        case small
     }
 
     let style: Style
     let shape: Shape
     let size: Size
+    let horizontalPadding: CGFloat?
 
-    public init(style: Style, shape: Shape, size: Size) {
+    public init(style: Style, shape: Shape, size: Size, horizontalPadding: CGFloat? = nil) {
         self.style = style
         self.shape = shape
         self.size = size
+        self.horizontalPadding = horizontalPadding
     }
 
     @Environment(\.isEnabled) private var isEnabled
@@ -41,6 +45,7 @@ public struct DSButtonStyle: ButtonStyle {
             style: style,
             shape: shape,
             size: size,
+            horizontalPadding: horizontalPadding,
             isEnabled: isEnabled,
             isPressed: configuration.isPressed,
             label: configuration.label
@@ -54,6 +59,7 @@ private struct DSButtonLabel<Label: View>: View {
     let style: DSButtonStyle.Style
     let shape: DSButtonStyle.Shape
     let size: DSButtonStyle.Size
+    let horizontalPadding: CGFloat?
     let isEnabled: Bool
     let isPressed: Bool
     let label: Label
@@ -63,7 +69,7 @@ private struct DSButtonLabel<Label: View>: View {
             .typography(size.typography)
             .foregroundStyle(isEnabled ? style.foregroundColor : Color.fgDisabled)
             .padding(.vertical, size.verticalPadding)
-            .padding(.horizontal, size.horizontalPadding)
+            .padding(.horizontal, horizontalPadding ?? size.horizontalPadding)
             .background(fillColor, in: clipShape)
             .contentShape(clipShape)
             .scaleEffect(isPressed ? 0.98 : 1)
@@ -86,9 +92,10 @@ public extension ButtonStyle where Self == DSButtonStyle {
     static func ds(
         style: DSButtonStyle.Style,
         shape: DSButtonStyle.Shape,
-        size: DSButtonStyle.Size
+        size: DSButtonStyle.Size,
+        horizontalPadding: CGFloat? = nil
     ) -> DSButtonStyle {
-        DSButtonStyle(style: style, shape: shape, size: size)
+        DSButtonStyle(style: style, shape: shape, size: size, horizontalPadding: horizontalPadding)
     }
 }
 
@@ -99,6 +106,7 @@ extension DSButtonStyle.Style {
         switch self {
         case .primary: .bgActionPrimary
         case .secondary: .bgActionSecondary
+        case .secondaryInverted: .bgActionSecondaryInverted
         case .tertiary: .bgActionTertiary
         case .destructive: .bgStatusError
         case .ghost: .clear
@@ -114,7 +122,8 @@ extension DSButtonStyle.Style {
 
     var foregroundColor: Color {
         switch self {
-        case .primary: .fgPrimaryInverted
+        case .primary,
+             .secondaryInverted: .fgPrimaryInverted
         case .destructive: .fgStaticWhite
         default: .fgPrimary
         }
@@ -143,6 +152,7 @@ public extension DSButtonStyle.Size {
         case .large: 52
         case .mediumIncreased: 48
         case .medium: 44
+        case .small: 32
         }
     }
 }
@@ -154,11 +164,15 @@ public extension DSButtonStyle.Size {
         case .large: DSSpacings.medium
         case .mediumIncreased: DSSpacings.extraMedium
         case .medium: DSSpacings.smallIncreased
+        case .small: DSSpacings.extraSmall
         }
     }
 
     var horizontalPadding: CGFloat {
-        DSSpacings.mediumIncreased
+        switch self {
+        case .small: DSSpacings.extraMedium
+        default: DSSpacings.mediumIncreased
+        }
     }
 
     var typography: TypographyStyle {
@@ -166,7 +180,8 @@ public extension DSButtonStyle.Size {
         case .largeIncreased: .titleLarge
         case .large,
              .mediumIncreased,
-             .medium: .titleMedium.emphasized
+             .medium,
+             .small: .titleMedium.emphasized
         }
     }
 
@@ -175,7 +190,8 @@ public extension DSButtonStyle.Size {
         case .largeIncreased: 20
         case .large,
              .mediumIncreased,
-             .medium: 16
+             .medium,
+             .small: 16
         }
     }
 }

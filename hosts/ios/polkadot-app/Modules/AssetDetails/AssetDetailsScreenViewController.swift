@@ -1,0 +1,213 @@
+import DesignSystem
+import Observation
+import PolkadotUI
+import SnapKit
+import SwiftUI
+import UIKit
+
+/// The Balance card opened onto a screen of its own, titled Purse, pushed on the Wallet stack above the Pocket.
+///
+/// The scene stays with the Wallet, so sending and adding money push onto the Wallet stack above this screen. The
+/// screen draws the card's opened face. The Pocket draws the card while it flies between its stack and this screen.
+final class AssetDetailsScreenViewController: UIViewController {
+    private let viewModel: AssetDetailsViewModel
+    private weak var origin: PocketOrigin?
+    private let state = AssetDetailsScreenState()
+    private lazy var hosting = UIHostingController(
+        rootView: AssetDetailsScreenRoot(viewModel: viewModel, state: state)
+    )
+    private lazy var pullDown = PocketPullDown(screen: self) { [weak self] in self?.close() }
+
+    private var isInFlight = false
+
+    init(viewModel: AssetDetailsViewModel, origin: PocketOrigin?) {
+        self.viewModel = viewModel
+        self.origin = origin
+
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+
+        view.backgroundColor = .bgSurfaceMain
+        setupHosting()
+        pullDown.install()
+    }
+
+    override func willMove(toParent parent: UIViewController?) {
+        super.willMove(toParent: parent)
+
+        guard parent != nil else { return }
+
+        origin?.setOpenItem(.balance)
+    }
+
+    override func didMove(toParent parent: UIViewController?) {
+        super.didMove(toParent: parent)
+
+        guard parent == nil, let origin, origin.openItem == .balance else { return }
+
+        origin.moveOpenItem(by: .zero, clearingPocket: false, animated: false)
+        origin.setOpenItem(nil)
+    }
+
+    override func contentScrollView(for edge: NSDirectionalRectEdge) -> UIScrollView? {
+        hosting.contentScrollView(for: edge) ?? super.contentScrollView(for: edge)
+    }
+}
+
+extension AssetDetailsScreenViewController: PocketFlightScreen {
+    var pocketItem: PocketItem {
+        .balance
+    }
+
+    var statusStripTitle: String {
+        String(localized: .walletMainPurse)
+    }
+
+    /// The card's frame on screen, wherever scrolling and a pull have moved it. The flight uses its top-left corner.
+    func itemFrame(in view: UIView) -> CGRect {
+        let card = state.cardFrame.offsetBy(dx: state.itemOffset.x, dy: state.itemOffset.y)
+        return view.convert(card, from: nil)
+    }
+
+    /// Lets the Pocket show behind the card.
+    func beginFlight() {
+        view.backgroundColor = .clear
+    }
+
+    /// Moves the card with its page, so the page never covers the card the Pocket draws in its place.
+    func moveItem(by offset: CGPoint) {
+        state.itemOffset = offset
+        hosting.view.transform = CGAffineTransform(translationX: offset.x, y: offset.y)
+    }
+
+    /// The Pocket draws the card while it flies.
+    func setItemHidden(_ hidden: Bool) {
+        withTransaction(Transaction(animation: nil)) {
+            state.isCardHidden = hidden
+        }
+    }
+
+    func setPageAlpha(_ alpha: CGFloat) {
+        hosting.view.alpha = alpha
+    }
+
+    /// Restores all the flight changed, since the screen stays on the stack after it lands.
+    func endFlight() {
+        isInFlight = false
+        view.backgroundColor = .bgSurfaceMain
+        setPageAlpha(1)
+        moveItem(by: .zero)
+        setItemHidden(false)
+    }
+}
+
+// MARK: - NavigationBarHiding
+
+extension AssetDetailsScreenViewController: NavigationBarHiding {
+    var hidesNavigationBar: Bool {
+        true
+    }
+}
+
+// MARK: - NavigationTransitionAnimating
+
+extension AssetDetailsScreenViewController: NavigationTransitionAnimating {
+    func navigationAnimator(for operation: UINavigationController.Operation) -> UIViewControllerAnimatedTransitioning? {
+        flight(opening: operation == .push)
+    }
+
+    var allowsBackSwipe: Bool {
+        canSwipeBack
+    }
+}
+
+// MARK: - Private
+
+private extension AssetDetailsScreenViewController {
+    var canSwipeBack: Bool {
+        !isInFlight && !pullDown.isPulling
+    }
+
+    /// From here on, not from when the flight starts, so the card is never drawn folded away when it flies in.
+    func flight(opening: Bool) -> PocketFlight {
+        isInFlight = true
+        return PocketFlight(screen: self, origin: origin, opening: opening)
+    }
+
+    func close() {
+        guard !isInFlight else { return }
+
+        navigationController?.popViewController(animated: true)
+    }
+
+    func setupHosting() {
+        addChild(hosting)
+        view.addSubview(hosting.view)
+        hosting.view.backgroundColor = .clear
+        hosting.view.snp.makeConstraints { make in
+            make.edges.equalToSuperview()
+        }
+        hosting.didMove(toParent: self)
+    }
+}
+
+/// The state the flight changes, which the screen's SwiftUI root draws from.
+@MainActor
+@Observable
+private final class AssetDetailsScreenState {
+    var isCardHidden = false
+    /// The card's frame on screen without the flight's offset.
+    @ObservationIgnored var cardFrame: CGRect = .zero
+    @ObservationIgnored var itemOffset: CGPoint = .zero
+}
+
+/// The Balance card with its details open, the details under the card.
+private struct AssetDetailsScreenRoot: View {
+    let viewModel: AssetDetailsViewModel
+    let state: AssetDetailsScreenState
+
+    @State private var overscroll = DSOverscroll()
+
+    var body: some View {
+        ScrollView {
+            AssetDetailsView(
+                viewModel: viewModel,
+                isExpanded: true,
+                onCardTapped: {},
+                overscroll: overscroll,
+                isCardHidden: state.isCardHidden,
+                onCardFrame: { state.cardFrame = $0.offsetBy(dx: -state.itemOffset.x, dy: -state.itemOffset.y) }
+            )
+            .padding(.horizontal, PocketCardSize.sideMargin)
+            .padding(.top, 16)
+        }
+        .modifier(OverscrollReader(overscroll: overscroll))
+    }
+}
+
+/// The host scroll view's rubber-band distance past the top. Scroll geometry is an iOS 18 API; on
+/// iOS 17 the value stays 0, so an expanded header stretches with its details on a pull.
+private struct OverscrollReader: ViewModifier {
+    let overscroll: DSOverscroll
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18, *) {
+            content
+                .onScrollGeometryChange(for: CGFloat.self) { geometry in
+                    max(0, -(geometry.contentOffset.y + geometry.contentInsets.top))
+                } action: { _, newValue in
+                    overscroll.distance = newValue
+                }
+        } else {
+            content
+        }
+    }
+}

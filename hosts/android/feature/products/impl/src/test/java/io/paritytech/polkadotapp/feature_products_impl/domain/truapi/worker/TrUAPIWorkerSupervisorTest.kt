@@ -6,12 +6,15 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
 import io.mockk.unmockkStatic
+import io.mockk.verify
 import io.parity.truapi.ChatHostBridge
+import io.parity.truapi.TrUAPIHostRuntime
 import io.parity.truapi.TrUAPIProductExecution
 import io.paritytech.polkadotapp.feature_products_api.model.ProductExecutable
-import io.paritytech.polkadotapp.feature_products_api.model.ProductId
+import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.navigation.NavigationPolicy
 import io.paritytech.polkadotapp.feature_products_impl.domain.product.ProductScriptResolver
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.ProductTrUAPIHostBridge
+import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIBootstrapInstaller
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIHostRuntimeProvider
 import io.paritytech.polkadotapp.feature_products_impl.domain.webView.ChatWebViewConfig
 import io.paritytech.polkadotapp.feature_products_impl.domain.webView.ChatWebViewProvider
@@ -28,6 +31,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Test
+import uniffi.truapi.ProductId
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class TrUAPIWorkerSupervisorTest {
@@ -35,7 +39,14 @@ class TrUAPIWorkerSupervisorTest {
     private val providers = mutableListOf<ChatWebViewProvider>()
     private val executions = mutableListOf<TrUAPIProductExecution>()
     private val chatBridges = mutableListOf<ChatHostBridge?>()
+    private val bootstrapInstaller = mockk<TrUAPIBootstrapInstaller>(relaxed = true)
+    private val policies = mutableListOf<NavigationPolicy>()
+    private val workerPolicy = NavigationPolicy.DeeplinkNavigation(onDeeplinkNavigation = {})
+    private val workerScopes = mutableListOf<CoroutineScope>()
+    private val policyScopes = mutableListOf<CoroutineScope>()
     private var includesChat = true
+    private var attachFailure: Throwable? = null
+    private val runtime = mockk<TrUAPIHostRuntime>(relaxed = true)
 
     @Before
     fun parseScriptUrls() {
@@ -51,11 +62,13 @@ class TrUAPIWorkerSupervisorTest {
     @After
     fun restoreUri() = unmockkStatic(Uri::class)
 
-    // A dead renderer takes the worker's running script with it, and the core still wants the worker,
-    // so nothing else would ever bring it back: its card would sit on a dead execution.
+    // A dead renderer takes the worker's running script with it. The core is told the worker exited,
+    // and asks for it again while it still holds it, so its card does not sit on a dead execution.
     @Test
-    fun `a running worker whose renderer died boots again`() = runTest {
+    fun `a running worker whose renderer died is reported exited and boots again`() = runTest {
         val supervisor = supervisor()
+        // The core still holds the worker, so it answers the exit with a start.
+        every { runtime.workerExited(PRODUCT) } answers { supervisor.onDemandChanged(PRODUCT, WorkerDemand.START) }
         val seen = mutableListOf<TrUAPIProductExecution?>()
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { supervisor.execution(PRODUCT).toList(seen) }
 
@@ -64,7 +77,35 @@ class TrUAPIWorkerSupervisorTest {
         rendererGoneListeners.getValue(providers.single()).forEach { it() }
         advanceUntilIdle()
 
+        verify(exactly = 1) { runtime.workerExited(PRODUCT) }
         assertEquals(listOf(null, executions[0], null, executions[1]), seen)
+    }
+
+    // A script that fails to boot is a crash too; the core restarts it with backoff while it is held.
+    @Test
+    fun `a worker that fails to boot is reported exited`() = runTest {
+        attachFailure = IllegalStateException("boot failed")
+        val supervisor = supervisor()
+
+        supervisor.onDemandChanged(PRODUCT, WorkerDemand.START)
+        advanceUntilIdle()
+
+        verify(exactly = 1) { runtime.workerExited(PRODUCT) }
+    }
+
+    // The core asked for the stop, so it knows; reporting it as an exit would start the worker again.
+    @Test
+    fun `a worker the core stopped is not reported exited`() = runTest {
+        val supervisor = supervisor()
+
+        supervisor.onDemandChanged(PRODUCT, WorkerDemand.START)
+        advanceUntilIdle()
+        supervisor.onDemandChanged(PRODUCT, WorkerDemand.STOP)
+        advanceUntilIdle()
+        rendererGoneListeners.getValue(providers.single()).forEach { it() }
+        advanceUntilIdle()
+
+        verify(exactly = 0) { runtime.workerExited(any()) }
     }
 
     @Test
@@ -88,9 +129,32 @@ class TrUAPIWorkerSupervisorTest {
         assertEquals(1, chatBridges.filterNotNull().size)
     }
 
+    @Test
+    fun `a worker bootstrap does not install host WebView telemetry`() = runTest {
+        val supervisor = supervisor()
+
+        supervisor.onDemandChanged(PRODUCT, WorkerDemand.START)
+        advanceUntilIdle()
+
+        verify(exactly = 1) { bootstrapInstaller.installerFor(setOf("https://worker.paseo"), null) }
+    }
+
+    // A chat card button navigates from the worker, so the worker's execution needs a policy that
+    // opens the destination rather than one that drops it, on the worker's own scope so that
+    // stopping the worker cancels a navigation still in flight.
+    @Test
+    fun `a worker navigates through the chat worker navigation`() = runTest {
+        val supervisor = supervisor()
+
+        supervisor.onDemandChanged(PRODUCT, WorkerDemand.START)
+        advanceUntilIdle()
+
+        assertEquals(listOf(workerPolicy) to workerScopes, policies to policyScopes)
+    }
+
     private fun TestScope.supervisor() = TrUAPIWorkerSupervisor(
         runtimeProvider = {
-            mockk<TrUAPIHostRuntimeProvider> { coEvery { runtime() } returns Result.success(mockk()) }
+            mockk<TrUAPIHostRuntimeProvider> { coEvery { runtime() } returns Result.success(runtime) }
         },
         hostBridgeFactory = object : ProductTrUAPIHostBridge.Factory {
             override fun create(scope: CoroutineScope) = bridge()
@@ -105,18 +169,20 @@ class TrUAPIWorkerSupervisorTest {
             )
         },
         webViewProviderFactory = object : ChatWebViewProvider.Factory {
-            override fun create(config: ChatWebViewConfig, scope: CoroutineScope) = provider()
+            override fun create(config: ChatWebViewConfig, scope: CoroutineScope) = provider().also { workerScopes += scope }
         },
-        bootstrapInstaller = mockk(relaxed = true),
+        bootstrapInstaller = bootstrapInstaller,
         refCounter = { mockk(relaxed = true) },
+        navigation = mockk { every { policy(PRODUCT, capture(policyScopes)) } returns workerPolicy },
         dispatchers = testDispatchers(),
     )
 
     private fun bridge(): ProductTrUAPIHostBridge = mockk {
         val execution = mockk<TrUAPIProductExecution>().also { executions += it }
         coEvery { attach(any(), any(), any(), any(), any(), any(), any(), any()) } answers {
+            policies += arg<NavigationPolicy>(3)
             chatBridges += arg<ChatHostBridge?>(5)
-            Result.success(execution)
+            attachFailure?.let { Result.failure(it) } ?: Result.success(execution)
         }
     }
 
@@ -134,7 +200,7 @@ class TrUAPIWorkerSupervisorTest {
     }
 
     private companion object {
-        val PRODUCT = ProductId.fromStoredValue("worker.paseo")
+        val PRODUCT = ProductId.parse("worker.paseo").getOrThrow()
         const val SCRIPT_URL = "https://worker.paseo/worker.js"
     }
 }

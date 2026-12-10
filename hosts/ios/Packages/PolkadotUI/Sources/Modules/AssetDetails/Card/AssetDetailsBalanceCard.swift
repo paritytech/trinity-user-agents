@@ -37,25 +37,23 @@ public struct AssetDetailsBalanceCard: View {
 
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 5) {
-                    if let logo = viewModel.logo {
-                        Image(uiImage: logo)
-                            .resizable()
-                            .scaledToFit()
-                            .frame(height: Constants.logoHeight)
-                    } else {
-                        Image(.iconCashLogo)
-                    }
+                    Image(uiImage: viewModel.logo ?? .cashLogo)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(height: Constants.logoHeight)
 
                     Spacer()
 
-                    if !isExpanded, let balance = viewModel.balance {
+                    // Hidden rather than removed: a label inserted on collapse appears at its final
+                    // place and does not travel with the card.
+                    if let balance = viewModel.balance {
                         DSAmount(amount: balance, symbol: viewModel.symbol, typography: .titleLarge)
                             .foregroundStyle(Color.fgStaticWhite)
-                            .transition(.opacity)
+                            .opacity(isExpanded ? 0 : 1)
+                            .accessibilityHidden(isExpanded)
                             .accessibilityId(AccessibilityID.Wallet.cashCardBalance)
                     }
                 }
-                .animation(.easeInOut, value: isExpanded)
                 Spacer()
 
                 if isUpdating {
@@ -68,29 +66,33 @@ public struct AssetDetailsBalanceCard: View {
                     .foregroundStyle(.white)
                 }
 
-                if isExpanded, let readyBalance = viewModel.readyBalance, let balance = viewModel.balance {
+                if let balance = viewModel.balance {
                     VStack(alignment: .leading, spacing: DSSpacings.small) {
-                        VStack(alignment: .leading, spacing: 0) {
-                            Text(.walletCardReady)
-                                .typography(.bodyMedium)
-                                .foregroundStyle(Color.fgStaticWhite)
-                            Text(readyBalance)
-                                .typography(.bodyMedium)
+                        if let readyBalance = viewModel.readyBalance {
+                            VStack(alignment: .leading, spacing: 0) {
+                                Text(.walletCardReady)
+                                    .typography(.bodyMedium)
+                                    .foregroundStyle(Color.fgStaticWhite)
+                                Text(readyBalance)
+                                    .typography(.bodyMedium)
+                            }
                         }
 
                         VStack(alignment: .leading, spacing: 0) {
-                            Text(.walletCardTotalBalance)
-                                .typography(.bodyMedium)
-                                .foregroundStyle(Color.fgStaticWhite)
+                            if viewModel.readyBalance != nil {
+                                Text(.walletCardTotalBalance)
+                                    .typography(.bodyMedium)
+                                    .foregroundStyle(Color.fgStaticWhite)
+                            }
                             total(balance)
                         }
                     }
-                } else if let balance = viewModel.balance {
-                    total(balance)
+                    .opacity(isExpanded ? 1 : 0)
+                    .accessibilityHidden(!isExpanded)
                 }
             }
             .foregroundStyle(Color.white)
-            .padding(.top, 18)
+            .padding(.top, DSSpacings.mediumIncreased)
             .padding(.bottom, DSSpacings.mediumIncreased)
             .padding(.leading, DSSpacings.large)
             .padding(.trailing, 22)
@@ -116,7 +118,7 @@ public extension AssetDetailsBalanceCard {
 
 private extension AssetDetailsBalanceCard {
     enum Constants {
-        static let logoHeight: CGFloat = 35
+        static let logoHeight: CGFloat = 32
         static let wallet = WalletLeatherImage.cashWallet
     }
 }

@@ -11,14 +11,15 @@ pub struct HostLocalStorageWriteRequest {
 }
 
 /// Local storage operation error.
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Display)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Error))]
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Display, derive_more::From)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Error))]
 pub enum HostLocalStorageReadError {
 	/// Storage quota exceeded.
 	#[display("storage quota exhausted")]
 	Full,
 	/// Catch-all.
 	#[display("{reason}")]
+	#[from]
 	Unknown {
 		/// Human-readable failure reason.
 		reason: String,
@@ -55,7 +56,7 @@ pub struct HostLocalStorageSubscribeRequest {
 
 /// A change to a subscribed storage key, pushed to the subscriber.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(all(feature = "runtime", not(target_arch = "wasm32")), derive(uniffi::Record))]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct HostLocalStorageChangeItem {
 	/// Value after the change. `Some` on write, `None` after clear.
 	pub value: Option<Vec<u8>>,

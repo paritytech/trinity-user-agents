@@ -1,7 +1,12 @@
 import DesignSystem
 import UIKit
+import UIKitExt
 
 protocol HiddableBarWhenPushed: AnyObject {}
+
+protocol NavigationBarHiding: AnyObject {
+    var hidesNavigationBar: Bool { get }
+}
 
 protocol NavigationDependable: AnyObject {
     var navigationControlling: NavigationControlling? { get set }
@@ -30,6 +35,10 @@ class AppNavigationController: UINavigationController {
     weak var transitionObserver: AppNavigationControllerTransitionObserving?
 
     var closeButtonImage: UIImage = .buttonClose
+
+    /// Called once a presented stack leaves the screen for good: dismissed
+    /// by the user, by code, or along with the controller that presented it.
+    var onDismiss: (() -> Void)?
 
     var barSettings: NavigationBarSettings = .defaultSettings {
         didSet {
@@ -73,6 +82,15 @@ class AppNavigationController: UINavigationController {
         insertCloseButtonToRootIfNeeded()
     }
 
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+
+        guard isBeingDismissed || presentingViewController == nil else { return }
+
+        onDismiss?()
+        onDismiss = nil
+    }
+
     override func setViewControllers(_ viewControllers: [UIViewController], animated: Bool) {
         viewControllers.forEach { setupBackButtonItem(for: $0) }
         super.setViewControllers(viewControllers, animated: animated)
@@ -102,6 +120,19 @@ class AppNavigationController: UINavigationController {
             from: scrollEdgeBarSettings ?? barSettings,
             tint: tint
         )
+    }
+
+    /// Called as the stack is about to show `viewController`, so a subclass can follow the stack.
+    func navigationWillShow(_: UIViewController) {}
+
+    /// Dismisses the stack, or completes at once when it is not on screen.
+    /// Anything presented over the stack goes with it.
+    func dismissIfPresented(completion: @escaping () -> Void) {
+        guard let presentingViewController, !isBeingDismissed else {
+            completion()
+            return
+        }
+        presentingViewController.dismiss(animated: true, completion: completion)
     }
 }
 
@@ -141,7 +172,8 @@ private extension AppNavigationController {
     }
 
     func updateNavigationBarState(in viewController: UIViewController) {
-        let isHidden = (viewController is HiddableBarWhenPushed)
+        let isHidden = viewController is HiddableBarWhenPushed
+            || (viewController as? NavigationBarHiding)?.hidesNavigationBar == true
         setNavigationBarHidden(isHidden, animated: true)
 
         guard
@@ -193,6 +225,7 @@ extension AppNavigationController: UINavigationControllerDelegate {
     ) {
         updateNavigationBarState(in: viewController)
         setupBackButtonItem(for: viewController)
+        navigationWillShow(viewController)
         transitionObserver?.appNavigationController(
             self,
             willShow: viewController,
@@ -250,5 +283,19 @@ private extension NavigationBarSettings {
         }
 
         return appearance
+    }
+}
+
+extension AppNavigationController: ControllerBackedProtocol {}
+
+extension AppNavigationController {
+    /// `root` in a stack shown as a native page sheet, the bar drawn over
+    /// the sheet's own `background`.
+    static func pageSheet(root: UIViewController, background: UIColor) -> AppNavigationController {
+        let sheet = AppNavigationController(rootViewController: root)
+        sheet.barSettings = .transparentSettings
+        sheet.view.backgroundColor = background
+        sheet.modalPresentationStyle = .pageSheet
+        return sheet
     }
 }

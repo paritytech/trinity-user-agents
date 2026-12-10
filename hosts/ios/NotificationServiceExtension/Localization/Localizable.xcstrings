@@ -20,7 +20,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Message from blocked contact"
+            "value" : "Message from a blocked contact"
           }
         }
       }
@@ -83,13 +83,24 @@
         }
       }
     },
+    "contact.sent.you.coinage" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$(username)@ sent you %2$(amount)@. Open the app to receive it."
+          }
+        }
+      }
+    },
     "incoming.audio.call" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Incoming audio call"
+            "value" : "Incoming voice call"
           }
         }
       }
@@ -111,7 +122,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Sent you media file"
+            "value" : "Sent you a media file"
           }
         }
       }
@@ -155,7 +166,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "removed reaction"
+            "value" : "removed a reaction"
           }
         }
       }
@@ -167,18 +178,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "New message"
-          }
-        }
-      }
-    },
-    "unsupported.message" : {
-      "comment" : "Shown when message can’t be decoded",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Unsupported message"
           }
         }
       }

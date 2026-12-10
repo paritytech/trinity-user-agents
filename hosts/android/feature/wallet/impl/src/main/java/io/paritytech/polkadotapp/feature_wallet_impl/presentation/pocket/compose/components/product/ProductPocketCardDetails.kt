@@ -9,10 +9,15 @@ import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -26,27 +31,28 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.paritytech.polkadotapp.design.components.navigationbar.LocalAppNavigationBarInsets
 import io.paritytech.polkadotapp.design.components.progress.NovaCircularProgressIndicator
 import io.paritytech.polkadotapp.design.components.spacer.VerticalSpacer
 import io.paritytech.polkadotapp.design.components.text.NovaText
-import io.paritytech.polkadotapp.design.components.topbar.PolkadotTopBar
-import io.paritytech.polkadotapp.design.components.topbar.TopBarTitleAlignment
-import io.paritytech.polkadotapp.design.components.topbar.rememberTopBarAction
 import io.paritytech.polkadotapp.design.theme.PolkadotTheme
 import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsLoadProgress
-import io.paritytech.polkadotapp.feature_products_api.presentation.spaHost.FaceShownAnswer
+import io.paritytech.polkadotapp.feature_products_api.presentation.spaHost.CardCoverAnswer
 import io.paritytech.polkadotapp.feature_products_api.presentation.spaHost.ProductWebViewHost
 import io.paritytech.polkadotapp.feature_products_api.presentation.spaHost.SpaHostSession
 import io.paritytech.polkadotapp.feature_wallet_impl.presentation.pocket.PocketTestTags
 import io.paritytech.polkadotapp.feature_wallet_impl.presentation.pocket.ProductFaceBindings
 import io.paritytech.polkadotapp.feature_wallet_impl.presentation.pocket.ShownProduct
 import io.paritytech.polkadotapp.feature_wallet_impl.presentation.pocket.compose.LocalNavAnimatedVisibilityScope
+import io.paritytech.polkadotapp.feature_wallet_impl.presentation.pocket.compose.components.CardCloseDragState
+import io.paritytech.polkadotapp.feature_wallet_impl.presentation.pocket.compose.components.rememberCardCloseDragState
 import io.paritytech.polkadotapp.feature_wallet_impl.presentation.pocket.compose.pocketCardSharedElement
 import io.paritytech.polkadotapp.feature_wallet_impl.presentation.pocket.models.PocketCardUiModel
 import kotlinx.coroutines.delay
@@ -63,11 +69,10 @@ import io.paritytech.polkadotapp.common.R as RCommon
  */
 @Composable
 fun ProductPocketCardDetails(
-    modifier: Modifier = Modifier,
     card: PocketCardUiModel.ProductCard,
     bindings: ProductFaceBindings,
     shownProduct: ShownProduct?,
-    openingFaceShown: Boolean?,
+    startsCovered: Boolean?,
     cardIndex: Int,
     onSettled: () -> Unit,
     onBack: () -> Unit,
@@ -75,26 +80,27 @@ fun ProductPocketCardDetails(
     BackHandler { onBack() }
 
     val fold = rememberExpandedCardFoldState()
+    val closeDrag = rememberCardCloseDragState()
 
     // One WebView per product: a screen still drawn for another card must not take it.
-    val session = shownProduct?.takeIf { it.url == card.key.launchUrl() }?.session
+    val session = shownProduct?.takeIf { card.key.launches(it.url) }?.session
 
     // The product is asked for only once the card has arrived, so its WebView is not built while the
     // card is still travelling. The fold starts after the arrival, so the shared-element transition
-    // lands on the card's real bounds; showFace returns as the fold starts, so the page is requested
-    // while it animates. Applied once: a recreated screen must not fold away a face the user has
+    // lands on the card's real bounds; cover returns as the fold starts, so the page is requested
+    // while it animates. Applied once: a recreated screen must not cover a card the user has
     // pulled back.
     val arrival = LocalNavAnimatedVisibilityScope.current?.transition
     val arrived = arrival == null || arrival.currentState == EnterExitState.Visible
     val leaving = arrival?.targetState == EnterExitState.PostExit
-    var openingFaceApplied by rememberSaveable { mutableStateOf(false) }
+    var openingCoverApplied by rememberSaveable { mutableStateOf(false) }
     var settled by remember(leaving) { mutableStateOf(false) }
-    LaunchedEffect(arrived, openingFaceShown, leaving) {
-        if (leaving || !arrived || openingFaceShown == null) return@LaunchedEffect
+    LaunchedEffect(arrived, startsCovered, leaving) {
+        if (leaving || !arrived || startsCovered == null) return@LaunchedEffect
 
-        if (!openingFaceApplied) {
-            if (!openingFaceShown) fold.showFace(false)
-            openingFaceApplied = true
+        if (!openingCoverApplied) {
+            if (startsCovered) fold.cover(true)
+            openingCoverApplied = true
         }
         settled = true
         onSettled()
@@ -104,16 +110,16 @@ fun ProductPocketCardDetails(
     // card's fold alone. Requests wait for the card to settle, so the fold never starts mid-flight.
     LaunchedEffect(session, fold, leaving) {
         if (leaving) return@LaunchedEffect
-        session?.faceShownRequests?.collect { request ->
+        session?.cardCoverRequests?.collect { request ->
             val handling = launch {
                 try {
                     snapshotFlow { settled }.first { it }
-                    request.reply.complete(fold.showFace(request.shown))
+                    request.reply.complete(fold.cover(request.covered))
                 } finally {
-                    request.reply.complete(FaceShownAnswer.NOT_PRESENTED)
+                    request.reply.complete(CardCoverAnswer.NOT_PRESENTED)
                 }
             }
-            // A withdrawn request was answered NotPresented, so its face must not move after all.
+            // A withdrawn request was answered NotPresented, so its card must not move after all.
             request.reply.invokeOnCompletion { cause -> if (cause != null) handling.cancel() }
         }
     }
@@ -127,14 +133,14 @@ fun ProductPocketCardDetails(
         }
     }
 
-    Column(modifier = modifier.fillMaxSize()) {
-        PolkadotTopBar(
-            title = card.title,
-            navigationAction = rememberTopBarAction(onBack),
-            titleAlignment = TopBarTitleAlignment.Center
-        )
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .windowInsetsPadding(WindowInsets.statusBars.only(WindowInsetsSides.Top))
+    ) {
+        FoldableCard(fold = fold, closeDrag = closeDrag, onClose = onBack) {
+            VerticalSpacer { mediumIncreased }
 
-        FoldableCard(fold = fold) {
             ProductPocketCard(
                 modifier = Modifier
                     .padding(horizontal = PolkadotTheme.spacings.mediumIncreased)
@@ -149,7 +155,12 @@ fun ProductPocketCardDetails(
         }
 
         ExpandedProductContent(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    translationY = closeDrag.offsetPx
+                    alpha = 1f - closeDrag.progress
+                },
             session = session,
             showLoading = slowToOpen,
         )
@@ -157,7 +168,7 @@ fun ProductPocketCardDetails(
 }
 
 /**
- * The card above the product, draggable out of the way.
+ * The card above the product, draggable out of the way, or down past its unfolded rest to close it.
  *
  * Reporting a shorter height as it folds is what grows the product: the column hands on whatever the
  * card stops asking for. The drag lives here rather than on the product, because the product is a
@@ -166,11 +177,14 @@ fun ProductPocketCardDetails(
 @Composable
 private fun FoldableCard(
     fold: ExpandedCardFoldState,
+    closeDrag: CardCloseDragState,
+    onClose: () -> Unit,
     content: @Composable () -> Unit,
 ) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .offset { IntOffset(0, closeDrag.offsetPx.roundToInt()) }
             .clipToBounds()
             .layout { measurable, constraints ->
                 val placeable = measurable.measure(constraints)
@@ -183,9 +197,18 @@ private fun FoldableCard(
             }
             .draggable(
                 orientation = Orientation.Vertical,
-                state = rememberDraggableState { delta -> fold.drag(delta) },
-                onDragStarted = { fold.beginDrag() },
-                onDragStopped = { fold.endDrag() },
+                state = rememberDraggableState { delta ->
+                    val closing = closeDrag.offsetPx > 0f || (delta > 0f && fold.foldedPx == 0f)
+                    if (closing) closeDrag.drag(delta) else fold.drag(delta)
+                },
+                onDragStarted = {
+                    fold.beginDrag()
+                    closeDrag.beginDrag()
+                },
+                onDragStopped = {
+                    fold.endDrag()
+                    closeDrag.release(onClose)
+                },
             ),
         content = { content() },
     )

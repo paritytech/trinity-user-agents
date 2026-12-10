@@ -14,7 +14,7 @@ use std::{
 	fs,
 	path::{Path, PathBuf},
 	process::Command,
-	sync::{Mutex, OnceLock},
+	sync::{LazyLock, Mutex},
 };
 
 /// The dated nightly CI runs, unless `TRUAPI_NIGHTLY_TOOLCHAIN` names another.
@@ -69,8 +69,8 @@ fn produce_rustdoc_json_for_package(
 	package: &str,
 	cargo_args: &[&str],
 ) -> PathBuf {
-	static BUILT: OnceLock<Mutex<HashMap<String, PathBuf>>> = OnceLock::new();
-	let built = BUILT.get_or_init(|| Mutex::new(HashMap::new()));
+	static BUILT: LazyLock<Mutex<HashMap<String, PathBuf>>> = LazyLock::new(Default::default);
+	let built = &BUILT;
 	// Held across the build so two tests asking for the same package queue
 	// instead of racing into one target directory.
 	let mut built = built.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -428,13 +428,19 @@ fn golden_host_callbacks_ts() {
 	);
 	let mut generated_names = quoted_strings_in_const_array(&worker_actual, "CALLBACK_NAMES");
 	generated_names.extend(quoted_strings_in_const_array(&worker_actual, "SUBSCRIPTION_NAMES"));
+	// rustfmt wraps a binding whose callback name is long and adds a trailing
+	// comma, so compare without whitespace and up to the name.
+	let wasm_bridge_compact: String = wasm_bridge_actual
+		.chars()
+		.filter(|character| !character.is_whitespace())
+		.collect();
 	for name in generated_names {
 		// Callbacks of an optional capability bind through the optional getter;
 		// either way the bridge must name every callback the worker proxies.
 		assert!(
-			wasm_bridge_actual.contains(&format!("get_function(callbacks, \"{name}\")?")) ||
-				wasm_bridge_actual
-					.contains(&format!("get_optional_function(callbacks, \"{name}\")?")),
+			wasm_bridge_compact.contains(&format!("get_function(callbacks,\"{name}\"")) ||
+				wasm_bridge_compact
+					.contains(&format!("get_optional_function(callbacks,\"{name}\"")),
 			"generated wasm bridge must bind worker callback `{name}`"
 		);
 	}

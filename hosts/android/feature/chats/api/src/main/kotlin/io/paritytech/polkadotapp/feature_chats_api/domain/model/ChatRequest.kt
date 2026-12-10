@@ -1,7 +1,10 @@
 package io.paritytech.polkadotapp.feature_chats_api.domain.model
 
+import io.paritytech.polkadotapp.common.domain.model.AccountId
+
 data class ChatRequest(
     val welcomeMessageId: ChatMessageId,
+    val peer: AccountId?,
     val timestamp: Long,
     val direction: Direction,
     val status: Status,
@@ -17,7 +20,8 @@ data class ChatRequest(
     enum class Status {
         PENDING,
         ACCEPTED,
-        DECLINED
+        DECLINED,
+        CANCELLED
     }
 
     sealed interface Delivery {
@@ -27,11 +31,17 @@ data class ChatRequest(
         /** Can never be delivered, e.g. too large for any statement account. */
         data object Failed : Delivery
 
-        /** On the statement store, signed by an account linkable to us (incoming and legacy requests too). */
-        data object Delivered : Delivery
+        /** On the statement store and never renewed by us: an incoming request, or ours from before delivery was tracked. */
+        data object DeliveredUntracked : Delivery
 
         /** On the statement store, signed by the per-[period] notification account; needs renewal each period. */
         data class DeliveredAnonymously(val period: UInt) : Delivery
+
+        /**
+         * On the statement store, signed in [period] by our own account because no notification slot was free and the
+         * user allowed it. Still renewed each period, so it goes back to a notification account once a slot frees up.
+         */
+        data class DeliveredByUsername(val period: UInt) : Delivery
     }
 }
 

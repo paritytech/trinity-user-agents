@@ -51,7 +51,7 @@ internal class PocketCardRemote(
     val title: String? = null,
     val preview: String? = null,
     // Kept raw: Gson's boolean adapter reads the string "no" as false instead of refusing it.
-    val faceShown: JsonElement? = null,
+    val startsCovered: JsonElement? = null,
 )
 
 internal class DimensionsRemote(
@@ -61,5 +61,6 @@ internal class DimensionsRemote(
 
 internal class RootManifest(
     val displayName: String,
+    val description: String?,
     val icon: ProductIcon?,
 )

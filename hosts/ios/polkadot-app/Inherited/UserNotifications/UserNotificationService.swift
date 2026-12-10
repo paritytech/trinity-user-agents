@@ -1,8 +1,13 @@
 import UserNotifications
 import SDKLogger
+import IssueMonitoring
 
 protocol UserNotificationServicing {
     func notificationAccessStatus() async -> NotificationAccessStatus
+
+    /// False when the user turned both Banners and Sounds off, so a notification iOS authorizes
+    /// can neither show while the device is in use nor be heard.
+    func notificationsCanAlertOrSound() async -> Bool
 
     func requestNotificationsAuthorization(completion: ((Bool) -> Void)?)
 
@@ -115,11 +120,18 @@ final class UserNotificationService: NSObject {
     private var pendingResponses: [UNNotificationResponse] = []
     private var canHandlePushNotifications: Bool = false
     private let logger: LoggerProtocol
+    private let productNotificationDiagnostics: ProductNotificationDiagnostics
 
     let center: UNUserNotificationCenter = .current()
 
-    init(logger: LoggerProtocol = Logger.shared) {
+    init(
+        logger: LoggerProtocol = Logger.shared,
+        productNotificationDiagnostics: ProductNotificationDiagnostics = ProductNotificationDiagnostics(
+            recorder: IssueMonitoringFactory.createHostEventRecorder()
+        )
+    ) {
         self.logger = logger
+        self.productNotificationDiagnostics = productNotificationDiagnostics
         super.init()
     }
 
@@ -171,6 +183,24 @@ extension UserNotificationService: UserNotificationServicing {
     func notificationAccessStatus() async -> NotificationAccessStatus {
         let notificationSettings = await center.notificationSettings()
         return NotificationAccessStatus(status: notificationSettings.authorizationStatus)
+    }
+
+    func notificationsCanAlertOrSound() async -> Bool {
+        let settings = await center.notificationSettings()
+        return Self.canAlertOrSound(
+            alert: settings.alertSetting,
+            style: settings.alertStyle,
+            sound: settings.soundSetting
+        )
+    }
+
+    static func canAlertOrSound(
+        alert: UNNotificationSetting,
+        style: UNAlertStyle,
+        sound: UNNotificationSetting
+    ) -> Bool {
+        let showsBanner = alert == .enabled && style != .none
+        return showsBanner || sound == .enabled
     }
 
     func requestNotificationsAuthorization(completion: ((Bool) -> Void)?) {
@@ -249,6 +279,19 @@ extension UserNotificationService: UNUserNotificationCenterDelegate {
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
         let presentationOptions = foregroundPresentationDecider?.presentationOptions(for: notification) ?? []
+        if presentationOptions.isEmpty {
+            productNotificationDiagnostics.suppressed(
+                identifier: notification.request.identifier,
+                userInfo: notification.request.content.userInfo,
+                deliveredAt: notification.date
+            )
+        } else {
+            productNotificationDiagnostics.shown(
+                identifier: notification.request.identifier,
+                userInfo: notification.request.content.userInfo,
+                deliveredAt: notification.date
+            )
+        }
         completionHandler(presentationOptions)
     }
 
@@ -257,6 +300,11 @@ extension UserNotificationService: UNUserNotificationCenterDelegate {
         didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
+        productNotificationDiagnostics.tapped(
+            identifier: response.notification.request.identifier,
+            userInfo: response.notification.request.content.userInfo,
+            deliveredAt: response.notification.date
+        )
         guard canHandlePushNotifications, let pushTapHandler else {
             pendingResponses.append(response)
             completionHandler()

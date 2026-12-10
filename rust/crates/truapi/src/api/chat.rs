@@ -5,10 +5,18 @@ use crate::{
 	versioned::chat::{
 		HostChatActionSubscribeError, HostChatActionSubscribeItem, HostChatActionSubscribeRequest,
 		HostChatCreateRoomError, HostChatCreateRoomRequest, HostChatCreateRoomResponse,
+		HostChatDeleteRoomError, HostChatDeleteRoomRequest, HostChatDeleteRoomResponse,
 		HostChatListSubscribeError, HostChatListSubscribeItem, HostChatListSubscribeRequest,
 		HostChatPostMessageError, HostChatPostMessageRequest, HostChatPostMessageResponse,
 		HostChatRegisterBotError, HostChatRegisterBotRequest, HostChatRegisterBotResponse,
 		HostChatSetRoomFooterError, HostChatSetRoomFooterRequest, HostChatSetRoomFooterResponse,
+		HostChatSetRoomMetadataError, HostChatSetRoomMetadataRequest,
+		HostChatSetRoomMetadataResponse, HostChatSetRoomPreviewError,
+		HostChatSetRoomPreviewRequest, HostChatSetRoomPreviewResponse, HostChatUpdateFeedError,
+		HostChatUpdateFeedRequest, HostChatUpdateFeedResponse, ProductChatMessagesQueryRequest,
+		ProductChatMessagesQueryResponse, ProductChatQueryError, ProductChatReactionsQueryRequest,
+		ProductChatReactionsQueryResponse, ProductChatUserActionError,
+		ProductChatUserActionRequest, ProductChatUserActionResponse,
 	},
 	wire, wire_trait,
 };
@@ -16,18 +24,32 @@ use crate::{
 /// Chat room, bot, and message APIs.
 #[wire_trait(id = 4)]
 #[crate::service(required_execution = Worker)]
-#[crate::async_trait]
+#[async_trait::async_trait]
 pub trait Chat: Send + Sync {
-	/// Create a chat room.
+	/// Create a chat room. The host derives the room id from the product and
+	/// `roomIdSource`, so the same source gives the same room again. Every
+	/// later call names the room with the `roomId` of the answer.
+	///
+	/// `config` declares the parts of the room that the product serves: its
+	/// messages and the reports of what the user saw (`productSource`), and who
+	/// reacted (`reactionDetails`). The host keeps it across restarts. Each call
+	/// replaces it, also for a room that exists, so a product declares its rooms
+	/// again when it starts.
+	///
+	/// In version 2 the icon is an image source: inline PNG, JPEG or WebP
+	/// bytes, the CID of a Bulletin preimage, or a path in the product's
+	/// archive. A URL to fetch is not a source. A version 1 icon keeps its
+	/// text rules, and an icon that has no image source, such as an `https` URL,
+	/// creates the room without an icon.
 	///
 	/// ```ts
 	/// const result = await truapi.chat.createRoom({
-	///   roomId: "test-room",
+	///   roomIdSource: "test-room",
 	///   name: "Test Room",
-	///   icon: "",
+	///   config: { productSource: false, reactionDetails: false },
 	/// });
 	/// assert(result.isOk(), "createRoom failed:", result);
-	/// console.log("room created:", result.value);
+	/// console.log("room created:", result.value.roomId);
 	/// ```
 	#[wire(id = 0)]
 	async fn create_room(
@@ -92,8 +114,14 @@ pub trait Chat: Send + Sync {
 	/// message carries: a later `actionSubscribe` trigger names it.
 	///
 	/// ```ts
+	/// const created = await truapi.chat.createRoom({
+	///   roomIdSource: "test-room",
+	///   name: "Test Room",
+	///   config: { productSource: false, reactionDetails: false },
+	/// });
+	/// assert(created.isOk(), "createRoom failed:", created);
 	/// const result = await truapi.chat.postMessage({
-	///   roomId: "test-room",
+	///   roomId: created.value.roomId,
 	///   payload: { tag: "Text", value: { text: "Hello from playground!" } },
 	/// });
 	/// assert(result.isOk(), "postMessage failed:", result);
@@ -131,20 +159,26 @@ pub trait Chat: Send + Sync {
 
 	/// Set what a room the product created shows below its messages. A room
 	/// keeps the footer until the product sets another, and a new room shows
-	/// the text input.
+	/// the text input. A `Card` is drawn through the product's renderer with a
+	/// `ChatRoomFooter` context.
 	///
 	/// ```ts
 	/// const created = await truapi.chat.createRoom({
-	///   roomId: "test-room",
+	///   roomIdSource: "test-room",
 	///   name: "Test Room",
-	///   icon: "",
+	///   config: { productSource: false, reactionDetails: false },
 	/// });
 	/// assert(created.isOk(), "createRoom failed:", created);
 	/// const result = await truapi.chat.setRoomFooter({
-	///   roomId: "test-room",
-	///   footer: "Empty",
+	///   roomId: created.value.roomId,
+	///   footer: { tag: "Empty" },
 	/// });
 	/// assert(result.isOk(), "setRoomFooter failed:", result);
+	/// const docked = await truapi.chat.setRoomFooter({
+	///   roomId: created.value.roomId,
+	///   footer: { tag: "Card", value: { messageType: "register", payload: "0x01" } },
+	/// });
+	/// assert(docked.isOk(), "setRoomFooter with a card failed:", docked);
 	/// ```
 	#[wire(id = 6)]
 	async fn set_room_footer(
@@ -152,6 +186,255 @@ pub trait Chat: Send + Sync {
 		_cx: &CallContext,
 		_request: HostChatSetRoomFooterRequest,
 	) -> Result<HostChatSetRoomFooterResponse, CallError<HostChatSetRoomFooterError>> {
+		Err(CallError::unavailable())
+	}
+
+	/// Replace the name, description and empty-room text of a room, and keep,
+	/// remove or replace its icon. A new icon has the sources of the icon of
+	/// `createRoom`. A host that does not serve room metadata answers
+	/// `Unsupported`.
+	///
+	/// ```ts
+	/// const created = await truapi.chat.createRoom({
+	///   roomIdSource: "test-room",
+	///   name: "Test Room",
+	///   config: { productSource: false, reactionDetails: false },
+	/// });
+	/// assert(created.isOk(), "createRoom failed:", created);
+	/// const result = await truapi.chat.setRoomMetadata({
+	///   roomId: created.value.roomId,
+	///   metadata: {
+	///     name: "Renamed Room",
+	///     description: "Now with a description",
+	///     icon: {
+	///       tag: "Set",
+	///       value: {
+	///         tag: "Inline",
+	///         value: "0x89504e470d0a1a0a0000000d4948445200000001000000010804000000b51c0c020000000b4944415478da6364600000000600023081d02f0000000049454e44ae426082",
+	///       },
+	///     },
+	///     placeholder: "No messages yet",
+	///   },
+	/// });
+	/// assert(result.isOk(), "setRoomMetadata failed:", result);
+	/// ```
+	#[wire(id = 8)]
+	async fn set_room_metadata(
+		&self,
+		_cx: &CallContext,
+		_request: HostChatSetRoomMetadataRequest,
+	) -> Result<HostChatSetRoomMetadataResponse, CallError<HostChatSetRoomMetadataError>> {
+		Err(CallError::unavailable())
+	}
+
+	/// Replace how a room shows in the chat list. The preview gives the sort time,
+	/// the badge, whether the room is pinned, and the newest message and reaction
+	/// for the preview line, or an activity line that replaces it. In a room the
+	/// host stores, the preview cannot show a message or a reaction of the user.
+	/// An image badge has the sources of the icon of `createRoom`. A
+	/// host that does not serve previews answers `Unsupported`. A preview whose
+	/// message is a contact event, a call or a payment answers `Unsupported`:
+	/// the core does not serve these bodies yet.
+	///
+	/// ```ts
+	/// const created = await truapi.chat.createRoom({
+	///   roomIdSource: "test-room",
+	///   name: "Test Room",
+	///   config: { productSource: false, reactionDetails: false },
+	/// });
+	/// assert(created.isOk(), "createRoom failed:", created);
+	/// const result = await truapi.chat.setRoomPreview({
+	///   roomId: created.value.roomId,
+	///   preview: {
+	///     timestamp: BigInt(Date.now()),
+	///     badge: { tag: "UnreadCount", value: { count: 3 } },
+	///     lastMessage: {
+	///       messageId: "m3",
+	///       origin: { participantId: "contact" },
+	///       timestamp: BigInt(Date.now()),
+	///       body: { tag: "Text", value: { text: "Three new answers" } },
+	///       status: "Delivered",
+	///       request: false,
+	///     },
+	///     unseenReactions: 0,
+	///     pinned: true,
+	///     activity: { text: "Ben is typing", ongoing: true },
+	///   },
+	/// });
+	/// assert(result.isOk(), "setRoomPreview failed:", result);
+	/// ```
+	#[wire(id = 9)]
+	async fn set_room_preview(
+		&self,
+		_cx: &CallContext,
+		_request: HostChatSetRoomPreviewRequest,
+	) -> Result<HostChatSetRoomPreviewResponse, CallError<HostChatSetRoomPreviewError>> {
+		Err(CallError::unavailable())
+	}
+
+	/// Delete a room and all the host keeps for it: messages, configuration
+	/// and cache. A delete of a room that does not exist succeeds. A host that
+	/// does not serve deletes answers `Unsupported`.
+	///
+	/// ```ts
+	/// const created = await truapi.chat.createRoom({
+	///   roomIdSource: "test-room",
+	///   name: "Test Room",
+	///   config: { productSource: false, reactionDetails: false },
+	/// });
+	/// assert(created.isOk(), "createRoom failed:", created);
+	/// const result = await truapi.chat.deleteRoom({ roomId: created.value.roomId });
+	/// assert(result.isOk(), "deleteRoom failed:", result);
+	/// ```
+	#[wire(id = 10)]
+	async fn delete_room(
+		&self,
+		_cx: &CallContext,
+		_request: HostChatDeleteRoomRequest,
+	) -> Result<HostChatDeleteRoomResponse, CallError<HostChatDeleteRoomError>> {
+		Err(CallError::unavailable())
+	}
+
+	/// Push one change to the messages of a room. The change is a new message, an
+	/// edit, a reaction, a status, new content for a message with no edit mark,
+	/// or a deletion.
+	/// The host stores the change for a room it stores, and only shows it for a
+	/// room the product keeps. In a room the host stores, a change cannot name
+	/// the user as the author of a message, a quote or a reaction. A host that
+	/// does not serve feed updates answers `Unsupported`. A contact event, a
+	/// call or a payment answers `Unsupported`: the core does not serve these
+	/// bodies yet.
+	///
+	/// ```ts
+	/// const created = await truapi.chat.createRoom({
+	///   roomIdSource: "test-room",
+	///   name: "Test Room",
+	///   config: { productSource: false, reactionDetails: false },
+	/// });
+	/// assert(created.isOk(), "createRoom failed:", created);
+	/// const result = await truapi.chat.updateFeed({
+	///   roomId: created.value.roomId,
+	///   update: {
+	///     tag: "New",
+	///     value: {
+	///       messageId: "welcome",
+	///       origin: { participantId: "product" },
+	///       timestamp: BigInt(Date.now()),
+	///       body: { tag: "Text", value: { text: "Welcome!" } },
+	///       status: "Sent",
+	///       reactions: [],
+	///       request: false,
+	///     },
+	///   },
+	/// });
+	/// assert(result.isOk(), "updateFeed failed:", result);
+	/// ```
+	#[wire(id = 11)]
+	async fn update_feed(
+		&self,
+		_cx: &CallContext,
+		_request: HostChatUpdateFeedRequest,
+	) -> Result<HostChatUpdateFeedResponse, CallError<HostChatUpdateFeedError>> {
+		Err(CallError::unavailable())
+	}
+
+	/// Answer one page of messages of a room the product keeps. The host asks
+	/// only for a room whose configuration sets `productSource`.
+	///
+	/// ```ts
+	/// import { ok } from "neverthrow";
+	///
+	/// truapi.chat.onMessagesQuery(({ roomId, anchor, pageSize }) => {
+	///   console.log("page asked:", roomId, anchor.tag, pageSize);
+	///   return ok({
+	///     messages: [
+	///       {
+	///         messageId: "first",
+	///         origin: { participantId: "product" },
+	///         timestamp: BigInt(Date.now()),
+	///         body: { tag: "Text", value: { text: "The oldest message" } },
+	///         status: "Sent",
+	///         reactions: [],
+	///         request: false,
+	///       },
+	///     ],
+	///   });
+	/// });
+	/// ```
+	#[wire(host_initiated, id = 12)]
+	async fn messages_query(
+		&self,
+		_cx: &CallContext,
+		_request: ProductChatMessagesQueryRequest,
+	) -> Result<ProductChatMessagesQueryResponse, CallError<ProductChatQueryError>> {
+		Err(CallError::unavailable())
+	}
+
+	/// Apply what the user did in a room the product keeps. For a new message,
+	/// the answer is the stored message. Store it under the `messageId` of the
+	/// action when the action has one. For each other action, the answer is an
+	/// acknowledgement.
+	///
+	/// ```ts
+	/// import { err, ok } from "neverthrow";
+	///
+	/// const created = await truapi.chat.createRoom({
+	///   roomIdSource: "test-room",
+	///   name: "Test Room",
+	///   config: { productSource: false, reactionDetails: false },
+	/// });
+	/// assert(created.isOk(), "createRoom failed:", created);
+	/// const { roomId: testRoom } = created.value;
+	/// truapi.chat.onUserAction(({ roomId, action }) => {
+	///   if (roomId !== testRoom) {
+	///     return err({ tag: "Domain", value: { tag: "V2", value: { tag: "UnknownRoom" } } });
+	///   }
+	///   if (action.tag === "NewMessage") {
+	///     return ok({
+	///       tag: "MessageCreated",
+	///       value: {
+	///         messageId: action.value.messageId ?? `m-${Date.now()}`,
+	///         origin: { participantId: "user" },
+	///         timestamp: BigInt(Date.now()),
+	///         body: action.value.body,
+	///         status: "Sent",
+	///         reply: action.value.replyTo ? { messageId: action.value.replyTo } : undefined,
+	///         reactions: [],
+	///         request: false,
+	///       },
+	///     });
+	///   }
+	///   return ok({ tag: "Acknowledged" });
+	/// });
+	/// ```
+	#[wire(host_initiated, id = 13)]
+	async fn user_action(
+		&self,
+		_cx: &CallContext,
+		_request: ProductChatUserActionRequest,
+	) -> Result<ProductChatUserActionResponse, CallError<ProductChatUserActionError>> {
+		Err(CallError::unavailable())
+	}
+
+	/// Answer who reacted to one message. The host asks only for a room whose
+	/// configuration sets `reactionDetails`.
+	///
+	/// ```ts
+	/// import { ok } from "neverthrow";
+	///
+	/// truapi.chat.onReactionsQuery(({ messageId }) => {
+	///   console.log("reactions asked:", messageId);
+	///   return ok({
+	///     reactions: [{ participantId: "user", emoji: "👍", timestamp: BigInt(Date.now()) }],
+	///   });
+	/// });
+	/// ```
+	#[wire(host_initiated, id = 14)]
+	async fn reactions_query(
+		&self,
+		_cx: &CallContext,
+		_request: ProductChatReactionsQueryRequest,
+	) -> Result<ProductChatReactionsQueryResponse, CallError<ProductChatQueryError>> {
 		Err(CallError::unavailable())
 	}
 }

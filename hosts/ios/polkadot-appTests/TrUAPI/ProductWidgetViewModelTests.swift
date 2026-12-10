@@ -51,7 +51,7 @@ private final class ScriptedRenderRuntime: ChatRuntimeProtocol, @unchecked Senda
         }
     }
 
-    func start(messagingSupport _: ProductsNativeApi.MessagingSupport) async throws {}
+    func start(messagingSupport _: ProductChatBinding) async throws {}
     func onUserMessage(text _: String, roomId _: String?) async throws {}
     func dispatchEvent(
         roomId _: String?,
@@ -73,7 +73,6 @@ struct ProductWidgetViewModelTests {
             messageType: "t",
             messageData: Data(),
             runtime: runtime,
-            tokenResolver: StubWidgetDesignTokenResolver(),
             logger: Logger.shared,
             retryDelay: .milliseconds(10)
         )
@@ -103,6 +102,20 @@ struct ProductWidgetViewModelTests {
         #expect(runtime.renderCallCount == 2)
         let node = await MainActor.run { viewModel.node }
         #expect(node != nil)
+    }
+
+    /// Every resume that closes the product connection fails each open render
+    /// after it drew. A cell that stopped reopening after a few of them would
+    /// show a body the product no longer renders, and the product ignores taps
+    /// on a body it is not rendering.
+    @Test func aBodyIsReopenedAfterEveryDropThatFollowsADraw() async {
+        let dropped = ServedStream.drawThenFail(ProductRuntimeError.Closed)
+        let runtime = ScriptedRenderRuntime([dropped, dropped, dropped, dropped, .draw])
+        let viewModel = makeViewModel(runtime: runtime)
+
+        await viewModel.renderTask?.value
+
+        #expect(runtime.renderCallCount == 5)
     }
 
     /// Without a cap a permanently broken body would reopen a core render stream

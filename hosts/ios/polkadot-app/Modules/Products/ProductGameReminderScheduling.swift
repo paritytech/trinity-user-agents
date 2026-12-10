@@ -1,3 +1,4 @@
+import struct TrUAPIHost.ProductId
 import AsyncExtensions
 import Foundation
 import Products
@@ -15,6 +16,10 @@ protocol ProductGameReminderScheduling: AnyObject {
     ) async
 
     func cancel(productId: ProductId)
+
+    /// Drops the reminder the product holds, because `reason` refused its schedule for `startsAt`, and
+    /// records that nothing was scheduled. It records no cancel, since the product asked for none.
+    func refuse(productId: ProductId, startsAt: Date, reason: GameReminderEvent.SkipReason)
 }
 
 /// The countdown a product's reminder asks the UI to show in the last minutes before its game.

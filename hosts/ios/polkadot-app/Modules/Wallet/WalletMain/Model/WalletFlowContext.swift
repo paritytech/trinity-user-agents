@@ -6,37 +6,37 @@ import Products
 
 protocol WalletFlowContextProtocol {
     var depositService: DepositServiceProtocol { get }
-    var fiatOnrampService: FiatOnrampServicing { get }
-    var fiatOnrampTrackingService: FiatOnrampTrackingServiceProtocol { get }
     var coinageService: CoinageServicing { get }
     var coinageBackupSyncService: CoinageBackupSyncServicing { get }
+    var fundingService: FundingServiceProtocol { get }
+    var fundingActivityCenter: FundingActivityCenterProtocol { get }
     var networkStatusService: NetworkStatusProviding { get }
     var flowState: SPAFlowState { get }
 }
 
 final class WalletFlowContext: WalletFlowContextProtocol {
     let depositService: DepositServiceProtocol
-    let fiatOnrampService: FiatOnrampServicing
-    let fiatOnrampTrackingService: FiatOnrampTrackingServiceProtocol
     let coinageService: CoinageServicing
     let coinageBackupSyncService: CoinageBackupSyncServicing
+    let fundingService: FundingServiceProtocol
+    let fundingActivityCenter: FundingActivityCenterProtocol
     let networkStatusService: NetworkStatusProviding
     let flowState: SPAFlowState
 
     init(
         depositService: DepositServiceProtocol,
-        fiatOnrampService: FiatOnrampServicing,
-        fiatOnrampTrackingService: FiatOnrampTrackingServiceProtocol,
         coinageService: CoinageServicing,
         coinageBackupSyncService: CoinageBackupSyncServicing,
+        fundingService: FundingServiceProtocol,
+        fundingActivityCenter: FundingActivityCenterProtocol,
         networkStatusService: NetworkStatusProviding,
         flowState: SPAFlowState
     ) {
         self.depositService = depositService
-        self.fiatOnrampService = fiatOnrampService
-        self.fiatOnrampTrackingService = fiatOnrampTrackingService
         self.coinageService = coinageService
         self.coinageBackupSyncService = coinageBackupSyncService
+        self.fundingService = fundingService
+        self.fundingActivityCenter = fundingActivityCenter
         self.networkStatusService = networkStatusService
         self.flowState = flowState
     }

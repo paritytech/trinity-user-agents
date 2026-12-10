@@ -3,9 +3,10 @@ import Foundation
 import Operation_iOS
 @testable import Coinage
 
-/// Serves only the tracked-coin snapshot streams; anything else is a loud failure.
+/// Serves only the tracked-coin and tracked-voucher snapshot streams; anything else is a loud failure.
 final class StubDatabaseDependencyFactory: DatabaseDependencyFactoring, @unchecked Sendable {
     let trackedCoins = AsyncCurrentValueSubject<[TrackedCoin]?>(nil)
+    let trackedVouchers = AsyncCurrentValueSubject<[TrackedVoucher]>([])
 
     func makeTrackedCoinSnapshotStream(publicKeys: [PublicKey]) -> AnyAsyncSequence<[TrackedCoin]> {
         guard !publicKeys.isEmpty else {
@@ -25,6 +26,13 @@ final class StubDatabaseDependencyFactory: DatabaseDependencyFactoring, @uncheck
     func makeCoinRepository() -> AnyDataProviderRepository<Coin> { unsupported() }
     func makeCoinRepository(publicKeys _: [PublicKey]) -> AnyDataProviderRepository<Coin> { unsupported() }
     func makeTrackedCoinRepository() -> AnyDataProviderRepository<TrackedCoin> { unsupported() }
+
+    func makeTrackedCoinRepository(publicKeys: [PublicKey]) -> AnyDataProviderRepository<TrackedCoin> {
+        let requested = Set(publicKeys)
+        let models = (trackedCoins.value ?? []).filter { requested.contains($0.coin.publicKey) }
+        return AnyDataProviderRepository(StubRepository(models: models))
+    }
+
     func makeCoinPresenceRepository() -> AnyDataProviderRepository<CoinPresenceUpdate> { unsupported() }
     func makeVoucherRepository() -> AnyDataProviderRepository<Voucher> { unsupported() }
     func makeVoucherRepository(publicKeys _: [PublicKey]) -> AnyDataProviderRepository<Voucher> { unsupported() }
@@ -35,7 +43,10 @@ final class StubDatabaseDependencyFactory: DatabaseDependencyFactoring, @uncheck
     ) -> AnyDataProviderRepository<TrackedVoucher> { unsupported() }
 
     func makeVoucherLocationRepository() -> AnyDataProviderRepository<VoucherLocationUpdate> { unsupported() }
-    func makeTrackedVoucherSnapshotStream() -> AnyAsyncSequence<[TrackedVoucher]> { unsupported() }
+    func makeTrackedVoucherSnapshotStream() -> AnyAsyncSequence<[TrackedVoucher]> {
+        trackedVouchers.eraseToAnyAsyncSequence()
+    }
+
     func makeInstallationRepository() -> any CoinageInstallationRepositoryProtocol { unsupported() }
 
     private func unsupported(_ function: String = #function) -> Never {

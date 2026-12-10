@@ -11,10 +11,13 @@ import io.paritytech.polkadotapp.database.converters.ChainConverters
 import io.paritytech.polkadotapp.database.converters.ExternalApiConverters
 import io.paritytech.polkadotapp.database.converters.IntListConverter
 import io.paritytech.polkadotapp.database.converters.LongMathConverters
+import io.paritytech.polkadotapp.database.converters.ProductIdConverters
 import io.paritytech.polkadotapp.database.dao.BrowserTabDao
 import io.paritytech.polkadotapp.database.dao.ChainDao
+import io.paritytech.polkadotapp.database.dao.ChatAcceptanceDao
 import io.paritytech.polkadotapp.database.dao.ChatBotStateDao
 import io.paritytech.polkadotapp.database.dao.ChatDraftDao
+import io.paritytech.polkadotapp.database.dao.ChatIdentitySigningConsentDao
 import io.paritytech.polkadotapp.database.dao.ChatMessageCompactionDao
 import io.paritytech.polkadotapp.database.dao.ChatMessageDao
 import io.paritytech.polkadotapp.database.dao.ChatMessageProcessingDao
@@ -23,6 +26,7 @@ import io.paritytech.polkadotapp.database.dao.ChatRequestDao
 import io.paritytech.polkadotapp.database.dao.ChatRequestSyncStateDao
 import io.paritytech.polkadotapp.database.dao.ChatRoomDao
 import io.paritytech.polkadotapp.database.dao.ChatSearchRecentDao
+import io.paritytech.polkadotapp.database.dao.ChatSeenDao
 import io.paritytech.polkadotapp.database.dao.CoinDao
 import io.paritytech.polkadotapp.database.dao.CoinageEntryDao
 import io.paritytech.polkadotapp.database.dao.CoinageInstallationDao
@@ -35,7 +39,6 @@ import io.paritytech.polkadotapp.database.dao.FileUploadDao
 import io.paritytech.polkadotapp.database.dao.MessageNotificationSentDao
 import io.paritytech.polkadotapp.database.dao.MessageRevisionDao
 import io.paritytech.polkadotapp.database.dao.MetaAccountDao
-import io.paritytech.polkadotapp.database.dao.PocketCardDao
 import io.paritytech.polkadotapp.database.dao.ProcessedChatMessageDao
 import io.paritytech.polkadotapp.database.dao.ProductDao
 import io.paritytech.polkadotapp.database.dao.ProductFundingOperationDao
@@ -89,9 +92,14 @@ import io.paritytech.polkadotapp.database.migrations.Migration63To64
 import io.paritytech.polkadotapp.database.migrations.Migration65To66
 import io.paritytech.polkadotapp.database.migrations.Migration68To69
 import io.paritytech.polkadotapp.database.migrations.Migration69To70Spec
+import io.paritytech.polkadotapp.database.migrations.Migration72To73Spec
+import io.paritytech.polkadotapp.database.migrations.Migration73To74Spec
+import io.paritytech.polkadotapp.database.migrations.Migration77To78Spec
 import io.paritytech.polkadotapp.database.model.BrowserTabLocal
+import io.paritytech.polkadotapp.database.model.ChatAcceptanceLocal
 import io.paritytech.polkadotapp.database.model.ChatBotStateLocal
 import io.paritytech.polkadotapp.database.model.ChatDraftLocal
+import io.paritytech.polkadotapp.database.model.ChatIdentitySigningConsentLocal
 import io.paritytech.polkadotapp.database.model.ChatMessageCompactionLinkLocal
 import io.paritytech.polkadotapp.database.model.ChatMessageLocal
 import io.paritytech.polkadotapp.database.model.ChatMessagePendingExpansionLocal
@@ -101,6 +109,7 @@ import io.paritytech.polkadotapp.database.model.ChatRequestLocal
 import io.paritytech.polkadotapp.database.model.ChatRequestSyncStateLocal
 import io.paritytech.polkadotapp.database.model.ChatRoomLocal
 import io.paritytech.polkadotapp.database.model.ChatSearchRecentLocal
+import io.paritytech.polkadotapp.database.model.ChatSeenStateLocal
 import io.paritytech.polkadotapp.database.model.CoinLocal
 import io.paritytech.polkadotapp.database.model.CoinageEntryInputLocal
 import io.paritytech.polkadotapp.database.model.CoinageEntryOutputLocal
@@ -115,8 +124,6 @@ import io.paritytech.polkadotapp.database.model.FileUploadLocal
 import io.paritytech.polkadotapp.database.model.MessageNotificationSentLocal
 import io.paritytech.polkadotapp.database.model.MessageRevisionLocal
 import io.paritytech.polkadotapp.database.model.MetaAccountLocal
-import io.paritytech.polkadotapp.database.model.PocketCardFaceLocal
-import io.paritytech.polkadotapp.database.model.PocketCardLocal
 import io.paritytech.polkadotapp.database.model.ProcessedChatMessageLocal
 import io.paritytech.polkadotapp.database.model.ProductFundingOperationLocal
 import io.paritytech.polkadotapp.database.model.ProductIntegrationLocal
@@ -144,7 +151,7 @@ import io.paritytech.polkadotapp.database.model.chain.ChainNodeLocal
 import io.paritytech.polkadotapp.database.model.chain.ChainRuntimeInfoLocal
 
 @Database(
-    version = 71,
+    version = 78,
     entities = [
         ProductFundingOperationLocal::class,
         ChainLocal::class,
@@ -197,8 +204,9 @@ import io.paritytech.polkadotapp.database.model.chain.ChainRuntimeInfoLocal
         CoinageEntryOutputLocal::class,
         CoinageHandoffLocal::class,
         ProductTopUpLocal::class,
-        PocketCardLocal::class,
-        PocketCardFaceLocal::class,
+        ChatAcceptanceLocal::class,
+        ChatIdentitySigningConsentLocal::class,
+        ChatSeenStateLocal::class,
     ],
     autoMigrations = [
         // Add ChatMessageReactionLocal
@@ -285,6 +293,19 @@ import io.paritytech.polkadotapp.database.model.chain.ChainRuntimeInfoLocal
         AutoMigration(from = 69, to = 70, spec = Migration69To70Spec::class),
         // Add chat_requests delivery state (deliveryStatus, deliveredVia, lastDeliveredPeriod)
         AutoMigration(from = 70, to = 71),
+        // Add chat_acceptances, chat_identity_signing_consents and statement_store_slot_allocations.tag
+        AutoMigration(from = 71, to = 72),
+        // Drop the Pocket card and face tables
+        AutoMigration(from = 72, to = 73, spec = Migration72To73Spec::class),
+        // Add chat_seen_states and mark delivered outgoing messages IS_DELIVERED rather than IS_READ
+        AutoMigration(from = 73, to = 74, spec = Migration73To74Spec::class),
+        // Add recycler_vouchers.recyclerUnloaded for readiness by anonymity-minutes
+        AutoMigration(from = 74, to = 75),
+        // Add statement_store_slot_allocations.signerDerivationPath for slot eviction
+        AutoMigration(from = 75, to = 76),
+        // Add scheduled_product_notifications.title (the title a trusted product names)
+        AutoMigration(from = 76, to = 77),
+        AutoMigration(from = 77, to = 78, spec = Migration77To78Spec::class),
     ]
 )
 @TypeConverters(
@@ -292,6 +313,7 @@ import io.paritytech.polkadotapp.database.model.chain.ChainRuntimeInfoLocal
     ExternalApiConverters::class,
     ChainConverters::class,
     IntListConverter::class,
+    ProductIdConverters::class,
 )
 abstract class AppDatabase : RoomDatabase() {
     companion object {
@@ -428,5 +450,9 @@ abstract class AppDatabase : RoomDatabase() {
 
     abstract fun coinageInstallationDao(): CoinageInstallationDao
 
-    abstract fun pocketCardDao(): PocketCardDao
+    abstract fun chatAcceptanceDao(): ChatAcceptanceDao
+
+    abstract fun chatIdentitySigningConsentDao(): ChatIdentitySigningConsentDao
+
+    abstract fun chatSeenDao(): ChatSeenDao
 }

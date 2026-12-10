@@ -4,12 +4,12 @@ import android.Manifest
 import android.os.Build
 import io.paritytech.polkadotapp.common.utils.permissions.PermissionAsker
 import io.paritytech.polkadotapp.common.utils.permissions.PermissionResult
-import io.paritytech.polkadotapp.feature_products_api.model.ProductId
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.ProductPermissionRepository
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.ProductPermissionRequester
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.models.DeviceCapabilityType
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.models.PermissionDecision
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.models.ProductPermission
+import uniffi.truapi.ProductId
 import javax.inject.Inject
 
 class DeviceCapabilityPermissionHandler @Inject constructor(
@@ -58,7 +58,7 @@ class DeviceCapabilityPermissionHandler @Inject constructor(
         } else {
             null
         }
-        DeviceCapabilityType.Location -> Manifest.permission.ACCESS_FINE_LOCATION
+        DeviceCapabilityType.Location -> Manifest.permission.ACCESS_COARSE_LOCATION
         DeviceCapabilityType.Notifications -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             Manifest.permission.POST_NOTIFICATIONS
         } else {

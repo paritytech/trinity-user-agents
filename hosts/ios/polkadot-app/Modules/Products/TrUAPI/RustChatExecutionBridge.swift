@@ -1,6 +1,5 @@
 import Foundation
 import FoundationExt
-import Products
 import TrUAPIHost
 
 /// Per-execution bridge for the native Chat modality: a
@@ -25,12 +24,12 @@ final class RustChatExecutionBridge: RustProductExecutionBridge, ChatHostBridge,
             throw HostRejection.Rejected(reason: "a chat room needs an id")
         }
 
-        let result = try await chatMessaging.createRoom(CreateRoomRequest(
+        let status = try await chatMessaging.createRoom(
             roomId: roomId,
             name: name.nilIfEmpty,
             icon: icon.nilIfEmpty
-        ))
-        return switch result.status {
+        )
+        return switch status {
         case .new: .new
         case .exists: .exists
         }
@@ -53,12 +52,17 @@ final class RustChatExecutionBridge: RustProductExecutionBridge, ChatHostBridge,
             throw HostRejection.Rejected(reason: "a chat message needs a room")
         }
 
-        let message: ProductBotMessage =
+        let message: Chat.LocalMessage.Content =
             switch content {
             case let .text(text):
                 .text(text)
             case let .custom(custom):
-                .custom(messageType: custom.messageType, data: custom.payload, alt: alt)
+                .customRendered(Chat.LocalMessage.Content.CustomRenderedData(
+                    decoderId: MessageDecoderIdentifier.product.rawValue,
+                    data: custom.payload,
+                    identifier: custom.messageType,
+                    alt: alt
+                ))
             case .richText,
                  .actions,
                  .file,
@@ -79,29 +83,27 @@ final class RustChatExecutionBridge: RustProductExecutionBridge, ChatHostBridge,
             switch footer {
             case .textInput: .textInput
             case .empty: .empty
+            case let .card(card): .card(messageType: card.messageType, payload: card.payload)
             }
         try await chatMessaging.setRoomFooter(roomId: roomId, footer: roomFooter)
     }
 
     func listRooms() async throws -> [ChatRoom] {
         logger.debug("[truapi:chat-bridge] listRooms")
-        // An empty result matches what the core publishes on failure anyway
-        // (`list_rooms().unwrap_or_default()`).
+        // The core checks the room of each room change against this list, so a
+        // stream that ends before it lists the rooms is a failure: an empty list
+        // would make the core answer `UnknownRoom` for a room that exists.
         for try await rooms in try await chatMessaging.subscribeRooms() {
             return rooms.map { $0.toChatRoom() }
         }
-        return []
+        throw HostRejection.Rejected(reason: "the chat room list ended before it listed the rooms")
     }
 }
 
-extension RoomInfo {
+extension Chat.RoomMetadata {
+    /// The host only lists rooms it hosts for the product, never ones the product joined as a bot.
     func toChatRoom() -> ChatRoom {
-        let participatingAs: ChatRoomParticipation =
-            switch participation {
-            case .roomHost: .roomHost
-            case .bot: .bot
-            }
-        return ChatRoom(roomId: roomId, participatingAs: participatingAs)
+        ChatRoom(roomId: chatRelativeId, participatingAs: .roomHost)
     }
 }
 

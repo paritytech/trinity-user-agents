@@ -6,8 +6,6 @@ import io.paritytech.polkadotapp.common.utils.CoroutineDispatchers
 import io.paritytech.polkadotapp.common.utils.childScope
 import io.paritytech.polkadotapp.common.utils.flatMap
 import io.paritytech.polkadotapp.common.utils.logFailure
-import io.paritytech.polkadotapp.feature_products_api.model.ProductId
-import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.navigation.NavigationPolicy
 import io.paritytech.polkadotapp.feature_products_impl.domain.jsRuntime.WebViewRuntime
 import io.paritytech.polkadotapp.feature_products_impl.domain.product.ProductScriptResolver
 import io.paritytech.polkadotapp.feature_products_impl.domain.scriptExecutor.WorkerScript
@@ -18,6 +16,7 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIChain
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIHostRuntimeProvider
 import io.paritytech.polkadotapp.feature_products_impl.domain.webView.ChatWebViewConfig
 import io.paritytech.polkadotapp.feature_products_impl.domain.webView.ChatWebViewProvider
+import io.paritytech.polkadotapp.feature_products_impl.domain.worker.ChatWorkerNavigation
 import io.paritytech.polkadotapp.feature_products_impl.domain.worker.ProductWorkerRefCounter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -32,7 +31,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
 import timber.log.Timber
-import uniffi.truapi.ProductExecutionKind
+import uniffi.truapi.ExecutableKind
+import uniffi.truapi.ProductId
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Duration.Companion.seconds
@@ -58,6 +58,7 @@ class TrUAPIWorkerSupervisor @Inject constructor(
     private val webViewProviderFactory: ChatWebViewProvider.Factory,
     private val bootstrapInstaller: TrUAPIBootstrapInstaller,
     private val refCounter: Lazy<ProductWorkerRefCounter>,
+    private val navigation: ChatWorkerNavigation,
     dispatchers: CoroutineDispatchers,
 ) {
     private class RunningWorker(val scope: CoroutineScope) {
@@ -104,12 +105,15 @@ class TrUAPIWorkerSupervisor @Inject constructor(
                 // keeps counting the reference the card holds, so no stop ever arrives to clear it.
                 // Only this one: a stop and a new start may have overtaken the failure.
                 .onFailure { cause ->
-                    transitions.withLock {
-                        if (workers[productId] === worker) {
+                    val exited = transitions.withLock {
+                        val current = workers[productId] === worker
+                        if (current) {
                             stop(productId)
                             executionStates.update { it + (productId to WorkerExecutionState.Failed(cause)) }
                         }
+                        current
                     }
+                    if (exited) reportExited(productId)
                 }
                 .onSuccess { execution ->
                     transitions.withLock {
@@ -132,17 +136,17 @@ class TrUAPIWorkerSupervisor @Inject constructor(
         // The bootstrap publishes the loopback port and token, so it goes to the worker's own origin only.
         val installBootstrap = runCatching {
             webViewRuntime.initialize()
-            bootstrapInstaller.installerFor(setOf(workerScript.baseUrl))
+            bootstrapInstaller.installerFor(setOf(workerScript.baseUrl), null)
         }.getOrElse { return Result.failure(it) }
-        provider.addOnWebViewDestroyedListener { rebootAfterRendererLoss(productId, worker) }
+        provider.addOnWebViewDestroyedListener { reportRendererLoss(productId, worker) }
 
         return hostBridgeFactory.create(worker.scope)
             .attach(
                 runtime,
                 productId,
                 chainDirectory.resolve(),
-                ignoredNavigation(),
-                ProductExecutionKind.WORKER,
+                navigation.policy(productId, worker.scope),
+                ExecutableKind.WORKER,
                 chat = if (script.includesChat) {
                     ProductChatHostBridge(productId, refCounter.get().chatMessaging(productId))
                 } else {
@@ -164,15 +168,23 @@ class TrUAPIWorkerSupervisor @Inject constructor(
             }
     }
 
-    // The renderer takes the running script with it, and only a fresh boot runs the script again.
-    private fun rebootAfterRendererLoss(productId: ProductId, worker: RunningWorker) {
+    // A stop the core asked for already took the worker out of [workers], so it is not reported.
+    private fun reportRendererLoss(productId: ProductId, worker: RunningWorker) {
         scope.launch {
-            transitions.withLock {
-                if (workers[productId] !== worker || currentExecution(productId) == null) return@withLock
-                stop(productId)
-                start(productId)
+            val exited = transitions.withLock {
+                val running = workers[productId] === worker && currentExecution(productId) != null
+                if (running) stop(productId)
+                running
             }
+            if (exited) reportExited(productId)
         }
+    }
+
+    // Outside [transitions]: the core may answer with a start at once, which takes the lock.
+    private suspend fun reportExited(productId: ProductId) {
+        runtimeProvider.get().runtime()
+            .mapCatching { it.workerExited(productId) }
+            .logFailure("TrUAPI worker exit for ${productId.value} was not reported")
     }
 
     private fun stop(productId: ProductId) {
@@ -181,11 +193,6 @@ class TrUAPIWorkerSupervisor @Inject constructor(
         worker.webViewRuntime?.dispose()
         worker.scope.cancel()
     }
-
-    // A worker has no screen of its own to navigate; a `navigate_to` from it is logged and dropped.
-    private fun ignoredNavigation() = NavigationPolicy.DeeplinkNavigation(
-        onDeeplinkNavigation = { Timber.d("Ignored navigation from a Pocket worker: %s", it) },
-    )
 
     companion object {
         // Generous: a cold WebView on a slow device fetching a worker archive over dotNS.

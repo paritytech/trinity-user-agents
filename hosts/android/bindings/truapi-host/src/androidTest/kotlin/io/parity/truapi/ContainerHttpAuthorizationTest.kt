@@ -27,8 +27,9 @@ import uniffi.truapi.PermissionAuthorizationRequest
 import uniffi.truapi.PermissionAuthorizationStatus
 import uniffi.truapi.PermissionDecision
 import uniffi.truapi.HostRuntimeConfig
+import uniffi.truapi.ProductId
 import uniffi.truapi.ProductExecutionConfig
-import uniffi.truapi.ProductExecutionKind
+import uniffi.truapi.ExecutableKind
 import java.io.Closeable
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -45,15 +46,16 @@ import kotlin.io.path.createTempDirectory
 @RunWith(AndroidJUnit4::class)
 class ContainerHttpAuthorizationTest {
     @Test
-    fun appSharesOneUseHttpGrantsWithRustAndRecovers() = verifyAuthorization(ProductExecutionKind.APP)
+    fun appSharesOneUseHttpGrantsWithRustAndRecovers() = verifyAuthorization(ExecutableKind.APP)
 
     @Test
-    fun hiddenWorkerSharesOneUseHttpGrantsWithRustAndRecovers() = verifyAuthorization(ProductExecutionKind.WORKER)
+    fun hiddenWorkerSharesOneUseHttpGrantsWithRustAndRecovers() = verifyAuthorization(ExecutableKind.WORKER)
 
-    private fun verifyAuthorization(kind: ProductExecutionKind) {
+    private fun verifyAuthorization(kind: ExecutableKind) {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         val container = ContainerScriptBundle.load(context)
+        val testSdk = instrumentation.context.assets.open("truapi-test-sdk.js").bufferedReader().use { it.readText() }
         val reports = Reports()
         val bridge = PermissionBridge()
         val permission = RemotePermissionRequest(RemotePermission.Remote(listOf("localhost")))
@@ -61,15 +63,12 @@ class ContainerHttpAuthorizationTest {
         val authorizedLoads = AtomicInteger()
         val config = HostRuntimeConfig(
             hostName = "HTTP authorization test",
-            peopleChainGenesisHash = ByteArray(32),
-            bulletinChainGenesisHash = ByteArray(32),
-            assetHubChainGenesisHash = ByteArray(32),
-            networkSuffix = "paseo",
+            stack = previewnetStack(),
             databaseDirectory = createTempDirectory("truapi").toString(),
         )
 
         TrUAPIHostRuntime(bridge, config).use { runtime ->
-            runtime.openProductExecution(bridge, ProductExecutionConfig("http-policy.paseo", kind)).use { execution ->
+            runtime.openProductExecution(bridge, ProductExecutionConfig(ProductId.parse("http-policy.testnet").getOrThrow(), kind)).use { execution ->
                 val endpoint = execution.startWsBridge()
                 BridgeProxy(endpoint.port.toInt()).use { proxy ->
                     MockWebServer().use { server ->
@@ -111,7 +110,7 @@ class ContainerHttpAuthorizationTest {
                             val bootstrap = LocalhostBridgeBootstrap.script(proxy.port.toUShort(), endpoint.token)
                             WebViewCompat.addDocumentStartJavaScript(
                                 webView,
-                                "$bootstrap\nwindow.__truapi_localhost.nativeHttp = true;\n$container",
+                                "$bootstrap\nwindow.__truapi_localhost.nativeHttp = true;\n$container\n$testSdk",
                                 setOf("http://product.test"),
                             )
                             webView.loadUrl("http://product.test/")
@@ -247,10 +246,9 @@ class ContainerHttpAuthorizationTest {
         const val PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="
         val PAGE = """
             <!doctype html><html><body><script>
-            const host = window.__HOST_API_CLIENT__;
-            const client = host.client;
+            const client = truapiTestSdk.getClientSync();
             let connected = false;
-            host.subscribeConnectionStatus(status => {
+            truapiTestSdk.subscribeConnectionStatus(status => {
               if (status === 'connected') connected = true;
               if (connected && status === 'disconnected') httpReport.disconnected();
             });
@@ -258,7 +256,7 @@ class ContainerHttpAuthorizationTest {
               const result = await client.permissions.requestRemotePermission({
                 permission: { tag: 'Remote', value: { domains: ['localhost'] } }
               });
-              return result.isOk() && result.value.granted && host.client === client;
+              return result.isOk() && result.value.granted && truapiTestSdk.getClientSync() === client;
             };
             window.loadResource = (kind, url) => new Promise((resolve, reject) => {
               if (kind === 'fetch') { fetch(url).then(response => resolve(response.ok), reject); return; }

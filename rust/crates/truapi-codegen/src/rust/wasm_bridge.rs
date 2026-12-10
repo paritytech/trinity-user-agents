@@ -14,7 +14,8 @@ use crate::{
 		raw_callback_wire_name, snake_case, stream_item, trait_object_return_name,
 	},
 	rustdoc::{
-		ApiDefinition, TypeDef, TypeDefKind, TypeRef, VariantFields, split_versioned_type_name,
+		ApiDefinition, STRING_NEWTYPES, TypeDef, TypeDefKind, TypeRef, VariantFields,
+		split_versioned_type_name,
 	},
 };
 
@@ -49,7 +50,7 @@ pub fn generate_wasm_bridge(
         use wasm_bindgen::JsValue;
 
         use super::{{
-            WasmPlatform, call_js_function, decode_bytes, decode_js_item, generic, get_function,
+            WasmPlatform, call_js_function, decode_bytes, decode_js_item, get_function,
             get_optional_function, invoke_bool, invoke_bytes_return, invoke_js_subscription,
             invoke_optional_bytes_return, invoke_unit, missing_callback, parse_optional_bytes_item,
         }};
@@ -147,29 +148,24 @@ pub fn generate_wasm_bridge(
 
 struct BridgeCtx<'a> {
 	api_types: BTreeMap<&'a str, &'a TypeDef>,
-	codec_types: BTreeSet<&'a str>,
 	local_types: BTreeSet<&'a str>,
 	local_codec_types: BTreeSet<&'a str>,
 }
 
 impl<'a> BridgeCtx<'a> {
 	fn new(definition: &'a PlatformDefinition, api: &'a ApiDefinition) -> Self {
-		let api_types =
-			api.types.iter().map(|ty| (ty.name.as_str(), ty)).collect::<BTreeMap<_, _>>();
-		let codec_types = api
-			.types
-			.iter()
-			.filter(|ty| !matches!(ty.kind, TypeDefKind::Alias(_)))
-			.map(|ty| ty.name.as_str())
-			.collect::<BTreeSet<_>>();
+		let api_types = api.platform_types();
 		let local_types =
 			definition.types.iter().map(|ty| ty.name.as_str()).collect::<BTreeSet<_>>();
 		let local_codec_types = collect_local_bridge_payload_types(definition);
-		Self { api_types, codec_types, local_types, local_codec_types }
+		Self { api_types, local_types, local_codec_types }
 	}
 
 	fn is_api_codec(&self, ty: &TypeRef) -> bool {
-		matches!(ty, TypeRef::Named { name, .. } if self.codec_types.contains(name.as_str()))
+		let TypeRef::Named { name, .. } = ty else { return false };
+		self.api_types
+			.get(name.as_str())
+			.is_some_and(|ty| !matches!(ty.kind, TypeDefKind::Alias(_)))
 	}
 
 	fn is_local_codec(&self, ty: &TypeRef) -> bool {
@@ -255,7 +251,7 @@ fn emit_trait_impl(
 ) -> Result<String> {
 	let mut out = String::new();
 	if trait_def.methods.iter().any(|method| method.return_shape.is_async) {
-		out.push_str("#[crate::platform::async_trait]\n");
+		out.push_str("#[async_trait::async_trait]\n");
 	}
 	writeln!(out, "impl crate::platform::{} for WasmPlatform {{", trait_def.name).unwrap();
 	for (idx, method) in trait_def.methods.iter().enumerate() {
@@ -294,26 +290,28 @@ fn emit_result_method(
 	let args = js_arg_vec(method, ctx)?;
 	let ret = format!("Result<{}, {}>", rust_type(ok, ctx)?, rust_type(err, ctx)?);
 	let params = rust_params(method, ctx)?;
-	let map_err = error_mapper(err, ctx)?;
-
 	let body = if is_unit(ok) {
-		await_chain(&bridge_call("invoke_unit", &method.name, &args, &[]), &map_err)
+		formatdoc! {
+			"{call}.await?;
+			Ok(())",
+			call = bridge_call("invoke_unit", &method.name, &args, &[]),
+		}
 	} else if is_bool(ok) {
-		await_chain(&bridge_call("invoke_bool", &method.name, &args, &[]), &map_err)
+		format!("Ok({}.await?)", bridge_call("invoke_bool", &method.name, &args, &[]),)
 	} else if is_bytes(ok) {
-		await_chain(&bridge_call("invoke_bytes_return", &method.name, &args, &[]), &map_err)
+		format!("Ok({}.await?)", bridge_call("invoke_bytes_return", &method.name, &args, &[]),)
 	} else if is_optional_bytes(ok) {
-		await_chain(
-			&bridge_call(
+		format!(
+			"Ok({}.await?)",
+			bridge_call(
 				"invoke_optional_bytes_return",
 				&method.name,
 				&args,
 				&[format!("{:?}", format!("{raw} must resolve to Uint8Array, null or undefined"))],
 			),
-			&map_err,
 		)
 	} else if ctx.is_api_codec(ok) || ctx.is_local_codec(ok) {
-		formatdoc_decode_result(method, ok, &raw, &args, &map_err, ctx)?
+		formatdoc_decode_result(method, ok, &raw, &args, ctx)?
 	} else {
 		bail!("unsupported wasm bridge result type for `{raw}`: {ok:?}");
 	};
@@ -396,16 +394,18 @@ fn formatdoc_decode_result(
 	ok: &TypeRef,
 	raw: &str,
 	args: &str,
-	map_err: &str,
 	ctx: &BridgeCtx<'_>,
 ) -> Result<String> {
 	let ty = rust_type(ok, ctx)?;
 	let call = bridge_call("invoke_bytes_return", &method.name, args, &[]);
-	let await_bytes = await_chain(&call, &format!("{map_err}?"));
-	Ok(format!(
-		"let bytes = {await_bytes};\ndecode_bytes::<{ty}>(\n    bytes,\n    {:?},\n)\n{map_err}",
-		format!("{raw} response did not decode"),
-	))
+	Ok(formatdoc! {
+		"let bytes = {call}.await?;
+        Ok(decode_bytes::<{ty}>(
+            bytes,
+            {message:?},
+        )?)",
+		message = format!("{raw} response did not decode"),
+	})
 }
 
 fn rust_params(method: &PlatformMethod, ctx: &BridgeCtx<'_>) -> Result<String> {
@@ -421,7 +421,7 @@ fn rust_params(method: &PlatformMethod, ctx: &BridgeCtx<'_>) -> Result<String> {
 }
 
 fn method_header(keyword: &str, name: &str, params: &str, ret: Option<&str>) -> String {
-	let ret = ret.map(|ret| format!(" -> {ret}")).unwrap_or_default();
+	let ret = ret.map_or_default(|ret| format!(" -> {ret}"));
 	if params.is_empty() {
 		return format!("    {keyword}fn {name}(&self){ret} {{");
 	}
@@ -457,14 +457,6 @@ fn bridge_call(name: &str, field: &str, second_arg: &str, extra_args: &[String])
 	out
 }
 
-fn await_chain(call: &str, map_err: &str) -> String {
-	if call.contains('\n') {
-		format!("{call}\n.await\n{map_err}")
-	} else {
-		format!("{call}\n    .await\n    {map_err}")
-	}
-}
-
 fn rust_type(ty: &TypeRef, ctx: &BridgeCtx<'_>) -> Result<String> {
 	match ty {
 		TypeRef::Primitive(name) if name == "String" || name == "str" => Ok("String".to_string()),
@@ -474,6 +466,11 @@ fn rust_type(ty: &TypeRef, ctx: &BridgeCtx<'_>) -> Result<String> {
 		},
 		TypeRef::Named { name, args } if name == "Result" && args.len() == 2 => {
 			Ok(format!("Result<{}, {}>", rust_type(&args[0], ctx)?, rust_type(&args[1], ctx)?))
+		},
+		TypeRef::Named { name, args }
+			if STRING_NEWTYPES.contains(&name.as_str()) && args.is_empty() =>
+		{
+			Ok(format!("truapi::{name}"))
 		},
 		TypeRef::Named { name, args } if ctx.api_types.contains_key(name.as_str()) => {
 			if args.is_empty() {
@@ -543,6 +540,9 @@ fn js_arg_expr(name: &str, ty: &TypeRef, ctx: &BridgeCtx<'_>) -> Result<String> 
 		return Ok(format!("Uint8Array::from({name}.encode().as_slice()).into()"));
 	}
 	if let Some(primitive) = ctx.alias_primitive(ty) {
+		if primitive == "str" {
+			return Ok(format!("JsValue::from_str({name}.as_str())"));
+		}
 		return numeric_js_arg(name, primitive);
 	}
 	if let TypeRef::Primitive(primitive) = ty {
@@ -602,15 +602,6 @@ fn stream_parser(
 		return Ok(fn_name);
 	}
 	bail!("unsupported stream item type: {ok:?}")
-}
-
-fn error_mapper(err: &TypeRef, ctx: &BridgeCtx<'_>) -> Result<String> {
-	let name = named_type_name(err)?;
-	if name == "GenericError" {
-		return Ok(".map_err(generic)".to_string());
-	}
-	let err_ty = rust_type(err, ctx)?;
-	Ok(format!(".map_err(|reason| {err_ty}::Unknown {{ reason }})"))
 }
 
 fn validate_errors(traits: &[&PlatformTrait], ctx: &BridgeCtx<'_>) -> Result<()> {

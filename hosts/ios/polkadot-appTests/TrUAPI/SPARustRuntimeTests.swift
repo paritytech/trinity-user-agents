@@ -1,16 +1,14 @@
 import Foundation
 import Testing
 import AsyncExtensions
+import IssueMonitoring
 import Products
 import TrUAPIHost
 @testable import polkadot_app
 
 // MARK: - Helpers
 
-private func makeConfiguration(
-    contentSource: SPAContentSource,
-    cardFace: (any ExpandedCardFaceShowing)? = nil
-) throws -> SPAConfiguration {
+private func makeConfiguration(contentSource: SPAContentSource) throws -> SPAConfiguration {
     let tldProvider = StubTldProvider()
     let factory = ProductHostFactory(tldProvider: tldProvider)
     let host = try #require(factory.host(rawString: "test.dot"))
@@ -20,8 +18,7 @@ private func makeConfiguration(
         isRootScreen: false,
         showMoreButton: false,
         page: ProductPage(host: host),
-        contentSource: contentSource,
-        cardFace: cardFace
+        contentSource: contentSource
     )
 }
 
@@ -37,23 +34,62 @@ private struct StubTldProvider: DotNsTldProviding {
     func refresh() {}
 
     func reset() {}
+
+    func currentTldElseResolve() async throws -> String {
+        if let tld = currentTld() {
+            return tld
+        }
+
+        return try await resolveTld()
+    }
+}
+
+private func productPublishingAWidget() throws -> ResolvedProduct {
+    try ResolvedProduct(
+        id: ProductId("test.dot"),
+        displayName: "Test",
+        description: nil,
+        icon: nil,
+        executables: ProductExecutables(
+            app: ProductExecutable.App(identifier: ProductId("app.test.dot"), appVersion: .zero),
+            widget: ProductExecutable.Widget(
+                identifier: ProductId("widget.test.dot"),
+                appVersion: .zero,
+                description: nil,
+                heights: [2],
+                width: 1
+            ),
+            worker: nil
+        ),
+        hasManifest: true
+    )
 }
 
 private func makeRuntime(
     execution: MockProductExecution = MockProductExecution(),
     chainConnections: MockChainConnections = MockChainConnections(),
     configuration: SPAConfiguration,
-    dotNsResolver: DotNsResolverProtocol = StubDotNsResolver(),
+    contentLoader: ProductContentLoading = StubProductContentLoader(),
+    strategy: ExecutableKindStrategy = .fixed(.app),
     productResolver: ProductResolving = StubProductResolver()
 ) -> SPARustRuntime {
     SPARustRuntime(
         executionModel: makeExecutionModel(execution: execution, chainConnections: chainConnections),
         configuration: configuration,
-        dotNsResolver: dotNsResolver,
-        productResolver: productResolver,
+        productOpening: SPARustRuntime.ProductOpening(
+            loader: contentLoader,
+            strategy: strategy,
+            resolver: productResolver
+        ),
         schemeHandlerProxy: SchemeHandlerProxy(),
         logger: Logger.shared
     )
+}
+
+private extension SPARustRuntime {
+    func start(with engine: JSEngineProtocol) async throws -> SPARuntimeStart {
+        try await start(with: engine, onPhase: { _ in })
+    }
 }
 
 // MARK: - Tests
@@ -66,14 +102,14 @@ struct SPARustRuntimeTests {
         let engine = MockJSEngine()
         let runtime = makeRuntime(execution: execution, configuration: configuration)
 
-        let url = try await runtime.start(with: engine)
+        let url = try await runtime.start(with: engine).url
 
         #expect(url == directURL)
         #expect(execution.startWsBridgeCallCount == 1)
         #expect(execution.permissionRequests.isEmpty)
         #expect(engine.mediaHandlerWasInstalledAtInitialization)
 
-        // Bootstrap → container → zoom disable, doc-start ordering intact.
+        // Tests build IssueMonitoring without Sentry: bootstrap → container → zoom disable.
         #expect(engine.initializedScripts.count == 3)
         #expect(engine.initializedScripts[0]
             .content == #"window.__truapi_localhost = { url: "ws://127.0.0.1:0/?t=test" };"#)
@@ -94,16 +130,16 @@ struct SPARustRuntimeTests {
         @Test func devServerLoadsItsAddressAndRunsUnderTheCoresIdentifier() async throws {
             let address = try #require(URL(string: "http://192.168.1.59:3000/app?product_id=humanity.dot"))
             let configuration = try makeConfiguration(
-                contentSource: .devServer(url: address, productId: "humanity.dot")
+                contentSource: .devServer(url: address, productId: try! ProductId("humanity.dot"))
             )
-            let resolver = StubDotNsResolver()
-            let runtime = makeRuntime(configuration: configuration, dotNsResolver: resolver)
+            let loader = StubProductContentLoader()
+            let runtime = makeRuntime(configuration: configuration, contentLoader: loader)
 
-            let url = try await runtime.start(with: MockJSEngine())
+            let url = try await runtime.start(with: MockJSEngine()).url
 
             #expect(url == address)
-            #expect(resolver.resolvedNames.isEmpty)
-            #expect(configuration.productId == "humanity.dot")
+            #expect(loader.openedIds.isEmpty)
+            #expect(configuration.productId.rawValue == "humanity.dot")
 
             await runtime.dispose()
         }
@@ -115,56 +151,98 @@ struct SPARustRuntimeTests {
             contentSource: .directURL(#require(URL(string: "http://localhost:3000")))
         )
 
-        #expect(configuration.productId == "test.dot")
+        #expect(configuration.productId.rawValue == "test.dot")
     }
 
-    @Test func startWithDotNsResolvesContentAndReturnsProductURL() async throws {
+    @Test(arguments: [true, false])
+    func startWithDirectURLNamesThePageWhenItsLabelResolves(_ resolves: Bool) async throws {
+        let configuration = try makeConfiguration(
+            contentSource: .directURL(#require(URL(string: "http://localhost:3000")))
+        )
+        let product = try productPublishingAWidget()
+        let runtime = makeRuntime(
+            configuration: configuration,
+            productResolver: resolves
+                ? StubProductResolver(alwaysResolvingTo: product)
+                : StubProductResolver(alwaysFailing: URLError(.timedOut))
+        )
+
+        let start = try await runtime.start(with: MockJSEngine())
+
+        #expect(start.resolution.product == (resolves ? product : nil))
+        #expect(start.resolution.content == nil)
+
+        await runtime.dispose()
+    }
+
+    @Test func startWithDotNsOpensContentWithItsStrategyAndReturnsWhatItServes() async throws {
         let configuration = try makeConfiguration(contentSource: .dotNs)
-        let resolver = StubDotNsResolver()
+        let loader = try StubProductContentLoader(product: productPublishingAWidget())
         let engine = MockJSEngine()
-        let runtime = makeRuntime(configuration: configuration, dotNsResolver: resolver)
+        let runtime = makeRuntime(
+            configuration: configuration,
+            contentLoader: loader,
+            strategy: .withAppFallback(.widget)
+        )
 
-        let url = try await runtime.start(with: engine)
+        let start = try await runtime.start(with: engine)
 
-        #expect(resolver.resolvedNames == ["test.dot"])
-        #expect(url.scheme == ProductScriptSchemeHandler.scheme)
-        #expect(url.host == "test.dot")
-        #expect(url.path == "/")
+        #expect(try loader.openedIds == [ProductId("test.dot")])
+        #expect(loader.openedStrategies == [.withAppFallback(.widget)])
+        #expect(start.resolution.content?.kind == .widget)
+        #expect(start.url.scheme == productContentScheme())
+        #expect(start.url.host == "test.dot")
+        #expect(start.url.path == "/")
         #expect(engine.initializedScripts[0]
             .content == #"window.__truapi_localhost = { url: "ws://127.0.0.1:0/?t=test" };"#)
 
         await runtime.dispose()
     }
 
-    /// A card's page loads the product's widget rather than its app, since the
-    /// widget is what an expanded card runs.
-    @Test @MainActor func startForACardsPageLoadsTheWidget() async throws {
-        let configuration = try makeConfiguration(contentSource: .dotNs, cardFace: StubCardFace())
-        let resolver = StubDotNsResolver()
-        let widget = ProductExecutable.Widget(
-            identifier: "widget.test.dot",
-            appVersion: .zero,
-            description: nil,
-            heights: [1],
-            width: 1
-        )
-        let product = ResolvedProduct(
-            id: "test.dot",
-            displayName: "Test",
-            description: nil,
-            icon: nil,
-            executables: ProductExecutables(app: nil, widget: widget, worker: nil),
-            hasManifest: true
-        )
-        let runtime = makeRuntime(
-            configuration: configuration,
-            dotNsResolver: resolver,
-            productResolver: StubProductResolver(alwaysResolvingTo: product)
-        )
-
+    @Test func useLatestBuildServesTheAppliedBuildWhenItChanged() async throws {
+        let configuration = try makeConfiguration(contentSource: .dotNs)
+        let loader = StubProductContentLoader()
+        let runtime = makeRuntime(configuration: configuration, contentLoader: loader)
         _ = try await runtime.start(with: MockJSEngine())
 
-        #expect(resolver.resolvedNames == ["widget.test.dot"])
+        loader.simulate(appliedContentHash: "01")
+        let served = try await runtime.useLatestBuild()
+
+        #expect(served?.archive.contentHash == "01")
+
+        await runtime.dispose()
+    }
+
+    @Test func useLatestBuildKeepsTheServedBuildWhenNothingChanged() async throws {
+        let configuration = try makeConfiguration(contentSource: .dotNs)
+        let loader = StubProductContentLoader()
+        let runtime = makeRuntime(configuration: configuration, contentLoader: loader)
+        let start = try await runtime.start(with: MockJSEngine())
+
+        let served = try await runtime.useLatestBuild()
+
+        #expect(served == start.resolution.content)
+        #expect(loader.openedIds.count == 2)
+
+        await runtime.dispose()
+    }
+
+    @Test(arguments: [true, false])
+    func useLatestBuildReopensTheServedKind(_ publishesWidget: Bool) async throws {
+        let configuration = try makeConfiguration(contentSource: .dotNs)
+        let loader = try StubProductContentLoader(product: publishesWidget ? productPublishingAWidget() : nil)
+        let runtime = makeRuntime(
+            configuration: configuration,
+            contentLoader: loader,
+            strategy: .withAppFallback(.widget)
+        )
+        _ = try await runtime.start(with: MockJSEngine())
+
+        _ = try await runtime.useLatestBuild()
+
+        let servedKind: ExecutableKind = publishesWidget ? .widget : .app
+        #expect(loader.openedStrategies == [.withAppFallback(.widget), .fixed(servedKind)])
+
         await runtime.dispose()
     }
 
@@ -192,17 +270,53 @@ struct SPARustRuntimeTests {
     }
 
     @Test func rustScriptsFactoryOrdersBootstrapBeforeContainer() throws {
-        let factory = RustRuntimeScriptsFactory(bootstrapScript: "/*bootstrap*/")
+        let hostSessionID = try #require(UUID(uuidString: "d93fe846-8f3c-4cfa-a440-402b6f7b43d3"))
+        let origin = try HostEventOrigin(
+            launchID: #require(UUID(uuidString: "18a5320e-3a4d-46df-ad7a-ebba4ef3ee3f")),
+            osVersion: "18.1",
+            appVersion: "1.2.3",
+            appBuild: 456,
+            appVariant: "nightly"
+        )
+        let telemetry = NativeHostTelemetry(
+            hostSessionID: hostSessionID,
+            origin: origin,
+            truapiHostVersion: "0.9.0"
+        )
+        let factory = RustRuntimeScriptsFactory(
+            bootstrapScript: "/*bootstrap*/",
+            hostTelemetry: telemetry
+        )
 
         let scripts = try factory.makeScripts()
+        let expectedJSON = [
+            #"{"appBuild":"456","appVariant":"nightly","appVersion":"1.2.3","#,
+            #""hostSessionId":"d93fe846-8f3c-4cfa-a440-402b6f7b43d3","osVersion":"18.1","#,
+            #""platform":"ios","schemaVersion":"1","truapiHostVersion":"0.9.0"}"#
+        ].joined()
 
-        #expect(scripts.count == 2)
-        #expect(scripts[0].content == "/*bootstrap*/")
+        #expect(scripts.count == 3)
+        let expectedTelemetryScript = """
+        try {
+            Object.defineProperty(globalThis, "__trinityHostTelemetry", {
+                value: Object.freeze(\(expectedJSON)),
+                writable: false,
+                configurable: false
+            });
+        } catch (error) {
+            console.warn("Native host telemetry bootstrap was not installed", error);
+        }
+        """
+
+        #expect(scripts[0].content == expectedTelemetryScript)
         #expect(scripts[0].insertionPoint == .atDocStart)
         #expect(scripts[0].frameScope == .mainFrameOnly)
-        #expect(scripts[1].content.contains("__truapi_localhost"))
+        #expect(scripts[1].content == "/*bootstrap*/")
         #expect(scripts[1].insertionPoint == .atDocStart)
-        #expect(scripts[1].frameScope == .allFrames)
+        #expect(scripts[1].frameScope == .mainFrameOnly)
+        #expect(scripts[2].content.contains("__truapi_localhost"))
+        #expect(scripts[2].insertionPoint == .atDocStart)
+        #expect(scripts[2].frameScope == .allFrames)
     }
 
     @Test func directURLHandlerAllowsSameHostInterceptsOthers() throws {
