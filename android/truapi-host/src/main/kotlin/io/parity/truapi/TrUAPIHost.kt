@@ -21,7 +21,7 @@
 // localhost WebSocket bridge. Start it with `execution.startWsBridge()` and load
 // the product page after injecting `LocalhostBridgeBootstrap.script(...)` and
 // `ContainerScriptBundle.load(...)` at document start. The container publishes
-// `window.__HOST_API_TRANSPORT__`, and a MessagePort for SDKs that predate it.
+// `window.__HOST_API_TRANSPORT__`.
 
 package io.parity.truapi
 
@@ -105,6 +105,7 @@ import uniffi.truapi.NativeWorkerClaim
 import uniffi.truapi.NativeAnnouncedPairing
 import uniffi.truapi.PairedSsoPeer
 import uniffi.truapi.ResponderExit
+import uniffi.truapi.SsoAccountHolderService
 import uniffi.truapi.ProductRuntimeException
 import uniffi.truapi.HostNavigateToException
 import uniffi.truapi.HostRejection
@@ -1645,6 +1646,27 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
     suspend fun disconnectPairedHost(peer: PairedSsoPeer) {
         inner.disconnectPairedHost(peer)
     }
+
+    /**
+     * Bind one paired host to the active wallet, for a host that owns the SSO
+     * transport itself.
+     *
+     * The two keys are the ones the transport answers that peer with. The
+     * call is rejected unless they are the active wallet's own, so a service
+     * can only answer for the wallet its peer paired with.
+     */
+    @Throws(HostRejection::class)
+    fun openSsoService(
+        ownStatementAccountId: ByteArray,
+        ownEncryptionPublicKey: ByteArray,
+    ): SsoAccountHolderService = inner.openSsoService(ownStatementAccountId, ownEncryptionPublicKey)
+
+    /**
+     * Build the SCALE-encoded `Disconnected` message to post over a session
+     * the wallet is ending. Posting it and dropping the stored pairing stay
+     * with the caller.
+     */
+    fun prepareDisconnectRequest(): ByteArray = inner.prepareDisconnectRequest()
 
     /** Core-owned logout for the process-wide authentication session. */
     fun disconnect() {

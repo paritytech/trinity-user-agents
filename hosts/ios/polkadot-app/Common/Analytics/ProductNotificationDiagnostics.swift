@@ -1,22 +1,33 @@
-import struct TrUAPIHost.ProductId
 import Foundation
 import IssueMonitoring
+import TrUAPIHost
 
 /// Records the troubleshooting trail for product notifications through the shared host-event path.
+///
+/// A booking that was refused or that failed is a signal the core's marker
+/// table names, so it goes out as the table spells it rather than as a step of
+/// the trail.
 struct ProductNotificationDiagnostics: Sendable {
+    /// Which step of a booking failed.
+    enum Reason: String {
+        case sweepFailed = "sweep_failed"
+        case readFailed = "read_failed"
+        case addFailed = "add_failed"
+        case storeFailed = "store_failed"
+    }
+
     private let recorder: any HostEventRecording
-    private let issues: any IssueReporting
+    private let markers: HostMarkerReporter
     private let origin: HostEventOrigin
     private let monotonicMilliseconds: @Sendable () -> Int
 
     init(
         recorder: any HostEventRecording = NoopHostEventRecorder(),
-        issues: any IssueReporting = NoopIssueReporter(),
         origin: HostEventOrigin = .current,
         monotonicMilliseconds: @escaping @Sendable () -> Int = { HostEventClock.monotonicMilliseconds() }
     ) {
         self.recorder = recorder
-        self.issues = issues
+        markers = HostMarkerReporter(recorder: recorder, origin: origin)
         self.origin = origin
         self.monotonicMilliseconds = monotonicMilliseconds
     }
@@ -25,19 +36,32 @@ struct ProductNotificationDiagnostics: Sendable {
         record(.scheduled, event: ProductNotificationEvent(entry: entry, scheduledAtMs: scheduledAtMs))
     }
 
+    /// The host booked nothing because its own store was already full, holding `booked` of them.
+    func refused(productId: ProductId, booked: UInt64) {
+        markers.report(.productNotificationLimitReached, attributes: [
+            CoreAttribute(key: "product", value: .text(value: productId.rawValue)),
+            CoreAttribute(key: "booked", value: .count(value: booked))
+        ])
+    }
+
+    /// The booking did not reach the system and the store together.
     func notScheduled(
         productId: ProductId,
         notificationId: UInt32?,
-        reason: ProductNotificationEvent.Reason,
-        error: Error? = nil
+        reason: Reason,
+        error: Error
     ) {
-        record(
-            .notScheduled,
-            event: ProductNotificationEvent(productId: productId, notificationId: notificationId, reason: reason)
-        )
-        if let kind = reason.issueKind {
-            issues.report(CriticalIssue(flow: "product-notification", kind: kind, error: error))
+        var attributes = [
+            CoreAttribute(key: "product", value: .text(value: productId.rawValue)),
+            CoreAttribute(key: "reason", value: .text(value: reason.rawValue)),
+            CoreAttribute(key: "error_type", value: .text(value: String(reflecting: type(of: error))))
+        ]
+
+        if let notificationId {
+            attributes.append(CoreAttribute(key: "notification_id", value: .count(value: UInt64(notificationId))))
         }
+
+        markers.report(.productNotificationNotScheduled, attributes: attributes)
     }
 
     func cancelled(entry: ScheduledNotificationEntry) {

@@ -9,7 +9,10 @@ use std::sync::Arc;
 use crate::{
 	host_internal::{
 		extrinsic::{Sr25519Signer, build_signed_transaction, local_transaction_metadata},
-		sso_messages::{OnExistingAllowancePolicy, RingVrfError},
+		sso_messages::{
+			HonourError, HonourOperation, HonourStatusQuery, HonourStatusResponse,
+			OnExistingAllowancePolicy, RingVrfError,
+		},
 		transaction::sign_extrinsic_payload,
 	},
 	host_logic::{
@@ -22,7 +25,7 @@ use crate::{
 		allowances::AllowanceResource,
 		authority::{
 			AccountGrant, AccountGrantOutcome, AccountHolder, AccountInvocation, AuthorityError,
-			AuthoritySession, CreateTransactionAuthorityRequest, GrantKeeping,
+			AuthoritySession, CreateTransactionAuthorityRequest, GrantKeeping, ReviewPrompt,
 			SignPayloadAuthorityRequest, SignRawAuthorityRequest, SubtreeResolution,
 		},
 		authority_cancellation_error,
@@ -54,6 +57,9 @@ use truapi::{
 };
 
 impl WalletAccountHolder {
+	/// Keep grants for the current wallet activation.
+	pub const GRANT_KEEPING: GrantKeeping = GrantKeeping::Wallet;
+
 	fn caller_key_handle(
 		invocation: &AccountInvocation<'_>,
 		index: DerivationIndex,
@@ -215,8 +221,7 @@ impl WalletAccountHolder {
 		entropy: &[u8; 32],
 	) -> Result<(), RingVrfError> {
 		(entry.public_key == Some(vrf.member(entropy)?)).ok_or_else(|| RingVrfError::Unknown {
-			reason: "registered ring-VRF public key does not match the active wallet"
-				.to_string(),
+			reason: "registered ring-VRF public key does not match the active wallet".to_string(),
 		})
 	}
 
@@ -262,8 +267,6 @@ impl WalletAccountHolder {
 
 #[async_trait::async_trait]
 impl AccountHolder for WalletAccountHolder {
-	const GRANT_KEEPING: GrantKeeping = GrantKeeping::Wallet;
-
 	fn current_session(&self) -> Option<AuthoritySession> {
 		let state = self.lifecycle.lock().expect("wallet lifecycle mutex poisoned");
 		let session = self.session_state.current()?;
@@ -706,6 +709,35 @@ impl AccountHolder for WalletAccountHolder {
 			Self::require_matching_registered_public_key(&vrf, &entry, &entropy)?;
 			vrf.sign(&entropy, &request.message)
 		})
+	}
+
+	async fn honour(
+		&self,
+		invocation: AccountInvocation<'_>,
+		operation: HonourOperation,
+		prompt: &ReviewPrompt<'_>,
+	) -> Result<(), HonourError> {
+		#[cfg(not(target_arch = "wasm32"))]
+		return self.submit_honour(invocation, operation, prompt).await;
+		#[cfg(target_arch = "wasm32")]
+		{
+			let _ = (invocation, operation, prompt);
+			Err(HonourError::Unsupported)
+		}
+	}
+
+	async fn honour_status(
+		&self,
+		invocation: AccountInvocation<'_>,
+		query: HonourStatusQuery,
+	) -> HonourStatusResponse {
+		#[cfg(not(target_arch = "wasm32"))]
+		return self.read_honour_status(invocation, query.subject).await;
+		#[cfg(target_arch = "wasm32")]
+		{
+			let _ = (invocation, query);
+			Err(HonourError::Unsupported)
+		}
 	}
 
 	async fn sign_statement_store_product_payload(

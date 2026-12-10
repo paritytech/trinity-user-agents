@@ -37,22 +37,22 @@ The package is public, so any authenticated GitHub identity can read it. In GitH
 The consuming app must declare `android.permission.INTERNET` — the localhost WebSocket bridge binds a `127.0.0.1` TCP socket, which requires it even for loopback.
 
 `HostRuntimeConfig.stack` is required. It is the Trinity stack the build runs,
-as a `BundledStack`:
+as a `BundledStack` of two byte arrays, read from the files the build ships:
 
-- `pointer` is the stack's link, `polkadotapp://stack?key=0x…&url=…`. It must
-  carry a key.
-- `descriptor` is the signed descriptor the build bundles, byte for byte as
-  served. The core verifies it under the pointer's key.
-- `reservedValues` is the build's `ReservedValuesPolicy`. Its
-  [doc](../../rust/crates/truapi/src/stack.rs) says what the core reserves and
-  which policies it refuses. Each `extraGenesisHashes` entry must be 32 bytes:
-  the bindings reject any other length before the core sees the config, so the
-  constructor throws `InternalException` without naming the field.
+- `config` is the build config, a `*.build.json` file. The core reads the
+  stack's link and the build's policy on reserved values from it;
+  [`BuildConfig`](../../rust/crates/truapi/src/stack/build_config.rs) has the
+  format. Parity's configs are in [`stacks/`](../../stacks).
+- `descriptor` is the descriptor copy the config names, byte for byte as
+  served. When the config's link carries a key, the core verifies the copy
+  under it. Only a config that does not allow reserved values may name an
+  unsigned stack.
 
 The core takes every chain it uses from the descriptor, and answers products'
 chain info queries from its `chains` and `network`. The descriptor's TLD is the
-one the wallet's reserved identities derive under. An invalid stack makes the
-`TrUAPIHostRuntime` constructor throw `NativeRuntimeConfigException.Invalid`.
+one the wallet's reserved identities derive under. A config the core cannot
+read, or a stack that fails its checks, makes the `TrUAPIHostRuntime`
+constructor throw `NativeRuntimeConfigException.Invalid`.
 
 ### Compatibility
 
@@ -208,6 +208,29 @@ The `NativeAnnouncedPairing` that `notifyPairingAllowanceAllocation` returns ret
 
 On the execution: `publishChatAction` delivers a user's action back to the product (buffered until it subscribes), `notifyChatRoomsChanged` republishes the room list, `render` returns a `Flow` of `RendererNode` trees for one render context, `publishRendererAction` delivers a renderer action back to the product, and `sessionChatIdentityKey` reads the session's X25519 chat identity key. A feature takes a worker reference with `runtime.claimWorker(productId)` when it needs the product and calls `claim.release()` when that work ends. The runtime bridge receives the resulting `requestWorkerTransition` calls. Opening, replacing or closing a render stream leaves the feature's claim intact. Two rules the core cannot check are the host's to keep: send a render context only for a surface the product's manifest `includes`, and publish a renderer action only from the current tree of an open render stream.
 
+## SSO session handling
+
+A host that runs its own SSO transport, with its own pairing, statement store and encryption, hands the core each decrypted message. `openSsoService` binds one paired host to the active wallet. It takes the statement account id and the encryption public key the transport answers that host with, and the core rejects the call unless both are the active wallet's own. Activating a local session again, even with the same secret, invalidates every service opened before it.
+
+```kotlin
+val service = runtime.openSsoService(
+    ownStatementAccountId = statementAccountId,
+    ownEncryptionPublicKey = encryptionPublicKey,
+)
+```
+
+Keep one service per paired host. Call `service.handleSsoControl(message)` first for every decrypted SCALE message: a non-null outcome means the message was handled there, which is how a `Cancel` reaches a request that still waits on the user. Queue the messages it returns null for, in arrival order, for `service.handleSsoRequest(message)`. Both calls throw for a message the core cannot decode. The core neither drops redelivered messages nor answers one request at a time, so both are the host's.
+
+`SsoRequestOutcome` says what to do next:
+
+- `Response`: post its `message` over the same transport. A request the user refused, or one that arrived after the wallet changed, is answered this way too.
+- `Disconnected`: the paired host ended the session, so drop its transport and its stored pairing.
+- `Ignored`: nothing to post.
+
+A request that needs the user suspends on the runtime bridge's `confirmUserAction` or `confirmPermission`. When the paired host withdraws it, the coroutine behind that callback is cancelled, and the host closes the prompt it opened.
+
+`runtime.prepareDisconnectRequest()` builds the `Disconnected` message a wallet posts to end a session, and needs no active wallet. Posting it and dropping the stored pairing stay with the host.
+
 ## Architecture
 
 ```text
@@ -222,7 +245,7 @@ TrUAPIProductExecution.startWsBridge()
   → Rust dispatcher
 ```
 
-The container consumes the bootstrap endpoint before product scripts run and creates one SDK connection for public calls and private permission checks. The container publishes `window.__HOST_API_TRANSPORT__`, a frame channel over that connection. The product's SDK builds its own client over it, so frames are encoded by the `@parity/truapi` the product ships, and keeps that client across socket replacement. Calls and subscriptions the host may have started fail without replay. Calls not yet sent go out on the replacement socket. SDKs that predate the injected transport encode their frames over a small `window.__HOST_API_PORT__` adapter. It survives socket replacement too, and ends what the lost socket carried with a `HostFailure` error.
+The container consumes the bootstrap endpoint before product scripts run and creates one SDK connection for public calls and private permission checks. The container publishes `window.__HOST_API_TRANSPORT__`, a frame channel over that connection. The product's SDK builds its own client over it, so frames are encoded by the `@parity/truapi` the product ships, and keeps that client across socket replacement. Calls and subscriptions the host may have started fail without replay. Calls not yet sent go out on the replacement socket.
 
 Android intercepts HTTP requests natively, including scripts and images, and calls `execution.authorizeRemotePermission` on the same Rust permission service used by the SDK. This shares grants and consumes “Allow once” only once. Approval covers the initial URL and any redirects it follows; redirect destinations are intentionally not checked separately. The container uses `nativeHttp: true` to avoid checking fetch and XHR again in JavaScript. Both product pages and hidden worker WebViews use this path.
 
@@ -248,6 +271,8 @@ To disable WebRTC, call `execution.setPermissionAuthorizationStatus` with a remo
 The vendored Android host retains its native HTTP checks for fetch, XHR and subresources. Its installer adds `nativeHttp: true` to the private bootstrap configuration in every frame before the container runs, disabling duplicate JavaScript HTTP checks. Embedders without native HTTP enforcement must leave this flag unset.
 
 Identity and account access reviews use `confirmPermission(review)`, which also returns `PermissionDecision`. Override it to preserve Allow once. Its compatibility default maps `confirmUserAction`'s Boolean approval to `ALLOW_ALWAYS`; signing and other single-action reviews continue to use that Boolean callback.
+
+Title each prompt with the product `confirmationAskingProduct(review)` returns, so every host names the same product for the same review. It is null only for a relayed signature with the wallet's identity account, which names no product.
 
 ## Device encryption key
 
@@ -455,10 +480,8 @@ val runtimeConfig = HostRuntimeConfig(
     hostName = "My Host",
     hostIcon = "https://host.example/icon.png",
     stack = BundledStack(
-        // The link the bundled descriptor was published under.
-        pointer = "polkadotapp://stack?key=0x…&url=…",
-        descriptor = webView.context.assets.open("trinity-stack.json").use { it.readBytes() },
-        reservedValues = ReservedValuesPolicy(allowed = false),
+        config = webView.context.assets.open("stack.build.json").use { it.readBytes() },
+        descriptor = webView.context.assets.open("stack.json").use { it.readBytes() },
     ),
     // Optional: activate a local signing session from host-held BIP-39 entropy
     // (no SSO pairing). Omit for the QR pairing flow.

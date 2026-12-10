@@ -37,6 +37,7 @@ import org.web3j.abi.datatypes.Type
 class RealDotNsGatewayRepositoryTest {
     private val knownChains = KnownChains(people = "", assetHub = CHAIN_ID, bulletIn = "", hydration = null)
     private val localStorageSource: StorageDataSource = mock()
+    private val remoteStorageSource: StorageDataSource = mock()
     private val reviveContractApi: ReviveContractApi = mock()
     private val configProvider: DotNsGatewayConfigProvider = mock()
     private val tldProvider: DotNsTldProvider = mock()
@@ -46,6 +47,7 @@ class RealDotNsGatewayRepositoryTest {
 
     private val repository = RealDotNsGatewayRepository(
         localStorageSource = localStorageSource,
+        remoteStorageSource = remoteStorageSource,
         reviveContractApi = reviveContractApi,
         configProvider = configProvider,
         tldProvider = tldProvider,

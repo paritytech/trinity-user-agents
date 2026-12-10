@@ -99,11 +99,12 @@ impl AssetHubReader {
 	pub async fn dotns_identity(&mut self, account: &[u8; 32]) -> Result<Option<DotnsIdentity>> {
 		let controller = self.pop_controller;
 		let labels = resolve_labels(self, &controller, account).await?;
-		Ok(classify_labels(self, &controller, labels).await?)
+		Ok(classify_labels(self, &controller, account, labels).await?)
 	}
 
-	/// Whether the registrar would still mint `label` under the network TLD.
-	/// `false` once the name is registered, whichever flow minted it.
+	/// Whether the gateway could still issue `label` under the network TLD.
+	/// `false` once the name is registered, whichever flow minted it, and from
+	/// dotNS 2.0.1 while a live governance grant holds it.
 	pub async fn label_available(&mut self, label: &str) -> Result<bool> {
 		let controller = self.pop_controller;
 		Ok(label_available(self, &controller, label).await?)

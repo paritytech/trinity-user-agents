@@ -18,6 +18,7 @@ import io.paritytech.polkadotapp.feature_statement_store_api.domain.slotAllocato
 import io.paritytech.polkadotapp.feature_statement_store_impl.data.RealStatementRequestDecoder
 import io.paritytech.polkadotapp.feature_statement_store_impl.data.RealStatementStorePeer
 import io.paritytech.polkadotapp.feature_statement_store_impl.data.RealStatementStoreService
+import io.paritytech.polkadotapp.feature_statement_store_impl.data.StatementSubscriptionTracker
 import io.paritytech.polkadotapp.feature_statement_store_impl.data.encryption.CommunicationEncryptionFactory
 import io.paritytech.polkadotapp.feature_statement_store_impl.data.repository.NotificationSlotRepository
 import io.paritytech.polkadotapp.feature_statement_store_impl.data.repository.RealNotificationSlotRepository
@@ -67,6 +68,9 @@ interface StatementStoreFeatureApiModule {
 
     @Binds
     fun bindStatementStorePeer(impl: RealStatementStorePeer): StatementStorePeer
+
+    @Binds
+    fun bindStatementSubscriptionTracker(impl: RealStatementStorePeer): StatementSubscriptionTracker
 
     @Binds
     @Singleton

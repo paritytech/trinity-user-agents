@@ -84,7 +84,10 @@ use serde::Deserialize;
 use truapi::latest;
 
 use crate::{
-	PairingProposal, PrivilegedProduct, ProductId, ProductIdError, host_logic::dotns, stack::Stack,
+	PairingProposal, PrivilegedProduct, ProductId, ProductIdError,
+	host_logic::dotns,
+	platform::UserConfirmationReview,
+	stack::{BuildConfig, Stack},
 };
 
 /// The stack a host build bundles, opened before the runtime starts.
@@ -97,12 +100,14 @@ use crate::{
 #[uniffi::export]
 impl Stack {
 	/// Open the bundled copy alone, under the same checks the runtime applies
-	/// to it. Fails `Invalid` when the descriptor does not verify under the
-	/// pointer's key or breaks the build's reserved-value rule.
+	/// to it. Fails `Invalid` when the config is not a build config, when it
+	/// allows reserved values but its link carries no key, or when the
+	/// descriptor does not verify under the link's key or breaks the build's
+	/// reserved-value rule.
 	#[uniffi::constructor]
 	pub fn open_bundled(stack: BundledStack) -> Result<Arc<Self>, NativeRuntimeConfigError> {
-		let BundledStack { pointer, descriptor, reserved_values } = stack;
-		Ok(Arc::new(Self::bundled(&pointer, &descriptor, &reserved_values)?))
+		let config = BuildConfig::parse(&stack.config)?;
+		Ok(Arc::new(Self::bundled(config.pointer(), &stack.descriptor, config.reserved_values())?))
 	}
 
 	/// Classify a navigation input exactly like the core's internal navigate
@@ -155,6 +160,15 @@ pub fn notification_settings_url() -> String {
 #[uniffi::export]
 pub fn product_content_scheme() -> String {
 	dotns::PRODUCT_SCHEME.to_owned()
+}
+
+/// The product a confirmation of `review` names as asking.
+///
+/// Every host titles its prompt by this one rule. See
+/// [`UserConfirmationReview::asking_product`].
+#[uniffi::export]
+pub fn confirmation_asking_product(review: UserConfirmationReview) -> Option<ProductId> {
+	review.asking_product()
 }
 
 /// The `@parity/truapi-host` release this core was built from, which the
