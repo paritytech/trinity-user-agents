@@ -194,9 +194,8 @@ struct WebTransport(SendWrapper<Rc<WasmCoreInner>>);
 
 impl WorkerTransport for WebTransport {
 	fn close(&self) {
-		let result = self.0.close();
-		if let Some(provider_result) = self.0.provider_close_result.borrow_mut().as_mut() {
-			*provider_result = result;
+		if let Err(error) = self.0.close() {
+			web_sys::console::error_1(&error);
 		}
 	}
 }
@@ -228,14 +227,9 @@ impl RendererObserver for WebRenderObserver {
 #[wasm_bindgen]
 pub struct WasmWorkerExecution(Arc<WorkerExecution>);
 
-impl WasmWorkerExecution {
-	fn decode<T: Decode>(&self, mut bytes: &[u8], name: &str) -> Result<T, JsValue> {
-		if !self.0.is_current() {
-			return Err(worker_call_error(ProductRuntimeError::Closed));
-		}
-		T::decode(&mut bytes)
-			.map_err(|error| JsValue::from_str(&format!("{name} did not decode: {error}")))
-	}
+fn decode<T: Decode>(mut bytes: &[u8], name: &str) -> Result<T, JsValue> {
+	T::decode(&mut bytes)
+		.map_err(|error| JsValue::from_str(&format!("{name} did not decode: {error}")))
 }
 
 fn worker_call_error(error: ProductRuntimeError) -> JsValue {
@@ -258,7 +252,7 @@ impl WasmWorkerExecution {
 		complete: Function,
 		error: Function,
 	) -> Result<WasmRendererSubscription, JsValue> {
-		let request: ProductRendererRenderRequest = self.decode(&request, "render request")?;
+		let request: ProductRendererRenderRequest = decode(&request, "render request")?;
 		let observer = Arc::new(WebRenderObserver {
 			update: SendWrapper::new(update),
 			complete: SendWrapper::new(complete),
@@ -271,14 +265,14 @@ impl WasmWorkerExecution {
 	/// Send a Chat action to this worker.
 	#[wasm_bindgen(js_name = publishChatAction)]
 	pub fn publish_chat_action(&self, action: Vec<u8>) -> Result<(), JsValue> {
-		let action: HostChatActionSubscribeItem = self.decode(&action, "chat action")?;
+		let action: HostChatActionSubscribeItem = decode(&action, "chat action")?;
 		self.0.publish_chat_action(action).map_err(worker_call_error)
 	}
 
 	/// Send a renderer action to this worker.
 	#[wasm_bindgen(js_name = publishRendererAction)]
 	pub fn publish_renderer_action(&self, item: Vec<u8>) -> Result<(), JsValue> {
-		let item: HostRendererActionSubscribeItem = self.decode(&item, "renderer action")?;
+		let item: HostRendererActionSubscribeItem = decode(&item, "renderer action")?;
 		self.0.publish_renderer_action(item).map_err(worker_call_error)
 	}
 }

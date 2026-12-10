@@ -905,7 +905,6 @@ struct WasmCoreInner {
 	owner: CoreOwner,
 	core: ProductRuntime,
 	dispose_fn: RefCell<Option<SendWrapper<Function>>>,
-	provider_close_result: RefCell<Option<Result<(), JsValue>>>,
 }
 
 impl WasmCoreInner {
@@ -1623,7 +1622,6 @@ impl WasmProductRuntime {
 				owner,
 				core,
 				dispose_fn: RefCell::new(Some(SendWrapper::new(dispose_fn))),
-				provider_close_result: RefCell::new(None),
 			}),
 		}
 	}
@@ -1741,19 +1739,10 @@ impl WasmProductRuntime {
 	/// Tear down the bridge. Invokes the JS-side `dispose` callback so the
 	/// host can drop its end of the wiring.
 	pub fn dispose(&self) -> Result<(), JsValue> {
-		if self.inner.provider_close_result.borrow().is_some() {
-			return Ok(());
-		}
 		if let CoreOwner::Worker(execution) = &self.inner.owner &&
-			self.inner.dispose_fn.borrow().is_some() &&
 			let Some(execution) = execution.upgrade()
 		{
-			// Manager teardown can synchronously close the JS channel on this call.
-			self.inner.provider_close_result.replace(Some(Ok(())));
 			execution.report_transport_closed();
-			if let Some(result) = self.inner.provider_close_result.take() {
-				result?;
-			}
 		}
 		self.inner.close()
 	}
