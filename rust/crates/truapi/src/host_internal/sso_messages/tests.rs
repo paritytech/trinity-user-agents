@@ -179,6 +179,62 @@ fn late_remote_message_variants_match_host_papp_order() {
 	assert_eq!(RingVrfError::Unknown { reason: String::new() }.encode()[0], 6);
 }
 
+/// A paired host and its phone run different builds, so the Honour messages
+/// retain their indices and layouts, and each side decodes what the other
+/// encodes.
+#[test]
+fn honour_message_indices_27_to_30() {
+	let subject = truapi::latest::HonourSubject::DotNs(ProductId::for_test("chess.dot"));
+	let caller = ProductId::for_test("caller.dot");
+	let operation = ProductRequest {
+		calling_product_id: caller.clone(),
+		payload: HonourOperation {
+			subject: subject.clone(),
+			action: truapi::latest::HonourAction::Vote(truapi::latest::HonourDirection::Up),
+		},
+	};
+	let query =
+		ProductRequest { calling_product_id: caller, payload: HonourStatusQuery { subject } };
+	let response: HonourResponse = Err(HonourError::ChangeTooSoon { available_at: 7 });
+	let status: HonourStatusResponse = Ok(truapi::latest::HostHonourStatusSubscribeItem::InBlock {
+		action: truapi::latest::HonourAction::Vote(truapi::latest::HonourDirection::Up),
+		block_hash: [0x11; 32],
+		block_number: 125,
+	});
+	let response_message = ProductRequest::<HonourOperation>::response_into_message(Response {
+		responding_to: "1".to_owned(),
+		payload: response,
+	});
+	let status_message = ProductRequest::<HonourStatusQuery>::response_into_message(Response {
+		responding_to: "2".to_owned(),
+		payload: status,
+	});
+	let encoded = |message: &v1::RemoteMessage| {
+		hex::encode(
+			RemoteMessage { message_id: String::new(), data: RemoteMessageData::V1(message.clone()) }
+				.encode(),
+		)
+	};
+	// Message id "", V1, the message index, then its fields.
+	let request_fields = format!("28{}0024{}", hex::encode("caller.dot"), hex::encode("chess.dot"));
+
+	assert_eq!(
+		hex::encode(RemoteMessage::request(String::new(), operation).encode()),
+		format!("00001b{request_fields}0000")
+	);
+	// Responding to "1", Err, ChangeTooSoon at 7.
+	assert_eq!(encoded(&response_message), "00001c043101040700000000000000");
+	assert_eq!(
+		hex::encode(RemoteMessage::request(String::new(), query).encode()),
+		format!("00001d{request_fields}")
+	);
+	// Responding to "2", Ok, InBlock, Vote, Up, the block hash, block 125.
+	assert_eq!(
+		encoded(&status_message),
+		format!("00001e043200020000{}7d00000000000000", "11".repeat(32))
+	);
+}
+
 #[test]
 fn rfc_0024_requests_match_android_scale_fixtures() {
 	let ring = RingLocation {
