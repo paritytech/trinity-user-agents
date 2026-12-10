@@ -44,8 +44,8 @@ pub struct CopyRules {
 }
 
 impl CopyRules {
-	/// The rules for `pointer`'s stack, pinned to `bundled`, the signed copy
-	/// the build ships, under `reserved_values`, the build's policy, already
+	/// The rules for `pointer`'s stack, pinned to `bundled`, the copy the
+	/// build ships, under `reserved_values`, the build's policy, already
 	/// checked.
 	///
 	/// Fails when `bundled` does not verify under the pointer or is not a

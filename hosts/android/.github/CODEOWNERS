@@ -12,7 +12,6 @@
 /bindings @valentunn
 /tools/car-parser @valentunn
 /tools/ipfs @valentunn
-/tools/auth @mikyar
 /tools/backup @mikyar @valentunn
 /tools/integrity @mikyar
 /tools/remoteconfig @mikyar @valentunn

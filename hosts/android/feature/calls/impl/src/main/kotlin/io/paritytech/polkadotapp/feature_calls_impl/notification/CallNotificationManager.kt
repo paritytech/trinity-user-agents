@@ -7,6 +7,7 @@ import androidx.core.app.NotificationChannelCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.Person
+import io.paritytech.polkadotapp.common.presentation.calls.ringingCallTitleRes
 import io.paritytech.polkadotapp.common.presentation.notifications.PolkadotNotificationChannel
 import io.paritytech.polkadotapp.feature_calls_impl.models.CallParams
 import io.paritytech.polkadotapp.feature_calls_impl.presentation.CallActivity
@@ -45,8 +46,11 @@ class CallNotificationManager(private val context: Context) {
         )
 
         val callStyle = NotificationCompat.CallStyle.forIncomingCall(person, pendingDeclineIntent, pendingAnswerIntent)
+            .setIsVideo(callParams.withVideo)
+        val contentText = context.getString(ringingCallTitleRes(isOutgoing = false, isVideo = callParams.withVideo))
         val notification = NotificationCompat.Builder(context, channel.id)
             .setSmallIcon(RCommon.drawable.ic_notification_default)
+            .setContentText(contentText)
             .setOngoing(true)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setCategory(NotificationCompat.CATEGORY_CALL)

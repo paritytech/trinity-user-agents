@@ -2686,22 +2686,41 @@ fn build_runtime(
 }
 
 #[test]
-fn runtime_config_refuses_a_stack_link_without_a_key() {
-	// A copy the host fetches later is checked against the key in the config's
-	// link, so only a signed stack may start.
-	let mut stack = native_host_runtime_config().stack;
-	stack.config = crate::test_support::test_build_config(
-		&crate::test_support::test_stack_link(None),
-		serde_json::json!({ "allowed": true }),
-	);
-	let err = build_runtime(HostRuntimeConfig { stack, ..native_host_runtime_config() }).err();
+fn runtime_config_takes_an_unsigned_stack_only_without_reserved_values() {
+	// A testnet or dev build may ship an unsigned stack, such as a local
+	// previewnet-engine network. A build allowed reserved values pins its stack
+	// to copies signed with the key in the config's link, so it needs one.
+	let descriptor =
+		crate::test_support::test_descriptor("paseo", [0xa1; 32], [0xb2; 32], [0xc3; 32]);
+	let unsigned = |reserved_values| {
+		build_runtime(HostRuntimeConfig {
+			stack: crate::native::BundledStack {
+				config: crate::test_support::test_build_config(
+					&crate::test_support::test_stack_link(None),
+					reserved_values,
+				),
+				descriptor: serde_json::to_vec(&descriptor).expect("a JSON value serialises"),
+			},
+			..native_host_runtime_config()
+		})
+	};
+	let tld = |runtime: Arc<NativeTrUApiHostRuntime>| {
+		serde_json::from_str::<serde_json::Value>(&runtime.stack_status().descriptor)
+			.expect("the status carries descriptor JSON")["tld"]
+			.clone()
+	};
 
 	assert_eq!(
-		err,
-		Some(NativeRuntimeConfigError::Invalid {
-			reason: crate::platform::BuildConfigError::Link(crate::platform::StackError::Unsigned)
-				.to_string()
-		})
+		(
+			unsigned(serde_json::json!({ "allowed": false })).map(tld).ok(),
+			unsigned(serde_json::json!({ "allowed": true })).err(),
+		),
+		(
+			Some("paseo".into()),
+			Some(NativeRuntimeConfigError::Invalid {
+				reason: crate::platform::StackError::Unsigned.to_string()
+			}),
+		),
 	);
 }
 

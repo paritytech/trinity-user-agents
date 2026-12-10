@@ -2,7 +2,8 @@
 //!
 //! The core takes all of its chain configuration from the stack.
 //! [`StackRefresh::load`] starts a stack its build bundles, checked against the
-//! key in its link and the build's [`ReservedValuesPolicy`].
+//! key in its link, when the link carries one, and the build's
+//! [`ReservedValuesPolicy`].
 //! [`StackRefresh::import`] starts one the build ships no copy of. Either keeps
 //! the descriptor current while the core runs, and refuses a copy that changes
 //! a field the first copy pins: the TLD on every stack, and more on a stack
@@ -144,7 +145,8 @@ impl<D> From<UnservedProduct> for CallError<D> {
 #[derive(Clone, Default)]
 pub struct ReservedValuesPolicy {
 	/// Whether the stack may name reserved values. A build that sets it
-	/// reserves no extra values.
+	/// reserves no extra values, and [`Stack::bundled`] and
+	/// [`StackRefresh::load`] refuse its pointer when it carries no key.
 	pub allowed: bool,
 	/// Genesis hashes reserved on top of the core's.
 	pub extra_genesis_hashes: Vec<[u8; 32]>,
@@ -169,6 +171,15 @@ impl ReservedValuesPolicy {
 		match self.extra_tlds.iter().find(no_stack_can_have) {
 			Some(tld) => Err(StackError::UnsupportedReservedTld { tld: tld.clone() }),
 			None => Ok(()),
+		}
+	}
+
+	/// Refuses a pointer without a key when the stack is allowed reserved
+	/// values. Any other stack may be unsigned.
+	fn refuse_unsigned(&self, pointer: &Pointer) -> Result<(), StackError> {
+		match (self.allowed, pointer.key()) {
+			(true, None) => Err(StackError::Unsigned),
+			_ => Ok(()),
 		}
 	}
 
@@ -322,10 +333,10 @@ pub enum StackError {
 	/// The pointer is not a stack link.
 	#[display("stack pointer is not a stack link: {_0}")]
 	Pointer(#[error(not(source))] trinity_stack::Error),
-	/// The pointer carries no key. A stack its build bundles must be signed,
-	/// so that a copy it fetches later verifies against the same key as the
-	/// bundled one.
-	#[display("stack pointer has no key; a bundled stack must be signed")]
+	/// The pointer carries no key, but the stack is allowed reserved values.
+	/// The build pins such a stack to its bundled copy, so it must be signed:
+	/// only the key ties a copy it fetches later to the publisher of that one.
+	#[display("stack pointer has no key; a stack allowed reserved values must be signed")]
 	Unsigned,
 	/// A stack its build ships no copy of, with no stored copy either, could
 	/// not be fetched.
@@ -421,11 +432,11 @@ pub enum StackError {
 
 impl Stack {
 	/// The stack a host build bundles, read from the bundled copy alone:
-	/// `pointer` is the stack's pointer, which must carry a key, `descriptor`
-	/// the signed copy the build ships, and `reserved_values` the build's
-	/// policy on reserved values. A host starts through
-	/// [`StackRefresh::load`] instead, which also reads the copy the core
-	/// stored.
+	/// `pointer` is the stack's pointer, which must carry a key when
+	/// `reserved_values` allows reserved values, `descriptor` the copy the
+	/// build ships, and `reserved_values` the build's policy on reserved
+	/// values. A host starts through [`StackRefresh::load`] instead, which
+	/// also reads the copy the core stored.
 	///
 	/// Fails with a [`StackError`] naming the rule the policy, the pointer or
 	/// the copy breaks, in that order. `validUntil` and `expiresAt` are not
@@ -436,7 +447,7 @@ impl Stack {
 		reserved_values: &ReservedValuesPolicy,
 	) -> Result<Self, StackError> {
 		reserved_values.refuse_extras_that_reserve_nothing()?;
-		require_key(pointer)?;
+		reserved_values.refuse_unsigned(pointer)?;
 		let verified = open(descriptor, pointer).map_err(StackError::Descriptor)?;
 		Self::from_descriptor(pointer.stack_id(), &verified.descriptor, reserved_values)
 	}
@@ -745,21 +756,6 @@ fn hop_nodes_in(descriptor: &Descriptor) -> Vec<String> {
 		.service(HOP_SERVICE)
 		.map(|service| service.urls.clone())
 		.unwrap_or_default()
-}
-
-/// The pointer a stack link carries. A stack a build bundles must be signed,
-/// so a link without a key is refused.
-fn signed_pointer(link: &str) -> Result<Pointer, StackError> {
-	let pointer = Pointer::from_link(link).map_err(StackError::Pointer)?;
-	require_key(&pointer)?;
-	Ok(pointer)
-}
-
-fn require_key(pointer: &Pointer) -> Result<(), StackError> {
-	match pointer.key() {
-		Some(_) => Ok(()),
-		None => Err(StackError::Unsigned),
-	}
 }
 
 /// What names under `tld` already are, when that rules it out as a stack's

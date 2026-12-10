@@ -146,12 +146,13 @@ pub struct StackStatus {
 	/// and services from it. On a stack allowed reserved values its light
 	/// specs are the bundled copy's, or for an imported stack those of the copy
 	/// this run started from. It carries no signature, so a light client
-	/// opens from a signed copy instead. On a stack allowed reserved values
-	/// that is the bundled one, whose light specs the core runs. On any other
-	/// stack the bundled copy names the chains from before a wipe, and the
-	/// core hands out no signed copy it took: a host that follows a wipe on
-	/// its light client runs its own stack reader and opens from the copy that
-	/// reader accepted, as `truapi_provider::LightStack::open` says.
+	/// opens from the served bytes of a copy instead. On a stack allowed
+	/// reserved values that is the bundled one, whose light specs the core
+	/// runs. On any other stack the bundled copy names the chains from before
+	/// a wipe, and the core does not hand out the served bytes of a copy it
+	/// took: a host that follows a wipe on its light client runs its own stack
+	/// reader and opens from the copy that reader accepted, as
+	/// `truapi_provider::LightStack::open` says.
 	pub descriptor: String,
 	/// The descriptor's `generation`, which changes when the stack restarts
 	/// its chains. An operator can leave it unchanged after a wipe that gave a
@@ -235,14 +236,16 @@ pub struct StackSource {
 }
 
 impl StackSource {
-	/// Starts from the newer of `bundled`, the signed copy the build ships,
-	/// and `stored`, the record the last [`Self::fetched`] returned.
+	/// Starts from `bundled`, the copy the build ships, or `stored`, the
+	/// record the last [`Self::fetched`] returned, as [`StackReader::load`]
+	/// picks.
 	/// `reserved_values` is the build's policy, already checked. Every copy,
 	/// bundled, stored or fetched, is held to it.
 	///
-	/// Fails when `bundled` does not verify under the pointer's key or is not
-	/// a stack the core can run. A stored record the core would refuse is
-	/// ignored until the next copy the core takes replaces it.
+	/// Fails when `bundled` is not a stack the core can run, or does not
+	/// verify under the pointer's key when the pointer carries one. A stored
+	/// record the core would refuse is ignored until the next copy the core
+	/// takes replaces it.
 	pub fn load(
 		pointer: Pointer,
 		bundled: &[u8],

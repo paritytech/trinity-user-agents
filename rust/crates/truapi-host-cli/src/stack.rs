@@ -78,10 +78,11 @@ pub enum StackCommand {
 		#[arg(long, conflicts_with = "stack")]
 		config: Option<PathBuf>,
 	},
-	/// Fetch and verify a signed stack, and write the copy a host build ships.
+	/// Fetch and verify a stack, and write the copy a host build ships.
 	///
-	/// The previous copy at `--out` counts as stored, so a rebundle never lowers
-	/// `sequence`, and pins the `tld`. Refuses an expired copy.
+	/// The previous copy at `--out` counts as stored: it pins the `tld`, and a
+	/// rebundle of a signed stack never lowers `sequence`. Refuses an expired
+	/// copy.
 	Bundle {
 		/// A link or a URL.
 		stack: String,
@@ -266,8 +267,8 @@ async fn bundle(
 	skip_same_projection: bool,
 	light_specs_out: Option<&Path>,
 ) -> Result<()> {
-	let Some(pointer) = pointer_of(stack, key)?.filter(|pointer| pointer.key().is_some()) else {
-		bail!("bundle needs a signed stack: a link or URL with a key");
+	let Some(pointer) = pointer_of(stack, key)? else {
+		bail!("bundle needs a link or URL to fetch the stack from");
 	};
 	let previous = match fs::read(out) {
 		Ok(bytes) => Some(bytes),
