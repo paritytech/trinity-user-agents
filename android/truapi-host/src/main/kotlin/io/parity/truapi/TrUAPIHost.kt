@@ -98,7 +98,6 @@ import uniffi.truapi.PocketEntry
 import uniffi.truapi.DevicePermissionStatus
 import uniffi.truapi.ExpandedCardCoverOutcome
 import uniffi.truapi.ExpandedCardTurnOutcome
-import uniffi.truapi.ExtensionVersionMap
 import uniffi.truapi.NativeProductExecution
 import uniffi.truapi.NativeTrUApiHostRuntime
 import uniffi.truapi.NativeWorkerClaim
@@ -379,14 +378,6 @@ interface HostBridge {
      */
     @Throws(HostRejection::class)
     suspend fun featureSupported(request: HostFeatureSupportedRequest): Boolean
-
-    /**
-     * The chains this host builds as V5 general transactions, each with its
-     * transaction extension pipeline; every other chain is built as V4. The
-     * core builds its own extrinsics the same way. Defaults to none.
-     */
-    @Throws(HostRejection::class)
-    suspend fun transactionExtensionVersions(): ExtensionVersionMap = ExtensionVersionMap(chains = emptyList())
 
     /**
      * Request a product worker transition. `Start` means run the worker now;
@@ -846,9 +837,6 @@ private class HostCallbackAdapter(private val bridge: HostBridge) : HostCallback
 
     override suspend fun featureSupported(request: HostFeatureSupportedRequest): Boolean =
         withHostRejection { bridge.featureSupported(request) }
-
-    override suspend fun transactionExtensionVersions(): ExtensionVersionMap =
-        withHostRejection { bridge.transactionExtensionVersions() }
 
     override suspend fun localStorageRead(key: String): ByteArray? =
         withStorageException { bridge.storage.read(key) }

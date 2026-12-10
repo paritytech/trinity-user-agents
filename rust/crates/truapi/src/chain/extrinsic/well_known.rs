@@ -4,6 +4,7 @@
 use scale_info::{PortableRegistry, TypeDef};
 use subxt::{
 	ext::{
+		frame_decode::extrinsics::ExtrinsicExtensionInfoArg,
 		scale_decode::visitor::{IgnoreVisitor, decode_with_visitor},
 		scale_encode::EncodeAsType,
 	},
@@ -166,6 +167,18 @@ pub fn well_known_extension(name: &str, chain: &ChainValues) -> Option<SuppliedE
 		_ => return None,
 	};
 	Some(extension)
+}
+
+/// The values an unset extension with no well-known value takes: the
+/// defaults of its explicit and implicit types, or `None` when either type
+/// has no default.
+pub fn default_values(
+	declared: &ExtrinsicExtensionInfoArg<'_, u32>,
+	types: &PortableRegistry,
+) -> Option<EncodedExtensionValues> {
+	let explicit = default_value_for_type(declared.id, types)?;
+	let implicit = default_value_for_type(declared.implicit_id, types)?;
+	Some(EncodedExtensionValues { explicit, implicit })
 }
 
 /// The value an unset extension value of type `type_id` takes: nothing for an

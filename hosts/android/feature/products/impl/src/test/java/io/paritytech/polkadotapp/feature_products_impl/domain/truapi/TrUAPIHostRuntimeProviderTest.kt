@@ -121,7 +121,6 @@ class TrUAPIHostRuntimeProviderTest {
         paymentPlatforms = mockk(relaxed = true),
         scannerBridge = mockk(),
         installations = mockk(),
-        extensionVersions = mockk(),
         coreEventLogger = CoreEventLogger { _, _, _, _ -> },
         deviceKeyHandOver = mockk { every { keyToHandOver() } returns null },
         materialsSwitch = mockk(relaxed = true),

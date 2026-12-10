@@ -9,7 +9,7 @@ use subxt_rpcs::RpcClient;
 
 use super::{StatementSubmitError, start_statement_watch_over, submit_sso};
 use crate::{
-	chain::{ExtrinsicService, FixedExtensionVersions, tokio_spawner},
+	chain::{ExtrinsicService, tokio_spawner},
 	host_logic::{
 		root_entropy::RootEntropy,
 		statement_store::{
@@ -94,9 +94,7 @@ impl LivePeopleStatements {
 		let scans = alloc::scan_collections(&rpc, &metadata, &signer, &[LITE_PEOPLE], scan)
 			.await
 			.unwrap();
-		let versions = Arc::new(FixedExtensionVersions::one_chain(H256(self.genesis), 1));
-		let extrinsics =
-			ExtrinsicService::from_provider(self.provider.clone(), tokio_spawner(), versions);
+		let extrinsics = ExtrinsicService::from_provider(self.provider.clone(), tokio_spawner());
 		let target_chain =
 			alloc::ExtrinsicTarget { extrinsics: &extrinsics, genesis: H256(self.genesis) };
 		let registration = slot.registration_params(&person.network_suffix);

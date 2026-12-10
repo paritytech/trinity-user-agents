@@ -11,26 +11,23 @@ use subxt::{
 use super::{
 	ExtrinsicBuildError, ExtrinsicBuilder,
 	builder::{BuildSource, RuntimeAtBirth, start_build},
-	version_map::VersionMapCache,
 };
 use crate::{
 	Spawner,
 	chain::{AccountNonces, HashAndNumber, WatchedStorage},
 	chain_runtime::{ChainRuntime, HostChainProvider},
-	platform::{ChainProvider, ExtrinsicVersionHost},
+	platform::ChainProvider,
 };
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 
-/// What [`ExtrinsicService`] reads from the chain and the host.
+/// What [`ExtrinsicService`] reads from the chain.
 pub struct ExtrinsicServiceDeps {
 	/// The runtime at the finalized head.
 	pub storage: Arc<dyn WatchedStorage>,
 	/// The signer's next nonce.
 	pub nonces: Arc<dyn AccountNonces>,
-	/// Which chains the host builds as V5.
-	pub versions: Arc<dyn ExtrinsicVersionHost>,
 }
 
 /// Builds signed or authorized extrinsics born at a chain's finalized head,
@@ -38,7 +35,6 @@ pub struct ExtrinsicServiceDeps {
 pub struct ExtrinsicService {
 	storage: Arc<dyn WatchedStorage>,
 	nonces: Arc<dyn AccountNonces>,
-	versions: Arc<VersionMapCache>,
 	cached_runtime: Option<CachedRuntime>,
 }
 
@@ -51,29 +47,23 @@ struct CachedRuntime {
 impl ExtrinsicService {
 	/// A service over `deps`.
 	pub fn new(deps: ExtrinsicServiceDeps) -> Self {
-		let ExtrinsicServiceDeps { storage, nonces, versions } = deps;
-		let versions = Arc::new(VersionMapCache::new(versions));
-		Self { storage, nonces, versions, cached_runtime: None }
+		let ExtrinsicServiceDeps { storage, nonces } = deps;
+		Self { storage, nonces, cached_runtime: None }
 	}
 
 	/// A service that reaches chains through `provider`, for programs that
 	/// run without the core, such as the CLI.
-	pub fn from_provider(
-		provider: Arc<dyn ChainProvider>,
-		spawner: Spawner,
-		versions: Arc<dyn ExtrinsicVersionHost>,
-	) -> Self {
+	pub fn from_provider(provider: Arc<dyn ChainProvider>, spawner: Spawner) -> Self {
 		let chain = ChainRuntime::new(Arc::new(HostChainProvider::new(provider)), spawner);
-		Self::over_chain(chain, versions)
+		Self::over_chain(chain)
 	}
 
 	/// A service that reads the chain through `chain`, sharing its pooled
 	/// connections.
-	pub fn over_chain(chain: ChainRuntime, versions: Arc<dyn ExtrinsicVersionHost>) -> Self {
+	pub fn over_chain(chain: ChainRuntime) -> Self {
 		Self::new(ExtrinsicServiceDeps {
 			storage: Arc::new(chain.clone()),
 			nonces: Arc::new(chain),
-			versions,
 		})
 	}
 
@@ -97,7 +87,6 @@ impl ExtrinsicService {
 		Ok(Self {
 			storage: self.storage.clone(),
 			nonces: self.nonces.clone(),
-			versions: self.versions.clone(),
 			cached_runtime: Some(cached_runtime),
 		})
 	}
@@ -128,13 +117,6 @@ impl BuildSource for ExtrinsicService {
 		}
 		let client = self.storage.client_at_finalized_head(genesis).await?;
 		Ok(runtime_at(&client))
-	}
-
-	async fn host_extension_version(
-		&self,
-		genesis: H256,
-	) -> Result<Option<u8>, ExtrinsicBuildError> {
-		self.versions.host_extension_version(genesis).await
 	}
 
 	async fn account_nonce(

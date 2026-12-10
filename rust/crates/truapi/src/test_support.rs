@@ -304,9 +304,6 @@ pub struct StubPlatform {
 	/// answer stays in flight while the test acts on the host. Applies to
 	/// `rpc_responder` answers.
 	pub rpc_method_gates: MethodGates,
-	/// The chains the core builds as V5 general transactions; none by
-	/// default, so every chain is built as V4.
-	pub transaction_extension_versions: crate::platform::ExtensionVersionMap,
 	pub sso_response_script: Option<SsoResponseScript>,
 	/// How many SSO subscriptions get dotli's halt error before any is
 	/// acknowledged.
@@ -1693,15 +1690,6 @@ impl PlatformPermissions for StubPlatform {
 		} else {
 			crate::platform::PermissionDecision::AllowAlways
 		})
-	}
-}
-
-#[async_trait::async_trait]
-impl crate::platform::ExtrinsicVersionHost for StubPlatform {
-	async fn transaction_extension_versions(
-		&self,
-	) -> Result<crate::platform::ExtensionVersionMap, v01::GenericError> {
-		Ok(self.transaction_extension_versions.clone())
 	}
 }
 

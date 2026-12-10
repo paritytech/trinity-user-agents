@@ -42,7 +42,6 @@ import uniffi.truapi.AuthState
 import uniffi.truapi.CoreAttribute
 import uniffi.truapi.ExecutableKind
 import uniffi.truapi.ExpandedCardCoverOutcome
-import uniffi.truapi.ExtensionVersionMap
 import uniffi.truapi.HostDevicePermissionRequest
 import uniffi.truapi.HostFeatureSupportedRequest
 import uniffi.truapi.HostNavigateToException
@@ -84,7 +83,6 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
     private val networkStateService: NetworkStateService,
     private val dotNsTldProvider: DotNsTldProvider,
     private val productGameReminder: ProductGameReminder,
-    private val extensionVersions: TrUAPIExtensionVersions,
     private val coreEventLogger: CoreEventLogger,
     @Assisted private val scope: CoroutineScope,
 ) {
@@ -242,9 +240,6 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
             }
 
         override fun currentTheme(): HostThemeSubscribeItem = cachedTheme.get()
-
-        override suspend fun transactionExtensionVersions(): ExtensionVersionMap =
-            extensionVersions.resolve().getOrElse { throw it }
 
         override fun chainConnect(genesisHash: ByteArray): UInt? = chainProvider.connect(genesisHash)
 

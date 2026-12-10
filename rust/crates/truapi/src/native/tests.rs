@@ -432,11 +432,6 @@ impl HostCallbacks for EventCallbacks {
 		Ok(false)
 	}
 
-	async fn transaction_extension_versions(
-		&self,
-	) -> Result<crate::platform::ExtensionVersionMap, HostRejection> {
-		Ok(crate::platform::ExtensionVersionMap::default())
-	}
 	async fn local_storage_read(
 		&self,
 		_key: String,
@@ -2864,11 +2859,6 @@ fn start_ws_bridge_twice_returns_already_running() {
 			Ok(false)
 		}
 
-		async fn transaction_extension_versions(
-			&self,
-		) -> Result<crate::platform::ExtensionVersionMap, HostRejection> {
-			Ok(crate::platform::ExtensionVersionMap::default())
-		}
 		async fn local_storage_read(
 			&self,
 			_key: String,
@@ -3055,11 +3045,6 @@ fn pending_permission_decision_does_not_stall_bridge() {
 			Ok(true)
 		}
 
-		async fn transaction_extension_versions(
-			&self,
-		) -> Result<crate::platform::ExtensionVersionMap, HostRejection> {
-			Ok(crate::platform::ExtensionVersionMap::default())
-		}
 		async fn local_storage_read(
 			&self,
 			_key: String,

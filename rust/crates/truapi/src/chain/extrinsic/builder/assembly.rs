@@ -29,30 +29,25 @@ use crate::chain::{
 		ExtrinsicBuildError, ExtrinsicVersion, InheritedImplication,
 		extension::{AnyExtension, ExtensionValueTypes, SuppliedExtension},
 		signature::SubstrateSigner,
-		version::{choose_extrinsic_version, pipeline_names},
+		version::{choose_extrinsic_version, extension_info, pipeline_names},
 		well_known::{
 			CHECK_MORTALITY, ChainValues, EncodedExtensionValues, VERIFY_MULTI_SIGNATURE,
-			default_value_for_type, well_known_extension,
+			default_values, well_known_extension,
 		},
 	},
 };
 
 /// Builds the extrinsic `builder` describes, born at `runtime`.
 ///
-/// It reads from the builder's source only what the caller left unset: the
-/// host's pipeline when no version is pinned, and the signer's next nonce
-/// when no nonce is set.
+/// It reads from the builder's source only the signer's next nonce, and
+/// only when no nonce is set.
 pub async fn assemble(
 	builder: ExtrinsicBuilder<'_>,
 	runtime: RuntimeAtBirth,
 ) -> Result<MortalExtrinsic, ExtrinsicBuildError> {
-	let (source, genesis, signer) = (builder.source, builder.genesis, builder.signer());
-	let signed = signer.is_some();
-	let version =
-		choose_extrinsic_version(builder.version, source, genesis, signed, &runtime.metadata)
-			.await?;
-	let nonce = choose_nonce(builder.nonce, signer, source, genesis).await?;
-	encode_extrinsic(builder, runtime, version, nonce)
+	let nonce =
+		choose_nonce(builder.nonce, builder.signer(), builder.source, builder.genesis).await?;
+	encode_extrinsic(builder, runtime, nonce)
 }
 
 /// The nonce `CheckNonce` carries: the caller's, else the signer's next index
@@ -72,22 +67,22 @@ async fn choose_nonce(
 	source.account_nonce(genesis, signer.account_id()).await
 }
 
-/// Encodes the extrinsic once its version and nonce are settled.
+/// Encodes the extrinsic once its nonce is settled.
 fn encode_extrinsic(
 	builder: ExtrinsicBuilder<'_>,
 	runtime: RuntimeAtBirth,
-	version: ExtrinsicVersion,
 	nonce: u64,
 ) -> Result<MortalExtrinsic, ExtrinsicBuildError> {
-	let ExtrinsicBuilder { genesis, call, extensions, period, .. } = builder;
+	let ExtrinsicBuilder { genesis, call, extensions, period, version, .. } = builder;
 	let metadata = runtime.metadata.clone();
+	let mortality = Mortality::new(runtime.birth, period)?;
+	let chain = chain_values(genesis, &runtime, mortality, nonce);
+	let version = choose_extrinsic_version(version, &extensions, &chain, &metadata)?;
 	check_format_supported(version, &metadata)?;
 	let pending_call = call.ok_or(ExtrinsicBuildError::NoCall)?;
 	let call = EncodedCall::new(pending_call.as_ref(), &metadata)?;
 	let (extensions, v4_signature) = supplied_extensions(version, extensions, &metadata)?;
 	let v4_signer = v4_signature.as_deref().and_then(AnyExtension::signer);
-	let mortality = Mortality::new(runtime.birth, period)?;
-	let chain = chain_values(genesis, &runtime, mortality, nonce);
 	let fold = PipelineFold { version, call: &call, chain, types: metadata.types() };
 	let encoded = fold.fill_pipeline(extensions, &metadata)?;
 	let bytes = fold.extrinsic_bytes(&encoded, v4_signer, &metadata)?;
@@ -251,7 +246,9 @@ impl PipelineFold<'_> {
 		let Some(extension) =
 			supplied.or_else(|| well_known_extension(&declared.name, &self.chain))
 		else {
-			return use_default_values_for_unset_extension(declared, self.types);
+			return default_values(declared, self.types).ok_or_else(|| {
+				ExtrinsicBuildError::MissingExtension { extension: declared.name.to_string() }
+			});
 		};
 		let types = ExtensionValueTypes { explicit: declared.id, implicit: declared.implicit_id };
 		extension.encode(implication, types, self.types)
@@ -271,16 +268,6 @@ impl PipelineFold<'_> {
 			None => parts.encode_v5(self.version.extension_version(), metadata),
 		}
 	}
-}
-
-fn use_default_values_for_unset_extension(
-	declared: &ExtrinsicExtensionInfoArg<'_, u32>,
-	types: &PortableRegistry,
-) -> Result<EncodedExtensionValues, ExtrinsicBuildError> {
-	let missing = || ExtrinsicBuildError::MissingExtension { extension: declared.name.to_string() };
-	let explicit = default_value_for_type(declared.id, types).ok_or_else(missing)?;
-	let implicit = default_value_for_type(declared.implicit_id, types).ok_or_else(missing)?;
-	Ok(EncodedExtensionValues { explicit, implicit })
 }
 
 /// Checks that both of an extension's values decode as their metadata types and
@@ -311,15 +298,6 @@ fn check_value_shape(
 	decode_with_visitor(&mut cursor, type_id, types, IgnoreVisitor::new())
 		.map_err(|error| shape_error(error.to_string()))?;
 	cursor.is_empty().ok_or_else(|| shape_error(format!("{} trailing byte(s)", cursor.len())))
-}
-
-fn extension_info(
-	metadata: &Metadata,
-	extension_version: u8,
-) -> Result<ExtrinsicExtensionInfo<'_, u32>, ExtrinsicBuildError> {
-	metadata.extrinsic_extension_info(Some(extension_version)).map_err(|error| {
-		ExtrinsicBuildError::UnknownPipeline { extension_version, reason: error.to_string() }
-	})
 }
 
 /// The call with its metadata entry, its encoded arguments and its full

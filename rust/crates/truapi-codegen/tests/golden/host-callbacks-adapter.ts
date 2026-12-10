@@ -39,7 +39,6 @@ import {
   ChatRoomState,
   CoreStorageKey,
   DevicePermissionStatus,
-  ExtensionVersionMap,
   HostContactPick,
   HostContactUsernames,
   HostScan,
@@ -102,7 +101,6 @@ export interface RawCallbacks {
   readCoreStorage(key: Uint8Array): Promise<Uint8Array | null | undefined>;
   writeCoreStorage(key: Uint8Array, value: Uint8Array): Promise<void>;
   clearCoreStorage(key: Uint8Array): Promise<void>;
-  transactionExtensionVersions(): Promise<Uint8Array>;
   featureSupported(request: Uint8Array): Promise<Uint8Array>;
   scheduleGameReminder?(
     product: Uint8Array,
@@ -259,10 +257,6 @@ export function createWasmRawCallbacks(
       ),
     clearCoreStorage: async (key) =>
       await callbacks.coreStorage.clearCoreStorage(CoreStorageKey.dec(key)),
-    transactionExtensionVersions: async () =>
-      ExtensionVersionMap.enc(
-        await callbacks.extrinsicVersion.transactionExtensionVersions(),
-      ),
     featureSupported: async (request) =>
       HostFeatureSupportedResponse.enc(
         await callbacks.features.featureSupported(

@@ -15,7 +15,7 @@ use crate::{
 		HashAndNumber, MortalExtrinsic, RuntimeApiCaller, SubstrateSigner, TxSubmitter, WatchEvent,
 	},
 	chain_runtime::{ChainRuntime, HostChainProvider, RuntimeFailure, encode_hex},
-	platform::{ChainProvider, ExtrinsicVersionHost},
+	platform::ChainProvider,
 };
 
 const REVIVE_PALLET: &str = "Revive";
@@ -141,11 +141,10 @@ impl EvmContractCaller {
 	pub fn from_provider(
 		provider: Arc<dyn ChainProvider>,
 		spawner: Spawner,
-		versions: Arc<dyn ExtrinsicVersionHost>,
 		genesis: H256,
 	) -> Self {
 		let chain = ChainRuntime::new(Arc::new(HostChainProvider::new(provider)), spawner);
-		let extrinsics = ExtrinsicService::over_chain(chain.clone(), versions);
+		let extrinsics = ExtrinsicService::over_chain(chain.clone());
 		Self::new(chain, extrinsics, genesis)
 	}
 

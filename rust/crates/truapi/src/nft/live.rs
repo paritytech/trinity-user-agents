@@ -36,15 +36,15 @@ use truapi::latest::{
 use super::{
 	ImportedSecretStore, ItemKey, NftLedger, NftLedgerDeps, PurseId, ScarcityMoveBudget,
 	ScarcityTransfersDeps,
-	scarcity::{ASSET_HUB_PIPELINE, FixedMoveBudget, MoveBudget, MoveBudgetSource},
+	scarcity::{FixedMoveBudget, MoveBudget, MoveBudgetSource},
 	testing::{FixedEntropy, FixedInstallation, TEST_INSTALLATION},
 	with_scarcity_transfers,
 };
 use crate::{
 	chain::{
 		BlockBackend, ChainHeads, DispatchOutcome, EncodedExtrinsic, ExtrinsicService,
-		FixedExtensionVersions, HashAndNumber, TxSubmitter, WatchEvent, WatchedStorage,
-		bundled_paseo_next_v2, live_asset_hub, live_asset_hub_genesis, tokio_spawner,
+		HashAndNumber, TxSubmitter, WatchEvent, WatchedStorage, bundled_paseo_next_v2,
+		live_asset_hub, live_asset_hub_genesis, tokio_spawner,
 	},
 	chain_runtime::ChainRuntime,
 	durable::{DurableRegistry, live_engine},
@@ -71,7 +71,7 @@ struct CollectionOwner {
 	chain: ChainRuntime,
 	genesis: H256,
 	signer: Sr25519Signer,
-	/// Builds the owner's calls on pipeline 1, as the host builds Asset Hub.
+	/// Builds the owner's calls.
 	extrinsics: ExtrinsicService,
 }
 
@@ -87,8 +87,7 @@ impl CollectionOwner {
 			None => entropy.derive_sr25519_hard_path(&["Alice"]),
 		}
 		.expect("the owner key derives");
-		let versions = Arc::new(FixedExtensionVersions::one_chain(genesis, ASSET_HUB_PIPELINE));
-		let extrinsics = ExtrinsicService::over_chain(chain.clone(), versions);
+		let extrinsics = ExtrinsicService::over_chain(chain.clone());
 		Self { chain, genesis, signer: Sr25519Signer::from_keypair(&keypair), extrinsics }
 	}
 
@@ -165,14 +164,13 @@ fn live_purses_with_budget(
 	let imported = ImportedSecretStore::new(Arc::new(MemoryEncryptedStorage::default()));
 	let storage: Arc<dyn WatchedStorage> = Arc::new(chain.clone());
 	let heads = Arc::new(chain.clone());
-	let versions = Arc::new(FixedExtensionVersions::one_chain(genesis, ASSET_HUB_PIPELINE));
 	let transfers = ScarcityTransfersDeps {
 		storage: storage.clone(),
 		heads,
 		genesis,
 		signer: keys.clone(),
 		imported: imported.clone(),
-		extrinsics: Arc::new(ExtrinsicService::over_chain(chain.clone(), versions)),
+		extrinsics: Arc::new(ExtrinsicService::over_chain(chain.clone())),
 		budget: budget.clone(),
 	};
 	let engine = live_engine(chain, db.clone(), with_scarcity_transfers(registry, transfers));

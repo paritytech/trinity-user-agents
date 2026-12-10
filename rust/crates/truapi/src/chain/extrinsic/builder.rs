@@ -40,18 +40,11 @@ pub struct RuntimeAtBirth {
 	pub metadata: ArcMetadata,
 }
 
-/// What a build reads from the chain and the host.
+/// What a build reads from the chain.
 #[async_trait::async_trait]
 pub trait BuildSource: Sync {
 	/// The runtime at the block the extrinsic is born at.
 	async fn runtime_at_birth(&self, genesis: H256) -> Result<RuntimeAtBirth, ExtrinsicBuildError>;
-
-	/// The host's pipeline for the chain, or `None` when the host builds it
-	/// as V4.
-	async fn host_extension_version(
-		&self,
-		genesis: H256,
-	) -> Result<Option<u8>, ExtrinsicBuildError>;
 
 	/// The next nonce of the signer `account`.
 	async fn account_nonce(
@@ -192,7 +185,8 @@ impl<'a> ExtrinsicBuilder<'a> {
 		self
 	}
 
-	/// Pins the extrinsic version instead of taking the host's default.
+	/// Pins the extrinsic version instead of taking the newest one that can
+	/// carry the build.
 	pub fn with_extrinsic_version(mut self, version: ExtrinsicVersion) -> Self {
 		self.version = Some(version);
 		self

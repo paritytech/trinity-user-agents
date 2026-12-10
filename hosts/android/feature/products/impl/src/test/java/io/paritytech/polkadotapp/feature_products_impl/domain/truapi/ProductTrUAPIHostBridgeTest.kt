@@ -57,7 +57,6 @@ class ProductTrUAPIHostBridgeTest {
         networkStateService = mockk { every { defaultNetwork } returns MutableStateFlow(null) },
         dotNsTldProvider = mock(DotNsTldProvider::class.java),
         productGameReminder = gameReminder,
-        extensionVersions = mockk(),
         coreEventLogger = CoreEventLogger { _, _, _, _ -> },
         scope = scope,
     )

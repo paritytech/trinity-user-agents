@@ -2,7 +2,12 @@
 //! with an independent builder: the statement allowance assembler, its
 //! implication, or subxt's own V4 transaction.
 
-use std::sync::{Arc, Mutex};
+use std::{
+	collections::BTreeMap,
+	sync::{Arc, Mutex},
+};
+
+use frame_metadata::{RuntimeMetadata, RuntimeMetadataPrefixed, v16::TransactionExtensionMetadata};
 
 use futures::executor::block_on;
 
@@ -27,15 +32,16 @@ use subxt::{
 
 use super::{
 	ExtensionError, ExtrinsicBuildError, ExtrinsicBuilder, ExtrinsicVersion, InheritedImplication,
-	TransactionExtension, builder::RuntimeAtBirth, signature::VerifySignatureExtension,
-	version::choose_extrinsic_version, well_known::default_value_for_type,
+	TransactionExtension, UnfitVersion, builder::RuntimeAtBirth,
+	signature::VerifySignatureExtension, version::pipeline_names,
+	well_known::default_value_for_type,
 };
 use crate::{
 	chain::{HashAndNumber, MortalExtrinsic, extrinsic::tests::offline_source::OfflineSource},
 	host_logic::dotns_gateway::AsDotnsGatewayExtension,
 	host_internal::extrinsic::{
 		Sr25519Signer,
-		tests::{bulletin_chain_state, split_v4},
+		tests::{BULLETIN_METADATA_BYTES, bulletin_chain_state, split_v4},
 	},
 };
 
@@ -54,11 +60,15 @@ const BIRTH: HashAndNumber = HashAndNumber { hash: H256([0x11; 32]), number: 100
 mod offline_source;
 
 fn runtime(metadata_bytes: &[u8]) -> RuntimeAtBirth {
+	runtime_running(Metadata::decode_from(metadata_bytes).unwrap())
+}
+
+fn runtime_running(metadata: Metadata) -> RuntimeAtBirth {
 	RuntimeAtBirth {
 		birth: BIRTH,
 		spec_version: 1_000_000,
 		transaction_version: 1,
-		metadata: Metadata::decode_from(metadata_bytes).unwrap().arc(),
+		metadata: metadata.arc(),
 	}
 }
 
@@ -347,42 +357,186 @@ fn only_a_signed_build_without_a_nonce_reads_the_account_nonce() {
 	assert_eq!(unsigned_reads, 0);
 }
 
-fn default_version(
-	host_extension_version: Option<u8>,
-	signed: bool,
-	metadata_bytes: &[u8],
+/// The version `extrinsic` was built as, read from its header.
+fn version_of(extrinsic: &MortalExtrinsic) -> ExtrinsicVersion {
+	let mut input = extrinsic.extrinsic.bytes();
+	Compact::<u32>::decode(&mut input).unwrap();
+	match *input {
+		[0x84, ..] => ExtrinsicVersion::V4,
+		[0x45, extension_version, ..] => ExtrinsicVersion::V5 { extension_version },
+		_ => panic!("expected a V4 signed or V5 general extrinsic"),
+	}
+}
+
+/// The version a remark on `metadata` is built as, signed by `signer` when
+/// there is one.
+fn built_version(
+	metadata: Metadata,
+	signer: Option<&Sr25519Signer>,
+	setup: impl FnOnce(ExtrinsicBuilder<'_>) -> ExtrinsicBuilder<'_>,
 ) -> ExtrinsicVersion {
-	let source = OfflineSource::new(H256(GENESIS), runtime(metadata_bytes))
-		.with_host_extension_version(host_extension_version);
-	let metadata = Metadata::decode_from(metadata_bytes).unwrap();
-	let version = choose_extrinsic_version(None, &source, H256(GENESIS), signed, &metadata);
-	block_on(version).unwrap()
+	version_of(&build_on(runtime_running(metadata), signer, setup).unwrap())
 }
 
-/// The host's map decides the default exactly as the native hosts do.
-#[test]
-fn the_host_map_decides_the_default_version() {
-	let v5_zero = ExtrinsicVersion::V5 { extension_version: 0 };
-
-	assert_eq!(default_version(None, true, PEOPLE), ExtrinsicVersion::V4);
-	assert_eq!(default_version(Some(0), true, PEOPLE), v5_zero);
-	// Asset Hub's pipeline 0 has no `VerifyMultiSignature`.
-	assert_eq!(default_version(Some(0), true, ASSET_HUB), ExtrinsicVersion::V4);
-	assert_eq!(default_version(Some(0), false, ASSET_HUB), v5_zero);
+/// Asset Hub's pipelines 0, which lacks `VerifyMultiSignature`, and 1, which
+/// has it.
+fn asset_hub_pipelines() -> (Vec<String>, Vec<String>) {
+	let metadata = Metadata::decode_from(ASSET_HUB).unwrap();
+	(pipeline_names(&metadata, 0).unwrap(), pipeline_names(&metadata, 1).unwrap())
 }
 
-/// A pinned version never asks the host, so a host that cannot answer does
-/// not fail a build that does not need its answer.
+/// Asset Hub's runtime with its pipelines replaced by `pipelines`, numbered
+/// from 0, each listed by extension name. It also declares `NewAuthorizer`,
+/// an extension whose value is a `bool`, so it has no default and no
+/// well-known value.
+fn asset_hub_with_pipelines(pipelines: &[Vec<String>]) -> Metadata {
+	let mut prefixed = RuntimeMetadataPrefixed::decode(&mut &ASSET_HUB[..]).unwrap();
+	let RuntimeMetadata::V16(runtime) = &mut prefixed.1 else {
+		panic!("the Asset Hub fixture is metadata v16");
+	};
+	let extensions = &mut runtime.extrinsic.transaction_extensions;
+	let restrict_origins = extensions
+		.iter()
+		.find(|extension| extension.identifier == "RestrictOrigins")
+		.unwrap()
+		.clone();
+	extensions.push(TransactionExtensionMetadata {
+		identifier: "NewAuthorizer".to_string(),
+		..restrict_origins
+	});
+	let index_of = |name: &String| {
+		let index = extensions.iter().position(|extension| extension.identifier == *name).unwrap();
+		Compact(u32::try_from(index).unwrap())
+	};
+	let by_version: BTreeMap<u8, Vec<Compact<u32>>> = pipelines
+		.iter()
+		.enumerate()
+		.map(|(version, names)| {
+			(u8::try_from(version).unwrap(), names.iter().map(index_of).collect())
+		})
+		.collect();
+	runtime.extrinsic.transaction_extensions_by_version = by_version;
+	Metadata::try_from(prefixed).unwrap()
+}
+
+/// A signed build takes the newest pipeline that verifies signatures, and an
+/// unsigned one the newest pipeline. A runtime that adds a pipeline without
+/// `VerifyMultiSignature` must not leave a signed build with nowhere to put
+/// its signature, which the node rejects as `UnknownOrigin`.
 #[test]
-fn a_pinned_version_does_not_read_the_host() {
-	let source = people().with_host_extension_version(Some(0));
-	let metadata = Metadata::decode_from(PEOPLE).unwrap();
-	let pinned = Some(ExtrinsicVersion::V4);
+fn a_signed_build_takes_the_newest_pipeline_that_verifies_signatures() {
+	let (without_signature, with_signature) = asset_hub_pipelines();
+	let pipelines = [without_signature.clone(), with_signature, without_signature];
+	let signer = test_signer();
 
-	let version = choose_extrinsic_version(pinned, &source, H256(GENESIS), true, &metadata);
+	let signed =
+		built_version(asset_hub_with_pipelines(&pipelines), Some(&signer), |builder| builder);
+	let unsigned = built_version(asset_hub_with_pipelines(&pipelines), None, |builder| builder);
 
-	assert_eq!(block_on(version).unwrap(), ExtrinsicVersion::V4);
-	assert_eq!(source.host_reads(), 0);
+	assert_eq!(
+		[signed, unsigned],
+		[
+			ExtrinsicVersion::V5 { extension_version: 1 },
+			ExtrinsicVersion::V5 { extension_version: 2 }
+		]
+	);
+}
+
+/// Where no pipeline verifies signatures, as on a relay chain, a signed build
+/// is V4, which carries its signature in the preamble.
+#[test]
+fn a_signed_build_is_v4_where_no_pipeline_verifies_signatures() {
+	let (without_signature, _) = asset_hub_pipelines();
+	let signer = test_signer();
+
+	let version =
+		built_version(asset_hub_with_pipelines(&[without_signature]), Some(&signer), |builder| {
+			builder
+		});
+
+	assert_eq!(version, ExtrinsicVersion::V4);
+}
+
+/// A runtime upgrade that adds a pipeline the build cannot fill keeps builds
+/// on the newest one they can fill, instead of failing every build on the
+/// chain, until a caller supplies the new extension.
+#[test]
+fn a_newer_pipeline_the_build_cannot_fill_is_passed_over() {
+	let (without_signature, with_signature) = asset_hub_pipelines();
+	let mut requires_new_authorizer = with_signature.clone();
+	requires_new_authorizer.push("NewAuthorizer".to_string());
+	let pipelines = [without_signature, with_signature, requires_new_authorizer];
+	let signer = test_signer();
+
+	let left_unset =
+		built_version(asset_hub_with_pipelines(&pipelines), Some(&signer), |builder| builder);
+	let supplied = built_version(asset_hub_with_pipelines(&pipelines), Some(&signer), |builder| {
+		builder.with_extension(FixedBytesExtension::explicit_only("NewAuthorizer", vec![0x01]))
+	});
+
+	assert_eq!(
+		[left_unset, supplied],
+		[
+			ExtrinsicVersion::V5 { extension_version: 1 },
+			ExtrinsicVersion::V5 { extension_version: 2 }
+		]
+	);
+}
+
+/// When no version can carry a build, the error says what each version
+/// lacks, newest first, so the caller sees which extension to fix.
+#[test]
+fn a_build_no_version_can_carry_names_what_each_version_lacks() {
+	let signer = test_signer();
+	let error = build_error(ASSET_HUB, Some(&signer), |builder| {
+		builder.with_extension(FixedBytesExtension::explicit_only("AsPerson", vec![0x00]))
+	});
+	let unfit = |version, undeclared: &[&str]| UnfitVersion {
+		version,
+		undeclared: undeclared.iter().map(|name| name.to_string()).collect(),
+		missing: Vec::new(),
+	};
+
+	let ExtrinsicBuildError::NoFitVersion { tried } = error else {
+		panic!("expected NoFitVersion, got {error:?}");
+	};
+	assert_eq!(
+		tried,
+		[
+			unfit(ExtrinsicVersion::V5 { extension_version: 1 }, &["AsPerson"]),
+			unfit(
+				ExtrinsicVersion::V5 { extension_version: 0 },
+				&["VerifyMultiSignature", "AsPerson"]
+			),
+			unfit(ExtrinsicVersion::V4, &["AsPerson"]),
+		]
+	);
+}
+
+/// A pinned version is built as pinned, even where a newer one would fit.
+#[test]
+fn a_pinned_version_wins_over_the_newest_that_fits() {
+	let signer = test_signer();
+	let metadata = Metadata::decode_from(ASSET_HUB).unwrap();
+
+	let version = built_version(metadata, Some(&signer), |builder| {
+		builder.with_extrinsic_version(ExtrinsicVersion::V4)
+	});
+
+	assert_eq!(version, ExtrinsicVersion::V4);
+}
+
+fn build_on(
+	runtime: RuntimeAtBirth,
+	signer: Option<&Sr25519Signer>,
+	setup: impl FnOnce(ExtrinsicBuilder<'_>) -> ExtrinsicBuilder<'_>,
+) -> Result<MortalExtrinsic, ExtrinsicBuildError> {
+	let source = OfflineSource::new(H256(GENESIS), runtime);
+	let mut builder = source.start_build().with_call(remark());
+	if let Some(signer) = signer {
+		builder = builder.with_origin(signer);
+	}
+	build_offline(setup(builder))
 }
 
 fn build_error(
@@ -390,17 +544,22 @@ fn build_error(
 	signer: Option<&Sr25519Signer>,
 	setup: impl FnOnce(ExtrinsicBuilder<'_>) -> ExtrinsicBuilder<'_>,
 ) -> ExtrinsicBuildError {
-	let source = OfflineSource::new(H256(GENESIS), runtime(metadata_bytes));
-	let mut builder = source.start_build().with_call(remark());
-	if let Some(signer) = signer {
-		builder = builder.with_origin(signer);
-	}
-	build_offline(setup(builder)).unwrap_err()
+	build_on(runtime(metadata_bytes), signer, setup).unwrap_err()
 }
 
 #[test]
 fn a_v4_extrinsic_without_a_signer_is_refused() {
-	let error = build_error(PEOPLE, None, |builder| builder);
+	let error =
+		build_error(PEOPLE, None, |builder| builder.with_extrinsic_version(ExtrinsicVersion::V4));
+
+	std::assert_matches!(error, ExtrinsicBuildError::UnsignedV4);
+}
+
+/// A runtime without V5 leaves an unsigned build only V4, so the error names
+/// the missing signer.
+#[test]
+fn an_unsigned_build_on_a_v4_only_runtime_needs_a_signer() {
+	let error = build_error(BULLETIN_METADATA_BYTES, None, |builder| builder);
 
 	std::assert_matches!(error, ExtrinsicBuildError::UnsignedV4);
 }
@@ -532,7 +691,7 @@ fn a_signed_v5_extrinsic_signs_the_implication_after_verify_multi_signature() {
 			.unwrap();
 	let signer = test_signer();
 
-	let source = people().with_host_extension_version(Some(0));
+	let source = people();
 	let builder = source.start_build().with_call(remark()).with_origin(&signer).with_nonce(0);
 	let built = build_offline(builder).unwrap();
 	let metadata = Metadata::decode_from(PEOPLE).unwrap();
@@ -645,10 +804,13 @@ fn extension_value(extrinsic: &[u8], metadata: &Metadata, name: &str) -> Vec<u8>
 #[test]
 fn a_gateway_origin_restricts_origins() {
 	let who = test_signer();
-	let authorizer =
-		AsDotnsGatewayExtension { ring_proof: vec![0xEE; 785], ring_index: 0, revision: 0, who: &who };
-	let source = OfflineSource::new(H256(GENESIS), runtime(ASSET_HUB))
-		.with_host_extension_version(Some(1));
+	let authorizer = AsDotnsGatewayExtension {
+		ring_proof: vec![0xEE; 785],
+		ring_index: 0,
+		revision: 0,
+		who: &who,
+	};
+	let source = OfflineSource::new(H256(GENESIS), runtime(ASSET_HUB));
 	let builder = source.start_build().with_call(remark()).with_origin(&authorizer);
 
 	let built = build_offline(builder).unwrap();

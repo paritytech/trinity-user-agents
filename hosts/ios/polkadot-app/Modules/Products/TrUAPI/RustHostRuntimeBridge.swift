@@ -159,10 +159,6 @@ final class RustHostRuntimeBridge: HostBridge, @unchecked Sendable {
         try encryptedStorage.delete(key: key)
     }
 
-    func transactionExtensionVersions() async throws -> ExtensionVersionMap {
-        try TrUAPIExtensionVersions.make(chainRegistry: chainRegistry)
-    }
-
     func authStateChanged(state: AuthState) {
         logger.info("[truapi.auth] \(state.logMarker)")
     }

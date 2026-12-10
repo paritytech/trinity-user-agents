@@ -9,9 +9,6 @@ pub enum ExtrinsicBuildError {
 	/// The chain could not be read.
 	#[error(transparent)]
 	Chain(#[from] RuntimeFailure),
-	/// The host could not say which chains it builds as V5.
-	#[error("the host could not list its V5 chains: {0}")]
-	HostVersions(String),
 	/// The builder was given no call.
 	#[error("no call was given, expected one call through with_call or with_call_args")]
 	NoCall,
@@ -51,6 +48,14 @@ pub enum ExtrinsicBuildError {
 		version: ExtrinsicVersion,
 		/// The extrinsic format versions the runtime accepts.
 		supported: Vec<u8>,
+	},
+	/// No version the runtime accepts can carry the build.
+	#[error(
+		"no extrinsic version the runtime accepts can carry this build, expected a pipeline that lists every supplied extension and has a value for the rest; tried {tried:?}"
+	)]
+	NoFitVersion {
+		/// Each version tried, newest first, and why it was passed over.
+		tried: Vec<UnfitVersion>,
 	},
 	/// A V4 extrinsic was requested without a signer.
 	#[error("a V4 extrinsic needs a signer, expected with_origin or a V5 version")]
@@ -126,4 +131,16 @@ pub enum ExtrinsicBuildError {
 	/// frame-decode could not encode the assembled parts.
 	#[error("encoding the extrinsic failed: {0}")]
 	Encode(String),
+}
+
+/// Why a version cannot carry a build.
+#[derive(Debug, PartialEq)]
+pub struct UnfitVersion {
+	/// The version tried.
+	pub version: ExtrinsicVersion,
+	/// Supplied extensions its pipeline does not list.
+	pub undeclared: Vec<String>,
+	/// Extensions its pipeline lists that nothing fills: none was supplied,
+	/// none has a well-known value, and one of its value types has no default.
+	pub missing: Vec<String>,
 }

@@ -206,10 +206,6 @@ class RustProductExecutionBridge: HostBridge, @unchecked Sendable {
         }
     }
 
-    func transactionExtensionVersions() async throws -> ExtensionVersionMap {
-        try TrUAPIExtensionVersions.make(chainRegistry: dependencies.chainRegistry)
-    }
-
     func authStateChanged(state: AuthState) {
         dependencies.logger.info("[truapi.auth] \(dependencies.productId): \(state.logMarker)")
     }

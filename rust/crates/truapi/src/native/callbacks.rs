@@ -178,12 +178,6 @@ pub trait HostCallbacks: Send + Sync {
 		request: latest::HostFeatureSupportedRequest,
 	) -> Result<bool, HostRejection>;
 
-	/// The chains the host builds as V5 general transactions, each with its
-	/// transaction extension pipeline. A chain not listed is built as V4.
-	async fn transaction_extension_versions(
-		&self,
-	) -> Result<crate::platform::ExtensionVersionMap, HostRejection>;
-
 	/// Report a product's first claim (`Start`) or final release (`Stop`) in ledger order.
 	///
 	/// The callback belongs to the host runtime and can run synchronously on the thread that
