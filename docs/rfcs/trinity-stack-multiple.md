@@ -20,8 +20,10 @@ leaves the design to the host teams.
 
 ## Motivation
 
-The PPN spawner brings up a fork for two hours, and no phone can reach it: iOS and Android map their build
-configurations onto three fixed stacks. pop-e2e reaches it only through `FORK_*` variables filled in by hand.
+The PPN spawner brings up a fork for two hours, and no phone can reach it: each iOS and Android build runs the one stack
+its [build config](../design/trinity-stack-build-config.md) names, chosen when the app is built. A developer can build
+the app with a config for their own stack, but a tester cannot point the app they already have at a new one. pop-e2e
+reaches the fork only through `FORK_*` variables filled in by hand.
 
 A desktop or web host runs its own stack while it is not paired: the one its build ships, or one a person picked or
 imported. Dapps run on it as they do today. Pairing puts the phone in charge of signing, and the two hosts talk over a
@@ -43,7 +45,8 @@ two different People chains, so a session on two stacks cannot work.
 ## Stakeholders
 
 - **Host developers**: iOS, Android, polkadot-desktop and dotli. They add a way to import a stack, pick one and see
-  which one they are on, keep each stack's data apart, and agree on a stack when paired.
+  which one they are on, keep each stack's data apart, and agree on a stack when paired. The host CLI already imports a
+  stack with `--stack`, through the core's import, which accepts an unsigned link.
 - **Stack operators**: PPN, whose spawner shows each instance's link and QR code, which `truapi-host stack link` and
   `encodeLink` in `@parity/trinity-stack` produce.
 - **Host specification maintainers**: the `stack` URL route, and stack information in the pairing messages.
@@ -57,15 +60,16 @@ The `stack` route joins `pair` in the host specification's URL schemes.
 
 ### The Imported tier
 
-- A build chooses whether it accepts Imported stacks. PCF's production build does not; Parity's testnet builds do, in
-  dev mode.
+- A build chooses, in its [build config](../design/trinity-stack-build-config.md), whether it accepts Imported stacks.
+  PCF's production build does not; Parity's testnet builds do, in dev mode.
 - An Imported stack may never use reserved values. A fork of Polkadot runs only where a build ships it.
+- An Imported stack may be unsigned, as a Built-in stack that may not use reserved values may.
 - A host activates an Imported stack only after the person confirms it. The prompt shows the stack's name and that it is
-  imported, because the name is whatever the descriptor calls itself. It also says when the stack is local and
-  unencrypted, or when it uses the same TLD as a stack the build ships and so shares its accounts.
+  imported, because the name is whatever the descriptor calls itself. It also says when the stack is unsigned, when it
+  is local and unencrypted, or when it uses the same TLD as a stack the build ships and so shares its accounts.
 - A host marks an Imported stack as imported wherever it asks the person to approve something.
-- A pointer that identifies a stack the host already holds takes that stack's tier, so a link to a Built-in stack opens
-  it with no import prompt.
+- A pointer that identifies a stack the host already holds, by its key or, for an unsigned stack, by its URL, takes that
+  stack's tier, so a link to a Built-in stack opens it with no import prompt.
 - An Imported stack has no stored copy, so the host fetches it before first use. The checks and refresh rules of
   [Hosts load stacks from descriptors](trinity-stack-hosts.md) apply to it as to any stack.
 - After `expiresAt`, a host stops offering the stack. If it is the active stack, the host tells the person and lets them
@@ -74,10 +78,13 @@ The `stack` route joins `pair` in the host specification's URL schemes.
 
 ### Per-stack storage
 
-Importing has a prerequisite on mobile. Today each app build serves one network and keeps one set of user data: Android
-stores it in `app_v2.db`, and iOS in `UserDataModel_v3.sqlite` and `SubstrateDataModel_v3.sqlite`. Switching stacks over
-that storage would overwrite the person's data. A host that offers more than one stack must first keep each stack's data
-and sessions apart, so switching never loses anything. How it does that is the host team's choice.
+Importing has a prerequisite on mobile. [Hosts load stacks from descriptors](trinity-stack-hosts.md) requires that
+nothing a host keeps for one stack is visible on another, and the core already stores each stack's records under its
+key, or under its URL when it is unsigned. The apps' own data is not split yet: each app build serves one network and
+keeps one set of user data. Android stores it in `app_v2.db`, and iOS in `UserDataModel_v3.sqlite` and
+`SubstrateDataModel_v3.sqlite`. Switching stacks over that storage would overwrite the person's data. A host that offers
+more than one stack must first keep each stack's data and sessions apart, so switching never loses anything. How it does
+that is the host team's choice.
 
 ### Pairing
 
@@ -97,6 +104,10 @@ requires. Neither takes a descriptor's contents on the other's word. How hosts s
 ## Drawbacks
 
 - Mobile hosts need per-stack storage before they can offer imports.
+- On mobile, an Imported stack reaches the whole app only once the app's own features read the active stack, as
+  [Hosts load stacks from descriptors](trinity-stack-hosts.md) requires
+  ([#1903](https://github.com/paritytech/trinity-user-agents/issues/1903),
+  [#1904](https://github.com/paritytech/trinity-user-agents/issues/1904)). Until then only the core moves to it.
 - Hosts gain an import prompt, a stack picker and an imported badge on approval prompts.
 - Pairing needs a change to the host specification's pairing messages, which every host implements.
 
