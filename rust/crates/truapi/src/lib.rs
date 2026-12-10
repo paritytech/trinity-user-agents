@@ -17,8 +17,7 @@
 //! shells. Host-facing bridges:
 //! - `ws_bridge`: localhost WebSocket bridge for native WebView hosts (Android/iOS).
 //! - `bootstrap`: the JavaScript those hosts inject to reach that bridge.
-//! - `native`: UniFFI surface exposing the native host runtime + callbacks.
-//! - `wasm` (wasm32 only): wasm-bindgen surface exposing `WasmProductRuntime`.
+//! - `bindings`: shared UniFFI host callbacks, runtime handles and product executions.
 //! - `native_debug` (non-wasm32 only): a loopback WebSocket `DebugSink` that streams tapped frames
 //!   to the `@parity/truapi-debugger` app.
 
@@ -64,7 +63,6 @@ uniffi::setup_scaffolding!();
 #[cfg(target_arch = "wasm32")]
 extern crate uniffi_runtime_wasm as _;
 
-#[cfg(not(target_arch = "wasm32"))]
 mod uniffi_types;
 
 /// A 64-byte value, such as an sr25519 secret key, passed as plain bytes on
@@ -449,11 +447,15 @@ cfg_select! {
 		#[allow(deprecated)]
 		pub mod generated;
 
-		#[cfg(not(target_arch = "wasm32"))]
-		pub mod native;
+		pub mod bindings;
 
 		#[cfg(target_arch = "wasm32")]
-		pub mod wasm;
+		mod runtime_environment;
+		#[cfg(target_arch = "wasm32")]
+		pub use runtime_environment::{
+			ConsoleLogLevel, RuntimeEnvironment, RuntimeEnvironmentError,
+			install_runtime_environment, run_executor,
+		};
 
 		#[cfg(not(target_arch = "wasm32"))]
 		pub mod native_debug;
@@ -501,6 +503,14 @@ cfg_select! {
 		#[cfg(not(target_arch = "wasm32"))]
 		pub use bulletin_lookup::{BlobSource, BulletinLookup, SourceError};
 
+		#[cfg(not(target_arch = "wasm32"))]
+		pub use bindings::{
+			NativeMaterialsObserver, NativeMaterialsResolution, WsBridgeEndpoint,
+			WsBridgeStartError,
+		};
+		pub use bindings::{
+			NativePublicProfileObserver, NativeRendererObserver, NativeSubscription,
+		};
 		pub use host_core::{
 			ChannelId, DebugEvent, DebugSink, FrameDirection, FrameSink, HostAdmin, HostRuntime,
 			ProductRuntime, ProductRuntimeControl, ProductRuntimeError,
@@ -525,11 +535,6 @@ cfg_select! {
 			UniformKind, UniformRole,
 		};
 		#[cfg(not(target_arch = "wasm32"))]
-		pub use native::{
-			NativeMaterialsObserver, NativeMaterialsResolution, NativePublicProfileObserver,
-			NativeRendererObserver, NativeSubscription, WsBridgeEndpoint, WsBridgeStartError,
-		};
-		#[cfg(not(target_arch = "wasm32"))]
 		pub use native_debug::{DebugSinkError, WsDebugSink};
 		pub use platform::{
 			CoreStorageKeyDescription, CoreStorageKeyDescriptionError, CoreStorageKeyOwner,
@@ -551,14 +556,14 @@ cfg_select! {
 		};
 		pub use unix_time::current_unix_millis;
 
-		#[cfg(all(target_arch = "wasm32", feature = "wasm-signing-host"))]
-		pub use wasm::WasmSigningHostRuntime;
-		#[cfg(target_arch = "wasm32")]
-		pub use wasm::{
-			WasmPairingHostRuntime, WasmProductRuntime, WasmRendererSubscription,
-			derive_product_account_public_key, describe_core_storage_key_for_wasm,
-			product_account_address, set_log_level, wire_schema_hash,
+		#[cfg(any(not(target_arch = "wasm32"), feature = "wasm-signing-host"))]
+		pub use bindings::SigningHostRuntime;
+		pub use bindings::{
+			HostCapabilities, HostConfiguration, HostEvents, HostStack, PairingHostRuntime,
+			ProductCallbacks, ProductDebugObserver, ProductExecution,
 		};
+		#[cfg(feature = "test-host")]
+		pub use runtime::ring_vrf_member;
 	},
 	_ => {},
 }

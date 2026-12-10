@@ -1,74 +1,69 @@
-// Shape of the web-targeted truapi WASM bundle. `make wasm` writes the
-// wasm-pack glue and its `.wasm` payload to `dist/wasm/web/`; the ambient
-// declaration in `src/wasm/web/truapi_server.d.ts` types that module against
-// these interfaces so the worker can name it in a statically analysable import.
-
-import type { ProductId } from "@parity/truapi";
+import type {
+  ExecutableKind,
+  HostChatActionSubscribeItem,
+  HostRendererActionSubscribeItem,
+  ProductId,
+  ProductRendererRenderRequest,
+  RendererNode,
+} from "@parity/truapi";
+import type { StackStatus } from "./runtime.js";
 import type { PermissionAuthorizationRuntime } from "./worker-permission-authorization.js";
 
-/** Cancellable handle on one live render stream inside the core. */
+/** A live renderer observation with explicit cancellation and handle release. */
 export interface WorkerRendererSubscription {
   cancel(): void;
-  free(): void;
+  uniffiDestroy(): void;
 }
 
-/** One product-scoped core inside the worker. */
+/** Product controls expressed in the same canonical values as the SDK. */
 export interface WorkerProductRuntime {
   receiveFrame(frame: Uint8Array): Promise<void>;
   dispose(): void;
-  free(): void;
-  /** Throws when the connection may not reach Chat. */
-  publishChatAction(action: Uint8Array): void;
-  /**
-   * Publish one action triggered inside a product-rendered body, as a
-   * SCALE-encoded `HostRendererActionSubscribeItem`. Throws when the
-   * connection may not reach the product's renderer.
-   */
-  publishRendererAction(item: Uint8Array): void;
-  /**
-   * Start the host-initiated render subscription for one body. `request` is a
-   * SCALE-encoded `ProductRendererRenderRequest`. `onUpdate` receives each
-   * SCALE-encoded `RendererNode`, then exactly one of `onComplete` (last tree
-   * stands) or `onError` (the product could not serve the render; the last
-   * tree is partial). Terminals never arrive during the call itself; a request
-   * the core refuses outright throws instead.
-   */
+  uniffiDestroy(): void;
+  publishChatAction(action: HostChatActionSubscribeItem): void;
+  publishRendererAction(item: HostRendererActionSubscribeItem): void;
   render(
-    request: Uint8Array,
-    onUpdate: (node: Uint8Array) => void,
+    request: ProductRendererRenderRequest,
+    onUpdate: (node: RendererNode) => void,
     onComplete: () => void,
     onError: (reason: string) => void,
   ): WorkerRendererSubscription;
 }
 
-/** What the host does with a product's worker after demand on it changed. */
 export type WorkerTransition = "Start" | "Stop";
 
-/** The long-lived runtime product cores are created from, in either role. */
-export interface WorkerHostRuntime extends PermissionAuthorizationRuntime {
-  productRuntime(
-    product: unknown,
-    coreCallbacks: unknown,
-  ): WorkerProductRuntime;
-  disconnectSession(): Promise<void>;
-  /** Only on a core built with `test-host`. */
-  setSubmitPreimagesLocally?(local: boolean): void;
-  /**
-   * The id the host's stack serves the product `name` names under. Throws for
-   * a name it does not serve.
-   */
-  parseProductId(name: string): ProductId;
-  /** Free the returned handle to release this consumer's reference. */
-  claimWorker(productId: ProductId): { free(): void } | undefined;
-  /**
-   * Forget one product: its grants, Allow once answers and keys, and the
-   * values it wrote to product storage.
-   */
-  clearProductState(productId: ProductId): Promise<void>;
-  free(): void;
+/** Host-selected identity for one product connection. */
+export interface ProductConfiguration {
+  productId: ProductId;
+  executionKind?: ExecutableKind;
 }
 
-/** The pairing-host runtime: the user's keys live in a paired wallet. */
+/** Transport callbacks retained until a product connection is disposed. */
+export interface ProductCallbacks {
+  emitFrame(frame: Uint8Array): void;
+  dispose?(): void;
+  debugEmit?(channelId: string, direction: string, frame: Uint8Array): void;
+}
+
+export interface WorkerHostRuntime extends PermissionAuthorizationRuntime {
+  productRuntime(
+    product: ProductConfiguration,
+    callbacks: ProductCallbacks,
+  ): WorkerProductRuntime;
+  disconnectSession(): Promise<void>;
+  stackStatus(): StackStatus | undefined;
+  refreshStack(): void;
+  setSubmitPreimagesLocally?(local: boolean): void;
+  parseProductId(name: string): ProductId;
+  claimWorker(
+    productId: ProductId,
+  ): { release(): void; uniffiDestroy(): void } | undefined;
+  workerExited(productId: ProductId): void;
+  clearProductState(productId: ProductId): Promise<void>;
+  hasTrustedRemotePermissions(productId: ProductId): boolean;
+  uniffiDestroy(): void;
+}
+
 export interface WorkerPairingHostRuntime extends WorkerHostRuntime {
   cancelPairing(): void;
   notifySessionStoreChanged(): void;
@@ -84,77 +79,13 @@ export interface WorkerPairingHostRuntime extends WorkerHostRuntime {
   resetSessionState(): Promise<void>;
 }
 
-/**
- * The signing-host runtime, present only in the `testing` WASM bundle.
- *
- * A signing host owns the user's keys and establishes sessions from local
- * entropy rather than by pairing with a wallet. The production `web` bundle is
- * built without it on purpose, so this is optional on the module surface.
- */
 export interface WorkerSigningHostRuntime extends WorkerHostRuntime {
-  /** Derived from the active session root, so it never waits. */
   productSubtreePublicKey(productId: ProductId): Uint8Array | undefined;
   activateLocalSession(secret: Uint8Array): Promise<void>;
-  /** Only on a core built with `wasm-signing-host`. */
-  setGrantAllowancesUnchecked?(granted: boolean): void;
-  /** Only on a core built with `wasm-signing-host`. */
-  setWithheldResources?(tags: string[]): void;
-  /**
-   * Activate and give the session a display name, which is what
-   * `account.get_user_id` answers with. Optional: a core built before this
-   * entry point existed exposes only {@link activateLocalSession}.
-   */
-  activateLocalSessionWithIdentity?(
+  activateLocalSessionWithIdentity(
     secret: Uint8Array,
-    liteUsername?: string | null,
+    liteUsername?: string,
   ): Promise<void>;
-}
-
-/** Module surface the wasm-pack glue exports. */
-export interface WasmModuleShape {
-  default: (input?: unknown) => Promise<unknown>;
-  /**
-   * Each runtime is built with `create`, which resolves once the core has read
-   * its stack record from the host's core storage, or after a few seconds
-   * without it.
-   */
-  WasmPairingHostRuntime: {
-    create(
-      callbacks: unknown,
-      hostConfig: unknown,
-    ): Promise<WorkerPairingHostRuntime>;
-  };
-  /** Only in the `testing` bundle; see {@link WorkerSigningHostRuntime}. */
-  WasmSigningHostRuntime?: {
-    create(
-      callbacks: unknown,
-      hostConfig: unknown,
-    ): Promise<WorkerSigningHostRuntime>;
-  };
-  WasmProductRuntime: {
-    create(
-      callbacks: unknown,
-      runtimeConfig: unknown,
-    ): Promise<WorkerProductRuntime>;
-  };
-  setLogLevel?: (level: string) => void;
-  /**
-   * Derive a product account public key from that product's hard-subtree
-   * public key and a SCALE-encoded `DerivationIndex`. Pure: no runtime or
-   * session needed, so a host can call it after `default()` alone.
-   */
-  deriveProductAccountPublicKey: (
-    productSubtreePublicKey: Uint8Array,
-    derivationIndex: Uint8Array,
-  ) => Uint8Array;
-  /** SS58 address for a product account public key, at the core's prefix. */
-  productAccountAddress: (publicKey: Uint8Array) => string;
-  /**
-   * The core's own `TRUAPI_WIRE_SCHEMA_HASH`, exported by `truapi`'s wasm
-   * bridge. Optional because `dist/wasm/web/` is gitignored and built by hand, so
-   * a stale bundle predating the export is a normal state to find at runtime; a
-   * core that cannot vouch for its table streams frames without a `schema` stamp
-   * and the debugger groups them without decoding.
-   */
-  wireSchemaHash?: () => string;
+  setGrantAllowancesUnchecked?(granted: boolean): void;
+  setWithheldResources?(tags: string[]): void;
 }

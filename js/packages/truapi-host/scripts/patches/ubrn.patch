@@ -1,0 +1,112 @@
+--- a/crates/ubrn_bindgen/src/bindings/gen_typescript/api_module/builders.rs
++++ b/crates/ubrn_bindgen/src/bindings/gen_typescript/api_module/builders.rs
+@@ -78,7 +78,7 @@
+ ///
+ /// If no such instructions are present in the configuration, falls back to the builtin converter.
+ pub(super) fn build_custom_type(config: &Config, custom: &general::CustomType) -> TsCustomType {
+-    let type_name = custom.name.clone();
++    let type_name = type_label_for(config, &custom.self_type.ty);
+     let ffi_converter_name = ffi_converter_name_for(config, &custom.self_type);
+     let builtin_type_name = type_label_for(config, &custom.builtin.ty);
+     let builtin_ffi_converter = ffi_converter_name_for(config, &custom.builtin);
+--- a/typescript/src/objects.ts
++++ b/typescript/src/objects.ts
+@@ -101,11 +101,11 @@
+     super(factory);
+   }
+
+-  lower(value: T, alloc: RustBufferAllocator): UniffiHandle {
++  protected override lowerHandle(value: T): UniffiHandle {
+     // Rust-backed objects are lowered as raw Arc pointers (even numbers).
+     // TS-implemented objects are inserted into the handleMap as foreign handles (odd numbers).
+     if (this.factory.isConcreteType(value)) {
+-      return super.lower(value, alloc);
++      return super.lowerHandle(value);
+     }
+     return this.handleMap.insert(value);
+   }
+
+diff --git a/runtimes/wasm/core/src/module.ts b/runtimes/wasm/core/src/module.ts
+index 6ed41c7..73bd51d 100644
+--- a/runtimes/wasm/core/src/module.ts
++++ b/runtimes/wasm/core/src/module.ts
+@@ -316,37 +316,10 @@ export class UniffiNativeModule {
+       specialized: new Map(),
+     };
+
+-    // JS-callable allocator pair, exposed alongside the per-function entries.
+-    // A converter handed `rustbuffer_alloc` as its `lower(value, alloc)`
+-    // writes its payload straight into a view over wasm memory;
+-    // `writeRustBufferPayload` then spots the wasm-aliased view and forwards
+-    // `(byteOffset, byteLength)` into the `RustBuffer` struct, so neither
+-    // side copies.
+-    //
+-    // The helper crate's `__ubrn_alloc` / `__ubrn_free` back this rather than
+-    // `ffi_<crate>_rustbuffer_alloc`. Both reach the same Rust global
+-    // allocator, so Rust can still take ownership via `Vec::from_raw_parts`,
+-    // and the path stays crate-agnostic — no per-crate symbol lookup at
+-    // register time.
+     const memory = this.memory;
+-    const alloc = this.alloc;
+     const free = this.free;
+-    /**
+-     * Allocate `n` bytes of wasm linear memory and return a Uint8Array view
+-     * over them. The view aliases wasm memory directly — no copy.
+-     *
+-     * Lifetime: the caller MUST call `rustbuffer_free(view)` before any other
+-     * wasm operation that could trigger `WebAssembly.Memory.grow` (which
+-     * detaches the underlying ArrayBuffer). Common detaching operations
+-     * include subsequent `rustbuffer_alloc` calls and FFI calls that allocate
+-     * Rust-side. After detachment, the view's byteLength becomes 0 and
+-     * `rustbuffer_free(view)` will leak the original allocation.
+-     */
+-    const rustbufferAlloc = (n: number): Uint8Array => {
+-      if (n === 0) return new Uint8Array(0);
+-      const ptr = alloc(n, 1);
+-      return new Uint8Array(memory.buffer(), ptr, n);
+-    };
++    // Later arguments can grow wasm memory before the call consumes earlier ones.
++    const rustbufferAlloc = (n: number): Uint8Array => new Uint8Array(n);
+     const rustbufferFree = (view: Uint8Array): void => {
+       const hint = getCapacityHint(view);
+       if (view.byteLength === 0 && hint === undefined) return;
+@@ -362,8 +335,7 @@ export class UniffiNativeModule {
+       }
+       // Rust may over-allocate a returned RustBuffer, so its capacity can
+       // exceed the view's byteLength. The handoff path stashes the real
+-      // capacity via `setCapacityHint`. Views from `rustbuffer_alloc` carry no
+-      // hint because their length already is the allocation size.
++      // capacity via `setCapacityHint`.
+       const cap = hint ?? view.byteLength;
+       if (cap === 0) return;
+       free(view.byteOffset, cap, 1);
+
+diff --git a/runtimes/wasm/core/tests/module.test.ts b/runtimes/wasm/core/tests/module.test.ts
+index 1c658a7..f07574a 100644
+--- a/runtimes/wasm/core/tests/module.test.ts
++++ b/runtimes/wasm/core/tests/module.test.ts
+@@ -89,21 +89,11 @@ test("registered module exposes rustbuffer_alloc / rustbuffer_free", async () =>
+   );
+   assert.strictEqual(view.byteLength, 16);
+-  assert.strictEqual(
+-    view.buffer,
+-    mod.memory.buffer(),
+-    "view aliases wasm linear memory directly",
+-  );
++  assert.notStrictEqual(view.buffer, mod.memory.buffer());
+
+-  // Mutate the view — round-trip through Memory.readBytes to confirm the
+-  // bytes landed inside wasm memory at view.byteOffset.
+   view[0] = 0xab;
+   view[15] = 0xcd;
+-  const readBack = mod.memory.readBytes(view.byteOffset, 16);
+-  assert.strictEqual(readBack[0], 0xab);
+-  assert.strictEqual(readBack[15], 0xcd);
++  (mod.exports.memory as WebAssembly.Memory).grow(1);
++  assert.deepStrictEqual([...view], [0xab, ...Array(14).fill(0), 0xcd]);
+
+-  // Symmetric free — accepts the Uint8Array and reconstructs (ptr, len).
+-  // The host wasm's __ubrn_free is a no-op stub, so this just verifies
+-  // the call shape works.
+   nm.rustbuffer_free(view);
+ });

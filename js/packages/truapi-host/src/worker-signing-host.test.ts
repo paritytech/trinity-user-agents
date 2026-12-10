@@ -3,7 +3,7 @@
 // runtime too. This drives the real main-thread runtime against the real worker
 // script and the signing-enabled testing core, in one process.
 import { describe, expect, it, mock } from "bun:test";
-import { readFileSync } from "node:fs";
+import { loadTestingCore } from "./testing/core-loader.js";
 
 import { asProductId, createClient, createTransport } from "@parity/truapi";
 
@@ -13,17 +13,7 @@ import { DEV_ACCOUNTS } from "./testing/dev-accounts.js";
 import { bundledTestStack } from "./test-support.js";
 import { wasmIsBuilt } from "./testing/require-wasm.js";
 
-const wasmUrl = new URL(
-  "../dist/wasm/testing/truapi_server_bg.wasm",
-  import.meta.url,
-);
-const glueUrl = new URL(
-  "../dist/wasm/testing/truapi_server.js",
-  import.meta.url,
-);
-const suite = wasmIsBuilt("testing/truapi_server_bg.wasm")
-  ? describe
-  : describe.skip;
+const suite = wasmIsBuilt("testing/truapi.wasm") ? describe : describe.skip;
 
 /** The worker side of a `Worker`, with the worker script running on this thread. */
 class InProcessWorker extends EventTarget {
@@ -42,18 +32,18 @@ suite("worker serving a signing host", () => {
   const signingHost = () => (booted ??= boot());
 
   async function boot() {
-    const glue = await import(glueUrl.href);
-    glue.initSync({ module: readFileSync(wasmUrl) });
-    mock.module("./wasm/web/truapi_server.js", () => ({
-      ...glue,
-      default: async () => {},
+    const bindings = await loadTestingCore();
+    const originalLoader = { ...(await import("./core-loader.js")) };
+    mock.module("./core-loader.js", () => ({
+      ...originalLoader,
+      loadCore: async () => bindings,
     }));
     const worker = new InProcessWorker();
     globalThis.postMessage = (data: unknown) =>
       queueMicrotask(() =>
         worker.dispatchEvent(new MessageEvent("message", { data })),
       );
-    await import("./worker-runtime.js");
+    const workerModule = import("./worker-runtime.js");
 
     // A bundled stack rather than `testStack`, so building the runtime reads
     // the stack record through the main thread before the worker is ready.
@@ -68,7 +58,7 @@ suite("worker serving a signing host", () => {
     const host = createMockHost();
     const coreStorageReads: string[] = [];
     const { coreStorage } = host.callbacks;
-    const runtime = await createWebWorkerPairingHostRuntime(
+    const runtimeReady = createWebWorkerPairingHostRuntime(
       worker as unknown as Worker,
       {
         ...host.callbacks,
@@ -82,8 +72,11 @@ suite("worker serving a signing host", () => {
         // The browser has blocked every device capability for this origin.
         permissionStatus: { devicePermissionStatus: async () => "Denied" },
       },
-      { hostConfig: hostConfig as never, role: "signing" },
+      { hostConfig, role: "signing" },
     );
+    await workerModule;
+    mock.module("./core-loader.js", () => originalLoader);
+    const runtime = await runtimeReady;
     const readsBeforeReady = [...coreStorageReads];
     await runtime.activateLocalSession(DEV_ACCOUNTS.alice);
     return { runtime, host, productId, readsBeforeReady };

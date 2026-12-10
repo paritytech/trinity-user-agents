@@ -76,7 +76,7 @@ const productStorage = {
 
 test(
   "a product's requestLogin shows a pairing deeplink and persists the device identity",
-  { skip: !wasmIsBuilt("web/truapi_server_bg.wasm") && "WASM not built" },
+  { skip: !wasmIsBuilt("web/truapi.wasm") && "WASM not built" },
   async () => {
     const baseline = openPorts();
     const storage = memoryStorage();
@@ -130,7 +130,7 @@ test(
 
 test(
   "the last owner can stop a worker while its render stream is open",
-  { skip: !wasmIsBuilt("web/truapi_server_bg.wasm") && "WASM not built" },
+  { skip: !wasmIsBuilt("web/truapi.wasm") && "WASM not built" },
   async () => {
     const { createMockHost } = await import("@parity/truapi-host/testing");
     const runtime = await createNodePairingHostRuntime(

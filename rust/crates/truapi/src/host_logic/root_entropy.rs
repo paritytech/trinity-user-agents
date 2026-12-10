@@ -24,7 +24,21 @@ use super::{
 	sso::pairing::CHAT_ENCRYPTION_DOMAIN,
 	x25519_seal::X25519PrivateKey,
 };
-use crate::platform::ProductId;
+use crate::{Bytes32, platform::ProductId};
+
+/// Derive a product subtree's public key from root BIP-39 entropy.
+///
+/// Rejects invalid entropy and derivation junctions. The owned entropy is wiped
+/// after derivation by [`RootEntropy`].
+#[uniffi::export]
+pub fn derive_product_subtree_public_key(
+	root_entropy: Vec<u8>,
+	product_id: ProductId,
+) -> Result<Bytes32, ProductAccountError> {
+	RootEntropy::new(root_entropy)
+		.derive_product_subtree_keypair(&product_id)
+		.map(|keypair| keypair.public.to_bytes())
+}
 
 const PRODUCT_JUNCTION: &str = "product";
 const RING_VRF_ROOT_KEY: &[u8] = b"ring-vrf";

@@ -1,14 +1,8 @@
 use super::*;
+use crate::platform::PlatformParam;
 
 fn named(name: &str) -> TypeRef {
 	TypeRef::Named { name: name.to_string(), args: Vec::new() }
-}
-
-fn codec_types() -> BTreeSet<String> {
-	["GenericError", "HostFeatureSupportedRequest", "HostFeatureSupportedResponse"]
-		.into_iter()
-		.map(str::to_string)
-		.collect()
 }
 
 #[test]
@@ -92,80 +86,60 @@ fn method_with_param(param: TypeRef) -> PlatformMethod {
 	}
 }
 
-fn assert_rejects_compound_codec(method: PlatformMethod, expected: &str) {
-	let definition = platform_with_method(method);
-	let err = emit_wasm_adapter(&definition, &codec_types(), &BTreeSet::new())
-		.expect_err("compound codec boundary should fail codegen")
-		.to_string();
-	assert!(err.contains("unsupported compound codec type"), "unexpected error: {err}");
-	assert!(err.contains(expected), "unexpected error: {err}");
+fn assert_preserves_compound_type(method: PlatformMethod, expected: &str) {
+	let output = emit_host_adapter(&platform_with_method(method)).unwrap();
+	assert!(output.contains(expected), "{output}");
+	assert!(
+		!output.contains(".enc(") && !output.contains(".dec("),
+		"typed values must not be encoded by the host transport"
+	);
 }
 
 #[test]
-fn wasm_adapter_rejects_compound_codec_return_shapes() {
+fn host_adapter_preserves_compound_return_shapes() {
 	let codec = named("HostFeatureSupportedResponse");
-	assert_rejects_compound_codec(
+	assert_preserves_compound_type(
 		method_with_return(TypeRef::Vec(Box::new(codec.clone()))),
-		"return value",
+		"Promise<Array<HostFeatureSupportedResponse>>",
 	);
-	assert_rejects_compound_codec(
+	assert_preserves_compound_type(
 		method_with_return(TypeRef::Option(Box::new(codec.clone()))),
-		"return value",
+		"Promise<HostFeatureSupportedResponse | undefined>",
 	);
-	assert_rejects_compound_codec(method_with_return(TypeRef::Tuple(vec![codec])), "return value");
+	assert_preserves_compound_type(
+		method_with_return(TypeRef::Tuple(vec![codec])),
+		"Promise<[HostFeatureSupportedResponse]>",
+	);
 }
 
 #[test]
-fn wasm_adapter_rejects_compound_codec_param_shapes() {
+fn host_adapter_preserves_compound_param_shapes() {
 	let codec = named("HostFeatureSupportedRequest");
-	assert_rejects_compound_codec(
+	assert_preserves_compound_type(
 		method_with_param(TypeRef::Vec(Box::new(codec.clone()))),
-		"parameter `request`",
+		"request: Array<HostFeatureSupportedRequest>",
 	);
-	assert_rejects_compound_codec(
+	assert_preserves_compound_type(
 		method_with_param(TypeRef::Option(Box::new(codec.clone()))),
-		"parameter `request`",
+		"request: HostFeatureSupportedRequest | undefined",
 	);
-	assert_rejects_compound_codec(
+	assert_preserves_compound_type(
 		method_with_param(TypeRef::Tuple(vec![codec])),
-		"parameter `request`",
+		"request: [HostFeatureSupportedRequest]",
 	);
 }
 
 #[test]
-fn host_callbacks_encode_and_decode_the_latest_registration_status() {
+fn host_callbacks_preserve_the_latest_registration_status() {
 	let status = "ChatRoomRegistrationStatus";
-	let status_type = |version: u8, kind| TypeDef {
-		name: format!("V{version:02}{status}"),
-		module_path: vec!["truapi".into(), format!("v{version:02}"), "chat".into()],
-		generic_params: Vec::new(),
-		kind,
-		docs: None,
-	};
-	let variants = ["New", "Exists"].map(|name| VariantDef {
-		name: name.into(),
-		fields: VariantFields::Unit,
-		codec_index: None,
-		docs: None,
-	});
-	let api = ApiDefinition {
-		types: vec![
-			status_type(2, TypeDefKind::Enum(variants.into())),
-			status_type(1, TypeDefKind::Alias(TypeRef::Primitive("u8".into()))),
-		],
-		traits: Vec::new(),
-		public_trait_order: Vec::new(),
-		framework_types: Vec::new(),
-	};
 	let mut method = method_with_return(named(status));
 	method.name = "create_chat_room".into();
 	method.params.clear();
 	let platform = platform_with_method(method);
 	let directory = tempfile::tempdir().unwrap();
 	let output = directory.path().to_str().unwrap();
-	generate(&platform, &api, output, output).unwrap();
+	generate(&platform, output, output).unwrap();
 	let adapter = fs::read_to_string(directory.path().join("host-callbacks-adapter.ts")).unwrap();
-	assert!(adapter.contains("ChatRoomRegistrationStatus.enc(await "), "{adapter}");
-	let bridge = crate::rust::generate_wasm_bridge(&platform, &api).unwrap();
-	assert!(bridge.contains("decode_bytes::<latest::ChatRoomRegistrationStatus>"), "{bridge}");
+	assert!(adapter.contains("Promise<ChatRoomRegistrationStatus>"), "{adapter}");
+	assert!(adapter.contains("await callbacks.features.createChatRoom()"), "{adapter}");
 }

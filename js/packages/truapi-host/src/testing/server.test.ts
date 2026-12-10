@@ -9,9 +9,7 @@ import { createTestHostServer } from "./server.js";
 
 // `wasmIsBuilt`, not a bare `existsSync`: it is what turns a missing artefact
 // into a failure under `REQUIRE_WASM=1` instead of a silent skip.
-const suite = wasmIsBuilt("testing/truapi_server.js")
-  ? describe
-  : describe.skip;
+const suite = wasmIsBuilt("testing/index.js") ? describe : describe.skip;
 
 suite("test host server", () => {
   it("serves a page and a bundle with its bare imports resolved", async () => {
@@ -40,13 +38,11 @@ suite("test host server", () => {
   it("serves the wasm glue from disk, and 404s what it does not have", async () => {
     const server = await createTestHostServer();
     try {
-      const glue = await fetch(`${server.url}/wasm/testing/truapi_server.js`);
+      const glue = await fetch(`${server.url}/wasm/testing/index.js`);
       expect(glue.status).toBe(200);
       expect(glue.headers.get("content-type")).toContain("text/javascript");
 
-      const wasm = await fetch(
-        `${server.url}/wasm/testing/truapi_server_bg.wasm`,
-      );
+      const wasm = await fetch(`${server.url}/wasm/testing/truapi.wasm`);
       expect(wasm.status).toBe(200);
       expect(wasm.headers.get("content-type")).toBe("application/wasm");
 

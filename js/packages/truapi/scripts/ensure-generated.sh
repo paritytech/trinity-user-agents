@@ -19,7 +19,6 @@ codegen_required=(
   "rust/crates/truapi/src/generated/mod.rs"
   "rust/crates/truapi/src/generated/dispatcher.rs"
   "rust/crates/truapi/src/generated/wire_table.rs"
-  "rust/crates/truapi/src/wasm/generated_bridge.rs"
 )
 truapi_dts="js/packages/truapi/src/playground/codegen/truapi-dts.ts"
 host_script_dts="rust/crates/truapi-host-cli/js/script-types.d.ts"

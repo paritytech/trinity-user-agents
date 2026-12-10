@@ -90,8 +90,7 @@ pub struct ResolvedRenewalTarget {
 }
 
 /// Outcome of renewing one target.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum TargetRenewalStatus {
 	/// The extrinsic reached a block; the target holds `seq` this period.
 	Registered {
@@ -116,8 +115,7 @@ pub enum TargetRenewalStatus {
 
 /// What one target's renewal produced, paired with the label that identifies it
 /// in the ledger.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct StatementRenewalOutcome {
 	/// Ledger label for the renewed target.
 	pub label: String,
@@ -126,8 +124,7 @@ pub struct StatementRenewalOutcome {
 }
 
 /// Summary of one renewal pass.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct StatementRenewalReport {
 	/// Period the pass registered for.
 	pub period: u32,

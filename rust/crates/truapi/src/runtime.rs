@@ -96,7 +96,7 @@ pub use sso_responder_service::{
 	PairingProposal, PairingProposalMetadata, ResponderExit, ResumePairingError,
 };
 use versioning::version;
-#[cfg(all(target_arch = "wasm32", feature = "test-host"))]
+#[cfg(feature = "test-host")]
 pub use vrf::ring_vrf_member;
 pub use worker_manager::WorkerHold;
 // `TrackedStatementRenewalTarget` is only read back by the native renewal
@@ -643,7 +643,8 @@ impl ProductConnection {
 			.confirm_permission(UserConfirmationReview::IdentityDisclosure(
 				IdentityDisclosureReview { product_id: self.product_id().clone() },
 			))
-			.await else {
+			.await
+		else {
 			return Ok(PermissionAuthorizationStatus::NotDetermined);
 		};
 		let status = match decision {
@@ -961,14 +962,15 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 			.accounts
 			.current_session()
 			.ok_or(CallError::Domain(latest::HostContactsPickError::NotConnected))?;
-		let handle_key = self.accounts.contact_handle_key(&session).map_err(|error| match error {
-			AuthorityError::Disconnected => {
-				CallError::Domain(latest::HostContactsPickError::NotConnected)
-			},
-			other => CallError::Domain(latest::HostContactsPickError::Unknown {
-				reason: other.to_string(),
-			}),
-		})?;
+		let handle_key =
+			self.accounts.contact_handle_key(&session).map_err(|error| match error {
+				AuthorityError::Disconnected => {
+					CallError::Domain(latest::HostContactsPickError::NotConnected)
+				},
+				other => CallError::Domain(latest::HostContactsPickError::Unknown {
+					reason: other.to_string(),
+				}),
+			})?;
 		Ok((platform, handle_key))
 	}
 }
@@ -1384,7 +1386,9 @@ impl<H: AccountHolder> Contacts for ProductRuntimeHost<H> {
 					until_cancelled(cx, platform.contact_usernames(&self.connection.product))
 						.await
 						.map_err(|cancelled| {
-							CallError::Domain(latest::GenericError { reason: cancelled.to_string() })
+							CallError::Domain(latest::GenericError {
+								reason: cancelled.to_string(),
+							})
 						})?
 						.map_err(CallError::Domain)?;
 				match listing {

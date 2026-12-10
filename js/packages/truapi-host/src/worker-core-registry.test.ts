@@ -3,10 +3,9 @@ import { describe, expect, it } from "bun:test";
 import {
   dispatchFrame,
   disposeAwaitingFrames,
-} from "./worker-core-registry.ts";
+} from "./worker-core-registry.js";
 
-// A fake core modelling the wasm-bindgen borrow: free() throws while a
-// receiveFrame promise is still unsettled, exactly as the real core does.
+// Releasing the handle must follow cancellation and settlement of its work.
 class FakeCore {
   disposed = false;
   freed = false;
@@ -29,11 +28,9 @@ class FakeCore {
     this.settlers.splice(0).forEach((settle) => settle());
   }
 
-  free(): void {
+  uniffiDestroy(): void {
     if (this.inFlight > 0) {
-      throw new Error(
-        "attempted to take ownership of Rust value while it was borrowed",
-      );
+      throw new Error("frame is still pending");
     }
     this.freed = true;
   }
@@ -44,11 +41,9 @@ describe("worker core lifecycle", () => {
     const inFlightFrames = new Map<number, Set<Promise<void>>>();
     const core = new FakeCore();
 
-    // A frame is dispatched and still in flight, so the borrow is held.
     const frame = dispatchFrame(core, 1, new Uint8Array([1]), inFlightFrames);
     expect(inFlightFrames.get(1)?.size).toBe(1);
 
-    // Disposing mid-flight aborts the frame, then frees once the borrow releases.
     await disposeAwaitingFrames(core, 1, inFlightFrames);
 
     expect(core.disposed).toBe(true);
@@ -57,11 +52,9 @@ describe("worker core lifecycle", () => {
     await frame;
   });
 
-  it("free() throws while a frame is borrowed, so the ordering matters", () => {
-    // Guards that the test above is meaningful: freeing before the frame
-    // settles is exactly the borrow error the ordering avoids.
+  it("detects a handle released before its pending frame settles", () => {
     const core = new FakeCore();
     void core.receiveFrame(new Uint8Array());
-    expect(() => core.free()).toThrow("borrowed");
+    expect(() => core.uniffiDestroy()).toThrow("pending");
   });
 });

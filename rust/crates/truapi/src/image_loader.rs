@@ -27,8 +27,7 @@ const MISS_PAUSE: Duration = Duration::from_secs(6);
 const FAILURE_PAUSE: Duration = Duration::from_secs(1);
 
 /// An image format the core passes on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, uniffi::Enum)]
 pub enum ImageFormat {
 	/// PNG.
 	#[codec(index = 0)]
@@ -46,7 +45,6 @@ pub enum ImageFormat {
 
 // Products write the CIDs in their renderer trees, so a bad one is input, not a bug. UniFFI hands a
 // failed lift to the host as the call's own error only when the failure is that error.
-#[cfg(not(target_arch = "wasm32"))]
 uniffi::custom_type!(BulletinCid, String, {
 	lower: |cid| cid.to_string(),
 	try_lift: |cid| {
@@ -57,8 +55,7 @@ uniffi::custom_type!(BulletinCid, String, {
 });
 
 /// Where an image comes from.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum ImageReference {
 	/// A Bulletin blob.
 	Bulletin {
@@ -71,8 +68,7 @@ pub enum ImageReference {
 }
 
 /// An image that passed every check.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct LoadedImage {
 	/// The image file.
 	pub bytes: Vec<u8>,
@@ -83,8 +79,7 @@ pub struct LoadedImage {
 }
 
 /// Why an image did not load. A host draws its placeholder in every case.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Error))]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
 pub enum ImageError {
 	/// The reference names nothing the core loads, such as a CID that is not a raw
 	/// blake2b-256 one.

@@ -72,16 +72,16 @@
       "require": "./dist/testing/host-page.cjs"
     },
     "./wasm/testing": {
-      "types": "./dist/wasm/testing/truapi_server.d.ts",
-      "import": "./dist/wasm/testing/truapi_server.js"
+      "types": "./dist/wasm/testing/index.d.ts",
+      "import": "./dist/wasm/testing/index.js"
     },
     "./worker-runtime": {
       "types": "./dist/worker-runtime.d.ts",
       "import": "./dist/worker-runtime.js"
     },
     "./wasm/web": {
-      "types": "./dist/wasm/web/truapi_server.d.ts",
-      "import": "./dist/wasm/web/truapi_server.js"
+      "types": "./dist/wasm/web/index.d.ts",
+      "import": "./dist/wasm/web/index.js"
     }
   },
   "files": [
@@ -93,11 +93,11 @@
   ],
   "scripts": {
     "build": "node scripts/build-bindings.mjs --if-missing && tsc -b && node scripts/build-cjs.mjs",
-    "format": "prettier --write \"src/**/*.{ts,tsx}\" \"scripts/**/*.{js,mjs,ts}\" \"!src/generated/**\" \"!src/wasm/bindings/**\"",
-    "format:check": "prettier --check \"src/**/*.{ts,tsx}\" \"scripts/**/*.{js,mjs,ts}\" \"!src/generated/**\" \"!src/wasm/bindings/**\"",
+    "format": "prettier --write \"src/**/*.{ts,tsx}\" \"scripts/**/*.{js,mjs,ts}\" \"!src/generated/**\" \"!src/wasm/**\"",
+    "format:check": "prettier --check \"src/**/*.{ts,tsx}\" \"scripts/**/*.{js,mjs,ts}\" \"!src/generated/**\" \"!src/wasm/**\"",
     "typecheck:harness": "tsc -p tsconfig.harness.json",
     "build:bindings": "node scripts/build-bindings.mjs",
-    "build:wasm": "npm run build:bindings && node scripts/build-wasm.mjs",
+    "build:wasm": "node scripts/build-wasm.mjs",
     "test": "bun test && npm run test:node",
     "test:node": "node --test --test-timeout=60000 --test-force-exit test/node/*.mjs"
   },

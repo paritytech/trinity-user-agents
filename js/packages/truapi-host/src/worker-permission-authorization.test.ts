@@ -2,7 +2,10 @@ import { asProductId } from "@parity/truapi";
 import { type ProductId } from "@parity/truapi";
 import { describe, expect, it } from "bun:test";
 
-import type { PermissionAuthorizationStatus } from "./runtime.js";
+import type {
+  PermissionAuthorizationStatus,
+  PermissionAuthorizationRequest,
+} from "./runtime.js";
 import type { WorkerToMain } from "./worker-protocol.js";
 import {
   handleGetPermissionAuthorizationStatus,
@@ -40,8 +43,13 @@ function makeRuntime(
 describe("worker permission authorization handlers", () => {
   it("responds with a single permission authorization status", async () => {
     const { messages, postToMain } = recordMessages();
-    const request = new Uint8Array([1, 2, 3]);
-    const calls: { productId: ProductId; request: Uint8Array }[] = [];
+    const request: PermissionAuthorizationRequest = {
+      tag: "IdentityDisclosure",
+    };
+    const calls: {
+      productId: ProductId;
+      request: PermissionAuthorizationRequest;
+    }[] = [];
     const runtime = makeRuntime({
       permissionAuthorizationStatus: async (productId, receivedRequest) => {
         calls.push({ productId, request: receivedRequest });
@@ -70,9 +78,15 @@ describe("worker permission authorization handlers", () => {
 
   it("responds with batched permission authorization statuses", async () => {
     const { messages, postToMain } = recordMessages();
-    const requests = [new Uint8Array([1]), new Uint8Array([2])];
+    const requests: PermissionAuthorizationRequest[] = [
+      { tag: "Device", value: "Camera" },
+      { tag: "IdentityDisclosure" },
+    ];
     const statuses: PermissionAuthorizationStatus[] = ["Denied", "Authorized"];
-    const calls: { productId: ProductId; requests: Uint8Array[] }[] = [];
+    const calls: {
+      productId: ProductId;
+      requests: PermissionAuthorizationRequest[];
+    }[] = [];
     const runtime = makeRuntime({
       permissionAuthorizationStatuses: async (productId, receivedRequests) => {
         calls.push({ productId, requests: receivedRequests });
@@ -101,10 +115,13 @@ describe("worker permission authorization handlers", () => {
 
   it("responds after setting a permission authorization status", async () => {
     const { messages, postToMain } = recordMessages();
-    const request = new Uint8Array([9, 10]);
+    const request: PermissionAuthorizationRequest = {
+      tag: "Device",
+      value: "Camera",
+    };
     const calls: {
       productId: ProductId;
-      request: Uint8Array;
+      request: PermissionAuthorizationRequest;
       status: PermissionAuthorizationStatus;
     }[] = [];
     const runtime = makeRuntime({
@@ -140,7 +157,9 @@ describe("worker permission authorization handlers", () => {
 
   it("reports permission authorization requests received before runtime is ready", async () => {
     const { messages, postToMain } = recordMessages();
-    const request = new Uint8Array([1]);
+    const request: PermissionAuthorizationRequest = {
+      tag: "IdentityDisclosure",
+    };
 
     await handleGetPermissionAuthorizationStatus(
       null,

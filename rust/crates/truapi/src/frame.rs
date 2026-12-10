@@ -23,6 +23,17 @@
 //! reconstruct string action tags on every frame.
 
 use parity_scale_codec::{Decode, Encode, Error as CodecError, Input, Output};
+
+/// This core's wire-contract fingerprint for debugger envelopes.
+///
+/// Hosts stamp tapped frames with the core's fingerprint so the debugger can
+/// reject a schema that does not describe the bytes it receives.
+#[uniffi::export]
+#[must_use]
+pub fn wire_schema_hash() -> String {
+	crate::generated::wire_table::TRUAPI_WIRE_SCHEMA_HASH.to_owned()
+}
+
 use scale_info::TypeInfo;
 use truapi::{
 	CallError,

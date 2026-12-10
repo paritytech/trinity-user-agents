@@ -77,6 +77,9 @@ import uniffi.truapi.CoreAttribute
 import uniffi.truapi.HostCallbacks
 import uniffi.truapi.ChatBotRegistrationStatus
 import uniffi.truapi.NativeChatCallbacks
+import uniffi.truapi.BytesObserver
+import uniffi.truapi.ChatRoomsObserver
+import uniffi.truapi.HostSubscription
 import uniffi.truapi.NativeCoreDatabaseException
 import uniffi.truapi.RecoveryException
 import uniffi.truapi.ImageException
@@ -772,7 +775,7 @@ private class HostCallbackAdapter(private val bridge: HostBridge) : HostCallback
     override suspend fun pushNotification(request: HostPushNotificationRequest): UInt =
         withHostRejection { bridge.pushNotification(request) }
 
-    override fun cancelNotification(id: UInt) =
+    override suspend fun cancelNotification(id: UInt) =
         withHostRejection { bridge.cancelNotification(id) }
 
     override suspend fun devicePermission(
@@ -820,7 +823,7 @@ private class HostCallbackAdapter(private val bridge: HostBridge) : HostCallback
     override suspend fun coreStorageClear(key: ByteArray) =
         withHostRejection { bridge.coreStorage.clear(key) }
 
-    override fun chainConnect(genesisHash: ByteArray): UInt? =
+    override suspend fun chainConnect(genesisHash: ByteArray): UInt? =
         withHostRejection { bridge.chainConnect(genesisHash) }
 
     override fun chainSend(connectionId: UInt, request: String) =
@@ -863,6 +866,10 @@ private class HostCallbackAdapter(private val bridge: HostBridge) : HostCallback
         withStorageException { bridge.clearProductStorage(productId) }
 
 
+
+    override fun subscribePreimage(key: ByteArray, observer: BytesObserver): HostSubscription? = null
+
+    override fun subscribeStorage(key: String, observer: BytesObserver): HostSubscription? = null
 }
 
 // A host that throws an exception type its callback does not declare crosses
@@ -937,38 +944,43 @@ private inline fun <T> withStorageException(operation: () -> T): T =
  */
 private class ChatCallbackAdapter(private val bridge: ChatHostBridge) : NativeChatCallbacks {
     override suspend fun createRoom(
+        product: ProductExecutionConfig,
         roomId: String,
+        roomIdSource: String,
         name: String,
         icon: ImageSource?,
         config: ChatRoomConfig,
     ): ChatRoomRegistrationStatus = withRoomRejection { bridge.createRoom(roomId, name, icon, config) }
 
     override suspend fun registerBot(
+        product: ProductExecutionConfig,
         botId: String,
         name: String,
         icon: String,
     ): ChatBotRegistrationStatus = withHostRejection { bridge.registerBot(botId, name, icon) }
 
-    override suspend fun postMessage(roomId: String, content: ChatMessageContent, alt: String?): String =
+    override suspend fun postMessage(product: ProductExecutionConfig, roomId: String, content: ChatMessageContent, alt: String?): String =
         withHostRejection { bridge.postMessage(roomId, content, alt) }
 
-    override suspend fun setRoomFooter(roomId: String, footer: ChatRoomFooter) =
+    override suspend fun setRoomFooter(product: ProductExecutionConfig, roomId: String, footer: ChatRoomFooter) =
         withHostRejection { bridge.setRoomFooter(roomId, footer) }
 
-    override suspend fun listRooms(): List<ChatRoom> = withHostRejection { bridge.listRooms() }
+    override suspend fun listRooms(product: ProductExecutionConfig): List<ChatRoom> = withHostRejection { bridge.listRooms() }
 
-    override suspend fun room(roomId: String): ChatRoomState = withHostRejection { bridge.room(roomId) }
+    override suspend fun room(product: ProductExecutionConfig, roomId: String): ChatRoomState = withHostRejection { bridge.room(roomId) }
 
-    override suspend fun setRoomMetadata(roomId: String, metadata: ChatRoomMetadata) =
+    override suspend fun setRoomMetadata(product: ProductExecutionConfig, roomId: String, metadata: ChatRoomMetadata) =
         withHostRejection { bridge.setRoomMetadata(roomId, metadata) }
 
-    override suspend fun setRoomPreview(roomId: String, preview: ChatRoomPreview) =
+    override suspend fun setRoomPreview(product: ProductExecutionConfig, roomId: String, preview: ChatRoomPreview) =
         withHostRejection { bridge.setRoomPreview(roomId, preview) }
 
-    override suspend fun deleteRoom(roomId: String) = withHostRejection { bridge.deleteRoom(roomId) }
+    override suspend fun deleteRoom(product: ProductExecutionConfig, roomId: String) = withHostRejection { bridge.deleteRoom(roomId) }
 
-    override suspend fun updateFeed(roomId: String, update: ChatFeedUpdate, persist: Boolean) =
+    override suspend fun updateFeed(product: ProductExecutionConfig, roomId: String, update: ChatFeedUpdate, persist: Boolean) =
         withHostRejection { bridge.updateFeed(roomId, update, persist) }
+
+    override fun subscribeRooms(product: ProductExecutionConfig, observer: ChatRoomsObserver): HostSubscription? = null
 }
 
 /**
@@ -1002,11 +1014,11 @@ interface ContactsHostBridge {
 }
 
 private class ContactsCallbackAdapter(private val bridge: ContactsHostBridge) : NativeContactsCallbacks {
-    override suspend fun pickContact(productId: ProductId): HostContactPick =
-        withHostRejection { bridge.pickContact(productId) }
+    override suspend fun pickContact(product: ProductExecutionConfig): HostContactPick =
+        withHostRejection { bridge.pickContact(product.productId) }
 
-    override fun contactUsernames(productId: ProductId): HostContactUsernames =
-        withHostRejection { bridge.contactUsernames(productId) }
+    override suspend fun contactUsernames(product: ProductExecutionConfig): HostContactUsernames =
+        withHostRejection { bridge.contactUsernames(product.productId) }
 }
 
 /**
@@ -1024,10 +1036,9 @@ interface ScannerHostBridge {
 
 private class ScannerCallbackAdapter(private val bridge: ScannerHostBridge) : NativeScannerCallbacks {
     override suspend fun scanCode(
-        productId: ProductId,
-        executionKind: ExecutableKind,
+        product: ProductExecutionConfig,
         request: HostScannerScanRequest,
-    ): HostScan = withHostRejection { bridge.scanCode(productId, executionKind, request) }
+    ): HostScan = withHostRejection { bridge.scanCode(product.productId, product.executionKind, request) }
 }
 
 /**
@@ -1143,9 +1154,9 @@ private class FundingCallbackAdapter(private val bridge: FundingHostBridge) : Na
  * [NativeGameCallbacks] interface.
  */
 private class GameCallbackAdapter(private val bridge: GameHostBridge) : NativeGameCallbacks {
-    override suspend fun scheduleReminder(startsAt: ULong) = withHostRejection { bridge.scheduleReminder(startsAt) }
+    override suspend fun scheduleReminder(product: ProductExecutionConfig, startsAt: ULong) = withHostRejection { bridge.scheduleReminder(startsAt) }
 
-    override suspend fun cancelReminder() = withHostRejection { bridge.cancelReminder() }
+    override suspend fun cancelReminder(product: ProductExecutionConfig) = withHostRejection { bridge.cancelReminder() }
 }
 
 /**

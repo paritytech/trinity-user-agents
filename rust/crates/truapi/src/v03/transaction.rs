@@ -8,8 +8,7 @@ use crate::v01::{ProductAccountId, TxPayloadExtension};
 /// The signer is a [`ProductAccountId`]; the host resolves the
 /// corresponding key pair through its account management layer.
 /// The host signs `call_data` exactly as given.
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, uniffi::Record)]
 pub struct ProductAccountTxPayload {
 	/// Product account that will sign the transaction.
 	pub signer: ProductAccountId,

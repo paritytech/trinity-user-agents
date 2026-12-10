@@ -19,9 +19,7 @@ function hex(bytes: Uint8Array): `0x${string}` {
   return `0x${digits.join("")}`;
 }
 
-const suite = wasmIsBuilt("testing/truapi_server.js")
-  ? describe
-  : describe.skip;
+const suite = wasmIsBuilt("testing/index.js") ? describe : describe.skip;
 
 suite("createMockClient", () => {
   it("round-trips a product call to the mock host", async () => {

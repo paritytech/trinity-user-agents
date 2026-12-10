@@ -14,8 +14,7 @@ use parity_scale_codec::{Decode, Encode};
 /// a notification as coming from someone else. The core trims whitespace and
 /// zero width characters from the title it keeps, and clears one that nothing
 /// is left of, so a host never shows a blank one.
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, uniffi::Record)]
 pub struct HostPushNotificationRequest {
 	/// Notification text.
 	pub text: String,
@@ -25,6 +24,6 @@ pub struct HostPushNotificationRequest {
 	/// should fire. `None` fires immediately.
 	pub scheduled_at: Option<u64>,
 	/// Notification title. `None` shows the product id.
-	#[cfg_attr(not(target_arch = "wasm32"), uniffi(default))]
+	#[uniffi(default)]
 	pub title: Option<String>,
 }

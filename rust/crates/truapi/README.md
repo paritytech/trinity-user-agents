@@ -16,6 +16,12 @@ It defines:
 
 The TypeScript client and the host dispatcher are both generated from this crate.
 
+With its `runtime` feature, the crate also defines host callbacks and lifecycle handles in
+`bindings`. Their UniFFI declarations generate Swift, Kotlin and TypeScript bindings.
+The browser runtime obtains its executor, clock, logging and lazy VRF services through
+`RuntimeEnvironment`; native database and socket services retain their target gates.
+See the [host package guide](../../../js/packages/truapi-host/README.md) for building the web bindings.
+
 ## Architecture
 
 The crate has two layers:

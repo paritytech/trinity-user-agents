@@ -267,9 +267,7 @@ describe("reading a stored value back the way the old package spelled it", () =>
   // result inside a `page.waitForFunction` predicate. All three matter: a
   // promise, or a node-only member, fails such a predicate rather than the
   // assertion under it.
-  const suite = wasmIsBuilt("testing/truapi_server.js")
-    ? describe
-    : describe.skip;
+  const suite = wasmIsBuilt("testing/index.js") ? describe : describe.skip;
 
   suite("against the real core", () => {
     it("decodes what the product wrote, matching on the product's own key", async () => {
@@ -482,9 +480,7 @@ describe("where the loopback statement store attaches", () => {
 });
 
 describe("the permission policy the old package's name asks for", () => {
-  const suite = wasmIsBuilt("testing/truapi_server.js")
-    ? describe
-    : describe.skip;
+  const suite = wasmIsBuilt("testing/index.js") ? describe : describe.skip;
 
   suite("against the real core", () => {
     it("takes `reject-all` without complaint", async () => {
@@ -516,9 +512,7 @@ describe("the permission policy the old package's name asks for", () => {
 });
 
 describe("changing an answer the core has already settled", () => {
-  const suite = wasmIsBuilt("testing/truapi_server.js")
-    ? describe
-    : describe.skip;
+  const suite = wasmIsBuilt("testing/index.js") ? describe : describe.skip;
 
   suite("against the real core", () => {
     it("asks once, then answers from the core's own record", async () => {

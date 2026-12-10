@@ -437,7 +437,9 @@ export interface TestHost {
    * `@parity/host-api-test-sdk`'s `{roomId, peer, payload}`: this goes through
    * the core's own action stream, so it carries the core's value.
    */
-  injectChatAction(action: unknown): Promise<void>;
+  injectChatAction(
+    action: import("@parity/truapi").HostChatActionSubscribeItem,
+  ): Promise<void>;
 
   /**
    * Answer a product's login request while the host is signed out, as a user
@@ -780,7 +782,7 @@ export function createTestHostFixture(defaults: TestHostFixtureOptions) {
             const host = window.__TRUAPI_TEST_HOST__;
             if (!host) throw new Error("test host is not running on this page");
             return host.injectChatAction(value);
-          }, action as never),
+          }, action),
         setLoginBehavior: (behavior, account) => {
           // A function cannot cross into the page, so the old package's custom
           // answer has no equivalent here.

@@ -67,15 +67,6 @@ pub fn raw_callback_wire_name(
 	raw
 }
 
-/// Field name holding the callback in the generated Rust bridge struct.
-pub fn raw_callback_field_name(
-	trait_def: &PlatformTrait,
-	method: &PlatformMethod,
-	platform_trait_names: &BTreeSet<String>,
-) -> String {
-	snake_case(&raw_callback_wire_name(trait_def, method, platform_trait_names))
-}
-
 /// TS type name for the raw callback in the generated host-callback bridge.
 pub fn raw_callback_type_name(
 	trait_def: &PlatformTrait,
@@ -163,22 +154,6 @@ fn upper_first(name: &str) -> String {
 		return String::new();
 	};
 	format!("{}{}", first.to_ascii_uppercase(), chars.collect::<String>())
-}
-
-/// Convert a camelCase identifier to snake_case.
-pub fn snake_case(name: &str) -> String {
-	let mut out = String::with_capacity(name.len() + 4);
-	for (idx, ch) in name.chars().enumerate() {
-		if ch.is_ascii_uppercase() {
-			if idx != 0 {
-				out.push('_');
-			}
-			out.push(ch.to_ascii_lowercase());
-		} else {
-			out.push(ch);
-		}
-	}
-	out
 }
 
 /// Collect local types reachable from callback payloads, including transitive

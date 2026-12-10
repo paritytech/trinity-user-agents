@@ -716,7 +716,9 @@ private final class ChatCallbackAdapter: NativeChatCallbacks, @unchecked Sendabl
     }
 
     func createRoom(
+        product _: ProductExecutionConfig,
         roomId: String,
+        roomIdSource _: String,
         name: String,
         icon: ImageSource?,
         config: ChatRoomConfig
@@ -727,6 +729,7 @@ private final class ChatCallbackAdapter: NativeChatCallbacks, @unchecked Sendabl
     }
 
     func registerBot(
+        product _: ProductExecutionConfig,
         botId: String,
         name: String,
         icon: String
@@ -736,43 +739,43 @@ private final class ChatCallbackAdapter: NativeChatCallbacks, @unchecked Sendabl
         }
     }
 
-    func postMessage(roomId: String, content: ChatMessageContent, alt: String?) async throws -> String {
+    func postMessage(product _: ProductExecutionConfig, roomId: String, content: ChatMessageContent, alt: String?) async throws -> String {
         try await withHostRejection {
             try await bridge.postMessage(roomId: roomId, content: content, alt: alt)
         }
     }
 
-    func setRoomFooter(roomId: String, footer: ChatRoomFooter) async throws {
+    func setRoomFooter(product _: ProductExecutionConfig, roomId: String, footer: ChatRoomFooter) async throws {
         try await withHostRejection {
             try await bridge.setRoomFooter(roomId: roomId, footer: footer)
         }
     }
 
-    func listRooms() async throws -> [ChatRoom] {
+    func listRooms(product _: ProductExecutionConfig) async throws -> [ChatRoom] {
         try await withHostRejection { try await bridge.listRooms() }
     }
 
-    func room(roomId: String) async throws -> ChatRoomState {
+    func room(product _: ProductExecutionConfig, roomId: String) async throws -> ChatRoomState {
         try await withHostRejection { try await bridge.room(roomId: roomId) }
     }
 
-    func setRoomMetadata(roomId: String, metadata: ChatRoomMetadata) async throws -> ChatRoomChangeOutcome {
+    func setRoomMetadata(product _: ProductExecutionConfig, roomId: String, metadata: ChatRoomMetadata) async throws -> ChatRoomChangeOutcome {
         try await withHostRejection {
             try await bridge.setRoomMetadata(roomId: roomId, metadata: metadata)
         }
     }
 
-    func setRoomPreview(roomId: String, preview: ChatRoomPreview) async throws -> ChatRoomChangeOutcome {
+    func setRoomPreview(product _: ProductExecutionConfig, roomId: String, preview: ChatRoomPreview) async throws -> ChatRoomChangeOutcome {
         try await withHostRejection {
             try await bridge.setRoomPreview(roomId: roomId, preview: preview)
         }
     }
 
-    func deleteRoom(roomId: String) async throws -> ChatRoomChangeOutcome {
+    func deleteRoom(product _: ProductExecutionConfig, roomId: String) async throws -> ChatRoomChangeOutcome {
         try await withHostRejection { try await bridge.deleteRoom(roomId: roomId) }
     }
 
-    func updateFeed(roomId: String, update: ChatFeedUpdate, persist: Bool) async throws -> ChatRoomChangeOutcome {
+    func updateFeed(product _: ProductExecutionConfig, roomId: String, update: ChatFeedUpdate, persist: Bool) async throws -> ChatRoomChangeOutcome {
         try await withHostRejection {
             try await bridge.updateFeed(roomId: roomId, update: update, persist: persist)
         }
@@ -792,6 +795,8 @@ private final class ChatCallbackAdapter: NativeChatCallbacks, @unchecked Sendabl
             throw HostChatCreateRoomError.Unknown(reason: hostRejectionReason(error))
         }
     }
+
+    func subscribeRooms(product _: ProductExecutionConfig, observer _: ChatRoomsObserver) throws -> HostSubscription? { nil }
 }
 
 /// Adapter that bridges the public `GameHostBridge` to the generated UniFFI
@@ -803,11 +808,11 @@ private final class GameCallbackAdapter: NativeGameCallbacks, @unchecked Sendabl
         self.bridge = bridge
     }
 
-    func scheduleReminder(startsAt: UInt64) async throws -> HostRemindNextGameResponse {
+    func scheduleReminder(product _: ProductExecutionConfig, startsAt: UInt64) async throws -> HostRemindNextGameResponse {
         try await withHostRejection { try await bridge.scheduleReminder(startsAt: startsAt) }
     }
 
-    func cancelReminder() async throws {
+    func cancelReminder(product _: ProductExecutionConfig) async throws {
         try await withHostRejection { try await bridge.cancelReminder() }
     }
 }
@@ -821,12 +826,12 @@ private final class ContactsCallbackAdapter: NativeContactsCallbacks, @unchecked
         self.bridge = bridge
     }
 
-    func pickContact(productId: ProductId) async throws -> HostContactPick {
-        try await withHostRejection { try await bridge.pickContact(productId: productId) }
+    func pickContact(product: ProductExecutionConfig) async throws -> HostContactPick {
+        try await withHostRejection { try await bridge.pickContact(productId: product.productId) }
     }
 
-    func contactUsernames(productId: ProductId) throws -> HostContactUsernames {
-        try withHostRejection { try bridge.contactUsernames(productId: productId) }
+    func contactUsernames(product: ProductExecutionConfig) async throws -> HostContactUsernames {
+        try withHostRejection { try bridge.contactUsernames(productId: product.productId) }
     }
 }
 
@@ -840,12 +845,11 @@ private final class ScannerCallbackAdapter: NativeScannerCallbacks, @unchecked S
     }
 
     func scanCode(
-        productId: ProductId,
-        executionKind: ExecutableKind,
+        product: ProductExecutionConfig,
         request: HostScannerScanRequest
     ) async throws -> HostScan {
         try await withHostRejection {
-            try await bridge.scanCode(productId: productId, executionKind: executionKind, request: request)
+            try await bridge.scanCode(productId: product.productId, executionKind: product.executionKind, request: request)
         }
     }
 }
@@ -1056,7 +1060,7 @@ private final class HostCallbackAdapter: HostCallbacks, @unchecked Sendable {
         }
     }
 
-    func cancelNotification(id: UInt32) throws {
+    func cancelNotification(id: UInt32) async throws {
         try withHostRejection {
             try bridge.cancelNotification(id: id)
         }
@@ -1128,7 +1132,7 @@ private final class HostCallbackAdapter: HostCallbacks, @unchecked Sendable {
         }
     }
 
-    func chainConnect(genesisHash: Data) throws -> UInt32? {
+    func chainConnect(genesisHash: Data) async throws -> UInt32? {
         try withHostRejection {
             try bridge.chainConnect(genesisHash: genesisHash)
         }
@@ -1241,6 +1245,10 @@ private final class HostCallbackAdapter: HostCallbacks, @unchecked Sendable {
             throw HostLocalStorageReadError.Unknown(reason: hostRejectionReason(error))
         }
     }
+
+    func subscribePreimage(key _: Data, observer _: BytesObserver) throws -> HostSubscription? { nil }
+
+    func subscribeStorage(key _: String, observer _: BytesObserver) throws -> HostSubscription? { nil }
 }
 
 /// Process-owned Rust host runtime. Product executables open independent

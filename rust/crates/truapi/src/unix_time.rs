@@ -10,10 +10,13 @@ pub fn current_unix_secs() -> u64 {
 	SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
 }
 
-/// Current unix time in seconds on wasm32, sourced from the JS clock.
+/// Current unix time in seconds, sourced from the installed host environment.
+///
+/// # Panics
+/// Panics if the host has not installed the runtime environment.
 #[cfg(target_arch = "wasm32")]
 pub fn current_unix_secs() -> u64 {
-	(js_sys::Date::now() / 1000.0) as u64
+	current_unix_millis() / 1000
 }
 
 /// Current unix time in milliseconds.
@@ -25,8 +28,13 @@ pub fn current_unix_millis() -> u64 {
 		.unwrap_or(u64::MAX)
 }
 
-/// Current unix time in milliseconds on wasm32, sourced from the JS clock.
+/// Current unix time in milliseconds, sourced from the installed host environment.
+///
+/// # Panics
+/// Panics if the host has not installed the runtime environment.
 #[cfg(target_arch = "wasm32")]
 pub fn current_unix_millis() -> u64 {
-	js_sys::Date::now() as u64
+	crate::runtime_environment::host()
+		.expect("the host installs its environment before using the runtime")
+		.unix_time_millis()
 }

@@ -27,7 +27,7 @@ use truapi::latest::{
 };
 
 use crate::{
-	native::MAX_FACE_DEPTH,
+	bindings::MAX_FACE_DEPTH,
 	platform::{
 		ChatFieldError, PocketPlatform, PrivilegedProduct, ProductContext, ProductId,
 		ProductIdError, normalize_chat_identifier, validate_chat_name,

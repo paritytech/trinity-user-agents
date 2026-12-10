@@ -1,8 +1,10 @@
+import { loadTestingCore } from "./core-loader.js";
+import { createPairingHost } from "../host-runtime.js";
+import { createHostCallbackBridge } from "../generated/host-callbacks-adapter.js";
 // A test host builds its stack from parts, on its own path through the core's
 // config reader. This holds that path to the host's reserved values, against
 // the testing bundle, the only one that reads `testStack`.
 import { describe, expect, it } from "bun:test";
-import { readFileSync } from "node:fs";
 
 import {
   createMockHost,
@@ -12,37 +14,23 @@ import {
 } from "../web/create-mock-host.js";
 import { wasmIsBuilt } from "./require-wasm.js";
 
-const wasmUrl = new URL(
-  "../../dist/wasm/testing/truapi_server_bg.wasm",
-  import.meta.url,
-);
-const glueUrl = new URL(
-  "../../dist/wasm/testing/truapi_server.js",
-  import.meta.url,
-);
-const suite = wasmIsBuilt("testing/truapi_server_bg.wasm")
-  ? describe
-  : describe.skip;
+const suite = wasmIsBuilt("testing/truapi.wasm") ? describe : describe.skip;
 
 suite("test stack against the real core", () => {
   it("holds a test stack to the host's reserved values", async () => {
-    const { initSync, WasmPairingHostRuntime } = await import(glueUrl.href);
-    const { createWasmRawCallbacks } =
-      await import("../generated/host-callbacks-adapter.js");
-    initSync({ module: readFileSync(wasmUrl) });
+    const bindings = await loadTestingCore();
     const { productId: _productId, ...hostConfig } = mockRuntimeConfig();
     const starting = (testStack: TestStack) =>
-      WasmPairingHostRuntime.create(
-        {
-          ...createWasmRawCallbacks(createMockHost().callbacks),
-          requestWorkerTransition: () => {},
-        },
+      createPairingHost(
+        bindings,
+        createHostCallbackBridge(createMockHost().callbacks),
         { ...hostConfig, testStack },
+        { requestWorkerTransition: () => {} },
       );
     const onDot = { ...mockTestStack(), tld: "dot" };
 
     await expect(starting(onDot)).rejects.toThrow(
-      "runtimeConfig.testStack: stack uses the reserved tld dot",
+      "stack uses the reserved tld dot",
     );
     await expect(
       starting({ ...onDot, reservedValues: { allowed: true } }),
@@ -52,9 +40,7 @@ suite("test stack against the real core", () => {
         ...mockTestStack(),
         reservedValues: { extraTlds: ["paseo"] },
       }),
-    ).rejects.toThrow(
-      "runtimeConfig.testStack: stack uses the reserved tld paseo",
-    );
+    ).rejects.toThrow("stack uses the reserved tld paseo");
     await expect(
       starting({ ...onDot, allowsReservedValues: true } as TestStack),
     ).rejects.toThrow(

@@ -1,5 +1,7 @@
-import { uniffiInitAsync } from "./wasm/bindings/index.js";
+import { loadCore } from "./core-loader.js";
 
-await uniffiInitAsync(new URL("./wasm/bindings/truapi.wasm", import.meta.url));
+const core = await loadCore();
 
-export { parseProductId, ProductIdError } from "./wasm/bindings/truapi.js";
+export const parseProductId = core.parseProductId;
+export const ProductIdError: typeof import("./wasm/web/truapi.js").ProductIdError =
+  core.ProductIdError;

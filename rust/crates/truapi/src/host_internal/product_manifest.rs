@@ -57,8 +57,7 @@ pub struct RootManifest {
 }
 
 /// How a product is shown: the name and icon its root manifest gives it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ProductBrand {
 	/// The product's name, never blank.
 	pub display_name: String,

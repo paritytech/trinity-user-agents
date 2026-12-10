@@ -12,8 +12,7 @@ use crate::{ProductId, ProductIdError};
 /// alone, and nothing else a privileged product has.
 ///
 /// Parses from its label, the whole dotNS name without a TLD.
-#[derive(Debug, Clone, Copy, PartialEq, strum::EnumString, strum::IntoStaticStr)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+#[derive(Debug, Clone, Copy, PartialEq, strum::EnumString, strum::IntoStaticStr, uniffi::Enum)]
 #[cfg_attr(test, derive(strum::VariantArray))]
 pub enum PrivilegedProduct {
 	/// Humanity: its ring-VRF domain holds the person keys and its account 0

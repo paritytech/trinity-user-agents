@@ -13,8 +13,8 @@ import type { CoreAdmin, CoreStorageKey } from "./generated/host-callbacks.js";
 // `truapi::platform` Rust module via `truapi-codegen --platform-ts-output`.
 // They are the host-author-facing surface: each method takes/returns
 // typed wrappers (`HostDevicePermissionRequest`, etc.) rather than raw
-// SCALE bytes. The web worker pairing-host runtime adapts this typed surface
-// into the byte-oriented callback bridge consumed by the WASM core.
+// SCALE bytes. The worker transports typed values and the binding adapter
+// converts them into the canonical records consumed by the UniFFI core.
 export * from "./generated/host-callbacks.js";
 export type { JsonRpcConnection as PlatformJsonRpcConnection } from "./generated/host-callbacks.js";
 

@@ -137,7 +137,7 @@ pub struct ProductContext {
 }
 
 /// Host metadata.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct HostInfo {
 	/// Host name.
 	pub name: String,
@@ -151,7 +151,7 @@ pub struct HostInfo {
 }
 
 /// Platform metadata.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, uniffi::Record)]
 pub struct PlatformInfo {
 	/// Optional platform/browser name.
 	pub kind: Option<String>,
@@ -1422,8 +1422,7 @@ pub trait Notifications: Send + Sync {
 }
 
 /// User decision including how long an authorization should last.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, uniffi::Enum)]
 pub enum PermissionDecision {
 	/// Authorize the next operation without saving a durable grant.
 	AllowOnce,
@@ -1455,8 +1454,7 @@ pub trait Permissions: Send + Sync {
 
 /// Permission request whose authorization status can be inspected or updated
 /// by host administration UI.
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, uniffi::Enum)]
 pub enum PermissionAuthorizationRequest {
 	/// Device-level permission such as camera, microphone, or location.
 	Device(HostDevicePermissionRequest),
@@ -1500,8 +1498,7 @@ impl NamesProducts for PermissionAuthorizationRequest {
 ///
 /// The user approves each kind separately: approving one never lets another
 /// through without a prompt.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, uniffi::Enum)]
 pub enum CrossProductSignatureKind {
 	/// `sign_payload`.
 	Payload,
@@ -1517,8 +1514,7 @@ pub enum CrossProductSignatureKind {
 ///
 /// `NotDetermined` means the core has no saved or one-use answer and will prompt the
 /// host the next time the product requests this permission.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, uniffi::Enum)]
 pub enum PermissionAuthorizationStatus {
 	/// No persisted authorization exists.
 	NotDetermined,
@@ -1657,8 +1653,7 @@ pub trait Features: Send + Sync {
 
 /// A chain the host builds as V5 general transactions, and the transaction
 /// extension pipeline it uses there.
-#[derive(Debug, Clone, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+#[derive(Debug, Clone, Encode, Decode, uniffi::Record)]
 pub struct ChainExtensionVersion {
 	/// Genesis hash of the chain.
 	pub genesis_hash: Bytes32,
@@ -1668,8 +1663,7 @@ pub struct ChainExtensionVersion {
 
 /// The chains a host builds as V5 general transactions. A chain not listed is
 /// built as V4.
-#[derive(Debug, Clone, Default, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+#[derive(Debug, Clone, Default, Encode, Decode, uniffi::Record)]
 pub struct ExtensionVersionMap {
 	/// One entry per V5 chain.
 	pub chains: Vec<ChainExtensionVersion>,
@@ -1866,20 +1860,29 @@ impl From<PermissionAuthorizationRequest> for StoredPermissionRequest {
 	}
 }
 
+/// The persisted key for one product storage entry.
+///
+/// Hosts seed and inspect entries under the same namespace the core reads.
+#[uniffi::export]
+#[must_use]
+pub fn product_storage_key(product_id: ProductId, key: String) -> String {
+	ProductStorageKey::new(product_id, key).encode()
+}
+
 /// Stable metadata describing one strictly decoded [`CoreStorageKey`].
 ///
 /// `kind` is the Rust variant name and is part of the host embedding contract.
 /// `owner` distinguishes full product identities from shared manifest labels.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct CoreStorageKeyDescription {
 	/// Stable storage-key variant name.
-	pub kind: &'static str,
+	pub kind: String,
 	/// Product or manifest label that owns this slot.
 	pub owner: Option<CoreStorageKeyOwner>,
 }
 
 /// The identity used to scope a persisted slot.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum CoreStorageKeyOwner {
 	/// An exact product executable.
 	Product(ProductId),
@@ -1888,7 +1891,8 @@ pub enum CoreStorageKeyOwner {
 }
 
 /// Failure to decode exactly one [`CoreStorageKey`].
-#[derive(Debug, Clone, PartialEq, Eq, derive_more::Display, derive_more::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, derive_more::Display, derive_more::Error, uniffi::Error)]
+#[must_use]
 pub enum CoreStorageKeyDescriptionError {
 	/// The bytes are not a valid SCALE-encoded key.
 	#[display("invalid CoreStorageKey encoding")]
@@ -1900,10 +1904,11 @@ pub enum CoreStorageKeyDescriptionError {
 
 /// Strictly decode one SCALE-encoded [`CoreStorageKey`] and return stable
 /// metadata suitable for choosing host-private storage policy.
+#[uniffi::export]
 pub fn describe_core_storage_key(
-	encoded: &[u8],
+	encoded: Vec<u8>,
 ) -> Result<CoreStorageKeyDescription, CoreStorageKeyDescriptionError> {
-	let mut input = encoded;
+	let mut input = encoded.as_slice();
 	let key = CoreStorageKey::decode(&mut input)
 		.map_err(|_| CoreStorageKeyDescriptionError::InvalidEncoding)?;
 	if !input.is_empty() {
@@ -1948,7 +1953,7 @@ pub fn describe_core_storage_key(
 		CoreStorageKey::PendingSessionRotation => ("PendingSessionRotation", None),
 		CoreStorageKey::UndeliveredGrants => ("UndeliveredGrants", None),
 	};
-	Ok(CoreStorageKeyDescription { kind, owner })
+	Ok(CoreStorageKeyDescription { kind: kind.to_owned(), owner })
 }
 
 impl CoreStorageKey {
@@ -2122,7 +2127,9 @@ pub fn remote_domain_candidates(host: &str) -> Vec<String> {
 	}
 	let mut candidates = vec![normalized.clone()];
 	let mut descendant = normalized.as_str();
-	while let Some((_label, parent)) = descendant.split_once('.') && parent.contains('.') {
+	while let Some((_label, parent)) = descendant.split_once('.') &&
+		parent.contains('.')
+	{
 		candidates.push(format!("*.{parent}"));
 		descendant = parent;
 	}
@@ -2191,8 +2198,7 @@ pub trait CoreStorage: Send + Sync {
 
 /// Decoded session fields a host shell needs to render account UI without
 /// parsing the opaque session blob the core persists through [`CoreStorage`].
-#[derive(Debug, Clone, Default, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Encode, Decode, uniffi::Record)]
 pub struct SessionUiInfo {
 	/// 32-byte sr25519 root public key of the active session.
 	pub public_key: Bytes32,
@@ -2231,8 +2237,7 @@ pub struct SessionUiInfo {
 /// Auth/session lifecycle state the core projects for host UI. The core owns
 /// every transition and emits states in order; hosts render the current state
 /// and never derive auth UI from any other signal.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Encode, Decode, uniffi::Enum)]
 pub enum AuthState {
 	/// No active session and no login in progress.
 	#[default]
@@ -2262,8 +2267,7 @@ pub enum AuthState {
 
 /// Why a login attempt failed, for hosts that need to act on the cause rather
 /// than only display it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Encode, Decode, uniffi::Enum)]
 pub enum LoginFailureKind {
 	/// The wallet has no free statement-store allowance slot for this period,
 	/// so it cannot register the device — which normally holds until the period
@@ -2291,8 +2295,7 @@ pub trait AuthPresenter: Send + Sync {
 }
 
 /// Review shown before a sign-payload request is sent to the paired wallet.
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, uniffi::Enum)]
 pub enum SignPayloadReview {
 	/// Product-account signing request.
 	Product {
@@ -2316,8 +2319,7 @@ pub enum SignPayloadReview {
 
 /// Account a legacy-account request resolved to, so a host knows the signer
 /// without resolving the request's address itself.
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, uniffi::Enum)]
 pub enum LegacySigningAccount {
 	/// The wallet's identity account.
 	Identity,
@@ -2328,8 +2330,7 @@ pub enum LegacySigningAccount {
 /// Review shown before a sign-raw request is sent to the paired wallet.
 /// Hosts must display the payload according to `watermarked` and warn that
 /// unwatermarked signatures can authorize transactions.
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, uniffi::Enum)]
 pub enum SignRawReview {
 	/// Product-account raw signing request.
 	Product {
@@ -2356,8 +2357,7 @@ pub enum SignRawReview {
 /// payload. Distinct from raw-message signing: the payload is the exact
 /// unsigned statement, signed as-is (no `<Bytes>` envelope), so the host must
 /// not present it with the raw-signing convention.
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, uniffi::Record)]
 pub struct StatementStoreProductSignReview {
 	/// Product that asked, when the request carries a caller. See
 	/// [`SignPayloadReview::Product`].
@@ -2369,8 +2369,7 @@ pub struct StatementStoreProductSignReview {
 }
 
 /// Review shown before a transaction-creation request is sent to the paired wallet.
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, uniffi::Enum)]
 pub enum CreateTransactionReview {
 	/// Product-account transaction request.
 	Product {
@@ -2390,8 +2389,7 @@ pub enum CreateTransactionReview {
 }
 
 /// Review shown before a product derives a contextual alias (RFC 0004).
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, uniffi::Record)]
 pub struct AccountAliasReview {
 	/// Product requesting the alias.
 	pub calling_product_id: ProductId,
@@ -2402,8 +2400,7 @@ pub struct AccountAliasReview {
 }
 
 /// Review shown before a product creates a ring-VRF proof (RFC 0004).
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, uniffi::Record)]
 pub struct CreateProofReview {
 	/// Product requesting the proof.
 	pub calling_product_id: ProductId,
@@ -2416,8 +2413,7 @@ pub struct CreateProofReview {
 }
 
 /// Review shown before signing an RFC-0023 VRF transcript.
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, uniffi::Record)]
 pub struct SignVrfReview {
 	/// Product making the request.
 	pub calling_product_id: ProductId,
@@ -2428,8 +2424,7 @@ pub struct SignVrfReview {
 /// Review shown before allocating resources for a product. Names the
 /// beneficiary product so the user knows which product receives the
 /// (signing-capable) allowance key they are approving.
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, uniffi::Record)]
 pub struct ResourceAllocationReview {
 	/// Product the allocation is requested for.
 	pub calling_product_id: ProductId,
@@ -2438,8 +2433,7 @@ pub struct ResourceAllocationReview {
 }
 
 /// Review shown before a product asks to access another product account.
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, uniffi::Record)]
 pub struct AccountAccessReview {
 	/// Product currently handling the request.
 	pub requesting_product_id: ProductId,
@@ -2448,8 +2442,7 @@ pub struct AccountAccessReview {
 }
 
 /// Review shown before a product learns the user's primary identity.
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, uniffi::Record)]
 pub struct IdentityDisclosureReview {
 	/// Product currently handling the request.
 	pub product_id: ProductId,
@@ -2457,8 +2450,7 @@ pub struct IdentityDisclosureReview {
 
 /// Review shown before a product resolves its own account subtree over SSO,
 /// when the value is not cached and the core must ask the Account Holder.
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, uniffi::Record)]
 pub struct ProductSubtreeReview {
 	/// Product resolving its own account.
 	pub product_id: ProductId,
@@ -2466,8 +2458,7 @@ pub struct ProductSubtreeReview {
 
 /// Review shown before a product moves items out of an NFT purse it does
 /// not own: Root's, or another product's.
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, uniffi::Record)]
 pub struct NftPurseDrainReview {
 	/// Product making the request.
 	pub calling_product_id: ProductId,
@@ -2482,8 +2473,7 @@ pub struct NftPurseDrainReview {
 }
 
 /// Where items drained from a purse go.
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, uniffi::Enum)]
 pub enum NftPurseDrainDestination {
 	/// Fresh keys of this purse.
 	Purse {
@@ -2502,8 +2492,7 @@ pub enum NftPurseDrainDestination {
 }
 
 /// Review shown before a user-confirmed core action continues.
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, uniffi::Enum)]
 pub enum UserConfirmationReview {
 	/// Sign a SCALE payload with a product or legacy account.
 	SignPayload(SignPayloadReview),
@@ -2844,8 +2833,7 @@ pub trait ChatPlatform: Send + Sync {
 ///
 /// [`ChatPlatform::chat_room`] answers it, so the core reads the room and its
 /// configuration in one host call.
-#[derive(Debug, PartialEq, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+#[derive(Debug, PartialEq, Encode, Decode, uniffi::Enum)]
 pub enum ChatRoomState {
 	/// The product never created the room.
 	Unknown,
@@ -2865,8 +2853,7 @@ pub enum ChatRoomState {
 /// returns any other value. A host that does not serve the request answers
 /// `Unsupported`, and the product receives the `Unsupported` call error. An
 /// error that the host returns reaches the product as `HostFailure`.
-#[derive(Debug, PartialEq, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+#[derive(Debug, PartialEq, Encode, Decode, uniffi::Enum)]
 pub enum ChatRoomChangeOutcome {
 	/// The host applied the change.
 	Applied,
@@ -2960,8 +2947,7 @@ pub struct FundingPresentation {
 }
 
 /// The providers' quotes for one ask, as the host draws its provider list.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FundingQuoteList {
 	/// The request this list answers, as `request_funding_quotes` returned
 	/// it. The core keeps only the current request's list, so a list read
@@ -2992,8 +2978,7 @@ pub struct FundingQuoteList {
 }
 
 /// Why an amount cannot go ahead.
-#[derive(Debug, Clone, PartialEq, Eq, strum::IntoStaticStr)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+#[derive(Debug, Clone, PartialEq, Eq, strum::IntoStaticStr, uniffi::Enum)]
 #[strum(serialize_all = "snake_case")]
 pub enum FundingAmountIssue {
 	/// A withdrawal of more than the user can spend.
@@ -3011,8 +2996,7 @@ pub enum FundingAmountIssue {
 }
 
 /// One provider's place in the list a quote request fills in.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FundingQuoteRow {
 	/// The provider.
 	pub provider_id: ProductId,
@@ -3021,8 +3005,7 @@ pub struct FundingQuoteRow {
 }
 
 /// Where a provider's quote stands.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum FundingQuoteState {
 	/// Asked, not answered yet.
 	Pending,
@@ -3040,8 +3023,7 @@ pub enum FundingQuoteState {
 }
 
 /// Why a provider cannot be offered for an ask.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum FundingQuoteUnavailable {
 	/// The provider refused to price it.
 	Refused {
@@ -3053,8 +3035,7 @@ pub enum FundingQuoteUnavailable {
 }
 
 /// How the user left the funding overlay.
-#[derive(Debug, Clone, Copy)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+#[derive(Debug, Clone, Copy, uniffi::Enum)]
 pub enum FundingPresentOutcome {
 	/// The user went ahead; the session runs on without the overlay.
 	Started,
@@ -3188,8 +3169,7 @@ pub trait GamePlatform: Send + Sync {
 /// decision the user made through TrUAPI. The two answer different questions
 /// and are combined rather than substituted: a capability is usable only when
 /// the product holds a grant *and* the OS still allows it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, uniffi::Enum)]
 pub enum DevicePermissionStatus {
 	/// The OS grants this capability to the host application.
 	Granted,
@@ -3228,8 +3208,7 @@ pub trait PermissionStatusHost: Send + Sync {
 }
 
 /// What the host did with a request to cover or uncover the expanded card.
-#[derive(Debug, Clone, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+#[derive(Debug, Clone, Encode, Decode, uniffi::Enum)]
 pub enum ExpandedCardCoverOutcome {
 	/// The card is now in the requested state, including when it already was.
 	Applied,
@@ -3242,8 +3221,7 @@ pub enum ExpandedCardCoverOutcome {
 }
 
 /// What the host did with a request to turn the expanded card.
-#[derive(Debug, Clone, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+#[derive(Debug, Clone, Encode, Decode, uniffi::Enum)]
 pub enum ExpandedCardTurnOutcome {
 	/// The requested side is now up, including when it already was.
 	Applied,
@@ -3278,8 +3256,7 @@ pub trait ExpandedCardHost: Send + Sync {
 }
 
 /// How a host's contact picker ended.
-#[derive(Debug, Clone, Copy, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+#[derive(Debug, Clone, Copy, Encode, Decode, uniffi::Enum)]
 pub enum HostContactPick {
 	/// The user chose this account.
 	///
@@ -3301,8 +3278,7 @@ pub enum HostContactPick {
 }
 
 /// The usernames a host lists for the game product.
-#[derive(Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+#[derive(Encode, Decode, uniffi::Enum)]
 pub enum HostContactUsernames {
 	/// The dotNS usernames of the unblocked contacts the picker would offer,
 	/// in host order, each the bare label with no top-level domain.
@@ -3370,8 +3346,7 @@ pub trait ContactsPlatform: Send + Sync {
 }
 
 /// How the host's scanner ended.
-#[derive(Debug, Clone, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+#[derive(Debug, Clone, Encode, Decode, uniffi::Enum)]
 pub enum HostScan {
 	/// The user scanned a code the request accepts.
 	Scanned {

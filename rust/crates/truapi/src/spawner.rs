@@ -51,7 +51,7 @@ impl Spawner {
 				handle.spawn(task);
 			},
 			#[cfg(target_arch = "wasm32")]
-			Executor::Wasm => wasm_bindgen_futures::spawn_local(task),
+			Executor::Wasm => crate::runtime_environment::spawn(task),
 			#[cfg(test)]
 			Executor::Test(spawn) => spawn(Box::pin(task)),
 		}

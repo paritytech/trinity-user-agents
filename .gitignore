@@ -73,11 +73,10 @@ ios/truapi-provider/Binaries/
 rust/crates/truapi/pkg/
 # truapi-codegen Rust outputs
 rust/crates/truapi/src/generated/
-rust/crates/truapi/src/wasm/generated_bridge.rs
 rust/crates/truapi-host-cli/js/script-types.d.ts
 js/packages/truapi/src/generated/
 js/packages/truapi/dist/generated/
-js/packages/truapi-host/src/wasm/bindings/
+js/packages/truapi-host/src/wasm/
 js/packages/truapi-host/src/generated/
 js/packages/truapi-host/dist/generated/
 js/packages/truapi-host/dist/wasm/

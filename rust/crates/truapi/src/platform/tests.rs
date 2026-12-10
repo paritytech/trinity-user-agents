@@ -716,9 +716,9 @@ fn core_storage_key_description_is_strict_and_product_scoped() {
 	)
 	.encode();
 	assert_eq!(
-		describe_core_storage_key(&permission),
+		describe_core_storage_key(permission),
 		Ok(CoreStorageKeyDescription {
-			kind: "PermissionAuthorization",
+			kind: "PermissionAuthorization".into(),
 			owner: Some(CoreStorageKeyOwner::Product(ProductId::for_test("product.dot"))),
 		})
 	);
@@ -765,22 +765,22 @@ fn core_storage_key_description_is_strict_and_product_scoped() {
 			Some(CoreStorageKeyOwner::ProductLabel("ramp".to_string())),
 		),
 	] {
-		let description = describe_core_storage_key(&key.encode()).expect("valid key");
-		assert_eq!(description, CoreStorageKeyDescription { kind, owner });
+		let description = describe_core_storage_key(key.encode()).expect("valid key");
+		assert_eq!(description, CoreStorageKeyDescription { kind: kind.into(), owner });
 	}
 
 	assert_eq!(
-		describe_core_storage_key(&[]),
+		describe_core_storage_key(vec![]),
 		Err(CoreStorageKeyDescriptionError::InvalidEncoding)
 	);
 	let mut trailing = CoreStorageKey::AuthSession.encode();
 	trailing.push(0);
 	assert_eq!(
-		describe_core_storage_key(&trailing),
+		describe_core_storage_key(trailing),
 		Err(CoreStorageKeyDescriptionError::TrailingBytes)
 	);
 	assert_eq!(
-		describe_core_storage_key(&[u8::MAX]),
+		describe_core_storage_key(vec![u8::MAX]),
 		Err(CoreStorageKeyDescriptionError::InvalidEncoding)
 	);
 }
@@ -823,8 +823,8 @@ fn persisted_permission_and_manifest_scopes_keep_their_string_encoding() {
 		assert_eq!(key.encode(), encoded);
 		assert_eq!(CoreStorageKey::decode(&mut encoded.as_slice()), Ok(key));
 		assert_eq!(
-			describe_core_storage_key(&encoded),
-			Ok(CoreStorageKeyDescription { kind, owner: Some(owner) })
+			describe_core_storage_key(encoded),
+			Ok(CoreStorageKeyDescription { kind: kind.into(), owner: Some(owner) })
 		);
 	}
 }
@@ -2057,13 +2057,19 @@ fn a_review_names_its_caller_or_else_the_signing_accounts_product() {
 		target_product_id: ProductId::for_test("owner.dot"),
 	});
 
-	let asking: Vec<Option<String>> = [sign_raw(None), sign_raw(Some("caller.dot")), identity_raw, access]
-		.iter()
-		.map(|review| review.asking_product().map(|product_id| product_id.to_string()))
-		.collect();
+	let asking: Vec<Option<String>> =
+		[sign_raw(None), sign_raw(Some("caller.dot")), identity_raw, access]
+			.iter()
+			.map(|review| review.asking_product().map(|product_id| product_id.to_string()))
+			.collect();
 
 	assert_eq!(
 		asking,
-		[Some("owner.dot".to_string()), Some("caller.dot".to_string()), None, Some("caller.dot".to_string())]
+		[
+			Some("owner.dot".to_string()),
+			Some("caller.dot".to_string()),
+			None,
+			Some("caller.dot".to_string())
+		]
 	);
 }

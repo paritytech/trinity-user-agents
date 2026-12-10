@@ -8,9 +8,6 @@
     "strict": true,
     "skipLibCheck": true,
     "declaration": true,
-    "emitDeclarationOnly": true,
-    "rootDir": "../../../target/uniffi/truapi-host",
-    "outDir": "../../../target/uniffi/truapi-host/types"
-  },
-  "include": ["../../../target/uniffi/truapi-host/*.ts"]
+    "emitDeclarationOnly": true
+  }
 }

@@ -164,7 +164,18 @@ pub type SignRawWithLegacyAccountResponse = Result<Vec<u8>, String>;
 pub type SignVrfResponse = Result<VrfSignature, HostAccountSignVrfError>;
 
 /// Failure returned by the Account Holder for RFC-0024 ring-VRF operations.
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, derive_more::Display)]
+#[derive(
+	Debug,
+	Clone,
+	PartialEq,
+	Eq,
+	Encode,
+	Decode,
+	derive_more::Display,
+	derive_more::Error,
+	uniffi::Error,
+)]
+#[must_use]
 pub enum RingVrfError {
 	/// The `RingLocation` did not resolve to a known ring.
 	RingNotFound,

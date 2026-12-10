@@ -20,8 +20,7 @@
 #                                     --platform-input target/doc/truapi.json
 #                                     --platform-input target/doc/truapi_provider.json
 #                                     --platform-ts-output js/packages/truapi-host/src/generated
-#                                     --platform-wasm-adapter-output js/packages/truapi-host/src/generated
-#                                     --platform-rust-output rust/crates/truapi/src/wasm
+#                                     --platform-adapter-output js/packages/truapi-host/src/generated
 #                                     --markers-ts-output js/packages/truapi-host/src/generated
 #
 # The codec version is not passed: it defaults to `truapi::WIRE_CODEC_VERSION`,
@@ -64,15 +63,13 @@ cargo run -p truapi-codegen -- \
   --platform-input target/doc/truapi.json \
   --platform-input target/doc/truapi_provider.json \
   --platform-ts-output js/packages/truapi-host/src/generated \
-  --platform-wasm-adapter-output js/packages/truapi-host/src/generated \
-  --platform-rust-output rust/crates/truapi/src/wasm \
+  --platform-adapter-output js/packages/truapi-host/src/generated \
   --explorer-output js/packages/truapi/src/explorer \
   --markers-ts-output js/packages/truapi-host/src/generated
 
 rustfmt +"$NIGHTLY_TOOLCHAIN" --edition 2024 \
   rust/crates/truapi/src/generated/dispatcher.rs \
-  rust/crates/truapi/src/generated/wire_table.rs \
-  rust/crates/truapi/src/wasm/generated_bridge.rs
+  rust/crates/truapi/src/generated/wire_table.rs
 
 node scripts/regen-explorer-versions.mjs
 
@@ -121,6 +118,5 @@ echo "Generated client at js/packages/truapi/src/generated/"
 echo "Generated playground metadata at js/packages/truapi/src/playground/codegen/"
 echo "Generated client examples at playground/test/generated/examples/"
 echo "Generated Rust dispatcher at rust/crates/truapi/src/generated/"
-echo "Generated host-callbacks WASM adapter at js/packages/truapi-host/src/generated/"
-echo "Generated Rust WASM bridge at rust/crates/truapi/src/wasm/generated_bridge.rs"
+echo "Generated typed host callback transport at js/packages/truapi-host/src/generated/"
 echo "Generated marker table at js/packages/truapi-host/src/generated/markers.ts"

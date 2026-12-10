@@ -13,47 +13,36 @@ use anyhow::{Result, bail};
 use indoc::{formatdoc, writedoc};
 
 use crate::{
-	platform::{
-		PlatformDefinition, PlatformInner, PlatformMethod, PlatformParam, PlatformReturn,
-		PlatformTrait,
-	},
+	platform::{PlatformDefinition, PlatformInner, PlatformMethod, PlatformReturn, PlatformTrait},
 	platform_callbacks::{
 		callback_namespace, collect_local_bridge_payload_types, composed_traits,
 		optional_trait_names, platform_trait_names, raw_callback_adapter_name, raw_callback_name,
 		raw_callback_type_name, raw_callback_wire_name, stream_item, to_camel_case,
 		trait_object_return_name,
 	},
-	rustdoc::{ApiDefinition, FieldDef, TypeDef, TypeDefKind, TypeRef, VariantDef, VariantFields},
+	rustdoc::{FieldDef, TypeDef, TypeDefKind, TypeRef, VariantDef, VariantFields},
 	ts::ts_string_literal,
 };
 
-/// Write the typed host-callbacks TS file and its WASM adapter/worker bridge.
+/// Write typed host callbacks and their worker transport.
 ///
-/// Platform callbacks exchange SCALE-encoded structs and enums from the full
-/// protocol schema.
+/// Platform callbacks exchange canonical protocol values.
 pub fn generate(
 	definition: &PlatformDefinition,
-	api: &ApiDefinition,
 	callbacks_output_dir: &str,
 	adapter_output_dir: &str,
 ) -> Result<()> {
 	fs::create_dir_all(callbacks_output_dir)?;
 	fs::create_dir_all(adapter_output_dir)?;
-	let codec_types = api
-		.platform_types()
-		.into_iter()
-		.filter(|(_, ty)| !matches!(ty.kind, TypeDefKind::Alias(_)))
-		.map(|(name, _)| name.to_owned())
-		.collect();
 	let local_codec_types = collect_local_bridge_payload_types(definition)
 		.into_iter()
 		.map(str::to_owned)
 		.collect();
 	let body = emit_host_callbacks(definition, &local_codec_types)?;
 	fs::write(Path::new(callbacks_output_dir).join("host-callbacks.ts"), body)?;
-	let adapter = emit_wasm_adapter(definition, &codec_types, &local_codec_types)?;
+	let adapter = emit_host_adapter(definition)?;
 	fs::write(Path::new(adapter_output_dir).join("host-callbacks-adapter.ts"), adapter)?;
-	let worker_callbacks = emit_worker_callbacks(definition, &codec_types, &local_codec_types)?;
+	let worker_callbacks = emit_worker_callbacks(definition)?;
 	fs::write(Path::new(adapter_output_dir).join("worker-callbacks.ts"), worker_callbacks)?;
 	Ok(())
 }
@@ -156,43 +145,18 @@ fn emit_host_callbacks(
 	Ok(out)
 }
 
-/// Emit the `createWasmRawCallbacks` adapter that maps the typed
-/// `HostCallbacks` surface onto the byte-oriented surface the WASM core
-/// invokes. Codec-backed wire and platform-local types cross as SCALE bytes
-/// (`.enc`/`.dec`); strings, primitives and byte blobs pass through unchanged.
-/// Trait-object returns are delegated to hand-written adapters whose names are
-/// derived from the raw callback name.
-fn emit_wasm_adapter(
-	definition: &PlatformDefinition,
-	codec_types: &BTreeSet<String>,
-	local_codec_types: &BTreeSet<String>,
-) -> Result<String> {
-	// Only the capability traits the `Platform` super-trait composes are host
-	// callbacks; returned handle traits are adapted separately.
+/// Adapt host iterators and connection handles to the worker transport.
+fn emit_host_adapter(definition: &PlatformDefinition) -> Result<String> {
 	let traits = composed_traits(definition);
 	let trait_names = platform_trait_names(definition);
-
-	// Local types are emitted in `host-callbacks.ts` (e.g. `AuthState`); codec
-	// types carry SCALE codecs and are imported as values for `.enc`/`.dec`.
-	// Anything else named in a signature (e.g. the `Bytes32` alias) is a
-	// non-codec `@parity/truapi` type the `RawCallbacks` interface imports for
-	// its type only.
 	let local = local_names(definition);
-	let mut imports: BTreeSet<String> = BTreeSet::new();
-	let mut extra_types: BTreeSet<String> = BTreeSet::new();
-	let mut adapter_local_codec_types: BTreeSet<String> = BTreeSet::new();
-	let mut runtime_types: BTreeSet<String> = BTreeSet::new();
-	let mut support_imports: BTreeSet<String> = BTreeSet::new();
+	let mut names = BTreeSet::new();
+	let mut runtime_types = BTreeSet::new();
+	let mut support_imports = BTreeSet::new();
 	for trait_def in &traits {
 		for method in &trait_def.methods {
 			for param in &method.params {
-				collect_codec_imports(&param.type_ref, codec_types, &mut imports);
-				collect_local_codec_names(
-					&param.type_ref,
-					local_codec_types,
-					&mut adapter_local_codec_types,
-				);
-				collect_extra_named(&param.type_ref, codec_types, &local, &mut extra_types);
+				collect_from_type(&param.type_ref, &mut names);
 			}
 			if trait_object_return_name(method, &trait_names).is_some() {
 				runtime_types.insert(raw_callback_type_name(trait_def, method, &trait_names));
@@ -201,83 +165,43 @@ fn emit_wasm_adapter(
 			}
 			match &method.return_shape.inner {
 				PlatformInner::Result { ok, .. } | PlatformInner::Plain(ok) => {
-					collect_codec_imports(ok, codec_types, &mut imports);
-					collect_local_codec_names(
-						ok,
-						local_codec_types,
-						&mut adapter_local_codec_types,
-					);
-					collect_extra_named(ok, codec_types, &local, &mut extra_types);
+					collect_from_type(ok, &mut names)
 				},
 				PlatformInner::Stream(item) => {
 					support_imports.insert("driveResultStream".to_string());
-					extra_types.insert("GenericError".to_string());
-					collect_codec_imports(stream_item(item), codec_types, &mut imports);
-					collect_local_codec_names(
-						stream_item(item),
-						local_codec_types,
-						&mut adapter_local_codec_types,
-					);
+					names.insert("GenericError".to_string());
+					collect_from_type(stream_item(item), &mut names);
 				},
-				PlatformInner::TraitObject(_) => {},
-				PlatformInner::Unit => {},
+				PlatformInner::TraitObject(_) | PlatformInner::Unit => {},
 			}
 		}
 	}
-
-	let mut out = String::new();
-	writedoc!(
-		out,
-		r#"
-        // Auto-generated by truapi-codegen. Do not edit.
-        //
-        // Adapts the typed `HostCallbacks` surface onto the byte-oriented
-        // callback surface the WASM core invokes. Codec-backed wire and
-        // platform-local types cross as SCALE bytes (`.enc`/`.dec`); strings,
-        // primitives and byte blobs pass through unchanged.
-
-        "#,
-	)
-	.unwrap();
-	emit_import_block(&mut out, false, "@parity/truapi", &imports);
-	emit_import_block(&mut out, true, "@parity/truapi", &extra_types);
-	emit_import_block(&mut out, false, "./host-callbacks.js", &adapter_local_codec_types);
-	writedoc!(
-		out,
-		r#"
-        import type {{
-          RequiredHostCallbacks,
-        }} from "./host-callbacks.js";
-
-        "#,
-	)
-	.unwrap();
+	let mut out = "// Auto-generated by truapi-codegen. Do not edit.\n\n".to_string();
+	let external = names.difference(&local).cloned().collect();
+	let mut local_types: BTreeSet<String> = names.intersection(&local).cloned().collect();
+	local_types.insert("RequiredHostCallbacks".to_string());
+	emit_import_block(&mut out, true, "@parity/truapi", &external);
+	emit_import_block(&mut out, true, "./host-callbacks.js", &local_types);
 	emit_import_block(&mut out, true, "../runtime.js", &runtime_types);
 	emit_import_block(&mut out, false, "../adapter-support.js", &support_imports);
-	if !runtime_types.is_empty() || !support_imports.is_empty() {
-		out.push('\n');
-	}
 	let optional_traits = optional_trait_names(definition);
-	out.push_str(&emit_raw_callbacks(
-		&traits,
-		codec_types,
-		local_codec_types,
-		&trait_names,
-		&optional_traits,
-	));
-	writedoc!(
-		out,
-		r#"
-        /** Adapt typed host callbacks into the raw SCALE callback surface the
-         *  WASM core invokes. */
-        export function createWasmRawCallbacks(
-          callbacks: RequiredHostCallbacks,
-        ): RawCallbacks {{
-        "#,
-	)
-	.unwrap();
-	// Bind optional capabilities once so the adapter closures capture a
-	// narrowed reference rather than re-reading a possibly-absent member.
+	out.push_str("\nexport interface HostCallbackBridge {\n");
+	for trait_def in &traits {
+		for method in &trait_def.methods {
+			let member = bridge_member(trait_def, method, &trait_names)?;
+			let member = if optional_traits.contains(&trait_def.name) {
+				mark_member_optional(&member)
+			} else {
+				member
+			};
+			writeln!(out, "  {member}").unwrap();
+		}
+	}
+	out.push_str("}\n\n");
+	writedoc!(out, r#"
+        /** Forward typed host values and expose explicit subscription disposal. */
+        export function createHostCallbackBridge(callbacks: RequiredHostCallbacks): HostCallbackBridge {{
+        "#).unwrap();
 	for name in &optional_traits {
 		let namespace = callback_namespace(name);
 		writeln!(out, "  const {namespace} = callbacks.{namespace};").unwrap();
@@ -287,27 +211,63 @@ fn emit_wasm_adapter(
 		let optional = optional_traits.contains(&trait_def.name);
 		let namespace = callback_namespace(&trait_def.name);
 		if optional {
-			writeln!(out, "    ...({namespace}").unwrap();
-			out.push_str("      ? {\n");
+			writeln!(out, "    ...({namespace} ? {{").unwrap();
 		}
 		for method in &trait_def.methods {
-			let entry = emit_adapter_entry(
-				trait_def,
-				method,
-				codec_types,
-				local_codec_types,
-				&trait_names,
-				optional,
-			)?;
-			let indent = if optional { "          " } else { "    " };
-			writeln!(out, "{indent}{entry}").unwrap();
+			let name = raw_callback_wire_name(trait_def, method, &trait_names);
+			let host = if optional { namespace.clone() } else { format!("callbacks.{namespace}") };
+			let args = param_names(method);
+			let implementation = if trait_object_return_name(method, &trait_names).is_some() {
+				let adapter = raw_callback_adapter_name(trait_def, method, &trait_names);
+				format!("{adapter}({host})")
+			} else if matches!(method.return_shape.inner, PlatformInner::Stream(_)) {
+				let params = if args.is_empty() {
+					"sendItem, sendError".to_string()
+				} else {
+					format!("{args}, sendItem, sendError")
+				};
+				format!(
+					"({params}) => driveResultStream({host}.{name}({args}), sendItem, sendError)"
+				)
+			} else if method.return_shape.is_async {
+				format!("async ({args}) => await {host}.{name}({args})")
+			} else {
+				format!("({args}) => {host}.{name}({args})")
+			};
+			writeln!(out, "    {name}: {implementation},").unwrap();
 		}
 		if optional {
-			out.push_str("        }\n      : {}),\n");
+			out.push_str("    } : {}),\n");
 		}
 	}
 	out.push_str("  };\n}\n");
 	Ok(out)
+}
+
+fn bridge_member(
+	trait_def: &PlatformTrait,
+	method: &PlatformMethod,
+	traits: &BTreeSet<String>,
+) -> Result<String> {
+	let name = raw_callback_wire_name(trait_def, method, traits);
+	if trait_object_return_name(method, traits).is_some() {
+		return Ok(format!("{name}: {};", raw_callback_type_name(trait_def, method, traits)));
+	}
+	let mut params = method
+		.params
+		.iter()
+		.map(|param| Ok(format!("{}: {}", to_camel_case(&param.name), ts_type(&param.type_ref)?)))
+		.collect::<Result<Vec<_>>>()?;
+	let result = match &method.return_shape.inner {
+		PlatformInner::Stream(item) => {
+			let item = ts_type(stream_item(item))?;
+			params.push(format!("sendItem: (item: {item}) => void"));
+			params.push("sendError: (error: GenericError) => void".to_string());
+			"(() => void) | void".to_string()
+		},
+		_ => format_return(&method.return_shape)?,
+	};
+	Ok(format!("{name}({}): {result};", params.join(", ")))
 }
 
 /// Emit the generated callback metadata/proxy used by the Web Worker bridge.
@@ -316,11 +276,7 @@ fn emit_wasm_adapter(
 /// `create-worker-host-runtime.ts`; this file owns the mechanical callback
 /// name, arity, host-hook installation and subscription metadata that already
 /// exists in the parsed `platform` trait surface.
-fn emit_worker_callbacks(
-	definition: &PlatformDefinition,
-	_codec_types: &BTreeSet<String>,
-	_local_codec_types: &BTreeSet<String>,
-) -> Result<String> {
+fn emit_worker_callbacks(definition: &PlatformDefinition) -> Result<String> {
 	let traits = composed_traits(definition);
 	let trait_names = platform_trait_names(definition);
 	let mut callbacks = Vec::new();
@@ -371,12 +327,12 @@ fn emit_worker_callbacks(
 		r#"
         // Auto-generated by truapi-codegen. Do not edit.
         //
-        // Worker-side metadata and proxy functions for the raw WASM callback
+        // Worker-side metadata and proxy functions for the typed host callback
         // surface. The worker transport/lifecycle remains hand-written; this
         // file owns the callback names, host-hook arity, and
         // subscription payload shape derived from the `platform` modules.
 
-        import type {{ RawCallbacks }} from "./host-callbacks-adapter.js";
+        import type {{ HostCallbackBridge }} from "./host-callbacks-adapter.js";
         import type {{ GenericError }} from "@parity/truapi";
 
         "#
@@ -408,7 +364,7 @@ fn emit_worker_callbacks(
 	);
 	out.push_str("  startSubscription<T>(\n");
 	out.push_str("    name: SubscriptionName,\n");
-	out.push_str("    payload: Uint8Array | string | null,\n");
+	out.push_str("    payload: unknown,\n");
 	out.push_str("    sendItem: (value: T) => void,\n");
 	out.push_str("    sendError: (error: GenericError) => void,\n");
 	out.push_str("  ): () => void;\n");
@@ -428,7 +384,7 @@ fn emit_worker_callbacks(
 		.map(|method| ts_string_literal(&raw_callback_name(method)))
 		.collect::<Vec<_>>()
 		.join(" | ");
-	out.push_str(&emit_worker_callback_factory("rawCallbacks", &required_names, &callbacks)?);
+	out.push_str(&emit_worker_callback_factory("hostCallbacks", &required_names, &callbacks)?);
 	out.push('\n');
 	let required_subscription_names = subscriptions
 		.iter()
@@ -451,12 +407,12 @@ fn emit_worker_callbacks(
 		writedoc!(
 			out,
 			r#"
-            export function createWorkerRawCallbacks(
+            export function createWorkerCallbacks(
               bridge: WorkerCallbackBridge,
-            ): Record<string, unknown> {{
-              const callbacks: Record<string, unknown> = {{
-                ...rawCallbacks(bridge),
-                ...subscriptionRawCallbacks(bridge),
+            ): HostCallbackBridge {{
+              const callbacks: HostCallbackBridge = {{
+                ...hostCallbacks(bridge),
+                ...subscriptionCallbacks(bridge),
             "#
 		)
 		.unwrap();
@@ -482,13 +438,13 @@ fn emit_worker_callbacks(
             {members}
             }}
 
-            export function createWorkerRawCallbacks(
+            export function createWorkerCallbacks(
               bridge: WorkerCallbackBridge,
               capabilities: OptionalCapabilities = {{}},
-            ): Record<string, unknown> {{
-              const callbacks: Record<string, unknown> = {{
-                ...rawCallbacks(bridge),
-                ...subscriptionRawCallbacks(bridge),
+            ): HostCallbackBridge {{
+              const callbacks: HostCallbackBridge = {{
+                ...hostCallbacks(bridge),
+                ...subscriptionCallbacks(bridge),
             "#
 		)
 		.unwrap();
@@ -501,7 +457,7 @@ fn emit_worker_callbacks(
 	for (namespace, _) in &optional_groups {
 		writeln!(
 			out,
-			"  if (capabilities.{namespace}) Object.assign(callbacks, {namespace}RawCallbacks(bridge));"
+			"  if (capabilities.{namespace}) Object.assign(callbacks, {namespace}HostCallbackBridge(bridge));"
 		)
 		.unwrap();
 	}
@@ -511,17 +467,17 @@ fn emit_worker_callbacks(
           return callbacks;
         }}
 
-        export function startRawSubscription(
-          callbacks: RawCallbacks,
+        export function startHostSubscription(
+          callbacks: HostCallbackBridge,
           name: SubscriptionName,
-          payload: Uint8Array | string | null,
+          payload: unknown,
           sendItem: (value?: unknown) => void,
           sendError: (error: GenericError) => void,
         ): (() => void) | void {{
         "#
 	)
 	.unwrap();
-	out.push_str(&emit_start_raw_subscription_switch(
+	out.push_str(&emit_start_subscription_switch(
 		&all_subscriptions,
 		&optional_groups
 			.iter()
@@ -570,7 +526,7 @@ fn emit_worker_optional_factory(
 	let mut out = String::new();
 	writeln!(
         out,
-        "function {namespace}RawCallbacks(bridge: WorkerCallbackBridge): Required<Pick<RawCallbacks, {name_type}>> {{"
+        "function {namespace}HostCallbackBridge(bridge: WorkerCallbackBridge): Required<Pick<HostCallbackBridge, {name_type}>> {{"
     )
     .unwrap();
 	out.push_str("  return {\n");
@@ -594,7 +550,7 @@ fn emit_worker_callback_factory(
 	let mut out = String::new();
 	writeln!(
         out,
-        "function {function_name}(bridge: WorkerCallbackBridge): Required<Pick<RawCallbacks, {name_type}>> {{"
+        "function {function_name}(bridge: WorkerCallbackBridge): Required<Pick<HostCallbackBridge, {name_type}>> {{"
     )
     .unwrap();
 	out.push_str("  return {\n");
@@ -617,7 +573,7 @@ fn emit_worker_callback_entry(method: &PlatformMethod) -> Result<String> {
 	let arg_array = if args.is_empty() { "[]".to_string() } else { format!("[{args}]") };
 	if method.return_shape.is_async {
 		Ok(format!(
-			"    {raw}: ({args}) =>\n      bridge.callbackRequest(\"{raw}\", {arg_array}) as ReturnType<Required<RawCallbacks>[\"{raw}\"]>,\n"
+			"    {raw}: ({args}) =>\n      bridge.callbackRequest(\"{raw}\", {arg_array}) as ReturnType<Required<HostCallbackBridge>[\"{raw}\"]>,\n"
 		))
 	} else {
 		match &method.return_shape.inner {
@@ -625,7 +581,7 @@ fn emit_worker_callback_entry(method: &PlatformMethod) -> Result<String> {
 				"    {raw}: ({args}) =>\n      void bridge.callbackRequest(\"{raw}\", {arg_array}).catch(() => {{}}),\n"
 			)),
 			PlatformInner::Plain(_) => Ok(format!(
-				"    {raw}: ({args}) =>\n      bridge.callbackRequest(\"{raw}\", {arg_array}) as ReturnType<Required<RawCallbacks>[\"{raw}\"]>,\n"
+				"    {raw}: ({args}) =>\n      bridge.callbackRequest(\"{raw}\", {arg_array}) as ReturnType<Required<HostCallbackBridge>[\"{raw}\"]>,\n"
 			)),
 			PlatformInner::Result { .. } |
 			PlatformInner::Stream(_) |
@@ -659,7 +615,7 @@ fn emit_worker_subscription_factory(
 	let mut out = String::new();
 	writeln!(
         out,
-        "function subscriptionRawCallbacks(bridge: WorkerCallbackBridge): Required<Pick<RawCallbacks, {name_type}>> {{"
+        "function subscriptionCallbacks(bridge: WorkerCallbackBridge): Required<Pick<HostCallbackBridge, {name_type}>> {{"
     )
     .unwrap();
 	out.push_str("  return {\n");
@@ -671,7 +627,7 @@ fn emit_worker_subscription_factory(
 	Ok(out)
 }
 
-fn emit_start_raw_subscription_switch(
+fn emit_start_subscription_switch(
 	methods: &[&PlatformMethod],
 	optional_names: &BTreeSet<String>,
 ) -> Result<String> {
@@ -689,11 +645,19 @@ fn emit_start_raw_subscription_switch(
 		if worker_subscription_payload_param(method)?.is_some() {
 			let guard = match method.params.as_slice() {
 				[param] if is_string_payload(&param.type_ref) => "typeof payload !== \"string\"",
-				_ => "!(payload instanceof Uint8Array)",
+				[param] if matches!(&param.type_ref, TypeRef::Vec(inner) | TypeRef::Array(inner, _) if matches!(inner.as_ref(), TypeRef::Primitive(name) if name == "u8")) => {
+					"!(payload instanceof Uint8Array)"
+				},
+				_ => "typeof payload !== \"object\" || payload === null",
 			};
-			out.push_str(&format!(
-                "    case \"{raw}\":\n      if ({guard}) {{\n        console.warn(`[truapi worker] ${{name}} requires payload`);\n        return undefined;\n      }}\n      return {call}(payload, sendItem, sendError);\n"
-            ));
+			writedoc!(out, r#"
+                case "{raw}":
+                  if ({guard}) {{
+                    console.warn(`[truapi worker] ${{name}} requires payload`);
+                    return undefined;
+                  }}
+                  return {call}(payload as Parameters<NonNullable<HostCallbackBridge["{raw}"]>>[0], sendItem, sendError);
+                "#).unwrap();
 		} else {
 			out.push_str(&format!(
 				"    case \"{raw}\":\n      return {call}(sendItem, sendError);\n"
@@ -719,474 +683,20 @@ fn worker_subscription_payload_param(method: &PlatformMethod) -> Result<Option<S
 	}
 }
 
-fn collect_local_codec_names(
-	ty: &TypeRef,
-	local_codec_types: &BTreeSet<String>,
-	out: &mut BTreeSet<String>,
-) {
-	match ty {
-		TypeRef::Named { name, args } => {
-			if local_codec_types.contains(name) {
-				out.insert(name.clone());
-			}
-			for arg in args {
-				collect_local_codec_names(arg, local_codec_types, out);
-			}
-		},
-		TypeRef::Vec(inner) | TypeRef::Option(inner) | TypeRef::Array(inner, _) => {
-			collect_local_codec_names(inner, local_codec_types, out);
-		},
-		TypeRef::Tuple(items) => {
-			for item in items {
-				collect_local_codec_names(item, local_codec_types, out);
-			}
-		},
-		TypeRef::Primitive(_) | TypeRef::Generic(_) | TypeRef::Unit => {},
-	}
-}
-
-/// Emit the complete `RawCallbacks` interface: the byte-oriented callback bag
-/// produced by the typed host adapter. Codec payloads cross as `Uint8Array`,
-/// strings/primitives/blobs pass through, subscriptions take a `sendItem` sink,
-/// and trait-object returns use hand-written callback handle types.
-fn emit_raw_callbacks(
-	traits: &[&PlatformTrait],
-	codec_types: &BTreeSet<String>,
-	local_codec_types: &BTreeSet<String>,
-	platform_trait_names: &BTreeSet<String>,
-	optional_traits: &BTreeSet<String>,
-) -> String {
-	let mut out = String::new();
-	writedoc!(
-		out,
-		r#"
-        /**
-         * Byte-oriented callback surface the WASM core invokes. Members of an
-         * optional capability are absent when the host omits the capability;
-         * the core then answers the matching product calls with `Unsupported`.
-         */
-        "#,
-	)
-	.unwrap();
-	out.push_str("export interface RawCallbacks {\n");
-	for trait_def in traits {
-		let optional = optional_traits.contains(&trait_def.name);
-		for method in &trait_def.methods {
-			out.push_str("  ");
-			let member =
-				raw_member(trait_def, method, codec_types, local_codec_types, platform_trait_names);
-			out.push_str(&if optional { mark_member_optional(&member) } else { member });
-			out.push('\n');
-		}
-	}
-	out.push_str("}\n");
-	out
-}
-
-/// Turn a `RawCallbacks` member signature into an optional one, for both the
-/// method (`name(...)`) and property (`name: T`) forms.
 fn mark_member_optional(member: &str) -> String {
 	match member.find(['(', ':']) {
-		Some(idx) => format!("{}?{}", &member[..idx], &member[idx..]),
+		Some(index) => format!("{}?{}", &member[..index], &member[index..]),
 		None => member.to_string(),
 	}
 }
 
-/// One `RawCallbacks` member signature for `method`.
-fn raw_member(
-	trait_def: &PlatformTrait,
-	method: &PlatformMethod,
-	codec_types: &BTreeSet<String>,
-	local_codec_types: &BTreeSet<String>,
-	platform_trait_names: &BTreeSet<String>,
-) -> String {
-	let name = raw_callback_wire_name(trait_def, method, platform_trait_names);
-	match &method.return_shape.inner {
-		PlatformInner::Stream(_) => {
-			let mut params: Vec<String> = method
-				.params
-				.iter()
-				.map(|p| {
-					format!(
-						"{}: {}",
-						to_camel_case(&p.name),
-						raw_param_ts(&p.type_ref, codec_types, local_codec_types)
-					)
-				})
-				.collect();
-			params.push("sendItem: (item?: Uint8Array) => void".to_string());
-			params.push("sendError: (error: GenericError) => void".to_string());
-			format!("{name}({}): (() => void) | void;", params.join(", "))
-		},
-		_ if trait_object_return_name(method, platform_trait_names).is_some() => {
-			format!(
-				"{}: {};",
-				name,
-				raw_callback_type_name(trait_def, method, platform_trait_names)
-			)
-		},
-		inner => {
-			let params = method
-				.params
-				.iter()
-				.map(|p| {
-					format!(
-						"{}: {}",
-						to_camel_case(&p.name),
-						raw_param_ts(&p.type_ref, codec_types, local_codec_types)
-					)
-				})
-				.collect::<Vec<_>>()
-				.join(", ");
-			let ok = match inner {
-				PlatformInner::Result { ok, .. } | PlatformInner::Plain(ok) => {
-					raw_ok_ts(ok, codec_types, local_codec_types)
-				},
-				_ => "void".to_string(),
-			};
-			// A synchronous (`!is_async`) callback is a fire-and-forget
-			// notification (e.g. `authStateChanged`); everything else is async.
-			if method.return_shape.is_async {
-				format!("{name}({params}): Promise<{ok}>;")
-			} else {
-				format!("{name}({params}): {ok};")
-			}
-		},
-	}
-}
-
-/// TS type for a `RawCallbacks` parameter under the byte boundary.
-fn raw_param_ts(
-	ty: &TypeRef,
-	codec_types: &BTreeSet<String>,
-	local_codec_types: &BTreeSet<String>,
-) -> String {
-	match ty {
-		TypeRef::Named { name, .. } if codec_types.contains(name) => "Uint8Array".to_string(),
-		TypeRef::Named { name, .. } if local_codec_types.contains(name) => "Uint8Array".to_string(),
-		TypeRef::Named { name, .. } => name.clone(),
-		TypeRef::Vec(inner) | TypeRef::Array(inner, _) if matches!(inner.as_ref(), TypeRef::Primitive(p) if p == "u8") => {
-			"Uint8Array".to_string()
-		},
-		TypeRef::Option(inner) => {
-			format!("{} | null | undefined", raw_param_ts(inner, codec_types, local_codec_types))
-		},
-		TypeRef::Primitive(p) if matches!(p.as_str(), "u64" | "u128" | "i64" | "i128") => {
-			"bigint".to_string()
-		},
-		TypeRef::Primitive(p) => raw_primitive_ts(p),
-		_ => "Uint8Array".to_string(),
-	}
-}
-
-/// TS type for a `RawCallbacks` `Result` ok value under the byte boundary.
-fn raw_ok_ts(
-	ty: &TypeRef,
-	codec_types: &BTreeSet<String>,
-	local_codec_types: &BTreeSet<String>,
-) -> String {
-	match ty {
-		TypeRef::Named { name, .. } if codec_types.contains(name) => "Uint8Array".to_string(),
-		TypeRef::Named { name, .. } if local_codec_types.contains(name) => "Uint8Array".to_string(),
-		TypeRef::Named { name, .. } => name.clone(),
-		TypeRef::Vec(inner) | TypeRef::Array(inner, _) if matches!(inner.as_ref(), TypeRef::Primitive(p) if p == "u8") => {
-			"Uint8Array".to_string()
-		},
-		TypeRef::Option(inner) => {
-			format!("{} | null | undefined", raw_ok_ts(inner, codec_types, local_codec_types))
-		},
-		TypeRef::Primitive(p) => raw_primitive_ts(p),
-		TypeRef::Unit => "void".to_string(),
-		TypeRef::Tuple(items) if items.is_empty() => "void".to_string(),
-		_ => "Uint8Array".to_string(),
-	}
-}
-
-fn raw_primitive_ts(p: &str) -> String {
-	match p {
-		"bool" => "boolean".to_string(),
-		"str" => "string".to_string(),
-		_ => "number".to_string(),
-	}
-}
-
-/// Collect named types referenced by `ty` that are neither codec types nor
-/// platform-local (e.g. the `Bytes32` alias), so the `RawCallbacks`
-/// interface can import them from `@parity/truapi` for their type only.
-fn collect_extra_named(
-	ty: &TypeRef,
-	codec_types: &BTreeSet<String>,
-	local: &BTreeSet<String>,
-	out: &mut BTreeSet<String>,
-) {
-	match ty {
-		TypeRef::Named { name, args } => {
-			if !codec_types.contains(name) && !local.contains(name) {
-				out.insert(name.clone());
-			}
-			for arg in args {
-				collect_extra_named(arg, codec_types, local, out);
-			}
-		},
-		TypeRef::Vec(inner) | TypeRef::Option(inner) | TypeRef::Array(inner, _) => {
-			collect_extra_named(inner, codec_types, local, out)
-		},
-		_ => {},
-	}
-}
-
-/// Collect the `@parity/truapi` codec type names referenced by `ty` so the
-/// adapter can import their `.enc`/`.dec`.
-fn collect_codec_imports(ty: &TypeRef, codec_types: &BTreeSet<String>, out: &mut BTreeSet<String>) {
-	match ty {
-		TypeRef::Named { name, args } => {
-			if codec_types.contains(name) {
-				out.insert(name.clone());
-			}
-			for arg in args {
-				collect_codec_imports(arg, codec_types, out);
-			}
-		},
-		TypeRef::Vec(inner) | TypeRef::Option(inner) | TypeRef::Array(inner, _) => {
-			collect_codec_imports(inner, codec_types, out)
-		},
-		_ => {},
-	}
-}
-
-/// The call argument expression for one Rust param. Codec types arrive as
-/// `Uint8Array` and are decoded; everything else, including `u64`-family
-/// integers that arrive as `bigint`, passes through. Arrow parameter
-/// types are left to contextual inference from `RawCallbacks`, so only the
-/// argument expression varies.
-fn adapter_arg(
-	param: &PlatformParam,
-	codec_types: &BTreeSet<String>,
-	local_codec_types: &BTreeSet<String>,
-) -> String {
-	let name = to_camel_case(&param.name);
-	match &param.type_ref {
-		TypeRef::Named { name: ty, .. }
-			if codec_types.contains(ty) || local_codec_types.contains(ty) =>
-		{
-			format!("{ty}.dec({name})")
-		},
-		_ => name,
-	}
-}
-
-/// Comma-joined arrow parameter names for a method (excluding `sendItem`).
 fn param_names(method: &PlatformMethod) -> String {
 	method
 		.params
 		.iter()
-		.map(|p| to_camel_case(&p.name))
+		.map(|param| to_camel_case(&param.name))
 		.collect::<Vec<_>>()
 		.join(", ")
-}
-
-/// Emit one entry of the adapter object literal for `method`: every web worker
-/// host provides a complete callback implementation, so missing capability
-/// behavior is expressed inside the host callback rather than by omitting it.
-fn emit_adapter_entry(
-	trait_def: &PlatformTrait,
-	method: &PlatformMethod,
-	codec_types: &BTreeSet<String>,
-	local_codec_types: &BTreeSet<String>,
-	platform_trait_names: &BTreeSet<String>,
-	optional: bool,
-) -> Result<String> {
-	validate_adapter_codec_boundary(method, codec_types, local_codec_types)?;
-
-	let raw = raw_callback_wire_name(trait_def, method, platform_trait_names);
-	let namespace = callback_namespace(&trait_def.name);
-	// Optional capabilities are hoisted into a local binding by the caller.
-	let host_method = if optional {
-		format!("{namespace}.{raw}")
-	} else {
-		format!("callbacks.{namespace}.{raw}")
-	};
-	if trait_object_return_name(method, platform_trait_names).is_some() {
-		let adapter = raw_callback_adapter_name(trait_def, method, platform_trait_names);
-		return Ok(format!("{raw}: {adapter}(callbacks.{}),", callback_namespace(&trait_def.name)));
-	}
-	let impl_expr = match &method.return_shape.inner {
-		PlatformInner::Stream(item) => {
-			adapter_stream_impl(&host_method, method, item, codec_types, local_codec_types)?
-		},
-		PlatformInner::Result { ok, .. } => {
-			adapter_unary_impl(&host_method, method, ok, codec_types, local_codec_types)?
-		},
-		PlatformInner::Plain(ok) => {
-			adapter_unary_impl(&host_method, method, ok, codec_types, local_codec_types)?
-		},
-		PlatformInner::Unit => adapter_unary_impl(
-			&host_method,
-			method,
-			&TypeRef::Unit,
-			codec_types,
-			local_codec_types,
-		)?,
-		PlatformInner::TraitObject(_) => unreachable!("trait-object callbacks are handled above"),
-	};
-	Ok(format!("{raw}: {impl_expr},"))
-}
-
-fn validate_adapter_codec_boundary(
-	method: &PlatformMethod,
-	codec_types: &BTreeSet<String>,
-	local_codec_types: &BTreeSet<String>,
-) -> Result<()> {
-	for param in &method.params {
-		validate_adapter_codec_boundary_type(
-			&param.type_ref,
-			codec_types,
-			local_codec_types,
-			&format!("parameter `{}`", param.name),
-			&method.name,
-		)?;
-	}
-
-	match &method.return_shape.inner {
-		PlatformInner::Result { ok, .. } | PlatformInner::Plain(ok) => {
-			validate_adapter_codec_boundary_type(
-				ok,
-				codec_types,
-				local_codec_types,
-				"return value",
-				&method.name,
-			)?;
-		},
-		PlatformInner::Stream(item) => {
-			validate_adapter_codec_boundary_type(
-				stream_item(item),
-				codec_types,
-				local_codec_types,
-				"stream item",
-				&method.name,
-			)?;
-		},
-		PlatformInner::Unit | PlatformInner::TraitObject(_) => {},
-	}
-
-	Ok(())
-}
-
-fn validate_adapter_codec_boundary_type(
-	ty: &TypeRef,
-	codec_types: &BTreeSet<String>,
-	local_codec_types: &BTreeSet<String>,
-	position: &str,
-	method_name: &str,
-) -> Result<()> {
-	if contains_non_direct_codec_type(ty, codec_types, local_codec_types) {
-		bail!(
-			"unsupported compound codec type in host callback `{method_name}` {position}: {ty:?}"
-		);
-	}
-	Ok(())
-}
-
-/// The WASM adapter only knows how to translate a direct codec payload:
-/// `Codec` maps to raw `Uint8Array` and the adapter emits `Codec.dec/enc`.
-/// Containers such as `Vec<Codec>`, `Option<Codec>`, or `(Codec, ...)` would
-/// still be declared as raw bytes at the WASM boundary, but no generated code
-/// knows how to encode or decode the container. Reject those shapes at codegen.
-fn contains_non_direct_codec_type(
-	ty: &TypeRef,
-	codec_types: &BTreeSet<String>,
-	local_codec_types: &BTreeSet<String>,
-) -> bool {
-	fn walk(
-		ty: &TypeRef,
-		nested: bool,
-		codec_types: &BTreeSet<String>,
-		local_codec_types: &BTreeSet<String>,
-	) -> bool {
-		match ty {
-			TypeRef::Named { name, args } => {
-				if codec_types.contains(name) || local_codec_types.contains(name) {
-					nested
-				} else {
-					args.iter().any(|arg| walk(arg, true, codec_types, local_codec_types))
-				}
-			},
-			TypeRef::Vec(inner) | TypeRef::Option(inner) | TypeRef::Array(inner, _) => {
-				walk(inner, true, codec_types, local_codec_types)
-			},
-			TypeRef::Tuple(items) => {
-				items.iter().any(|item| walk(item, true, codec_types, local_codec_types))
-			},
-			TypeRef::Primitive(_) | TypeRef::Generic(_) | TypeRef::Unit => false,
-		}
-	}
-
-	walk(ty, false, codec_types, local_codec_types)
-}
-
-/// The adapter implementation expression for a unary callback: decode codec
-/// params, call the typed host method, SCALE-encode a codec result.
-fn adapter_unary_impl(
-	host_method: &str,
-	method: &PlatformMethod,
-	ok: &TypeRef,
-	codec_types: &BTreeSet<String>,
-	local_codec_types: &BTreeSet<String>,
-) -> Result<String> {
-	let params = param_names(method);
-	let args = method
-		.params
-		.iter()
-		.map(|p| adapter_arg(p, codec_types, local_codec_types))
-		.collect::<Vec<_>>()
-		.join(", ");
-	let call = format!("{host_method}({args})");
-	let body = match ok {
-		TypeRef::Named { name: ty, .. }
-			if codec_types.contains(ty) || local_codec_types.contains(ty) =>
-		{
-			format!("{ty}.enc(await {call})")
-		},
-		_ => format!("await {call}"),
-	};
-	Ok(format!("async ({params}) => {body}"))
-}
-
-/// The adapter implementation expression for a subscription callback: drive
-/// the host's stream into `sendItem`, SCALE-encoding each codec item.
-fn adapter_stream_impl(
-	host_method: &str,
-	method: &PlatformMethod,
-	item: &TypeRef,
-	codec_types: &BTreeSet<String>,
-	local_codec_types: &BTreeSet<String>,
-) -> Result<String> {
-	let args = method
-		.params
-		.iter()
-		.map(|p| adapter_arg(p, codec_types, local_codec_types))
-		.collect::<Vec<_>>()
-		.join(", ");
-	let item_ty = stream_item(item);
-	let is_unit = matches!(item_ty, TypeRef::Unit) ||
-		matches!(item_ty, TypeRef::Tuple(items) if items.is_empty());
-	let item_expr = match item_ty {
-		// Tick subscription: the item carries no value, so ignore it and emit
-		// a bare tick to the core's sink.
-		_ if is_unit => "() => sendItem()".to_string(),
-		TypeRef::Named { name: ty, .. }
-			if codec_types.contains(ty) || local_codec_types.contains(ty) =>
-		{
-			format!("(item) => sendItem({ty}.enc(item))")
-		},
-		_ => "sendItem".to_string(),
-	};
-	let mut names: Vec<String> = method.params.iter().map(|p| to_camel_case(&p.name)).collect();
-	names.push("sendItem".to_string());
-	names.push("sendError".to_string());
-	let params = names.join(", ");
-	let call = format!("{host_method}({args})");
-	Ok(format!("({params}) => driveResultStream({call}, {item_expr}, sendError)"))
 }
 
 fn collect_from_type_def(type_def: &TypeDef, out: &mut BTreeSet<String>) {

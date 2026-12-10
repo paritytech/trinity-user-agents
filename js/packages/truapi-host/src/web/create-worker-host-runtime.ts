@@ -17,15 +17,8 @@ import type {
   HostRendererActionSubscribeItem,
   RendererNode,
 } from "@parity/truapi";
-import {
-  HostChatActionSubscribeItem as HostChatActionSubscribeItemCodec,
-  HostRendererActionSubscribeItem as HostRendererActionSubscribeItemCodec,
-  ProductRendererRenderRequest as ProductRendererRenderRequestCodec,
-  RendererNode as RendererNodeCodec,
-} from "@parity/truapi";
-import { PermissionAuthorizationRequest as PermissionAuthorizationRequestCodec } from "../generated/host-callbacks.js";
-import { createWasmRawCallbacks } from "../generated/host-callbacks-adapter.js";
-import type { RawCallbacks } from "../generated/host-callbacks-adapter.js";
+import { createHostCallbackBridge } from "../generated/host-callbacks-adapter.js";
+import type { HostCallbackBridge } from "../generated/host-callbacks-adapter.js";
 import { isLoopbackWsUrl } from "../worker-protocol.js";
 import type {
   CallbackName,
@@ -35,13 +28,13 @@ import type {
   WorkerToMain,
 } from "../worker-protocol.js";
 import { bytesToHex } from "@parity/truapi/scale";
-import { startRawSubscription } from "../generated/worker-callbacks.js";
+import { startHostSubscription } from "../generated/worker-callbacks.js";
 import { errorMessage, toError } from "../error.js";
+import type { MockRuntimeConfig } from "./create-mock-host.js";
 
-export type WebWorkerHostConfig = Omit<
-  ProductRuntimeConfig,
-  "productId" | "executionKind"
->;
+export type WebWorkerHostConfig =
+  | Omit<ProductRuntimeConfig, "productId" | "executionKind">
+  | Omit<MockRuntimeConfig, "productId" | "executionKind">;
 
 export interface WorkerPairingHostRuntime {
   /**
@@ -188,7 +181,7 @@ interface RenderEntry {
 
 interface RuntimeState {
   worker: Worker;
-  rawCallbacks: RawCallbacks;
+  callbacks: HostCallbackBridge;
   cores: Map<number, CoreState>;
   pendingCores: Map<
     number,
@@ -286,12 +279,6 @@ let nextProductIdRequestId = 0;
 let nextSessionActivationRequestId = 0;
 let nextActionRequestId = 0;
 let nextRenderId = 0;
-
-function encodePermissionAuthorizationRequest(
-  request: PermissionAuthorizationRequest,
-): Uint8Array {
-  return PermissionAuthorizationRequestCodec.enc(request);
-}
 
 const DEV_LOG_LEVEL_KEY = "truapi:logLevel";
 
@@ -522,9 +509,9 @@ function handleCallbackRequest(
     args: readonly unknown[];
   },
 ): void {
-  const fn = Object.hasOwn(state.rawCallbacks, msg.name)
+  const fn = Object.hasOwn(state.callbacks, msg.name)
     ? (
-        state.rawCallbacks as unknown as Record<
+        state.callbacks as unknown as Record<
           string,
           (...args: readonly unknown[]) => unknown
         >
@@ -566,7 +553,7 @@ function handleSubscriptionStart(
   msg: {
     subId: number;
     name: SubscriptionName;
-    payload: Uint8Array | string | null;
+    payload: unknown;
   },
 ): void {
   const sendItem = (value?: unknown): void => {
@@ -587,8 +574,8 @@ function handleSubscriptionStart(
   };
   let dispose: (() => void) | void = undefined;
   try {
-    dispose = startRawSubscription(
-      state.rawCallbacks,
+    dispose = startHostSubscription(
+      state.callbacks,
       msg.name,
       msg.payload,
       sendItem,
@@ -621,7 +608,7 @@ async function handleChainConnectStart(
   state: RuntimeState,
   msg: { connId: number; genesisHash: string },
 ): Promise<void> {
-  const chainConnect = state.rawCallbacks.chainConnect;
+  const chainConnect = state.callbacks.chainConnect;
   const onResponse = (json: string): void => {
     if (state.disposed) return;
     state.worker.postMessage({
@@ -988,12 +975,12 @@ export function createWebWorkerPairingHostRuntime(
   host: WebWorkerHostCallbacks,
   options: CreateWebWorkerPairingHostRuntimeOptions,
 ): Promise<WorkerPairingHostRuntime> {
-  const callbacks = createWasmRawCallbacks(host);
+  const callbacks = createHostCallbackBridge(host);
 
   return new Promise((resolve, reject) => {
     const state: RuntimeState = {
       worker,
-      rawCallbacks: callbacks,
+      callbacks,
       cores: new Map(),
       pendingCores: new Map(),
       subscriptionDisposers: new Map(),
@@ -1108,7 +1095,7 @@ export function createWebWorkerPairingHostRuntime(
           if (!sink) break;
           // Escaping the listener would strand the render with no terminal.
           try {
-            sink.onUpdate(RendererNodeCodec.dec(msg.node));
+            sink.onUpdate(msg.node);
           } catch (err) {
             takeRender(state, msg.renderId);
             state.worker.postMessage({
@@ -1518,7 +1505,7 @@ function buildRuntime(state: RuntimeState): WorkerPairingHostRuntime {
           kind: "getPermissionAuthorizationStatus",
           productId,
           requestId,
-          request: encodePermissionAuthorizationRequest(request),
+          request,
         }),
       );
     },
@@ -1532,7 +1519,7 @@ function buildRuntime(state: RuntimeState): WorkerPairingHostRuntime {
           kind: "getPermissionAuthorizationStatuses",
           productId,
           requestId,
-          requests: requests.map(encodePermissionAuthorizationRequest),
+          requests,
         }),
       );
     },
@@ -1546,7 +1533,7 @@ function buildRuntime(state: RuntimeState): WorkerPairingHostRuntime {
           kind: "setPermissionAuthorizationStatus",
           productId,
           requestId,
-          request: encodePermissionAuthorizationRequest(request),
+          request,
           status,
         }),
       );
@@ -1642,32 +1629,26 @@ function failRendersForCore(
   }
 }
 
-/**
- * Post one host-authored action to the worker and settle on its response.
- * Encoding runs before registering, so a payload the codec rejects leaves no
- * pending entry behind.
- */
+/** Post one host-authored action and settle on the worker's response. */
 function publishAction(
   state: RuntimeState,
   core: CoreState,
-  kind: "publishChatAction" | "publishRendererAction",
-  encode: () => Uint8Array,
+  message: (
+    requestId: number,
+  ) => Extract<
+    MainToWorker,
+    { kind: "publishChatAction" | "publishRendererAction" }
+  >,
 ): Promise<void> {
   if (state.disposed || core.disposed) {
     return Promise.reject(new Error("product connection is closed"));
-  }
-  let action: Uint8Array;
-  try {
-    action = encode();
-  } catch (err) {
-    return Promise.reject(toError(err));
   }
   return sendWorkerRequest<void>(
     state,
     state.pendingActions,
     () => nextActionRequestId++,
     undefined,
-    (requestId) => ({ kind, coreId: core.coreId, requestId, action }),
+    message,
   );
 }
 
@@ -1760,29 +1741,26 @@ function buildProvider(
       runtime.setLogLevel(level);
     },
     publishChatAction(action: HostChatActionSubscribeItem): Promise<void> {
-      return publishAction(state, core, "publishChatAction", () =>
-        HostChatActionSubscribeItemCodec.enc(action),
-      );
+      return publishAction(state, core, (requestId) => ({
+        kind: "publishChatAction",
+        coreId: core.coreId,
+        requestId,
+        action,
+      }));
     },
     publishRendererAction(
       item: HostRendererActionSubscribeItem,
     ): Promise<void> {
-      return publishAction(state, core, "publishRendererAction", () =>
-        HostRendererActionSubscribeItemCodec.enc(item),
-      );
+      return publishAction(state, core, (requestId) => ({
+        kind: "publishRendererAction",
+        coreId: core.coreId,
+        requestId,
+        action: item,
+      }));
     },
     render(request, sink) {
       if (state.disposed || core.disposed) {
         sink.onError?.(new Error("product connection is closed"));
-        return () => {};
-      }
-      // Encode before registering, so a request the codec rejects leaves no
-      // render behind that the worker was never told about.
-      let encoded: Uint8Array;
-      try {
-        encoded = ProductRendererRenderRequestCodec.enc(request);
-      } catch (err) {
-        reportRenderFailure(sink, err);
         return () => {};
       }
       const renderId = nextRenderId++;
@@ -1797,7 +1775,7 @@ function buildProvider(
           kind: "renderStart",
           coreId: core.coreId,
           renderId,
-          request: encoded,
+          request,
         } satisfies MainToWorker);
       } catch (err) {
         const failed = takeRender(state, renderId);

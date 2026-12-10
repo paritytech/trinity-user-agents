@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["rust/crates/*"]
+members = ["rust/crates/*", "rust/crates/truapi/tests/wasm-crypto"]
 # Gradle builds these Android JNI crates independently of the core workspace.
 exclude = [
     "hosts/android/bindings/bandersnatch-crypto/rust",
@@ -26,7 +26,6 @@ bip39 = "2"
 blake2b_simd = { version = "1", default-features = false }
 chacha20poly1305 = { version = "0.10", default-features = false }
 clap = "4"
-console_error_panic_hook = "0.1"
 const_format = "0.2"
 convert_case = "0.6"
 crossterm = "0.29"

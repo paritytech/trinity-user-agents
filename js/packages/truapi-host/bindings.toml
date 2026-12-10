@@ -1,6 +1,7 @@
 [crates.truapi.bindings.typescript]
 strictTypeChecking = true
 strictByteArrays = true
+strictObjectTypes = true
 
 [crates.truapi.bindings.typescript.customTypes.ProductId]
 imports = [["ProductId as ProtocolProductId", "@parity/truapi"], ["asProductId", "@parity/truapi"]]

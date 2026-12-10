@@ -10,3 +10,6 @@ dist/**/*.d.ts.map
 dist/generated/
 # Codegen output from truapi-codegen --platform-ts-output.
 src/generated/
+
+# Source links to the generated UniFFI runtime assets and declarations.
+src/wasm/

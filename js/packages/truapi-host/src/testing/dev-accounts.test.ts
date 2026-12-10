@@ -1,26 +1,17 @@
+import { loadTestingCore } from "./core-loader.js";
+import { createSigningHost } from "../host-runtime.js";
+import { createHostCallbackBridge } from "../generated/host-callbacks-adapter.js";
 // Dev accounts are only useful if the real signing host accepts their entropy
 // and gives each one a distinct session. That is what this proves, headlessly,
 // against the signing-enabled testing bundle -- the JS counterpart of the Rust
 // keystone test.
 import { describe, expect, it } from "bun:test";
-import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 
 import { createMockHost, mockRuntimeConfig } from "../web/create-mock-host.js";
 import { DEV_ACCOUNTS, resolveAccount } from "./dev-accounts.js";
 import { wasmIsBuilt } from "./require-wasm.js";
 
-const wasmUrl = new URL(
-  "../../dist/wasm/testing/truapi_server_bg.wasm",
-  import.meta.url,
-);
-const glueUrl = new URL(
-  "../../dist/wasm/testing/truapi_server.js",
-  import.meta.url,
-);
-const suite = wasmIsBuilt("testing/truapi_server_bg.wasm")
-  ? describe
-  : describe.skip;
+const suite = wasmIsBuilt("testing/truapi.wasm") ? describe : describe.skip;
 
 describe("dev account specs", () => {
   it("rejects an unknown name and a wrong-sized key", () => {
@@ -45,18 +36,14 @@ describe("dev account specs", () => {
 
 suite("dev accounts against the real signing host", () => {
   async function signingRuntime() {
-    const { initSync, WasmSigningHostRuntime } = await import(glueUrl.href);
-    const { createWasmRawCallbacks } =
-      await import("../generated/host-callbacks-adapter.js");
-    initSync({ module: readFileSync(wasmUrl) });
+    const bindings = await loadTestingCore();
     const mock = createMockHost();
     const { productId, ...hostConfig } = mockRuntimeConfig();
-    const runtime = await WasmSigningHostRuntime.create(
-      {
-        ...createWasmRawCallbacks(mock.callbacks),
-        requestWorkerTransition: () => {},
-      },
+    const runtime = await createSigningHost(
+      bindings,
+      createHostCallbackBridge(mock.callbacks),
       hostConfig,
+      { requestWorkerTransition: () => {} },
     );
     return { runtime, mock, productId };
   }

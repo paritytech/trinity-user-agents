@@ -98,7 +98,7 @@ pub enum ProductIdError {
 /// the dotNS prefix of the kind's executable records.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Encode, Decode, strum::IntoStaticStr)]
 #[strum(serialize_all = "lowercase")]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+#[derive(uniffi::Enum)]
 pub enum ExecutableKind {
 	/// Visible full-page entrypoint such as `app/index.html`.
 	#[default]

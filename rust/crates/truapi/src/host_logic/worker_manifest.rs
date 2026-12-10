@@ -41,8 +41,7 @@ pub struct FundingConfig {
 }
 
 /// One payment mode a provider serves.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FundingRoute {
 	/// The rail, published as the route's `mode`.
 	pub rail: FundingRail,

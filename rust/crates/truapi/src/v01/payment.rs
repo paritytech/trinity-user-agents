@@ -25,8 +25,7 @@ pub struct HostPaymentBalanceSubscribeItem {
 /// See [RFC 0006].
 ///
 /// [RFC 0006]: https://github.com/paritytech/triangle-js-sdks/pull/94
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, uniffi::Enum)]
 pub enum PaymentTopUpSource {
 	/// Fund from one of the calling product's scoped accounts.
 	ProductAccount {
@@ -86,8 +85,7 @@ pub struct HostPaymentRequest {
 /// See [RFC 0006].
 ///
 /// [RFC 0006]: https://github.com/paritytech/triangle-js-sdks/pull/94
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, uniffi::Enum)]
 pub enum HostPaymentStatusSubscribeItem {
 	/// Payment is being processed.
 	Processing,
@@ -110,8 +108,7 @@ pub enum HostPaymentStatusSubscribeItem {
 /// See [RFC 0006].
 ///
 /// [RFC 0006]: https://github.com/paritytech/triangle-js-sdks/pull/94
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, derive_more::Display)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Error))]
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, derive_more::Display, uniffi::Error)]
 pub enum HostPaymentBalanceSubscribeError {
 	/// User denied the balance disclosure request.
 	#[display("balance not shared")]
@@ -183,8 +180,7 @@ pub enum HostPaymentError {
 /// See [RFC 0006].
 ///
 /// [RFC 0006]: https://github.com/paritytech/triangle-js-sdks/pull/94
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, derive_more::Display)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Error))]
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, derive_more::Display, uniffi::Error)]
 pub enum HostPaymentStatusSubscribeError {
 	/// Payment ID was not found or does not belong to the current product.
 	#[display("no such payment")]
@@ -213,8 +209,7 @@ pub struct HostPaymentTopUpStatusSubscribeRequest {
 
 /// Progress of a top-up. `Claimed { finalized: true }`, `ClaimedPartially` and
 /// `NotClaimed` are terminal, and stay readable after the top-up ends.
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, uniffi::Enum)]
 pub enum HostPaymentTopUpStatusSubscribeItem {
 	/// Waiting for the source's funds to be seen.
 	Detecting,
@@ -236,8 +231,7 @@ pub enum HostPaymentTopUpStatusSubscribeItem {
 }
 
 /// Error from [`crate::api::Payment::top_up_status_subscribe`].
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, derive_more::Display)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Error))]
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, derive_more::Display, uniffi::Error)]
 pub enum HostPaymentTopUpStatusSubscribeError {
 	/// No top-up with this id for the calling product.
 	#[display("no such top-up")]

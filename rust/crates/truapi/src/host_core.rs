@@ -6,7 +6,7 @@
 //! - a task [`Spawner`] for runtime-owned async work,
 //! - a [`FrameSink`] for outgoing protocol frames.
 //!
-//! Target-specific shells such as wasm-bindgen, iOS FFI, or desktop IPC should
+//! Embedding shells such as UniFFI callbacks or desktop IPC should
 //! keep their conversion code outside this module.
 
 use std::{
@@ -151,8 +151,7 @@ pub enum DebugEvent {
 }
 
 /// Errors returned while routing work through a product runtime.
-#[derive(Debug, Clone, Error)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Error))]
+#[derive(Debug, Clone, Error, uniffi::Error)]
 pub enum ProductRuntimeError {
 	/// No connected product runtime is available.
 	#[error("product is not connected")]
@@ -2474,7 +2473,7 @@ impl Transport for SinkTransport {
 		// See `DebugSink::emit` for why that is caller-enforced.
 		// Take the sink handle only AFTER delivery. Holding the
 		// `Arc<dyn DebugSink>` clone across `emit_frame` - which is out-of-repo
-		// (a JS callback via `WasmFrameSink`, or `WsFrameSink`) - means an unwind
+		// (a host callback or `WsFrameSink`) - means an unwind
 		// there can drop the last reference and run an out-of-repo destructor
 		// DURING the unwind, outside `emit_debug`'s `catch_unwind`. A panic while
 		// panicking aborts. The window opens only if `set_debug_sink` replaced the

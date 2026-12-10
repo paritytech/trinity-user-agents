@@ -23,7 +23,11 @@ use std::str::FromStr;
 use thiserror::Error;
 
 use super::keyed_hash;
-use crate::platform::{PrivilegedProduct, ProductId};
+use crate::{
+	Bytes32,
+	latest::DerivationIndex,
+	platform::{PrivilegedProduct, ProductId},
+};
 
 const JUNCTION_ID_LEN: usize = 32;
 /// The reserved personhood product id on the network with `network_suffix`:
@@ -42,7 +46,8 @@ pub fn personhood_product_id(network_suffix: &str) -> ProductId {
 pub const SR25519_SIGNING_CONTEXT: &[u8] = b"substrate";
 
 /// Error deriving product accounts or keys.
-#[derive(Debug, Error)]
+#[derive(Debug, Error, uniffi::Error)]
+#[must_use]
 pub enum ProductAccountError {
 	/// Root public key bytes are not a valid sr25519 point.
 	#[error("invalid sr25519 root public key")]
@@ -117,12 +122,25 @@ pub fn derive_product_public_key(
 	Ok(derived.to_bytes())
 }
 
+/// Soft-derive a product account from its subtree public key and canonical index.
+///
+/// The core owns the index chain code. Rejects an invalid sr25519 public key.
+#[uniffi::export]
+pub fn derive_product_account_public_key(
+	product_subtree_public_key: Bytes32,
+	derivation_index: DerivationIndex,
+) -> Result<Bytes32, ProductAccountError> {
+	derive_product_public_key(product_subtree_public_key, derivation_index_bytes(&derivation_index))
+}
+
 /// Encode a product account public key as a generic Substrate SS58 address.
 ///
 /// Delegates to subxt's `AccountId32` Display, which is the generic-substrate
 /// prefix-42 SS58-check encoding host-spec C.6 mandates; the test vector
 /// below pins the format against drift.
-pub fn product_public_key_to_address(public_key: [u8; 32]) -> String {
+#[uniffi::export(name = "product_account_address")]
+#[must_use]
+pub fn product_public_key_to_address(public_key: Bytes32) -> String {
 	subxt::utils::AccountId32(public_key).to_string()
 }
 

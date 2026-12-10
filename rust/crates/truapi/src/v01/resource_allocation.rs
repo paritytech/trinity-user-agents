@@ -9,8 +9,7 @@ use super::account::DerivationIndex;
 /// opportunistic and the host may also fulfil the allowance implicitly on the
 /// first submission. `AutoSigning` must be requested explicitly through this
 /// call.
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, uniffi::Enum)]
 pub enum AllocatableResource {
 	/// Statement Store slot allowance for the product's own allowance account.
 	StatementStoreAllowance,

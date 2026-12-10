@@ -12,8 +12,8 @@
 //                   v
 //   Dedicated Worker
 //   ┌─────────────────────────────────────────────────────────────────┐
-//   │ shared truapi WasmPairingHostRuntime + product runtimes         │
-//   │ generated raw-callback proxy                                    │
+//   │ shared truapi PairingHostRuntime + product runtimes         │
+//   │ generated typed callback proxy                                    │
 //   └───────────────┬─────────────────────────────────────────────────┘
 //                   │ WorkerToMain: coreReady, frame, callbackRequest,
 //                   │               subscriptionStart, chainConnect
@@ -29,9 +29,19 @@
 // views into WASM memory) and frames are small, so the copy is the simpler
 // safe choice.
 
-import type { ProductId } from "@parity/truapi";
+import type {
+  ProductId,
+  HostChatActionSubscribeItem,
+  HostRendererActionSubscribeItem,
+  ProductRendererRenderRequest,
+  RendererNode,
+} from "@parity/truapi";
 import type { OptionalCapabilities } from "./generated/worker-callbacks.js";
-import type { LogLevel, PermissionAuthorizationStatus } from "./runtime.js";
+import type {
+  LogLevel,
+  PermissionAuthorizationRequest,
+  PermissionAuthorizationStatus,
+} from "./runtime.js";
 import type {
   CallbackName,
   SubscriptionName,
@@ -82,7 +92,11 @@ export type MainToWorker =
        */
       role?: HostRole;
     }
-  | { kind: "createCore"; coreId: number; product: unknown }
+  | {
+      kind: "createCore";
+      coreId: number;
+      product: import("./wasm-module.js").ProductConfiguration;
+    }
   | { kind: "disposeCore"; coreId: number }
   | { kind: "setLogLevel"; level: LogLevel }
   | { kind: "frame"; coreId: number; bytes: Uint8Array }
@@ -133,19 +147,19 @@ export type MainToWorker =
       kind: "getPermissionAuthorizationStatus";
       productId: ProductId;
       requestId: number;
-      request: Uint8Array;
+      request: PermissionAuthorizationRequest;
     }
   | {
       kind: "getPermissionAuthorizationStatuses";
       productId: ProductId;
       requestId: number;
-      requests: Uint8Array[];
+      requests: PermissionAuthorizationRequest[];
     }
   | {
       kind: "setPermissionAuthorizationStatus";
       productId: ProductId;
       requestId: number;
-      request: Uint8Array;
+      request: PermissionAuthorizationRequest;
       status: PermissionAuthorizationStatus;
     }
   | { kind: "getSessionChatIdentityKey"; requestId: number }
@@ -161,22 +175,22 @@ export type MainToWorker =
       kind: "publishChatAction";
       coreId: number;
       requestId: number;
-      /** SCALE-encoded `HostChatActionSubscribeItem`. */
-      action: Uint8Array;
+      /** Host-authored Chat action. */
+      action: HostChatActionSubscribeItem;
     }
   | {
       kind: "publishRendererAction";
       coreId: number;
       requestId: number;
-      /** SCALE-encoded `HostRendererActionSubscribeItem`. */
-      action: Uint8Array;
+      /** Host-authored renderer action. */
+      action: HostRendererActionSubscribeItem;
     }
   | {
       kind: "renderStart";
       coreId: number;
       renderId: number;
-      /** SCALE-encoded `ProductRendererRenderRequest`. */
-      request: Uint8Array;
+      /** Canonical renderer request. */
+      request: ProductRendererRenderRequest;
     }
   | { kind: "renderStop"; renderId: number }
   | { kind: "callbackResponse"; requestId: number; ok: true; value: unknown }
@@ -344,7 +358,7 @@ export type WorkerToMain =
       error: string;
     }
   /** One replacement tree, as a SCALE-encoded `RendererNode`. */
-  | { kind: "renderItem"; renderId: number; node: Uint8Array }
+  | { kind: "renderItem"; renderId: number; node: RendererNode }
   /** The product ended the render stream; no further items follow. */
   | { kind: "renderComplete"; renderId: number }
   | { kind: "renderError"; renderId: number; error: string }
@@ -358,7 +372,7 @@ export type WorkerToMain =
       kind: "subscriptionStart";
       subId: number;
       name: SubscriptionName;
-      payload: Uint8Array | string | null;
+      payload: unknown;
     }
   | { kind: "subscriptionStop"; subId: number }
   | { kind: "chainConnectStart"; connId: number; genesisHash: string }
