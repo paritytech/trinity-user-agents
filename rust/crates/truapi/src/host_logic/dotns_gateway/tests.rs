@@ -2,6 +2,9 @@ use super::*;
 use crate::dotns_views::{TLD_WITHOUT_VIEW, network_tld};
 use alloy_sol_types::SolCall;
 
+/// The account whose usernames the classification tests resolve.
+const ACCOUNT: [u8; 32] = [0x11; 32];
+
 // Golden vectors from the validated reference implementation in
 // pop-dotns-testing: reservation.ts, proof.ts, verify.ts.
 const RESERVATION_WITH_RESERVED: &str = "64706f703a646f746e732d676174657761793a72657365727665111111111111111111111111111111111111111111111111111111111111111122222222222222222222222222222222222222222222222222222222222222221c616c696365626305013333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333013072657365727665646e616d65035e486800000000";
@@ -221,8 +224,16 @@ fn labels_classify_into_lite_and_full_usernames() {
 				_dest: &[u8; 20],
 				input: Vec<u8>,
 			) -> Result<Vec<u8>, EvmContractError> {
+				if decoded::<DotnsPopController::protocolRegistryCall>(&input).is_some() {
+					return returns::<DotnsPopController::protocolRegistryCall>(
+						Address::repeat_byte(0x9e),
+					);
+				}
+				if decoded::<ProtocolRegistry::protocolVersionCall>(&input).is_some() {
+					return returns::<ProtocolRegistry::protocolVersionCall>("1.1.0".to_string());
+				}
 				let asked = DotnsPopController::isPopIssuedCall::abi_decode(&input)
-					.expect("only isPopIssued is scripted");
+					.expect("only isPopIssued and the release are scripted");
 				returns::<DotnsPopController::isPopIssuedCall>(
 					!self.denied.contains(&asked.label.as_str()),
 				)
@@ -246,7 +257,7 @@ fn labels_classify_into_lite_and_full_usernames() {
 		let mut all = IssuedAll { denied: vec![] };
 
 		assert_eq!(
-			classify_labels(&mut all, &controller, ["alice.01", "myproject"]).await.unwrap(),
+			classify_labels(&mut all, &controller, &ACCOUNT, ["alice.01", "myproject"]).await.unwrap(),
 			identity(Some("alice.01"), Some("myproject"))
 		);
 
@@ -257,6 +268,7 @@ fn labels_classify_into_lite_and_full_usernames() {
 			classify_labels(
 				&mut all,
 				&controller,
+				&ACCOUNT,
 				["app.web3app", "sub.alice.01", "aé.01", "a2b.34", "-x.01", "alice01"],
 			)
 			.await
@@ -265,7 +277,7 @@ fn labels_classify_into_lite_and_full_usernames() {
 		);
 
 		assert_eq!(
-			classify_labels(&mut all, &controller, Vec::<String>::new()).await.unwrap(),
+			classify_labels(&mut all, &controller, &ACCOUNT, Vec::<String>::new()).await.unwrap(),
 			None
 		);
 
@@ -276,6 +288,7 @@ fn labels_classify_into_lite_and_full_usernames() {
 			classify_labels(
 				&mut denying,
 				&controller,
+				&ACCOUNT,
 				["app.42", "squatter", "alice.01", "myproject"],
 			)
 			.await
@@ -284,7 +297,7 @@ fn labels_classify_into_lite_and_full_usernames() {
 		);
 		// An account whose labels are all unissued has no identity.
 		assert_eq!(
-			classify_labels(&mut denying, &controller, ["app.42", "squatter"])
+			classify_labels(&mut denying, &controller, &ACCOUNT, ["app.42", "squatter"])
 				.await
 				.unwrap(),
 			None
@@ -297,6 +310,7 @@ fn labels_classify_into_lite_and_full_usernames() {
 			classify_labels(
 				&mut all,
 				&controller,
+				&ACCOUNT,
 				[
 					"a".repeat(5000),
 					"admin\r\nx".to_string(),
@@ -315,16 +329,16 @@ fn labels_classify_into_lite_and_full_usernames() {
 		// dotted form is capped by the 32-byte gateway bound.
 		let longest = "a".repeat(63);
 		assert_eq!(
-			classify_labels(&mut all, &controller, [longest.as_str()]).await.unwrap(),
+			classify_labels(&mut all, &controller, &ACCOUNT, [longest.as_str()]).await.unwrap(),
 			identity(None, Some(&longest))
 		);
-		assert_eq!(classify_labels(&mut all, &controller, ["a".repeat(64)]).await.unwrap(), None);
+		assert_eq!(classify_labels(&mut all, &controller, &ACCOUNT, ["a".repeat(64)]).await.unwrap(), None);
 		let oversized = format!("{}.01", "a".repeat(30));
-		assert_eq!(classify_labels(&mut all, &controller, [oversized]).await.unwrap(), None);
+		assert_eq!(classify_labels(&mut all, &controller, &ACCOUNT, [oversized]).await.unwrap(), None);
 
 		// One digit after the dot is not lite format; three digits neither.
 		for wrong in ["alice.1", "alice.012"] {
-			assert_eq!(classify_labels(&mut all, &controller, [wrong]).await.unwrap(), None);
+			assert_eq!(classify_labels(&mut all, &controller, &ACCOUNT, [wrong]).await.unwrap(), None);
 		}
 	});
 }
@@ -565,9 +579,26 @@ fn the_tld_falls_back_only_when_the_view_reverts_and_the_record_exists() {
 	assert!(failed.is_err(), "{failed:?}");
 }
 
-/// The full availability walk, scripted: tld → get(registrar) → exists.
+/// The full availability walk, scripted: tld → get(registrar) → exists, then
+/// from dotNS 2.0.1 → get(nameWhitelist) → granteeOfNode.
 struct ScriptedAvailability {
 	exists: fn() -> Result<Vec<u8>, EvmContractError>,
+	release: &'static str,
+	whitelist: Address,
+	grantee: Address,
+	release_reads: usize,
+}
+
+impl ScriptedAvailability {
+	fn new(exists: fn() -> Result<Vec<u8>, EvmContractError>) -> Self {
+		Self {
+			exists,
+			release: "1.1.0",
+			whitelist: Address::repeat_byte(0x77),
+			grantee: Address::ZERO,
+			release_reads: 0,
+		}
+	}
 }
 
 #[async_trait::async_trait]
@@ -578,19 +609,30 @@ impl DotnsTransport for ScriptedAvailability {
 
 	async fn view(
 		&mut self,
-		_dest: &[u8; 20],
+		dest: &[u8; 20],
 		input: Vec<u8>,
 	) -> Result<Vec<u8>, EvmContractError> {
+		let node = namehash_under(&tld_node(".paseo"), "george");
 		if decoded::<DotnsPopController::protocolRegistryCall>(&input).is_some() {
 			returns::<DotnsPopController::protocolRegistryCall>(Address::repeat_byte(0x9e))
 		} else if decoded::<ProtocolRegistry::tldCall>(&input).is_some() {
 			returns::<ProtocolRegistry::tldCall>(".paseo".to_string())
-		} else if decoded::<ProtocolRegistry::getCall>(&input).is_some() {
-			returns::<ProtocolRegistry::getCall>(Address::repeat_byte(0xd1))
+		} else if decoded::<ProtocolRegistry::protocolVersionCall>(&input).is_some() {
+			self.release_reads += 1;
+			returns::<ProtocolRegistry::protocolVersionCall>(self.release.to_string())
+		} else if let Some(asked) = decoded::<ProtocolRegistry::getCall>(&input) {
+			if asked.key == B256::right_padding_from(b"nameWhitelist") {
+				returns::<ProtocolRegistry::getCall>(self.whitelist)
+			} else {
+				returns::<ProtocolRegistry::getCall>(Address::repeat_byte(0xd1))
+			}
 		} else if let Some(asked) = decoded::<DotnsRegistrar::existsCall>(&input) {
-			let node = namehash_under(&tld_node(".paseo"), "george");
 			assert_eq!(asked.tokenId, U256::from_be_bytes(node));
 			(self.exists)()
+		} else if let Some(asked) = decoded::<NameWhitelist::granteeOfNodeCall>(&input) {
+			assert_eq!(*dest, self.whitelist.into_array(), "the grant lives on the whitelist");
+			assert_eq!(asked.node, B256::from(node));
+			returns::<NameWhitelist::granteeOfNodeCall>(self.grantee)
 		} else {
 			panic!("unscripted view {}", hex::encode(input));
 		}
@@ -613,7 +655,7 @@ fn availability_fails_closed_when_the_registrar_does_not_answer() {
 	let controller = [0xc0; 20];
 	let run = |exists: fn() -> Result<Vec<u8>, EvmContractError>| {
 		futures::executor::block_on(label_available(
-			&mut ScriptedAvailability { exists },
+			&mut ScriptedAvailability::new(exists),
 			&controller,
 			"george",
 		))
@@ -626,6 +668,142 @@ fn availability_fails_closed_when_the_registrar_does_not_answer() {
 	let failed =
 		run(|| Err(EvmContractError::Simulation(subxt::Error::other_str("timed out").into())));
 	assert!(failed.is_err(), "{failed:?}");
+}
+
+/// From dotNS 2.0.1 the gateway refuses a granted name for every account, so
+/// reporting it available would send the user into a registration that
+/// reverts. Before that release the gateway ignores grants.
+#[test]
+fn a_granted_name_is_unavailable_from_dotns_2_0_1() {
+	let controller = [0xc0; 20];
+	let available = |transport: &mut ScriptedAvailability| {
+		futures::executor::block_on(label_available(transport, &controller, "george")).unwrap()
+	};
+	let unminted = || returns::<DotnsRegistrar::existsCall>(false);
+	let granted = |release| ScriptedAvailability {
+		release,
+		grantee: Address::repeat_byte(0x33),
+		..ScriptedAvailability::new(unminted)
+	};
+
+	assert!(!available(&mut granted("2.0.1")), "a live grant reserves the name on 2.0.1");
+	assert!(available(&mut granted("1.1.0")), "the 1.1.0 gateway issues a granted name");
+	assert!(
+		available(&mut ScriptedAvailability { release: "2.0.1", ..ScriptedAvailability::new(unminted) }),
+		"a name without a grant stays available on 2.0.1"
+	);
+	assert!(
+		available(&mut ScriptedAvailability {
+			release: "2.0.1",
+			whitelist: Address::ZERO,
+			..ScriptedAvailability::new(unminted)
+		}),
+		"a network without a whitelist has no grants"
+	);
+
+	let mut minted = granted("2.0.1");
+	minted.exists = || returns::<DotnsRegistrar::existsCall>(true);
+	assert!(!available(&mut minted), "a minted name is taken whatever its grant");
+	assert_eq!(minted.release_reads, 0, "a minted name is taken whatever the release");
+}
+
+/// The classification walk from dotNS 2.0.1: every label is issued, and the
+/// registry reports `owners` per node.
+struct ScriptedOwnership {
+	release: &'static str,
+	owners: Vec<([u8; 32], Address)>,
+	owner_reads: usize,
+}
+
+#[async_trait::async_trait]
+impl DotnsTransport for ScriptedOwnership {
+	async fn storage(&mut self, _key: Vec<u8>) -> Result<Option<Vec<u8>>, DotnsError> {
+		unreachable!("classify_labels reads no storage")
+	}
+
+	async fn view(
+		&mut self,
+		dest: &[u8; 20],
+		input: Vec<u8>,
+	) -> Result<Vec<u8>, EvmContractError> {
+		if decoded::<DotnsPopController::isPopIssuedCall>(&input).is_some() {
+			returns::<DotnsPopController::isPopIssuedCall>(true)
+		} else if decoded::<DotnsPopController::protocolRegistryCall>(&input).is_some() {
+			returns::<DotnsPopController::protocolRegistryCall>(Address::repeat_byte(0x9e))
+		} else if decoded::<ProtocolRegistry::protocolVersionCall>(&input).is_some() {
+			returns::<ProtocolRegistry::protocolVersionCall>(self.release.to_string())
+		} else if decoded::<ProtocolRegistry::tldCall>(&input).is_some() {
+			returns::<ProtocolRegistry::tldCall>(".paseo".to_string())
+		} else if let Some(asked) = decoded::<ProtocolRegistry::getCall>(&input) {
+			assert_eq!(asked.key, B256::right_padding_from(b"registry"), "owners live on the registry");
+			returns::<ProtocolRegistry::getCall>(Address::repeat_byte(0xd2))
+		} else if let Some(asked) = decoded::<DotnsRegistry::ownerCall>(&input) {
+			assert_eq!(*dest, [0xd2; 20], "the owner is read from the registry component");
+			self.owner_reads += 1;
+			let owner = self
+				.owners
+				.iter()
+				.find(|(node, _)| B256::from(*node) == asked.node)
+				.map_or(Address::ZERO, |(_, owner)| *owner);
+			returns::<DotnsRegistry::ownerCall>(owner)
+		} else {
+			panic!("unscripted view {}", hex::encode(input));
+		}
+	}
+
+	async fn views(
+		&mut self,
+		_dest: &[u8; 20],
+		_inputs: Vec<Vec<u8>>,
+	) -> Vec<Result<Vec<u8>, EvmContractError>> {
+		unreachable!("this lookup uses individual views")
+	}
+}
+
+/// From dotNS 2.0.1 governance can revoke an issued name and the gateway can
+/// issue it again, while the first holder's label store still lists it. Only
+/// the account that owns the node may show it as a username.
+#[test]
+fn from_dotns_2_0_1_a_username_needs_the_account_to_own_its_node() {
+	let controller = [0xc0; 20];
+	let holder = Address::from(account_to_h160(&ACCOUNT));
+	let tld = tld_node(".paseo");
+	let lite_node = namehash_under(&namehash_under(&tld, "42"), "alice");
+	let full_node = namehash_under(&tld, "georgebc");
+	let reissued_node = namehash_under(&tld, "taken");
+	let classify = |transport: &mut ScriptedOwnership| {
+		futures::executor::block_on(classify_labels(
+			transport,
+			&controller,
+			&ACCOUNT,
+			["taken", "alice.42", "georgebc"],
+		))
+		.unwrap()
+	};
+	let owners = vec![
+		(lite_node, holder),
+		(full_node, holder),
+		(reissued_node, Address::repeat_byte(0x55)),
+	];
+
+	let mut on_2_0_1 = ScriptedOwnership { release: "2.0.1", owners: owners.clone(), owner_reads: 0 };
+	assert_eq!(
+		classify(&mut on_2_0_1),
+		Some(DotnsIdentity {
+			lite_username: Some("alice.42".to_string()),
+			full_username: Some("georgebc".to_string()),
+		})
+	);
+
+	let mut on_1_1_0 = ScriptedOwnership { release: "1.1.0", owners, owner_reads: 0 };
+	assert_eq!(
+		classify(&mut on_1_1_0),
+		Some(DotnsIdentity {
+			lite_username: Some("alice.42".to_string()),
+			full_username: Some("taken".to_string()),
+		})
+	);
+	assert_eq!(on_1_1_0.owner_reads, 0, "1.1.0 cannot revoke an issued name, so nothing is read");
 }
 
 #[test]

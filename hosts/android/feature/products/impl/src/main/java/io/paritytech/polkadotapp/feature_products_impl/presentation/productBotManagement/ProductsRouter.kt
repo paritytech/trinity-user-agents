@@ -27,7 +27,9 @@ interface ProductsRouter : ReturnableRouter, TabRouter {
     fun openChat(chatId: ChatId)
     suspend fun openPermissionPrompt(requestId: String)
     suspend fun closePermissionPrompt(requestId: String?)
-    suspend fun openPaymentRequestPrompt()
+
+    /** False when the sheet could not be shown, for example after the activity saved its state. */
+    suspend fun openPaymentRequestPrompt(): Boolean
     suspend fun openTopUpRequestPrompt()
 
     /**

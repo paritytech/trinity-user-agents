@@ -37,22 +37,22 @@ The package is public, so any authenticated GitHub identity can read it. In GitH
 The consuming app must declare `android.permission.INTERNET` — the localhost WebSocket bridge binds a `127.0.0.1` TCP socket, which requires it even for loopback.
 
 `HostRuntimeConfig.stack` is required. It is the Trinity stack the build runs,
-as a `BundledStack`:
+as a `BundledStack` of two byte arrays, read from the files the build ships:
 
-- `pointer` is the stack's link, `polkadotapp://stack?key=0x…&url=…`. It must
-  carry a key.
-- `descriptor` is the signed descriptor the build bundles, byte for byte as
-  served. The core verifies it under the pointer's key.
-- `reservedValues` is the build's `ReservedValuesPolicy`. Its
-  [doc](../../rust/crates/truapi/src/stack.rs) says what the core reserves and
-  which policies it refuses. Each `extraGenesisHashes` entry must be 32 bytes:
-  the bindings reject any other length before the core sees the config, so the
-  constructor throws `InternalException` without naming the field.
+- `config` is the build config, a `*.build.json` file. The core reads the
+  stack's link and the build's policy on reserved values from it;
+  [`BuildConfig`](../../rust/crates/truapi/src/stack/build_config.rs) has the
+  format. Parity's configs are in [`stacks/`](../../stacks).
+- `descriptor` is the descriptor copy the config names, byte for byte as
+  served. When the config's link carries a key, the core verifies the copy
+  under it. Only a config that does not allow reserved values may name an
+  unsigned stack.
 
 The core takes every chain it uses from the descriptor, and answers products'
 chain info queries from its `chains` and `network`. The descriptor's TLD is the
-one the wallet's reserved identities derive under. An invalid stack makes the
-`TrUAPIHostRuntime` constructor throw `NativeRuntimeConfigException.Invalid`.
+one the wallet's reserved identities derive under. A config the core cannot
+read, or a stack that fails its checks, makes the `TrUAPIHostRuntime`
+constructor throw `NativeRuntimeConfigException.Invalid`.
 
 ### Compatibility
 
@@ -480,10 +480,8 @@ val runtimeConfig = HostRuntimeConfig(
     hostName = "My Host",
     hostIcon = "https://host.example/icon.png",
     stack = BundledStack(
-        // The link the bundled descriptor was published under.
-        pointer = "polkadotapp://stack?key=0x…&url=…",
-        descriptor = webView.context.assets.open("trinity-stack.json").use { it.readBytes() },
-        reservedValues = ReservedValuesPolicy(allowed = false),
+        config = webView.context.assets.open("stack.build.json").use { it.readBytes() },
+        descriptor = webView.context.assets.open("stack.json").use { it.readBytes() },
     ),
     // Optional: activate a local signing session from host-held BIP-39 entropy
     // (no SSO pairing). Omit for the QR pairing flow.

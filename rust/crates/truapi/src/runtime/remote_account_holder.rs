@@ -57,6 +57,9 @@ pub struct RemoteAccountHolder {
 }
 
 impl RemoteAccountHolder {
+	/// Keep grants across sessions for this pairing.
+	pub const GRANT_KEEPING: GrantKeeping = GrantKeeping::Paired;
+
 	/// Use the runtime's existing session and outbound transport, and keep
 	/// `registry` as this host's copy of the phone's ring-VRF registrations.
 	pub fn new(
@@ -197,8 +200,6 @@ async fn forward<R: SsoRequest>(
 
 #[async_trait::async_trait]
 impl AccountHolder for RemoteAccountHolder {
-	const GRANT_KEEPING: GrantKeeping = GrantKeeping::Paired;
-
 	fn current_session(&self) -> Option<AuthoritySession> {
 		self.service.current_session()
 	}

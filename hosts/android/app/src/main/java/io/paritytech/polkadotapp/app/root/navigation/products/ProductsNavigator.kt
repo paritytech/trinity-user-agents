@@ -87,8 +87,9 @@ class ProductsNavigator @Inject constructor(
         }
     }
 
-    override suspend fun openPaymentRequestPrompt() = withContext(dispatchers.main) {
+    override suspend fun openPaymentRequestPrompt(): Boolean = withContext(dispatchers.main) {
         performNavigation(R.id.action_global_to_paymentRequestBottomSheet)
+        isCurrentDestination(R.id.paymentRequestBottomSheet)
     }
 
     override suspend fun openTopUpRequestPrompt() = withContext(dispatchers.main) {

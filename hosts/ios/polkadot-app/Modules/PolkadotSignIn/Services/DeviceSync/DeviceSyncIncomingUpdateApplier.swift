@@ -8,6 +8,7 @@ final class DeviceSyncIncomingUpdateApplier {
     private let chatRepositoryFactory: ChatRepositoryMaking
     private let messageRepositoryFactory: ChatMessageRepositoryMaking
     private let removedChatRepositoryFactory: RemovedChatRepositoryMaking
+    private let notificationsCleaner: PushNotificationsCleaning
     private let chatAcceptedApplier: DeviceSyncChatAcceptedApplier
     private let deviceChangesApplier: DeviceSyncDeviceChangesApplier
     private let flow: any DeviceSyncPeerConnectionFlowing
@@ -21,6 +22,7 @@ final class DeviceSyncIncomingUpdateApplier {
         removedChatRepositoryFactory: RemovedChatRepositoryMaking,
         flow: any DeviceSyncPeerConnectionFlowing,
         contactsStorageService: ContactsLocalStorageServicing = ContactsLocalStorageService(),
+        notificationsCleaner: PushNotificationsCleaning,
         storageFacade: StorageFacadeProtocol = UserDataStorageFacade.shared,
         peerLogger: LoggerProtocol
     ) {
@@ -29,6 +31,7 @@ final class DeviceSyncIncomingUpdateApplier {
         self.chatRepositoryFactory = chatRepositoryFactory
         self.messageRepositoryFactory = messageRepositoryFactory
         self.removedChatRepositoryFactory = removedChatRepositoryFactory
+        self.notificationsCleaner = notificationsCleaner
         self.flow = flow
         chatAcceptedApplier = DeviceSyncChatAcceptedApplier(
             storageFacade: storageFacade,
@@ -161,6 +164,8 @@ private extension DeviceSyncIncomingUpdateApplier {
         }
         let tombstoneOperation = removedChatRepository.saveOperation({ tombstones }, { [] })
         try await tombstoneOperation.asyncExecute()
+
+        await notificationsCleaner.cleanNotifications(from: Set(tombstones.map(\.accountId)))
 
         peerLogger.debug("Removed \(identifiersToRemove.count) contact(s) from sync")
     }

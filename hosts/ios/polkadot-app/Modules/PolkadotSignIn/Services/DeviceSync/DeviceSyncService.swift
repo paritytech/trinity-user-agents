@@ -49,6 +49,9 @@ actor DeviceSyncService {
         remoteContactResolver: RemoteContactResolving = RemoteContactOperationFactory(),
         storageDependencies: DeviceSyncServiceStorageDependencies = .init(),
         contactsStorageService: ContactsLocalStorageServicing = ContactsLocalStorageService(),
+        notificationsCleaner: PushNotificationsCleaning = PushNotificationsCleaner(
+            storageFacade: UserDataStorageFacade.shared
+        ),
         storageFacade: StorageFacadeProtocol = UserDataStorageFacade.shared,
         updateIdProvider: DeviceSyncUpdateIdProviding = DeviceSyncUpdateIdProvider(),
         restartDelayPolicy: DeviceSyncRestartDelayPolicy = DeviceSyncRestartDelayPolicy(),
@@ -84,6 +87,7 @@ actor DeviceSyncService {
             ),
             ownSignKeyIds: ownSignKeyIds,
             contactsStorageService: contactsStorageService,
+            notificationsCleaner: notificationsCleaner,
             storageFacade: storageFacade,
             updateIdProvider: updateIdProvider
         )

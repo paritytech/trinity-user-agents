@@ -26,7 +26,6 @@ final class MockWalletManagerRepository: WalletManagerRepositoryProtocol {
     }
 
     func main() throws -> WalletManaging { try wallet(WalletDerivationPath.main(for: tld)) }
-    func depositWallet() throws -> WalletManaging { try wallet(WalletDerivationPath.deposit(for: tld)) }
     func resourcesAlias() -> WalletManaging { wallet("//\(PalletContext.resources)") }
     func internalPayout() -> WalletManaging { wallet("//\(PalletContext.privacyVoucher)") }
     func bulletInForChat() -> WalletManaging { wallet(WalletDerivationPath.bulletInForChat) }
