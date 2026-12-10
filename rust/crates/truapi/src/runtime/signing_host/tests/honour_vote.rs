@@ -142,6 +142,8 @@ fn reads_until_sheet(points: &str) -> Vec<(&'static str, String)> {
 		("state_getStorage", hex_value(vec![user_member_key()].encode())),
 		("state_getStorage", "null".to_string()),
 		("state_getStorage", "null".to_string()),
+		// Ring 0 has no root, so its revision is 0.
+		("state_getStorage", "null".to_string()),
 		("state_queryStorageAt", points.to_string()),
 		("state_getStorage", hex_value(CHAIN_NOW_MILLIS.encode())),
 	]
@@ -163,9 +165,7 @@ fn reads_until_registration(metadata: &'static [u8]) -> Vec<(&'static str, Strin
 		"digest": {"logs": []},
 	});
 	vec![
-		// Ring 0 has no root, so its revision is 0, and the time the call is
-		// valid from.
-		("state_getStorage", "null".to_string()),
+		// The time the call is valid from.
 		("state_getStorage", hex_value(CHAIN_NOW_MILLIS.encode())),
 		// The extrinsic's birth block and its runtime.
 		("chain_getFinalizedHead", hex_value([1; 32])),

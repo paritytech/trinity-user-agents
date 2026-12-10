@@ -55,6 +55,11 @@ pub struct RemoteAccountHolder {
 	/// `ProductSubtreeRequest`s in flight, which concurrent callers join.
 	product_subtree_requests:
 		Mutex<HashMap<(SsoSessionKey, ProductId), Arc<InFlightProductSubtree>>>,
+	/// Locked by an Honour vote or clear until the phone answers, and by each
+	/// status read. The channel carries only the newest request, and only that
+	/// one can send its `Cancel`, so a status read sent during a vote would
+	/// stop a cancelled vote from closing its sheet on the phone.
+	honour_request_lock: futures::lock::Mutex<()>,
 }
 
 impl RemoteAccountHolder {
@@ -65,7 +70,13 @@ impl RemoteAccountHolder {
 		registry: Arc<RingVrfRegistryStore>,
 		spawner: Spawner,
 	) -> Self {
-		Self { service, registry, spawner, product_subtree_requests: Mutex::new(HashMap::new()) }
+		Self {
+			service,
+			registry,
+			spawner,
+			product_subtree_requests: Mutex::new(HashMap::new()),
+			honour_request_lock: futures::lock::Mutex::new(()),
+		}
 	}
 
 	/// Join the `ProductSubtreeRequest` in flight for `product_id` in `session`,
@@ -137,10 +148,10 @@ impl RemoteAccountHolder {
 			let Some(service) = service.upgrade() else {
 				return;
 			};
-			let cx = CallContext::with_request_id(format!(
+			let cx = super::remote_authority_context(&CallContext::with_request_id(format!(
 				"ring-vrf-registration-mirror:{}",
 				super::sso_remote::sso_message_id()
-			));
+			)));
 			let request = ProductRequest { calling_product_id, payload: request };
 			let result = forward(&service, &cx, &session, request)
 				.await
@@ -179,11 +190,13 @@ impl RemoteAccountHolder {
 		invocation: &AccountInvocation<'_>,
 		request: R,
 	) -> Result<R::Response, AuthorityError> {
-		forward(&self.service, invocation.call, invocation.session, request).await
+		let cx = super::remote_authority_context(invocation.call);
+		forward(&self.service, &cx, invocation.session, request).await
 	}
 }
 
-/// Send `request` over `service`'s channel while `session` stays selected.
+/// Send `request` over `service`'s channel while `session` stays selected,
+/// until `cx` is cancelled or its timeout passes.
 async fn forward<R: SsoRequest>(
 	service: &SsoRequestService,
 	cx: &CallContext,
@@ -191,8 +204,7 @@ async fn forward<R: SsoRequest>(
 	request: R,
 ) -> Result<R::Response, AuthorityError> {
 	let session = require_current_session(&service.session_state(), session)?;
-	let cx = super::remote_authority_context(cx);
-	super::remote_authority_call(&cx, async { Ok(service.call(&cx, &session, request).await?) })
+	super::remote_authority_call(cx, async { Ok(service.call(cx, &session, request).await?) })
 		.await
 }
 
@@ -444,8 +456,9 @@ impl AccountHolder for RemoteAccountHolder {
 		_prompt: &ReviewPrompt<'_>,
 	) -> Result<(), HonourError> {
 		let calling_product_id = honour_caller(&invocation)?;
-		self.call(&invocation, ProductRequest { calling_product_id, payload: operation })
-			.await?
+		let _lock = self.honour_request_lock.lock().await;
+		let request = ProductRequest { calling_product_id, payload: operation };
+		forward(&self.service, invocation.call, invocation.session, request).await?
 	}
 
 	async fn honour_status(
@@ -454,6 +467,7 @@ impl AccountHolder for RemoteAccountHolder {
 		query: HonourStatusQuery,
 	) -> HonourStatusResponse {
 		let calling_product_id = honour_caller(&invocation)?;
+		let _lock = self.honour_request_lock.lock().await;
 		self.call(&invocation, ProductRequest { calling_product_id, payload: query })
 			.await?
 	}

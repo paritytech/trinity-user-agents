@@ -749,7 +749,8 @@ pub trait AccountHolder: Send + Sync + 'static {
 	/// the sheet it builds from them through `prompt`, then registers the
 	/// transaction with the durable engine. A user who declines yields
 	/// [`HonourError::Declined`]. A paired holder forwards the request and
-	/// does not use `prompt`.
+	/// does not use `prompt`. `invocation.call` carries no timeout: the
+	/// caller cancels it at its deadline, so a paired phone closes the sheet.
 	async fn honour(
 		&self,
 		invocation: AccountInvocation<'_>,
