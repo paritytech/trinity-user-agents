@@ -25,6 +25,7 @@ import io.paritytech.polkadotapp.database.dao.ChatMessageReactionDao
 import io.paritytech.polkadotapp.database.dao.ChatRequestDao
 import io.paritytech.polkadotapp.database.dao.ChatRequestSyncStateDao
 import io.paritytech.polkadotapp.database.dao.ChatRoomDao
+import io.paritytech.polkadotapp.database.dao.ChatRoomDeclarationsDao
 import io.paritytech.polkadotapp.database.dao.ChatSearchRecentDao
 import io.paritytech.polkadotapp.database.dao.ChatSeenDao
 import io.paritytech.polkadotapp.database.dao.CoinDao
@@ -107,6 +108,7 @@ import io.paritytech.polkadotapp.database.model.ChatMessageProcessingLocal
 import io.paritytech.polkadotapp.database.model.ChatMessageReactionLocal
 import io.paritytech.polkadotapp.database.model.ChatRequestLocal
 import io.paritytech.polkadotapp.database.model.ChatRequestSyncStateLocal
+import io.paritytech.polkadotapp.database.model.ChatRoomDeclarationsLocal
 import io.paritytech.polkadotapp.database.model.ChatRoomLocal
 import io.paritytech.polkadotapp.database.model.ChatSearchRecentLocal
 import io.paritytech.polkadotapp.database.model.ChatSeenStateLocal
@@ -151,7 +153,7 @@ import io.paritytech.polkadotapp.database.model.chain.ChainNodeLocal
 import io.paritytech.polkadotapp.database.model.chain.ChainRuntimeInfoLocal
 
 @Database(
-    version = 78,
+    version = 79,
     entities = [
         ProductFundingOperationLocal::class,
         ChainLocal::class,
@@ -206,6 +208,7 @@ import io.paritytech.polkadotapp.database.model.chain.ChainRuntimeInfoLocal
         ProductTopUpLocal::class,
         ChatAcceptanceLocal::class,
         ChatIdentitySigningConsentLocal::class,
+        ChatRoomDeclarationsLocal::class,
         ChatSeenStateLocal::class,
     ],
     autoMigrations = [
@@ -306,6 +309,8 @@ import io.paritytech.polkadotapp.database.model.chain.ChainRuntimeInfoLocal
         // Add scheduled_product_notifications.title (the title a trusted product names)
         AutoMigration(from = 76, to = 77),
         AutoMigration(from = 77, to = 78, spec = Migration77To78Spec::class),
+        // Add chat_room_declarations (what products declare for their rooms, Chat Extension v2)
+        AutoMigration(from = 78, to = 79),
     ]
 )
 @TypeConverters(
@@ -423,6 +428,8 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun productIntegrationDao(): ProductIntegrationDao
 
     abstract fun chatRoomDao(): ChatRoomDao
+
+    abstract fun chatRoomDeclarationsDao(): ChatRoomDeclarationsDao
 
     abstract fun fileUploadDao(): FileUploadDao
 

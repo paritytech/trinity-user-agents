@@ -16,7 +16,7 @@ private const val PREFS_KEY_PREFIX = "ProductRoomFooters"
 
 /**
  * The footer each room of a product shows, kept across restarts because a room keeps its footer until the
- * product sets another.
+ * product sets another or the room is deleted.
  *
  * A room missing from the map shows the text input.
  */

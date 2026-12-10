@@ -31,7 +31,8 @@ use truapi::{
 
 use crate::{
 	platform::{
-		ChatFieldError, ChatPlatform, ChatRoomChangeOutcome, ChatRoomState, check_chat_identifier,
+		ChatFeedOutcome, ChatFieldError, ChatPlatform, ChatRoomChangeOutcome, ChatRoomState,
+		check_chat_identifier,
 		legacy_chat_room_icon, normalize_chat_identifier, validate_chat_custom_type,
 		validate_chat_feed_update, validate_chat_icon, validate_chat_image,
 		validate_chat_message_content, validate_chat_name, validate_chat_name_as_written,
@@ -238,11 +239,6 @@ impl<H: AccountHolder> Chat for ProductRuntimeHost<H> {
 				let platform = self.connection.chat_platform()?;
 				let hop_nodes = self.connection.services.stack().hop_nodes();
 				request.preview = validate_chat_room_preview(request.preview, hop_nodes)?;
-				// The core does not serve these bodies yet: a product could
-				// show a payment or a call that did not happen.
-				if request.preview.has_host_drawn_body() {
-					return Err(CallError::Unsupported);
-				}
 				let (room_id, room) = self.room(&*platform, &request.room_id).await?;
 				request.room_id = room_id;
 				let config = match room {
@@ -307,11 +303,6 @@ impl<H: AccountHolder> Chat for ProductRuntimeHost<H> {
 				let platform = self.connection.chat_platform()?;
 				let hop_nodes = self.connection.services.stack().hop_nodes();
 				request.update = validate_chat_feed_update(request.update, hop_nodes)?;
-				// The core does not serve these bodies yet: a product could
-				// show a payment or a call that did not happen.
-				if request.update.has_host_drawn_body() {
-					return Err(CallError::Unsupported);
-				}
 				let (room_id, room) = self.room(&*platform, &request.room_id).await?;
 				request.room_id = room_id;
 				let config = match room {
@@ -330,12 +321,30 @@ impl<H: AccountHolder> Chat for ProductRuntimeHost<H> {
 				if persist && request.update.names_the_user() {
 					return Err(CallError::Domain(latest::HostChatUpdateFeedError::NotOwner));
 				}
-				room_change(
-					platform.update_chat_feed(&self.connection.product, request, persist).await,
-				)
+				let outcome = platform
+					.update_chat_feed(&self.connection.product, request, persist)
+					.await
+					.map_err(room_host_error)?;
+				feed_outcome(outcome)
 			})
 			.await
 	}
+}
+
+/// The answer to the product for what the host did with a feed update. A host
+/// that does not serve feed updates answers `Unsupported`, so a product can
+/// tell it from a failure worth a retry.
+fn feed_outcome(
+	outcome: ChatFeedOutcome,
+) -> Result<(), CallError<latest::HostChatUpdateFeedError>> {
+	let refusal = match outcome {
+		ChatFeedOutcome::Applied => return Ok(()),
+		ChatFeedOutcome::UnknownMessage => latest::HostChatUpdateFeedError::UnknownMessage,
+		ChatFeedOutcome::DuplicateMessage => latest::HostChatUpdateFeedError::DuplicateMessage,
+		ChatFeedOutcome::NotOwner => latest::HostChatUpdateFeedError::NotOwner,
+		ChatFeedOutcome::Unsupported => return Err(CallError::Unsupported),
+	};
+	Err(CallError::Domain(refusal))
 }
 
 /// A `create_room` request, with the rules of the version that sent it.

@@ -20,6 +20,9 @@ The playground is an interactive reference for the App-compatible TrUAPI surface
   actions, and host-initiated `Renderer` streams. It displays live results in
   Chat and posts a Chat-only Markdown report after `!diagnose` completes the
   action check.
+- **Host store test**: the same worker runs a manual acceptance test of the
+  rooms the host stores, on `!test-host-store` only. See
+  [Host store test](#host-store-test).
 
 ## Local development
 
@@ -138,6 +141,124 @@ The report looks like this:
 | ❌   | The method failed — it errored at runtime, the host returned an error, or it has no runnable example yet. |
 
 The host mode in the title (`Web` / `Desktop`) is detected automatically — Electron in the user-agent or the native-webview marker ⇒ Desktop, browser iframe ⇒ Web.
+
+## Host store test
+
+A manual test of what a native host keeps for a room it stores
+(`productSource: false`): the pin, the host's own unread count, the empty-room
+text, the footer card, feed updates, and a clean room after delete and
+recreate. It runs on Android and iOS from the same `Worker` executable as the
+Chat diagnosis.
+
+The main run declares no badge, so the chat list shows the unread count the
+host computes. An optional `badge` step checks a product badge override in a
+separate room.
+
+The worker writes only when you send a `!test-host-store` command in the
+**TrUAPI Playground** chat. Commands sent in any other room are ignored. It
+writes only to its own rooms, **Host Store Test**, **Host Store Compare** and,
+after the optional `badge` step, **Product Badge Test**, which it names by fixed
+sources, so a command can never name
+another room. It also keeps their ids under one key of the product's own
+local storage. Starting or resuming the worker writes nothing for this test.
+
+The worker cannot see the screen or the host database, and it cannot tell that
+the app restarted. Each reply gives the API result, where accepted only means
+the host took the call. A visual check stays `pending` until you confirm or
+reject it. Nothing passes without your confirmation.
+
+### Run it
+
+1. Build the worker with `yarn build` (or only the worker:
+   `npx vite build --config vite.config.worker.ts`) and load
+   `out/worker/index.js` into the host as you load the Chat diagnosis.
+2. Note the commit the host app was built from. The hosts do not show it.
+   `!test-host-store status` prints the worker revision, the commit of the
+   worker build with `-dirty` for uncommitted changes. Compare the two on each
+   platform before you trust a result.
+3. In the TrUAPI Playground chat, send each command, check the screen, then
+   record what you saw before the next command:
+
+| Command                        | Check                                                                                                                                     |
+| ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `!test-host-store setup`       | Host Store Test is above the newer Host Store Compare (pinned), with no badge. Inside: `No messages yet` and a `Test footer` card instead of the text field. |
+| force-stop and reopen the app  | Before any other command: the same pin, no badge, `No messages yet`, and `Test footer`. Record it as `restart`.                           |
+| `!test-host-store new`         | Send it from this chat, so Host Store Test stays closed. Do not open it: in the chat list it shows unread badge 1.                         |
+| open the room, then go back    | Inside: one `Hello` bubble, `No messages yet` gone. Back in the chat list: no badge. Record it as `read`; the worker writes nothing for it. |
+| `!test-host-store edit`        | The same bubble reads `Updated`. No second bubble.                                                                                        |
+| `!test-host-store react`       | The same bubble shows one 👍.                                                                                                             |
+| `!test-host-store delete`      | The bubble is gone and `No messages yet` shows again.                                                                                     |
+| `!test-host-store delete-room` | Host Store Test is gone from the chat list.                                                                                               |
+| `!test-host-store recreate`    | Host Store Test is back like a fresh room: no pin, no badge, no old message or preview, no `No messages yet`, the text field instead of `Test footer`. |
+| `!test-host-store badge`       | Optional, any time: Product Badge Test shows product badge 3 although it has no messages. Host Store Test does not change.               |
+
+If you opened Host Store Test before you checked the list after `new`, reject
+`new`: the count may already be cleared.
+
+Record each check with `!test-host-store confirm <checkpoint>` or
+`!test-host-store reject <checkpoint> <what you saw>`. The checkpoints are
+`setup`, `restart`, `new`, `read`, `edit`, `react`, `delete`, `delete-room`,
+`recreate` and `badge`. Each step reply is three lines: the API result, what to check, and
+the exact command to send next. A step refuses to run while the previous check
+is still pending. `!test-host-store` alone lists the commands.
+
+`!test-host-store status` posts one table in the style of the Chat diagnosis
+report, with a count line and one row per step:
+
+```markdown
+**Seen: 6 ✅ · 1 ❌ · API: 6 ✅**
+
+| Step     | API | Seen | Note                                                                         |
+| -------- | --- | ---- | ---------------------------------------------------------------------------- |
+| restart  | –   | ✅   |                                                                              |
+| recreate | ✅  | ❌   | expected text field, saw Test footer; host drew "Test footer" for the new room ×1 |
+```
+
+API ✅ means the host accepted the call; ❌ failed; ⏭ a guard stopped the step
+before it wrote. Seen is only what you recorded: ✅ confirmed, ❌ rejected, ⏳
+pending, ⏭ skipped, ⛔ blocked because the API step failed. The table covers
+only the current worker process; results from before a restart stay in the chat
+above it.
+
+### Restart
+
+A new worker process remembers nothing in memory. Until you record `restart` it
+runs no step except `setup` and `cleanup`, so the restart check sees only what
+the host kept. If you did not restart, send `!test-host-store skip restart`. The
+host asks for the `Test footer` card again after a restart, and the worker
+draws it without setting the footer again.
+
+The worker records the ids of its two rooms, and nothing else, in the product's
+own TrUAPI local storage (key `truapi-playground.host-store-test.rooms`). After
+a restart a step reads them back and uses an id only while the host room list
+still shows that room as a room of this product. These reads are the only calls
+a step makes before its own write. No step after setup ever creates a room to
+find an id: if the record is missing or the room is gone, the step fails before
+any write and says so.
+
+`setup` writes nothing when the recorded Host Store Test still exists, so a
+second `setup` or a `setup` after a restart does not hide what the host kept. A
+host refusal fails only the step that made the call, and its check shows
+`blocked`.
+
+If the record is lost (for example, a host that clears product storage),
+record the restart check first, then send `!test-host-store setup`. While Host
+Store Test exists, setup only calls `createRoom` with the same arguments to get
+its id back and records it; a host may rewrite the room name and configuration
+with the same values. If Host Store Test does not exist, setup creates the
+rooms again. The id of Host Store Compare cannot be recovered this way, so
+`cleanup` then reports it as not deleted and leaves it in the chat list.
+
+### Clean up
+
+Send `!test-host-store cleanup` when you are done, or to start again. It
+deletes Host Store Test, Host Store Compare and Product Badge Test by their
+recorded ids, only when the host still lists them, and nothing else. If the id
+of Product Badge Test was lost, `!test-host-store badge` records it again. It never creates a room. It runs
+even while a check is pending. `recreate` does not clean up: a host that kept
+the footer of the deleted room still shows `Test footer`, and the worker draws
+it and notes each request in the `recreate` row of the report so the leak stays
+visible.
 
 ## Deploy
 

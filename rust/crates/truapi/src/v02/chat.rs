@@ -29,7 +29,8 @@ pub struct HostChatCreateRoomRequest {
 	/// exists. The host keeps it across restarts. A change of
 	/// `product_source` discards the stored messages or the cached pages of
 	/// the room, and its preview. A host that cannot keep this configuration
-	/// refuses the request and creates and changes nothing.
+	/// refuses the request with `UnsupportedConfig` and creates and changes
+	/// nothing.
 	pub config: ChatRoomConfig,
 }
 
@@ -68,6 +69,10 @@ pub enum HostChatCreateRoomError {
 		/// Human-readable reason.
 		reason: String,
 	},
+	/// The host cannot keep the configuration of the request. It created and
+	/// changed nothing.
+	#[display("the host cannot keep this room configuration")]
+	UnsupportedConfig,
 }
 
 /// Request to post a message to a chat room.
@@ -613,8 +618,8 @@ pub enum HostChatUpdateFeedError {
 	MessageTooLarge,
 	/// In a room the host stores: a new or replaced message that names `"user"`
 	/// as its author, as the author of the message it quotes, or as one who
-	/// reacted to it; a reaction placed or removed as `"user"`; or `Edited` or
-	/// `Deleted` of a message the product did not write.
+	/// reacted to it; a reaction placed or removed as `"user"`; or `Edited`,
+	/// `Replaced` or `Deleted` of a message the product did not write.
 	NotOwner,
 }
 

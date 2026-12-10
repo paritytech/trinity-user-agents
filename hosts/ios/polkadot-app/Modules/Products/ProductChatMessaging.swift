@@ -4,11 +4,28 @@ import AsyncExtensions
 
 /// The chat calls a product's bot can make. All the core's chat bridge needs:
 /// `ChatHostBridge`'s fourth callback, `registerBot`, is rejected outright.
+///
+/// A call about a room that the product did not create throws `ChatRoomError.unknownRoom`.
 protocol ProductChatMessaging: Sendable {
     func sendMessage(_ content: Chat.LocalMessage.Content, roomId: String) async throws -> String
     func createRoom(roomId: String, name: String?, icon: String?) async throws -> Chat.RoomCreationStatus
     func setRoomFooter(roomId: String, footer: Chat.RoomFooter) async throws
     func subscribeRooms() async throws -> AnyAsyncSequence<[Chat.RoomMetadata]>
+    /// Chat Extension v2 `set_room_preview`, as Swift domain values. The rust bridge calls it when the
+    /// bindings give it the request.
+    func setRoomPreview(roomId: String, preview: Chat.RoomPreview) async throws
+    /// Chat Extension v2 `delete_room`.
+    func deleteRoom(roomId: String) async throws
+    /// Chat Extension v2 `set_room_metadata`: the name, the icon and the placeholder of the room. The native chat
+    /// draws no description.
+    func setRoomMetadata(roomId: String, name: String, icon: Chat.RoomIconChange, placeholder: String?) async throws
+    /// What the product declared for a room. The core reads the configuration before each change to a room.
+    func roomDeclarations(roomId: String) async throws -> Chat.RoomDeclarations
+    /// Chat Extension v2 `set_room_config`.
+    func setRoomConfig(roomId: String, config: Chat.RoomConfig) async throws
+    /// Chat Extension v2 `update_feed` for a room that the host stores. Throws `Chat.ProductFeedError` for a
+    /// refused update.
+    func applyFeedUpdate(roomId: String, update: Chat.ProductFeedUpdate) async throws
 }
 
 /// Serves those calls from a chat binding.
@@ -46,6 +63,36 @@ extension BoundProductChatMessaging {
     func subscribeRooms() async throws -> AnyAsyncSequence<[Chat.RoomMetadata]> {
         let (context, bot) = try requireMessaging()
         return await context.subscribeRooms(for: bot)
+    }
+
+    func setRoomPreview(roomId: String, preview: Chat.RoomPreview) async throws {
+        let (context, bot) = try requireMessaging()
+        try await context.setRoomPreview(for: bot, roomId: roomId, preview: preview)
+    }
+
+    func deleteRoom(roomId: String) async throws {
+        let (context, bot) = try requireMessaging()
+        try await context.deleteRoom(for: bot, roomId: roomId)
+    }
+
+    func setRoomMetadata(roomId: String, name: String, icon: Chat.RoomIconChange, placeholder: String?) async throws {
+        let (context, bot) = try requireMessaging()
+        try await context.setRoomMetadata(for: bot, roomId: roomId, name: name, icon: icon, placeholder: placeholder)
+    }
+
+    func roomDeclarations(roomId: String) async throws -> Chat.RoomDeclarations {
+        let (context, bot) = try requireMessaging()
+        return try await context.roomDeclarations(for: bot, roomId: roomId)
+    }
+
+    func setRoomConfig(roomId: String, config: Chat.RoomConfig) async throws {
+        let (context, bot) = try requireMessaging()
+        try await context.setRoomConfig(for: bot, roomId: roomId, config: config)
+    }
+
+    func applyFeedUpdate(roomId: String, update: Chat.ProductFeedUpdate) async throws {
+        let (context, bot) = try requireMessaging()
+        try await context.applyFeedUpdate(for: bot, roomId: roomId, update: update)
     }
 }
 

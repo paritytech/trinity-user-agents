@@ -734,6 +734,15 @@ fn inline_chat_image_bytes(candidate: &str) -> Option<Vec<u8>> {
 	STANDARD.decode(data).ok().filter(|bytes| !bytes.is_empty())
 }
 
+/// Largest accepted length for a room description, in bytes.
+pub const CHAT_DESCRIPTION_MAX_BYTES: usize = 1024;
+
+/// Largest accepted number of reaction summaries on one message.
+pub const CHAT_REACTIONS_MAX: usize = 64;
+
+/// The largest file a [`ChatResource::Hop`] names: the largest the native chat sends.
+pub const CHAT_HOP_FILE_MAX_BYTES: u64 = 128 * 1024 * 1024;
+
 /// Validate the resource of a media item against `hop_nodes`, the HOP nodes of
 /// the stack the host runs.
 ///
@@ -746,9 +755,15 @@ fn validate_chat_media_resource(
 	resource: ChatResource,
 	hop_nodes: &[String],
 ) -> Result<ChatResource, ChatFieldError> {
-	let ChatResource::Hop { node, .. } = &resource;
+	let ChatResource::Hop { node, size, .. } = &resource;
 	if !hop_nodes.contains(node) {
 		return Err(ChatFieldError::UnlistedHopNode { field });
+	}
+	if *size == 0 {
+		return Err(ChatFieldError::Empty { field });
+	}
+	if *size > CHAT_HOP_FILE_MAX_BYTES {
+		return Err(ChatFieldError::TooLong { field, limit: CHAT_HOP_FILE_MAX_BYTES as usize });
 	}
 	Ok(resource)
 }
@@ -761,6 +776,15 @@ fn validate_chat_mime_type(field: &'static str, mime_type: &str) -> Result<Strin
 		return Err(ChatFieldError::Empty { field });
 	}
 	Ok(mime_type)
+}
+
+/// Bound and screen a description. A description can have more than one line,
+/// so the core keeps its line breaks and does not normalize it.
+fn validate_chat_description(field: &'static str, value: &str) -> Result<String, ChatFieldError> {
+	if value.len() > CHAT_DESCRIPTION_MAX_BYTES {
+		return Err(ChatFieldError::TooLong { field, limit: CHAT_DESCRIPTION_MAX_BYTES });
+	}
+	validate_chat_body(field, value)
 }
 
 /// Reject a list longer than `limit`.
@@ -778,7 +802,8 @@ fn check_chat_count<T>(
 /// Validate the name, description, icon and empty-room text of a room.
 ///
 /// A new icon passes [`validate_chat_image`]. A description or an empty-room
-/// text can have more than one line, so it has the rules of a message body.
+/// text can have more than one line, so it has the rules of a message body,
+/// within [`CHAT_DESCRIPTION_MAX_BYTES`].
 pub fn validate_chat_room_metadata(
 	metadata: ChatRoomMetadata,
 ) -> Result<ChatRoomMetadata, ChatFieldError> {
@@ -786,7 +811,7 @@ pub fn validate_chat_room_metadata(
 		name: validate_chat_name_as_written("name", &metadata.name)?,
 		description: metadata
 			.description
-			.map(|description| validate_chat_body("description", &description))
+			.map(|description| validate_chat_description("description", &description))
 			.transpose()?,
 		icon: match metadata.icon {
 			ChatIconChange::Set(icon) => ChatIconChange::Set(validate_chat_image("icon", icon)?),
@@ -794,7 +819,7 @@ pub fn validate_chat_room_metadata(
 		},
 		placeholder: metadata
 			.placeholder
-			.map(|placeholder| validate_chat_body("placeholder", &placeholder))
+			.map(|placeholder| validate_chat_description("placeholder", &placeholder))
 			.transpose()?,
 	})
 }
@@ -926,6 +951,7 @@ fn validate_chat_message(
 	message: ChatMessage,
 	hop_nodes: &[String],
 ) -> Result<ChatMessage, ChatFieldError> {
+	check_chat_count("reactions", &message.reactions, CHAT_REACTIONS_MAX)?;
 	let mut seen = BTreeSet::new();
 	let reactions: Vec<ChatReactionSummary> = message
 		.reactions
@@ -2720,9 +2746,9 @@ pub trait ChatPlatform: Send + Sync {
 	/// replaces the one the host keeps, and [`Self::chat_room`] answers it. A
 	/// change of `product_source` discards the stored messages or the cached
 	/// pages of the room, and its preview. A host that cannot keep a
-	/// configuration other than the default refuses it with `Unknown`, before
-	/// it creates or changes anything. A request from a product built against
-	/// the earlier client carries the default configuration.
+	/// configuration other than the default answers `UnsupportedConfig` for it,
+	/// before it creates or changes anything. A request from a product built
+	/// against the earlier client carries the default configuration.
 	async fn create_chat_room(
 		&self,
 		product: &ProductContext,
@@ -2821,8 +2847,10 @@ pub trait ChatPlatform: Send + Sync {
 	///
 	/// With `persist` the host stores the change, because it keeps the
 	/// messages of the room. Without it the host applies the change only to an
-	/// open room screen and the chat list preview. A failure of the host
-	/// reaches the product as `HostFailure`. If a Rust host does not implement
+	/// open room screen and the chat list preview. The host answers the
+	/// outcome `Applied`, or the outcome that names why it did not apply the
+	/// change. It answers an error only for a failure of its own, which the
+	/// product receives as `HostFailure`. If a Rust host does not implement
 	/// this method, it answers `Unsupported`.
 	///
 	/// The core decides `persist` from the room it read just before this call.
@@ -2835,8 +2863,8 @@ pub trait ChatPlatform: Send + Sync {
 		_product: &ProductContext,
 		_request: HostChatUpdateFeedRequest,
 		_persist: bool,
-	) -> Result<ChatRoomChangeOutcome, GenericError> {
-		Ok(ChatRoomChangeOutcome::Unsupported)
+	) -> Result<ChatFeedOutcome, GenericError> {
+		Ok(ChatFeedOutcome::Unsupported)
 	}
 }
 
@@ -2858,8 +2886,8 @@ pub enum ChatRoomState {
 	},
 }
 
-/// What the host did with a change to a room: a metadata change, a preview, a
-/// delete or a feed update.
+/// What the host did with a change to a room: a metadata change, a preview or
+/// a delete.
 ///
 /// It is the answer of the host, not an error, so a host returns it as it
 /// returns any other value. A host that does not serve the request answers
@@ -2871,6 +2899,29 @@ pub enum ChatRoomChangeOutcome {
 	/// The host applied the change.
 	Applied,
 	/// The host does not serve this request.
+	Unsupported,
+}
+
+/// What a host did with one change to the messages of a room.
+///
+/// It is the answer of the host, not an error, so a host returns it as it
+/// returns any other value: the web and native bridges turn each error that a
+/// callback throws into `HostFailure`. A host that does not serve feed updates
+/// answers `Unsupported`, and the product receives the `Unsupported` call
+/// error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+pub enum ChatFeedOutcome {
+	/// The host applied the change.
+	Applied,
+	/// The change names a message that the room does not hold.
+	UnknownMessage,
+	/// `New` names a message that the room holds already.
+	DuplicateMessage,
+	/// The change edits, replaces or deletes a message that the product did
+	/// not write.
+	NotOwner,
+	/// The host does not serve feed updates.
 	Unsupported,
 }
 

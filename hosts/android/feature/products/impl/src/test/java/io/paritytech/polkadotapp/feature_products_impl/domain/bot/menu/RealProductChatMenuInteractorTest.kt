@@ -1,15 +1,19 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.bot.menu
 
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.mockk
 import io.paritytech.polkadotapp.feature_chats_api.domain.ReadOnlyChatRoomRepository
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatId
 import io.paritytech.polkadotapp.feature_chats_api.domain.usecase.DeleteRoomUseCase
+import io.paritytech.polkadotapp.feature_products_api.model.ProductChatIdParameter
 import io.paritytech.polkadotapp.feature_products_api.model.toChatExtensionId
 import io.paritytech.polkadotapp.feature_products_impl.data.repository.ProductIntegrationRepository
+import io.paritytech.polkadotapp.feature_products_impl.data.repository.ProductRoomFooterRepository
 import io.paritytech.polkadotapp.feature_products_impl.domain.product.IntegrationType
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.truapi.ProductId
@@ -23,8 +27,9 @@ class RealProductChatMenuInteractorTest {
     private val deleteRoomUseCase = mockk<DeleteRoomUseCase>()
     private val chatRoomRepository = mockk<ReadOnlyChatRoomRepository>()
     private val integrationRepository = mockk<ProductIntegrationRepository>()
+    private val roomFooterRepository = mockk<ProductRoomFooterRepository>()
 
-    private val interactor = RealProductChatMenuInteractor(deleteRoomUseCase, chatRoomRepository, integrationRepository)
+    private val interactor = RealProductChatMenuInteractor(deleteRoomUseCase, chatRoomRepository, integrationRepository, roomFooterRepository)
 
     private var inTransaction = false
     private val calls = mutableListOf<Pair<String, Boolean>>()
@@ -42,6 +47,9 @@ class RealProductChatMenuInteractorTest {
         coEvery { integrationRepository.uninstall(productId, IntegrationType.Chat) } coAnswers {
             calls += "uninstall" to inTransaction
         }
+        coEvery { roomFooterRepository.removeRoom(productId, ProductChatIdParameter("game-1")) } coAnswers {
+            calls += "removeFooter" to inTransaction
+        }
     }
 
     @Test
@@ -53,7 +61,7 @@ class RealProductChatMenuInteractorTest {
 
         assertTrue(interactor.removeChat(productId, removedRoom).isSuccess)
 
-        assertEquals(listOf("deleteRoom" to true, "getRooms" to true), calls)
+        assertEquals(listOf("deleteRoom" to true, "getRooms" to true, "removeFooter" to false), calls)
     }
 
     /**
@@ -69,6 +77,16 @@ class RealProductChatMenuInteractorTest {
 
         assertTrue(interactor.removeChat(productId, removedRoom).isSuccess)
 
-        assertEquals(listOf("deleteRoom" to true, "getRooms" to true, "uninstall" to true), calls)
+        assertEquals(listOf("deleteRoom" to true, "getRooms" to true, "uninstall" to true, "removeFooter" to false), calls)
+    }
+
+    // A removal that fails leaves the room in place, so it keeps its footer.
+    @Test
+    fun `a failed removal keeps the footer of the room`() = runTest {
+        coEvery { deleteRoomUseCase.invoke(removedRoom) } throws IllegalStateException("database unavailable")
+
+        assertFalse(interactor.removeChat(productId, removedRoom).isSuccess)
+
+        coVerify(exactly = 0) { roomFooterRepository.removeRoom(any(), any()) }
     }
 }
