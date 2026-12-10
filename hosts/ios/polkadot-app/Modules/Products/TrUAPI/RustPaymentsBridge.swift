@@ -60,11 +60,7 @@ final class RustPaymentsBridge: TopUpHostBridge, PaymentHostBridge, BalanceHostB
             try await payments.acceptTopUp(productId: productId, id: request.id, amount: amount, source: source)
         } catch {
             logger.error("[truapi] top-up could not be registered: \(error)")
-            let coded = TrUAPIHostPaymentTopUpError(error, unknownReason: Self.topUpRegistrationFailed)
-            if case .Unknown = coded {
-                diagnostics.requestFailed(productId: productId, request: .topUp, error: error)
-            }
-            throw coded
+            throw Self.codedTopUpError(error, productId: productId, diagnostics: diagnostics)
         }
     }
 
@@ -170,6 +166,28 @@ private extension RustPaymentsBridge {
     static let onlyMainPurse = "only the main purse is supported"
     static let statusUnavailable = "status is unavailable"
     static let paymentDidNotComplete = "payment did not complete"
+}
+
+extension RustPaymentsBridge {
+    /// The coded error a top-up that did not start reaches the product as, reporting the remainder
+    /// the mapping could not name.
+    ///
+    /// A failure the host has a case for, such as a busy source or a duplicate id, is answered as
+    /// that case and raises no marker, so what reaches Sentry is only what nothing here accounts
+    /// for. Kept apart from the call so the reporting rule can be read and tested on its own.
+    static func codedTopUpError(
+        _ error: any Error,
+        productId: ProductId,
+        diagnostics: ProductPaymentDiagnostics
+    ) -> TrUAPIHostPaymentTopUpError {
+        let coded = TrUAPIHostPaymentTopUpError(error, unknownReason: topUpRegistrationFailed)
+
+        if case .Unknown = coded {
+            diagnostics.requestFailed(productId: productId, request: .topUp, error: error)
+        }
+
+        return coded
+    }
 }
 
 // MARK: - Runtime target

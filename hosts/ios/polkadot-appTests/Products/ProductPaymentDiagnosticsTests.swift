@@ -1,4 +1,5 @@
 import struct TrUAPIHost.ProductId
+import Coinage
 import Foundation
 import IssueMonitoring
 import Testing
@@ -53,6 +54,43 @@ struct ProductPaymentDiagnosticsTests {
                     "error_type": String(reflecting: SampleFailure.self)
                 ]
             )
+        )
+    }
+
+    @Test(arguments: [
+        IncomingPaymentError.alreadyExists,
+        .invalidSource(reason: "bad key"),
+        .sourceBusy,
+        .invalidAmount
+    ])
+    func aTopUpRefusalTheHostHasACaseForReportsNothing(error: IncomingPaymentError) {
+        _ = RustPaymentsBridge.codedTopUpError(error, productId: productId, diagnostics: diagnostics)
+
+        #expect(recorder.events.isEmpty)
+    }
+
+    @Test func aTopUpFailureTheHostCouldNotNameReportsTheMarker() {
+        let coded = RustPaymentsBridge.codedTopUpError(
+            SampleFailure.boom,
+            productId: productId,
+            diagnostics: diagnostics
+        )
+
+        guard case .Unknown = coded else {
+            Issue.record("an unclassified failure should reach the product as Unknown")
+            return
+        }
+        #expect(
+            recorder.events == [
+                expectedPaymentMarkerEvent(
+                    "request_failed",
+                    level: .error,
+                    tags: [
+                        "request": "top_up",
+                        "error_type": String(reflecting: SampleFailure.self)
+                    ]
+                )
+            ]
         )
     }
 
