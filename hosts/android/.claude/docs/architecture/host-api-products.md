@@ -201,6 +201,15 @@ core starts from. The core reads the stack's link from the config and checks
 the descriptor against the link's key, so a copy it refuses fails the runtime
 boot.
 
+`TrUAPIHostRuntimeProvider` installs `AppStackHostBridge` with `setStack` when
+it builds the runtime, on first use, so the core fetches the descriptor the
+stack's operator publishes and stores each newer copy. A copy that changes the
+chains runs from the next launch, as `restartRequired` in the status says; the
+app does not build the runtime again while it runs. The provider asks for a
+fetch each time the app returns to the foreground, and the bridge writes each
+`StackStatus` to the app's log. That line stays on the device, since a failed
+fetch names what the device could not reach.
+
 ### Chain agreement
 
 `featureSupported(Chain)` and `chainConnect` both answer from one
