@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-	stack::{ReservedValuesPolicy, signed_pointer},
+	stack::ReservedValuesPolicy,
 	test_support::{
 		MemoryCoreStorage, on_testnet, published_test_descriptor_at,
 		redeployed_reserved_test_descriptor, reserved_test_descriptor, sign_test_descriptor,
@@ -21,7 +21,7 @@ fn bundled_rules() -> CopyRules {
 /// The rules of a build that bundles `bundled` under `reserved_values`.
 fn rules_of(bundled: &serde_json::Value, reserved_values: ReservedValuesPolicy) -> CopyRules {
 	let (link, bundled) = sign_test_descriptor(bundled);
-	let pointer = signed_pointer(&link).expect("test link carries a key");
+	let pointer = trinity_stack::Pointer::from_link(&link).expect("test link reads");
 	CopyRules::new(pointer, &bundled, reserved_values).expect("bundled copy is valid")
 }
 

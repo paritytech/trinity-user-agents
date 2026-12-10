@@ -21,6 +21,7 @@ fun PolkadotSearchAppBar(
     placeholder: String? = null,
     actions: ImmutableList<TopBarAction> = persistentListOf(),
     focusRequester: FocusRequester? = null,
+    leadingIconContent: (@Composable () -> Unit)? = null,
 ) {
     PolkadotTopBar(
         modifier = modifier,
@@ -33,6 +34,7 @@ fun PolkadotSearchAppBar(
             onClear = onClear,
             placeholder = placeholder,
             leadingIcon = NovaIcons.ArrowLeft,
+            leadingIconContent = leadingIconContent,
             onLeadingClick = onBack,
             focusRequester = focusRequester,
         )

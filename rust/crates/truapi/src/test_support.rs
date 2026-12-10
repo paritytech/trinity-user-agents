@@ -667,13 +667,29 @@ pub fn sign_test_descriptor(descriptor: &serde_json::Value) -> (String, Vec<u8>)
 	(test_stack_link(Some(&TEST_STACK_SECRET)), signed)
 }
 
+/// The build config a host build ships for the stack at `link`, with
+/// `reserved_values` as its `reservedValues`.
+pub fn test_build_config(link: &str, reserved_values: serde_json::Value) -> Vec<u8> {
+	let config = serde_json::json!({
+		"$v": 1,
+		"name": "test",
+		"link": link,
+		"reservedValues": reserved_values,
+	});
+	serde_json::to_vec(&config).expect("a JSON value serialises")
+}
+
 /// The link to the test stack's URL, keyed with the public key of `secret`
 /// when one is given.
 pub fn test_stack_link(secret: Option<&[u8; 32]>) -> String {
+	test_stack_pointer(secret).to_link(trinity_stack::DEFAULT_LINK_BASE)
+}
+
+/// The pointer [`test_stack_link`] writes.
+pub fn test_stack_pointer(secret: Option<&[u8; 32]>) -> trinity_stack::Pointer {
 	let key = secret.map(|secret| format!("0x{}", hex::encode(trinity_stack::public_key(secret))));
 	trinity_stack::Pointer::new("https://stack.test.invalid/stack.json", key.as_deref())
 		.expect("test pointer is valid")
-		.to_link(trinity_stack::DEFAULT_LINK_BASE)
 }
 
 /// Runtime configuration used by platform-backed runtime tests.

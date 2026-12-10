@@ -40,8 +40,9 @@ The app ships two parallel distribution tracks:
 
 The `vanilla` edition is a first-class release track aimed at privacy-focused users
 running [GrapheneOS](https://grapheneos.org/). It carries the same core app
-functionality and is fully operational without Google Play Services. Google Sign-In
-and Firebase Auth are excluded from the `vanilla` APK.
+functionality and is fully operational without Google Play Services. Passkey wallets
+are excluded from the `vanilla` APK; its wallets are backed up with a written-down
+recovery phrase.
 
 Both editions do initialize the default `FirebaseApp`, because **Firebase Remote
 Config is required for the app to function** (`tools/remoteconfig:impl` drives feature
@@ -189,7 +190,6 @@ Firebase services the app uses, so you can enable them in that project:
 | Service | Editions | Used for |
 |---------|----------|----------|
 | Remote Config | both | All runtime configuration (§4.1). Mandatory. |
-| Authentication (Google provider) + Firestore | `gp` | Cloud backups: the encryption-key record is stored in the `users-<suffix>` collection (`-debug`, `-nightly`, `-safetynet`, `-production`) of the database named by `FIRESTORE_DATABASE_ID`. Security rules must let a signed-in user read/write their own document. |
 | Cloud Messaging | `gp` | Push notifications. |
 
 ### 4.1 Remote Config keys
@@ -220,6 +220,66 @@ A chain descriptor in `chains` / `chains_v2` is a JSON object deserialised into
 (`chainId`, `genesisHash`, `name`, `addressPrefix`, `nodes[{url,name}]`, `assets[]`,
 `explorers[]`, `options[]`, `types`, `parentId`, `additional`); the nested models sit next to it.
 
+### 4.2 Passkey domain (`gp`)
+
+New `gp` wallets are derived from a passkey in Google Password Manager. The passkey is
+the wallet's backup, and the app never sends users' keys to you. The passkeys belong to
+the domain set in `PASSKEY_RP_ID`. Android lets an app use them only if that domain
+serves `https://<PASSKEY_RP_ID>/.well-known/assetlinks.json` granting the app the
+`get_login_creds` relation:
+
+```json
+[
+  {
+    "relation": [
+      "delegate_permission/common.handle_all_urls",
+      "delegate_permission/common.get_login_creds"
+    ],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "<APPLICATION_ID>",
+      "sha256_cert_fingerprints": ["<SHA-256 of the release signing certificate>"]
+    }
+  }
+]
+```
+
+List only the production application ID and the fingerprint of its release signing
+certificate. If Google Play signs your app, use the app signing certificate from the Play
+Console.
+
+> **Every app listed in `assetlinks.json` can derive every user's wallet.** The salt that
+> turns a passkey into a wallet ships inside the APK. An app that `assetlinks.json` trusts
+> can request a user's passkey with that salt, and one approval in the passkey sheet gives
+> it the wallet. Never list the debug, nightly or safetynet builds: the dev keystore signs
+> them, and more people and CI jobs can reach it than the release keystore. Never list
+> any other app.
+
+To test passkeys in debug, nightly or safetynet builds, build them with `PASSKEY_RP_ID`
+set to a separate test domain. List their application IDs (`<APPLICATION_ID>.debug`,
+`.nightly`, `.safetynet`) and the dev certificate in that domain's `assetlinks.json`.
+A build whose application ID the domain doesn't list fails passkey creation with FIDO2
+`DATA_ERR` `[50152] RP ID cannot be validated`, which the app shows as passkeys being
+unavailable.
+
+If the file is missing or wrong, Android refuses the passkey requests: new wallets fall
+back to a written-down recovery phrase, and existing passkey wallets cannot be restored.
+If you lose the domain, every passkey wallet whose recovery phrase was not written down
+is lost for good. Keep the domain and its `assetlinks.json` for as long as any wallet
+made with it should stay restorable, and never change `PASSKEY_RP_ID` for a shipped app.
+
+> **Whoever controls a web page on the domain can derive users' wallets.** A web page on
+> `PASSKEY_RP_ID` or on any of its subdomains may request the passkeys of that domain.
+> With the salt from the APK and one approval from the user, the page gets the wallet.
+> Use a dedicated domain that serves nothing but `assetlinks.json`:
+>
+> - no website or web app on the domain or on any of its subdomains
+> - no wildcard DNS records, and no subdomains handed to users, tenants or preview
+>   deployments
+> - no `/.well-known/webauthn` file, which would let other web origins use the passkeys
+> - registrar lock, CAA records and DNSSEC, so nobody else can take over the domain or
+>   get a certificate for it
+
 ---
 
 ## 5. Environment variables / secrets reference
@@ -242,8 +302,8 @@ An empty value counts as missing. Three helpers exist:
 The mandatory set, in the order Gradle reports them when absent:
 `APPLICATION_ID`, `APPLICATION_NAME`, `CONTACT_EMAIL`, `LOG_COLLECTION_EMAIL`,
 `PRIVACY_POLICY_URL`, `TERMS_OF_USE_URL`, `SENTRY_ORG`, `SENTRY_PROJECT`, `CURRENCY_SYMBOL`,
-`FIAT_SYMBOL`, `NIGHTLY_FUNDING_MNEMONIC`, `GOOGLE_OAUTH_ID`, `FIRESTORE_DATABASE_ID`,
-`GOOGLE_PROJECT_ID`, `IOS_BUNDLE_ID`.
+`FIAT_SYMBOL`, `NIGHTLY_FUNDING_MNEMONIC`, `PASSKEY_RP_ID`, `GOOGLE_PROJECT_ID`,
+`IOS_BUNDLE_ID`.
 
 In GitHub Actions, non-sensitive values from this section can be mapped from GitHub
 variables while credentials and mnemonics must be mapped from GitHub secrets.
@@ -270,13 +330,11 @@ variables while credentials and mnemonics must be mapped from GitHub secrets.
 
 | Variable           | Used by (module)                           | Required | Description                          |
 |--------------------|--------------------------------------------|----------|--------------------------------------|
-| `GOOGLE_OAUTH_ID`  | `tools/auth/impl` `gp` product flavor      | yes      | OAuth 2.0 **web** client id of your Google Cloud project; passed to Google Sign-In as the ID-token audience (`requestIdToken`). |
 | `GOOGLE_PROJECT_ID`| `tools/integrity/impl` `gp` product flavor | yes      | Google Cloud **project number** (integer) handed to Play Integrity as the cloud project number. |
 
-Both are compiled into the `gp` flavor only — `vanilla` uses a no-op sign-in and `0` —
-but the `gp` flavor block is still evaluated when configuring a `vanilla` build, so
-both variables must be present for any build. For a `vanilla`-only fork any
-non-empty value works (`GOOGLE_PROJECT_ID` must still parse as an integer).
+It is compiled into the `gp` flavor only — `vanilla` uses `0` — but the `gp` flavor
+block is still evaluated when configuring a `vanilla` build, so the variable must be
+present for any build. For a `vanilla`-only fork any integer works.
 
 #### 5.2.1 App identity, endpoints and values
 
@@ -297,7 +355,7 @@ or a `BuildConfig` field. Mandatory ones have no fallback; optional ones list th
 | `CONTACT_EMAIL`             | `app`                         | yes      | —                              | Recipient address for the "Contact us" action on the Legal & Support screen |
 | `CURRENCY_SYMBOL`           | `common`                      | yes      | —                              | Symbol of the in-app digital currency rendered in the UI                     |
 | `FIAT_SYMBOL`               | `common`                      | yes      | —                              | Fiat symbol prefixed to amounts; `$` also puts the dollar icon on the chat pay button, any other value the neutral cash icon |
-| `FIRESTORE_DATABASE_ID`     | `tools/backup/impl`           | yes      | —                              | Firestore database holding the backup encryption-key records (§4); `(default)` for the project's default database |
+| `PASSKEY_RP_ID`             | `tools/passkeys/impl` (`gp`)  | yes      | —                              | Domain of the passkeys that wallets are derived from; it must serve the `assetlinks.json` in §4.2. Changing or losing it loses every passkey wallet whose recovery phrase was not written down. `vanilla` compiles no value (passkeys unavailable) but still needs it set to configure |
 | `NIGHTLY_FUNDING_MNEMONIC`  | `feature/transactions/impl`   | yes      | —                              | Mnemonic of the funding account used to top up accounts on nightly/production test contours |
 
 > `NIGHTLY_FUNDING_MNEMONIC` controls a funding account — keep it in a secret store
@@ -372,12 +430,21 @@ instead. Change them there if your fork needs a different cut.
 
 | Field | `debug` | `nightly` | `safetynet` | `release` | Effect |
 |-------|---------|-----------|-------------|-----------|--------|
-| `TESTNET_ENVIRONMENT` | `TESTNET` | `NIGHTLY` | `NIGHTLY` | `PRODUCTION` | Chain environment. Only `PRODUCTION` reads the `chains` Remote Config key; the others read `chains_v2` (§4.1). Also picks the Trinity stack the TrUAPI core runs (`TESTNET` previewnet, `NIGHTLY` paseo-next-v2, `PRODUCTION` Polkadot). |
+| `TESTNET_ENVIRONMENT` | `TESTNET` | `NIGHTLY` | `NIGHTLY` | `PRODUCTION` | Chain environment. Only `PRODUCTION` reads the `chains` Remote Config key; the others read `chains_v2` (§4.1). |
 | `SAFETY_MODE` | off | off | on | on | On hides the full feature set: arbitrary `.dot` products, browse tab, full tab bar, all chat extensions, linked devices, product settings, personhood, collectibles. |
 | `TAB_BAR_CONNECTIVITY_INDICATOR` | on | on | on | on | Chain-health indicators in the tab bar. The docklet has four item slots, so the browse tab shows only when this is off; it is the switch that brings the browse tab back. |
 | `COINAGE_DEBUG_FEATURES` | on | on | on | off | "Debug features" card under the balance card (breakdown, log sharing). |
 | `TESTNET_FUND_ENABLED` | on | on | on | off | Log-sharing action on the Coinage card. |
 | `SAMPLE_BOT` | on | off | off | off | Sample bot chat pre-created for a new account. |
+
+The Trinity stack the TrUAPI core runs comes from a build config, which the Gradle property
+`truapi.stackBuildConfig.<buildType>` selects as a path relative to the core checkout two levels up
+(`gradle.properties` sets the defaults): `debug` ships `stacks/preview.build.json` (previewnet),
+`nightly` and `safetynet` ship `stacks/nightly.build.json` (paseo-next-v2). `release` has no default,
+so a release build fails until it is given one, as the release commands below do. A build's config
+has to name the stack on the network its `TESTNET_ENVIRONMENT` runs. Before a release build, run
+`truapi-host stack verify --config stacks/release.build.json` in the core checkout, as the iOS TestFlight
+Release pipeline does. It fails, for instance, on a copy that expired after the last refresh.
 
 ### 6.1 `gp` edition (Google Play)
 
@@ -392,7 +459,7 @@ at `app/google-services.json` (§4) and all secrets in §5.
 ./gradlew assembleGpNightly
 
 # Release (release signing) — requires the release keystore + secrets
-./gradlew assembleGpRelease
+./gradlew assembleGpRelease -Ptruapi.stackBuildConfig.release=stacks/release.build.json
 ```
 
 Outputs land in `app/build/outputs/apk/gp/<buildType>/`.
@@ -400,7 +467,7 @@ Outputs land in `app/build/outputs/apk/gp/<buildType>/`.
 ### 6.2 `vanilla` edition (GrapheneOS / GMS-free)
 
 The `vanilla` edition produces an APK with **no Google Play Services dependency**: no
-Play Integrity, no GMS-backed Sign-In. It is designed to
+Play Integrity, no passkeys. It is designed to
 run correctly on [GrapheneOS](https://grapheneos.org/) and any other Android
 distribution that does not ship Google Play Services. Firebase Remote Config is the
 one Firebase service it keeps, because the app cannot function without it; it needs no
@@ -409,9 +476,9 @@ Play Services on the device.
 Prerequisites that differ from the `gp` edition:
 
 - **`google-services.json` still required** — see §4; Remote Config needs it.
-- **`GOOGLE_OAUTH_ID` / `GOOGLE_PROJECT_ID` unused at runtime** — `tools/auth/impl`
-  uses a no-op sign-in and `tools/integrity/impl` compiles `0` for `vanilla`. They are
-  still read at configuration time (§5.2), so set them to any non-empty value.
+- **`GOOGLE_PROJECT_ID` / `PASSKEY_RP_ID` unused at runtime** — `tools/integrity/impl`
+  compiles `0` and `tools/passkeys/impl` no RP ID for `vanilla`. They are still
+  read at configuration time (§5.2, §5.2.1), so set them to any non-empty value.
 - All other variables (signing, Sentry, app values) apply identically.
 
 ```bash
@@ -422,7 +489,7 @@ Prerequisites that differ from the `gp` edition:
 ./gradlew assembleVanillaNightly
 
 # Release (release signing) — requires the release keystore + secrets
-./gradlew assembleVanillaRelease
+./gradlew assembleVanillaRelease -Ptruapi.stackBuildConfig.release=stacks/release.build.json
 ```
 
 Outputs land in `app/build/outputs/apk/vanilla/<buildType>/`.
@@ -527,8 +594,7 @@ jobs:
       SENTRY_ORG: ${{ vars.SENTRY_ORG }}
       SENTRY_PROJECT: ${{ vars.SENTRY_PROJECT }}
       SENTRY_DSN: ${{ vars.SENTRY_DSN }}
-      FIRESTORE_DATABASE_ID: ${{ secrets.FIRESTORE_DATABASE_ID }}
-      GOOGLE_OAUTH_ID: ${{ secrets.GOOGLE_OAUTH_ID }}
+      PASSKEY_RP_ID: ${{ vars.PASSKEY_RP_ID }}
       GOOGLE_PROJECT_ID: ${{ secrets.GOOGLE_PROJECT_ID }}
       CI_KEYSTORE_PASS: ${{ secrets.CI_KEYSTORE_PASS }}
       CI_KEYSTORE_KEY_ALIAS: ${{ secrets.CI_KEYSTORE_KEY_ALIAS }}

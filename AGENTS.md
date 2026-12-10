@@ -14,7 +14,8 @@ rust/crates/
                          (Humanity, Jollity, Collectibles),
                          its `stack` module resolves the Trinity stack the host runs, the
                          core's only chain configuration, from the descriptor its build
-                         bundles or from one it imports by link, its `chain` module
+                         bundles or from one it imports by link, and reads the host build
+                         configs (`*.build.json`) that name a bundled one, its `chain` module
                          builds the core's own extrinsics through
                          `ExtrinsicService`, decodes the calls products hand over
                          with `DecodedCall` for the `Content` confirmation review,
@@ -123,7 +124,9 @@ hosts/dotli/               dotli submodule
 stacks/                    generated copies, which host builds bundle, of each signed known stack's
                            link and descriptor, and in `light-specs/` the light specs truapi-host
                            ships for its built-ins; `scripts/update-stacks.sh` writes them from
-                           `rust/crates/trinity-stack/known-stacks.json`
+                           `rust/crates/trinity-stack/known-stacks.json`. Beside them, Parity's
+                           host build configs (`*.build.json`), each naming one of those stacks,
+                           in the format the core reads and `truapi-host stack verify --config` checks
 docs/                      design docs, RFCs, feature proposals
 scripts/codegen.sh         regenerate the TS client from the Rust crate
 scripts/battery.sh         run the generated battery against both headless CLI host roles,

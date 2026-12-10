@@ -10,9 +10,6 @@
 		0C06A1642EC6A51300E06744 /* MessageExchangeKit in Frameworks */ = {isa = PBXBuildFile; productRef = 0C06A1632EC6A51300E06744 /* MessageExchangeKit */; };
 		0C0D0E1B2F90FE3E00D9D574 /* Individuality in Frameworks */ = {isa = PBXBuildFile; productRef = 0C0D0E1A2F90FE3E00D9D574 /* Individuality */; };
 		0C0DFC2F2F90983800D9D574 /* Individuality in Frameworks */ = {isa = PBXBuildFile; productRef = 0C0DFC2E2F90983800D9D574 /* Individuality */; };
-		0C148EEE2EAA61B9002497EC /* AssetExchange in Frameworks */ = {isa = PBXBuildFile; productRef = 0C148EED2EAA61B9002497EC /* AssetExchange */; };
-		0C148EF02EAA61DC002497EC /* HydrationSdk in Frameworks */ = {isa = PBXBuildFile; productRef = 0C148EEF2EAA61DC002497EC /* HydrationSdk */; };
-		0C148EF22EAA61E2002497EC /* XcmTransfer in Frameworks */ = {isa = PBXBuildFile; productRef = 0C148EF12EAA61E2002497EC /* XcmTransfer */; };
 		0C148EF42EAA61E8002497EC /* XcmDefinition in Frameworks */ = {isa = PBXBuildFile; productRef = 0C148EF32EAA61E8002497EC /* XcmDefinition */; };
 		0C2A9D532F868F4F00E753AE /* SubstrateSdkExt in Frameworks */ = {isa = PBXBuildFile; productRef = 0C2A9D522F868F4F00E753AE /* SubstrateSdkExt */; };
 		0C2A9D552F868F7400E753AE /* SubstrateSdkExt in Frameworks */ = {isa = PBXBuildFile; productRef = 0C2A9D542F868F7400E753AE /* SubstrateSdkExt */; };
@@ -21,7 +18,6 @@
 		0C62514C2F50808100A92259 /* HandoffService in Frameworks */ = {isa = PBXBuildFile; productRef = 0C62514B2F50808100A92259 /* HandoffService */; };
 		0C6EC9602EC629FB00C9B292 /* NotificationServiceExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 0C6EC9592EC629FB00C9B292 /* NotificationServiceExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		0C6EC97F2EC635B500C9B292 /* AppDependencies in Frameworks */ = {isa = PBXBuildFile; productRef = 0C6EC97E2EC635B500C9B292 /* AppDependencies */; };
-		0CA3EA882EAA711100C43F10 /* AssetHubSdk in Frameworks */ = {isa = PBXBuildFile; productRef = 0CA3EA872EAA711100C43F10 /* AssetHubSdk */; };
 		0CA60CC22FB20D4D008817A9 /* BulletinChain in Frameworks */ = {isa = PBXBuildFile; productRef = 0CA60CC12FB20D4D008817A9 /* BulletinChain */; };
 		0CEC59AC2F08EBFC0009CC37 /* FoundationExt in Frameworks */ = {isa = PBXBuildFile; productRef = 0CEC59AB2F08EBFC0009CC37 /* FoundationExt */; };
 		2D0A51D72FFE94810095ECAE /* BackgroundExecution in Frameworks */ = {isa = PBXBuildFile; productRef = 2D0A51D62FFE94810095ECAE /* BackgroundExecution */; };
@@ -342,11 +338,8 @@
 			files = (
 				0C6058402FB598D70008050F /* AssetsManagement in Frameworks */,
 				0C148EF42EAA61E8002497EC /* XcmDefinition in Frameworks */,
-				0C148EF02EAA61DC002497EC /* HydrationSdk in Frameworks */,
 				0C0DFC2F2F90983800D9D574 /* Individuality in Frameworks */,
-				0CA3EA882EAA711100C43F10 /* AssetHubSdk in Frameworks */,
 				A5B437012E96B82E00CFF21D /* MessageExchangeKit in Frameworks */,
-				0C148EEE2EAA61B9002497EC /* AssetExchange in Frameworks */,
 				A5B5899C2F5F0F4E00A9458D /* OperationExt in Frameworks */,
 				A5B436FF2E96B82700CFF21D /* AppDependencies in Frameworks */,
 				A5A948F02F4CA925001E514C /* Coinage in Frameworks */,
@@ -361,7 +354,6 @@
 				EA11ACCE000000000000B001 /* ExternalAccessibility in Frameworks */,
 				0C62514C2F50808100A92259 /* HandoffService in Frameworks */,
 				A526CB302EBBA06D00D2987B /* PolkadotUI in Frameworks */,
-				0C148EF22EAA61E2002497EC /* XcmTransfer in Frameworks */,
 				A5B2502E2F47481900E46E09 /* KeyDerivation in Frameworks */,
 				B10000022F7C000000000AAA /* Products in Frameworks */,
 				B10000042F7C000000000BBB /* BulletinChain in Frameworks */,
@@ -524,11 +516,7 @@
 			packageProductDependencies = (
 				A5B436FE2E96B82700CFF21D /* AppDependencies */,
 				A5B437002E96B82E00CFF21D /* MessageExchangeKit */,
-				0C148EED2EAA61B9002497EC /* AssetExchange */,
-				0C148EEF2EAA61DC002497EC /* HydrationSdk */,
-				0C148EF12EAA61E2002497EC /* XcmTransfer */,
 				0C148EF32EAA61E8002497EC /* XcmDefinition */,
-				0CA3EA872EAA711100C43F10 /* AssetHubSdk */,
 				A526CB2F2EBBA06D00D2987B /* PolkadotUI */,
 				0CEC59AB2F08EBFC0009CC37 /* FoundationExt */,
 				EA11ACCE000000000000B002 /* ExternalAccessibility */,
@@ -566,6 +554,7 @@
 				A5EDAADF2E93ECB0005DDA62 /* Sources */,
 				A5EDAAE02E93ECB0005DDA62 /* Frameworks */,
 				A5EDAAE12E93ECB0005DDA62 /* Resources */,
+				B57AC5000000000000000002 /* Bundle Trinity test stacks */,
 			);
 			buildRules = (
 			);
@@ -754,33 +743,46 @@
 		};
 		B57AC5000000000000000001 /* Bundle Trinity stacks */ = {
 			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
 			buildActionMask = 2147483647;
 			files = (
 			);
 			inputFileListPaths = (
 			);
 			inputPaths = (
-				"$(SRCROOT)/../../stacks/previewnet.link",
-				"$(SRCROOT)/../../stacks/previewnet.json",
-				"$(SRCROOT)/../../stacks/paseo-next-v2.link",
-				"$(SRCROOT)/../../stacks/paseo-next-v2.json",
-				"$(SRCROOT)/../../stacks/polkadot.link",
-				"$(SRCROOT)/../../stacks/polkadot.json",
 			);
 			name = "Bundle Trinity stacks";
 			outputFileListPaths = (
 			);
 			outputPaths = (
-				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/trinity-stack-previewnet.link",
-				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/trinity-stack-previewnet.json",
-				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/trinity-stack-paseo-next-v2.link",
-				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/trinity-stack-paseo-next-v2.json",
-				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/trinity-stack-polkadot.link",
-				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/trinity-stack-polkadot.json",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/stack.build.json",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/stack.json",
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "set -eu\n\nstacks=\"${SRCROOT}/../../stacks\"\nresources=\"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}\"\n\nfor name in previewnet paseo-next-v2 polkadot; do\n    for extension in link json; do\n        cp \"${stacks}/${name}.${extension}\" \"${resources}/trinity-stack-${name}.${extension}\"\n    done\ndone\n";
+			shellScript = "set -eu\n\nconfig=\"${TRINITY_STACK_BUILD_CONFIG:-}\"\nif [ -z \"${config}\" ]; then\n    echo \"error: TRINITY_STACK_BUILD_CONFIG is empty. Pass the path of the build config this build ships, such as stacks/release.build.json.\" >&2\n    exit 1\nfi\ncase \"${config}\" in\n    /*) ;;\n    *) config=\"${SRCROOT}/../../${config}\" ;;\nesac\n\nname=\"$(plutil -extract name raw -o - \"${config}\")\"\nresources=\"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}\"\n\ncp \"${config}\" \"${resources}/stack.build.json\"\ncp \"$(dirname \"${config}\")/${name}.json\" \"${resources}/stack.json\"\n";
+		};
+		B57AC5000000000000000002 /* Bundle Trinity test stacks */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+				"$(SRCROOT)/../../stacks/nightly.build.json",
+				"$(SRCROOT)/../../stacks/paseo-next-v2.json",
+			);
+			name = "Bundle Trinity test stacks";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/nightly.build.json",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/paseo-next-v2.json",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "set -eu\n\nstacks=\"${SRCROOT}/../../stacks\"\nresources=\"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}\"\n\ncp \"${stacks}/nightly.build.json\" \"${resources}/nightly.build.json\"\ncp \"${stacks}/paseo-next-v2.json\" \"${resources}/paseo-next-v2.json\"\n";
 		};
 		F06E600066544128849BC813 /* Upload Debug Symbols to Sentry */ = {
 			isa = PBXShellScriptBuildPhase;
@@ -1870,18 +1872,6 @@
 			isa = XCSwiftPackageProductDependency;
 			productName = Individuality;
 		};
-		0C148EED2EAA61B9002497EC /* AssetExchange */ = {
-			isa = XCSwiftPackageProductDependency;
-			productName = AssetExchange;
-		};
-		0C148EEF2EAA61DC002497EC /* HydrationSdk */ = {
-			isa = XCSwiftPackageProductDependency;
-			productName = HydrationSdk;
-		};
-		0C148EF12EAA61E2002497EC /* XcmTransfer */ = {
-			isa = XCSwiftPackageProductDependency;
-			productName = XcmTransfer;
-		};
 		0C148EF32EAA61E8002497EC /* XcmDefinition */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = XcmDefinition;
@@ -1909,10 +1899,6 @@
 		0C6EC97E2EC635B500C9B292 /* AppDependencies */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = AppDependencies;
-		};
-		0CA3EA872EAA711100C43F10 /* AssetHubSdk */ = {
-			isa = XCSwiftPackageProductDependency;
-			productName = AssetHubSdk;
 		};
 		0CA60CC12FB20D4D008817A9 /* BulletinChain */ = {
 			isa = XCSwiftPackageProductDependency;
