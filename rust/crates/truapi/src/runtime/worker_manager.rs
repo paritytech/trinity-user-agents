@@ -5,6 +5,10 @@
 //! may stop it. The ledger owns the counts; starting and stopping the
 //! executable stays with the host.
 
+mod worker_hold;
+
+pub use worker_hold::WorkerHold;
+
 use std::{
 	collections::{HashMap, VecDeque},
 	sync::{Arc, Mutex, MutexGuard, OnceLock},
@@ -12,17 +16,7 @@ use std::{
 
 use core::time::Duration;
 
-use crate::{platform::ProductId, time::Backoff};
-
-/// What the host does with a product's worker after demand on it changed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
-pub enum WorkerTransition {
-	/// Demand went from none to some: the host starts the worker.
-	Start,
-	/// Demand went from some to none: the host may stop the worker.
-	Stop,
-}
+use crate::{host_logic::worker::WorkerTransition, platform::ProductId, time::Backoff};
 
 /// Host control of product workers, driven by reference-counted demand.
 /// Requests arrive in ledger order, whether the host or core took or dropped
