@@ -992,10 +992,10 @@ fn publishing_chat_actions_requires_a_chat_adapter() {
 			game: None,
 		})
 		.expect("open worker execution");
-	assert!(matches!(
+	std::assert_matches!(
 		worker_calls(&attempt).publish_chat_action(text_chat_action("worker")),
 		Err(crate::ProductRuntimeError::Unsupported)
-	));
+	);
 }
 
 #[test]

@@ -3994,7 +3994,10 @@ fn provider_workers_run_while_the_overlay_is_up() {
 	let services = funding_services();
 	offer_provider(&services, "ramp.dot", RAMP_MANIFEST);
 	let workers = Arc::new(DemandRecorder::default());
-	assert!(services.workers().install_engine(workers.clone()));
+	assert!(
+		services.workers().install_engine(workers.clone()),
+		"a host installs its worker engine once"
+	);
 	let (answer, answered) = futures::channel::oneshot::channel();
 	let platform = GatedFundingPlatform::new(&services, Some(answered));
 	assert!(services.funding().install_feed(platform.clone()));
@@ -4047,7 +4050,10 @@ fn the_overlay_starts_no_worker_for_a_provider_the_stack_does_not_serve() {
 	drop(tasks.take());
 	let offered = services.funding_providers().quote_targets();
 	let workers = Arc::new(DemandRecorder::default());
-	assert!(services.workers().install_engine(workers.clone()));
+	assert!(
+		services.workers().install_engine(workers.clone()),
+		"a host installs its worker engine once"
+	);
 	assert!(services.funding().install_platform(RecordingFundingPlatform::answering(
 		crate::platform::FundingPresentOutcome::Dismissed,
 	)));
@@ -4079,7 +4085,10 @@ fn a_quote_starts_no_worker_for_a_provider_the_stack_does_not_serve() {
 	let services = funding_services_on(&crate::store::open_memory_core_db(), tasks.spawner());
 	offer_provider(&services, "ramp.elsewhere", RAMP_MANIFEST);
 	let workers = Arc::new(DemandRecorder::default());
-	assert!(services.workers().install_engine(workers.clone()));
+	assert!(
+		services.workers().install_engine(workers.clone()),
+		"a host installs its worker engine once"
+	);
 	assert!(services.funding().install_platform(RecordingFundingPlatform::answering(
 		crate::platform::FundingPresentOutcome::Started,
 	)));
@@ -4172,7 +4181,10 @@ fn a_restored_session_starts_no_worker_for_a_provider_the_stack_does_not_serve()
 	let tasks = HeldTasks::default();
 	let after = funding_services_on(&db, tasks.spawner());
 	let workers = Arc::new(DemandRecorder::default());
-	assert!(after.workers().install_engine(workers.clone()));
+	assert!(
+		after.workers().install_engine(workers.clone()),
+		"a host installs its worker engine once"
+	);
 	assert!(after.install_funding_platform(RecordingFundingPlatform::answering(
 		crate::platform::FundingPresentOutcome::Started,
 	)));
@@ -9762,7 +9774,10 @@ fn a_provider_worker_that_crashes_mid_session_is_started_and_assigned_again() {
 	)));
 	offer_provider(&services, "ramp.dot", RAMP_MANIFEST);
 	let workers = Arc::new(DemandRecorder::default());
-	assert!(services.workers().install_engine(workers.clone()));
+	assert!(
+		services.workers().install_engine(workers.clone()),
+		"a host installs its worker engine once"
+	);
 	let intent = futures::executor::block_on(services.open_funding(
 		None,
 		new_intent(),
@@ -11198,10 +11213,7 @@ fn quotes_in_flight_end_once_a_provider_takes_the_session() {
 		.expect("selected")
 	);
 
-	assert_eq!(
-		(before_taken, eventually(5, || services.workers().count(&other) == 0)),
-		(1, true)
-	);
+	assert_eq!((before_taken, eventually(5, || services.workers().count(&other) == 0)), (1, true));
 }
 
 // Only providers whose routes carry the ask's rail are asked, and what their
@@ -13289,18 +13301,17 @@ fn a_session_ended_while_workers_start_lets_its_worker_go() {
 	);
 
 	let after = funding_services_on(&db, Spawner::for_test());
-	let platform = Arc::new(EndingWorkerEngine {
+	let engine = Arc::new(EndingWorkerEngine {
 		services: Arc::downgrade(&after),
 		ends: Mutex::new(Some(second.clone())),
 	});
-	assert!(after.workers().install_engine(platform));
+	assert!(after.workers().install_engine(engine), "a host installs its worker engine once");
 	assert!(after.install_funding_platform(RecordingFundingPlatform::answering(
 		crate::platform::FundingPresentOutcome::Started,
 	)));
 	let ended =
 		eventually(5, || after.funding().get(&second).is_some_and(|session| session.is_terminal()));
-	let released =
-		eventually(5, || after.workers().count(&ProductId::for_test("other.dot")) == 0);
+	let released = eventually(5, || after.workers().count(&ProductId::for_test("other.dot")) == 0);
 
 	assert_eq!(
 		(

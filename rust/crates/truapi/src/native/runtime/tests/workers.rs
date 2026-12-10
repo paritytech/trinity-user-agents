@@ -20,12 +20,15 @@ impl WorkerEngine for RecordingEngine {
 			owner.start_ws_bridge(0).unwrap();
 			owner.shutdown();
 			assert!(self.stops.lock().unwrap().is_empty(), "the attempt is still starting");
-			assert!(matches!(
+			std::assert_matches!(
 				borrowed.publish_chat_action(text_chat_action("retired")),
 				Err(crate::ProductRuntimeError::Closed)
-			));
-			assert!(matches!(owner.start_ws_bridge(0), Err(WsBridgeStartError::Io(_))));
-			assert!(owner.transport.bridge_token.lock().unwrap().is_none());
+			);
+			std::assert_matches!(owner.start_ws_bridge(0), Err(WsBridgeStartError::Io(_)));
+			assert!(
+				owner.transport.bridge_token.lock().unwrap().is_none(),
+				"a shut down execution holds no bridge registration"
+			);
 		}
 		let id = attempt.id();
 		self.starts.lock().unwrap().push(attempt);
@@ -82,7 +85,10 @@ fn a_queued_start_receives_the_host_opener_during_installation() {
 	runtime
 		.workers()
 		.install_host_engine(opener.clone(), Arc::new(RecordOpener(sender)), None);
-	assert!(Arc::ptr_eq(&received.try_recv().unwrap(), &opener));
+	assert!(
+		Arc::ptr_eq(&received.try_recv().unwrap(), &opener),
+		"a start queued before installation opens on the host being installed"
+	);
 }
 
 fn open(attempt: &WorkerAttempt) -> Result<Arc<NativeProductExecution>, HostRejection> {
@@ -168,8 +174,8 @@ async fn a_chat_claim_can_only_release_its_own_share_of_the_pocket_worker() {
 	let boot = views.latest();
 	let owner = open(&boot).unwrap();
 	assert!(open(&boot).is_err(), "the engine must keep the execution it already opened");
-	assert!(running(&host, &product).is_none());
-	assert!(boot.module_started());
+	assert!(running(&host, &product).is_none(), "opening an execution alone cannot serve a render");
+	assert!(boot.module_started(), "a current attempt accepts its module start");
 	assert!(running(&host, &product).is_none(), "acknowledgement alone cannot serve a render");
 	let workers = host.workers();
 	assert!(!workers.ran(&product), "a worker that cannot serve yet counts as never having run");
@@ -185,7 +191,10 @@ async fn a_chat_claim_can_only_release_its_own_share_of_the_pocket_worker() {
 	chat.release();
 	chat.release();
 	drop(chat);
-	assert!(views.stops.lock().unwrap().is_empty());
+	assert!(
+		views.stops.lock().unwrap().is_empty(),
+		"a chat claim released twice must not release the pocket's share"
+	);
 	let _render = render_over(&consumer, &mut socket).await;
 	drop(pocket);
 	assert!(running(&host, &product).is_some(), "the core hold keeps the same worker running");
@@ -194,11 +203,14 @@ async fn a_chat_claim_can_only_release_its_own_share_of_the_pocket_worker() {
 		transport.upgrade().is_none(),
 		"a retained consumer must not keep the transport alive after release"
 	);
-	assert!(running(&host, &product).is_none());
-	assert!(matches!(
+	assert!(
+		running(&host, &product).is_none(),
+		"no worker is published once its last claim is released"
+	);
+	std::assert_matches!(
 		consumer.publish_chat_action(text_chat_action("closed")),
 		Err(crate::ProductRuntimeError::Closed)
-	));
+	);
 	assert_eq!(
 		(views.starts.lock().unwrap().len(), views.stops.lock().unwrap().clone()),
 		(1, vec![boot.id()])
@@ -215,7 +227,7 @@ async fn material_failures_follow_the_worker_that_drew_the_tree_across_reload() 
 	let attempt = engine.latest();
 	let owner = open(&attempt).unwrap();
 	let _socket = connect(&owner).await;
-	assert!(attempt.module_started());
+	assert!(attempt.module_started(), "a current attempt accepts its module start");
 	let subscribe = |owner: &NativeProductExecution| {
 		let admin = owner.admin();
 		let failures = futures::executor::block_on(truapi::api::Renderer::failure_subscribe(
@@ -255,7 +267,10 @@ async fn material_failures_follow_the_worker_that_drew_the_tree_across_reload() 
 		crate::test_support::next(&mut failures).unwrap().unwrap().into_latest(),
 		limit_failure(context.clone())
 	);
-	assert!(!admin.product_runtime().connection().recently_tapped());
+	assert!(
+		!admin.product_runtime().connection().recently_tapped(),
+		"a reported material failure is not a user tap"
+	);
 
 	let (old_sender, updates) = mpsc::channel();
 	let observed = running(&host, &product).unwrap();
@@ -269,7 +284,7 @@ async fn material_failures_follow_the_worker_that_drew_the_tree_across_reload() 
 		)
 		.unwrap();
 	let initial = updates.recv_timeout(Duration::from_secs(5)).unwrap();
-	assert!(matches!(initial.nodes.as_slice(), [crate::NodeMaterials::Ready { .. }]));
+	std::assert_matches!(initial.nodes.as_slice(), [crate::NodeMaterials::Ready { .. }]);
 	host.reload_worker(product);
 	let replacement = open(&engine.latest()).unwrap();
 	let (_admin, mut failures) = subscribe(&replacement);
@@ -322,27 +337,27 @@ async fn an_observer_waits_in_pending_while_a_failed_worker_is_retried() {
 	let (send, receive) = mpsc::channel();
 	let _subscription = runtime.observe_worker_execution(product.clone(), Arc::new(Observer(send)));
 	let next = || receive.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
-	assert!(matches!(next(), WorkerState::Idle));
+	std::assert_matches!(next(), WorkerState::Idle);
 	views.close_next_start.store(true, Ordering::Relaxed);
 	let claim = runtime.claim_worker(product.clone());
-	assert!(matches!(next(), WorkerState::Pending));
+	std::assert_matches!(next(), WorkerState::Pending);
 	assert_eq!(views.starts.lock().unwrap().len(), 2);
 	let retry = views.latest();
 	let owner = open(&retry).unwrap();
 	let mut socket = connect(&owner).await;
-	assert!(retry.module_started());
+	assert!(retry.module_started(), "a current attempt accepts its module start");
 	let WorkerState::Running { execution } = next() else {
 		panic!("a consumer waiting through the failed start must receive the retry's execution");
 	};
 	let _render = render_over(&execution, &mut socket).await;
 	retry.failed("renderer lost");
-	assert!(matches!(
+	std::assert_matches!(
 		execution.publish_chat_action(text_chat_action("retired")),
 		Err(crate::ProductRuntimeError::Closed)
-	));
-	assert!(matches!(next(), WorkerState::Pending));
+	);
+	std::assert_matches!(next(), WorkerState::Pending);
 	drop(claim);
-	assert!(matches!(next(), WorkerState::Idle));
+	std::assert_matches!(next(), WorkerState::Idle);
 }
 
 #[tokio::test]
@@ -355,12 +370,15 @@ async fn a_stale_attempt_cannot_open_publish_or_stop_a_replacement() {
 	assert!(!old.module_started(), "releasing the last claim cancels the unfinished boot");
 	let _new_claim = runtime.claim_worker(product.clone());
 	let current = views.latest();
-	assert!(open(&old).is_err());
+	assert!(open(&old).is_err(), "a retired attempt cannot open an execution");
 	let current_owner = open(&current).unwrap();
 	let _socket = connect(&current_owner).await;
-	assert!(!old.module_started());
-	assert!(running(&runtime, &product).is_none());
-	assert!(current.module_started());
+	assert!(!old.module_started(), "a retired attempt cannot start its replacement's module");
+	assert!(
+		running(&runtime, &product).is_none(),
+		"a stale module start must not publish the replacement"
+	);
+	assert!(current.module_started(), "a current attempt accepts its module start");
 	old.failed("late renderer loss");
 	running(&runtime, &product)
 		.unwrap()
@@ -390,7 +408,7 @@ async fn signing_out_revokes_open_workers_and_cancels_pending_starts() {
 	let boot = views.latest();
 	let owner = open(&boot).unwrap();
 	let _socket = connect(&owner).await;
-	assert!(boot.module_started());
+	assert!(boot.module_started(), "a current attempt accepts its module start");
 	let consumer = running(&runtime, &first).unwrap();
 	let _second = runtime.claim_worker(second.clone());
 	let pending = views.latest();
@@ -398,24 +416,27 @@ async fn signing_out_revokes_open_workers_and_cancels_pending_starts() {
 	let _observer = runtime.observe_worker_execution(second.clone(), Arc::new(Observer(send)));
 	runtime.shutdown_product_workers();
 	runtime.shutdown_product_workers();
-	assert!(matches!(
+	std::assert_matches!(
 		changes.recv_timeout(Duration::from_secs(5)).unwrap(),
 		Some(WorkerState::Pending)
-	));
-	assert!(matches!(
+	);
+	std::assert_matches!(
 		changes.recv_timeout(Duration::from_secs(5)).unwrap(),
 		Some(WorkerState::Idle)
-	));
-	assert!(changes.recv_timeout(Duration::from_secs(5)).unwrap().is_none());
+	);
+	assert!(
+		changes.recv_timeout(Duration::from_secs(5)).unwrap().is_none(),
+		"signing out finishes the observation after its last state"
+	);
 	let _closed = runtime.claim_worker(second);
 	let mut stops = views.stops.lock().unwrap().clone();
 	stops.sort_unstable();
 	assert_eq!((views.starts.lock().unwrap().len(), stops), (2, vec![boot.id(), pending.id()]));
-	assert!(matches!(
+	std::assert_matches!(
 		consumer.publish_chat_action(text_chat_action("closed")),
 		Err(crate::ProductRuntimeError::Closed)
-	));
-	assert!(open(&pending).is_err());
+	);
+	assert!(open(&pending).is_err(), "a start cancelled by signing out cannot open an execution");
 }
 
 #[test]
@@ -428,9 +449,9 @@ fn an_attempt_can_only_open_on_its_issuing_host() {
 	let current = second_engine.latest();
 	assert_eq!((expired.id(), current.product_id()), (current.id(), product));
 	drop(first);
-	assert!(open(&expired).is_err());
+	assert!(open(&expired).is_err(), "an attempt cannot open after its issuing host is dropped");
 	let _owner = open(&current).unwrap();
-	assert!(open(&current).is_err());
+	assert!(open(&current).is_err(), "an attempt opens only one execution");
 }
 
 #[tokio::test]
@@ -441,25 +462,23 @@ async fn only_the_issuing_host_resolves_a_workers_materials() {
 	let other_attempt = other_engine.latest();
 	let other_owner = open(&other_attempt).unwrap();
 	let _other_socket = connect(&other_owner).await;
-	assert!(other_attempt.module_started());
+	assert!(other_attempt.module_started(), "a current attempt accepts its module start");
 	let _claim = first.claim_worker(product.clone());
 	let attempt = engine.latest();
 	let owner = open(&attempt).unwrap();
 	let _socket = connect(&owner).await;
-	assert!(attempt.module_started());
+	assert!(attempt.module_started(), "a current attempt accepts its module start");
 	let execution = running(&first, &product).unwrap();
 	let context = latest::RenderContext::PocketCard { card_id: "weather".into() };
 	let (sender, _) = mpsc::channel();
-	assert!(matches!(
-		other.resolve_worker_materials(
-			execution,
-			latest::RendererNode::Nil,
-			context,
-			true,
-			Box::new(sender),
-		),
-		Err(crate::ProductRuntimeError::Denied)
-	));
+	let resolved = other.resolve_worker_materials(
+		execution,
+		latest::RendererNode::Nil,
+		context,
+		true,
+		Box::new(sender),
+	);
+	std::assert_matches!(resolved.map(drop), Err(crate::ProductRuntimeError::Denied));
 }
 
 #[tokio::test]
@@ -544,30 +563,33 @@ async fn a_claimed_worker_stays_pending_until_its_replacement_runs() {
 
 	let (runtime, views, product) = setup();
 	runtime.reload_worker(product.clone());
-	assert!(views.starts.lock().unwrap().is_empty());
+	assert!(
+		views.starts.lock().unwrap().is_empty(),
+		"reloading an unclaimed product starts no worker"
+	);
 	let claim = runtime.claim_worker(product.clone()).unwrap();
 	let old = views.latest();
 	let owner = open(&old).unwrap();
 	let (send, receive) = mpsc::channel();
 	let _observer = runtime.observe_worker_execution(product.clone(), Arc::new(Observer(send)));
 	let next = || receive.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
-	assert!(matches!(next(), Pending));
-	assert!(old.module_started());
+	std::assert_matches!(next(), Pending);
+	assert!(old.module_started(), "a current attempt accepts its module start");
 	let _socket = connect(&owner).await;
-	assert!(matches!(next(), Running { .. }));
+	std::assert_matches!(next(), Running { .. });
 	runtime.reload_worker(product.clone());
 	let update = views.latest();
-	assert!(matches!(next(), Pending), "reload keeps the existing claim");
-	assert!(matches!(
+	std::assert_matches!(next(), Pending, "reload keeps the existing claim");
+	std::assert_matches!(
 		owner.worker.as_ref().unwrap().publish_chat_action(text_chat_action("old")),
 		Err(crate::ProductRuntimeError::Closed)
-	));
+	);
 	let new_owner = open(&update).unwrap();
-	assert!(update.module_started());
+	assert!(update.module_started(), "a current attempt accepts its module start");
 	let _new_socket = connect(&new_owner).await;
-	assert!(matches!(next(), Running { .. }));
+	std::assert_matches!(next(), Running { .. });
 	claim.release();
-	assert!(matches!(next(), Idle));
+	std::assert_matches!(next(), Idle);
 	old.failed("stale during reload");
 	runtime.reload_worker(product);
 	assert_eq!(
@@ -619,12 +641,12 @@ async fn a_worker_renders_on_the_surviving_socket_until_the_last_one_closes() {
 			runtime.observe_worker_execution(product.clone(), Arc::new(Observer(send)));
 		let mut updates =
 			core::iter::from_fn(|| receive.recv_timeout(Duration::from_secs(5)).unwrap());
-		assert!(matches!(updates.next(), Some(WorkerState::Pending)));
-		assert!(attempt.module_started());
+		std::assert_matches!(updates.next(), Some(WorkerState::Pending));
+		assert!(attempt.module_started(), "a current attempt accepts its module start");
 		let first = dial(&url).await;
-		assert!(matches!(updates.next(), Some(WorkerState::Running { .. })));
+		std::assert_matches!(updates.next(), Some(WorkerState::Running { .. }));
 		let second = dial(&url).await;
-		assert!(matches!(updates.next(), Some(WorkerState::Running { .. })));
+		std::assert_matches!(updates.next(), Some(WorkerState::Running { .. }));
 		let (mut closing, mut survivor) =
 			if close_newest { (second, first) } else { (first, second) };
 		closing.close(None).await.unwrap();
@@ -636,9 +658,9 @@ async fn a_worker_renders_on_the_surviving_socket_until_the_last_one_closes() {
 		let _render = render_over(&execution, &mut survivor).await;
 		survivor.close(None).await.unwrap();
 		let unavailable = updates.find(|state| !matches!(state, WorkerState::Running { .. }));
-		assert!(matches!(unavailable, Some(WorkerState::Pending)));
+		std::assert_matches!(unavailable, Some(WorkerState::Pending));
 		let _restored = dial(&url).await;
-		assert!(matches!(updates.next(), Some(WorkerState::Running { .. })));
+		std::assert_matches!(updates.next(), Some(WorkerState::Running { .. }));
 		assert_eq!(views.starts.lock().unwrap().len(), 1);
 	}
 }
@@ -650,7 +672,7 @@ async fn closing_a_held_workers_transport_replaces_it_immediately() {
 	let first = engine.latest();
 	let owner = open(&first).unwrap();
 	let _socket = connect(&owner).await;
-	assert!(first.module_started());
+	assert!(first.module_started(), "a current attempt accepts its module start");
 	let retired = running(&runtime, &product).unwrap();
 
 	owner.shutdown();
@@ -658,16 +680,16 @@ async fn closing_a_held_workers_transport_replaces_it_immediately() {
 	assert_ne!(retry.id(), first.id());
 	owner.shutdown();
 	assert_eq!(engine.stops.lock().unwrap().as_slice(), [first.id()]);
-	assert!(matches!(
+	std::assert_matches!(
 		retired.publish_chat_action(text_chat_action("retired")),
 		Err(crate::ProductRuntimeError::Closed)
-	));
+	);
 	let replacement = open(&retry).unwrap();
 	let _socket = connect(&replacement).await;
-	assert!(retry.module_started());
-	assert!(running(&runtime, &product).is_some());
+	assert!(retry.module_started(), "a current attempt accepts its module start");
+	assert!(running(&runtime, &product).is_some(), "the replacement serves the held claim");
 
 	claim.release();
-	assert!(matches!(runtime.workers().state(&product), crate::WorkerState::Idle));
+	std::assert_matches!(runtime.workers().state(&product), crate::WorkerState::Idle);
 	assert_eq!(engine.stops.lock().unwrap().as_slice(), [first.id(), retry.id()]);
 }
