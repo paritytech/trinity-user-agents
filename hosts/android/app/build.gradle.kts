@@ -85,7 +85,7 @@ android {
             signingConfig = signingConfigs.getByName("dev")
             applicationIdSuffix = ".nightly"
             manifestPlaceholders["appName"] = localProperties.readSecretOrNull("NIGHTLY_APPLICATION_NAME")
-                ?: localProperties.readSecretOrThrow("APPLICATION_NAME")
+                ?: "${localProperties.readSecretOrThrow("APPLICATION_NAME")} (Nightly)"
         }
         getByName("safetynet") {
             matchingFallbacks.addAll(listOf("nightly", "debug"))

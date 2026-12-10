@@ -9,7 +9,6 @@ import io.parity.truapi.HostStorage
 import io.parity.truapi.RpcChainProvider
 import io.parity.truapi.TrUAPIHostRuntime
 import io.paritytech.polkadotapp.common.data.app.AppLifecycleState
-import io.paritytech.polkadotapp.common.data.network.TestnetEnvironment
 import io.paritytech.polkadotapp.common.data.storage.preferences.encrypted.EncryptedPreferences
 import io.paritytech.polkadotapp.common.presentation.AppLifecycleObserver
 import io.paritytech.polkadotapp.common.utils.CoroutineDispatchers
@@ -64,7 +63,6 @@ import javax.inject.Singleton
 @Singleton
 class TrUAPIHostRuntimeProvider @Inject constructor(
     @param:ApplicationContext private val context: Context,
-    private val environment: TestnetEnvironment,
     private val chainDirectory: TrUAPIChainDirectory,
     private val localSessionSource: TrUAPILocalSessionSource,
     private val accountRepository: AccountRepository,
@@ -158,7 +156,7 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
         return HostRuntimeConfig(
             hostName = HOST_NAME,
             hostVersion = hostVersion(),
-            stack = TrUAPIStack.of(environment).bundled(context),
+            stack = TrUAPIStack.bundled(context),
             localSessionSecret = localSession?.secret,
             localSessionLiteUsername = localSession?.liteUsername,
             databaseDirectory = truapiDatabaseDirectory(context).apply { mkdirs() }.absolutePath,

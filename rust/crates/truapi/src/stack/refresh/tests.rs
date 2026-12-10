@@ -193,7 +193,7 @@ fn bundled() -> serde_json::Value {
 /// The test stack's `stack_id`, which its record is stored under.
 fn stack_id() -> String {
 	let (link, _) = sign_test_descriptor(&bundled());
-	signed_pointer(&link).expect("test link carries a key").stack_id()
+	Pointer::from_link(&link).expect("test link is a stack link").stack_id()
 }
 
 /// A store that holds `record` for the test stack.
@@ -235,7 +235,7 @@ fn load_stack(
 ) -> StackRefresh {
 	let (link, bundled) = sign_test_descriptor(bundled);
 	futures::executor::block_on(StackRefresh::load(
-		&link,
+		Pointer::from_link(&link).expect("test link is a stack link"),
 		&bundled,
 		reserved_values,
 		Box::new(records),
@@ -319,16 +319,16 @@ fn people_gave(answered: [u8; 32]) -> Vec<StackMismatch> {
 }
 
 /// The policy is the build's own and holds for every copy it will run, so a
-/// fault in it is reported before the link or the bundled copy is read.
+/// fault in it is reported before the pointer or the bundled copy is read.
 #[test]
-fn a_policy_fault_is_reported_before_the_link() {
+fn a_policy_fault_is_reported_before_the_pointer() {
 	let policy = ReservedValuesPolicy {
 		extra_tlds: vec!["li".to_string()],
-		..ReservedValuesPolicy::default()
+		..ReservedValuesPolicy::ALLOWED
 	};
 
 	let refused = futures::executor::block_on(StackRefresh::load(
-		"not a stack link",
+		crate::test_support::test_stack_pointer(None),
 		b"not a descriptor",
 		policy,
 		Box::new(Arc::<MemoryRecords>::default()),
@@ -336,7 +336,7 @@ fn a_policy_fault_is_reported_before_the_link() {
 		Box::new(manual_clock()),
 	));
 
-	assert_eq!(refused.err(), Some(StackError::UnsupportedReservedTld { tld: "li".to_string() }));
+	assert_eq!(refused.err(), Some(StackError::AllowedWithExtras));
 }
 
 /// A host that is offline at launch still runs: the stack comes from the
@@ -608,7 +608,7 @@ fn a_record_read_that_never_finishes_starts_from_the_bundled_copy() {
 	let (link, bundled) =
 		sign_test_descriptor(&published_test_descriptor(1, "first", TEST_STACK_PEOPLE));
 	let mut load = Box::pin(StackRefresh::load(
-		&link,
+		Pointer::from_link(&link).expect("test link is a stack link"),
 		&bundled,
 		ReservedValuesPolicy::default(),
 		Box::new(records),
@@ -1339,8 +1339,12 @@ fn the_refreshed_stack_equals_the_bundled_one() {
 
 	assert_eq!(
 		refresh.stack(),
-		Stack::bundled(&link, &bundled, &ReservedValuesPolicy::default())
-			.expect("bundled copy is valid")
+		Stack::bundled(
+			&Pointer::from_link(&link).expect("test link is a stack link"),
+			&bundled,
+			&ReservedValuesPolicy::default()
+		)
+		.expect("bundled copy is valid")
 	);
 }
 
@@ -1560,6 +1564,44 @@ fn an_unsigned_copy_with_a_lower_sequence_is_taken_and_kept() {
 	assert_eq!(
 		(status.last_refresh, restarted.descriptor().sequence),
 		(Some(StackRefreshOutcome::Current), 4)
+	);
+}
+
+/// An unsigned stack's server can serve a lower `sequence` than the bundled
+/// copy. The next start runs the copy it served. Otherwise every launch would
+/// start on the bundled copy, fetch the lower one and ask for a restart again.
+#[test]
+fn an_unsigned_server_below_the_bundled_copy_asks_for_one_restart() {
+	let unsigned = |descriptor: &serde_json::Value| serde_json::to_vec(descriptor).unwrap();
+	let serving = |descriptor: &serde_json::Value| {
+		fetching_host(vec![Ok(StackFetchResponse::Document {
+			bytes: unsigned(descriptor),
+			etag: None,
+		})])
+		.0
+	};
+	let bundled = unsigned(&published_test_descriptor(5, "first", TEST_STACK_PEOPLE));
+	let served = published_test_descriptor(4, "second", TEST_STACK_WIPED_PEOPLE);
+	let records = Arc::<MemoryRecords>::default();
+	let launch = || {
+		futures::executor::block_on(StackRefresh::load(
+			crate::test_support::test_stack_pointer(None),
+			&bundled,
+			ReservedValuesPolicy::default(),
+			Box::new(records.clone()),
+			Arc::new(ManualTimer::default()),
+			Box::new(manual_clock()),
+		))
+		.expect("the bundled copy runs")
+	};
+	let first = futures::executor::block_on(launch().fetch_now(&serving(&served)));
+
+	let relaunched = launch();
+	let again = futures::executor::block_on(relaunched.fetch_now(&serving(&served)));
+
+	assert_eq!(
+		(first.restart_required, relaunched.descriptor().sequence, again.restart_required),
+		(true, 4, false)
 	);
 }
 
