@@ -146,6 +146,37 @@ pub struct StatementRenewalReport {
 	pub slots_exhausted: bool,
 }
 
+impl StatementRenewalReport {
+	/// Whether the target labelled `label` holds a slot this period, newly
+	/// registered or already allocated.
+	pub fn registered(&self, label: &str) -> bool {
+		self.outcomes
+			.iter()
+			.rev()
+			.find(|outcome| outcome.label == label)
+			.is_some_and(|outcome| {
+				matches!(
+					outcome.status,
+					TargetRenewalStatus::Registered { .. } |
+						TargetRenewalStatus::AlreadyAllocated { .. }
+				)
+			})
+	}
+}
+
+/// Whether a renewal pass may replace another account's slot once the
+/// period's slots are full.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Eviction {
+	/// It may replace the oldest slot its targets do not hold, as the periodic
+	/// pass does to keep the whole ledger alive across a period boundary.
+	Allowed,
+	/// It reports the period full instead. A pass over some of the ledger's
+	/// targets protects only their slots, so replacing one could take the slot
+	/// of a target it left out, such as the wallet's own.
+	Refused,
+}
+
 /// Chain context shared by every registration in one renewal pass.
 pub struct RenewalChainContext<'a> {
 	/// People-chain RPC connection.
@@ -167,7 +198,8 @@ pub struct RenewalChainContext<'a> {
 	pub memberships: &'a [super::ring::RingParams],
 }
 
-/// Register every target for `period`, continuing past per-target failures
+/// Register every target for `period`, replacing other slots once the period
+/// is full only as `eviction` allows, continuing past per-target failures
 /// and stopping early once the host's slots for the period are exhausted
 /// (remaining targets are reported as skipped) or once the wallet that started
 /// the pass can no longer sign (remaining targets are reported as failed).
@@ -186,6 +218,7 @@ pub async fn renew_targets(
 	context: &RenewalChainContext<'_>,
 	period: u32,
 	targets: &[ResolvedRenewalTarget],
+	eviction: Eviction,
 	registration_lock: &Mutex<()>,
 ) -> StatementRenewalReport {
 	let mut target_scans = Vec::with_capacity(targets.len());
@@ -262,9 +295,7 @@ pub async fn renew_targets(
 							period,
 							network_suffix: context.network_suffix,
 							reuse_existing: true,
-							// Renewal exists to keep the ledger's targets alive across a
-							// period boundary, so it may reclaim space when full.
-							allow_eviction: true,
+							allow_eviction: eviction == Eviction::Allowed,
 							protected: &claimed,
 						},
 					)

@@ -844,9 +844,11 @@ impl NativeTrUApiHostRuntime {
 	/// Serve a paired host's SSO session until it ends.
 	///
 	/// Runs for the life of the session, so call it off the host's main
-	/// thread. Only [`ResponderExit::PeerDisconnected`] authorizes dropping
-	/// the stored pairing; after [`ResponderExit::SubscriptionEnded`] or an
-	/// error the peer is still paired and the call can be made again.
+	/// thread. [`ResponderExit::PeerDisconnected`], [`ResponderExit::Expired`]
+	/// and [`ResponderExit::Revoked`] authorize dropping the stored pairing,
+	/// and [`ResponderExit::Rekeyed`] replaces it with the keys to resume
+	/// next; after [`ResponderExit::SubscriptionEnded`] or an error the peer is
+	/// still paired and the call can be made again.
 	pub async fn resume_pairing(
 		&self,
 		peer: PairedSsoPeer,
@@ -857,7 +859,25 @@ impl NativeTrUApiHostRuntime {
 			.map_err(|error| NativePairingError::Rejected { reason: error.to_string() })
 	}
 
+	/// Whether a paired host's keys are still served: `None` when they are,
+	/// or the exit [`Self::resume_pairing`] would return when its pairing
+	/// ended. It knows when a pairing began only for one answered through
+	/// [`Self::establish_pairing`]: any other counts as beginning when the
+	/// core's records did, so this reads it as expired 30 days after them. A
+	/// failure leaves the peer's standing unknown.
+	pub async fn peer_standing(
+		&self,
+		peer: PairedSsoPeer,
+	) -> Result<Option<ResponderExit>, NativePairingError> {
+		self.runtime
+			.peer_standing(peer)
+			.await
+			.map_err(|error| NativePairingError::Rejected { reason: error.to_string() })
+	}
+
 	/// Tell a paired host this signing host is ending their SSO session.
+	/// For keys a key change replaced, the session ends on the keys it moved
+	/// to, and the notice goes there.
 	///
 	/// Submits the disconnect notice and nothing else. The local side is the
 	/// caller's: cancel that peer's [`Self::resume_pairing`] task, which

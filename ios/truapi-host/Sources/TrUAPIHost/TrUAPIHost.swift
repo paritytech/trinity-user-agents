@@ -203,6 +203,15 @@ public protocol HostBridge: AnyObject, Sendable {
     /// pairing.
     func devicePaired(device: PairedSsoPeer)
 
+    /// The paired device on `old` moved to `new` at `at`, in Unix seconds:
+    /// replace the stored `old` with `new`, keeping what the host records
+    /// about the device, and resume `new` from now on. The core no longer
+    /// serves `old`. Arrives before the pairing host is told, on the thread
+    /// serving it: hand the change off rather than acting on it inline. A
+    /// host that misses it learns the same from `.rekeyed(device:)` when it
+    /// resumes `old`. Defaults to a no-op for a host that answers no pairing.
+    func deviceRekeyed(old: PairedSsoPeer, new: PairedSsoPeer, at: UInt64)
+
     /// Whether the core has durable transactions still awaiting a verdict.
     /// While `pending` is true, keep a background task running that awaits
     /// ``TrUAPIHostRuntime/runDurableRecovery()``; false means nothing needs
@@ -678,6 +687,7 @@ public extension HostBridge {
     func requestWorkerTransition(productId: ProductId, transition: WorkerTransition) {}
     func workerCrashing(productId: ProductId, crashes: UInt32) {}
     func devicePaired(device: PairedSsoPeer) {}
+    func deviceRekeyed(old: PairedSsoPeer, new: PairedSsoPeer, at: UInt64) {}
     func durableWorkChanged(pending: Bool) {}
     func clearProductStorage(productId _: ProductId) throws {
         throw HostLocalStorageReadError.Unknown(reason: "this host does not clear product storage")
@@ -1014,6 +1024,10 @@ private final class HostCallbackAdapter: HostCallbacks, @unchecked Sendable {
 
     func devicePaired(device: PairedSsoPeer) {
         bridge.devicePaired(device: device)
+    }
+
+    func deviceRekeyed(old: PairedSsoPeer, new: PairedSsoPeer, at: UInt64) {
+        bridge.deviceRekeyed(old: old, new: new, at: at)
     }
 
     func durableWorkChanged(pending: Bool) {
@@ -1637,12 +1651,23 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
 
     /// Serve a paired host's SSO session until it ends.
     ///
-    /// Runs for the life of the session, so give it its own task. Only
-    /// `.peerDisconnected` authorises dropping the stored pairing; after
-    /// `.subscriptionEnded` or a thrown error the peer is still paired and
-    /// this can be called again.
+    /// Runs for the life of the session, so give it its own task.
+    /// `.peerDisconnected`, `.expired` and `.revoked` authorise dropping the
+    /// stored pairing, and `.rekeyed(device:)` replaces it with `device`, which
+    /// is what to resume next; after `.subscriptionEnded` or a thrown error the
+    /// peer is still paired and this can be called again.
     public func resumePairing(peer: PairedSsoPeer) async throws -> ResponderExit {
         try await inner.resumePairing(peer: peer)
+    }
+
+    /// Whether a paired host's keys are still served: `nil` when they are,
+    /// or the exit ``resumePairing(peer:)`` would return when its pairing
+    /// ended. It knows when a pairing began only for one answered through
+    /// ``establishPairing(deeplink:)``: any other counts as beginning when the
+    /// core's records did, so this reads it as expired 30 days after them.
+    /// When this throws, the peer's standing is unknown.
+    public func peerStanding(peer: PairedSsoPeer) async throws -> ResponderExit? {
+        try await inner.peerStanding(peer: peer)
     }
 
     /// Tell a paired host this signing host is ending their SSO session.

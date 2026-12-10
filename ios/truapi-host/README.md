@@ -298,10 +298,20 @@ The runtime answers other devices pairing with it:
 `notifyPairingFailed(announced:reason:)` are the two notices a peer gets before
 the answer, `establishPairing(deeplink:)` is the answer,
 `resumePairing(peer:)` serves the session for its whole life and belongs in its
-own task, and `disconnectPairedHost(peer:)` ends it. Only
-`.peerDisconnected` from `resumePairing` authorises dropping the stored
-pairing. The host persists the peer between answering and serving, which is why
-those are separate calls.
+own task, and `disconnectPairedHost(peer:)` ends it. `.peerDisconnected`,
+`.expired` and `.revoked` from `resumePairing` authorise dropping the stored
+pairing; the core ends every pairing 30 days after it began, counting one older
+than its records as beginning with them, and refuses keys it revoked or replaced. `.rekeyed(device:)` means the pairing host moved to new
+keys: store `device` in place of the peer and resume it, as
+`HostBridge.deviceRekeyed(old:new:at:)` also reports. The host persists the
+peer between answering and serving, which is why those are separate calls.
+
+Only `resumePairing` enforces those limits and answers key changes. A host
+that serves a peer on its own transport, through `handleSsoRequest`, gets none
+of them, and that transport answers a key change with `Unsupported`.
+`peerStanding(peer:)` knows when a pairing began only for one answered through
+`establishPairing(deeplink:)`, so it reads any other pairing as expired 30 days
+after the core's records began.
 
 Two steps around them are the host's. `establishPairing` signs its answer with
 this host's own SSO statement identity, so `.walletSso` has to be allocated

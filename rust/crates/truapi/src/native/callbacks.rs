@@ -209,6 +209,17 @@ pub trait HostCallbacks: Send + Sync {
 	/// inline.
 	fn device_paired(&self, device: PairedSsoPeer);
 
+	/// The paired device on `old` moved to `new` at `at`, in Unix seconds:
+	/// replace the stored `old` with `new`, keeping what the host records
+	/// about the device, and resume `new` from now on. The core no longer
+	/// serves `old`.
+	///
+	/// Arrives before the pairing host is told, on the thread serving it:
+	/// hand the change off rather than acting on it inline. A host that
+	/// misses it learns the same from [`crate::ResponderExit::Rekeyed`] when
+	/// it resumes `old`.
+	fn device_rekeyed(&self, old: PairedSsoPeer, new: PairedSsoPeer, at: u64);
+
 	/// Whether durable transactions are still awaiting a verdict. `true`
 	/// means keep a background task running that awaits
 	/// [`NativeTrUApiHostRuntime::run_durable_recovery`]; `false` that

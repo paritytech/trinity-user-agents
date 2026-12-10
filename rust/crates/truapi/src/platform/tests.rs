@@ -759,6 +759,7 @@ fn core_storage_key_description_is_strict_and_product_scoped() {
 		(CoreStorageKey::SessionTimes, "SessionTimes", None),
 		(CoreStorageKey::PendingSessionRotation, "PendingSessionRotation", None),
 		(CoreStorageKey::UndeliveredGrants, "UndeliveredGrants", None),
+		(CoreStorageKey::PairedPeers { root_public_key: [7; 32] }, "PairedPeers", None),
 		(
 			CoreStorageKey::AppManifest { product_label: "ramp".to_string() },
 			"AppManifest",

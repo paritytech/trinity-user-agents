@@ -264,6 +264,8 @@ impl HostCallbacks for EventCallbacks {
 		self.paired_devices.lock().expect("paired device mutex poisoned").push(device);
 	}
 
+	fn device_rekeyed(&self, _old: PairedSsoPeer, _new: PairedSsoPeer, _at: u64) {}
+
 	fn durable_work_changed(&self, pending: bool) {
 		self.durable_work.lock().expect("durable work mutex poisoned").push(pending);
 	}
@@ -2729,6 +2731,7 @@ fn start_ws_bridge_twice_returns_already_running() {
 		fn worker_crashing(&self, _product_id: ProductId, _crashes: u32) {}
 		fn durable_work_changed(&self, _pending: bool) {}
 		fn device_paired(&self, _device: PairedSsoPeer) {}
+		fn device_rekeyed(&self, _old: PairedSsoPeer, _new: PairedSsoPeer, _at: u64) {}
 		async fn current_installation(&self) -> Result<Vec<u8>, HostRejection> {
 			Ok(vec![0; 32])
 		}
@@ -2918,6 +2921,7 @@ fn pending_permission_decision_does_not_stall_bridge() {
 		fn worker_crashing(&self, _product_id: ProductId, _crashes: u32) {}
 		fn durable_work_changed(&self, _pending: bool) {}
 		fn device_paired(&self, _device: PairedSsoPeer) {}
+		fn device_rekeyed(&self, _old: PairedSsoPeer, _new: PairedSsoPeer, _at: u64) {}
 		async fn current_installation(&self) -> Result<Vec<u8>, HostRejection> {
 			Ok(vec![0; 32])
 		}

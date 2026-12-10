@@ -148,6 +148,10 @@ impl DevicePairingObserver for CallbackPlatform {
 	fn device_paired(&self, device: PairedSsoPeer) {
 		self.callbacks.device_paired(device);
 	}
+
+	fn device_rekeyed(&self, old: PairedSsoPeer, new: PairedSsoPeer, at: u64) {
+		self.callbacks.device_rekeyed(old, new, at);
+	}
 }
 
 #[async_trait::async_trait]

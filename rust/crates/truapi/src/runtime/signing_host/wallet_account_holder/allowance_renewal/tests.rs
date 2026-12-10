@@ -707,3 +707,37 @@ fn another_networks_target_is_skipped_without_a_warning() {
 
 	assert_eq!((labels, warnings), (vec!["product:app.paseo".to_string()], Vec::<String>::new()));
 }
+
+/// A key change registers its new keys before the pairing host is told: when
+/// they get no slot, the account stops being renewed, or a refused change
+/// would leave it renewed for nobody. An account tracked before belongs to a
+/// device still served, so it stays.
+#[test]
+fn an_account_whose_registration_fails_is_tracked_only_if_it_was_before() {
+	let storage = Arc::new(MemStorage::default());
+	let platform = StubPlatform {
+		core_storage_override: Some(storage.clone()),
+		chain_connect_error: Some("People chain unreachable"),
+		..Default::default()
+	};
+	let wallet = super::super::tests::unlocked_wallet(platform, "paseo", 7);
+	let session = wallet.current_session().unwrap();
+	let new_keys =
+		StatementRenewalTarget::Account { account_id: [8; 32], label: "device:08".to_string() };
+	let served =
+		StatementRenewalTarget::Account { account_id: [9; 32], label: "device:09".to_string() };
+
+	futures::executor::block_on(async {
+		wallet.track_statement_renewal_targets(vec![served.clone()]).await.unwrap();
+
+		let registered = [
+			wallet.register_statement_allowance(&session, new_keys).await.ok(),
+			wallet.register_statement_allowance(&session, served.clone()).await.ok(),
+		];
+
+		assert_eq!(
+			(registered, read_targets(storage.as_ref(), session.public_key).await.unwrap()),
+			([None, None], vec![served])
+		);
+	});
+}

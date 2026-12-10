@@ -81,7 +81,13 @@ fn a_pass_does_not_take_back_the_slot_it_just_claimed() {
 		memberships: &memberships,
 	};
 	let lock = Mutex::new(());
-	let report = futures::executor::block_on(renew_targets(&context, 7, &targets, &lock));
+	let report = futures::executor::block_on(renew_targets(
+		&context,
+		7,
+		&targets,
+		Eviction::Allowed,
+		&lock,
+	));
 
 	let seqs: Vec<u32> = report
 		.outcomes
@@ -158,7 +164,13 @@ fn a_pass_rescans_before_claiming_fresh_slots() {
 		collections: &[PersonhoodCollection::LitePeople],
 		memberships: &memberships,
 	};
-	let report = futures::executor::block_on(renew_targets(&context, 7, &targets, &Mutex::new(())));
+	let report = futures::executor::block_on(renew_targets(
+		&context,
+		7,
+		&targets,
+		Eviction::Allowed,
+		&Mutex::new(()),
+	));
 
 	assert_eq!(
 		report,
@@ -248,7 +260,13 @@ fn a_new_target_cannot_replace_an_existing_later_target() {
 		memberships: &memberships,
 	};
 	let lock = Mutex::new(());
-	let report = futures::executor::block_on(renew_targets(&context, 7, &targets, &lock));
+	let report = futures::executor::block_on(renew_targets(
+		&context,
+		7,
+		&targets,
+		Eviction::Allowed,
+		&lock,
+	));
 
 	let seqs: Vec<u32> = report
 		.outcomes
@@ -264,6 +282,84 @@ fn a_new_target_cannot_replace_an_existing_later_target() {
 		vec![1, 0],
 		"the new target must not replace the later target's existing slot: {:?}",
 		report.outcomes
+	);
+}
+
+/// Registering one target on demand protects only that target's slot, so with
+/// the period full it must not replace the oldest slot, which may be the
+/// wallet's own; the periodic pass, which protects every target, may.
+#[test]
+fn a_pass_that_refuses_eviction_leaves_a_full_period_alone() {
+	use parity_scale_codec::Encode;
+	use subxt_rpcs::RpcClient as HostRpcClient;
+
+	use crate::runtime::statement_allowance::{
+		FixedPersonhoodSigner, proof,
+		ring::RingParams,
+		rpc::{RpcClient, testing::ScriptedRpc},
+		slot::{StatementStoreAllowanceEntry, testing::lite_people},
+		test_fixtures,
+	};
+
+	const NOW: u64 = 10_000_000;
+
+	fn entry(account: [u8; 32], since: u64) -> String {
+		let entry = StatementStoreAllowanceEntry { account_id: account, seq: 0, since }.encode();
+		format!(r#""0x{}""#, hex::encode(entry))
+	}
+	fn clock() -> String {
+		format!(r#""0x{}""#, hex::encode((NOW * 1_000).encode()))
+	}
+
+	let metadata = test_fixtures::people();
+	let extrinsics = super::super::test_fixtures::people_extrinsics();
+	let target_chain = super::super::test_fixtures::people_target(&extrinsics);
+	let entropy = [0x11; 32];
+	let memberships = [RingParams {
+		collection: PersonhoodCollection::LitePeople,
+		members: vec![proof::member_key_now(entropy)],
+		exponent: 9,
+		ring_index: 0,
+		block_hash: "0xfinal".to_string(),
+	}];
+	let new_keys = target_with("new keys", [0xa1; 32]);
+	let candidates = lite_people(entropy);
+	let signer = futures::executor::block_on(FixedPersonhoodSigner::new(&candidates)).unwrap();
+
+	let pass = |eviction| {
+		// The full table, read by the pre-scan and by the rescan, then what an
+		// eviction reads and submits.
+		let table: Vec<String> = (0..10u64).map(|seq| entry([0x99; 32], 1_000 + seq)).collect();
+		let mut owned = [table.clone(), table].concat();
+		owned.push(clock());
+		owned.push("null".to_string());
+		owned.push(entry(new_keys.account_id, NOW));
+		let responses: Vec<&str> = owned.iter().map(String::as_str).collect();
+		let scripted = ScriptedRpc::new(responses);
+		scripted.script_subscription([r#"{"inBlock":"0xb10c"}"#]);
+		let rpc = RpcClient::new(HostRpcClient::new(scripted));
+		let context = RenewalChainContext {
+			rpc: &rpc,
+			metadata,
+			target_chain,
+			network_suffix: b"paseo",
+			signer: &signer,
+			collections: &[PersonhoodCollection::LitePeople],
+			memberships: &memberships,
+		};
+		let report = futures::executor::block_on(renew_targets(
+			&context,
+			7,
+			core::slice::from_ref(&new_keys),
+			eviction,
+			&Mutex::new(()),
+		));
+		(report.slots_exhausted, report.registered(&new_keys.label))
+	};
+
+	assert_eq!(
+		[pass(Eviction::Refused), pass(Eviction::Allowed)],
+		[(true, false), (false, true)]
 	);
 }
 
@@ -396,5 +492,34 @@ fn exhaustion_skips_remaining_targets() {
 			pruned: Vec::new(),
 			slots_exhausted: true,
 		}
+	);
+}
+
+/// A key change is answered only once the new account holds a slot, newly
+/// registered or already allocated; any other outcome, or none at all, leaves
+/// it without one.
+#[test]
+fn a_report_says_whether_one_target_holds_a_slot() {
+	let outcome =
+		|label: &str, status| StatementRenewalOutcome { label: label.to_string(), status };
+	let report = StatementRenewalReport {
+		period: 1,
+		outcomes: vec![
+			outcome(
+				"registered",
+				TargetRenewalStatus::Registered { seq: 0, block_hash: String::new() },
+			),
+			outcome("allocated", TargetRenewalStatus::AlreadyAllocated { seq: 1 }),
+			outcome("exhausted", TargetRenewalStatus::SkippedExhausted),
+			outcome("failed", TargetRenewalStatus::Failed { reason: "no".to_string() }),
+		],
+		pruned: Vec::new(),
+		slots_exhausted: true,
+	};
+
+	assert_eq!(
+		["registered", "allocated", "exhausted", "failed", "absent"]
+			.map(|label| report.registered(label)),
+		[true, true, false, false, false]
 	);
 }

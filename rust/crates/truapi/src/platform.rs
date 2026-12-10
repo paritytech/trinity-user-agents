@@ -1824,6 +1824,13 @@ pub enum CoreStorageKey {
 	/// another of the person's slots.
 	#[codec(index = 20)]
 	UndeliveredGrants,
+	/// When each pairing host of one wallet paired, and which of its keys the
+	/// signing host no longer serves.
+	#[codec(index = 21)]
+	PairedPeers {
+		/// Root public key of the wallet the pairing hosts paired with.
+		root_public_key: [u8; 32],
+	},
 }
 
 /// Permission storage payload, whose targets can be bare manifest labels.
@@ -1946,6 +1953,7 @@ pub fn describe_core_storage_key(
 		CoreStorageKey::SessionTimes => ("SessionTimes", None),
 		CoreStorageKey::PendingSessionRotation => ("PendingSessionRotation", None),
 		CoreStorageKey::UndeliveredGrants => ("UndeliveredGrants", None),
+		CoreStorageKey::PairedPeers { .. } => ("PairedPeers", None),
 	};
 	Ok(CoreStorageKeyDescription { kind, owner })
 }

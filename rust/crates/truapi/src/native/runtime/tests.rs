@@ -120,6 +120,7 @@ fn the_native_runtime_installs_the_pairing_observer() {
 	struct Inert;
 	impl crate::DevicePairingObserver for Inert {
 		fn device_paired(&self, _device: PairedSsoPeer) {}
+		fn device_rekeyed(&self, _old: PairedSsoPeer, _new: PairedSsoPeer, _at: u64) {}
 	}
 
 	let host = NativeTrUApiHostRuntime::with_runtime_config(

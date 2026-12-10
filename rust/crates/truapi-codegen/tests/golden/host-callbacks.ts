@@ -324,7 +324,12 @@ export type CoreStorageKey =
    * resource delivers the registered allowance instead of spending
    * another of the person's slots.
    */
-  | { tag: "UndeliveredGrants"; value?: undefined };
+  | { tag: "UndeliveredGrants"; value?: undefined }
+  /**
+   * When each pairing host of one wallet paired, and which of its keys the
+   * signing host no longer serves.
+   */
+  | { tag: "PairedPeers"; value: { rootPublicKey: Uint8Array } };
 
 /**
  * Review shown before a product creates a ring-VRF proof (RFC 0004).
@@ -1213,6 +1218,12 @@ export const CoreStorageKey: S.Codec<CoreStorageKey> = S.lazy(
       SessionTimes: [18, S._void] as const,
       PendingSessionRotation: [19, S._void] as const,
       UndeliveredGrants: [20, S._void] as const,
+      PairedPeers: [
+        21,
+        S.Struct({ rootPublicKey: S.Bytes(32) }) as S.Codec<{
+          rootPublicKey: Uint8Array;
+        }>,
+      ] as const,
     }),
 );
 
