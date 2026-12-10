@@ -2,7 +2,7 @@ import struct TrUAPIHost.ProductId
 import Testing
 import UIKit
 import UIKitExt
-import Products
+@testable import Products
 @testable import struct PolkadotUI.MessageSheetAction
 @testable import struct PolkadotUI.TitleDetailsSheetViewModel
 @testable import polkadot_app
@@ -44,7 +44,7 @@ struct ProductsRouterTests {
     @Test
     func notReadyUntilPresentationViewAttached() {
         let anchor = StubView()
-        let router = ProductsRouter(queue: ProductPresentationQueue())
+        let router = ProductsRouter()
 
         #expect(!router.isReady)
 
@@ -57,11 +57,21 @@ struct ProductsRouterTests {
     func dropsAtOnceWhenNothingIsAnchored() {
         let drops = Drops()
 
-        ProductsRouter(queue: ProductPresentationQueue()).present(view: StubView()) { drops.count += 1 }
-        ProductsRouter(fallback: { nil }, queue: ProductPresentationQueue())
-            .present(view: StubView()) { drops.count += 1 }
+        ProductsRouter().present(view: StubView()) { drops.count += 1 }
+        ProductsRouter(fallback: { nil }).present(view: StubView()) { drops.count += 1 }
 
         #expect(drops.count == 2)
+    }
+
+    @Test
+    func dropsAtOnceWhenTheAnchorIsOffTheWindow() {
+        let router = ProductsRouter()
+        router.setPresentationView(StubView())
+        let drops = Drops()
+
+        router.present(view: StubView()) { drops.count += 1 }
+
+        #expect(drops.count == 1)
     }
 
     /// A worker running headless has no screen of its own, so its prompts
@@ -72,7 +82,7 @@ struct ProductsRouterTests {
         let fallbackWindow = try makeTestWindow(root: fallback)
         let anchor = StubView()
         let anchorWindow = try makeTestWindow(root: anchor)
-        let router = ProductsRouter(fallback: { fallback }, queue: ProductPresentationQueue())
+        let router = ProductsRouter(fallback: { fallback })
         let drops = Drops()
 
         #expect(router.isReady)
@@ -94,7 +104,8 @@ struct ProductsRouterTests {
     func backToBackPromptsShowOneAfterTheOther() async throws {
         let page = StubView()
         let window = try makeTestWindow(root: page)
-        let router = ProductsRouter(queue: ProductPresentationQueue())
+        let queue = window.productPresentationQueue
+        let router = ProductsRouter()
         router.setPresentationView(page)
         let first = StubView()
         let second = StubView()
@@ -102,10 +113,10 @@ struct ProductsRouterTests {
 
         router.present(view: first) { drops.count += 1 }
         router.present(view: second) { drops.count += 1 }
-        try await waitUntil { page.presentedViewController === first && !first.isBeingPresented }
-        try await Task.sleep(for: .milliseconds(100))
+        try await waitUntil { page.presentedViewController === first && !first.isBeingPresented && queue.isSettled }
 
         #expect(first.presentedViewController == nil)
+        #expect(queue.waitingCount == 1)
 
         first.dismiss(animated: true)
         try await waitUntil { page.presentedViewController === second }
@@ -119,7 +130,7 @@ struct ProductsRouterTests {
     func promptAskedForWhileAScreenClosesShowsOnceItIsGone() async throws {
         let page = StubView()
         let window = try makeTestWindow(root: page)
-        let router = ProductsRouter(queue: ProductPresentationQueue())
+        let router = ProductsRouter()
         router.setPresentationView(page)
         let closing = StubView()
         await present(closing, over: page)
@@ -139,7 +150,7 @@ struct ProductsRouterTests {
     func tearingDownTheRouterDropsTheQueuedPromptsBeforeReleasingThem() async throws {
         let page = StubView()
         let window = try makeTestWindow(root: page)
-        var router: ProductsRouter? = ProductsRouter(queue: ProductPresentationQueue())
+        var router: ProductsRouter? = ProductsRouter()
         router?.setPresentationView(page)
         let shown = StubView()
         let events = Events()
@@ -163,7 +174,7 @@ struct ProductsRouterTests {
         let window = try makeTestWindow(root: root)
         let page = StubView()
         await present(page, over: root)
-        let router = ProductsRouter(queue: ProductPresentationQueue())
+        let router = ProductsRouter()
         router.setPresentationView(page)
         let shown = StubView()
         let waiting = StubView()
@@ -180,10 +191,10 @@ struct ProductsRouterTests {
     }
 
     @Test
-    func aStackingRouterPresentsOverTheViewBefore() async throws {
+    func viewsThatDoNotHoldTheQueuePresentOverEachOther() async throws {
         let page = StubView()
         let window = try makeTestWindow(root: page)
-        let router = ProductsRouter(stacksViews: true, queue: ProductPresentationQueue())
+        let router = ProductsRouter(holdsQueue: false)
         router.setPresentationView(page)
         let first = StubView()
         let second = StubView()
@@ -196,49 +207,46 @@ struct ProductsRouterTests {
     }
 
     @Test
-    func aWithdrawnPromptIsDroppedAndNeverShown() async throws {
+    func aCancelledWaitingPromptIsDroppedAndNeverShown() async throws {
         let page = StubView()
         let window = try makeTestWindow(root: page)
-        let router = ProductsRouter(queue: ProductPresentationQueue())
+        let queue = window.productPresentationQueue
+        let router = ProductsRouter()
         router.setPresentationView(page)
         let shown = StubView()
-        let withdrawn = StubView()
+        let cancelled = StubView()
         let drops = Drops()
 
         router.present(view: shown) {}
-        router.present(view: withdrawn) { drops.count += 1 }
+        let cancellation = router.present(view: cancelled) { drops.count += 1 }
         try await waitUntil { page.presentedViewController === shown && !shown.isBeingPresented }
-        router.withdraw(view: withdrawn)
+        cancellation.cancel()
 
         #expect(drops.count == 1)
+        #expect(queue.waitingCount == .zero)
 
         shown.dismiss(animated: true)
-        try await waitUntil { page.presentedViewController == nil }
-        try await Task.sleep(for: .milliseconds(200))
+        try await waitUntil { page.presentedViewController == nil && queue.isSettled }
 
-        #expect(page.presentedViewController == nil)
+        #expect(cancelled.presentingViewController == nil)
         withExtendedLifetime(window) {}
     }
 
     @Test
-    func aPromptNoLongerWantedWhenItsTurnComesIsDropped() async throws {
+    func aCancelledShownPromptCloses() async throws {
         let page = StubView()
         let window = try makeTestWindow(root: page)
-        let router = ProductsRouter(queue: ProductPresentationQueue())
+        let router = ProductsRouter()
         router.setPresentationView(page)
         let shown = StubView()
-        let stale = StubView()
         let drops = Drops()
-        var isWanted = true
 
-        router.present(view: shown) {}
-        router.present(view: stale, isWanted: { isWanted }) { drops.count += 1 }
+        let cancellation = router.present(view: shown) { drops.count += 1 }
         try await waitUntil { page.presentedViewController === shown && !shown.isBeingPresented }
-        isWanted = false
-        shown.dismiss(animated: true)
-        try await waitUntil { drops.count == 1 }
+        cancellation.cancel()
+        try await waitUntil { page.presentedViewController == nil }
 
-        #expect(stale.presentingViewController == nil)
+        #expect(drops.count == .zero)
         withExtendedLifetime(window) {}
     }
 
@@ -248,7 +256,7 @@ struct ProductsRouterTests {
     func aPromptClosedWithTheScreenCoveringItLetsTheNextOneShow() async throws {
         let page = StubView()
         let window = try makeTestWindow(root: page)
-        let router = ProductsRouter(queue: ProductPresentationQueue())
+        let router = ProductsRouter()
         router.setPresentationView(page)
         let shown = StubView()
         let next = StubView()
@@ -267,12 +275,12 @@ struct ProductsRouterTests {
     }
 
     @Test
-    func promptsFromRoutersOnTheSameAnchorTakeTurns() async throws {
+    func promptsFromRoutersOnTheSameWindowTakeTurns() async throws {
         let page = StubView()
         let window = try makeTestWindow(root: page)
-        let queue = ProductPresentationQueue()
-        let first = ProductsRouter(queue: queue)
-        let second = ProductsRouter(queue: queue)
+        let queue = window.productPresentationQueue
+        let first = ProductsRouter()
+        let second = ProductsRouter()
         first.setPresentationView(page)
         second.setPresentationView(page)
         let firstPrompt = StubView()
@@ -280,26 +288,27 @@ struct ProductsRouterTests {
 
         first.present(view: firstPrompt) {}
         second.present(view: secondPrompt) {}
-        try await waitUntil { page.presentedViewController === firstPrompt && !firstPrompt.isBeingPresented }
-        try await Task.sleep(for: .milliseconds(100))
+        try await waitUntil {
+            page.presentedViewController === firstPrompt && !firstPrompt.isBeingPresented && queue.isSettled
+        }
 
         #expect(firstPrompt.presentedViewController == nil)
+        #expect(queue.waitingCount == 1)
 
         firstPrompt.dismiss(animated: true)
         try await waitUntil { page.presentedViewController === secondPrompt }
-
         withExtendedLifetime(window) {}
     }
 
     /// Funding's screens stack over each other, and a prompt from another
     /// router opens over them rather than waiting for them to close.
     @Test
-    func aPromptOpensOverStackedScreensWhileThoseWaitForIt() async throws {
+    func aPromptOpensOverViewsThatDoNotHoldTheQueueWhileThoseWaitForIt() async throws {
         let page = StubView()
         let window = try makeTestWindow(root: page)
-        let queue = ProductPresentationQueue()
-        let funding = ProductsRouter(stacksViews: true, queue: queue)
-        let prompts = ProductsRouter(queue: queue)
+        let queue = window.productPresentationQueue
+        let funding = ProductsRouter(holdsQueue: false)
+        let prompts = ProductsRouter()
         funding.setPresentationView(page)
         prompts.setPresentationView(page)
         let sheet = StubView()
@@ -309,14 +318,13 @@ struct ProductsRouterTests {
         funding.present(view: sheet) {}
         prompts.present(view: prompt) {}
         funding.present(view: laterSheet) {}
-        try await waitUntil { sheet.presentedViewController === prompt && !prompt.isBeingPresented }
-        try await Task.sleep(for: .milliseconds(100))
+        try await waitUntil { sheet.presentedViewController === prompt && !prompt.isBeingPresented && queue.isSettled }
 
         #expect(prompt.presentedViewController == nil)
+        #expect(queue.waitingCount == 1)
 
         prompt.dismiss(animated: true)
         try await waitUntil { sheet.presentedViewController === laterSheet }
-
         withExtendedLifetime(window) {}
     }
 

@@ -1,4 +1,4 @@
-import Products
+@testable import Products
 import Testing
 import TrUAPIHost
 import UIKit
@@ -34,7 +34,7 @@ struct AppScannerHostBridgeTests {
         let window = try makeTestWindow(root: page)
         let bridge = AppScannerHostBridge(
             routerFacade: ProductRoutersFacade(
-                productsRouter: ProductsRouter(queue: ProductPresentationQueue()),
+                productsRouter: ProductsRouter(),
                 navigationRouter: MockNavigationRouter()
             ),
             visibility: ProductVisibility(application: StubApplication(), window: { window }),
@@ -99,9 +99,10 @@ struct AppScannerHostBridgeTests {
         await present(prompt, over: scanner)
         scan.cancel()
         let answer = try await scan.value
-        try await Task.sleep(for: .milliseconds(200))
 
+        // The cancel answers and decides on the scanner in one main actor turn.
         #expect(answer == .dismissed)
+        #expect(!scanner.isBeingDismissed)
         #expect(scanner.presentedViewController === prompt)
     }
 
@@ -109,17 +110,18 @@ struct AppScannerHostBridgeTests {
     func scanCancelledWhileWaitingOpensNothing() async throws {
         let page = StubProductPage(productId: productId)
         let window = try makeTestWindow(root: page)
-        let bridge = makeBridge(page: page, application: StubApplication(), window: window)
+        let application = StubApplication()
+        let bridge = makeBridge(page: page, application: application, window: window)
         await present(UIViewController(), over: page)
         page.dismiss(animated: true)
 
         let scan = Task { try await bridge.scanCode(productId: productId, executionKind: .app, request: request) }
-        try await Task.sleep(for: .milliseconds(50))
+        try await waitUntil { application.stateReads > 0 }
         scan.cancel()
         _ = try await scan.value
-        try await waitUntil { page.presentedViewController == nil }
-        try await Task.sleep(for: .milliseconds(200))
+        try await waitUntil { page.presentedViewController == nil && window.productPresentationQueue.isSettled }
 
+        #expect(window.productPresentationQueue.waitingCount == .zero)
         #expect(page.presentedViewController == nil)
     }
 
@@ -127,21 +129,24 @@ struct AppScannerHostBridgeTests {
     func scanCancelledWhileQueuedOpensNothing() async throws {
         let page = StubProductPage(productId: productId)
         let window = try makeTestWindow(root: page)
-        let router = ProductsRouter(queue: ProductPresentationQueue())
+        let queue = window.productPresentationQueue
+        let router = ProductsRouter()
         let bridge = makeBridge(page: page, application: StubApplication(), window: window, router: router)
         let prompt = StubProductPage(productId: productId)
         router.present(view: prompt) {}
         try await waitUntil { page.presentedViewController === prompt && !prompt.isBeingPresented }
 
         let scan = Task { try await bridge.scanCode(productId: productId, executionKind: .worker, request: request) }
-        try await Task.sleep(for: .milliseconds(100))
+        try await waitUntil { queue.waitingCount == 1 }
         scan.cancel()
         let answer = try await scan.value
-        prompt.dismiss(animated: true)
-        try await waitUntil { page.presentedViewController == nil }
-        try await Task.sleep(for: .milliseconds(200))
 
         #expect(answer == .dismissed)
+        #expect(queue.waitingCount == .zero)
+
+        prompt.dismiss(animated: true)
+        try await waitUntil { page.presentedViewController == nil && queue.isSettled }
+
         #expect(page.presentedViewController == nil)
     }
 
@@ -149,7 +154,7 @@ struct AppScannerHostBridgeTests {
         page: StubProductPage,
         application: StubApplication,
         window: UIWindow,
-        router: ProductsRouter = ProductsRouter(queue: ProductPresentationQueue())
+        router: ProductsRouter = ProductsRouter()
     ) -> AppScannerHostBridge {
         router.setPresentationView(page)
         return AppScannerHostBridge(
