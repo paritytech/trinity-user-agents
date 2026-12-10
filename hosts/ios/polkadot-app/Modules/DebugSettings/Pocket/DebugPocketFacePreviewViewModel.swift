@@ -79,7 +79,6 @@ final class DebugPocketFacePreviewViewModel {
 
         isLoading = true
         defer { isLoading = false }
-        materialsFace = nil
         keepLog = []
 
         do {
