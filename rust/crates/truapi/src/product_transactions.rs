@@ -41,7 +41,9 @@ use self::{
 };
 use crate::{
 	ProductId,
-	chain::{BlockBackend, BuildSource, ChainHeads, DecodedCall, EncodedExtrinsic, MortalExtrinsic},
+	chain::{
+		BlockBackend, ChainHeads, DecodedCall, EncodedExtrinsic, ExtrinsicService, MortalExtrinsic,
+	},
 	durable::{
 		DeferredSubmission, DomainId, DurableRequest, DurableSubmission, DurableTxEngine,
 		RegistrationError,
@@ -62,7 +64,7 @@ pub struct ProductTransactionsDeps {
 	/// The account a call's origin derives at registration.
 	pub signer: Arc<dyn ProductSigner>,
 	/// The metadata calls and signed transactions are decoded against.
-	pub source: Arc<dyn BuildSource>,
+	pub extrinsics: Arc<ExtrinsicService>,
 	/// The best block a signed transaction's era is read at.
 	pub heads: Arc<dyn ChainHeads>,
 	/// The hash of a signed transaction's birth block.
@@ -235,12 +237,12 @@ impl ProductTransactions {
 		genesis_hash: [u8; 32],
 		call_data: &[u8],
 	) -> Result<DecodedCall, HostCreateAndSubmitTransactionError> {
-		let runtime = self.deps.source.runtime_at_birth(H256(genesis_hash)).await.map_err(
+		let metadata = self.deps.extrinsics.build_metadata(H256(genesis_hash)).await.map_err(
 			|error| HostCreateAndSubmitTransactionError::ChainUnavailable {
 				reason: error.to_string(),
 			},
 		)?;
-		DecodedCall::decode(&runtime.metadata, call_data).map_err(|error| {
+		DecodedCall::decode(&metadata, call_data).map_err(|error| {
 			tracing::debug!(%error, "a product's call does not decode");
 			HostCreateAndSubmitTransactionError::FailedToDecode
 		})
@@ -265,12 +267,12 @@ impl ProductTransactions {
 		bytes: Vec<u8>,
 	) -> Result<MortalExtrinsic, HostSubmitTransactionError> {
 		let genesis = H256(genesis_hash);
-		let runtime = self.deps.source.runtime_at_birth(genesis).await.map_err(|error| {
+		let metadata = self.deps.extrinsics.build_metadata(genesis).await.map_err(|error| {
 			HostSubmitTransactionError::Unknown { reason: error.to_string() }
 		})?;
 		let deps = &self.deps;
 		EncodedExtrinsic::new(bytes)
-			.into_mortal(genesis, &runtime.metadata, deps.heads.as_ref(), deps.blocks.as_ref())
+			.into_mortal(genesis, &metadata, deps.heads.as_ref(), deps.blocks.as_ref())
 			.await
 			.map_err(refusal::signed_transaction_error)
 	}

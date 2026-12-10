@@ -32,16 +32,16 @@ fn install_product_transactions(
 	let chains = services.stack().chains();
 	let domains = ProductDomains { asset_hub: chains.asset_hub.into(), people: chains.people.into() };
 	let signer = Arc::new(Arc::downgrade(authority));
-	let source = offline_asset_hub();
+	let extrinsics = offline_asset_hub();
 	let registry =
-		with_product_transactions(DurableRegistry::new(), &domains, signer.clone(), source.clone());
+		with_product_transactions(DurableRegistry::new(), &domains, signer.clone(), extrinsics.clone());
 	let chain = FakeChain::new(130, 140);
 	services.install_product_transactions(ProductTransactions::new(ProductTransactionsDeps {
 		db: db.clone(),
 		engine: engine_on(db, registry),
 		domains,
 		signer,
-		source,
+		extrinsics,
 		heads: chain.clone(),
 		blocks: chain,
 	}));

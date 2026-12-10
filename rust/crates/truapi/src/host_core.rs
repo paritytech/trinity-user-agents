@@ -1508,7 +1508,7 @@ fn product_transactions(
 		engine: engine.clone(),
 		domains: product_domains(services),
 		signer,
-		source: services.extrinsics.clone(),
+		extrinsics: services.extrinsics.clone(),
 		heads: chain.clone(),
 		blocks: chain,
 	})

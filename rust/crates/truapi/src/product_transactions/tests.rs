@@ -9,7 +9,6 @@ use super::{
 	*,
 };
 use crate::{
-	chain::start_build,
 	durable::{DurableRegistry, FakeChain, GENESIS, engine_on},
 	store::open_temporary_core_db,
 	test_support::{REMARK_HI_CALL, account_id},
@@ -30,13 +29,13 @@ impl Harness {
 	fn new() -> Self {
 		let (dir, db) = open_temporary_core_db();
 		let signer = SwitchableSigner::new(Session::Wallet(1));
-		let source = offline_asset_hub();
+		let extrinsics = offline_asset_hub();
 		let domains = ProductDomains { asset_hub: GENESIS, people: PEOPLE };
 		let registry = with_product_transactions(
 			DurableRegistry::new(),
 			&domains,
 			signer.clone(),
-			source.clone(),
+			extrinsics.clone(),
 		);
 		let engine = engine_on(db.clone(), registry);
 		let chain = FakeChain::new(130, 140);
@@ -45,7 +44,7 @@ impl Harness {
 			engine,
 			domains,
 			signer: signer.clone(),
-			source,
+			extrinsics,
 			heads: chain.clone(),
 			blocks: chain,
 		};
@@ -118,10 +117,10 @@ fn remark_call(group: &str, key: &str) -> HostCreateAndSubmitTransactionRequest 
 
 /// A remark signed by wallet 1's product account on the offline Asset Hub.
 fn signed_remark() -> MortalExtrinsic {
-	let source = offline_asset_hub();
+	let extrinsics = offline_asset_hub();
 	let signer = wallet_signer(1);
 	let builder =
-		start_build(source.as_ref(), GENESIS).with_encoded_call(&REMARK_HI_CALL).with_origin(&signer);
+		extrinsics.build_mortal_extrinsic(GENESIS).with_encoded_call(&REMARK_HI_CALL).with_origin(&signer);
 	block_on(builder.build()).expect("the remark builds")
 }
 

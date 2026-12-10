@@ -8,7 +8,7 @@ use tracing::{debug, info};
 
 use super::{params::ProductCallParams, signer::ProductSigner};
 use crate::{
-	chain::{BuildSource, ExtrinsicBuildError, MortalExtrinsic, start_build},
+	chain::{ExtrinsicBuildError, ExtrinsicService, MortalExtrinsic},
 	durable::{
 		DeferredDurableTx, DurableTxEntry, DurableTxId, PolicyError, PolicyParams, Preparation,
 		SubmissionPolicy, VerdictFailureKind,
@@ -22,7 +22,7 @@ use crate::{
 pub struct ProductCallPolicy {
 	genesis: H256,
 	signer: Arc<dyn ProductSigner>,
-	source: Arc<dyn BuildSource>,
+	extrinsics: Arc<ExtrinsicService>,
 }
 
 /// Why no attempt of a call is built now.
@@ -35,9 +35,13 @@ enum NoAttempt {
 
 impl ProductCallPolicy {
 	/// A policy for the chain `genesis`, signing with `signer` and building
-	/// from `source`.
-	pub fn new(genesis: H256, signer: Arc<dyn ProductSigner>, source: Arc<dyn BuildSource>) -> Self {
-		Self { genesis, signer, source }
+	/// with `extrinsics`.
+	pub fn new(
+		genesis: H256,
+		signer: Arc<dyn ProductSigner>,
+		extrinsics: Arc<ExtrinsicService>,
+	) -> Self {
+		Self { genesis, signer, extrinsics }
 	}
 
 	/// The next attempt of `call`, or why there is none, at `now` in Unix
@@ -72,7 +76,8 @@ impl ProductCallPolicy {
 		params: &ProductCallParams,
 		signer: &Sr25519Signer,
 	) -> Result<MortalExtrinsic, NoAttempt> {
-		start_build(self.source.as_ref(), self.genesis)
+		self.extrinsics
+			.build_mortal_extrinsic(self.genesis)
 			.with_encoded_call(&params.call_data)
 			.with_origin(signer)
 			.build()

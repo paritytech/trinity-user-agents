@@ -7,7 +7,7 @@ use subxt::utils::H256;
 
 use super::{policy::ProductCallPolicy, signer::ProductSigner};
 use crate::{
-	chain::BuildSource,
+	chain::ExtrinsicService,
 	durable::{DomainId, DurableRegistry, Unobservable},
 };
 
@@ -32,15 +32,15 @@ impl ProductDomains {
 }
 
 /// `registry` with a product domain on each chain of `domains`, whose
-/// attempts `signer` signs and `source` builds.
+/// attempts `signer` signs and `extrinsics` builds.
 pub fn with_product_transactions(
 	registry: DurableRegistry,
 	domains: &ProductDomains,
 	signer: Arc<dyn ProductSigner>,
-	source: Arc<dyn BuildSource>,
+	extrinsics: Arc<ExtrinsicService>,
 ) -> DurableRegistry {
 	domains.chains().into_iter().fold(registry, |registry, genesis| {
-		let policy = ProductCallPolicy::new(genesis, signer.clone(), source.clone());
+		let policy = ProductCallPolicy::new(genesis, signer.clone(), extrinsics.clone());
 		registry.with_domain(product_domain(genesis), genesis, Arc::new(Unobservable), Arc::new(policy))
 	})
 }

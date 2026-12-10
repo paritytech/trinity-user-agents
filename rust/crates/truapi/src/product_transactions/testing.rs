@@ -8,7 +8,7 @@ use truapi::latest::ProductAccountId;
 
 use super::signer::ProductSigner;
 use crate::{
-	chain::{BuildSource, Node, extrinsic_service_over_node},
+	chain::{ExtrinsicService, Node, extrinsic_service_over_node},
 	host_internal::extrinsic::Sr25519Signer,
 	runtime::AuthorityError,
 };
@@ -75,8 +75,9 @@ impl ProductSigner for SwitchableSigner {
 	}
 }
 
-/// A build source over an offline Asset Hub whose finalized head is block 4.
-pub fn offline_asset_hub() -> Arc<dyn BuildSource> {
+/// An extrinsic service over an offline Asset Hub whose finalized head is
+/// block 4.
+pub fn offline_asset_hub() -> Arc<ExtrinsicService> {
 	let mut node = Node::new(4, 6);
 	node.metadata = ASSET_HUB_METADATA;
 	Arc::new(extrinsic_service_over_node(node, ASSET_HUB_PIPELINE))

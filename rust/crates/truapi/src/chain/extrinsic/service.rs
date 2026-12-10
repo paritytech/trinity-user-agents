@@ -5,6 +5,7 @@ use std::sync::Arc;
 use subxt::{
 	client::OnlineClientAtBlock,
 	config::SubstrateConfig,
+	metadata::ArcMetadata,
 	utils::{AccountId32, H256},
 };
 
@@ -82,6 +83,17 @@ impl ExtrinsicService {
 	/// block. `genesis` is what the extrinsic signs, whatever the node reports.
 	pub fn build_mortal_extrinsic(&self, genesis: H256) -> ExtrinsicBuilder<'_> {
 		start_build(self, genesis)
+	}
+
+	/// The metadata [`Self::build_mortal_extrinsic`] builds an extrinsic on
+	/// the chain `genesis` with.
+	///
+	/// It is the cached runtime's metadata when this service caches
+	/// `genesis`, and the finalized head's otherwise. Fails when that runtime
+	/// cannot be read.
+	pub async fn build_metadata(&self, genesis: H256) -> Result<ArcMetadata, ExtrinsicBuildError> {
+		let runtime = self.runtime_at_birth(genesis).await?;
+		Ok(runtime.metadata)
 	}
 
 	/// A service whose builds on `genesis` are all born at `block`, with the

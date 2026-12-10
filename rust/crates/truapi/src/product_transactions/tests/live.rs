@@ -47,16 +47,15 @@ async fn a_product_call_finalizes_on_asset_hub() {
 	let chain = live_chains([asset_hub_chain]);
 	let asset_hub = H256(asset_hub_chain.genesis());
 	let versions = FixedExtensionVersions::one_chain(asset_hub, ASSET_HUB_PIPELINE);
-	let source: Arc<dyn BuildSource> =
-		Arc::new(ExtrinsicService::over_chain(chain.clone(), Arc::new(versions)));
+	let extrinsics = Arc::new(ExtrinsicService::over_chain(chain.clone(), Arc::new(versions)));
 	let signer: Arc<dyn ProductSigner> = Arc::new(LiveWallet(entropy));
 	let domains = ProductDomains { asset_hub, people: PEOPLE };
 	let (_dir, db) = open_temporary_core_db();
 	let registry =
-		with_product_transactions(DurableRegistry::new(), &domains, signer.clone(), source.clone());
+		with_product_transactions(DurableRegistry::new(), &domains, signer.clone(), extrinsics.clone());
 	let engine = live_engine(&chain, db.clone(), registry);
 	let heads = Arc::new(chain.clone());
-	let deps = ProductTransactionsDeps { db, engine, domains, signer, source, heads: heads.clone(), blocks: heads };
+	let deps = ProductTransactionsDeps { db, engine, domains, signer, extrinsics, heads: heads.clone(), blocks: heads };
 	let transactions = ProductTransactions::new(deps);
 	let product = ProductId::for_test("myapp.dot");
 	let key = format!("remark-{}", current_unix_millis());
