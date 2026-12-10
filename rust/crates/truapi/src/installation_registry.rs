@@ -15,7 +15,7 @@ use alloy_sol_types::SolCall;
 use subxt::utils::H256;
 
 use crate::{
-	chain::{EvmContractError, RpcClientAtBlock, RuntimeApiCaller},
+	chain::{EvmContractCaller, EvmContractError, RpcClientAtBlock, RuntimeApiCaller},
 	chain_runtime::{ChainAccess, RuntimeFailure},
 	installation::InstallationId,
 	runtime::AuthorityError,
@@ -114,10 +114,8 @@ async fn read_encrypted_records(
 	contract: &[u8; 20],
 	owner: [u8; 20],
 ) -> Result<Vec<Vec<u8>>, RegistryReadError> {
-	use crate::chain::RuntimeApiCallerExt as _;
-
 	let call = getCoinageInstallationsCall { owner: owner.into() }.abi_encode();
-	let output = runtime.read(contract, &call).await?;
+	let output = EvmContractCaller::over(runtime).read(contract, &call).await?;
 	let records = getCoinageInstallationsCall::abi_decode_returns_validate(&output)
 		.map_err(RegistryReadError::Malformed)?;
 	Ok(records.into_iter().map(Vec::from).collect())

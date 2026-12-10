@@ -9,11 +9,10 @@
 //! reach any block the node still keeps, and submission goes through the
 //! shared chainHead client.
 //!
-//! Contract calls are the exception: a [`RuntimeApiCaller`] is taken as
-//! `&mut impl`, its transport selects the chain and block and
-//! [`RuntimeApiCallerExt`] reads contracts over it, and an
-//! [`EvmContractCaller`] prepares and executes writes on the one chain it
-//! was built for.
+//! Contract calls are the exception: a [`RuntimeApiCaller`] is passed owned
+//! or as `&mut`, and its transport selects the chain and block. An
+//! [`EvmContractCaller`] reads contracts over any of them, and prepares and
+//! executes writes on the one [`WritableChain`] it was built for.
 //!
 //! `Ok(None)` means the node knows the block, or the extrinsic in it, does
 //! not exist. A read the node cannot serve, such as the body or events of a
@@ -37,7 +36,7 @@ mod tx_submitter;
 mod tx_validator;
 
 pub use crate::evm_contract::{
-	EvmContractCaller, EvmContractError, PreparedEvmTransaction, RuntimeApiCallerExt,
+	EvmContractCaller, EvmContractError, PreparedEvmTransaction, WritableChain,
 };
 pub use account_nonces::AccountNonces;
 pub use block_backend::{BlockBackend, DispatchOutcome};

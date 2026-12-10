@@ -185,7 +185,7 @@ async fn live_asset_hub_reports_a_skipped_revision_as_pruned() {
 use alloy_primitives::U256;
 use alloy_sol_types::SolCall;
 use truapi::{
-	chain::{EvmContractError, RuntimeApiCaller, RuntimeApiCallerExt as _},
+	chain::{EvmContractCaller, EvmContractError, RuntimeApiCaller},
 	host_logic::dotns_gateway::{
 		DotnsError, DotnsRegistrar, DotnsTransport, classify_labels, discover_pop_controller,
 		is_dotted_lite_username, is_pop_issued, label_available, namehash_under, resolve_labels,
@@ -230,7 +230,7 @@ impl DotnsTransport for PlainRpc {
 	}
 
 	async fn view(&mut self, dest: &[u8; 20], input: Vec<u8>) -> Result<Vec<u8>, EvmContractError> {
-		self.read(dest, &input).await
+		EvmContractCaller::over(self).read(dest, &input).await
 	}
 
 	async fn views(
@@ -239,8 +239,8 @@ impl DotnsTransport for PlainRpc {
 		inputs: Vec<Vec<u8>>,
 	) -> Vec<Result<Vec<u8>, EvmContractError>> {
 		futures::future::join_all(inputs.into_iter().map(|input| {
-			let mut rpc = PlainRpc(self.0.clone());
-			async move { rpc.read(dest, &input).await }
+			let rpc = PlainRpc(self.0.clone());
+			async move { EvmContractCaller::over(rpc).read(dest, &input).await }
 		}))
 		.await
 	}

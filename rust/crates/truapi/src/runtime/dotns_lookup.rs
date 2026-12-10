@@ -17,7 +17,7 @@ use subxt::utils::H256;
 use tracing::{Instrument, Span, debug, instrument, warn};
 
 use crate::{
-	chain::{EvmContractError, RuntimeApiCaller},
+	chain::{EvmContractCaller, EvmContractError, RuntimeApiCaller},
 	chain_runtime::{ChainRuntime, LegacyConnection},
 	host_logic::dotns_gateway::{DotnsError, DotnsTransport},
 	time::within,
@@ -135,9 +135,7 @@ impl DotnsTransport for DotnsLookup {
 		dest: &[u8; 20],
 		inputs: Vec<Vec<u8>>,
 	) -> Vec<Result<Vec<u8>, EvmContractError>> {
-		use crate::chain::RuntimeApiCallerExt as _;
-
-		let results = self.read_batch(dest, inputs).await;
+		let results = EvmContractCaller::over(&mut *self).read_batch(dest, inputs).await;
 		for result in &results {
 			self.span.in_scope(|| {
 				debug!(
