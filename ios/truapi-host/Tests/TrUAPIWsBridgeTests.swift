@@ -274,8 +274,9 @@ final class StubCoreStorage: HostCoreStorageBackend, @unchecked Sendable {
     }
 }
 
-/// The previewnet stack host builds bundle, read from the repository's
-/// `stacks/`, so the core verifies a real descriptor against its link.
+/// The previewnet stack the preview build bundles: its config and descriptor
+/// read from the repository's `stacks/`, so the core reads a real config and
+/// verifies a real descriptor against its link.
 ///
 /// The tests run on a simulator, which reads the host file system, so the
 /// path comes from this file's location rather than a test bundle resource.
@@ -284,11 +285,9 @@ func previewnetStack() throws -> BundledStack {
         .deletingLastPathComponent()
         .appendingPathComponent("../../../stacks")
         .standardizedFileURL
-    let link = try String(contentsOf: stacks.appendingPathComponent("previewnet.link"), encoding: .utf8)
     return try BundledStack(
-        pointer: link.trimmingCharacters(in: .whitespacesAndNewlines),
-        descriptor: Data(contentsOf: stacks.appendingPathComponent("previewnet.json")),
-        reservedValues: ReservedValuesPolicy(allowed: false)
+        config: Data(contentsOf: stacks.appendingPathComponent("preview.build.json")),
+        descriptor: Data(contentsOf: stacks.appendingPathComponent("previewnet.json"))
     )
 }
 
@@ -381,13 +380,20 @@ final class StubHostBridge: HostBridge, @unchecked Sendable {
     func localStorageClear(key: String) throws { try storage.clear(key: key) }
 }
 
-// Conforms to `ChatHostBridge` so a new requirement there fails this job.
-// Every member is written out: the protocol supplies no defaults.
+// Conforms to `ChatHostBridge`, so a new requirement without a default fails
+// this job. The stub writes each member, also the members that have a default.
 final class StubChatHostBridge: ChatHostBridge {
     func createRoom(
         roomId _: String,
         name _: String,
         icon _: String
+    ) async throws -> ChatRoomRegistrationStatus { .new }
+
+    func createRoom(
+        roomId _: String,
+        name _: String,
+        icon _: ImageSource?,
+        config _: ChatRoomConfig
     ) async throws -> ChatRoomRegistrationStatus { .new }
 
     func registerBot(
@@ -403,6 +409,24 @@ final class StubChatHostBridge: ChatHostBridge {
     func setRoomFooter(roomId _: String, footer _: ChatRoomFooter) async throws {}
 
     func listRooms() async throws -> [ChatRoom] { [] }
+
+    func room(roomId _: String) async throws -> ChatRoomState { .unknown }
+
+    func setRoomMetadata(roomId _: String, metadata _: ChatRoomMetadata) async throws -> ChatRoomChangeOutcome {
+        .applied
+    }
+
+    func setRoomPreview(roomId _: String, preview _: ChatRoomPreview) async throws -> ChatRoomChangeOutcome {
+        .applied
+    }
+
+    func deleteRoom(roomId _: String) async throws -> ChatRoomChangeOutcome { .applied }
+
+    func updateFeed(
+        roomId _: String,
+        update _: ChatFeedUpdate,
+        persist _: Bool
+    ) async throws -> ChatRoomChangeOutcome { .applied }
 }
 
 private extension CoreAttributeValue {

@@ -28,7 +28,6 @@ dependencies {
     // The app supplies ML Kit per flavor, as for :common.
     compileOnly(libs.google.play.services.mlkit)
     testImplementation(libs.google.play.services.mlkit)
-    implementation(project(":bindings:sr25519-vrf"))
 
     implementation(project(":common"))
     implementation(project(":tools:ipfs:api"))
@@ -39,12 +38,8 @@ dependencies {
     implementation(project(":feature:chats:api"))
     implementation(project(":feature:account:api"))
     implementation(project(":feature:settings:api"))
-    implementation(project(":feature:transaction-storage:api"))
     implementation(project(":feature:transactions:api"))
     implementation(project(":feature:statement-store:api"))
-    implementation(project(":feature:pgas:api"))
-    implementation(project(":feature:balances:api"))
-    implementation(project(":feature:people:api"))
     implementation(project(":feature:scan:api"))
     implementation(project(":feature:usernames:api"))
     implementation(project(":feature:dotns:api"))
@@ -69,14 +64,16 @@ dependencies {
     }
 }
 
-// The stack assets the app ships, which :bindings:truapi-host syncs from the core checkout.
+// The stack assets the app ships, which :bindings:truapi-host syncs from the core checkout per build type.
 val stackAssetsDir = project(":bindings:truapi-host").layout.buildDirectory.dir("truapi-stacks")
 
 tasks.withType<Test>().configureEach {
-    // The unit tests start the runtime from those assets, so a refreshed stack reruns them.
-    dependsOn(":bindings:truapi-host:syncStacks")
-    inputs.dir(stackAssetsDir).withPropertyName("stackAssets").withPathSensitivity(PathSensitivity.RELATIVE)
-    systemProperty("truapi.stackAssets", stackAssetsDir.get().asFile.relativeTo(projectDir).path)
+    // The unit tests start the runtime from the stack their build type ships, so a refreshed stack reruns them.
+    val variantName = name.removePrefix("test").removeSuffix("UnitTest")
+    val buildTypeAssets = stackAssetsDir.map { it.dir(variantName.replaceFirstChar { first -> first.lowercase() }) }
+    dependsOn(":bindings:truapi-host:sync${variantName}Stack")
+    inputs.dir(buildTypeAssets).withPropertyName("stackAssets").withPathSensitivity(PathSensitivity.RELATIVE)
+    systemProperty("truapi.stackAssets", buildTypeAssets.get().asFile.relativeTo(projectDir).path)
 
     // Instrument only when the coverage report is actually being built, so an ordinary test run is unaffected.
     extensions.configure<JacocoTaskExtension> {

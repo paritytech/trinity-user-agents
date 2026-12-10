@@ -4,13 +4,9 @@ import IssueMonitoring
 
 extension ProductNotificationDiagnostics {
     /// Diagnostics whose events land in `recorder` with a fixed origin and clock.
-    static func recording(
-        into recorder: RecordingHostEventRecorder,
-        issues: any IssueReporting = NoopIssueReporter()
-    ) -> ProductNotificationDiagnostics {
+    static func recording(into recorder: RecordingHostEventRecorder) -> ProductNotificationDiagnostics {
         ProductNotificationDiagnostics(
             recorder: recorder,
-            issues: issues,
             origin: GameReminderDiagnostics.testOrigin,
             monotonicMilliseconds: { GameReminderDiagnostics.testMonotonicMilliseconds }
         )
@@ -23,9 +19,7 @@ func expectedProductNotificationHostEvent(
     productId: String,
     id: UInt32?,
     deliveredAt: Date? = nil,
-    scheduledAtMs: Int? = nil,
-    level: HostLogLevel = .info,
-    tags: [String: String] = [:]
+    scheduledAtMs: Int? = nil
 ) -> HostEvent {
     let expectedTags = [
         "host.app_variant": "test",
@@ -48,9 +42,9 @@ func expectedProductNotificationHostEvent(
 
     return HostEvent(
         name: "host.product_notification.\(step)",
-        level: level,
+        level: .info,
         fingerprint: ["host.product_notification.\(step)"],
-        tags: expectedTags.merging(tags) { _, new in new },
+        tags: expectedTags,
         extras: extras,
         counters: [:]
     )

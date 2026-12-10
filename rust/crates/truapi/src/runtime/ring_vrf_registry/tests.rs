@@ -92,7 +92,7 @@ fn stack_in(id: &str, generation: &str, people: [u8; 32]) -> Stack {
 	let identity = StackIdentity { id: id.to_string(), generation: generation.to_string() };
 	let chains = StackChains { people, ..paseo.chains().clone() };
 	let allowed = crate::platform::ReservedValuesPolicy::ALLOWED;
-	Stack::new(identity, "paseo".to_string(), "paseo".to_string(), chains, &allowed)
+	Stack::new(identity, "paseo".to_string(), "paseo".to_string(), chains, Vec::new(), &allowed)
 		.expect("test stack is valid")
 }
 

@@ -183,7 +183,8 @@ e2e/host-playground/       host-playground suite run inside the native host apps
 e2e/native-ui/             Maestro flows through the native host apps' own screens; see its README
 stacks/                    Generated link and signed descriptor of each signed known Trinity stack, which
                            host builds bundle, and in light-specs/ the light specs truapi-host ships for
-                           its built-ins; scripts/update-stacks.sh writes them from the crate's list
+                           its built-ins; scripts/update-stacks.sh writes them from the crate's list.
+                           Also Parity's host build configs (*.build.json), each naming one of those stacks
 docs/                      Design docs, RFCs, feature proposals
 scripts/codegen.sh         Regenerate the TS client from the Rust source
 scripts/refresh-host-import.sh
@@ -227,9 +228,8 @@ dependency. The UniFFI bindings and the container bundle are gitignored build
 outputs; `scripts/rebuild.sh` regenerates them along with the xcframework
 (`make xcframework` + `make uniffi`); see
 [`ios/truapi-host/README.md`](ios/truapi-host/README.md).
-The container publishes the shared client and a temporary MessagePort adapter for
-older SDKs. The adapter's removal is tracked in [#881](https://github.com/paritytech/trinity-user-agents/issues/881);
-CLI and iframe MessagePort transports remain supported.
+The container publishes `window.__HOST_API_TRANSPORT__`, a frame channel over its
+host connection. Each product's SDK builds its own client over it.
 The [container permission boundary](js/container/README.md) documents the protected
 operations and the built-ins that remain mutable for product compatibility.
 Native bindings expose the canonical Rust domain and protocol value types;
@@ -237,13 +237,13 @@ native-only adapter types are limited to lifecycle and callback behavior.
 The core requests product worker transitions through `requestWorkerTransition`
 (`request_worker_transition` in Rust). `Start` requires the worker to run;
 `Stop` permits it to stop when no references remain.
-A native wallet that runs its own SSO transport opens one SSO service per peer with `openSsoService` and passes it each incoming message; `prepareDisconnectRequest` builds a wallet-initiated disconnect. The core binds each service to the wallet activation that authenticated the peer. The [iOS SDK guide](ios/truapi-host/README.md#sso-session-handling) gives the call sequence.
+A native wallet that runs its own SSO transport opens one SSO service per peer with `openSsoService` and passes it each incoming message; `prepareDisconnectRequest` builds a wallet-initiated disconnect. The core binds each service to the wallet activation that authenticated the peer. The [iOS SDK guide](ios/truapi-host/README.md#sso-session-handling) and the [Android SDK guide](android/truapi-host/README.md#sso-session-handling) give the call sequence.
 See the core's [inter-host SSO design](rust/crates/truapi/RUNTIME.md#inter-host-sso)
 for typed handlers, canonical resource types, and consent bound to the signing session.
 
 Rust embedders use `HostRuntime<PairingHost>` with a paired wallet or `HostRuntime<SigningHost>` with a local wallet. Product connections use the host’s accounts and session with either the default platform adapters or adapters supplied for a native execution. Both roles accept optional chat and contacts adapters through `with_platforms`. The shared runtime installs platform adapters, tracks product workers and loads images.
 
-`HostAccounts` serves every product account operation on both host roles: it checks access, confirms signing and allocation requests with the user, keeps the grants it was issued in its `HostGrantStore`, and signs with delegated keys. Wallet work sits behind an `AccountHolder`: `WalletAccountHolder` on a signing host, or `RemoteAccountHolder` on a paired host, which sends wallet operations to the phone; the phone confirms signing, transaction, VRF and allocation requests again. `RemoteAccountHolder` derives entropy and contact handles from the paired session itself and refuses exact statement proofs, which a paired host signs only with a kept AutoSigning key. One `ProductConsent` per runtime holds account-access decisions and runs their prompts. `PairingHost` and `SigningHost` build these parts for their role. `SigningHost` owns login, logout and the wallet lifecycle; on a paired host `SsoRequestService` owns login and the paired session, and `PairingHost` owns logout; see [runtime ownership and lifecycle](rust/crates/truapi/RUNTIME.md#the-two-roles).
+`HostAccounts` serves every product account operation on both host roles: it checks access, confirms signing and allocation requests with the user, keeps grants in its `HostGrantStore` for one wallet activation or across sessions for the same pairing, and signs with delegated keys. Wallet work sits behind an `AccountHolder`: `WalletAccountHolder` on a signing host, or `RemoteAccountHolder` on a paired host, which sends wallet operations to the phone; the phone confirms signing, transaction, VRF and allocation requests again. `RemoteAccountHolder` derives entropy and contact handles from the paired session itself and refuses exact statement proofs, which a paired host signs only with a kept AutoSigning key. One `ProductConsent` per runtime holds account-access decisions and runs their prompts. `PairingHost` and `SigningHost` build these parts for their role. `SigningHost` owns login, logout and the wallet lifecycle; on a paired host `SsoRequestService` owns login and the paired session, and `PairingHost` owns logout; see [runtime ownership and lifecycle](rust/crates/truapi/RUNTIME.md#the-two-roles).
 
 Each product connection is served by a `ProductRuntimeHost`, which combines `HostAccounts`, a `HostSession` (`SigningHost` or `SsoRequestService`) for login, disconnect and identity lookup, and a per-product `ProductConnection` for adapters, permissions and action streams.
 
@@ -613,6 +613,20 @@ so `make dev` leaves the board empty with no error.
 
 ## How it works
 
+A product calls `@parity/truapi`, which encodes each call as a SCALE frame and sends it to the Rust core. In a browser, `@parity/truapi-host` runs the core as WASM in a Worker and passes it the frames over a `MessagePort`. The iOS and Android apps open a localhost WebSocket bridge in the core for the product's WebView to connect to, and implement the core's platform callbacks through UniFFI. The `truapi-host` CLI links the core and takes frames over a WebSocket. Each host supplies the core's chain connections: dotli and the CLI through `truapi-provider`, the phone apps through their own WebSocket clients.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/truapi-architecture-dark.svg">
+  <img alt="A product calls @parity/truapi, which sends frames to the truapi core: over a MessagePort to @parity/truapi-host in the browser, over a localhost WebSocket from a WebView in the iOS and Android apps, and over a WebSocket to the truapi-host CLI. The core takes its chain configuration from a Trinity stack descriptor and runs ring-VRF operations through truapi-verifiable. dotli and the CLI reach chains through truapi-provider, and the iOS and Android apps use their own WebSocket clients. truapi-codegen generates the TypeScript client." src="docs/assets/truapi-architecture-light.svg">
+</picture>
+
+Inside the core, `ProductRuntime` hands each frame to the dispatcher, which routes it to a typed handler in `ProductRuntimeHost`. The handlers call the host roles, NFT purses and `ChainRuntime`. The red boxes are the platform callbacks a host implements: UI prompts, storage, the `ChainProvider` JSON-RPC connection, host services, `OptionalPlatform` and payments.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/truapi-core-dark.svg">
+  <img alt="Product frames reach ProductRuntime through the WASM or localhost WebSocket bridge, or directly from the CLI's frame server. The dispatcher routes each call to ProductRuntimeHost, which hands it to host roles, NFT purses or ChainRuntime. Red boxes are the platform callbacks the host implements: UI prompts, storage, the ChainProvider JSON-RPC connection, host services, OptionalPlatform and payments." src="docs/assets/truapi-core-light.svg">
+</picture>
+
 1. The protocol is defined as Rust traits in [`rust/crates/truapi/`](rust/crates/truapi/), with each trait tagged `#[wire_trait(id = N)]` and each method tagged `#[wire(id = N)]` for a stable byte-level `(trait, method)` dispatch table. Every method's doc comment must carry a ` ```ts ` example, which codegen extracts into the playground's EXAMPLE tab; the build fails if any method is missing one.
 2. `truapi-codegen` reads rustdoc JSON for that crate and generates the TypeScript client under git-ignored paths in `js/packages/truapi/`. The client keeps historical payload codecs only for wire versions its methods send or receive. Host callbacks use the latest protocol payloads.
 3. Higher-level SDKs wrap the typed client; the transport encodes SCALE frames and ships them over WebSocket, `MessagePort`, or `postMessage` in iframe mode to the host.
@@ -732,21 +746,27 @@ reply in each version, and host failures. Android and iOS hosts with Sentry enab
 lifecycle through `host.reminder.*` Sentry events without changing reminder
 delivery or cleanup.
 
-iOS hosts with Sentry enabled report each product notification through
-`host.product_notification.*` events, tagged with
+iOS hosts with Sentry enabled report the steps of each product notification
+through `host.product_notification.*` events, tagged with
 `product_notification.product_id`. An event of a booking that has an id
-carries it as the extra `product_notification.id`. A booking that fails on
-the store or the system also reports a `CriticalIssue` under flow
-`product-notification`. One refused at the slot limit does not.
+carries it as the extra `product_notification.id`. A booking that failed on
+the store or the system leaves through the core's marker table instead, as
+`truapi.product_notification.not_scheduled` at error, and one refused at the
+slot limit as `truapi.product_notification.limit_reached` at warning. Each
+carries only the keys the table declares for it, which is where their names,
+their levels and their grouping are settled.
 
-Android hosts with Sentry enabled report each product notification through
-`host.product_notification.*` events, tagged with
+Android hosts with Sentry enabled report the steps of each product
+notification through `host.product_notification.*` events, tagged with
 `product_notification.product_id`. An event of a booking that has an id
-carries it as the extra `product_notification.id`. A booking that breaks
-also reports a `CriticalIssue` under flow `product-notification`. It breaks
-when its new id is already taken, when the system refuses its alarm, or when
-the store fails to read the bookings or to save this one. One refused at the
-slot limit reports no issue.
+carries it as the extra `product_notification.id`. A booking that broke
+leaves through the core's marker table instead, as
+`truapi.product_notification.not_scheduled` at error, and one refused at the
+slot limit as `truapi.product_notification.limit_reached` at warning. A
+booking breaks when its new id is already taken, when the system refuses its
+alarm, or when the store fails to read the bookings or to save this one. Each
+marker carries only the keys the table declares for it, which is where their
+names, their levels and their grouping are settled.
 
 `Scanner` (`scan`) opens the host's own QR and barcode viewfinder (RFC
 "Host-drawn scanner"). The Android app draws it. Both CLI host roles answer
@@ -776,10 +796,8 @@ The host serves that script itself, with no imports or environment variables
 needed. It installs the shared host transport and browser container before
 product code runs. Keep the tag before application scripts, without `async` or
 `defer`. SDK calls and permission checks share one connection. Each product
-encodes its frames with its own `@parity/truapi`. Updated SDKs keep their
-client across reconnects. SDKs that predate the injected transport use the
-MessagePort adapter, which survives a reconnect too: what the lost connection
-carried ends with a `HostFailure` error.
+encodes its frames with its own `@parity/truapi`, and its client survives
+reconnects. What the lost connection carried fails with `ConnectionResetError`.
 A visible page retries a failed reconnect after 250 ms, 1 s and 4 s; after that, the next API
 call or return to a visible page tries again.
 On iOS the host rebinds its localhost listener on the same port each time the app
@@ -956,6 +974,23 @@ is Apple bookkeeping rather than CI. The workflows that register a device and
 regenerate the profile are held until the cutover, tracked on #764; the device
 preview itself is tracked on #681.
 
+### Trying the app on Xcode 27
+
+The app builds with Xcode 26.4.1. Building with Xcode 27 turns on support for
+screens the UI is not ready for yet, so one runner carries Xcode 27 under its
+own `parity-macos-xcode27` label and nothing runs there unless asked.
+
+Label a pull request `ci:ios-xcode27` to run the app's tests and the
+TrUAPIHost package check with Xcode 27, and to attach a signed device build
+made with it. The device build installs like the one above, onto a registered
+phone, and its comment says it was built with Xcode 27. It has the same
+bundle id as the other device build, so installing either replaces the one
+already on the phone, and nothing in the app says which Xcode built it. The
+warnings the build
+produces are attached to the run rather than checked against the baseline,
+which is Xcode 26's. With one runner, each push cancels the pull request's
+previous run.
+
 ### An Android build that installs on a phone
 
 Label a pull request `ci:android-device` and `android-device-preview.yml`
@@ -1046,7 +1081,7 @@ Variables: `APPLICATION_ID`, `APPLICATION_NAME`, `CURRENCY_SYMBOL`,
 `LOG_COLLECTION_EMAIL`, `PRIVACY_POLICY_URL`, `TERMS_OF_USE_URL`,
 `SENTRY_ORG`, `SENTRY_PROJECT`, `GAME_RESULTS_FALLBACK_URL`,
 `REFERRAL_WEB_HOST`, `CONTACT_EMAIL`, `ANDROID_FIREBASE_GROUP`,
-`ANDROID_FIREBASE_DEBUG_GROUP`, and optionally `IOS_BUNDLE_ID`, the iOS app's
+`ANDROID_FIREBASE_DEBUG_GROUP`, `PASSKEY_RP_ID`, and optionally `IOS_BUNDLE_ID`, the iOS app's
 bundle id the Android app names as the APNs topic for chat pushes to iOS
 contacts. It defaults to `io.parity.polkadotapp`, matching the iOS nightly;
 debug builds append `.develop` and safetynet `.safety`, as the iOS builds do.
@@ -1055,6 +1090,10 @@ debug builds append `.develop` and safetynet `.safety`, as the iOS builds do.
 `long` literal, and a twelve digit project number overflows an `int` without
 one. Everything the app needs at runtime beyond these comes from Firebase
 Remote Config, keyed on an `environment` signal the build sets.
+
+`PASSKEY_RP_ID` is the domain the gp builds create wallet passkeys on, `paseo.li`, whose
+`assetlinks.json` trusts the nightly, debug and safetynet ids signed with the develop key.
+Changing it strands every passkey wallet whose recovery phrase was not written down.
 
 ### Instrumented tests
 
@@ -1103,7 +1142,7 @@ Prerequisites:
 The `TRUAPI_ANDROID_E2E_*` environment variables override every default
 (device, APK, product, room, message, username, URL, report path).
 
-The public `host-playground` test list runs inside the native host apps; see [e2e/host-playground/README.md](e2e/host-playground/README.md). On iOS the same workflow then drives the app's own screens with the Maestro flows in [e2e/native-ui/README.md](e2e/native-ui/README.md).
+The public `host-playground` test list runs inside the native host apps; see [e2e/host-playground/README.md](e2e/host-playground/README.md). The same workflow then drives each app's own screens with the Maestro flows in [e2e/native-ui/README.md](e2e/native-ui/README.md).
 
 ## Regenerate the TypeScript client
 
