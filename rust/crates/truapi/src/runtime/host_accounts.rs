@@ -1126,7 +1126,7 @@ impl<H: AccountHolder> HostAccounts<H> {
 	/// Submit the user's Honour vote or clear through the holder. A local
 	/// holder shows the sheet here; a paired one shows it on the device with
 	/// the key. Once the user confirms, the host still submits the vote or
-	/// clear when the product cancels the call.
+	/// clear when the product cancels the call or its deadline passes.
 	pub async fn honour(
 		self: &Arc<Self>,
 		session: &AuthoritySession,
@@ -1134,10 +1134,11 @@ impl<H: AccountHolder> HostAccounts<H> {
 		connection: &Arc<ProductConnection>,
 		operation: HonourOperation,
 	) -> Result<(), HonourError> {
-		let cx = super::remote_authority_context_with_default(
-			cx,
-			super::HONOUR_REMOTE_AUTHORITY_RESPONSE_TIMEOUT,
-		);
+		// The call cancels at its own deadline instead of timing out: a paired
+		// host withdraws a request from the phone only on a cancel, and a vote
+		// the product saw fail must not be cast from a sheet left open.
+		let timeout = cx.timeout().unwrap_or(super::HONOUR_REMOTE_AUTHORITY_RESPONSE_TIMEOUT);
+		let cx = CallContext::with_parts(cx.request_id().to_owned(), cx.cancel().clone());
 		if let Some(reason) = cx.cancel().reason() {
 			return Err(super::authority_cancellation_error(&cx, reason).into());
 		}
@@ -1164,12 +1165,24 @@ impl<H: AccountHolder> HostAccounts<H> {
 		// A closing product drops this call without a cancel, which would leave
 		// its sheet open and every later vote waiting behind it.
 		let mut cancellation_guard = CancellationGuard(Some(cx.cancel().clone()));
-		let result = super::remote_authority_call(&cx, outcome).await;
+		let call = super::remote_authority_call(&cx, outcome).fuse();
+		let deadline = futures_timer::Delay::new(timeout).fuse();
+		pin_mut!(call, deadline);
+		let result = futures::select! {
+			result = call => result,
+			() = deadline => {
+				cx.cancel().cancel();
+				let reason = CancellationReason::TimedOut { timeout };
+				Err(super::authority_cancellation_error(&cx, reason).into())
+			}
+		};
 		cancellation_guard.0 = None;
 		result
 	}
 
 	/// The status of the product's latest Honour vote or clear on a subject.
+	/// A paired holder starts its deadline for the phone's answer only once
+	/// no vote or clear of its own waits on the phone.
 	pub async fn honour_status(
 		&self,
 		session: &AuthoritySession,
@@ -1177,9 +1190,8 @@ impl<H: AccountHolder> HostAccounts<H> {
 		connection: &ProductConnection,
 		query: HonourStatusQuery,
 	) -> HonourStatusResponse {
-		let cx = super::remote_authority_context(cx);
-		let invocation = local_invocation(&cx, session, &connection.product);
-		super::remote_authority_call(&cx, self.holder.honour_status(invocation, query)).await
+		let invocation = local_invocation(cx, session, &connection.product);
+		self.holder.honour_status(invocation, query).await
 	}
 
 	/// Create a ring proof with a kept key, or ask the holder.
