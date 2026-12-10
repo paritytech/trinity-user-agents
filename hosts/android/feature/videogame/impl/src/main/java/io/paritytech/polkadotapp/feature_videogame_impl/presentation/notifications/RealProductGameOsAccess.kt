@@ -6,13 +6,14 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
-import androidx.activity.ComponentActivity
 import androidx.activity.result.ActivityResult
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import dagger.hilt.android.qualifiers.ApplicationContext
+import io.paritytech.polkadotapp.common.presentation.resources.ContextManager
 import io.paritytech.polkadotapp.common.utils.ActivityResultExecutor
+import io.paritytech.polkadotapp.common.utils.CoroutineDispatchers
 import io.paritytech.polkadotapp.common.utils.canScheduleExactAlarms
 import io.paritytech.polkadotapp.common.utils.permissions.ForegroundPrompt
 import io.paritytech.polkadotapp.common.utils.permissions.PermissionAsker
@@ -27,6 +28,8 @@ class RealProductGameOsAccess @Inject constructor(
     @param:ApplicationContext private val context: Context,
     private val permissionAsker: PermissionAsker,
     private val foregroundPrompt: ForegroundPrompt,
+    private val contextManager: ContextManager,
+    private val coroutineDispatchers: CoroutineDispatchers,
 ) : ProductGameOsAccess {
     override suspend fun requestNotifications(): Result<Unit> {
         val allowed = NotificationManagerCompat.from(context).areNotificationsEnabled() ||
@@ -38,7 +41,7 @@ class RealProductGameOsAccess @Inject constructor(
         if (context.canScheduleExactAlarms()) {
             Result.success(Unit)
         } else {
-            exactAlarmAccess(foregroundPrompt.ask { activity -> ExactAlarmAccessExecutor(activity).execute().getOrNull() })
+            exactAlarmAccess(foregroundPrompt.ask { ExactAlarmAccessExecutor(context, contextManager, coroutineDispatchers).execute().getOrNull() })
         }
 
     // READ as well: deduping an added event queries the calendar.
@@ -71,10 +74,12 @@ private fun grantedOr(allowed: Boolean, skipReason: GameReminderSkipReason, mess
 
 // The settings screen returns CANCELED whatever the user chose, so the answer is read back from the OS.
 private class ExactAlarmAccessExecutor(
-    private val activity: ComponentActivity,
-) : ActivityResultExecutor<Boolean>(activity) {
+    private val context: Context,
+    contextManager: ContextManager,
+    coroutineDispatchers: CoroutineDispatchers,
+) : ActivityResultExecutor<Boolean>(contextManager, coroutineDispatchers) {
     override fun createIntent() =
-        Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, "package:${activity.packageName}".toUri())
+        Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, "package:${context.packageName}".toUri())
 
-    override fun handleResult(result: ActivityResult) = Result.success(activity.canScheduleExactAlarms())
+    override fun handleResult(result: ActivityResult) = Result.success(context.canScheduleExactAlarms())
 }

@@ -76,9 +76,9 @@ class DockletDrawbridgeTest {
     }
 
     @Test
-    fun `the edge glow runs 200 dp down from the hidden dock's top, 24 dp wide`() {
+    fun `the edge glow runs 200 dp down from the hidden dock's top, 24 dp wide, and only its outer 10 dp catch a touch`() {
         assertEquals(DockletFrame(378.dp, 420.dp, 24.dp, 200.dp), reference.glowFrame)
-        assertEquals(DockletFrame(355.dp, 420.dp, 47.dp, 200.dp), reference.grabZone)
+        assertEquals(DockletFrame(392.dp, 420.dp, 10.dp, 200.dp), reference.catchStrip)
     }
 
     @Test
@@ -127,19 +127,19 @@ class DockletDrawbridgeTest {
     }
 
     @Test
-    fun `a held dock turns half the angle and keeps the grabbed point under the finger`() {
+    fun `a held dock turns half the angle and keeps the grabbed point with the finger, lift resisted`() {
         val touch = DockletPoint(200f, 816f)
         val hold = DockletHold(reference, touch, 0f, reference.hideTravel(touch.x), DockletPose.Zero)
         val finger = DockletPoint(250f, 780f)
 
-        hold.track(finger, 0.4f)
+        hold.track(finger, 0.2f)
         val pose = hold.pose()
 
-        assertEquals(0.5f * 0.4f * 90f, pose.angleDegrees, EPS)
+        assertEquals(0.5f * 0.2f * 90f, pose.angleDegrees, EPS)
         val grabbed = reference.map(touch, pose)
-        val lead = 56f * DockletDrawbridge.smoothstep(0.4f)
+        val lead = 56f * DockletDrawbridge.smoothstep(0.2f)
         assertEquals(finger.x + lead, grabbed.x, EPS)
-        assertEquals(finger.y, grabbed.y, EPS)
+        assertEquals(touch.y - DockletDrawbridge.rubberBand(36f, 24f), grabbed.y, EPS)
     }
 
     @Test
@@ -173,13 +173,17 @@ class DockletDrawbridgeTest {
     }
 
     @Test
-    fun `above the glow top the dock follows at most 40 dp more`() {
+    fun `a lift resists from the first point and never raises the grabbed point 24 dp`() {
         val touch = DockletPoint(200f, 816f)
-        val hold = DockletHold(reference, touch, 0f, reference.hideTravel(touch.x), DockletPose.Zero)
+        val rises = listOf(10f, 100f, 330f, 2000f).map { lift ->
+            val hold = DockletHold(reference, touch, 0f, reference.hideTravel(touch.x), DockletPose.Zero)
+            hold.track(DockletPoint(200f, touch.y - lift), 0f)
+            touch.y - reference.map(touch, hold.pose()).y
+        }
 
-        hold.track(DockletPoint(250f, -1000f), 0.5f)
-
-        assertTrue(reference.map(touch, hold.pose()).y >= 420f - 40f)
+        assertTrue(rises[0] > 0f && rises[0] < 10f - EPS)
+        assertTrue(rises.zipWithNext().all { (lower, higher) -> lower < higher })
+        assertTrue(rises.last() < 24f)
     }
 
     @Test

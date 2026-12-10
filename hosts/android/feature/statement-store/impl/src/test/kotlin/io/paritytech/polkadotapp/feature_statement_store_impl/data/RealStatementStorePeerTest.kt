@@ -1,87 +1,58 @@
 package io.paritytech.polkadotapp.feature_statement_store_impl.data
 
 import io.paritytech.polkadotapp.chains.multiNetwork.KnownChains
+import io.paritytech.polkadotapp.feature_statement_store_api.domain.models.StatementStoreActivity
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
 import org.junit.Test
-import kotlin.time.Duration
-import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
 class RealStatementStorePeerTest {
-    private val peer = peer(GRACE)
-
-    private fun peer(grace: Duration) = RealStatementStorePeer(
+    private val peer = RealStatementStorePeer(
         KnownChains(people = "people", assetHub = "hub", bulletIn = "bulletin", hydration = null),
-        handoverGrace = grace,
     )
 
     @Test
-    fun `an open subscription that has sent nothing is not answered`() = runBlocking<Unit> {
+    fun `is idle when nothing is open`() = runBlocking<Unit> {
+        assertEquals(StatementStoreActivity.Idle, activity())
+    }
+
+    @Test
+    fun `is waiting when an open subscription has sent nothing`() = runBlocking<Unit> {
         val subscription = Subscription()
 
         subscription.open {
-            assertFalse(answered())
+            assertEquals(StatementStoreActivity.Waiting, activity())
         }
     }
 
     @Test
-    fun `a page from the peer answers the subscription`() = runBlocking<Unit> {
+    fun `stays waiting when a page fails to parse`() = runBlocking<Unit> {
         val subscription = Subscription()
 
         subscription.open {
-            subscription.sendPage()
+            subscription.sendFailedPage()
 
-            assertTrue(answered())
+            assertEquals(StatementStoreActivity.Waiting, activity())
         }
     }
 
     @Test
-    fun `a failed page does not answer the subscription`() = runBlocking<Unit> {
-        val subscription = Subscription()
-
-        subscription.open {
-            subscription.fail()
-
-            assertFalse(answered())
-        }
-    }
-
-    @Test
-    fun `closing the last answered subscription leaves nothing answered`() = runBlocking<Unit> {
-        val subscription = Subscription()
-
-        subscription.open { subscription.sendPage() }
-
-        assertFalse(answered())
-    }
-
-    @Test
-    fun `a second page does not answer the subscription again`() = runBlocking<Unit> {
-        val subscription = Subscription()
-
-        subscription.open {
-            subscription.sendPage()
-            subscription.sendPage()
-        }
-
-        assertFalse(answered())
-    }
-
-    @Test
-    fun `one answered subscription is enough while another is still waiting`() = runBlocking<Unit> {
+    fun `is answered when one subscription answered and another still waits`() = runBlocking<Unit> {
         val answering = Subscription()
         val quiet = Subscription()
 
@@ -89,102 +60,170 @@ class RealStatementStorePeerTest {
             quiet.open {
                 answering.sendPage()
 
-                assertTrue(answered())
+                assertEquals(StatementStoreActivity.Answered, activity())
             }
 
-            assertTrue(answered())
+            assertEquals(StatementStoreActivity.Answered, activity())
         }
 
-        assertFalse(answered())
+        assertEquals(StatementStoreActivity.Idle, activity())
     }
 
     @Test
-    fun `the first reading does not wait out the grace`() = runBlocking<Unit> {
-        val slowToGiveUp = peer(grace = TIMEOUT * 2)
-
-        assertFalse(withTimeout(TIMEOUT) { slowToGiveUp.observeAnswered().first() })
-    }
-
-    @Test
-    fun `a subscription handing over to its replacement is not a loss`() = runBlocking<Unit> {
+    fun `is waiting at once when an answered subscription hands over to a quiet replacement`() = runBlocking<Unit> {
         val first = Subscription()
         val second = Subscription()
-        val attached = CompletableDeferred<Unit>()
-        first.start(this)
-        first.sendPage()
+        val seen = MutableStateFlow<StatementStoreActivity?>(null)
+        val watching = launch { peer.observeActivity().collect { seen.value = it } }
 
-        val seen = mutableListOf<Boolean>()
-        val watching = launch { peer.observeAnswered().collect { seen += it; attached.complete(Unit) } }
-        attached.await()
+        first.open {
+            first.sendPage()
+            seen.first { it == StatementStoreActivity.Answered }
+        }
+        second.open {
+            withTimeout(1.seconds) { seen.first { it == StatementStoreActivity.Waiting } }
+        }
 
-        first.stop()
-        second.start(this)
-        second.sendPage()
-        delay(GRACE * 3)
-
-        assertEquals(listOf(true), seen)
-
-        second.stop()
-        delay(GRACE * 3)
         watching.cancelAndJoin()
-
-        assertEquals(listOf(true, false), seen)
     }
 
-    private suspend fun answered(): Boolean = peer.observeAnswered().first()
+    @Test
+    fun `is failed when a subscription ends on its own`() = runBlocking<Unit> {
+        val subscription = Subscription()
+
+        subscription.open {
+            subscription.sendPage()
+            subscription.complete()
+        }
+
+        assertEquals(StatementStoreActivity.Failed, activity())
+    }
+
+    @Test
+    fun `is failed when a subscription errors after replying`() = runBlocking<Unit> {
+        val subscription = Subscription()
+
+        subscription.open {
+            subscription.sendPage()
+            subscription.error()
+        }
+
+        assertEquals(StatementStoreActivity.Failed, activity())
+    }
+
+    @Test
+    fun `is failed when one subscription failed and another still waits`() = runBlocking<Unit> {
+        val quiet = Subscription()
+        val failing = Subscription()
+
+        quiet.open {
+            failing.open { failing.error() }
+
+            assertEquals(StatementStoreActivity.Failed, activity())
+        }
+    }
+
+    @Test
+    fun `is answered when one subscription answered and another failed`() = runBlocking<Unit> {
+        val failing = Subscription()
+        val answering = Subscription()
+
+        answering.open {
+            failing.open { failing.error() }
+            answering.sendPage()
+
+            assertEquals(StatementStoreActivity.Answered, activity())
+        }
+    }
+
+    @Test
+    fun `is waiting when a subscription opens after earlier failures`() = runBlocking<Unit> {
+        val failing = Subscription()
+        val next = Subscription()
+
+        failing.open { failing.error() }
+        next.open {
+            assertEquals(StatementStoreActivity.Waiting, activity())
+        }
+    }
+
+    @Test
+    fun `is idle when a collector stops at the first page`() = runBlocking<Unit> {
+        val subscription = Subscription()
+
+        coroutineScope {
+            val taken = launch { subscription.takeFirst() }
+            subscription.sendPage()
+            taken.join()
+        }
+
+        assertEquals(StatementStoreActivity.Idle, activity())
+    }
+
+    private suspend fun activity(): StatementStoreActivity = peer.observeActivity().first()
 
     // Driven page by page so every assertion runs after the page landed.
     private inner class Subscription {
-        private val pages = MutableSharedFlow<Result<String>>()
+        private val pages = Channel<Result<String>>()
+        private val opened = CompletableDeferred<Unit>()
         private var delivered = CompletableDeferred<Unit>()
         private var collection: Job? = null
 
-        suspend fun open(assertions: suspend () -> Unit) = coroutineScope {
+        private val source = flow {
+            opened.complete(Unit)
+            emitAll(pages.receiveAsFlow())
+        }
+
+        suspend fun open(actions: suspend () -> Unit) = coroutineScope {
             start(this)
 
             try {
-                assertions()
+                opened.await()
+                actions()
             } finally {
                 stop()
             }
         }
 
-        fun start(scope: CoroutineScope) {
-            collection = scope.launch { peer.track(pages).collect { delivered.complete(Unit) } }
+        suspend fun takeFirst() {
+            peer.track(source).first()
+            delivered.complete(Unit)
         }
 
-        suspend fun awaitOpen() = pages.subscriptionCount.first { it > 0 }
+        suspend fun sendPage() = deliver(Result.success("page"))
 
-        suspend fun stop() {
-            collection?.let { close(it) }
+        suspend fun sendFailedPage() = deliver(Result.failure(IllegalStateException("unreadable page")))
+
+        suspend fun error() {
+            pages.close(IllegalStateException("subscription dropped"))
+            collection?.join()
+        }
+
+        suspend fun complete() {
+            pages.close()
+            collection?.join()
+        }
+
+        private fun start(scope: CoroutineScope) {
+            collection = scope.launch {
+                peer.track(source)
+                    .catch { cause -> if (cause !is IllegalStateException) throw cause }
+                    .collect { delivered.complete(Unit) }
+            }
+        }
+
+        private suspend fun stop() {
+            collection?.let {
+                it.cancel()
+                it.join()
+            }
             collection = null
-        }
-
-        suspend fun sendPage() {
-            awaitOpen()
-            deliver(Result.success("page"))
-        }
-
-        suspend fun fail() {
-            awaitOpen()
-            deliver(Result.failure(IllegalStateException("unreadable page")))
         }
 
         private suspend fun deliver(page: Result<String>) {
             delivered = CompletableDeferred()
-            pages.emit(page)
+            pages.send(page)
             delivered.await()
         }
-
-        private suspend fun close(collection: Job) {
-            collection.cancel()
-            collection.join()
-        }
-    }
-
-    private companion object {
-        // An order above the coroutine handover it has to outlast, so a JIT or GC stall cannot fail it.
-        val GRACE = 300.milliseconds
-        val TIMEOUT = 5.seconds
     }
 }

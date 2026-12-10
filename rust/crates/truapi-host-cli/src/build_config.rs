@@ -21,11 +21,12 @@ pub fn read(path: &Path) -> Result<BuildConfig> {
 /// descriptor copy.
 ///
 /// Fails when the core would refuse the two together: the copy does not
-/// verify under the link's key, or the policy or the copy breaks a rule the
-/// core holds a bundled stack to. Also fails when the policy allows reserved
-/// values but the stack names none, which the core accepts: it pins a stack
-/// allowed them to its bundled copy, so a testnet allowed them would no
-/// longer follow a wipe. `validUntil` and `expiresAt` are not checked.
+/// verify under the link's key when it carries one, or the policy or the
+/// copy breaks a rule the core holds a bundled stack to. Also fails when the
+/// policy allows reserved values but the stack names none, which the core
+/// accepts: it pins a stack allowed them to its bundled copy, so a testnet
+/// allowed them would no longer follow a wipe. `validUntil` and `expiresAt`
+/// are not checked.
 pub fn check(config: &BuildConfig, copy: &[u8]) -> Result<()> {
 	let copy_name = config.descriptor_file_name();
 	Stack::bundled(config.pointer(), copy, config.reserved_values())

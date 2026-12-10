@@ -97,7 +97,7 @@ fun UsernameTextField(
                         textAlign = TextAlign.Center,
                         style = PolkadotTheme.typography.body.small,
                         text = status.text.orEmpty(),
-                        color = statusColor(status.style)
+                        color = statusTextColor(status.style)
                     )
                 }
             }
@@ -134,6 +134,14 @@ private fun DigitsSuffix(
         )
         HorizontalSpacer { small }
     }
+}
+
+// The neutral border colour is too faint on the pill's translucent background to read as text
+@Composable
+private fun statusTextColor(style: UsernameFieldStyle) = when (style) {
+    UsernameFieldStyle.Neutral -> PolkadotTheme.colors.fg.secondary
+    UsernameFieldStyle.Error,
+    UsernameFieldStyle.Success -> statusColor(style)
 }
 
 @Composable

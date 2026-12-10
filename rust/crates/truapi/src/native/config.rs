@@ -56,8 +56,8 @@ pub struct HostRuntimeConfig {
 pub struct BundledStack {
 	/// The build config's bytes, a `*.build.json` file.
 	pub config: Vec<u8>,
-	/// The bundled descriptor's bytes, as served: a signed envelope that
-	/// verifies under the key in the config's link.
+	/// The bundled descriptor's bytes, as served. When the config's link
+	/// carries a key, they are a signed envelope that verifies under it.
 	pub descriptor: Vec<u8>,
 }
 
