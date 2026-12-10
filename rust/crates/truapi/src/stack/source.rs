@@ -226,8 +226,9 @@ pub struct StackSource {
 }
 
 impl StackSource {
-	/// Starts from the newer of `bundled`, the copy the build ships, and
-	/// `stored`, the record the last [`Self::fetched`] returned.
+	/// Starts from `bundled`, the copy the build ships, or `stored`, the
+	/// record the last [`Self::fetched`] returned, as [`StackReader::load`]
+	/// picks.
 	/// `reserved_values` is the build's policy, already checked. Every copy,
 	/// bundled, stored or fetched, is held to it.
 	///

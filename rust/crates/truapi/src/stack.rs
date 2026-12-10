@@ -142,7 +142,8 @@ impl<D> From<UnservedProduct> for CallError<D> {
 #[derive(Clone, Default)]
 pub struct ReservedValuesPolicy {
 	/// Whether the stack may name reserved values. A build that sets it
-	/// reserves no extra values, and its stack must be signed.
+	/// reserves no extra values, and [`Stack::bundled`] and
+	/// [`StackRefresh::load`] refuse its pointer when it carries no key.
 	pub allowed: bool,
 	/// Genesis hashes reserved on top of the core's.
 	pub extra_genesis_hashes: Vec<[u8; 32]>,

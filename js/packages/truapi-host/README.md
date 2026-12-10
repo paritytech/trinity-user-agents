@@ -89,10 +89,12 @@ because it answers from its own chain spec. A `WasmProductRuntime` built on its 
 different hash, but has no status to report it in.
 
 The core keeps the last copy it verified in core storage, under the `StackRecord` key. It starts from that copy when it
-is newer than the bundled one and passes the checks a fetched copy has to pass. A stored copy the core would refuse,
-such as one that names a value the build config reserves or changes a field the bundled descriptor pins, the TLD among
-them, is ignored, and the core starts from the bundled copy. `create` waits a few seconds at most for that read, then
-starts from the bundled copy.
+passes the checks a fetched copy has to pass and is newer than the bundled one. For an unsigned stack, whose server may
+serve a lower `sequence`, it also starts from that copy when the server served it after a build on the same storage had
+the same bundled copy or one with a higher `sequence`. A stored copy the core would refuse, such as one that names a
+value the build config reserves or changes a field the bundled descriptor pins, the TLD among them, is ignored, and the
+core starts from the bundled copy. `create` waits a few seconds at most for that read, then starts from the bundled
+copy.
 
 Without `fetchStackDescriptor` the core stays on the copy it started from. The `/web` and `/node` hosts run the core in
 a worker, `worker-runtime`, that does not pass these callbacks yet and exposes no `stackStatus()` to the host, so a host

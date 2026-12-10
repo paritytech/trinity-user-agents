@@ -1567,6 +1567,44 @@ fn an_unsigned_copy_with_a_lower_sequence_is_taken_and_kept() {
 	);
 }
 
+/// An unsigned stack's server can serve a lower `sequence` than the bundled
+/// copy. The next start runs the copy it served. Otherwise every launch would
+/// start on the bundled copy, fetch the lower one and ask for a restart again.
+#[test]
+fn an_unsigned_server_below_the_bundled_copy_asks_for_one_restart() {
+	let unsigned = |descriptor: &serde_json::Value| serde_json::to_vec(descriptor).unwrap();
+	let serving = |descriptor: &serde_json::Value| {
+		fetching_host(vec![Ok(StackFetchResponse::Document {
+			bytes: unsigned(descriptor),
+			etag: None,
+		})])
+		.0
+	};
+	let bundled = unsigned(&published_test_descriptor(5, "first", TEST_STACK_PEOPLE));
+	let served = published_test_descriptor(4, "second", TEST_STACK_WIPED_PEOPLE);
+	let records = Arc::<MemoryRecords>::default();
+	let launch = || {
+		futures::executor::block_on(StackRefresh::load(
+			crate::test_support::test_stack_pointer(None),
+			&bundled,
+			ReservedValuesPolicy::default(),
+			Box::new(records.clone()),
+			Arc::new(ManualTimer::default()),
+			Box::new(manual_clock()),
+		))
+		.expect("the bundled copy runs")
+	};
+	let first = futures::executor::block_on(launch().fetch_now(&serving(&served)));
+
+	let relaunched = launch();
+	let again = futures::executor::block_on(relaunched.fetch_now(&serving(&served)));
+
+	assert_eq!(
+		(first.restart_required, relaunched.descriptor().sequence, again.restart_required),
+		(true, 4, false)
+	);
+}
+
 /// A first copy that could not be stored is reported, so the host knows the
 /// next start fetches again.
 #[test]
