@@ -238,7 +238,7 @@ export type ConfirmationTitle =
   /**
    * A runtime call, such as `Balances` and `transfer_keep_alive`.
    */
-  { tag: "Call"; value: { moduleName: string; functionName: string } };
+  { tag: "Call"; value: { palletName: string; callName: string } };
 
 /**
  * Review whose content the core renders in full. A host shows each part as
@@ -1300,9 +1300,9 @@ export const ConfirmationRequester: S.Codec<ConfirmationRequester> = S.lazy(
 export const ConfirmationTitle: S.Codec<ConfirmationTitle> = S.lazy(
   (): S.Codec<ConfirmationTitle> =>
     S.TaggedUnion({
-      Call: S.Struct({ moduleName: S.str, functionName: S.str }) as S.Codec<{
-        moduleName: string;
-        functionName: string;
+      Call: S.Struct({ palletName: S.str, callName: S.str }) as S.Codec<{
+        palletName: string;
+        callName: string;
       }>,
     }),
 );

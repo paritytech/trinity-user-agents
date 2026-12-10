@@ -42,8 +42,8 @@ fn remark_review(brand: Option<ProductBrand>) -> ContentReview {
 		requester: ConfirmationRequester { product_id: ProductId::for_test("myapp.dot"), brand },
 		origin: ConfirmationOrigin::ProductAccount(account_id("other-product.dot", 0)),
 		title: ConfirmationTitle::Call {
-			module_name: "System".into(),
-			function_name: "remark".into(),
+			pallet_name: "System".into(),
+			call_name: "remark".into(),
 		},
 		blocks: vec![ConfirmationBlock::Text(details.into())],
 	}

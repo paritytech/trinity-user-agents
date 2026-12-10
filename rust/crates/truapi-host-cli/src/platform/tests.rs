@@ -608,8 +608,8 @@ fn content_approval_shows_the_call_the_account_and_the_details() {
 			derivation_index: api::DerivationIndex::Index(0),
 		}),
 		title: truapi::platform::ConfirmationTitle::Call {
-			module_name: "System".to_string(),
-			function_name: "remark".to_string(),
+			pallet_name: "System".to_string(),
+			call_name: "remark".to_string(),
 		},
 		blocks: vec![truapi::platform::ConfirmationBlock::Text("{}".to_string())],
 	});
@@ -619,7 +619,7 @@ fn content_approval_shows_the_call_the_account_and_the_details() {
 	assert_eq!(action, "confirm call");
 	assert_eq!(
 		detail,
-		"Product caller.dot requested System.remark from the target.dot account.\n{}"
+		"Product caller.dot requested System.remark from the target.dot account.\n\n{}"
 	);
 }
 

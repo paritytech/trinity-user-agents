@@ -1009,7 +1009,7 @@ fn approval_summary(review: &UserConfirmationReview) -> (&'static str, String) {
 
 /// What a review the core rendered asks for, followed by its details.
 fn content_summary(content: &ContentReview) -> String {
-	let ConfirmationTitle::Call { module_name, function_name } = &content.title;
+	let ConfirmationTitle::Call { pallet_name, call_name } = &content.title;
 	let ConfirmationOrigin::ProductAccount(account) = &content.origin;
 	let details: Vec<&str> = content
 		.blocks
@@ -1017,7 +1017,7 @@ fn content_summary(content: &ContentReview) -> String {
 		.map(|ConfirmationBlock::Text(text)| text.as_str())
 		.collect();
 	format!(
-		"{module_name}.{function_name} from the {} account.\n{}",
+		"{pallet_name}.{call_name} from the {} account.\n\n{}",
 		account.dot_ns_identifier,
 		details.join("\n"),
 	)

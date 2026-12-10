@@ -494,7 +494,7 @@ class ConfirmationReviewMappingTest {
         ContentReview(
             requester = ConfirmationRequester(productId = caller, brand = brand),
             origin = ConfirmationOrigin.ProductAccount(nativeAccount()),
-            title = ConfirmationTitle.Call(moduleName = "System", functionName = "remark"),
+            title = ConfirmationTitle.Call(palletName = "System", callName = "remark"),
             blocks = listOf(ConfirmationBlock.Text("{}")),
         ),
     )

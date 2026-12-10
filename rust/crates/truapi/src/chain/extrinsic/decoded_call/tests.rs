@@ -45,16 +45,16 @@ fn call_text(metadata: &ArcMetadata, call: &Value) -> String {
 	DecodedCall::decode(metadata, &call_data).expect("the call decodes").to_text()
 }
 
-/// The prompt's title names the call by its pallet and function.
+/// The prompt's title names the call by its pallet and call name.
 #[test]
-fn a_decoded_call_names_its_pallet_and_function() {
+fn a_decoded_call_names_its_pallet_and_call() {
 	let metadata = asset_hub_fixture_metadata();
 	let call_data = encode_call(&metadata, &transfer_to_alice(1));
 
 	let call = DecodedCall::decode(&metadata, &call_data).expect("a transfer decodes");
 
-	assert_eq!(call.module_name(), "Balances");
-	assert_eq!(call.function_name(), "transfer_keep_alive");
+	assert_eq!(call.pallet_name(), "Balances");
+	assert_eq!(call.call_name(), "transfer_keep_alive");
 }
 
 /// The user approves what the text shows, so the destination must read as the

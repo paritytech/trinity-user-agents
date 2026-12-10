@@ -236,7 +236,7 @@ struct ProductsSignConfirmModelFactoryTests {
                 dotNsIdentifier: try! ProductId("p.dot"),
                 derivationIndex: .index(0)
             )),
-            title: .call(moduleName: "System", functionName: "remark"),
+            title: .call(palletName: "System", callName: "remark"),
             blocks: [.text("{}")]
         ))
 
