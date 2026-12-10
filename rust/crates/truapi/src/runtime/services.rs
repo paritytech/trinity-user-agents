@@ -18,7 +18,7 @@ use crate::{
 	Spawner,
 	chain::ExtrinsicService,
 	chain_runtime::{ChainRuntime, HostChainProvider},
-	host_logic::{statement_store::statement_expiry_elapsed, worker::WorkerLedger},
+	host_logic::statement_store::statement_expiry_elapsed,
 	platform::{
 		BalancePlatform, ChatPlatform, ContactsPlatform, GamePlatform, HostInfo, PaymentPlatform,
 		PermissionStatusHost, Platform, PocketPlatform, ProductId, ScannerPlatform, Stack,
@@ -31,6 +31,7 @@ use crate::{
 		sso_responder_service::DevicePairingObserver,
 		statement_allowance,
 		statement_store_rpc::StatementStoreRpc,
+		worker_manager::WorkerLedger,
 	},
 	unix_time::current_unix_secs,
 };
