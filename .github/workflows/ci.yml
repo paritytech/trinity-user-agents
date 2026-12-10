@@ -196,6 +196,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@5b842231ba77f5c045dba54ac5560fed2db780e2 # stable
         with:
           toolchain: stable
+          targets: wasm32-unknown-unknown
 
       - uses: ./.github/actions/rust-nightly
         with:
@@ -222,6 +223,9 @@ jobs:
       - name: Run codegen
         run: ./scripts/codegen.sh
 
+      - name: Generate shared host bindings
+        run: npm run build:bindings --prefix js/packages/truapi-host
+
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: latest
@@ -244,6 +248,8 @@ jobs:
             js/packages/truapi/src/explorer/codegen
             js/packages/truapi/src/explorer/versions.ts
             js/packages/truapi-host/src/generated
+            js/packages/truapi-host/src/wasm/bindings
+            js/packages/truapi-host/dist/wasm/bindings
             playground/test/generated
             rust/crates/truapi-host-cli/js/script-types.d.ts
             rust/crates/truapi/src/generated

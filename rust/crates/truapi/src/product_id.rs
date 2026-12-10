@@ -50,10 +50,18 @@ pub const PRODUCT_SHARE_SUFFIX: &str = ".li";
 #[serde(transparent)]
 pub struct ProductId(String);
 
+/// Validate and normalize a product identifier before the host stores it.
+///
+/// Checks syntax without resolving the identifier against a host's stack. Fails when
+/// the input is empty, malformed or longer than [`PRODUCT_ID_MAX_BYTES`] after normalization.
+#[uniffi::export]
+pub fn parse_product_id(input: String) -> Result<ProductId, ProductIdError> {
+	input.parse()
+}
+
 /// Why a string is not a product identifier.
-#[derive(Debug, Clone, PartialEq, Eq, derive_more::Display, derive_more::Error)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Error))]
-#[cfg_attr(not(target_arch = "wasm32"), uniffi(flat_error))]
+#[derive(Debug, Clone, PartialEq, Eq, derive_more::Display, derive_more::Error, uniffi::Error)]
+#[uniffi(flat_error)]
 pub enum ProductIdError {
 	/// The identifier was empty or whitespace-only.
 	#[display("product_id must not be empty")]
@@ -333,7 +341,6 @@ impl ProductId {
 	}
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 uniffi::custom_type!(ProductId, String, {
 	lower: |product_id| product_id.0,
 	try_lift: |product_id| Ok(product_id.parse::<ProductId>()?),

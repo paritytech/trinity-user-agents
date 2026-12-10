@@ -239,6 +239,7 @@ jobs:
         uses: dtolnay/rust-toolchain@5b842231ba77f5c045dba54ac5560fed2db780e2 # stable
         with:
           toolchain: stable
+          targets: wasm32-unknown-unknown
 
       - if: steps.version.outputs.proceed == 'true'
         uses: ./.github/actions/rust-cache

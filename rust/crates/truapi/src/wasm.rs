@@ -883,15 +883,8 @@ impl From<GenericError> for JsValue {
 /// Parse a product id the host passed, rejecting with the reason the way the
 /// runtime's own errors do.
 fn product_id_from_js(product_id: &str) -> Result<ProductId, JsValue> {
-	product_id
-		.parse::<ProductId>()
+	crate::parse_product_id(product_id.to_string())
 		.map_err(|error| JsValue::from_str(&error.to_string()))
-}
-
-/// Validate and normalize an identifier before the host stores it.
-#[wasm_bindgen(js_name = parseProductId)]
-pub fn parse_product_id_for_wasm(value: &str) -> Result<String, JsValue> {
-	product_id_from_js(value).map(Into::into)
 }
 
 /// The id `stack` serves the product `name` names under, as a runtime's

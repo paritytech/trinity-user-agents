@@ -46,7 +46,9 @@ pub mod markers;
 mod privileged_product;
 pub use privileged_product::PrivilegedProduct;
 mod product_id;
-pub use product_id::{ExecutableKind, PRODUCT_ID_MAX_BYTES, ProductId, ProductIdError};
+pub use product_id::{
+	ExecutableKind, PRODUCT_ID_MAX_BYTES, ProductId, ProductIdError, parse_product_id,
+};
 pub mod v01;
 pub mod v02;
 pub mod v03;
@@ -57,8 +59,10 @@ pub mod versioned;
 /// protocol version.
 pub type Bytes32 = [u8; 32];
 
-#[cfg(not(target_arch = "wasm32"))]
 uniffi::setup_scaffolding!();
+
+#[cfg(target_arch = "wasm32")]
+extern crate uniffi_runtime_wasm as _;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod uniffi_types;

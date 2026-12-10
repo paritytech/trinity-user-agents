@@ -178,12 +178,6 @@ pub fn truapi_host_version() -> String {
 	env!("CARGO_PKG_VERSION").to_string()
 }
 
-/// Validate and normalize an identifier before storing it in a native value.
-#[uniffi::export]
-pub fn parse_product_id(input: String) -> Result<ProductId, ProductIdError> {
-	input.parse()
-}
-
 /// Construct a product name on an explicitly supplied network.
 #[uniffi::export]
 pub fn product_id_from_name(

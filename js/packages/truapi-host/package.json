@@ -18,6 +18,7 @@
   "types": "dist/index.d.ts",
   "sideEffects": [
     "./dist/worker-runtime.js",
+    "./dist/product-id.js",
     "./dist/wasm/**"
   ],
   "exports": {
@@ -28,6 +29,10 @@
     "./markers": {
       "types": "./dist/markers.d.ts",
       "import": "./dist/markers.js"
+    },
+    "./product-id": {
+      "types": "./dist/product-id.d.ts",
+      "import": "./dist/product-id.js"
     },
     "./web": {
       "types": "./dist/web/index.d.ts",
@@ -87,17 +92,20 @@
     "LICENSE"
   ],
   "scripts": {
-    "build": "tsc -b && node scripts/build-cjs.mjs",
-    "format": "prettier --write \"src/**/*.{ts,tsx}\" \"scripts/**/*.{js,mjs,ts}\" \"!src/generated/**\"",
-    "format:check": "prettier --check \"src/**/*.{ts,tsx}\" \"scripts/**/*.{js,mjs,ts}\" \"!src/generated/**\"",
+    "build": "node scripts/build-bindings.mjs --if-missing && tsc -b && node scripts/build-cjs.mjs",
+    "format": "prettier --write \"src/**/*.{ts,tsx}\" \"scripts/**/*.{js,mjs,ts}\" \"!src/generated/**\" \"!src/wasm/bindings/**\"",
+    "format:check": "prettier --check \"src/**/*.{ts,tsx}\" \"scripts/**/*.{js,mjs,ts}\" \"!src/generated/**\" \"!src/wasm/bindings/**\"",
     "typecheck:harness": "tsc -p tsconfig.harness.json",
-    "build:wasm": "node scripts/build-wasm.mjs",
+    "build:bindings": "node scripts/build-bindings.mjs",
+    "build:wasm": "npm run build:bindings && node scripts/build-wasm.mjs",
     "test": "bun test && npm run test:node",
     "test:node": "node --test --test-timeout=60000 --test-force-exit test/node/*.mjs"
   },
   "dependencies": {
     "@noble/hashes": "^2.2.0",
     "@parity/truapi": "^0.33.0",
+    "@ubjs/core": "0.31.0-8",
+    "@ubjs/wasm": "0.31.0-8",
     "neverthrow": "^8.2.0"
   },
   "devDependencies": {

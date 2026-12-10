@@ -67,6 +67,7 @@ js/packages/
   truapi-host/            @parity/truapi-host: WASM-backed host runtime. Subpath entries:
                           `.` (shared host types), `/markers` (the core's
                           table of which log markers may leave the device),
+                          `/product-id` (shared UniFFI parser),
                           `/web` (iframe + Web Worker), `/node` (worker
                           thread), `/worker-runtime`
                           (Worker entry), and the test host `/testing`
@@ -164,7 +165,8 @@ rust-toolchain.toml        pins every other cargo command in the repo to stable
   runtime (`--no-default-features`), which is what codegen links and reads, so
   protocol modules never depend on runtime modules. The feature gates only the
   runtime block in `lib.rs`. Protocol types, their derives and their methods
-  do not depend on it (UniFFI derives are native-only); what they need lives on
+  do not depend on it. ProductId uses UniFFI on native and WASM; other
+  protocol UniFFI derives are native-only. What they need lives on
   the protocol side too. Syscall traits live in the `platform` module,
   host-side runtime types in the runtime modules. The whole
   crate is one UniFFI namespace, `truapi`, so native bindings use protocol types
@@ -201,6 +203,12 @@ rust-toolchain.toml        pins every other cargo command in the repo to stable
   unsupported leaf values instead of defining parallel `Native*` mirrors.
   Boundary-specific native types are reserved for lifecycle or callback
   behavior that has no canonical value-type equivalent.
+- ProductId's canonical UniFFI declaration also supplies the host package's
+  `/product-id` web entry. The package's `build:bindings` generates its
+  protocol-only WASM and TypeScript bindings; `build` creates missing outputs
+  and `build:wasm` regenerates them. `src/wasm/bindings/`,
+  `dist/wasm/bindings/` and the generator under `target/tools/` are ignored.
+  Keep syntax parsing in `product_id`, and stack resolution in the runtime.
 - `truapi-host-cli`'s crate version tracks `js/packages/truapi/package.json`,
   kept in sync by `scripts/sync-release-versions.mjs`. A
   `release: @parity/truapi <version>` therefore also publishes prebuilt

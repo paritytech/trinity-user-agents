@@ -11,6 +11,7 @@ The package exposes tree-shakeable subpath exports — import only what your env
 | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------- |
 | `@parity/truapi-host`                      | Shared runtime types plus generated typed host callback contracts.                                                  |
 | `@parity/truapi-host/markers`              | `CORE_MARKERS`, the core's table of which log markers may leave the device and how loud each one is.                |
+| `@parity/truapi-host/product-id`           | `parseProductId` and `ProductIdError`, generated from the same UniFFI declarations as Swift and Kotlin.             |
 | `@parity/truapi-host/web`                  | Browser pairing host: `createIframeHost` (iframe MessageChannel handshake) and `createWebWorkerPairingHostRuntime`. |
 | `@parity/truapi-host/node`                 | Node pairing host: `createNodePairingHostRuntime` (core in a worker thread) and `createHeadlessHostCallbacks`.      |
 | `@parity/truapi-host/worker-runtime`       | Web Worker entrypoint (import with your bundler's `?worker` suffix) so the WASM core runs off the page main thread. |
@@ -24,6 +25,33 @@ The package exposes tree-shakeable subpath exports — import only what your env
 | `@parity/truapi-host/wasm/testing`         | The raw glue for the signing-enabled bundle the test host runs on.                                                  |
 
 A suite moving from `@parity/host-api-test-sdk` follows the [migration guide](../../../docs/migration/test-host.md).
+
+## Product identities
+
+```ts
+import { parseProductId, ProductIdError } from "@parity/truapi-host/product-id";
+
+const productId = parseProductId(" PEOPL.DOT "); // peopl.dot
+```
+
+The module initializes its WASM before the import completes. `parseProductId` then runs synchronously, returning
+the SDK's branded `ProductId` or throwing a `ProductIdError.Empty`, `.Invalid` or `.TooLong`. It checks syntax and
+normalizes case and whitespace. `runtime.parseProductId` additionally resolves names against the host's stack.
+
+The canonical Rust type, error and export live in the core's [product_id module](../../../rust/crates/truapi/src/product_id.rs).
+Mozilla UniFFI generates Swift and Kotlin;
+the [TypeScript generator](https://github.com/VIDLG/uniffi-bindgen-react-native/tree/2c2a72425a483abea187453542afd2b27e8bf2ca)
+is pinned to a revision compatible with UniFFI 0.32. The generated web module uses the pinned `@ubjs/core` and
+`@ubjs/wasm` runtimes and a small build of `truapi` without its runtime feature.
+
+The package's `build` generates missing bindings before compiling TypeScript. After changing the Rust API, rebuild them with
+`npm run build:bindings --prefix js/packages/truapi-host`, then rebuild this package. This requires Rust's
+`wasm32-unknown-unknown` target (`rustup target add wasm32-unknown-unknown`) and the client sources from `make codegen`.
+The build installs the pinned generator under `target/tools/`, stages bindings under `target/uniffi/`, and emits
+declarations under `src/wasm/bindings/` and publishable files under `dist/wasm/bindings/`. All are gitignored.
+`npm run build:wasm` also regenerates these files alongside the host bundles.
+
+## Host runtime
 
 `scripts/build-wasm.mjs` builds two WASM bundles, both `--no-default-features`. `wasm/web` is the production browser
 host and excludes `WasmSigningHostRuntime`; `wasm/testing` adds the Rust `wasm-signing-host` and `test-host` features,

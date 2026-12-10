@@ -6108,6 +6108,8 @@ dependencies = [
  "truapi-verifiable",
  "unicode-normalization",
  "uniffi",
+ "uniffi-runtime-wasm",
+ "uniffi_core",
  "url",
  "verifiable",
  "wasm-bindgen",
@@ -6417,6 +6419,12 @@ version = "0.1.0"
 dependencies = [
  "uniffi",
 ]
+
+[[package]]
+name = "uniffi-runtime-wasm"
+version = "0.31.0-8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "be469e9708e98309bf7639e11317c2fb308d46d7979d9cd29dd58f789cfe62d8"
 
 [[package]]
 name = "uniffi_bindgen"
