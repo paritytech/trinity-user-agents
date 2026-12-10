@@ -18,9 +18,11 @@ fn unexpected_resource_reasons_include_only_safe_discriminants() {
 }
 
 mod honour {
+	use core::time::Duration;
+
 	use futures::StreamExt;
 	use truapi::{
-		CallError,
+		CallError, CancellationToken,
 		api::Honour,
 		latest::{
 			HonourAction, HonourDirection, HonourFailure, HonourSubject,
@@ -38,10 +40,14 @@ mod honour {
 		host_internal::sso_messages::{
 			HonourResponse, RemoteMessage, RemoteMessageData, Response, v1,
 		},
-		runtime::{ProductRuntimeHost, tests::install_pairing_session},
+		host_logic::statement_store::SUBMIT_STATEMENT_METHOD,
+		runtime::{
+			ProductRuntimeHost,
+			tests::{install_pairing_session, withdrawn_requests},
+		},
 		test_support::{
 			StubPlatform, runtime_config, sso_response_sequence_script, sso_session_info,
-			submitted_remote_message,
+			submitted_remote_message, wait_until,
 		},
 	};
 
@@ -83,12 +89,9 @@ mod honour {
 		answer: HonourResponse,
 	) -> (Result<(), CallError<HostHonourVoteError>>, RemoteMessage) {
 		let (platform, host, session) = build_paired_host([honour_answer(answer)]);
-		let request = HostHonourVoteRequest::V1(v01::HostHonourVoteRequest {
-			subject: subject(),
-			direction: HonourDirection::Up,
-		});
 		let cx = CallContext::with_request_id("honour".to_string());
-		let vote_result = futures::executor::block_on(Honour::vote(&host, &cx, request)).map(drop);
+		let vote_result =
+			futures::executor::block_on(Honour::vote(&host, &cx, vote_request())).map(drop);
 		(vote_result, submitted_remote_message(&platform, &session))
 	}
 
@@ -217,5 +220,91 @@ mod honour {
 			statuses,
 			[Ok(Status::V1(pending)), Ok(Status::V1(in_block)), Ok(Status::V1(failed))]
 		);
+	}
+
+	/// A paired `myapp.dot` host whose phone receives up to two requests and
+	/// answers neither.
+	fn build_silent_paired_host()
+	-> (Arc<StubPlatform>, Arc<ProductRuntimeHost<RemoteAccountHolder>>, SessionInfo) {
+		let session = sso_session_info();
+		let answers = |method: &'static str, result: &str| {
+			std::iter::repeat_n((method, result.to_string()), 4)
+		};
+		let platform = Arc::new(StubPlatform {
+			rpc_method_responses: answers("statement_subscribeStatement", r#""sub""#)
+				.chain(answers(SUBMIT_STATEMENT_METHOD, r#"{"status":"new"}"#))
+				.chain(answers("statement_unsubscribeStatement", "true"))
+				.collect(),
+			..Default::default()
+		});
+		let host = ProductRuntimeHost::new(
+			platform.clone(),
+			runtime_config("myapp.dot"),
+			Spawner::for_test(),
+		);
+		install_pairing_session(&host, session.clone());
+		(platform, Arc::new(host), session)
+	}
+
+	fn vote_request() -> HostHonourVoteRequest {
+		HostHonourVoteRequest::V1(v01::HostHonourVoteRequest {
+			subject: subject(),
+			direction: HonourDirection::Up,
+		})
+	}
+
+	/// The product hears that a vote which timed out failed, so the host
+	/// withdraws it from the phone, whose sheet could still cast it.
+	#[test]
+	fn timed_out_vote_withdrawn_from_phone() {
+		let (platform, host, session) = build_silent_paired_host();
+		let mut cx = CallContext::with_request_id("honour".to_string());
+		cx.set_timeout(Duration::from_millis(500));
+
+		let vote_result =
+			futures::executor::block_on(Honour::vote(&*host, &cx, vote_request())).map(drop);
+
+		let published = submitted_remote_message(&platform, &session).message_id;
+		let withdrawn = || withdrawn_requests(&platform, &session);
+		wait_until(|| !withdrawn().is_empty(), "no request was withdrawn");
+		let timeout = CallError::HostFailure {
+			reason: "Account authority request timed out after 500ms for honour".to_string(),
+		};
+		assert_eq!((vote_result, withdrawn()), (Err(timeout), vec![published]));
+	}
+
+	/// The phone holds only the newest request, so a status read published
+	/// while a vote waits there would stop a cancelled vote from closing its
+	/// sheet.
+	#[test]
+	fn cancelled_vote_withdrawn_during_status_subscription() {
+		let (platform, host, session) = build_silent_paired_host();
+		let cancel = CancellationToken::default();
+		let vote = std::thread::spawn({
+			let host = host.clone();
+			let cx = CallContext::with_parts("honour-vote".to_string(), cancel.clone());
+			move || futures::executor::block_on(Honour::vote(&*host, &cx, vote_request())).is_err()
+		});
+		let published = submitted_remote_message(&platform, &session).message_id;
+		std::thread::spawn(move || {
+			let cx = CallContext::with_request_id("honour-status".to_string());
+			let request =
+				HostHonourStatusSubscribeRequest::V1(v01::HostHonourStatusSubscribeRequest {
+					subject: subject(),
+				});
+			futures::executor::block_on(async {
+				Honour::status_subscribe(&*host, &cx, request).await.next().await
+			})
+		});
+		// Long enough for a status read that does not wait for the vote to be
+		// published.
+		std::thread::sleep(Duration::from_millis(200));
+
+		cancel.cancel();
+		let vote_failed = vote.join().expect("vote thread panicked");
+
+		let withdrawn = || withdrawn_requests(&platform, &session);
+		wait_until(|| !withdrawn().is_empty(), "no request was withdrawn");
+		assert_eq!((vote_failed, withdrawn()), (true, vec![published]));
 	}
 }
