@@ -67,13 +67,13 @@ as `StackCallbacks`. A `WasmProductRuntime` built on its own starts from the sto
   call `refreshStack()` when the page becomes visible again.
 - `stackChanged(status)`: the `StackStatus` at start, and on each change. For a host without `fetchStackDescriptor` only
   `mismatches` changes, when a chain's answer changes it. `restartRequired` means a newer copy changes the genesis hash
-  of the relay, Asset Hub, People or Bulletin chain, the network, the generation or the `accountDataStore` contract, and
-  applies once the runtime is built again. A copy on another TLD than the bundled descriptor is refused, and so is one
-  that changes a field a stack allowed reserved values pins. `lastRefresh` says so. `generation` changes when the stack
-  restarts its chains: key cached chain data by it. `mismatches` lists each chain whose last connection reached one with
-  a different genesis hash from the descriptor's. On a signing host it also lists People's `NetworkSuffix` once the
-  runtime's allowance work has read one that is not the descriptor's `tld`. The suffix is kept in memory only, so a
-  runtime built again lists none until it reads the suffix itself.
+  of the relay, Asset Hub, People or Bulletin chain, the network, the generation, the `accountDataStore` contract or the
+  Multicall3 contract, and applies once the runtime is built again. A copy on another TLD than the bundled descriptor is
+  refused, and so is one that changes a field a stack allowed reserved values pins. `lastRefresh` says so. `generation`
+  changes when the stack restarts its chains: key cached chain data by it. `mismatches` lists each chain whose last
+  connection reached one with a different genesis hash from the descriptor's. On a signing host it also lists People's
+  `NetworkSuffix` once the runtime's allowance work has read one that is not the descriptor's `tld`. The suffix is kept
+  in memory only, so a runtime built again lists none until it reads the suffix itself.
 
 After a stack's chains restart from genesis, the same endpoints serve new chains with new genesis hashes. To catch that,
 the core asks every chain connection for its genesis hash before anything else uses it. If the hash is not the

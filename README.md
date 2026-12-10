@@ -360,6 +360,9 @@ let transaction = contracts.dry_run(&signer, &contract, &input).await?;
 transaction.execute_until_finalized().await?;
 ```
 
+`chain::MulticallClient` sends several contract calls in one request, through the Multicall3
+contract at the stack's `dotns.multicall3` address.
+
 ### Durable transactions
 
 Native signing hosts keep a ledger of signed transactions in the core database,

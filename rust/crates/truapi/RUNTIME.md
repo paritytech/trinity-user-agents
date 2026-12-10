@@ -342,12 +342,13 @@ describes.
 
 A newer descriptor the core takes applies from the next start if it changes the
 genesis hash of the relay, Asset Hub, People or Bulletin chain, the network, the
-`generation` or the `accountDataStore` contract. Once the core has stored such a
-descriptor, `StackStatus` sets `restart_required`, and the host should build the
-runtime again. Any other change needs no restart. `StackStatus` shows a fetched
-descriptor once the core has stored it or failed to store it, at most 30 seconds
-after the fetch, and shows the copy from before the fetch until then. Its rustdoc
-covers the rest, including what a host keys the chain data it caches by.
+`generation`, the `accountDataStore` contract or the Multicall3 contract. Once
+the core has stored such a descriptor, `StackStatus` sets `restart_required`,
+and the host should build the runtime again. Any other change needs no restart.
+`StackStatus` shows a fetched descriptor once the core has stored it or failed
+to store it, at most 30 seconds after the fetch, and shows the copy from before
+the fetch until then. Its rustdoc covers the rest, including what a host keys
+the chain data it caches by.
 
 #### After a wipe
 

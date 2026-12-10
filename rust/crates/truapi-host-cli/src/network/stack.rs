@@ -5,6 +5,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 use trinity_stack::Descriptor;
+use truapi::chain::MulticallClient;
 
 use super::{ChainEndpoint, DescriptorRefresh, Network, POLKADOT_NAMESPACE, Stack, namespace_of};
 use crate::{
@@ -119,6 +120,7 @@ impl Stack {
 		};
 		Ok(Self {
 			state_directory: state_directory_of(core.id()),
+			multicall_client: core.multicall_address().map(MulticallClient::new),
 			core: core.without_relay(),
 			refresh,
 			light_client,

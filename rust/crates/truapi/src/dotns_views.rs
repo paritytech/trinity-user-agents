@@ -5,15 +5,14 @@ use alloy_primitives::B256;
 use alloy_sol_types::SolCall;
 
 use crate::{
-	chain::EvmContractError,
+	chain::{AggregatedCall, EvmContractError, MulticallClient, MulticallError, OnFailure},
 	host_logic::dotns_gateway::{
 		DotnsCallError, DotnsError, DotnsPopController, DotnsRegistry, DotnsTransport,
 		ProtocolRegistry, discover_pop_controller, namehash_under,
 	},
 };
 
-/// The TLD of networks whose `DotnsProtocolRegistry` has no `tld()` view;
-/// previewnet is one.
+/// The TLD of networks whose `DotnsProtocolRegistry` has no `tld()` view.
 pub const TLD_WITHOUT_VIEW: &str = ".dot";
 
 /// Runs a contract view and decodes its return data, retaining which stage failed.
@@ -33,6 +32,26 @@ pub fn decode_view<Call: SolCall>(
 	output: Result<Vec<u8>, EvmContractError>,
 ) -> Result<Call::Return, DotnsCallError> {
 	Ok(Call::abi_decode_returns_validate(&output?)?)
+}
+
+/// Sends independent contract views for one destination in one request,
+/// through the Multicall3 contract.
+///
+/// Creates one call per input, each with [`OnFailure::Continue`], and returns
+/// what [`MulticallClient::aggregate3`] returns.
+pub async fn multicall<T: DotnsTransport + ?Sized>(
+	transport: &mut T,
+	client: &MulticallClient,
+	dest: &[u8; 20],
+	inputs: Vec<Vec<u8>>,
+) -> Result<Vec<Result<Vec<u8>, EvmContractError>>, MulticallError> {
+	let calls: Vec<AggregatedCall> = inputs
+		.into_iter()
+		.map(|input| AggregatedCall::new(*dest, input, OnFailure::Continue))
+		.collect();
+	client
+		.aggregate3(async |address, request| transport.view(address, request).await, calls)
+		.await
 }
 
 /// Resolves the deployment's protocol registry.
@@ -109,8 +128,9 @@ pub async fn network_tld<T: DotnsTransport + ?Sized>(
 
 /// Resolves a completed TLD view against a known registry.
 ///
-/// A reverted view uses `.dot` only when the registry contains that TLD's record.
-/// Other view failures and a missing fallback record return errors.
+/// A view that reverted or failed without return data uses `.dot` only when the
+/// registry contains that TLD's record. Other view failures and a missing fallback
+/// record return errors.
 pub async fn network_tld_from_view<T: DotnsTransport + ?Sized>(
 	transport: &mut T,
 	output: Result<Vec<u8>, EvmContractError>,
@@ -125,7 +145,9 @@ pub async fn network_tld_from_view<T: DotnsTransport + ?Sized>(
 fn decode_tld(output: Result<Vec<u8>, EvmContractError>) -> Result<Option<String>, DotnsError> {
 	match decode_view::<ProtocolRegistry::tldCall>(output) {
 		Ok(tld) => Ok(Some(tld)),
-		Err(DotnsCallError::View(EvmContractError::Reverted { .. })) => Ok(None),
+		Err(DotnsCallError::View(
+			EvmContractError::Reverted { .. } | EvmContractError::FailedWithoutReturnData,
+		)) => Ok(None),
 		Err(error) => Err(DotnsError::Tld(error)),
 	}
 }

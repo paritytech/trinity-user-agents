@@ -20,12 +20,53 @@ use crate::{
 	host_logic::dotns_gateway::{
 		DotnsCallError, DotnsPopController, DotnsRegistry, dispatcher_address_key,
 	},
+	multicall_client::{Call3, CallResult, aggregate3Call},
+	test_support::MULTICALL_ADDRESS,
 };
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::{
-	Spawner, platform::HostInfo, runtime::services::RuntimeServices, test_support::StubPlatform,
+	Spawner,
+	platform::HostInfo,
+	runtime::services::RuntimeServices,
+	test_support::{StubPlatform, test_stack},
 };
+
+/// The Multicall3 contract of a test: it decodes a multicall request into its
+/// calls and encodes their results.
+#[derive(Default)]
+struct MockMulticall {
+	fails: bool,
+	calls_per_request: Vec<usize>,
+}
+
+impl MockMulticall {
+	fn receive_request(&mut self, request: &[u8]) -> Result<Vec<Call3>, EvmContractError> {
+		if self.fails {
+			return Err(EvmContractError::Dispatch { detail: "0x00".to_string() });
+		}
+		let calls = aggregate3Call::abi_decode(request).unwrap().calls;
+		self.calls_per_request.push(calls.len());
+		let allow_failure_flags: Vec<bool> = calls.iter().map(|call| call.allowFailure).collect();
+		assert_eq!(
+			allow_failure_flags,
+			vec![true; calls.len()],
+			"a call without allowFailure fails the whole request"
+		);
+		Ok(calls)
+	}
+
+	fn encode_results(results: Vec<Result<Vec<u8>, EvmContractError>>) -> Vec<u8> {
+		let results: Vec<CallResult> = results
+			.into_iter()
+			.map(|result| CallResult {
+				success: result.is_ok(),
+				returnData: result.unwrap_or_default().into(),
+			})
+			.collect();
+		aggregate3Call::abi_encode_returns(&results)
+	}
+}
 
 struct ProfileContracts {
 	deployed: bool,
@@ -34,6 +75,7 @@ struct ProfileContracts {
 	resolver: Address,
 	text: Option<Result<String, EvmContractError>>,
 	batches: usize,
+	multicall: MockMulticall,
 }
 
 impl ProfileContracts {
@@ -45,7 +87,17 @@ impl ProfileContracts {
 			resolver: Address::repeat_byte(0x44),
 			text: Some(text),
 			batches: 0,
+			multicall: MockMulticall::default(),
 		}
+	}
+
+	async fn aggregate3(&mut self, request: Vec<u8>) -> Result<Vec<u8>, EvmContractError> {
+		let calls = self.multicall.receive_request(&request)?;
+		let mut results = Vec::new();
+		for Call3 { target, callData, .. } in calls {
+			results.push(self.view(&target.into_array(), callData.into()).await);
+		}
+		Ok(MockMulticall::encode_results(results))
 	}
 }
 
@@ -71,6 +123,9 @@ impl DotnsTransport for ProfileContracts {
 	}
 
 	async fn view(&mut self, dest: &[u8; 20], input: Vec<u8>) -> Result<Vec<u8>, EvmContractError> {
+		if dest == &MULTICALL_ADDRESS {
+			return self.aggregate3(input).await;
+		}
 		if dest == &[0x11; 20] &&
 			DotnsPopController::protocolRegistryCall::abi_decode(&input).is_ok()
 		{
@@ -120,7 +175,7 @@ async fn a_default_reverse_resolver_does_not_hide_the_public_profile() {
 	let mut transport = ProfileContracts::new(Ok(STANDARD.encode(record.encode())));
 
 	assert_eq!(
-		PublicProfilesService::read_record_from(&mut transport, "alice.01")
+		PublicProfilesService::read_record_from(&mut transport, None, "alice.01")
 			.await
 			.unwrap(),
 		record
@@ -129,19 +184,44 @@ async fn a_default_reverse_resolver_does_not_hide_the_public_profile() {
 
 #[tokio::test]
 async fn a_profile_location_uses_the_deployments_contracts_and_tld() {
-	let mut transport = ProfileContracts::new(Ok(String::new()));
+	let client = MulticallClient::new(MULTICALL_ADDRESS);
 
-	let location = ProfileRecordLocation::resolve(&mut transport, "alice.01").await;
-	assert_eq!(
-		(location.unwrap(), transport.batches),
-		(
-			Some(ProfileRecordLocation {
-				node: username_node(".paseo", "alice.01"),
-				registry: [0x33; 20],
-				resolver: [0x44; 20],
-			}),
-			1
-		)
+	for (multicall_client, batches, calls_per_request) in
+		[(None, 1, vec![]), (Some(&client), 0, vec![3])]
+	{
+		let mut transport = ProfileContracts::new(Ok(String::new()));
+
+		let location =
+			ProfileRecordLocation::resolve(&mut transport, multicall_client, "alice.01").await;
+		assert_eq!(
+			(location.unwrap(), transport.batches, transport.multicall.calls_per_request),
+			(
+				Some(ProfileRecordLocation {
+					node: username_node(".paseo", "alice.01"),
+					registry: [0x33; 20],
+					resolver: [0x44; 20],
+				}),
+				batches,
+				calls_per_request
+			)
+		);
+	}
+}
+
+#[tokio::test]
+async fn a_failed_multicall_request_fails_the_profile_location() {
+	let mut transport = ProfileContracts::new(Ok(String::new()));
+	transport.multicall.fails = true;
+	let multicall_client = MulticallClient::new(MULTICALL_ADDRESS);
+
+	let error = ProfileRecordLocation::resolve(&mut transport, Some(&multicall_client), "alice.01")
+		.await
+		.unwrap_err();
+	let source = core::error::Error::source(&error).expect("dotNS error is retained");
+
+	std::assert_matches!(
+		source.downcast_ref::<Box<DotnsError>>().map(Box::as_ref),
+		Some(DotnsError::Multicall(_))
 	);
 }
 
@@ -157,7 +237,10 @@ async fn missing_profile_contracts_skip_the_tld_fallback() {
 			..ProfileContracts::new(Ok(String::new()))
 		};
 
-		assert_eq!(ProfileRecordLocation::resolve(&mut transport, "alice.01").await.unwrap(), None);
+		assert_eq!(
+			ProfileRecordLocation::resolve(&mut transport, None, "alice.01").await.unwrap(),
+			None
+		);
 	}
 }
 
@@ -168,7 +251,7 @@ async fn an_absent_gateway_or_record_has_an_empty_profile() {
 			ProfileContracts { deployed, ..ProfileContracts::new(Ok(String::new())) };
 
 		assert_eq!(
-			PublicProfilesService::read_record_from(&mut transport, "alice.01")
+			PublicProfilesService::read_record_from(&mut transport, None, "alice.01")
 				.await
 				.unwrap(),
 			ProfileRecord::default()
@@ -182,7 +265,10 @@ async fn profiles_accept_the_usernames_the_identity_reader_returns() {
 		let mut transport =
 			ProfileContracts { deployed: false, ..ProfileContracts::new(Ok(String::new())) };
 
-		assert_eq!(ProfileRecordLocation::resolve(&mut transport, username).await.unwrap(), None);
+		assert_eq!(
+			ProfileRecordLocation::resolve(&mut transport, None, username).await.unwrap(),
+			None
+		);
 	}
 }
 
@@ -192,7 +278,7 @@ async fn a_profile_location_rejects_invalid_usernames_even_without_a_gateway() {
 		ProfileContracts { deployed: false, ..ProfileContracts::new(Ok(String::new())) };
 
 	std::assert_matches!(
-		ProfileRecordLocation::resolve(&mut transport, "alice.1").await,
+		ProfileRecordLocation::resolve(&mut transport, None, "alice.1").await,
 		Err(PublicProfileError::InvalidUsername)
 	);
 }
@@ -210,7 +296,7 @@ async fn a_failed_content_read_is_not_an_absent_record() {
 		};
 		let expected = failure.to_string();
 		let mut transport = ProfileContracts::new(Err(failure));
-		let location = ProfileRecordLocation::resolve(&mut transport, "alice.01")
+		let location = ProfileRecordLocation::resolve(&mut transport, None, "alice.01")
 			.await
 			.unwrap()
 			.unwrap();
@@ -228,7 +314,7 @@ async fn a_profile_failure_retains_the_contract_error_source() {
 	let mut transport = ProfileContracts::new(Err(EvmContractError::Reverted {
 		detail: "profile unavailable".into(),
 	}));
-	let error = PublicProfilesService::read_record_from(&mut transport, "alice.01")
+	let error = PublicProfilesService::read_record_from(&mut transport, None, "alice.01")
 		.await
 		.unwrap_err();
 	let source = core::error::Error::source(&error).expect("dotNS error is retained");
@@ -256,7 +342,7 @@ async fn a_profile_failure_retains_the_database_error_source() {
 #[tokio::test]
 async fn raw_profile_text_keeps_malformed_data_visible_to_writers() {
 	let mut transport = ProfileContracts::new(Ok("not a profile".to_string()));
-	let location = ProfileRecordLocation::resolve(&mut transport, "alice.01")
+	let location = ProfileRecordLocation::resolve(&mut transport, None, "alice.01")
 		.await
 		.unwrap()
 		.unwrap();
@@ -273,7 +359,23 @@ fn profile_services() -> Arc<RuntimeServices> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+const PEOPLE_GENESIS: [u8; 32] = [1; 32];
+#[cfg(not(target_arch = "wasm32"))]
+const BULLETIN_GENESIS: [u8; 32] = [2; 32];
+#[cfg(not(target_arch = "wasm32"))]
+const ASSET_HUB_GENESIS: [u8; 32] = [3; 32];
+
+#[cfg(not(target_arch = "wasm32"))]
 fn services_with_platform(platform: Arc<StubPlatform>) -> Arc<RuntimeServices> {
+	let stack = test_stack("paseo", PEOPLE_GENESIS, BULLETIN_GENESIS, ASSET_HUB_GENESIS);
+	services_on_stack(platform, stack)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn services_on_stack(
+	platform: Arc<StubPlatform>,
+	stack: crate::platform::Stack,
+) -> Arc<RuntimeServices> {
 	RuntimeServices::new(
 		platform,
 		HostInfo {
@@ -282,7 +384,7 @@ fn services_with_platform(platform: Arc<StubPlatform>) -> Arc<RuntimeServices> {
 			version: None,
 			platform: truapi::latest::HostPlatform::Unknown,
 		},
-		crate::test_support::test_stack("paseo", [1; 32], [2; 32], [3; 32]),
+		stack,
 		Spawner::for_test(),
 	)
 }

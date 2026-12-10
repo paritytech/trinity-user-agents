@@ -65,6 +65,9 @@ const RESERVED_GENESIS_HASHES: [[u8; 32]; 4] = [
 /// The `contracts` name of the contract each seed registers its installations in.
 const ACCOUNT_DATA_STORE_CONTRACT: &str = "accountDataStore";
 
+/// The `dotns` key of the Multicall3 contract.
+const MULTICALL_DOTNS_KEY: &str = "multicall3";
+
 /// The `services` kind that lists the stack's HOP nodes.
 const HOP_SERVICE: &str = "hop";
 
@@ -212,6 +215,7 @@ pub struct Stack {
 	tld: String,
 	chains: StackChains,
 	account_data_store: Option<[u8; 20]>,
+	multicall_address: Option<[u8; 20]>,
 	hop_nodes: Vec<String>,
 	#[debug(skip)]
 	#[partial_eq(skip)]
@@ -476,6 +480,7 @@ impl Stack {
 		)?;
 		Ok(Self {
 			account_data_store: account_data_store_in(descriptor),
+			multicall_address: descriptor.dotns_address(MULTICALL_DOTNS_KEY),
 			hop_nodes: hop_nodes_in(descriptor),
 			..stack
 		})
@@ -537,6 +542,7 @@ impl Stack {
 			tld,
 			chains,
 			account_data_store: None,
+			multicall_address: None,
 			hop_nodes: Vec::new(),
 			checks: None,
 		})
@@ -676,6 +682,12 @@ impl Stack {
 	/// all-zero address.
 	pub fn account_data_store(&self) -> Option<[u8; 20]> {
 		self.account_data_store
+	}
+
+	/// The address of the Multicall3 contract on Asset Hub. `None` when the
+	/// descriptor names none.
+	pub fn multicall_address(&self) -> Option<[u8; 20]> {
+		self.multicall_address
 	}
 
 	/// The URLs of the HOP nodes the stack lists, as its descriptor writes

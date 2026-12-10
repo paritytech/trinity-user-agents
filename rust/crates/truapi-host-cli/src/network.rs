@@ -2,7 +2,10 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use clap::ValueEnum;
 use trinity_stack::Descriptor;
-use truapi::platform::{ChainExtensionVersion, ExtensionVersionMap, StackRefresh};
+use truapi::{
+	chain::MulticallClient,
+	platform::{ChainExtensionVersion, ExtensionVersionMap, StackRefresh},
+};
 
 use crate::{
 	chain::{ChainAccess, ChainBackend, StackLightClient},
@@ -136,6 +139,7 @@ pub struct Stack {
 	chains: Roles<ChainEndpoint>,
 	identity_backend: String,
 	pop_controller: [u8; 20],
+	multicall_client: Option<MulticallClient>,
 }
 
 /// A chain's genesis hash and the WebSocket RPC URL to connect to it at.
@@ -230,6 +234,11 @@ impl Stack {
 	/// The `DotnsPopController` address, the stack's `dotns.popController`.
 	pub fn pop_controller(&self) -> [u8; 20] {
 		self.pop_controller
+	}
+
+	/// The client of the stack's Multicall3 contract, when the stack names one.
+	pub fn multicall_client(&self) -> Option<&MulticallClient> {
+		self.multicall_client.as_ref()
 	}
 
 	/// How this run reaches the chains, from `--chain-backend`.

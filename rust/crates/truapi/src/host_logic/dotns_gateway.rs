@@ -26,7 +26,7 @@ use crate::{
 	chain_runtime::RuntimeFailure,
 	chain::{
 		EvmContractError, ExtensionError, ExtrinsicBuilder, ExtrinsicOrigin, InheritedImplication,
-		SubstrateSigner, TransactionExtension,
+		MulticallError, SubstrateSigner, TransactionExtension,
 	},
 	dotns_views::{declares_release_at_least, network_tld, protocol_component, tld_node},
 	platform::{MAX_DNS_LABEL_LEN, is_dns_label},
@@ -510,6 +510,9 @@ pub enum DotnsError {
 	/// A text record could not be read.
 	#[error("ContentResolver.text()")]
 	TextRecord(#[source] DotnsCallError),
+	/// A multicall request failed as a whole.
+	#[error("multicall request")]
+	Multicall(#[source] MulticallError),
 	/// The stored dispatcher address has the wrong width.
 	#[error("DotnsGateway.DispatcherAddress is {actual} bytes")]
 	DispatcherAddressLength {
@@ -527,7 +530,7 @@ pub enum DotnsError {
 	},
 	/// Neither the TLD view nor the fallback registry record identifies the network.
 	#[error(
-		"ProtocolRegistry has no tld() view and the registry holds no record for {:?}; the network TLD cannot be determined",
+		"ProtocolRegistry.tld() failed and the registry has no {:?} record",
 		crate::dotns_views::TLD_WITHOUT_VIEW
 	)]
 	MissingTld,

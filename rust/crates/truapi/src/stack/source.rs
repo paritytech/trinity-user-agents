@@ -164,11 +164,11 @@ pub struct StackStatus {
 	/// start and after each fetch: the stack has shut down.
 	pub expired: bool,
 	/// The core stored a newer copy that changes the genesis hash of the
-	/// relay, Asset Hub, People or Bulletin chain, the network, the generation
-	/// or the `accountDataStore` contract. It runs that copy from its next
-	/// start, so build the runtime again to follow it. A copy that changes a
-	/// field the first copy pins, such as the TLD, never sets it: the
-	/// core refuses that copy.
+	/// relay, Asset Hub, People or Bulletin chain, the network, the
+	/// generation, the `accountDataStore` contract or the Multicall3 contract.
+	/// It runs that copy from its next start, so build the runtime again to
+	/// follow it. A copy that changes a field the first copy pins, such as the
+	/// TLD, never sets it: the core refuses that copy.
 	pub restart_required: bool,
 	/// The last finished fetch, or `None` before the first one. A fetch that
 	/// changed the stored record finishes once that record is stored or its

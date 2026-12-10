@@ -20,8 +20,11 @@ use crate::store::DbError;
 
 use crate::{
 	Spawner, Subscription,
+	chain::MulticallClient,
 	chain_runtime::ChainRuntime,
-	dotns_views::{decode_view, network_tld_from_view, protocol_registry, read_view, tld_node},
+	dotns_views::{
+		decode_view, multicall, network_tld_from_view, protocol_registry, read_view, tld_node,
+	},
 	host_logic::dotns_gateway::{
 		ContentResolver, DotnsError, DotnsTransport, ProtocolRegistry, is_dotted_lite_username,
 		namehash_under,
@@ -94,24 +97,25 @@ impl ProfileRecordLocation {
 	/// return errors.
 	pub async fn resolve<T: DotnsTransport + ?Sized>(
 		transport: &mut T,
+		multicall_client: Option<&MulticallClient>,
 		username: &str,
 	) -> Result<Option<Self>, PublicProfileError> {
 		validate_username(username)?;
 		let Some(protocol_registry) = protocol_registry(transport).await? else {
 			return Ok(None);
 		};
-		let results = transport
-			.views(
-				&protocol_registry,
-				vec![
-					ProtocolRegistry::tldCall {}.abi_encode(),
-					ProtocolRegistry::getCall { key: B256::right_padding_from(b"registry") }
-						.abi_encode(),
-					ProtocolRegistry::getCall { key: B256::right_padding_from(b"contentResolver") }
-						.abi_encode(),
-				],
-			)
-			.await;
+		let inputs = vec![
+			ProtocolRegistry::tldCall {}.abi_encode(),
+			ProtocolRegistry::getCall { key: B256::right_padding_from(b"registry") }.abi_encode(),
+			ProtocolRegistry::getCall { key: B256::right_padding_from(b"contentResolver") }
+				.abi_encode(),
+		];
+		let results = match multicall_client {
+			Some(client) => multicall(transport, client, &protocol_registry, inputs)
+				.await
+				.map_err(DotnsError::Multicall)?,
+			None => transport.views(&protocol_registry, inputs).await,
+		};
 		let [tld, registry, resolver] = <[_; 3]>::try_from(results).expect("one result per view");
 		let component = |name: &str, output| {
 			decode_view::<ProtocolRegistry::getCall>(output)
@@ -154,6 +158,7 @@ impl ProfileRecordLocation {
 pub struct PublicProfilesService {
 	chain: ChainRuntime,
 	genesis: [u8; 32],
+	multicall_client: Option<MulticallClient>,
 	cache: dao::Cache,
 }
 
@@ -174,11 +179,17 @@ impl CachedRecord {
 }
 
 impl PublicProfilesService {
-	/// Uses the host's shared chain and executor.
+	/// Uses the host's shared chain and executor, and the stack's Multicall3
+	/// contract when it has one.
 	///
 	/// Native hosts must install the core database before resolving profiles.
-	pub fn new(chain: ChainRuntime, genesis: [u8; 32], spawner: Spawner) -> Self {
-		Self { chain, genesis, cache: dao::Cache::new(spawner) }
+	pub fn new(
+		chain: ChainRuntime,
+		genesis: [u8; 32],
+		multicall_client: Option<MulticallClient>,
+		spawner: Spawner,
+	) -> Self {
+		Self { chain, genesis, multicall_client, cache: dao::Cache::new(spawner) }
 	}
 
 	/// Resolves public profiles with optional cached-first delivery.
@@ -243,14 +254,17 @@ impl PublicProfilesService {
 
 	async fn read_record(&self, username: &str) -> Result<ProfileRecord, PublicProfileError> {
 		let mut lookup = DotnsLookup::at_best_block(&self.chain, self.genesis).await?;
-		Self::read_record_from(&mut lookup, username).await
+		Self::read_record_from(&mut lookup, self.multicall_client.as_ref(), username).await
 	}
 
 	async fn read_record_from<T: DotnsTransport + ?Sized>(
 		transport: &mut T,
+		multicall_client: Option<&MulticallClient>,
 		username: &str,
 	) -> Result<ProfileRecord, PublicProfileError> {
-		let Some(location) = ProfileRecordLocation::resolve(transport, username).await? else {
+		let location =
+			ProfileRecordLocation::resolve(transport, multicall_client, username).await?;
+		let Some(location) = location else {
 			return Ok(ProfileRecord::default());
 		};
 		let text = location.read(transport).await?;

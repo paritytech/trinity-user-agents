@@ -423,6 +423,7 @@ cfg_select! {
 		mod host_rpc_client;
 		mod interrupt;
 		pub mod logging;
+		mod multicall_client;
 		pub mod platform;
 		mod protocol_error;
 		mod public_profile;

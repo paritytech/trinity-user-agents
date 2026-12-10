@@ -130,9 +130,11 @@ loader errors. Initial profile and image errors leave the host's placeholder vis
 
 The core derives `namehash(<username>.<tld>)` and reads `text(node, "profile")`
 on the `contentResolver` contract registered by the dotNS protocol registry.
-The username's node resolver does not select its profile storage. Independent
-registry views run concurrently at one best block through the shared EVM
-contract caller.
+The username's node resolver does not select its profile storage. The protocol
+registry's views run at one best block through the shared EVM contract caller.
+On a stack that names a Multicall3 contract, its three views, `tld()`,
+`get("registry")` and `get("contentResolver")`, go out in one multicall request.
+On any other stack, they run concurrently.
 
 ### The core cache
 

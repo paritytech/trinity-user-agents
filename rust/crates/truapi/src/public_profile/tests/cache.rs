@@ -6,8 +6,20 @@ use subxt::utils::WrapperKeepOpaque;
 
 use super::*;
 
+use crate::{
+	chain_runtime::encode_hex,
+	platform::{ReservedValuesPolicy, Stack},
+	test_support::{published_test_descriptor_at, sign_test_descriptor},
+};
+
 fn profile_responder(record: &ProfileRecord) -> crate::test_support::RpcResponder {
-	let contracts = Mutex::new(ProfileContracts::new(Ok(STANDARD.encode(record.encode()))));
+	let contracts = ProfileContracts::new(Ok(STANDARD.encode(record.encode())));
+	contracts_responder(Arc::new(Mutex::new(contracts)))
+}
+
+fn contracts_responder(
+	contracts: Arc<Mutex<ProfileContracts>>,
+) -> crate::test_support::RpcResponder {
 	Arc::new(move |request| {
 		crate::test_support::legacy_asset_hub_frames(
 			request,
@@ -80,11 +92,43 @@ async fn refreshing_an_unchanged_avatar_renews_only_the_profile_cache() {
 
 		assert_eq!(
 			(profiles, cached, platform.chain_connects.lock().unwrap().clone()),
-			(vec![PublicProfile { avatar: record.avatar() }], Some(record), vec![[3; 32]])
+			(
+				vec![PublicProfile { avatar: record.avatar() }],
+				Some(record),
+				vec![ASSET_HUB_GENESIS]
+			)
 		);
 		assert!(
 			(now + RECORD_TTL_SECS..=current_unix_secs() + RECORD_TTL_SECS).contains(&expires_at)
 		);
+	}
+}
+
+#[tokio::test]
+async fn a_profile_lookup_sends_a_multicall_request_when_the_stack_names_the_contract() {
+	for (multicall_address, calls_per_request) in
+		[(Some(MULTICALL_ADDRESS), vec![3]), (None, vec![])]
+	{
+		let mut descriptor = published_test_descriptor_at(1);
+		if let Some(address) = multicall_address {
+			descriptor["dotns"]["multicall3"] = encode_hex(&address).into();
+		}
+		let (pointer, bytes) = sign_test_descriptor(&descriptor);
+		let stack = Stack::bundled(&pointer, &bytes, &ReservedValuesPolicy::default())
+			.expect("the stack is valid");
+		let contracts = Arc::new(Mutex::new(ProfileContracts::new(Ok(String::new()))));
+		let platform = Arc::new(StubPlatform {
+			rpc_responder: Some(contracts_responder(contracts.clone())),
+			..Default::default()
+		});
+
+		services_on_stack(platform, stack)
+			.public_profiles
+			.read_record("alice.01")
+			.await
+			.expect("the profile resolves");
+
+		assert_eq!(contracts.lock().unwrap().multicall.calls_per_request, calls_per_request);
 	}
 }
 
@@ -187,7 +231,7 @@ async fn skipping_stale_metadata_emits_the_resolved_profile_even_when_unchanged(
 
 			assert_eq!(
 				(emitted, retained, platform.chain_connects.lock().unwrap().clone()),
-				(vec![expected], Some((true, resolved)), vec![[3; 32]]),
+				(vec![expected], Some((true, resolved)), vec![ASSET_HUB_GENESIS]),
 			);
 		}
 	}
@@ -253,7 +297,7 @@ async fn forcing_fresh_metadata_emits_the_cached_profile_before_looking_up_chang
 				.unwrap();
 			assert_eq!(
 				(updated, complete, retained, platform.chain_connects.lock().unwrap().clone()),
-				(expected_resolved, true, Some(resolved), vec![[3; 32]]),
+				(expected_resolved, true, Some(resolved), vec![ASSET_HUB_GENESIS]),
 			);
 		}
 	}
@@ -290,7 +334,7 @@ async fn stale_metadata_is_emitted_before_the_chain_is_contacted() {
 				stream.next().await.is_none(),
 				platform.chain_connects.lock().unwrap().clone()
 			),
-			(expected_resolved, true, vec![[3; 32]]),
+			(expected_resolved, true, vec![ASSET_HUB_GENESIS]),
 		);
 	}
 }
@@ -321,7 +365,7 @@ async fn absent_metadata_resolves_once_and_persists_the_full_record() {
 
 			assert_eq!(
 				(emitted, stored, platform.chain_connects.lock().unwrap().clone()),
-				(vec![expected], Some(record), vec![[3; 32]]),
+				(vec![expected], Some(record), vec![ASSET_HUB_GENESIS]),
 			);
 		}
 	}
@@ -360,7 +404,7 @@ async fn unchanged_profiles_renew_freshness_without_a_duplicate_emission() {
 
 			assert_eq!(
 				(emitted, stored, platform.chain_connects.lock().unwrap().clone()),
-				(vec![expected], Some((true, resolved)), vec![[3; 32]]),
+				(vec![expected], Some((true, resolved)), vec![ASSET_HUB_GENESIS]),
 			);
 		}
 	}
@@ -427,7 +471,7 @@ async fn a_failed_refresh_preserves_cached_metadata_and_respects_stale_delivery(
 				true,
 				true,
 				(Some(record), expires_before),
-				vec![[3; 32]],
+				vec![ASSET_HUB_GENESIS],
 			),
 		);
 	}

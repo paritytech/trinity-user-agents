@@ -24,7 +24,7 @@ const REVIVE_PALLET: &str = "Revive";
 // contracts that reject address(0).
 const VIEW_CALL_ORIGIN: [u8; 32] = [0xEE; 32];
 
-/// Why a call through [`EvmContractCaller`] failed.
+/// Why a contract call failed.
 #[derive(Debug, Error)]
 pub enum EvmContractError {
 	/// The chain could not be reached or failed a request before anything
@@ -51,6 +51,9 @@ pub enum EvmContractError {
 		/// Rendered revert reason.
 		detail: String,
 	},
+	/// The call failed without return data.
+	#[error("the call failed and returned no data")]
+	FailedWithoutReturnData,
 	/// The signed extrinsic could not be built, so nothing was submitted.
 	#[error(transparent)]
 	Build(#[from] ExtrinsicBuildError),
@@ -476,7 +479,7 @@ struct ReviveCallArgs {
 /// Renders a Solidity revert payload: `Error(string)` and `Panic(uint256)` by
 /// their meaning, anything else as hex. The reason is escaped because any
 /// contract, such as a name owner's resolver, chooses it.
-fn describe_revert(data: &[u8]) -> String {
+pub fn describe_revert(data: &[u8]) -> String {
 	if data.is_empty() {
 		return "(empty)".to_string();
 	}
