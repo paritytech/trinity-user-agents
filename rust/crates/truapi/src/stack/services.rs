@@ -28,7 +28,7 @@ pub struct StackServices {
 	pub turn: String,
 	/// The IPFS gateway, which serves content at `${url}${cid}`.
 	pub ipfs_gateway: String,
-	/// The dotNS resolver for a name the registry names none for.
+	/// The dotNS resolver for any name the registry gives no resolver for.
 	pub dotns_content_resolver: Bytes20,
 	/// The dotNS registry on Asset Hub, which names the resolver of a name,
 	/// from the same copy as [`Self::dotns_content_resolver`]. `None` leaves
@@ -47,7 +47,7 @@ pub struct StackServices {
 /// contract is not among them, as [`Stack`](super::Stack) holds it.
 ///
 /// A service is the base URL the copy prefers. A service or contract is `None`
-/// when neither names one.
+/// when the copy it is taken from names none.
 #[derive(Clone, PartialEq)]
 pub struct NamedServices {
 	dub: Option<String>,

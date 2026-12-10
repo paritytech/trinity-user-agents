@@ -170,13 +170,12 @@ pub struct StackStatus {
 	/// The core stored a newer copy that changes the genesis hash of the
 	/// relay, Asset Hub, People or Bulletin chain, the network, the
 	/// generation, or a service or contract a host's own features take at
-	/// launch, [`StackServices`]. It runs that copy
-	/// from its next start, so build the runtime and read the host's
-	/// services again to follow it. A native host also gets it from the first
-	/// status when the `launch_services` it passes differ from those of the
-	/// copy the runtime starts from. A copy that changes a
-	/// field the first copy pins, such as the TLD, never sets it: the core
-	/// refuses that copy.
+	/// launch, [`StackServices`]. It runs that copy from its next start, so
+	/// build the runtime and read the host's services again to follow it. A
+	/// native host also gets it from the first status when the
+	/// `launch_services` it passes differ from those of the copy the runtime
+	/// starts from. A copy that changes a field the first copy pins, such as
+	/// the TLD, never sets it: the core refuses that copy.
 	pub restart_required: bool,
 	/// The last finished fetch, or `None` before the first one. A fetch that
 	/// changed the stored record finishes once that record is stored or its
@@ -395,8 +394,8 @@ impl StackSource {
 	/// The [`StackServices`] of the copy the core runs. A copy that changes
 	/// them waits for the next start, so they stay the same while it runs.
 	///
-	/// Fails with [`StackError::MissingService`] when one the host needs is
-	/// still missing.
+	/// Fails with [`StackError::MissingService`] when a service or contract the
+	/// host needs is still missing.
 	#[cfg(not(target_arch = "wasm32"))]
 	pub fn launch_services(&self) -> Result<StackServices, StackError> {
 		StackServices::try_from(&self.running)

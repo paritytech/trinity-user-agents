@@ -361,8 +361,8 @@ its stack banner shows users of a release build or testers.
 A native host's own features, such as sign-in through the DUB and dotNS
 resolution, take their services and contracts from
 `BundledStack::launch_services` before the host builds the runtime, and the host
-keeps them until it restarts. That is why a copy that changes one waits for the
-next start. The host passes them to each runtime it builds as
+keeps them until it restarts. That is why a copy that changes one of them waits
+for the next start. The host passes them to each runtime it builds as
 `HostRuntimeConfig::launch_services`. [`src/native/config.rs`](src/native/config.rs)
 documents both, and [`StackServices`](src/stack/services.rs) says which copy each
 one comes from.

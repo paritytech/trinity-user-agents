@@ -7,7 +7,7 @@ extension AppConfig {
             StackServicesStore.shared.services()!.dubUrl
         }
 
-        /// The issuer of TURN credentials, a role the DUB serves.
+        /// The issuer of TURN credentials, which takes the DUB's tokens.
         static var turnUrl: URL {
             StackServicesStore.shared.services()!.turnUrl
         }

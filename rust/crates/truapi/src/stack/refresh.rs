@@ -263,8 +263,8 @@ impl StackRefresh {
 	/// The [`StackServices`] of the copy this runtime started from, which stay
 	/// the same while it runs.
 	///
-	/// Fails with [`StackError::MissingService`] when one the host needs is
-	/// missing.
+	/// Fails with [`StackError::MissingService`] when a service or contract the
+	/// host needs is missing.
 	#[cfg(not(target_arch = "wasm32"))]
 	pub fn launch_services(&self) -> Result<StackServices, StackError> {
 		self.shared.source().launch_services()

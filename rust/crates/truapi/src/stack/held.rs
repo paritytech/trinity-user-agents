@@ -20,9 +20,9 @@ pub struct HeldCopy {
 
 impl HeldCopy {
 	/// Whether the core can switch to `newer` while it runs: nothing it built
-	/// its services from differs, including the generation, so the chains did
-	/// not restart, and nor does anything a host's own features took at
-	/// launch, [`StackServices`](super::StackServices).
+	/// its services from differs, the generation included, so the chains did
+	/// not restart, and the [`StackServices`](super::StackServices) a host's
+	/// own features took at launch are the same.
 	pub fn runs_as(&self, newer: &Self) -> bool {
 		self.stack == newer.stack && self.services == newer.services
 	}

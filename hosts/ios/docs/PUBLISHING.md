@@ -121,7 +121,7 @@ set in `ios-firebase-debug-distribution.yml` (default `polkadotapp-ios`) and can
 overridden per run.
 
 Backend and on-chain endpoints (identity backend, TURN issuer, IPFS gateway,
-DotNS contracts) are **not** separate build-time variables: they come from the Trinity
+DotNS contracts) are not separate build-time variables: they come from the Trinity
 stack the build ships (§4).
 
 Keys the app no longer reads are listed in neither table. Retiring their entries in

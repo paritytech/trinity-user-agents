@@ -240,10 +240,10 @@ fn a_new_fallback_url_is_used_at_once() {
 	assert_eq!(source.status(), stack_status(&newer, Some(StackRefreshOutcome::Current)));
 }
 
-/// A host takes what a copy lacks from the bundled copy, so a copy that
-/// drops a service the bundled copy names changes nothing the host takes, and
-/// the core switches to it at once rather than ask for a restart that brings
-/// nothing.
+/// A host takes what a copy lacks from the bundled copy, so a newer copy that
+/// drops a service the running copy shares with the bundled copy changes
+/// nothing the host takes. The core switches to it at once and asks for no
+/// restart.
 #[test]
 fn a_copy_that_drops_a_service_the_bundled_copy_names_is_used_at_once() {
 	let mut bundled = published_test_descriptor(1, "first", TEST_STACK_PEOPLE);
