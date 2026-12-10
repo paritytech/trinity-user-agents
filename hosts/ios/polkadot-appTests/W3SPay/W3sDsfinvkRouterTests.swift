@@ -106,7 +106,7 @@ private final class StubRemoteConfig: RemoteConfigManaging, @unchecked Sendable 
 
     func fetchRemoteConfigValues() {}
 
-    func asyncWaitChainsForRemoteConfigValues() -> CompoundOperationWrapper<[RemoteChainModel]> {
+    func asyncWaitChainConfig() -> CompoundOperationWrapper<Data> {
         CompoundOperationWrapper.createWithError(NSError(domain: "unused", code: 0))
     }
 

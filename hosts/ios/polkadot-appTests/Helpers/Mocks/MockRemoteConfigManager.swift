@@ -40,14 +40,27 @@ final class MockRemoteConfigManager: RemoteConfigManaging {
         txExtensionVersions
     }
 
-    func asyncWaitChainsForRemoteConfigValues() -> CompoundOperationWrapper<[RemoteChainModel]> {
+    func asyncWaitChainConfig() -> CompoundOperationWrapper<Data> {
         if let error = errorToThrow {
             return CompoundOperationWrapper.createWithError(error)
         }
-        return CompoundOperationWrapper.createWithResult(chainsToReturn)
+        do {
+            return try CompoundOperationWrapper.createWithResult(JSONEncoder().encode(chainsToReturn))
+        } catch {
+            return CompoundOperationWrapper.createWithError(error)
+        }
     }
 
     func asyncWaitW3sMerchants<T: Decodable>() -> CompoundOperationWrapper<T> {
         CompoundOperationWrapper.createWithError(NSError(domain: "mock", code: 0))
+    }
+}
+
+extension MockRemoteConfigManager: RemoteChainsProviding {
+    func asyncWaitChains() -> CompoundOperationWrapper<[RemoteChainModel]> {
+        if let error = errorToThrow {
+            return CompoundOperationWrapper.createWithError(error)
+        }
+        return CompoundOperationWrapper.createWithResult(chainsToReturn)
     }
 }
