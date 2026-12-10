@@ -150,15 +150,4 @@ impl BuildSource for ExtrinsicService {
 	) -> Result<u64, ExtrinsicBuildError> {
 		Ok(self.nonces.next_nonce(genesis, &account).await?)
 	}
-
-	fn note_signed(
-		&self,
-		genesis: H256,
-		account: &AccountId32,
-		nonce: u64,
-		hash: H256,
-		death: u64,
-	) {
-		self.nonces.note_signed(genesis, account, nonce, hash, death);
-	}
 }

@@ -1,4 +1,4 @@
-use core::{future::Future, time::Duration};
+use core::time::Duration;
 use std::{
 	collections::{HashMap, HashSet},
 	sync::{Arc, Mutex},
@@ -15,31 +15,26 @@ use subxt::{
 };
 
 use super::{
-	AccountNonces, BlockBackend, ChainHeads, DispatchOutcome, EncodedExtrinsic, HashAndNumber,
-	HeadEvent, Heads, TxSubmitter, TxValidator, WatchEvent,
+	BlockBackend, ChainHeads, DispatchOutcome, EncodedExtrinsic, HashAndNumber, HeadEvent, Heads,
+	TxSubmitter, TxValidator, WatchEvent,
 };
 use crate::{
 	Spawner,
-	chain_runtime::{
-		ChainRuntime, RuntimeChainProvider, RuntimeFailure, RuntimeFailureKind, system_events_key,
-	},
+	chain_runtime::{ChainRuntime, RuntimeFailureKind, system_events_key},
 	host_internal::extrinsic::tests::{
 		BULLETIN_METADATA_BYTES, bulletin_chain_state, runtime_call_serving_metadata, system_events,
 	},
-	platform::JsonRpcConnection,
-	test_support::{ANSWER_WAIT, ScriptedProvider, finish, notification_sender, wait_until},
-	time::{ManualTimer, Timer},
+	test_support::{ANSWER_WAIT, ScriptedProvider, finish, notification_sender},
+	time::ManualTimer,
 };
 
 mod evm_contract_caller;
 mod live_extrinsic_builder;
-mod live_follow_hub;
 mod live_storage_watch;
 
 pub use live_storage_watch::{
 	bundled_paseo_next_v2, live_asset_hub, live_asset_hub_genesis, live_chains, tokio_spawner,
 };
-mod held_blocks;
 mod watched_storage;
 
 const GENESIS: H256 = H256([0xab; 32]);
@@ -63,36 +58,34 @@ pub struct Node {
 	/// Blocks whose header the node serves but whose body it answers `null`
 	/// for, as a pruned or light node does.
 	unservable_bodies: HashSet<H256>,
-	/// Blocks whose `System.Events` a follow serves as bytes that do not
-	/// decode, while the legacy methods serve them whole.
-	undecodable_follow_events: HashSet<H256>,
 	validation: Validation,
 	/// Follow events announcing the blocks the submitted extrinsic lands in;
 	/// the chainHead backend reports an inclusion only once it saw the block.
-	pub follow_events: Vec<Value>,
-	/// The watch events a submission is answered with.
-	pub watch_events: Vec<Value>,
-	/// Whether a follow is answered with the error of a node out of follows,
-	/// while the legacy methods still answer.
-	refuses_follows: bool,
-	/// Whether a submission is answered with an error instead of a watch.
-	pub rejects_submissions: bool,
-	/// Submissions watched so far. The newest watch is `tx-<count>`.
-	submissions: usize,
+	follow_events: Vec<Value>,
+	watch_events: Vec<Value>,
 	/// The follows the node holds open. Every one hears of every block.
 	follows: Vec<String>,
 	/// Follows opened so far. The newest is `follow-<count>`.
 	follow_count: usize,
 	/// Blocks some follow has been told of with a `newBlock`.
 	announced: HashSet<H256>,
-	/// The finalized block the legacy methods report when it is not the one
-	/// the follows do, as on a connection that lags them.
-	legacy_finalized: Option<u64>,
 	next_operation: usize,
+	/// Whether a chainHead operation is left running until a test ends it.
+	pub holds_operations: bool,
+	/// The slots of each operation started and neither ended nor stopped.
+	running: HashMap<String, usize>,
+	/// The most slots running at once.
+	pub most_running: usize,
+	/// The frames that end the operations left running.
+	held: Vec<String>,
+	/// Whether a `stopOperation` is left unanswered until a test answers it.
+	pub holds_stops: bool,
+	/// The answer to each `stopOperation` left unanswered.
+	held_stops: Vec<String>,
 	/// The `RuntimeMetadataPrefixed` bytes the node serves, the bulletin
 	/// fixture unless a test sets another.
 	pub metadata: &'static [u8],
-	/// The next nonce the chain answers for every account.
+	/// What `system_accountNextIndex` answers for every account.
 	pub account_next_index: u64,
 }
 
@@ -114,39 +107,47 @@ impl Node {
 			unanswered_keys: HashSet::new(),
 			unservable_heights: HashSet::new(),
 			unservable_bodies: HashSet::new(),
-			undecodable_follow_events: HashSet::new(),
 			validation: Validation::Valid,
 			follow_events: Vec::new(),
 			watch_events: Vec::new(),
-			refuses_follows: false,
-			rejects_submissions: false,
-			submissions: 0,
 			follows: Vec::new(),
 			follow_count: 0,
 			announced: HashSet::new(),
-			legacy_finalized: None,
 			next_operation: 0,
+			holds_operations: false,
+			running: HashMap::new(),
+			most_running: 0,
+			held: Vec::new(),
+			holds_stops: false,
+			held_stops: Vec::new(),
 			metadata: BULLETIN_METADATA_BYTES,
 			account_next_index: 0,
 		}
 	}
 
-	/// Gives the block at `number` the body `extrinsics` and the encoded
-	/// `System.Events` `events`.
-	pub fn fill_block(&mut self, number: u64, extrinsics: Vec<Vec<u8>>, events: Vec<u8>) {
-		let hash = self.block(number).hash;
-		self.bodies.insert(hash, extrinsics);
-		self.events.insert(hash, events);
-	}
-
-	/// Ends every follow with a `stop` event, as a node that drops them does,
-	/// and moves the finalized block to `finalized` before any follow is
-	/// back, so the blocks up to it are never reported.
-	pub fn stop_follows_and_finalize(&mut self, finalized: u64) -> Vec<String> {
+	/// Ends every follow with a `stop` event, as a node that drops them does.
+	pub fn stop_follows(&mut self) -> Vec<String> {
 		let frames = self.announce(json!({"event": "stop"}));
 		self.follows.clear();
-		self.finalized = finalized;
+		self.running.clear();
+		self.held.clear();
 		frames
+	}
+
+	/// The slots of the operations the node is running.
+	pub fn running_slots(&self) -> usize {
+		self.running.values().sum()
+	}
+
+	/// Ends every operation left running, with the frames that end them.
+	pub fn end_operations(&mut self) -> Vec<String> {
+		self.running.clear();
+		core::mem::take(&mut self.held)
+	}
+
+	/// The answers to the `stopOperation` requests left unanswered.
+	pub fn answer_stops(&mut self) -> Vec<String> {
+		core::mem::take(&mut self.held_stops)
 	}
 
 	/// The block at `number`.
@@ -215,59 +216,52 @@ impl Node {
 		frames
 	}
 
-	/// Starts and ends a chainHead operation: the reply that names it, then
-	/// `end`, the event that ends it, on the follow that asked.
+	/// Starts a chainHead operation taking `slots` and ends it, unless the
+	/// node holds its operations: the reply that names it, then `end`, the
+	/// events that end it, on the follow that asked.
 	fn operation(
 		&mut self,
 		params: &Value,
 		response: impl Fn(Value) -> String,
+		slots: usize,
 		end: impl FnOnce(&str) -> Vec<Value>,
 	) -> Vec<String> {
 		self.next_operation += 1;
 		let operation_id = format!("operation-{}", self.next_operation);
 		let follow = params[0].as_str().unwrap();
 		let mut frames = vec![response(json!({"result": "started", "operationId": operation_id}))];
-		frames.extend(end(&operation_id).into_iter().map(|event| follow_event(follow, event)));
+		let ended = end(&operation_id).into_iter().map(|event| follow_event(follow, event));
+		if self.holds_operations {
+			self.held.extend(ended);
+			self.running.insert(operation_id, slots);
+			self.most_running = self.most_running.max(self.running_slots());
+		} else {
+			frames.extend(ended);
+		}
 		frames
 	}
 
-	/// The events ending a `chainHead_v1_storage` read of `items` at `at`:
-	/// the values the node holds, with `System.Events` among them.
-	fn storage_operation_events(
-		&self,
-		operation_id: &str,
-		at: &Value,
-		items: &Value,
-	) -> Vec<Value> {
+	/// What a `chainHead_v1_storage` read of `items` at `at` finds: the
+	/// values the node holds, with `System.Events` among them.
+	fn storage_items(&self, at: &Value, items: &Value) -> Vec<Value> {
 		let at = parse_hash(at).unwrap();
-		let found: Vec<Value> = items
+		items
 			.as_array()
 			.unwrap()
 			.iter()
 			.filter_map(|item| {
 				let key = hex::decode(item["key"].as_str()?.trim_start_matches("0x")).ok()?;
-				let undecodable = vec![4, 0xff];
 				let value = if key == system_events_key() {
-					match self.undecodable_follow_events.contains(&at) {
-						true => Some(&undecodable),
-						false => self.events.get(&at),
-					}
+					self.events.get(&at)
 				} else {
 					self.storage.get(&at).and_then(|stored| stored.get(&key))
 				}?;
 				Some(json!({"key": item["key"], "value": format!("0x{}", hex::encode(value))}))
 			})
-			.collect();
-		vec![
-			json!({"event": "operationStorageItems", "operationId": operation_id, "items": found}),
-			json!({"event": "operationStorageDone", "operationId": operation_id}),
-		]
+			.collect()
 	}
 
 	fn runtime_call(&self, method: &str, at: &Value) -> Vec<u8> {
-		if method == "AccountNonceApi_account_nonce" {
-			return u32::try_from(self.account_next_index).unwrap().encode();
-		}
 		if method != "TaggedTransactionQueue_validate_transaction" {
 			return runtime_call_serving_metadata(self.metadata, method).unwrap();
 		}
@@ -356,10 +350,8 @@ impl Node {
 					});
 				vec![response(block.unwrap_or(Value::Null))]
 			},
-			"chain_getFinalizedHead" => {
-				let finalized = self.legacy_finalized.unwrap_or(self.finalized);
-				vec![response(json!(self.block(finalized).hash))]
-			},
+			"chain_getFinalizedHead" => vec![response(json!(self.block(self.finalized).hash))],
+			"system_accountNextIndex" => vec![response(json!(self.account_next_index))],
 			"state_call" => {
 				let output = self.runtime_call(params[0].as_str().unwrap(), &params[2]);
 				vec![response(json!(format!("0x{}", hex::encode(output))))]
@@ -377,10 +369,6 @@ impl Node {
 					self.initial_storage_notification(params),
 				]
 			},
-			"chainHead_v1_follow" if self.refuses_follows => {
-				let error = json!({"code": -32800, "message": "too many follows"});
-				vec![json!({"jsonrpc": "2.0", "id": id, "error": error}).to_string()]
-			},
 			"chainHead_v1_follow" => self.open_follow(response),
 			"chainHead_v1_unfollow" => {
 				self.follows.retain(|follow| *follow != params[0]);
@@ -394,7 +382,7 @@ impl Node {
 			},
 			"chainHead_v1_call" => {
 				let output = self.runtime_call(params[2].as_str().unwrap(), &params[1]);
-				self.operation(params, response, |operation_id| {
+				self.operation(params, response, 1, |operation_id| {
 					vec![json!({
 						"event": "operationCallDone",
 						"operationId": operation_id,
@@ -413,7 +401,7 @@ impl Node {
 							.map(|extrinsic| format!("0x{}", hex::encode(extrinsic)))
 							.collect::<Vec<_>>()
 					});
-				self.operation(params, response, |operation_id| {
+				self.operation(params, response, 1, |operation_id| {
 					vec![match body {
 						Some(body) => json!({
 							"event": "operationBodyDone", "operationId": operation_id, "value": body
@@ -427,25 +415,17 @@ impl Node {
 			"chainHead_v1_storage"
 				if params[2].as_array().unwrap().iter().all(|item| item["type"] == "value") =>
 			{
-				let events = self.storage_operation_events("", &params[1], &params[2]);
-				self.operation(params, response, |operation_id| {
-					events
-						.into_iter()
-						.map(|mut event| {
-							event["operationId"] = json!(operation_id);
-							event
-						})
-						.collect()
+				let items = self.storage_items(&params[1], &params[2]);
+				let slots = params[2].as_array().unwrap().len();
+				self.operation(params, response, slots, |operation| {
+					vec![
+						json!({"event": "operationStorageItems", "operationId": operation, "items": items}),
+						json!({"event": "operationStorageDone", "operationId": operation}),
+					]
 				})
 			},
-			"transactionWatch_v1_submitAndWatch" if self.rejects_submissions => {
-				let error = json!({"code": -32603, "message": "scripted submit rejection"});
-				vec![json!({"jsonrpc": "2.0", "id": id, "error": error}).to_string()]
-			},
 			"transactionWatch_v1_submitAndWatch" => {
-				self.submissions += 1;
-				let watch = format!("tx-{}", self.submissions);
-				let mut frames = vec![response(json!(watch))];
+				let mut frames = vec![response(json!("tx-1"))];
 				for event in self.follow_events.clone() {
 					frames.extend(self.announce(event));
 				}
@@ -453,16 +433,23 @@ impl Node {
 					json!({
 						"jsonrpc": "2.0",
 						"method": "transactionWatch_v1_watchEvent",
-						"params": {"subscription": watch, "result": event}
+						"params": {"subscription": "tx-1", "result": event}
 					})
 					.to_string()
 				}));
 				frames
 			},
+			"chainHead_v1_stopOperation" => {
+				self.running.remove(params[1].as_str().unwrap());
+				if self.holds_stops {
+					self.held_stops.push(response(Value::Null));
+					return Vec::new();
+				}
+				vec![response(Value::Null)]
+			},
 			"state_unsubscribeStorage" |
 			"chainHead_v1_unpin" |
 			"chainHead_v1_continue" |
-			"chainHead_v1_stopOperation" |
 			"transactionWatch_v1_unwatch" => vec![response(Value::Null)],
 			other => {
 				vec![
@@ -605,9 +592,6 @@ pub fn method_count(provider: &ScriptedProvider, method: &str) -> usize {
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 
-/// How long a hub read may take before a reader gives up on the hub.
-const HUB_DEADLINE: Duration = Duration::from_secs(30);
-
 /// A scripted node for `node` and the capabilities over it, on a clock the
 /// test moves.
 pub fn serve_timed(
@@ -621,24 +605,6 @@ pub fn serve_timed(
 	let timer = Arc::new(ManualTimer::default());
 	let chain = ChainRuntime::new(provider.clone(), Spawner::for_test()).with_timer(timer.clone());
 	(node, provider, chain, timer)
-}
-
-/// The output of `future`, a read of a block the hub will never report, once
-/// the hub's deadline has passed under it.
-fn past_the_hub_deadline<T: Send + 'static>(
-	timer: &ManualTimer,
-	future: impl Future<Output = T> + Send + 'static,
-) -> T {
-	let sleeps = timer.sleeps();
-	let (sender, receiver) = std::sync::mpsc::channel();
-	std::thread::spawn(move || {
-		let _ = sender.send(block_on(future));
-	});
-	wait_until(|| timer.sleeps() > sleeps, "the read waits on the hub");
-	timer.advance(HUB_DEADLINE);
-	receiver
-		.recv_timeout(TIMEOUT)
-		.expect("the read finishes once the deadline passed")
 }
 
 /// Sends `event` on every follow `node` holds open, over the first
@@ -667,7 +633,7 @@ pub fn best_event(node: &Mutex<Node>, number: u64) -> Value {
 
 /// The method of every legacy request the core sent, in order. A read the
 /// follow hub covers sends none.
-pub fn legacy_requests(provider: &ScriptedProvider) -> Vec<String> {
+fn legacy_requests(provider: &ScriptedProvider) -> Vec<String> {
 	let sent = provider.sent.lock().unwrap();
 	sent.iter()
 		.filter_map(|request| {
@@ -759,42 +725,6 @@ fn block_hash_from_the_finalized_block_up_is_read_from_the_follow() {
 	assert_eq!(legacy_requests(&provider), no_requests());
 }
 
-/// A finalized height the node answered for is not asked for again, and its
-/// block is numbered from then on.
-#[test]
-fn a_finalized_height_read_on_the_legacy_path_joins_the_hubs_record() {
-	let (node, provider, chain) = serve(Node::new(8, 9));
-	let first = node.lock().unwrap().block(1).hash;
-
-	let read = block_on(chain.block_hash(GENESIS, 1)).unwrap();
-	let headers_read = method_count(&provider, "chain_getHeader");
-	let again = block_on(chain.block_hash(GENESIS, 1)).unwrap();
-	let number = block_on(chain.block_number(GENESIS, first)).unwrap();
-
-	assert_eq!([read, again], [Some(first); 2]);
-	assert_eq!(number, Some(1));
-	assert_eq!(method_count(&provider, "chain_getBlockHash"), 1);
-	assert_eq!(method_count(&provider, "chain_getHeader"), headers_read);
-}
-
-/// Above its finalized block a node answers with its best chain, which a
-/// reorg can replace, so that hash is neither returned nor kept.
-#[test]
-fn a_legacy_hash_above_that_connections_finalized_block_is_refused() {
-	let mut node = Node::new(8, 9);
-	node.legacy_finalized = Some(4);
-	let (node, provider, chain) = serve(node);
-	let fifth = node.lock().unwrap().block(5).hash;
-
-	let refused = block_on(chain.block_hash(GENESIS, 5)).unwrap_err();
-	node.lock().unwrap().legacy_finalized = None;
-	let read = block_on(chain.block_hash(GENESIS, 5)).unwrap();
-
-	assert_eq!(refused.kind(), RuntimeFailureKind::HostFailure);
-	assert_eq!(read, Some(fifth));
-	assert_eq!(method_count(&provider, "chain_getBlockHash"), 2);
-}
-
 #[test]
 fn block_number_is_read_from_the_header_and_none_for_an_unknown_block() {
 	let (node, _, chain) = serve(Node::new(3, 5));
@@ -816,97 +746,22 @@ fn the_number_of_a_block_the_follow_pins_needs_no_legacy_read() {
 	assert_eq!(legacy_requests(&provider), no_requests());
 }
 
-/// A hub with no follow yet, and none to come, is not waited for: a finalized
-/// height goes to the legacy read at once, under the same rule as a height
-/// the hub does not hold.
-#[test]
-fn block_hash_on_a_cold_hub_that_cannot_follow_is_read_at_once() {
-	let mut node = Node::new(8, 9);
-	node.refuses_follows = true;
-	let (node, provider, chain, timer) = serve_timed(node);
-	let (second, ninth) = {
-		let node = node.lock().unwrap();
-		(node.block(2).hash, node.block(9).hash)
-	};
-
-	let finalized = finish(ANSWER_WAIT, chain.block_hash(GENESIS, 2));
-	let above_finalized = finish(ANSWER_WAIT, chain.block_hash(GENESIS, 9));
-
-	assert_eq!(finalized.unwrap(), Some(second));
-	let refused = above_finalized.unwrap_err();
-	assert_eq!(refused.kind(), RuntimeFailureKind::HostFailure);
-	assert!(!refused.to_string().contains(&format!("{ninth:?}")), "{refused}");
-	assert_eq!(timer.now(), Duration::ZERO);
-	assert_eq!(method_count(&provider, "chain_getBlockHash"), 2);
-}
-
-/// A hub whose follow has not reported its heads yet is not waited for
-/// either, and the height it left to the legacy read is its own from then on.
-#[test]
-fn block_hash_on_a_hub_with_no_heads_yet_is_read_on_the_legacy_path_at_once() {
-	let (node, provider, chain, timer) = serve_timed(Node::new(8, 9));
-	let second = node.lock().unwrap().block(2).hash;
-
-	let read = finish(ANSWER_WAIT, chain.block_hash(GENESIS, 2)).unwrap();
-	block_on(chain.heads(GENESIS)).unwrap();
-	let again = finish(ANSWER_WAIT, chain.block_hash(GENESIS, 2)).unwrap();
-
-	assert_eq!([read, again], [Some(second); 2]);
-	assert_eq!(timer.now(), Duration::ZERO);
-	assert_eq!(method_count(&provider, "chain_getBlockHash"), 1);
-}
-
-/// A hub with no follow yet, and none to come, is not waited for.
-#[test]
-fn block_number_on_a_cold_hub_that_cannot_follow_is_read_at_once() {
-	let mut node = Node::new(8, 9);
-	node.refuses_follows = true;
-	let (node, provider, chain, timer) = serve_timed(node);
-	let ninth = node.lock().unwrap().block(9).hash;
-
-	let number = finish(ANSWER_WAIT, chain.block_number(GENESIS, ninth)).unwrap();
-	let unknown = finish(ANSWER_WAIT, chain.block_number(GENESIS, H256([7; 32]))).unwrap();
-
-	assert_eq!([number, unknown], [Some(9), None]);
-	assert_eq!(timer.now(), Duration::ZERO);
-	assert_eq!(method_count(&provider, "chain_getHeader"), 2);
-}
-
-/// A block the hub never reported is numbered from its legacy header at
-/// once, with no wait for the follow to report it.
-#[test]
-fn a_block_the_hub_missed_is_numbered_on_the_legacy_path_without_a_wait() {
-	let (node, provider, chain, timer) = serve_timed(Node::new(8, 9));
-	let missed = node.lock().unwrap().block(2);
-
-	let number = finish(ANSWER_WAIT, chain.block_number(GENESIS, missed.hash)).unwrap();
-
-	assert_eq!(number, Some(2));
-	assert_eq!(timer.now(), Duration::ZERO);
-	assert_eq!(method_count(&provider, "chain_getHeader"), 1);
-}
-
 #[test]
 fn extrinsic_hashes_follow_block_order_and_are_none_for_an_unknown_block() {
 	let mut node = Node::new(3, 5);
 	let at = node.block(4);
 	node.bodies
 		.insert(at.hash, vec![extrinsic(1).bytes().to_vec(), extrinsic(2).bytes().to_vec()]);
-	let (_, provider, chain, timer) = serve_timed(node);
+	let (_, provider, chain) = serve(node);
 
-	let hashes = finish(ANSWER_WAIT, chain.extrinsic_hashes(GENESIS, at)).unwrap();
+	let hashes = block_on(chain.extrinsic_hashes(GENESIS, at)).unwrap();
 	let legacy_reads = legacy_requests(&provider);
-	// Above the hub's finalized block, so the hub waits for it to be reported.
-	let unknown = HashAndNumber { hash: H256([7; 32]), number: 9 };
-	let unknown =
-		past_the_hub_deadline(
-			&timer,
-			async move { chain.extrinsic_hashes(GENESIS, unknown).await },
-		);
+	let unknown = HashAndNumber { hash: H256([7; 32]), number: 2 };
+	let unknown = block_on(chain.extrinsic_hashes(GENESIS, unknown)).unwrap();
 
 	assert_eq!(hashes, Some(vec![extrinsic(1).hash(), extrinsic(2).hash()]));
 	assert_eq!(legacy_reads, no_requests());
-	assert_eq!(unknown.unwrap(), None);
+	assert_eq!(unknown, None);
 }
 
 /// A block finalized before the follow opened is one the hub will never
@@ -962,49 +817,6 @@ fn dispatch_outcome_without_a_dispatch_event_is_an_error() {
 	let (_, _, chain) = serve(node);
 
 	assert!(block_on(chain.dispatch_outcome(GENESIS, at, extrinsic(1).hash())).is_err());
-}
-
-/// Events the hub read that do not decode say nothing of the outcome, so the
-/// legacy reads answer it, as they do for any read the hub fails.
-#[test]
-fn an_outcome_the_hubs_events_cannot_give_is_read_on_the_legacy_path() {
-	let mut node = Node::new(3, 5);
-	let at = node.block(4);
-	node.fill_block(
-		4,
-		vec![extrinsic(1).bytes().to_vec()],
-		system_events(&[(0, "ExtrinsicFailed")]),
-	);
-	node.undecodable_follow_events.insert(at.hash);
-	let (_, provider, chain) = serve(node);
-
-	let outcome = block_on(chain.dispatch_outcome(GENESIS, at, extrinsic(1).hash()));
-
-	let failed = DispatchOutcome::Failed("Some unknown error occurred.".to_string());
-	assert_eq!(outcome.unwrap(), Some(failed));
-	assert_eq!(method_count(&provider, "chainHead_v1_storage"), 1);
-	assert!(legacy_requests(&provider).contains(&"chain_getBlock".to_string()));
-}
-
-/// A block the hub never reported is read on the legacy path once the hub
-/// has given up on it, as a contract call reads the block its watch named.
-#[test]
-fn the_outcome_in_a_block_the_hub_missed_is_read_on_the_legacy_path() {
-	let mut node = Node::new(8, 9);
-	let at = node.block(2);
-	node.bodies.insert(at.hash, vec![extrinsic(1).bytes().to_vec()]);
-	node.events.insert(at.hash, system_events(&[(0, "ExtrinsicFailed")]));
-	let (_, provider, chain, timer) = serve_timed(node);
-
-	let outcome = past_the_hub_deadline(&timer, async move {
-		chain.dispatch_outcome(GENESIS, at, extrinsic(1).hash()).await
-	});
-
-	let failed = DispatchOutcome::Failed("Some unknown error occurred.".to_string());
-	assert_eq!(outcome.unwrap(), Some(failed));
-	let legacy_reads = legacy_requests(&provider);
-	assert_eq!(legacy_reads.iter().filter(|method| *method == "chain_getBlock").count(), 1);
-	assert_eq!(method_count(&provider, "chainHead_v1_body"), 0);
 }
 
 #[test]
@@ -1173,94 +985,16 @@ fn validate_checks_against_the_best_block() {
 	assert!(block_on(chain.validate(GENESIS, &extrinsic(1))).unwrap().is_valid());
 }
 
-/// A host whose every connection is already closed.
-struct ClosedProvider;
-
-struct ClosedConnection;
-
-impl JsonRpcConnection for ClosedConnection {
-	fn send(&self, _request: String) {}
-
-	fn responses(&self) -> futures::stream::BoxStream<'static, String> {
-		futures::stream::empty().boxed()
-	}
-
-	fn close(&self) {}
-}
-
-#[async_trait::async_trait]
-impl RuntimeChainProvider for ClosedProvider {
-	async fn connect(
-		&self,
-		_genesis_hash: Vec<u8>,
-	) -> Result<Arc<dyn JsonRpcConnection>, RuntimeFailure> {
-		Ok(Arc::new(ClosedConnection))
-	}
-}
-
 #[test]
 fn a_closed_transport_is_unavailable_rather_than_a_node_failure() {
 	// Callers retry an unavailable chain later but give up on a node that
 	// answered; a dead connection is the former.
-	let timer = Arc::new(ManualTimer::default());
-	let chain =
-		ChainRuntime::new(Arc::new(ClosedProvider), Spawner::for_test()).with_timer(timer.clone());
+	let (_, provider, chain) = serve(Node::new(3, 5));
+	provider.sender.lock().unwrap().take();
 
-	let failure = finish(ANSWER_WAIT, chain.block_hash(GENESIS, 1)).unwrap_err();
+	let failure = block_on(chain.block_hash(GENESIS, 1)).unwrap_err();
 
 	assert_eq!(failure.kind(), RuntimeFailureKind::Unavailable);
-	assert_eq!(timer.now(), Duration::ZERO);
-}
-
-/// A chain the host refuses fails a read at once, with the kind and reason
-/// of the host's failure under the reader's own method.
-#[test]
-fn a_chain_the_host_refuses_fails_a_read_with_the_hosts_failure_under_the_readers_tag() {
-	struct RefusingProvider;
-
-	#[async_trait::async_trait]
-	impl RuntimeChainProvider for RefusingProvider {
-		async fn connect(
-			&self,
-			_genesis_hash: Vec<u8>,
-		) -> Result<Arc<dyn JsonRpcConnection>, RuntimeFailure> {
-			Err(RuntimeFailure::host_failure("remote_chain_connect", "the host refuses this chain"))
-		}
-	}
-	let timer = Arc::new(ManualTimer::default());
-	let chain = ChainRuntime::new(Arc::new(RefusingProvider), Spawner::for_test())
-		.with_timer(timer.clone());
-
-	let account = subxt::utils::AccountId32([1; 32]);
-	let failures = [
-		finish(ANSWER_WAIT, chain.heads(GENESIS)).unwrap_err(),
-		finish(ANSWER_WAIT, chain.finalized_block(GENESIS)).unwrap_err(),
-		finish(ANSWER_WAIT, chain.head_events(GENESIS)).err().unwrap(),
-		finish(ANSWER_WAIT, chain.block_hash(GENESIS, 1)).unwrap_err(),
-		finish(ANSWER_WAIT, chain.validate(GENESIS, &extrinsic(1))).unwrap_err(),
-		finish(ANSWER_WAIT, chain.next_nonce(GENESIS, &account)).unwrap_err(),
-	];
-
-	let tags = failures.each_ref().map(RuntimeFailure::method);
-	assert_eq!(
-		tags,
-		[
-			"chain_heads",
-			"chain_finalized_block",
-			"chain_head_events",
-			"block_hash",
-			"validate",
-			"chain_next_nonce"
-		],
-	);
-	for failure in failures {
-		assert_eq!(failure.kind(), RuntimeFailureKind::HostFailure);
-		assert_eq!(
-			failure.reason(),
-			format!("{}: remote_chain_connect: the host refuses this chain", failure.method(),)
-		);
-	}
-	assert_eq!(timer.now(), Duration::ZERO);
 }
 
 #[test]

@@ -16,14 +16,13 @@ use parking_lot::Mutex;
 use subxt::utils::H256;
 
 use super::{
-	block_keeper::BlockKeeper,
 	dao,
 	model::{DomainId, DurableTxId, DurableTxState, DurableTxStatus, GroupId},
 	oracle::DurableRegistry,
 	ownership::Ownership,
 };
 use crate::{
-	BackgroundTask, Spawner,
+	Spawner,
 	chain::{BlockBackend, ChainHeads, TxSubmitter, TxValidator},
 	store::{Db, DbError},
 	time::Timer,
@@ -82,23 +81,15 @@ pub struct DurableTxEngine {
 	reporter: Mutex<Option<AbortHandle>>,
 	/// Held for its builder, which stops when the engine is dropped.
 	_executor: SubmissionExecutor,
-	/// Holds the finalized blocks builds and recovery passes read.
-	keeper: Arc<BlockKeeper>,
-	/// Runs the keeper until the engine is dropped.
-	_keeping: BackgroundTask,
 }
 
 impl DurableTxEngine {
 	/// An engine over `deps`.
 	pub fn new(deps: DurableDeps) -> Arc<Self> {
 		let (executor, builder) = SubmissionExecutor::new();
-		let registry = Arc::new(deps.registry);
-		let (keeper, guard_drops) =
-			BlockKeeper::new(deps.db.clone(), registry.clone(), deps.blocks.clone());
-		let keeping = deps.spawner.create_task(keeper.clone().run(guard_drops));
 		let engine = Arc::new(Self {
 			db: deps.db,
-			registry,
+			registry: Arc::new(deps.registry),
 			heads: deps.heads,
 			blocks: deps.blocks,
 			validator: deps.validator,
@@ -111,8 +102,6 @@ impl DurableTxEngine {
 			pass_lock: futures::lock::Mutex::new(()),
 			reporter: Mutex::new(None),
 			_executor: executor,
-			keeper,
-			_keeping: keeping,
 		});
 		engine.start_builder(builder);
 		engine

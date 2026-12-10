@@ -22,8 +22,14 @@ use futures::{
 	pin_mut,
 	stream::BoxStream,
 };
+use parity_scale_codec::{Compact, Decode, Encode};
 use sp_crypto_hashing::twox_128;
-use subxt::{ArcMetadata, utils::H256};
+use subxt::{
+	ArcMetadata, Metadata,
+	config::{Config, substrate::SubstrateConfig},
+	ext::frame_metadata::RuntimeMetadataPrefixed,
+	utils::H256,
+};
 
 use super::{
 	ChainRuntime, ConnectionRegistry, ConnectionScope, EndedFollowRecord, FollowStarts,
@@ -32,16 +38,14 @@ use super::{
 };
 use crate::{
 	Spawner,
-	chain::{HashAndNumber, Heads, NonceTracker, WatchedHead},
+	chain::{HashAndNumber, Heads, WatchedHead},
 	time::Timer,
 };
 
 mod blocks;
 mod task;
 
-#[cfg(test)]
-pub(crate) use blocks::Hold;
-pub use blocks::{AtHeight, ScannedBlock};
+pub use blocks::AtHeight;
 
 /// Method tag for failures opening or using the hub.
 const FOLLOW_HUB: &str = "follow_hub";
@@ -151,8 +155,6 @@ enum Command {
 	Read(ReadRequest),
 	/// The caller of the read `id` stopped waiting for it.
 	Abandon { id: u64 },
-	/// The metadata of the runtime at a leased block.
-	Metadata { generation: u64, hash: H256, reply: oneshot::Sender<Result<ArcMetadata, HubError>> },
 	/// Both heads, once the follow has reported them.
 	Current { reply: oneshot::Sender<Result<Heads, HubError>> },
 	/// What the record knows of the block at `number`.
@@ -163,17 +165,6 @@ enum Command {
 	NoteFinalized(HashAndNumber),
 	/// Feed `sink` the heads of `kind`.
 	Heads { kind: WatchedHead, sink: mpsc::UnboundedSender<HashAndNumber> },
-	/// Register the hold `id`, and answer once it is.
-	Hold { id: u64, reply: oneshot::Sender<()> },
-	/// Move the floor and the last block of the hold `id`.
-	UpdateHold { id: u64, from: Option<u64>, until: Option<u64> },
-	/// The hold `id` was dropped.
-	ReleaseHold { id: u64 },
-	/// What the hub scanned of the block `hash`, once any scan of it in
-	/// flight has ended.
-	Scanned { hash: H256, reply: oneshot::Sender<Option<Arc<ScannedBlock>>> },
-	/// The metadata of the runtime with `spec_version`.
-	MetadataFor { spec_version: u32, reply: oneshot::Sender<Result<ArcMetadata, HubError>> },
 }
 
 /// A lease the task granted.
@@ -183,6 +174,8 @@ struct Granted {
 	/// The spec version of the block's runtime, when the follow reported a
 	/// readable one.
 	spec_version: Option<u32>,
+	/// The connection's chain config, whose metadata cache Subxt reads too.
+	config: SubstrateConfig,
 }
 
 /// One operation a lease asks the task to run.
@@ -316,45 +309,6 @@ impl FollowHub {
 		let _ = self.send(Command::NoteFinalized(block));
 	}
 
-	/// Has the hub scan the finalized blocks it reports from now on, and its
-	/// newest one, until the hold is dropped. It opens the follow, and
-	/// returns once the hub has registered the hold, without waiting for the
-	/// follow.
-	///
-	/// The hold starts open: it keeps blocks from the finalized block of the
-	/// follow that is open, or from the first one the next follow reports
-	/// when none is.
-	pub async fn hold_finalized(&self) -> Result<HubHold, HubError> {
-		let id = self.shared.next_id();
-		let (reply, registered) = oneshot::channel();
-		self.send(Command::Hold { id, reply })?;
-		let hold = HubHold { hub: self.clone(), id };
-		registered.await.map_err(|_| HubError::Stopped)?;
-		Ok(hold)
-	}
-
-	/// What the hub scanned of the block `hash`, `None` when the scan record
-	/// does not hold it. A scan of the block in flight is waited for.
-	pub async fn scanned(&self, hash: H256) -> Result<Option<Arc<ScannedBlock>>, HubError> {
-		let (reply, answer) = oneshot::channel();
-		self.send(Command::Scanned { hash, reply })?;
-		answer.await.map_err(|_| HubError::Stopped)
-	}
-
-	/// The metadata of the runtime with `spec_version`, from the connection's
-	/// cache or downloaded at a block the follow pins that runs it, within
-	/// the deadline.
-	pub async fn metadata_for(&self, spec_version: u32) -> Result<ArcMetadata, HubError> {
-		let (reply, metadata) = oneshot::channel();
-		self.send(Command::MetadataFor { spec_version, reply })?;
-		let (metadata, deadline) = (metadata.fuse(), self.shared.timer.sleep(DEADLINE).fuse());
-		pin_mut!(metadata, deadline);
-		futures::select_biased! {
-			metadata = metadata => metadata.unwrap_or(Err(HubError::Stopped)),
-			() = deadline => Err(HubError::Deadline),
-		}
-	}
-
 	/// `op` on a lease, and once more if the follow stopped under a failed
 	/// attempt.
 	async fn attempts<T, E, F, Fut>(&self, at: At, mut op: F) -> Result<T, RunError<E>>
@@ -383,9 +337,9 @@ impl FollowHub {
 		let (reply, granted) = oneshot::channel();
 		self.send(Command::Lease { id, at, reply })?;
 		let release = ReleaseOnDrop { hub: self.clone(), id };
-		let Granted { generation, block, spec_version } =
+		let Granted { generation, block, spec_version, config } =
 			granted.await.unwrap_or(Err(HubError::Stopped))?;
-		Ok(Lease { block, spec_version, generation, release })
+		Ok(Lease { block, spec_version, config, generation, release })
 	}
 
 	/// Sends `command` to the task, which is gone once its runtime is.
@@ -399,6 +353,7 @@ impl FollowHub {
 pub struct Lease {
 	block: HashAndNumber,
 	spec_version: Option<u32>,
+	config: SubstrateConfig,
 	generation: u64,
 	release: ReleaseOnDrop,
 }
@@ -415,15 +370,39 @@ impl Lease {
 		self.spec_version
 	}
 
-	/// The runtime metadata at the pinned block.
+	/// The runtime metadata at the pinned block, from the connection's cache
+	/// or else downloaded as Subxt downloads it: at the highest stable
+	/// version the runtime lists, or unversioned from a runtime that lists
+	/// none.
 	pub async fn metadata(&self) -> Result<ArcMetadata, HubError> {
-		let (reply, metadata) = oneshot::channel();
-		self.release.hub.send(Command::Metadata {
-			generation: self.generation,
-			hash: self.block.hash,
-			reply,
-		})?;
-		metadata.await.unwrap_or(Err(HubError::Stopped))
+		let spec_version = self.spec_version.ok_or_else(HubError::no_runtime)?;
+		if let Some(metadata) = self.config.metadata_for_spec_version(spec_version) {
+			return Ok(metadata);
+		}
+		let versions = match self.call("Metadata_metadata_versions", &[]).await {
+			Ok(versions) => Vec::<u32>::decode(&mut &versions[..]).unwrap_or_default(),
+			Err(HubError::Failed(_)) => Vec::new(),
+			Err(error) => return Err(error),
+		};
+		let stable = versions.into_iter().filter(|version| *version != u32::MAX).max();
+		let metadata = match stable {
+			Some(version) => {
+				let output = self.call("Metadata_metadata_at_version", &version.encode()).await?;
+				Option::<(Compact<u32>, RuntimeMetadataPrefixed)>::decode(&mut &output[..])
+			},
+			None => {
+				let output = self.call("Metadata_metadata", &[]).await?;
+				<(Compact<u32>, RuntimeMetadataPrefixed)>::decode(&mut &output[..]).map(Some)
+			},
+		};
+		let (_, metadata) = metadata
+			.map_err(|error| HubError::Failed(format!("undecodable runtime metadata: {error}")))?
+			.ok_or_else(|| HubError::Failed("the runtime has no metadata".to_string()))?;
+		let metadata = Metadata::try_from(metadata)
+			.map(Arc::new)
+			.map_err(|error| HubError::Failed(format!("unusable runtime metadata: {error}")))?;
+		self.config.set_metadata_for_spec_version(spec_version, metadata.clone());
+		Ok(metadata)
 	}
 
 	/// Values for `keys`, `None` where an entry is absent.
@@ -480,30 +459,6 @@ impl Lease {
 	}
 }
 
-/// A standing request that the hub scan finalized blocks, released when
-/// dropped.
-pub struct HubHold {
-	hub: FollowHub,
-	id: u64,
-}
-
-impl HubHold {
-	/// Keeps scanned blocks from `from` up and stops scanning past `until`.
-	///
-	/// With no `until` the hold is open: it also keeps blocks from the hub's
-	/// finalized block when it opened, lowered if a new follow starts below
-	/// it, and is scanned for a bounded number of blocks past that one.
-	pub fn update(&self, from: Option<u64>, until: Option<u64>) {
-		let _ = self.hub.send(Command::UpdateHold { id: self.id, from, until });
-	}
-}
-
-impl Drop for HubHold {
-	fn drop(&mut self) {
-		let _ = self.hub.send(Command::ReleaseHold { id: self.id });
-	}
-}
-
 /// The storage key of `System.Events`.
 pub fn system_events_key() -> Vec<u8> {
 	[twox_128(b"System"), twox_128(b"Events")].concat()
@@ -555,7 +510,6 @@ struct WeakChainRuntime {
 	transaction_operations: Weak<Mutex<HashMap<ConnectionScope, ScopeTransactionOperations>>>,
 	ended_follows: Weak<EndedFollowRecord>,
 	hubs: Weak<FollowHubs>,
-	nonces: Arc<Mutex<NonceTracker>>,
 }
 
 impl WeakChainRuntime {
@@ -574,7 +528,6 @@ impl WeakChainRuntime {
 			transaction_operations: Arc::downgrade(&runtime.transaction_operations),
 			ended_follows: Arc::downgrade(&runtime.ended_follows),
 			hubs: Arc::downgrade(&runtime.hubs),
-			nonces: runtime.nonces.clone(),
 		}
 	}
 
@@ -603,7 +556,6 @@ impl WeakChainRuntime {
 			runtime_calls: self.runtime_calls.clone(),
 			ended_follows: self.ended_follows.upgrade()?,
 			hubs: self.hubs.upgrade()?,
-			nonces: self.nonces.clone(),
 		})
 	}
 }

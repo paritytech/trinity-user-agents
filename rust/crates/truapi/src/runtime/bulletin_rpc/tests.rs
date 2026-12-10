@@ -160,7 +160,7 @@ mod orchestration {
 	};
 	use subxt::{
 		config::DefaultExtrinsicParamsBuilder,
-		utils::{AccountId32, Era, H256},
+		utils::{Era, H256},
 	};
 
 	const BLOCK_HASH: &str = "0x1111111111111111111111111111111111111111111111111111111111111111";
@@ -522,7 +522,7 @@ mod orchestration {
 				let output = if runtime_method == "AccountNonceApi_account_nonce" &&
 					request["params"][1] != BLOCK_HASH
 				{
-					u32::try_from(POOL_NONCE).unwrap().encode()
+					7u32.encode()
 				} else {
 					runtime_call_output(runtime_method, validation_outcome)
 				};
@@ -650,6 +650,7 @@ mod orchestration {
 				let output = runtime_call_output(runtime_method, ValidationOutcome::Valid);
 				vec![response(json!(format!("0x{}", hex::encode(output))))]
 			},
+			"system_accountNextIndex" => vec![response(json!(POOL_NONCE))],
 			"chainHead_v1_unfollow" => {
 				state.follows.retain(|follow| *follow != asking);
 				vec![response(JsonValue::Null)]
@@ -685,7 +686,7 @@ mod orchestration {
 		format!("0x{}", hex::encode(bytes))
 	}
 
-	/// The nonce the chain answers above its first block.
+	/// The nonce `system_accountNextIndex` answers.
 	const POOL_NONCE: u64 = 7;
 
 	/// A header in the legacy JSON form, numbered as `encoded_header` numbers it.
@@ -830,7 +831,7 @@ mod orchestration {
 		assert_eq!(nonce, POOL_NONCE);
 		assert!(store_signature_verifies_at(&transaction, value, finalized_hash));
 		assert!(!store_signature_verifies_at(&transaction, value, best_hash));
-		assert_eq!(provider.runtime_call_count("AccountNonceApi_account_nonce"), 1);
+		assert_eq!(provider.method_count("system_accountNextIndex"), 1);
 		assert_eq!(
 			provider.runtime_call_blocks("TaggedTransactionQueue_validate_transaction"),
 			vec![best_hash]
@@ -857,7 +858,7 @@ mod orchestration {
 		let transactions = provider.submitted_transactions();
 		let transaction = hex::decode(transactions[0].trim_start_matches("0x")).unwrap();
 		assert!(store_signature_verifies_at(&transaction, value, finalized_hash));
-		assert_eq!(provider.runtime_call_count("AccountNonceApi_account_nonce"), 1);
+		assert_eq!(provider.method_count("system_accountNextIndex"), 1);
 		assert_eq!(
 			provider.runtime_call_blocks("TaggedTransactionQueue_validate_transaction"),
 			vec![finalized_hash]
@@ -1056,46 +1057,6 @@ mod orchestration {
 		// the first broadcast may be on chain out of the re-check's
 		// reach, and a fresh nonce would double-store.
 		assert_eq!(provider.method_count("transactionWatch_v1_submitAndWatch"), 2);
-	}
-
-	/// A transaction whose every watch failed is one nothing says the node
-	/// holds, so its nonce is not kept from the next build.
-	#[test]
-	fn submit_preimage_does_not_hold_the_nonce_of_a_transaction_whose_watch_failed() {
-		let provider = Arc::new(BulletinScriptedProvider::new([
-			TransactionOutcome::FollowStopWithMissingBody,
-			TransactionOutcome::FollowStopWithMissingBody,
-		]));
-		let chain = ChainRuntime::new(provider.clone(), Spawner::for_test());
-		let extrinsics = Arc::new(ExtrinsicService::over_chain(
-			chain.clone(),
-			Arc::new(crate::chain::V4OnlyHost),
-		));
-		let rpc = BulletinRpc::new(chain.clone(), extrinsics, [0x42; 32])
-			.with_allowance_block_wait_timeout(Duration::from_millis(25));
-
-		futures::executor::block_on(rpc.submit_preimage(
-			&CallContext::default(),
-			Instant::now() + Duration::from_secs(2),
-			&allowance_fixture(),
-			b"scripted watch that fails twice",
-		))
-		.unwrap_err();
-
-		let submitted = provider.submitted_transactions();
-		assert_eq!(submitted.len(), 2);
-		let transaction = hex::decode(submitted[0].trim_start_matches("0x")).unwrap();
-		let (account, _, tail) = split_v4(&transaction);
-		let mut extra = &tail[..];
-		Era::decode(&mut extra).unwrap();
-		let nonce = Compact::<u64>::decode(&mut extra).unwrap().0;
-		let next = chain.nonce_tracker().lock().unwrap().next_nonce(
-			H256([0x42; 32]),
-			&AccountId32(account),
-			nonce,
-			0,
-		);
-		assert_eq!(next, nonce);
 	}
 
 	#[test]

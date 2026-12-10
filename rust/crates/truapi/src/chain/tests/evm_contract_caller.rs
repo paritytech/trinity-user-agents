@@ -314,7 +314,7 @@ fn activity(
 	let node = node.lock().unwrap();
 	Activity {
 		simulations: node.simulations.clone(),
-		nonce_reads: method_count(provider, "AccountNonceApi_account_nonce"),
+		nonce_reads: method_count(provider, "system_accountNextIndex"),
 		submissions: node.submissions.iter().map(|bytes| decoded_submission(bytes)).collect(),
 		signatures: signer.signatures.load(Ordering::SeqCst),
 	}

@@ -1,12 +1,11 @@
 //! Service tests against the scripted node, which serves the Bulletin fixture.
 
 use std::sync::{
-	Arc, Mutex,
+	Arc,
 	atomic::{AtomicUsize, Ordering},
 };
 
-use futures::{StreamExt, executor::block_on};
-use serde_json::json;
+use futures::executor::block_on;
 use subxt::{
 	dynamic::{Value, tx},
 	utils::H256,
@@ -17,13 +16,11 @@ use super::ExtrinsicService;
 use crate::{
 	chain::{
 		BlockBackend, ChainHeads, ExtrinsicBuildError, ExtrinsicVersion, HashAndNumber,
-		MortalExtrinsic, Node, TxSubmitter, WatchEvent, announce, finalized_event, method_count,
-		serve,
+		MortalExtrinsic, Node, announce, finalized_event, method_count, serve,
 	},
-	chain_runtime::{ChainRuntime, RuntimeFailureKind},
 	host_internal::extrinsic::{Sr25519Signer, tests::split_v4},
 	platform::{ChainExtensionVersion, ExtensionVersionMap, ExtrinsicVersionHost},
-	test_support::{ScriptedProvider, rpc_refusal, wait_until},
+	test_support::{ScriptedProvider, wait_until},
 };
 
 const GENESIS: H256 = H256([0xab; 32]);
@@ -104,9 +101,10 @@ fn an_extrinsic_is_born_at_the_finalized_head_for_64_blocks() {
 	assert_eq!(built.mortality.period(), 64);
 }
 
-/// A signed build takes the signer's next nonce on the chain.
+/// A signed build takes the pool's next index, so it does not reuse the
+/// nonce of a transaction still waiting in the pool.
 #[test]
-fn a_signed_build_takes_the_chains_next_nonce() {
+fn a_signed_build_takes_the_pool_nonce() {
 	let mut node = Node::new(FINALIZED, 8);
 	node.account_next_index = 9;
 	let (service, _) = service_over(node, no_v5_chains());
@@ -117,7 +115,7 @@ fn a_signed_build_takes_the_chains_next_nonce() {
 }
 
 #[test]
-fn a_caller_nonce_skips_the_nonce_read() {
+fn a_caller_nonce_skips_the_pool_read() {
 	let mut node = Node::new(FINALIZED, 8);
 	node.account_next_index = 9;
 	let (service, provider) = service_over(node, no_v5_chains());
@@ -125,7 +123,7 @@ fn a_caller_nonce_skips_the_nonce_read() {
 	let built = build_remark(&service, &test_signer(), Some(3)).unwrap();
 
 	assert_eq!(bulletin_nonce(&built), 3);
-	assert_eq!(method_count(&provider, "AccountNonceApi_account_nonce"), 0);
+	assert_eq!(method_count(&provider, "system_accountNextIndex"), 0);
 }
 
 /// The host is asked once; its answer holds for the life of the service.
@@ -206,220 +204,15 @@ fn every_build_reads_a_fresh_birth() {
 	let signer = test_signer();
 
 	let first = build_remark(&service, &signer, Some(0)).unwrap();
-	finalize(&node, &provider, &chain, FINALIZED + 1);
+	announce(&node, &provider, finalized_event(&node, FINALIZED + 1));
+	wait_until(
+		|| block_on(chain.finalized_block(GENESIS)).is_ok_and(|head| head.number > FINALIZED),
+		"the hub reports the finalized block",
+	);
 	let second = build_remark(&service, &signer, Some(0)).unwrap();
 
 	let births = [first, second].map(|built| built.mortality.birth().number);
 	assert_eq!(births, [FINALIZED, FINALIZED + 1]);
-}
-
-/// The node finalizes the block at `number`, and the chain's hub has heard.
-fn finalize(node: &Mutex<Node>, provider: &ScriptedProvider, chain: &ChainRuntime, number: u64) {
-	announce(node, provider, finalized_event(node, number));
-	wait_until(
-		|| block_on(chain.finalized_block(GENESIS)).is_ok_and(|head| head.number == number),
-		"the hub reports the finalized block",
-	);
-}
-
-/// A chain whose every account is at nonce 9 on the chain, and a service
-/// that builds on it.
-fn chain_at_nonce_nine(
-	change: impl FnOnce(&mut Node),
-) -> (Arc<Mutex<Node>>, Arc<ScriptedProvider>, ChainRuntime, ExtrinsicService) {
-	let mut node = Node::new(FINALIZED, 9);
-	node.account_next_index = 9;
-	change(&mut node);
-	let (node, provider, chain) = serve(node);
-	let service = ExtrinsicService::over_chain(chain.clone(), no_v5_chains());
-	(node, provider, chain, service)
-}
-
-/// The nonce the next signed build takes.
-fn next_built_nonce(service: &ExtrinsicService) -> u8 {
-	bulletin_nonce(&build_remark(service, &test_signer(), None).unwrap())
-}
-
-/// Submits `built` and returns its watch events, which end with the terminal
-/// one the node scripted.
-fn submit(chain: &ChainRuntime, built: &MortalExtrinsic) -> Vec<WatchEvent> {
-	let events = block_on(chain.submit_and_watch(GENESIS, &built.extrinsic)).unwrap();
-	block_on(events.collect())
-}
-
-/// The chain's own nonce does not move until a block includes the first
-/// extrinsic, so the second build counts the first.
-#[test]
-fn back_to_back_submissions_take_consecutive_nonces() {
-	let (_node, _provider, chain, service) = chain_at_nonce_nine(|_| {});
-	let signer = test_signer();
-
-	let first = build_remark(&service, &signer, None).unwrap();
-	let _first_watch = block_on(chain.submit_and_watch(GENESIS, &first.extrinsic)).unwrap();
-	let second = build_remark(&service, &signer, None).unwrap();
-	let _second_watch = block_on(chain.submit_and_watch(GENESIS, &second.extrinsic)).unwrap();
-
-	assert_eq!([bulletin_nonce(&first), bulletin_nonce(&second)], [9, 10]);
-	assert_eq!(next_built_nonce(&service), 11);
-}
-
-/// A caller that stops watching leaves its extrinsic in the node's pool.
-#[test]
-fn a_submission_whose_watch_was_dropped_keeps_its_nonce() {
-	let (_node, _provider, chain, service) = chain_at_nonce_nine(|_| {});
-
-	let built = build_remark(&service, &test_signer(), None).unwrap();
-	drop(block_on(chain.submit_and_watch(GENESIS, &built.extrinsic)).unwrap());
-
-	assert_eq!(next_built_nonce(&service), 10);
-}
-
-#[test]
-fn a_build_that_is_never_submitted_does_not_take_its_nonce() {
-	let (_node, _provider, _chain, service) = chain_at_nonce_nine(|_| {});
-
-	assert_eq!([next_built_nonce(&service), next_built_nonce(&service)], [9, 9]);
-}
-
-#[test]
-fn an_extrinsic_the_node_calls_invalid_or_drops_frees_its_nonce() {
-	for verdict in ["invalid", "dropped"] {
-		let (_node, _provider, chain, service) = chain_at_nonce_nine(|node| {
-			node.watch_events = vec![json!({"event": verdict, "error": "scripted"})];
-		});
-
-		let built = build_remark(&service, &test_signer(), None).unwrap();
-		let events = submit(&chain, &built);
-
-		assert_eq!(events.len(), 1, "{verdict}: {events:?}");
-		assert_eq!(next_built_nonce(&service), 9, "{verdict}");
-	}
-}
-
-/// A watch that failed says nothing of the pool, so the extrinsic no longer
-/// holds its nonce. It is still known: sent again, it holds the nonce again.
-#[test]
-fn an_extrinsic_whose_watch_failed_holds_its_nonce_only_once_sent_again() {
-	let (node, _provider, chain, service) = chain_at_nonce_nine(|node| {
-		node.watch_events = vec![json!({"event": "error", "error": "scripted"})];
-	});
-
-	let built = build_remark(&service, &test_signer(), None).unwrap();
-	let events = submit(&chain, &built);
-	let after_failed_watch = next_built_nonce(&service);
-	node.lock().unwrap().watch_events = Vec::new();
-	let _watch = block_on(chain.submit_and_watch(GENESIS, &built.extrinsic)).unwrap();
-
-	assert_eq!(events, vec![WatchEvent::Error("scripted".into())]);
-	assert_eq!([after_failed_watch, next_built_nonce(&service)], [9, 10]);
-}
-
-/// A watch that ends with its extrinsic finalized leaves the nonce held until
-/// the chain's own nonce counts it, which the hub may read a block behind.
-#[test]
-fn an_extrinsic_whose_watch_ended_in_a_finalized_block_keeps_its_nonce() {
-	let mut included = H256::zero();
-	let (_node, _provider, chain, service) = chain_at_nonce_nine(|node| {
-		included = node.block(9).hash;
-		let finalized: Vec<H256> =
-			(FINALIZED + 1..=9).map(|number| node.block(number).hash).collect();
-		node.follow_events = vec![json!({
-			"event": "finalized", "finalizedBlockHashes": finalized, "prunedBlockHashes": []
-		})];
-		node.watch_events =
-			vec![json!({"event": "finalized", "block": {"hash": included, "index": "0"}})];
-	});
-
-	let built = build_remark(&service, &test_signer(), None).unwrap();
-	let events = submit(&chain, &built);
-
-	assert_eq!(events, vec![WatchEvent::InFinalizedBlock(included)]);
-	assert_eq!(next_built_nonce(&service), 10);
-}
-
-#[test]
-fn a_submission_the_node_answers_with_a_rejection_frees_its_nonce() {
-	let (_node, _provider, chain, service) = chain_at_nonce_nine(|node| {
-		node.rejects_submissions = true;
-	});
-
-	let built = build_remark(&service, &test_signer(), None).unwrap();
-	let rejected = block_on(chain.submit_and_watch(GENESIS, &built.extrinsic)).err().unwrap();
-
-	assert_eq!(rejected.kind(), RuntimeFailureKind::HostFailure);
-	assert_eq!(next_built_nonce(&service), 9);
-}
-
-/// Nothing says whether the node took an extrinsic whose submit failed on
-/// the transport, so it holds no nonce until it is sent again, and only an
-/// answer from the node forgets it.
-#[test]
-fn a_submission_that_failed_on_the_transport_holds_its_nonce_only_once_sent_again() {
-	let (_node, _provider, chain, service) = chain_at_nonce_nine(|_| {});
-	let built = build_remark(&service, &test_signer(), None).unwrap();
-	let hash = built.extrinsic.hash();
-	let closed = subxt_rpcs::Error::Client("the socket closed".into());
-	let refused = rpc_refusal(None);
-
-	chain.note_submitted(GENESIS, hash);
-	chain.note_submit_failed(GENESIS, hash, &closed);
-	let after_transport_failure = next_built_nonce(&service);
-	chain.note_submitted(GENESIS, hash);
-	let sent_again = next_built_nonce(&service);
-	chain.note_submit_failed(GENESIS, hash, &refused);
-	chain.note_submitted(GENESIS, hash);
-	let after_refusal = next_built_nonce(&service);
-
-	assert_eq!([after_transport_failure, sent_again, after_refusal], [9, 10, 9]);
-}
-
-/// The same bytes sent again, as after a lost watch, hold one nonce, and
-/// one verdict from the node frees it.
-#[test]
-fn submitting_the_same_extrinsic_again_holds_one_nonce() {
-	let (node, _provider, chain, service) = chain_at_nonce_nine(|_| {});
-	let built = build_remark(&service, &test_signer(), None).unwrap();
-
-	let _first_watch = block_on(chain.submit_and_watch(GENESIS, &built.extrinsic)).unwrap();
-	let _second_watch = block_on(chain.submit_and_watch(GENESIS, &built.extrinsic)).unwrap();
-	let while_live = next_built_nonce(&service);
-	node.lock().unwrap().watch_events = vec![json!({"event": "invalid", "error": "scripted"})];
-	submit(&chain, &built);
-
-	assert_eq!([while_live, next_built_nonce(&service)], [10, 9]);
-}
-
-/// An extrinsic no block can include any more no longer holds its nonce.
-#[test]
-fn a_submitted_extrinsic_is_forgotten_once_its_era_has_died() {
-	let (node, provider, chain, service) = chain_at_nonce_nine(|_| {});
-	let signer = test_signer();
-	let builder = service
-		.build_mortal_extrinsic(GENESIS)
-		.with_call(tx("System", "remark", vec![Value::from_bytes([1, 2, 3])]))
-		.with_signer(&signer)
-		.with_mortality_period(4);
-	let built = block_on(builder.build()).unwrap();
-	let death = built.mortality.death();
-	let _watch = block_on(chain.submit_and_watch(GENESIS, &built.extrinsic)).unwrap();
-
-	finalize(&node, &provider, &chain, death - 1);
-	let before_death = next_built_nonce(&service);
-	finalize(&node, &provider, &chain, death);
-	let at_death = next_built_nonce(&service);
-
-	assert_eq!([before_death, at_death], [10, 9]);
-}
-
-/// A nonce the caller chose is the caller's to track.
-#[test]
-fn a_pinned_nonce_is_never_recorded() {
-	let (_node, _provider, chain, service) = chain_at_nonce_nine(|_| {});
-
-	let pinned = build_remark(&service, &test_signer(), Some(9)).unwrap();
-	let _watch = block_on(chain.submit_and_watch(GENESIS, &pinned.extrinsic)).unwrap();
-
-	assert_eq!(next_built_nonce(&service), 9);
 }
 
 /// A cached runtime fixes the birth of every build on its chain, so a batch

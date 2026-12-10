@@ -1,6 +1,6 @@
 //! The chain capabilities implemented directly on `ChainRuntime`: the chain's
-//! follow hub for heads, block data, validation and nonces, the legacy client
-//! for storage watches and for blocks the hub does not hold, and the shared
+//! follow hub for heads, block data and validation, the legacy client for
+//! nonces, storage watches and blocks the hub does not hold, and the shared
 //! chainHead client for submission. One file per capability.
 
 use core::error::Error;
@@ -82,23 +82,14 @@ async fn finalized_block(
 /// A transport that failed or closed means the chain is unavailable for now;
 /// anything else is a failure of the node or of decoding its answer.
 fn failure(method: &'static str, error: impl Error + 'static) -> RuntimeFailure {
-	if is_transport_failure(&error) {
-		return RuntimeFailure::unavailable_with_reason(method, error.to_string());
-	}
-	RuntimeFailure::host_failure(method, error.to_string())
-}
-
-/// Whether `error` is the transport failing or closing, rather than an answer
-/// from the node.
-fn is_transport_failure(error: &(dyn Error + 'static)) -> bool {
-	let mut source = Some(error);
+	let mut source: Option<&(dyn Error + 'static)> = Some(&error);
 	while let Some(cause) = source {
 		if let Some(RpcError::Client(_) | RpcError::DisconnectedWillReconnect(_)) =
 			cause.downcast_ref()
 		{
-			return true;
+			return RuntimeFailure::unavailable_with_reason(method, error.to_string());
 		}
 		source = cause.source();
 	}
-	false
+	RuntimeFailure::host_failure(method, error.to_string())
 }

@@ -78,7 +78,6 @@ use truapi::v01::{
 
 use crate::{
 	Spawner,
-	chain::NonceTracker,
 	host_rpc_client::HostRpcClient,
 	time::{RealTimer, Timer},
 };
@@ -96,9 +95,7 @@ pub use chain_access::ChainAccess;
 pub use chain_halt::{retry_while_halted, says_chain_halted};
 pub use current_block::CurrentBlockError;
 use follow_hub::FollowHubs;
-#[cfg(test)]
-pub(crate) use follow_hub::Hold;
-pub use follow_hub::{At, AtHeight, FollowHub, HubError, HubHold, RunError, system_events_key};
+pub use follow_hub::{At, AtHeight, FollowHub, HubError, RunError, system_events_key};
 use follow_retry::{FollowReport, FollowRetryingRpcClient};
 pub use genesis_check::{GenesisCheck, GenesisHashes};
 
@@ -478,9 +475,6 @@ pub struct ChainRuntime {
 	/// The follow hub of each chain the core reads, by genesis hash. A hub
 	/// lives until the runtime is dropped.
 	hubs: Arc<FollowHubs>,
-	/// The nonces of the extrinsics signed and submitted through this runtime
-	/// that the chain's own next nonce does not count yet.
-	nonces: Arc<Mutex<NonceTracker>>,
 }
 
 /// Each scope's ended follows, newest last, each with why it ended. Shared
@@ -577,14 +571,7 @@ impl ChainRuntime {
 				VecDeque::new(),
 			)]))),
 			hubs: Arc::default(),
-			nonces: Arc::default(),
 		}
-	}
-
-	/// The nonces of the extrinsics signed and submitted through this runtime,
-	/// shared by every clone and scope of it.
-	pub(crate) fn nonce_tracker(&self) -> &Mutex<NonceTracker> {
-		&self.nonces
 	}
 
 	/// This runtime on `timer` instead of wall-clock time. Set it before the

@@ -4,7 +4,7 @@
 //! Each capability is its own trait, and a consumer takes only the ones it
 //! uses as `Arc<dyn …>`. Every method names the chain by its genesis hash, so
 //! one implementation serves every chain. The runtime's `ChainRuntime`
-//! implements all of them: heads, block data, validation and nonces are read
+//! implements all of them: heads, block data and validation are read
 //! on the chain's follow hub, with the legacy JSON-RPC methods kept for a
 //! block the hub does not hold, storage watches go through the legacy
 //! methods, and submission goes through the shared chainHead client.
@@ -29,7 +29,6 @@ mod block_backend;
 mod extrinsic;
 mod heads;
 mod mortality;
-mod nonce_tracker;
 mod runtime_api;
 mod storage_watch;
 mod subxt_chain;
@@ -38,7 +37,7 @@ mod tx_validator;
 
 pub use crate::evm_contract::{EvmContractCaller, EvmContractError, PreparedEvmTransaction};
 pub use account_nonces::AccountNonces;
-pub use block_backend::{BlockBackend, DispatchOutcome, FinalizedHold, HeldFinalized};
+pub use block_backend::{BlockBackend, DispatchOutcome};
 pub use extrinsic::{
 	DEFAULT_MORTALITY_PERIOD, ExtensionError, ExtrinsicBuildError, ExtrinsicBuilder,
 	ExtrinsicService, ExtrinsicServiceDeps, ExtrinsicVersion, InheritedImplication,
@@ -46,7 +45,6 @@ pub use extrinsic::{
 };
 pub use heads::{ChainHeads, HeadEvent, Heads};
 pub use mortality::{MortalExtrinsic, Mortality, MortalityError};
-pub(crate) use nonce_tracker::NonceTracker;
 pub use runtime_api::{RpcClientAtBlock, RuntimeApiCaller};
 pub use storage_watch::{
 	DecodableAtBlock, DecodedEntryChanges, RawStorageChanges, StorageEntryName, StorageSnapshot,
@@ -64,9 +62,9 @@ pub use crate::evm_contract::{
 mod tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub use tests::{
-	FixedExtensionVersions, Node, V4OnlyHost, announce, bundled_paseo_next_v2,
-	extrinsic_service_serving, finalized_event, legacy_requests, live_asset_hub,
-	live_asset_hub_genesis, live_chains, method_count, serve, serve_timed, tokio_spawner,
+	FixedExtensionVersions, Node, V4OnlyHost, announce, best_event, bundled_paseo_next_v2,
+	extrinsic_service_serving, finalized_event, live_asset_hub, live_asset_hub_genesis,
+	live_chains, method_count, serve, serve_timed, tokio_spawner,
 };
 
 /// An encoded extrinsic, ready to submit.
