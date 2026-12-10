@@ -127,15 +127,15 @@ pub struct CallbackPlatform {
 	pub storage_events: Arc<NativeEventBus>,
 }
 
-impl crate::durable::DurableWorkObserver for CallbackPlatform {
-	fn durable_work_changed(&self, pending: bool) {
-		self.callbacks.durable_work_changed(pending);
-	}
-}
-
 impl WorkerCrashObserver for CallbackPlatform {
 	fn worker_crashing(&self, product_id: &ProductId, crashes: u32) {
 		self.callbacks.worker_crashing(product_id.clone(), crashes);
+	}
+}
+
+impl crate::durable::DurableWorkObserver for CallbackPlatform {
+	fn durable_work_changed(&self, pending: bool) {
+		self.callbacks.durable_work_changed(pending);
 	}
 }
 

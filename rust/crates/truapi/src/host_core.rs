@@ -1943,6 +1943,8 @@ pub struct ProductRuntime {
 
 struct ConnectionActivity {
 	core: TrUApiCore,
+	/// How the funding registry calls this connection, when it is a worker's,
+	/// with the product it calls.
 	funding_link: Option<(ProductId, Arc<dyn FundingProviderLink>)>,
 	in_flight: Mutex<HashMap<u64, AbortHandle>>,
 }
@@ -2532,7 +2534,7 @@ impl ConnectionActivity {
 			if control.disposed.swap(true, Ordering::AcqRel) {
 				return;
 			}
-			std::mem::take(&mut *in_flight)
+			core::mem::take(&mut *in_flight)
 		};
 		for handle in pending.into_values() {
 			handle.abort();
