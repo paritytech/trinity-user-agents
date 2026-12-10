@@ -13,10 +13,10 @@ use crate::stack::{StackMismatch, StackStatus};
 ///
 /// The banner shows the most serious state of the latest status that its
 /// audience sees and the user has not closed. The core reports a status
-/// whenever any part of it changes, so the same notice comes back many times:
-/// the banner keeps it. A notice the user closed stays hidden for as long as
-/// the tracker lives, so a host keeps one for the whole process, and a runtime
-/// built again does not bring it back.
+/// whenever any part of it changes, so the same notice often comes back, and
+/// the banner then stays as it is. A notice the user closed stays hidden for as
+/// long as the tracker lives. A host keeps one tracker for the whole process,
+/// so a runtime built again does not bring the notice back.
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Object))]
 pub struct StackNoticeTracker {
 	audience: StackNoticeAudience,
@@ -71,10 +71,10 @@ impl StackNoticeTracker {
 	///
 	/// `notice` stays hidden until the tracker is dropped. The answer is the
 	/// next state the audience sees, or [`Hide`](StackNoticeChange::Hide),
-	/// never [`Keep`](StackNoticeChange::Keep). A host that applies answers on
-	/// another thread than it calls [`update`](Self::update) can put a closed
-	/// notice back on screen from an answer it queued earlier, and closing it
-	/// again then puts the banner right.
+	/// never [`Keep`](StackNoticeChange::Keep). A host that applies answers on a
+	/// different thread from the one it calls [`update`](Self::update) on can put
+	/// a closed notice back on screen from an answer it queued earlier. Closing
+	/// it again then hides it or shows the next state.
 	#[must_use]
 	pub fn close(&self, notice: StackNotice) -> StackNoticeChange {
 		let mut state = self.state.lock().expect("stack notice tracker mutex poisoned");
@@ -111,17 +111,18 @@ pub enum StackNotice {
 	/// The core stored a newer copy it runs from its next start, as
 	/// [`StackStatus::restart_required`] says.
 	RestartRequired,
-	/// These chains answered with another genesis hash than the descriptor's,
-	/// so the core refused them: the host shows them as out of service.
+	/// These chains answered with a different genesis hash from the
+	/// descriptor's, so the core refused them and the host shows them as out of
+	/// service.
 	ChainsOutOfService {
-		/// Their names for the user, in the descriptor's order: Relay Chain,
-		/// Asset Hub, People Chain and Bulletin Chain, and the role for a chain
-		/// of any other role.
+		/// Their names as users know them, in the descriptor's order: Relay
+		/// Chain, Hub Chain, People Chain or Bulletin Chain, or the role itself
+		/// for a chain of any other role.
 		chains: Vec<String>,
 	},
 	/// People's `NetworkSuffix` is not the stack's TLD, as
-	/// [`StackMismatch::NetworkSuffix`] says, a fault in the stack that only
-	/// its operator corrects.
+	/// [`StackMismatch::NetworkSuffix`] says. Only the stack's operator can fix
+	/// that.
 	Misconfigured,
 	/// The newest copy is past `validUntil`, as [`StackStatus::stale`] says.
 	/// The stack keeps running.
@@ -134,12 +135,11 @@ pub enum StackNotice {
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 pub enum StackNoticeAudience {
 	/// People using a release build. They see a copy that waits for the next
-	/// start and a stale copy, and nothing that only the stack's operator can
-	/// change, since they can do nothing about it.
+	/// start and a stale copy, and none of the states that only the stack's
+	/// operator can change.
 	Users,
-	/// People testing a build on a test network. They see every state, so a
-	/// stack that has shut down, chains out of service and a fault in the
-	/// stack tell them why the app fails.
+	/// People testing a build on a test network. They see every state, since
+	/// the ones only the stack's operator can change explain why the app fails.
 	Testers,
 }
 
@@ -188,7 +188,8 @@ fn notices(status: &StackStatus, audience: StackNoticeAudience) -> Vec<StackNoti
 	.collect()
 }
 
-/// The name users know the chain of `role` by.
+/// The name users know the chain of `role` by. The apps' chain status screens
+/// use the same names for Hub Chain, People Chain and Bulletin Chain.
 fn chain_name(role: &str) -> &str {
 	use core::str::FromStr;
 
@@ -197,7 +198,7 @@ fn chain_name(role: &str) -> &str {
 	};
 	match chain {
 		ChainIdentifier::Relay => "Relay Chain",
-		ChainIdentifier::AssetHub => "Asset Hub",
+		ChainIdentifier::AssetHub => "Hub Chain",
 		ChainIdentifier::People => "People Chain",
 		ChainIdentifier::Bulletin => "Bulletin Chain",
 	}
