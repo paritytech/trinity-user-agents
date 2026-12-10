@@ -27,6 +27,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import io.paritytech.polkadotapp.common.utils.SYSTEM_EMAIL_ACTION_PREFIX
 import io.paritytech.polkadotapp.design.components.text.NovaText
 import io.paritytech.polkadotapp.design.theme.PolkadotTheme
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageOrigin
@@ -202,25 +203,18 @@ private fun rememberTextWithLinks(
         buildAnnotatedString {
             append(text)
 
-            val matcher = Patterns.WEB_URL.matcher(text)
-
-            while (matcher.find()) {
-                val start = matcher.start()
-                val end = matcher.end()
-                val url = matcher.group()
-                val normalizedUrl = normalize(url)
-
+            findChatTextLinks(text, Patterns.WEB_URL.toRegex()).forEach { link ->
                 addLink(
                     url = LinkAnnotation.Url(
-                        url = normalizedUrl,
+                        url = if (link.isEmail) SYSTEM_EMAIL_ACTION_PREFIX + link.value else normalize(link.value),
                         styles = TextLinkStyles(
                             style = SpanStyle(
                                 textDecoration = TextDecoration.Underline
                             )
                         )
                     ),
-                    start = start,
-                    end = end
+                    start = link.start,
+                    end = link.end
                 )
             }
         }
