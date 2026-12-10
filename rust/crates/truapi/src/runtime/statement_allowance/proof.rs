@@ -80,6 +80,28 @@ pub fn ring_vrf_proof(
 	Ok(bytes)
 }
 
+/// Produce one ring-VRF membership proof over `members` that covers every
+/// context of `contexts`, bound to `message`. Each context after the first
+/// adds its 32-byte output to the 785 bytes of a single-context proof.
+pub fn ring_vrf_multi_context_proof(
+	vrf: &vrf::Vrf,
+	domain: u32,
+	entropy: &[u8; 32],
+	members: &[[u8; 32]],
+	contexts: &[[u8; 32]],
+	message: &[u8],
+) -> Result<Vec<u8>, StatementAllowanceError> {
+	let member = vrf.member(entropy).map_err(vrf_error)?;
+	let (bytes, _aliases) = vrf
+		.prove_multi_context(entropy, domain, &member, members, contexts, message)
+		.map_err(vrf_error)?;
+	let expected = RING_VRF_PROOF_LEN + 32 * contexts.len().saturating_sub(1);
+	if bytes.len() != expected {
+		return Err(ProofError::InvalidProofLength { actual: bytes.len(), expected }.into());
+	}
+	Ok(bytes)
+}
+
 /// A failed ring-VRF operation, or a module that did not load.
 pub fn vrf_error(error: RingVrfError) -> ProofError {
 	ProofError::Vrf(error.to_string())

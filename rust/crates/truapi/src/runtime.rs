@@ -24,6 +24,8 @@ mod funding;
 mod funding_providers;
 mod funding_quotes;
 mod funding_telemetry;
+#[cfg(not(target_arch = "wasm32"))]
+mod honour;
 mod host_accounts;
 mod host_grants;
 mod host_session;
@@ -83,6 +85,8 @@ pub use remote_account_holder::RemoteAccountHolder;
 type ContactsPicker =
 	(Arc<dyn crate::platform::ContactsPlatform>, crate::runtime::contacts::ContactHandleKey);
 use futures::{FutureExt, StreamExt, pin_mut};
+#[cfg(not(target_arch = "wasm32"))]
+pub use honour::with_honour;
 pub use host_accounts::HostAccounts;
 pub use pairing_host::PairingHost;
 use product_accounts::ProductAccounts;
@@ -181,6 +185,10 @@ const AUTHORITY_CANCEL_UNWIND_GRACE: Duration = Duration::from_secs(2);
 /// Keep this above the signing host's 240-second propagation ceiling while
 /// still bounding an unanswered request.
 const RESOURCE_ALLOCATION_REMOTE_AUTHORITY_RESPONSE_TIMEOUT: Duration = Duration::from_mins(5);
+/// An Honour vote or clear waits on the user's sheet, then for its proof and
+/// registration.
+const HONOUR_REMOTE_AUTHORITY_RESPONSE_TIMEOUT: Duration = Duration::from_mins(5);
+
 /// End-to-end timeout for an in-core Bulletin preimage submit, starting after
 /// the permission check. It covers allowance allocation, chain submission, and
 /// one optional allowance refresh and retry. A first live allocation may need

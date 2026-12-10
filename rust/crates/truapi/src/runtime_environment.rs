@@ -119,6 +119,19 @@ pub trait RuntimeEnvironment: Send + Sync {
 		context: Vec<u8>,
 		message: Vec<u8>,
 	) -> Result<Vec<u8>, RuntimeEnvironmentError>;
+
+	/// Return the module's SCALE-encoded proof and aliases for multiple contexts.
+	///
+	/// `domain` is the ring size; `members` and `contexts` concatenate 32-byte values.
+	fn vrf_prove_multi_context(
+		&self,
+		entropy: Vec<u8>,
+		domain: u32,
+		member: Vec<u8>,
+		members: Vec<u8>,
+		contexts: Vec<u8>,
+		message: Vec<u8>,
+	) -> Result<Vec<u8>, RuntimeEnvironmentError>;
 }
 
 static ENVIRONMENT: OnceLock<Arc<dyn RuntimeEnvironment>> = OnceLock::new();

@@ -21,6 +21,14 @@ interface VerifiableModule {
     context: Uint8Array,
     message: Uint8Array,
   ): Uint8Array;
+  prove_multi_context(
+    entropy: Uint8Array,
+    domain: number,
+    member: Uint8Array,
+    members: Uint8Array,
+    contexts: Uint8Array,
+    message: Uint8Array,
+  ): Uint8Array;
 }
 
 /** Bundled VRF assets, named by literal URLs in the host's module loader. */
@@ -109,6 +117,24 @@ export function initializeRuntimeEnvironment(
     vrfProve: (entropy, domain, member, members, context, message) =>
       call(() =>
         loaded().prove(entropy, domain, member, members, context, message),
+      ),
+    vrfProveMultiContext: (
+      entropy,
+      domain,
+      member,
+      members,
+      contexts,
+      message,
+    ) =>
+      call(() =>
+        loaded().prove_multi_context(
+          entropy,
+          domain,
+          member,
+          members,
+          contexts,
+          message,
+        ),
       ),
   };
   bindings.installRuntimeEnvironment(environment);

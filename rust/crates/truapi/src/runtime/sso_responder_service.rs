@@ -736,7 +736,8 @@ fn log_request_received(incoming: &IncomingSsoRequest) {
 	}
 }
 
-/// Serve one inbound request statement exactly once across redeliveries.
+/// Serve one inbound request statement once across redeliveries, except an
+/// Honour status read, which is served on every delivery.
 ///
 /// Fails without acking once `service`'s wallet activation is replaced, which
 /// leaves the request to the loop serving the new activation.
@@ -750,6 +751,14 @@ async fn serve_statement(
 	service.require_current_session().map_err(|error| error.to_string())?;
 	let services = &responder.services;
 	let request_id = incoming.request_id.clone();
+	// A paired host polls Honour statuses, and serving a read again changes
+	// nothing, so reads stay out of the replay ledger, which holds at most 1024
+	// requests for up to 7 days.
+	if is_status_read(&incoming) {
+		let ack = SsoResponseCode::Success;
+		acknowledge_request(services, session, request_id, ack, "sso-responder ack").await?;
+		return serve_request(services, service, session, incoming, &mut Vec::new()).await;
+	}
 	let request =
 		ReplayRequest { id: &request_id, expires_at_unix_secs: incoming.expires_at_unix_secs };
 	let duplicate_exit = duplicate_request_exit(&incoming);
@@ -777,6 +786,13 @@ async fn serve_statement(
 			duplicate_exit
 		},
 		ReplayExecution::Executed(exit) => exit,
+	})
+}
+
+/// Whether every message of `incoming` reads an Honour status.
+fn is_status_read(incoming: &IncomingSsoRequest) -> bool {
+	incoming.messages.iter().all(|message| {
+		matches!(message.data, RemoteMessageData::V1(v1::RemoteMessage::HonourStatusRequest(_)))
 	})
 }
 

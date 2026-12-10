@@ -110,6 +110,42 @@ impl Vrf {
 			.map_err(host_error)?;
 		answer(&encoded)
 	}
+
+	/// Like [`Self::prove`], but one proof covers every context of
+	/// `contexts`. Returns the encoded proof and the member's alias in each
+	/// context, in their order.
+	pub fn prove_multi_context(
+		&self,
+		entropy: &[u8; 32],
+		domain: u32,
+		member: &[u8; 32],
+		members: &[[u8; 32]],
+		contexts: &[[u8; 32]],
+		message: &[u8],
+	) -> Result<(Vec<u8>, Vec<[u8; 32]>), RingVrfError> {
+		#[cfg(not(target_arch = "wasm32"))]
+		let encoded = module::prove_multi_context(
+			entropy,
+			domain,
+			member,
+			&members.concat(),
+			&contexts.concat(),
+			message,
+		);
+		#[cfg(target_arch = "wasm32")]
+		let encoded = runtime_environment::host()
+			.map_err(host_error)?
+			.vrf_prove_multi_context(
+				entropy.to_vec(),
+				domain,
+				member.to_vec(),
+				members.concat(),
+				contexts.concat(),
+				message.to_vec(),
+			)
+			.map_err(host_error)?;
+		answer(&encoded)
+	}
 }
 
 #[cfg(target_arch = "wasm32")]
