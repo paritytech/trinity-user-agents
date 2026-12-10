@@ -80,7 +80,7 @@ class MediaPermissionIntegrationTest : BaseIntegrationTest() {
                     webView.settings.javaScriptEnabled = true
                     webView.webChromeClient = ProductWebChromeClient(
                         unused(), DeviceCapabilityPermissionHandler(unused(), unused(), permissionAsker),
-                        unused(), unused(), "Media test", FixedProductId(ProductId.parse("media.testnet").getOrThrow()), scope, null,
+                        unused(), unused(), unused(), "Media test", FixedProductId(ProductId.parse("media.testnet").getOrThrow()), scope, null,
                     )
                     webView.addJavascriptInterface(reports, "mediaReport")
                     webView.webViewClient = object : WebViewClient() {
