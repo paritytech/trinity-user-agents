@@ -22,20 +22,11 @@
 import type { JsonRpcConnection } from "@parity/truapi-host";
 import { toHex } from "./hex.js";
 
-/** Protocol role of a chain within the host's environment. */
-export type ChainRole = "Relay" | "AssetHub" | "People" | "Bulletin";
-
 export interface ChainEndpoint {
   /** WebSocket JSON-RPC endpoint. */
   rpc: string;
   /** Optional label used in logs and confirm prompts. */
   name?: string;
-  /**
-   * Protocol role this chain answers for. Endpoints with a role are
-   * advertised through the core's `supportedChains` set. Endpoints without
-   * one stay connectable but unadvertised.
-   */
-  role?: ChainRole;
 }
 
 /** Chains this host serves, keyed by `0x`-prefixed genesis hash. */

@@ -3,22 +3,23 @@
 
 // The typed host callbacks, implemented for a terminal host: every required
 // group plus the optional permission-status probe. The optional `chat`,
-// `contacts` and `pocket` groups are deliberately absent, since a terminal
-// host holds no chat lists, contacts or cards. Without `contacts` the core
-// answers a contact pick `Unsupported`, and a transaction naming contact
-// handles fails `UnknownContact` rather than being signed unresolved. The
-// generated adapter (`createWasmRawCallbacks`) turns these into the raw SCALE
-// surface the wasm core calls. Hand-written SCALE callbacks are exactly the
-// drift this package exists to avoid.
+// `contacts`, `game`, `pocket` and `scanner` groups are deliberately absent,
+// since a terminal host holds no chat lists, contacts, game reminders, cards
+// or camera. Without `contacts` the core answers a contact pick
+// `Unsupported`. The generated adapter (`createWasmRawCallbacks`) turns these
+// into the raw SCALE surface the wasm core calls. Hand-written SCALE
+// callbacks are exactly the drift this package exists to avoid.
 
 import { ok } from "neverthrow";
-import type {
-  AuthState,
-  CoreStorageKey,
-  PermissionDecision,
-  RequiredHostCallbacks,
+import {
+  encodeCoreStorageKey,
+  type AuthState,
+  type CoreStorageKey,
+  type ExtensionVersionMap,
+  type PermissionDecision,
+  type RequiredHostCallbacks,
 } from "@parity/truapi-host";
-import type { HexString } from "@parity/truapi";
+import type { HexString, ProductId } from "@parity/truapi";
 import type { ChainEndpoints, ChainPool } from "./chain-pool.js";
 import { fromHex, toHex } from "./hex.js";
 import type { KeyValueStore } from "./kv.js";
@@ -31,8 +32,8 @@ export interface HostCallbackDeps {
   pool: ChainPool;
   presenter: HostPresenter;
   endpoints: ChainEndpoints;
-  /** Environment id advertised through the core's supported-chains set. */
-  network: string;
+  /** The chains built as V5 general transactions; see `CliHostConfig`. */
+  extensionVersions: ExtensionVersionMap;
   /**
    * Awaited before every product-storage operation. The host uses it to hold
    * reads back while an identity switch is still clearing the previous
@@ -49,31 +50,20 @@ export interface HostCallbackDeps {
 }
 
 /**
- * Flatten a typed core-storage slot to a stable, legible backing key. Slot
- * tags are unique. The parameterized slots carry their parameters.
+ * Flatten a typed core-storage slot to a stable backing key. A parameterless
+ * slot is its tag. A parameterized one is its tag followed by the core's own
+ * encoding of the whole key, so no two parameter sets share a slot.
  */
 export function coreSlot(key: CoreStorageKey): string {
-  switch (key.tag) {
-    case "AllowanceKeys":
-      return `AllowanceKeys:${key.value.sessionId}`;
-    case "PermissionAuthorization":
-      return `PermissionAuthorization:${key.value.productId}:${key.value.request.tag}`;
-    case "AutoSigningKey":
-      return `AutoSigningKey:${key.value.productId}`;
-    case "RingVrfRegistry":
-      return `RingVrfRegistry:${toHex(key.value.rootPublicKey)}`;
-    case "ProductSubtree":
-      return `ProductSubtree:${key.value.sessionId}:${key.value.productId}`;
-    case "ProductManifest":
-      return `ProductManifest:${key.value.productId}`;
-    case "SsoResponderRequestLedger":
-      return `SsoResponderRequestLedger:${toHex(key.value.rootPublicKey)}:${toHex(key.value.peerStatementAccountId)}:${toHex(key.value.peerEncryptionPublicKey)}`;
-    default:
-      // Parameterless slots flatten to their tag. A NEW parameterized slot
-      // landing here would collide across its parameters, so new engine
-      // versions must be checked against this switch.
-      return key.tag;
-  }
+  return key.value === undefined
+    ? key.tag
+    : `${key.tag}:${toHex(encodeCoreStorageKey(key))}`;
+}
+
+/** The prefix of every product-storage key the core builds for `productId`. */
+function productStoragePrefix(productId: ProductId): string {
+  const byteLength = new TextEncoder().encode(productId).length;
+  return `truapi:product-storage:v1:${String(byteLength)}:${productId}:`;
 }
 
 const park = (): Promise<never> => new Promise<never>(() => {});
@@ -87,7 +77,7 @@ export function createHostCallbacks(
     pool,
     presenter,
     endpoints,
-    network,
+    extensionVersions,
     theme,
     locale,
     lookupPreimage,
@@ -96,16 +86,6 @@ export function createHostCallbacks(
     log,
   } = deps;
   let nextNotificationId = 1;
-  // Operations a product has begun and not yet ended, per product id. In a
-  // browser these references keep the product's worker alive. This host runs
-  // the core in-process, so nothing needs keeping alive and the bookkeeping
-  // exists to honour the contract: ids unique among ONE product's open
-  // operations, reusable afterwards, and ends idempotent.
-  const openOperations = new Map<string, Set<number>>();
-  const nextOperationId = new Map<string, number>();
-  // The wire type is a plain number, so wrap well inside u32 rather than
-  // growing without bound in a long-lived CLI.
-  const OPERATION_ID_LIMIT = 0xffff_ffff;
   // Live `subscribeStorage` streams, per product-storage key. The core is
   // the only writer through this host, so the write and clear callbacks are
   // a complete change feed: no filesystem watching is needed.
@@ -169,12 +149,27 @@ export function createHostCallbacks(
         });
       },
       remotePermission(product, request) {
+        const details = [
+          `product: ${product.productId}`,
+          `permission: ${JSON.stringify(request.permission)}`,
+        ];
+        if (request.permission.tag === "PreimageSubmit") {
+          // Bulletin uploads are signed in-core with the allowance key granted
+          // at login and never reach the wallet, so this answer is the only
+          // decision the user makes about them.
+          return askPermission({
+            title: "Let this app publish data to the Bulletin chain",
+            details,
+            phoneVerifies: false,
+            phoneNote:
+              "Approving here is final. Each upload is signed locally with " +
+              "the Bulletin allowance you approved at login and goes to the " +
+              "chain at once. Always covers every later upload from this app.",
+          });
+        }
         return askPermission({
           title: "Grant a product permission",
-          details: [
-            `product: ${product.productId}`,
-            `permission: ${JSON.stringify(request.permission)}`,
-          ],
+          details,
           phoneVerifies: false,
         });
       },
@@ -189,25 +184,11 @@ export function createHostCallbacks(
           endpoints[request.value.genesisHash] !== undefined;
         return { supported };
       },
-      async supportedChains() {
-        // Advertise the role-mapped subset of the endpoint map. Both
-        // advertisements answer from the same map, so they can never
-        // disagree with `featureSupported` or with `chain.connect`.
-        return {
-          network,
-          chains: Object.entries(endpoints).flatMap(
-            ([genesisHash, endpoint]) =>
-              endpoint.role === undefined
-                ? []
-                : [
-                    {
-                      identifier: endpoint.role,
-                      // Endpoint keys are documented `0x`-prefixed hex.
-                      genesisHash: genesisHash as `0x${string}`,
-                    },
-                  ],
-          ),
-        };
+    },
+
+    extrinsicVersion: {
+      async transactionExtensionVersions() {
+        return extensionVersions;
       },
     },
 
@@ -231,6 +212,15 @@ export function createHostCallbacks(
         await productStorageGate?.();
         await productStore.delete(key);
         notifyStorage(key, undefined);
+      },
+      async clearProduct(productId) {
+        await productStorageGate?.();
+        for (const key of await productStore.keys(
+          productStoragePrefix(productId),
+        )) {
+          await productStore.delete(key);
+          notifyStorage(key, undefined);
+        }
       },
       async *subscribeStorage(key) {
         const queue: (string | undefined)[] = [];
@@ -327,34 +317,6 @@ export function createHostCallbacks(
         // NotApplicable here. Actual grants still go through the prompting
         // `permissions` group above.
         return "NotApplicable";
-      },
-    },
-
-    productOperations: {
-      async beginOperation(product, label) {
-        const open = openOperations.get(product.productId) ?? new Set<number>();
-        openOperations.set(product.productId, open);
-        let id = nextOperationId.get(product.productId) ?? 1;
-        // Skip ids this product still has open, so a wrap cannot hand out a
-        // live id. The loop terminates because a product cannot hold
-        // OPERATION_ID_LIMIT operations at once.
-        while (open.has(id)) {
-          id = id >= OPERATION_ID_LIMIT ? 1 : id + 1;
-        }
-        open.add(id);
-        nextOperationId.set(
-          product.productId,
-          id >= OPERATION_ID_LIMIT ? 1 : id + 1,
-        );
-        log?.(
-          `beginOperation(${product.productId}, ${label === "" ? "unlabelled" : label}) -> ${String(id)}`,
-        );
-        return { id };
-      },
-      async endOperation(product, id) {
-        // Idempotent by contract: an unknown or already-ended id is a no-op,
-        // so a retry after an ambiguous failure is safe.
-        openOperations.get(product.productId)?.delete(id);
       },
     },
 

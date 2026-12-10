@@ -8,9 +8,9 @@
 // instantiates the wasm from a plain Buffer, and the generated typed-to-raw
 // callback adapter (`createWasmRawCallbacks`) references nothing beyond plain
 // JS. The adapter is NOT in the package's exports map, so it is reached by
-// file URL relative to the one wasm path that IS exported. This is an
-// upstream packaging ask: a `./node` export would delete this file's second
-// half.
+// file URL relative to the one wasm path that IS exported. The package's
+// `./node` entry runs the core in a worker thread instead, which this host
+// does not use: it keeps the core on the calling thread.
 
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";

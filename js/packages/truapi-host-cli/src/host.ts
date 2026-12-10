@@ -8,11 +8,17 @@
 //
 // It is parameterized by the EMBEDDING app's metadata: for a terminal app the
 // app is its own host (d3pot is not "a product inside dotli", it IS the
-// host), so name/icon/version, the pairing deeplink scheme, and the
-// people/bulletin genesis hashes all come from the caller.
+// host), so name/icon/version, the pairing deeplink scheme, and the stack it
+// runs all come from the caller.
 
 import { join } from "node:path";
-import type { AuthState, WireProvider } from "@parity/truapi-host";
+import type {
+  AuthState,
+  BundledStack,
+  ExtensionVersionMap,
+  ProductId,
+  WireProvider,
+} from "@parity/truapi-host";
 import { createChainPool, type ChainEndpoints } from "./chain-pool.js";
 import { createHostCallbacks } from "./callbacks.js";
 import { FileKeyValueStore } from "./kv.js";
@@ -25,23 +31,25 @@ export interface CliHostConfig {
   host: { name: string; icon?: string; version?: string };
   /** Wallet pairing deeplink scheme (the wallet's URI scheme, not yours). */
   pairing: { deeplinkScheme: string };
-  /** People-chain genesis hash (identity lookup), `0x`-prefixed hex. */
-  people: { genesisHash: string };
-  /** Bulletin-chain genesis hash (in-core preimage submission). */
-  bulletin: { genesisHash: string };
-  /** Asset Hub genesis hash (dotNS session-username resolution). */
-  assetHub: { genesisHash: string };
+  /**
+   * The Trinity stack this host runs: its link and the signed descriptor the
+   * app bundles. Every chain the core uses and the network products see in
+   * `getChainInfo` come from it. The core stays on this copy for the life of
+   * the process.
+   */
+  stack: BundledStack;
   /**
    * Chains this host serves, keyed by genesis hash. Also answers the core's
-   * `featureSupported` probes, and entries carrying a `role` are advertised
-   * through `supportedChains`.
+   * `featureSupported` probes.
    */
   chains: ChainEndpoints;
   /**
-   * Environment id advertised through the core's supported-chains set, e.g.
-   * `paseo-next-v2`. Informational, but products see it in `getChainInfo`.
+   * The chains built as V5 general transactions, each with its transaction
+   * extension pipeline. The core builds its allowance, PGAS and dotNS
+   * extrinsics only as V5, so a host that pairs must list the stack's People
+   * and Asset Hub chains here (pipeline 1 on the Paseo stacks).
    */
-  network: string;
+  extensionVersions: ExtensionVersionMap;
   /** Directory for the host's persistent state. Files are created 0600. */
   storageDir: string;
   /** Defaults to the current OS and node version. */
@@ -67,7 +75,8 @@ export interface CliHostConfig {
 }
 
 export interface CliHostProduct {
-  productId: string;
+  /** The id the stack serves the product under. */
+  productId: ProductId;
   /**
    * The product side of the wire. Feed it to `@parity/truapi`'s
    * `createTransport`/`createClient` (or product-sdk's injection seam).
@@ -79,7 +88,10 @@ export interface CliHostProduct {
 }
 
 export interface CliHost {
-  /** Instantiate one product core over an in-process loopback wire. */
+  /**
+   * Instantiate one product core over an in-process loopback wire. Throws for
+   * a product id the stack does not serve.
+   */
   createProduct(options: { productId: string }): CliHostProduct;
   /** Cancel an in-flight pairing (the user gave up on the QR). */
   cancelPairing(): void;
@@ -185,7 +197,7 @@ export async function createCliHost(config: CliHostConfig): Promise<CliHost> {
     pool,
     presenter,
     endpoints: config.chains,
-    network: config.network,
+    extensionVersions: config.extensionVersions,
     theme: config.theme ?? "Dark",
     locale: config.locale ?? Intl.DateTimeFormat().resolvedOptions().locale,
     lookupPreimage: config.lookupPreimage,
@@ -197,28 +209,28 @@ export async function createCliHost(config: CliHostConfig): Promise<CliHost> {
     log: config.log,
   });
 
-  // Since engine 0.16 the runtime expects one callback OUTSIDE the typed
-  // platform surface: `workerDemandChanged`, the core's signal to start or
-  // stop a product's worker. Workers are how browsers deploy product cores.
-  // This host runs the core in-process, so the demand is acknowledged as a
-  // no-op.
+  // The runtime expects one callback OUTSIDE the typed platform surface:
+  // `requestWorkerTransition`, the core's signal to start or stop a product's
+  // worker. Workers are how browsers deploy product cores. This host runs the
+  // core in-process, so the request is acknowledged as a no-op.
   const rawCallbacks = {
     ...(core.createRawCallbacks(callbacks) as Record<string, unknown>),
-    workerDemandChanged: (productId: string, transition: string) => {
-      config.log?.(`workerDemandChanged(${productId}, ${transition})`);
+    requestWorkerTransition: (productId: ProductId, transition: string) => {
+      config.log?.(`requestWorkerTransition(${productId}, ${transition})`);
     },
   };
-  const runtime = new core.bindings.WasmPairingHostRuntime(rawCallbacks, {
-    host: config.host,
-    platform: {
-      type: config.platform?.type ?? defaultPlatformType(),
-      version: config.platform?.version ?? process.version,
+  const runtime = await core.bindings.WasmPairingHostRuntime.create(
+    rawCallbacks,
+    {
+      host: { ...config.host, platform: "Cli" },
+      platform: {
+        type: config.platform?.type ?? defaultPlatformType(),
+        version: config.platform?.version ?? process.version,
+      },
+      stack: config.stack,
+      pairing: { deeplinkScheme: config.pairing.deeplinkScheme },
     },
-    people: { genesisHash: config.people.genesisHash },
-    bulletin: { genesisHash: config.bulletin.genesisHash },
-    assetHub: { genesisHash: config.assetHub.genesisHash },
-    pairing: { deeplinkScheme: config.pairing.deeplinkScheme },
-  });
+  );
 
   const products = new Set<CliHostProduct>();
   let disposed = false;
@@ -228,7 +240,9 @@ export async function createCliHost(config: CliHostConfig): Promise<CliHost> {
   };
 
   return {
-    createProduct({ productId }) {
+    createProduct(options) {
+      // The core's own parse; its glue types the answer as a plain string.
+      const productId = runtime.parseProductId(options.productId) as ProductId;
       const { provider, core: productCore } = createLoopbackProvider(
         (coreCallbacks) => runtime.productRuntime({ productId }, coreCallbacks),
         {

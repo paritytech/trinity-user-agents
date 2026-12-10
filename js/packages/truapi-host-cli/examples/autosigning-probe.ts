@@ -64,6 +64,7 @@
 // `chain.broadcastTransaction` call this probe does not make). Nothing reaches
 // a chain and no funds can move. Run with PROBE_MANUAL=1 to approve by hand.
 
+import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { sha256 as sha256Hash } from "@noble/hashes/sha2.js";
@@ -144,6 +145,7 @@ const PREIMAGE_SIZES = (process.env.PROBE_PREIMAGE_SIZES ?? "32,102400,614400")
   .filter((n) => Number.isFinite(n) && n > 0);
 const STORAGE_DIR =
   process.env.PROBE_STORAGE_DIR ?? join(homedir(), ".dotli-autosigning-probe");
+const STACKS = new URL("../../../../stacks/", import.meta.url);
 const TX_CHAIN_GENESIS =
   process.env.PROBE_CHAIN === "assethub" ? ASSET_HUB_GENESIS : BULLETIN_GENESIS;
 
@@ -151,11 +153,6 @@ const TX_CHAIN_GENESIS =
 // A real call so the core's decode step cannot be what rejects us -- if this
 // errors, the error is about extensions or authorization, not malformed input.
 const REMARK_CALL_DATA = "0x00001070726f62";
-
-const ACCOUNT: ProductAccountId = {
-  dotNsIdentifier: PRODUCT_ID,
-  derivationIndex: { tag: "Index", value: 0 },
-};
 
 /**
  * Wraps the real terminal presenter so pairing QR and progress still render,
@@ -268,27 +265,33 @@ const presenter = probePresenter(createTerminalPresenter());
 const host = await createCliHost({
   host: { name: "AutoSigning probe", version: "0.1.0" },
   pairing: { deeplinkScheme: "polkadotapp" },
-  people: { genesisHash: PEOPLE_GENESIS },
-  bulletin: { genesisHash: BULLETIN_GENESIS },
-  assetHub: { genesisHash: ASSET_HUB_GENESIS },
+  // The stack this repository bundles. An embedding app bundles its own.
+  stack: {
+    pointer: (
+      await readFile(new URL("paseo-next-v2.link", STACKS), "utf8")
+    ).trim(),
+    descriptor: await readFile(new URL("paseo-next-v2.json", STACKS)),
+  },
   chains: {
     [ASSET_HUB_GENESIS]: {
       name: "Asset Hub",
-      role: "AssetHub",
       rpc: "wss://paseo-asset-hub-next-rpc.polkadot.io",
     },
     [PEOPLE_GENESIS]: {
       name: "People",
-      role: "People",
       rpc: "wss://paseo-people-next-system-rpc.polkadot.io",
     },
     [BULLETIN_GENESIS]: {
       name: "Bulletin",
-      role: "Bulletin",
       rpc: "wss://paseo-bulletin-next-rpc.polkadot.io",
     },
   },
-  network: "paseo-next-v2",
+  extensionVersions: {
+    chains: [
+      { genesisHash: PEOPLE_GENESIS, extensionVersion: 1 },
+      { genesisHash: ASSET_HUB_GENESIS, extensionVersion: 1 },
+    ],
+  },
   storageDir: STORAGE_DIR,
   presenter,
   logLevel: LOG_LEVEL,
@@ -298,6 +301,11 @@ const host = await createCliHost({
 });
 
 const product = host.createProduct({ productId: PRODUCT_ID });
+
+const ACCOUNT: ProductAccountId = {
+  dotNsIdentifier: product.productId,
+  derivationIndex: { tag: "Index", value: 0 },
+};
 const client = createClient(createTransport(product.provider));
 
 /**
@@ -404,8 +412,6 @@ async function createTransactionOp(): Promise<OpOutcome> {
     // is what makes the verdict honest -- see the INCONCLUSIVE case.
     extensions: [],
     txExtVersion: 0,
-    // A remark names nobody.
-    contacts: [],
   });
   return result.isOk()
     ? { ok: true, detail: "constructed" }

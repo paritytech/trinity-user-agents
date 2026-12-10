@@ -25,9 +25,9 @@ depends on the other. Both depend directly on `@parity/truapi-host`.
 ```
 
 An embedding CLI app **is its own host**: it supplies its identity
-(`host: {name, icon, version}`), the wallet deeplink scheme, the
-people/bulletin genesis hashes, and the chains it serves. Nothing here is
-dotli- or network-specific.
+(`host: {name, icon, version}`), the wallet deeplink scheme, the Trinity
+stack it runs, the chains it serves, and which of them build V5
+transactions. Nothing here is dotli- or network-specific.
 
 ## Usage
 
@@ -38,11 +38,14 @@ import { createClient, createTransport } from "@parity/truapi";
 const host = await createCliHost({
   host: { name: "my-cli", version: "1.0.0" },
   pairing: { deeplinkScheme: "polkadotapp" },
-  people: { genesisHash: "0x…" },
-  bulletin: { genesisHash: "0x…" },
-  assetHub: { genesisHash: "0x…" },
-  chains: { "0x…": { name: "Asset Hub", role: "AssetHub", rpc: "wss://…" } },
-  network: "paseo-next-v2",
+  // The stack's link and the signed descriptor the app bundles.
+  stack: { pointer: "polkadotapp://stack?key=0x…&url=…", descriptor },
+  chains: { "0x…": { name: "Asset Hub", rpc: "wss://…" } },
+  // People and Asset Hub: the core builds its allowance, PGAS and dotNS
+  // extrinsics only as V5.
+  extensionVersions: {
+    chains: [{ genesisHash: "0x…", extensionVersion: 1 }],
+  },
   storageDir: "~/.my-cli/truapi",
 });
 
@@ -131,24 +134,24 @@ Each of these is a measured finding against the core, not a guess:
 ## Security model: where authority lives, per review kind
 
 `confirmUserAction` prompts are **deliberately modest**. The host cannot
-decode what it approves: `CreateTransaction` carries opaque `callData`,
-`PreimageSubmit` only a byte count. A prompt that pretended to summarize
+decode what it approves: `CreateTransaction` carries opaque `callData`. A
+prompt that pretended to summarize
 undecodable bytes would be a false trust surface. What the prompt states is
 the action kind and the typed metadata the host actually knows (account,
 chain, sizes, the watermark discriminant of `SignRaw`).
 
-Two review classes differ in where the real decision happens, and the
-prompts say which applies:
+Two kinds of prompt differ in where the real decision happens:
 
 - **Wallet-verified reviews** (`SignRaw`, `SignPayload`, `CreateTransaction`,
   `SignVrf`, `StatementStoreProductSign`, allocations): the paired wallet
   decodes and displays the authoritative content before signing, so the
   terminal prompt is a local pre-confirmation and defers to the phone.
-- **Locally-final reviews** (`PreimageSubmit`): Bulletin writes are signed
-  in-core with the allowance key granted at login and never reach the
-  wallet (measured with the phone off: phone-bound operations time out
-  while Bulletin writes succeed). Terminal approval IS the decision, and
-  the prompt says so instead of promising a checkpoint that never comes.
+- **Locally-final permissions** (`PreimageSubmit`): Bulletin uploads raise
+  no review of their own. The `PreimageSubmit` permission authorizes them,
+  `AllowAlways` for every upload and `AllowOnce` for one, and they are
+  signed in-core with the allowance key granted at login, so they never
+  reach the wallet. Answering that permission at the terminal IS the
+  decision.
 
 Consequences to accept knowingly:
 
@@ -165,9 +168,11 @@ Consequences to accept knowingly:
 
 - The typed-to-raw adapter (`createWasmRawCallbacks`) is not in the package's
   exports map. It is reached by **file URL** relative to the exported wasm
-  path (`src/wasm.ts`). A `./node` export would remove this.
-- The wasm is instantiated with `initSync` from bytes. The shipped Worker
-  runtime is browser-only by construction, not necessity.
+  path (`src/wasm.ts`).
+- `@parity/truapi-host/node` runs the same core in a `worker_threads`
+  thread behind `createProvider`. This package keeps the core on the calling
+  thread, instantiated with `initSync` from bytes, and so still needs the
+  raw runtime and the adapter.
 
 ## Versioning and releases
 

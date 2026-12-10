@@ -6,26 +6,10 @@
 // again on the phone must match where signing actually happens.
 
 import { describe, it, expect } from "bun:test";
+import { asProductId } from "@parity/truapi";
 import { describeReview } from "../src/reviews.js";
 
 describe("describeReview", () => {
-  it("As a CLI user, a Bulletin publish prompt tells me approval is final and never promises a phone checkpoint", () => {
-    // Given
-    // Bulletin writes sign in-core with the allowance key. Measured with the
-    // phone off: phone-dependent operations time out, Bulletin writes
-    // succeed. The prompt must not claim otherwise.
-    const request = describeReview({
-      tag: "PreimageSubmit",
-      value: { size: 614400n },
-    });
-
-    // Then
-    expect(request.phoneVerifies).toBe(false);
-    expect(request.phoneNote).toMatch(/final/i);
-    expect(request.phoneNote).not.toMatch(/phone/i);
-    expect(request.details.join(" ")).toContain("614400 bytes");
-  });
-
   it("As a CLI user, a raw-message signing prompt still defers to the phone", () => {
     // Given
     const request = describeReview({
@@ -35,7 +19,7 @@ describe("describeReview", () => {
         value: {
           request: {
             account: {
-              dotNsIdentifier: "test.dot",
+              dotNsIdentifier: asProductId("test.dot"),
               derivationIndex: { tag: "Index", value: 0 },
             },
             payload: { tag: "Bytes", value: { bytes: "0xdeadbeef" } },
@@ -63,17 +47,16 @@ describe("describeReview", () => {
         value: {
           tag: "Product",
           value: {
-            callingProductId: "caller.dot",
+            callingProductId: asProductId("caller.dot"),
             payload: {
               signer: {
-                dotNsIdentifier: "test.dot",
+                dotNsIdentifier: asProductId("test.dot"),
                 derivationIndex: { tag: "Index", value: 0 },
               },
               genesisHash,
               callData: "0x00001070726f62",
               extensions: [],
               txExtVersion: 0,
-              contacts: [],
             },
           },
         },
@@ -107,7 +90,7 @@ describe("describeReview", () => {
         value: {
           request: {
             account: {
-              dotNsIdentifier: "test.dot",
+              dotNsIdentifier: asProductId("test.dot"),
               derivationIndex: { tag: "Index", value: 2 },
             },
             payload: {

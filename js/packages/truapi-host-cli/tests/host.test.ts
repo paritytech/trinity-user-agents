@@ -23,6 +23,9 @@ import { createCliHost, type CliHost } from "../src/host.js";
 import type { ConfirmRequest } from "../src/reviews.js";
 import type { HostPresenter } from "../src/presenter.js";
 
+/** The stacks this repository bundles, each a link and a signed descriptor. */
+const STACKS = join(import.meta.dir, "..", "..", "..", "..", "stacks");
+
 /** A presenter with scripted decisions and a full recording. */
 function createScriptedPresenter(decide: (request: ConfirmRequest) => boolean) {
   const states: AuthState[] = [];
@@ -56,13 +59,16 @@ describe("createCliHost against the real wasm core", () => {
     host = await createCliHost({
       host: { name: "host-cli tests", version: "0.0.0-test" },
       pairing: { deeplinkScheme: "polkadotapp" },
-      // Unreachable genesis hashes: the test must stay offline. featureSupported
-      // and chain.connect both answer from this map.
-      people: { genesisHash: `0x${"11".repeat(32)}` },
-      bulletin: { genesisHash: `0x${"22".repeat(32)}` },
-      assetHub: { genesisHash: `0x${"33".repeat(32)}` },
+      stack: {
+        pointer: (
+          await readFile(join(STACKS, "paseo-next-v2.link"), "utf8")
+        ).trim(),
+        descriptor: await readFile(join(STACKS, "paseo-next-v2.json")),
+      },
+      // No endpoints: the test must stay offline. featureSupported and
+      // chain.connect both answer from this map.
       chains: {},
-      network: "host-cli-test",
+      extensionVersions: { chains: [] },
       storageDir: dir,
       presenter: scripted.presenter,
       logLevel: "off",
@@ -104,8 +110,9 @@ describe("createCliHost against the real wasm core", () => {
     ) as Record<string, string>;
     const keys = Object.keys(persisted);
     expect(keys.length).toBeGreaterThan(0);
+    const prefix = `truapi:product-storage:v1:${String(product.productId.length)}:${product.productId}:`;
     for (const key of keys) {
-      expect(key).toMatch(/^truapi:product-storage:v1:.*host-cli-test\.dot/);
+      expect(key.startsWith(prefix)).toBe(true);
     }
 
     product.dispose();

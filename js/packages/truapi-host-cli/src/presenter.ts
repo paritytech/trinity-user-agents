@@ -132,9 +132,8 @@ export function createTerminalPresenter(
   // reviews can never interleave their answers.
   let promptChain: Promise<void> = Promise.resolve();
   // Confirms currently entered and not yet answered. Batch submissions fire
-  // many identical reviews at once (bulk Bulletin writes are the primary
-  // case). Telling the user how many are queued behind the current prompt is
-  // the only batch context the host has.
+  // many identical reviews at once. Telling the user how many are queued
+  // behind the current prompt is the only batch context the host has.
   let pendingConfirms = 0;
 
   const clearProgress = (): void => {

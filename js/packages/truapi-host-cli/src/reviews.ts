@@ -5,13 +5,12 @@
 //
 // The prompts are DELIBERATELY modest. The host cannot decode what it is
 // approving: `CreateTransaction` carries `callData` as opaque hex without a
-// method name, a readable address, or arguments, and `PreimageSubmit`
-// carries only a byte count. The paired wallet is the authoritative trust
-// surface. It decodes and displays the real content before anything is
-// signed. So `confirmUserAction` is a local pre-confirmation, and these
-// prompts render only what the host knows on TYPED authority (review kind,
-// account, chain, sizes) and defer the content to the phone rather than
-// pretending to summarise bytes they cannot decode.
+// method name, a readable address, or arguments. The paired wallet is the
+// authoritative trust surface. It decodes and displays the real content
+// before anything is signed. So `confirmUserAction` is a local
+// pre-confirmation, and these prompts render only what the host knows on
+// TYPED authority (review kind, account, chain, sizes) and defer the content
+// to the phone rather than pretending to summarise bytes they cannot decode.
 
 import type { UserConfirmationReview } from "@parity/truapi-host";
 import type { ChainEndpoints } from "./chain-pool.js";
@@ -53,7 +52,8 @@ function chainName(
 function accountLine(account: {
   dotNsIdentifier: string;
   derivationIndex:
-    { tag: "Index"; value: number } | { tag: "Raw"; value: string };
+    | { tag: "Index"; value: number }
+    | { tag: "Raw"; value: string };
 }): string {
   const index =
     account.derivationIndex.tag === "Index"
@@ -194,23 +194,19 @@ export function describeReview(
         phoneNote:
           "Approve on your phone to let this app read its account keys.",
       };
-    case "PreimageSubmit":
-      // NOT phone-verified: Bulletin writes are signed in-core with the
-      // allowance key granted at login and never reach the wallet (measured
-      // with the phone off: every phone-dependent operation timed out while
-      // Bulletin writes succeeded). Approving here is FINAL, and the prompt
-      // must say so instead of promising a checkpoint that never comes.
+    case "NftPurseDrain": {
+      const { callingProductId, fromPurse, owner, itemCount } = review.value;
       return {
-        title: "Publish data to the Bulletin chain",
+        title: "Move items out of a purse this app does not own",
         details: [
-          `size: ${String(review.value.size)} bytes (content not decodable here)`,
+          `product: ${callingProductId}`,
+          `purse: ${String(fromPurse)} (owned by ${owner.tag === "Root" ? "your account" : owner.value})`,
+          `items: ${String(itemCount)}`,
+          `destination: ${review.value.destination.tag}`,
         ],
         phoneVerifies: false,
-        phoneNote:
-          "Approving here is final. The write is signed locally with the " +
-          "Bulletin allowance you approved at login and goes to the chain " +
-          "immediately.",
       };
+    }
     case "AccountAlias":
       return {
         title: "Derive a contextual alias",

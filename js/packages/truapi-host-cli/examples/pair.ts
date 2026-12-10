@@ -10,14 +10,15 @@
 // the Polkadot app to scan the QR. State lands in ~/.dotli-host-cli-example
 // (0600). Delete the directory to force a re-pair.
 
+import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { createClient, createTransport } from "@parity/truapi";
 import { createCliHost, explainProductError } from "../src/index.js";
 
-// Paseo Next V2, the same values dotli's web host uses (see
-// packages/config/src/network.ts). An embedding app supplies its own network
-// map: the host is parameterized, not opinionated.
+// Paseo Next V2, the stack this repository bundles. An embedding app bundles
+// its own stack and chain map: the host is parameterized, not opinionated.
+const STACKS = new URL("../../../../stacks/", import.meta.url);
 const PEOPLE_GENESIS =
   "0x4a2b5b737de1da59e209b0000a876ec2fa20035dc34fd292a848da32d255ad48";
 const BULLETIN_GENESIS =
@@ -28,27 +29,33 @@ const ASSET_HUB_GENESIS =
 const host = await createCliHost({
   host: { name: "host-cli example", version: "0.1.0" },
   pairing: { deeplinkScheme: "polkadotapp" },
-  people: { genesisHash: PEOPLE_GENESIS },
-  bulletin: { genesisHash: BULLETIN_GENESIS },
-  assetHub: { genesisHash: ASSET_HUB_GENESIS },
+  stack: {
+    pointer: (
+      await readFile(new URL("paseo-next-v2.link", STACKS), "utf8")
+    ).trim(),
+    descriptor: await readFile(new URL("paseo-next-v2.json", STACKS)),
+  },
   chains: {
     [ASSET_HUB_GENESIS]: {
       name: "Asset Hub",
-      role: "AssetHub",
       rpc: "wss://paseo-asset-hub-next-rpc.polkadot.io",
     },
     [PEOPLE_GENESIS]: {
       name: "People",
-      role: "People",
       rpc: "wss://paseo-people-next-system-rpc.polkadot.io",
     },
     [BULLETIN_GENESIS]: {
       name: "Bulletin",
-      role: "Bulletin",
       rpc: "wss://paseo-bulletin-next-rpc.polkadot.io",
     },
   },
-  network: "paseo-next-v2",
+  // The core builds its allowance, PGAS and dotNS extrinsics only as V5.
+  extensionVersions: {
+    chains: [
+      { genesisHash: PEOPLE_GENESIS, extensionVersion: 1 },
+      { genesisHash: ASSET_HUB_GENESIS, extensionVersion: 1 },
+    ],
+  },
   storageDir: join(homedir(), ".dotli-host-cli-example"),
 });
 
