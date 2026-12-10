@@ -65,8 +65,8 @@ jobs:
       # code that pattern matches over core types, and these test tasks compile
       # all of it, building :bindings:truapi-host on the way.
       #
-      # The products module's release tests and the instrumentation compile run
-      # for every call. A change to the app tree adds testGpDebugUnitTest, the
+      # The products module's release tests and the instrumentation compiles of
+      # the bindings and the app run for every call. A change to the app tree adds testGpDebugUnitTest, the
       # app module and the only one with flavours, and testDebugUnitTest, every
       # library module. Without those the build configures only what it runs.
       # Release has no default build config, so the release tests are given
@@ -101,7 +101,7 @@ jobs:
           ALL_UNIT_TESTS: ${{ inputs.tree }}
         run: |
           set -euo pipefail
-          tasks=(:feature:products:impl:testReleaseUnitTest :bindings:truapi-host:compileDebugAndroidTestKotlin)
+          tasks=(:feature:products:impl:testReleaseUnitTest :bindings:truapi-host:compileDebugAndroidTestKotlin :app:compileGpDebugAndroidTestKotlin)
           tasks+=(-Ptruapi.stackBuildConfig.release=stacks/release.build.json)
           if [ "$ALL_UNIT_TESTS" = true ]; then
             tasks+=(testGpDebugUnitTest testDebugUnitTest)
