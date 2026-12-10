@@ -23,7 +23,7 @@ internal fun Chat.toRecipientUi(): ShareRecipientUiModel {
         chatId = id,
         key = id.value.value.toHexString(),
         title = display.name,
-        avatarModel = display.avatar.toUi(),
+        avatarModel = display.avatar.toUi(forceFresh = false),
     )
 }
 

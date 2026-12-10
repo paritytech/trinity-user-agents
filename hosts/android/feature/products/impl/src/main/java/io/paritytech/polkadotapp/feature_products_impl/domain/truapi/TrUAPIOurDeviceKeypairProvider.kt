@@ -32,6 +32,14 @@ class TrUAPIOurDeviceKeypairProvider @Inject constructor(
 
     override suspend fun publicKey(): X25519PublicKey = get().publicKey
 
+    /**
+     * The core owns this device's key and adopts a given one only while it starts, so a key
+     * handed over by another device cannot replace it here.
+     */
+    override suspend fun importPrivateKey(privateKey: X25519PrivateKey) {
+        throw UnsupportedOperationException("The core owns this device's encryption key and cannot import another")
+    }
+
     private suspend fun load(): X25519KeyPair = runtimeProvider.get().runtime()
         .mapCatching { runtime ->
             keyGenerator.createKeyPair(X25519PrivateKey.fromDerivedBytes(runtime.deviceEncryptionKey()))
