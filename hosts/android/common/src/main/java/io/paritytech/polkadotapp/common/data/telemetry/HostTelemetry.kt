@@ -21,13 +21,6 @@ data class HostEvent(
     val extras: Map<String, Any>,
 )
 
-/** A flow that broke. It is grouped on its flow and kind, and only the type of [error] leaves the device. */
-data class CriticalIssue(
-    val flow: String,
-    val kind: String,
-    val error: Throwable?,
-)
-
 fun HostEventOrigin.baseTags(): Map<String, String> = mapOf(
     "host.platform" to platform,
     "host.app_variant" to appVariant,
@@ -45,10 +38,12 @@ fun interface HostEventOriginProvider {
     fun current(): HostEventOrigin
 }
 
+/**
+ * Captures a host event, unless host telemetry is off or [event] answers
+ * nothing. A signal the core's marker table keeps on the device answers
+ * nothing, and the event is built inside [event] so a capture that drops it
+ * builds none.
+ */
 fun interface HostEventCapture {
-    fun capture(event: () -> HostEvent)
-}
-
-fun interface CriticalIssueCapture {
-    fun capture(issue: CriticalIssue)
+    fun capture(event: () -> HostEvent?)
 }

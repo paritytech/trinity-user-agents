@@ -81,6 +81,7 @@ const peerMnemonic = args["peer-mnemonic-file"] ? readMnemonic(args["peer-mnemon
 
 // The simulator the host-playground run used, chosen the same way.
 const device = args.device ?? (args.platform === "ios" ? selectSimulator().udid : undefined);
+if (args.platform === "ios") skipKeyboardIntroduction(device);
 
 const sdk = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT;
 const adb = sdk ? join(sdk, "platform-tools", "adb") : "adb";
@@ -226,7 +227,20 @@ function createPeerSimulator() {
   spawnSync("xcrun", ["simctl", "boot", udid], { stdio: "inherit" });
   spawnSync("xcrun", ["simctl", "bootstatus", udid, "-b"], { stdio: "inherit", timeout: 600_000 });
   spawnSync("xcrun", ["simctl", "install", udid, app], { stdio: "inherit" });
+  skipKeyboardIntroduction(udid);
   return udid;
+}
+
+/**
+ * Marks the swipe typing introduction as seen. A fresh simulator otherwise shows it over the
+ * screen the first time a keyboard opens, where it takes the next tap.
+ */
+function skipKeyboardIntroduction(udid) {
+  spawnSync(
+    "xcrun",
+    ["simctl", "spawn", udid, "defaults", "write", "com.apple.keyboard.preferences", "DidShowContinuousPathIntroduction", "-bool", "true"],
+    { stdio: "inherit", timeout: 60_000 },
+  );
 }
 
 function deleteSimulator(udid) {

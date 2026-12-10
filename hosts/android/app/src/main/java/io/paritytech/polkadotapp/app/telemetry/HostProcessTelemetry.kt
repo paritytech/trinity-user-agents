@@ -3,16 +3,12 @@ package io.paritytech.polkadotapp.app.telemetry
 import android.os.Build
 import android.util.Log
 import io.paritytech.polkadotapp.app.BuildConfig
-import io.paritytech.polkadotapp.common.data.telemetry.CriticalIssue
-import io.paritytech.polkadotapp.common.data.telemetry.CriticalIssueCapture
 import io.paritytech.polkadotapp.common.data.telemetry.HostEvent
 import io.paritytech.polkadotapp.common.data.telemetry.HostEventCapture
 import io.paritytech.polkadotapp.common.data.telemetry.HostEventLevel
 import io.paritytech.polkadotapp.common.data.telemetry.HostEventOrigin
 import io.paritytech.polkadotapp.common.data.telemetry.HostEventOriginProvider
 import io.paritytech.polkadotapp.common.data.telemetry.HostLogSink
-import io.paritytech.polkadotapp.common.data.telemetry.baseExtras
-import io.paritytech.polkadotapp.common.data.telemetry.baseTags
 import io.paritytech.polkadotapp.common.utils.FeatureOption
 import io.paritytech.polkadotapp.common.utils.isEnabled
 import io.sentry.Sentry
@@ -46,9 +42,9 @@ internal class RealHostEventCapture @Inject constructor(
     // A Provider, so the sink reads the Sentry logger once Sentry has started rather than when this is built.
     private val logSink: Provider<HostLogSink>,
 ) : HostEventCapture {
-    override fun capture(event: () -> HostEvent) {
+    override fun capture(event: () -> HostEvent?) {
         if (enabledProvider.isEnabled()) {
-            val hostEvent = event()
+            val hostEvent = event() ?: return
             when (hostEvent.level) {
                 HostEventLevel.INFO ->
                     logSink.get().log(Log.INFO, HOST_TELEMETRY_LOGGER, hostEvent.name, hostEvent.toLogAttributes())
@@ -57,18 +53,6 @@ internal class RealHostEventCapture @Inject constructor(
                 HostEventLevel.WARNING, HostEventLevel.ERROR ->
                     sentryCapture.capture(hostEvent.toSentryEvent(fingerprint = listOf(hostEvent.name)))
             }
-        }
-    }
-}
-
-internal class RealCriticalIssueCapture @Inject constructor(
-    private val enabledProvider: HostTelemetryEnabledProvider,
-    private val originProvider: HostEventOriginProvider,
-    private val sentryCapture: SentryEventCapture,
-) : CriticalIssueCapture {
-    override fun capture(issue: CriticalIssue) {
-        if (enabledProvider.isEnabled()) {
-            sentryCapture.capture(issue.toSentryEvent(originProvider.current()))
         }
     }
 }
@@ -82,18 +66,6 @@ internal class RealHostEventOriginProvider @Inject constructor() : HostEventOrig
         osVersion = Build.VERSION.RELEASE,
         appBuild = BuildConfig.VERSION_CODE.toLong(),
     )
-}
-
-private fun CriticalIssue.toSentryEvent(origin: HostEventOrigin): SentryEvent {
-    val tags = buildMap {
-        putAll(origin.baseTags())
-        put("host.os_version", origin.osVersion)
-        put("flow", flow)
-        put("kind", kind)
-        error?.let { put("errorType", it.javaClass.name) }
-    }
-    val event = HostEvent(name = "$flow.$kind", level = HostEventLevel.ERROR, tags = tags, extras = origin.baseExtras())
-    return event.toSentryEvent(fingerprint = listOf(flow, kind))
 }
 
 private fun HostEvent.toSentryEvent(fingerprint: List<String>) = SentryEvent().apply {

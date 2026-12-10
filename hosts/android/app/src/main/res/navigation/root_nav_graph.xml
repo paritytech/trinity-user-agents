@@ -173,7 +173,11 @@
 
     <action
         android:id="@+id/action_global_to_chatSearchFragment"
-        app:destination="@id/chatSearchFragment" />
+        app:destination="@id/chatSearchFragment"
+        app:enterAnim="@anim/fade_in"
+        app:exitAnim="@anim/no_op"
+        app:popEnterAnim="@anim/fade_in"
+        app:popExitAnim="@anim/no_op" />
 
     <action
         android:id="@+id/action_global_to_chatRequestsListFragment"
