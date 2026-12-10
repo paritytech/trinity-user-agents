@@ -54,13 +54,15 @@ pub struct HostRuntimeConfig {
 	/// core holds, or generates one.
 	#[uniffi(default)]
 	pub device_encryption_key: Option<Bytes32>,
-	/// The services and contracts the host's own features run with, as
-	/// [`BundledStack::launch_services`] gave them. When the copy the runtime
-	/// starts from gives others,
+	/// The chains, services and contracts the host's own features run with,
+	/// as [`BundledStack::launch_services`] gave them. Whenever the copy the
+	/// next start reads gives others,
 	/// [`StackStatus::restart_required`](crate::platform::StackStatus::restart_required)
-	/// is set from the first status. That happens, for example, when an
-	/// earlier runtime in the same process stored a newer copy after the host
-	/// read them. `None` for a host whose features read none.
+	/// is set. That happens, for example, when an earlier runtime in the same
+	/// process stored a newer copy after the host read them, or when the core
+	/// stores a newer copy that moves a chain's endpoints, or adds, drops or
+	/// restarts a chain other than the relay, Asset Hub, People and Bulletin.
+	/// `None` for a host whose features read none.
 	#[uniffi(default)]
 	pub launch_services: Option<StackServices>,
 }
@@ -80,7 +82,8 @@ pub struct BundledStack {
 
 #[uniffi::export]
 impl BundledStack {
-	/// The [`StackServices`] the host's own features use for this launch.
+	/// The [`StackServices`] the host's own features use for this launch,
+	/// their chains included.
 	///
 	/// They come from the copy a runtime built on this stack and
 	/// `database_directory` starts with: the bundled copy, or a newer one the

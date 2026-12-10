@@ -15,6 +15,8 @@ final class StubStackServices: StackServicesProviding, @unchecked Sendable {
 
 extension StackServices {
     static let stub = StackServices(
+        chains: [],
+        hopNodes: [],
         dub: "https://dub.example.com/",
         turn: "https://turn.example.com/",
         ipfsGateway: "https://ipfs.example.com/ipfs/",

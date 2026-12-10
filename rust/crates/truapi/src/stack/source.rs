@@ -172,10 +172,13 @@ pub struct StackStatus {
 	/// generation, or a service or contract a host's own features take at
 	/// launch, [`StackServices`]. It runs that copy from its next start, so
 	/// build the runtime and read the host's services again to follow it. A
-	/// native host also gets it from the first status when the
-	/// `launch_services` it passes differ from those of the copy the runtime
-	/// starts from. A copy that changes a field the first copy pins, such as
-	/// the TLD, never sets it: the core refuses that copy.
+	/// native host also gets it when the `launch_services` it passes differ
+	/// from those of the copy the core runs: from the first status when the
+	/// runtime starts from such a copy, or once the core stores a newer copy
+	/// that changes their chains. The core runs such a copy at once when it
+	/// only moves a chain's endpoints, or adds, drops or restarts a chain
+	/// other than those four. A copy that changes a field the first copy pins,
+	/// such as the TLD, never sets it: the core refuses that copy.
 	pub restart_required: bool,
 	/// The last finished fetch, or `None` before the first one. A fetch that
 	/// changed the stored record finishes once that record is stored or its
@@ -225,8 +228,12 @@ pub struct StackSource {
 	/// Whether the last copy the server gave changes a pinned field. Only a
 	/// new build takes such a copy, so fetching it sooner brings nothing.
 	needs_a_new_build: bool,
-	/// Whether the host's own features run something the running copy does
-	/// not give them, which only a restart of the host brings in line.
+	/// What the host's own features launched with, when the host said.
+	#[cfg(not(target_arch = "wasm32"))]
+	host_launched_with: Option<StackServices>,
+	/// Whether the copy the next start reads gives the host's own features
+	/// something other than they launched with. Only a restart of the host
+	/// brings them in line.
 	host_must_restart: bool,
 	/// The `sequence` of the last copy refused for changing a pinned field.
 	/// The server keeps serving such a copy, and every hourly fetch refuses it
@@ -371,6 +378,8 @@ impl StackSource {
 			before_store: None,
 			record_drops_etag: false,
 			needs_a_new_build: false,
+			#[cfg(not(target_arch = "wasm32"))]
+			host_launched_with: None,
 			host_must_restart: false,
 			warned_of_pinned_change: None,
 		}
@@ -391,8 +400,10 @@ impl StackSource {
 		&self.running.stack
 	}
 
-	/// The [`StackServices`] of the copy the core runs. A copy that changes
-	/// them waits for the next start, so they stay the same while it runs.
+	/// The [`StackServices`] of the copy the core runs. A newer copy that
+	/// changes their services or contracts waits for the next start, while
+	/// their chains follow a copy the core switches to at once, as
+	/// [`HeldCopy::runs_as`] says.
 	///
 	/// Fails with [`StackError::MissingService`] when a service or contract the
 	/// host needs is still missing.
@@ -401,10 +412,30 @@ impl StackSource {
 		StackServices::try_from(&self.running)
 	}
 
-	/// Asks the host to restart from now on: its own features run something
-	/// the running copy does not give them.
-	pub fn ask_host_to_restart(&mut self) {
-		self.host_must_restart = true;
+	/// Says the host's own features run on `launch_services` until the host
+	/// restarts. From then on [`StackStatus::restart_required`] is set while
+	/// the copy the next start reads gives them others: at once when the
+	/// running copy already does, or once the core stores a newer copy that
+	/// changes their chains.
+	///
+	/// Fails as [`Self::launch_services`] does.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub fn hold_host_to(&mut self, launch_services: StackServices) -> Result<(), StackError> {
+		self.host_must_restart = self.launch_services()? != launch_services;
+		self.host_launched_with = Some(launch_services);
+		Ok(())
+	}
+
+	/// Compares what the host's own features launched with against the
+	/// running copy, once its record is the one the next start reads.
+	#[cfg(not(target_arch = "wasm32"))]
+	fn compare_host_with_running(&mut self) {
+		if let Some(launched) = &self.host_launched_with {
+			let running = self.launch_services().expect(
+				"the core switches only to a copy that names the services the copy it held the host to did",
+			);
+			self.host_must_restart = running != *launched;
+		}
 	}
 
 	/// What the host is told about the stack.
@@ -653,6 +684,8 @@ impl StackSource {
 		if let Some(copy) = self.unstored.take() {
 			self.next_start = Some(copy);
 		}
+		#[cfg(not(target_arch = "wasm32"))]
+		self.compare_host_with_running();
 	}
 
 	/// Says the record the last [`Self::fetched`] returned could not be
