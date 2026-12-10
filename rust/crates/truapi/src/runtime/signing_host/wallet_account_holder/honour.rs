@@ -135,6 +135,16 @@ impl WalletAccountHolder {
 		let Some(ring) = rings.into_iter().next() else {
 			return notify(HonourNotice::NotEligible).await;
 		};
+		// Read at the ring's block before the sheet: a node prunes that block's
+		// state sooner than a user may take to confirm.
+		let revision = ring::read_ring_revision(
+			people.rpc(),
+			&metadata,
+			PersonhoodCollection::People,
+			ring.ring_index,
+			&ring.block_hash,
+		)
+		.await?;
 		let point_aliases = (0..=u8::MAX)
 			.map(|point| alias(point_context(point)))
 			.collect::<Result<Vec<_>, _>>()?;
@@ -161,14 +171,6 @@ impl WalletAccountHolder {
 		let point = choice.point;
 		let extrinsic = async {
 			self.require_current_session(invocation.session)?;
-			let revision = ring::read_ring_revision(
-				people.rpc(),
-				&metadata,
-				PersonhoodCollection::People,
-				ring.ring_index,
-				&ring.block_hash,
-			)
-			.await?;
 			let call_valid_from = chain.read_now().await?;
 			let target = people.extrinsic_target(&self.services.extrinsics);
 			let builder = target.extrinsics.build_mortal_extrinsic(target.genesis);
