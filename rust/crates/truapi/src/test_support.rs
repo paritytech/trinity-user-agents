@@ -74,6 +74,22 @@ pub type RpcResponder = Arc<dyn Fn(&str) -> Vec<String> + Send + Sync>;
 /// opened for the chain with this genesis hash.
 pub type ChainRpcResponder = Arc<dyn Fn([u8; 32], &str) -> Vec<String> + Send + Sync>;
 
+/// What a recording worker engine was asked to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkerTransition {
+	/// The manager started an attempt.
+	Start,
+	/// The manager stopped a launch.
+	Stop,
+}
+
+/// A closure serves as the launch of a test engine: stopping the launch calls it.
+impl<F: Fn() + Send + Sync> crate::WorkerLaunch for F {
+	fn stop(&self) {
+		self();
+	}
+}
+
 /// Block until `condition` holds, failing with `message` after two seconds.
 /// Background runtime tasks run on their own threads, so a test that observes
 /// their effects polls for them instead of assuming an ordering.

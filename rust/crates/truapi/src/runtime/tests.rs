@@ -5,7 +5,6 @@ use std::sync::{
 	atomic::{AtomicBool, Ordering},
 };
 
-use super::worker_manager::WorkerTransition;
 use crate::{
 	host_logic::funding::{CancelConfirmation, CancelOutcome, FundingCancel},
 	platform::{

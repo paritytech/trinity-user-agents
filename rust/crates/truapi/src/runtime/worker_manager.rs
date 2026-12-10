@@ -23,16 +23,6 @@ pub use readiness::{WorkerAttempt, WorkerObserver, WorkerOpenError, WorkerState}
 use wasm_bindgen::JsValue;
 pub use worker_hold::WorkerHold;
 
-/// What a recording test engine was asked to do.
-#[cfg(test)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WorkerTransition {
-	/// The manager started an attempt.
-	Start,
-	/// The manager stopped a launch.
-	Stop,
-}
-
 /// Launches the product worker requested by the core.
 ///
 /// Engine callbacks run outside the manager lock and may call back into the attempt.
@@ -49,13 +39,6 @@ pub trait WorkerEngine: Send + Sync {
 pub trait WorkerLaunch: Send + Sync {
 	/// Cancel startup and dispose this launch. The core calls this once, after `start` returns.
 	fn stop(&self);
-}
-
-#[cfg(test)]
-impl<F: Fn() + Send + Sync> WorkerLaunch for F {
-	fn stop(&self) {
-		self();
-	}
 }
 
 /// Opens the platform transport for an engine that runs outside the core.
@@ -188,7 +171,6 @@ struct WorkerLedger {
 	closed: bool,
 	pending: VecDeque<LedgerEvent>,
 	draining: bool,
-	startup_deadline: Duration,
 }
 
 impl WorkerLedger {
@@ -232,20 +214,23 @@ pub struct WorkerManager {
 	engine: OnceLock<Arc<dyn WorkerEngine>>,
 	crash_observer: OnceLock<Arc<dyn WorkerCrashObserver>>,
 	spawner: Spawner,
+	startup_deadline: Duration,
 }
 
 impl WorkerManager {
 	/// Create a manager whose deadlines and retries run on the host's executor.
 	pub fn new(spawner: Spawner) -> Arc<Self> {
+		Self::new_with_startup_deadline(spawner, STARTUP_DEADLINE)
+	}
+
+	fn new_with_startup_deadline(spawner: Spawner, startup_deadline: Duration) -> Arc<Self> {
 		Arc::new(Self {
-			ledger: Mutex::new(WorkerLedger {
-				startup_deadline: STARTUP_DEADLINE,
-				..Default::default()
-			}),
+			ledger: Mutex::default(),
 			opener: OnceLock::new(),
 			engine: OnceLock::new(),
 			crash_observer: OnceLock::new(),
 			spawner,
+			startup_deadline,
 		})
 	}
 
@@ -464,7 +449,7 @@ impl WorkerManager {
 	fn arm_deadline(self: &Arc<Self>, product: &ProductId, id: u64, generation: u64) {
 		let weak = Arc::downgrade(self);
 		let target = product.clone();
-		let after = self.ledger().startup_deadline;
+		let after = self.startup_deadline;
 		let task = self.spawner.create_task(async move {
 			futures_timer::Delay::new(after).await;
 			if let Some(manager) = weak.upgrade() {
@@ -588,12 +573,6 @@ impl WorkerManager {
 	#[cfg(test)]
 	pub fn ran(&self, product: &ProductId) -> bool {
 		self.ledger().references.get(product).is_some_and(|demand| demand.ran)
-	}
-
-	/// Set the timeout for subsequent startup and reconnect waits.
-	#[cfg(test)]
-	pub fn set_startup_deadline(&self, after: Duration) {
-		self.ledger().startup_deadline = after;
 	}
 
 	/// Whether an engine callback can acquire the worker ledger.

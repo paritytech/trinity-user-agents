@@ -388,19 +388,6 @@ async fn a_stale_attempt_cannot_open_publish_or_stop_a_replacement() {
 }
 
 #[tokio::test]
-async fn a_start_that_takes_too_long_is_stopped_and_retried() {
-	let (runtime, views, product) = setup();
-	runtime.workers().set_startup_deadline(Duration::from_millis(50));
-	let _claim = runtime.claim_worker(product);
-	let first = views.latest();
-	crate::test_support::wait_until(
-		|| views.starts.lock().unwrap().len() == 2,
-		"the attempt that never ran was replaced once its deadline passed",
-	);
-	assert_eq!(views.stops.lock().unwrap().first(), Some(&first.id()));
-}
-
-#[tokio::test]
 async fn signing_out_revokes_open_workers_and_cancels_pending_starts() {
 	let (runtime, views, first) = setup();
 	let second = ProductId::for_test("second.dot");

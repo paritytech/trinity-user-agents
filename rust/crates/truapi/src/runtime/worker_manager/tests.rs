@@ -1,6 +1,7 @@
 use std::sync::Weak;
 
 use super::*;
+use crate::test_support::WorkerTransition;
 
 /// Observer recording every transition in delivery order.
 #[derive(Default)]
@@ -760,4 +761,25 @@ fn shutdown_finishes_observations_after_disposing_the_worker() {
 	manager.acquire(&product);
 	manager.shutdown();
 	assert_eq!(engine.0.lock().unwrap().try_recv(), Err(mpsc::TryRecvError::Closed));
+}
+
+#[test]
+fn a_start_that_takes_too_long_is_stopped_and_retried() {
+	let manager =
+		WorkerManager::new_with_startup_deadline(Spawner::for_test(), Duration::from_millis(50));
+	let recorder = Arc::new(Recorder::default());
+	assert!(manager.install_engine(recorder.clone()), "a manager accepts its first engine");
+	manager.acquire(&ProductId::for_test("a.dot"));
+	crate::test_support::wait_until(
+		|| recorder.seen().len() >= 3,
+		"the attempt that never ran was replaced once its deadline passed",
+	);
+	assert_eq!(
+		recorder.seen()[..3],
+		[
+			("a.dot".to_string(), WorkerTransition::Start),
+			("a.dot".to_string(), WorkerTransition::Stop),
+			("a.dot".to_string(), WorkerTransition::Start),
+		]
+	);
 }
