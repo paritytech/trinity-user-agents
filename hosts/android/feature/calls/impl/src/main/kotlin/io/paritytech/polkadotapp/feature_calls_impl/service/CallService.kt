@@ -48,6 +48,7 @@ class CallService : Service(), CoroutineScope {
         private const val ACTION_DECLINE_CALL = "io.paritytech.polkadotapp.action.DECLINE_CALL"
         private const val ACTION_DECLINE_WHEN_BUSY = "io.paritytech.polkadotapp.action.DECLINE_INCOMING_OFFER"
         private const val ACTION_END_CALL = "io.paritytech.polkadotapp.action.END_CALL"
+        private const val ACTION_END_CALL_LOCALLY = "io.paritytech.polkadotapp.action.END_CALL_LOCALLY"
         private const val ACTION_SET_CAMERA_ENABLED = "io.paritytech.polkadotapp.action.SET_CAMERA_ENABLED"
         private const val ACTION_SET_MICROPHONE_ENABLED = "io.paritytech.polkadotapp.action.SET_MICROPHONE_ENABLED"
         private const val ACTION_SELECT_AUDIO_DEVICE = "io.paritytech.polkadotapp.action.SELECT_AUDIO_DEVICE"
@@ -70,6 +71,11 @@ class CallService : Service(), CoroutineScope {
         fun endCallIntent(context: Context): Intent {
             return Intent(context, CallService::class.java)
                 .setAction(ACTION_END_CALL)
+        }
+
+        fun endCallLocallyIntent(context: Context): Intent {
+            return Intent(context, CallService::class.java)
+                .setAction(ACTION_END_CALL_LOCALLY)
         }
 
         fun declineCallIntent(context: Context): Intent {
@@ -217,6 +223,7 @@ class CallService : Service(), CoroutineScope {
                 }
             }
             ACTION_END_CALL -> endCall()
+            ACTION_END_CALL_LOCALLY -> endCallLocally()
             ACTION_SET_CAMERA_ENABLED -> setCameraEnabled(intent.getBooleanExtra(KEY_ENABLED, true))
             ACTION_SET_MICROPHONE_ENABLED -> setMicrophoneEnabled(intent.getBooleanExtra(KEY_ENABLED, true))
             ACTION_SELECT_AUDIO_DEVICE -> selectAudioDevice(intent.getIntExtra(KEY_DEVICE_ID, 0))
@@ -336,6 +343,12 @@ class CallService : Service(), CoroutineScope {
     private fun endCall() = launch {
         Timber.i("endCall")
         callSessionManager.sendCloseSignal()
+        callStateHolder.updateStatus(CallStatus.Ended)
+        stopSelf()
+    }
+
+    private fun endCallLocally() {
+        Timber.i("endCallLocally")
         callStateHolder.updateStatus(CallStatus.Ended)
         stopSelf()
     }
