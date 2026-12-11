@@ -593,17 +593,18 @@ pub trait NativeStackCallbacks: Send + Sync {
 #[uniffi::export(rust, foreign)]
 #[async_trait::async_trait]
 pub trait NativeDubCheckCallbacks: Send + Sync {
-	/// Fetch the attester of the stack's DUB over HTTP as `request`
-	/// describes, the way [`NativeStackCallbacks::fetch_stack_descriptor`]
-	/// fetches. The core counts a fetch that takes too long as failed.
+	/// Fetch over HTTP what `request` names, the attester of the stack's DUB
+	/// or the stack's descriptor, the way
+	/// [`NativeStackCallbacks::fetch_stack_descriptor`] fetches. The core
+	/// counts a fetch that takes too long as failed.
 	async fn fetch_stack_descriptor(
 		&self,
 		request: StackFetchRequest,
 	) -> Result<StackFetchResponse, HostRejection>;
 
-	/// The raw SCALE value the stack's People chain stores under `key`, or
-	/// `None` when it stores none. Fail when People cannot be read. The core
-	/// counts a read that takes too long as failed.
+	/// The raw SCALE value stored under `key` on the chain the host reads as
+	/// People, or `None` when there is none. Fail when People cannot be read.
+	/// The core counts a read that takes too long as failed.
 	async fn people_storage(&self, key: Vec<u8>) -> Result<Option<Vec<u8>>, HostRejection>;
 }
 

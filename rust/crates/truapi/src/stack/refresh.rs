@@ -18,6 +18,8 @@ use futures::{
 use trinity_stack::{Descriptor, FetchRequest, Pointer, Served};
 use truapi::latest::GenericError;
 
+#[cfg(not(target_arch = "wasm32"))]
+use super::StackServices;
 use super::{
 	ReservedValuesPolicy, Stack, StackError, StackFetchRequest, StackFetchResponse, StackRecords,
 	StackStatus,
@@ -25,8 +27,6 @@ use super::{
 	fetcher::{self, StackFetcher},
 	source::{Listing, StackSource},
 };
-#[cfg(not(target_arch = "wasm32"))]
-use super::{StackServices, dub_attester::DubCheckError};
 use crate::{
 	BackgroundTask, Spawner,
 	chain_runtime::{GenesisCheck, GenesisHashes},
@@ -303,41 +303,14 @@ impl StackRefresh {
 		self.status()
 	}
 
-	/// Checks the DUB of `services`, which the host's own features took at
-	/// launch, before a username claim, as `stack::check_dub_for_claim` does,
-	/// and returns the attester the claim names.
+	/// The [`StackServices`] the host's next start takes: those of a newer
+	/// copy the core stored for that start, or else of the copy it runs.
 	///
-	/// When People holds no attestations for the attester, fetches the
-	/// descriptor through `fetcher`, as [`Self::fetch_now`] does, before it
-	/// refuses. Fails with [`DubCheckError::RestartRequired`] when the copy the
-	/// next start reads names another DUB or People chain than `services`, and
-	/// with [`DubCheckError::OutOfService`] when it names the same ones or
-	/// lacks a service the host needs.
+	/// Fails with [`StackError::MissingService`] when that copy lacks a
+	/// service or contract the host needs.
 	#[cfg(not(target_arch = "wasm32"))]
-	pub async fn check_dub_for_claim(
-		&self,
-		services: &StackServices,
-		fetcher: &dyn StackFetcher,
-		people: &dyn PeopleStorage,
-	) -> Result<[u8; 32], DubCheckError> {
-		let timer = self.shared.timer.as_ref();
-		let checked = dub_attester::check_dub_for_claim(services, fetcher, people, timer).await;
-		let Err(DubCheckError::OutOfService { .. }) = checked else { return checked };
-		self.fetch_now(fetcher).await;
-		let next_start = self.shared.source().next_start_services();
-		match next_start {
-			Ok(next)
-				if next.dub != services.dub ||
-					next.people_genesis() != services.people_genesis() =>
-			{
-				Err(DubCheckError::RestartRequired)
-			},
-			Ok(_) => checked,
-			Err(error) => {
-				tracing::debug!("the copy the next start reads cannot run the host: {error}");
-				checked
-			},
-		}
+	pub fn next_start_services(&self) -> Result<StackServices, StackError> {
+		self.shared.source().next_start_services()
 	}
 
 	/// The stack the core runs, with the checks of its chains.

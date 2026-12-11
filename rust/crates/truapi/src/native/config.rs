@@ -126,20 +126,25 @@ impl BundledStack {
 /// Checks the DUB of `services`, which the host's own features took at
 /// launch, before a username claim, and returns the attester the claim names.
 /// A host claims usernames before it builds a runtime, so it runs the check
-/// itself, through `callbacks`.
+/// itself, through `callbacks`, on `stack` as the core database in
+/// `database_directory` holds it.
 ///
-/// People's answer counts only when the chain `callbacks` reads gives the
-/// genesis hash `services` names for People. When People cannot be read, or
-/// is another chain, the check passes and People decides on the claim.
+/// When People cannot be read, or holds attestations for the DUB's attester,
+/// the claim goes ahead and People decides. When it holds none, the core
+/// fetches the descriptor of `stack`, and stores a newer copy, before it
+/// refuses. People's answer counts only when the chain `callbacks` reads is
+/// the People chain of `services` or of the copy the next start reads. Fails
+/// with [`DubCheckError::RestartRequired`] when that copy names another DUB
+/// than `services`, or another People chain than the one that answered, and
+/// with [`DubCheckError::OutOfService`] otherwise.
 ///
 /// Fails with [`DubCheckError::Unreachable`] when the DUB cannot be asked or
-/// names no attester. When People holds no attestations for the DUB's
-/// attester, fetches the descriptor of `stack` before it refuses, and stores
-/// a newer copy in the core database in `database_directory`. Then fails with
-/// [`DubCheckError::RestartRequired`] when the copy the next start reads
-/// names another DUB or People chain than `services`, and with
-/// [`DubCheckError::OutOfService`] otherwise. When the database does not open,
-/// or the stack does not load from it, it refuses without the fetch.
+/// names no attester, or with [`DubCheckError::RestartRequired`] when the copy
+/// the next start reads names another DUB.
+///
+/// Answers within 30 seconds of asking the DUB. When the database does not
+/// open, or the stack does not load from it, nothing is fetched and only the
+/// People chain of `services` counts.
 // Not a `BundledStack` method: a record method that takes a foreign trait
 // drops the record's `Equatable` and `Hashable` conformance in Swift.
 #[uniffi::export]
@@ -155,13 +160,12 @@ pub async fn check_stack_dub_for_claim(
 		Ok(core_db) => stack.start_on(core_db).await,
 		Err(error) => Err(NativeRuntimeConfigError::database_unavailable(directory, error)),
 	};
-	match refresh {
-		Ok(refresh) => refresh.check_dub_for_claim(&services, &host, &host).await,
-		Err(error) => {
-			tracing::warn!("checking the DUB without a fetch of the stack: {error}");
-			stack::check_dub_for_claim(&services, &host, &host, &RealTimer).await
-		},
-	}
+	let refresh = refresh
+		.inspect_err(|error| {
+			tracing::warn!("checking the DUB without a fetch of the stack: {error}")
+		})
+		.ok();
+	stack::check_dub_for_claim(&services, refresh.as_ref(), &host, &host, &RealTimer).await
 }
 
 impl BundledStack {

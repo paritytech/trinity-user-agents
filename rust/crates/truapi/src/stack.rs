@@ -16,6 +16,8 @@
 
 mod build_config;
 mod chain_config;
+#[cfg(not(target_arch = "wasm32"))]
+mod claim_check;
 mod dub_attester;
 mod fetcher;
 mod held;
@@ -37,8 +39,8 @@ use crate::{CallError, ProductId, dotns_name::is_dns_label, product_id::PRODUCT_
 pub use build_config::{BuildConfig, BuildConfigError};
 pub use chain_config::ChainConfigError;
 #[cfg(not(target_arch = "wasm32"))]
-pub use dub_attester::check_dub_for_claim;
-pub use dub_attester::{DubCheckError, PeopleStorage};
+pub use claim_check::{DubCheckError, check_dub_for_claim};
+pub use dub_attester::PeopleStorage;
 pub use fetcher::StackFetcher;
 pub use host_chain::HostChain;
 pub use pinned::Pinned;

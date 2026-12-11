@@ -13,18 +13,17 @@ public extension BundledStack {
     /// The attester a username claim names, once the core's check of the DUB
     /// of `services` passed. `services` are those the app's own features took
     /// from `launchServices(databaseDirectory:)` at launch. The package asks
-    /// the DUB for its attester with URLSession, and the core reads that
-    /// attester's attestations through `people`. People's answer counts only
-    /// when `people` reads the People chain `services` names; People that
-    /// cannot be read, or is another chain, does not stop the claim.
+    /// the DUB for its attester, and fetches this stack's descriptor, with
+    /// URLSession. The core reads People through `people`, and keeps a newer
+    /// copy of the stack in the core database in `databaseDirectory`.
     ///
-    /// When People holds no attestations, the core fetches this stack's
-    /// descriptor before it refuses and keeps a newer copy in the core
-    /// database in `databaseDirectory`. It throws
-    /// `DubCheckError.RestartRequired` when the copy the next launch reads
-    /// names another DUB or People chain, and `DubCheckError.OutOfService`
-    /// otherwise. Throws `DubCheckError.Unreachable` when the DUB cannot be
-    /// reached or names no attester.
+    /// Throws `DubCheckError.OutOfService` when People would refuse the
+    /// claim, `DubCheckError.RestartRequired` when the app's next launch
+    /// takes another DUB, or another People chain than the one that
+    /// answered, and `DubCheckError.Unreachable`
+    /// when the DUB cannot be reached or names no attester. People that
+    /// cannot be read, or a chain the stack does not name as People, does
+    /// not stop the claim. Answers within 30 seconds of asking the DUB.
     func checkDubForClaim(
         databaseDirectory: String,
         services: StackServices,
