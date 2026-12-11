@@ -56,8 +56,14 @@ extension SSStoreAllowanceManager {
 
         guard
             let chatChain = chainRegistry.getChain(for: AppConfig.Chains.chatChain),
-            let monitorFactory = try? extrinsicFacade.createMonitorFactory(chain: chatChain),
-            let operationFactory = try? extrinsicFacade.createOperationFactory(chain: chatChain)
+            let monitorFactory = try? extrinsicFacade.createMonitorFactory(
+                chain: chatChain,
+                requiring: RequiredTransactionExtensions.statementStore
+            ),
+            let operationFactory = try? extrinsicFacade.createOperationFactory(
+                chain: chatChain,
+                requiring: RequiredTransactionExtensions.statementStore
+            )
         else {
             return nil
         }

@@ -41,11 +41,15 @@ Coinage (`Packages/Coinage/Sources/CoinageTx/`) is the first domain; installatio
   opens the one write transaction and hands `CoreDataRegistrationScope` to the domain hook.
 - `DurableTxRowObserving` lets a domain react to a status write in the same transaction (coinage
   touches its coin/voucher rows so snapshot subscribers re-emit).
-- `DurableChainToolsProvider` resolves extrinsic tools from the chain registry, with the extrinsic
-  format decided by `ExtrinsicVersionProvider` on every request (from the current runtime) and the tools
-  cached per (chain, format), so a runtime upgrade mid-process switches formats.
-  Chains in `signedChains` (Asset Hub, for installation registration) are treated as signed; all others
-  as general transactions. One chain cannot host both kinds until the engine models the format per request.
+- `DurableChainToolsProvider` gets extrinsic tools from the chain registry through
+  `ExtrinsicToolsByVersion`. Each request resolves the extrinsic version from the runtime metadata the
+  chain registry stored, and the tools are cached per (chain, version), so a runtime upgrade while the app
+  runs switches versions. `requiredExtensions` describes every durable transaction on each chain:
+  installation registration on Asset Hub, always signed, and Coinage and notification slots on People,
+  with `AsCoinage` and `AsResources` origins and only some of them signed. The core picks a version whose
+  pipeline lists everything they carry. A flow with unsigned transactions never takes V4, so on a runtime
+  where only V4 can carry it, its signed transactions fail too. A chain `requiredExtensions` does not name
+  fails with `DurableChainToolsError.unexpectedChain`.
 - `ServiceCoordinator.createDurableTransactionEngine` builds the engine once; every domain shares it, and the coordinator alone calls `start()` (after coinage setup) and `stop()` (on throttle). No domain starts or stops the engine.
 
 ### Coinage's half (`Packages/Coinage/Sources/CoinageTx/`)

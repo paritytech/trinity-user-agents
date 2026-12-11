@@ -165,7 +165,8 @@ private extension ServiceCoordinator {
             operationQueue: operationQueue
         )
         guard let monitorFactory = try? extrinsicMonitorFacade.createMonitorFactory(
-            chain: chain
+            chain: chain,
+            requiring: RequiredTransactionExtensions.coinage
         ) else {
             logger.error("Failed to create extrinsic monitor factory")
             return nil
@@ -254,8 +255,7 @@ private extension ServiceCoordinator {
             pgasProvisioner: pgasProvisioner,
             feeEstimator: CoinageRegistrationFeeEstimator(
                 chain: assetHub,
-                extrinsicFacade: extrinsicMonitorFacade,
-                versionProvider: ExtrinsicVersionProvider()
+                extrinsicFacade: extrinsicMonitorFacade
             )
         )
     }

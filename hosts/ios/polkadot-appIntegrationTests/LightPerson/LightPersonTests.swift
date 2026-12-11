@@ -99,7 +99,11 @@ final class LightPersonTests: XCTestCase {
                 substrateStorageFacade: substrateStorageFacade,
                 operationQueue: operationQueue
             ).createMonitorFactory(
-                chain: chain
+                chain: chain,
+                requiring: RequiredTransactionExtensions(
+                    extensions: ["PeopleLiteAuth", "RestrictOrigins"],
+                    signing: .always
+                )
             )
 
             let origin = try PersonLiteOriginFactory(

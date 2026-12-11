@@ -67,7 +67,10 @@ final class StatementStoreSlotAllocatorTests: XCTestCase {
         )
 
         let chain = try chainRegistry.getChainOrError(for: KnownChainId.previewNetPeople)
-        let monitorFactory = try facade.createMonitorFactory(chain: chain)
+        let monitorFactory = try facade.createMonitorFactory(
+            chain: chain,
+            requiring: RequiredTransactionExtensions.statementStore
+        )
 
         let timeProvider = ChainTimeProvider(
             chainId: KnownChainId.previewNetPeople,
@@ -109,7 +112,10 @@ final class StatementStoreSlotAllocatorTests: XCTestCase {
         let serialQueue = SerialOperationQueue()
 
         let replacementValidator = try SlotReplacementValidator(
-            operationFactory: facade.createOperationFactory(chain: chain),
+            operationFactory: facade.createOperationFactory(
+                chain: chain,
+                requiring: RequiredTransactionExtensions.statementStore
+            ),
             validationApi: TaggedTransactionQueueApi(chainRegistry: chainRegistry, operationQueue: operationQueue),
             blockInfoProvider: BlockInfoProvider(
                 chainRegistry: chainRegistry,
