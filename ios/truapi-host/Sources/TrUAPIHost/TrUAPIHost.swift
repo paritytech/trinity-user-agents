@@ -1786,6 +1786,34 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
         )
     }
 
+    /// Answer one SCALE-encoded message `peer` sent on this host's own
+    /// transport, with the pairing limits and key changes `resumePairing`
+    /// applies on the core's: an ended pairing gets
+    /// `.ended(exit:messages:)`, whose `messages` the host posts before it
+    /// stops serving the peer, a key change gets `.rekeyed(messages:device:)`
+    /// once served, and the peer's `Disconnected` revokes its keys. `service`
+    /// answers ordinary requests, as `handleSsoRequest` does. Throws
+    /// `HostRejection`, as do `answerOnReplacedKeys` and `replacedPeers`.
+    public func handlePairedSsoRequest(
+        service: SsoAccountHolderService,
+        peer: PairedSsoPeer,
+        message: Data
+    ) async throws -> PairedSsoOutcome {
+        try await inner.handlePairedSsoRequest(service: service, peer: peer, message: message)
+    }
+
+    /// Answer one SCALE-encoded message read on keys `peer`'s pairing
+    /// replaced; post the returned messages on that transport.
+    public func answerOnReplacedKeys(peer: PairedSsoPeer, message: Data) async throws -> [Data] {
+        try await inner.answerOnReplacedKeys(peer: peer, message: message)
+    }
+
+    /// Every key `peer`'s pairing moved away from, newest first, on which this
+    /// host keeps a `prepareDisconnectRequest()` message posted.
+    public func replacedPeers(peer: PairedSsoPeer) async throws -> [PairedSsoPeer] {
+        try await inner.replacedPeers(peer: peer)
+    }
+
     /// Build the SCALE-encoded `Disconnected` message to post over a
     /// session the wallet is ending; record cleanup stays with the wallet.
     public func prepareDisconnectRequest() -> Data {

@@ -11,7 +11,9 @@
 //! same seam browser hosts use for their confirmation modals; a headless host
 //! implements it with its approval policy.
 
+mod paired_transport;
 mod peers;
+mod replaced_key_answers;
 mod replay;
 mod rotation;
 
@@ -65,7 +67,11 @@ use crate::{
 	time::{Backoff, retry},
 	unix_time::current_unix_secs as statement_current_unix_secs,
 };
+pub use paired_transport::PairedAnswer;
+#[cfg(not(target_arch = "wasm32"))]
+pub use paired_transport::is_session_key_change;
 use peers::{LivePeer, PairingEnd, PeerRecords, PeerRecordsError, Standing};
+use replaced_key_answers::ReplacedKeyAnswers;
 use replay::{ReplayExecution, ReplayRequest, SsoReplayLocks, SsoReplayScope, execute_once};
 use rotation::ServedPairing;
 
@@ -350,6 +356,10 @@ pub struct SsoResponderService {
 	/// When this process last told each replaced statement account it is
 	/// disconnected, so several serve loops and restarts tell it once.
 	replaced_keys_told: Mutex<HashMap<[u8; 32], u64>>,
+	/// What each replaced statement account has been answered on a transport
+	/// a host runs itself. One entry per key a change replaced, which the
+	/// peer records keep for at most a pairing's lifetime.
+	replaced_key_answers: Mutex<HashMap<[u8; 32], ReplacedKeyAnswers>>,
 	/// Stands in for registering a rotated device's statement allowance, which
 	/// needs a live People chain.
 	#[cfg(test)]
@@ -408,6 +418,7 @@ impl SsoResponderService {
 			unpublished_answers: UnpublishedAnswers::default(),
 			peer_records: futures::lock::Mutex::new(()),
 			replaced_keys_told: Mutex::new(HashMap::new()),
+			replaced_key_answers: Mutex::new(HashMap::new()),
 			#[cfg(test)]
 			rotation_allowance_for_tests: Mutex::new(None),
 		}
