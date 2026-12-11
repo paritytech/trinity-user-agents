@@ -6,6 +6,18 @@ protocol HiddableBarWhenPushed: AnyObject {}
 
 protocol NavigationBarHiding: AnyObject {
     var hidesNavigationBar: Bool { get }
+
+    /// Whether the bar is put on screen at once and faded in, rather than slid in, when this
+    /// screen pushes one that shows it.
+    ///
+    /// The system draws the incoming screen's top scroll edge effect only when the bar is on
+    /// screen as the push starts. Slid in, the bar leaves the incoming content sharp for the
+    /// whole push and its blur appears in one frame at the end.
+    var showsNavigationBarAtOnceOnPush: Bool { get }
+}
+
+extension NavigationBarHiding {
+    var showsNavigationBarAtOnceOnPush: Bool { false }
 }
 
 protocol NavigationDependable: AnyObject {
@@ -174,7 +186,16 @@ private extension AppNavigationController {
     func updateNavigationBarState(in viewController: UIViewController) {
         let isHidden = viewController is HiddableBarWhenPushed
             || (viewController as? NavigationBarHiding)?.hidesNavigationBar == true
-        setNavigationBarHidden(isHidden, animated: true)
+        let pushingScreen = transitionCoordinator?.viewController(forKey: .from) as? NavigationBarHiding
+        if
+            !isHidden,
+            pushingScreen?.showsNavigationBarAtOnceOnPush == true,
+            viewControllers.last === viewController,
+            let transitionCoordinator {
+            showNavigationBarFadingIn(alongside: transitionCoordinator)
+        } else {
+            setNavigationBarHidden(isHidden, animated: true)
+        }
 
         guard
             let navigationDependable = viewController as? NavigationDependable
@@ -182,6 +203,20 @@ private extension AppNavigationController {
             return
         }
         navigationDependable.navigationControlling = self
+    }
+
+    /// Puts the bar on screen at once, transparent, and fades it in with the transition.
+    ///
+    /// On screen from the start, the bar lets the incoming screen's top scroll edge effect run
+    /// through the push; faded in, its items do not appear at once over the outgoing screen.
+    func showNavigationBarFadingIn(alongside coordinator: UIViewControllerTransitionCoordinator) {
+        setNavigationBarHidden(false, animated: false)
+        navigationBar.alpha = 0
+        coordinator.animate(alongsideTransition: { [navigationBar] _ in
+            navigationBar.alpha = 1
+        }, completion: { [navigationBar] _ in
+            navigationBar.alpha = 1
+        })
     }
 
     func setupBackButtonItem(for viewController: UIViewController) {
