@@ -101,7 +101,10 @@ final class LightPersonTests: XCTestCase {
             ).createMonitorFactory(
                 chain: chain,
                 requiring: RequiredTransactionExtensions(
-                    extensions: ["PeopleLiteAuth", "RestrictOrigins"],
+                    extensions: [
+                        Extrinsic.TransactionExtensionId.peopleLiteAuth,
+                        Extrinsic.TransactionExtensionId.restrictOrigins
+                    ],
                     signing: .always
                 )
             )

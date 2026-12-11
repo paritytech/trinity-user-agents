@@ -80,22 +80,19 @@ struct ExtrinsicVersionProviderTests {
         #expect(core.asked.map(\.metadata) == [Data([0x01]), Data([0x02])])
     }
 
-    @Test("a flow with an unsigned transaction never takes V4, though its signed ones keep their signature")
-    func unsignedTransactionsNeverTakeV4() async throws {
-        let core = StubCore(answers: [Data([0x01]): .v4])
+    @Test("each flow reaches the core with its own extensions and signing")
+    func eachFlowReachesTheCore() async throws {
+        let core = StubCore(answers: [Data([0x01]): .v5(extensionVersion: 1)])
         let provider = ExtrinsicVersionProvider(
             chainRegistry: registry(runtime: MockCoderFactory()),
             metadataItemProvider: StubMetadataItemProvider(item: StubMetadataItem(version: 1, metadata: Data([0x01]))),
             versionForMetadata: core.answer
         )
 
-        await #expect(throws: ExtrinsicVersionError.UnsignedV4) {
-            try await provider.getExtrinsicVersion(for: chainId, carrying: .coinage)
-        }
-        let alwaysSigned = try await provider.getExtrinsicVersion(for: chainId, carrying: .installationRegistration)
+        _ = try await provider.getExtrinsicVersion(for: chainId, carrying: .coinage)
+        _ = try await provider.getExtrinsicVersion(for: chainId, carrying: .pgasClaim)
 
-        #expect(alwaysSigned == .V4)
-        #expect(core.asked.map(\.extensions) == [["AsCoinage", "VerifyMultiSignature"], ["VerifyMultiSignature"]])
+        #expect(core.asked.map(\.required) == [.coinage, .pgasClaim])
     }
 }
 
@@ -132,7 +129,7 @@ private final class StubMetadataItemProvider: RuntimeMetadataItemProviding, @unc
 private final class StubCore: @unchecked Sendable {
     struct Question: Equatable {
         let metadata: Data
-        let extensions: [String]
+        let required: RequiredTransactionExtensions
     }
 
     struct UnknownMetadata: Error {}
@@ -144,8 +141,8 @@ private final class StubCore: @unchecked Sendable {
         self.answers = answers
     }
 
-    func answer(metadata: Data, extensions: [String]) throws -> ExtrinsicVersion {
-        asked.append(Question(metadata: metadata, extensions: extensions))
+    func answer(metadata: Data, required: RequiredTransactionExtensions) throws -> ExtrinsicVersion {
+        asked.append(Question(metadata: metadata, required: required))
         guard let answer = answers[metadata] else { throw UnknownMetadata() }
         return answer
     }

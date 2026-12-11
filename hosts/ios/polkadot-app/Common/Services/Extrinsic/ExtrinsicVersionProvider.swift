@@ -23,10 +23,10 @@ enum ExtrinsicVersionProviderError: Error {
 /// Asks the TrUAPI core which version a transaction is built as, from the runtime metadata the chain
 /// registry stored, so the app's transactions follow the rule the core's own do. Like building a
 /// transaction, it waits until the chain's runtime has synced, and it asks the core once per runtime
-/// version and set of extensions. Only a fully signed flow takes V4: for a flow with unsigned
-/// transactions, a V4 answer fails with ``ExtrinsicVersionError/UnsignedV4``.
+/// version and flow. The core refuses V4 for a flow whose transactions are not all signed, with
+/// ``ExtrinsicVersionError/UnsignedV4``.
 final class ExtrinsicVersionProvider: @unchecked Sendable {
-    typealias VersionForMetadata = (Data, [String]) throws -> ExtrinsicVersion
+    typealias VersionForMetadata = (Data, RequiredTransactionExtensions) throws -> ExtrinsicVersion
 
     private let chainRegistry: ChainRegistryProtocol
     private let metadataItemProvider: RuntimeMetadataItemProviding
@@ -36,8 +36,12 @@ final class ExtrinsicVersionProvider: @unchecked Sendable {
     init(
         chainRegistry: ChainRegistryProtocol,
         metadataItemProvider: RuntimeMetadataItemProviding,
-        versionForMetadata: @escaping VersionForMetadata = { metadata, extensions in
-            try extrinsicVersionForMetadata(metadata: metadata, extensions: extensions)
+        versionForMetadata: @escaping VersionForMetadata = { metadata, required in
+            try extrinsicVersionForMetadata(
+                metadata: metadata,
+                extensions: required.extensions,
+                signing: required.signing
+            )
         }
     ) {
         self.chainRegistry = chainRegistry
@@ -62,28 +66,10 @@ extension ExtrinsicVersionProvider: ExtrinsicVersionProviding {
         for chainId: ChainId,
         carrying required: RequiredTransactionExtensions
     ) async throws -> Extrinsic.Version {
-        let version = try await version(for: chainId, supplied: required.supplied)
-
-        if version == .V4, !required.takesV4 {
-            throw ExtrinsicVersionError.UnsignedV4
-        }
-
-        return version
-    }
-}
-
-private extension ExtrinsicVersionProvider {
-    struct VersionKey: Hashable {
-        let chainId: ChainId
-        let specVersion: UInt32
-        let supplied: [String]
-    }
-
-    func version(for chainId: ChainId, supplied: [String]) async throws -> Extrinsic.Version {
         let runtime = try await chainRegistry.getRuntimeProviderOrError(for: chainId)
             .fetchCoderFactoryOperation()
             .asyncExecute()
-        let syncedKey = VersionKey(chainId: chainId, specVersion: runtime.specVersion, supplied: supplied)
+        let syncedKey = VersionKey(chainId: chainId, specVersion: runtime.specVersion, required: required)
 
         if let known = versions.withLock({ $0[syncedKey] }) {
             return known
@@ -93,11 +79,19 @@ private extension ExtrinsicVersionProvider {
             throw ExtrinsicVersionProviderError.metadataUnavailable(chainId)
         }
 
-        let version = try appVersion(of: versionForMetadata(item.metadata, supplied))
-        let storedKey = VersionKey(chainId: chainId, specVersion: item.version, supplied: supplied)
+        let version = try appVersion(of: versionForMetadata(item.metadata, required))
+        let storedKey = VersionKey(chainId: chainId, specVersion: item.version, required: required)
         versions.withLock { $0[storedKey] = version }
 
         return version
+    }
+}
+
+private extension ExtrinsicVersionProvider {
+    struct VersionKey: Hashable {
+        let chainId: ChainId
+        let specVersion: UInt32
+        let required: RequiredTransactionExtensions
     }
 
     func appVersion(of version: ExtrinsicVersion) -> Extrinsic.Version {
