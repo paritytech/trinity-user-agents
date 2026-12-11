@@ -23,6 +23,28 @@ The package exposes tree-shakeable subpath exports — import only what your env
 | `@parity/truapi-host/testing/host-page`    | The browser half the fixture drives, for a suite that boots its own page.                                           |
 | `@parity/truapi-host/wasm/testing`         | The raw glue for the signing-enabled bundle the test host runs on.                                                  |
 
+### Privileged Statement Store operations
+
+After initializing `@parity/truapi-host/wasm/web`, construct a `HostStatement`
+with the expiry, flat topic bytes, and optional data, channel, and decryption
+key. `hostStatementV2Expiry(nowSecs, priority)` builds the one-hour expiry
+with the priority selected by the host.
+
+Call `statement.sign(publicKey, sign)` with the host-selected statement key.
+The callback signs the supplied bytes using sr25519 with the Substrate context.
+The helper verifies the signature and returns SCALE bytes. Call
+`statement.free()` after use. There is no product account or caller namespace.
+
+Call `submitHostStatement(bytes, request)` with a callback scoped to the verified
+People chain. Return the RPC result, not the envelope. `new` and `known` mean
+acceptance. A rejected, invalid, expired, or internal-error verdict is distinct
+from a transport or codec failure. The host decides how to handle allowances.
+
+Use `hostStatementSubscriptionParams` and `parseHostStatementBatch` with the
+host's own subscription connection. A parsed batch carries unverified bytes.
+Call `decodeVerifiedHostStatement` with an expected signer before acting on
+data, and apply the host service's expiration and topic policy.
+
 A suite moving from `@parity/host-api-test-sdk` follows the [migration guide](../../../docs/migration/test-host.md).
 
 `scripts/build-wasm.mjs` builds two WASM bundles, both `--no-default-features`. `wasm/web` is the production browser
