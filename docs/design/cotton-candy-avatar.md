@@ -2,6 +2,7 @@
 title: "Cotton Candy avatar"
 type: design
 status: draft
+author: SabitKadyr
 created: 2026-12-09
 ---
 
