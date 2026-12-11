@@ -24,7 +24,7 @@ fn deferred_in(domain: DomainId, group: &str, count: usize) -> DurableRequest {
 /// are labels only: every group of a domain is built in the same batch.
 #[test]
 fn each_domain_is_built_in_its_own_batch_whatever_the_groups() {
-	let harness = DeferredTxHarness::with_policy(ScriptedPolicy::answering_nothing());
+	let harness = DeferredTxHarness::with_policy(ScriptedPolicy::always_waiting());
 	let policy = harness.policy();
 
 	let mut together = harness.defer(deferred_in(test_domain(), "g1", 2));

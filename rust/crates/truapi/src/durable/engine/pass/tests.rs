@@ -357,7 +357,7 @@ fn abandoned() -> DurableTxStatus {
 /// the dependent fails in the same pass, so no blocked row is left behind.
 #[test]
 fn a_cascading_failure_fails_every_waiting_dependent_in_one_pass() {
-	let harness = DeferredTxHarness::with_policy(ScriptedPolicy::answering_nothing());
+	let harness = DeferredTxHarness::with_policy(ScriptedPolicy::always_waiting());
 	let dependency = harness.insert_unwatched(extrinsic(1, 100, 64), None);
 	let dependent = harness.defer_with_dependencies(vec![cascading_dependency(dependency)]);
 	let transitive = harness.defer_with_dependencies(vec![cascading_dependency(dependent)]);
@@ -374,7 +374,7 @@ fn a_cascading_failure_fails_every_waiting_dependent_in_one_pass() {
 /// way. Only its policy can tell.
 #[test]
 fn an_ignored_failure_leaves_the_dependent_to_its_policy() {
-	let harness = DeferredTxHarness::with_policy(ScriptedPolicy::answering_nothing());
+	let harness = DeferredTxHarness::with_policy(ScriptedPolicy::always_waiting());
 	let dependency = harness.insert_unwatched(extrinsic(1, 100, 64), None);
 	let dependent = harness.defer_with_dependencies(vec![TransactionDependency::new(dependency)]);
 	harness.record_status(dependency, DurableTxStatus::Failure(DurableTxFailureKind::Expired));
