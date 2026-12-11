@@ -373,7 +373,7 @@ fn a_refusal_tells_the_host_what_it_judged_by() {
 /// is not mistaken for a product that publishes none.
 #[test]
 fn a_failed_lookup_is_named_in_the_refusal() {
-	let lines = crate::logging::testing::host_sink_lines(|| {
+	let lines = host_lines_before_teardown(|| {
 		let _ = foreign_proof_through(Door::Product, None);
 	});
 	assert_eq!(
@@ -399,7 +399,7 @@ fn a_failed_lookup_is_named_in_the_refusal() {
 #[test]
 fn a_refused_signature_tells_the_host_what_it_judged_by() {
 	let seeded_at_secs = crate::unix_time::current_unix_secs();
-	let lines = crate::logging::testing::host_sink_lines(|| {
+	let lines = host_lines_before_teardown(|| {
 		let _ =
 			foreign_ring_vrf_sign_through(Door::Product, Some(r#"{"someone-else":["context"]}"#));
 	});
@@ -421,7 +421,7 @@ fn a_refused_signature_tells_the_host_what_it_judged_by() {
 fn a_context_refusal_tells_the_host_which_context() {
 	let context_grants = Some(r#"{"dim2next":["context"]}"#);
 	let seeded_at_secs = crate::unix_time::current_unix_secs();
-	let denied = crate::logging::testing::host_sink_lines(|| {
+	let denied = host_lines_before_teardown(|| {
 		let _ = third_product_context(
 			Door::Product,
 			OWNER_GRANTS_DIM2NEXT,
@@ -430,7 +430,7 @@ fn a_context_refusal_tells_the_host_which_context() {
 			|platform| deny_account_access(platform, "dim2next.dot", "dim2.dot"),
 		);
 	});
-	let off_network = crate::logging::testing::host_sink_lines(|| {
+	let off_network = host_lines_before_teardown(|| {
 		let _ = third_product_context(
 			Door::Product,
 			OWNER_GRANTS_DIM2NEXT,
@@ -457,7 +457,7 @@ fn a_context_refusal_tells_the_host_which_context() {
 /// A granted proof and alias read stay off the host log.
 #[test]
 fn a_granted_proof_warns_nobody() {
-	let lines = crate::logging::testing::host_sink_lines(|| {
+	let lines = host_lines_before_teardown(|| {
 		let (proof, alias) = third_product_context(
 			Door::Product,
 			OWNER_GRANTS_DIM2NEXT,
@@ -502,6 +502,15 @@ fn a_consented_alias_read_warns_nobody() {
 	assert_eq!(lines, Vec::<String>::new());
 }
 
+/// The host log lines of `emit`, without the warning a signing host's
+/// teardown logs when it stops a username lookup still waiting on the chain.
+fn host_lines_before_teardown(emit: impl FnOnce()) -> Vec<String> {
+	crate::logging::testing::host_sink_lines(emit)
+		.into_iter()
+		.filter(|line| !line.contains("json-rpc connection closed with"))
+		.collect()
+}
+
 /// The host log line of a ring-VRF refusal carrying `fields`, cut where the
 /// host sink cuts it.
 fn refusal_line(fields: &str) -> String {
@@ -540,7 +549,7 @@ fn refusal_lines_from_an_hour_old_cache(trusted_products: Option<&str>) -> Vec<S
 	let seeded_at_secs = crate::unix_time::current_unix_secs();
 	let fetched_at_secs = seeded_at_secs - HOUR_SECS;
 	let json = trusted_products.map(crate::host_internal::product_manifest::test_manifest_json);
-	let lines = crate::logging::testing::host_sink_lines(|| {
+	let lines = host_lines_before_teardown(|| {
 		let _ = foreign_proof_through_with(Door::Product, None, |platform| {
 			futures::executor::block_on(
 				<StubPlatform as crate::platform::CoreStorage>::write_core_storage(
