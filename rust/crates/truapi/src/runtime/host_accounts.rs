@@ -81,10 +81,9 @@ impl<H: AccountHolder> HostAccounts<H> {
 
 	/// Compose one host's policy with its account holder and grant store.
 	///
-	/// `grants` keeps grants as [`AccountHolder::GRANT_KEEPING`] says, for the
-	/// session `holder` selects. Kept keys read their rings through
-	/// `ring_resolver`. A holder that reads rings itself, as the wallet does,
-	/// should read them through the same one.
+	/// `grants` keeps grants for the session and retention policy of `holder`.
+	/// Kept keys read their rings through `ring_resolver`. A holder that reads
+	/// rings itself, as the wallet does, should read them through the same one.
 	pub fn new(
 		services: Arc<RuntimeServices>,
 		holder: Arc<H>,

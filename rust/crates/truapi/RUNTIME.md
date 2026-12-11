@@ -183,7 +183,7 @@ Both host configs carry a `Stack`, the core's only chain configuration. Its
 doc in `src/stack.rs` lists what it holds.
 
 A native or browser shell puts the bytes of two files in its runtime config:
-its build config and the signed descriptor copy the config names. The core
+its build config and the descriptor copy the config names. The core
 reads the config with [`BuildConfig`](src/stack/build_config.rs), which gives
 the stack's link and the build's [`ReservedValuesPolicy`](src/stack.rs), whose
 doc says what the core reserves and which policies it refuses. It resolves the

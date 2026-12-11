@@ -15,8 +15,8 @@ import io.mockk.mockkConstructor
 import io.mockk.mockkStatic
 import io.mockk.slot
 import io.mockk.unmockkAll
-import io.paritytech.polkadotapp.common.data.telemetry.CriticalIssueCapture
 import io.paritytech.polkadotapp.common.data.telemetry.HostEventCapture
+import io.paritytech.polkadotapp.common.data.telemetry.HostMarkerReporter
 import io.paritytech.polkadotapp.feature_products_impl.data.scheduledNotification.ScheduledProductNotification
 import io.paritytech.polkadotapp.feature_products_impl.data.scheduledNotification.ScheduledProductNotificationRepository
 import io.paritytech.polkadotapp.test_shared.any
@@ -41,7 +41,13 @@ class RealProductNotificationSchedulerTest {
     private val productId = ProductId.parse("acme.dot").getOrThrow()
     private val scheduledAt = Instant.fromEpochMilliseconds(2_000_000_000_000L)
 
-    private val telemetry = ProductNotificationTelemetry(mock(), mock(), HostEventCapture { }, CriticalIssueCapture { })
+    private val capture = HostEventCapture { }
+    private val telemetry = ProductNotificationTelemetry(
+        mock(),
+        mock(),
+        capture,
+        HostMarkerReporter(mock(), capture),
+    )
     private lateinit var scheduler: RealProductNotificationScheduler
 
     @Before

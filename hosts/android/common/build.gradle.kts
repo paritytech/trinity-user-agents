@@ -67,6 +67,7 @@ dependencies {
     api(libs.google.android.material)
 
     api(libs.google.gson)
+    api(libs.kotlinx.serialization.json)
     api(libs.bundles.nova.substrate)
     api(libs.jakewharton.timber)
 

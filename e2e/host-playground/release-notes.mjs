@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Prints a nightly prerelease's notes with this run's host-playground results in them.
+// Prints a nightly prerelease's notes with this run's host-playground and native UI results in them.
 //
 //   COMMIT=<sha> RUN_URL=<url> node e2e/host-playground/release-notes.mjs <artifacts dir> <current notes file>
 //
@@ -23,12 +23,14 @@ function section(artifactsDir, { commit, runUrl }) {
   ];
   for (const platform of platforms) {
     const results = join(artifactsDir, platform, "results.json");
-    if (!existsSync(results)) {
+    if (existsSync(results)) {
+      const run = JSON.parse(readFileSync(results, "utf8"));
+      lines.push(summaryLine(run), "", ...attentionSections(run, "####"));
+    } else {
       lines.push(`${platform.replace(/^host-playground-e2e-/, "")}: the run wrote no results.`, "");
-      continue;
     }
-    const run = JSON.parse(readFileSync(results, "utf8"));
-    lines.push(summaryLine(run), "", ...attentionSections(run, "####"));
+    const nativeUi = join(artifactsDir, platform, "native-ui", "report.md");
+    if (existsSync(nativeUi)) lines.push(readFileSync(nativeUi, "utf8").trim().replace(/^###/, "####"), "");
   }
   if (!platforms.length) lines.push("The run produced no results.", "");
   lines.push(END);
