@@ -5,7 +5,7 @@ import FoundationExt
 protocol DashboardServicesCoordinatorMaking<Coordinator> {
     associatedtype Coordinator: DashboardServicesCoordinating
 
-    @MainActor func makeCoordinator() -> Coordinator?
+    @MainActor func makeCoordinator() async -> Coordinator?
 }
 
 struct DashboardServicesBackground {
@@ -24,6 +24,7 @@ final class DashboardServicesManager<Coordinator: DashboardServicesCoordinating>
     private let logger: LoggerProtocol
 
     private var coordinator: Coordinator?
+    private var coordinatorTask: Task<Coordinator?, Never>?
     private var generation: UInt64 = 0
     private var leaseCounts: [DashboardServicesDemand: Int] = [:]
     private var backgroundStartTask: Task<Coordinator?, Never>?
@@ -47,8 +48,8 @@ final class DashboardServicesManager<Coordinator: DashboardServicesCoordinating>
         if case .started = interactiveState { true } else { false }
     }
 
-    func acquireInteractive() -> DashboardServicesLease<Coordinator>? {
-        guard let coordinator = existingOrNewCoordinator() else { return nil }
+    func acquireInteractive() async -> DashboardServicesLease<Coordinator>? {
+        guard let coordinator = await existingOrNewCoordinator(), !Task.isCancelled else { return nil }
 
         let isFirstInteractiveLease = leaseCount(for: .interactive) == 0
         let lease = makeLease(.interactive, for: coordinator, connectionToken: nil)
@@ -91,6 +92,8 @@ final class DashboardServicesManager<Coordinator: DashboardServicesCoordinating>
 
     func reset() {
         generation &+= 1
+        coordinatorTask?.cancel()
+        coordinatorTask = nil
         backgroundStartTask?.cancel()
         backgroundStartTask = nil
         cancelPendingInteractiveStart()
@@ -108,13 +111,23 @@ private extension DashboardServicesManager {
         case started
     }
 
-    func existingOrNewCoordinator() -> Coordinator? {
-        if let coordinator {
-            return coordinator
-        }
+    func existingOrNewCoordinator() async -> Coordinator? {
+        if let coordinator { return coordinator }
+        if let coordinatorTask { return await coordinatorTask.value }
 
-        coordinator = coordinatorFactory.makeCoordinator()
-        return coordinator
+        let bootGeneration = generation
+        let task = Task<Coordinator?, Never> {
+            let created = await coordinatorFactory.makeCoordinator()
+            guard bootGeneration == generation else {
+                created?.stopAll()
+                return nil
+            }
+            coordinatorTask = nil
+            coordinator = created
+            return created
+        }
+        coordinatorTask = task
+        return await task.value
     }
 
     func existingOrHeadlessCoordinator() async -> Coordinator? {
@@ -126,9 +139,11 @@ private extension DashboardServicesManager {
             return await backgroundStartTask.value
         }
 
-        let boot = Task { await bootHeadless(generation: generation) }
+        let bootGeneration = generation
+        let boot = Task { await bootHeadless(generation: bootGeneration) }
         backgroundStartTask = boot
         let result = await boot.value
+        guard bootGeneration == generation else { return nil }
         backgroundStartTask = nil
         return result
     }
@@ -144,7 +159,7 @@ private extension DashboardServicesManager {
         guard bootGeneration == generation, !Task.isCancelled else { return nil }
 
         // The dashboard may have created it while the boot waited.
-        return existingOrNewCoordinator()
+        return await existingOrNewCoordinator()
     }
 
     func leaseCount(for demand: DashboardServicesDemand) -> Int {

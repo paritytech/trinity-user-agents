@@ -191,7 +191,7 @@ private extension IncomingChatRequestCoordinationContext {
             return
         }
 
-        let acceptorDevice = try requestStoreService.buildLocalAcceptorDevice()
+        let acceptorDevice = try await requestStoreService.buildLocalAcceptorDevice()
         try await requestStoreService.acceptOutgoingRequest(
             existingOutgoingRequest.requestId,
             remoteIncoming: remoteRequest,
@@ -239,7 +239,7 @@ private extension IncomingChatRequestCoordinationContext {
             return
         }
 
-        let acceptorDevice = try requestStoreService.buildLocalAcceptorDevice()
+        let acceptorDevice = try await requestStoreService.buildLocalAcceptorDevice()
         try await requestStoreService.acceptIncomingRequest(
             .new(remoteRequest, acceptorDevice: acceptorDevice)
         )

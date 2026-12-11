@@ -12,7 +12,7 @@ import Individuality
 import StatementStore
 
 protocol MessageExchangeCoordinatorMaking {
-    func makeChatCoordinator() throws -> MessageExchangeChatCoordinating
+    func makeChatCoordinator() async throws -> MessageExchangeChatCoordinating
     func makeTrUAPIHostCoordinator(
         runtimeProvider: TrUAPIHostRuntimeProviding
     ) throws -> MessageExchangeSignInHostCoordinating
@@ -56,7 +56,7 @@ extension MessageExchangeCoordinatorFactory: MessageExchangeCoordinatorMaking {
         static let maxDeviceSyncStatementSize = 50 * 1_024
     }
 
-    func makeChatCoordinator() throws -> MessageExchangeChatCoordinating {
+    func makeChatCoordinator() async throws -> MessageExchangeChatCoordinating {
         let encryptionManager = ChatEncryptionManager(
             entropyManager: entropyManager
         )
@@ -77,7 +77,7 @@ extension MessageExchangeCoordinatorFactory: MessageExchangeCoordinatorMaking {
             logger: logger
         )
 
-        return try MessageExchangeChatCoordinator(
+        return try await MessageExchangeChatCoordinator(
             serviceFactory: MessageExchangeServiceFactory(
                 messageExchangeModeProvider: FixedMessageExchangeModeProvider(mode: .multidevice),
                 entropyManager: entropyManager,
@@ -133,7 +133,7 @@ extension MessageExchangeCoordinatorFactory: MessageExchangeCoordinatorMaking {
             signerResolver: IdentitySignerResolver(signManager: signManager),
             runtimeProvider: runtimeProvider,
             makeAccountHolderService: {
-                try runtimeProvider.sharedRuntime().openSsoService(
+                try await runtimeProvider.sharedRuntime().openSsoService(
                     ownStatementAccountId: signer.accountId,
                     ownEncryptionPublicKey: encryptor.localPublicKey
                 )

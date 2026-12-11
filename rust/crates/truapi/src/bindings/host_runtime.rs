@@ -1,9 +1,15 @@
-use std::sync::Arc;
+use std::{
+	collections::HashMap,
+	sync::{Arc, Mutex, Weak},
+};
 
 use crate::{
-	HostRuntime, PairingHost, Spawner,
+	HostRuntime, PairingHost, ProductContext, ProductId, Spawner,
+	logging::HostSinkRegistration,
+	runtime::HostRole,
+	stack::StackRecords,
 	platform::{
-		BuildConfig, ChatPlatform, ContactsPlatform, CoreStorageRecords, HostInfo,
+		BuildConfig, ChatPlatform, ContactsPlatform, CoreStorageRecords, ExecutableKind, HostInfo,
 		PairingHostConfig, PlatformInfo, Stack, StackRefresh,
 	},
 	time::{RealTimer, SystemClock},
@@ -14,7 +20,9 @@ use crate::{SigningHost, platform::SigningHostConfig};
 use super::{
 	BundledStack, HostCallbacks, NativeChatCallbacks, NativeContactsCallbacks, NativeGameCallbacks,
 	NativeRuntimeConfigError, NativeScannerCallbacks, NativeStackCallbacks,
+	events::EventBus,
 	host_events::HostEvents,
+	product_execution::{ProductCallbacks, ProductDebugObserver, ProductExecution},
 	platform::{
 		CallbackPlatform, ChatCallbackPlatform, ContactsCallbackPlatform, GameCallbackPlatform,
 		ScannerCallbackPlatform, StackCallbackHost,
@@ -107,7 +115,7 @@ impl HostRuntimeSetup {
 		#[cfg(target_arch = "wasm32")]
 		let spawner = Spawner::default();
 		#[cfg(not(target_arch = "wasm32"))]
-		let spawner = super::executor::shared_native_executor()
+		let spawner = super::native::shared_native_executor()
 			.map_err(|error| NativeRuntimeConfigError::RuntimeUnavailable {
 				reason: error.to_string(),
 			})?
@@ -117,6 +125,20 @@ impl HostRuntimeSetup {
 			events: events.bus.clone(),
 			storage_events: events.bus.clone(),
 		});
+		let records = Box::new(CoreStorageRecords::new(platform.clone()));
+		Self::with_records(platform, spawner, records, capabilities, config).await
+	}
+
+	/// Prepare a host with its descriptor store and executor.
+	///
+	/// Both callback storage and database storage follow the same verification rules.
+	pub async fn with_records(
+		platform: Arc<CallbackPlatform>,
+		spawner: Spawner,
+		records: Box<dyn StackRecords>,
+		capabilities: HostCapabilities,
+		config: HostConfiguration,
+	) -> Result<Self, NativeRuntimeConfigError> {
 		let (stack, stack_refresh) = match &config.stack {
 			HostStack::Bundled { stack } => {
 				let config = BuildConfig::parse(&stack.config)?;
@@ -124,7 +146,7 @@ impl HostRuntimeSetup {
 					config.pointer().clone(),
 					&stack.descriptor,
 					config.reserved_values().clone(),
-					Box::new(CoreStorageRecords::new(platform.clone())),
+					records,
 					Arc::new(RealTimer),
 					Box::new(SystemClock),
 				)
@@ -179,11 +201,20 @@ impl HostRuntimeSetup {
 	///
 	/// Rejects invalid host metadata.
 	pub fn signing_runtime(&self) -> Result<HostRuntime<SigningHost>, NativeRuntimeConfigError> {
-		let config = SigningHostConfig::new(
+		self.signing_runtime_with_materials(false)
+	}
+
+	#[cfg(any(not(target_arch = "wasm32"), feature = "wasm-signing-host"))]
+	/// Construct the signing runtime with its configured material capability.
+	///
+	/// Material resolution still requires the installed native core services.
+	pub fn signing_runtime_with_materials(&self, materials_enabled: bool) -> Result<HostRuntime<SigningHost>, NativeRuntimeConfigError> {
+		let mut config = SigningHostConfig::new(
 			self.config.host.clone(),
 			self.config.platform.clone(),
 			self.stack.clone(),
 		)?;
+		config.materials_enabled = materials_enabled;
 		let runtime = HostRuntime::<SigningHost>::with_platforms(
 			self.platform.clone(),
 			config,
@@ -231,5 +262,87 @@ impl HostRuntimeSetup {
 			};
 			debug_assert!(started, "a new host starts its stack observer once");
 		}
+	}
+}
+
+/// Shared lifecycle and services behind either host authority role.
+///
+/// Product executions retain the canonical runtime independently of the foreign host handle.
+pub struct HostBinding<Role> {
+	/// Canonical host authority and services.
+	pub runtime: Arc<HostRuntime<Role>>,
+	/// Runtime-wide event routing shared with product executions.
+	pub events: Arc<EventBus>,
+	/// Background executor shared by this host's work.
+	pub spawner: Spawner,
+	/// Refresh state, absent for explicitly configured test stacks.
+	pub stack_refresh: Option<StackRefresh>,
+	worker_executions: Mutex<HashMap<ProductId, Weak<ProductExecution>>>,
+	/// Optional host logging registration retained for this runtime's lifetime.
+	pub _host_sink: Option<HostSinkRegistration>,
+}
+
+impl<Role> HostBinding<Role> {
+	/// Retain prepared services after their role-specific runtime is constructed.
+	///
+	/// Starts the configured descriptor observer once.
+	pub fn new(
+		runtime: HostRuntime<Role>,
+		setup: HostRuntimeSetup,
+		host_sink: Option<HostSinkRegistration>,
+	) -> Self {
+		setup.start_refresh();
+		Self {
+			runtime: Arc::new(runtime),
+			events: setup.platform.events.clone(),
+			spawner: setup.spawner,
+			stack_refresh: setup.stack_refresh,
+			worker_executions: Mutex::new(HashMap::new()),
+			_host_sink: host_sink,
+		}
+	}
+
+	/// Retain the newest Worker execution without restricting App or Widget siblings.
+	///
+	/// Replacing a Worker terminates its grants, action channels and transports.
+	pub fn register_execution(&self, execution: &Arc<ProductExecution>) {
+		if execution.context().execution_kind == ExecutableKind::Worker {
+			let previous = self
+				.worker_executions
+				.lock()
+				.expect("worker execution registry mutex poisoned")
+				.insert(execution.context().product_id.clone(), Arc::downgrade(execution))
+				.and_then(|previous| previous.upgrade());
+			if let Some(previous) = previous {
+				let _ = previous.dispose();
+			}
+		}
+	}
+}
+
+impl<Role: HostRole + Send + Sync + 'static> HostBinding<Role> {
+	/// Open one callback transport over a validated execution.
+	///
+	/// Rejects identities outside the host stack before allocating execution state.
+	pub fn product_runtime(
+		&self,
+		product: ProductContext,
+		callbacks: Arc<dyn ProductCallbacks>,
+		debug_observer: Option<Arc<dyn ProductDebugObserver>>,
+	) -> Result<Arc<ProductExecution>, NativeRuntimeConfigError> {
+		let execution = ProductExecution::new(
+			self.runtime.clone(),
+			product,
+			self.runtime.connection_adapters(),
+			self.events.clone(),
+			self.events.clone(),
+			self.spawner.clone(),
+			None,
+		)?;
+		execution.attach_callbacks(callbacks, debug_observer).map_err(|error| {
+			NativeRuntimeConfigError::Invalid { reason: error.to_string() }
+		})?;
+		self.register_execution(&execution);
+		Ok(execution)
 	}
 }

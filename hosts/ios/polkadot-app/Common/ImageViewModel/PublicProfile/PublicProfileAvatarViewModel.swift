@@ -89,6 +89,6 @@ final class PublicProfileAvatarViewModel: IdentifiableImageViewModelProtocol {
     private nonisolated static func sharedRuntime(
         from provider: TrUAPIHostRuntimeProviding
     ) async throws -> TrUAPIHostRuntime {
-        try provider.sharedRuntime()
+        try await provider.sharedRuntime()
     }
 }

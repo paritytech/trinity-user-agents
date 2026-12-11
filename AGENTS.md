@@ -172,6 +172,15 @@ rust-toolchain.toml        pins every other cargo command in the repo to stable
   types directly. Shared callback and lifecycle adapters live in `bindings`;
   native database and socket adapters remain target-gated. Native binaries keep
   their `truapi_server` names; web bundles contain `truapi.wasm`.
+- Native and web hosts use the same `ProductExecution` and role-specific
+  `SigningHostRuntime` or `PairingHostRuntime`. Executions own permissions and
+  action streams; transports attach connections and own their transport resources.
+  Native storage, feeds and WebSocket listeners are separate capabilities, not
+  parallel runtime implementations. Standalone native adapters live in the private,
+  target-gated `bindings::native` subtree and are re-exported through `bindings`;
+  native extensions that access shared object state live under that object's module.
+  Reuse canonical `ProductContext` and
+  `BackgroundTask` at the binding boundary.
 - Treat concrete modules such as `truapi::v01` as implementation details of
   the canonical `truapi` crate and its version-conversion impls. Everywhere
   else, import concrete protocol payload and error types from `truapi::latest`.

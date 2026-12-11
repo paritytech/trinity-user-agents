@@ -27,15 +27,15 @@ class DurableRecoveryTest {
     }
 
     @Test
-    fun aFreshLedgerReportsNoPendingWorkAndRecoveryReturnsAtOnce() {
+    fun aFreshLedgerReportsNoPendingWorkAndRecoveryReturnsAtOnce() = runBlocking<Unit> {
         directory.mkdirs()
         val reported = LinkedBlockingQueue<Boolean>()
         val bridge = InertHostBridge(context, onDurableWork = reported::put)
-        val runtime = TrUAPIHostRuntime(bridge, instrumentedRuntimeConfig(directory.absolutePath))
+        val runtime = TrUAPIHostRuntime.create(bridge, instrumentedRuntimeConfig(directory.absolutePath))
 
         runtime.use {
             assertEquals(false, reported.poll(5, TimeUnit.SECONDS))
-            runBlocking { it.runDurableRecovery() }
+            it.runDurableRecovery()
         }
     }
 }

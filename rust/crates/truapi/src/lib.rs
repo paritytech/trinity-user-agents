@@ -504,13 +504,11 @@ cfg_select! {
 		#[cfg(not(target_arch = "wasm32"))]
 		pub use bulletin_lookup::{BlobSource, BulletinLookup, SourceError};
 
+		pub use bindings::NativeRendererObserver;
 		#[cfg(not(target_arch = "wasm32"))]
 		pub use bindings::{
-			NativeMaterialsObserver, NativeMaterialsResolution, WsBridgeEndpoint,
-			WsBridgeStartError,
-		};
-		pub use bindings::{
-			NativePublicProfileObserver, NativeRendererObserver, NativeSubscription,
+			NativeMaterialsObserver, NativeMaterialsResolution, NativePublicProfileObserver,
+			WsBridgeEndpoint, WsBridgeStartError,
 		};
 		pub use host_core::{
 			ChannelId, DebugEvent, DebugSink, FrameDirection, FrameSink, HostAdmin, HostRuntime,

@@ -1,5 +1,6 @@
 use super::*;
 use crate::{
+	ProductRuntimeError,
 	logging::{CoreAttribute, CoreAttributeValue},
 	platform::{HostInfo, PlatformInfo, ProductContext, ProductId, SigningHostConfig},
 };
@@ -16,11 +17,11 @@ fn start_test_bridge() -> WsBridge {
 	WsBridge::start(0, no_log()).expect("start bridge").0
 }
 
-fn test_runtime_factory() -> Arc<dyn WsProductRuntimeFactory> {
+fn test_runtime_factory() -> Arc<dyn ProductConnectionFactory> {
 	runtime_factory_for(Arc::new(StubPlatform::default()))
 }
 
-fn runtime_factory_for(platform: Arc<StubPlatform>) -> Arc<dyn WsProductRuntimeFactory> {
+fn runtime_factory_for(platform: Arc<StubPlatform>) -> Arc<dyn ProductConnectionFactory> {
 	let config = SigningHostConfig::new(
 		HostInfo {
 			name: "Polkadot Mobile".to_string(),
@@ -34,7 +35,7 @@ fn runtime_factory_for(platform: Arc<StubPlatform>) -> Arc<dyn WsProductRuntimeF
 	.expect("test signing host config is valid");
 	let runtime = Arc::new(HostRuntime::<SigningHost>::new(platform, config, Spawner::for_test()));
 	let product = ProductContext::new(ProductId::for_test("dotli.dot"));
-	Arc::new(move |sink| runtime.product_runtime(product.clone(), sink))
+	Arc::new(move |sink| Ok(Arc::new(runtime.product_runtime(product.clone(), sink))))
 }
 
 fn no_log() -> BridgeLogger {
@@ -341,15 +342,18 @@ fn wrong_or_unknown_token_is_rejected_at_handshake() {
 }
 
 struct DisposalWatchFactory {
-	inner: Arc<dyn WsProductRuntimeFactory>,
+	inner: Arc<dyn ProductConnectionFactory>,
 	control: Mutex<Option<crate::ProductRuntimeControl>>,
 }
 
-impl WsProductRuntimeFactory for DisposalWatchFactory {
-	fn product_runtime(&self, sink: Arc<dyn FrameSink>) -> ProductRuntime {
-		let runtime = self.inner.product_runtime(sink);
+impl ProductConnectionFactory for DisposalWatchFactory {
+	fn product_runtime(
+		&self,
+		sink: Arc<dyn FrameSink>,
+	) -> Result<Arc<ProductRuntime>, ProductRuntimeError> {
+		let runtime = self.inner.product_runtime(sink)?;
 		*self.control.lock().expect("disposal watch mutex poisoned") = Some(runtime.control());
-		runtime
+		Ok(runtime)
 	}
 }
 
@@ -876,12 +880,12 @@ fn total_capacity_is_reusable_after_a_retained_connection_closes() {
 	let extra = bridge.register(test_runtime_factory(), no_log());
 	let controls = Arc::new(Mutex::new(Vec::new()));
 	let inner = test_runtime_factory();
-	let factory: Arc<dyn WsProductRuntimeFactory> = Arc::new({
+	let factory: Arc<dyn ProductConnectionFactory> = Arc::new({
 		let controls = controls.clone();
 		move |sink| {
-			let runtime = inner.product_runtime(sink);
+			let runtime = inner.product_runtime(sink)?;
 			controls.lock().expect("controls mutex poisoned").push(runtime.control());
-			runtime
+			Ok(runtime)
 		}
 	});
 
@@ -941,8 +945,8 @@ fn total_capacity_is_reusable_after_a_retained_connection_closes() {
 // so this test cannot promise panic isolation in a production host.
 #[test]
 fn a_panicking_execution_does_not_affect_a_sibling() {
-	let panicking_factory: Arc<dyn WsProductRuntimeFactory> =
-		Arc::new(|_sink: Arc<dyn FrameSink>| -> ProductRuntime {
+	let panicking_factory: Arc<dyn ProductConnectionFactory> =
+		Arc::new(|_sink: Arc<dyn FrameSink>| -> Result<Arc<ProductRuntime>, ProductRuntimeError> {
 			panic!("intentional test panic: simulating a failing product execution")
 		});
 
@@ -1019,7 +1023,7 @@ fn a_stalled_handshake_does_not_block_a_sibling_connection() {
 
 #[test]
 fn three_tokens_route_to_their_own_factory_only() {
-	fn tracked_factory(called: Arc<AtomicUsize>) -> Arc<dyn WsProductRuntimeFactory> {
+	fn tracked_factory(called: Arc<AtomicUsize>) -> Arc<dyn ProductConnectionFactory> {
 		let inner = test_runtime_factory();
 		Arc::new(move |sink| {
 			called.fetch_add(1, Ordering::SeqCst);

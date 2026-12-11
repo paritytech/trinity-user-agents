@@ -2,6 +2,8 @@
 
 _Thin Swift shell over the Rust TrUAPI core (UniFFI). Wire decoding, request routing, and subscription lifecycle stay in the Rust core; products connect through the localhost WebSocket bridge._
 
+The shell opens one `SigningHostRuntime` asynchronously through `openPersistentHost`, retains its `HostStorage`, and attaches product executions through `SharedWsBridge`. The shared Rust runtime and execution own session state, permissions and rendering; the WebSocket bridge owns the native transport.
+
 The package lives in the truapi repo next to the Rust core it wraps. `Package.swift` sits at the **repo root** (SPM requires that for git-URL dependencies), with all target paths pointing into `ios/truapi-host/`; the build scripts regenerate those target paths from this repo's workspace, because none of them are committed.
 
 ## What this package is for
@@ -69,7 +71,7 @@ shows up as an `ios/` diff.
 The Android host job compiles `TrUAPIHost.kt` against generated bindings;
 CI's `iOS app` job, `ios-app.yml`, builds and tests the embedding app.
 
-Run `rebuild.sh` after changing anything host-visible — the `NativeTrUApiHostRuntime` or `NativeProductExecution` methods, `HostCallbacks`, canonical types exposed through `rust/crates/truapi/src/bindings.rs`, or `js/container/src` — to refresh your local build outputs. Nothing to commit: CI regenerates them. To publish from a release PR, add `@parity/ios-host <version>` to its `release:` title. After the release commit passes CI, the release workflow rebuilds and simulator-tests the XCFramework on macOS, uploads it, cuts the `<version>` tag, and opens the `Package.swift` follow-up pull request only after the asset is live. `publish.sh` remains available for an ad hoc manual release.
+Run `rebuild.sh` after changing anything host-visible — the `SigningHostRuntime` or `ProductExecution` methods, `HostCallbacks`, canonical types exposed through `rust/crates/truapi/src/bindings.rs`, or `js/container/src` — to refresh your local build outputs. Nothing to commit: CI regenerates them. To publish from a release PR, add `@parity/ios-host <version>` to its `release:` title. After the release commit passes CI, the release workflow rebuilds and simulator-tests the XCFramework on macOS, uploads it, cuts the `<version>` tag, and opens the `Package.swift` follow-up pull request only after the asset is live. `publish.sh` remains available for an ad hoc manual release.
 
 For local iteration without publishing, set `TRUAPI_USE_LOCAL_BINARY=1` so the root `Package.swift` builds against `Binaries/` directly.
 
@@ -203,7 +205,7 @@ final class MyChatBridge: ChatHostBridge, @unchecked Sendable {
     }
 }
 
-let runtime = try TrUAPIHostRuntime(
+let runtime = try await TrUAPIHostRuntime(
     bridge: bridge,
     runtimeConfig: HostRuntimeConfig(
         hostName: "My Chat Host",
@@ -211,11 +213,11 @@ let runtime = try TrUAPIHostRuntime(
     )
 )
 // Chat needs an active session; without one every Chat call answers denied.
-try runtime.activateLocalSession(secret: secret)
+try await runtime.activateLocalSession(secret: secret)
 
 let execution = try runtime.openProductExecution(
     bridge: bridge,
-    configuration: ProductExecutionConfig(productId: try ProductId("chat.paseo"), executionKind: .worker),
+    configuration: ProductContext(productId: try ProductId("chat.paseo"), executionKind: .worker),
     chat: MyChatBridge(store: store)
 )
 let endpoint = try execution.startWsBridge()
@@ -285,7 +287,7 @@ republishes the room list; `render` returns a stream of `RendererNode` trees
 for one render context; `publishRendererAction` delivers a renderer action
 back to the product; and `sessionChatIdentityKey` reads the session's X25519
 chat identity private key, which must not be logged or persisted. A feature calls
-`runtime.claimWorker(productId:)` when it needs the worker and calls `release()`
+`runtime.claimWorker(productId:)` when it needs the worker, checks that the product can be served, and calls `release()`
 on that claim when its work ends. Starting, replacing or ending a render stream
 leaves the reference count unchanged. The first claim and final release reach
 the runtime bridge through `requestWorkerTransition`. Two rules the core
@@ -387,7 +389,7 @@ final class MyGameBridge: GameHostBridge, @unchecked Sendable {
 
 let execution = try runtime.openProductExecution(
     bridge: bridge,
-    configuration: ProductExecutionConfig(productId: try ProductId("dim2.paseo"), executionKind: .worker),
+    configuration: ProductContext(productId: try ProductId("dim2.paseo"), executionKind: .worker),
     game: MyGameBridge(reminders: reminderStore)
 )
 ```
@@ -516,7 +518,7 @@ The core's `Permissions` platform trait has two methods, and so does `HostCallba
 - `devicePermission(product:request:)` - product consent for device capabilities (camera, mic, location, push). `request` is a typed `HostDevicePermissionRequest`.
 - `remotePermission(product:request:)` - per-product capabilities. `request` is a typed `RemotePermission`.
 
-`product` is the requesting execution's `ProductExecutionConfig`.
+`product` is the requesting execution's `ProductContext`.
 
 Both return `PermissionDecision`: `.allowOnce`, `.allowAlways`, or `.deny`. Preserve the user’s choice; the core keeps one-use grants in memory and consumes them at the authorized operation. OS refusal after app consent should throw instead of returning `.deny`, which records a product denial. The same typed values drive the `TrUAPIProductExecution` permission admin API (`permissionAuthorizationStatus`, `setPermissionAuthorizationStatus`), which reads and updates the persisted decisions without prompting.
 
@@ -566,7 +568,7 @@ Statement-store allowances are granted per period, so a host has to re-register 
 Record the accounts to keep allowed. This needs an active session, so call it after `activateLocalSession` or after pairing, not at construction:
 
 ```swift
-try runtime.trackStatementRenewalTargets([
+try await runtime.trackStatementRenewalTargets([
     .walletSso,
     .account(accountId: deviceStatementKey, label: "device"),
 ])
@@ -580,10 +582,10 @@ The ledger persists across launches, and an entry is dropped when the identity t
 
 Only `.account` can be untracked. `.walletSso` and `.productStatementAllowance` are recipes with no removal path, so a product you no longer run keeps being resolved and renewed until the promising identity changes.
 
-Then run a pass from a background task, off the main thread. It needs an active session too, which is the whole difficulty here: a `BGTaskScheduler` wake on a cold start has none until you restore one, and the pass then fails with the bare reason `Disconnected`. Restore the session first, and read that reason as "not ready" rather than as a renewal failure. `startStatementAllowanceRenewal()` does not need this care, since its loop skips a tick with no session and retries.
+Then await a pass from a background task. It needs an active session too, which is the whole difficulty here: a `BGTaskScheduler` wake on a cold start has none until you restore one, and the pass then fails with the bare reason `Disconnected`. Restore the session first, and read that reason as "not ready" rather than as a renewal failure. `startStatementAllowanceRenewal()` does not need this care, since its loop skips a tick with no session and retries.
 
 ```swift
-let report = try runtime.renewStatementAllowances()
+let report = try await runtime.renewStatementAllowances()
 for outcome in report.outcomes {
     log("\(outcome.label): \(outcome.status)")
 }
@@ -676,7 +678,7 @@ final class MyBridge: HostBridge, @unchecked Sendable {
     }
 
     func devicePermission(
-        product: ProductExecutionConfig,
+        product: ProductContext,
         request: HostDevicePermissionRequest
     ) async throws -> PermissionDecision {
         // Awaited by the core: present the prompt and suspend until the user
@@ -685,7 +687,7 @@ final class MyBridge: HostBridge, @unchecked Sendable {
     }
 
     func remotePermission(
-        product: ProductExecutionConfig,
+        product: ProductContext,
         request: RemotePermission
     ) async throws -> PermissionDecision {
         await MainActor.run { /* show prompt for request (.chainSubmit, .remote(domains:), ...); */ PermissionDecision.deny }
@@ -746,11 +748,11 @@ let runtimeConfig = HostRuntimeConfig(
         descriptor: try Data(contentsOf: descriptorURL)
     )
 )
-let runtime = try TrUAPIHostRuntime(bridge: bridge, runtimeConfig: runtimeConfig)
-try runtime.activateLocalSession(secret: entropyBytes, liteUsername: nil)
+let runtime = try await TrUAPIHostRuntime(bridge: bridge, runtimeConfig: runtimeConfig)
+try await runtime.activateLocalSession(secret: entropyBytes, liteUsername: nil)
 let execution = try runtime.openProductExecution(
     bridge: bridge,
-    configuration: ProductExecutionConfig(
+    configuration: ProductContext(
         // An id the bundled stack serves: a name under the stack's TLD.
         productId: try ProductId("my-product.paseo"),
         executionKind: .app
@@ -781,7 +783,7 @@ try TrUAPIHost.installProductScripts(
 webView.load(URLRequest(url: productURL))
 
 // Settings changes apply to subsequent permission-checked operations.
-try execution.setPermissionAuthorizationStatus(
+try await execution.setPermissionAuthorizationStatus(
     request: .remote(RemotePermissionRequest(permission: .remote(domains: ["api.example.com"]))),
     status: .denied
 )

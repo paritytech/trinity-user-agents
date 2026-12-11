@@ -342,6 +342,36 @@ impl<Role> HostRuntime<Role> {
 }
 
 impl<Role: HostRole> HostRuntime<Role> {
+	/// Create execution-scoped adapters from this host's installed capabilities.
+	///
+	/// Each call creates independent temporary permissions and action channels.
+	pub fn connection_adapters(&self) -> ConnectionAdapters {
+		ConnectionAdapters::from_services(&self.services)
+	}
+
+	/// Build a protocol connection sharing an execution's adapters and authority.
+	///
+	/// Reconnecting with the same adapters preserves permissions and buffered actions.
+	pub fn product_runtime_with(
+		&self,
+		product: ProductContext,
+		adapters: ConnectionAdapters,
+		sink: Arc<dyn FrameSink>,
+	) -> ProductRuntime {
+		self.connect_product(product, adapters, sink)
+	}
+
+	/// Build administration using the same adapters as an execution's connections.
+	///
+	/// Administration does not require an attached frame transport.
+	pub fn product_admin_with(
+		&self,
+		product: ProductContext,
+		adapters: ConnectionAdapters,
+	) -> HostAdmin {
+		self.admin_for_product(product, adapters)
+	}
+
 	/// Keep preimage submissions in the core instead of the Bulletin chain.
 	///
 	/// For test hosts only, with the `test-host` feature enabled.
@@ -1272,29 +1302,6 @@ impl HostRuntime<SigningHost> {
 			.resolve_materials(tree, context, language, float_filterable, failures)
 	}
 
-	/// Build one product connection with adapters scoped to one native
-	/// executable while sharing this runtime's authentication and services.
-	#[cfg(not(target_arch = "wasm32"))]
-	pub fn product_runtime_with(
-		&self,
-		product: ProductContext,
-		adapters: ConnectionAdapters,
-		sink: Arc<dyn FrameSink>,
-	) -> ProductRuntime {
-		self.connect_product(product, adapters, sink)
-	}
-
-	/// Build a product administration handle with adapters scoped to one
-	/// native executable connection.
-	#[cfg(not(target_arch = "wasm32"))]
-	pub fn product_admin_with(
-		&self,
-		product: ProductContext,
-		adapters: ConnectionAdapters,
-	) -> HostAdmin {
-		self.admin_for_product(product, adapters)
-	}
-
 	/// Return whether this host currently has an authenticated signing session.
 	pub fn has_active_session(&self) -> bool {
 		self.role.session_state().current().is_some()
@@ -1740,7 +1747,6 @@ pub struct HostAdmin {
 
 impl HostAdmin {
 	/// Product runtime managed by this admin handle.
-	#[cfg(any(test, not(target_arch = "wasm32")))]
 	pub fn product_runtime(&self) -> &Arc<dyn ProductRuntimeAdmin> {
 		&self.product_runtime
 	}

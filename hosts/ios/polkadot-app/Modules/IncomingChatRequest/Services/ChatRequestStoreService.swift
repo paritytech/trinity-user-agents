@@ -41,7 +41,7 @@ protocol ChatRequestStoreServicing {
 
     func storeCancelledRequest(_ remote: ChatRequest.ValidatedRemoteModel) async throws
 
-    func buildLocalAcceptorDevice() throws -> Chat.PeerDevice
+    func buildLocalAcceptorDevice() async throws -> Chat.PeerDevice
 
     func makeOutgoingIdentityProof(
         peerEncryptionPubKey: Data,
@@ -135,7 +135,7 @@ extension ChatRequestStoreService: ChatRequestStoreServicing {
         }
         let textContent = ChatRemoteMessageContent.RichText(text: text, attachments: nil)
 
-        let devicePublicKey = try deviceEncryptionKeyManager.getPublicKey()
+        let devicePublicKey = try await deviceEncryptionKeyManager.getPublicKey()
 
         let identityProof = try makeOutgoingIdentityProof(
             peerEncryptionPubKey: contact.chatPublicKey.rawData,
@@ -262,8 +262,8 @@ extension ChatRequestStoreService: ChatRequestStoreServicing {
         .asyncExecute()
     }
 
-    func buildLocalAcceptorDevice() throws -> Chat.PeerDevice {
-        try Chat.PeerDevice(
+    func buildLocalAcceptorDevice() async throws -> Chat.PeerDevice {
+        try await Chat.PeerDevice(
             statementAccountId: walletRepo.main().getRawPublicKey(),
             encryptionPublicKey: deviceEncryptionKeyManager.getPublicKey()
         )

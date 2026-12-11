@@ -19,7 +19,7 @@ use futures::{
 };
 use truapi::latest;
 
-use super::errors::HostRejection;
+use super::super::HostRejection;
 use crate::{Spawner, platform::ProductId};
 
 /// How long a product stream waits for an id's first status before it shows

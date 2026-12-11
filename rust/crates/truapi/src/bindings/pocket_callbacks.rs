@@ -13,7 +13,6 @@ use truapi::latest::{
 
 use super::{
 	callback_stream::{CallbackStream, HostSubscription},
-	config::ProductExecutionConfig,
 	errors::HostRejection,
 };
 use crate::platform::{PocketPlatform, ProductContext};
@@ -29,7 +28,7 @@ pub trait PocketCallbacks: Send + Sync {
 	/// A failed setup returns an error; later failures go to the observer.
 	fn subscribe_pocket_cards(
 		&self,
-		product: ProductExecutionConfig,
+		product: ProductContext,
 		observer: Arc<PocketCardsObserver>,
 	) -> Result<Arc<dyn HostSubscription>, HostRejection>;
 
@@ -38,7 +37,7 @@ pub trait PocketCallbacks: Send + Sync {
 	/// An absent card succeeds; a privileged card fails with `Privileged`.
 	async fn remove_pocket_card(
 		&self,
-		product: ProductExecutionConfig,
+		product: ProductContext,
 		request: HostPocketRemoveCardRequest,
 	) -> Result<(), HostPocketRemoveCardError>;
 }
@@ -84,7 +83,7 @@ impl PocketPlatform for PocketCallbackPlatform {
 	) -> BoxStream<'static, Result<HostPocketListSubscribeItem, GenericError>> {
 		let (sender, receiver) = mpsc::unbounded();
 		let observer = Arc::new(PocketCardsObserver { sender });
-		match self.pocket.subscribe_pocket_cards(product.into(), observer) {
+		match self.pocket.subscribe_pocket_cards(product.clone(), observer) {
 			Ok(subscription) => CallbackStream::new(receiver, subscription).boxed(),
 			Err(error) => stream::once(async { Err(error.into()) }).boxed(),
 		}
@@ -95,6 +94,6 @@ impl PocketPlatform for PocketCallbackPlatform {
 		product: &ProductContext,
 		request: HostPocketRemoveCardRequest,
 	) -> Result<(), HostPocketRemoveCardError> {
-		self.pocket.remove_pocket_card(product.into(), request).await
+		self.pocket.remove_pocket_card(product.clone(), request).await
 	}
 }

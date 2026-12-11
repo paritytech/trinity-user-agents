@@ -8,12 +8,15 @@ protocol TrUAPIWorkerClaiming: Sendable {
 extension NativeWorkerClaim: TrUAPIWorkerClaiming {}
 
 protocol TrUAPIWorkerReferencing: Sendable {
-    func claim(_ productId: ProductId) -> any TrUAPIWorkerClaiming
+    func claim(_ productId: ProductId) throws -> any TrUAPIWorkerClaiming
     func workerExited(productId: ProductId)
 }
 
 extension TrUAPIHostRuntime: TrUAPIWorkerReferencing {
-    func claim(_ productId: ProductId) -> any TrUAPIWorkerClaiming {
-        claimWorker(productId: productId)
+    func claim(_ productId: ProductId) throws -> any TrUAPIWorkerClaiming {
+        guard let claim = claimWorker(productId: productId) else {
+            throw TrUAPIWorkerError.noWorker(productId)
+        }
+        return claim
     }
 }

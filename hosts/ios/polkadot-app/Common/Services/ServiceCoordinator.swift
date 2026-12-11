@@ -159,7 +159,7 @@ extension ServiceCoordinator: ServiceCoordinatorProtocol {}
 extension ServiceCoordinator {
     @MainActor
     // swiftlint:disable:next function_body_length
-    static func createDefault(spaFlowState: SPAFlowState) -> ServiceCoordinator? {
+    static func createDefault(spaFlowState: SPAFlowState) async -> ServiceCoordinator? {
         let walletRepo: WalletManagerRepositoryProtocol = .shared
 
         // The dashboard is only reachable after onboarding cached the TLD, so built-in accounts
@@ -263,7 +263,7 @@ extension ServiceCoordinator {
                 runtimeProvider: truapiRuntimeProvider,
                 logger: logger
             ),
-            let chatCoordinator = createChatCoordinator(factory: chatCoordinatorFactory, logger: logger),
+            let chatCoordinator = await createChatCoordinator(factory: chatCoordinatorFactory, logger: logger),
             let coinageServices = createCoinageServices(
                 allowanceManager: allowanceManagerFacade.smartContractManager
             ),
@@ -429,9 +429,9 @@ private extension ServiceCoordinator {
     static func createChatCoordinator(
         factory: MessageExchangeCoordinatorMaking,
         logger: LoggerProtocol
-    ) -> MessageExchangeChatCoordinating? {
+    ) async -> MessageExchangeChatCoordinating? {
         do {
-            return try factory.makeChatCoordinator()
+            return try await factory.makeChatCoordinator()
         } catch {
             logger.error("Message exchange chat coordinator error: \(error)")
             return nil

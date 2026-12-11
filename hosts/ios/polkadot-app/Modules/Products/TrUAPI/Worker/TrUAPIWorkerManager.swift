@@ -12,7 +12,7 @@ protocol TrUAPIWorkerManaging: AnyObject, Sendable {
     /// so the work is handed off rather than done here.
     func demandChanged(productId: ProductId, transition: WorkerTransition)
 
-    func claim(_ productId: ProductId) throws -> any TrUAPIWorkerClaiming
+    func claim(_ productId: ProductId) async throws -> any TrUAPIWorkerClaiming
 
     func waitUntilReady(_ productId: ProductId) async throws
 
@@ -84,7 +84,7 @@ actor TrUAPIWorkerManager: TrUAPIWorkerManaging {
 
     private let builder: any TrUAPIWorkerBuilding
     /// The core's reference ledger, which is what decides whether a worker runs.
-    private let references: @Sendable () throws -> any TrUAPIWorkerReferencing
+    private let references: @Sendable () async throws -> any TrUAPIWorkerReferencing
     /// How long a request waits for the worker it asked for. A boot that fails
     /// publishes no execution, so without this a handler would wait for one
     /// forever.
@@ -109,7 +109,7 @@ actor TrUAPIWorkerManager: TrUAPIWorkerManaging {
 
     init(
         builder: any TrUAPIWorkerBuilding,
-        references: @escaping @Sendable () throws -> any TrUAPIWorkerReferencing,
+        references: @escaping @Sendable () async throws -> any TrUAPIWorkerReferencing,
         startupWindow: Duration = .seconds(30),
         presentationFallback: (@MainActor @Sendable () -> ControllerBackedProtocol?)? = nil,
         logger: LoggerProtocol = Logger.shared
@@ -123,8 +123,8 @@ actor TrUAPIWorkerManager: TrUAPIWorkerManaging {
         Task { await self.beginFollowing() }
     }
 
-    nonisolated func claim(_ productId: ProductId) throws -> any TrUAPIWorkerClaiming {
-        try references().claim(productId)
+    nonisolated func claim(_ productId: ProductId) async throws -> any TrUAPIWorkerClaiming {
+        try await references().claim(productId)
     }
 
     nonisolated func waitUntilReady(_ productId: ProductId) async throws {
@@ -254,7 +254,7 @@ actor TrUAPIWorkerManager: TrUAPIWorkerManaging {
             // The core still counts the reference the holder took, so it is
             // told, and starts the worker again after its backoff.
             await stop(productId)
-            reportExit(of: productId)
+            await reportExit(of: productId)
         }
     }
 
@@ -272,12 +272,12 @@ actor TrUAPIWorkerManager: TrUAPIWorkerManaging {
 
         logger.error("[truapi] \(productId)'s worker engine died")
         await stop(productId)
-        reportExit(of: productId)
+        await reportExit(of: productId)
     }
 
-    private func reportExit(of productId: ProductId) {
+    private func reportExit(of productId: ProductId) async {
         do {
-            try references().workerExited(productId: productId)
+            try await references().workerExited(productId: productId)
         } catch {
             logger.error("[truapi] \(productId)'s worker exit could not be reported: \(error)")
         }

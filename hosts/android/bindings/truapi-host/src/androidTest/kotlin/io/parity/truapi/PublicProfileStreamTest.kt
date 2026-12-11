@@ -26,9 +26,9 @@ class PublicProfileStreamTest {
     }
 
     @Test
-    fun anInvalidUsernameEndsTheStreamWithATypedErrorBeforeAnyProfile() {
+    fun anInvalidUsernameEndsTheStreamWithATypedErrorBeforeAnyProfile() = runBlocking<Unit> {
         directory.mkdirs()
-        val runtime = TrUAPIHostRuntime(InertHostBridge(context), instrumentedRuntimeConfig(directory.absolutePath))
+        val runtime = TrUAPIHostRuntime.create(InertHostBridge(context), instrumentedRuntimeConfig(directory.absolutePath))
         val profiles = mutableListOf<PublicProfile>()
 
         runtime.use {

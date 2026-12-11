@@ -17,7 +17,7 @@ import Keystore_iOS
 protocol TrUAPIHostRuntimeProviding: AnyObject, Sendable {
     /// Return the shared runtime, building and activating its local session on
     /// first use. Subsequent calls return the cached instance.
-    func sharedRuntime() throws -> TrUAPIHostRuntime
+    func sharedRuntime() async throws -> TrUAPIHostRuntime
 
     /// Anchor the host's core confirmations (signing, permission prompts) to
     /// the given view. Until it is attached, host-level prompts deny.
@@ -49,7 +49,12 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
     private let logger: CoreEventLoggerProtocol
 
     private let lock = NSLock()
-    private var cachedRuntime: TrUAPIHostRuntime?
+    private enum RuntimeState {
+        case building(UUID, Task<TrUAPIHostRuntime, Error>)
+        case ready(TrUAPIHostRuntime)
+    }
+
+    private var runtimeState: RuntimeState?
     private var contactsSnapshotObserver: ContactsSnapshotObserver?
     private var fundingProvidersObservation: Task<Void, Never>?
 
@@ -130,8 +135,8 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
 
         guard paymentsBridge == nil else { return }
         paymentsBridge = bridge
-        if let cachedRuntime {
-            bridge.install(on: cachedRuntime)
+        if case let .ready(runtime) = runtimeState {
+            bridge.install(on: runtime)
         }
     }
 
@@ -140,17 +145,57 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
     /// on when it starts. Called once, after the worker manager and payments
     /// are attached.
     func setup() async throws -> TrUAPIHostRuntime {
-        try await Task.detached { [self] in try sharedRuntime() }.value
+        try await sharedRuntime()
     }
 
-    func sharedRuntime() throws -> TrUAPIHostRuntime {
+    func sharedRuntime() async throws -> TrUAPIHostRuntime {
+        switch startingRuntime() {
+        case let .ready(runtime):
+            return runtime
+        case let .building(id, task):
+            do {
+                let runtime = try await task.value
+                finishStartup(id: id, runtime: runtime)
+                return runtime
+            } catch {
+                finishStartup(id: id, runtime: nil)
+                throw error
+            }
+        }
+    }
+
+    private func startingRuntime() -> RuntimeState {
         lock.lock()
         defer { lock.unlock() }
 
-        if let cachedRuntime {
-            return cachedRuntime
-        }
+        if let runtimeState { return runtimeState }
 
+        let state = RuntimeState.building(UUID(), Task.detached { [self] in try await buildRuntime() })
+        runtimeState = state
+        return state
+    }
+
+    private func finishStartup(id: UUID, runtime: TrUAPIHostRuntime?) {
+        lock.lock()
+        defer { lock.unlock() }
+
+        guard case let .building(current, _) = runtimeState, current == id else { return }
+
+        if let runtime {
+            paymentsBridge?.install(on: runtime)
+            runtimeState = .ready(runtime)
+        } else {
+            runtimeState = nil
+        }
+    }
+
+    private func attachedWorkerManager() -> (any TrUAPIWorkerManaging)? {
+        lock.lock()
+        defer { lock.unlock() }
+        return workerManager
+    }
+
+    private func buildRuntime() async throws -> TrUAPIHostRuntime {
         let secret = try entropyManager.fetchRootEntropy()
         let handedOverKey = try deviceEncryptionKeys.keyToHandOver()
         let runtimeConfig = try Self.makeRuntimeConfig(
@@ -173,13 +218,13 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
             coreStorage: coreStorage,
             chainConnections: chainConnections,
             confirmationPresenter: TrUAPIConfirmationPresenter(routerFacade: confirmationRouterFacade),
-            workerManager: workerManager,
+            workerManager: attachedWorkerManager(),
             backedUpInstallation: backedUpInstallation,
             encryptedStorage: TrUAPIEncryptedStorage(keychain: Keychain()),
             logger: logger
         )
 
-        let runtime = try TrUAPIHostRuntime(bridge: bridge, runtimeConfig: runtimeConfig)
+        let runtime = try await TrUAPIHostRuntime(bridge: bridge, runtimeConfig: runtimeConfig)
         if handedOverKey != nil {
             deviceEncryptionKeys.forgetHandedOverKey()
         }
@@ -196,7 +241,6 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
             routerFacade: confirmationRouterFacade,
             visibility: ProductVisibility(application: UIApplication.shared)
         ))
-        paymentsBridge?.install(on: runtime)
         // Also before any execution opens, so a product's Funding request
         // never answers unsupported. The core offers only the providers the
         // host lists: the ones `funding_config` names.
@@ -212,9 +256,8 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
                 contactsBridge?.update(contacts: contacts)
             }
         )
-        try runtime.activateLocalSession(secret: secret, liteUsername: settingsManager.string(for: .username))
+        try await runtime.activateLocalSession(secret: secret, liteUsername: settingsManager.string(for: .username))
 
-        cachedRuntime = runtime
         return runtime
     }
 }

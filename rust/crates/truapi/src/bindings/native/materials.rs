@@ -3,11 +3,11 @@
 use std::sync::Arc;
 
 use futures::StreamExt;
-use truapi::latest::{HostPlatform, MaterialFailure, RenderContext, RendererNode};
+use truapi::latest::{HostPlatform, MaterialFailure};
 
-use super::{config::native_host_platform, renderer::NativeSubscription};
+use super::config::native_host_platform;
 use crate::{
-	HostRuntime, NodeFallback, ResolvedMaterials, ShaderLanguage, SigningHost, Spawner,
+	BackgroundTask, NodeFallback, ResolvedMaterials, ShaderLanguage, Spawner,
 	materials::FallbackReporter,
 };
 
@@ -24,7 +24,7 @@ pub trait NativeMaterialsObserver: Send + Sync {
 #[derive(uniffi::Object)]
 pub struct NativeMaterialsResolution {
 	reporter: FallbackReporter,
-	subscription: Arc<NativeSubscription>,
+	subscription: Arc<BackgroundTask>,
 }
 
 #[uniffi::export]
@@ -42,24 +42,14 @@ impl NativeMaterialsResolution {
 	}
 }
 
-/// Follows the resolved materials of `tree` in `context` for `observer`. Each node that
-/// falls back reaches `failures` once.
+/// Follow a material resolution until its observation is cancelled.
+///
+/// The resolution already carries its renderer context and failure reporting policy.
 pub fn resolve_materials(
-	runtime: &HostRuntime<SigningHost>,
-	tree: RendererNode,
-	context: RenderContext,
-	float_filterable: bool,
+	mut resolution: crate::MaterialsResolution,
 	observer: Arc<dyn NativeMaterialsObserver>,
-	failures: Box<dyn Fn(NodeFallback) + Send + Sync>,
 	spawner: &Spawner,
 ) -> Arc<NativeMaterialsResolution> {
-	// Metal on iOS. Android draws with OpenGL ES, and so does any other host.
-	let language = match native_host_platform() {
-		HostPlatform::Ios => ShaderLanguage::Metal,
-		_ => ShaderLanguage::GlslEs,
-	};
-	let mut resolution =
-		runtime.resolve_materials(&tree, &context, language, float_filterable, failures);
 	let reporter = resolution.reporter();
 	let subscription = spawner.spawn_observation(async move {
 		while let Some(materials) = resolution.next().await {
@@ -81,4 +71,14 @@ pub fn material_noise(seed: u32) -> Vec<u8> {
 #[uniffi::export]
 pub fn check_material_image(bytes: Vec<u8>) -> Option<MaterialFailure> {
 	crate::materials::check_material_image(&bytes)
+}
+
+/// Shader language used by the embedding native renderer.
+///
+/// iOS uses Metal; other native hosts use OpenGL ES.
+pub fn material_language() -> ShaderLanguage {
+	match native_host_platform() {
+		HostPlatform::Ios => ShaderLanguage::Metal,
+		_ => ShaderLanguage::GlslEs,
+	}
 }

@@ -1,14 +1,11 @@
 //! Host observation of renderer streams and their cancellation handles.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use futures::{
-	StreamExt,
-	future::{AbortHandle, Abortable},
-};
+use futures::StreamExt;
 use truapi::{CallError, Subscription, latest::ProductRendererRenderItem};
 
-use crate::{Spawner, interrupt::interrupt_reason};
+use crate::{BackgroundTask, Spawner, interrupt::interrupt_reason};
 
 /// Observer implemented by a host to receive renderer tree replacements.
 #[uniffi::export(foreign)]
@@ -25,49 +22,11 @@ pub trait NativeRendererObserver: Send + Sync {
 	fn on_error(&self, reason: String);
 }
 
-/// Cancellable host observation of one core stream.
-#[derive(uniffi::Object)]
-pub struct NativeSubscription {
-	abort: Mutex<Option<AbortHandle>>,
-}
-
-#[uniffi::export]
-impl NativeSubscription {
-	/// Stop delivering updates to the host observer.
-	pub fn cancel(&self) {
-		if let Some(abort) = self.abort.lock().expect("native subscription mutex poisoned").take() {
-			abort.abort();
-		}
-	}
-}
-
-impl Drop for NativeSubscription {
-	fn drop(&mut self) {
-		self.cancel();
-	}
-}
-
-impl Spawner {
-	/// Runs `observation` until it ends or the returned subscription is cancelled.
-	///
-	/// Cancelling or dropping the subscription aborts this future without stopping other tasks.
-	pub fn spawn_observation(
-		&self,
-		observation: impl Future<Output = ()> + Send + 'static,
-	) -> Arc<NativeSubscription> {
-		let (abort, registration) = AbortHandle::new_pair();
-		self.spawn(async move {
-			let _ = Abortable::new(observation, registration).await;
-		});
-		Arc::new(NativeSubscription { abort: Mutex::new(Some(abort)) })
-	}
-}
-
 pub fn observe_renderer(
 	mut stream: Subscription<ProductRendererRenderItem, CallError<truapi::latest::GenericError>>,
 	observer: Arc<dyn NativeRendererObserver>,
 	spawner: Spawner,
-) -> Arc<NativeSubscription> {
+) -> Arc<BackgroundTask> {
 	spawner.spawn_observation(async move {
 		while let Some(item) = stream.next().await {
 			match item {

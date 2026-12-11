@@ -7,7 +7,7 @@ import uniffi.truapi.HostDevicePermissionRequest
 import uniffi.truapi.HostFeatureSupportedRequest
 import uniffi.truapi.HostRuntimeConfig
 import uniffi.truapi.PermissionDecision
-import uniffi.truapi.ProductExecutionConfig
+import uniffi.truapi.ProductContext
 import uniffi.truapi.RemotePermission
 
 /** A bridge that refuses everything a product could ask for, for runtime-level tests. */
@@ -25,12 +25,12 @@ class InertHostBridge(
     override suspend fun navigateTo(url: String) = Unit
 
     override suspend fun devicePermission(
-        product: ProductExecutionConfig,
+        product: ProductContext,
         request: HostDevicePermissionRequest,
     ) = PermissionDecision.DENY
 
     override suspend fun remotePermission(
-        product: ProductExecutionConfig,
+        product: ProductContext,
         request: RemotePermission,
     ) = PermissionDecision.DENY
 

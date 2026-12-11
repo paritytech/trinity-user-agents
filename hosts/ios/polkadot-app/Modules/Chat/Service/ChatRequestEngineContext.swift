@@ -87,7 +87,7 @@ actor ChatRequestEngineContext {
 
     func acceptIncomingRequest(for chatId: Chat.Id) async throws {
         let request = try await fetchIncomingChatContact(for: chatId)
-        let acceptorDevice = try chatRequestStoreService.buildLocalAcceptorDevice()
+        let acceptorDevice = try await chatRequestStoreService.buildLocalAcceptorDevice()
         try await chatRequestStoreService.acceptIncomingRequest(
             .existing(requestId: request.requestId, acceptorDevice: acceptorDevice)
         )

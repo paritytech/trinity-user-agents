@@ -66,7 +66,7 @@ private struct CIDImageDataProvider: ImageDataProvider {
 
     func data() async throws -> Data {
         try Task.checkCancellation()
-        let runtime = try runtimeProvider.sharedRuntime()
+        let runtime = try await runtimeProvider.sharedRuntime()
         try Task.checkCancellation()
         let bytes = try await runtime.loadImage(reference: reference).bytes
         try Task.checkCancellation()

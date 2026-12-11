@@ -29,11 +29,11 @@ class CoreDatabaseTest {
     }
 
     @Test
-    fun theCoreDatabaseOpensInTheConfiguredDirectory() {
+    fun theCoreDatabaseOpensInTheConfiguredDirectory() = runBlocking<Unit> {
         directory.mkdirs()
-        val runtime = TrUAPIHostRuntime(InertHostBridge(context), instrumentedRuntimeConfig(directory.absolutePath))
+        val runtime = TrUAPIHostRuntime.create(InertHostBridge(context), instrumentedRuntimeConfig(directory.absolutePath))
 
-        val status = runtime.use { runBlocking { it.coreDatabaseStatus() } }
+        val status = runtime.use { it.coreDatabaseStatus() }
 
         val file = File(directory, "core.sqlite3")
         assertEquals(file.canonicalPath to 1u, status.path to status.schemaVersion)
@@ -44,7 +44,7 @@ class CoreDatabaseTest {
     @Test
     fun aMissingDirectoryStopsTheRuntimeFromStarting() {
         assertThrows(NativeRuntimeConfigException.DatabaseUnavailable::class.java) {
-            TrUAPIHostRuntime(InertHostBridge(context), instrumentedRuntimeConfig(directory.absolutePath))
+            runBlocking { TrUAPIHostRuntime.create(InertHostBridge(context), instrumentedRuntimeConfig(directory.absolutePath)) }
         }
     }
 }

@@ -234,8 +234,15 @@ The [container permission boundary](js/container/README.md) documents the protec
 operations and the built-ins that remain mutable for product compatibility.
 Native and web bindings expose the canonical Rust domain and protocol types through
 one UniFFI namespace. Shared callbacks and lifecycle handles live in
-[`bindings`](rust/crates/truapi/src/bindings.rs); database and socket adapters retain
-their native platform scope. Mozilla UniFFI generates Swift and Kotlin, and the
+[`bindings`](rust/crates/truapi/src/bindings.rs). `SigningHostRuntime` and
+`PairingHostRuntime` share host setup and create the same `ProductExecution`, whose
+permissions and action streams survive transport reconnections. Browser callbacks
+and the native WebSocket bridge attach connections to that execution. Native
+storage and payment feeds own their platform resources separately. Native adapters
+live behind the target-gated [`bindings::native`](rust/crates/truapi/src/bindings/native.rs)
+module and are re-exported through `bindings`. `ProductContext`
+and `BackgroundTask` are the canonical identity and cancellation types used by the
+bindings. Mozilla UniFFI generates Swift and Kotlin, and the
 pinned TypeScript backend generates the browser and Node bindings from the same
 Rust declarations. The host package's [`/product-id` entry](js/packages/truapi-host/README.md#product-identities)
 uses that same core module. Generated bindings and WASM artifacts stay out of git.

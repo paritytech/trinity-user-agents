@@ -54,8 +54,16 @@ final class TrUAPIPocketHandler: PocketFaceStreaming, Sendable {
     func start() async throws {
         try state.withLock { state in
             guard !state.disposed, state.claim == nil else { throw CancellationError() }
-
-            state.claim = try workers.claim(productId)
+        }
+        let claim = try await workers.claim(productId)
+        let retained = state.withLock { state in
+            guard !state.disposed, state.claim == nil else { return false }
+            state.claim = claim
+            return true
+        }
+        guard retained else {
+            claim.release()
+            throw CancellationError()
         }
 
         do {

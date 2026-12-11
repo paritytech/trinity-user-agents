@@ -51,7 +51,7 @@ import uniffi.truapi.HostRejection
 import uniffi.truapi.HostThemeSubscribeItem
 import uniffi.truapi.MarkerClass
 import uniffi.truapi.NftPurseOwner
-import uniffi.truapi.ProductExecutionConfig
+import uniffi.truapi.ProductContext
 import uniffi.truapi.ProductId
 import uniffi.truapi.RemotePermission
 import uniffi.truapi.Severity
@@ -201,7 +201,7 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
             confirmationLauncher.decide(review)
 
         override suspend fun devicePermission(
-            product: ProductExecutionConfig,
+            product: ProductContext,
             request: HostDevicePermissionRequest,
         ): TrUAPIPermissionDecision =
             // Android WebView serves motion sensors without asking, so the
@@ -217,7 +217,7 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
             }
 
         override suspend fun remotePermission(
-            product: ProductExecutionConfig,
+            product: ProductContext,
             request: RemotePermission,
         ): TrUAPIPermissionDecision =
             when (request) {
@@ -294,7 +294,7 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
             cachedChains.set(chains)
             val opened = runtime.openProductExecution(
                 bridge = buildBridge(productId, navigationPolicy, card),
-                configuration = ProductExecutionConfig(productId, kind),
+                configuration = ProductContext(productId, kind),
                 chat = chat,
                 game = gameBridge(productId),
             )

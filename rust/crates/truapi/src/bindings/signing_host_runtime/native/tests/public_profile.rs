@@ -2,7 +2,8 @@ use tokio::sync::mpsc;
 
 use super::*;
 use crate::{
-	PublicProfile, PublicProfileError,
+	HostRuntime, PublicProfile, PublicProfileError, SigningHost, Spawner,
+	platform::SigningHostConfig,
 	bindings::tests::{native_host_runtime_config, native_host_runtime_no_session},
 	store::{Db, open_temporary_core_db},
 	test_support::StubPlatform,
@@ -26,7 +27,7 @@ impl NativePublicProfileObserver for Observer {
 	}
 }
 
-fn profile_runtime(platform: Arc<StubPlatform>, db: Db) -> Arc<NativeTrUApiHostRuntime> {
+fn profile_runtime(platform: Arc<StubPlatform>, db: Db) -> Arc<TestHost> {
 	let config = NativeResolvedHostRuntimeConfig::try_from(native_host_runtime_config()).unwrap();
 	let signing = SigningHostConfig {
 		host: config.host,
@@ -36,7 +37,8 @@ fn profile_runtime(platform: Arc<StubPlatform>, db: Db) -> Arc<NativeTrUApiHostR
 	let core = HostRuntime::<SigningHost>::new(platform, signing, Spawner::for_test());
 	assert!(core.set_core_db(db));
 	let mut host = native_host_runtime_no_session();
-	Arc::get_mut(&mut host).unwrap().runtime = Arc::new(core);
+	let fixture = Arc::get_mut(&mut host).unwrap();
+	Arc::get_mut(&mut fixture.runtime).unwrap().host.runtime = Arc::new(core);
 	host
 }
 

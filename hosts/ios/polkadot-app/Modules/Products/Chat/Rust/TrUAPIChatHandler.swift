@@ -208,7 +208,12 @@ private extension TrUAPIChatHandler {
         // surface with no binding.
         context.chat.bind(messagingSupport, owner: self)
 
-        workerClaim = try workers.claim(productId)
+        let claim = try await workers.claim(productId)
+        guard !disposed else {
+            claim.release()
+            throw CancellationError()
+        }
+        workerClaim = claim
         try await workers.waitUntilReady(productId)
 
         try checkNotDisposed()

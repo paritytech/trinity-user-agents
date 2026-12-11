@@ -19,7 +19,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
 import uniffi.truapi.ExecutableKind
-import uniffi.truapi.ProductExecutionConfig
+import uniffi.truapi.ProductContext
 import uniffi.truapi.ProductId
 import uniffi.truapi.ProductRendererRenderRequest
 import uniffi.truapi.RenderContext
@@ -47,10 +47,10 @@ class WorkerReferenceTest {
                 if (productId == product) transitions += transition
             }
         }
-        TrUAPIHostRuntime(bridge, instrumentedRuntimeConfig(directory.absolutePath)).use { runtime ->
-            val chat = runtime.claimWorker(product)
-            val pocket = runtime.claimWorker(product)
-            runtime.openProductExecution(bridge, ProductExecutionConfig(product, ExecutableKind.WORKER)).use { execution ->
+        TrUAPIHostRuntime.create(bridge, instrumentedRuntimeConfig(directory.absolutePath)).use { runtime ->
+            val chat = requireNotNull(runtime.claimWorker(product))
+            val pocket = requireNotNull(runtime.claimWorker(product))
+            runtime.openProductExecution(bridge, ProductContext(product, ExecutableKind.WORKER)).use { execution ->
                 val endpoint = execution.startWsBridge()
                 val received = Channel<ByteString>(Channel.UNLIMITED)
                 val client = OkHttpClient()

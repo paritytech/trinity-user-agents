@@ -227,7 +227,7 @@ export async function createHostCallbackAdapter(
     if (failures.length)
       throw new AggregateError(failures, "Host callback cleanup failed");
   }
-  const product = (config: Native.ProductExecutionConfig) => ({
+  const product = (config: Native.ProductContext) => ({
     productId: config.productId,
     executionKind: convert.fromExecutableKind(config.executionKind),
   });

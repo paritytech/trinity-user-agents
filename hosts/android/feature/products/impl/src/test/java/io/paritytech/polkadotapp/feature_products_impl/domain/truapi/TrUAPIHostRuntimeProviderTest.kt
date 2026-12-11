@@ -6,8 +6,10 @@ import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
+import io.mockk.mockkStatic
 import io.mockk.slot
 import io.mockk.unmockkObject
+import io.mockk.unmockkStatic
 import io.mockk.verify
 import io.paritytech.polkadotapp.common.BuildConfig
 import io.paritytech.polkadotapp.common.data.network.TestnetEnvironment
@@ -29,7 +31,11 @@ import org.junit.rules.TemporaryFolder
 import uniffi.truapi.BundledStack
 import uniffi.truapi.HostCallbacks
 import uniffi.truapi.HostRuntimeConfig
-import uniffi.truapi.NativeTrUApiHostRuntime
+import uniffi.truapi.SigningHostRuntime
+import uniffi.truapi.HostStorage
+import uniffi.truapi.PersistentHost
+import uniffi.truapi.SharedWsBridge
+import uniffi.truapi.openPersistentHost
 import uniffi.truapi.ProductId
 import uniffi.truapi.Stack
 import java.io.File
@@ -41,16 +47,22 @@ class TrUAPIHostRuntimeProviderTest {
 
     private val callbacks = slot<HostCallbacks>()
     private val runtimeConfig = slot<HostRuntimeConfig>()
-    private val nativeRuntime = mockk<NativeTrUApiHostRuntime>(relaxed = true)
+    private val nativeRuntime = mockk<SigningHostRuntime>(relaxed = true)
+    private val storage = mockk<HostStorage>(relaxed = true)
 
     @Before
     fun captureRuntimeConfig() {
-        mockkObject(NativeTrUApiHostRuntime.Companion)
-        every { NativeTrUApiHostRuntime.withRuntimeConfig(capture(callbacks), capture(runtimeConfig)) } returns nativeRuntime
+        mockkStatic(::openPersistentHost)
+        mockkObject(SharedWsBridge.Companion)
+        coEvery { openPersistentHost(capture(callbacks), capture(runtimeConfig)) } returns PersistentHost(nativeRuntime, storage)
+        every { SharedWsBridge.create(any()) } returns mockk(relaxed = true)
     }
 
     @After
-    fun restoreRuntimeFactory() = unmockkObject(NativeTrUApiHostRuntime.Companion)
+    fun restoreRuntimeFactory() {
+        unmockkStatic(::openPersistentHost)
+        unmockkObject(SharedWsBridge.Companion)
+    }
 
     @Test
     fun `reports the installed version and build so products can tell host builds apart`() = runTest {
@@ -65,7 +77,7 @@ class TrUAPIHostRuntimeProviderTest {
     fun `installs the funding callbacks before handing the runtime out`() = runTest {
         provider().runtime().getOrThrow()
 
-        verify(exactly = 1) { nativeRuntime.setFundingCallbacks(any()) }
+        verify(exactly = 1) { storage.setFundingCallbacks(nativeRuntime, any()) }
     }
 
     // The core derives the wallet's identities under the stack's TLD, while the app's own chains follow the build's

@@ -1,12 +1,10 @@
 //! What the native funding feed tells the host, and the marker it leaves so
 //! the host resumes funding at its next launch.
 
-#[cfg(not(target_arch = "wasm32"))]
 use std::path::{Path, PathBuf};
 
 /// The file under the core database directory whose presence says a
 /// provider still works on a funding session.
-#[cfg(not(target_arch = "wasm32"))]
 const RESUME_MARKER: &str = "funding-resume";
 
 /// What changed in the funding state a host reads.
@@ -25,7 +23,6 @@ pub enum FundingChangeKind {
 }
 
 /// The resume marker's path under `database_directory`.
-#[cfg(not(target_arch = "wasm32"))]
 fn resume_marker(database_directory: &Path) -> PathBuf {
 	database_directory.join(RESUME_MARKER)
 }
@@ -33,7 +30,6 @@ fn resume_marker(database_directory: &Path) -> PathBuf {
 /// Leave or clear the resume marker under `database_directory`, so the host
 /// starts funding at its next launch only while a provider still works on a
 /// session.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn write_resume_marker(database_directory: &Path, in_progress: bool) {
 	let marker = resume_marker(database_directory);
 	let written = if in_progress {
@@ -58,10 +54,9 @@ pub fn write_resume_marker(database_directory: &Path, in_progress: bool) {
 /// over `database_directory` last ran, so the host starts it at launch to
 /// let funding carry on. Read before any runtime is built.
 #[uniffi::export]
-#[cfg(not(target_arch = "wasm32"))]
 pub fn funding_resume_pending(database_directory: String) -> bool {
 	resume_marker(Path::new(&database_directory)).exists()
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod tests;

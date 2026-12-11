@@ -4,7 +4,7 @@ use super::*;
 // leave its sender on the bus, or subscribe/drop cycles grow it without bound.
 #[test]
 fn a_dropped_preimage_subscription_is_forgotten_on_the_next_one() {
-	let events = NativeEventBus::default();
+	let events = EventBus::default();
 	drop(events.subscribe_preimage_changes(vec![1]));
 	let _live = events.subscribe_preimage_changes(vec![2]);
 
@@ -13,7 +13,7 @@ fn a_dropped_preimage_subscription_is_forgotten_on_the_next_one() {
 
 #[test]
 fn a_dropped_storage_subscription_is_forgotten_on_the_next_one() {
-	let events = NativeEventBus::default();
+	let events = EventBus::default();
 	drop(events.subscribe_storage_changes("dropped".to_string()));
 	let _live = events.subscribe_storage_changes("live".to_string());
 

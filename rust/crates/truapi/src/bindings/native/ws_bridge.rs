@@ -42,7 +42,11 @@ use tokio_tungstenite::{
 	},
 };
 
-use super::{executor::shared_native_executor, io_kind_tag};
+use super::{
+	super::{HostCallbacks, product_execution::ProductConnectionFactory},
+	executor::shared_native_executor,
+	io_kind_tag,
+};
 use crate::{
 	FrameSink, ProductRuntime,
 	logging::CoreEvent,
@@ -120,24 +124,8 @@ impl From<io::Error> for WsBridgeStartError {
 /// and a host groups them by key instead of reading a sentence.
 pub type BridgeLogger = Arc<dyn Fn(CoreEvent) + Send + Sync>;
 
-/// Factory used by the bridge to create one product runtime per WebSocket
-/// connection.
-pub trait WsProductRuntimeFactory: Send + Sync {
-	/// Create a runtime that emits outgoing frames into `sink`.
-	fn product_runtime(&self, sink: Arc<dyn FrameSink>) -> ProductRuntime;
-}
-
-impl<F> WsProductRuntimeFactory for F
-where
-	F: Fn(Arc<dyn FrameSink>) -> ProductRuntime + Send + Sync,
-{
-	fn product_runtime(&self, sink: Arc<dyn FrameSink>) -> ProductRuntime {
-		self(sink)
-	}
-}
-
 struct RegistryEntry {
-	runtime_factory: Arc<dyn WsProductRuntimeFactory>,
+	runtime_factory: Arc<dyn ProductConnectionFactory>,
 	logger: BridgeLogger,
 	connection_count: Arc<AtomicUsize>,
 	connections: Mutex<EntryConnections>,
@@ -169,7 +157,7 @@ impl WsBridgeRegistry {
 	fn insert(
 		&self,
 		token: String,
-		runtime_factory: Arc<dyn WsProductRuntimeFactory>,
+		runtime_factory: Arc<dyn ProductConnectionFactory>,
 		logger: BridgeLogger,
 	) {
 		self.entries.lock().expect("ws bridge registry mutex poisoned").insert(
@@ -226,7 +214,10 @@ impl WsBridgeRegistry {
 	}
 }
 
-/// Lazy listener shared by a host runtime and its product executions.
+/// Lazy native listener shared by a host and its product executions.
+///
+/// The listener owns socket registrations, while executions own their protocol state.
+#[derive(uniffi::Object)]
 pub struct SharedWsBridge {
 	inner: Mutex<Option<WsBridge>>,
 	logger: BridgeLogger,
@@ -245,7 +236,7 @@ impl SharedWsBridge {
 	pub fn register(
 		&self,
 		bind_port: u16,
-		runtime_factory: Arc<dyn WsProductRuntimeFactory>,
+		runtime_factory: Arc<dyn ProductConnectionFactory>,
 		logger: BridgeLogger,
 	) -> Result<WsBridgeEndpoint, WsBridgeStartError> {
 		// Log after unlocking because host callbacks can re-enter the bridge.
@@ -293,6 +284,16 @@ impl SharedWsBridge {
 		};
 		join_aborted_connections(aborted);
 	}
+}
+
+#[uniffi::export]
+impl SharedWsBridge {
+	/// Retain an independent foreign handle to this shared listener.
+	///
+	/// Closing one host handle leaves executions' retained handles available.
+	pub fn retain(self: Arc<Self>) -> Arc<Self> {
+		self
+	}
 
 	/// Rebind the listener on its port, keeping every token and live
 	/// connection. No-op if the listener was never started.
@@ -318,6 +319,29 @@ impl SharedWsBridge {
 				&err,
 			)),
 		}
+	}
+}
+
+/// Forward a bridge event only when its marker belongs to the core's table.
+///
+/// Listener and execution callbacks follow the same marker policy as the host log sink.
+pub fn forward_bridge_event(callbacks: &dyn HostCallbacks, event: CoreEvent) {
+	let marker = event.marker();
+	if markers::class_of(marker.target).is_some() {
+		callbacks.on_core_event(marker.target.to_string(), event.attributes().to_vec());
+	}
+}
+
+#[uniffi::export]
+impl SharedWsBridge {
+	/// Create a lazy listener with the host's runtime-wide event callback.
+	///
+	/// No socket opens until an execution starts its transport.
+	#[uniffi::constructor]
+	pub fn create(callbacks: Arc<dyn HostCallbacks>) -> Arc<Self> {
+		Arc::new(Self::new(Arc::new(move |event| {
+			forward_bridge_event(callbacks.as_ref(), event);
+		})))
 	}
 }
 
@@ -422,7 +446,7 @@ impl WsBridge {
 
 	fn register(
 		&self,
-		runtime_factory: Arc<dyn WsProductRuntimeFactory>,
+		runtime_factory: Arc<dyn ProductConnectionFactory>,
 		logger: BridgeLogger,
 	) -> WsBridgeEndpoint {
 		let mut token_bytes = [0u8; 32];
@@ -848,7 +872,15 @@ async fn connection_lifecycle(
 	let (mut sink, mut source) = ws.split();
 	let (out_tx, mut out_rx) = mpsc::channel::<Vec<u8>>(OUTBOUND_QUEUE_CAP);
 	let frame_sink = Arc::new(WsFrameSink::new(out_tx));
-	let product_runtime = Arc::new(entry.runtime_factory.product_runtime(frame_sink));
+	let product_runtime = match entry.runtime_factory.product_runtime(frame_sink) {
+		Ok(runtime) => runtime,
+		Err(_) => {
+			let _ = sink.close().now_or_never();
+			drop(counted);
+			log_connection_closed(&entry, peer);
+			return;
+		},
+	};
 	let dispose_guard = DisposeGuard(product_runtime.clone());
 
 	// Dispatch each inbound frame on its own `Send` task so a slow request
@@ -903,8 +935,12 @@ async fn connection_lifecycle(
 	drop(in_flight);
 	drop(dispose_guard);
 	drop(counted);
+	log_connection_closed(&entry, peer);
+}
+
+fn log_connection_closed(entry: &RegistryEntry, peer: SocketAddr) {
 	let open = entry.connection_count.load(Ordering::Acquire);
-	logger(
+	(entry.logger)(
 		CoreEvent::new(markers::WS_BRIDGE_CONNECTION_CLOSED)
 			.text("peer", peer.to_string())
 			.count("open", open as u64)
@@ -970,6 +1006,16 @@ impl FrameSink for WsFrameSink {
 			*self.closed.lock().unwrap() = true;
 		}
 	}
+}
+
+/// The bridge script a host injects into a product's web view, for the `port`
+/// and `token` a `WsBridgeEndpoint` carries.
+///
+/// Inject it at document start, before the product's own scripts and before the
+/// lockdown container, which reads the endpoint this publishes.
+#[uniffi::export]
+pub fn localhost_bridge_bootstrap_script(port: u16, token: String) -> String {
+	crate::bootstrap::script(&format!("ws://127.0.0.1:{port}/?t={token}"))
 }
 
 #[cfg(test)]

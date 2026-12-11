@@ -26,7 +26,6 @@
 package io.parity.truapi
 
 import java.util.Locale
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.ProducerScope
 import kotlinx.coroutines.channels.awaitClose
@@ -93,7 +92,7 @@ import uniffi.truapi.NativeGameCallbacks
 import uniffi.truapi.NativePocketObserver
 import uniffi.truapi.NativePublicProfileObserver
 import uniffi.truapi.NativeRendererObserver
-import uniffi.truapi.NativeSubscription
+import uniffi.truapi.BackgroundTask
 import uniffi.truapi.PocketAddException
 import uniffi.truapi.PocketCardRemoval
 import uniffi.truapi.PocketCardSide
@@ -102,8 +101,13 @@ import uniffi.truapi.DevicePermissionStatus
 import uniffi.truapi.ExpandedCardCoverOutcome
 import uniffi.truapi.ExpandedCardTurnOutcome
 import uniffi.truapi.ExtensionVersionMap
-import uniffi.truapi.NativeProductExecution
-import uniffi.truapi.NativeTrUApiHostRuntime
+import uniffi.truapi.ProductExecution
+import uniffi.truapi.SigningHostRuntime
+import uniffi.truapi.SharedWsBridge
+import uniffi.truapi.TopUpFeed
+import uniffi.truapi.PaymentFeed
+import uniffi.truapi.BalanceFeed
+import uniffi.truapi.openPersistentHost
 import uniffi.truapi.NativeWorkerClaim
 import uniffi.truapi.NativeAnnouncedPairing
 import uniffi.truapi.PairedSsoPeer
@@ -122,7 +126,7 @@ import uniffi.truapi.WorkerTransition
 import uniffi.truapi.WsBridgeEndpoint
 import uniffi.truapi.WsBridgeStartException
 import uniffi.truapi.HostRuntimeConfig
-import uniffi.truapi.ProductExecutionConfig
+import uniffi.truapi.ProductContext
 import uniffi.truapi.ProductId
 import uniffi.truapi.HostContactPick
 import uniffi.truapi.HostContactUsernames
@@ -257,7 +261,7 @@ interface HostBridge {
      */
     @Throws(HostRejection::class)
     suspend fun devicePermission(
-        product: ProductExecutionConfig,
+        product: ProductContext,
         request: HostDevicePermissionRequest,
     ): PermissionDecision
 
@@ -310,7 +314,7 @@ interface HostBridge {
      */
     @Throws(HostRejection::class)
     suspend fun remotePermission(
-        product: ProductExecutionConfig,
+        product: ProductContext,
         request: RemotePermission,
     ): PermissionDecision
 
@@ -779,7 +783,7 @@ private class HostCallbackAdapter(private val bridge: HostBridge) : HostCallback
         withHostRejection { bridge.cancelNotification(id) }
 
     override suspend fun devicePermission(
-        product: ProductExecutionConfig,
+        product: ProductContext,
         request: HostDevicePermissionRequest,
     ): PermissionDecision =
         withHostRejection {
@@ -797,7 +801,7 @@ private class HostCallbackAdapter(private val bridge: HostBridge) : HostCallback
         withHostRejection { bridge.turnExpandedCard(side) }
 
     override suspend fun remotePermission(
-        product: ProductExecutionConfig,
+        product: ProductContext,
         request: RemotePermission,
     ): PermissionDecision =
         withHostRejection {
@@ -944,7 +948,7 @@ private inline fun <T> withStorageException(operation: () -> T): T =
  */
 private class ChatCallbackAdapter(private val bridge: ChatHostBridge) : NativeChatCallbacks {
     override suspend fun createRoom(
-        product: ProductExecutionConfig,
+        product: ProductContext,
         roomId: String,
         roomIdSource: String,
         name: String,
@@ -953,34 +957,34 @@ private class ChatCallbackAdapter(private val bridge: ChatHostBridge) : NativeCh
     ): ChatRoomRegistrationStatus = withRoomRejection { bridge.createRoom(roomId, name, icon, config) }
 
     override suspend fun registerBot(
-        product: ProductExecutionConfig,
+        product: ProductContext,
         botId: String,
         name: String,
         icon: String,
     ): ChatBotRegistrationStatus = withHostRejection { bridge.registerBot(botId, name, icon) }
 
-    override suspend fun postMessage(product: ProductExecutionConfig, roomId: String, content: ChatMessageContent, alt: String?): String =
+    override suspend fun postMessage(product: ProductContext, roomId: String, content: ChatMessageContent, alt: String?): String =
         withHostRejection { bridge.postMessage(roomId, content, alt) }
 
-    override suspend fun setRoomFooter(product: ProductExecutionConfig, roomId: String, footer: ChatRoomFooter) =
+    override suspend fun setRoomFooter(product: ProductContext, roomId: String, footer: ChatRoomFooter) =
         withHostRejection { bridge.setRoomFooter(roomId, footer) }
 
-    override suspend fun listRooms(product: ProductExecutionConfig): List<ChatRoom> = withHostRejection { bridge.listRooms() }
+    override suspend fun listRooms(product: ProductContext): List<ChatRoom> = withHostRejection { bridge.listRooms() }
 
-    override suspend fun room(product: ProductExecutionConfig, roomId: String): ChatRoomState = withHostRejection { bridge.room(roomId) }
+    override suspend fun room(product: ProductContext, roomId: String): ChatRoomState = withHostRejection { bridge.room(roomId) }
 
-    override suspend fun setRoomMetadata(product: ProductExecutionConfig, roomId: String, metadata: ChatRoomMetadata) =
+    override suspend fun setRoomMetadata(product: ProductContext, roomId: String, metadata: ChatRoomMetadata) =
         withHostRejection { bridge.setRoomMetadata(roomId, metadata) }
 
-    override suspend fun setRoomPreview(product: ProductExecutionConfig, roomId: String, preview: ChatRoomPreview) =
+    override suspend fun setRoomPreview(product: ProductContext, roomId: String, preview: ChatRoomPreview) =
         withHostRejection { bridge.setRoomPreview(roomId, preview) }
 
-    override suspend fun deleteRoom(product: ProductExecutionConfig, roomId: String) = withHostRejection { bridge.deleteRoom(roomId) }
+    override suspend fun deleteRoom(product: ProductContext, roomId: String) = withHostRejection { bridge.deleteRoom(roomId) }
 
-    override suspend fun updateFeed(product: ProductExecutionConfig, roomId: String, update: ChatFeedUpdate, persist: Boolean) =
+    override suspend fun updateFeed(product: ProductContext, roomId: String, update: ChatFeedUpdate, persist: Boolean) =
         withHostRejection { bridge.updateFeed(roomId, update, persist) }
 
-    override fun subscribeRooms(product: ProductExecutionConfig, observer: ChatRoomsObserver): HostSubscription? = null
+    override fun subscribeRooms(product: ProductContext, observer: ChatRoomsObserver): HostSubscription? = null
 }
 
 /**
@@ -1014,10 +1018,10 @@ interface ContactsHostBridge {
 }
 
 private class ContactsCallbackAdapter(private val bridge: ContactsHostBridge) : NativeContactsCallbacks {
-    override suspend fun pickContact(product: ProductExecutionConfig): HostContactPick =
+    override suspend fun pickContact(product: ProductContext): HostContactPick =
         withHostRejection { bridge.pickContact(product.productId) }
 
-    override suspend fun contactUsernames(product: ProductExecutionConfig): HostContactUsernames =
+    override suspend fun contactUsernames(product: ProductContext): HostContactUsernames =
         withHostRejection { bridge.contactUsernames(product.productId) }
 }
 
@@ -1036,7 +1040,7 @@ interface ScannerHostBridge {
 
 private class ScannerCallbackAdapter(private val bridge: ScannerHostBridge) : NativeScannerCallbacks {
     override suspend fun scanCode(
-        product: ProductExecutionConfig,
+        product: ProductContext,
         request: HostScannerScanRequest,
     ): HostScan = withHostRejection { bridge.scanCode(product.productId, product.executionKind, request) }
 }
@@ -1154,9 +1158,9 @@ private class FundingCallbackAdapter(private val bridge: FundingHostBridge) : Na
  * [NativeGameCallbacks] interface.
  */
 private class GameCallbackAdapter(private val bridge: GameHostBridge) : NativeGameCallbacks {
-    override suspend fun scheduleReminder(product: ProductExecutionConfig, startsAt: ULong) = withHostRejection { bridge.scheduleReminder(startsAt) }
+    override suspend fun scheduleReminder(product: ProductContext, startsAt: ULong) = withHostRejection { bridge.scheduleReminder(startsAt) }
 
-    override suspend fun cancelReminder(product: ProductExecutionConfig) = withHostRejection { bridge.cancelReminder() }
+    override suspend fun cancelReminder(product: ProductContext) = withHostRejection { bridge.cancelReminder() }
 }
 
 /**
@@ -1304,15 +1308,20 @@ object LocalhostBridgeBootstrap {
  * Process-owned Rust host runtime. Product executables open independent
  * connections from this object and share its authentication and core services.
  */
-class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor(
-    bridge: HostBridge,
-    runtimeConfig: HostRuntimeConfig,
+class TrUAPIHostRuntime private constructor(
+    private val inner: SigningHostRuntime,
+    private val storage: uniffi.truapi.HostStorage,
+    private val wsBridge: SharedWsBridge,
+    private val callbackRetainer: HostCallbacks,
 ) : AutoCloseable {
-    // Co-owns the adapter alongside the generated FfiConverter handle map,
-    // which is what actually keeps the callback object alive for the runtime.
-    private val callbackRetainer: HostCallbacks = HostCallbackAdapter(bridge)
-    private val inner: NativeTrUApiHostRuntime =
-        NativeTrUApiHostRuntime.withRuntimeConfig(callbackRetainer, runtimeConfig)
+    companion object {
+        @Throws(NativeRuntimeConfigException::class)
+        suspend fun create(bridge: HostBridge, runtimeConfig: HostRuntimeConfig): TrUAPIHostRuntime {
+            val callbacks = HostCallbackAdapter(bridge)
+            val host = openPersistentHost(callbacks, runtimeConfig)
+            return TrUAPIHostRuntime(host.runtime, host.storage, SharedWsBridge.create(callbacks), callbacks)
+        }
+    }
 
     // Co-owns the contacts adapter for as long as the runtime holds it.
     private var contactsRetainer: NativeContactsCallbacks? = null
@@ -1351,10 +1360,10 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
      * Install the host's funding overlay. Set-once; returns whether this call
      * installed it. Call it before opening any product execution.
      */
-    fun setFunding(funding: FundingHostBridge): Boolean {
+    fun setFunding(funding: FundingHostBridge): Boolean = lifetime.call {
         val adapter = FundingCallbackAdapter(funding)
         fundingRetainer = adapter
-        return inner.setFundingCallbacks(adapter)
+        storage.setFundingCallbacks(inner, adapter)
     }
 
     /**
@@ -1480,45 +1489,62 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
     private var topUpRetainer: NativeTopUpCallbacks? = null
     private var paymentRetainer: NativePaymentCallbacks? = null
     private var balanceRetainer: NativeBalanceCallbacks? = null
+    @Volatile private var topUpFeed: TopUpFeed? = null
+    @Volatile private var paymentFeed: PaymentFeed? = null
+    @Volatile private var balanceFeed: BalanceFeed? = null
+    private val lifetime = HandleLifetime {
+        inner.close()
+        storage.close()
+        topUpFeed?.close()
+        paymentFeed?.close()
+        balanceFeed?.close()
+        wsBridge.close()
+    }
 
     /**
      * Install the host's top-up engine. Set-once; returns whether this call
      * installed it. Call it before opening any product execution.
      */
-    fun setTopUp(topUp: TopUpHostBridge): Boolean {
+    fun setTopUp(topUp: TopUpHostBridge): Boolean = lifetime.call {
         val adapter = TopUpCallbackAdapter(topUp)
+        val installed = inner.setTopUpCallbacks(adapter) ?: return@call false
         topUpRetainer = adapter
-        return inner.setTopUpCallbacks(adapter)
+        topUpFeed = installed
+        true
     }
 
     /** Report a later status of [productId]'s top-up [id] to the products following it. */
     fun notifyTopUpStatus(productId: ProductId, id: ByteArray, status: HostPaymentTopUpStatusSubscribeItem) {
-        inner.notifyTopUpStatus(productId, id, status)
+        topUpFeed?.notifyStatus(productId, id, status)
     }
 
     /**
      * Install the host's payment engine. Set-once; returns whether this call
      * installed it. Call it before opening any product execution.
      */
-    fun setPayments(payments: PaymentHostBridge): Boolean {
+    fun setPayments(payments: PaymentHostBridge): Boolean = lifetime.call {
         val adapter = PaymentCallbackAdapter(payments)
+        val installed = inner.setPaymentCallbacks(adapter) ?: return@call false
         paymentRetainer = adapter
-        return inner.setPaymentCallbacks(adapter)
+        paymentFeed = installed
+        true
     }
 
     /** Report a later status of [productId]'s payment [id] to the products following it. */
     fun notifyPaymentStatus(productId: ProductId, id: ByteArray, status: HostPaymentStatusSubscribeItem) {
-        inner.notifyPaymentStatus(productId, id, status)
+        paymentFeed?.notifyStatus(productId, id, status)
     }
 
     /**
      * Install the host's balance view. Set-once; returns whether this call
      * installed it. Call it before opening any product execution.
      */
-    fun setBalance(balance: BalanceHostBridge): Boolean {
+    fun setBalance(balance: BalanceHostBridge): Boolean = lifetime.call {
         val adapter = BalanceCallbackAdapter(balance)
+        val installed = inner.setBalanceCallbacks(adapter) ?: return@call false
         balanceRetainer = adapter
-        return inner.setBalanceCallbacks(adapter)
+        balanceFeed = installed
+        true
     }
 
     /**
@@ -1526,7 +1552,7 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
      * the core follows it through [BalanceHostBridge.followBalance].
      */
     fun notifyBalance(available: String) {
-        inner.notifyBalance(available)
+        balanceFeed?.notifyBalance(available)
     }
 
     /**
@@ -1538,28 +1564,35 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
     @Throws(NativeRuntimeConfigException::class)
     fun openProductExecution(
         bridge: HostBridge,
-        configuration: ProductExecutionConfig,
+        configuration: ProductContext,
         chat: ChatHostBridge? = null,
         game: GameHostBridge? = null,
-    ): TrUAPIProductExecution {
+    ): TrUAPIProductExecution = lifetime.call {
         val adapter = HostCallbackAdapter(bridge)
         val chatAdapter = chat?.let { ChatCallbackAdapter(it) }
         val gameAdapter = game?.let { GameCallbackAdapter(it) }
-        val execution =
-            inner.openProductExecution(
-                adapter,
-                chatAdapter,
-                gameAdapter,
-                configuration,
-            )
-        return TrUAPIProductExecution(execution, adapter, chatAdapter, gameAdapter)
+        val executionBridge = wsBridge.retain()
+        try {
+            val execution =
+                inner.openProductExecution(
+                    adapter,
+                    chatAdapter,
+                    gameAdapter,
+                    configuration,
+                    storage,
+                )
+            TrUAPIProductExecution(execution, executionBridge, adapter, chatAdapter, gameAdapter)
+        } catch (error: Throwable) {
+            executionBridge.close()
+            throw error
+        }
     }
 
     /**
      * The first claim requests a worker start. Releasing the last claim requests a stop.
-     * A claim under an id the stack does not serve holds nothing.
+     * Returns null for an id the stack does not serve.
      */
-    fun claimWorker(productId: ProductId): NativeWorkerClaim = inner.claimWorker(productId)
+    fun claimWorker(productId: ProductId): NativeWorkerClaim? = inner.claimWorker(productId)
 
     /**
      * Report that the product's worker stopped without the host asking: it
@@ -1680,8 +1713,8 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
     fun prepareDisconnectRequest(): ByteArray = inner.prepareDisconnectRequest()
 
     /** Core-owned logout for the process-wide authentication session. */
-    fun disconnect() {
-        inner.disconnect()
+    suspend fun disconnect() {
+        inner.disconnectSession()
     }
 
     /** Report the core database's SQLite version, schema version and file path. */
@@ -1744,7 +1777,7 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
      */
     fun pocketCards(): Flow<List<PocketEntry>> =
         observedFlow {
-            inner.observePocketCards(
+            storage.observePocketCards(
                 object : NativePocketObserver {
                     // Declared infallible by the core, so a throw here would abort the process.
                     override fun onCards(cards: List<PocketEntry>) {
@@ -1764,12 +1797,12 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
      */
     @Throws(PocketAddException::class)
     suspend fun addPocketCard(productId: ProductId, cardId: String, title: String, face: RendererNode) =
-        inner.addPocketCard(productId, cardId, title, face)
+        storage.addPocketCard(productId, cardId, title, face)
 
     /** Remove a card on the user's behalf, unless it is pinned. */
     @Throws(NativeCoreDatabaseException::class)
     suspend fun removePocketCard(productId: ProductId, cardId: String): PocketCardRemoval =
-        inner.removePocketCard(productId, cardId)
+        storage.removePocketCard(productId, cardId)
 
     /** The newest face kept for one side of a card, if one is. */
     @Throws(NativeCoreDatabaseException::class)
@@ -1777,7 +1810,7 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
         productId: ProductId,
         cardId: String,
         side: PocketCardSide = PocketCardSide.FRONT,
-    ): RendererNode? = inner.pocketCardFace(productId, cardId, side)
+    ): RendererNode? = storage.pocketCardFace(productId, cardId, side)
 
     /**
      * Decide durable transactions from the chain until none is live, then
@@ -1790,13 +1823,13 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
 
     /** Activate or replace the process-wide local signing session. */
     @Throws(HostRejection::class)
-    fun activateLocalSession(secret: ByteArray, liteUsername: String? = null) {
-        inner.activateLocalSession(secret, liteUsername)
+    suspend fun activateLocalSession(secret: ByteArray, liteUsername: String? = null) {
+        inner.activateLocalSessionWithIdentity(secret, liteUsername)
     }
 
     /** This device's 32-byte X25519 encryption secret, the key behind `SessionUiInfo.deviceEncPublicKey`. */
     @Throws(HostRejection::class)
-    fun deviceEncryptionKey(): ByteArray = inner.deviceEncryptionKey()
+    suspend fun deviceEncryptionKey(): ByteArray = inner.deviceEncryptionKey()
 
     /** Push a JSON-RPC response from a native chain connection into the runtime. */
     fun notifyChainResponse(connectionId: UInt, json: String) {
@@ -1818,7 +1851,7 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
      * whenever the active identity changes.
      */
     @Throws(HostRejection::class)
-    fun trackStatementRenewalTargets(targets: List<StatementRenewalTarget>) {
+    suspend fun trackStatementRenewalTargets(targets: List<StatementRenewalTarget>) {
         inner.trackStatementRenewalTargets(targets)
     }
 
@@ -1828,7 +1861,7 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
      * whether a pass is worth running.
      */
     @Throws(HostRejection::class)
-    fun statementRenewalTargets(): List<TrackedStatementRenewalTarget> =
+    suspend fun statementRenewalTargets(): List<TrackedStatementRenewalTarget> =
         inner.statementRenewalTargets()
 
     /**
@@ -1845,7 +1878,7 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
      * another identity promised.
      */
     @Throws(HostRejection::class)
-    fun untrackStatementRenewalAccount(accountId: ByteArray): Boolean =
+    suspend fun untrackStatementRenewalAccount(accountId: ByteArray): Boolean =
         inner.untrackStatementRenewalAccount(accountId)
 
     /**
@@ -1854,7 +1887,7 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
      * WorkManager worker rather than the main thread.
      */
     @Throws(HostRejection::class)
-    fun renewStatementAllowances(): StatementRenewalReport = inner.renewStatementAllowances()
+    suspend fun renewStatementAllowances(): StatementRenewalReport = inner.renewStatementAllowances()
 
     /**
      * Start the in-process renewal loop, for a host that stays resident. A
@@ -1873,7 +1906,7 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
     fun nextStatementRenewalDelay(): java.time.Duration = inner.nextStatementRenewalDelay()
 
     override fun close() {
-        inner.close()
+        lifetime.close()
     }
 }
 
@@ -1882,7 +1915,7 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
  * collection ends. Each emission replaces the last, so only the latest is kept
  * when the collector falls behind.
  */
-private fun <T> observedFlow(subscribe: ProducerScope<T>.() -> NativeSubscription): Flow<T> =
+private fun <T> observedFlow(subscribe: ProducerScope<T>.() -> BackgroundTask): Flow<T> =
     callbackFlow {
         val subscription = subscribe()
         awaitClose {
@@ -1944,12 +1977,20 @@ class RendererStreamException(
  * it shuts the connection down permanently; the runtime stays usable.
  */
 class TrUAPIProductExecution internal constructor(
-    private val inner: NativeProductExecution,
+    private val inner: ProductExecution,
+    private val wsBridge: SharedWsBridge,
     private val callbackRetainer: HostCallbacks,
     private val chatRetainer: NativeChatCallbacks?,
     private val gameRetainer: NativeGameCallbacks?,
 ) : AutoCloseable {
-    private val shutDown = AtomicBoolean(false)
+    private val lifetime = HandleLifetime {
+        try {
+            inner.dispose()
+        } finally {
+            inner.close()
+            wsBridge.close()
+        }
+    }
 
     /**
      * Register this execution against the host runtime's shared localhost
@@ -1957,11 +1998,13 @@ class TrUAPIProductExecution internal constructor(
      * under the same host runtime connects through the same port.
      */
     @Throws(WsBridgeStartException::class)
-    fun startWsBridge(bindPort: UShort = 0u): WsBridgeEndpoint = inner.startWsBridge(bindPort)
+    fun startWsBridge(bindPort: UShort = 0u): WsBridgeEndpoint = lifetime.call {
+        wsBridge.start(inner, bindPort, callbackRetainer)
+    }
 
     /** Revoke this execution's bridge registration while leaving it reusable. */
-    fun stopWsBridge() {
-        inner.stopWsBridge()
+    fun stopWsBridge() = lifetime.call {
+        wsBridge.stop(inner)
     }
 
     /**
@@ -2034,7 +2077,7 @@ class TrUAPIProductExecution internal constructor(
 
     /** Read the active session's X25519 chat identity private key, if any. */
     @Throws(HostRejection::class)
-    fun sessionChatIdentityKey(): ByteArray? = inner.sessionChatIdentityKey()
+    suspend fun sessionChatIdentityKey(): ByteArray? = inner.sessionChatIdentityKey()
 
     /**
      * Read a permission authorization status without prompting.
@@ -2066,7 +2109,7 @@ class TrUAPIProductExecution internal constructor(
      * clears the stored value so the next product request prompts again.
      */
     @Throws(HostRejection::class)
-    fun setPermissionAuthorizationStatus(
+    suspend fun setPermissionAuthorizationStatus(
         request: PermissionAuthorizationRequest,
         status: PermissionAuthorizationStatus,
     ) {
@@ -2110,15 +2153,40 @@ class TrUAPIProductExecution internal constructor(
         inner.notifyChainClosed(connectionId)
     }
 
-    @Synchronized
     override fun close() {
-        // `shutdown` goes through the generated call guard, which throws once
-        // the handle is freed, so a repeat close must not reach it. Serialized
-        // as well as guarded: a concurrent close could otherwise free the
-        // handle between the guard and the call.
-        if (shutDown.compareAndSet(false, true)) {
-            inner.shutdown()
+        lifetime.close()
+    }
+}
+
+private class HandleLifetime(private val releaseHandles: () -> Unit) {
+    private var activeCalls = 0
+    private var closing = false
+
+    fun <T> call(operation: () -> T): T {
+        synchronized(this) {
+            check(!closing) { "Host handles are closed" }
+            activeCalls += 1
         }
-        inner.close()
+        try {
+            return operation()
+        } finally {
+            val release = synchronized(this) {
+                activeCalls -= 1
+                closing && activeCalls == 0
+            }
+            if (release) releaseHandles()
+        }
+    }
+
+    fun close() {
+        val release = synchronized(this) {
+            if (closing) {
+                false
+            } else {
+                closing = true
+                activeCalls == 0
+            }
+        }
+        if (release) releaseHandles()
     }
 }

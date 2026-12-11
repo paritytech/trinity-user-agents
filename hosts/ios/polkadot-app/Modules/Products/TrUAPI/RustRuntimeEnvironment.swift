@@ -13,7 +13,7 @@ import DesignSystem
 /// factories. Session activation lives on the shared runtime, so no session
 /// data is held here.
 struct RustRuntimeEnvironment {
-    let runtime: TrUAPIHostRuntime
+    let runtimeProvider: any TrUAPIHostRuntimeProviding
     let chainRegistry: ChainRegistryProtocol
     let notificationScheduler: ProductNotificationScheduling
     let gameReminders: ProductGameReminderScheduling?
@@ -49,8 +49,8 @@ struct RustRuntimeEnvironment {
     func makeSPAExecution(
         productId: ProductId,
         routers: ProductRoutersFacadeProtocol
-    ) throws -> ExecutionModel {
-        try makeExecution(productId: productId, routers: routers, purpose: .app)
+    ) async throws -> ExecutionModel {
+        try await makeExecution(productId: productId, routers: routers, purpose: .app)
     }
 
     /// A Widget execution even for an app archive, so the page can call `ExpandedCard`.
@@ -58,8 +58,8 @@ struct RustRuntimeEnvironment {
         productId: ProductId,
         routers: ProductRoutersFacadeProtocol,
         card: any ExpandedCardCovering
-    ) throws -> ExecutionModel {
-        try makeExecution(productId: productId, routers: routers, purpose: .expandedCard(card: card))
+    ) async throws -> ExecutionModel {
+        try await makeExecution(productId: productId, routers: routers, purpose: .expandedCard(card: card))
     }
 
     /// Open `productId`'s one Worker execution. The core keeps a single Worker
@@ -71,8 +71,8 @@ struct RustRuntimeEnvironment {
         productId: ProductId,
         routers: ProductRoutersFacadeProtocol,
         chatMessaging: any ProductChatMessaging
-    ) throws -> ExecutionModel {
-        try makeExecution(
+    ) async throws -> ExecutionModel {
+        try await makeExecution(
             productId: productId,
             routers: routers,
             purpose: .worker(chatMessaging: chatMessaging)
@@ -93,7 +93,7 @@ private extension RustRuntimeEnvironment {
         productId: ProductId,
         routers: ProductRoutersFacadeProtocol,
         purpose: ExecutionPurpose
-    ) throws -> ExecutionModel {
+    ) async throws -> ExecutionModel {
         let chainConnections = TrUAPIV2SpecConnectionPool(
             chainRegistry: chainRegistry,
             applicationHandler: ApplicationHandler(),
@@ -111,9 +111,10 @@ private extension RustRuntimeEnvironment {
 
         let bridges = purpose.makeBridges(dependencies: dependencies)
 
+        let runtime = try await runtimeProvider.sharedRuntime()
         let execution = try runtime.openProductExecution(
             bridge: bridges.host,
-            configuration: ProductExecutionConfig(productId: productId, executionKind: purpose.executionKind),
+            configuration: ProductContext(productId: productId, executionKind: purpose.executionKind),
             chat: bridges.chat,
             game: gameReminders == nil ? nil : bridges.host
         )

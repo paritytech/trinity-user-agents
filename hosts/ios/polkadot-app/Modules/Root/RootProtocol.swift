@@ -13,7 +13,7 @@ protocol RootPresenterProtocol: AnyObject {
 
 @MainActor
 protocol RootWireframeProtocol: AnyObject {
-    func showDashboard()
+    func showDashboard() async
     func showOnboarding(with observer: RootStateObserving)
     func showRestoreFromCloud(with observer: RootStateObserving)
     func showUsernameCheck(with observer: RootStateObserving)

@@ -8,12 +8,12 @@ struct TrUAPIWsBridgeTests {
     @Test(.timeLimit(.minutes(1)))
     func anOpenRenderDoesNotHoldAWorkerAfterTheLastConsumerLeaves() async throws {
         let bridge = StubHostBridge()
-        let runtime = try TrUAPIHostRuntime(bridge: bridge, runtimeConfig: Self.makeHostRuntimeConfig())
+        let runtime = try await TrUAPIHostRuntime(bridge: bridge, runtimeConfig: Self.makeHostRuntimeConfig())
         let product = try ProductId("shared.testnet")
-        let chat = runtime.claimWorker(productId: product)
-        let pocket = runtime.claimWorker(productId: product)
+        let chat = try #require(runtime.claimWorker(productId: product))
+        let pocket = try #require(runtime.claimWorker(productId: product))
         let execution = try runtime.openProductExecution(
-            bridge: bridge, configuration: ProductExecutionConfig(productId: product, executionKind: .worker)
+            bridge: bridge, configuration: ProductContext(productId: product, executionKind: .worker)
         )
         defer { execution.close() }
         let endpoint = try execution.startWsBridge(bindPort: 0)
@@ -35,7 +35,7 @@ struct TrUAPIWsBridgeTests {
 
     @Test(.timeLimit(.minutes(5)))
     func anInvalidUsernameTerminatesTheProfileStreamWithTheCoreDomainError() async throws {
-        let runtime = try TrUAPIHostRuntime(
+        let runtime = try await TrUAPIHostRuntime(
             bridge: StubHostBridge(),
             runtimeConfig: Self.makeHostRuntimeConfig()
         )
@@ -63,11 +63,11 @@ struct TrUAPIWsBridgeTests {
     /// marker is raised. A miss is retried; a sink that does not route misses
     /// every attempt.
     @Test(.timeLimit(.minutes(1)))
-    func testStartingARuntimeReportsTheCoreLogChannel() throws {
+    func testStartingARuntimeReportsTheCoreLogChannel() async throws {
         var lastSeen: [String] = []
         for _ in 0 ..< 8 {
             let bridge = StubHostBridge()
-            let runtime = try TrUAPIHostRuntime(
+            let runtime = try await TrUAPIHostRuntime(
                 bridge: bridge,
                 runtimeConfig: Self.makeHostRuntimeConfig()
             )
@@ -83,13 +83,13 @@ struct TrUAPIWsBridgeTests {
     @Test(.timeLimit(.minutes(1)))
     func testFeatureSupportedRoundTripOverWsBridge() async throws {
         let bridge = StubHostBridge()
-        let runtime = try TrUAPIHostRuntime(
+        let runtime = try await TrUAPIHostRuntime(
             bridge: bridge,
             runtimeConfig: Self.makeHostRuntimeConfig()
         )
         let execution = try runtime.openProductExecution(
             bridge: bridge,
-            configuration: ProductExecutionConfig(
+            configuration: ProductContext(
                 productId: ProductId("test.testnet"),
                 executionKind: .app
             )
@@ -120,13 +120,13 @@ struct TrUAPIWsBridgeTests {
     @Test(.timeLimit(.minutes(1)))
     func testHostInfoReportsTheIosPlatform() async throws {
         let bridge = StubHostBridge()
-        let runtime = try TrUAPIHostRuntime(
+        let runtime = try await TrUAPIHostRuntime(
             bridge: bridge,
             runtimeConfig: Self.makeHostRuntimeConfig()
         )
         let execution = try runtime.openProductExecution(
             bridge: bridge,
-            configuration: ProductExecutionConfig(
+            configuration: ProductContext(
                 productId: ProductId("test.testnet"),
                 executionKind: .app
             )
@@ -157,14 +157,14 @@ struct TrUAPIWsBridgeTests {
     func testReturningToTheForegroundRebindsTheBridgeOnItsPort() async throws {
         let bridge = StubHostBridge()
         let notifications = NotificationCenter()
-        let runtime = try TrUAPIHostRuntime(
+        let runtime = try await TrUAPIHostRuntime(
             bridge: bridge,
             runtimeConfig: Self.makeHostRuntimeConfig(),
             notificationCenter: notifications
         )
         let execution = try runtime.openProductExecution(
             bridge: bridge,
-            configuration: ProductExecutionConfig(
+            configuration: ProductContext(
                 productId: ProductId("test.testnet"),
                 executionKind: .app
             )
@@ -361,13 +361,13 @@ final class StubHostBridge: HostBridge, @unchecked Sendable {
 
     func navigateTo(url _: String) async throws {}
     func devicePermission(
-        product _: ProductExecutionConfig,
+        product _: ProductContext,
         request: HostDevicePermissionRequest
     ) async throws -> PermissionDecision {
         nextDeviceDecision(request: request)
     }
     func remotePermission(
-        product _: ProductExecutionConfig,
+        product _: ProductContext,
         request _: RemotePermission
     ) async throws -> PermissionDecision { nextRemoteDecision() }
     func featureSupported(request _: HostFeatureSupportedRequest) async throws -> Bool { true }

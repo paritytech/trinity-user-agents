@@ -123,8 +123,7 @@ pub struct SigningHostConfig {
 ///
 /// A host may create multiple product runtimes from the same long-lived host
 /// runtime, each with its own product context.
-#[non_exhaustive]
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, uniffi::Record)]
 pub struct ProductContext {
 	/// Product identifier used for account derivation and product-scoped
 	/// storage/permission namespaces.

@@ -569,7 +569,7 @@ pairing produced, which is also what `resume_pairing` and
 `disconnect_paired_host` take.
 
 A native host reaches the responder through
-`NativeTrUApiHostRuntime`: `notify_pairing_allowance_allocation` and
+`SigningHostRuntime`: `notify_pairing_allowance_allocation` and
 `notify_pairing_failed` for the two notices a peer gets before the answer,
 `establish_pairing` for the answer itself, `resume_pairing` to serve the
 session, and `disconnect_paired_host` to end it. Answering and serving are
@@ -687,9 +687,9 @@ under such an id stay in the store, where no product reads them.
 of an id the stack serves and of an id it serves nothing under. They refuse a
 `dot` name on a stack with another TLD, as the product a status belongs to or
 as a product the request names: the stack keeps that product's statuses under
-its own id, and a status stored under the name would be one no product reads. A native host can clear with `clear_product_state`, but it
-reads and sets stored statuses only through a `NativeProductExecution`, which
-opens only for a served product.
+its own id, and a status stored under the name would be one no product reads. A host can clear with `clear_product_state` and manage stored statuses through
+the shared runtime. `ProductExecution` carries the permissions of one execution
+and opens only for a served product.
 
 `PrivilegedProduct` names the privileged products (Humanity `peopl`, Jollity
 `dim2`, Collectibles `stash`) by the label reserved for each on every network,
@@ -736,8 +736,8 @@ for raw bytes signed inside the `<Bytes>` watermark.
   Balance card opens sessions with `open_funding`. The core owns the sessions,
   persists them, expires them, and answers Funding calls `Unsupported` while no
   overlay is installed.
-  Native hosts reach this through `NativeTrUApiHostRuntime`:
-  `set_funding_callbacks` (the overlay), `open_funding`,
+  Native hosts install the overlay through `HostStorage::set_funding_callbacks`
+  and use `SigningHostRuntime` for `open_funding`,
   `set_funding_providers`, `get_funding_quote`, `select_funding_options`, `select_funding_provider`, `cancel_funding`,
   `confirm_funding_cancel` and `acknowledge_funding_session`. Each of these
   reports something the user did or the host owns. The core tells the host

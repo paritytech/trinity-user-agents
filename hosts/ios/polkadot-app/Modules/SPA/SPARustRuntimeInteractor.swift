@@ -161,30 +161,28 @@ private extension SPARustRuntimeInteractor {
         isServing = false
         servedContent = nil
 
-        do {
-            let newRuntime = try runtimeFactory.createRuntime(for: configuration.productId)
-            runtime = newRuntime
-
-            let onPhase = phaseHandler()
-            setupTask = Task { [weak self] in
-                do {
-                    let start = try await newRuntime.start(with: engine, onPhase: onPhase)
-
-                    guard !Task.isCancelled else { return }
-
-                    self?.resolvedProduct = start.resolution.product
-                    self?.presenter?.didRequestNavigation(to: start.url)
-                    self?.didStartServing(start.resolution.content)
-                } catch {
-                    guard !Task.isCancelled else { return }
-
-                    self?.logger.error("SPA(rust): Setup failed: \(error)")
-                    self?.presenter?.didFail(error: error)
+        let onPhase = phaseHandler()
+        setupTask = Task { [weak self, runtimeFactory, configuration] in
+            do {
+                let newRuntime = try await runtimeFactory.createRuntime(for: configuration.productId)
+                guard !Task.isCancelled else {
+                    await newRuntime.dispose()
+                    return
                 }
+                self?.runtime = newRuntime
+                let start = try await newRuntime.start(with: engine, onPhase: onPhase)
+
+                guard !Task.isCancelled else { return }
+
+                self?.resolvedProduct = start.resolution.product
+                self?.presenter?.didRequestNavigation(to: start.url)
+                self?.didStartServing(start.resolution.content)
+            } catch {
+                guard !Task.isCancelled else { return }
+
+                self?.logger.error("SPA(rust): Setup failed: \(error)")
+                self?.presenter?.didFail(error: error)
             }
-        } catch {
-            logger.error("SPA(rust): Runtime creation failed: \(error)")
-            presenter?.didFail(error: error)
         }
     }
 

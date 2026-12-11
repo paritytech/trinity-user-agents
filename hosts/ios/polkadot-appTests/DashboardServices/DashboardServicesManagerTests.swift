@@ -6,12 +6,12 @@ import Testing
 @MainActor
 @Suite(.timeLimit(.minutes(5)))
 struct DashboardServicesManagerTests {
-    @Test func interactiveLeaseCreatesAndStartsCoordinatorOnce() throws {
+    @Test func interactiveLeaseCreatesAndStartsCoordinatorOnce() async throws {
         let factory = DashboardServicesCoordinatorFactorySpy()
         let manager = makeManager(factory: factory)
 
-        let first = try #require(manager.acquireInteractive())
-        let second = try #require(manager.acquireInteractive())
+        let first = try #require(await manager.acquireInteractive())
+        let second = try #require(await manager.acquireInteractive())
 
         #expect(first.coordinator === second.coordinator)
         #expect(factory.made.count == 1)
@@ -23,7 +23,7 @@ struct DashboardServicesManagerTests {
         let factory = DashboardServicesCoordinatorFactorySpy()
         let manager = makeManager(bootstrapper: bootstrapper, factory: factory)
 
-        let interactive = try #require(manager.acquireInteractive())
+        let interactive = try #require(await manager.acquireInteractive())
         let durability = try #require(await manager.acquireDurability())
 
         #expect(durability.coordinator === interactive.coordinator)
@@ -81,7 +81,7 @@ struct DashboardServicesManagerTests {
 
         async let durability = manager.acquireDurability()
         await bootstrapper.changes.wait { bootstrapper.waitCallCount == 1 }
-        let interactive = try #require(manager.acquireInteractive())
+        let interactive = try #require(await manager.acquireInteractive())
         bootstrapper.releaseReadiness()
 
         let durabilityLease = try #require(await durability)
@@ -92,7 +92,7 @@ struct DashboardServicesManagerTests {
 
     @Test func releasingInteractiveDuringBackgroundRunStopsOnlyInteractivePart() async throws {
         let manager = makeManager()
-        let interactive = try #require(manager.acquireInteractive())
+        let interactive = try #require(await manager.acquireInteractive())
         let durability = try #require(await manager.acquireDurability())
         let coordinator = interactive.coordinator
 
@@ -111,7 +111,7 @@ struct DashboardServicesManagerTests {
 
         lease.release()
         await coordinator.changes.wait { coordinator.stopAllCallCount == 1 }
-        let next = try #require(manager.acquireInteractive())
+        let next = try #require(await manager.acquireInteractive())
 
         #expect(next.coordinator !== coordinator)
         #expect(factory.made.count == 2)
@@ -119,14 +119,14 @@ struct DashboardServicesManagerTests {
 
     @Test func releaseAfterResetIsIgnored() async throws {
         let manager = makeManager()
-        let lease = try #require(manager.acquireInteractive())
+        let lease = try #require(await manager.acquireInteractive())
         let coordinator = lease.coordinator
 
         manager.reset()
         lease.release()
 
         // Main-actor hops run in order: once a later release is handled, the stale one has been too.
-        let probe = try #require(manager.acquireInteractive())
+        let probe = try #require(await manager.acquireInteractive())
         probe.release()
         await probe.coordinator.changes.wait { probe.coordinator.stopAllCallCount == 1 }
 
@@ -147,11 +147,11 @@ struct DashboardServicesManagerTests {
         #expect(retention.heldCount == 0)
     }
 
-    @Test func interactiveLeaseLeavesConnectionsToTheForegroundApp() throws {
+    @Test func interactiveLeaseLeavesConnectionsToTheForegroundApp() async throws {
         let retention = ConnectionRetentionSpy()
         let manager = makeManager(connectionRetention: retention)
 
-        _ = try #require(manager.acquireInteractive())
+        _ = try #require(await manager.acquireInteractive())
 
         #expect(retention.retainCount == 0)
     }
@@ -185,7 +185,7 @@ struct DashboardServicesManagerTests {
         let activity = ApplicationActivityStub(isInBackground: true)
         let manager = makeManager(activity: activity)
 
-        let lease = try #require(manager.acquireInteractive())
+        let lease = try #require(await manager.acquireInteractive())
         await activity.changes.wait { activity.waitCallCount == 1 }
 
         #expect(lease.coordinator.startInteractiveCallCount == 0)
@@ -201,7 +201,7 @@ struct DashboardServicesManagerTests {
     @Test func voipRequestStartsDeferredInteractivePart() async throws {
         let activity = ApplicationActivityStub(isInBackground: true)
         let manager = makeManager(activity: activity)
-        let lease = try #require(manager.acquireInteractive())
+        let lease = try #require(await manager.acquireInteractive())
 
         manager.requestInteractiveStart()
         await activity.changes.wait { activity.cancelledWaitCount == 1 }
@@ -209,11 +209,11 @@ struct DashboardServicesManagerTests {
         #expect(lease.coordinator.startInteractiveCallCount == 1)
     }
 
-    @Test func voipRequestBeforeLeaseStartsInteractiveAtOnce() throws {
+    @Test func voipRequestBeforeLeaseStartsInteractiveAtOnce() async throws {
         let manager = makeManager(activity: ApplicationActivityStub(isInBackground: true))
 
         manager.requestInteractiveStart()
-        let lease = try #require(manager.acquireInteractive())
+        let lease = try #require(await manager.acquireInteractive())
 
         #expect(lease.coordinator.startInteractiveCallCount == 1)
     }
@@ -221,7 +221,7 @@ struct DashboardServicesManagerTests {
     @Test func releasingInteractiveBeforeForegroundNeverStarts() async throws {
         let activity = ApplicationActivityStub(isInBackground: true)
         let manager = makeManager(activity: activity)
-        let lease = try #require(manager.acquireInteractive())
+        let lease = try #require(await manager.acquireInteractive())
         let coordinator = lease.coordinator
         await activity.changes.wait { activity.waitCallCount == 1 }
 
@@ -235,7 +235,7 @@ struct DashboardServicesManagerTests {
     @Test func durabilityLeaseDuringDeferredStartStartsOnlyDurability() async throws {
         let manager = makeManager(activity: ApplicationActivityStub(isInBackground: true))
 
-        let interactive = try #require(manager.acquireInteractive())
+        let interactive = try #require(await manager.acquireInteractive())
         let durability = try #require(await manager.acquireDurability())
 
         #expect(durability.coordinator === interactive.coordinator)
@@ -246,7 +246,7 @@ struct DashboardServicesManagerTests {
 
     @Test func isInteractiveRunningReflectsStartAndStop() async throws {
         let manager = makeManager()
-        let lease = try #require(manager.acquireInteractive())
+        let lease = try #require(await manager.acquireInteractive())
         let coordinator = lease.coordinator
 
         #expect(manager.isInteractiveRunning)

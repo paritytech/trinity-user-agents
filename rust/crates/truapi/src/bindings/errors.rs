@@ -1,9 +1,5 @@
 use truapi::latest;
-#[cfg(not(target_arch = "wasm32"))]
-use truapi::latest::MaterialFailure;
 
-#[cfg(not(target_arch = "wasm32"))]
-use crate::KeepMaterialError;
 use crate::platform::ChatFieldError;
 
 /// Host rejection error returned by callback methods that map onto
@@ -80,31 +76,6 @@ impl From<latest::GenericError> for HostRejection {
 	}
 }
 
-/// Rejection of a card face, read from its declared JSON or from the bytes a
-/// host kept.
-#[derive(Debug, Clone, thiserror::Error, uniffi::Error)]
-pub enum NativeRendererError {
-	/// The text is not a renderer tree in the shape the protocol describes.
-	#[error("{reason}")]
-	Malformed {
-		/// Why the text could not be read.
-		reason: String,
-	},
-	/// The tree nests deeper than any host will draw.
-	#[error("renderer tree nests deeper than {limit} levels")]
-	TooDeep {
-		/// Largest accepted nesting.
-		limit: u32,
-	},
-	/// The thread faces are read on could not be started, so the face was not
-	/// read at all. Reading it again may succeed.
-	#[error("face reader could not start: {reason}")]
-	ReaderUnavailable {
-		/// Why the thread could not be started.
-		reason: String,
-	},
-}
-
 /// Rejection of a product-supplied chat field, value-shaped for UniFFI.
 ///
 /// [`ChatFieldError`] names its field with a `&'static str`, which has no
@@ -122,56 +93,5 @@ pub enum NativeChatFieldError {
 impl From<ChatFieldError> for NativeChatFieldError {
 	fn from(err: ChatFieldError) -> Self {
 		Self::Refused { reason: err.to_string() }
-	}
-}
-
-/// Why the core database status could not be read.
-#[derive(Debug, Clone, thiserror::Error, uniffi::Error)]
-#[cfg(not(target_arch = "wasm32"))]
-pub enum NativeCoreDatabaseError {
-	/// The database could not be read.
-	#[error("core database unavailable: {reason}")]
-	Unavailable {
-		/// What failed.
-		reason: String,
-	},
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl From<crate::store::DbError> for NativeCoreDatabaseError {
-	fn from(error: crate::store::DbError) -> Self {
-		Self::Unavailable { reason: error.to_string() }
-	}
-}
-
-/// Why a material was not kept, value-shaped for UniFFI.
-///
-/// [`KeepMaterialError`] carries the [`crate::store::DbError`] that stopped the
-/// save, which wraps a SQLite error with no UniFFI representation, so the
-/// database failure travels as its message.
-#[derive(Debug, Clone, thiserror::Error, uniffi::Error)]
-#[cfg(not(target_arch = "wasm32"))]
-pub enum NativeKeepMaterialError {
-	/// The core cannot read the material, or the host draws no materials.
-	#[error("refused: {reason:?}")]
-	Refused {
-		/// Why the material was refused.
-		reason: MaterialFailure,
-	},
-	/// The core database did not save it.
-	#[error("not saved: {reason}")]
-	NotSaved {
-		/// What failed.
-		reason: String,
-	},
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl From<KeepMaterialError> for NativeKeepMaterialError {
-	fn from(error: KeepMaterialError) -> Self {
-		match error {
-			KeepMaterialError::Refused(reason) => Self::Refused { reason },
-			KeepMaterialError::NotSaved(error) => Self::NotSaved { reason: error.to_string() },
-		}
 	}
 }

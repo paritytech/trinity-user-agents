@@ -9,8 +9,8 @@ struct CoreMaterialsResolver: MaterialsResolving {
         tree: RendererNode,
         context: RenderContext,
         floatFilterable: Bool
-    ) throws -> any MaterialsResolutionProtocol {
-        try runtimeProvider.sharedRuntime().resolveMaterials(
+    ) async throws -> any MaterialsResolutionProtocol {
+        try await runtimeProvider.sharedRuntime().resolveMaterials(
             tree: tree,
             context: context,
             floatFilterable: floatFilterable

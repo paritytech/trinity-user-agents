@@ -32,14 +32,14 @@ git submodule update --init --recursive
       `rust-design-reviewer` agent on the diff. Fix each finding or state
       in the PR why the rule does not apply.
 - [ ] **Codegen** — only if Rust trait surface changed. Invoke the
-      `regen-codegen` skill, then commit
-      `js/packages/truapi/src/{generated,playground}/`.
+      `regen-codegen` skill. Generated output stays ignored; commit only
+      hand-written source changes.
 - [ ] **iOS bindings** — only if UniFFI-exposed types changed
-      (`HostCallbacks`, `NativeTrUApiHostRuntime`, `NativeProductExecution`,
-      the native mirror types in
-      `rust/crates/truapi/src/native*`). Run
+      (`HostCallbacks`, `SigningHostRuntime`, `ProductExecution`,
+      or native storage and transport capabilities under
+      `rust/crates/truapi/src/bindings/`). Run
       `make uniffi && ./ios/truapi-host/scripts/sync-bindings.sh`, then
-      commit `ios/truapi-host/Sources/`. Also update every hand-written
+      verify the ignored bindings against every hand-written
       conformer — `HostCallbackAdapter` in `TrUAPIHost.swift` and
       `TrUAPIHost.kt` — since regenerating alone leaves the package
       non-compiling. Swift conformers that implement `HostBridge` rather

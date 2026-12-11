@@ -10,7 +10,7 @@ use super::subscribers::Subscribers;
 /// Fans host notifications out to the product subscriptions and chain
 /// connections that wait on them.
 #[derive(Default)]
-pub struct NativeEventBus {
+pub struct EventBus {
 	theme_changes:
 		Mutex<Subscribers<(), Result<latest::HostThemeSubscribeItem, latest::GenericError>>>,
 	locale_changes:
@@ -19,17 +19,17 @@ pub struct NativeEventBus {
 	storage_changes: Mutex<
 		Subscribers<String, Result<latest::HostLocalStorageChangeItem, latest::GenericError>>,
 	>,
-	chain_events: Mutex<NativeChainEvents>,
+	chain_events: Mutex<ChainEvents>,
 	chat_room_changes: Mutex<Subscribers<ProductId, latest::HostChatListSubscribeItem>>,
 }
 
 #[derive(Default)]
-struct NativeChainEvents {
+struct ChainEvents {
 	responses: HashMap<u32, mpsc::UnboundedSender<String>>,
 	early_close_generation: u64,
 }
 
-impl NativeEventBus {
+impl EventBus {
 	/// Stream the theme: `current` first, then every host change.
 	pub fn subscribe_theme(
 		&self,

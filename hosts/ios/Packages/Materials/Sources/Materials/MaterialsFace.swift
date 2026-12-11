@@ -55,22 +55,28 @@ public final class MaterialsFace {
     }
 
     /// Follows `tree` in place of the tree followed so far.
-    public func show(_ tree: RendererNode) {
+    public func show(_ tree: RendererNode) async {
+        treeRevision += 1
+        let revision = treeRevision
         let replaced = resolution
         do {
-            let resolution = try resolver.resolveMaterials(
+            let resolution = try await resolver.resolveMaterials(
                 tree: tree,
                 context: context,
                 floatFilterable: gpuContext.device.supports32BitFloatFiltering
             )
+            guard revision == treeRevision, !Task.isCancelled else {
+                resolution.cancel()
+                return
+            }
             follow(resolution)
         } catch {
+            guard revision == treeRevision, !Task.isCancelled else { return }
             appendLog("resolve: \(error)")
             stopFollowing()
         }
         // The core keeps what it loaded for the old tree only while a resolution holds it.
         replaced?.cancel()
-        treeRevision += 1
     }
 
     func model(at index: Int, childrenSettled: Bool) -> MaterialsNodeModel {

@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use truapi::latest;
 
-use super::{errors::HostRejection, events::NativeEventBus};
+use super::{errors::HostRejection, events::EventBus};
 
 /// Host notifications shared by every execution of one runtime.
 ///
@@ -11,7 +11,7 @@ use super::{errors::HostRejection, events::NativeEventBus};
 #[derive(uniffi::Object)]
 pub struct HostEvents {
 	/// Shared notification routing for this host and its executions.
-	pub bus: Arc<NativeEventBus>,
+	pub bus: Arc<EventBus>,
 }
 
 #[uniffi::export]
@@ -19,7 +19,7 @@ impl HostEvents {
 	/// Create an independent host event stream.
 	#[uniffi::constructor]
 	pub fn new() -> Arc<Self> {
-		Arc::new(Self { bus: Arc::new(NativeEventBus::default()) })
+		Arc::new(Self { bus: Arc::new(EventBus::default()) })
 	}
 
 	/// Deliver the host's current theme to active subscribers.

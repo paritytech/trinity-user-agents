@@ -11,6 +11,7 @@ final class RootPresenter {
 
     private var onComplete: (() -> Void)?
     private var loadingHintTask: Task<Void, Never>?
+    private var destinationTask: Task<Void, Never>?
 
     init(
         wireframe: RootWireframeProtocol,
@@ -41,14 +42,19 @@ extension RootPresenter: RootPresenterProtocol {
 
 extension RootPresenter: RootInteractorOutputProtocol {
     func didDecide(destination: RootDestination) {
-        cancelLoadingHint()
-        show(destination)
-
-        onComplete?()
-        onComplete = nil
+        destinationTask?.cancel()
+        destinationTask = Task { [weak self] in
+            guard let self else { return }
+            await show(destination)
+            guard !Task.isCancelled else { return }
+            cancelLoadingHint()
+            onComplete?()
+            onComplete = nil
+        }
     }
 
     func didFailSetup(kind: RootSetupFailureKind) {
+        destinationTask?.cancel()
         cancelLoadingHint()
         view?.didReceive(viewModel: viewModelFactory.makeFailure(kind: kind))
     }
@@ -65,7 +71,7 @@ extension RootPresenter: RootInteractorOutputProtocol {
 }
 
 private extension RootPresenter {
-    func show(_ destination: RootDestination) {
+    func show(_ destination: RootDestination) async {
         switch destination {
         case .selectTheme:
             wireframe.showThemeSelection(with: self)
@@ -76,7 +82,7 @@ private extension RootPresenter {
         case .usernameCheck:
             wireframe.showUsernameCheck(with: self)
         case .dashboard:
-            wireframe.showDashboard()
+            await wireframe.showDashboard()
         case .broken:
             wireframe.showBroken()
         }
@@ -109,7 +115,8 @@ extension RootPresenter: RootStateObserving {
     }
 
     func didDecideBroken() {
-        show(.broken)
+        destinationTask?.cancel()
+        wireframe.showBroken()
     }
 
     func didClaimUsername() {
@@ -117,6 +124,7 @@ extension RootPresenter: RootStateObserving {
     }
 
     func didDecideClaim() {
+        destinationTask?.cancel()
         wireframe.showUsernameClaim(with: self)
     }
 

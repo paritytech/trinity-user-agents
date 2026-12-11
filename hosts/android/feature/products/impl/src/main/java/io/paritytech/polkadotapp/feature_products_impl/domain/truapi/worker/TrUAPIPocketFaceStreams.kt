@@ -54,7 +54,7 @@ class TrUAPIPocketFaceStreams @Inject constructor(
                     .reopenAfterFailure("Pocket face stream for ${key.cardId.value}"),
             )
         } finally {
-            claim.release()
+            claim?.release()
         }
     }
 

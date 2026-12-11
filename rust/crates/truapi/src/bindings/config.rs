@@ -1,57 +1,6 @@
-#[cfg(not(target_arch = "wasm32"))]
-use std::path::PathBuf;
+pub use crate::platform::ProductContext;
 
-use crate::platform::{
-	BuildConfigError, ExecutableKind, ProductContext, ProductId, RuntimeConfigValidationError,
-	StackError,
-};
-#[cfg(not(target_arch = "wasm32"))]
-use crate::platform::{HostIdentity, HostInfo, PlatformInfo};
-#[cfg(not(target_arch = "wasm32"))]
-use truapi::{Bytes32, latest::HostPlatform};
-
-/// Process-owned native host configuration shared by every product execution.
-#[derive(Clone, uniffi::Record)]
-#[cfg(not(target_arch = "wasm32"))]
-pub struct HostRuntimeConfig {
-	/// Host name shown by the wallet during SSO pairing.
-	pub host_name: String,
-	/// Optional host icon URL shown by the wallet during SSO pairing.
-	#[uniffi(default)]
-	pub host_icon: Option<String>,
-	/// Optional host version shown by the wallet during SSO pairing.
-	#[uniffi(default)]
-	pub host_version: Option<String>,
-	/// Optional platform/browser name shown by the wallet during SSO pairing.
-	#[uniffi(default)]
-	pub platform_type: Option<String>,
-	/// Optional platform/browser version shown by the wallet during SSO pairing.
-	#[uniffi(default)]
-	pub platform_version: Option<String>,
-	/// The stack the host build runs. Every chain the core uses, the network
-	/// `get_chain_info` reports and the TLD the wallet's identities derive
-	/// under come from it.
-	pub stack: BundledStack,
-	/// Existing, writable directory for core-owned databases, kept out of
-	/// device backups. The runtime opens its database there at startup.
-	pub database_directory: String,
-	/// Whether the host draws materials. Off by default, which draws every
-	/// `Materials` node plain and answers no to products that ask.
-	#[uniffi(default)]
-	pub materials_enabled: bool,
-	/// Optional local signing-host secret material (raw BIP-39 entropy).
-	#[uniffi(default)]
-	pub local_session_secret: Option<Vec<u8>>,
-	/// Optional lite username attached to the local signing-host session.
-	#[uniffi(default)]
-	pub local_session_lite_username: Option<String>,
-	/// X25519 secret this host announced as its device key before the core
-	/// kept one. The core adopts it before activating the local session, so
-	/// contacts already addressing it stay reachable; `None` keeps the key the
-	/// core holds, or generates one.
-	#[uniffi(default)]
-	pub device_encryption_key: Option<Bytes32>,
-}
+use crate::platform::{BuildConfigError, RuntimeConfigValidationError, StackError};
 
 /// The stack a host build ships: the bytes of its build config and of the
 /// descriptor copy the config names, as the build ships them. The core reads
@@ -64,35 +13,6 @@ pub struct BundledStack {
 	/// The bundled descriptor's bytes, as served. When the config's link
 	/// carries a key, they are a signed envelope that verifies under it.
 	pub descriptor: Vec<u8>,
-}
-
-/// Trusted identity attached by a host to one executable connection.
-#[derive(Clone, uniffi::Record)]
-pub struct ProductExecutionConfig {
-	/// Canonical product identifier used for policy, storage, and derivation.
-	pub product_id: ProductId,
-	/// Trusted executable kind selected before product code starts.
-	pub execution_kind: ExecutableKind,
-}
-
-/// [`HostRuntimeConfig`] once validated, in the shape the runtime is built from.
-#[cfg(not(target_arch = "wasm32"))]
-pub struct NativeResolvedHostRuntimeConfig {
-	/// The host the wallet and products see.
-	pub host: HostIdentity,
-	/// The stack the host build ships. The runtime resolves it when it is
-	/// built, and refreshes it while it runs.
-	pub stack: BundledStack,
-	/// Whether the host draws materials.
-	pub materials_enabled: bool,
-	/// Entropy to activate a local signing session with at construction.
-	pub local_session_secret: Option<Vec<u8>>,
-	/// Lite username attached to that local session.
-	pub local_session_lite_username: Option<String>,
-	/// Device encryption secret to adopt before that session activates.
-	pub device_encryption_key: Option<Bytes32>,
-	/// Directory the core database lives in.
-	pub database_directory: PathBuf,
 }
 
 /// Why a runtime or product configuration was refused.
@@ -145,50 +65,5 @@ impl From<StackError> for NativeRuntimeConfigError {
 impl From<BuildConfigError> for NativeRuntimeConfigError {
 	fn from(err: BuildConfigError) -> Self {
 		Self::Invalid { reason: err.to_string() }
-	}
-}
-
-/// The platform products see in `System::host_info`. The native library ships
-/// only inside iOS and Android apps, so the target decides it.
-#[cfg(not(target_arch = "wasm32"))]
-pub fn native_host_platform() -> HostPlatform {
-	if cfg!(target_os = "ios") {
-		HostPlatform::Ios
-	} else if cfg!(target_os = "android") {
-		HostPlatform::Android
-	} else {
-		HostPlatform::Unknown
-	}
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl TryFrom<HostRuntimeConfig> for NativeResolvedHostRuntimeConfig {
-	type Error = NativeRuntimeConfigError;
-
-	fn try_from(config: HostRuntimeConfig) -> Result<Self, Self::Error> {
-		let host = HostIdentity::new(
-			HostInfo {
-				name: config.host_name,
-				icon: config.host_icon,
-				version: config.host_version,
-				platform: native_host_platform(),
-			},
-			PlatformInfo { kind: config.platform_type, version: config.platform_version },
-		)?;
-		Ok(Self {
-			host,
-			stack: config.stack,
-			materials_enabled: config.materials_enabled,
-			local_session_secret: config.local_session_secret,
-			local_session_lite_username: config.local_session_lite_username,
-			device_encryption_key: config.device_encryption_key,
-			database_directory: PathBuf::from(config.database_directory),
-		})
-	}
-}
-
-impl From<&ProductContext> for ProductExecutionConfig {
-	fn from(product: &ProductContext) -> Self {
-		Self { product_id: product.product_id.clone(), execution_kind: product.execution_kind }
 	}
 }
