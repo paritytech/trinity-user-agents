@@ -105,6 +105,7 @@ fun UserConfirmationReview.toConfirmation(): TrUAPIConfirmation = when (this) {
         )
 
     is UserConfirmationReview.Content -> v1.toConfirmation()
+    is UserConfirmationReview.Honour -> throw UnsupportedReviewException("Honour")
 }
 
 private fun ContentReview.toConfirmation() = TrUAPIConfirmation.Content(

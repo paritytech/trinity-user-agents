@@ -39,8 +39,11 @@ extension VoucherMapper: CoreDataMapperProtocol {
                 nil
             }
 
+        // Raw 3 wins over the ring columns an unloaded write leaves in place for a retraction.
         let state: Voucher.OnChainState =
-            if entity.onChainState == 1 {
+            if entity.onChainState == 3 {
+                .unloaded
+            } else if entity.onChainState == 1 {
                 .onboarding
             } else if entity.onChainState == 2, let recycler {
                 .inRecycler(recycler)
@@ -88,6 +91,7 @@ extension VoucherMapper: CoreDataMapperProtocol {
             case .unlocated: 0
             case .onboarding: 1
             case .inRecycler: 2
+            case .unloaded: 3
             }
     }
 }

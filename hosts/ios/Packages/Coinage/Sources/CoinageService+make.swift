@@ -349,11 +349,14 @@ public extension CoinageService {
 
         let voucherLocationService = VoucherLocationService(
             instanceId: instanceId,
-            voucherRepository: voucherRepository,
             databaseFactory: databaseFactory,
-            connection: connection,
-            runtimeService: runtimeService,
+            chainReader: VoucherLocationChainReader(
+                connection: connection,
+                runtimeService: runtimeService,
+                logger: logger
+            ),
             ringCapacityProvider: ringCapacityProvider,
+            voucherKeyFactory: voucherKeypairFactory,
             logger: logger
         )
 
@@ -480,12 +483,5 @@ public extension CoinageService {
         )
 
         return coinageService
-    }
-}
-
-extension VoucherKeyDeriving {
-    func alias(for index: CoinageKeyIndex) throws -> Data {
-        try createKeyManager(index: index)
-            .deriveAlias(for: UnloadTokenContextBuilder.recyclerAliasContext)
     }
 }

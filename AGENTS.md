@@ -221,8 +221,8 @@ rust-toolchain.toml        pins every other cargo command in the repo to stable
   reproduces one archive locally, and `make e2e-cli-update` installs and
   self-updates it against a loopback release server.
 - The browser core does not link `verifiable`, whose ring prover compiles in
-  4.5 MiB of powers of tau. `truapi-verifiable` holds the four ring-VRF
-  operations truapi uses (member, sign, alias, prove). Native builds link
+  4.5 MiB of powers of tau. `truapi-verifiable` contains the five ring-VRF
+  operations truapi uses (member, sign, alias, prove, prove_multi_context). Native builds link
   it; the browser core loads it as a separate WASM module,
   `truapi_verifiable.js` and `truapi_verifiable_bg.wasm` beside the core's own
   files in each bundle (`dist/wasm/web/` or `dist/wasm/testing/`), in the

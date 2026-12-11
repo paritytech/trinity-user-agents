@@ -335,4 +335,29 @@ extension NSPredicate {
             NSPredicate(format: "%K <= %lld", #keyPath(CDChatMessage.timestamp), timestamp)
         ])
     }
+
+    static func reactionRows(in chat: CDChat) -> NSPredicate {
+        let reactionTypes: [Chat.LocalMessage.Content.ContentType] = [.reacted, .reactionRemoved]
+
+        let rawTypes = reactionTypes.map { Int16($0.rawValue) }
+
+        return NSCompoundPredicate(andPredicateWithSubpredicates: [
+            messages(in: chat),
+            NSPredicate(format: "%K IN %@", #keyPath(CDChatMessage.contentType), rawTypes)
+        ])
+    }
+
+    static func reactionRows(in chat: CDChat, targeting messageId: String) -> NSPredicate {
+        NSCompoundPredicate(andPredicateWithSubpredicates: [
+            reactionRows(in: chat),
+            NSPredicate(format: "%K == %@", #keyPath(CDChatMessage.contentKey), messageId)
+        ])
+    }
+
+    static func unindexedReactionRows(in chat: CDChat) -> NSPredicate {
+        NSCompoundPredicate(andPredicateWithSubpredicates: [
+            reactionRows(in: chat),
+            NSPredicate(format: "%K == nil", #keyPath(CDChatMessage.contentKey))
+        ])
+    }
 }
