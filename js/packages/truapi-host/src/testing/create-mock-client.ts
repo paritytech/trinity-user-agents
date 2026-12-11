@@ -162,8 +162,11 @@ export async function createMockClient(
     host,
     dispose() {
       provider.dispose();
-      core.dispose();
       claim?.release();
+      core.dispose();
+      // The core stops a host's workers when the host is freed, so the client
+      // holds the host until here.
+      runtime.free();
       channel.port1.close();
       channel.port2.close();
     },
@@ -179,6 +182,7 @@ interface SigningRuntime {
     sink: FrameSink,
   ): ProductCore;
   claimWorker(productId: ProductId): WorkerClaim | undefined;
+  free(): void;
 }
 
 interface FrameSink {
