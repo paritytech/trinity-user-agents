@@ -56,13 +56,13 @@ extension SSStoreAllowanceManager {
 
         guard
             let chatChain = chainRegistry.getChain(for: AppConfig.Chains.chatChain),
-            let monitorFactory = try? extrinsicFacade.createMonitorFactory(
+            let submitter = try? makeSubmitter(chain: chatChain, extrinsicFacade: extrinsicFacade),
+            let replacementValidator = try? makeReplacementValidator(
                 chain: chatChain,
-                requiring: RequiredTransactionExtensions.statementStore
-            ),
-            let operationFactory = try? extrinsicFacade.createOperationFactory(
-                chain: chatChain,
-                requiring: RequiredTransactionExtensions.statementStore
+                extrinsicFacade: extrinsicFacade,
+                chainRegistry: chainRegistry,
+                operationQueue: operationQueue,
+                logger: Logger.shared
             )
         else {
             return nil
@@ -96,8 +96,6 @@ extension SSStoreAllowanceManager {
             logger: Logger.shared
         )
 
-        let submitter = SlotAssignmentSubmitter(monitorFactory: monitorFactory)
-
         let capabilities = StatementStoreRuntimeCapabilities(
             chainId: chatChain.chainId,
             chainRegistry: chainRegistry
@@ -108,13 +106,7 @@ extension SSStoreAllowanceManager {
                 originFactory: originFactory,
                 submitter: submitter,
                 slotInfoProvider: slotInfoProvider,
-                replacementValidator: makeReplacementValidator(
-                    chain: chatChain,
-                    operationFactory: operationFactory,
-                    chainRegistry: chainRegistry,
-                    operationQueue: operationQueue,
-                    logger: Logger.shared
-                ),
+                replacementValidator: replacementValidator,
                 capabilities: capabilities,
                 resourcesParameters: ResourcesParametersFacade.shared
             ),
@@ -145,14 +137,23 @@ extension SSStoreAllowanceManager {
 }
 
 private extension SSStoreAllowanceManager {
+    static func makeSubmitter(
+        chain: ChainModel,
+        extrinsicFacade: ExtrinsicSubmissionMonitorFacade
+    ) throws -> SlotAssignmentSubmitter {
+        let monitorFactory = try extrinsicFacade.createMonitorFactory(chain: chain, requiring: .statementStore)
+        return SlotAssignmentSubmitter(monitorFactory: monitorFactory)
+    }
+
     static func makeReplacementValidator(
         chain: ChainModel,
-        operationFactory: ExtrinsicOperationFactoryProtocol,
+        extrinsicFacade: ExtrinsicSubmissionMonitorFacade,
         chainRegistry: ChainRegistryProtocol,
         operationQueue: OperationQueue,
         logger: LoggerProtocol
-    ) -> SlotReplacementValidator {
-        SlotReplacementValidator(
+    ) throws -> SlotReplacementValidator {
+        let operationFactory = try extrinsicFacade.createOperationFactory(chain: chain, requiring: .statementStore)
+        return SlotReplacementValidator(
             operationFactory: operationFactory,
             validationApi: TaggedTransactionQueueApi(chainRegistry: chainRegistry, operationQueue: operationQueue),
             blockInfoProvider: BlockInfoProvider(
