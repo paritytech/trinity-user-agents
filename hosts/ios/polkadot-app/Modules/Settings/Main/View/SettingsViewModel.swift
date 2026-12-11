@@ -25,7 +25,7 @@ enum SettingsViewModel {
             case .paymentsBackup: String(localized: .settingsCellPaymentsBackup)
             case .theme: String(localized: .settingsCellTheme)
             case .tabBarLabels: String(localized: .settingsCellTabBarLabels)
-            case .tabBarAlwaysShown: String(localized: .settingsCellTabBarAlwaysShown)
+            case .tabBarAlwaysShown: String(localized: .settingsCellDockletAutoHide)
             case .currency: String(localized: .settingsCellCurrency)
             case .linkedDevices: String(localized: .settingsCellLinkedDevices)
             case .apps: String(localized: .settingsCellApps)

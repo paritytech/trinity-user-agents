@@ -104,8 +104,8 @@ private extension SettingsViewModelFactory {
         case .backup: .iconCloud
         case .paymentsBackup: .iconDollar
         case .theme: .iconPalette
-        case .tabBarLabels: .iconPalette
-        case .tabBarAlwaysShown: .iconPalette
+        case .tabBarLabels: .iconTabBarItems
+        case .tabBarAlwaysShown: .iconHideDocklet
         case .currency: .iconDollar
         case .linkedDevices: .iconLaptopMinimal
         case .apps: .iconGrid
@@ -130,8 +130,8 @@ private extension SettingsViewModelFactory {
             ))
         case .tabBarAlwaysShown:
             .toggle(Binding(
-                get: { input.isTabBarAlwaysShown },
-                set: input.onToggleTabBarAlwaysShown
+                get: { !input.isTabBarAlwaysShown },
+                set: { input.onToggleTabBarAlwaysShown(!$0) }
             ))
         case .currency:
             if let selectedCurrencyCode = input.selectedCurrencyCode {

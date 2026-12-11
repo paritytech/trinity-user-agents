@@ -2834,6 +2834,17 @@
         }
       }
     },
+    "settings.cell.docklet.auto.hide" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Auto-hide docklet"
+          }
+        }
+      }
+    },
     "settings.cell.legal.support" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -2867,24 +2878,13 @@
         }
       }
     },
-    "settings.cell.tab.bar.always.shown" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Always show tab bar"
-          }
-        }
-      }
-    },
     "settings.cell.tab.bar.labels" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Tab Bar Labels"
+            "value" : "Tab bar labels"
           }
         }
       }
