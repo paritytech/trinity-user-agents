@@ -137,7 +137,7 @@ private extension ContactsListViewLayout {
     static let incomingRequestCellId: String = "incoming_requests_header"
     static let newChatButtonTrailingInset = DSSpacings.large
     static let newChatButtonBottomInset = DSSpacings.mediumIncreased
-    static let topEdgeEffectFadeDuration: TimeInterval = 0.35
+    static let topEdgeEffectFadeDuration: TimeInterval = 0.12
 
     // Aligns separator with the DSChatListItem text column:
     //   12pt outer padding + 64pt avatar + 12pt avatar↔content spacing = 88pt
