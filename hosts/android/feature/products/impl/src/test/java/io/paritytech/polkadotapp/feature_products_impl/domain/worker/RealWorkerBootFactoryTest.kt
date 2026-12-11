@@ -2,10 +2,10 @@ package io.paritytech.polkadotapp.feature_products_impl.domain.worker
 
 import dagger.Lazy
 import io.parity.truapi.TrUAPIHostRuntime
+import io.parity.truapi.WorkerClaim
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.BindableProductsBotApi
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIHostRuntimeProvider
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker.TrUAPIChatWorker
-import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker.TrUAPIWorkerSupervisor
 import io.paritytech.polkadotapp.test_shared.testDispatchers
 import io.paritytech.polkadotapp.test_shared.whenever
 import kotlinx.coroutines.CoroutineScope
@@ -27,10 +27,8 @@ class RealWorkerBootFactoryTest {
 
     private fun TestScope.factory(
         runtimeProvider: TrUAPIHostRuntimeProvider,
-        workerSupervisor: TrUAPIWorkerSupervisor = mock(),
     ): RealWorkerBootFactory = RealWorkerBootFactory(
         runtimeProvider = Lazy { runtimeProvider },
-        workerSupervisor = Lazy { workerSupervisor },
         dispatchers = testDispatchers(),
     )
 
@@ -39,9 +37,10 @@ class RealWorkerBootFactoryTest {
         val runtimeProvider: TrUAPIHostRuntimeProvider = mock()
         val runtime: TrUAPIHostRuntime = mock()
         whenever(runtimeProvider.runtime()).thenReturn(Result.success(runtime))
-        val workerSupervisor: TrUAPIWorkerSupervisor = mock()
-        whenever(workerSupervisor.executionState(productId)).thenReturn(emptyFlow())
-        val factory = factory(runtimeProvider, workerSupervisor)
+        val claim: WorkerClaim = mock()
+        whenever(runtime.claimWorker(productId)).thenReturn(claim)
+        whenever(runtime.workerExecutionState(productId)).thenReturn(emptyFlow())
+        val factory = factory(runtimeProvider)
         val scope = CoroutineScope(StandardTestDispatcher(testScheduler))
 
         val worker = factory.boot(productId, botApi, scope)

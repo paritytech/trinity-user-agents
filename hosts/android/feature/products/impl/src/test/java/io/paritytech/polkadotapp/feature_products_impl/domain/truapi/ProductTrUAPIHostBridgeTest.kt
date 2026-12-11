@@ -28,7 +28,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.mockito.Mockito.mock
 import org.mockito.stubbing.Answer
-import uniffi.truapi.ExecutableKind
 import uniffi.truapi.ExpandedCardCoverOutcome
 import uniffi.truapi.GameReminderPermission
 import uniffi.truapi.HostRejection
@@ -69,14 +68,13 @@ class ProductTrUAPIHostBridgeTest {
             productId = ProductId.parse("game.dot").getOrThrow(),
             chains = EMPTY_CHAINS,
             navigationPolicy = NavigationPolicy.DeeplinkNavigation(onDeeplinkNavigation = {}),
-            kind = ExecutableKind.APP,
             onReadyToInject = {},
         )
 
         assertTrue(outcome.isFailure)
     }
 
-    // The worker supervisor never holds the bridge; it stops a worker by cancelling the scope it
+    // The WebView worker host never holds the bridge; it stops a worker by cancelling the scope it
     // handed in. That cancel is what has to close the execution, or every card scrolled off screen
     // leaves its execution, loopback registration and chain sockets alive for the whole process.
     @Test
@@ -86,7 +84,7 @@ class ProductTrUAPIHostBridgeTest {
             every { startWsBridge(any()) } returns WsBridgeEndpoint(port = 1u, token = "token")
         }
         val runtime = mockk<TrUAPIHostRuntime> {
-            every { openProductExecution(any(), any(), any(), any()) } returns execution
+            every { openAppExecution(any(), any(), any(), any()) } returns execution
         }
         val bridge = bridge(scope, hostApiInteractor = mockk { every { subscribeTheme() } returns emptyFlow() })
 
@@ -95,7 +93,6 @@ class ProductTrUAPIHostBridgeTest {
             productId = ProductId.parse("game.dot").getOrThrow(),
             chains = EMPTY_CHAINS,
             navigationPolicy = NavigationPolicy.DeeplinkNavigation(onDeeplinkNavigation = {}),
-            kind = ExecutableKind.WORKER,
             onReadyToInject = {},
         )
         scope.cancel()
@@ -116,7 +113,6 @@ class ProductTrUAPIHostBridgeTest {
             productId = game,
             chains = EMPTY_CHAINS,
             navigationPolicy = NavigationPolicy.DeeplinkNavigation(onDeeplinkNavigation = {}),
-            kind = ExecutableKind.WIDGET,
             card = card,
             onReadyToInject = {},
         )

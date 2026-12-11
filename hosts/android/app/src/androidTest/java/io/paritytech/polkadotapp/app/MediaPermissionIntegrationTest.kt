@@ -36,7 +36,6 @@ import uniffi.truapi.PermissionAuthorizationRequest
 import uniffi.truapi.PermissionAuthorizationStatus
 import uniffi.truapi.PermissionDecision
 import uniffi.truapi.ProductExecutionConfig
-import uniffi.truapi.ExecutableKind
 import uniffi.truapi.ProductId
 import uniffi.truapi.RemotePermission
 import java.lang.reflect.Proxy
@@ -71,8 +70,8 @@ class MediaPermissionIntegrationTest : BaseIntegrationTest() {
             stack = TrUAPIStack.bundled(context),
             databaseDirectory = createTempDirectory("truapi").toString(),
         )
-        TrUAPIHostRuntime(bridge, config).use { runtime ->
-            runtime.openProductExecution(bridge, ProductExecutionConfig(ProductId.parse("media.testnet").getOrThrow(), ExecutableKind.APP)).use { execution ->
+        TrUAPIHostRuntime(bridge, config, NoWorkers).use { runtime ->
+            runtime.openAppExecution(bridge, ProductId.parse("media.testnet").getOrThrow()).use { execution ->
                 val endpoint = execution.startWsBridge()
                 lateinit var webView: WebView
                 instrumentation.runOnMainSync {

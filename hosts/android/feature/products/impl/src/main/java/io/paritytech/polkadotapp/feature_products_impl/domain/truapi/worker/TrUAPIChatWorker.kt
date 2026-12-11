@@ -1,7 +1,9 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker
 
+import io.parity.truapi.render
 import io.parity.truapi.TrUAPIHostRuntime
-import io.parity.truapi.TrUAPIProductExecution
+import uniffi.truapi.WorkerExecution
+import uniffi.truapi.WorkerState
 import io.paritytech.polkadotapp.common.domain.model.DataByteArray
 import io.paritytech.polkadotapp.common.utils.CoroutineDispatchers
 import io.paritytech.polkadotapp.common.utils.logFailure
@@ -19,18 +21,20 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
-import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -48,26 +52,29 @@ import kotlin.time.Duration.Companion.seconds
 class TrUAPIChatWorker(
     private val productId: ProductId,
     private val runtime: TrUAPIHostRuntime,
-    private val workers: TrUAPIWorkerSupervisor,
     private val chatMessaging: ProductChatMessaging,
     private val scope: CoroutineScope,
     private val dispatchers: CoroutineDispatchers,
 ) : ProductWorker {
+    // The execution of the worker while it runs, which presses and the room list go to.
+    private val execution: StateFlow<WorkerExecution?>
+
+    private val claim = checkNotNull(runtime.claimWorker(productId)) { "The active stack does not serve ${productId.value}" }
+
     init {
         val workerJob = scope.coroutineContext.job
-        val claim = runtime.claimWorker(productId)
         workerJob.invokeOnCompletion {
             runCatching { claim.release() }
                 .onFailure { Timber.w(it, "TrUAPI worker claim release failed for %s", productId.value) }
         }
+        execution = runtime.workerExecutionState(productId)
+            .map { (it as? WorkerState.Running)?.execution }
+            .stateIn(scope, SharingStarted.Eagerly, null)
         scope.launch {
-            workers.executionState(productId)
-                .map { (it as? WorkerExecutionState.Running)?.execution }
-                .distinctUntilChanged()
-                .collectLatest { execution ->
-                    if (execution == null) return@collectLatest
-                    coroutineScope { TrUAPIChatRoomForwarding(productId, execution, chatMessaging).start(this) }
-                }
+            execution.collectLatest { execution ->
+                if (execution == null) return@collectLatest
+                coroutineScope { TrUAPIChatRoomForwarding(productId, execution, chatMessaging).start(this) }
+            }
         }
     }
 
@@ -111,15 +118,12 @@ class TrUAPIChatWorker(
 
     @OptIn(ExperimentalCoroutinesApi::class)
     private fun render(context: RenderContext, payload: ByteArray, label: String): Flow<Result<JsWidget>> =
-        workers.executionState(productId)
+        runtime.workerExecutionState(productId)
             .distinctUntilChanged()
             .flatMapLatest { state ->
                 when (state) {
-                    // Reported, not thrown: a later execution must still be able to draw.
-                    is WorkerExecutionState.Failed ->
-                        flowOf(Result.failure(ExecutionUnavailableException(state.reason)))
-                    null -> emptyFlow()
-                    is WorkerExecutionState.Running -> state.execution.chatRender(context, payload, label)
+                    WorkerState.Idle, WorkerState.Pending -> emptyFlow()
+                    is WorkerState.Running -> state.execution.chatRender(context, payload, label)
                 }
             }
             .conflate()
@@ -131,7 +135,7 @@ class TrUAPIChatWorker(
             Timber.w("TrUAPI chat dispatchEvent for %s/%s dropped: no room id", productId.value, event.messageId)
             return
         }
-        val execution = workers.currentExecution(productId)
+        val execution = execution.value
         if (execution == null) {
             Timber.w("TrUAPI chat dispatchEvent for %s/%s dropped: no running execution", productId.value, event.messageId)
             return
@@ -142,7 +146,7 @@ class TrUAPIChatWorker(
 
     /** A press inside the card the product docked in the footer of [roomId]. */
     override fun dispatchRoomFooterEvent(roomId: ProductChatIdParameter, messageType: String, actionId: String, eventType: JsUiEvent.Type) {
-        val execution = workers.currentExecution(productId)
+        val execution = execution.value
         if (execution == null) {
             Timber.w("TrUAPI chat footer event for %s/%s dropped: no running execution", productId.value, roomId.value)
             return
@@ -150,7 +154,7 @@ class TrUAPIChatWorker(
         execution.publishRendererAction(RenderContext.ChatRoomFooter(roomId = roomId.value, messageType = messageType), actionId, eventType)
     }
 
-    private fun TrUAPIProductExecution.publishRendererAction(context: RenderContext, actionId: String, eventType: JsUiEvent.Type) {
+    private fun WorkerExecution.publishRendererAction(context: RenderContext, actionId: String, eventType: JsUiEvent.Type) {
         runCatching {
             publishRendererAction(HostRendererActionSubscribeItem(context, actionId, eventType.toActionPayload()))
         }.logFailure("truapi.renderer.action '$actionId' for ${productId.value}")
@@ -162,14 +166,8 @@ class TrUAPIChatWorker(
         return Result.failure(IllegalArgumentException(reason))
     }
 
-    private suspend fun runningExecution(): TrUAPIProductExecution =
-        when (val state = workers.executionState(productId).filterNotNull().first()) {
-            is WorkerExecutionState.Running -> state.execution
-            is WorkerExecutionState.Failed -> throw ExecutionUnavailableException(state.reason)
-        }
-
-    private suspend fun awaitRunningExecution(): TrUAPIProductExecution =
-        withTimeoutOrNull(TrUAPIWorkerSupervisor.EXECUTION_WAIT_TIMEOUT) { runningExecution() }
+    private suspend fun awaitRunningExecution(): WorkerExecution =
+        withTimeoutOrNull(EXECUTION_WAIT_TIMEOUT) { claim.waitForExecution() }
             ?: throw IllegalStateException(
                 "TrUAPI worker for ${productId.value} did not report a running execution in time",
             )
@@ -177,11 +175,10 @@ class TrUAPIChatWorker(
     // Reopened under flatMapLatest, not above it: a stop or a replacement execution then cancels
     // the backoff wait, and a failure cannot overtake the node drawn just before it by cancelling
     // the scope that drains flatMapLatest's channel.
-    private fun TrUAPIProductExecution.chatRender(context: RenderContext, payload: ByteArray, label: String): Flow<Result<JsWidget>> =
+    private fun WorkerExecution.chatRender(context: RenderContext, payload: ByteArray, label: String): Flow<Result<JsWidget>> =
         flow {
             var drew = false
             render(ProductRendererRenderRequest(context, payload))
-                .retryWhileConnecting()
                 .collect { node ->
                     drew = true
                     emit(Result.success(node.toJsWidget()))
@@ -196,9 +193,9 @@ class TrUAPIChatWorker(
             .reopenAfterFailure("TrUAPI chat render for $label")
 
     // A chat-context resolution settles every node `Unsupported` and reports it before its first value.
-    private suspend fun TrUAPIProductExecution.reportMaterialsUnsupported(tree: RendererNode, context: RenderContext, label: String) {
+    private suspend fun WorkerExecution.reportMaterialsUnsupported(tree: RendererNode, context: RenderContext, label: String) {
         runCancellableCatching {
-            resolveMaterials(tree, context, floatFilterable = false).use { resolution ->
+            runtime.resolveWorkerMaterials(this, tree, context, floatFilterable = false).use { resolution ->
                 withTimeoutOrNull(MATERIALS_REPORT_TIMEOUT) { resolution.resolved.first { it != null } }
             }
         }.logFailure("TrUAPI chat materials report for $label")
@@ -211,10 +208,12 @@ class TrUAPIChatWorker(
         is JsUiEvent.Type.InputFieldValueChange -> newValue.toByteArray(Charsets.UTF_8)
     }
 
-    private class ExecutionUnavailableException(cause: Throwable) : Exception(cause.message, cause)
-
     private companion object {
         const val NATIVE_PEER = "native"
+
+        // How long a message waits for a worker that is starting. The claim stays meanwhile, and
+        // the core keeps starting the worker: its own startup deadline is as long.
+        val EXECUTION_WAIT_TIMEOUT = 90.seconds
         val MATERIALS_REPORT_TIMEOUT = 1.seconds
     }
 }

@@ -12,16 +12,19 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -44,6 +47,7 @@ class ProductWorkerRefCounterTest {
         val disposed = AtomicInteger(0)
         val bootEntered = CompletableDeferred<Unit>()
         var bootFailure: Throwable? = null
+        var onDisposed: () -> Unit = {}
 
         override suspend fun boot(
             productId: ProductId,
@@ -54,7 +58,10 @@ class ProductWorkerRefCounterTest {
             gate?.await()
             bootFailure?.let { throw it }
             started.incrementAndGet()
-            scope.coroutineContext.job.invokeOnCompletion { disposed.incrementAndGet() }
+            scope.coroutineContext.job.invokeOnCompletion {
+                disposed.incrementAndGet()
+                onDisposed()
+            }
             return FakeWorker()
         }
     }
@@ -70,7 +77,7 @@ class ProductWorkerRefCounterTest {
     }
 
     @Test
-    fun `first acquire starts once for concurrent consumers and last release disposes`() = runTest {
+    fun `concurrent consumers share a worker and a new holder during disposal gets its replacement`() = runTest {
         val factory = FakeBootFactory()
         val counter = counter(factory)
 
@@ -85,9 +92,20 @@ class ProductWorkerRefCounterTest {
         advanceUntilIdle()
         assertEquals(0, factory.disposed.get()) // b still holds
 
+        val original = b.worker()
+        val replacement = CompletableDeferred<ProductWorker>()
+        factory.onDisposed = {
+            factory.onDisposed = {}
+            launch(start = CoroutineStart.UNDISPATCHED) {
+                val reopened = counter.acquire(productId, "reopened")
+                replacement.complete(reopened.worker())
+                reopened.release()
+            }
+        }
         b.release()
         advanceUntilIdle()
-        assertEquals(1, factory.disposed.get())
+        assertNotSame(original, replacement.await())
+        assertEquals(2, factory.disposed.get())
     }
 
     @Test

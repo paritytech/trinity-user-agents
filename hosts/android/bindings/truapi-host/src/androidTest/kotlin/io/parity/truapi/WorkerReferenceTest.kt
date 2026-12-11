@@ -2,8 +2,12 @@ package io.parity.truapi
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -16,16 +20,17 @@ import okio.ByteString
 import okio.ByteString.Companion.toByteString
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
-import uniffi.truapi.ExecutableKind
-import uniffi.truapi.ProductExecutionConfig
+import uniffi.truapi.WorkerState
 import uniffi.truapi.ProductId
 import uniffi.truapi.ProductRendererRenderRequest
 import uniffi.truapi.RenderContext
-import uniffi.truapi.WorkerTransition
 import java.util.UUID
-import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.TimeUnit
 
 @RunWith(AndroidJUnit4::class)
 class WorkerReferenceTest {
@@ -38,27 +43,48 @@ class WorkerReferenceTest {
     }
 
     @Test
+    fun aPendingWaitEndsWhenItsClaimIsReleasedOrTheSessionEnds() = runBlocking {
+        directory.mkdirs()
+        val bridge = InertHostBridge(context)
+        val workers = InstrumentedWorkerHost()
+        TrUAPIHostRuntime(bridge, instrumentedRuntimeConfig(directory.absolutePath), workers).use { runtime ->
+            assertNull(runtime.claimWorker(ProductId.parse("worker.dot").getOrThrow()))
+            val product = ProductId.parse("worker.testnet").getOrThrow()
+            val chat = requireNotNull(runtime.claimWorker(product))
+            val pocket = requireNotNull(runtime.claimWorker(product))
+            withTimeout(10_000) {
+                val chatWait = async(start = CoroutineStart.UNDISPATCHED) { chat.waitForExecution() }
+                val pocketWait = async(start = CoroutineStart.UNDISPATCHED) { pocket.waitForExecution() }
+                chat.release()
+                assertNull(chatWait.await())
+                assertFalse(pocketWait.isCompleted)
+                runtime.close()
+                assertNull(pocketWait.await())
+                assertNull(pocket.waitForExecution())
+            }
+            pocket.release()
+        }
+    }
+
+    @Test
     fun chatAndPocketOwnTheWorkerWhileARenderCanStillBeOpenAtLastRelease() = runBlocking {
         directory.mkdirs()
         val product = ProductId.parse("worker.testnet").getOrThrow()
-        val transitions = CopyOnWriteArrayList<WorkerTransition>()
-        val bridge = object : HostBridge by InertHostBridge(context) {
-            override fun requestWorkerTransition(productId: ProductId, transition: WorkerTransition) {
-                if (productId == product) transitions += transition
-            }
-        }
-        TrUAPIHostRuntime(bridge, instrumentedRuntimeConfig(directory.absolutePath)).use { runtime ->
-            val chat = runtime.claimWorker(product)
-            val pocket = runtime.claimWorker(product)
-            runtime.openProductExecution(bridge, ProductExecutionConfig(product, ExecutableKind.WORKER)).use { execution ->
+        val bridge = InertHostBridge(context)
+        val workers = InstrumentedWorkerHost()
+        TrUAPIHostRuntime(bridge, instrumentedRuntimeConfig(directory.absolutePath), workers).use { runtime ->
+            val chat = requireNotNull(runtime.claimWorker(product))
+            val pocket = requireNotNull(runtime.claimWorker(product))
+            val attempt = workers.awaitStart()
+            attempt.openExecution(bridge).use { execution ->
                 val endpoint = execution.startWsBridge()
+                val opened = CompletableDeferred<Unit>()
                 val received = Channel<ByteString>(Channel.UNLIMITED)
                 val client = OkHttpClient()
                 val request = Request.Builder().url("ws://127.0.0.1:${endpoint.port}/?t=${endpoint.token}").build()
                 val socket = client.newWebSocket(request, object : WebSocketListener() {
                     override fun onOpen(webSocket: WebSocket, response: Response) {
-                        // SCALE request id "p", system.handshake, protocol version 2.
-                        webSocket.send(byteArrayOf(4, 112, 1, 0, 0, 0, 2).toByteString())
+                        opened.complete(Unit)
                     }
 
                     override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
@@ -71,21 +97,32 @@ class WorkerReferenceTest {
                 })
                 try {
                     withTimeout(10_000) {
-                        received.receive()
-                        val face = execution.render(ProductRendererRenderRequest(RenderContext.PocketCard("loyalty"), byteArrayOf()))
+                        opened.await()
+                        assertTrue(attempt.moduleStarted())
+                        assertEquals(WorkerState.Pending, runtime.workerExecutionState(product).first())
+                        suspend fun handshake(codecVersion: Byte) {
+                            // SCALE request id "p", system.handshake, request envelope and codec version.
+                            assertTrue(socket.send(byteArrayOf(4, 112, 1, 0, 0, 0, codecVersion).toByteString()))
+                            received.receive()
+                        }
+                        handshake(2)
+                        assertEquals(WorkerState.Pending, runtime.workerExecutionState(product).first())
+                        handshake(3)
+                        val ready = requireNotNull(pocket.waitForExecution())
+                        val face = ready.render(ProductRendererRenderRequest(RenderContext.PocketCard("loyalty"), byteArrayOf()))
                         val first = launch { face.collect {} }
                         received.receive()
                         first.cancelAndJoin()
                         received.receive()
-                        val render = launch { face.collect {} }
+                        val render = async { runCatching { face.collect {} } }
                         received.receive()
                         pocket.release()
                         pocket.release()
-                        assertEquals(listOf(WorkerTransition.START), transitions.toList())
+                        assertNull(pocket.waitForExecution())
+                        assertFalse(workers.stopped.isDone)
                         chat.release()
-                        assertEquals(listOf(WorkerTransition.START, WorkerTransition.STOP), transitions.toList())
-                        render.cancelAndJoin()
-                        assertEquals(listOf(WorkerTransition.START, WorkerTransition.STOP), transitions.toList())
+                        assertEquals(attempt, workers.stopped.get(10, TimeUnit.SECONDS))
+                        assertTrue(render.await().exceptionOrNull() is RendererStreamException)
                     }
                 } finally {
                     socket.cancel()

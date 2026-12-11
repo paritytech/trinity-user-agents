@@ -53,14 +53,11 @@ import uniffi.truapi.ChatRoomParticipation
 import uniffi.truapi.ChatRoomPreview
 import uniffi.truapi.ChatRoomState
 import uniffi.truapi.HostRemindNextGameResponse
-import uniffi.truapi.HostChatActionSubscribeItem
 import uniffi.truapi.HostChatCreateRoomException
 import uniffi.truapi.HostDevicePermissionRequest
 import uniffi.truapi.HostFeatureSupportedRequest
 import uniffi.truapi.HostLocaleSubscribeItem
 import uniffi.truapi.HostPushNotificationRequest
-import uniffi.truapi.HostRendererActionSubscribeItem
-import uniffi.truapi.ProductRendererRenderRequest
 import uniffi.truapi.RemotePermission
 import uniffi.truapi.RemotePermissionRequest
 import uniffi.truapi.RendererNode
@@ -89,19 +86,24 @@ import uniffi.truapi.ChatRoomRegistrationStatus
 import uniffi.truapi.NativeGameCallbacks
 import uniffi.truapi.NativePocketObserver
 import uniffi.truapi.NativePublicProfileObserver
-import uniffi.truapi.NativeRendererObserver
+import uniffi.truapi.ProductRendererRenderRequest
+import uniffi.truapi.RendererObserver
 import uniffi.truapi.NativeSubscription
 import uniffi.truapi.PocketAddException
 import uniffi.truapi.PocketCardRemoval
 import uniffi.truapi.PocketCardSide
 import uniffi.truapi.PocketEntry
 import uniffi.truapi.DevicePermissionStatus
+import uniffi.truapi.ExecutionCallbacks
 import uniffi.truapi.ExpandedCardCoverOutcome
 import uniffi.truapi.ExpandedCardTurnOutcome
 import uniffi.truapi.ExtensionVersionMap
 import uniffi.truapi.NativeProductExecution
 import uniffi.truapi.NativeTrUApiHostRuntime
-import uniffi.truapi.NativeWorkerClaim
+import uniffi.truapi.WorkerEngine
+import uniffi.truapi.WorkerState
+import uniffi.truapi.WorkerExecution
+import uniffi.truapi.WorkerObserver
 import uniffi.truapi.NativeAnnouncedPairing
 import uniffi.truapi.PairedSsoPeer
 import uniffi.truapi.ResponderExit
@@ -115,7 +117,6 @@ import uniffi.truapi.NativeRuntimeConfigException
 import uniffi.truapi.StatementRenewalTarget
 import uniffi.truapi.TrackedStatementRenewalTarget
 import uniffi.truapi.StatementRenewalReport
-import uniffi.truapi.WorkerTransition
 import uniffi.truapi.WsBridgeEndpoint
 import uniffi.truapi.WsBridgeStartException
 import uniffi.truapi.HostRuntimeConfig
@@ -389,22 +390,6 @@ interface HostBridge {
     suspend fun transactionExtensionVersions(): ExtensionVersionMap = ExtensionVersionMap(chains = emptyList())
 
     /**
-     * Request a product worker transition. `Start` means run the worker now;
-     * `Stop` means it is no longer needed and may stop. Every transition
-     * arrives here in ledger order, the ones the app asks for by taking a
-     * reference of its own included.
-     *
-     * Demand is runtime-wide, so the core invokes this only on the bridge
-     * [TrUAPIHostRuntime] was built with, never on the per-execution bridge
-     * passed to [TrUAPIHostRuntime.openProductExecution]. Can arrive on any
-     * thread, including synchronously on the calling thread during
-     * `claimWorker` or a claim's `release`, often the main thread and
-     * re-entrantly: marshal the work off rather than blocking on another
-     * thread from inside it.
-     */
-    fun requestWorkerTransition(productId: ProductId, transition: WorkerTransition) {}
-
-    /**
      * The product's worker crashed [crashes] times in a row while it was
      * needed: tell the user that product is not working. The core keeps
      * starting it again, waiting longer each time, so this needs no answer.
@@ -430,8 +415,7 @@ interface HostBridge {
      * While [pending] is true, keep a background task running that awaits
      * [TrUAPIHostRuntime.runDurableRecovery]; false means nothing needs it.
      * Reported on change, starting with the state the runtime finds at
-     * launch. Runtime-wide, like [requestWorkerTransition], and arrives on a core
-     * thread: marshal the work off rather than blocking.
+     * launch. This runtime-wide callback arrives on a core thread.
      */
     fun durableWorkChanged(pending: Boolean) {}
 
@@ -497,7 +481,7 @@ interface HostBridge {
 
 /**
  * Native Chat storage and UI surface. Implement and pass to
- * [TrUAPIHostRuntime.openProductExecution] when the host supports the Chat
+ * [TrUAPIHostRuntime.openAppExecution] when the host supports the Chat
  * modality; hosts without it pass nothing.
  *
  * Threading: these run on the process-wide dispatch pool shared by every
@@ -687,7 +671,7 @@ val HOST_DEFAULT_CHAT_ROOM_CONFIG: ChatRoomConfig
 
 /**
  * Native game-reminder surface. Implement and pass to
- * [TrUAPIHostRuntime.openProductExecution] when the host can hold reminders;
+ * [TrUAPIHostRuntime.openAppExecution] when the host can hold reminders;
  * hosts without one pass nothing.
  *
  * The host holds one reminder per product: a schedule replaces the reminder
@@ -732,11 +716,6 @@ private class HostCallbackAdapter(private val bridge: HostBridge) : HostCallback
     // Infallible across the FFI for the same reason `onCoreLog` is.
     override fun onCoreEvent(marker: String, attributes: List<CoreAttribute>) {
         runCatching { bridge.onCoreEvent(marker, attributes) }
-    }
-
-    // Infallible across the FFI for the same reason `onCoreLog` is.
-    override fun requestWorkerTransition(productId: ProductId, transition: WorkerTransition) {
-        runCatching { bridge.requestWorkerTransition(productId, transition) }
     }
 
     // Infallible across the FFI for the same reason `onCoreLog` is.
@@ -1292,16 +1271,18 @@ object LocalhostBridgeBootstrap {
 /**
  * Process-owned Rust host runtime. Product executables open independent
  * connections from this object and share its authentication and core services.
+ * [workerEngine] runs the products' workers. A host that runs them in WebViews passes its WebView host.
  */
 class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor(
     bridge: HostBridge,
     runtimeConfig: HostRuntimeConfig,
+    workerEngine: WorkerEngine,
 ) : AutoCloseable {
     // Co-owns the adapter alongside the generated FfiConverter handle map,
     // which is what actually keeps the callback object alive for the runtime.
     private val callbackRetainer: HostCallbacks = HostCallbackAdapter(bridge)
-    private val inner: NativeTrUApiHostRuntime =
-        NativeTrUApiHostRuntime.withRuntimeConfig(callbackRetainer, runtimeConfig)
+    private var closed = false
+    private val inner = NativeTrUApiHostRuntime.withRuntimeConfig(callbackRetainer, runtimeConfig, workerEngine)
 
     // Co-owns the contacts adapter for as long as the runtime holds it.
     private var contactsRetainer: NativeContactsCallbacks? = null
@@ -1519,47 +1500,63 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
     }
 
     /**
-     * Open one executable connection with a host-assigned immutable context.
+     * Open an app connection for [productId].
      * Pass [chat] to install the host's Chat adapter; hosts without the Chat
      * modality omit it. Pass [game] to hold game reminders, and omit it where
-     * the host cannot.
+     * the host cannot. The worker engine opens its execution on the issuing host.
      */
-    @Throws(NativeRuntimeConfigException::class)
-    fun openProductExecution(
+    fun openAppExecution(
         bridge: HostBridge,
-        configuration: ProductExecutionConfig,
+        productId: ProductId,
         chat: ChatHostBridge? = null,
         game: GameHostBridge? = null,
-    ): TrUAPIProductExecution {
-        val adapter = HostCallbackAdapter(bridge)
-        val chatAdapter = chat?.let { ChatCallbackAdapter(it) }
-        val gameAdapter = game?.let { GameCallbackAdapter(it) }
-        val execution =
-            inner.openProductExecution(
-                adapter,
-                chatAdapter,
-                gameAdapter,
-                configuration,
-            )
-        return TrUAPIProductExecution(execution, adapter, chatAdapter, gameAdapter)
+    ): TrUAPIProductExecution = openExecutionWithBridges(bridge, chat, game) { callbacks ->
+        inner.openAppExecution(productId, callbacks)
     }
 
-    /**
-     * The first claim requests a worker start. Releasing the last claim requests a stop.
-     * A claim under an id the stack does not serve holds nothing.
-     */
-    fun claimWorker(productId: ProductId): NativeWorkerClaim = inner.claimWorker(productId)
-
-    /**
-     * Report that the product's worker stopped without the host asking: it
-     * crashed, its JS engine failed, or the system killed it. While references
-     * remain, a start transition follows through
-     * [HostBridge.requestWorkerTransition]. Not for a stop the host made after
-     * a stop transition.
-     */
-    fun workerExited(productId: ProductId) {
-        inner.workerExited(productId)
+    /** Open a widget connection for [productId], with the same adapters as [openAppExecution]. */
+    fun openWidgetExecution(
+        bridge: HostBridge,
+        productId: ProductId,
+        chat: ChatHostBridge? = null,
+        game: GameHostBridge? = null,
+    ): TrUAPIProductExecution = openExecutionWithBridges(bridge, chat, game) { callbacks ->
+        inner.openWidgetExecution(productId, callbacks)
     }
+
+    /** Report the latest startup state and subsequent replacements while collected. */
+    fun workerExecutionState(productId: ProductId): Flow<WorkerState> = observedFlow {
+        observeWorkerExecution(productId, object : WorkerObserver {
+            override fun changed(state: WorkerState) {
+                runCatching { trySend(state) }
+            }
+
+            override fun finished() {
+                runCatching { close() }
+            }
+        })
+    }
+
+    @Synchronized
+    private fun observeWorkerExecution(productId: ProductId, observer: WorkerObserver): NativeSubscription? =
+        if (closed) null else inner.observeWorkerExecution(productId, observer)
+
+    /** The first claim requests a start. Returns null for a product outside the host's stack. */
+    fun claimWorker(productId: ProductId): WorkerClaim? =
+        inner.claimWorker(productId)?.let { WorkerClaim(it, workerExecutionState(productId)) }
+
+    /** Resolve a worker's tree and report material failures to the execution that drew it. */
+    fun resolveWorkerMaterials(
+        execution: WorkerExecution,
+        tree: RendererNode,
+        context: RenderContext,
+        floatFilterable: Boolean,
+    ): MaterialsResolution = MaterialsResolution { observer ->
+        inner.resolveWorkerMaterials(execution, tree, context, floatFilterable, observer)
+    }
+
+    /** Replace a claimed worker while keeping its claims active. */
+    fun reloadWorker(productId: ProductId) = inner.reloadWorker(productId)
 
     /**
      * Forget one product: revoke its grants and Allow once answers, then
@@ -1861,7 +1858,11 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
      */
     fun nextStatementRenewalDelay(): java.time.Duration = inner.nextStatementRenewalDelay()
 
+    @Synchronized
     override fun close() {
+        if (closed) return
+        closed = true
+        inner.shutdownProductWorkers()
         inner.close()
     }
 }
@@ -1871,12 +1872,16 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
  * collection ends. Each emission replaces the last, so only the latest is kept
  * when the collector falls behind.
  */
-private fun <T> observedFlow(subscribe: ProducerScope<T>.() -> NativeSubscription): Flow<T> =
+private fun <T> observedFlow(subscribe: ProducerScope<T>.() -> NativeSubscription?): Flow<T> =
     callbackFlow {
         val subscription = subscribe()
-        awaitClose {
-            subscription.cancel()
-            subscription.close()
+        if (subscription == null) {
+            close()
+        } else {
+            awaitClose {
+                subscription.cancel()
+                subscription.close()
+            }
         }
     }.conflate()
 
@@ -1928,6 +1933,37 @@ class RendererStreamException(
     val reason: String,
 ) : Exception(reason)
 
+internal fun openExecutionWithBridges(
+    bridge: HostBridge,
+    chat: ChatHostBridge?,
+    game: GameHostBridge?,
+    open: (ExecutionCallbacks) -> NativeProductExecution,
+): TrUAPIProductExecution {
+    val hostAdapter = HostCallbackAdapter(bridge)
+    val chatAdapter = chat?.let(::ChatCallbackAdapter)
+    val gameAdapter = game?.let(::GameCallbackAdapter)
+    val execution = open(ExecutionCallbacks(hostAdapter, chatAdapter, gameAdapter))
+    return TrUAPIProductExecution(execution, hostAdapter, chatAdapter, gameAdapter)
+}
+
+/** Stream redraws from this execution until the renderer finishes or collection ends. */
+fun WorkerExecution.render(request: ProductRendererRenderRequest): Flow<RendererNode> =
+    observedFlow {
+        render(request, object : RendererObserver {
+            override fun onUpdate(node: RendererNode) {
+                runCatching { trySend(node) }
+            }
+
+            override fun onComplete() {
+                runCatching { close() }
+            }
+
+            override fun onError(reason: String) {
+                runCatching { close(RendererStreamException(reason)) }
+            }
+        })
+    }
+
 /**
  * One SPA or Chat executable connected to a shared [TrUAPIHostRuntime]. Closing
  * it shuts the connection down permanently; the runtime stays usable.
@@ -1951,66 +1987,6 @@ class TrUAPIProductExecution internal constructor(
     /** Revoke this execution's bridge registration while leaving it reusable. */
     fun stopWsBridge() {
         inner.stopWsBridge()
-    }
-
-    /**
-     * Publish one native Chat action, buffering it until the product
-     * connection subscribes.
-     */
-    @Throws(ProductRuntimeException::class)
-    fun publishChatAction(action: HostChatActionSubscribeItem) {
-        inner.publishChatAction(action)
-    }
-
-    /**
-     * Republish the product-scoped native Chat room list. Call it whenever the
-     * host's own rooms change, including when a host joins a registered bot to
-     * a room.
-     */
-    fun notifyChatRoomsChanged(rooms: List<ChatRoom>) {
-        inner.notifyChatRoomsChanged(rooms)
-    }
-
-    /**
-     * Request a native renderer tree for one render context. The flow
-     * subscribes on collection, so a closed or non-Worker execution fails the
-     * collector with [ProductRuntimeException] rather than this call. It
-     * cancels the renderer when collection ends;
-     * each emission is a complete replacement tree, so only the latest is kept
-     * when the collector falls behind.
-     */
-    fun render(request: ProductRendererRenderRequest): Flow<RendererNode> =
-        observedFlow {
-            inner.render(
-                request,
-                object : NativeRendererObserver {
-                    // The core declares all three infallible, so uniffi has no
-                    // error type to convert a throw into and panics -- which
-                    // aborts under `panic = "abort"`.
-                    override fun onUpdate(node: RendererNode) {
-                        runCatching { trySend(node) }
-                    }
-
-                    override fun onComplete() {
-                        runCatching { close() }
-                    }
-
-                    // The last tree sent is partial, so closing with a cause
-                    // keeps this distinct from a clean end for the collector.
-                    override fun onError(reason: String) {
-                        runCatching { close(RendererStreamException(reason)) }
-                    }
-                },
-            )
-        }
-
-    /**
-     * Publish one native renderer action, buffering it until the product
-     * connection subscribes.
-     */
-    @Throws(ProductRuntimeException::class)
-    fun publishRendererAction(item: HostRendererActionSubscribeItem) {
-        inner.publishRendererAction(item)
     }
 
     /**

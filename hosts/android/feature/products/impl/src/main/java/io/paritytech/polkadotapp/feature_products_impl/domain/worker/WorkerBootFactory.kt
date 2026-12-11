@@ -5,7 +5,6 @@ import io.paritytech.polkadotapp.common.utils.CoroutineDispatchers
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.BindableProductsBotApi
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIHostRuntimeProvider
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker.TrUAPIChatWorker
-import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker.TrUAPIWorkerSupervisor
 import kotlinx.coroutines.CoroutineScope
 import uniffi.truapi.ProductId
 import javax.inject.Inject
@@ -18,8 +17,7 @@ import javax.inject.Inject
 interface WorkerBootFactory {
     /**
      * Boots the worker for [productId] on [scope], wiring [botApi] as its host-call surface.
-     * Throws when the core cannot produce one. A product with no worker script still boots here and
-     * surfaces as a supervisor `Failed` state later.
+     * Throws if the runtime cannot claim the product. The core retries a worker whose module fails to start.
      */
     suspend fun boot(
         productId: ProductId,
@@ -30,7 +28,6 @@ interface WorkerBootFactory {
 
 class RealWorkerBootFactory @Inject constructor(
     private val runtimeProvider: Lazy<TrUAPIHostRuntimeProvider>,
-    private val workerSupervisor: Lazy<TrUAPIWorkerSupervisor>,
     private val dispatchers: CoroutineDispatchers,
 ) : WorkerBootFactory {
     override suspend fun boot(
@@ -40,7 +37,6 @@ class RealWorkerBootFactory @Inject constructor(
     ): ProductWorker = TrUAPIChatWorker(
         productId = productId,
         runtime = runtimeProvider.get().runtime().getOrThrow(),
-        workers = workerSupervisor.get(),
         chatMessaging = botApi,
         scope = scope,
         dispatchers = dispatchers,
