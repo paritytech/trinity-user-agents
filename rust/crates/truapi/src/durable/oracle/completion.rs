@@ -35,18 +35,18 @@ pub trait CompletionOracle: Send + Sync {
 pub trait PassScope: Send + Sync {
 	/// Whether `tx` took effect at `head`.
 	///
-	/// Asked at both heads. A yes at the finalized head finalizes the
-	/// transaction. A yes at the best head marks it succeeded until a reorg
-	/// undoes it.
+	/// The ladder asks this at both heads. A yes at the finalized head
+	/// finalizes the transaction. A yes at the best head marks it succeeded
+	/// until a reorg undoes it.
 	fn proven_completed(&self, tx: &DurableTxEntry, head: HeadKind) -> bool;
 
 	/// Whether `tx` has not taken effect at `head` and cannot have taken
 	/// effect and been undone since.
 	///
-	/// Asked at the best head while the transaction can still be included,
-	/// where a yes skips the block search for this pass. Asked at the
-	/// finalized head once no later block can include it, where a yes fails
-	/// the transaction for good.
+	/// The ladder asks this at the best head while the transaction can still
+	/// be included, and there a yes skips the block search for this pass. It
+	/// asks at the finalized head once no later block can include the
+	/// transaction, and there a yes fails the transaction for good.
 	fn proven_not_completed(&self, _tx: &DurableTxEntry, _head: HeadKind) -> bool {
 		false
 	}
@@ -54,11 +54,11 @@ pub trait PassScope: Send + Sync {
 	/// Whether no block after `head` can include `tx`, for example because
 	/// the nonce it signed is used up.
 	///
-	/// Asked at the finalized head before the transaction's era ends. A yes
-	/// fails the transaction early, once the block search has not found it
-	/// in any block up to that head. The implementation does not need to
-	/// know whether `tx` was included at or before `head`: the caller checks
-	/// that with the block search.
+	/// The ladder asks this at the finalized head before the transaction's
+	/// era ends. A yes fails the transaction early, once the block search has
+	/// not found it in any block up to that head. The implementation does not
+	/// need to know whether `tx` was included at or before `head`. The caller
+	/// checks that with the block search.
 	fn proven_unincludable(&self, _tx: &DurableTxEntry, _head: HeadKind) -> bool {
 		false
 	}

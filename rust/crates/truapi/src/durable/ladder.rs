@@ -82,9 +82,9 @@ pub async fn evaluate_ladder(
 	search_rule(tx, view, last_includable).await
 }
 
-/// The last block that can include `tx`, once one is known: its death once
-/// the finalized head has passed it, or the finalized head when the domain
-/// proves no later block can include it.
+/// The last block that can include `tx`, once one is known. That is its death
+/// once the finalized head has passed it, or the finalized head when the
+/// domain proves no later block can include it.
 fn last_includable_block(tx: &DurableTxEntry, scope: &dyn PassScope, heads: &Heads) -> Option<u64> {
 	let death = tx.window.death();
 	// One block past the era's death, as on Android, so a terminal verdict

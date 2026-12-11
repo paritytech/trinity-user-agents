@@ -482,8 +482,8 @@ fn an_unincludable_transaction_read_through_finalized_expires_without_searching(
 	})
 }
 
-/// Its own inclusion can be what used up its nonce, after which the effect
-/// moved on: the search, not the oracle, decides it then.
+/// Its own inclusion may have used up its nonce. The block search then finds
+/// it, and it succeeds.
 #[test]
 fn an_unincludable_transaction_the_search_finds_succeeds() {
 	block_on(async {
