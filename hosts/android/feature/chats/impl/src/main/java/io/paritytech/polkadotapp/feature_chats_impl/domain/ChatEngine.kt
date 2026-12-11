@@ -220,6 +220,13 @@ class ChatEngine @Inject constructor(
         }.inBackground()
     }
 
+    fun subscribeMessageById(chatId: ChatId, messageId: ChatMessageId): Flow<ChatMessage?> {
+        return flowOfAll {
+            val customContentDecoder = getCustomContentDecoder(chatId)
+            chatMessageRepository.subscribeMessageById(messageId, customContentDecoder)
+        }.inBackground()
+    }
+
     fun subscribeOutgoingMessagesByStatus(
         chatId: ChatId,
         status: ChatMessage.Status,

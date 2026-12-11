@@ -25,6 +25,7 @@ import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
+import androidx.compose.ui.unit.Density
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsAnimationCompat
@@ -65,6 +66,7 @@ import io.paritytech.polkadotapp.common.utils.isEnabled
 import io.paritytech.polkadotapp.common.utils.logFailure
 import io.paritytech.polkadotapp.common.utils.observe
 import io.paritytech.polkadotapp.common.utils.observeWhenCreated
+import io.paritytech.polkadotapp.design.components.docklet.DockletGestures
 import io.paritytech.polkadotapp.design.theme.PolkadotTheme
 import io.paritytech.polkadotapp.designsystem.themes.PolkadotAppTheme
 import io.paritytech.polkadotapp.feature_connection_status_api.presentation.ChainHealthBarDefaults
@@ -117,8 +119,13 @@ class RootActivity : AppCompatActivity(R.layout.activity_root) {
 
     private val dockletInputEvents = DockletInputEvents()
 
-    private val dockletEdgeTouchGate by lazy(LazyThreadSafetyMode.NONE) {
-        DockletEdgeTouchGate(ViewConfiguration.get(this).scaledTouchSlop.toFloat())
+    private val dockletAutoHideTouchGate by lazy(LazyThreadSafetyMode.NONE) {
+        DockletAutoHideTouchGate(ViewConfiguration.get(this).scaledTouchSlop.toFloat())
+    }
+
+    private val dockletStripTouches by lazy(LazyThreadSafetyMode.NONE) {
+        val pullSlop = with(Density(this)) { DockletGestures.StripPullSlop.toPx() }
+        DockletStripTouches(DockletStripTouchGate(pullSlop, DockletGestures.StripTapTimeout))
     }
 
     private val navHostFragment: NavHostFragment by lazy(LazyThreadSafetyMode.NONE) {
@@ -166,17 +173,20 @@ class RootActivity : AppCompatActivity(R.layout.activity_root) {
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         val touch = when (ev.actionMasked) {
-            MotionEvent.ACTION_DOWN -> dockletEdgeTouchGate.onDown(DockletInput.Touch(ev.x, ev.y), onBackGestureEdge = isOnBackGestureEdge(ev.x))
-            MotionEvent.ACTION_MOVE -> dockletEdgeTouchGate.onMove(ev.x, ev.y)
-            MotionEvent.ACTION_UP -> dockletEdgeTouchGate.onUp()
+            MotionEvent.ACTION_DOWN -> {
+                dockletAutoHideTouchGate.onDown(DockletInput.Touch(ev.x, ev.y), onBackGestureEdge = isOnBackGestureEdge(ev.x))
+                null
+            }
+            MotionEvent.ACTION_MOVE -> dockletAutoHideTouchGate.onMove(ev.x, ev.y)
+            MotionEvent.ACTION_UP -> dockletAutoHideTouchGate.onUp()
             MotionEvent.ACTION_CANCEL -> {
-                dockletEdgeTouchGate.onCancel()
+                dockletAutoHideTouchGate.onCancel()
                 null
             }
             else -> null
         }
         touch?.let(dockletInputEvents::report)
-        return super.dispatchTouchEvent(ev)
+        return dockletStripTouches.dispatch(ev) { super.dispatchTouchEvent(it) }
     }
 
     private fun isOnBackGestureEdge(x: Float): Boolean {
@@ -256,7 +266,7 @@ class RootActivity : AppCompatActivity(R.layout.activity_root) {
                     PolkadotTheme {
                         ObserveViewModelEvents(viewModel, appNotifier)
 
-                        AppNotificationHost(notifier = appNotifier)
+                        AppNotificationHost(modifier = Modifier.fillMaxSize(), notifier = appNotifier)
                     }
                 }
             }
@@ -345,6 +355,7 @@ class RootActivity : AppCompatActivity(R.layout.activity_root) {
                             chainsHealth = chainsHealth,
                             dockletInputs = dockletInputEvents.events,
                             backdropSource = navHost,
+                            onDockletCatchStrip = { dockletStripTouches.catchStrip = it },
                         )
                     }
                 }

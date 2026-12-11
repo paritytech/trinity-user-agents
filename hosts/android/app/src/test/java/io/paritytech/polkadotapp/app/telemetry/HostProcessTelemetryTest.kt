@@ -5,11 +5,9 @@ import android.util.Log
 import io.mockk.mockk
 import io.mockk.slot
 import io.mockk.verify
-import io.paritytech.polkadotapp.common.data.telemetry.CriticalIssue
 import io.paritytech.polkadotapp.common.data.telemetry.HostEvent
 import io.paritytech.polkadotapp.common.data.telemetry.HostEventLevel
 import io.paritytech.polkadotapp.common.data.telemetry.HostEventOrigin
-import io.paritytech.polkadotapp.common.data.telemetry.HostEventOriginProvider
 import io.paritytech.polkadotapp.common.data.telemetry.HostLogSink
 import io.paritytech.polkadotapp.common.data.telemetry.baseExtras
 import io.paritytech.polkadotapp.common.data.telemetry.baseTags
@@ -45,6 +43,19 @@ class HostProcessTelemetryTest {
         )
 
         capture.capture { error("event metadata must stay lazy") }
+
+        verifyNothingSentToSentry()
+    }
+
+    @Test
+    fun `captures nothing when the event builder answers nothing`() {
+        val capture = RealHostEventCapture(
+            enabledProvider = HostTelemetryEnabledProvider { true },
+            sentryCapture = sentryCapture,
+            logSink = Provider { logSink },
+        )
+
+        capture.capture { null }
 
         verifyNothingSentToSentry()
     }
@@ -123,80 +134,6 @@ class HostProcessTelemetryTest {
             ),
             attributes.captured,
         )
-    }
-
-    @Test
-    fun `captures an issue as one error event grouped on its flow and kind`() {
-        var sentryEvent: SentryEvent? = null
-        val capture = RealCriticalIssueCapture(
-            enabledProvider = HostTelemetryEnabledProvider { true },
-            originProvider = HostEventOriginProvider { origin },
-            sentryCapture = SentryEventCapture { sentryEvent = it },
-        )
-
-        capture.capture(
-            CriticalIssue(flow = "product-notification", kind = "add-failed", error = SecurityException("alarms off")),
-        )
-
-        val event = checkNotNull(sentryEvent)
-        assertEquals(
-            listOf(
-                "product-notification.add-failed",
-                SentryLevel.ERROR,
-                "host.telemetry",
-                listOf("product-notification", "add-failed"),
-                mapOf(
-                    "host.platform" to "android",
-                    "host.app_variant" to "nightly",
-                    "host.app_flavor" to "gp",
-                    "host.native_app_version" to "1.2.3",
-                    "host.os_version" to "15",
-                    "flow" to "product-notification",
-                    "kind" to "add-failed",
-                    "errorType" to "java.lang.SecurityException",
-                ),
-                mapOf<String, Any>("host.app_build" to 42L),
-            ),
-            listOf(event.message?.formatted, event.level, event.logger, event.fingerprints, event.tags, event.extras),
-        )
-    }
-
-    @Test
-    fun `an issue without an error carries no error type`() {
-        var sentryEvent: SentryEvent? = null
-        val capture = RealCriticalIssueCapture(
-            enabledProvider = HostTelemetryEnabledProvider { true },
-            originProvider = HostEventOriginProvider { origin },
-            sentryCapture = SentryEventCapture { sentryEvent = it },
-        )
-
-        capture.capture(CriticalIssue(flow = "product-notification", kind = "store-failed", error = null))
-
-        assertEquals(
-            mapOf(
-                "host.platform" to "android",
-                "host.app_variant" to "nightly",
-                "host.app_flavor" to "gp",
-                "host.native_app_version" to "1.2.3",
-                "host.os_version" to "15",
-                "flow" to "product-notification",
-                "kind" to "store-failed",
-            ),
-            sentryEvent?.tags,
-        )
-    }
-
-    @Test
-    fun `does not read the origin or capture an issue when host telemetry is disabled`() {
-        val capture = RealCriticalIssueCapture(
-            enabledProvider = HostTelemetryEnabledProvider { false },
-            originProvider = HostEventOriginProvider { error("origin must stay unread") },
-            sentryCapture = sentryCapture,
-        )
-
-        capture.capture(CriticalIssue(flow = "product-notification", kind = "add-failed", error = null))
-
-        verifyNothingSentToSentry()
     }
 
     @Test

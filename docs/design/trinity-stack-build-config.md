@@ -41,9 +41,9 @@ needs one.
 
 ## Proposal
 
-A build config is a small JSON file that names one stack by its link, which holds the descriptor's URL and the
-publisher's key. A build has one config for each stack it offers. Every mobile build offers one stack, and some dotli
-deployments offer several.
+A build config is a small JSON file that names one stack by its link, which holds the descriptor's URL and, for a signed
+stack, the publisher's key. A build has one config for each stack it offers. Every mobile build offers one stack, and
+some dotli deployments offer several.
 
 ```mermaid
 flowchart LR
@@ -86,8 +86,8 @@ The design has five parts:
 
 - `name` matches `[a-z0-9][a-z0-9-]*` and names the descriptor copy, `<name>.json`, in the config's directory. It need
   not equal the descriptor's `id`.
-- `link` is what RFC 2 calls the stack's pointer. It must carry the key, because RFC 2 requires a built-in stack to be
-  signed.
+- `link` is what RFC 2 calls the stack's pointer. It must carry the key when `allowed` is true. Any other config may
+  name an unsigned stack, such as a local previewnet-engine network.
 - `reservedValues` has the fields of the core's `ReservedValuesPolicy`, and only `allowed` is required.
 - `extraGenesisHashes` and `extraTlds` name more genesis hashes and TLDs that the build's stack may not use. The core
   refuses them together with `allowed: true`.
@@ -114,13 +114,13 @@ changed in its pull request's body.
 
 The builds listed in [#1899](https://github.com/paritytech/trinity-user-agents/issues/1899) would have these configs:
 
-| Build               | Config                    | `name`          | `allowed` |
-| ------------------- | ------------------------- | --------------- | --------- |
-| Parity nightly      | `nightly.build.json`      | `paseo-next-v2` | `false`   |
-| Parity preview      | `preview.build.json`      | `previewnet`    | `false`   |
-| Parity release      | `release.build.json`      | `polkadot`      | `true`    |
-| Parity mainnet fork | `mainnet-fork.build.json` | `polkadot-test` | `true`    |
-| PCF production      | `production.build.json`   | `polkadot`      | `true`    |
+| Build               | Config                    | `name`          | `reservedValues.allowed` |
+| ------------------- | ------------------------- | --------------- | ------------------------ |
+| Parity nightly      | `nightly.build.json`      | `paseo-next-v2` | `false`                  |
+| Parity preview      | `preview.build.json`      | `previewnet`    | `false`                  |
+| Parity release      | `release.build.json`      | `polkadot`      | `true`                   |
+| Parity mainnet fork | `mainnet-fork.build.json` | `polkadot-test` | `true`                   |
+| PCF production      | `production.build.json`   | `polkadot`      | `true`                   |
 
 Parity's configs live in `stacks/` next to the descriptor copies. Each names a signed stack from `known-stacks.json`
 with the link it has there. The Release config gives the reserved-values permission to the key PCF signs `polkadot`
@@ -181,8 +181,8 @@ by hand with `npm run stacks:update`.
 
 `ProductRuntimeConfig.stack` takes only those two byte arrays. dotli therefore cannot move to the `@parity/truapi-host`
 release that takes a config until every network it offers has one. That includes each network of a deployment that
-offers several, such as its Docker image. How such a deployment bundles its configs and lets the person pick a network
-is up to dotli.
+offers several, such as dotli.dev and dotli's Docker image. How such a deployment bundles its configs and lets the
+person pick a network is up to dotli.
 
 polkadot-desktop uses the same web runtime as dotli. Once it moves to a release that takes a config, it passes one in
 `ProductRuntimeConfig.stack` the same way.
@@ -190,12 +190,12 @@ polkadot-desktop uses the same web runtime as dotli. Once it moves to a release 
 An app update can ship a different config while the device still stores a descriptor from the old one. The core handles
 three cases:
 
-- If the key changed, the core never reads the old record, because it stores a stack's record under the publisher's
-  key.
+- If the key changed, the core never reads the old record, because it stores a stack's record under the publisher's key.
+  It stores an unsigned stack's record under its URL, so changing that URL also starts a new record.
 - If the stored copy breaks the new config's policy or changes a pinned field, the core ignores it and runs the bundled
   copy.
-- If only the URL changed, the core reads the stored record, starts from whichever of the stored and bundled copies has
-  the higher `sequence`, and fetches from the new URL.
+- If only a signed stack's URL changed, the core reads the stored record, starts from whichever of the stored and
+  bundled copies has the higher `sequence`, and fetches from the new URL.
 
 ## Checking a config
 
@@ -203,7 +203,8 @@ three cases:
 next to it and checks them together, without using the network:
 
 - The core's reader accepts the config.
-- The descriptor verifies under the key in the config's link and has not passed its `expiresAt`.
+- The descriptor verifies under the key in the config's link, when the link carries one, and has not passed its
+  `expiresAt`.
 - The descriptor passes the config's policy, which the command checks with the core's own `Stack::bundled`.
 - A config with `allowed: true` is refused if its descriptor names no reserved genesis hash or TLD.
 
@@ -218,13 +219,15 @@ A test in `truapi-host-cli` runs the same checks, except the one on `expiresAt`,
 pull request. It also checks each config's stack and link against `known-stacks.json`.
 
 After it bundles a stack, `scripts/update-stacks.sh` runs `stack verify --config` on each config in `stacks/` that names
-that stack. If the new copy fails one, the script puts back the previous copy and its `stacks/light-specs/` file, and
-reports the stack as not refreshed, as it does for a stack it cannot fetch. The pull request then carries the other
-stacks, and the run goes red. The first scheduled run after that pull request is merged or closed tries the stack again,
-so the stack comes in once its publisher fixes it.
+that stack, if the config passed the same check with the committed copy before the refresh. If the new copy fails one,
+the script puts back the previous copy and its `stacks/light-specs/` file, and reports the stack as not refreshed, as it
+does for a stack it cannot fetch. The pull request then carries the other stacks, and the run goes red. The first
+scheduled run after that pull request is merged or closed tries the stack again, so the stack comes in once its
+publisher fixes it.
 
 The refresh and the iOS Release pipeline run the released `truapi-host`. While that release has no `--config`, both skip
-the check.
+the check. The test in `truapi-host-cli` still checks a config the refresh skips, such as one whose committed copy is
+past `expiresAt`, and fails on the refresh's pull request when the refreshed copy breaks it.
 
 ## Alternatives we rejected
 

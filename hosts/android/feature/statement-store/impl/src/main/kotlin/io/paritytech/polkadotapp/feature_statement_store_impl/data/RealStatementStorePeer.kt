@@ -3,65 +3,50 @@ package io.paritytech.polkadotapp.feature_statement_store_impl.data
 import io.paritytech.polkadotapp.chains.multiNetwork.KnownChains
 import io.paritytech.polkadotapp.chains.multiNetwork.chain.model.ChainId
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.StatementStorePeer
-import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.delay
+import io.paritytech.polkadotapp.feature_statement_store_api.domain.models.StatementStoreActivity
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.emitAll
-import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.onEach
-import kotlinx.coroutines.flow.transformLatest
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.update
 import javax.inject.Inject
 import javax.inject.Singleton
-import kotlin.time.Duration
-import kotlin.time.Duration.Companion.seconds
 
-private val HANDOVER_GRACE: Duration = 2.seconds
-
-@OptIn(ExperimentalCoroutinesApi::class)
 @Singleton
-class RealStatementStorePeer internal constructor(
+class RealStatementStorePeer @Inject constructor(
     knownChains: KnownChains,
-    private val handoverGrace: Duration,
-) : StatementStorePeer {
-    @Inject
-    constructor(knownChains: KnownChains) : this(knownChains, HANDOVER_GRACE)
-
+) : StatementStorePeer, StatementSubscriptionTracker {
     override val chainId: ChainId = knownChains.people
 
-    private val answering = MutableStateFlow(0)
+    private val subscriptions = MutableStateFlow<Map<Any, StatementStoreActivity>>(emptyMap())
 
-    override fun observeAnswered(): Flow<Boolean> = flow {
-        var everAnswered = false
+    override fun observeActivity(): Flow<StatementStoreActivity> = subscriptions
+        .map { it.values.resolve() }
+        .distinctUntilChanged()
 
-        emitAll(
-            answering
-                .map { it > 0 }
-                .distinctUntilChanged()
-                .transformLatest { answered ->
-                    // Holding the first reading would stall every source combined with it, so only a loss waits.
-                    if (answered) everAnswered = true else if (everAnswered) delay(handoverGrace)
-
-                    emit(answered)
-                }
-                .distinctUntilChanged(),
-        )
-    }
-
-    fun <T> track(pages: Flow<Result<T>>): Flow<Result<T>> {
-        var counted = false
+    override fun <T> track(pages: Flow<Result<T>>): Flow<Result<T>> {
+        val key = Any()
 
         return pages
-            .onEach { page ->
-                if (!counted && page.isSuccess) {
-                    counted = true
-                    answering.update { it + 1 }
-                }
-            }
-            .onCompletion { if (counted) answering.update { it - 1 } }
+            .onStart { opened(key) }
+            .onEach { page -> if (page.isSuccess) answered(key) }
+            .onCompletion { cause -> if (cause is CancellationException) closed(key) else failed(key) }
     }
+
+    private fun opened(key: Any) = subscriptions.update { current ->
+        current.filterValues { it != StatementStoreActivity.Failed } + (key to StatementStoreActivity.Waiting)
+    }
+
+    private fun answered(key: Any) = subscriptions.update { it + (key to StatementStoreActivity.Answered) }
+
+    private fun failed(key: Any) = subscriptions.update { it + (key to StatementStoreActivity.Failed) }
+
+    private fun closed(key: Any) = subscriptions.update { it - key }
+
+    private fun Collection<StatementStoreActivity>.resolve(): StatementStoreActivity =
+        maxByOrNull { it.precedence } ?: StatementStoreActivity.Idle
 }

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Write stacks/<name>.link and refresh stacks/<name>.json, the copies host builds bundle, for each
 # known stack in rust/crates/trinity-stack/known-stacks.json whose link carries a key, skipping
-# unsigned ones since host builds bundle only signed copies, and delete the copies of any other stack.
+# unsigned ones since Parity's builds ship only signed stacks, and delete the copies of any other stack.
 # A stack with a stacks/light-specs/<name>.json gets its light specs refreshed too; truapi-host ships
 # them so its light client starts without the spec servers.
 # A refreshed copy that fails a host build config in stacks/ naming its stack is replaced by the
