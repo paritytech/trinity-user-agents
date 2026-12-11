@@ -15,4 +15,5 @@ The core bounds the v2 chat fields that a host draws. A message has at most 64 r
 or placeholder is at most 1 KiB, and a HOP file has a size from 1 byte to 128 MiB. A field over a bound fails the call
 with `MalformedFrame` before the host sees it.
 
-A feed update or a preview can carry a contact event, a call or a payment, which the hosts draw with their own strings.
+A feed update or a preview can carry a contact event, a call or a payment. The core passes these records to the host
+unchanged, and the host decides how to show them.

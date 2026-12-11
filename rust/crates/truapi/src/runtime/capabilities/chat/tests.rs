@@ -812,10 +812,10 @@ fn previews_of_the_user() -> [latest::ChatRoomPreview; 3] {
 	]
 }
 
-// The iOS and Android hosts draw a contact event, a call and a payment with
-// their own strings. The core passes these bodies to the host as it screens
-// them, in a message, a reply quote, an edit and a preview, in a room the host
-// stores and in one the product keeps. A refusal leaves them out of the chat.
+// The core passes a contact event, a call and a payment to the host as it
+// screens them, in a message, a reply quote, an edit and a preview, in a room
+// the host stores and in one the product keeps. How the host shows them is up
+// to the host.
 #[test]
 fn a_contact_event_call_or_payment_reaches_the_host() {
 	let chat = RecordingHost::with_rooms(&[hosted("stored"), hosted("sourced")]);
