@@ -22,6 +22,17 @@ struct MaterialsFaceTests {
         #expect(harness.resolver.events == [.started(0), .started(1), .cancelled(0)])
     }
 
+    @Test func showingTheFollowedTreeAgainStartsNoResolution() throws {
+        let harness = try makeHarness()
+
+        harness.face.show(.string(text: "face"))
+        harness.face.show(.string(text: "face"))
+        #expect(harness.resolver.events == [.started(0)])
+
+        harness.face.show(.string(text: "other"))
+        #expect(harness.resolver.events == [.started(0), .started(1), .cancelled(0)])
+    }
+
     @Test func aNodePlainForAnAppReasonIsReportedOncePerResolution() async throws {
         let harness = try makeHarness()
         let failing = drawing([layerWithMissingImage()], noiseSeed: 0)
@@ -38,7 +49,7 @@ struct MaterialsFaceTests {
         }
         #expect(first.reports == [expected])
 
-        harness.face.show(.string(text: "face"))
+        harness.face.show(.string(text: "face again"))
         let second = try harness.resolution(at: 1)
         second.push(failing)
         #expect(try await withTimeout(.hangGuard) { await second.nextReport() } == expected)
@@ -114,14 +125,6 @@ private extension Harness {
     }
 }
 
-private struct MissingImageLoader: MaterialImageLoaderProtocol {
-    struct Missing: Error {}
-
-    func bytes(for _: ImageSource) async throws -> Data {
-        throw Missing()
-    }
-}
-
 @MainActor
 private func makeHarness() throws -> Harness {
     let gpu = try #require(GPUContext.shared)
@@ -138,9 +141,10 @@ private func makeHarness() throws -> Harness {
         context: .pocketCard(cardId: "card"),
         resolver: resolver,
         gpuContext: gpu,
-        imageLoader: MissingImageLoader(),
+        imageLoader: StubMaterialImageLoader(),
         noiseCache: noiseCache,
-        logger: SilentLogger()
+        logger: SilentLogger(),
+        baseScheduler: .shared
     )
     return Harness(face: face, resolver: resolver, noiseSeeds: noiseSeeds)
 }
@@ -161,22 +165,6 @@ private func awaitChange(
             return
         }
         throw CancellationError()
-    }
-}
-
-/// Returns once `holds` is true. Observation is armed before each check, so a change between two checks wakes the
-/// wait rather than being missed.
-@MainActor
-private func awaitUntil(_ holds: @escaping @Sendable @MainActor () -> Bool) async throws {
-    try await withTimeout(.hangGuard) { @MainActor in
-        let (changes, signal) = AsyncStream.makeStream(of: Void.self)
-        while true {
-            try Task.checkCancellation()
-            if withObservationTracking(holds, onChange: { signal.yield() }) { return }
-            for await _ in changes {
-                break
-            }
-        }
     }
 }
 

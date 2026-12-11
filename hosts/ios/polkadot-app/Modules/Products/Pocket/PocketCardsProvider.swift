@@ -8,11 +8,19 @@ struct PocketCardViewModel: Identifiable {
     let key: PocketCardKey
     let title: String
     let privileged: Bool
-    let face: CustomMessageWidgetNode?
-    /// The tree `face` was drawn from, which its Materials are resolved against.
+    /// The tree the face is drawn from, which its Materials are resolved against.
     let tree: RendererNode?
+    let face: CustomMessageWidgetNode?
 
     var id: String { key.storageId }
+
+    init(key: PocketCardKey, title: String, privileged: Bool, tree: RendererNode?) {
+        self.key = key
+        self.title = title
+        self.privileged = privileged
+        self.tree = tree
+        face = tree?.toWidgetNode()
+    }
 }
 
 /// Assembles the collection the Wallet tab shows: the cards the host holds,
@@ -74,7 +82,6 @@ struct PocketCardsProvider {
             key: card.key,
             title: card.title,
             privileged: card.privileged,
-            face: face?.toWidgetNode(),
             tree: face
         )
     }
