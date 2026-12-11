@@ -2,7 +2,6 @@ import BulletinChain
 import Foundation
 import GPURendering
 import IssueMonitoring
-import Kingfisher
 import Materials
 import Observation
 import PolkadotUI
@@ -19,7 +18,13 @@ import TrUAPIHost
 @Observable
 @MainActor
 final class DebugPocketFacePreviewViewModel {
-    var url = "http://127.0.0.1:5173/pocket/devicehood.json"
+    #if targetEnvironment(simulator)
+        private static let defaultURL = "http://localhost:5173/many-images.json"
+    #else
+        private static let defaultURL = "http://192.168.2.157:5173/many-images.json"
+    #endif
+
+    var url = DebugPocketFacePreviewViewModel.defaultURL
     private(set) var face: CustomMessageWidgetNode?
     private(set) var refusal: String?
     private(set) var isLoading = false
@@ -39,7 +44,7 @@ final class DebugPocketFacePreviewViewModel {
     var materialLines: [String] {
         guard let materialsFace else { return keepLog }
         let nodes = materialsFace.materials?.nodes ?? []
-        let nodeLines = nodes.indices.flatMap { Self.lines(forNode: $0, of: materialsFace) }
+        let nodeLines = nodes.indices.flatMap { materialsFace.debugLines(forNode: $0) }
         let seed = materialsFace.materials.map { ["noise seed: \($0.noiseSeed)"] } ?? []
         return keepLog + nodeLines + seed + materialsFace.log
     }
@@ -79,7 +84,6 @@ final class DebugPocketFacePreviewViewModel {
 
         isLoading = true
         defer { isLoading = false }
-        materialsFace = nil
         keepLog = []
 
         do {
@@ -88,12 +92,12 @@ final class DebugPocketFacePreviewViewModel {
                 throw DebugPocketFacePreviewError.notUtf8
             }
             let tree = try parseRendererNodeJson(json: json)
-            face = tree.toWidgetNode()
-            drawnURL = address
-            draws += 1
             refusal = nil
             await keepMaterials(of: tree, faceURL: address)
             drawMaterials(of: tree, faceURL: address)
+            face = tree.toWidgetNode()
+            drawnURL = address
+            draws += 1
         } catch {
             show(refusal: "\(error)")
         }
@@ -102,24 +106,31 @@ final class DebugPocketFacePreviewViewModel {
     private func show(refusal message: String) {
         refusal = message
         face = nil
+        materialsFace = nil
     }
 }
 
 private extension DebugPocketFacePreviewViewModel {
     static let maxMaterialBytes = 64 * 1_024
 
-    /// Keeps each material the face uses from the face's own `materials` folder. A material the server does not
-    /// have is skipped, and the core then falls back to Bulletin for it.
+    /// Keeps each material the face uses from the face's own `materials` folder. A material that cannot be fetched
+    /// is logged and skipped, and the core then falls back to Bulletin for it.
     func keepMaterials(of tree: RendererNode, faceURL: URL) async {
         guard let runtimeProvider else {
             keepLog.append("keep: \(DebugPocketFacePreviewError.noRuntime)")
             return
         }
-        for material in Self.materialIDs(in: tree) {
+        for material in tree.materialIDs {
             let hex = material.toHex()
             let materialURL = faceURL.deletingLastPathComponent()
                 .appendingPathComponent("materials/\(hex).material")
-            guard let text = try? await fetch(materialURL, Self.maxMaterialBytes) else { continue }
+            let text: Data
+            do {
+                text = try await fetch(materialURL, Self.maxMaterialBytes)
+            } catch {
+                keepLog.append("fetch \(hex.prefix(8)): \(error)")
+                continue
+            }
             do {
                 _ = try await runtimeProvider.sharedRuntime().keepMaterial(text: text)
                 keepLog.append("kept \(hex.prefix(8))")
@@ -131,6 +142,7 @@ private extension DebugPocketFacePreviewViewModel {
 
     func drawMaterials(of tree: RendererNode, faceURL: URL) {
         guard let runtimeProvider, let gpuContext, let noiseCache else {
+            materialsFace = nil
             keepLog.append("materials: no runtime or no Metal device")
             return
         }
@@ -141,42 +153,38 @@ private extension DebugPocketFacePreviewViewModel {
             imageLoader: DebugPocketFacePreviewMaterialImages(faceURL: faceURL, fetch: fetch),
             noiseCache: noiseCache,
             logger: Logger.shared,
-            recorder: IssueMonitoringFactory.createHostEventRecorder()
+            recorder: IssueMonitoringFactory.createHostEventRecorder(),
+            baseScheduler: .shared
         )
         materialsFace.show(tree)
         self.materialsFace = materialsFace
     }
+}
 
-    static func lines(forNode index: Int, of face: MaterialsFace) -> [String] {
-        guard let node = face.materials?.nodes[index] else { return [] }
-        var lines = ["node \(index): \(describe(node))"]
-        let milliseconds = face.renderer(at: index, childrenSettled: true)?.compileMilliseconds ?? []
-        for (layer, duration) in milliseconds.enumerated() {
-            lines.append("node \(index) compile layer \(layer): \(format(duration, digits: 1)) ms")
-        }
-        if let stats = face.gpuStats[index] {
-            lines.append("node \(index) \(describe(stats))")
-        }
-        return lines
-    }
-
-    static func materialIDs(in node: RendererNode) -> [Bytes32] {
-        switch node {
+private extension RendererNode {
+    var materialIDs: [Bytes32] {
+        switch self {
         case let .materials(props, children):
-            props.layers.map(\.material) + children.flatMap(materialIDs(in:))
+            props.layers.map(\.material) + children.flatMap(\.materialIDs)
         case let .box(_, _, children),
              let .column(_, _, children),
              let .row(_, _, children),
              let .text(_, _, children),
              let .button(_, _, children):
-            children.flatMap(materialIDs(in:))
-        default:
+            children.flatMap(\.materialIDs)
+        case .nil,
+             .string,
+             .image,
+             .spacer,
+             .textField:
             []
         }
     }
+}
 
-    static func describe(_ nodeMaterials: NodeMaterials) -> String {
-        switch nodeMaterials {
+private extension NodeMaterials {
+    var debugSummary: String {
+        switch self {
         case .loading:
             "loading"
         case let .ready(layers):
@@ -185,15 +193,34 @@ private extension DebugPocketFacePreviewViewModel {
             "plain, \(reason)"
         }
     }
+}
 
-    static func describe(_ stats: GPUFrameStats) -> String {
-        "GPU ms over \(stats.frames) frames: min \(format(stats.minimum, digits: 2)), "
-            + "median \(format(stats.median, digits: 2)), max \(format(stats.maximum, digits: 2)); "
-            + "cap \(stats.framesPerSecond) fps, scale \(stats.resolutionScale.formatted())"
+private extension GPUFrameStats {
+    var debugSummary: String {
+        "GPU ms over \(frames) frames: min \(minimum.formatted(fractionDigits: 2)), "
+            + "median \(median.formatted(fractionDigits: 2)), max \(maximum.formatted(fractionDigits: 2)); "
+            + "cap \(framesPerSecond) fps, scale \(resolutionScale.formatted())"
     }
+}
 
-    static func format(_ value: Double, digits: Int) -> String {
-        value.formatted(.number.precision(.fractionLength(digits)))
+private extension Double {
+    func formatted(fractionDigits: Int) -> String {
+        formatted(.number.precision(.fractionLength(fractionDigits)))
+    }
+}
+
+private extension MaterialsFace {
+    func debugLines(forNode index: Int) -> [String] {
+        guard let node = materials?.nodes[index] else { return [] }
+        var lines = ["node \(index): \(node.debugSummary)"]
+        let milliseconds = renderer(at: index, childrenSettled: true)?.compileMilliseconds ?? []
+        for (layer, duration) in milliseconds.enumerated() {
+            lines.append("node \(index) compile layer \(layer): \(duration.formatted(fractionDigits: 1)) ms")
+        }
+        if let stats = gpuStats[index] {
+            lines.append("node \(index) \(stats.debugSummary)")
+        }
+        return lines
     }
 }
 
