@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import io.paritytech.polkadotapp.app.root.domain.RootInteractor
+import io.paritytech.polkadotapp.app.root.domain.main.StartChatExtensionsUseCase
 import io.paritytech.polkadotapp.app.root.navigation.NavigationHolder
 import io.paritytech.polkadotapp.common.data.memory.ComputationalScope
 import io.paritytech.polkadotapp.common.presentation.deeplink.DeepLinkHandler
@@ -71,6 +72,7 @@ class RootViewModel @Inject constructor(
     private val jwtAuthWarmUpService: JwtAuthWarmUpService,
     private val mediaShareHandler: MediaShareHandler,
     private val workerCrashNotifier: WorkerCrashNotifier,
+    private val startChatExtensions: StartChatExtensionsUseCase,
     navigationHolder: NavigationHolder,
     appThemeSelector: AppThemeSelector,
     chatBotStateController: ChatBotStateController,
@@ -133,6 +135,7 @@ class RootViewModel @Inject constructor(
             launch { workerCrashNotifier.showNotices() }
         }
         watchSsoEvents(servicesScope)
+        launch { startChatExtensions() }
     }
 
     private fun launchServicesBasedOnRemoteConfig() {
