@@ -11,8 +11,8 @@ use crate::{
 	stack::{ReservedValuesPolicy, StackFetchRequest, StackFetchResponse},
 	store::{Db, open_memory_core_db},
 	test_support::{
-		TEST_STACK_DUB, TEST_STACK_PEOPLE, TEST_STACK_WIPED_PEOPLE, published_test_descriptor,
-		sign_test_descriptor, with_host_services,
+		ANSWER_WAIT, TEST_STACK_DUB, TEST_STACK_PEOPLE, TEST_STACK_WIPED_PEOPLE, finish,
+		published_test_descriptor, sign_test_descriptor, with_host_services,
 	},
 	time::{ManualTimer, SystemClock},
 };
@@ -268,21 +268,25 @@ fn a_host_on_another_people_chain_counts_once_the_fetched_stack_names_that_chain
 	);
 }
 
-/// A DUB that cannot be reached is unavailable, not wrong, so nothing is
-/// fetched. A copy the core stored since the host launched may still name
-/// another DUB, which a restart would ask instead. A copy that moves only
+/// A DUB that cannot be reached may have moved, and before a user's first
+/// claim no runtime has fetched the stack, so the core fetches it before it
+/// fails the claim. A restart helps only when the copy the next start reads,
+/// fetched now or stored earlier, names another DUB. A copy that moves only
 /// People does not bring the DUB back.
 #[test]
-fn an_unreachable_dub_asks_for_a_restart_only_when_the_stored_copy_names_another_dub() {
+fn an_unreachable_dub_fetches_the_stack_and_restarts_only_onto_another_dub() {
 	let dub_down = Claim { dub_up: false, ..Claim::default() };
+	let serving = |copy| Claim { server: Server::Serves(copy), ..dub_down.clone() };
 	let outcomes = [
 		check(dub_down.clone()),
-		check(Claim { stored: Some(copy(2, TEST_STACK_PEOPLE, OTHER_DUB)), ..dub_down.clone() }),
+		check(serving(copy(2, TEST_STACK_PEOPLE, OTHER_DUB))),
+		check(serving(copy(2, TEST_STACK_WIPED_PEOPLE, TEST_STACK_DUB))),
 		check(Claim {
-			stored: Some(copy(2, TEST_STACK_WIPED_PEOPLE, TEST_STACK_DUB)),
+			stored: Some(copy(2, TEST_STACK_PEOPLE, OTHER_DUB)),
+			server: Server::Down,
 			..dub_down.clone()
 		}),
-		check(Claim { server: Server::Serves(copy(2, TEST_STACK_PEOPLE, OTHER_DUB)), ..dub_down }),
+		check(Claim { stack_loads: false, ..serving(copy(2, TEST_STACK_PEOPLE, OTHER_DUB)) }),
 	];
 
 	let unreachable = Err(DubCheckError::Unreachable { reason: "the DUB is down".to_owned() });
@@ -292,6 +296,7 @@ fn an_unreachable_dub_asks_for_a_restart_only_when_the_stored_copy_names_another
 			unreachable.clone(),
 			Err(DubCheckError::RestartRequired),
 			unreachable.clone(),
+			Err(DubCheckError::RestartRequired),
 			unreachable,
 		]
 	);
@@ -330,7 +335,7 @@ fn a_claim_waits_on_its_steps_together_no_longer_than_the_checks_limit() {
 	let claim = Claim { server: Server::Hangs, ..Claim::unattested() };
 	let (services, stack) = launched(&claim);
 	let timer = ManualTimer::default();
-	let dub_wait = CLAIM_CHECK_TIMEOUT * 2 / 3;
+	let dub_wait = CLAIM_CHECK_TIMEOUT / 2;
 	let fetcher = SlowDub { claim: &claim, timer: &timer, delay: dub_wait };
 	let mut check =
 		Box::pin(check_dub_for_claim(&services, stack.as_ref(), &fetcher, &claim, &timer));
@@ -341,4 +346,26 @@ fn a_claim_waits_on_its_steps_together_no_longer_than_the_checks_limit() {
 	timer.advance(CLAIM_CHECK_TIMEOUT - dub_wait);
 
 	assert_eq!(check.now_or_never(), Some(Err(DubCheckError::OutOfService { attester: ATTESTER })));
+}
+
+/// A DUB the operator moved may leave behind an address that accepts
+/// requests and never answers. The DUB and People get only the first part
+/// of the check's limit, so the fetch still runs and finds the copy that
+/// names the new DUB.
+#[test]
+fn a_dub_that_never_answers_leaves_the_fetch_time_to_find_a_moved_dub() {
+	use futures::FutureExt;
+
+	let claim =
+		Claim { server: Server::Serves(copy(2, TEST_STACK_PEOPLE, OTHER_DUB)), ..Claim::default() };
+	let (services, stack) = launched(&claim);
+	let timer = ManualTimer::default();
+	let fetcher = SlowDub { claim: &claim, timer: &timer, delay: CLAIM_CHECK_TIMEOUT };
+	let mut check =
+		Box::pin(check_dub_for_claim(&services, stack.as_ref(), &fetcher, &claim, &timer));
+
+	assert!(check.as_mut().now_or_never().is_none(), "the check waits on the DUB");
+	timer.advance(CLAIM_CHECK_TIMEOUT - FETCH_SHARE);
+
+	assert_eq!(finish(ANSWER_WAIT, check), Err(DubCheckError::RestartRequired));
 }

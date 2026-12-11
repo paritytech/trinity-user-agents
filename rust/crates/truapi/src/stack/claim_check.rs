@@ -16,6 +16,10 @@ use crate::time::Timer;
 /// answer.
 pub const CLAIM_CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// The end of [`CLAIM_CHECK_TIMEOUT`] the descriptor fetch keeps for itself,
+/// so a DUB or People that never answers still leaves it time to run.
+const FETCH_SHARE: Duration = Duration::from_secs(10);
+
 /// Why the check of the stack's DUB stops a username claim.
 #[must_use]
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
@@ -59,16 +63,18 @@ pub enum DubCheckError {
 /// `services`, or another People chain than the one that answered, and with
 /// [`DubCheckError::OutOfService`] otherwise.
 ///
-/// Fails with [`DubCheckError::Unreachable`] when the DUB cannot be asked or
-/// names no attester, or with [`DubCheckError::RestartRequired`] when the
-/// copy `stack` holds for the next start names another DUB.
+/// When the DUB cannot be asked or names no attester, fetches the descriptor
+/// too, as the operator may have moved the DUB. Fails with
+/// [`DubCheckError::RestartRequired`] when the copy the next start reads
+/// names another DUB, and with [`DubCheckError::Unreachable`] otherwise.
 ///
 /// Without `stack`, as when it could not be loaded, nothing is fetched and
 /// only the People chain of `services` counts. Answers within
-/// [`CLAIM_CHECK_TIMEOUT`], which all the steps share. A DUB that has not
-/// answered by then counts as unreachable, People that has not answered lets
-/// the claim go ahead, and a fetch still out leaves the decision to the
-/// copies the core already holds.
+/// [`CLAIM_CHECK_TIMEOUT`], which all the steps share. The DUB and People
+/// have until its last [`FETCH_SHARE`], which the fetch keeps: a DUB that has
+/// not answered by then counts as unreachable, and People that has not
+/// answered lets the claim go ahead. A fetch still out at the end leaves the
+/// decision to the copies the core already holds.
 pub async fn check_dub_for_claim(
 	services: &StackServices,
 	stack: Option<&StackRefresh>,
@@ -77,13 +83,15 @@ pub async fn check_dub_for_claim(
 	timer: &dyn Timer,
 ) -> Result<[u8; 32], DubCheckError> {
 	let ends = timer.now() + CLAIM_CHECK_TIMEOUT;
-	let out_of_time = || format!("no answer within {}s", CLAIM_CHECK_TIMEOUT.as_secs());
+	let asks_end = ends - FETCH_SHARE;
+	let out_of_time =
+		|| format!("no answer within {}s", (CLAIM_CHECK_TIMEOUT - FETCH_SHARE).as_secs());
 
-	let asked = within(ends, timer, ask_attester(&services.dub, fetcher, timer)).await;
+	let asked = within(asks_end, timer, ask_attester(&services.dub, fetcher, timer)).await;
 	let attester = match asked.unwrap_or_else(|| Err(out_of_time())) {
 		Ok(attester) => attester,
 		Err(reason) => {
-			let next_start = stack.and_then(next_start_services);
+			let next_start = fetch_next_start(stack, fetcher, ends, timer).await;
 			return match next_start {
 				Some(next) if next.dub != services.dub => Err(DubCheckError::RestartRequired),
 				Some(_) | None => Err(DubCheckError::Unreachable { reason }),
@@ -91,7 +99,7 @@ pub async fn check_dub_for_claim(
 		},
 	};
 
-	let read = within(ends, timer, read_people(attester, people, timer)).await;
+	let read = within(asks_end, timer, read_people(attester, people, timer)).await;
 	let (host_people, attestations_left) = match read.unwrap_or_else(|| Err(out_of_time())) {
 		Ok(read) => read,
 		Err(reason) => {
@@ -103,13 +111,7 @@ pub async fn check_dub_for_claim(
 		return Ok(attester);
 	}
 
-	if let Some(stack) = stack {
-		let fetched = within(ends, timer, stack.fetch_now(fetcher)).await;
-		if fetched.is_none() {
-			tracing::debug!("the stack was not fetched before the claim's check ran out of time");
-		}
-	}
-	let next_start = stack.and_then(next_start_services);
+	let next_start = fetch_next_start(stack, fetcher, ends, timer).await;
 	let names_it_people = |copy: &StackServices| copy.people_genesis() == Some(host_people);
 	let launch_names_it = names_it_people(services);
 	let next_start_names_it = next_start.as_ref().is_some_and(names_it_people);
@@ -153,9 +155,20 @@ async fn read_people(
 	Ok((genesis?, attestations_left?))
 }
 
-/// The services the host's next start takes from `stack`, or `None`, logged,
-/// when that copy lacks one the host needs.
-fn next_start_services(stack: &StackRefresh) -> Option<StackServices> {
+/// Fetches the descriptor of `stack` through `fetcher`, giving up once
+/// `timer` reaches `ends`, then gives the services the host's next start
+/// takes. `None` without `stack`, or, logged, when that copy lacks a service
+/// the host needs.
+async fn fetch_next_start(
+	stack: Option<&StackRefresh>,
+	fetcher: &dyn StackFetcher,
+	ends: Duration,
+	timer: &dyn Timer,
+) -> Option<StackServices> {
+	let stack = stack?;
+	if within(ends, timer, stack.fetch_now(fetcher)).await.is_none() {
+		tracing::debug!("the stack was not fetched before the claim's check ran out of time");
+	}
 	stack
 		.next_start_services()
 		.inspect_err(|error| {

@@ -319,9 +319,10 @@ check itself before a claim, through `check_stack_dub_for_claim`, with its
 Its `NativeDubCheckCallbacks` fetch over HTTP as `fetch_stack_descriptor`
 does, and read People's storage by key over the host's own connection, which
 may still be on a People chain the stack has left. The core asks the DUB and
-People as above. When People holds no attestations, it fetches the descriptor
-before it refuses the claim, and asks the host to restart when the copy its
-next start reads names another DUB, or another People chain than the one that
+People as above. When the DUB cannot be asked, or People holds no
+attestations, it fetches the descriptor before it decides. It asks the host
+to restart when the copy its next start reads names another DUB, or, when
+People holds no attestations, another People chain than the one that
 answered. [claim_check.rs](src/stack/claim_check.rs) says when People's
 answer counts, when each `DubCheckError` is returned, and how long the check
 may take.

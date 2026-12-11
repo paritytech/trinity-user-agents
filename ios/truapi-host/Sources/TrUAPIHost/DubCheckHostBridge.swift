@@ -20,8 +20,8 @@ public extension BundledStack {
     /// Throws `DubCheckError.OutOfService` when People would refuse the
     /// claim, `DubCheckError.RestartRequired` when the app's next launch
     /// takes another DUB, or another People chain than the one that
-    /// answered, and `DubCheckError.Unreachable`
-    /// when the DUB cannot be reached or names no attester. People that
+    /// answered, and `DubCheckError.Unreachable` when the DUB cannot be
+    /// reached or names no attester and the next launch keeps it. People that
     /// cannot be read, or a chain the stack does not name as People, does
     /// not stop the claim. Answers within 30 seconds of asking the DUB.
     func checkDubForClaim(

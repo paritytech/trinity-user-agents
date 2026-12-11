@@ -138,13 +138,15 @@ impl BundledStack {
 /// than `services`, or another People chain than the one that answered, and
 /// with [`DubCheckError::OutOfService`] otherwise.
 ///
-/// Fails with [`DubCheckError::Unreachable`] when the DUB cannot be asked or
-/// names no attester, or with [`DubCheckError::RestartRequired`] when the copy
-/// the next start reads names another DUB.
+/// When the DUB cannot be asked or names no attester, the core fetches the
+/// descriptor too. It then fails with [`DubCheckError::RestartRequired`] when
+/// the copy the next start reads names another DUB, and with
+/// [`DubCheckError::Unreachable`] otherwise.
 ///
-/// Answers within 30 seconds of asking the DUB. When the database does not
-/// open, or the stack does not load from it, nothing is fetched and only the
-/// People chain of `services` counts.
+/// Answers within 30 seconds of asking the DUB. The DUB and People have the
+/// first 20 of them, and the descriptor fetch keeps the last 10. When the
+/// database does not open, or the stack does not load from it, nothing is
+/// fetched and only the People chain of `services` counts.
 // Not a `BundledStack` method: a record method that takes a foreign trait
 // drops the record's `Equatable` and `Hashable` conformance in Swift.
 #[uniffi::export]
