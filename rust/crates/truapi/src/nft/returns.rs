@@ -109,7 +109,7 @@ pub fn plan_returns(
 				source: item.key,
 				signer: TransferSigner::Derived(item.slot),
 				destination: item.origin,
-				submitted_attempt: None,
+				source_revision: None,
 				give_up_after,
 				mode: payment.transfer_mode(),
 			};

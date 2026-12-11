@@ -90,7 +90,7 @@ fn an_import_registers_one_waiting_move_per_key_into_fresh_keys_of_the_purse() {
 	assert_eq!(destinations.len(), 2);
 	for params in &params {
 		let expected =
-			TransferParams { signer: TransferSigner::Imported, submitted_attempt: None, ..*params };
+			TransferParams { signer: TransferSigner::Imported, source_revision: None, ..*params };
 		assert_eq!(*params, expected);
 		let owner = block_on(importer.ledger.purse_of(params.destination)).unwrap();
 		assert_eq!(owner, Some(INTO));

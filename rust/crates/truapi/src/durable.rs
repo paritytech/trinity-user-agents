@@ -24,7 +24,8 @@ mod wait_tag_signals;
 mod testing;
 #[cfg(test)]
 pub use testing::{
-	FakeChain, GENESIS, block, block_hash, engine_on, engine_with, extrinsic, live_engine,
+	FakeChain, GENESIS, ScriptedPolicy, block, block_hash, engine_on, engine_with, extrinsic,
+	live_engine,
 };
 
 pub use dao::{group, group_exists, undecided_entries};

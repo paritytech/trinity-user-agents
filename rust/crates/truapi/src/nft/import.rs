@@ -102,7 +102,7 @@ fn import_params(source: ItemKey, destination: ItemKey, give_up_after: u64) -> P
 		source,
 		signer: TransferSigner::Imported,
 		destination,
-		submitted_attempt: None,
+		source_revision: None,
 		give_up_after,
 		mode: TransferMode::FeeLess,
 	}

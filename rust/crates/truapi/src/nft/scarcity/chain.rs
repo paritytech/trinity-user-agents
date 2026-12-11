@@ -20,6 +20,11 @@ pub fn nfts_by_owner() -> DynamicAddress<(AccountId32,), ScarcityNft> {
 	dynamic("Scarcity", "NftsByOwner")
 }
 
+/// The `Scarcity::Instances` entry, naming the key that holds each instance.
+fn instances_entry() -> DynamicAddress<(u64,), AccountId32> {
+	dynamic("Scarcity", "Instances")
+}
+
 /// The `Scarcity::Locked` entry, naming the keys a failed transfer locked.
 fn locked_entry() -> DynamicAddress<(AccountId32,), ScarcityLock> {
 	dynamic("Scarcity", "Locked")
@@ -60,7 +65,7 @@ impl From<ScarcityNft> for HeldItem {
 
 impl From<ScarcityNft> for TrackedHolding {
 	fn from(nft: ScarcityNft) -> Self {
-		TrackedHolding { item: nft.into(), moves: nft.moves }
+		TrackedHolding { item: nft.into(), state_nonce: nft.state_nonce, moves: nft.moves }
 	}
 }
 
@@ -91,6 +96,15 @@ pub trait ScarcityChain: Send + Sync {
 		&self,
 		at: H256,
 		keys: &[ItemKey],
+	) -> Result<Vec<Option<ScarcityNft>>, StorageWatchError>;
+
+	/// Each of `instances` at `at`, as the key that holds it holds it, or
+	/// `None` for an instance no key holds. Fails when `Instances` names a
+	/// key that does not hold the instance.
+	async fn instances_at(
+		&self,
+		at: H256,
+		instances: &[u64],
 	) -> Result<Vec<Option<ScarcityNft>>, StorageWatchError>;
 
 	/// The lock on each of `keys` at `at`, and the chain time of `at`.
@@ -143,6 +157,19 @@ impl ScarcityChain for ScarcityStorage {
 		self.storage.read_entries_at(self.genesis, at, &nfts_by_owner(), &owners).await
 	}
 
+	async fn instances_at(
+		&self,
+		at: H256,
+		instances: &[u64],
+	) -> Result<Vec<Option<ScarcityNft>>, StorageWatchError> {
+		let keys: Vec<(u64,)> = instances.iter().map(|instance| (*instance,)).collect();
+		let owners =
+			self.storage.read_entries_at(self.genesis, at, &instances_entry(), &keys).await?;
+		let owned: Vec<(AccountId32,)> = owners.iter().flatten().map(|owner| (*owner,)).collect();
+		let held = self.storage.read_entries_at(self.genesis, at, &nfts_by_owner(), &owned).await?;
+		match_held_instances(instances, &owners, held)
+	}
+
 	async fn locks_at(&self, at: H256, keys: &[ItemKey]) -> Result<KeyLocks, StorageWatchError> {
 		let owners: Vec<_> = keys.iter().map(|key| (AccountId32::from(*key),)).collect();
 		let (locks_entry, time_entry) = (locked_entry(), timestamp_now_entry());
@@ -158,6 +185,36 @@ impl ScarcityChain for ScarcityStorage {
 		let heads = self.heads.heads(self.genesis).await?;
 		Ok(TransferContext { birth: heads.finalized, best: heads.best })
 	}
+}
+
+/// Each of `instances` as `held` reports it, where `held` lists what each
+/// owner in `owners` holds, in order. `None` for an instance with no owner.
+/// Fails when an owner does not hold the instance `Instances` names it for,
+/// which a read at one block never sees unless the pallet's maps disagree.
+fn match_held_instances(
+	instances: &[u64],
+	owners: &[Option<AccountId32>],
+	held: Vec<Option<ScarcityNft>>,
+) -> Result<Vec<Option<ScarcityNft>>, StorageWatchError> {
+	let mut held = held.into_iter();
+	let mut held_instance = |instance: u64, owner: &AccountId32| {
+		let nft = held.next().flatten().filter(|nft| nft.instance == instance);
+		nft.ok_or_else(|| owner_without_instance(instance, owner))
+	};
+	instances
+		.iter()
+		.zip(owners)
+		.map(|(instance, owner)| owner.as_ref().map(|owner| held_instance(*instance, owner)).transpose())
+		.collect()
+}
+
+/// The error for an `owner` that `Scarcity::Instances` names for `instance`
+/// but whose `NftsByOwner` entry does not hold it.
+fn owner_without_instance(instance: u64, owner: &AccountId32) -> StorageWatchError {
+	let reason = format!(
+		"Scarcity::Instances names {owner} for instance {instance}, expected its NftsByOwner entry to hold that instance"
+	);
+	StorageWatchError::Chain(RuntimeFailure::host_failure("scarcity_instances_at", reason))
 }
 
 /// The error for a block whose `Timestamp::Now` read came back empty, which

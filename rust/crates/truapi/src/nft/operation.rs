@@ -177,7 +177,7 @@ pub fn plan_transfers(
 				source,
 				signer: TransferSigner::Derived(slot),
 				destination,
-				submitted_attempt: None,
+				source_revision: None,
 				give_up_after,
 				mode: payment.transfer_mode(),
 			};

@@ -8,7 +8,7 @@ use futures::{StreamExt, stream::BoxStream};
 use super::{
 	dao,
 	handoff::{HandoffError, HandoffRequest, record_handoff, validate_handoff},
-	holding::{TrackedHolding, record_holdings},
+	holding::{TrackedHolding, holding_change_tag, record_holdings},
 	import::{
 		ImportPlan, ImportRequest, StartImportError, plan_imports, validate_imports_can_start,
 	},
@@ -453,12 +453,19 @@ impl NftLedger {
 		self.db.read(move |conn| dao::purse_of(conn, &item)).await
 	}
 
-	/// Stores what each key holds, in one write. Called by the tracker.
+	/// Stores what each key holds, in one write, then wakes the transfers
+	/// waiting for what one of those keys holds to change. Called by the
+	/// tracker.
 	pub async fn record_holdings(
 		&self,
 		holdings: Vec<(ItemKey, Option<TrackedHolding>)>,
 	) -> Result<(), DbError> {
-		self.db.write(move |tx| record_holdings(tx, &holdings)).await
+		let keys: Vec<ItemKey> = holdings.iter().map(|(key, _)| *key).collect();
+		self.db.write(move |tx| record_holdings(tx, &holdings)).await?;
+		for key in &keys {
+			self.durable.on_wait_tag(&nft_domain(), &holding_change_tag(key));
+		}
+		Ok(())
 	}
 }
 

@@ -26,7 +26,7 @@ mod standing;
 mod testing;
 
 pub use handoff::{HandoffError, HandoffRequest, HandoffTag};
-pub use holding::{HeldItem, TrackedHolding};
+pub use holding::{HeldItem, TrackedHolding, holding_change_tag};
 pub use import::{ImportRequest, StartImportError};
 pub use imported_secrets::ImportedSecretStore;
 pub use item::{AllocateItemsError, PageRequest};
