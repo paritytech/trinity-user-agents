@@ -1,3 +1,5 @@
+use truapi::platform::ProductStorageScope;
+
 use super::*;
 use crate::chain::ChainBackend;
 
@@ -254,7 +256,11 @@ async fn pairing_storage_follows_the_account_and_not_the_username() {
 			..SessionUiInfo::default()
 		}))
 	};
-	let key = ProductStorageKey::new(ProductId::for_test("demo-product.dot"), "secret");
+	let key = ProductStorageKey::new(
+		ProductId::for_test("demo-product.dot"),
+		ProductStorageScope::Anonymous,
+		"secret",
+	);
 	platform.auth_state_changed(connect(ALICE, "alice"));
 	platform
 		.write(key.encode(), b"alice-only".to_vec())
@@ -406,7 +412,11 @@ fn pairing_storage_switches_with_the_connected_account() {
 		ApprovalPolicy::AutoAccept,
 		None,
 	);
-	let product_key = ProductStorageKey::new(ProductId::for_test("product.dot"), "theme");
+	let product_key = ProductStorageKey::new(
+		ProductId::for_test("product.dot"),
+		ProductStorageScope::Anonymous,
+		"theme",
+	);
 
 	platform.switch_pairing_user_storage(ALICE).expect("select alice");
 	futures::executor::block_on(platform.write(product_key.encode(), b"dark".to_vec()))
@@ -579,11 +589,15 @@ fn device_encryption_key_outlives_pairing_user_switches() {
 fn product_storage_written_before_the_account_connects_carries_into_its_directory() {
 	let temporary = tempdir().expect("create pairing storage root");
 	let network_dir = temporary.path().join("testnet");
-	let product_key = ProductStorageKey::new(ProductId::for_test("product.dot"), "theme");
+	let product_key = ProductStorageKey::new(
+		ProductId::for_test("product.dot"),
+		ProductStorageScope::Anonymous,
+		"theme",
+	);
 	save_product_storage(
 		&network_dir.join("pairing-host/storage"),
 		&ProductId::for_test("product.dot"),
-		&HashMap::from([("theme".to_string(), b"dark".to_vec())]),
+		&HashMap::from([(product_key.encode(), b"dark".to_vec())]),
 	)
 	.expect("write bootstrap pairing product storage");
 	let platform = CliPlatform::new(
@@ -607,7 +621,7 @@ fn product_storage_written_before_the_account_connects_carries_into_its_director
 		load_product_storage(&account_directory(&network_dir, ALICE).join("storage")),
 		HashMap::from([(
 			ProductId::for_test("product.dot"),
-			HashMap::from([("theme".to_string(), b"dark".to_vec())]),
+			HashMap::from([(product_key.encode(), b"dark".to_vec())]),
 		)])
 	);
 }
@@ -725,8 +739,16 @@ fn cli_notifications_return_stable_ids_and_cancel_idempotently() {
 #[test]
 fn product_storage_uses_safe_per_product_files() {
 	let temporary = tempdir().expect("create product storage root");
-	let first = ProductStorageKey::new(ProductId::for_test("first.dot"), "theme");
-	let localhost = ProductStorageKey::new(ProductId::for_test("localhost:3000"), "theme");
+	let first = ProductStorageKey::new(
+		ProductId::for_test("first.dot"),
+		ProductStorageScope::Anonymous,
+		"theme",
+	);
+	let localhost = ProductStorageKey::new(
+		ProductId::for_test("localhost:3000"),
+		ProductStorageScope::Anonymous,
+		"theme",
+	);
 	let platform = CliPlatform::new(
 		&test_network(),
 		Some(test_storage_paths(temporary.path(), "test")),
@@ -782,8 +804,14 @@ fn product_storage_uses_safe_per_product_files() {
 #[test]
 fn a_cleared_product_stays_cleared_after_a_restart() {
 	let temporary = tempdir().expect("create product storage root");
-	let cleared = ProductStorageKey::new(ProductId::for_test("cleared.dot"), "theme");
-	let kept = ProductStorageKey::new(ProductId::for_test("kept.dot"), "theme");
+	let cleared_product = ProductId::for_test("cleared.dot");
+	let cleared =
+		ProductStorageKey::new(cleared_product.clone(), ProductStorageScope::Anonymous, "theme");
+	let kept = ProductStorageKey::new(
+		ProductId::for_test("kept.dot"),
+		ProductStorageScope::Anonymous,
+		"theme",
+	);
 	let open = || {
 		CliPlatform::new(
 			&test_network(),
@@ -796,12 +824,9 @@ fn a_cleared_product_stays_cleared_after_a_restart() {
 	futures::executor::block_on(async {
 		platform.write(cleared.encode(), b"dark".to_vec()).await.expect("write cleared");
 		platform.write(kept.encode(), b"light".to_vec()).await.expect("write kept");
+		platform.clear_product(cleared_product.clone()).await.expect("clear product");
 		platform
-			.clear_product(cleared.product_id().clone())
-			.await
-			.expect("clear product");
-		platform
-			.clear_product(cleared.product_id().clone())
+			.clear_product(cleared_product.clone())
 			.await
 			.expect("clearing again is Ok");
 		platform
@@ -823,11 +848,44 @@ fn a_cleared_product_stays_cleared_after_a_restart() {
 	assert_eq!(values, (None, Some(b"light".to_vec())));
 }
 
+/// A version 1 file holds each value under the product's own key. The value is read back under the
+/// key the core handed the host for it then, so the core finds it and moves it into the
+/// first wallet's scope.
+#[test]
+fn a_version_1_value_is_listed_under_its_unscoped_key() {
+	let temporary = tempdir().expect("create product storage root");
+	let product_id = ProductId::for_test("old.dot");
+	let directory = temporary.path().join("storage").join("test");
+	fs::create_dir_all(&directory).expect("create product storage directory");
+	let document = format!(
+		r#"{{"version":1,"productId":"old.dot","values":{{"theme":"{}"}}}}"#,
+		hex::encode(b"dark")
+	);
+	fs::write(product_storage_path(&directory, &product_id), document).expect("write old file");
+	let platform = CliPlatform::new(
+		&test_network(),
+		Some(test_storage_paths(temporary.path(), "test")),
+		ApprovalPolicy::AutoAccept,
+		None,
+	);
+
+	let unscoped = format!("{}theme", ProductStorageKey::unscoped_owner_prefix(&product_id));
+	let (listed, value) = futures::executor::block_on(async {
+		let prefix = ProductStorageKey::unscoped_owner_prefix(&product_id);
+		(
+			platform.keys(prefix).await.expect("list keys"),
+			platform.read(unscoped.clone()).await.expect("read old key"),
+		)
+	});
+
+	assert_eq!((listed, value), (vec![unscoped], Some(b"dark".to_vec())));
+}
+
 #[test]
 fn product_storage_is_isolated_by_session_then_product() {
 	let temporary = tempdir().expect("create session storage root");
 	let same_product = ProductId::for_test("same.dot");
-	let key = ProductStorageKey::new(same_product.clone(), "value");
+	let key = ProductStorageKey::new(same_product.clone(), ProductStorageScope::Anonymous, "value");
 	let first = CliPlatform::new(
 		&test_network(),
 		Some(test_storage_paths(temporary.path(), "first")),
@@ -877,7 +935,8 @@ fn storage_the_host_creates_is_readable_by_its_owner_only() {
 		None,
 	);
 	let product_id = ProductId::for_test("product.dot");
-	let product_key = ProductStorageKey::new(product_id.clone(), "theme");
+	let product_key =
+		ProductStorageKey::new(product_id.clone(), ProductStorageScope::Anonymous, "theme");
 
 	futures::executor::block_on(async {
 		platform

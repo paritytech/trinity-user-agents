@@ -1293,86 +1293,105 @@ pub enum RuntimeConfigValidationError {
 	UnservedProduct(UnservedProduct),
 }
 
-const PRODUCT_STORAGE_KEY_PREFIX: &str = "truapi:product-storage:v1:";
+const PRODUCT_STORAGE_KEY_PREFIX: &str = "truapi:product-storage:v2:";
+const UNSCOPED_PRODUCT_STORAGE_KEY_PREFIX: &str = "truapi:product-storage:v1:";
 
-/// Decoded product scope and product-owned key used by [`ProductStorage`].
+/// Whose values a product storage key holds.
 ///
-/// The string representation remains the host callback ABI. Native hosts that
-/// need separate backing stores can decode it without duplicating the wire
-/// format.
-#[derive(Clone, Debug, PartialEq)]
+/// Each wallet keeps its own values for a product, and so does the signed-out
+/// state, so a product never reads what it stored while someone else was
+/// signed in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Encode, Decode, derive_more::Display)]
+pub enum ProductStorageScope {
+	/// Stored while nobody was signed in.
+	#[display("anonymous")]
+	Anonymous,
+	/// Stored while the wallet with this root public key was signed in.
+	#[display("{}", hex::encode(_0))]
+	Account(Bytes32),
+}
+
+/// The key [`ProductStorage`] stores one product's value under for one
+/// scope.
+///
+/// Its string form is the host callback ABI:
+/// `truapi:product-storage:v2:<UTF-8 byte length of the product id>:<product id>:<scope>:<key>`,
+/// where the scope is `anonymous` or the wallet's root public key in lowercase
+/// hex. A host that keeps a store per product finds the owner of any key it
+/// receives with [`Self::owner_of`].
 pub struct ProductStorageKey {
 	product_id: ProductId,
+	scope: ProductStorageScope,
 	key: String,
 }
 
 impl ProductStorageKey {
-	/// Build a key owned by `product_id`.
-	pub fn new(product_id: ProductId, key: impl Into<String>) -> Self {
-		Self { product_id, key: key.into() }
+	/// Build a key owned by `product_id` and holding `scope`'s value.
+	pub fn new(product_id: ProductId, scope: ProductStorageScope, key: impl Into<String>) -> Self {
+		Self { product_id, scope, key: key.into() }
 	}
 
-	/// Decode the opaque key passed through [`ProductStorage`].
-	pub fn decode(value: &str) -> Result<Self, String> {
+	/// The product owning a key [`ProductStorage`] receives, or `None` when
+	/// `value` is not one.
+	///
+	/// Also names the owner of an unscoped key, which the core lists, reads
+	/// and clears while it moves its value into a scope.
+	pub fn owner_of(value: &str) -> Option<ProductId> {
 		let remainder = value
 			.strip_prefix(PRODUCT_STORAGE_KEY_PREFIX)
-			.ok_or_else(|| "product storage key has an unknown format".to_string())?;
-		let (length, scoped) = remainder
-			.split_once(':')
-			.ok_or_else(|| "product storage key is missing its scope length".to_string())?;
-		let product_length = length
-			.parse::<usize>()
-			.map_err(|_| "product storage key has an invalid scope length".to_string())?;
-		let product_id = scoped
-			.get(..product_length)
-			.ok_or_else(|| "product storage key has a truncated product id".to_string())?;
-		let separator = scoped
-			.as_bytes()
-			.get(product_length)
-			.copied()
-			.ok_or_else(|| "product storage key is missing its key separator".to_string())?;
-		if separator != b':' {
-			return Err("product storage key has an invalid key separator".to_string());
-		}
-		let key = scoped
-			.get(product_length + 1..)
-			.ok_or_else(|| "product storage key splits a UTF-8 character".to_string())?;
-		let product_id = product_id.parse::<ProductId>().map_err(|error| error.to_string())?;
-		Ok(Self::new(product_id, key))
+			.or_else(|| value.strip_prefix(UNSCOPED_PRODUCT_STORAGE_KEY_PREFIX))?;
+		product_id_in(remainder)
 	}
 
-	/// Product identifier owning this storage key.
-	pub fn product_id(&self) -> &ProductId {
-		&self.product_id
-	}
-
-	/// Product-local key without the host scope prefix.
-	pub fn key(&self) -> &str {
-		&self.key
-	}
-
-	/// Encode the stable opaque key used by existing host callbacks.
+	/// Encode the stable opaque key used by host callbacks.
 	pub fn encode(&self) -> String {
-		format!("{}{}", Self::owner_prefix(&self.product_id), self.key)
+		format!("{}{}:{}", Self::owner_prefix(&self.product_id), self.scope, self.key)
 	}
 
-	/// The prefix every encoded key `product_id` owns starts with, and no key
-	/// of another product does.
+	/// The prefix every encoded key `product_id` owns starts with, whatever
+	/// its scope, and no key of another product does.
 	///
 	/// The product id is length-prefixed, so one product's prefix never
 	/// matches a key owned by a product whose id merely starts with it.
 	pub fn owner_prefix(product_id: &ProductId) -> String {
-		format!("{PRODUCT_STORAGE_KEY_PREFIX}{}:{product_id}:", product_id.as_str().len())
+		owner_prefix_in(PRODUCT_STORAGE_KEY_PREFIX, product_id)
 	}
+
+	/// The prefix of every unscoped key `product_id` owns.
+	///
+	/// An unscoped key, `truapi:product-storage:v1:<UTF-8 byte length of the
+	/// product id>:<product id>:<key>`, names no scope. The core moves its
+	/// value into the scope [`CoreStorageKey::UnscopedProductStorageOwner`]
+	/// records.
+	pub fn unscoped_owner_prefix(product_id: &ProductId) -> String {
+		owner_prefix_in(UNSCOPED_PRODUCT_STORAGE_KEY_PREFIX, product_id)
+	}
+}
+
+fn owner_prefix_in(format: &str, product_id: &ProductId) -> String {
+	format!("{format}{}:{product_id}:", product_id.as_str().len())
+}
+
+/// The product id in `<UTF-8 byte length>:<product id>:<rest>`, or `None`
+/// when the id is not exactly that long, not followed by `:`, or not valid.
+fn product_id_in(remainder: &str) -> Option<ProductId> {
+	let (length, owned) = remainder.split_once(':')?;
+	let length: usize = length.parse().ok()?;
+	let product_id = owned.get(..length)?;
+	if !owned.get(length..)?.starts_with(':') {
+		return None;
+	}
+	product_id.parse().ok()
 }
 
 /// Product-scoped key-value storage.
 ///
-/// The core namespaces product keys before calling this trait, and the key
-/// names the product that owns the value. Host implementations may treat
-/// `key` as opaque in one shared store. A host that separates physical storage
-/// by product must decode the owner with [`ProductStorageKey`] on read, since
-/// that owner is another product on a granted foreign read.
+/// The core namespaces product keys before calling this trait: the key names
+/// the product that owns the value and the wallet it belongs to, as
+/// [`ProductStorageKey`] describes. Host implementations may treat `key` as
+/// opaque in one shared store. A host that separates physical storage by
+/// product must find the owner with [`ProductStorageKey::owner_of`] on read,
+/// since that owner is another product on a granted foreign read.
 /// Storage errors are pinned to `v01` rather than taken from `truapi::latest`.
 /// The read error gained a cross-product refusal in v0.2 that the core decides
 /// before it ever calls a host, so a host has no way to produce it and should
@@ -1401,12 +1420,26 @@ pub trait ProductStorage: Send + Sync {
 	/// Clear a value at a key.
 	async fn clear(&self, key: String) -> Result<(), truapi::v01::HostLocalStorageReadError>;
 
+	/// Every stored key that starts with `prefix`, in any order.
+	///
+	/// `prefix` starts with one product's [`ProductStorageKey::owner_prefix`]
+	/// or [`ProductStorageKey::unscoped_owner_prefix`], so a host that
+	/// separates storage by product lists only that product's store. The core
+	/// lists a product's unscoped keys, to move their values into a scope or to
+	/// clear them.
+	async fn keys(
+		&self,
+		prefix: String,
+	) -> Result<Vec<String>, truapi::v01::HostLocalStorageReadError>;
+
 	/// Remove every value `product_id` owns. Idempotent.
 	///
 	/// The core calls this when it clears the product's state. A host that
 	/// keeps one shared store removes every key starting with
-	/// [`ProductStorageKey::owner_prefix`]; a host that separates storage by
-	/// product drops that product's store. Values another product wrote stay.
+	/// [`ProductStorageKey::owner_prefix`], which covers every wallet's values;
+	/// a host that separates storage by product drops that product's store.
+	/// The core removes the product's unscoped keys itself, with
+	/// [`Self::keys`] and [`Self::clear`]. Values another product wrote stay.
 	/// Every subscription to a removed key then sees it empty, as after
 	/// [`Self::clear`].
 	async fn clear_product(
@@ -1858,6 +1891,14 @@ pub enum CoreStorageKey {
 	/// another of the person's slots.
 	#[codec(index = 20)]
 	UndeliveredGrants,
+	/// The [`ProductStorageScope`] that values under unscoped product storage
+	/// keys belong to, SCALE-encoded. Set once: to the first wallet a pairing
+	/// host restores or installs, or else by the first product call that finds
+	/// such values, to the wallet signed in then or the confirmed signed-out
+	/// state. A host that keeps product storage per user keeps this slot per
+	/// user too.
+	#[codec(index = 21)]
+	UnscopedProductStorageOwner,
 }
 
 /// Permission storage payload, whose targets can be bare manifest labels.
@@ -1980,6 +2021,7 @@ pub fn describe_core_storage_key(
 		CoreStorageKey::SessionTimes => ("SessionTimes", None),
 		CoreStorageKey::PendingSessionRotation => ("PendingSessionRotation", None),
 		CoreStorageKey::UndeliveredGrants => ("UndeliveredGrants", None),
+		CoreStorageKey::UnscopedProductStorageOwner => ("UnscopedProductStorageOwner", None),
 	};
 	Ok(CoreStorageKeyDescription { kind, owner })
 }

@@ -23,6 +23,10 @@ final class ProductStorageBackend: HostStorageBackend, @unchecked Sendable {
     func clear(key: String) throws {
         try withStorageError { try storage.clear(key: key) }
     }
+
+    func keys(prefix: String) throws -> [String] {
+        try withStorageError { try storage.keys(prefix: prefix) }
+    }
 }
 
 /// Adapts the host-global core ``TrUAPILocalStoring`` to
@@ -56,6 +60,7 @@ final class EmptyHostStorageBackend: HostStorageBackend, @unchecked Sendable {
     func read(key _: String) throws -> Data? { nil }
     func write(key _: String, value _: Data) throws {}
     func clear(key _: String) throws {}
+    func keys(prefix _: String) throws -> [String] { [] }
 }
 
 // MARK: - FFI error mapping

@@ -109,7 +109,7 @@ pub use worker_manager::WorkerHold;
 use crate::platform::{
 	ChatFieldError, IdentityDisclosureReview, PermissionAuthorizationRequest,
 	PermissionAuthorizationStatus, PermissionDecision, Platform, ProductContext, ProductId,
-	ProductStorageKey, SessionUiInfo, UserConfirmationReview, normalize_chat_identifier,
+	SessionUiInfo, UserConfirmationReview, normalize_chat_identifier,
 };
 pub use signing_host::StatementRenewalTarget;
 #[cfg(not(target_arch = "wasm32"))]
@@ -517,11 +517,6 @@ impl ProductConnection {
 	/// malformed, and nothing is looked up for it.
 	fn serve<T: NamesProducts, D>(&self, value: T) -> Result<Served<T>, CallError<D>> {
 		Ok(serve(self.services.stack(), value)?)
-	}
-
-	// Foreign reads must keep the authorized owner, not the calling product.
-	fn product_storage_key(&self, owner: &ProductId, key: String) -> String {
-		ProductStorageKey::new(owner.clone(), key).encode()
 	}
 
 	fn follow_id(&self, id: &str) -> String {
@@ -1788,6 +1783,10 @@ impl ProductRuntimeHost<RemoteAccountHolder> {
 			pairing.session().clone(),
 			product,
 		);
+		let sessions = host.test_session_state();
+		futures::FutureExt::now_or_never(sessions.mark_restored())
+			.expect("nothing else marks a new session holder restored");
+		sessions.confirm_signed_out();
 		(host, pairing)
 	}
 }

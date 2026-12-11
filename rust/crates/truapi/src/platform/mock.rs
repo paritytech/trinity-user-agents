@@ -922,6 +922,9 @@ fn core_key(key: &CoreStorageKey) -> String {
 		CoreStorageKey::SessionTimes => "core:session-times".to_string(),
 		CoreStorageKey::PendingSessionRotation => "core:pending-session-rotation".to_string(),
 		CoreStorageKey::UndeliveredGrants => "core:undelivered-grants".to_string(),
+		CoreStorageKey::UnscopedProductStorageOwner => {
+			"core:unscoped-product-storage-owner".to_string()
+		},
 	}
 }
 
@@ -970,6 +973,22 @@ impl ProductStorage for MockPlatform {
 		self.storage.lock().expect("storage poisoned").remove(&product_key(&key));
 		self.publish_storage(&key, None);
 		Ok(())
+	}
+
+	async fn keys(
+		&self,
+		prefix: String,
+	) -> Result<Vec<String>, truapi::v01::HostLocalStorageReadError> {
+		if let Some(reason) = &self.config.faults.storage_error {
+			return Err(truapi::v01::HostLocalStorageReadError::Unknown { reason: reason.clone() });
+		}
+		let namespace = product_key("");
+		let storage = self.storage.lock().expect("storage poisoned");
+		let product_keys = storage.keys().filter_map(|key| key.strip_prefix(&namespace));
+		Ok(product_keys
+			.filter(|key| key.starts_with(&prefix))
+			.map(str::to_string)
+			.collect())
 	}
 
 	async fn clear_product(

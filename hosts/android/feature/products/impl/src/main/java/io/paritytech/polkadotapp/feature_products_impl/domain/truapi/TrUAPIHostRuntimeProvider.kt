@@ -320,6 +320,8 @@ private object HostLevelStorage : HostStorage {
 
     override suspend fun clear(key: String) = throw noProductScope()
 
+    override suspend fun keys(prefix: String): List<String> = emptyList()
+
     private fun noProductScope() =
         HostLocalStorageReadException.Unknown("no product scope at host level")
 }

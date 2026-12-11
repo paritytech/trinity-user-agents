@@ -81,7 +81,10 @@ function normalizePermissionPolicy(
 }
 
 /** The core's product-storage key prefix, up to and including its version. */
-const CORE_PRODUCT_STORAGE_PREFIX = "truapi:product-storage:v1:";
+const CORE_PRODUCT_STORAGE_PREFIX = "truapi:product-storage:v2:";
+
+/** The scope the core stores a product's values under while nobody is signed in. */
+const SIGNED_OUT_STORAGE_SCOPE = "anonymous";
 
 /**
  * The prefix of every key the core hands the host for `productId`'s values,
@@ -95,7 +98,9 @@ function coreProductStorageOwnerPrefix(productId: ProductId): string {
 }
 
 /**
- * The product's own key inside a core-namespaced one, or `undefined`.
+ * The scope and the product's own key inside a core-namespaced key, or
+ * `undefined`. The scope is `anonymous` or the signed-in wallet's root public
+ * key in lowercase hex, so it never holds a colon.
  *
  * Reading the tail rather than any `:key` suffix is what keeps a prefixed store
  * distinct from an unprefixed one: a product writing `demo:mykey` and `mykey`
@@ -107,7 +112,9 @@ function coreProductStorageOwnerPrefix(productId: ProductId): string {
  * colons -- `localhost:3000` is an ordinary one -- so the length is what says
  * where the id ends, not the next separator.
  */
-export function coreProductStorageKey(stored: string): string | undefined {
+function parseCoreProductStorageKey(
+  stored: string,
+): { scope: string; key: string } | undefined {
   if (!stored.startsWith(CORE_PRODUCT_STORAGE_PREFIX)) return undefined;
   const rest = stored.slice(CORE_PRODUCT_STORAGE_PREFIX.length);
   const separator = rest.indexOf(":");
@@ -115,7 +122,16 @@ export function coreProductStorageKey(stored: string): string | undefined {
   const length = Number(rest.slice(0, separator));
   if (!Number.isInteger(length) || length < 0) return undefined;
   const afterId = rest.slice(separator + 1 + length);
-  return afterId.startsWith(":") ? afterId.slice(1) : undefined;
+  if (!afterId.startsWith(":")) return undefined;
+  const scoped = afterId.slice(1);
+  const scopeEnd = scoped.indexOf(":");
+  if (scopeEnd < 0) return undefined;
+  return { scope: scoped.slice(0, scopeEnd), key: scoped.slice(scopeEnd + 1) };
+}
+
+/** The product's own key inside a core-namespaced one, or `undefined`. */
+export function coreProductStorageKey(stored: string): string | undefined {
+  return parseCoreProductStorageKey(stored)?.key;
 }
 
 /**
@@ -635,8 +651,10 @@ export interface MockHost {
    */
   chatRoomDeclarations(roomId: string): ChatRoomDeclarations | undefined;
   /**
-   * Product-scoped storage the core has written, keyed without the internal
-   * namespace prefix.
+   * Product-scoped storage the core has written for the wallet signed in now,
+   * or for the signed-out state, under the keys the core stored it by. A
+   * value stored while another wallet was signed in is left out, as the
+   * product cannot read it either.
    *
    * A test asserting what the product stored should read it here rather than
    * reach into whatever the host keeps underneath: the namespacing is an
@@ -1056,6 +1074,21 @@ export function createMockHost(config: MockHostConfig = {}): MockHost {
   };
 
   const productKey = (key: string): string => `product:${key}`;
+  // The scope the core stores product values under now, followed from the
+  // auth states that say who is signed in, so the readers answer what the
+  // product reads.
+  let storageScope = SIGNED_OUT_STORAGE_SCOPE;
+  const readableProductStorage = (): [string, Uint8Array][] =>
+    [...storage]
+      .filter(([key]) => key.startsWith(productKey("")))
+      .map(([key, value]): [string, Uint8Array] => [
+        key.slice(productKey("").length),
+        value,
+      ])
+      .filter(([key]) => {
+        const scope = parseCoreProductStorageKey(key)?.scope;
+        return scope === undefined || scope === storageScope;
+      });
   const coreKey = (key: CoreStorageKey): string =>
     key.value === undefined
       ? `core:${key.tag}`
@@ -1156,6 +1189,13 @@ export function createMockHost(config: MockHostConfig = {}): MockHost {
   // coverage guarantee. `createWasmRawCallbacks` accepts this nested shape.
   const callbacks: RequiredHostCallbacks = {
     productStorage: {
+      async keys(prefix) {
+        if (faults.storageError) throw new Error(faults.storageError);
+        const stored = productKey(prefix);
+        return [...storage.keys()]
+          .filter((key) => key.startsWith(stored))
+          .map((key) => key.slice(productKey("").length));
+      },
       async read(key) {
         if (faults.storageError) throw new Error(faults.storageError);
         return storage.get(productKey(key));
@@ -1381,6 +1421,13 @@ export function createMockHost(config: MockHostConfig = {}): MockHost {
     auth: {
       authStateChanged(state) {
         authStates.push(state);
+        if (state.tag === "Connected") {
+          if (state.value.publicKey !== undefined) {
+            storageScope = normalizeHash(state.value.publicKey);
+          }
+        } else if (state.tag === "Disconnected") {
+          storageScope = SIGNED_OUT_STORAGE_SCOPE;
+        }
       },
     },
 
@@ -1725,23 +1772,12 @@ export function createMockHost(config: MockHostConfig = {}): MockHost {
       storage.set(productKey(storedKey), value);
       publishStorage(storedKey, value);
     },
-    getProductStorage: () => {
-      const prefix = productKey("");
-      const entries: Record<string, Uint8Array> = {};
-      for (const [key, value] of storage) {
-        if (key.startsWith(prefix)) entries[key.slice(prefix.length)] = value;
-      }
-      return entries;
-    },
+    getProductStorage: () => Object.fromEntries(readableProductStorage()),
     getProductStorageValue: (key: string) => {
-      const prefix = productKey("");
-      for (const [stored, value] of storage) {
-        if (!stored.startsWith(prefix)) continue;
-        const local = stored.slice(prefix.length);
-        const namespaced = coreProductStorageKey(local);
+      for (const [stored, value] of readableProductStorage()) {
         // Falls back to the whole key for a value written straight through the
         // host seam, which never passed through the core's namespacing.
-        if ((namespaced ?? local) !== key) continue;
+        if ((coreProductStorageKey(stored) ?? stored) !== key) continue;
         try {
           return new TextDecoder("utf-8", { fatal: true }).decode(value);
         } catch {

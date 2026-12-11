@@ -255,6 +255,7 @@ final class StubStorage: HostStorageBackend, @unchecked Sendable {
     func read(key: String) throws -> Data? { store[key] }
     func write(key: String, value: Data) throws { store[key] = value }
     func clear(key: String) throws { store[key] = nil }
+    func keys(prefix: String) throws -> [String] { store.keys.filter { $0.hasPrefix(prefix) } }
 }
 
 final class StubCoreStorage: HostCoreStorageBackend, @unchecked Sendable {

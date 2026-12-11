@@ -271,6 +271,16 @@ pub trait HostCallbacks: Send + Sync {
 		&self,
 		key: String,
 	) -> Result<(), truapi::v01::HostLocalStorageReadError>;
+	/// Every key in the host's scoped key-value store that starts with
+	/// `prefix`, in any order.
+	///
+	/// `prefix` names one product, as
+	/// [`ProductStorage::keys`](crate::platform::ProductStorage::keys)
+	/// describes.
+	async fn local_storage_keys(
+		&self,
+		prefix: String,
+	) -> Result<Vec<String>, truapi::v01::HostLocalStorageReadError>;
 	/// Remove every value `product_id` owns from the host's scoped key-value
 	/// store. Idempotent.
 	///

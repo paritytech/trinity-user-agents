@@ -434,7 +434,16 @@ export type CoreStorageKey =
    * resource delivers the registered allowance instead of spending
    * another of the person's slots.
    */
-  | { tag: "UndeliveredGrants"; value?: undefined };
+  | { tag: "UndeliveredGrants"; value?: undefined }
+  /**
+   * The `ProductStorageScope` that values under unscoped product storage
+   * keys belong to, SCALE-encoded. Set once: to the first wallet a pairing
+   * host restores or installs, or else by the first product call that finds
+   * such values, to the wallet signed in then or the confirmed signed-out
+   * state. A host that keeps product storage per user keeps this slot per
+   * user too.
+   */
+  | { tag: "UnscopedProductStorageOwner"; value?: undefined };
 
 /**
  * Review shown before a product creates a ring-VRF proof (RFC 0004).
@@ -1550,6 +1559,7 @@ export const CoreStorageKey: S.Codec<CoreStorageKey> = S.lazy(
       SessionTimes: [18, S._void] as const,
       PendingSessionRotation: [19, S._void] as const,
       UndeliveredGrants: [20, S._void] as const,
+      UnscopedProductStorageOwner: [21, S._void] as const,
     }),
 );
 
@@ -2946,11 +2956,12 @@ export interface PreimageHost {
 /**
  * Product-scoped key-value storage.
  *
- * The core namespaces product keys before calling this trait, and the key
- * names the product that owns the value. Host implementations may treat
- * `key` as opaque in one shared store. A host that separates physical storage
- * by product must decode the owner with `ProductStorageKey` on read, since
- * that owner is another product on a granted foreign read.
+ * The core namespaces product keys before calling this trait: the key names
+ * the product that owns the value and the wallet it belongs to, as
+ * `ProductStorageKey` describes. Host implementations may treat `key` as
+ * opaque in one shared store. A host that separates physical storage by
+ * product must find the owner with `ProductStorageKey::owner_of` on read,
+ * since that owner is another product on a granted foreign read.
  * Storage errors are pinned to `v01` rather than taken from `truapi::latest`.
  * The read error gained a cross-product refusal in v0.2 that the core decides
  * before it ever calls a host, so a host has no way to produce it and should
@@ -2979,12 +2990,25 @@ export interface ProductStorage {
   clear(key: string): Promise<void>;
 
   /**
+   * Every stored key that starts with `prefix`, in any order.
+   *
+   * `prefix` starts with one product's `ProductStorageKey::owner_prefix`
+   * or `ProductStorageKey::unscoped_owner_prefix`, so a host that
+   * separates storage by product lists only that product's store. The core
+   * lists a product's unscoped keys, to move their values into a scope or to
+   * clear them.
+   */
+  keys(prefix: string): Promise<Array<string>>;
+
+  /**
    * Remove every value `product_id` owns. Idempotent.
    *
    * The core calls this when it clears the product's state. A host that
    * keeps one shared store removes every key starting with
-   * `ProductStorageKey::owner_prefix`; a host that separates storage by
-   * product drops that product's store. Values another product wrote stay.
+   * `ProductStorageKey::owner_prefix`, which covers every wallet's values;
+   * a host that separates storage by product drops that product's store.
+   * The core removes the product's unscoped keys itself, with
+   * `Self::keys` and `Self::clear`. Values another product wrote stay.
    * Every subscription to a removed key then sees it empty, as after
    * `Self::clear`.
    */
