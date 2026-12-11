@@ -246,11 +246,23 @@ fn bundle_refuses_an_expired_stack_and_never_lowers_sequence() {
 	assert_eq!(fs::read(out).unwrap(), newer, "the bundled copy is still the newer one");
 }
 
+/// A build that does not allow reserved values may ship an unsigned stack, such as a local
+/// previewnet-engine network, so `bundle` writes the copy a URL without a key serves.
 #[test]
-fn bundle_refuses_an_unsigned_stack() {
-	let output = stack(&["bundle", "https://stack.example/s.json", "--out", "/dev/null"]);
-	assert!(!output.status.success());
-	assert!(stderr(&output).contains("signed stack"), "{}", stderr(&output));
+fn bundle_writes_an_unsigned_stack() {
+	let dir = tempfile::tempdir().unwrap();
+	let model = write_model(dir.path(), "Local", None);
+	let site = dir.path().join("site");
+	let published =
+		stack(&["publish", &model, "--generation", "g1", "--out", site.to_str().unwrap()]);
+	assert!(published.status.success(), "{}", stderr(&published));
+	let served = fs::read(site.join(".well-known/trinity-stack.json")).unwrap();
+	let out = dir.path().join("bundled.json");
+
+	let output = stack(&["bundle", &serve_once(served.clone()), "--out", out.to_str().unwrap()]);
+
+	assert!(output.status.success(), "{}", stderr(&output));
+	assert_eq!(fs::read(&out).unwrap(), served);
 }
 
 /// A publisher runs `stack verify --config` on its own config before a build, from wherever its

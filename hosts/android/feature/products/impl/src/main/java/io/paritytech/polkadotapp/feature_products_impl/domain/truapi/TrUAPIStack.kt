@@ -9,9 +9,10 @@ import uniffi.truapi.Stack
  * The Trinity stack this build runs, as the app bundles it.
  *
  * The build ships two assets: `stacks/stack.build.json`, the build config its build type selects through the
- * `truapi.stackBuildConfig.<buildType>` Gradle property, and `stacks/stack.json`, the signed descriptor copy the
- * config names. `:bindings:truapi-host` copies both from the core checkout's `stacks/`. The core reads the stack's
- * link and the build's policy on reserved values from the config, and checks the descriptor against the link's key.
+ * `truapi.stackBuildConfig.<buildType>` Gradle property, and `stacks/stack.json`, the descriptor copy the config
+ * names. `:bindings:truapi-host` copies both from the core checkout's `stacks/`. The core reads the stack's link and
+ * the build's policy on reserved values from the config, and checks the descriptor against the link's key if the link
+ * carries one.
  */
 object TrUAPIStack {
     fun bundled(context: Context): BundledStack {

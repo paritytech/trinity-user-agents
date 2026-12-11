@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -24,6 +25,8 @@ import io.paritytech.polkadotapp.design.components.menu.PolkadotMenuListScope
 import io.paritytech.polkadotapp.design.components.text.NovaText
 import io.paritytech.polkadotapp.design.theme.PolkadotTheme
 import io.paritytech.polkadotapp.feature_coinage_api.domain.model.CoinageAccountBackupStatus
+import io.paritytech.polkadotapp.feature_settings_impl.presentation.main.BackupRowTone
+import io.paritytech.polkadotapp.feature_settings_impl.presentation.main.BackupRowUiState
 import io.paritytech.polkadotapp.common.R as RCommon
 
 @Composable
@@ -90,7 +93,7 @@ private fun PolkadotMenuListScope.SettingsMenuRow(
 @Composable
 fun PolkadotMenuListScope.BackupSettingsMenuItem(
     onClick: () -> Unit,
-    isBackupMissing: Boolean
+    row: BackupRowUiState?
 ) {
     PolkadotMenuListItem(
         modifier = Modifier.testTag(SettingsTestTags.BACKUP_BUTTON),
@@ -110,20 +113,13 @@ fun PolkadotMenuListScope.BackupSettingsMenuItem(
                 overflow = TextOverflow.Ellipsis
             )
         },
-        description = {
-            if (isBackupMissing) {
-                NovaText(
-                    text = stringResource(RCommon.string.settings_backup_not_backed_up),
-                    color = PolkadotTheme.colors.fg.warning
-                )
-            }
-        },
+        description = { row?.let { BackupRowDescription(row = it) } },
         trailing = {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(PolkadotTheme.spacings.small)
             ) {
-                if (isBackupMissing) {
+                if (row?.tone == BackupRowTone.WARNING) {
                     NovaIcon(
                         modifier = Modifier
                             .size(20.dp),
@@ -137,6 +133,29 @@ fun PolkadotMenuListScope.BackupSettingsMenuItem(
         },
         onClick = onClick
     )
+}
+
+@Composable
+private fun BackupRowDescription(row: BackupRowUiState) {
+    NovaText(
+        text = stringResource(row.textRes()),
+        color = row.tone.color()
+    )
+}
+
+@StringRes
+private fun BackupRowUiState.textRes(): Int = when (this) {
+    BackupRowUiState.BACKED_UP_WITH_PASSKEY -> RCommon.string.settings_backup_row_passkey
+    BackupRowUiState.PASSKEY_NOT_FOUND -> RCommon.string.settings_backup_row_passkey_not_found
+    BackupRowUiState.BACKED_UP_WITH_PHRASE -> RCommon.string.settings_backup_row_phrase
+    BackupRowUiState.IMPORTED_PHRASE -> RCommon.string.settings_backup_row_imported_phrase
+}
+
+@Composable
+private fun BackupRowTone.color(): Color = when (this) {
+    BackupRowTone.OK -> PolkadotTheme.colors.fg.success
+    BackupRowTone.WARNING -> PolkadotTheme.colors.fg.warning
+    BackupRowTone.NEUTRAL -> PolkadotTheme.colors.fg.secondary
 }
 
 @Composable

@@ -38,8 +38,8 @@ use crate::{
 /// no refresh.
 ///
 /// The core keeps the last descriptor it verified in `storage`, and starts
-/// from it when it is newer than the bundled copy and passes the checks a
-/// fetched copy has to pass.
+/// from it when it passes the checks a fetched copy has to pass and
+/// [`trinity_stack::StackReader::load`] picks it over the bundled copy.
 pub async fn stack_from_js(
 	runtime_config: &JsValue,
 	storage: Arc<dyn CoreStorage>,

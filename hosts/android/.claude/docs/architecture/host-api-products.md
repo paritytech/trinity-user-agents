@@ -192,14 +192,14 @@ debug takes previewnet's config, nightly and safetynet take paseo-next-v2's.
 Release has none, so a release build fails until one is passed. Parity's is
 `stacks/release.build.json`, which names Polkadot and is the only config in
 `stacks/` allowed Polkadot's reserved genesis hashes and `dot` TLD.
-`:bindings:truapi-host` copies the config and the signed descriptor copy it
+`:bindings:truapi-host` copies the config and the descriptor copy it
 names, which sits beside it, into the `stacks/` assets at build time, so the
 app's source tree holds no copy. Parity's configs and copies are in `stacks/` in the core
 checkout, where `scripts/update-stacks.sh` refreshes the descriptors.
 `TrUAPIStack` reads both files into the `BundledStack` the
 core starts from. The core reads the stack's link from the config and checks
-the descriptor against the link's key, so a copy it refuses fails the runtime
-boot.
+the descriptor against the link's key if the link carries one. A copy it
+refuses fails the runtime boot.
 
 `TrUAPIHostRuntimeProvider` installs `AppStackHostBridge` with `setStack` when
 it builds the runtime, on first use, so the core fetches the descriptor the

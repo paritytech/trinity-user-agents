@@ -2,7 +2,7 @@ import Foundation
 import SubstrateSdk
 import TrUAPIHost
 
-/// Writes each status of the stack the core runs to the app's log, and shows the user what it needs them to know.
+/// Writes each status of the stack the core runs to the app's log and passes it to the stack notice presenter.
 final class AppStackHostBridge: StackHostBridge, @unchecked Sendable {
     private let logger: LoggerProtocol
     private let notices: StackNoticePresenting

@@ -38,12 +38,13 @@ core storage, which answers asynchronously.
 - `config`: the bytes of the build config, a `*.build.json` file. The core reads the stack's link and the build's policy
   on reserved values from it. The [truapi-host CLI README](../../../rust/crates/truapi-host-cli/README.md#trinity-stacks)
   describes the format.
-- `descriptor`: the bytes of the signed copy the config names. The core checks it against the key in the config's link.
+- `descriptor`: the bytes of the descriptor copy the config names, as served. When the config's link carries a key, the
+  core checks the copy against it.
 
 The core takes every chain it uses, the network `getChainInfo` reports and the signing host's TLD from the descriptor.
-It refuses a config it cannot read, a link without a key, a descriptor without an Asset Hub, People or Bulletin chain, a
-field `stack` does not have, and the TLDs `li`, which share hosts end in, and `localhost`, whose names all resolve to the
-local machine.
+It refuses a config it cannot read, a link without a key in a config that allows reserved values, a descriptor without
+an Asset Hub, People or Bulletin chain, a field `stack` does not have, and the TLDs `li`, which share hosts end in, and
+`localhost`, whose names all resolve to the local machine.
 
 The core runs products under the stack's TLD. A product can also be named under `dot`: on a stack with another TLD that
 name is the stack's own product, so on `paseo` `chat-bot.dot` is `chat-bot.paseo`. `runtime.parseProductId(name)`
@@ -88,10 +89,12 @@ because it answers from its own chain spec. A `WasmProductRuntime` built on its 
 different hash, but has no status to report it in.
 
 The core keeps the last copy it verified in core storage, under the `StackRecord` key. It starts from that copy when it
-is newer than the bundled one and passes the checks a fetched copy has to pass. A stored copy the core would refuse,
-such as one that names a value the build config reserves or changes a field the bundled descriptor pins, the TLD among
-them, is ignored, and the core starts from the bundled copy. `create` waits a few seconds at most for that read, then
-starts from the bundled copy.
+passes the checks a fetched copy has to pass and is newer than the bundled one. For an unsigned stack, whose server may
+serve a lower `sequence`, it also starts from that copy when the server served it after a build on the same storage had
+the same bundled copy or one with a higher `sequence`. A stored copy the core would refuse, such as one that names a
+value the build config reserves or changes a field the bundled descriptor pins, the TLD among them, is ignored, and the
+core starts from the bundled copy. `create` waits a few seconds at most for that read, then starts from the bundled
+copy.
 
 Without `fetchStackDescriptor` the core stays on the copy it started from. The `/web` and `/node` hosts run the core in
 a worker, `worker-runtime`, that does not pass these callbacks yet and exposes no `stackStatus()` to the host, so a host

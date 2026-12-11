@@ -7,7 +7,6 @@ import Products
 /// TLD-independent accessors derive from fixed pallet-context paths and never fail.
 protocol WalletManagerRepositoryProtocol {
     func main() throws -> WalletManaging
-    func depositWallet() throws -> WalletManaging
     func resourcesAlias() -> WalletManaging
     func internalPayout() -> WalletManaging
     func bulletInForChat() -> WalletManaging
@@ -22,10 +21,6 @@ struct WalletManagerRepository: WalletManagerRepositoryProtocol {
 
     func main() throws -> WalletManaging {
         try SelectedWallet.main(for: tldProvider.currentTldOrError())
-    }
-
-    func depositWallet() throws -> WalletManaging {
-        try SelectedWallet.depositWallet(for: tldProvider.currentTldOrError())
     }
 
     func resourcesAlias() -> WalletManaging {

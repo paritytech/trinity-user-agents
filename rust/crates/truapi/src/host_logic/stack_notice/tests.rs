@@ -54,7 +54,7 @@ fn a_status_lists_its_states_most_serious_first() {
 
 /// A user of a release build can do nothing about a stack that shut down,
 /// chains out of service or a fault in the stack, so they see only a pending
-/// restart and a stale copy, even behind a state they do not see. Testers see
+/// restart and a stale copy, even under a state they do not see. Testers see
 /// every state, since each tells them why the app fails.
 #[test]
 fn users_see_only_what_they_can_act_on() {
