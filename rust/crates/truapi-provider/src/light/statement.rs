@@ -69,9 +69,24 @@ impl Admission {
 		frame.contains("\"allowance:") || frame.contains("\"client:")
 	}
 
+	/// Whether a request may be a submission or carry an id to escape.
+	///
+	/// Every other request is forwarded without JSON decoding, which runs under
+	/// the lock all connections share. A request with a backslash is decoded,
+	/// since an escape can spell an id that has to be escaped.
+	fn needs_parsing(request: &str) -> bool {
+		request.contains("statement_submit") ||
+			request.contains(CLIENT_ID_PREFIX) ||
+			request.contains(CHECK_ID_PREFIX) ||
+			request.contains('\\')
+	}
+
 	/// Namespace consumer ids so private storage replies cannot collide with them.
 	/// A new check also supplies a cancellation receiver for its deadline.
 	pub fn request(&mut self, request: String) -> (Action, Option<(u64, oneshot::Receiver<()>)>) {
+		if !Self::needs_parsing(&request) {
+			return (Action::Forward(request), None);
+		}
 		let Ok(mut value) = serde_json::from_str::<Value>(&request) else {
 			return (Action::Forward(request), None);
 		};
@@ -95,9 +110,10 @@ impl Admission {
 		};
 		// Let smoldot answer locally invalid statements before asking for capacity.
 		// It repeats these checks after the proof read, so expiry cannot race admission.
-		let now = SystemTime::now()
-			.duration_since(SystemTime::UNIX_EPOCH)
-			.expect("system clock predates UNIX epoch");
+		// A clock set before the epoch cannot judge expiry, which is left to smoldot.
+		let Ok(now) = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH) else {
+			return (Action::Forward(request), None);
+		};
 		if now.as_secs() >= statement.expiry >> 32 || encoded.0.len() > MAX_STATEMENT_SIZE {
 			return (Action::Forward(request), None);
 		}
@@ -256,15 +272,18 @@ fn allowance(result: Option<&Value>, data_len: usize) -> Result<(), Value> {
 	if result.is_null() {
 		return Err(no_allowance());
 	}
-	let mut bytes = [0u8; 8];
-	let Some(encoded) = result.as_str().and_then(|s| s.strip_prefix("0x")) else {
+	// The count and size lead the value. Bytes after them are fields this check
+	// does not read, so a longer value is still an allowance.
+	let Some(bytes) = result
+		.as_str()
+		.and_then(|s| s.strip_prefix("0x"))
+		.and_then(|encoded| hex::decode(encoded).ok())
+		.filter(|bytes| bytes.len() >= 8)
+	else {
 		return Err(unknown());
 	};
-	if hex::decode_to_slice(encoded, &mut bytes).is_err() {
-		return Err(unknown());
-	}
 	let max_count = u32::from_le_bytes(bytes[..4].try_into().expect("four bytes"));
-	let max_size = u32::from_le_bytes(bytes[4..].try_into().expect("four bytes"));
+	let max_size = u32::from_le_bytes(bytes[4..8].try_into().expect("four bytes"));
 	if max_count == 0 || max_size == 0 {
 		return Err(no_allowance());
 	}

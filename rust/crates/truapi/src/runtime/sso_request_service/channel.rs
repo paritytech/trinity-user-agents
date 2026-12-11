@@ -323,15 +323,16 @@ impl SsoRequestService {
 			};
 			retry_while_halted(
 				submit_statement,
-				StatementSubmitError::reached_no_peer,
+				StatementSubmitError::was_not_broadcast,
 				&RealTimer,
 				&CancellationToken::default(),
 			)
 			.await
 			.map_err(|err| {
 				let reason = format!("SSO statement submit failed: {err}");
-				// A statement no peer received never reached the signing host.
-				if err.reached_no_peer() {
+				// A statement that was not broadcast, for want of a peer or of a
+				// readable allowance, never reached the signing host.
+				if err.was_not_broadcast() {
 					SsoRemoteResponseError::ChainUnavailable(reason)
 				} else {
 					SsoRemoteResponseError::Failure(reason)

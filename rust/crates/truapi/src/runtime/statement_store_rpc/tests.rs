@@ -344,7 +344,7 @@ fn only_a_statement_that_reached_no_peer_is_unsent() {
 		StatementSubmitError::Rejected(json!({ "status": "rejected", "reason": "badProof" })),
 	];
 
-	let unsent: Vec<bool> = failures.iter().map(StatementSubmitError::reached_no_peer).collect();
+	let unsent: Vec<bool> = failures.iter().map(StatementSubmitError::was_not_broadcast).collect();
 
 	assert_eq!(unsent, vec![true, true, false]);
 }
@@ -358,7 +358,7 @@ fn only_unverified_capacity_is_classified_as_unsent() {
 		("unknown", "other", false),
 	] {
 		let error = StatementSubmitError::Rejected(json!({"status": status, "reason": reason}));
-		assert_eq!((error.reached_no_peer(), error.is_unreachable()), (unsent, unsent));
+		assert_eq!((error.was_not_broadcast(), error.is_unreachable()), (unsent, unsent));
 	}
 }
 

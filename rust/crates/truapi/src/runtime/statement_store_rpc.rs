@@ -112,7 +112,7 @@ impl StatementSubmitError {
 	/// People chain was unreachable, or a light client could not verify capacity
 	/// or find a peer to take it.
 	pub fn is_unreachable(&self) -> bool {
-		self.reached_no_peer() ||
+		self.was_not_broadcast() ||
 			matches!(self, Self::Chain(failure) if failure.kind() == RuntimeFailureKind::Unavailable)
 	}
 
@@ -121,7 +121,7 @@ impl StatementSubmitError {
 	/// An unavailable allowance proof stops the light provider before gossip.
 	/// smoldot uses one error code for all statement-store failures, so its
 	/// no-peer failures are identified by message.
-	pub fn reached_no_peer(&self) -> bool {
+	pub fn was_not_broadcast(&self) -> bool {
 		if let Self::Rejected(answer) = self {
 			return answer["status"] == "unknown" && answer["reason"] == "allowanceUnavailable";
 		}
@@ -235,7 +235,7 @@ impl StatementStoreRpc {
 	) -> Result<(), StatementSubmitError> {
 		retry_while_halted(
 			|| self.submit_once(statement, label),
-			StatementSubmitError::reached_no_peer,
+			StatementSubmitError::was_not_broadcast,
 			&RealTimer,
 			&CancellationToken::default(),
 		)

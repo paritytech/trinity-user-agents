@@ -202,7 +202,7 @@ fn unavailable_or_malformed_proofs_are_unknown_not_no_allowance() {
 		json!({"error": {"code": -32000, "message": "storage proof unavailable"}}),
 		json!({"result": "0x"}),
 		json!({"result": "0x01000000040000"}),
-		json!({"result": "0x010000000400000000"}),
+		json!({"result": "0x0100000004000000zz"}),
 		json!({"result": 123}),
 	] {
 		let mut admission = Admission::default();
@@ -216,6 +216,48 @@ fn unavailable_or_malformed_proofs_are_unknown_not_no_allowance() {
 			})
 		);
 	}
+}
+
+/// The count and size lead the stored value, so one that carries more after
+/// them is read as the allowance it starts with.
+#[test]
+fn an_allowance_with_bytes_after_its_count_and_size_is_still_read() {
+	let mut admission = Admission::default();
+	let submit = signed_request(4);
+	let (storage, _cancelled) = storage_request(&mut admission, &submit);
+	broadcast(&mut admission, &storage, &submit, json!("0x0100000004000000ffffffff"));
+
+	let mut admission = Admission::default();
+	let (storage, _cancelled) = storage_request(&mut admission, &signed_request(5));
+	assert_eq!(
+		replied(answer(&mut admission, &storage, json!("0x0100000004000000ffffffff")))["result"]["reason"],
+		"dataTooLarge"
+	);
+}
+
+/// A request that is neither a submission nor in need of an escaped id goes
+/// to smoldot as it was sent, unparsed.
+#[test]
+fn other_requests_are_forwarded_as_sent() {
+	let mut admission = Admission::default();
+	for request in
+		[r#"{ "jsonrpc":"2.0", "id":7, "method":"rpc_methods", "params":[] }"#, "not json"]
+	{
+		let (action, deadline) = admission.request(request.to_owned());
+		let Action::Forward(sent) = action else { panic!("expected an upstream request") };
+		assert_eq!((sent.as_str(), deadline.is_none()), (request, true));
+	}
+}
+
+/// An escape cannot spell a private id past the namespacing.
+#[test]
+fn an_id_spelled_with_an_escape_is_still_namespaced() {
+	let mut admission = Admission::default();
+	let request = r#"{"jsonrpc":"2.0","id":"allowance:0","method":"rpc_methods","params":[]}"#;
+	let (action, _deadline) = admission.request(request.to_owned());
+	let sent = forwarded(action);
+	assert_ne!(sent["id"], "allowance:0");
+	assert_eq!(replied(answer(&mut admission, &sent, json!({"methods": []})))["id"], "allowance:0");
 }
 
 #[test]
