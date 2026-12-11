@@ -27,9 +27,6 @@ extension ServiceCoordinator {
     func startInteractive() {
         guard interactiveStart == nil else { return }
 
-        // Keep the cached TLD warm on each launch without blocking.
-        tldProvider.refresh()
-
         chatCoordinator.setup()
         chatExtensionsRegistry.discover()
         chatRequestCoordinator.setup()

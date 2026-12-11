@@ -27,9 +27,6 @@ final class ProductBotProvider: ProductBotProviding {
     private let settingsManager: SettingsManagerProtocol
     private let logger: LoggerProtocol
 
-    /// Roughly a minute of holding up every other product's bot.
-    private static let tldAttempts = 20
-
     init(
         productProvider: StreamableProvider<Product>,
         botFactory: ProductBotFactory,
@@ -139,13 +136,10 @@ private extension ProductBotProvider {
     /// Unioned into the stream rather than written to the product repository: nothing installs
     /// them, so nothing can uninstall them either. Pocket refuses to remove a privileged card;
     /// this gets the same result without a second copy of the collection to keep in step.
-    ///
-    /// The TLD wait is bounded because every other product's bot is built after it, and a device
-    /// that can never read the TLD must not cost the products that do not need it.
     func hostPlacedProducts() async -> [Product] {
         guard settingsManager.isHostPlacementEnabled else { return [] }
 
-        guard let tld = await tldProvider.tldRetrying(attempts: Self.tldAttempts) else { return [] }
+        guard let tld = tldProvider.currentTld() else { return [] }
 
         return (try? HostPlacedProducts.all(tld: tld))?.map { Product(id: $0.productId, name: $0.name) } ?? []
     }

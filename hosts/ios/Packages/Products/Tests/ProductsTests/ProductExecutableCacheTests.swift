@@ -53,7 +53,7 @@ final class ProductExecutableCacheTests {
         publishManifestProduct()
         try await makeCache().adopt(makeFetcher().fetchManifest(baseName))
 
-        await #expect(throws: FailingTldProvider.Unreachable.self) {
+        await #expect(throws: DotNsTldError.unavailable) {
             try await self.makeCache(tldProvider: FailingTldProvider()).manifest(self.baseName)
         }
     }
@@ -380,7 +380,7 @@ private extension ProductExecutableCacheTests {
     }
 
     func makeCache(
-        tldProvider: DotNsTldProviding = StubTldProvider(resolveError: Unreachable()),
+        tldProvider: DotNsTldProviding = StubTldProvider(),
         manifestsDirectory: URL? = nil
     ) -> ProductContentCache {
         ProductContentCache(

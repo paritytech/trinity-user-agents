@@ -6,22 +6,36 @@ import Keystore_iOS
 import Products
 import SubstrateSdk
 
-/// Covers the fix that replaced the hardcoded `.dot` product TLD with the network-resolved, cached
-/// DotNs TLD across built-in account and personhood-key derivation.
+/// Built-in accounts and personhood keys derive under the TLD of the stack the build runs, never under
+/// a hardcoded `.dot`.
 @Suite("DotNs TLD resolution")
 struct DotNsTldResolutionTests {
-    /// `currentTldOrError()` is the guard that stops derivation against an unknown TLD: it returns
-    /// the cached value when present and throws otherwise, instead of silently assuming `.dot`.
+    /// Accounts and product names hang off the TLD, so the app takes it from the stack its build bundles,
+    /// which is the stack the core runs, and from nowhere else.
     @Test
-    func currentTldOrErrorReturnsCachedValueOrThrows() throws {
+    func theTldIsTheBundledStacksOwn() throws {
+        let bundled = try TrUAPIBundledStack.load().descriptor
+        var plain = bundled
+        if let payload = try JSONDecoder().decode(StackDocument.self, from: bundled).payload {
+            plain = try #require(Data(base64Encoded: payload))
+        }
+        let descriptor = try JSONDecoder().decode(DescriptorTld.self, from: plain)
+
+        #expect(BundledStackTldProvider().currentTld() == descriptor.tld)
+    }
+
+    /// `currentTldOrError()` is the guard that stops derivation against an unknown TLD: it returns
+    /// the TLD when there is one and throws otherwise, instead of silently assuming `.dot`.
+    @Test
+    func currentTldOrErrorReturnsTheTldOrThrows() throws {
         #expect(try StubDotNsTldProvider(tld: "ksm").currentTldOrError() == "ksm")
         #expect(throws: DotNsTldError.self) {
             try StubDotNsTldProvider(tld: nil).currentTldOrError()
         }
     }
 
-    /// The repositories must refuse to vend TLD-dependent wallets/keys when no TLD is cached (the
-    /// post-onboarding invariant), while TLD-independent pallet-context wallets stay available.
+    /// The repositories must refuse to vend TLD-dependent wallets/keys when there is no TLD, while
+    /// TLD-independent pallet-context wallets stay available.
     @Test
     func repositoriesThrowForTldDependentAccessorsWhenTldMissing() throws {
         let walletRepo = WalletManagerRepository(tldProvider: StubDotNsTldProvider(tld: nil))
@@ -64,4 +78,12 @@ private extension DotNsTldResolutionTests {
         try manager.createRootEntropy(Data.randomOrError(of: 32))
         return manager
     }
+}
+
+private struct StackDocument: Decodable {
+    let payload: String?
+}
+
+private struct DescriptorTld: Decodable {
+    let tld: String
 }

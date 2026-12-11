@@ -35,13 +35,6 @@ final class RootInteractor {
         /// Applied when the path is already unsatisfied: locally-served chains and a cached config
         /// still resolve well inside it, so only a genuinely blocked wait is cut short.
         static let offlineSetupDeadlineSeconds: TimeInterval = 3
-        /// TLD resolution waits on the contracts chain's runtime metadata sync (~1.25 MB on the wire,
-        /// roughly 27s on 3G and 85s on EDGE). The 30s single-attempt timeout and 3-attempt budget
-        /// allow ~93 seconds total, preventing failures on slow but working connections. Concurrent
-        /// TLD reads are coalesced, so retries only matter after a genuinely failed read.
-        static let tldTimeoutSeconds: TimeInterval = 30
-        static let tldRetryMaxAttempts = 3
-        static let tldRetryInitialDelay: Duration = .seconds(1)
     }
 
     private static let requiredChainIds: Set<ChainModel.Id> = [
@@ -158,9 +151,7 @@ final class RootInteractor {
 
         setupJWTManager()
 
-        do {
-            try await resolveTldIfNeeded()
-        } catch {
+        guard tldProvider.currentTld() != nil else {
             await reportFailure(fallback: .configuration(.tld))
             return
         }
@@ -168,24 +159,6 @@ final class RootInteractor {
         guard !Task.isCancelled, claimOutcome() else { return }
 
         await completeSetup()
-    }
-
-    /// Caches the DotNs TLD once chains and remote config are ready. Resolving here covers
-    /// every onboarding path (username claim, iCloud recovery), so downstream built-in
-    /// account derivation can read the TLD synchronously. A TLD persisted by a previous
-    /// run is enough, so startup is not blocked offline; currentTld() kicks a background
-    /// refresh on its own.
-    private func resolveTldIfNeeded() async throws {
-        guard tldProvider.currentTld() == nil else { return }
-
-        _ = try await withRetry(
-            maxAttempts: Constants.tldRetryMaxAttempts,
-            initialDelay: Constants.tldRetryInitialDelay
-        ) { [tldProvider, clock] in
-            try await withTimeout(.seconds(Constants.tldTimeoutSeconds), clock: clock) {
-                try await tldProvider.resolveTld()
-            }
-        }
     }
 
     /// Waits for remote config first, bounded only by the offline deadline, so a fetch still retrying never

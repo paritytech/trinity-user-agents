@@ -2,8 +2,8 @@ import Foundation
 import KeyDerivation
 import Products
 
-/// Resolves built-in account wallets. TLD-dependent accessors read the cached DotNs TLD and throw
-/// if it is missing (can't happen after onboarding, where the TLD is resolved and cached);
+/// Resolves built-in account wallets. TLD-dependent accessors read the build's DotNs TLD and throw
+/// if it is missing, which the root screen rules out before onboarding;
 /// TLD-independent accessors derive from fixed pallet-context paths and never fail.
 protocol WalletManagerRepositoryProtocol {
     func main() throws -> WalletManaging

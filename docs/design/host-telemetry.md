@@ -89,7 +89,7 @@ A line travels two stages, and which one governs depends on who raised it.
  CoreEvent::emit --> HostSinkLayer --> on_core_event --> the host's own event sink --> logs
    a marker plus typed attributes, the same table deciding whether it leaves
 
- host-originated lines (truapi.auth, truapi.chain, truapi.payments)
+ host-originated lines (truapi.auth, truapi.chain, truapi.payments, truapi.stack)
    join at stage 2 and never cross the boundary -----------------------> logs
 ```
 

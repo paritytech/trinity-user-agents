@@ -166,8 +166,8 @@ and to `Stack.openBundled`. It reads the config with `BuildConfig` in `truapi`
 On iOS, the xcconfig files in `hosts/ios/Configs/` set `TRINITY_STACK_BUILD_CONFIG`, and a value passed on the
 `xcodebuild` command line overrides them. The "Bundle Trinity stacks" build phase copies the selected config as
 `stack.build.json` and its descriptor as `stack.json`, and `TrUAPIBundledStack` passes the bytes of both to the core. If
-the core refuses the config, everything that needs the core, such as products, fails with an error, and the rest of the
-app keeps running.
+the core refuses the config, the app stops at launch with a configuration error, because the wallet derives its keys
+under the TLD it reads from the bundled stack.
 
 On Android, `:bindings:truapi-host` has one sync task per build type, which copies that build type's config and
 descriptor into its `stacks/` assets under the same two names. `TrUAPIStack` passes their bytes to the core.

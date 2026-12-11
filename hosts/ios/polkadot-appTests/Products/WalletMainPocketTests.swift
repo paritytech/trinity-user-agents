@@ -1,7 +1,6 @@
 import struct TrUAPIHost.ProductId
 import ChainRegistry
 import Foundation
-import os
 import PolkadotUI
 import Products
 import StructuredConcurrency
@@ -84,29 +83,16 @@ struct WalletMainPocketTests {
     }
 
     /// The remote switch pulls the card from every installed app without a
-    /// release. A switched-off app must not read the chain either, since the
-    /// suffix read is retried for as long as it goes unanswered.
+    /// release.
     @Test
-    func theRemoteSwitchPullsTheCollectiblesCardWithoutReadingTheChain() async throws {
-        let tld = LateTld()
-        let screen = CollectiblesScreen(tld: tld, collectiblesEnabled: false)
+    func theRemoteSwitchPullsTheCollectiblesCard() async {
+        let screen = CollectiblesScreen(tld: StubDotNsTldProvider(tld: "paseo"), collectiblesEnabled: false)
 
         screen.presenter.setup()
 
-        #expect(!screen.view.showsCollectibles)
-        #expect(tld.reads == 0)
-    }
-
-    /// The tab asks once, often before the chain has answered, and giving up
-    /// then would hide the card until the app restarts.
-    @Test
-    func showsTheCollectiblesCardOnceALateNetworkSuffixArrives() async throws {
-        let screen = CollectiblesScreen(tld: LateTld())
-
-        screen.presenter.setup()
-        try await screen.view.waitForCollectibles()
-
-        #expect(screen.view.showsCollectibles)
+        await #expect(throws: TimeoutError.self) {
+            try await screen.view.waitForCollectibles(within: .milliseconds(200))
+        }
     }
 }
 
@@ -135,7 +121,6 @@ private func makeInteractor(
             dotNsResolver: SlowArchives(delay: warmDelay)
         ),
         pocket: ProductPocketService(collection: collection),
-        tldProvider: tld,
         hostProvider: ProductHostFactory(tldProvider: tld),
         remoteConfig: remoteConfig
     )
@@ -243,38 +228,6 @@ private final class RecordingWireframe: WalletMainWireframeProtocol {
 
     func showPocketCard(_: PocketCardViewModel) {}
     func confirmPocketCardRemoval(_: PocketCardViewModel, onConfirm _: @escaping () -> Void) {}
-}
-
-/// A chain that has not answered the tab's first read, then does.
-private final class LateTld: DotNsTldProviding {
-    private let readCount = OSAllocatedUnfairLock(initialState: 0)
-
-    var reads: Int {
-        readCount.withLock { $0 }
-    }
-
-    func currentTld() -> String? {
-        readCount.withLock { count in
-            defer { count += 1 }
-            return count == 0 ? nil : "paseo"
-        }
-    }
-
-    func resolveTld() async throws -> String {
-        readCount.withLock { $0 += 1 }
-        throw DotNsTldError.unavailable
-    }
-
-    func refresh() {}
-    func reset() {}
-
-    func currentTldElseResolve() async throws -> String {
-        if let tld = currentTld() {
-            return tld
-        }
-
-        return try await resolveTld()
-    }
 }
 
 /// Stands in for the archive fetch a warm performs, which is the slow part the

@@ -126,6 +126,16 @@ impl Stack {
 		ProductId::from_share_host(&input).and_then(|product_id| self.served_id(&product_id).ok())
 	}
 
+	/// The dotNS TLD without the leading dot, as `tld` in Swift and Kotlin.
+	///
+	/// The core refuses any later copy of the stack that changes it, so it is
+	/// the TLD of every runtime built on this stack, and the one the wallet's
+	/// reserved identities derive under.
+	#[uniffi::method(name = "tld")]
+	pub fn owned_tld(&self) -> String {
+		self.tld().to_owned()
+	}
+
 	/// Share domains of the TLDs this stack accepts product names under.
 	pub fn product_share_hosts(&self) -> Vec<String> {
 		dotns::product_share_hosts(self)

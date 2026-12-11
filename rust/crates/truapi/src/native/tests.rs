@@ -4687,9 +4687,9 @@ fn share_hosts_require_a_tld_the_stack_accepts() {
 }
 
 /// A host opens the stack its build bundles before the runtime starts and
-/// takes its share hosts and trusted products from it, so it never supplies a
-/// TLD of its own. A copy the build does not allow is refused the same way the
-/// runtime refuses it.
+/// takes its TLD, share hosts and trusted products from it, so it never
+/// supplies a TLD of its own. A copy the build does not allow is refused the
+/// same way the runtime refuses it.
 #[test]
 fn a_host_reads_links_and_trust_from_the_bundled_stack() {
 	let open = |tld: &str| {
@@ -4704,11 +4704,12 @@ fn a_host_reads_links_and_trust_from_the_bundled_stack() {
 	let fork = open("fork").expect("a fork's stack opens");
 	assert_eq!(
 		(
+			fork.owned_tld(),
 			fork.product_share_hosts(),
 			fork.has_trusted_remote_permissions(ProductId::for_test("peopl.fork")),
 			fork.has_trusted_remote_permissions(ProductId::for_test("peopl.paseo")),
 		),
-		(vec!["dot.li".to_owned(), "fork.li".to_owned()], true, false)
+		("fork".to_owned(), vec!["dot.li".to_owned(), "fork.li".to_owned()], true, false)
 	);
 	std::assert_matches!(open("dot"), Err(NativeRuntimeConfigError::Invalid { .. }));
 }
