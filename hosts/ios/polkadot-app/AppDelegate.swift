@@ -81,7 +81,9 @@ private extension AppDelegate {
     func addHostLogSink() {
         guard let sink = IssueMonitoringFactory.createLogSink(dsn: GeneratedSecrets.sentryDSN) else { return }
 
-        Logger.shared.log.addDestination(HostLogSinkDestination(sink: sink))
+        Logger.shared.log.addDestination(
+            HostLogSinkDestination(sink: sink, breadcrumbs: IssueMonitoringFactory.createHostBreadcrumbRecorder())
+        )
     }
 
     func configureTips() {
