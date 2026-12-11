@@ -991,8 +991,9 @@ for raw bytes signed inside the `<Bytes>` watermark.
   money moved; a cancel after that asks again.
 - `BalancePlatform`: stream what a payment request can spend right now, the
   current value first and then each change. Installed with
-  `set_balance_platform`; native hosts use `set_balance_callbacks` with
-  `notify_balance`. The core requires a session and the product's
+  `set_balance_platform`; native hosts retain the `BalanceFeed` returned by
+  `set_balance_callbacks` and call its `notify_balance`. The core requires a
+  session and the product's
   `BalanceAccess` remote permission, asking for it on the first subscription
   and answering `PermissionDenied` when the user refuses. The balance is the
   user's, per purse: one `notify_balance` reaches every product following the
@@ -1004,9 +1005,10 @@ for raw bytes signed inside the `<Bytes>` watermark.
 - `PaymentPlatform`: pay from the user's balance to an account once the user
   approves, and stream each payment's status by its caller-chosen id.
   Installed with `set_payment_platform`; native hosts use
-  `set_payment_callbacks`: the core asks the host to `follow_payment` an id
-  and the host pushes each engine status with `notify_payment_status`. The
-  core keeps the latest status per id, shows the pending one when the engine
+  `set_payment_callbacks` and retain its `PaymentFeed`: the core asks the host
+  to `follow_payment` an id, and the host pushes each engine status through
+  the feed's `notify_status`. The core keeps the latest status per id, shows
+  the pending one when the engine
   has not answered within 250 ms, keeps the last 512 final statuses, and
   ends a stream whose engine stopped early with the abandoned status. The
   core requires a session and hands the host each id hashed with the product,
@@ -1014,8 +1016,9 @@ for raw bytes signed inside the `<Bytes>` watermark.
   `request` and `statusSubscribe` answer `Unsupported`.
 - `TopUpPlatform`: claim a top-up source's funds into the user's balance and
   stream each top-up's status. Installed with `set_top_up_platform`; native
-  hosts use `set_top_up_callbacks`, following ids through `follow_top_up` and
-  `notify_top_up_status` by the same rules as payments. The core
+  hosts retain the `TopUpFeed` returned by `set_top_up_callbacks`, following
+  ids through `follow_top_up` and the feed's `notify_status` by the same rules
+  as payments. The core
   requires a session, checks the source keys, passes a `ProductAccount`
   source through for the host to derive, and hands the host each id hashed
   with the product. The host owns claiming, retries, partial claims and
