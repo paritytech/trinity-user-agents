@@ -5,7 +5,7 @@
 
 use trinity_stack::{Descriptor, Pointer, Refresh, StackReader, Verified, open};
 
-use super::{ReservedValuesPolicy, Stack, StackError, pinned::Pinned};
+use super::{ReservedValuesPolicy, Stack, StackError, pinned::Pinned, services::NamedServices};
 
 /// One verified copy of the descriptor, and the stack it names.
 pub struct HeldCopy {
@@ -13,14 +13,18 @@ pub struct HeldCopy {
 	pub descriptor: Descriptor,
 	/// The stack the descriptor names.
 	pub stack: Stack,
+	/// The services this copy names, with what it lacks taken from the
+	/// bundled copy when the build ships one.
+	pub services: NamedServices,
 }
 
 impl HeldCopy {
 	/// Whether the core can switch to `newer` while it runs: nothing it built
-	/// its services from differs, including the generation, so the chains did
-	/// not restart.
+	/// its services from differs, the generation included, so the chains did
+	/// not restart, and the [`StackServices`](super::StackServices) a host's
+	/// own features took at launch are the same.
 	pub fn runs_as(&self, newer: &Self) -> bool {
-		self.stack == newer.stack
+		self.stack == newer.stack && self.services == newer.services
 	}
 }
 
@@ -34,6 +38,9 @@ pub struct CopyRules {
 	pointer: Pointer,
 	reserved_values: ReservedValuesPolicy,
 	pinned: Pinned,
+	/// What the bundled copy names, which fills what a held copy lacks.
+	/// `None` for a stack its build ships no copy of.
+	bundled_services: Option<NamedServices>,
 }
 
 impl CopyRules {
@@ -51,7 +58,10 @@ impl CopyRules {
 	) -> Result<Self, StackError> {
 		let bundled = open(bundled, &pointer).map_err(StackError::Descriptor)?;
 		Stack::from_descriptor(pointer.stack_id(), &bundled.descriptor, &reserved_values)?;
-		Ok(Self::pinned_to(pointer, &bundled.descriptor, reserved_values))
+		Ok(Self {
+			bundled_services: Some(NamedServices::from(&bundled.descriptor)),
+			..Self::pinned_to(pointer, &bundled.descriptor, reserved_values)
+		})
 	}
 
 	/// The rules for `pointer`'s stack, pinned to `first`, the copy the core
@@ -65,7 +75,7 @@ impl CopyRules {
 		first: &Descriptor,
 		reserved_values: ReservedValuesPolicy,
 	) -> Self {
-		Self { pointer, reserved_values, pinned: Pinned::new(first) }
+		Self { pointer, reserved_values, pinned: Pinned::new(first), bundled_services: None }
 	}
 
 	/// The stack's pointer.
@@ -85,7 +95,12 @@ impl CopyRules {
 		self.pinned.refuse_change(&verified.descriptor, &self.reserved_values)?;
 		let descriptor =
 			self.pinned.keep_first_light_specs(verified.descriptor, &self.reserved_values);
-		Ok(HeldCopy { descriptor, stack })
+		let named = NamedServices::from(&descriptor);
+		let services = match &self.bundled_services {
+			Some(bundled) => named.filled_from(bundled),
+			None => named,
+		};
+		Ok(HeldCopy { descriptor, stack, services })
 	}
 
 	/// The copy in `record`, a record from the stack's store.

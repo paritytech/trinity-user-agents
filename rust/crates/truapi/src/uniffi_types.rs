@@ -1,6 +1,12 @@
 //! How protocol values with no UniFFI counterpart cross FFI surfaces.
 
-use crate::{Bytes32, Bytes64};
+use crate::{Bytes20, Bytes32, Bytes64};
+
+uniffi::custom_type!(Bytes20, Vec<u8>, {
+	remote,
+	lower: |bytes| bytes.to_vec(),
+	try_lift: |bytes| Ok(bytes.as_slice().try_into()?),
+});
 
 uniffi::custom_type!(Bytes32, Vec<u8>, {
 	remote,

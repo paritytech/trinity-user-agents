@@ -1,0 +1,121 @@
+//! What a host's own features use from its stack, such as the DUB and the
+//! dotNS contracts.
+
+use trinity_stack::Descriptor;
+use truapi::Bytes20;
+
+#[cfg(not(target_arch = "wasm32"))]
+use super::{StackError, held::HeldCopy};
+
+/// The services and contracts a host's own features use for one launch.
+///
+/// They serve features such as sign-in through the DUB and dotNS resolution,
+/// and come from the copy of the descriptor the host starts from. When the
+/// build ships a copy, what the starting copy lacks comes from the bundled
+/// one: the DUB together with its TURN issuer, the dotNS content resolver
+/// together with its registry, and the IPFS gateway and the Coinage instance
+/// each on their own. The `AccountDataStore` contract comes from the starting
+/// copy alone. A service is the base URL its descriptor prefers.
+#[derive(Clone, PartialEq)]
+#[cfg_attr(test, derive(Debug))]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct StackServices {
+	/// The Device Uniqueness Backend, which usernames and sign-in go through.
+	pub dub: String,
+	/// The issuer of the short-lived TURN credentials calls use. It takes the
+	/// DUB's tokens, so it comes from the same copy of the descriptor as
+	/// [`Self::dub`].
+	pub turn: String,
+	/// The IPFS gateway, which serves content at `${url}${cid}`.
+	pub ipfs_gateway: String,
+	/// The dotNS resolver for any name the registry gives no resolver for.
+	pub dotns_content_resolver: Bytes20,
+	/// The dotNS registry on Asset Hub, which names the resolver of a name,
+	/// from the same copy as [`Self::dotns_content_resolver`]. `None` leaves
+	/// every name on the content resolver.
+	pub dotns_registry: Option<Bytes20>,
+	/// The `AccountDataStore` contract on Asset Hub, `None` when the copy the
+	/// host starts from names none or the all-zero address, which no contract
+	/// has.
+	pub account_data_store: Option<Bytes20>,
+	/// The instance of the Coinage pallet.
+	pub coinage_instance: u32,
+}
+
+/// What a copy of a descriptor gives of [`StackServices`], on its own or
+/// [filled](Self::filled_from) from the bundled copy. The `AccountDataStore`
+/// contract is not among them, as [`Stack`](super::Stack) holds it.
+///
+/// A service is the base URL the copy prefers. A service or contract is `None`
+/// when the copy it is taken from names none.
+#[derive(Clone, PartialEq)]
+pub struct NamedServices {
+	dub: Option<String>,
+	turn: Option<String>,
+	ipfs_gateway: Option<String>,
+	dotns_registry: Option<Bytes20>,
+	dotns_content_resolver: Option<Bytes20>,
+	coinage_instance: Option<u32>,
+}
+
+impl NamedServices {
+	/// These, with what they lack taken from `bundled` as [`StackServices`]
+	/// says.
+	pub fn filled_from(&self, bundled: &Self) -> Self {
+		let dub_with_turn = if self.dub.is_some() && self.turn.is_some() { self } else { bundled };
+		let dotns = if self.dotns_content_resolver.is_some() { self } else { bundled };
+		Self {
+			dub: dub_with_turn.dub.clone(),
+			turn: dub_with_turn.turn.clone(),
+			ipfs_gateway: self.ipfs_gateway.clone().or_else(|| bundled.ipfs_gateway.clone()),
+			dotns_registry: dotns.dotns_registry,
+			dotns_content_resolver: dotns.dotns_content_resolver,
+			coinage_instance: self.coinage_instance.or(bundled.coinage_instance),
+		}
+	}
+}
+
+/// The services a host launches with from `copy`, whose services are already
+/// filled from the bundled copy when the build ships one.
+///
+/// Fails with [`StackError::MissingService`] naming one that is still
+/// missing.
+#[cfg(not(target_arch = "wasm32"))]
+impl TryFrom<&HeldCopy> for StackServices {
+	type Error = StackError;
+
+	fn try_from(copy: &HeldCopy) -> Result<Self, Self::Error> {
+		let services = &copy.services;
+		let missing = |service| StackError::MissingService { service };
+		let (dub, turn) = (services.dub.clone().zip(services.turn.clone()))
+			.ok_or(missing("dub service together with a turn service"))?;
+		Ok(Self {
+			dub,
+			turn,
+			ipfs_gateway: services.ipfs_gateway.clone().ok_or(missing("ipfs-gateway service"))?,
+			dotns_content_resolver: services
+				.dotns_content_resolver
+				.ok_or(missing("dotns contentResolver"))?,
+			dotns_registry: services.dotns_registry,
+			account_data_store: copy.stack.account_data_store(),
+			coinage_instance: services.coinage_instance.ok_or(missing("coinage instance"))?,
+		})
+	}
+}
+
+impl From<&Descriptor> for NamedServices {
+	fn from(descriptor: &Descriptor) -> Self {
+		let preferred = |kind| descriptor.service(kind)?.urls.first().cloned();
+		Self {
+			dub: preferred("dub"),
+			turn: preferred("turn"),
+			ipfs_gateway: preferred("ipfs-gateway"),
+			dotns_registry: descriptor.dotns_address("registry"),
+			dotns_content_resolver: descriptor.dotns_address("contentResolver"),
+			coinage_instance: descriptor.coinage.as_ref().map(|coinage| coinage.instance),
+		}
+	}
+}
+
+#[cfg(test)]
+mod tests;

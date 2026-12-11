@@ -1,0 +1,26 @@
+import Foundation
+import TrUAPIHost
+@testable import polkadot_app
+
+/// Reports fixed stack services, or none.
+final class StubStackServices: StackServicesProviding, @unchecked Sendable {
+    let current: StackServices?
+
+    init(_ current: StackServices? = .stub) {
+        self.current = current
+    }
+
+    func services() -> StackServices? { current }
+}
+
+extension StackServices {
+    static let stub = StackServices(
+        dub: "https://dub.example.com/",
+        turn: "https://turn.example.com/",
+        ipfsGateway: "https://ipfs.example.com/ipfs/",
+        dotnsContentResolver: Data(repeating: 0xD2, count: 20),
+        dotnsRegistry: nil,
+        accountDataStore: nil,
+        coinageInstance: 0
+    )
+}

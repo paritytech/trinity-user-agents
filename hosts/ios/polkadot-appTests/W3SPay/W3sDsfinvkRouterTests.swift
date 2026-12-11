@@ -112,12 +112,7 @@ private final class StubRemoteConfig: RemoteConfigManaging, @unchecked Sendable 
 
     func asyncWaitRemoteConfig() async throws -> RemoteAppConfig {
         RemoteAppConfig(
-            identityBackendUrl: URL(string: "https://polkadot-app-stg.parity.io/"),
-            ipfsGatewayUrl: nil,
-            dotNsResolver: nil,
-            dotNsNameRegistry: nil,
-            coinageInstanceId: nil,
-            accountDataStoreContract: nil,
+            hasChains: true,
             paymentAsset: nil,
             appSharingUrl: nil,
             coinagePrivacyConfig: nil

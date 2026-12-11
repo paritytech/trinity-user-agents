@@ -31,7 +31,7 @@ final class SPAFlowStateProvider: SPAFlowStateProviding {
         }
 
         guard let config = try? AppConfig.DotNs.config() else {
-            fatalError("DotNs config unavailable - remote config not loaded")
+            fatalError("DotNs config unavailable - the stack's services were not read")
         }
 
         let contractApi = ReviveDotNsContractApi(

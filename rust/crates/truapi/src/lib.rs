@@ -68,6 +68,11 @@ mod uniffi_types;
 /// an array type.
 pub type Bytes64 = [u8; 64];
 
+/// A 20-byte value, such as an EVM contract address, passed as plain bytes on
+/// FFI surfaces. Named only because `uniffi::custom_type!` takes an ident, not
+/// an array type.
+pub type Bytes20 = [u8; 20];
+
 /// Latest-version protocol payload types, unwrapped from their versioned
 /// envelopes. Runtime code should use these instead of per-version modules.
 ///
