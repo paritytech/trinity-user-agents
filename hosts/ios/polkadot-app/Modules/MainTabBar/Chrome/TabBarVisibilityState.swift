@@ -21,14 +21,14 @@ enum TabBarFoldDerived: Equatable {
 
 extension TabBarVisibilityState {
     /// The state a bar shows for a screen's derived fold and the user's override; a derived hide wins. While the
-    /// bar is always shown, a tuck is ignored and every other fold resolves to shown.
-    init(derived: TabBarFoldDerived, override: TabBarFoldOverride, isAlwaysShown: Bool) {
+    /// bar is always shown, a tuck holds only while the keyboard is up and every other fold resolves to shown.
+    init(derived: TabBarFoldDerived, override: TabBarFoldOverride, isAlwaysShown: Bool, isKeyboardUp: Bool) {
         guard derived != .hidden else {
             self = .hidden
             return
         }
         guard !isAlwaysShown else {
-            self = .shown
+            self = override == .tucked && isKeyboardUp ? .tucked : .shown
             return
         }
         switch override {
