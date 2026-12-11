@@ -4,6 +4,7 @@ type: design
 status: draft
 author: SabitKadyr
 created: 2026-12-09
+pr: 2648
 ---
 
 # Cotton Candy avatar
