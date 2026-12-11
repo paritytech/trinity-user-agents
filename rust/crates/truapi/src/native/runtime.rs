@@ -163,10 +163,8 @@ impl NativeTrUApiHostRuntime {
 		let directory = &runtime_config.database_directory;
 		let core_db = open_core_db(directory)?;
 		let stack_refresh = runtime_config.stack.load(core_db.clone())?;
-		if let Some(launch_services) = &runtime_config.launch_services &&
-			stack_refresh.launch_services()? != *launch_services
-		{
-			stack_refresh.ask_host_to_restart();
+		if let Some(launch_services) = runtime_config.launch_services {
+			stack_refresh.hold_host_to(launch_services)?;
 		}
 		let stack = stack_refresh.stack();
 		let pinned = PinnedPocketCard::privileged(stack.tld())

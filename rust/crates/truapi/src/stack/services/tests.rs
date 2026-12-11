@@ -80,6 +80,8 @@ fn each_service_comes_from_its_own_entry() {
 	assert_eq!(
 		StackServices::try_from(&started_from),
 		Ok(StackServices {
+			chains: started_from.host_chains(),
+			hop_nodes: vec!["https://hop.test.invalid/".to_owned()],
 			dub: "https://dub.test.invalid/".to_owned(),
 			turn: "https://turn.test.invalid/".to_owned(),
 			ipfs_gateway: "https://ipfs.test.invalid/ipfs/".to_owned(),
@@ -112,6 +114,8 @@ fn what_the_stored_copy_lacks_comes_from_the_bundled_copy_in_pairs() {
 	assert_eq!(
 		StackServices::try_from(&stored),
 		Ok(StackServices {
+			chains: stored.host_chains(),
+			hop_nodes: Vec::new(),
 			dub: "https://dub.bundled.invalid/".to_owned(),
 			turn: "https://turn.bundled.invalid/".to_owned(),
 			ipfs_gateway: "https://ipfs.bundled.invalid/ipfs/".to_owned(),

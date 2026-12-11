@@ -86,6 +86,8 @@ private extension ReportedIssue {
 
 private extension StackServicesStoreTests {
     static let services = StackServices(
+        chains: [],
+        hopNodes: [],
         dub: "https://dub.example/",
         turn: "https://turn.example/",
         ipfsGateway: "https://ipfs.example/ipfs/",

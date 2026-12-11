@@ -5,7 +5,10 @@
 
 use trinity_stack::{Descriptor, Pointer, Refresh, StackReader, Verified, open};
 
-use super::{ReservedValuesPolicy, Stack, StackError, pinned::Pinned, services::NamedServices};
+use super::{
+	ReservedValuesPolicy, Stack, StackError, host_chain::HostChain, pinned::Pinned,
+	services::NamedServices,
+};
 
 /// One verified copy of the descriptor, and the stack it names.
 pub struct HeldCopy {
@@ -20,11 +23,18 @@ pub struct HeldCopy {
 
 impl HeldCopy {
 	/// Whether the core can switch to `newer` while it runs: nothing it built
-	/// its services from differs, the generation included, so the chains did
-	/// not restart, and the [`StackServices`](super::StackServices) a host's
-	/// own features took at launch are the same.
+	/// its services from differs, the generation included, so the chains it
+	/// uses did not restart. The [`StackServices`](super::StackServices) a
+	/// host's own features took at launch stay the same apart from their
+	/// chains: `newer` may move a chain's endpoints, or add, drop or restart a
+	/// chain other than the relay, Asset Hub, People and Bulletin.
 	pub fn runs_as(&self, newer: &Self) -> bool {
 		self.stack == newer.stack && self.services == newer.services
+	}
+
+	/// The chains of this copy as a host's own features keep them.
+	pub fn host_chains(&self) -> Vec<HostChain> {
+		HostChain::of_stack(self.stack.id(), &self.descriptor)
 	}
 }
 
