@@ -13,10 +13,9 @@ class RealNotificationStatementMaxSizeProvider @Inject constructor(
     private val notificationSlotRepository: NotificationSlotRepository,
 ) : NotificationStatementMaxSizeProvider {
     override suspend fun maxSize(): Result<InformationSize> {
-        return notificationSlotRepository.notificationStatementMaxSize().map { maxSize ->
-            maxSize ?: RUNTIME_DEFAULT_NOTIFICATION_STATEMENT_MAX_SIZE.also {
-                Timber.i("notificationStatementMaxSize: NotificationAllowance is not set on chain, using the runtime default ${it.inWholeBytes} bytes")
-            }
+        return notificationSlotRepository.notificationStatementMaxSize().recover { error ->
+            Timber.w(error, "notificationStatementMaxSize: cannot read NotificationAllowance, using the runtime default")
+            RUNTIME_DEFAULT_NOTIFICATION_STATEMENT_MAX_SIZE
         }
     }
 }

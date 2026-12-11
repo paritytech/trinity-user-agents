@@ -83,7 +83,8 @@ private extension ProductsSignConfirmPresenter {
                 iconViewModel: model.requester.iconUrl.map {
                     RemoteImageViewModel(url: $0)
                 },
-                transactionDescription: model.descriptionText
+                transactionDescription: model.descriptionText,
+                signingAccount: model.signingAccountText
             )))
         }
     }

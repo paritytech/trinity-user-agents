@@ -243,7 +243,7 @@ impl WorkerExecution {
 			chat.session.upgrade().is_some_and(|session| session.current().is_some()),
 			chat.supported.then_some(()),
 		)?;
-		self.actions.chat.publish(action.into())
+		self.actions.chat.publish(action)
 	}
 
 	/// Deliver an action from a rendered body, buffering it until the worker subscribes.
@@ -252,7 +252,7 @@ impl WorkerExecution {
 		action: latest::HostRendererActionSubscribeItem,
 	) -> Result<(), ProductRuntimeError> {
 		self.check_open()?;
-		self.actions.renderer.publish(action.into())
+		self.actions.renderer.publish(action)
 	}
 
 	/// Forward the host's room update to this execution's Chat subscribers.
@@ -278,7 +278,7 @@ impl WorkerExecution {
 		item: latest::HostRendererFailureSubscribeItem,
 	) -> Result<(), ProductRuntimeError> {
 		self.check_open()?;
-		self.actions.renderer_failures.publish(item.into())
+		self.actions.renderer_failures.publish(item)
 	}
 
 	/// Whether a registered connection can currently receive calls.

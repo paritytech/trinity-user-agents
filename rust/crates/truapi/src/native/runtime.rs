@@ -56,7 +56,7 @@ use super::{
 	config::{
 		BundledStack, HostRuntimeConfig, NativeResolvedHostRuntimeConfig, NativeRuntimeConfigError,
 	},
-	errors::{HostRejection, NativeCoreDatabaseError},
+	errors::{HostRejection, NativeCoreDatabaseError, NativeKeepMaterialError},
 	events::NativeEventBus,
 	executor::shared_native_executor,
 	platform::{
@@ -1047,6 +1047,17 @@ impl NativeTrUApiHostRuntime {
 		self.runtime.load_image(reference).await
 	}
 
+	/// Keeps `text` on the device as a material and returns its ID, for
+	/// resolutions started afterwards to draw without Bulletin. Keep before
+	/// anything resolves the material: a resolution that is already waiting on
+	/// Bulletin for it keeps waiting, and does not get the kept text. Refused
+	/// with its reason when the core cannot read it, and as unsupported when the
+	/// host draws no materials or before the core services start over a core
+	/// database.
+	pub async fn keep_material(&self, text: Vec<u8>) -> Result<Bytes32, NativeKeepMaterialError> {
+		Ok(self.runtime.keep_material(text).await?)
+	}
+
 	/// Follow the resolved materials of `tree` in `context`, a saved face or a preview:
 	/// `observer` gets it now and after each change, until cancelled. A node
 	/// that falls back is logged. Unless `float_filterable`, the shaders filter
@@ -1381,7 +1392,7 @@ impl NativeProductExecution {
 			move |failure| {
 				// A product that never subscribes fills the buffer, and later
 				// reports are dropped: the device log still has them.
-				let _ = channel.publish(failure.into());
+				let _ = channel.publish(failure);
 			},
 			&self.spawner,
 		)
