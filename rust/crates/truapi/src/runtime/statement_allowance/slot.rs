@@ -352,12 +352,10 @@ pub fn replaceable_slot(
 	target: &[u8; 32],
 	chain_now_seconds: u64,
 	cooldown_seconds: u64,
-	excluded: &[u32],
 ) -> Option<u32> {
 	candidates
 		.iter()
 		.filter(|slot| slot.account_id != *target)
-		.filter(|slot| !excluded.contains(&slot.seq))
 		.filter(|slot| chain_now_seconds.saturating_sub(slot.since) > cooldown_seconds)
 		.min_by_key(|slot| (slot.since, slot.seq))
 		.map(|slot| slot.seq)

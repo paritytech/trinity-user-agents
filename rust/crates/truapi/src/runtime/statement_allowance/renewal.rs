@@ -22,10 +22,12 @@
 //! A caller reading [`StatementRenewalReport`] to answer an OS scheduler should
 //! treat every `Registered` or `AlreadyAllocated` as success, a `Failed` as worth
 //! retrying on the next opportunistic wake, and exhaustion as success: retrying
-//! cannot free a slot, only time or a replacement can. A host driving the loop
-//! instead reads the same report from `last_statement_renewal_report`, since the
-//! loop has no caller to return one to. The host READMEs under `ios/truapi-host`
-//! and `android/truapi-host` carry the platform-specific form of this.
+//! cannot free a slot, only time can. Exhaustion wins over `Failed`, since the
+//! target that found the period full is reported `Failed` too. A host driving
+//! the loop instead reads the same report from `last_statement_renewal_report`,
+//! since the loop has no caller to return one to. The host READMEs under
+//! `ios/truapi-host` and `android/truapi-host` carry the platform-specific form
+//! of this.
 
 use std::time::Duration;
 
@@ -110,7 +112,8 @@ pub enum TargetRenewalStatus {
 		/// Failure detail.
 		reason: String,
 	},
-	/// Not attempted: the host ran out of slots earlier in the pass.
+	/// Not registered: the period filled earlier in the pass and the target
+	/// holds no slot in it.
 	SkippedExhausted,
 }
 
@@ -168,125 +171,41 @@ pub struct RenewalChainContext<'a> {
 }
 
 /// Register every target for `period`, continuing past per-target failures
-/// and stopping early once the host's slots for the period are exhausted
-/// (remaining targets are reported as skipped) or once the wallet that started
-/// the pass can no longer sign (remaining targets are reported as failed).
+/// and stopping early once the wallet that started the pass can no longer sign
+/// (remaining targets are reported as failed).
 ///
-/// Slots already held by any target, plus slots claimed earlier in the pass,
-/// are protected from replacement. Without that, a new target early in the
-/// ledger can evict a paired device that appears later, or targets can take
-/// slots back from each other within one pass. Protecting them turns that into
-/// an exhaustion report, which is the honest answer when the ledger wants more
-/// slots than exist.
+/// A target is only ever registered into a free slot. A slot held by any other
+/// account is never replaced, so a full period is reported as exhaustion for
+/// the target that found it full. Slot tables are per period, so a target never
+/// needs to displace its own older registration either.
+///
+/// Once the period is full, later targets are only scanned: one that already
+/// holds a slot reports `AlreadyAllocated`, the rest `SkippedExhausted`. A
+/// caller deciding whether a target is still allowed must not read exhaustion
+/// earlier in the pass as that target losing its slot. Outcomes come back in
+/// the order of `targets`.
 ///
 /// `registration_lock` is held for one target operation at a time, not for the
-/// whole pass. A target without an existing slot is rescanned and registered
-/// under one guard so no other allocation can claim its cached free slot.
+/// whole pass. Each target is scanned and registered under one guard so no
+/// other allocation can claim the free slot it found.
 pub async fn renew_targets(
 	context: &RenewalChainContext<'_>,
 	period: u32,
 	targets: &[ResolvedRenewalTarget],
 	registration_lock: &Mutex<()>,
 ) -> StatementRenewalReport {
-	let mut target_scans = Vec::with_capacity(targets.len());
-	for target in targets {
-		let scans = {
-			let _guard = registration_lock.lock().await;
-			scan_collections(
-				context.rpc,
-				context.metadata,
-				context.signer,
-				context.collections,
-				CollectionScanParams {
-					network_suffix: context.network_suffix,
-					period,
-					target: &target.account_id,
-					reuse_existing: true,
-				},
-			)
-			.await
-			.map_err(RenewalFailure::from)
-		};
-		if let Err(failure) = &scans &&
-			failure.wallet_changed
-		{
-			return stopped_by_wallet_change(period, targets, Vec::new(), failure.clone());
-		}
-		target_scans.push(scans);
-	}
-
-	let mut claimed: Vec<(PersonhoodCollection, u32)> = target_scans
-		.iter()
-		.filter_map(|scans| scans.as_ref().ok().and_then(|scans| allocated_in(scans)))
-		.collect();
 	let mut results = Vec::with_capacity(targets.len());
-	for (target, scans) in targets.iter().zip(target_scans) {
-		let scans = match scans {
-			Ok(scans) => scans,
-			Err(failure) => {
-				results.push(Err(failure));
-				continue;
-			},
-		};
-		let result = {
+	let mut exhausted = false;
+	for target in targets {
+		let result = if exhausted {
+			held_slot(context, period, target).await
+		} else {
 			let _guard = registration_lock.lock().await;
-			let scans = if allocated_in(&scans).is_some() {
-				Ok(scans)
-			} else {
-				scan_collections(
-					context.rpc,
-					context.metadata,
-					context.signer,
-					context.collections,
-					CollectionScanParams {
-						network_suffix: context.network_suffix,
-						period,
-						target: &target.account_id,
-						reuse_existing: true,
-					},
-				)
-				.await
-				.map_err(RenewalFailure::from)
-			};
-			match scans {
-				Ok(scans) => {
-					register_statement_account_pooled(
-						context.rpc,
-						context.metadata,
-						context.target_chain,
-						context.signer,
-						&scans,
-						context.memberships,
-						PooledRegistrationParams {
-							target: &target.account_id,
-							period,
-							network_suffix: context.network_suffix,
-							reuse_existing: true,
-							// Renewal exists to keep the ledger's targets alive across a
-							// period boundary, so it may reclaim space when full.
-							allow_eviction: true,
-							protected: &claimed,
-						},
-					)
-					.await
-					.map_err(RenewalFailure::from)
-				},
-				Err(failure) => Err(failure),
-			}
-		};
-		log_target_result(period, &target.label, &result);
-		if let Ok(outcome) = &result {
-			match outcome {
-				RegistrationOutcome::Registered { seq, collection, .. } |
-				RegistrationOutcome::AlreadyAllocated { seq, collection } => {
-					let claimed_slot = (*collection, *seq);
-					if !claimed.contains(&claimed_slot) {
-						claimed.push(claimed_slot);
-					}
-				},
-			}
+			renew_target(context, period, target).await.map(Some)
 		}
-		let exhausted = matches!(&result, Err(failure) if failure.slots_exhausted);
+		.map_err(RenewalFailure::from);
+		log_target_result(period, &target.label, &result);
+		exhausted |= matches!(&result, Err(failure) if failure.slots_exhausted);
 		let wallet_change = match &result {
 			Err(failure) if failure.wallet_changed => Some(failure.clone()),
 			_ => None,
@@ -295,11 +214,67 @@ pub async fn renew_targets(
 		if let Some(failure) = wallet_change {
 			return stopped_by_wallet_change(period, targets, results, failure);
 		}
-		if exhausted {
-			break;
-		}
 	}
 	fold_outcomes(period, targets, results)
+}
+
+/// The slot `target` already holds this period, if any, without registering.
+async fn held_slot(
+	context: &RenewalChainContext<'_>,
+	period: u32,
+	target: &ResolvedRenewalTarget,
+) -> Result<Option<RegistrationOutcome>, StatementAllowanceError> {
+	let scans = scan_collections(
+		context.rpc,
+		context.metadata,
+		context.signer,
+		context.collections,
+		CollectionScanParams {
+			network_suffix: context.network_suffix,
+			period,
+			target: &target.account_id,
+			reuse_existing: true,
+		},
+	)
+	.await?;
+	Ok(allocated_in(&scans)
+		.map(|(collection, seq)| RegistrationOutcome::AlreadyAllocated { seq, collection }))
+}
+
+async fn renew_target(
+	context: &RenewalChainContext<'_>,
+	period: u32,
+	target: &ResolvedRenewalTarget,
+) -> Result<RegistrationOutcome, StatementAllowanceError> {
+	let scans = scan_collections(
+		context.rpc,
+		context.metadata,
+		context.signer,
+		context.collections,
+		CollectionScanParams {
+			network_suffix: context.network_suffix,
+			period,
+			target: &target.account_id,
+			reuse_existing: true,
+		},
+	)
+	.await?;
+	register_statement_account_pooled(
+		context.rpc,
+		context.metadata,
+		context.target_chain,
+		context.signer,
+		&scans,
+		context.memberships,
+		PooledRegistrationParams {
+			target: &target.account_id,
+			period,
+			network_suffix: context.network_suffix,
+			reuse_existing: true,
+			allow_eviction: false,
+		},
+	)
+	.await
 }
 
 /// Delay until the next renewal tick: hourly, but always shortly after each
@@ -324,14 +299,17 @@ pub fn next_tick_delay(now_seconds: u64) -> Duration {
 fn log_target_result(
 	period: u32,
 	label: &str,
-	result: &Result<RegistrationOutcome, RenewalFailure>,
+	result: &Result<Option<RegistrationOutcome>, RenewalFailure>,
 ) {
 	match result {
-		Ok(RegistrationOutcome::Registered { block_hash, seq, .. }) => {
+		Ok(Some(RegistrationOutcome::Registered { block_hash, seq, .. })) => {
 			info!(period, label, seq, %block_hash, "renewed statement-store allowance")
 		},
-		Ok(RegistrationOutcome::AlreadyAllocated { seq, .. }) => {
+		Ok(Some(RegistrationOutcome::AlreadyAllocated { seq, .. })) => {
 			debug!(period, label, seq, "statement-store allowance already fresh");
+		},
+		Ok(None) => {
+			warn!(period, label, "statement-store renewal skipped: no free slot this period");
 		},
 		Err(failure) => {
 			warn!(period, label, reason = %failure.reason, "statement-store renewal failed");
@@ -344,37 +322,37 @@ fn log_target_result(
 fn stopped_by_wallet_change(
 	period: u32,
 	targets: &[ResolvedRenewalTarget],
-	mut results: Vec<Result<RegistrationOutcome, RenewalFailure>>,
+	mut results: Vec<Result<Option<RegistrationOutcome>, RenewalFailure>>,
 	failure: RenewalFailure,
 ) -> StatementRenewalReport {
 	results.resize_with(targets.len(), || Err(failure.clone()));
 	fold_outcomes(period, targets, results)
 }
 
-/// Pair each target with its registration result; targets past the end of
-/// `results` were never attempted (the pass stopped on slot exhaustion).
+/// Pair each target with its result, in `targets` order. `Ok(None)` is a target
+/// that holds no slot and was not registered because the period was full.
 fn fold_outcomes(
 	period: u32,
 	targets: &[ResolvedRenewalTarget],
-	results: Vec<Result<RegistrationOutcome, RenewalFailure>>,
+	results: Vec<Result<Option<RegistrationOutcome>, RenewalFailure>>,
 ) -> StatementRenewalReport {
 	let mut slots_exhausted = false;
-	let mut results = results.into_iter();
 	let outcomes = targets
 		.iter()
-		.map(|target| {
-			let status = match results.next() {
-				Some(Ok(RegistrationOutcome::Registered { block_hash, seq, .. })) => {
+		.zip(results)
+		.map(|(target, result)| {
+			let status = match result {
+				Ok(Some(RegistrationOutcome::Registered { block_hash, seq, .. })) => {
 					TargetRenewalStatus::Registered { seq, block_hash }
 				},
-				Some(Ok(RegistrationOutcome::AlreadyAllocated { seq, .. })) => {
+				Ok(Some(RegistrationOutcome::AlreadyAllocated { seq, .. })) => {
 					TargetRenewalStatus::AlreadyAllocated { seq }
 				},
-				Some(Err(failure)) => {
+				Ok(None) => TargetRenewalStatus::SkippedExhausted,
+				Err(failure) => {
 					slots_exhausted |= failure.slots_exhausted;
 					TargetRenewalStatus::Failed { reason: failure.reason }
 				},
-				None => TargetRenewalStatus::SkippedExhausted,
 			};
 			StatementRenewalOutcome { label: target.label.clone(), status }
 		})

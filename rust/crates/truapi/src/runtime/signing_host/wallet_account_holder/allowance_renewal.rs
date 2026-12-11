@@ -29,7 +29,8 @@ use crate::runtime::{
 	statement_allowance::{
 		self, fetch_metadata, find_including_rings,
 		renewal::{
-			RenewalChainContext, ResolvedRenewalTarget, StatementRenewalReport, renew_targets,
+			RenewalChainContext, ResolvedRenewalTarget, StatementRenewalOutcome,
+			StatementRenewalReport, TargetRenewalStatus, renew_targets,
 		},
 	},
 };
@@ -169,45 +170,70 @@ impl RenewalState {
 	}
 }
 
-/// Discard unreadable entries; later allocations rebuild the ledger.
-async fn read_entries(
+/// The persisted renewal state.
+///
+/// Encoded as the entry list, followed by `renewed` only when it is non-empty,
+/// so a ledger written before products had a renewal history still decodes.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Ledger {
+	/// Promised targets, in track order.
+	entries: Vec<TrackedStatementRenewalTarget>,
+	/// The last period each product target held a slot in after a pass.
+	renewed: Vec<(ProductId, u32)>,
+}
+
+impl Ledger {
+	fn to_bytes(&self) -> Vec<u8> {
+		let mut blob = self.entries.encode();
+		if !self.renewed.is_empty() {
+			self.renewed.encode_to(&mut blob);
+		}
+		blob
+	}
+
+	fn from_bytes(blob: &[u8]) -> Result<Self, StatementRenewalError> {
+		let mut input = blob;
+		let entries = Vec::<TrackedStatementRenewalTarget>::decode(&mut input)?;
+		let renewed = if input.is_empty() {
+			Vec::new()
+		} else {
+			Vec::<(ProductId, u32)>::decode(&mut input)?
+		};
+		if !input.is_empty() {
+			return Err(StatementRenewalError::TrailingLedgerBytes);
+		}
+		Ok(Self { entries, renewed })
+	}
+}
+
+/// Discard an unreadable ledger; later allocations rebuild it.
+async fn read_ledger(
 	storage: &(impl CoreStorage + ?Sized),
-) -> Result<Vec<TrackedStatementRenewalTarget>, StatementRenewalError> {
+) -> Result<Ledger, StatementRenewalError> {
 	let Some(blob) = storage
 		.read_core_storage(CoreStorageKey::StatementRenewalTargets)
 		.await
 		.map_err(StatementRenewalError::ReadLedger)?
 	else {
-		return Ok(Vec::new());
+		return Ok(Ledger::default());
 	};
-	match decode_entries(&blob) {
-		Ok(entries) => Ok(entries),
+	match Ledger::from_bytes(&blob) {
+		Ok(ledger) => Ok(ledger),
 		Err(reason) => {
 			warn!(%reason, "discarding an undecodable renewal ledger");
-			Ok(Vec::new())
+			Ok(Ledger::default())
 		},
 	}
 }
 
-async fn write_entries(
+async fn write_ledger(
 	storage: &(impl CoreStorage + ?Sized),
-	entries: &[TrackedStatementRenewalTarget],
+	ledger: &Ledger,
 ) -> Result<(), StatementRenewalError> {
 	storage
-		.write_core_storage(CoreStorageKey::StatementRenewalTargets, entries.encode())
+		.write_core_storage(CoreStorageKey::StatementRenewalTargets, ledger.to_bytes())
 		.await
 		.map_err(StatementRenewalError::WriteLedger)
-}
-
-fn decode_entries(
-	blob: &[u8],
-) -> Result<Vec<TrackedStatementRenewalTarget>, StatementRenewalError> {
-	let mut input = blob;
-	let entries = Vec::<TrackedStatementRenewalTarget>::decode(&mut input)?;
-	if !input.is_empty() {
-		return Err(StatementRenewalError::TrailingLedgerBytes);
-	}
-	Ok(entries)
 }
 
 /// Stable labels identify pruned entries even without an active wallet.
@@ -252,18 +278,18 @@ impl WalletAccountHolder {
 	) -> Result<(), StatementRenewalError> {
 		let _guard = self.renewal.ledger_lock().lock().await;
 		self.require_current_session(session)?;
-		let mut entries = read_entries(self.services.platform.as_ref()).await?;
+		let mut ledger = read_ledger(self.services.platform.as_ref()).await?;
 		self.require_current_session(session)?;
 		let mut changed = false;
 		for target in targets {
 			let entry = TrackedStatementRenewalTarget::new(target, session.public_key);
-			if !entries.contains(&entry) {
-				entries.push(entry);
+			if !ledger.entries.contains(&entry) {
+				ledger.entries.push(entry);
 				changed = true;
 			}
 		}
 		if changed {
-			write_entries(self.services.platform.as_ref(), &entries).await?;
+			write_ledger(self.services.platform.as_ref(), &ledger).await?;
 			self.require_current_session(session)?;
 		}
 		Ok(())
@@ -286,7 +312,7 @@ impl WalletAccountHolder {
 		&self,
 	) -> Result<Vec<TrackedStatementRenewalTarget>, StatementRenewalError> {
 		let _guard = self.renewal.ledger_lock().lock().await;
-		read_entries(self.services.platform.as_ref()).await
+		Ok(read_ledger(self.services.platform.as_ref()).await?.entries)
 	}
 
 	/// Identify which fixed ledger entries belong to the active wallet.
@@ -302,10 +328,10 @@ impl WalletAccountHolder {
 		let session = self.current_session().ok_or(AuthorityError::Disconnected)?;
 		let _guard = self.renewal.ledger_lock().lock().await;
 		self.require_current_session(&session)?;
-		let mut entries = read_entries(self.services.platform.as_ref()).await?;
+		let mut ledger = read_ledger(self.services.platform.as_ref()).await?;
 		self.require_current_session(&session)?;
-		let original_len = entries.len();
-		entries.retain(|entry| {
+		let original_len = ledger.entries.len();
+		ledger.entries.retain(|entry| {
 			entry.owner != Some(session.public_key) ||
 				!matches!(
 					&entry.target,
@@ -315,10 +341,10 @@ impl WalletAccountHolder {
 					} if existing == account_id
 				)
 		});
-		if entries.len() == original_len {
+		if ledger.entries.len() == original_len {
 			return Ok(false);
 		}
-		write_entries(self.services.platform.as_ref(), &entries).await?;
+		write_ledger(self.services.platform.as_ref(), &ledger).await?;
 		self.require_current_session(&session)?;
 		Ok(true)
 	}
@@ -330,9 +356,11 @@ impl WalletAccountHolder {
 	) -> Result<StatementRenewalReport, StatementRenewalError> {
 		let session = self.current_session().ok_or(AuthorityError::Disconnected)?;
 		let period = statement_allowance::slot::current_period(current_unix_secs()?);
-		let (targets, pruned) = self.owned_targets(&session).await?;
-		let resolved = self
-			.with_keys::<_, AuthorityError>(&session, |keys| Ok(resolve_targets(keys, &targets)))?;
+		let (targets, pruned, renewed) = self.owned_targets(&session).await?;
+		let (targets, resolved): (Vec<_>, Vec<_>) = self
+			.with_keys::<_, AuthorityError>(&session, |keys| Ok(resolve_targets(keys, &targets)))?
+			.into_iter()
+			.unzip();
 		if resolved.is_empty() {
 			return Ok(StatementRenewalReport {
 				period,
@@ -371,9 +399,18 @@ impl WalletAccountHolder {
 			memberships: &memberships,
 		};
 		self.require_current_session(&session)?;
+		let order = renewal_order(&targets, &renewed);
+		let ordered: Vec<_> = order.iter().map(|&index| resolved[index].clone()).collect();
 		let mut report =
-			renew_targets(&context, period, &resolved, self.renewal.registration_lock()).await;
+			renew_targets(&context, period, &ordered, self.renewal.registration_lock()).await;
+		report.outcomes = in_ledger_order(&order, report.outcomes);
 		report.pruned = pruned;
+		if let Err(reason) = self
+			.record_renewed(&session, period, renewed_products(&targets, &report.outcomes))
+			.await
+		{
+			warn!(%reason, "could not record which products were renewed");
+		}
 		Ok(report)
 	}
 
@@ -391,7 +428,8 @@ impl WalletAccountHolder {
 		self.renewal.last_report()
 	}
 
-	/// The ledger targets `session`'s wallet promised, dropping any it did not.
+	/// The ledger targets `session`'s wallet promised, dropping any it did not,
+	/// with the products' last renewed periods.
 	///
 	/// An entry promised by a different identity would consume this one's slots for
 	/// an account it never promised, so it is removed rather than skipped — the cost
@@ -411,20 +449,118 @@ impl WalletAccountHolder {
 	async fn owned_targets(
 		&self,
 		session: &AuthoritySession,
-	) -> Result<(Vec<StatementRenewalTarget>, Vec<String>), StatementRenewalError> {
+	) -> Result<
+		(Vec<StatementRenewalTarget>, Vec<String>, Vec<(ProductId, u32)>),
+		StatementRenewalError,
+	> {
 		let _guard = self.renewal.ledger_lock().lock().await;
 		self.require_current_session(session)?;
-		let entries = read_entries(self.services.platform.as_ref()).await?;
+		let mut ledger = read_ledger(self.services.platform.as_ref()).await?;
 		self.require_current_session(session)?;
-		let (owned, foreign): (Vec<_>, Vec<_>) =
-			entries.into_iter().partition(|entry| entry.is_owned_by(session.public_key));
+		let (owned, foreign): (Vec<_>, Vec<_>) = core::mem::take(&mut ledger.entries)
+			.into_iter()
+			.partition(|entry| entry.is_owned_by(session.public_key));
 		let pruned: Vec<String> = foreign.iter().map(|entry| target_label(&entry.target)).collect();
+		ledger.entries = owned;
 		if !foreign.is_empty() {
 			warn!(dropped = ?pruned, "pruning renewal targets promised by a previous identity");
-			write_entries(self.services.platform.as_ref(), &owned).await?;
+			write_ledger(self.services.platform.as_ref(), &ledger).await?;
 		}
-		Ok((owned.into_iter().map(|entry| entry.target).collect(), pruned))
+		Ok((ledger.entries.into_iter().map(|entry| entry.target).collect(), pruned, ledger.renewed))
 	}
+
+	/// Record that `products` held a slot in `period`, for the next pass's order.
+	///
+	/// Nothing is written once `session` is no longer the active wallet, so a
+	/// stale pass cannot overwrite what a newer wallet tracked.
+	async fn record_renewed(
+		&self,
+		session: &AuthoritySession,
+		period: u32,
+		products: Vec<ProductId>,
+	) -> Result<(), StatementRenewalError> {
+		let _guard = self.renewal.ledger_lock().lock().await;
+		self.require_current_session(session)?;
+		let mut ledger = read_ledger(self.services.platform.as_ref()).await?;
+		self.require_current_session(session)?;
+		if !note_renewed(&mut ledger.renewed, period, products) {
+			return Ok(());
+		}
+		write_ledger(self.services.platform.as_ref(), &ledger).await
+	}
+}
+
+/// Set each of `products` to `period` in `renewed`; whether anything changed.
+#[cfg(not(target_arch = "wasm32"))]
+fn note_renewed(
+	renewed: &mut Vec<(ProductId, u32)>,
+	period: u32,
+	products: Vec<ProductId>,
+) -> bool {
+	let mut changed = false;
+	for product_id in products {
+		match renewed.iter_mut().find(|(id, _)| *id == product_id) {
+			Some((_, last)) if *last == period => {},
+			Some((_, last)) => {
+				*last = period;
+				changed = true;
+			},
+			None => {
+				renewed.push((product_id, period));
+				changed = true;
+			},
+		}
+	}
+	changed
+}
+
+/// Indices of `targets` in the order a pass renews them.
+///
+/// Wallet and device targets come first, since pairing depends on them. Products
+/// follow by the last period they held a slot in, never-renewed first, so the free
+/// slots of a full period go to the products that have waited longest. Ties keep
+/// ledger order.
+#[cfg(not(target_arch = "wasm32"))]
+fn renewal_order(targets: &[&StatementRenewalTarget], renewed: &[(ProductId, u32)]) -> Vec<usize> {
+	// `None` for a non-product sorts before every product, and a product's
+	// `Some(None)` (never renewed) before any `Some(Some(period))`.
+	let last_renewed = |target: &StatementRenewalTarget| match target {
+		StatementRenewalTarget::ProductStatementAllowance { product_id } => {
+			Some(renewed.iter().find(|(id, _)| id == product_id).map(|&(_, period)| period))
+		},
+		StatementRenewalTarget::WalletSso | StatementRenewalTarget::Account { .. } => None,
+	};
+	let mut order: Vec<usize> = (0..targets.len()).collect();
+	order.sort_by_key(|&index| last_renewed(targets[index]));
+	order
+}
+
+/// Put items produced in `order` back at the ledger positions it names.
+#[cfg(not(target_arch = "wasm32"))]
+fn in_ledger_order<T>(order: &[usize], items: Vec<T>) -> Vec<T> {
+	let mut placed: Vec<(usize, T)> = order.iter().copied().zip(items).collect();
+	placed.sort_by_key(|&(index, _)| index);
+	placed.into_iter().map(|(_, item)| item).collect()
+}
+
+/// Products in `targets` that hold a slot this period, per the paired outcomes.
+#[cfg(not(target_arch = "wasm32"))]
+fn renewed_products(
+	targets: &[&StatementRenewalTarget],
+	outcomes: &[StatementRenewalOutcome],
+) -> Vec<ProductId> {
+	targets
+		.iter()
+		.zip(outcomes)
+		.filter_map(|(target, outcome)| match (target, &outcome.status) {
+			(
+				StatementRenewalTarget::ProductStatementAllowance { product_id },
+				TargetRenewalStatus::Registered { .. } |
+				TargetRenewalStatus::AlreadyAllocated { .. },
+			) => Some(product_id.clone()),
+			_ => None,
+		})
+		.collect()
 }
 
 /// Skip unusable entries so they cannot prevent renewal of other targets.
@@ -433,10 +569,10 @@ impl WalletAccountHolder {
 /// the host may switch back to, so it is skipped without a warning and stays in
 /// the ledger.
 #[cfg(not(target_arch = "wasm32"))]
-fn resolve_targets(
+fn resolve_targets<'a>(
 	keys: &WalletKeys,
-	targets: &[StatementRenewalTarget],
-) -> Vec<ResolvedRenewalTarget> {
+	targets: &'a [StatementRenewalTarget],
+) -> Vec<(&'a StatementRenewalTarget, ResolvedRenewalTarget)> {
 	targets
 		.iter()
 		.filter(|target| match target {
@@ -446,7 +582,7 @@ fn resolve_targets(
 			StatementRenewalTarget::WalletSso | StatementRenewalTarget::Account { .. } => true,
 		})
 		.filter_map(|target| match resolve_target(keys, target) {
-			Ok(resolved) => Some(resolved),
+			Ok(resolved) => Some((target, resolved)),
 			Err(reason) => {
 				warn!(?target, %reason, "skipping an unresolvable renewal target");
 				None

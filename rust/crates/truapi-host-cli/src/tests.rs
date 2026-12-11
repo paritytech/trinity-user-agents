@@ -616,7 +616,7 @@ fn remote_pairing_failures_preserve_exhaustion_without_local_details() {
 		errors.each_ref().map(pairing_failure_reason),
 		[
 			"Pairing failed. Check the signing host for details.",
-			"No free StatementStore slot. Remove a paired device or wait for a new allowance period.",
+			"No free StatementStore slot. The period is full until the next UTC day.",
 		]
 	);
 }
