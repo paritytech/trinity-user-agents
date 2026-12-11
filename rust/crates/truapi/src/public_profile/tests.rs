@@ -162,7 +162,7 @@ async fn a_missing_profile_contract_means_no_location() {
 }
 
 #[tokio::test]
-async fn a_reverted_tld_view_fails_the_lookup_when_profile_contracts_exist() {
+async fn a_reverted_tld_view_fails_the_profile_lookup() {
 	let mut transport =
 		ProfileContracts { tld_reverts: true, ..ProfileContracts::new(Ok(String::new())) };
 
