@@ -48,7 +48,7 @@ private fun TransactionSignScreenInternal(
             .systemBarsPadding()
             .padding(PolkadotTheme.spacings.small),
         color = PolkadotTheme.colors.bg.surface.nested,
-        shape = PolkadotTheme.shapes.extraLarge
+        shape = NovaBottomSheetDefaults.shape
     ) {
         AnimatedContent(
             targetState = state,
