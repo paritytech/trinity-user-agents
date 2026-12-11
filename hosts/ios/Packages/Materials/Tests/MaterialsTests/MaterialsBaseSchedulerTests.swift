@@ -10,7 +10,8 @@ struct MaterialsBaseSchedulerTests {
     @Test func aNodeAskedTwiceBeforeAFrameTakesOneBaseWithTheNewestTaker() {
         let recorder = Recorder()
         let frames = FakeFrameSource()
-        let scheduler = MaterialsBaseScheduler(frameSource: frames, now: { recorder.elapsed })
+        let clock = ManualClock()
+        let scheduler = MaterialsBaseScheduler(frameSource: frames, clock: clock)
         let node = NSObject()
 
         withExtendedLifetime(node) {
@@ -25,7 +26,8 @@ struct MaterialsBaseSchedulerTests {
     @Test func aRequestWaitsOneFullFrameBeforeItsBaseIsTaken() {
         let recorder = Recorder()
         let frames = FakeFrameSource()
-        let scheduler = MaterialsBaseScheduler(frameSource: frames, now: { recorder.elapsed })
+        let clock = ManualClock()
+        let scheduler = MaterialsBaseScheduler(frameSource: frames, clock: clock)
         let node = NSObject()
 
         withExtendedLifetime(node) {
@@ -41,7 +43,8 @@ struct MaterialsBaseSchedulerTests {
     @Test func aNewTakerForAQueuedNodeRestartsItsWait() {
         let recorder = Recorder()
         let frames = FakeFrameSource()
-        let scheduler = MaterialsBaseScheduler(frameSource: frames, now: { recorder.elapsed })
+        let clock = ManualClock()
+        let scheduler = MaterialsBaseScheduler(frameSource: frames, clock: clock)
         let node = NSObject()
 
         withExtendedLifetime(node) {
@@ -59,7 +62,8 @@ struct MaterialsBaseSchedulerTests {
     @Test func visibleRequestsRunInArrivalOrderAndARepeatKeepsItsPlace() {
         let recorder = Recorder()
         let frames = FakeFrameSource()
-        let scheduler = MaterialsBaseScheduler(frameSource: frames, now: { recorder.elapsed })
+        let clock = ManualClock()
+        let scheduler = MaterialsBaseScheduler(frameSource: frames, clock: clock)
         let first = NSObject()
         let second = NSObject()
 
@@ -80,15 +84,16 @@ struct MaterialsBaseSchedulerTests {
     @Test func aFrameStopsStartingBasesOnceFourMillisecondsIsSpent() {
         let recorder = Recorder()
         let frames = FakeFrameSource()
-        let scheduler = MaterialsBaseScheduler(frameSource: frames, now: { recorder.elapsed })
+        let clock = ManualClock()
+        let scheduler = MaterialsBaseScheduler(frameSource: frames, clock: clock)
         let first = NSObject()
         let second = NSObject()
         let third = NSObject()
 
         withExtendedLifetime((first, second, third)) {
-            scheduler.request(node: first, isVisible: true, taker: costly("a", .milliseconds(3), recorder))
-            scheduler.request(node: second, isVisible: true, taker: costly("b", .milliseconds(3), recorder))
-            scheduler.request(node: third, isVisible: true, taker: costly("c", .milliseconds(3), recorder))
+            scheduler.request(node: first, isVisible: true, taker: costly("a", .milliseconds(3), recorder, clock))
+            scheduler.request(node: second, isVisible: true, taker: costly("b", .milliseconds(3), recorder, clock))
+            scheduler.request(node: third, isVisible: true, taker: costly("c", .milliseconds(3), recorder, clock))
             frames.tickPastWait()
             #expect(recorder.log == ["a", "b"])
 
@@ -100,13 +105,14 @@ struct MaterialsBaseSchedulerTests {
     @Test func aFrameAlwaysStartsAtLeastOneBaseEvenWhenItOverRunsTheBudget() {
         let recorder = Recorder()
         let frames = FakeFrameSource()
-        let scheduler = MaterialsBaseScheduler(frameSource: frames, now: { recorder.elapsed })
+        let clock = ManualClock()
+        let scheduler = MaterialsBaseScheduler(frameSource: frames, clock: clock)
         let first = NSObject()
         let second = NSObject()
 
         withExtendedLifetime((first, second)) {
-            scheduler.request(node: first, isVisible: true, taker: costly("a", .milliseconds(11), recorder))
-            scheduler.request(node: second, isVisible: true, taker: costly("b", .milliseconds(3), recorder))
+            scheduler.request(node: first, isVisible: true, taker: costly("a", .milliseconds(11), recorder, clock))
+            scheduler.request(node: second, isVisible: true, taker: costly("b", .milliseconds(3), recorder, clock))
             frames.tickPastWait()
 
             #expect(recorder.log == ["a"])
@@ -116,7 +122,8 @@ struct MaterialsBaseSchedulerTests {
     @Test func cancelRemovesARequest() {
         let recorder = Recorder()
         let frames = FakeFrameSource()
-        let scheduler = MaterialsBaseScheduler(frameSource: frames, now: { recorder.elapsed })
+        let clock = ManualClock()
+        let scheduler = MaterialsBaseScheduler(frameSource: frames, clock: clock)
         let cancelled = NSObject()
         let kept = NSObject()
 
@@ -137,7 +144,8 @@ struct MaterialsBaseSchedulerTests {
     @Test func aHiddenNodesRequestIsHeldUntilItBecomesVisible() {
         let recorder = Recorder()
         let frames = FakeFrameSource()
-        let scheduler = MaterialsBaseScheduler(frameSource: frames, now: { recorder.elapsed })
+        let clock = ManualClock()
+        let scheduler = MaterialsBaseScheduler(frameSource: frames, clock: clock)
         let hidden = NSObject()
         let shown = NSObject()
 
@@ -155,7 +163,7 @@ struct MaterialsBaseSchedulerTests {
 
     @Test func setVisibleNeverQueuesARequest() {
         let frames = FakeFrameSource()
-        let scheduler = MaterialsBaseScheduler(frameSource: frames, now: { .zero })
+        let scheduler = MaterialsBaseScheduler(frameSource: frames, clock: ManualClock())
         let node = NSObject()
 
         scheduler.setVisible(node: node, isVisible: true)
@@ -165,7 +173,7 @@ struct MaterialsBaseSchedulerTests {
 
     @Test func theFrameSourceStopsOnceTheQueueDrains() {
         let frames = FakeFrameSource()
-        let scheduler = MaterialsBaseScheduler(frameSource: frames, now: { .zero })
+        let scheduler = MaterialsBaseScheduler(frameSource: frames, clock: ManualClock())
         let node = NSObject()
 
         withExtendedLifetime(node) {
@@ -179,7 +187,7 @@ struct MaterialsBaseSchedulerTests {
 
     @Test func theFrameSourceStopsWhenTheOnlyVisibleRequestIsCancelledOrHidden() {
         let frames = FakeFrameSource()
-        let scheduler = MaterialsBaseScheduler(frameSource: frames, now: { .zero })
+        let scheduler = MaterialsBaseScheduler(frameSource: frames, clock: ManualClock())
         let cancelled = NSObject()
         let hidden = NSObject()
 
@@ -196,7 +204,7 @@ struct MaterialsBaseSchedulerTests {
 
     @Test func theFrameSourceDoesNotRunWhileOnlyHiddenRequestsWait() {
         let frames = FakeFrameSource()
-        let scheduler = MaterialsBaseScheduler(frameSource: frames, now: { .zero })
+        let scheduler = MaterialsBaseScheduler(frameSource: frames, clock: ManualClock())
         let node = NSObject()
 
         withExtendedLifetime(node) {
@@ -209,7 +217,8 @@ struct MaterialsBaseSchedulerTests {
     @Test func aHeldSchedulerTakesNoBaseUntilTheHoldIsReleased() {
         let recorder = Recorder()
         let frames = FakeFrameSource()
-        let scheduler = MaterialsBaseScheduler(frameSource: frames, now: { recorder.elapsed })
+        let clock = ManualClock()
+        let scheduler = MaterialsBaseScheduler(frameSource: frames, clock: clock)
         let node = NSObject()
 
         withExtendedLifetime(node) {
@@ -230,7 +239,8 @@ struct MaterialsBaseSchedulerTests {
     @Test func aSchedulerStaysHeldUntilItsLastHoldIsReleased() {
         let recorder = Recorder()
         let frames = FakeFrameSource()
-        let scheduler = MaterialsBaseScheduler(frameSource: frames, now: { recorder.elapsed })
+        let clock = ManualClock()
+        let scheduler = MaterialsBaseScheduler(frameSource: frames, clock: clock)
         let node = NSObject()
 
         withExtendedLifetime(node) {
@@ -262,9 +272,9 @@ private struct RecordingTaker: MaterialsBaseTaker {
 
 /// A take that records its name and spends `cost` of the frame's time.
 @MainActor
-private func costly(_ name: String, _ cost: Duration, _ recorder: Recorder) -> RecordingTaker {
+private func costly(_ name: String, _ cost: Duration, _ recorder: Recorder, _ clock: ManualClock) -> RecordingTaker {
     RecordingTaker {
         recorder.log.append(name)
-        recorder.elapsed += cost
+        clock.elapsed += cost
     }
 }

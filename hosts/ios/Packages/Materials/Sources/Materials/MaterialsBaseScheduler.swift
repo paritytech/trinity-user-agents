@@ -24,12 +24,13 @@ public final class MaterialsBaseScheduler {
     init(
         frameLimit: Duration = .milliseconds(4),
         frameSource: MaterialsBaseFrameSource? = nil,
-        now: @escaping @MainActor () -> Duration = { ContinuousClock.now - materialsBaseClockStart }
+        clock: some Clock<Duration> = ContinuousClock()
     ) {
         let source = frameSource ?? MaterialsDisplayLink()
+        let start = clock.now
         self.frameLimit = frameLimit
         self.frameSource = source
-        self.now = now
+        now = { start.duration(to: clock.now) }
         source.onFrame = { [weak self] in self?.runFrame() }
     }
 
@@ -113,8 +114,6 @@ public final class MaterialsBaseHold {
         scheduler?.releaseHold()
     }
 }
-
-private let materialsBaseClockStart = ContinuousClock.now
 
 /// The work the scheduler runs for a queued node: drawing that node's Base.
 @MainActor
