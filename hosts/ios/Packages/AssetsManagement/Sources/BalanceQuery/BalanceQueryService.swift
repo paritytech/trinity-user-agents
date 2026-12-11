@@ -59,16 +59,6 @@ extension BalanceQueryService: BalanceQueryServicing {
                 chainAssetId: chainAssetId,
                 currencyIdScale: currencyIdScale
             )
-
-        case let .hydrationEvm(remoteAssetId):
-            try await HydrationEvmBalanceHandler(
-                chainResource: chainResource,
-                operationQueue: operationQueue
-            ).queryBalance(
-                for: accountId,
-                chainAssetId: chainAssetId,
-                remoteAssetId: remoteAssetId
-            )
         }
     }
 }

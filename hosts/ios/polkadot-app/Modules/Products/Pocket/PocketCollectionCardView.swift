@@ -1,3 +1,4 @@
+import Materials
 import PolkadotUI
 import Products
 import SwiftUI
@@ -14,6 +15,7 @@ struct PocketCollectionCardView: View {
     }
 
     @State private var streamed: CustomMessageWidgetNode?
+    @State private var materialsFace: MaterialsFace?
 
     var body: some View {
         PocketProductCardView(
@@ -28,12 +30,17 @@ struct PocketCollectionCardView: View {
                     return await images.resolve(source)
                 }
             },
-            onAction: { action, value in send(action, value) }
+            onAction: { action, value in send(action, value) },
+            materialsDrawer: materialsFace?.drawer
         )
         // Keyed on the Pocket as well as the card: a session that installed a
         // new one ended the stream this card was drawing, and a key of its own
         // id alone would never start another.
         .task(id: DrawingKey(cardId: card.id, installation: pocket?.installation ?? 0)) { await draw() }
+        .onChange(of: card.tree) { _, tree in
+            guard streamed == nil, let tree else { return }
+            materialsFace?.show(tree)
+        }
     }
 
     /// What a card's drawing task is keyed on: the card, and the Pocket it is
@@ -44,10 +51,19 @@ struct PocketCollectionCardView: View {
     }
 
     private func draw() async {
+        materialsFace = MaterialsFace.pocketCard(
+            cardId: card.key.cardId.value,
+            images: pocket?.images(of: card.key.productId),
+            privileged: card.privileged
+        )
+        if let tree = card.tree {
+            materialsFace?.show(tree)
+        }
         guard let pocket else { return }
 
         for await face in pocket.faces(for: card.key) {
             streamed = face.toWidgetNode()
+            materialsFace?.show(face)
         }
     }
 

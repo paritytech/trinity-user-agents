@@ -16,6 +16,7 @@ import io.paritytech.polkadotapp.common.data.memory.getCatching
 import io.paritytech.polkadotapp.common.domain.model.AccountId
 import io.paritytech.polkadotapp.common.utils.InformationSize
 import io.paritytech.polkadotapp.common.utils.InformationSize.Companion.bytes
+import io.paritytech.polkadotapp.common.utils.requireNotNull
 import io.paritytech.polkadotapp.common.utils.runCancellableCatching
 import io.paritytech.polkadotapp.feature_people_api.domain.PeopleCollection
 import io.paritytech.polkadotapp.feature_statement_store_impl.data.blockchain.getLiteNotificationSlotsPerPeriod
@@ -92,7 +93,11 @@ class RealNotificationSlotRepository @Inject constructor(
         }.toMap()
     }
 
-    override suspend fun notificationStatementMaxSize(): Result<InformationSize?> = notificationStatementMaxSizeCache.getCatching()
+    override suspend fun notificationStatementMaxSize(): Result<InformationSize> {
+        return notificationStatementMaxSizeCache.getCatching().requireNotNull {
+            IllegalStateException("NotificationAllowance on ${knownChains.people}: expected a Resources constant or a Parameters entry, found neither")
+        }
+    }
 
     private fun statementAllowanceKey(account: AccountId): String =
         (STATEMENT_ALLOWANCE_KEY_PREFIX + account.value).toHexString(withPrefix = true).lowercase()

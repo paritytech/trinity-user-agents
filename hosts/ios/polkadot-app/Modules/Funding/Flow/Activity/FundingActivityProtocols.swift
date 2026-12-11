@@ -38,7 +38,6 @@ protocol FundingActivityPresenterProtocol: AnyObject {
     func open(_ item: FundingActivityItem)
     func showHistory()
     func startNew()
-    func back()
 }
 
 @MainActor
@@ -59,5 +58,4 @@ protocol FundingActivityWireframeProtocol: AnyObject {
     func open(entryId: String)
     func showHistory()
     func startNew(direction: FundingDirection)
-    func back()
 }

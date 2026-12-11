@@ -12,7 +12,6 @@ import io.paritytech.polkadotapp.feature_chats_impl.domain.seen.SeenMessageProvi
 import io.paritytech.polkadotapp.feature_chats_impl.domain.usecase.SyncContactUsernameUseCase
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.CommunicationSession
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.models.CommunicationSessionEvent
-import io.paritytech.polkadotapp.feature_statement_store_api.domain.models.SessionAccount
 import io.paritytech.polkadotapp.test_shared.any
 import io.paritytech.polkadotapp.test_shared.capture
 import io.paritytech.polkadotapp.test_shared.eq
@@ -48,7 +47,6 @@ class RealContactChatSessionTest {
 
     @Before
     fun setUp() = runBlocking<Unit> {
-        whenever(communicationSession.remoteAccount).thenReturn(SessionAccount.Local(contactAccountId, null))
         whenever(communicationSession.incomingSessionId).thenReturn(ByteArray(32))
         whenever(communicationSession.generateSharedIncomingSessionValue(any())).thenReturn(ByteArray(32))
         whenever(communicationSession.generateSharedOutgoingSessionValue(any())).thenReturn(ByteArray(32))
@@ -91,6 +89,7 @@ class RealContactChatSessionTest {
         RealContactChatSession(
             scope = scope,
             contact = contact,
+            localAccountId = ByteArray(32) { 2 }.intoAccountId(),
             communicationSessions = CommunicationSessions.Pairwise(communicationSession),
             chatMessageRepository = chatMessageRepository,
             callbacks = mock(ChatSessionCallbacks::class.java),

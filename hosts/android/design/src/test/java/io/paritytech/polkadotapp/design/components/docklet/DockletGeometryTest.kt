@@ -128,6 +128,39 @@ class DockletGeometryTest {
     }
 
     @Test
+    fun `highlight keeps 80 dp when the dock is 440 dp wide`() {
+        assertDp(80f, DockletGeometry.highlightWidth(440.dp))
+    }
+
+    @Test
+    fun `highlight keeps 80 dp when the screen is 378 dp wide`() {
+        assertDp(80f, DockletGeometry.highlightWidth(gestureDock(screenWidth = 378f).width))
+    }
+
+    @Test
+    fun `highlight shrinks below 80 dp when the screen is 377 dp wide`() {
+        assertDp(79f, DockletGeometry.highlightWidth(gestureDock(screenWidth = 377f).width))
+    }
+
+    @Test
+    fun `highlight is 62 dp and clears the neighbouring icon when the screen is 360 dp wide`() {
+        val dock = gestureDock(screenWidth = 360f)
+        val centres = DockletGeometry.slotCentres(dock.width)
+        val half = DockletGeometry.highlightWidth(dock.width) / 2
+        val iconHalf = DockletGeometry.SlotIconSize / 2
+
+        assertDp(62f, DockletGeometry.highlightWidth(dock.width))
+        assertTrue(centres[0] + half <= centres[1] - iconHalf)
+        assertTrue(centres[1] - half >= centres[0] + iconHalf)
+        assertTrue(centres[2] + half <= centres[3] - iconHalf)
+    }
+
+    @Test
+    fun `highlight never gets narrower than the icon plus clearance when the screen is 300 dp wide`() {
+        assertDp(36f, DockletGeometry.highlightWidth(gestureDock(screenWidth = 300f).width))
+    }
+
+    @Test
     fun `touch spans meet at the midpoint when the dock is 372 7 dp wide`() {
         assertSpans(
             listOf(4f to 76.675f, 76.675f to 149.35f, 223.35f to 296.025f, 296.025f to 368.7f),

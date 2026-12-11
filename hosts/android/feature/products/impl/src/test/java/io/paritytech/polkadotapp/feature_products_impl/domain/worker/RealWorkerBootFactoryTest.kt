@@ -23,7 +23,7 @@ import uniffi.truapi.ProductId
 @OptIn(ExperimentalCoroutinesApi::class)
 class RealWorkerBootFactoryTest {
     private val productId = ProductId.parse("chat.dot").getOrThrow()
-    private val botApi = BindableProductsBotApi(mock(), mock())
+    private val botApi = BindableProductsBotApi()
 
     private fun TestScope.factory(
         runtimeProvider: TrUAPIHostRuntimeProvider,
