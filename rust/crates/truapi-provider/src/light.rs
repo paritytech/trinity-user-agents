@@ -157,9 +157,14 @@ const MAX_UNDELIVERED_FRAMES: usize = 1024;
 /// Method prefixes smoldot answers before the chain is synced: the chain spec
 /// is local, the lifecycle subscription is how a consumer watches the sync, and
 /// statements and Bitswap blocks are exchanged with peers without consulting
-/// the chain.
+/// the chain. [`HELD_UNTIL_SYNC`] is the exception among them.
 const ANSWERED_BEFORE_SYNC: [&str; 4] =
 	["chainSpec_v1_", "lifecycle_unstable_", "statement_", "bitswap_"];
+
+/// The statement method that waits for the chain to sync: a submission's
+/// allowance is read from the chain's best block before it is broadcast, and a
+/// head that has not caught up misses an allowance granted since.
+const HELD_UNTIL_SYNC: &str = "statement_submit";
 
 /// How many connections the shared client may hold at once.
 ///
@@ -623,10 +628,10 @@ fn waits_for_sync(request: &str) -> bool {
 	let Ok(value) = serde_json::from_str::<serde_json::Value>(request) else {
 		return false;
 	};
-	value
-		.get("method")
-		.and_then(serde_json::Value::as_str)
-		.is_some_and(|method| !ANSWERED_BEFORE_SYNC.iter().any(|prefix| method.starts_with(prefix)))
+	value.get("method").and_then(serde_json::Value::as_str).is_some_and(|method| {
+		method == HELD_UNTIL_SYNC ||
+			!ANSWERED_BEFORE_SYNC.iter().any(|prefix| method.starts_with(prefix))
+	})
 }
 
 /// Resolve once the chain first reports [`Phase::Ready`], or once it is
@@ -749,9 +754,17 @@ impl Pipe {
 
 	/// Answer a request smoldot refused. Not reachable while the chain is live
 	/// (smoldot's queue is unbounded), but it owes the caller a frame either way.
+	///
+	/// `request` is what smoldot was handed, which for a statement submission
+	/// may be a private allowance request: the frame goes out under the id the
+	/// consumer sent.
 	fn reject(&self, request: &str) {
+		let refused = self.admission.lock().expect("admission mutex poisoned").refused(request);
+		let Some(request) = refused else {
+			return;
+		};
 		self.undelivered.fetch_sub(1, Ordering::AcqRel);
-		self.refuse(request, "light client request queue full");
+		self.refuse(&request, "light client request queue full");
 	}
 
 	/// Refuse `request` with a synthetic error frame, keeping the connection

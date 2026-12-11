@@ -25,11 +25,13 @@ use subxt_rpcs::{
 };
 use thiserror::Error;
 use tracing::warn;
-use truapi::latest;
+use truapi::{CancellationToken, latest};
 
 use crate::{
 	Spawner,
-	chain_runtime::{ChainRuntime, RuntimeFailure, RuntimeFailureKind, rpc_failure},
+	chain_runtime::{
+		ChainRuntime, RuntimeFailure, RuntimeFailureKind, retry_while_halted, rpc_failure,
+	},
 	host_logic::statement_store::{
 		NewStatements, SUBMIT_STATEMENT_METHOD, SUBSCRIBE_STATEMENT_METHOD, StatementBatches,
 		StatementStoreApi, StatementWatchError, TopicFilter, TopicFilterKind,
@@ -38,6 +40,7 @@ use crate::{
 	},
 	host_rpc_client::HostRpcClient,
 	stream_extensions::StreamExtensions as _,
+	time::RealTimer,
 };
 
 #[cfg(test)]
@@ -219,19 +222,25 @@ impl StatementStoreRpc {
 		submit(&RpcClient::new(rpc_client), statement).await
 	}
 
-	/// Submit a SCALE-encoded statement without waiting for the JSON-RPC ack.
-	pub async fn submit_fire_and_forget(
+	/// Submit a SCALE-encoded statement whose answer no caller acts on, sending
+	/// it again while it reached nobody.
+	///
+	/// A light client answers without broadcasting when it cannot read the
+	/// signer's allowance, so the answer is read here: a statement sent without
+	/// reading it would be lost with nobody told.
+	pub async fn submit_until_sent(
 		&self,
-		statement: Vec<u8>,
+		statement: &[u8],
 		label: &'static str,
-	) -> Result<(), String> {
-		let rpc_client = self.request_client(label).await.map_err(|err| err.to_string())?;
-		rpc_client
-			.send_fire_and_forget(
-				SUBMIT_STATEMENT_METHOD,
-				rpc_params![format!("0x{}", hex::encode(&statement))].build(),
-			)
-			.map_err(rpc_error_message)
+	) -> Result<(), StatementSubmitError> {
+		retry_while_halted(
+			|| self.submit_once(statement, label),
+			StatementSubmitError::reached_no_peer,
+			&RealTimer,
+			&CancellationToken::default(),
+		)
+		.await
+		.map(drop)
 	}
 
 	async fn request_client(&self, label: &'static str) -> Result<HostRpcClient, RuntimeFailure> {

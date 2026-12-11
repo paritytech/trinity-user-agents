@@ -185,6 +185,31 @@ impl Admission {
 		}
 	}
 
+	/// The consumer's request behind one smoldot refused, ending its check.
+	///
+	/// A refused private request stands for the submission it was checking, and
+	/// a refused escaped request gets its own id back, so the refusal is
+	/// answered under the id the consumer sent. `None` when the private request
+	/// belongs to no pending check, which owes the consumer nothing.
+	pub fn refused(&mut self, request: &str) -> Option<String> {
+		let Ok(mut value) = serde_json::from_str::<Value>(request) else {
+			return Some(request.to_owned());
+		};
+		let check = value["id"]
+			.as_str()
+			.and_then(|id| id.strip_prefix(CHECK_ID_PREFIX))
+			.map(|id| id.parse::<u64>().ok().and_then(|id| self.pending.remove(&id)));
+		match check {
+			Some(Some(check)) => value = check.request,
+			Some(None) => return None,
+			None => {},
+		}
+		if let Some(id) = consumer_id(&value) {
+			value["id"] = id;
+		}
+		Some(value.to_string())
+	}
+
 	/// Fail a check without broadcasting when verified storage did not answer.
 	/// A statement already handed to smoldot keeps waiting for its answer.
 	pub fn expire(&mut self, id: u64) -> Action {

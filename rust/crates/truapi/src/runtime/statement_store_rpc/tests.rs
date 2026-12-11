@@ -48,6 +48,9 @@ enum Upstream {
 	UnknownAllowance,
 	/// The light provider handed the statement to its peers.
 	Broadcasts,
+	/// The light provider could not establish verified capacity for the
+	/// chain's first submission, and handed every later one to its peers.
+	BroadcastsOnceCapacityIsRead,
 }
 
 /// Chain whose n-th connection behaves as the n-th scripted [`Upstream`],
@@ -99,10 +102,17 @@ struct PeopleChainConnection {
 
 impl JsonRpcConnection for PeopleChainConnection {
 	fn send(&self, request: String) {
-		self.requests.fetch_add(1, Ordering::SeqCst);
+		let earlier_requests = self.requests.fetch_add(1, Ordering::SeqCst);
 		let mut sender = self.sender.lock().unwrap();
 		let request: serde_json::Value = serde_json::from_str(&request).unwrap();
-		let response = match self.upstream {
+		let upstream = match self.upstream {
+			Upstream::BroadcastsOnceCapacityIsRead if earlier_requests == 0 => {
+				Upstream::UnknownAllowance
+			},
+			Upstream::BroadcastsOnceCapacityIsRead => Upstream::Broadcasts,
+			upstream => upstream,
+		};
+		let response = match upstream {
 			Upstream::Drops => {
 				sender.take();
 				return;
@@ -127,6 +137,9 @@ impl JsonRpcConnection for PeopleChainConnection {
 				"id": request["id"],
 				"result": { "status": "new", "retention": "unverified" },
 			}),
+			Upstream::BroadcastsOnceCapacityIsRead => {
+				unreachable!("resolved to one of the two answers above")
+			},
 		};
 		if let Some(sender) = sender.as_ref() {
 			let _ = sender.unbounded_send(response.to_string());
@@ -224,6 +237,30 @@ fn a_submit_reports_whether_a_store_or_only_the_network_took_the_statement() {
 		let result = block_on(store.submit_reporting(&[1], "submit"));
 		assert_eq!((result, chain.requests()), (Ok(verdict), 1));
 	}
+}
+
+/// A statement nobody waits on still has its answer read: a light client that
+/// could not read the signer's allowance broadcast nothing, so the statement
+/// is sent again.
+#[test]
+fn a_statement_nobody_waits_on_is_sent_again_while_it_reached_nobody() {
+	let chain = PeopleChain::new(vec![Upstream::BroadcastsOnceCapacityIsRead]);
+	let store = statement_store(&chain);
+
+	let result = block_on(store.submit_until_sent(&[1], "submit"));
+
+	assert_eq!((result, chain.requests()), (Ok(()), 2));
+}
+
+/// A rejection is final, so the statement is not sent again.
+#[test]
+fn a_statement_nobody_waits_on_is_not_sent_again_once_rejected() {
+	let chain = PeopleChain::new(vec![Upstream::Answers("rejected")]);
+	let store = statement_store(&chain);
+
+	let result = block_on(store.submit_until_sent(&[1], "submit"));
+
+	assert_eq!((result.is_err_and(|error| error.is_no_allowance()), chain.requests()), (true, 1));
 }
 
 #[test]

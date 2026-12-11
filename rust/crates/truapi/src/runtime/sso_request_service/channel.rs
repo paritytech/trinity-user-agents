@@ -168,7 +168,7 @@ pub async fn submit_disconnected_message(
 	let statement = service.build_request_channel_statement(sso, message_id, message, None)?;
 	service
 		.statement_store
-		.submit_fire_and_forget(statement, "SSO statement-store")
+		.submit_until_sent(&statement, "SSO statement-store")
 		.await
 		.map_err(|err| format!("SSO statement submit failed: {err}"))?;
 	Ok(())
@@ -230,9 +230,10 @@ impl SsoRequestService {
 		let message_id = message_id.to_string();
 		self.spawner.spawn(async move {
 			let submitted = match withdrawal {
-				Ok(statement) => {
-					statement_store.submit_fire_and_forget(statement, "SSO statement-store").await
-				},
+				Ok(statement) => statement_store
+					.submit_until_sent(&statement, "SSO statement-store")
+					.await
+					.map_err(|err| err.to_string()),
 				Err(reason) => Err(reason),
 			};
 			if let Err(reason) = submitted {

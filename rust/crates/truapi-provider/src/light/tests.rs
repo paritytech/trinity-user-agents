@@ -339,8 +339,8 @@ fn requests_wait_for_the_chain_to_sync_and_keep_their_order() {
 	);
 }
 
-/// Statements are gossiped with peers and never consult the chain, so a
-/// statement subscription opened during a warp sync must not wait it out.
+/// Statements are gossiped with peers and a subscription never consults the
+/// chain, so one opened during a warp sync must not wait it out.
 /// It is answered while the `rpc_methods` sent ahead of it is still held.
 #[test]
 fn statement_requests_are_not_held() {
@@ -355,6 +355,27 @@ fn statement_requests_are_not_held() {
 
 	let frame = block_on(responses.next()).expect("the connection stays alive");
 	assert_eq!(frame_id(&frame), 2, "the statement subscription is not held");
+}
+
+/// A submission's allowance is read from the chain, so unlike the other
+/// statement methods it waits for the sync: it is answered after the
+/// chain-spec query sent behind it, in order with the `rpc_methods` ahead.
+#[test]
+fn a_statement_submission_waits_for_the_chain_to_sync() {
+	let provider = offline_provider();
+	let connection = block_on(provider.connect(RELAY_GENESIS)).expect("offline add_chain succeeds");
+	let mut responses = connection.responses();
+	connection.send(r#"{"jsonrpc":"2.0","id":1,"method":"rpc_methods","params":[]}"#.to_owned());
+	connection.send(
+		r#"{"jsonrpc":"2.0","id":2,"method":"statement_submit","params":["0xff"]}"#.to_owned(),
+	);
+	connection.send(
+		r#"{"jsonrpc":"2.0","id":3,"method":"chainSpec_v1_chainName","params":[]}"#.to_owned(),
+	);
+
+	let mut next_id = || frame_id(&block_on(responses.next()).expect("the connection stays alive"));
+	assert_eq!(next_id(), 3, "the chain-spec query is not held");
+	assert_eq!([next_id(), next_id()], [1, 2], "the submission is held with the request before it");
 }
 
 #[test]

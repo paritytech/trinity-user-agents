@@ -142,6 +142,47 @@ fn a_deadline_does_not_answer_for_a_statement_already_broadcast() {
 	);
 }
 
+/// Whichever private request smoldot refuses, the refusal is for the
+/// consumer's submission and ends its check.
+#[test]
+fn a_refused_private_request_stands_for_the_consumers_submission() {
+	let hash = json!(format!("0x{}", "ab".repeat(32)));
+	for stage in 0..3 {
+		let mut admission = Admission::default();
+		let submit = signed_request(4);
+		let (action, deadline) = admission.request(submit.to_string());
+		let mut sent = forwarded(action);
+		if stage >= 1 {
+			sent = forwarded(answer(&mut admission, &sent, hash.clone()));
+		}
+		if stage >= 2 {
+			sent = broadcast(&mut admission, &sent, &submit, capacity(1, 4));
+		}
+
+		let refused = admission.refused(&sent.to_string()).expect("the consumer is owed an answer");
+
+		assert_eq!(serde_json::from_str::<Value>(&refused).unwrap(), submit);
+		assert!(matches!(admission.expire(deadline.unwrap().0), Action::Ignore));
+		assert!(admission.refused(&sent.to_string()).is_none());
+	}
+}
+
+/// A refused request keeps the id its consumer sent, also when that id had
+/// to be escaped on the way to smoldot.
+#[test]
+fn a_refused_request_gets_the_consumers_id_back() {
+	for id in [json!("allowance:0"), json!("client:42"), json!(42)] {
+		let mut admission = Admission::default();
+		let request = json!({"jsonrpc": "2.0", "id": id, "method": "rpc_methods", "params": []});
+		let (action, _deadline) = admission.request(request.to_string());
+		let sent = forwarded(action);
+
+		let refused = admission.refused(&sent.to_string()).expect("the consumer is owed an answer");
+
+		assert_eq!(serde_json::from_str::<Value>(&refused).unwrap(), request);
+	}
+}
+
 #[test]
 fn allowance_size_counts_data_not_encoded_statement_overhead() {
 	let mut admission = Admission::default();
