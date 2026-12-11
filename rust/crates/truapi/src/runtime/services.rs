@@ -186,8 +186,8 @@ pub struct RuntimeServices {
 	/// its key unresolvable for the rest of the run.
 	#[cfg(feature = "test-host")]
 	local_preimages: Mutex<std::collections::HashMap<[u8; 32], Vec<u8>>>,
-	/// Confirmed submissions served to new subscriptions until the remote
-	/// Statement Store reports them.
+	/// Statements products submitted, each served to its own product's new
+	/// subscriptions until the remote Statement Store reports it or it expires.
 	statement_cache: Mutex<StatementCache>,
 	/// Task spawner for background runtime work.
 	pub spawner: Spawner,
@@ -799,8 +799,13 @@ struct StatementCache {
 }
 
 impl StatementCache {
+	/// Keeps `statement` for `product`. One already past its expiry is not
+	/// kept, so it never pushes a live entry out of the bound.
 	fn insert(&mut self, product: ProductId, statement: latest::SignedStatement, now: u64) {
 		self.drop_expired(now);
+		if statement.expiry.is_some_and(|expiry| statement_expiry_elapsed(expiry, now)) {
+			return;
+		}
 		self.entries
 			.retain(|entry| entry.product != product || entry.statement != statement);
 		self.entries.push_back(SubmittedStatement { product, statement });

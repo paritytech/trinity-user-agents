@@ -251,17 +251,15 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 		let services = self.connection.services.clone();
 		let mut pending_local = cached;
 		let remote_stream = remote_stream.filter_map(move |mut page| {
-			let mut visible_local = Vec::new();
+			services.mark_statements_visible(&page.statements);
 			page.statements.retain(|statement| {
-				if pending_local.contains(statement) {
-					visible_local.push(statement.clone());
-					false
-				} else {
-					true
-				}
+				let Some(index) = pending_local.iter().position(|pending| pending == statement)
+				else {
+					return true;
+				};
+				pending_local.swap_remove(index);
+				false
 			});
-			pending_local.retain(|statement| !visible_local.contains(statement));
-			services.mark_statements_visible(&visible_local);
 			core::future::ready(
 				(!page.statements.is_empty() || page.is_complete).then_some(page),
 			)
