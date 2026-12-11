@@ -14,6 +14,8 @@ enum DockletHideBlocker: Hashable {
     case tipShown
     /// VoiceOver is running. The auto-hide never tucks the Docklet while it is on.
     case voiceOver
+    /// The user keeps the Docklet always shown.
+    case alwaysShown
 }
 
 /// When the Docklet tucks itself. The first outside touch tucks it at once. Every touch and key press restarts an
