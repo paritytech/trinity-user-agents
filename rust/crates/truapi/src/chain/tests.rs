@@ -31,7 +31,8 @@ mod live_extrinsic_builder;
 mod live_storage_watch;
 
 pub use live_storage_watch::{
-	bundled_paseo_next_v2, live_asset_hub, live_asset_hub_genesis, live_chains, tokio_spawner,
+	bundled_paseo_next_v2, live_asset_hub, live_asset_hub_genesis, live_chain, live_chains,
+	tokio_spawner,
 };
 mod watched_storage;
 
@@ -156,7 +157,9 @@ impl Node {
 		json!({"block": at, "changes": changes})
 	}
 
-	fn respond(&mut self, request: &str) -> Vec<String> {
+	/// The frames the node answers one JSON-RPC request frame with: the
+	/// response, followed by the notifications it starts.
+	pub fn respond(&mut self, request: &str) -> Vec<String> {
 		let request: Value = serde_json::from_str(request).unwrap();
 		let id = request["id"].clone();
 		let params = &request["params"];
@@ -403,6 +406,12 @@ pub fn extrinsic_service_serving(
 ) -> super::ExtrinsicService {
 	let mut node = Node::new(4, 6);
 	node.metadata = metadata;
+	extrinsic_service_over_node(node, extension_version)
+}
+
+/// An extrinsic service over the scripted `node`, on a host that builds that
+/// node's chain as V5 on `extension_version`.
+pub fn extrinsic_service_over_node(node: Node, extension_version: u8) -> super::ExtrinsicService {
 	let (_node, _provider, chain) = serve(node);
 	let versions = FixedExtensionVersions::one_chain(GENESIS, extension_version);
 	super::ExtrinsicService::over_chain(chain, Arc::new(versions))

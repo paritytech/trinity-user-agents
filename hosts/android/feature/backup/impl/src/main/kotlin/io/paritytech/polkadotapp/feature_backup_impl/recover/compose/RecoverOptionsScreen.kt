@@ -2,107 +2,87 @@ package io.paritytech.polkadotapp.feature_backup_impl.recover.compose
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.tooling.preview.PreviewParameter
+import androidx.compose.ui.tooling.preview.PreviewParameterProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.paritytech.polkadotapp.design.components.bottomsheet.NovaBottomSheetSurface
-import io.paritytech.polkadotapp.design.components.button.common.PolkadotButtonStyle
-import io.paritytech.polkadotapp.design.components.button.default.PolkadotTextButton
-import io.paritytech.polkadotapp.design.components.progress.LoadingScreenState
-import io.paritytech.polkadotapp.design.components.spacer.VerticalSpacer
 import io.paritytech.polkadotapp.design.theme.PolkadotTheme
-import io.paritytech.polkadotapp.feature_backup_impl.recover.RecoverOptionsContract
-import io.paritytech.polkadotapp.feature_backup_impl.recover.RecoverOptionsTestTags
-import io.paritytech.polkadotapp.feature_backup_impl.recover.compose.components.OptionButton
-import io.paritytech.polkadotapp.common.R as RCommon
+import io.paritytech.polkadotapp.feature_backup_impl.presentation.common.PasskeyRetryAction
+import io.paritytech.polkadotapp.feature_backup_impl.recover.RecoverOptionsState
+import io.paritytech.polkadotapp.feature_backup_impl.recover.RecoverOptionsViewModel
+import io.paritytech.polkadotapp.feature_backup_impl.recover.RestoreFailure
+import io.paritytech.polkadotapp.feature_backup_impl.recover.compose.components.RecoverOptionsList
+import io.paritytech.polkadotapp.feature_backup_impl.recover.compose.components.RestoreFailedContent
+import io.paritytech.polkadotapp.feature_backup_impl.recover.compose.components.RestoringContent
+import io.paritytech.polkadotapp.feature_backup_impl.recover.model.RecoverOptionsUiState
+import io.paritytech.polkadotapp.feature_backup_impl.recover.toUiState
 
 @Composable
-fun RecoverOptionsScreen(contract: RecoverOptionsContract) {
-    val isRecovering = contract.isRecovering.collectAsStateWithLifecycle().value
+fun RecoverOptionsScreen(viewModel: RecoverOptionsViewModel) {
+    val state by viewModel.state.collectAsStateWithLifecycle()
 
-    BackHandler(enabled = isRecovering) {
-        // no-op
-    }
+    BackHandler { viewModel.onBackClick() }
 
     RecoverOptionsScreenInternal(
-        isRecovering = isRecovering,
-        onRecoverFromBackup = contract::onRecoverFromBackup,
-        onImportRecoveryPhrase = contract::onImportRecoveryPhrase,
-        onDismiss = contract::onDismiss
+        state = state,
+        onRestoreFromPasskey = viewModel::onRestoreFromPasskey,
+        onRetry = viewModel::onRetry,
+        onImportRecoveryPhrase = viewModel::onImportRecoveryPhrase,
+        onBackClick = viewModel::onBackClick,
     )
 }
 
 @Composable
 private fun RecoverOptionsScreenInternal(
-    isRecovering: Boolean,
-    onRecoverFromBackup: () -> Unit,
+    state: RecoverOptionsUiState,
+    onRestoreFromPasskey: () -> Unit,
+    onRetry: (PasskeyRetryAction) -> Unit,
     onImportRecoveryPhrase: () -> Unit,
-    onDismiss: () -> Unit
+    onBackClick: () -> Unit,
 ) {
     NovaBottomSheetSurface {
-        AnimatedContent(
-            targetState = isRecovering,
-            label = "RecoverOptionsLoading"
-        ) { loading ->
-            if (loading) {
-                LoadingContent()
-            } else {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .padding(
-                            vertical = PolkadotTheme.spacings.large,
-                            horizontal = PolkadotTheme.spacings.mediumIncreased
-                        )
-                ) {
-                    OptionButton(
-                        title = stringResource(RCommon.string.create_or_recover_options_recover_google_drive_action_title),
-                        description = stringResource(RCommon.string.create_or_recover_options_recover_google_drive_action_description),
-                        onAction = onRecoverFromBackup
-                    )
-
-                    VerticalSpacer { small }
-
-                    OptionButton(
-                        modifier = Modifier.testTag(RecoverOptionsTestTags.IMPORT_RECOVERY_PHRASE),
-                        title = stringResource(RCommon.string.create_or_recover_options_recover_phrase_action_title),
-                        description = stringResource(RCommon.string.create_or_recover_options_recover_phrase_action_description),
-                        onAction = onImportRecoveryPhrase
-                    )
-
-                    VerticalSpacer { mediumIncreased }
-
-                    PolkadotTextButton(
-                        modifier = Modifier.fillMaxWidth(),
-                        text = stringResource(RCommon.string.common_close),
-                        style = PolkadotButtonStyle.ghost(),
-                        enabled = true,
-                        onClick = onDismiss
-                    )
-                }
+        AnimatedContent(targetState = state, label = "RecoverOptionsContent") { shownState ->
+            when (shownState) {
+                is RecoverOptionsUiState.Options -> RecoverOptionsList(
+                    state = shownState,
+                    onRestoreFromPasskey = onRestoreFromPasskey,
+                    onImportRecoveryPhrase = onImportRecoveryPhrase,
+                    onClose = onBackClick,
+                )
+                RecoverOptionsUiState.Restoring -> RestoringContent()
+                is RecoverOptionsUiState.Failed -> RestoreFailedContent(
+                    state = shownState,
+                    onRetry = onRetry,
+                    onImportRecoveryPhrase = onImportRecoveryPhrase,
+                )
             }
         }
     }
 }
 
-private val LOADING_CONTENT_MIN_HEIGHT = 350.dp
+private class RecoverOptionsPreviewStates : PreviewParameterProvider<RecoverOptionsState> {
+    override val values: Sequence<RecoverOptionsState> = sequenceOf(
+        RecoverOptionsState.Options(isPasskeyRestoreAvailable = true),
+        RecoverOptionsState.Options(isPasskeyRestoreAvailable = false),
+        RecoverOptionsState.Restoring,
+    ) + RestoreFailure.entries.map { RecoverOptionsState.Failed(it) }
+}
 
+@Preview
 @Composable
-private fun LoadingContent() {
-    LoadingScreenState(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(LOADING_CONTENT_MIN_HEIGHT)
-            .padding(PolkadotTheme.spacings.extraLarge),
-    )
+private fun RecoverOptionsScreenPreview(
+    @PreviewParameter(RecoverOptionsPreviewStates::class) state: RecoverOptionsState,
+) {
+    PolkadotTheme {
+        RecoverOptionsScreenInternal(
+            state = state.toUiState(),
+            onRestoreFromPasskey = {},
+            onRetry = {},
+            onImportRecoveryPhrase = {},
+            onBackClick = {},
+        )
+    }
 }

@@ -508,7 +508,10 @@ fn a_socket_callback_can_revoke_its_connection_before_returning() {
 	rt.block_on(async {
 		let (mut socket, _) = tokio_tungstenite::connect_async(url).await.unwrap();
 		socket.send(WsMessage::Text("probe".into())).await.unwrap();
-		assert!(observed.recv_timeout(std::time::Duration::from_secs(5)).unwrap());
+		assert!(
+			observed.recv_timeout(std::time::Duration::from_secs(5)).unwrap(),
+			"a revoke from a socket callback disposes the runtime before it returns"
+		);
 	});
 }
 

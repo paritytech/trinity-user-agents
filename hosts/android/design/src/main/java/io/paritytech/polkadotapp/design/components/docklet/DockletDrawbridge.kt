@@ -49,7 +49,7 @@ class DockletDrawbridge(dock: DockletFrame, screenWidth: Dp, screenHeight: Dp) {
     private val glowLength: Float = min(EdgeZoneLength, max(0f, height - GlowBottomClearance - glowTop))
 
     val glowFrame = DockletFrame((width - GlowWidth).dp, glowTop.dp, GlowWidth.dp, glowLength.dp)
-    val grabZone = DockletFrame((width - GrabZoneWidth).dp, glowTop.dp, GrabZoneWidth.dp, glowLength.dp)
+    val catchStrip = DockletFrame((width - CatchStripWidth).dp, glowTop.dp, CatchStripWidth.dp, glowLength.dp)
 
     fun plainPose(progress: Float) = DockletPose(QuarterTurn * progress, slideOut * max(0f, progress).pow(SlideExponent), 0f)
 
@@ -103,7 +103,7 @@ class DockletDrawbridge(dock: DockletFrame, screenWidth: Dp, screenHeight: Dp) {
         const val GlowWidth = 24f
         private const val PivotGap = 14f
         private const val ExtraSlide = 60f
-        private const val GrabZoneWidth = 47f
+        private const val CatchStripWidth = 10f
         private const val EdgeZoneLength = 200f
         private const val GlowTopClearance = 56f
         private const val GlowBottomClearance = 8f
@@ -143,7 +143,7 @@ class DockletDrawbridge(dock: DockletFrame, screenWidth: Dp, screenHeight: Dp) {
 
 class DockletHold(
     private val drawbridge: DockletDrawbridge,
-    touch: DockletPoint,
+    private val touch: DockletPoint,
     private val startProgress: Float,
     travel: Float,
     screenPose: DockletPose,
@@ -187,9 +187,8 @@ class DockletHold(
     }
 
     private fun targetPoint(grabbedPoint: DockletPoint): DockletPoint {
-        val glowTop = drawbridge.glowTop
         val fingerX = if (finger.x >= zeroX) finger.x else zeroX - DockletDrawbridge.rubberBand(zeroX - finger.x, WrongWayLimit)
-        val fingerY = if (finger.y < glowTop) glowTop - DockletDrawbridge.rubberBand(glowTop - finger.y, CeilingLimit) else finger.y
+        val fingerY = if (finger.y < touch.y) touch.y - DockletDrawbridge.rubberBand(touch.y - finger.y, LiftLimit) else finger.y
         return DockletPoint(fingerX + lead(grabbedPoint), fingerY)
     }
 
@@ -205,7 +204,7 @@ class DockletHold(
         const val LeadDistance = 56f
         const val LeadInset = 14f
         const val WrongWayLimit = 40f
-        const val CeilingLimit = 40f
+        const val LiftLimit = 24f
         const val FloorLimit = 36f
     }
 }

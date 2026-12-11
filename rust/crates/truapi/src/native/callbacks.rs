@@ -290,12 +290,29 @@ pub trait NativeChatCallbacks: Send + Sync {
 	/// the core resolved for the room, and every later call names the room with
 	/// it: the id that the core derived, or, for a product built against the
 	/// earlier client, the id that the product gave.
+	///
+	/// A room id is unique only among the rooms of one product, so the host
+	/// keeps each room under the product and the id. A product built against
+	/// the earlier client chooses its room ids freely. The host never changes a
+	/// room that this product does not host: a room of another product with
+	/// the same id, or a room that this product takes part in as a bot.
+	///
+	/// The icon is an image that the core accepted, or `None` for no icon. The
+	/// icon of a product built against the earlier client is an inline PNG,
+	/// JPEG or WebP image or `None`.
+	///
+	/// In the same step the host keeps `config` for the room across restarts,
+	/// for a new room and for a room that exists. A change of `product_source`
+	/// discards the stored messages or the cached pages of the room, and its
+	/// preview. A host that cannot keep `config` refuses it with `Unknown`
+	/// before it creates or changes anything.
 	async fn create_room(
 		&self,
 		room_id: String,
 		name: String,
-		icon: String,
-	) -> Result<latest::ChatRoomRegistrationStatus, HostRejection>;
+		icon: Option<latest::ImageSource>,
+		config: latest::ChatRoomConfig,
+	) -> Result<latest::ChatRoomRegistrationStatus, latest::HostChatCreateRoomError>;
 
 	/// Register or resolve a native product Chat bot.
 	async fn register_bot(
@@ -334,6 +351,56 @@ pub trait NativeChatCallbacks: Send + Sync {
 
 	/// Return the current product-scoped native Chat room list.
 	async fn list_rooms(&self) -> Result<Vec<latest::ChatRoom>, HostRejection>;
+
+	/// Return how the product takes part in one room.
+	///
+	/// That is a room that the product never created, a room that it takes
+	/// part in as a bot, or a room that it hosts with the configuration of its
+	/// last `create_room`. The core reads it once before each change to a
+	/// room. The host looks the room up among the rooms of this product only.
+	/// A host that cannot read its rooms returns a rejection, not
+	/// [`ChatRoomState::Unknown`].
+	///
+	/// [`ChatRoomState::Unknown`]: crate::platform::ChatRoomState::Unknown
+	async fn room(&self, room_id: String) -> Result<crate::platform::ChatRoomState, HostRejection>;
+
+	/// Replace the name, description, icon and empty-room text of a room. The
+	/// icon change keeps, removes or replaces the icon. A host that
+	/// does not serve it answers `Unsupported`.
+	async fn set_room_metadata(
+		&self,
+		room_id: String,
+		metadata: latest::ChatRoomMetadata,
+	) -> Result<crate::platform::ChatRoomChangeOutcome, HostRejection>;
+
+	/// Replace how a room shows in the chat list. A host that does not serve it
+	/// answers `Unsupported`.
+	async fn set_room_preview(
+		&self,
+		room_id: String,
+		preview: latest::ChatRoomPreview,
+	) -> Result<crate::platform::ChatRoomChangeOutcome, HostRejection>;
+
+	/// Delete a room with its messages, cache and declarations, and close its
+	/// screen. A room that does not exist is not an error. The core has not
+	/// checked that this product created the room, so the host deletes only a
+	/// room that this product hosts, and does nothing for any other id. A host
+	/// that does not serve it answers `Unsupported`.
+	async fn delete_room(
+		&self,
+		room_id: String,
+	) -> Result<crate::platform::ChatRoomChangeOutcome, HostRejection>;
+
+	/// Apply one change to the messages of a room. With `persist` the host
+	/// stores the change; without it the host applies it only to an open room
+	/// screen and the chat list preview. A host that does not serve it answers
+	/// `Unsupported`. A rejection reaches the product as `HostFailure`.
+	async fn update_feed(
+		&self,
+		room_id: String,
+		update: latest::ChatFeedUpdate,
+		persist: bool,
+	) -> Result<crate::platform::ChatRoomChangeOutcome, HostRejection>;
 }
 
 /// Native game-reminder adapter. Hosts that can hold reminders pass an

@@ -1,16 +1,21 @@
 import BulletinChain
 import Foundation
+import GPURendering
+import IssueMonitoring
 import Kingfisher
+import Materials
 import Observation
 import PolkadotUI
 import Products
+import SubstrateSdk
 import TrUAPIHost
 
 /// Fetches one face file and draws it, with nothing else in the way.
 ///
 /// This is the loop for working on a face: no worker, no manifest, no product.
 /// A face that is refused shows the decoder's own message, because that message
-/// is the one that says what is wrong with the file.
+/// is the one that says what is wrong with the file. Its Materials draw as a
+/// Pocket card's do.
 @Observable
 @MainActor
 final class DebugPocketFacePreviewViewModel {
@@ -20,6 +25,9 @@ final class DebugPocketFacePreviewViewModel {
     private(set) var isLoading = false
     // Counts draws, so drawing an unchanged face again still reloads its images.
     private(set) var draws = 0
+    private(set) var materialsFace: MaterialsFace?
+    private(set) var keepLog: [String] = []
+
     private var drawnURL: URL?
 
     /// Resolves images against the face that was drawn, not the address being typed.
@@ -27,7 +35,19 @@ final class DebugPocketFacePreviewViewModel {
         drawnURL.map(DebugPocketFacePreviewImages.resolver(faceURL:))
     }
 
+    /// The kept materials, then each node's state, compile times and GPU times.
+    var materialLines: [String] {
+        guard let materialsFace else { return keepLog }
+        let nodes = materialsFace.materials?.nodes ?? []
+        let nodeLines = nodes.indices.flatMap { Self.lines(forNode: $0, of: materialsFace) }
+        let seed = materialsFace.materials.map { ["noise seed: \($0.noiseSeed)"] } ?? []
+        return keepLog + nodeLines + seed + materialsFace.log
+    }
+
     private let fetch: @Sendable (URL, Int) async throws -> Data
+    private let runtimeProvider: TrUAPIHostRuntimeProviding?
+    private let gpuContext: GPUContextProtocol?
+    private let noiseCache: MaterialNoiseCache?
 
     init(
         // The face is edited between draws, so the app's HTTP cache must not answer for the server.
@@ -36,9 +56,19 @@ final class DebugPocketFacePreviewViewModel {
                 URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData),
                 maxBytes: maxBytes
             )
-        }
+        },
+        runtimeProvider: TrUAPIHostRuntimeProviding? = RootDependencyLocator.getDependency(),
+        gpuContext: GPUContextProtocol? = GPUContext.shared,
+        noiseCache: MaterialNoiseCache? = MaterialNoiseCache.shared
     ) {
         self.fetch = fetch
+        self.runtimeProvider = runtimeProvider
+        self.gpuContext = gpuContext
+        self.noiseCache = noiseCache
+    }
+
+    func stop() {
+        materialsFace = nil
     }
 
     func load() async {
@@ -49,16 +79,21 @@ final class DebugPocketFacePreviewViewModel {
 
         isLoading = true
         defer { isLoading = false }
+        materialsFace = nil
+        keepLog = []
 
         do {
             let data = try await fetch(address, PocketPreviewLoader.maxBytes)
             guard let json = String(bytes: data, encoding: .utf8) else {
                 throw DebugPocketFacePreviewError.notUtf8
             }
-            face = try parseRendererNodeJson(json: json).toWidgetNode()
+            let tree = try parseRendererNodeJson(json: json)
+            face = tree.toWidgetNode()
             drawnURL = address
             draws += 1
             refusal = nil
+            await keepMaterials(of: tree, faceURL: address)
+            drawMaterials(of: tree, faceURL: address)
         } catch {
             show(refusal: "\(error)")
         }
@@ -67,6 +102,98 @@ final class DebugPocketFacePreviewViewModel {
     private func show(refusal message: String) {
         refusal = message
         face = nil
+    }
+}
+
+private extension DebugPocketFacePreviewViewModel {
+    static let maxMaterialBytes = 64 * 1_024
+
+    /// Keeps each material the face uses from the face's own `materials` folder. A material the server does not
+    /// have is skipped, and the core then falls back to Bulletin for it.
+    func keepMaterials(of tree: RendererNode, faceURL: URL) async {
+        guard let runtimeProvider else {
+            keepLog.append("keep: \(DebugPocketFacePreviewError.noRuntime)")
+            return
+        }
+        for material in Self.materialIDs(in: tree) {
+            let hex = material.toHex()
+            let materialURL = faceURL.deletingLastPathComponent()
+                .appendingPathComponent("materials/\(hex).material")
+            guard let text = try? await fetch(materialURL, Self.maxMaterialBytes) else { continue }
+            do {
+                _ = try await runtimeProvider.sharedRuntime().keepMaterial(text: text)
+                keepLog.append("kept \(hex.prefix(8))")
+            } catch {
+                keepLog.append("keep \(hex.prefix(8)): \(error)")
+            }
+        }
+    }
+
+    func drawMaterials(of tree: RendererNode, faceURL: URL) {
+        guard let runtimeProvider, let gpuContext, let noiseCache else {
+            keepLog.append("materials: no runtime or no Metal device")
+            return
+        }
+        let materialsFace = MaterialsFace(
+            context: .pocketCard(cardId: "preview"),
+            resolver: CoreMaterialsResolver(runtimeProvider: runtimeProvider),
+            gpuContext: gpuContext,
+            imageLoader: DebugPocketFacePreviewMaterialImages(faceURL: faceURL, fetch: fetch),
+            noiseCache: noiseCache,
+            logger: Logger.shared,
+            recorder: IssueMonitoringFactory.createHostEventRecorder()
+        )
+        materialsFace.show(tree)
+        self.materialsFace = materialsFace
+    }
+
+    static func lines(forNode index: Int, of face: MaterialsFace) -> [String] {
+        guard let node = face.materials?.nodes[index] else { return [] }
+        var lines = ["node \(index): \(describe(node))"]
+        let milliseconds = face.renderer(at: index, childrenSettled: true)?.compileMilliseconds ?? []
+        for (layer, duration) in milliseconds.enumerated() {
+            lines.append("node \(index) compile layer \(layer): \(format(duration, digits: 1)) ms")
+        }
+        if let stats = face.gpuStats[index] {
+            lines.append("node \(index) \(describe(stats))")
+        }
+        return lines
+    }
+
+    static func materialIDs(in node: RendererNode) -> [Bytes32] {
+        switch node {
+        case let .materials(props, children):
+            props.layers.map(\.material) + children.flatMap(materialIDs(in:))
+        case let .box(_, _, children),
+             let .column(_, _, children),
+             let .row(_, _, children),
+             let .text(_, _, children),
+             let .button(_, _, children):
+            children.flatMap(materialIDs(in:))
+        default:
+            []
+        }
+    }
+
+    static func describe(_ nodeMaterials: NodeMaterials) -> String {
+        switch nodeMaterials {
+        case .loading:
+            "loading"
+        case let .ready(layers):
+            "ready, \(layers.count) layers"
+        case let .plain(reason):
+            "plain, \(reason)"
+        }
+    }
+
+    static func describe(_ stats: GPUFrameStats) -> String {
+        "GPU ms over \(stats.frames) frames: min \(format(stats.minimum, digits: 2)), "
+            + "median \(format(stats.median, digits: 2)), max \(format(stats.maximum, digits: 2)); "
+            + "cap \(stats.framesPerSecond) fps, scale \(stats.resolutionScale.formatted())"
+    }
+
+    static func format(_ value: Double, digits: Int) -> String {
+        value.formatted(.number.precision(.fractionLength(digits)))
     }
 }
 
@@ -127,10 +254,43 @@ enum DebugPocketFacePreviewImages {
     }
 }
 
+/// A previewed face's image arguments, read from where its image nodes are read.
+struct DebugPocketFacePreviewMaterialImages: MaterialImageLoaderProtocol {
+    /// A 2048 pixel square image, uncompressed.
+    private static let maxBytes = 16 * 1_024 * 1_024
+
+    let faceURL: URL
+    let fetch: @Sendable (URL, Int) async throws -> Data
+
+    func bytes(for source: ImageSource) async throws -> Data {
+        let widgetSource: CustomMessageWidgetNode.ImageSource
+        switch source {
+        case let .bulletin(cid):
+            widgetSource = .bulletin(cid: cid)
+        case let .archive(path):
+            widgetSource = .archive(path: path)
+        case let .inline(bytes):
+            return bytes
+        }
+        let gateway = HexToCIDConverter()
+        let url = DebugPocketFacePreviewImages.url(for: widgetSource, faceURL: faceURL) { gateway.ipfsURL(cid: $0) }
+        guard let url else { throw MaterialImageLoaderError.notReachable(source) }
+        return try await fetch(url, Self.maxBytes)
+    }
+}
+
 /// The one refusal this screen owns. Everything else it shows comes from
 /// the core reading the face.
 enum DebugPocketFacePreviewError: Error, CustomStringConvertible {
     case notUtf8
+    case noRuntime
 
-    var description: String { "the file is not UTF-8" }
+    var description: String {
+        switch self {
+        case .notUtf8:
+            "the file is not UTF-8"
+        case .noRuntime:
+            "the TrUAPI runtime is not available"
+        }
+    }
 }

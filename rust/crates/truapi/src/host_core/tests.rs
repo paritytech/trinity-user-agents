@@ -1019,7 +1019,8 @@ fn worker_handshakes_route_calls_only_after_attachment_and_to_the_live_socket() 
 	let (resume, gate) = std::sync::mpsc::channel();
 	assert!(
 		host.workers()
-			.install_engine(Arc::new(Engine { starts: send, first_start: Mutex::new(Some(gate)) }))
+			.install_engine(Arc::new(Engine { starts: send, first_start: Mutex::new(Some(gate)) })),
+		"a manager accepts its first engine"
 	);
 	let product = ProductId::for_test("worker.dot");
 	let start = std::thread::spawn({
@@ -1030,7 +1031,7 @@ fn worker_handshakes_route_calls_only_after_attachment_and_to_the_live_socket() 
 	let attempt = starts.recv().unwrap();
 	let connect = |execution: &Arc<crate::WorkerExecution>| {
 		let sink = Arc::new(RecordingSink::default());
-		let runtime = worker_product_runtime(&host, execution, sink.clone());
+		let runtime = host.worker_product_runtime(execution, sink.clone());
 		futures::executor::block_on(truapi::api::System::handshake(
 			runtime.admin.product_runtime().as_ref(),
 			&CallContext::default(),
@@ -1043,7 +1044,7 @@ fn worker_handshakes_route_calls_only_after_attachment_and_to_the_live_socket() 
 		.workers()
 		.open_execution::<_, crate::WorkerOpenError>(&attempt, |execution| {
 			let socket = connect(execution);
-			assert!(attempt.module_started());
+			assert!(attempt.module_started(), "a current attempt accepts its module start");
 			assert_eq!(host.workers().state(&product), crate::WorkerState::Pending);
 			Ok(((execution.clone(), socket), Arc::new(Transport)))
 		})
@@ -1054,23 +1055,24 @@ fn worker_handshakes_route_calls_only_after_attachment_and_to_the_live_socket() 
 	);
 	let (second, second_sink) = connect(&execution);
 	let render = || {
-		execution.render(latest::ProductRendererRenderRequest {
+		execution.render_stream(latest::ProductRendererRenderRequest {
 			context: latest::RenderContext::PocketCard { card_id: "weather".into() },
 			payload: vec![],
 		})
 	};
 	let _newest = render().unwrap();
-	assert!(first_sink.frames.lock().unwrap().is_empty());
+	assert!(
+		first_sink.frames.lock().unwrap().is_empty(),
+		"a render goes only to the newest attached socket"
+	);
 	assert_eq!(second_sink.frames.lock().unwrap().len(), 1);
 	drop(second);
 	let _remaining = render().unwrap();
 	assert_eq!(first_sink.frames.lock().unwrap().len(), 1);
 	first.dispose();
 	assert_eq!(host.workers().state(&product), crate::WorkerState::Pending);
-	assert!(matches!(render(), Err(ProductRuntimeError::NotConnected)));
-	let pending = host
-		.worker_product_runtime(&attempt, Arc::new(RecordingSink::default()))
-		.unwrap();
+	std::assert_matches!(render().map(drop), Err(ProductRuntimeError::NotConnected));
+	let pending = host.worker_product_runtime(&execution, Arc::new(RecordingSink::default()));
 	let tap = Arc::new(RecordingDebugSink::default());
 	pending.set_debug_sink(ChannelId("pending".into()), tap.clone());
 	let send_frame = || {
@@ -1105,7 +1107,7 @@ fn worker_handshakes_route_calls_only_after_attachment_and_to_the_live_socket() 
 		"even a socket that never handshook was disposed"
 	);
 	drop(claim);
-	assert!(matches!(render(), Err(ProductRuntimeError::Closed)));
+	std::assert_matches!(render().map(drop), Err(ProductRuntimeError::Closed));
 }
 
 #[test]

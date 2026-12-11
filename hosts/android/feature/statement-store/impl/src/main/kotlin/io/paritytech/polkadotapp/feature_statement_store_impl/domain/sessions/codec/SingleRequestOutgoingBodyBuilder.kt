@@ -1,17 +1,17 @@
 package io.paritytech.polkadotapp.feature_statement_store_impl.domain.sessions.codec
 
+import io.paritytech.polkadotapp.common.data.encryption.MessageEncryption
 import io.paritytech.polkadotapp.feature_statement_store_api.data.Statement
-import io.paritytech.polkadotapp.feature_statement_store_api.data.encryption.CommunicationEncryption
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.models.CommunicationSessionId
 import io.paritytech.polkadotapp.feature_statement_store_impl.data.toEncryptedStatementData
 import io.paritytech.polkadotapp.feature_statement_store_impl.domain.models.StatementTransportEvent
 
 /**
- * Builds plain Request/Response bodies encrypted with pairwise [CommunicationEncryption].
+ * Builds plain Request/Response bodies encrypted with pairwise [MessageEncryption].
  */
 class SingleRequestOutgoingBodyBuilder(
     private val outgoingTopic: CommunicationSessionId,
-    private val encryption: CommunicationEncryption,
+    private val encryption: MessageEncryption,
     private val channelCreator: StatementChannelCreator,
 ) : OutgoingBodyBuilder {
     override suspend fun buildRequestBody(request: StatementTransportEvent.Request): Statement.Body {

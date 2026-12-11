@@ -219,7 +219,7 @@ async fn lookup_dotns_identity(
 			return Ok(None);
 		};
 		let labels = resolve_labels(&mut lookup, &controller, &account_id).await?;
-		classify_labels(&mut lookup, &controller, labels).await
+		classify_labels(&mut lookup, &controller, &account_id, labels).await
 	}
 	.fuse();
 	pin_mut!(lookup);

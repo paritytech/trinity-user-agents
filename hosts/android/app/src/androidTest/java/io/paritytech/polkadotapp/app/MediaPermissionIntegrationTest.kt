@@ -67,7 +67,7 @@ class MediaPermissionIntegrationTest : BaseIntegrationTest() {
         }
         val config = HostRuntimeConfig(
             hostName = "Media permission test",
-            stack = TrUAPIStack.PREVIEWNET.bundled(context),
+            stack = TrUAPIStack.bundled(context),
             databaseDirectory = createTempDirectory("truapi").toString(),
         )
         TrUAPIHostRuntime(bridge, config, NoWorkers).use { runtime ->
@@ -78,7 +78,7 @@ class MediaPermissionIntegrationTest : BaseIntegrationTest() {
                     webView = WebView(context)
                     webView.settings.javaScriptEnabled = true
                     webView.webChromeClient = ProductWebChromeClient(
-                        unused(), DeviceCapabilityPermissionHandler(unused(), unused(), permissionAsker),
+                        unused(), DeviceCapabilityPermissionHandler(unused(), unused(), permissionAsker), unused(),
                         unused(), unused(), "Media test", FixedProductId(ProductId.parse("media.testnet").getOrThrow()), scope, null,
                     )
                     webView.addJavascriptInterface(reports, "mediaReport")

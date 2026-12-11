@@ -32,12 +32,13 @@ impl WorkerHold {
 		product: &ProductId,
 	) -> Result<Self, UnservedProduct> {
 		services.stack().require_served(product)?;
+		let manager = services.workers();
 		let hold = Self {
-			manager: services.workers().weak.clone(),
+			manager: Arc::downgrade(manager),
 			released: AtomicBool::new(false),
 			product: product.clone(),
 		};
-		services.workers().acquire(product);
+		manager.acquire(product);
 		Ok(hold)
 	}
 

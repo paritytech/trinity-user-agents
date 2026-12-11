@@ -71,14 +71,6 @@ final class FirebaseApplicationService: RemoteConfigManaging {
         asyncWaitForRemoteConfigValues(for: .chains)
     }
 
-    func asyncWaitXcmTransfers<T: Decodable>() -> CompoundOperationWrapper<T> {
-        asyncWaitForRemoteConfigValues(for: .xcmTransfers)
-    }
-
-    func asyncWaitXcmGeneralConfig<T: Decodable>() -> CompoundOperationWrapper<T> {
-        asyncWaitForRemoteConfigValues(for: .generalXcmConfig)
-    }
-
     func asyncWaitW3sMerchants<T: Decodable>() -> CompoundOperationWrapper<T> {
         asyncWaitForRemoteConfigValues(for: .w3sMerchants)
     }
@@ -109,7 +101,8 @@ final class FirebaseApplicationService: RemoteConfigManaging {
             paymentAsset: paymentAssetConfig(),
             appSharingUrl: url(for: .appSharingUrl),
             coinagePrivacyConfig: coinagePrivacyConfigData(),
-            fundingProviders: fundingProviders()
+            fundingProviders: fundingProviders(),
+            materialsEnabled: materialsEnabled()
         )
     }
 
@@ -205,6 +198,10 @@ private extension FirebaseApplicationService {
         FundingConfig.providers(in: remoteConfig[.fundingConfig].jsonValue as? [String: Any], logger: logger)
     }
 
+    func materialsEnabled() -> Bool {
+        remoteConfig[.materialsEnabled].boolValue
+    }
+
     func dotNsResolverAddress() -> String? {
         let config: DotNsConfigPayload? = payload(for: .dotNsResolver)
         return config?.resolverContractAddress
@@ -280,8 +277,6 @@ private extension FirebaseApplicationService {
 private extension String {
     static let latestAppVersion = "latest_ios_version"
     static let chains = "chains_v2"
-    static let xcmTransfers = "cross_chain_transfers"
-    static let generalXcmConfig = "xcm_general_config"
     static let w3sMerchants = "w3s_merchants"
     static let collectiblesEnabled = "collectibles_enabled"
     static let txExtensionVersions = "transaction_extension_versions"
@@ -294,6 +289,7 @@ private extension String {
     static let paymentAssetConfig = "payment_asset_config"
     static let coinagePrivacyConfig = "coinage_privacy_config"
     static let appSharingUrl = "app_sharing_url"
+    static let materialsEnabled = "materials_enabled"
     static let issueProxyUrl = "issue_proxy_url"
     static let issueProxyApiKey = "issue_proxy_api_key"
 }

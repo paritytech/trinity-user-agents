@@ -37,22 +37,22 @@ The package is public, so any authenticated GitHub identity can read it. In GitH
 The consuming app must declare `android.permission.INTERNET` — the localhost WebSocket bridge binds a `127.0.0.1` TCP socket, which requires it even for loopback.
 
 `HostRuntimeConfig.stack` is required. It is the Trinity stack the build runs,
-as a `BundledStack`:
+as a `BundledStack` of two byte arrays, read from the files the build ships:
 
-- `pointer` is the stack's link, `polkadotapp://stack?key=0x…&url=…`. It must
-  carry a key.
-- `descriptor` is the signed descriptor the build bundles, byte for byte as
-  served. The core verifies it under the pointer's key.
-- `reservedValues` is the build's `ReservedValuesPolicy`. Its
-  [doc](../../rust/crates/truapi/src/stack.rs) says what the core reserves and
-  which policies it refuses. Each `extraGenesisHashes` entry must be 32 bytes:
-  the bindings reject any other length before the core sees the config, so the
-  constructor throws `InternalException` without naming the field.
+- `config` is the build config, a `*.build.json` file. The core reads the
+  stack's link and the build's policy on reserved values from it;
+  [`BuildConfig`](../../rust/crates/truapi/src/stack/build_config.rs) has the
+  format. Parity's configs are in [`stacks/`](../../stacks).
+- `descriptor` is the descriptor copy the config names, byte for byte as
+  served. When the config's link carries a key, the core verifies the copy
+  under it. Only a config that does not allow reserved values may name an
+  unsigned stack.
 
 The core takes every chain it uses from the descriptor, and answers products'
 chain info queries from its `chains` and `network`. The descriptor's TLD is the
-one the wallet's reserved identities derive under. An invalid stack makes the
-`TrUAPIHostRuntime` constructor throw `NativeRuntimeConfigException.Invalid`.
+one the wallet's reserved identities derive under. A config the core cannot
+read, or a stack that fails its checks, makes the `TrUAPIHostRuntime`
+constructor throw `NativeRuntimeConfigException.Invalid`.
 
 ### Compatibility
 
@@ -97,31 +97,48 @@ A consumer calls `claimWorker(productId)` and holds the returned claim for as lo
 
 ## Chat
 
-A host serving the Chat modality implements `ChatHostBridge` (`createRoom`, `registerBot`, `postMessage`, `setRoomFooter`, `listRooms`) for the worker opened by its WebView host.
+A host serving the Chat modality implements `ChatHostBridge` for the worker opened by its WebView host. The bridge carries the requests of Chat Extension v2. `registerBot`, `postMessage`, `setRoomFooter` and `listRooms` have no default, and a host implements one of the two `createRoom` methods: the default three-argument `createRoom` refuses the room. The other requests have defaults for a host that does not serve them yet: the four-argument `createRoom` creates the room only with `HOST_DEFAULT_CHAT_ROOM_CONFIG`, through the three-argument one, and refuses any other configuration before it creates anything, `room` finds the room in `listRooms` and pairs a room that the product hosts with `HOST_DEFAULT_CHAT_ROOM_CONFIG`, and every other request answers `ChatRoomChangeOutcome.UNSUPPORTED`, which the product receives as `Unsupported`. A host that serves one of them answers `ChatRoomChangeOutcome.APPLIED`. A room the product declares nothing for is a room the host stores, with the name and icon of `createRoom` and the text input.
+
+| Request | What the host does |
+| --- | --- |
+| `createRoom(roomId, name, icon, config)` | Creates or resolves the room and keeps its configuration in the same step, across restarts. A room id is unique only among the rooms of one product, so the host keeps each room under the product and the id, and never changes a room that the product does not host: a room of another product with the same id, or a room that the product takes part in as a bot. The icon is an `ImageSource` the core accepted (inline PNG, JPEG or WebP bytes of at most 64 KiB, a Bulletin CID, or a path in the product archive), or null for no icon. For a request of the earlier client, an icon that the earlier rules refuse still fails the request. Of the icons they accept, an inline PNG, JPEG or WebP image sent as a `data:` URL with a Base64 payload arrives as its bytes, and any other, such as an `https` URL, an inline GIF or AVIF image, or an image `data:` URL without a Base64 payload, creates the room without a custom icon. The default passes the icon to the three-argument `createRoom` as text, made by `chatRoomIconText`. Throw `HostChatCreateRoomException.Unknown` for a configuration the host cannot keep, before it creates anything |
+| `room` | Answers how the product takes part in the room: `ChatRoomState.Unknown` for a room the product never created, `ChatRoomState.Bot` for a room it takes part in as a bot, or `ChatRoomState.Hosted` with the configuration of the last `createRoom` of a room it hosts. The host looks the room up among the rooms of the product only, and throws when it cannot read its rooms. The core reads it once before each change to a room |
+| `setRoomMetadata`, `setRoomPreview` | Replace the name, description and empty-room text, and keep, remove or replace the icon (`ChatIconChange`); and how the room shows in the chat list (sort time, pinning, badge, which can be an image, the newest message and reaction the preview line is made from, or an activity line that replaces it) |
+| `deleteRoom` | Deletes the room with its messages, cache and declarations, and closes its screen. The core has not checked that the product created the room, so the host deletes only a room that the product hosts, and does nothing for any other id |
+| `updateFeed` | Applies one change to the messages, a deletion included; `persist` is `true` for a room the host stores |
+| `setRoomFooter` | Shows the text input, nothing, or a card that the product draws |
+
+The core checks that the product created the room before it calls any of these, except `createRoom` and `deleteRoom`. It calls `deleteRoom` for every room except one that the product takes part in as a bot, so a room that does not exist is not an error.
 
 ```kotlin
 import io.parity.truapi.*
 import uniffi.truapi.ChatBotRegistrationStatus
+import uniffi.truapi.ChatFeedUpdate
 import uniffi.truapi.ChatMessageContent
 import uniffi.truapi.ChatRoom
+import uniffi.truapi.ChatRoomChangeOutcome
+import uniffi.truapi.ChatRoomConfig
 import uniffi.truapi.ChatRoomFooter
 import uniffi.truapi.ChatRoomParticipation
 import uniffi.truapi.ChatRoomRegistrationStatus
+import uniffi.truapi.ChatRoomState
 import uniffi.truapi.HostRejection
 import uniffi.truapi.HostRuntimeConfig
+import uniffi.truapi.ImageSource
 
 // Called from a shared dispatch pool, so the backing store must be
 // thread-safe, and a slow call here stalls other product executions.
 class MyChatBridge(private val store: ChatStore) : ChatHostBridge {
-    override fun createRoom(roomId: String, name: String, icon: String) =
-        if (store.putRoom(roomId, name, icon)) ChatRoomRegistrationStatus.NEW
+    // The room and its configuration land in one write.
+    override suspend fun createRoom(roomId: String, name: String, icon: ImageSource?, config: ChatRoomConfig) =
+        if (store.putRoom(roomId, name, icon, config)) ChatRoomRegistrationStatus.NEW
         else ChatRoomRegistrationStatus.EXISTS
 
-    override fun registerBot(botId: String, name: String, icon: String) =
+    override suspend fun registerBot(botId: String, name: String, icon: String) =
         if (store.putBot(botId, name, icon)) ChatBotRegistrationStatus.NEW
         else ChatBotRegistrationStatus.EXISTS
 
-    override fun postMessage(roomId: String, content: ChatMessageContent, alt: String?): String {
+    override suspend fun postMessage(roomId: String, content: ChatMessageContent, alt: String?): String {
         if (content is ChatMessageContent.File) {
             // Declining a variant is how a host opts out of rendering one.
             throw HostRejection.Rejected("this host cannot render file cards")
@@ -129,9 +146,18 @@ class MyChatBridge(private val store: ChatStore) : ChatHostBridge {
         return store.append(roomId, content, alt)
     }
 
-    override fun setRoomFooter(roomId: String, footer: ChatRoomFooter) = store.setFooter(roomId, footer)
+    override suspend fun setRoomFooter(roomId: String, footer: ChatRoomFooter) = store.setFooter(roomId, footer)
 
-    override fun listRooms(): List<ChatRoom> = store.rooms()
+    override suspend fun listRooms(): List<ChatRoom> = store.rooms()
+
+    // How the product takes part in the room, and its configuration, in one
+    // read: `Unknown`, `Bot` or `Hosted(config)`.
+    override suspend fun room(roomId: String): ChatRoomState = store.room(roomId)
+
+    override suspend fun updateFeed(roomId: String, update: ChatFeedUpdate, persist: Boolean): ChatRoomChangeOutcome {
+        store.apply(roomId, update, persist)
+        return ChatRoomChangeOutcome.APPLIED
+    }
 }
 
 val runtime = TrUAPIHostRuntime(
@@ -181,6 +207,29 @@ Once the module has started and the product has completed its handshake, `claim.
 
 The engine can read the session's X25519 Chat identity key through `sessionChatIdentityKey()` on the execution it opened.
 
+## SSO session handling
+
+A host that runs its own SSO transport, with its own pairing, statement store and encryption, hands the core each decrypted message. `openSsoService` binds one paired host to the active wallet. It takes the statement account id and the encryption public key the transport answers that host with, and the core rejects the call unless both are the active wallet's own. Activating a local session again, even with the same secret, invalidates every service opened before it.
+
+```kotlin
+val service = runtime.openSsoService(
+    ownStatementAccountId = statementAccountId,
+    ownEncryptionPublicKey = encryptionPublicKey,
+)
+```
+
+Keep one service per paired host. Call `service.handleSsoControl(message)` first for every decrypted SCALE message: a non-null outcome means the message was handled there, which is how a `Cancel` reaches a request that still waits on the user. Queue the messages it returns null for, in arrival order, for `service.handleSsoRequest(message)`. Both calls throw for a message the core cannot decode. The core neither drops redelivered messages nor answers one request at a time, so both are the host's.
+
+`SsoRequestOutcome` says what to do next:
+
+- `Response`: post its `message` over the same transport. A request the user refused, or one that arrived after the wallet changed, is answered this way too.
+- `Disconnected`: the paired host ended the session, so drop its transport and its stored pairing.
+- `Ignored`: nothing to post.
+
+A request that needs the user suspends on the runtime bridge's `confirmUserAction` or `confirmPermission`. When the paired host withdraws it, the coroutine behind that callback is cancelled, and the host closes the prompt it opened.
+
+`runtime.prepareDisconnectRequest()` builds the `Disconnected` message a wallet posts to end a session, and needs no active wallet. Posting it and dropping the stored pairing stay with the host.
+
 ## Architecture
 
 ```text
@@ -195,7 +244,7 @@ TrUAPIProductExecution.startWsBridge()
   → Rust dispatcher
 ```
 
-The container consumes the bootstrap endpoint before product scripts run and creates one SDK connection for public calls and private permission checks. The container publishes `window.__HOST_API_TRANSPORT__`, a frame channel over that connection. The product's SDK builds its own client over it, so frames are encoded by the `@parity/truapi` the product ships, and keeps that client across socket replacement. Calls and subscriptions the host may have started fail without replay. Calls not yet sent go out on the replacement socket. SDKs that predate the injected transport encode their frames over a small `window.__HOST_API_PORT__` adapter. It survives socket replacement too, and ends what the lost socket carried with a `HostFailure` error.
+The container consumes the bootstrap endpoint before product scripts run and creates one SDK connection for public calls and private permission checks. The container publishes `window.__HOST_API_TRANSPORT__`, a frame channel over that connection. The product's SDK builds its own client over it, so frames are encoded by the `@parity/truapi` the product ships, and keeps that client across socket replacement. Calls and subscriptions the host may have started fail without replay. Calls not yet sent go out on the replacement socket.
 
 Android intercepts HTTP requests natively, including scripts and images, and calls `execution.authorizeRemotePermission` on the same Rust permission service used by the SDK. This shares grants and consumes “Allow once” only once. Approval covers the initial URL and any redirects it follows; redirect destinations are intentionally not checked separately. The container uses `nativeHttp: true` to avoid checking fetch and XHR again in JavaScript. Both product pages and hidden worker WebViews use this path.
 
@@ -221,6 +270,8 @@ To disable WebRTC, call `execution.setPermissionAuthorizationStatus` with a remo
 The vendored Android host retains its native HTTP checks for fetch, XHR and subresources. Its installer adds `nativeHttp: true` to the private bootstrap configuration in every frame before the container runs, disabling duplicate JavaScript HTTP checks. Embedders without native HTTP enforcement must leave this flag unset.
 
 Identity and account access reviews use `confirmPermission(review)`, which also returns `PermissionDecision`. Override it to preserve Allow once. Its compatibility default maps `confirmUserAction`'s Boolean approval to `ALLOW_ALWAYS`; signing and other single-action reviews continue to use that Boolean callback.
+
+Title each prompt with the product `confirmationAskingProduct(review)` returns, so every host names the same product for the same review. It is null only for a relayed signature with the wallet's identity account, which names no product.
 
 ## Device encryption key
 
@@ -428,10 +479,8 @@ val runtimeConfig = HostRuntimeConfig(
     hostName = "My Host",
     hostIcon = "https://host.example/icon.png",
     stack = BundledStack(
-        // The link the bundled descriptor was published under.
-        pointer = "polkadotapp://stack?key=0x…&url=…",
-        descriptor = webView.context.assets.open("trinity-stack.json").use { it.readBytes() },
-        reservedValues = ReservedValuesPolicy(allowed = false),
+        config = webView.context.assets.open("stack.build.json").use { it.readBytes() },
+        descriptor = webView.context.assets.open("stack.json").use { it.readBytes() },
     ),
     // Optional: activate a local signing session from host-held BIP-39 entropy
     // (no SSO pairing). Omit for the QR pairing flow.

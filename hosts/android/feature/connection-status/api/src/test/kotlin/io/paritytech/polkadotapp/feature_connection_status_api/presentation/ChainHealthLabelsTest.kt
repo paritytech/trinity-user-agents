@@ -28,6 +28,7 @@ class ChainHealthLabelsTest {
             ChainHealthIndicator.Healthy(liveness = null) to RCommon.string.chain_health_state_connected,
             ChainHealthIndicator.Connecting to RCommon.string.chain_health_state_connecting,
             ChainHealthIndicator.Offline to RCommon.string.chain_health_state_offline,
+            ChainHealthIndicator.Unavailable to RCommon.string.chain_health_state_unavailable,
         )
 
         states.forEach { (indicator, expected) ->
