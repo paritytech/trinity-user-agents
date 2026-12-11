@@ -74,6 +74,18 @@ struct StackCallbackAdapterTests {
         #expect(error == .Rejected(reason: "the server answered HTTP 302"))
         #expect(StubServer.requests().map(\.url?.absoluteString) == [Self.descriptorURL])
     }
+
+    /// The bridge's default ignores the call, so an adapter that dropped it would leave the app's chain config as it
+    /// was until the next launch with nothing failing.
+    @Test
+    func aChangedChainConfigReachesTheBridge() {
+        let bridge = ChainConfigChanges()
+        let adapter = StackCallbackAdapter(bridge: bridge)
+
+        adapter.chainConfigChanged()
+
+        #expect(bridge.count.withLock { $0 } == 1)
+    }
 }
 
 private extension StackCallbackAdapterTests {
@@ -87,6 +99,16 @@ private extension StackCallbackAdapterTests {
 
 private final class IgnoredStatus: StackHostBridge {
     func stackChanged(status _: StackStatus) {}
+}
+
+private final class ChainConfigChanges: StackHostBridge {
+    let count = OSAllocatedUnfairLock(initialState: 0)
+
+    func stackChanged(status _: StackStatus) {}
+
+    func chainConfigChanged() {
+        count.withLock { $0 += 1 }
+    }
 }
 
 /// Answers each request with the last `answer` handler and records it.

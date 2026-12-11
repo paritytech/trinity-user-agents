@@ -2459,6 +2459,8 @@ impl NativeStackCallbacks for PublishedStack {
 	fn stack_changed(&self, status: StackStatus) {
 		let _ = self.statuses.send(status);
 	}
+
+	fn chain_config_changed(&self) {}
 }
 
 /// A wiped stack has to reach an installed app without a release: the
@@ -2615,6 +2617,7 @@ fn a_host_takes_its_services_from_the_copy_its_next_runtime_starts_from() {
 		dotns_registry: None,
 		account_data_store: None,
 		coinage_instance: 3,
+		payment_asset: None,
 	};
 	assert_eq!(
 		(
