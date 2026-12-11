@@ -42,7 +42,7 @@ pub enum WireKind {
 /// `TRUAPI_WIRE_SCHEMA_HASH`. A host stamps it on each debug envelope so
 /// the debugger refuses to decode a frame whose contract differs from
 /// its own, even when the coarse handshake codec version is unchanged.
-pub const TRUAPI_WIRE_SCHEMA_HASH: &str = "33586a419095184d";
+pub const TRUAPI_WIRE_SCHEMA_HASH: &str = "6c7799a4807f8bf4";
 
 /// Wire discriminants for `system_handshake`.
 pub const SYSTEM_HANDSHAKE: MethodIds = MethodIds {
@@ -806,6 +806,24 @@ pub const NFT_PURSE_LIST_CHEQUES: MethodIds = MethodIds {
     method_id: 15,
 };
 
+/// Wire discriminants for `honour_vote`.
+pub const HONOUR_VOTE: MethodIds = MethodIds {
+    trait_id: 27,
+    method_id: 0,
+};
+
+/// Wire discriminants for `honour_clear`.
+pub const HONOUR_CLEAR: MethodIds = MethodIds {
+    trait_id: 27,
+    method_id: 1,
+};
+
+/// Wire discriminants for `honour_status_subscribe`.
+pub const HONOUR_STATUS_SUBSCRIBE: MethodIds = MethodIds {
+    trait_id: 27,
+    method_id: 2,
+};
+
 /// The full wire table. Trait ids and per-trait method ordering are
 /// part of the wire protocol; only ever append within a trait.
 /// Removed methods leave their slot empty.
@@ -1317,5 +1335,17 @@ pub const WIRE_TABLE: &[WireEntry] = &[
     WireEntry {
         method: "nft_purse_list_cheques",
         kind: WireKind::Request(NFT_PURSE_LIST_CHEQUES),
+    },
+    WireEntry {
+        method: "honour_vote",
+        kind: WireKind::Request(HONOUR_VOTE),
+    },
+    WireEntry {
+        method: "honour_clear",
+        kind: WireKind::Request(HONOUR_CLEAR),
+    },
+    WireEntry {
+        method: "honour_status_subscribe",
+        kind: WireKind::Subscription(HONOUR_STATUS_SUBSCRIBE),
     },
 ];

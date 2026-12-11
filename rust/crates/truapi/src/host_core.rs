@@ -1525,8 +1525,8 @@ fn product_domains(services: &RuntimeServices) -> crate::product_transactions::P
 }
 
 /// The durable transaction engine over `db`, reading and submitting through
-/// the runtime's chain connections, serving the domains of
-/// [`durable_registry`].
+/// the runtime's chain connections. It serves the domains
+/// [`durable_registry`] registers.
 #[cfg(not(target_arch = "wasm32"))]
 fn durable_engine(
 	services: &RuntimeServices,
@@ -1553,15 +1553,18 @@ fn durable_engine(
 }
 
 /// The domains the durable engine serves: PGAS claims on Asset Hub,
-/// products' calls on Asset Hub and People, and NFT transfers on the
-/// Scarcity pallet. NFT transfers need encrypted storage, which keeps the
-/// secrets of imported item keys.
+/// products' calls on Asset Hub and People, Honour votes and clears on
+/// People, and NFT transfers on the Scarcity pallet. NFT transfers need
+/// encrypted storage, which stores the secrets of imported item keys.
 #[cfg(not(target_arch = "wasm32"))]
 fn durable_registry(
 	services: &RuntimeServices,
 	signers: DurableSigners,
 ) -> crate::durable::DurableRegistry {
-	use crate::{pgas_claims::with_pgas_claims, product_transactions::with_product_transactions};
+	use crate::{
+		pgas_claims::with_pgas_claims, product_transactions::with_product_transactions,
+		runtime::with_honour,
+	};
 
 	let genesis = services.asset_hub_chain_genesis_hash().into();
 	let registry =
@@ -1572,6 +1575,7 @@ fn durable_registry(
 		signers.products,
 		services.extrinsics.clone(),
 	);
+	let registry = with_honour(registry, services.stack().chains().people.into());
 	with_nft_transfers(registry, services, signers.items)
 }
 

@@ -74,6 +74,8 @@ private extension TrUAPIConfirmationPresenter {
             await confirmAction(promptMapper.makeActionRequest(from: subtreeReview))
         case let .nftPurseDrain(drainReview):
             await confirmAction(promptMapper.makeActionRequest(from: drainReview))
+        case let .honour(honourReview):
+            await confirmAction(promptMapper.makeActionRequest(from: honourReview))
         case .identityDisclosure,
              .accountAccess,
              .accountAlias:

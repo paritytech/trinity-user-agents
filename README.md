@@ -228,9 +228,8 @@ dependency. The UniFFI bindings and the container bundle are gitignored build
 outputs; `scripts/rebuild.sh` regenerates them along with the xcframework
 (`make xcframework` + `make uniffi`); see
 [`ios/truapi-host/README.md`](ios/truapi-host/README.md).
-The container publishes the shared client and a temporary MessagePort adapter for
-older SDKs. The adapter's removal is tracked in [#881](https://github.com/paritytech/trinity-user-agents/issues/881);
-CLI and iframe MessagePort transports remain supported.
+The container publishes `window.__HOST_API_TRANSPORT__`, a frame channel over its
+host connection. Each product's SDK builds its own client over it.
 The [container permission boundary](js/container/README.md) documents the protected
 operations and the built-ins that remain mutable for product compatibility.
 Native bindings expose the canonical Rust domain and protocol value types;
@@ -297,12 +296,13 @@ registered from the catalog, so one for remote nodes never starts the light clie
 for a chain its host did not name. Built with `keep_chains_running()`, a provider keeps each light-client chain
 running after its last connection closes. A light-client connection holds its requests until the chain first
 syncs and then forwards them in order; chain-spec queries, statement-store and
-Bitswap calls, and the `lifecycle_unstable_*` subscription that reports the sync are forwarded at
-once.
+Bitswap calls, the `lifecycle_unstable_*` subscription that reports the sync, and the
+`sudo_unstable_*` calls answered from the client's own state are forwarded at once.
 On native targets every `wss` connection, to a remote node or a light-client bootnode, checks the
 certificate against the webpki roots compiled into the crate, not the operating system's store.
-Every artifact exposes the sync progress of a running chain (phase, peer count,
-stall verdict) as a watch.
+Every artifact exposes the sync progress of a running chain (its phase, its peers on
+each protocol and a stall verdict) as a watch, and the counters and gauges smoldot keeps
+for it as a read.
 The crate
 compiles to one binary artifact per platform, each exposing the same
 `ChainProvider` contract, so a consumer needs neither a Rust toolchain nor a
@@ -788,6 +788,19 @@ slot limit as `truapi.product_notification.limit_reached` at warning. Each
 carries only the keys the table declares for it, which is where their names,
 their levels and their grouping are settled.
 
+iOS hosts report a product's payments through the table as well. A payment
+that ended in a failed status is `truapi.product_payment.failed` at warning,
+carrying the product alone: the engine's reason is a sentence it built, and
+some of its sites pass a system error's own description, so nothing names it.
+A payment or a top up the host has no case for is
+`truapi.product_payment.request_failed` at error, carrying the product, which
+of the two was asked for, and the type behind the failure. A refusal the host
+does have a case for reaches the product as that case and reports nothing. A
+stream a product reads payment state from is
+`truapi.product_payment.stream_failed` at warning, carrying which stream it
+was, the type behind the failure, and the product where the stream was scoped
+to one, which the balance stream is not.
+
 Android hosts with Sentry enabled report the steps of each product
 notification through `host.product_notification.*` events, tagged with
 `product_notification.product_id`. An event of a booking that has an id
@@ -800,11 +813,25 @@ alarm, or when the store fails to read the bookings or to save this one. Each
 marker carries only the keys the table declares for it, which is where their
 names, their levels and their grouping are settled.
 
+Android hosts report a product's payments through the table as well. A payment
+that ended in a failed status is `truapi.product_payment.failed` at warning,
+carrying the product and which of the host's own failure constants it stopped
+on. A payment or a top up the host has no case for is
+`truapi.product_payment.request_failed` at error, carrying the product, which
+of the two was asked for, and what the host named the failure. A refusal the
+host does have a case for reaches the product as that case and reports
+nothing. A stream a product reads payment state from is
+`truapi.product_payment.stream_failed` at warning, carrying which stream it
+was, what the host named the failure, and the product where the stream was
+scoped to one, which the balance stream is not.
+
 `Scanner` (`scan`) opens the host's own QR and barcode viewfinder (RFC
 "Host-drawn scanner"). The Android app draws it. Both CLI host roles answer
 it from `TRUAPI_SCAN_TEXT`, or with a dismissal when it is unset, so the
 battery runs it. The playground's
 Diagnosis skips it, since dot.li has no viewfinder and answers `Unsupported`.
+
+`Honour` (`vote`, `clear`, `statusSubscribe`) casts or clears the user's Honour vote on a subject with the personhood key (RFC "Honour vote"). The device with the key shows the sheet, built from the user's points on the People chain, then submits the transaction through the durable engine. `statusSubscribe` reports each status of the product's latest vote or clear on a subject and ends after `None`, `Done` or `Failed`. The host queries the status again every second until the vote or clear is in a block, then every 6 seconds until it is finalized. `InBlock` carries the block's hash and number, so a product can read the subject's score at that block. In TypeScript the number is a `bigint`, which `JSON.stringify` rejects. A paired host forwards all three calls to the device with the key. The battery and the playground's Diagnosis skip the service, since a vote is a real vote on chain.
 
 To run the playground locally in a plain browser tab, against a signing host on
 your own machine:
@@ -828,10 +855,8 @@ The host serves that script itself, with no imports or environment variables
 needed. It installs the shared host transport and browser container before
 product code runs. Keep the tag before application scripts, without `async` or
 `defer`. SDK calls and permission checks share one connection. Each product
-encodes its frames with its own `@parity/truapi`. Updated SDKs keep their
-client across reconnects. SDKs that predate the injected transport use the
-MessagePort adapter, which survives a reconnect too: what the lost connection
-carried ends with a `HostFailure` error.
+encodes its frames with its own `@parity/truapi`, and its client survives
+reconnects. What the lost connection carried fails with `ConnectionResetError`.
 A visible page retries a failed reconnect after 250 ms, 1 s and 4 s; after that, the next API
 call or return to a visible page tries again.
 On iOS the host rebinds its localhost listener on the same port each time the app

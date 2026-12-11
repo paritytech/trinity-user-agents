@@ -100,6 +100,8 @@ pub enum ConfirmKind {
 	NftPurseDrain,
 	/// [`UserConfirmationReview::Content`].
 	Content,
+	/// [`UserConfirmationReview::Honour`].
+	Honour,
 }
 
 impl ConfirmKind {
@@ -120,6 +122,7 @@ impl ConfirmKind {
 			UserConfirmationReview::ProductSubtree(_) => ConfirmKind::ProductSubtree,
 			UserConfirmationReview::NftPurseDrain(_) => ConfirmKind::NftPurseDrain,
 			UserConfirmationReview::Content(_) => ConfirmKind::Content,
+			UserConfirmationReview::Honour(_) => ConfirmKind::Honour,
 		}
 	}
 }
