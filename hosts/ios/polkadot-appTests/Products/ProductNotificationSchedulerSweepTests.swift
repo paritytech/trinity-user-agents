@@ -43,6 +43,17 @@ struct ProductNotificationSchedulerSweepTests {
         }
     }
 
+    @Test func startSweepsAndSoDoesEveryLaterActivation() async throws {
+        _ = try await book()
+        let afterBooking = center.sweeps
+
+        await scheduler.start()
+        try await center.waitUntilSweeps(afterBooking + 1)
+
+        applicationEvents.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        try await center.waitUntilSweeps(afterBooking + 2)
+    }
+
     @Test func anActivationSweepWaitsForTheSweepOfABooking() async throws {
         _ = try await book()
         center.inner.losePending()
@@ -91,10 +102,12 @@ struct ProductNotificationSchedulerSweepTests {
         #expect(await pendingIdentifiers() == [kept.unIdentifier])
     }
 
-    @Test func aCancelOfAnUnknownBookingRecordsNothing() async throws {
+    @Test func aCancelOfAnUnknownBookingDoesNothingAndThrowsNothing() async throws {
+        _ = try await book()
+
         try await scheduler.cancel(productId: productId, notificationId: 7)
 
-        #expect(recorder.events == [])
+        #expect(await pendingIdentifiers().count == 1)
     }
 }
 
@@ -107,6 +120,7 @@ private final class HoldingNotificationCenter: ScheduledNotificationCentering, @
     private var hasArrived = false
     private var waitingRead: CheckedContinuation<Void, Never>?
     private var otherCallArrived = false
+    private var pendingReads = 0
 
     func holdNextPendingRead() {
         lock.withLock { holdsPendingRead = true }
@@ -114,6 +128,15 @@ private final class HoldingNotificationCenter: ScheduledNotificationCentering, @
 
     func waitUntilHeld() async throws {
         try await waitUntil { hasArrived }
+    }
+
+    /// How many sweeps have read the pending list, which is a sweep's first act.
+    var sweeps: Int {
+        lock.withLock { pendingReads }
+    }
+
+    func waitUntilSweeps(_ count: Int) async throws {
+        try await waitUntil { pendingReads >= count }
     }
 
     /// Whether a call reaches the center during the hold. Only work that should have waited can, so a regression
@@ -144,13 +167,9 @@ private final class HoldingNotificationCenter: ScheduledNotificationCentering, @
 
     func pendingNotificationRequests() async -> [UNNotificationRequest] {
         noteCall()
+        lock.withLock { pendingReads += 1 }
         await holdIfAsked()
         return await inner.pendingNotificationRequests()
-    }
-
-    func deliveredNotifications() async -> [UNNotification] {
-        noteCall()
-        return await inner.deliveredNotifications()
     }
 
     func removePendingNotificationRequests(withIdentifiers identifiers: [String]) {

@@ -60,10 +60,8 @@ struct ProductNotificationSchedulerTests {
     }
 
     @Test func bookingPastTheSlotLimitRecordsTheRefusalAndHowManyWereBooked() async throws {
-        var ids: [UInt32] = []
         for _ in 0 ..< Self.slotLimit {
-            let id = try await scheduler.schedule(productId: productId, title: nil, request: request)
-            ids.append(id)
+            _ = try await scheduler.schedule(productId: productId, title: nil, request: request)
         }
 
         let error = await #expect(throws: ProductNativeApiError.self) {
@@ -71,7 +69,6 @@ struct ProductNotificationSchedulerTests {
         }
 
         #expect(error?.localizedDescription == ProductNativeApiError.scheduleLimitReached.localizedDescription)
-        #expect(ids.count == Self.slotLimit)
         #expect(recorder.events == [expectedLimitReachedMarkerEvent(productId: Self.product, booked: Self.slotLimit)])
     }
 
@@ -94,13 +91,18 @@ struct ProductNotificationSchedulerTests {
         #expect(recorder.events == [])
     }
 
-    @Test func aBookingThatLeftTheSystemIsSweptAndRecordsNothing() async throws {
-        _ = try await scheduler.schedule(productId: productId, title: nil, request: request)
+    /// The sweep is what frees the slot, so a store full of bookings the system no longer
+    /// holds does not lock a product out of booking another.
+    @Test func sweepingBookingsTheSystemLostFreesTheirSlots() async throws {
+        for _ in 0 ..< Self.slotLimit {
+            _ = try await scheduler.schedule(productId: productId, title: nil, request: request)
+        }
         center.losePending()
 
-        _ = try await scheduler.schedule(productId: productId, title: nil, request: request)
+        let id = try await scheduler.schedule(productId: productId, title: nil, request: request)
 
         #expect(await center.pendingNotificationRequests().count == 1)
+        #expect(center.lastAttemptedBookingId == id)
         #expect(recorder.events == [])
     }
 }

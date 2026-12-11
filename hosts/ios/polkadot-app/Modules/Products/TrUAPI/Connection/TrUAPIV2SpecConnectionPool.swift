@@ -3,7 +3,6 @@ import os
 import ChainRegistry
 import Foundation_iOS
 import FoundationExt
-import SDKLogger
 
 /// One dedicated node socket per core `chain_connect`; socket deaths are reported, never hidden by reconnects.
 ///

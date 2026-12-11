@@ -27,8 +27,6 @@ protocol ScheduledNotificationCentering: Sendable {
 
     func pendingNotificationRequests() async -> [UNNotificationRequest]
 
-    func deliveredNotifications() async -> [UNNotification]
-
     func removePendingNotificationRequests(withIdentifiers identifiers: [String])
 }
 
@@ -46,7 +44,7 @@ actor ProductNotificationScheduler: ProductNotificationScheduling {
     private let applicationStateStreams: ApplicationStateStreamFactory
     private let logger: LoggerProtocol
 
-    // Actor methods interleave at each await, so a sweep could report a booking twice or call a cancelled one gone.
+    // Actor methods interleave at each await, so a sweep could read the slot count a booking is about to change.
     private let operations = SerialOperationQueue()
     private var becameActive: Task<Void, Never>?
 
