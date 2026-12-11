@@ -179,10 +179,11 @@ private extension FeedWriter {
     }
 
     /// One edit row for each message, which each edit replaces. A product that streams an answer edits a
-    /// message many times, and the store keeps the newest edit only.
+    /// message many times, and the store keeps the newest edit only. The row has an id of its own kind, and the
+    /// store refuses to write over a row that is not the edit row of this message.
     func saveEditRow(for storedId: Chat.MessageId, text: String, editedAt: UInt64) throws {
         let edit = Chat.LocalMessage(
-            messageId: storedId + "#edit",
+            messageId: Chat.ProductMessageId.editRecord(of: storedId),
             chatId: chatId,
             origin: productOrigin,
             creationSource: .localDevice,
@@ -194,8 +195,24 @@ private extension FeedWriter {
             relatedMessages: []
         )
 
-        let entity = try context.first(for: .chatMessage(with: edit.messageId)) ?? context.insertNew(CDChatMessage.self)
+        let existing: CDChatMessage? = try context.first(for: .chatMessage(with: edit.messageId))
+        if let existing, try !isEditRow(existing, of: storedId) {
+            throw Chat.ProductFeedError.duplicateMessage
+        }
+
+        let entity = try existing ?? context.insertNew(CDChatMessage.self)
         try mapper.populate(entity: entity, from: edit, using: context)
+    }
+
+    /// Whether a row is the edit row of the message with this stored id, in this room.
+    func isEditRow(_ entity: CDChatMessage, of storedId: Chat.MessageId) throws -> Bool {
+        guard
+            entity.chat == chat,
+            case let .edited(edit) = try mapper.transform(entity: entity).content else {
+            return false
+        }
+
+        return edit.messageId == storedId
     }
 
     func placeReaction(on messageId: String, participantId: String, emoji: String) throws {
@@ -250,14 +267,16 @@ private extension FeedWriter {
 }
 
 private extension FeedWriter {
-    /// The message of this room that a product id names. The id of a pushed message wins over a host id.
+    /// The message of this room that a product id names. The id of a pushed message wins over a host id. An edit
+    /// row is not a message, so no product id names one.
     func find(_ productMessageId: String) throws -> CDChatMessage? {
         let candidates = Chat.ProductMessageId.candidates(productMessageId, in: chatId)
 
         let request: NSFetchRequest<CDChatMessage> = CDChatMessage.fetchRequest()
         request.predicate = NSCompoundPredicate(andPredicateWithSubpredicates: [
             .messages(in: chat),
-            .messages(withIds: candidates)
+            .messages(withIds: candidates),
+            NSCompoundPredicate(notPredicateWithSubpredicate: .messageByContentType(.edited))
         ])
 
         let found = try context.fetch(request)

@@ -71,6 +71,13 @@ extension Chat {
             [stored(productMessageId, in: chatId), productMessageId]
         }
 
+        /// The id of the one edit record that the store keeps for an edited message. It starts with `edit/`, and
+        /// no message of a product room does: the id of a pushed message starts with the chat id, and the host
+        /// gives the other messages UUIDs. So an edit record does not take the id of a message.
+        static func editRecord(of storedId: MessageId) -> MessageId {
+            "edit/" + storedId
+        }
+
         private static func prefix(of chatId: Chat.Id) -> String {
             chatId.rawRepresentation + "/"
         }

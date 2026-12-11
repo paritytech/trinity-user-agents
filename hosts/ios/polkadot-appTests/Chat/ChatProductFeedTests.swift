@@ -146,14 +146,15 @@ struct ChatProductFeedTests {
             )
         }
 
+        let original = Chat.ProductMessageId.stored("m1", in: fixture.chatId("lobby"))
         let messages = try await fixture.messages("lobby")
-        let edited = try #require(messages.first { $0.messageId.hasSuffix("/m1") })
-        #expect(edited.content == .text("final"))
-        let edits = messages.compactMap { message -> String? in
-            guard case let .edited(edit) = message.content else { return nil }
-            return edit.newContent.text
-        }
-        #expect(edits == ["final"])
+        let byId = Dictionary(uniqueKeysWithValues: messages.map { ($0.messageId, $0.content) })
+        #expect(byId == [
+            original: .text("final"),
+            Chat.ProductMessageId.editRecord(of: original): .edited(
+                .init(messageId: original, newContent: .init(text: "final", attachments: nil))
+            )
+        ])
         #expect(try await fixture.storedChat("lobby")?.message?.content == .text("final"))
     }
 
@@ -196,6 +197,95 @@ struct ChatProductFeedTests {
             update: .edited(messageId: "m9", body: .text(text: "x"), editedAt: 1),
             persist: true
         ) == .unknownMessage)
+    }
+
+    /// A pushed message is stored under the raw chat id, which starts with the number of the chat type, whatever
+    /// the product and the room are called. An edit row id starts with `edit/`. So for every product room the
+    /// two kinds of id cannot meet, and an edit row id is not the id of a pushed message in any room.
+    @Test func pushedMessageIdsAndEditRowIdsAreDisjoint() {
+        let chatIds: [Chat.Id] = [
+            .chatExtension("game.dot", roomId: "lobby"),
+            .chatExtension("game.dot", roomId: nil),
+            .chatExtension("game.dot", roomId: ""),
+            .chatExtension("edit", roomId: "edit"),
+            .chatExtension("a/b:c", roomId: "d/e:f")
+        ]
+        let editPrefix = Chat.ProductMessageId.editRecord(of: "")
+
+        for chatId in chatIds {
+            let pushedPrefix = Chat.ProductMessageId.stored("", in: chatId)
+            #expect(pushedPrefix.hasPrefix("\(Chat.Id.ChatType.chatExtension.rawValue):"))
+            #expect(!pushedPrefix.hasPrefix(editPrefix))
+            #expect(!editPrefix.hasPrefix(pushedPrefix))
+
+            let editId = Chat.ProductMessageId.editRecord(of: Chat.ProductMessageId.stored("m1", in: chatId))
+            #expect(!editId.hasPrefix(pushedPrefix))
+            #expect(Chat.ProductMessageId.product(editId, in: chatId) == editId)
+        }
+    }
+
+    /// Two edits of one message keep one edit row, which links to that message, and leave the other messages
+    /// of the room alone. Each read goes to the store again.
+    @Test func twoEditsOfAMessageKeepOneEditRowAndLeaveTheOtherMessagesAlone() async throws {
+        let bridge = try await openRoom()
+        for (id, text) in [("m1", "first"), ("m2", "second")] {
+            _ = try await bridge.updateFeed(
+                roomId: "lobby",
+                update: .new(message(id, body: .text(text: text))),
+                persist: true
+            )
+        }
+
+        for (text, editedAt) in [("first 2", UInt64(1_700_000_000_500)), ("first 3", 1_700_000_000_900)] {
+            _ = try await bridge.updateFeed(
+                roomId: "lobby",
+                update: .edited(messageId: "m1", body: .text(text: text), editedAt: editedAt),
+                persist: true
+            )
+        }
+
+        let chatId = fixture.chatId("lobby")
+        let first = Chat.ProductMessageId.stored("m1", in: chatId)
+        let second = Chat.ProductMessageId.stored("m2", in: chatId)
+        let messages = try await fixture.messages("lobby")
+        #expect(messages.map(\.messageId) == [first, second, Chat.ProductMessageId.editRecord(of: first)])
+        #expect(messages.map(\.content) == [
+            .text("first 3"),
+            .text("second"),
+            .edited(.init(messageId: first, newContent: .init(text: "first 3", attachments: nil)))
+        ])
+        #expect(messages.last?.timestamp == 1_700_000_000_900)
+    }
+
+    /// An edit row is how the host marks a message edited. It is not a message of the room, so a feed update
+    /// cannot name it.
+    @Test func aFeedUpdateCannotNameAnEditRow() async throws {
+        let bridge = try await openRoom()
+        _ = try await bridge.updateFeed(
+            roomId: "lobby",
+            update: .new(message("m1", body: .text(text: "draft"))),
+            persist: true
+        )
+        _ = try await bridge.updateFeed(
+            roomId: "lobby",
+            update: .edited(messageId: "m1", body: .text(text: "final"), editedAt: 1_700_000_000_500),
+            persist: true
+        )
+        let original = Chat.ProductMessageId.stored("m1", in: fixture.chatId("lobby"))
+        let editId = Chat.ProductMessageId.editRecord(of: original)
+        let stored = try await fixture.messages("lobby").map(\.content)
+
+        #expect(try await bridge.updateFeed(
+            roomId: "lobby",
+            update: .reactionPlaced(messageId: editId, participantId: "alice", emoji: "👍"),
+            persist: true
+        ) == .unknownMessage)
+        #expect(try await bridge.updateFeed(
+            roomId: "lobby",
+            update: .deleted(messageId: editId),
+            persist: true
+        ) == .unknownMessage)
+        #expect(try await fixture.messages("lobby").map(\.content) == stored)
     }
 
     // MARK: - Deleted
