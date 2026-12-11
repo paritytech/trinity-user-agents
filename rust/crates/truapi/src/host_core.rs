@@ -665,6 +665,11 @@ impl HostRuntime<PairingHost> {
 		self.role.session().activate_stored_session().await.map_err(Into::into)
 	}
 
+	/// Export the active paired session to the trusted encrypted storage owner.
+	pub fn export_active_pairing(&self) -> Option<Vec<u8>> {
+		self.role.session().export_active_session()
+	}
+
 	/// Notify the pairing runtime that the persisted auth-session blob may
 	/// have changed and should be re-read.
 	#[instrument(skip_all, fields(runtime.method = "pairing_host_runtime.notify_session_store_changed"))]
