@@ -164,11 +164,12 @@ impl StackRefresh {
 		Ok(Self::running(source, records, timer, clock))
 	}
 
-	/// What [`Self::launch_services`] gives for a runtime that [`Self::load`]
-	/// would start on `records`, or on `bundled` alone when there are none,
-	/// without building that runtime.
+	/// The [`StackServices`] of the copy [`Self::load`] would start a runtime
+	/// from, on `records` or on `bundled` alone when there are none, without
+	/// building that runtime.
 	///
-	/// Fails as [`Self::load`] does, or as [`Self::launch_services`] does.
+	/// Fails as [`Self::load`] does, or with [`StackError::MissingService`]
+	/// when a service or contract the host needs is missing.
 	#[cfg(not(target_arch = "wasm32"))]
 	pub async fn launch_services_on(
 		pointer: Pointer,
@@ -262,21 +263,16 @@ impl StackRefresh {
 		self.shared.source().descriptor().clone()
 	}
 
-	/// The [`StackServices`] of the copy this runtime started from, which stay
-	/// the same while it runs.
+	/// Says the host's own features run on `launch_services` for the life of
+	/// the runtime, so [`StackStatus::restart_required`] is set while the copy
+	/// the next start reads gives them others. Call it before [`Self::start`],
+	/// which reports the status.
 	///
-	/// Fails with [`StackError::MissingService`] when a service or contract the
-	/// host needs is missing.
+	/// Fails with [`StackError::MissingService`] when the copy the core runs
+	/// lacks a service or contract the host needs.
 	#[cfg(not(target_arch = "wasm32"))]
-	pub fn launch_services(&self) -> Result<StackServices, StackError> {
-		self.shared.source().launch_services()
-	}
-
-	/// Sets [`StackStatus::restart_required`] for the life of the runtime:
-	/// the host's own features run something the copy the core runs does not
-	/// give them. Call it before [`Self::start`], which reports the status.
-	pub fn ask_host_to_restart(&self) {
-		self.shared.source().ask_host_to_restart();
+	pub fn hold_host_to(&self, launch_services: StackServices) -> Result<(), StackError> {
+		self.shared.source().hold_host_to(launch_services)
 	}
 
 	/// Whether the copy is due for a fetch: an hour old, or never fetched, as

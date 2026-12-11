@@ -1,25 +1,33 @@
-//! What a host's own features use from its stack, such as the DUB and the
-//! dotNS contracts.
+//! What a host's own features use from its stack, such as its chains, the
+//! DUB and the dotNS contracts.
 
 use trinity_stack::Descriptor;
 use truapi::Bytes20;
 
+use super::host_chain::HostChain;
 #[cfg(not(target_arch = "wasm32"))]
 use super::{StackError, held::HeldCopy};
 
-/// The services and contracts a host's own features use for one launch.
+/// The chains, services and contracts a host's own features use for one
+/// launch.
 ///
-/// They serve features such as sign-in through the DUB and dotNS resolution,
-/// and come from the copy of the descriptor the host starts from. When the
-/// build ships a copy, what the starting copy lacks comes from the bundled
-/// one: the DUB together with its TURN issuer, the dotNS content resolver
-/// together with its registry, and the IPFS gateway and the Coinage instance
-/// each on their own. The `AccountDataStore` contract comes from the starting
-/// copy alone. A service is the base URL its descriptor prefers.
+/// They serve features such as a wallet's chains, sign-in through the DUB
+/// and dotNS resolution, and come from the copy of the descriptor the host
+/// starts from. When the build ships a copy, what the starting copy lacks
+/// comes from the bundled one: the DUB together with its TURN issuer, the
+/// dotNS content resolver together with its registry, and the IPFS gateway
+/// and the Coinage instance each on their own. The chains, the HOP nodes and
+/// the `AccountDataStore` contract come from the starting copy alone. A
+/// service is the base URL its descriptor prefers.
 #[derive(Clone, PartialEq)]
 #[cfg_attr(test, derive(Debug))]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct StackServices {
+	/// The stack's chains, in the descriptor's order.
+	pub chains: Vec<HostChain>,
+	/// The URLs of the HOP nodes the stack lists, as its `hop` service writes
+	/// them. Empty when it lists none.
+	pub hop_nodes: Vec<String>,
 	/// The Device Uniqueness Backend, which usernames and sign-in go through.
 	pub dub: String,
 	/// The issuer of the short-lived TURN credentials calls use. It takes the
@@ -95,6 +103,8 @@ impl TryFrom<&HeldCopy> for StackServices {
 		let (dub, turn) = (services.dub.clone().zip(services.turn.clone()))
 			.ok_or(missing("dub service together with a turn service"))?;
 		Ok(Self {
+			chains: copy.host_chains(),
+			hop_nodes: copy.stack.hop_nodes().to_vec(),
 			dub,
 			turn,
 			ipfs_gateway: services.ipfs_gateway.clone().ok_or(missing("ipfs-gateway service"))?,

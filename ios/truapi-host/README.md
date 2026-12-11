@@ -123,11 +123,14 @@ status into what the app's stack banner shows. Without a bridge, the runtime
 keeps the copy it started from. `StackStatus` in
 [source.rs](../../rust/crates/truapi/src/stack/source.rs) documents its fields.
 
-Before building the runtime, read the services and contracts the app's own
-features use, such as the DUB and the dotNS contracts, with
-`BundledStack.launchServices(databaseDirectory:)`, and pass them to each runtime
-as `HostRuntimeConfig.launchServices`. Both are documented in
+Before building the runtime, read the chains, services and contracts the app's
+own features use, such as the stack's chains, the DUB and the dotNS contracts,
+with `BundledStack.launchServices(databaseDirectory:)`, and pass them to each
+runtime as `HostRuntimeConfig.launchServices`. Both are documented in
 [config.rs](../../rust/crates/truapi/src/native/config.rs).
+`StackServices.chainConfig(config:)` writes the stack's chains into the app's own
+chain config, as
+[chain_config.rs](../../rust/crates/truapi/src/stack/chain_config.rs) describes.
 
 Before a username claim, call `checkDubForClaim(people:)` on those services
 with a `DubCheckHostBridge` that reads People's storage by key. It returns the

@@ -15,9 +15,11 @@
 //! The refresh reports what differs from the descriptor.
 
 mod build_config;
+mod chain_config;
 mod dub_attester;
 mod fetcher;
 mod held;
+mod host_chain;
 mod pinned;
 mod records;
 mod refresh;
@@ -33,10 +35,12 @@ use truapi::latest::{
 use crate::{CallError, ProductId, dotns_name::is_dns_label, product_id::PRODUCT_SHARE_SUFFIX};
 
 pub use build_config::{BuildConfig, BuildConfigError};
+pub use chain_config::ChainConfigError;
 #[cfg(not(target_arch = "wasm32"))]
 pub use dub_attester::check_dub_for_claim;
 pub use dub_attester::{DubCheckError, PeopleStorage};
 pub use fetcher::StackFetcher;
+pub use host_chain::HostChain;
 pub use pinned::Pinned;
 pub use records::{CoreStorageRecords, ReplaceCheck, StackRecords};
 pub use refresh::{StackChecks, StackHost, StackRefresh};

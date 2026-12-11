@@ -6,6 +6,7 @@ use std::{
 
 use crate::platform::{
 	AuthPresenter, AuthState, ChainProvider, DevicePermissionStatus, DubCheckError, ExecutableKind,
+	HostChain,
 	LocaleHost, PermissionAuthorizationRequest, PermissionAuthorizationStatus, PermissionDecision,
 	PreimageHost, ProductContext, ProductId, ProductStorage, ProductStorageKey, ProviderError,
 	StackFetchRequest, StackFetchResponse, StackRefreshOutcome, StackServices, StackStatus,
@@ -13,6 +14,7 @@ use crate::platform::{
 };
 use futures::stream::{BoxStream, StreamExt};
 use parity_scale_codec::Encode;
+use trinity_stack::{Descriptor, Pointer};
 use truapi::v01;
 
 use super::ws_bridge::WsBridgeStartError;
@@ -2584,7 +2586,16 @@ fn a_host_takes_its_services_from_the_copy_its_next_runtime_starts_from() {
 	let keeping_the_services_from_before = next_runtime_keeping(&before_any_runtime);
 	let keeping_the_services_read_again = next_runtime_keeping(&after_the_fetch);
 
+	let chains_of = |descriptor: &serde_json::Value| {
+		let (link, _) = crate::test_support::sign_test_descriptor(descriptor);
+		let pointer = Pointer::from_link(&link).expect("test link is a stack link");
+		let descriptor: Descriptor =
+			serde_json::from_value(descriptor.clone()).expect("a test descriptor parses");
+		HostChain::of_stack(&pointer.stack_id(), &descriptor)
+	};
 	let bundled_services = StackServices {
+		chains: chains_of(&bundled),
+		hop_nodes: Vec::new(),
 		dub: "https://dub.bundled.invalid/".to_owned(),
 		turn: "https://turn.bundled.invalid/".to_owned(),
 		ipfs_gateway: "https://ipfs.bundled.invalid/ipfs/".to_owned(),
@@ -2604,6 +2615,7 @@ fn a_host_takes_its_services_from_the_copy_its_next_runtime_starts_from() {
 		(
 			bundled_services.clone(),
 			StackServices {
+				chains: chains_of(&wiped),
 				dub: "https://dub.wiped.invalid/".to_owned(),
 				turn: "https://turn.wiped.invalid/".to_owned(),
 				..bundled_services.clone()
@@ -2660,6 +2672,8 @@ impl NativeDubCheckCallbacks for ClaimHost {
 #[test]
 fn a_claim_checks_the_dub_through_the_hosts_callbacks() {
 	let services = StackServices {
+		chains: vec![],
+		hop_nodes: vec![],
 		dub: "https://dub.test/".to_owned(),
 		turn: "https://turn.test/".to_owned(),
 		ipfs_gateway: "https://ipfs.test/ipfs/".to_owned(),

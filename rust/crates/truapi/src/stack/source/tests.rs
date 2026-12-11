@@ -1314,3 +1314,48 @@ fn the_dub_is_listed_last_and_reads_as_the_warning_the_core_logs() {
 		)
 	);
 }
+
+/// A copy that only moves a chain's endpoints runs at once, so a host that
+/// reads its chains from the status follows the move. A native host's own
+/// features took their chains at launch and keep them until it restarts, so
+/// that host is told to restart, and a host that took none is not. As with a
+/// copy that waits for the next start, the host is told only once the record
+/// is stored: a restart before that would start from the old copy again.
+#[test]
+fn a_moved_endpoint_asks_only_a_host_held_to_its_launch_chains_to_restart() {
+	let with_services = |mut descriptor: serde_json::Value| {
+		descriptor["services"] = serde_json::json!([
+			{ "kind": "dub", "urls": ["https://dub.test.invalid/"] },
+			{ "kind": "turn", "urls": ["https://turn.test.invalid/"] },
+			{ "kind": "ipfs-gateway", "urls": ["https://ipfs.test.invalid/ipfs/"] },
+		]);
+		descriptor["dotns"] =
+			serde_json::json!({ "contentResolver": format!("0x{}", hex::encode([0xd2; 20])) });
+		descriptor["coinage"] = serde_json::json!({ "chain": "People", "instance": 3 });
+		descriptor
+	};
+	let bundled = with_services(published_test_descriptor(1, "first", TEST_STACK_PEOPLE));
+	let mut moved = with_services(published_test_descriptor(2, "first", TEST_STACK_PEOPLE));
+	test_chain(&mut moved, "People")["rpc"] = serde_json::json!(["wss://moved.test.invalid"]);
+	let mut took_none = load(&bundled, None);
+	serve_stored(&mut took_none, &moved, START);
+	let mut held = load(&bundled, None);
+	let launched = held.launch_services().expect("the bundled copy names every service");
+	held.hold_host_to(launched).expect("the bundled copy names every service");
+	let held_at_start = held.status().restart_required;
+	let record = serve(&mut held, &moved, START);
+	held.record_not_stored("disk full".to_string());
+	let held_before_the_store = (held.descriptor().sequence, held.status().restart_required);
+	serve_stored(&mut held, &moved, START + 3600);
+
+	assert_eq!(
+		(
+			(took_none.descriptor().sequence, took_none.status().restart_required),
+			held_at_start,
+			record.is_some(),
+			held_before_the_store,
+			held.status().restart_required,
+		),
+		((2, false), false, true, (2, false), true)
+	);
+}
