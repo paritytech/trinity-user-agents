@@ -98,7 +98,6 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
 
     private val chainProvider = RpcChainProvider(
         resolver = { genesisHash -> cachedChains.get().endpoints[genesisHash.hexKey()].orEmpty() },
-        onLog = { Timber.tag("truapi.chain").i("%s", it) },
     )
 
     /**
@@ -295,7 +294,6 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
          */
         override fun authStateChanged(state: AuthState) {
             authState.value = state
-            Timber.tag("truapi.auth").i("%s", state.marker())
         }
     }
 

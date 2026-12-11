@@ -169,7 +169,7 @@ class ProductTrUAPIHostBridgeTest {
 
         coVerify {
             gameReminder.schedule(game, 1_000)
-            gameReminder.cancelByProduct(game)
+            gameReminder.cancel(game)
         }
     }
 

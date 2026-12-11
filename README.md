@@ -757,11 +757,9 @@ and on earlier iOS, and `calendar access is turned off` on both. Android fails
 with `the app is not open to ask for alarms` when it cannot show the exact
 alarm prompt. The `truapi` runtime tests cover the product gate, the start-time check, a call
 withdrawn before it reaches the host, the absence of any permission prompt, the
-reply in each version, and host failures. Android hosts with Sentry enabled report the reminder
-lifecycle through `host.reminder.*` Sentry events without changing reminder
-delivery or cleanup. The iOS host keeps its reminder steps on the device,
-since a step that records normal progress carries no severity and so can never
-be named in the core's marker table.
+reply in each version, and host failures. Both hosts keep their reminder steps
+on the device, since a step that records normal progress carries no severity
+and so can never be named in the core's marker table.
 
 On iOS a product notification leaves the device only through the core's marker
 table. A booking that failed on the store or the system is
@@ -785,17 +783,17 @@ stream a product reads payment state from is
 was, the type behind the failure, and the product where the stream was scoped
 to one, which the balance stream is not.
 
-Android hosts with Sentry enabled report the steps of each product
-notification through `host.product_notification.*` events, tagged with
-`product_notification.product_id`. An event of a booking that has an id
-carries it as the extra `product_notification.id`. A booking that broke
-leaves through the core's marker table instead, as
+On Android a product notification leaves the device only through the core's
+marker table. A booking that broke is
 `truapi.product_notification.not_scheduled` at error, and one refused at the
-slot limit as `truapi.product_notification.limit_reached` at warning. A
+slot limit is `truapi.product_notification.limit_reached` at warning. A
 booking breaks when its new id is already taken, when the system refuses its
 alarm, or when the store fails to read the bookings or to save this one. Each
 marker carries only the keys the table declares for it, which is where their
-names, their levels and their grouping are settled.
+names, their levels and their grouping are settled. The steps of a booking
+that went normally stay on the device, as do the Android host's own chain and
+session lines, so nothing a provider or an operating system wrote leaves with
+them.
 
 Android hosts report a product's payments through the table as well. A payment
 that ended in a failed status is `truapi.product_payment.failed` at warning,
