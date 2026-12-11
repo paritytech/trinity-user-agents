@@ -158,10 +158,6 @@ final class RustHostRuntimeBridge: HostBridge, @unchecked Sendable {
     func encryptedStorageDelete(key: Data) async throws {
         try encryptedStorage.delete(key: key)
     }
-
-    func authStateChanged(state: AuthState) {
-        logger.info("[truapi.auth] \(state.logMarker)")
-    }
 }
 
 // MARK: - Notify-back event handlers

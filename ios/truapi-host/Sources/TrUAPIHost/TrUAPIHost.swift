@@ -299,7 +299,7 @@ public protocol ChatHostBridge: AnyObject, Sendable {
     /// icon of a product built against the earlier client is an inline PNG,
     /// JPEG or WebP image or `nil`.
     ///
-    /// Throw ``HostChatCreateRoomError/Unknown(reason:)`` for a configuration
+    /// Throw ``HostChatCreateRoomError/UnsupportedConfig`` for a configuration
     /// the host cannot keep, before it creates or changes anything. The
     /// default keeps only ``ChatRoomConfig/hostDefault``. A host that keeps
     /// other configurations also overrides ``room(roomId:)`` to answer them.
@@ -371,13 +371,17 @@ public protocol ChatHostBridge: AnyObject, Sendable {
     /// ``ChatRoomChangeOutcome/unsupported``.
     func deleteRoom(roomId: String) async throws -> ChatRoomChangeOutcome
 
-    /// Apply one change to the messages of a room, and answer
-    /// ``ChatRoomChangeOutcome/applied``. With `persist` the host stores the
-    /// change. Without it the host applies the change only to an open room
-    /// screen and to the chat list preview. An error that it throws reaches the
-    /// product as `HostFailure`. The default answers
-    /// ``ChatRoomChangeOutcome/unsupported``.
-    func updateFeed(roomId: String, update: ChatFeedUpdate, persist: Bool) async throws -> ChatRoomChangeOutcome
+    /// Apply one change to the messages of a room. With `persist` the host
+    /// stores the change. Without it the host applies the change only to an
+    /// open room screen and to the chat list preview.
+    ///
+    /// Return ``ChatFeedOutcome/applied``, or ``ChatFeedOutcome/refused(error:)``
+    /// with the error that names why the host did not apply the change. The
+    /// product receives that error as its own. Throw only for a failure of the
+    /// host, which the product
+    /// receives as `HostFailure`. The default answers
+    /// ``ChatFeedOutcome/unsupported``.
+    func updateFeed(roomId: String, update: ChatFeedUpdate, persist: Bool) async throws -> ChatFeedOutcome
 }
 
 /// Defaults for a host that does not serve the Chat Extension v2 requests yet.
@@ -397,9 +401,7 @@ public extension ChatHostBridge {
         icon: ImageSource?,
         config: ChatRoomConfig
     ) async throws -> ChatRoomRegistrationStatus {
-        guard config == .hostDefault else {
-            throw HostChatCreateRoomError.Unknown(reason: "this host keeps only the default room configuration")
-        }
+        guard config == .hostDefault else { throw HostChatCreateRoomError.UnsupportedConfig }
         return try await createRoom(roomId: roomId, name: name, icon: chatRoomIconText(icon: icon))
     }
 
@@ -431,7 +433,7 @@ public extension ChatHostBridge {
         roomId _: String,
         update _: ChatFeedUpdate,
         persist _: Bool
-    ) async throws -> ChatRoomChangeOutcome {
+    ) async throws -> ChatFeedOutcome {
         .unsupported
     }
 }
@@ -764,7 +766,7 @@ private final class ChatCallbackAdapter: NativeChatCallbacks, @unchecked Sendabl
         try await withHostRejection { try await bridge.deleteRoom(roomId: roomId) }
     }
 
-    func updateFeed(roomId: String, update: ChatFeedUpdate, persist: Bool) async throws -> ChatRoomChangeOutcome {
+    func updateFeed(roomId: String, update: ChatFeedUpdate, persist: Bool) async throws -> ChatFeedOutcome {
         try await withHostRejection {
             try await bridge.updateFeed(roomId: roomId, update: update, persist: persist)
         }

@@ -1483,7 +1483,7 @@ export function createMockHost(config: MockHostConfig = {}): MockHost {
         declareChatRoom(request.roomId, (room) => {
           room.feed.push({ update: structuredClone(request.update), persist });
         });
-        return "Applied";
+        return { tag: "Applied" };
       },
       subscribeChatRooms() {
         // The other chat calls fail with this reason, so the subscription

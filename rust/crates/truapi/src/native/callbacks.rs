@@ -1,6 +1,6 @@
 use crate::platform::{
-	AuthState, DevicePermissionStatus, PermissionDecision, ProductId, StackFetchRequest,
-	StackFetchResponse, StackStatus, UserConfirmationReview,
+	AuthState, ChatFeedOutcome, DevicePermissionStatus, PermissionDecision, ProductId,
+	StackFetchRequest, StackFetchResponse, StackStatus, UserConfirmationReview,
 };
 use truapi::latest;
 
@@ -303,8 +303,8 @@ pub trait NativeChatCallbacks: Send + Sync {
 	/// In the same step the host keeps `config` for the room across restarts,
 	/// for a new room and for a room that exists. A change of `product_source`
 	/// discards the stored messages or the cached pages of the room, and its
-	/// preview. A host that cannot keep `config` refuses it with `Unknown`
-	/// before it creates or changes anything.
+	/// preview. A host that cannot keep `config` refuses it with
+	/// `UnsupportedConfig` before it creates or changes anything.
 	async fn create_room(
 		&self,
 		room_id: String,
@@ -392,14 +392,18 @@ pub trait NativeChatCallbacks: Send + Sync {
 
 	/// Apply one change to the messages of a room. With `persist` the host
 	/// stores the change; without it the host applies it only to an open room
-	/// screen and the chat list preview. A host that does not serve it answers
-	/// `Unsupported`. A rejection reaches the product as `HostFailure`.
+	/// screen and the chat list preview. The host answers
+	/// [`ChatFeedOutcome::Applied`], or [`ChatFeedOutcome::Refused`] with the
+	/// error that names why it did not apply the change. A host that does not
+	/// serve it answers
+	/// [`ChatFeedOutcome::Unsupported`]. It throws only for a failure of its
+	/// own, which the product receives as `HostFailure`.
 	async fn update_feed(
 		&self,
 		room_id: String,
 		update: latest::ChatFeedUpdate,
 		persist: bool,
-	) -> Result<crate::platform::ChatRoomChangeOutcome, HostRejection>;
+	) -> Result<ChatFeedOutcome, HostRejection>;
 }
 
 /// Native game-reminder adapter. Hosts that can hold reminders pass an
