@@ -7,17 +7,20 @@ protocol HiddableBarWhenPushed: AnyObject {}
 protocol NavigationBarHiding: AnyObject {
     var hidesNavigationBar: Bool { get }
 
-    /// Whether the bar is put on screen at once and faded in, rather than slid in, when this
-    /// screen pushes one that shows it.
+    /// Whether the bar switches at once, rather than slides, when this screen pushes one that
+    /// shows it and when it is popped back to.
     ///
-    /// The system draws the incoming screen's top scroll edge effect only when the bar is on
-    /// screen as the push starts. Slid in, the bar leaves the incoming content sharp for the
-    /// whole push and its blur appears in one frame at the end.
-    var showsNavigationBarAtOnceOnPush: Bool { get }
+    /// The system draws a screen's top scroll edge effect for whichever bar is on screen as a
+    /// transition starts. A sliding bar leaves the incoming chat sharp for the whole push, and
+    /// on a pop it blurs the returning list to its own height, which drops to the status strip's
+    /// in one frame when the bar goes. Switched at once, each screen carries its own blur through
+    /// the transition: on a push the bar is put on screen transparent and fades in, and on a pop
+    /// it goes at once while a snapshot of the leaving screen, its bar included, slides out.
+    var switchesNavigationBarAtOnce: Bool { get }
 }
 
 extension NavigationBarHiding {
-    var showsNavigationBarAtOnceOnPush: Bool { false }
+    var switchesNavigationBarAtOnce: Bool { false }
 }
 
 protocol NavigationDependable: AnyObject {
@@ -186,13 +189,21 @@ private extension AppNavigationController {
     func updateNavigationBarState(in viewController: UIViewController) {
         let isHidden = viewController is HiddableBarWhenPushed
             || (viewController as? NavigationBarHiding)?.hidesNavigationBar == true
-        let pushingScreen = transitionCoordinator?.viewController(forKey: .from) as? NavigationBarHiding
+        let leavingScreen = transitionCoordinator?.viewController(forKey: .from)
         if
             !isHidden,
-            pushingScreen?.showsNavigationBarAtOnceOnPush == true,
+            (leavingScreen as? NavigationBarHiding)?.switchesNavigationBarAtOnce == true,
             viewControllers.last === viewController,
             let transitionCoordinator {
             showNavigationBarFadingIn(alongside: transitionCoordinator)
+        } else if
+            isHidden,
+            !isNavigationBarHidden,
+            (viewController as? NavigationBarHiding)?.switchesNavigationBarAtOnce == true,
+            let leavingScreen,
+            !viewControllers.contains(leavingScreen),
+            let transitionCoordinator {
+            hideNavigationBarBehindSnapshot(of: leavingScreen, alongside: transitionCoordinator)
         } else {
             setNavigationBarHidden(isHidden, animated: true)
         }
@@ -217,6 +228,28 @@ private extension AppNavigationController {
         }, completion: { [navigationBar] _ in
             navigationBar.alpha = 1
         })
+    }
+
+    /// Hides the bar at once as `leavingScreen` is popped, with a snapshot of it, bar included,
+    /// sliding out in its place.
+    func hideNavigationBarBehindSnapshot(
+        of leavingScreen: UIViewController,
+        alongside coordinator: UIViewControllerTransitionCoordinator
+    ) {
+        guard let snapshot = view.snapshotView(afterScreenUpdates: false) else {
+            setNavigationBarHidden(true, animated: true)
+            return
+        }
+        snapshot.isUserInteractionEnabled = false
+        snapshot.frame = leavingScreen.view.convert(view.bounds, from: view)
+        leavingScreen.view.addSubview(snapshot)
+        setNavigationBarHidden(true, animated: false)
+        coordinator.animate(alongsideTransition: nil) { [weak self] context in
+            snapshot.removeFromSuperview()
+            if context.isCancelled {
+                self?.setNavigationBarHidden(false, animated: false)
+            }
+        }
     }
 
     func setupBackButtonItem(for viewController: UIViewController) {

@@ -58,10 +58,8 @@ public final class ContactsListViewLayout: DiffableCollectionViewProviderView<St
 
     /// Keeps the top scroll edge effect off while `coordinator`'s transition runs, then fades it in.
     ///
-    /// While a navigation transition runs, the navigation bar hiding over the list carries the
-    /// effect down to its own height, and the effect drops to the status strip's height in a
-    /// single frame when the bar goes. Held off for the transition and faded in once it ends,
-    /// the effect arrives without that jump.
+    /// While a chat is pushed, the navigation bar sits over the list and would carry the list's
+    /// effect down to the bar's height under it. Held off, the leaving list keeps the look it had.
     public func fadeInTopEdgeEffect(after coordinator: UIViewControllerTransitionCoordinator) {
         holdsTopEdgeEffectForTransition = true
         updateTopEdgeEffect()

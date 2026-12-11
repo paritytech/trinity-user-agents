@@ -83,6 +83,13 @@ extension MainTabBarViewController: AppNavigationControllerTransitionObserving {
         animated: Bool
     ) {
         track(of: navigationController, showing: viewController, animated: animated)
+        // A screen that switches the bar at once is back under the status strip from the start
+        // of the pop, so the strip draws its blur for the whole transition.
+        if
+            navigationController === container.selectedController,
+            (viewController as? NavigationBarHiding)?.switchesNavigationBarAtOnce == true {
+            bindScrollEdgeInteraction()
+        }
     }
 
     func appNavigationController(
