@@ -339,8 +339,8 @@ fn requests_wait_for_the_chain_to_sync_and_keep_their_order() {
 	);
 }
 
-/// Statements are gossiped with peers and never consult the chain, so a
-/// statement subscription opened during a warp sync must not wait it out.
+/// Statements are gossiped with peers and a subscription never consults the
+/// chain, so one opened during a warp sync must not wait it out.
 /// It is answered while the `rpc_methods` sent ahead of it is still held.
 #[test]
 fn statement_requests_are_not_held() {
@@ -355,6 +355,84 @@ fn statement_requests_are_not_held() {
 
 	let frame = block_on(responses.next()).expect("the connection stays alive");
 	assert_eq!(frame_id(&frame), 2, "the statement subscription is not held");
+}
+
+/// A submission's allowance is read from the chain, so unlike the other
+/// statement methods it waits for the sync: it is answered after the
+/// chain-spec query sent behind it, in order with the `rpc_methods` ahead.
+#[test]
+fn a_statement_submission_waits_for_the_chain_to_sync() {
+	let provider = offline_provider();
+	let connection = block_on(provider.connect(RELAY_GENESIS)).expect("offline add_chain succeeds");
+	let mut responses = connection.responses();
+	connection.send(r#"{"jsonrpc":"2.0","id":1,"method":"rpc_methods","params":[]}"#.to_owned());
+	connection.send(
+		r#"{"jsonrpc":"2.0","id":2,"method":"statement_submit","params":["0xff"]}"#.to_owned(),
+	);
+	connection.send(
+		r#"{"jsonrpc":"2.0","id":3,"method":"chainSpec_v1_chainName","params":[]}"#.to_owned(),
+	);
+
+	let mut next_id = || frame_id(&block_on(responses.next()).expect("the connection stays alive"));
+	assert_eq!(next_id(), 3, "the chain-spec query is not held");
+	assert_eq!([next_id(), next_id()], [1, 2], "the submission is held with the request before it");
+}
+
+#[test]
+fn smoldots_local_rejections_precede_allowance_checks() {
+	use serde_json::json;
+	use smoldot::network::codec::{MAX_STATEMENT_SIZE, Proof, Statement, encode_statement};
+
+	let provider = offline_provider();
+	let connection = block_on(provider.connect(RELAY_GENESIS)).unwrap();
+	let mut responses = connection.responses();
+	for (expiry, data_len, has_proof, expected) in [
+		(0, 4, true, "alreadyExpired"),
+		(0, MAX_STATEMENT_SIZE, true, "alreadyExpired"),
+		(u64::MAX, MAX_STATEMENT_SIZE, true, "encodingTooLarge"),
+		(u64::MAX, 4, false, "noProof"),
+	] {
+		let statement = encode_statement(&Statement {
+			proof: has_proof.then_some(Proof::Sr25519 { signer: [9; 32], signature: [0; 64] }),
+			decryption_key: None,
+			expiry,
+			channel: None,
+			topics: vec![[3; 32]],
+			data: Some(vec![7; data_len]),
+		})
+		.unwrap();
+		connection.send(
+			json!({
+				"jsonrpc": "2.0", "id": 42, "method": "statement_submit",
+				"params": [format!("0x{}", hex::encode(statement))]
+			})
+			.to_string(),
+		);
+		let response = block_on(responses.next()).unwrap();
+		let response: serde_json::Value = serde_json::from_str(&response).unwrap();
+		assert_eq!(
+			(
+				response["id"].clone(),
+				response["result"]["status"].clone(),
+				response["result"]["reason"].clone()
+			),
+			(json!(42), json!("invalid"), json!(expected))
+		);
+	}
+	connection.send(
+		json!({
+			"jsonrpc": "2.0", "id": 43, "method": "statement_submit", "params": ["0xff"]
+		})
+		.to_string(),
+	);
+	let response: serde_json::Value =
+		serde_json::from_str(&block_on(responses.next()).unwrap()).unwrap();
+	assert_eq!(
+		(response["id"].clone(), response["error"]["code"].clone()),
+		(json!(43), json!(7001))
+	);
+	connection.close();
+	assert!(block_on(responses.next()).is_none());
 }
 
 /// A chain that has not synced must not hold requests without limit: the

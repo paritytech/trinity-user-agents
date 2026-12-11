@@ -790,8 +790,9 @@ struct SubmittedStatement {
 /// to its own product's subscriptions until the Statement Store reports it or
 /// it expires.
 ///
-/// A kept statement was handed to the People chain, which is not proof a store
-/// holds it: a light client learns no verdict for a statement it broadcast.
+/// A kept statement is not proof a store holds it: one the submit response
+/// reported as `Broadcast` is kept like one it reported as `Stored`, so the
+/// product sees what it submitted either way and no other product does.
 #[derive(Default)]
 struct StatementCache {
 	entries: VecDeque<SubmittedStatement>,

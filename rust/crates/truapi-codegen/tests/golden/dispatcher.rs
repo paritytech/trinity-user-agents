@@ -2583,8 +2583,8 @@ where
                 let cx = CallContext::with_parts(request_id, cancel);
                 let result: Result<versioned::statement_store::RemoteStatementStoreSubmitResponse, truapi::CallError<versioned::statement_store::RemoteStatementStoreSubmitError>> =
                     match host.submit(&cx, request).await {
-                        Ok(_) => Ok(<versioned::statement_store::RemoteStatementStoreSubmitResponse as truapi::versioned::FromLatest>::from_latest(
-                            (),
+                        Ok(response) => Ok(<versioned::statement_store::RemoteStatementStoreSubmitResponse as truapi::versioned::FromLatest>::from_latest(
+                            truapi::versioned::IntoLatest::into_latest(response),
                             target_version,
                         )),
                         Err(err) => Err(downgrade_call_error(err, target_version)),

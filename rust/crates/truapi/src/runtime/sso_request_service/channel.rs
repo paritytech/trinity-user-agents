@@ -168,7 +168,7 @@ pub async fn submit_disconnected_message(
 	let statement = service.build_request_channel_statement(sso, message_id, message, None)?;
 	service
 		.statement_store
-		.submit_fire_and_forget(statement, "SSO statement-store")
+		.submit_until_sent(&statement, "SSO statement-store")
 		.await
 		.map_err(|err| format!("SSO statement submit failed: {err}"))?;
 	Ok(())
@@ -230,9 +230,10 @@ impl SsoRequestService {
 		let message_id = message_id.to_string();
 		self.spawner.spawn(async move {
 			let submitted = match withdrawal {
-				Ok(statement) => {
-					statement_store.submit_fire_and_forget(statement, "SSO statement-store").await
-				},
+				Ok(statement) => statement_store
+					.submit_until_sent(&statement, "SSO statement-store")
+					.await
+					.map_err(|err| err.to_string()),
 				Err(reason) => Err(reason),
 			};
 			if let Err(reason) = submitted {
@@ -322,15 +323,16 @@ impl SsoRequestService {
 			};
 			retry_while_halted(
 				submit_statement,
-				StatementSubmitError::reached_no_peer,
+				StatementSubmitError::was_not_broadcast,
 				&RealTimer,
 				&CancellationToken::default(),
 			)
 			.await
 			.map_err(|err| {
 				let reason = format!("SSO statement submit failed: {err}");
-				// A statement no peer received never reached the signing host.
-				if err.reached_no_peer() {
+				// A statement that was not broadcast, for want of a peer or of a
+				// readable allowance, never reached the signing host.
+				if err.was_not_broadcast() {
 					SsoRemoteResponseError::ChainUnavailable(reason)
 				} else {
 					SsoRemoteResponseError::Failure(reason)

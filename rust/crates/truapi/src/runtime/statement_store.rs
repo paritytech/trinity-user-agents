@@ -128,8 +128,9 @@ impl<H: AccountHolder> StatementStore for ProductRuntimeHost<H> {
 				}
 				let encoded = signed_statement_to_scale(statement.clone())
 					.map_err(|reason| CallError::Domain(latest::GenericError { reason }))?;
-				self.statement_store_rpc()
-					.submit_sso(&encoded, "statement-store")
+				let submitted = self
+					.statement_store_rpc()
+					.submit_reporting(&encoded, "statement-store")
 					.await
 					.map_err(|error| {
 						if let latest::StatementProof::Sr25519 { signer, .. } = statement.proof &&
@@ -144,7 +145,7 @@ impl<H: AccountHolder> StatementStore for ProductRuntimeHost<H> {
 				self.connection
 					.services
 					.cache_statement(self.connection.product_id(), statement);
-				Ok(())
+				Ok(submitted)
 			})
 			.await
 	}

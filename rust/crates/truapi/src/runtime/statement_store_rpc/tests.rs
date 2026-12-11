@@ -44,6 +44,13 @@ enum Upstream {
 	Answers(&'static str),
 	/// Answers every submission with a JSON-RPC error carrying this message.
 	Fails(&'static str),
+	/// The light provider could not establish verified capacity.
+	UnknownAllowance,
+	/// The light provider handed the statement to its peers.
+	Broadcasts,
+	/// The light provider could not establish verified capacity for the
+	/// chain's first submission, and handed every later one to its peers.
+	BroadcastsOnceCapacityIsRead,
 }
 
 /// Chain whose n-th connection behaves as the n-th scripted [`Upstream`],
@@ -95,10 +102,17 @@ struct PeopleChainConnection {
 
 impl JsonRpcConnection for PeopleChainConnection {
 	fn send(&self, request: String) {
-		self.requests.fetch_add(1, Ordering::SeqCst);
+		let earlier_requests = self.requests.fetch_add(1, Ordering::SeqCst);
 		let mut sender = self.sender.lock().unwrap();
 		let request: serde_json::Value = serde_json::from_str(&request).unwrap();
-		let response = match self.upstream {
+		let upstream = match self.upstream {
+			Upstream::BroadcastsOnceCapacityIsRead if earlier_requests == 0 => {
+				Upstream::UnknownAllowance
+			},
+			Upstream::BroadcastsOnceCapacityIsRead => Upstream::Broadcasts,
+			upstream => upstream,
+		};
+		let response = match upstream {
 			Upstream::Drops => {
 				sender.take();
 				return;
@@ -113,6 +127,19 @@ impl JsonRpcConnection for PeopleChainConnection {
 				"id": request["id"],
 				"error": { "code": -32602, "message": message },
 			}),
+			Upstream::UnknownAllowance => json!({
+				"jsonrpc": "2.0",
+				"id": request["id"],
+				"result": { "status": "unknown", "reason": "allowanceUnavailable" },
+			}),
+			Upstream::Broadcasts => json!({
+				"jsonrpc": "2.0",
+				"id": request["id"],
+				"result": { "status": "new", "retention": "unverified" },
+			}),
+			Upstream::BroadcastsOnceCapacityIsRead => {
+				unreachable!("resolved to one of the two answers above")
+			},
 		};
 		if let Some(sender) = sender.as_ref() {
 			let _ = sender.unbounded_send(response.to_string());
@@ -176,6 +203,77 @@ fn a_rejected_submit_is_not_resent() {
 	let result = futures::executor::block_on(statement_store.submit(&[1], "submit"));
 
 	assert_eq!((result.is_err(), chain.requests()), (true, 1));
+}
+
+#[test]
+fn an_unverified_allowance_is_not_success_or_an_allocation_request() {
+	let chain = PeopleChain::new(vec![Upstream::UnknownAllowance]);
+	let store = statement_store(&chain);
+	let result = block_on(store.submit_sso(&[1], "submit"));
+	assert_eq!(
+		(result, chain.requests()),
+		(
+			Err(StatementSubmitError::Rejected(json!({
+				"status": "unknown", "reason": "allowanceUnavailable"
+			}))),
+			1
+		)
+	);
+}
+
+/// A node answers for its own store. The light provider only hands the
+/// statement to its peers, so its acceptance is no store's verdict.
+#[test]
+fn a_submit_reports_whether_a_store_or_only_the_network_took_the_statement() {
+	use truapi::latest::RemoteStatementStoreSubmitResponse as Verdict;
+
+	for (upstream, verdict) in [
+		(Upstream::Answers("new"), Verdict::Stored),
+		(Upstream::Answers("known"), Verdict::Stored),
+		(Upstream::Broadcasts, Verdict::Broadcast),
+	] {
+		let chain = PeopleChain::new(vec![upstream]);
+		let store = statement_store(&chain);
+		let result = block_on(store.submit_reporting(&[1], "submit"));
+		assert_eq!((result, chain.requests()), (Ok(verdict), 1));
+	}
+}
+
+/// A statement nobody waits on still has its answer read: a light client that
+/// could not read the signer's allowance broadcast nothing, so the statement
+/// is sent again.
+#[test]
+fn a_statement_nobody_waits_on_is_sent_again_while_it_reached_nobody() {
+	let chain = PeopleChain::new(vec![Upstream::BroadcastsOnceCapacityIsRead]);
+	let store = statement_store(&chain);
+
+	let result = block_on(store.submit_until_sent(&[1], "submit"));
+
+	assert_eq!((result, chain.requests()), (Ok(()), 2));
+}
+
+/// A rejection is final, so the statement is not sent again.
+#[test]
+fn a_statement_nobody_waits_on_is_not_sent_again_once_rejected() {
+	let chain = PeopleChain::new(vec![Upstream::Answers("rejected")]);
+	let store = statement_store(&chain);
+
+	let result = block_on(store.submit_until_sent(&[1], "submit"));
+
+	assert_eq!((result.is_err_and(|error| error.is_no_allowance()), chain.requests()), (true, 1));
+}
+
+#[test]
+fn remote_node_acceptance_and_rejection_need_no_additional_rpc() {
+	for status in ["new", "known", "rejected"] {
+		let chain = PeopleChain::new(vec![Upstream::Answers(status)]);
+		let store = statement_store(&chain);
+		let result = block_on(store.submit(&[1], "submit"));
+		assert_eq!((result.is_ok(), chain.requests()), (status != "rejected", 1));
+		if status == "rejected" {
+			assert!(result.unwrap_err().is_no_allowance());
+		}
+	}
 }
 
 #[test]
@@ -246,9 +344,22 @@ fn only_a_statement_that_reached_no_peer_is_unsent() {
 		StatementSubmitError::Rejected(json!({ "status": "rejected", "reason": "badProof" })),
 	];
 
-	let unsent: Vec<bool> = failures.iter().map(StatementSubmitError::reached_no_peer).collect();
+	let unsent: Vec<bool> = failures.iter().map(StatementSubmitError::was_not_broadcast).collect();
 
 	assert_eq!(unsent, vec![true, true, false]);
+}
+
+#[test]
+fn only_unverified_capacity_is_classified_as_unsent() {
+	for (status, reason, unsent) in [
+		("unknown", "allowanceUnavailable", true),
+		("rejected", "allowanceUnavailable", false),
+		("unknown", "noAllowance", false),
+		("unknown", "other", false),
+	] {
+		let error = StatementSubmitError::Rejected(json!({"status": status, "reason": reason}));
+		assert_eq!((error.was_not_broadcast(), error.is_unreachable()), (unsent, unsent));
+	}
 }
 
 /// A statement store whose subscription connection answers with `frames`.

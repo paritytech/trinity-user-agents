@@ -56,6 +56,14 @@ use crate::{
 	error::{ProviderError, synthetic_error_frame},
 };
 
+mod statement;
+
+use statement::{Action, Admission};
+
+/// How long a statement waits for its signer's allowance to be read before it
+/// is answered as unverified.
+const ALLOWANCE_READ_TIMEOUT: Duration = Duration::from_secs(15);
+
 /// A chain spec whose bootnodes this target can actually dial.
 ///
 /// Native smoldot declines `/wss`, so those bootnodes are rewritten to loopback
@@ -149,9 +157,14 @@ const MAX_UNDELIVERED_FRAMES: usize = 1024;
 /// Method prefixes smoldot answers before the chain is synced: the chain spec
 /// is local, the lifecycle subscription is how a consumer watches the sync, and
 /// statements and Bitswap blocks are exchanged with peers without consulting
-/// the chain.
+/// the chain. [`HELD_UNTIL_SYNC`] is the exception among them.
 const ANSWERED_BEFORE_SYNC: [&str; 4] =
 	["chainSpec_v1_", "lifecycle_unstable_", "statement_", "bitswap_"];
+
+/// The statement method that waits for the chain to sync: a submission's
+/// allowance is read from the chain's best block before it is broadcast, and a
+/// head that has not caught up misses an allowance granted since.
+const HELD_UNTIL_SYNC: &str = "statement_submit";
 
 /// How many connections the shared client may hold at once.
 ///
@@ -366,6 +379,7 @@ impl LightState {
 		// just move the growth it exists to prevent into the refusal path.
 		let (errors_tx, errors_rx) = mpsc::channel(MAX_UNDELIVERED_FRAMES);
 		let (closing_tx, closing_rx) = oneshot::channel();
+		let (deadlines_tx, deadlines_rx) = mpsc::unbounded();
 
 		Ok(Box::new(LightConnection {
 			pipe: Arc::new(Pipe {
@@ -375,6 +389,8 @@ impl LightState {
 				undelivered: AtomicUsize::new(0),
 				held: Mutex::new(Some(Vec::new())),
 				closing: Mutex::new(Some(closing_tx)),
+				admission: Mutex::new(Admission::default()),
+				deadlines_tx,
 			}),
 			genesis_hash,
 			relay: relay_genesis,
@@ -383,6 +399,7 @@ impl LightState {
 				errors: errors_rx,
 				lifecycle,
 				closing: closing_rx,
+				deadlines: deadlines_rx,
 			})),
 		}))
 	}
@@ -559,6 +576,7 @@ struct ResponseSources {
 	lifecycle: Subscription,
 	/// Resolves when the connection closes.
 	closing: oneshot::Receiver<()>,
+	deadlines: mpsc::UnboundedReceiver<(u64, oneshot::Receiver<()>)>,
 }
 
 /// The request side of a connection, shared with the stream that releases
@@ -577,6 +595,8 @@ struct Pipe {
 	/// Taken by `close`, which ends the wait for the chain to sync. `None`
 	/// means the connection is closed.
 	closing: Mutex<Option<oneshot::Sender<()>>>,
+	admission: Mutex<Admission>,
+	deadlines_tx: mpsc::UnboundedSender<(u64, oneshot::Receiver<()>)>,
 }
 
 /// Decrement `counter` unless it is already zero.
@@ -608,10 +628,10 @@ fn waits_for_sync(request: &str) -> bool {
 	let Ok(value) = serde_json::from_str::<serde_json::Value>(request) else {
 		return false;
 	};
-	value
-		.get("method")
-		.and_then(serde_json::Value::as_str)
-		.is_some_and(|method| !ANSWERED_BEFORE_SYNC.iter().any(|prefix| method.starts_with(prefix)))
+	value.get("method").and_then(serde_json::Value::as_str).is_some_and(|method| {
+		method == HELD_UNTIL_SYNC ||
+			!ANSWERED_BEFORE_SYNC.iter().any(|prefix| method.starts_with(prefix))
+	})
 }
 
 /// Resolve once the chain first reports [`Phase::Ready`], or once it is
@@ -665,10 +685,55 @@ impl Pipe {
 	/// Hand `request`, already counted in `undelivered`, to smoldot, returning
 	/// it if smoldot refuses it.
 	fn forward(&self, guard: &mut LightInner, request: String) -> Result<(), String> {
-		guard
-			.client
-			.json_rpc_request(request, self.chain_id)
-			.map_err(|HandleRpcError::TooManyPendingRequests { json_rpc_request }| json_rpc_request)
+		let (action, deadline) =
+			self.admission.lock().expect("admission mutex poisoned").request(request);
+		if let Some(deadline) = deadline {
+			let _ = self.deadlines_tx.unbounded_send(deadline);
+		}
+		self.apply(guard, action)
+	}
+
+	fn apply(&self, guard: &mut LightInner, action: Action) -> Result<(), String> {
+		match action {
+			Action::Forward(request) => {
+				guard.client.json_rpc_request(request, self.chain_id).map_err(
+					|HandleRpcError::TooManyPendingRequests { json_rpc_request }| json_rpc_request,
+				)
+			},
+			Action::Reply(frame) => {
+				let _ = self.errors_tx.lock().expect("error frames mutex poisoned").try_send(frame);
+				Ok(())
+			},
+			Action::Ignore => Ok(()),
+		}
+	}
+
+	fn response(&self, frame: String) -> Option<String> {
+		if !Admission::needs_inspection(&frame) {
+			return Some(frame);
+		}
+		let action = self.admission.lock().expect("admission mutex poisoned").response(frame);
+		match action {
+			Action::Reply(frame) => Some(frame),
+			other @ Action::Forward(_) => {
+				let mut guard = self.inner.lock().expect("light client mutex poisoned");
+				if self.is_closed() {
+					return None;
+				}
+				if let Err(rejected) = self.apply(&mut guard, other) {
+					self.reject(&rejected);
+				}
+				None
+			},
+			Action::Ignore => None,
+		}
+	}
+
+	fn expire(&self, id: u64) -> Option<String> {
+		match self.admission.lock().expect("admission mutex poisoned").expire(id) {
+			Action::Reply(frame) => Some(frame),
+			_ => None,
+		}
 	}
 
 	/// Forward the requests held while the chain was syncing, in send order.
@@ -689,9 +754,17 @@ impl Pipe {
 
 	/// Answer a request smoldot refused. Not reachable while the chain is live
 	/// (smoldot's queue is unbounded), but it owes the caller a frame either way.
+	///
+	/// `request` is what smoldot was handed, which for a statement submission
+	/// may be a private allowance request: the frame goes out under the id the
+	/// consumer sent.
 	fn reject(&self, request: &str) {
+		let refused = self.admission.lock().expect("admission mutex poisoned").refused(request);
+		let Some(request) = refused else {
+			return;
+		};
 		self.undelivered.fetch_sub(1, Ordering::AcqRel);
-		self.refuse(request, "light client request queue full");
+		self.refuse(&request, "light client request queue full");
 	}
 
 	/// Refuse `request` with a synthetic error frame, keeping the connection
@@ -725,9 +798,23 @@ impl JsonRpcConnection for LightConnection {
 		let Some(sources) = self.responses.lock().expect("responses mutex poisoned").take() else {
 			return stream::empty().boxed();
 		};
+		let pipe = Arc::clone(&self.pipe);
 		let responses = stream::unfold(sources.responses, |mut responses| async move {
 			responses.next().await.map(|item| (item, responses))
-		});
+		})
+		.filter_map(move |frame| future::ready(pipe.response(frame)));
+		let pipe = Arc::clone(&self.pipe);
+		let deadlines = sources
+			.deadlines
+			.map(|(id, cancelled)| async move {
+				let delay = core::pin::pin!(futures_timer::Delay::new(ALLOWANCE_READ_TIMEOUT));
+				match future::select(delay, cancelled).await {
+					future::Either::Left(_) => Some(id),
+					future::Either::Right(_) => None,
+				}
+			})
+			.buffer_unordered(MAX_UNDELIVERED_FRAMES)
+			.filter_map(move |id| future::ready(id.and_then(|id| pipe.expire(id))));
 		let pipe = Arc::clone(&self.pipe);
 		// Yields nothing: it ends once the chain syncs, releasing what was
 		// held, or once the connection closes.
@@ -738,9 +825,12 @@ impl JsonRpcConnection for LightConnection {
 		})
 		.filter_map(|()| core::future::ready(None));
 		let pipe = Arc::clone(&self.pipe);
-		stream::select(stream::select(responses, sources.errors), release)
-			.inspect(move |_| decrement_saturating(&pipe.undelivered))
-			.boxed()
+		stream::select(
+			stream::select(stream::select(responses, sources.errors), deadlines),
+			release,
+		)
+		.inspect(move |_| decrement_saturating(&pipe.undelivered))
+		.boxed()
 	}
 
 	// Skips what a poisoned lock guards instead of panicking: `Drop` runs this, and a
@@ -770,6 +860,10 @@ impl JsonRpcConnection for LightConnection {
 
 		if let Ok(mut errors_tx) = self.pipe.errors_tx.lock() {
 			errors_tx.close_channel();
+		}
+		self.pipe.deadlines_tx.close_channel();
+		if let Ok(mut admission) = self.pipe.admission.lock() {
+			*admission = Admission::default();
 		}
 		// An untaken response stream keeps smoldot's JSON-RPC service for the
 		// chain alive, and with it the chain's lifecycle.
