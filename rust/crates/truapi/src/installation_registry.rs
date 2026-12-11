@@ -115,7 +115,7 @@ async fn read_encrypted_records(
 	owner: [u8; 20],
 ) -> Result<Vec<Vec<u8>>, RegistryReadError> {
 	let call = getCoinageInstallationsCall { owner: owner.into() }.abi_encode();
-	let output = EvmContractCaller::read(runtime, contract, &call).await?;
+	let output = EvmContractCaller::over(runtime).read(contract, &call).await?;
 	let records = getCoinageInstallationsCall::abi_decode_returns_validate(&output)
 		.map_err(RegistryReadError::Malformed)?;
 	Ok(records.into_iter().map(Vec::from).collect())

@@ -485,9 +485,9 @@ fn a_runtime_call_failure_preserves_the_rpc_error() {
 	}));
 	let chain = ChainRuntime::new(provider, Spawner::for_test());
 	let client = block_on(chain.rpc_client("contract_read", &GENESIS.0)).unwrap();
-	let mut rpc = subxt_rpcs::RpcClient::new(client);
+	let rpc = subxt_rpcs::RpcClient::new(client);
 
-	let error = block_on(EvmContractCaller::read(&mut rpc, &CONTRACT, INPUT)).unwrap_err();
+	let error = block_on(EvmContractCaller::over(rpc).read(&CONTRACT, INPUT)).unwrap_err();
 
 	let source = std::error::Error::source(&error)
 		.and_then(|source| source.downcast_ref::<Box<subxt::Error>>())
@@ -539,11 +539,8 @@ fn only_a_contract_revert_reads_as_reverted() {
 		),
 		(Ok(vec![0xff]), "ReviveApi_call output is not a ContractResult"),
 	] {
-		let result = block_on(EvmContractCaller::read(
-			&mut ScriptedRuntimeApi(VecDeque::from([answer])),
-			&CONTRACT,
-			INPUT,
-		));
+		let runtime = ScriptedRuntimeApi(VecDeque::from([answer]));
+		let result = block_on(EvmContractCaller::over(runtime).read(&CONTRACT, INPUT));
 
 		assert_eq!(result.map_err(|error| error.to_string()), Err(expected.to_string()));
 	}
@@ -560,12 +557,11 @@ fn a_contract_read_batch_keeps_successes_and_each_failure_in_request_order() {
 		Ok(simulation_result(Ok(ExecReturnValue { flags: 0, data: vec![6] }))),
 	]);
 	let inputs = vec![INPUT.to_vec(); answers.len()];
-	let results = {
-		let mut runtime = ScriptedRuntimeApi(answers);
-		let contract = CONTRACT;
-		block_on(crate::evm_contract::read_batch(&mut runtime, &contract, inputs))
-	};
+	let results = block_on(
+		EvmContractCaller::over(ScriptedRuntimeApi(answers)).read_batch(&CONTRACT, inputs),
+	);
 	let outcomes: Vec<_> = results
+		.into_iter()
 		.map(|result| {
 			result.map_err(|error| match error {
 				EvmContractError::Reverted { .. } => "reverted",
@@ -623,14 +619,9 @@ fn a_simulated_module_error_matches_its_metadata_indices() {
 	);
 	let encoded = module_error.encode_as_type(dispatch_error_type, metadata.types()).unwrap();
 
-	let error = block_on(EvmContractCaller::read(
-		&mut ScriptedRuntimeApi(VecDeque::from([Ok(simulation_result(Err(RawDispatchError(
-			encoded,
-		))))])),
-		&CONTRACT,
-		INPUT,
-	))
-	.unwrap_err();
+	let runtime =
+		ScriptedRuntimeApi(VecDeque::from([Ok(simulation_result(Err(RawDispatchError(encoded))))]));
+	let error = block_on(EvmContractCaller::over(runtime).read(&CONTRACT, INPUT)).unwrap_err();
 
 	assert!(error.is_module_error(unfunded));
 	assert!(!error.is_module_error(error_index("ContractReverted")));

@@ -17,9 +17,8 @@ use subxt::utils::H256;
 use tracing::{Instrument, Span, debug, instrument, warn};
 
 use crate::{
-	chain::{EvmContractError, RuntimeApiCaller},
+	chain::{EvmContractCaller, EvmContractError, RuntimeApiCaller},
 	chain_runtime::{ChainRuntime, LegacyConnection},
-	evm_contract::read_batch,
 	host_logic::dotns_gateway::{DotnsError, DotnsTransport},
 	time::within,
 };
@@ -136,23 +135,21 @@ impl DotnsTransport for DotnsLookup {
 		dest: &[u8; 20],
 		inputs: Vec<Vec<u8>>,
 	) -> Vec<Result<Vec<u8>, EvmContractError>> {
-		let span = self.span.clone();
-		read_batch(self, dest, inputs)
-			.await
-			.inspect(|result| {
-				span.in_scope(|| {
-					debug!(
-						target: "truapi::dotns",
-						dest = %hex::encode(dest),
-						outcome = match result {
-							Ok(data) => format!("{} bytes", data.len()),
-							Err(reason) => format!("failed: {reason}"),
-						},
-						"dotNS contract view returned"
-					);
-				});
-			})
-			.collect()
+		let results = EvmContractCaller::over(&mut *self).read_batch(dest, inputs).await;
+		for result in &results {
+			self.span.in_scope(|| {
+				debug!(
+					target: "truapi::dotns",
+					dest = %hex::encode(dest),
+					outcome = match result {
+						Ok(data) => format!("{} bytes", data.len()),
+						Err(reason) => format!("failed: {reason}"),
+					},
+					"dotNS contract view returned"
+				);
+			});
+		}
+		results
 	}
 }
 

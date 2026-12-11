@@ -351,8 +351,10 @@ runtime's type by name.
 
 ### Contract calls
 
-`chain::EvmContractCaller` reads pallet-revive contracts and prepares writes.
-`RuntimeApiCaller` transports support individual and batched reads of ABI data. For writes,
+`chain::EvmContractCaller` reads and writes pallet-revive contracts.
+`EvmContractCaller::over` takes any `RuntimeApiCaller` transport, which selects the chain and
+block: `read` returns the ABI data for one input, `read_batch` for several. A caller built
+with `new` or `from_provider` writes to its chain:
 `dry_run` simulates as the signer and returns a prepared transaction;
 `execute_until_finalized` submits it and waits for successful finalized dispatch.
 
