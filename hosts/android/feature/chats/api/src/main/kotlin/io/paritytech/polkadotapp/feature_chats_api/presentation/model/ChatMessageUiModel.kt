@@ -178,7 +178,8 @@ sealed interface ChatMessageUiModel {
         override val status: Status,
         override val origin: ChatMessageOrigin,
         val purpose: Purpose,
-        val state: State
+        val state: State,
+        val canCall: Boolean
     ) : ChatMessageUiModel {
         enum class Purpose {
             AUDIO_CALL, VIDEO_CALL

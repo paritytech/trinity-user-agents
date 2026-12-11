@@ -364,6 +364,17 @@ let transaction = contracts.dry_run(&signer, &contract, &input).await?;
 transaction.execute_until_finalized().await?;
 ```
 
+### Calls products hand over
+
+`truapi.signing.createAndSubmitTransaction` takes a SCALE-encoded call for one
+of the caller's accounts. The core decodes it with
+`chain::DecodedCall` against the chain's metadata and asks the user through a
+`Content` review, which carries everything the prompt shows: the asking product
+with the name and icon its manifest gives it, the account that signs, the call's
+pallet and function, and the whole call as text. Hosts show it as given. A call
+with the caller's own account needs no prompt. The core does not register or
+broadcast the call yet. Only native signing hosts serve it.
+
 ### Durable transactions
 
 Native signing hosts keep a ledger of signed transactions in the core database,

@@ -11,6 +11,8 @@ use super::{
 	},
 	host_grants::{HostGrantGuard, HostGrantStore},
 	product_consent::ProductConsent,
+	product_manifest::product_brand,
+	review_content::{ProductCallDescription, content_review},
 	ring_vrf_registry::{RingVrfRegistryStore, apply_ring_vrf_disclosure},
 	served::Served,
 	services::RuntimeServices,
@@ -36,9 +38,10 @@ use crate::{
 		session::SessionInfo,
 	},
 	platform::{
-		CrossProductSignatureKind, PermissionAuthorizationStatus, ProductContext, ProductId,
-		ProductSubtreeReview, ResourceAllocationReview, SignVrfReview,
-		StatementStoreProductSignReview, UserConfirmationReview,
+		ConfirmationOrigin, ConfirmationRequester, CrossProductSignatureKind,
+		PermissionAuthorizationStatus, ProductContext, ProductId, ProductSubtreeReview,
+		ResourceAllocationReview, SignVrfReview, StatementStoreProductSignReview,
+		UserConfirmationReview,
 	},
 };
 use core::time::Duration;
@@ -697,6 +700,45 @@ impl<H: AccountHolder> HostAccounts<H> {
 	) -> Result<(), AuthorityError> {
 		self.holder.require_current_session(session)?;
 		self.consent.review_signature(cx, connection, kind, owner, review).await
+	}
+
+	/// Confirm a call `connection`'s product hands over for `origin`, as a
+	/// transaction signed with that account. The product's own account needs
+	/// no prompt. The user confirms another product's account once per
+	/// execution.
+	pub async fn confirm_product_call(
+		&self,
+		session: &AuthoritySession,
+		cx: &CallContext,
+		connection: &ProductConnection,
+		origin: &api::ProductAccountId,
+		call: &ProductCallDescription<'_>,
+	) -> Result<(), AuthorityError> {
+		let requester = self.confirmation_requester(cx, &connection.product.product_id).await?;
+		let confirmation_origin = ConfirmationOrigin::ProductAccount(origin.clone());
+		let review = content_review(requester, confirmation_origin, call);
+		let owner = &origin.dot_ns_identifier;
+		let kind = CrossProductSignatureKind::Transaction;
+		self.confirm_signature(cx, session, connection, kind, owner, review).await
+	}
+
+	/// `product_id` with the brand its root manifest gives it. A manifest
+	/// that cannot be read leaves the brand out, and the host shows the id.
+	/// Fails only when the caller withdraws the request during the read.
+	async fn confirmation_requester(
+		&self,
+		cx: &CallContext,
+		product_id: &ProductId,
+	) -> Result<ConfirmationRequester, AuthorityError> {
+		let read = product_brand(&self.services, self.services.platform.as_ref(), product_id);
+		let brand = super::until_cancelled(cx, read)
+			.await?
+			.inspect_err(
+				|reason| tracing::warn!(%product_id, %reason, "the asking product's brand is unknown"),
+			)
+			.ok()
+			.flatten();
+		Ok(ConfirmationRequester { product_id: product_id.clone(), brand })
 	}
 
 	/// The kept AutoSigning key that serves `account` for `product`.
