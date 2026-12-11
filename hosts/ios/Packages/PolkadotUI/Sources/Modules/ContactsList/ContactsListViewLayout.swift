@@ -49,6 +49,39 @@ public final class ContactsListViewLayout: DiffableCollectionViewProviderView<St
         }
     }
 
+    private var holdsTopEdgeEffectForTransition = false
+
+    override public func layoutSubviews() {
+        super.layoutSubviews()
+        updateTopEdgeEffect()
+    }
+
+    /// Keeps the top scroll edge effect off while `coordinator`'s transition runs, then fades it in.
+    ///
+    /// While a chat is pushed, the navigation bar sits over the list and would carry the list's
+    /// effect down to the bar's height under it. Held off, the leaving list keeps the look it had.
+    public func fadeInTopEdgeEffect(after coordinator: UIViewControllerTransitionCoordinator) {
+        holdsTopEdgeEffectForTransition = true
+        updateTopEdgeEffect()
+        coordinator.animate(alongsideTransition: nil) { [weak self] _ in
+            UIView.animate(withDuration: Self.topEdgeEffectFadeDuration) {
+                self?.holdsTopEdgeEffectForTransition = false
+                self?.updateTopEdgeEffect()
+                self?.layoutIfNeeded()
+            }
+        }
+    }
+
+    /// Shows the system top scroll edge effect only while content sits under the status strip.
+    ///
+    /// At the top nothing sits under the strip, so the effect has nothing to do: it stays off
+    /// until content scrolls beneath the strip.
+    private func updateTopEdgeEffect() {
+        guard #available(iOS 26.0, *) else { return }
+        let isContentUnderBar = collectionView.contentOffset.y + collectionView.adjustedContentInset.top > 0.5
+        collectionView.topEdgeEffect.isHidden = holdsTopEdgeEffectForTransition || !isContentUnderBar
+    }
+
     override public func registerCells() {
         super.registerCells()
 
@@ -102,6 +135,7 @@ private extension ContactsListViewLayout {
     static let incomingRequestCellId: String = "incoming_requests_header"
     static let newChatButtonTrailingInset = DSSpacings.large
     static let newChatButtonBottomInset = DSSpacings.mediumIncreased
+    static let topEdgeEffectFadeDuration: TimeInterval = 0.35
 
     // Aligns separator with the DSChatListItem text column:
     //   12pt outer padding + 64pt avatar + 12pt avatar↔content spacing = 88pt
@@ -181,6 +215,10 @@ private extension ContactsListViewLayout {
 }
 
 extension ContactsListViewLayout: UICollectionViewDelegate {
+    public func scrollViewDidScroll(_: UIScrollView) {
+        updateTopEdgeEffect()
+    }
+
     public func collectionView(_ collectionView: UICollectionView, didHighlightItemAt indexPath: IndexPath) {
         collectionView.cellForItem(at: indexPath)?.contentView.backgroundColor = .bgSelectionContainerHover
     }

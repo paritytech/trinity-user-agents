@@ -101,6 +101,9 @@ public final class ChatViewLayout: DiffableCollectionViewProviderView<String, St
         // (same soft scroll edge effect as the Liquid Glass tab bar). The bar's glass
         // views/controls automatically shape the effect.
         guard #available(iOS 26.0, *) else { return }
+        // Soft at the top too: the header's controls float over one blur that fades out,
+        // rather than a hard-edged band under the navigation bar.
+        collectionView.topEdgeEffect.style = .soft
         let interaction = UIScrollEdgeElementContainerInteraction()
         interaction.scrollView = collectionView
         interaction.edge = .bottom
