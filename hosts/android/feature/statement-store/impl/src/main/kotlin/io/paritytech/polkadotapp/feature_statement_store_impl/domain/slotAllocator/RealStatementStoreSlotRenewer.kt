@@ -15,6 +15,7 @@ import io.paritytech.polkadotapp.feature_statement_store_impl.data.repository.St
 import io.paritytech.polkadotapp.feature_statement_store_impl.data.repository.StatementStoreSlotAllocationRepository
 import io.paritytech.polkadotapp.feature_statement_store_impl.data.signer.origins.StatementStoreOrigins
 import io.paritytech.polkadotapp.feature_transactions.api.data.ExtrinsicService
+import kotlinx.coroutines.CancellationException
 import timber.log.Timber
 import javax.inject.Inject
 import kotlin.time.ExperimentalTime
@@ -35,6 +36,7 @@ class RealStatementStoreSlotRenewer @Inject constructor(
                 }
             }
             .coerceToUnit()
+            .onFailure { if (it is CancellationException) throw it }
             .onFailure { Timber.e(it, "renewer failed (period=${context.period})") }
     }
 
