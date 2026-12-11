@@ -237,10 +237,13 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
             routerFacade: confirmationRouterFacade
         )
         runtime.setContacts(contactsBridge)
-        runtime.setScanner(AppScannerHostBridge(
-            routerFacade: confirmationRouterFacade,
-            visibility: ProductVisibility(application: UIApplication.shared)
-        ))
+        let scannerBridge = await MainActor.run {
+            AppScannerHostBridge(
+                routerFacade: confirmationRouterFacade,
+                visibility: ProductVisibility(application: UIApplication.shared)
+            )
+        }
+        runtime.setScanner(scannerBridge)
         // Also before any execution opens, so a product's Funding request
         // never answers unsupported. The core offers only the providers the
         // host lists: the ones `funding_config` names.
