@@ -2801,7 +2801,7 @@ async fn renew_pairing_allowances(
 	Ok(())
 }
 
-/// While a script runs, read `/funding` commands from a stdin that is not a
+/// While a script runs, read `/funds` commands from a stdin that is not a
 /// terminal, so a battery can act as the user. Each one acts on the session
 /// current when it arrives, as the host may switch sessions meanwhile.
 fn read_script_user_commands(sessions: Arc<frame_server::SwitchableSigningRuntime>) {
@@ -2817,7 +2817,7 @@ fn read_script_user_commands(sessions: Arc<frame_server::SwitchableSigningRuntim
 					let platform = sessions.current_platform();
 					run_funding(&sessions.current(), platform.as_deref(), command).await
 				},
-				Ok(_) => Err(anyhow!("only /funding is available while a script runs")),
+				Ok(_) => Err(anyhow!("only /funds is available while a script runs")),
 				Err(error) => Err(anyhow!(error)),
 			};
 			match done {
@@ -2828,14 +2828,29 @@ fn read_script_user_commands(sessions: Arc<frame_server::SwitchableSigningRuntim
 	});
 }
 
-/// Act on a funding session as the user, and say what that did. `platform`
-/// holds the provider storage `/funding write` writes to.
+/// Add or send funds, or act on a funding session, as the user, and say what
+/// that did. `platform` asks the user to approve a payment to a contact and
+/// holds the provider storage `/funds write` writes to.
 async fn run_funding(
 	runtime: &HostRuntime<SigningHost>,
 	platform: Option<&CliPlatform>,
 	command: FundingCommand,
 ) -> Result<String> {
 	match command {
+		FundingCommand::Open { direction, route, amount } => {
+			funding_host::open(runtime, direction, route, amount)
+				.await
+				.map_err(|reason| anyhow!("opening a funding session failed: {reason}"))
+		},
+		FundingCommand::SendContact { name, amount } => {
+			let platform = platform.context("no user to approve the payment")?;
+			funding_host::send_to_contact(platform, name.as_deref(), amount)
+				.await
+				.map_err(|reason| anyhow!("sending to a contact failed: {reason}"))
+		},
+		FundingCommand::Resume(intent) => {
+			funding_host::resume(runtime, &intent).map_err(|reason| anyhow!(reason))
+		},
 		FundingCommand::Sessions => {
 			let lines = funding_host::sessions(runtime);
 			Ok(if lines.is_empty() { "No funding sessions".to_string() } else { lines.join("\n") })

@@ -8,5 +8,7 @@
 | `Funding/request_out_released` | ✅ |  |
 | `Funding/provider_cancel` | ✅ |  |
 | `Funding/provider_cancel_offer_accepted` | ✅ |  |
+| `Funding/user_adds_funds` | ✅ |  |
+| `Funding/user_pays_contact` | ✅ |  |
 | `Funding/provider_tops_up` | ✅ |  |
 | `Funding/provider_resumes_after_restart` | ✅ |  |

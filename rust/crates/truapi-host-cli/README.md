@@ -939,11 +939,19 @@ the overlay and provider screens.
    Until a provider serves the request, the overlay waits, up to 30
    seconds; once every provider has been read and none serves it, the
    request is dismissed at once.
-3. **Quotes.** A product's `funding.request` opens the overlay. The host takes
-   the core's default route (first rail; for crypto, first token and network),
-   or the crypto route `TRUAPI_FUNDING_SELECT=<network>:<token>` names, and
-   asks the core for quotes. Each quote goes to the approval policy: under
-   `--auto-accept` the first one is picked, otherwise the terminal asks.
+3. **Quotes.** The overlay opens for a product's `funding.request`, or for the
+   user's own ask, as an app's Balance card makes it:
+   - `/funds add <crypto|card|bank> <amount>` adds to the balance;
+   - `/funds send <crypto|card|bank> <amount>` sends from it.
+
+   An amount is in dollars (`$10`, `10.50`). A last word narrows the route:
+   `<network>:<token>` for crypto (`/funds add crypto $10 polkadot:USDT`), a
+   country for card and bank (`/funds add card $10 DE`). What is left open
+   takes the core's defaults: for crypto its first token and network, for card
+   and bank the country it detects. A product's ask takes the core's first
+   rail, or the crypto route `TRUAPI_FUNDING_SELECT=<network>:<token>` names.
+   The host asks the core for quotes and puts each to the approval policy:
+   under `--auto-accept` the first one is picked, otherwise the terminal asks.
 4. **Worker.** The core asks the host to start a provider's worker when it
    needs one, for a quote or a session. The host serves the provider as a
    Worker execution on a frame socket of its own and runs its worker under
@@ -964,21 +972,28 @@ the overlay and provider screens.
 5. **Screens.** A provider's `presentFrame` prints a link: its App at
    `https://dot.li/<product><route>`, or the page URL. Under `--auto-accept`
    the screen finishes at once (a page at its return URL). Otherwise it stays
-   open until the provider closes it or the user types `/funding close`.
-   The user acts with:
-   - `/funding sessions`: list the sessions the core holds;
-   - `/funding cancel <intent>`: cancel a session; a cancel offer from the
+   open until the provider closes it or the user types `/funds close`.
+   The user acts on a session with:
+   - `/funds sessions`: list the sessions the core holds;
+   - `/funds resume <intent>`: say where a session stands, with a cancel
+     offer waiting on the user, and show its provider's screen again;
+   - `/funds cancel <intent>`: cancel a session; a cancel offer from the
      provider goes to the approval policy;
-   - `/funding close <intent>`: close the open screen;
-   - `/funding write <intent> <key> <value>`: write the provider's storage as
+   - `/funds close <intent>`: close the open screen;
+   - `/funds write <intent> <key> <value>`: write the provider's storage as
      its screen would, which its worker hears through `localStorage.subscribe`
-     (`/funding write fs_1 fundtest:action:fs_1 {"kind":"wallet-sent"}` is
+     (`/funds write fs_1 fundtest:action:fs_1 {"kind":"wallet-sent"}` is
      Send on fundtest's `/wallet`).
 
-   With `--script`, a stdin that is not a terminal takes the same commands.
+   With `--script`, a stdin that is not a terminal takes the `/funds`
+   commands.
 6. **Ledger.** With `TRUAPI_FUNDING_LEDGER=<file>`, top-ups and payment
    requests complete in full once started and are kept in that file across
-   restarts. There is no chain behind it, so use it on test networks only.
+   restarts. `/funds send contact [<name>] <amount>` pays a contact from
+   `TRUAPI_CONTACTS` through it, once the user approves: the one named, or
+   else the one the contact picker offers. There is no chain behind the
+   ledger, so no money moves; use it on test networks only. Without it the
+   host has no payment engine.
 7. **Stop.** When nothing holds a provider's worker any more, the core asks
    the host to stop it, and the host kills the process. A worker that exits
    on its own is reported to the core, which starts it again while a session
@@ -997,8 +1012,9 @@ make e2e-funding-cli
 The battery offers `fundtest-provider` from Paseo Next v2 and runs
 `js/scripts/funding-worker.ts` in place of its published worker. It covers
 quotes, a provider screen, top-ups, payments, cancels (stopped and offered),
-the worker starting on demand, stopping and starting again, and a host restart
-with a session still open. It needs `bun`, network access to Paseo Next v2,
+the worker starting on demand, stopping and starting again, the user's own
+`/funds add` and payment to a contact, and a host restart with a session still
+open. It needs `bun`, network access to Paseo Next v2,
 and a signer; set `HOST_CLI_SIGNER_MNEMONIC` to use a development one. The
 battery sets the `TRUAPI_FUNDING_*` variables itself; see the funding phase in
 `scripts/battery.sh`.

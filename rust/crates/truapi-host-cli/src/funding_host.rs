@@ -1,5 +1,5 @@
 //! The CLI signing host's funding surface: the overlay, provider screens,
-//! provider workers and the user's `/funding` commands. The README's
+//! provider workers and the user's `/funds` commands. The README's
 //! "Funding" section walks through the flow and the variables it reads:
 //! `TRUAPI_FUNDING_PROVIDER_NAMES`, `TRUAPI_FUNDING_WORKERS`,
 //! `TRUAPI_FUNDING_SELECT`, `TRUAPI_FUNDING_LEDGER` and `TRUAPI_FUNDING_LOG`.
@@ -8,7 +8,7 @@ use std::{
 	collections::{BTreeMap, HashMap, HashSet},
 	fs::OpenOptions,
 	io::Write,
-	path::PathBuf,
+	path::{Path, PathBuf},
 	sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak},
 	time::Duration,
 };
@@ -41,9 +41,11 @@ use truapi::{
 };
 
 use crate::{
+	contacts,
 	network::Stack,
 	platform::{ApprovalPolicy, CliPlatform},
 	published_worker::PublishedWorkers,
+	signing_shell::{CASH_DECIMALS, FundingRoute},
 	terminal_ui::UiHandle,
 	transcript::Transcript,
 	worker_host::{CliWorkerHost, WorkerSource},
@@ -172,7 +174,7 @@ impl CliFundingHost {
 		});
 		runtime.set_funding_feed(host.clone());
 		runtime.set_funding_platform(host);
-		if let Some(ledger) = std::env::var_os("TRUAPI_FUNDING_LEDGER").map(PathBuf::from) {
+		if let Some(ledger) = ledger_path() {
 			let payments = Arc::new(CliPaymentHost { ledger });
 			runtime.set_top_up_platform(payments.clone());
 			runtime.set_payment_platform(payments);
@@ -223,12 +225,13 @@ impl CliFundingHost {
 		&self,
 		runtime: &HostRuntime<SigningHost>,
 		intent: &str,
+		route: Option<&FundingRoute>,
 	) -> Option<(FundingRail, FundingOptions)> {
 		if !self.offers_providers {
-			return select_route(runtime, intent);
+			return select_route(runtime, intent, route);
 		}
 		wait_for_route(
-			|| select_route(runtime, intent),
+			|| select_route(runtime, intent, route),
 			|| runtime.funding_providers_read(),
 			self.options_changed.subscribe(),
 		)
@@ -265,36 +268,58 @@ impl CliFundingHost {
 	}
 }
 
-/// Select a route in session `intent`'s overlay, and answer the options it
-/// leads to: the crypto `network` and `token` `TRUAPI_FUNDING_SELECT` names
-/// (`<network>:<token>`), or else the defaults, the core's first rail and,
-/// for crypto, its first token and then its first network. The core answers
-/// a selection before `select_funding_options` returns.
+/// The route of the host's own ask, from the `/funds` command that names it
+/// to the overlay it opens. The shell runs one command at a time, so one is
+/// enough.
+static HOST_ROUTE: Mutex<Option<FundingRoute>> = Mutex::new(None);
+
+fn host_route() -> MutexGuard<'static, Option<FundingRoute>> {
+	HOST_ROUTE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The route of a product's ask: the crypto network and token
+/// `TRUAPI_FUNDING_SELECT` names (`<network>:<token>`), if any.
+fn product_route() -> Option<FundingRoute> {
+	let picked = std::env::var("TRUAPI_FUNDING_SELECT").ok()?;
+	let (network, token) = picked.split_once(':')?;
+	Some(FundingRoute::Crypto(Some((network.to_string(), token.to_string()))))
+}
+
+/// Select `route` in session `intent`'s overlay, and answer the options it
+/// leads to. What it leaves open takes the defaults: the core's first rail
+/// and, for crypto, its first token and then its first network. The core
+/// answers a selection before `select_funding_options` returns.
 fn select_route(
 	runtime: &HostRuntime<SigningHost>,
 	intent: &str,
+	route: Option<&FundingRoute>,
 ) -> Option<(FundingRail, FundingOptions)> {
-	let picked = std::env::var("TRUAPI_FUNDING_SELECT").ok();
-	let picked = picked.as_deref().and_then(|route| route.split_once(':'));
 	let offered = runtime.funding_options(intent)?;
-	let rail = match picked {
-		Some(_) => FundingRail::Crypto,
-		None => offered.rails.first().copied().unwrap_or(FundingRail::Card),
+	let (rail, picked, country) = match route {
+		Some(FundingRoute::Crypto(picked)) => (FundingRail::Crypto, picked.as_ref(), None),
+		Some(FundingRoute::Card(country)) => (FundingRail::Card, None, country.clone()),
+		Some(FundingRoute::Bank(country)) => (FundingRail::Bank, None, country.clone()),
+		None => (offered.rails.first().copied().unwrap_or(FundingRail::Card), None, None),
 	};
 	let asset = match (rail, picked) {
-		(FundingRail::Crypto, Some((_, token))) => Some(token.to_string()),
+		(FundingRail::Crypto, Some((_, token))) => Some(token.clone()),
 		(FundingRail::Crypto, None) => offered.tokens.first().cloned(),
 		(FundingRail::Card | FundingRail::Bank, _) => None,
 	};
 	let select = |network: Option<String>| {
-		let selection =
-			FundingSelection { rail, asset: asset.clone(), network, country: None, currency: None };
+		let selection = FundingSelection {
+			rail,
+			asset: asset.clone(),
+			network,
+			country: country.clone(),
+			currency: None,
+		};
 		runtime.select_funding_options(intent, selection);
 		runtime.funding_options(intent)
 	};
 	let options = select(None)?;
 	let network = match (rail, picked) {
-		(FundingRail::Crypto, Some((network, _))) => Some(network.to_string()),
+		(FundingRail::Crypto, Some((network, _))) => Some(network.clone()),
 		(FundingRail::Crypto, None) => {
 			options.networks.first().map(|network| network.network.clone())
 		},
@@ -349,13 +374,137 @@ fn quote_amount(
 	Some(session.amount.or(options.limits.min).unwrap_or(FUNDING_MIN_AMOUNT))
 }
 
+/// A provider screen waiting on the user.
+struct OpenFrame {
+	/// What the user opens to see it.
+	link: String,
+	answer: oneshot::Sender<FundingFrameOutcome>,
+}
+
 /// The provider screens waiting on the user, by session intent.
-static FRAMES: Mutex<BTreeMap<String, oneshot::Sender<FundingFrameOutcome>>> =
-	Mutex::new(BTreeMap::new());
+static FRAMES: Mutex<BTreeMap<String, OpenFrame>> = Mutex::new(BTreeMap::new());
+
+fn frames() -> MutexGuard<'static, BTreeMap<String, OpenFrame>> {
+	FRAMES.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 fn answer_frame(intent: &str, outcome: FundingFrameOutcome) -> bool {
-	let answer = FRAMES.lock().unwrap_or_else(PoisonError::into_inner).remove(intent);
-	answer.is_some_and(|answer| answer.send(outcome).is_ok())
+	let frame = frames().remove(intent);
+	frame.is_some_and(|frame| frame.answer.send(outcome).is_ok())
+}
+
+/// Where the user finds session `intent`'s provider screen, and how they say
+/// they are done with it.
+fn frame_prompt(link: &str, intent: &str) -> String {
+	format!("{link}\nWhen you are done, type /funds close {intent}")
+}
+
+/// A CASH amount in units as dollars, with at least two decimals.
+fn cash(units: u128) -> String {
+	let scale = 10u128.pow(CASH_DECIMALS as u32);
+	let fraction = format!("{:0width$}", units % scale, width = CASH_DECIMALS);
+	format!("${}.{:0<2}", units / scale, fraction.trim_end_matches('0'))
+}
+
+/// Open a funding session for `amount` on the host's own behalf over
+/// `route`, as an app's Balance card does. Returns once the user started it
+/// with a provider or turned every quote down.
+pub async fn open(
+	runtime: &HostRuntime<SigningHost>,
+	direction: FundingDirection,
+	route: FundingRoute,
+	amount: u128,
+) -> Result<String, String> {
+	*host_route() = Some(route);
+	let opened = runtime.open_funding(direction, Some(amount)).await;
+	// An ask refused before its overlay opened did not take the route.
+	host_route().take();
+	Ok(match opened.map_err(|error| error.reason)? {
+		Some(intent) => {
+			format!("Funding session {intent} started; /funds resume {intent} shows where it is")
+		},
+		None => "No funding session started: no provider quoted, or you declined every quote"
+			.to_string(),
+	})
+}
+
+/// Where session `intent` stands, with the cancel offer and the provider
+/// screen waiting on the user, or how it ended. A screen the provider asked
+/// for that is not open yet is opened, and prints its own link.
+pub fn resume(runtime: &HostRuntime<SigningHost>, intent: &str) -> Result<String, String> {
+	let session = runtime.funding_session(intent);
+	let status = match &session {
+		Some(session) => format!("{:?}", session.status(truapi::current_unix_millis())),
+		None => {
+			let summary = runtime
+				.funding_summary(intent)
+				.ok_or_else(|| format!("no funding session {intent}"))?;
+			format!("{:?}", summary.status)
+		},
+	};
+	transcript().record(serde_json::json!({
+		"kind": "resumed",
+		"intent": intent,
+		"status": status,
+	}));
+	let Some(session) = session else {
+		return Ok(format!("{intent} ended: {status}"));
+	};
+	let direction = match session.direction {
+		FundingDirection::In => "add",
+		FundingDirection::Out => "send",
+	};
+	let amount = session.amount.map_or_else(|| "an amount to choose".to_string(), cash);
+	let provider = session.provider_id.as_ref().map_or("no provider yet", ProductId::as_str);
+	let mut lines = vec![format!("{intent}: {direction} {amount} with {provider}, {status}")];
+	if let Some(FundingCancel::Offered { fee, refund, .. }) = &session.cancel {
+		lines.push(format!(
+			"The provider offers to cancel: it keeps {} and returns {}",
+			cash(*fee),
+			cash(*refund),
+		));
+	}
+	let open = frames().get(intent).map(|frame| frame_prompt(&frame.link, intent));
+	match open {
+		Some(prompt) => lines.push(prompt),
+		None => {
+			runtime.open_provider_frame(intent);
+		},
+	}
+	Ok(lines.join("\n"))
+}
+
+/// Pay `amount` from the balance to a contact once the user approves: the
+/// one called `name`, or else the one the contact picker offers. The payment
+/// completes in the ledger `TRUAPI_FUNDING_LEDGER` names, as a product's
+/// does; a host without one has no payment engine.
+pub async fn send_to_contact(
+	user: &CliPlatform,
+	name: Option<&str>,
+	amount: u128,
+) -> Result<String, String> {
+	let (contact, account) = contacts::payee(name).ok_or_else(|| match name {
+		Some(name) => format!("no contact called {name}"),
+		None => "no contact to pay".to_string(),
+	})?;
+	let ledger = ledger_path().ok_or_else(|| {
+		"this host has no payment engine: set TRUAPI_FUNDING_LEDGER (test networks only)"
+			.to_string()
+	})?;
+	let destination = format!("0x{}", hex::encode(account));
+	let detail = format!("{} to {contact} ({destination})", cash(amount));
+	if !user.decide("send to a contact", detail.clone()).await {
+		return Ok(format!("Not sent: {detail}"));
+	}
+	let payment = serde_json::json!({
+		"kind": "contact_payment",
+		"contact": contact,
+		"destination": destination,
+		"amount": amount.to_string(),
+	});
+	append_to_ledger(&ledger, &payment)?;
+	transcript().record(payment);
+	Ok(format!("Sent {detail}, completed in the ledger"))
 }
 
 /// Close session `intent`'s open provider screen as the user. Returns
@@ -443,8 +592,10 @@ impl FundingPlatform for CliFundingHost {
 		self.quotes_pushed.send_modify(|pushed| *pushed = pushed.wrapping_add(1));
 	}
 
-	/// Take the default route, ask its providers for quotes, and put each
-	/// quote to the user until they pick one.
+	/// Select the ask's route, ask its providers for quotes, and put each
+	/// quote to the user until they pick one. The host's own ask goes over
+	/// the route its `/funds` command named, a product's over
+	/// [`product_route`].
 	async fn present_funding(
 		&self,
 		product: Option<&ProductContext>,
@@ -459,7 +610,11 @@ impl FundingPlatform for CliFundingHost {
 		};
 		let amount = session.amount.map(|amount| amount.to_string());
 		let asker = product.map_or("the host", |product| product.product_id.as_str());
-		let selected = self.served_route(&runtime, &session.intent).await;
+		let route = match product {
+			Some(_) => product_route(),
+			None => host_route().take(),
+		};
+		let selected = self.served_route(&runtime, &session.intent, route.as_ref()).await;
 		let providers: Vec<ProductId> = selected
 			.iter()
 			.flat_map(|(_, options)| &options.candidates)
@@ -515,7 +670,7 @@ impl FundingPlatform for CliFundingHost {
 
 	/// Print a link to the provider's screen: its App on dotNS at the route,
 	/// or the page itself. It stays open until the provider closes it or the
-	/// user types `/funding close`. Under `--auto-accept` it finishes at once,
+	/// user types `/funds close`. Under `--auto-accept` it finishes at once,
 	/// a page at its return URL.
 	async fn present_provider_frame(
 		&self,
@@ -537,7 +692,7 @@ impl FundingPlatform for CliFundingHost {
 		};
 		crate::terminal_ui::output_success(
 			format!("{} asks you to open a screen for {intent}", provider.product_id),
-			Some(format!("{link}\nWhen you are done, type /funding close {intent}")),
+			Some(frame_prompt(&link, &intent)),
 		);
 		self.transcript.record(serde_json::json!({
 			"kind": "frame",
@@ -549,10 +704,7 @@ impl FundingPlatform for CliFundingHost {
 			finished
 		} else {
 			let (answer, answered) = oneshot::channel();
-			FRAMES
-				.lock()
-				.unwrap_or_else(PoisonError::into_inner)
-				.insert(intent.clone(), answer);
+			frames().insert(intent.clone(), OpenFrame { link, answer });
 			answered.await.unwrap_or(FundingFrameOutcome::Dismissed)
 		};
 		self.transcript.record(serde_json::json!({
@@ -589,6 +741,21 @@ impl FundingFeed for CliFundingHost {
 	fn funding_options_changed(&self, _intent: String) {
 		self.options_changed.send_modify(|changed| *changed = changed.wrapping_add(1));
 	}
+}
+
+/// The ledger file `TRUAPI_FUNDING_LEDGER` names, if any.
+fn ledger_path() -> Option<PathBuf> {
+	std::env::var_os("TRUAPI_FUNDING_LEDGER").map(PathBuf::from)
+}
+
+/// Append `line` to the ledger file `ledger`.
+fn append_to_ledger(ledger: &Path, line: &serde_json::Value) -> Result<(), String> {
+	OpenOptions::new()
+		.create(true)
+		.append(true)
+		.open(ledger)
+		.and_then(|mut file| file.write_all(format!("{line}\n").as_bytes()))
+		.map_err(|error| format!("funding ledger could not be appended to: {error}"))
 }
 
 /// Top-up and payment engines over a ledger file: every top-up claims in full
@@ -632,13 +799,7 @@ impl CliPaymentHost {
 			"id": hex::encode(id),
 			"amount": amount.to_string(),
 		});
-		OpenOptions::new()
-			.create(true)
-			.append(true)
-			.open(&self.ledger)
-			.and_then(|mut file| file.write_all(format!("{line}\n").as_bytes()))
-			.map(|()| true)
-			.map_err(|error| format!("funding ledger could not be appended to: {error}"))
+		append_to_ledger(&self.ledger, &line).map(|()| true)
 	}
 }
 

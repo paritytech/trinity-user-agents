@@ -116,30 +116,6 @@ fn parses_all_operational_commands() {
 	);
 	assert_eq!(parse_command("/copy"), Ok(ShellCommand::Copy));
 	assert_eq!(parse_command("/renew"), Ok(ShellCommand::Renew));
-	assert_eq!(
-		parse_command("/funding cancel fs_abc"),
-		Ok(ShellCommand::Funding(FundingCommand::Cancel("fs_abc".to_string())))
-	);
-	assert_eq!(
-		parse_command("/funding sessions"),
-		Ok(ShellCommand::Funding(FundingCommand::Sessions))
-	);
-	assert_eq!(
-		parse_command("/funding close fs_abc"),
-		Ok(ShellCommand::Funding(FundingCommand::Close("fs_abc".to_string())))
-	);
-	assert_eq!(
-		parse_command(r#"/funding write fs_abc fundtest:action:fs_abc {"kind": "wallet-sent"}"#),
-		Ok(ShellCommand::Funding(FundingCommand::Write {
-			intent: "fs_abc".to_string(),
-			key: "fundtest:action:fs_abc".to_string(),
-			value: r#"{"kind": "wallet-sent"}"#.to_string(),
-		}))
-	);
-	assert!(parse_command("/funding write fs_abc key").is_err());
-	assert!(parse_command("/funding cancel").is_err());
-	assert!(parse_command("/funding cancel fs_abc extra").is_err());
-	assert!(parse_command("/funding").is_err());
 	assert_eq!(parse_command("/devices"), Ok(ShellCommand::Devices(DeviceCommand::List)));
 	assert_eq!(
 		parse_command(&format!("/devices --remove 0x{DEVICE_ID}")),
@@ -455,5 +431,85 @@ fn log_completion_offers_levels_after_command_for_both_hosts() {
 				.collect::<Vec<_>>(),
 			["/log error", "/log warn", "/log info", "/log debug", "/log trace",]
 		);
+	}
+}
+
+/// Parse a `/funds` line.
+fn funds(line: &str) -> Result<FundingCommand, CommandParseError> {
+	parse_command(line).map(|command| match command {
+		ShellCommand::Funding(command) => command,
+		other => panic!("{line} parsed as {other:?}"),
+	})
+}
+
+#[test]
+fn funds_commands_act_on_sessions() {
+	assert_eq!(funds("/funds sessions"), Ok(FundingCommand::Sessions));
+	assert_eq!(funds("/funds cancel fs_abc"), Ok(FundingCommand::Cancel("fs_abc".to_string())));
+	assert_eq!(funds("/funds close fs_abc"), Ok(FundingCommand::Close("fs_abc".to_string())));
+	assert_eq!(funds("/funds resume fs_abc"), Ok(FundingCommand::Resume("fs_abc".to_string())));
+	assert_eq!(
+		funds(r#"/funds write fs_abc fundtest:action:fs_abc {"kind": "wallet-sent"}"#),
+		Ok(FundingCommand::Write {
+			intent: "fs_abc".to_string(),
+			key: "fundtest:action:fs_abc".to_string(),
+			value: r#"{"kind": "wallet-sent"}"#.to_string(),
+		})
+	);
+	for refused in [
+		"/funds",
+		"/funds write fs_abc key",
+		"/funds cancel",
+		"/funds cancel fs_abc extra",
+		"/funds resume",
+	] {
+		assert!(funds(refused).is_err(), "{refused}");
+	}
+}
+
+#[test]
+fn funds_add_and_send_name_a_rail_and_an_amount() {
+	let open = |direction, route, amount| Ok(FundingCommand::Open { direction, route, amount });
+	assert_eq!(
+		funds("/funds add crypto $10"),
+		open(FundingDirection::In, FundingRoute::Crypto(None), 10_000_000)
+	);
+	assert_eq!(
+		funds("/funds add crypto 10.5 polkadot:USDT"),
+		open(
+			FundingDirection::In,
+			FundingRoute::Crypto(Some(("polkadot".to_string(), "USDT".to_string()))),
+			10_500_000,
+		)
+	);
+	assert_eq!(
+		funds("/funds add card $25 de"),
+		open(FundingDirection::In, FundingRoute::Card(Some("DE".to_string())), 25_000_000)
+	);
+	assert_eq!(
+		funds("/funds send bank $0.000001"),
+		open(FundingDirection::Out, FundingRoute::Bank(None), 1)
+	);
+	assert_eq!(
+		funds("/funds send contact alice $10"),
+		Ok(FundingCommand::SendContact { name: Some("alice".to_string()), amount: 10_000_000 })
+	);
+	assert_eq!(
+		funds("/funds send contact $10"),
+		Ok(FundingCommand::SendContact { name: None, amount: 10_000_000 })
+	);
+	for refused in [
+		"/funds add crypto",
+		"/funds add wire $10",
+		"/funds add crypto $0",
+		"/funds add crypto $1.0000001",
+		"/funds add crypto ten",
+		"/funds add crypto $10 polkadot",
+		"/funds add card $10 DE FR",
+		"/funds send contact",
+		"/funds send contact alice bob $10",
+		"/funds send contact alice",
+	] {
+		assert!(funds(refused).is_err(), "{refused}");
 	}
 }

@@ -50,3 +50,11 @@ async fn a_route_no_provider_serves_ends_once_every_provider_is_read() {
 	assert_eq!((read, unread, unread_after), (None, None, PROVIDER_READ_WAIT));
 	assert!(read_after <= Duration::from_secs(1) + PROVIDER_READ_POLL, "{read_after:?}");
 }
+
+#[test]
+fn an_amount_reads_as_dollars_with_at_least_two_decimals() {
+	assert_eq!(cash(10_000_000), "$10.00");
+	assert_eq!(cash(10_500_000), "$10.50");
+	assert_eq!(cash(1), "$0.000001");
+	assert_eq!(cash(1_234_560), "$1.23456");
+}

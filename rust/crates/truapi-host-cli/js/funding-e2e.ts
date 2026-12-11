@@ -83,6 +83,8 @@ export interface HostLine {
   kind: string;
   intent?: string;
   provider?: string | null;
+  product?: string | null;
+  contact?: string;
   tag?: string;
   amount?: string | null;
   progress?: string | null;
@@ -173,6 +175,10 @@ function actAsUser(command: string) {
   if (!pipe) throw new Error("TRUAPI_FUNDING_USER not set");
   appendFileSync(pipe, `${command}\n`);
 }
+
+/** An amount in CASH units as the user types it. */
+const typed = (units: bigint) =>
+  `${units / 1_000_000n}.${(units % 1_000_000n).toString().padStart(6, "0")}`;
 
 async function requestFunding(
   client: TrUApiClient,
@@ -346,7 +352,7 @@ export async function runFundingStart(
   await check("provider_cancel", async () => {
     const intent = await requestFunding(client, "In", AMOUNTS.cancelled);
     await workerDid(workerLog, "assigned", intent);
-    actAsUser(`/funding cancel ${intent}`);
+    actAsUser(`/funds cancel ${intent}`);
     await workerDid(workerLog, "cancel", intent);
     const last = await ended(client, intent);
     if (last?.tag !== "Failed" || last.value.reason.tag !== "Cancelled") {
@@ -358,7 +364,7 @@ export async function runFundingStart(
   await check("provider_cancel_offer_accepted", async () => {
     const intent = await requestFunding(client, "In", AMOUNTS.offered);
     await stepDone(workerLog, intent, "payment_received");
-    actAsUser(`/funding cancel ${intent}`);
+    actAsUser(`/funds cancel ${intent}`);
     await hostSaw(
       hostLog,
       (line) =>
@@ -376,6 +382,48 @@ export async function runFundingStart(
       throw new Error(`ended as ${stringify(last)}`);
     }
     return "after the payment arrived the worker offered terms, the user accepted, and the worker refunded";
+  });
+
+  await check("user_adds_funds", async () => {
+    actAsUser(`/funds add crypto ${typed(AMOUNTS.cancelled)} polkadot:USDT`);
+    const { intent } = await hostSaw(
+      hostLog,
+      (line) =>
+        line.kind === "presented" &&
+        line.product === null &&
+        line.outcome === "Started",
+      "of the user's own session starting",
+    );
+    if (!intent) throw new Error("the host named no session");
+    await workerDid(workerLog, "assigned", intent);
+    actAsUser(`/funds resume ${intent}`);
+    await hostSaw(
+      hostLog,
+      (line) => line.kind === "resumed" && line.intent === intent,
+      `of the user resuming ${intent}`,
+    );
+    actAsUser(`/funds cancel ${intent}`);
+    await workerDid(workerLog, "cancel", intent);
+    await hostSaw(
+      hostLog,
+      (line) => line.kind === "cancel" && line.intent === intent,
+      `of the user's cancel of ${intent}`,
+    );
+    return "the user's /funds add opened a session with no product behind it, the worker took it, and the user resumed and cancelled it";
+  });
+
+  await check("user_pays_contact", async () => {
+    const amount = 500_000n;
+    actAsUser(`/funds send contact alice ${typed(amount)}`);
+    const paid = await hostSaw(
+      hostLog,
+      (line) => line.kind === "contact_payment" && line.contact === "alice",
+      "of the payment to alice",
+    );
+    if (paid.amount !== amount.toString()) {
+      throw new Error(`paid ${stringify(paid)}`);
+    }
+    return "the user's payment to a contact completed on the ledger";
   });
 
   // Left open for the run after the restart.
@@ -402,6 +450,12 @@ export async function runFundingResume(
   await cases(rows)("provider_resumes_after_restart", async () => {
     if (!resumed) throw new Error("the first run left no session open");
     const { intent, topUpId } = resumed;
+    actAsUser(`/funds resume ${intent}`);
+    await hostSaw(
+      hostLog,
+      (line) => line.kind === "resumed" && line.intent === intent,
+      `of the user resuming ${intent}`,
+    );
     const assigned = await until(
       () =>
         jsonLines<WorkerLine>(workerLog).findLast(
@@ -433,7 +487,7 @@ export async function runFundingResume(
         line.tag === "Delivered",
       `of ${intent} delivered`,
     );
-    return "the restarted host started the worker for the open session, which resumed from its kept top-up and delivered";
+    return "the restarted host answered the user's /funds resume and started the worker for the open session, which resumed from its kept top-up and delivered";
   });
   return rows;
 }
