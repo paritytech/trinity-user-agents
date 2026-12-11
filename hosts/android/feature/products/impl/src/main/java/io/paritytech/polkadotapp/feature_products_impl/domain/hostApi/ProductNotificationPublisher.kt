@@ -28,7 +28,7 @@ class ProductNotificationPublisher @Inject constructor(
             .setContentText(text)
             .setupDefaultNotification(
                 deepLink = deeplink?.let(Uri::parse),
-                // Own PendingIntent per notification, so a tap carries this notification's extras.
+                // Own PendingIntent per notification, so one tap cannot replace another's intent.
                 contentIntentRequestCode = notificationId.value,
             )
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)

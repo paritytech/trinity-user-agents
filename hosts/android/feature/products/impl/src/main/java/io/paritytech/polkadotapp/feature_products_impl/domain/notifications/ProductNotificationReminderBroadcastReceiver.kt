@@ -1,5 +1,3 @@
-@file:OptIn(ExperimentalTime::class)
-
 package io.paritytech.polkadotapp.feature_products_impl.domain.notifications
 
 import android.content.BroadcastReceiver
@@ -11,7 +9,6 @@ import io.paritytech.polkadotapp.feature_products_impl.data.scheduledNotificatio
 import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.ProductNotificationPublisher
 import uniffi.truapi.ProductId
 import javax.inject.Inject
-import kotlin.time.ExperimentalTime
 
 @AndroidEntryPoint
 class ProductNotificationReminderBroadcastReceiver : BroadcastReceiver() {
@@ -27,9 +24,6 @@ class ProductNotificationReminderBroadcastReceiver : BroadcastReceiver() {
 
     @Inject
     lateinit var repository: ScheduledProductNotificationRepository
-
-    @Inject
-    lateinit var telemetry: ProductNotificationTelemetry
 
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != ACTION_POST_PRODUCT_NOTIFICATION) return

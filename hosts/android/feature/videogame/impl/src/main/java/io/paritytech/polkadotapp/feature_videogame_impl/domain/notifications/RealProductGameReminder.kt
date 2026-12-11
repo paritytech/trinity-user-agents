@@ -65,19 +65,16 @@ class RealProductGameReminder @Inject constructor(
                     calendar.addGame(startsAtMillis)
                     EVERY_PERMISSION_GRANTED
                 }
-                .onFailure { failure ->
+                .onFailure {
                     lock.withLock { scheduledFor(productId)?.also(::remove) }
                 }
         }
 
-    override suspend fun cancel(productId: ProductId) {
-        cancelHeld(productId)
-    }
-
-    private suspend fun cancelHeld(productId: ProductId): ScheduledProductGame? = requestLock.withLock {
+    override suspend fun cancel(productId: ProductId) = requestLock.withLock {
         lock.withLock {
             scheduledFor(productId)?.also(::remove)
         }
+        Unit
     }
 
     override suspend fun restore() {

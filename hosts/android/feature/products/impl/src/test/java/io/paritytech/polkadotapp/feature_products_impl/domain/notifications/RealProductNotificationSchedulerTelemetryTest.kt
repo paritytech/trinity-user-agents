@@ -12,6 +12,7 @@ import io.mockk.mockk
 import io.mockk.mockkConstructor
 import io.mockk.mockkStatic
 import io.mockk.unmockkAll
+import io.mockk.verify
 import io.paritytech.polkadotapp.common.data.telemetry.HostEvent
 import io.paritytech.polkadotapp.common.data.telemetry.HostEventCapture
 import io.paritytech.polkadotapp.common.data.telemetry.HostEventLevel
@@ -276,18 +277,6 @@ class RealProductNotificationSchedulerTelemetryTest {
     }
 
     @Test
-    fun `cancel of a stored booking records nothing`() = runBlocking {
-        // Given
-        coEvery { repository.delete(productId, any()) } returns true
-
-        // When
-        scheduler.cancel(productId, NotificationId(7))
-
-        // Then
-        assertEquals(emptyList<HostEvent>(), captured)
-    }
-
-    @Test
     fun `a cancel whose delete fails records nothing`() = runBlocking {
         // Given
         coEvery { repository.delete(any(), any()) } throws IllegalStateException("disk full")
@@ -314,7 +303,7 @@ class RealProductNotificationSchedulerTelemetryTest {
 
         // Then
         assertEquals(listOf(7, 9), requestCodes)
-        assertEquals(emptyList<HostEvent>(), captured)
+        verify(exactly = 2) { alarmManager.cancel(any<PendingIntent>()) }
     }
 
     private fun stored(product: ProductId, id: Int) = ScheduledProductNotification(

@@ -39,13 +39,13 @@ class RealProductGameReminderTest {
         coEvery { requestNotifications() } coAnswers {
             val pending = pendingNotificationsAnswer.also { pendingNotificationsAnswer = null }
             val allowed = pending?.await() ?: notificationsAllowed
-            grantedOr(allowed, GameReminderSkipReason.NOTIFICATIONS_REFUSED, "notifications are not allowed")
+            grantedOr(allowed, "notifications are not allowed")
         }
         coEvery { requestExactAlarms() } answers {
-            grantedOr(exactAlarmsAllowed, GameReminderSkipReason.ALARMS_REFUSED, "alarms are turned off")
+            grantedOr(exactAlarmsAllowed, "alarms are turned off")
         }
         coEvery { requestCalendar() } answers {
-            grantedOr(calendarAllowed, GameReminderSkipReason.CALENDAR_REFUSED, "calendar access is turned off")
+            grantedOr(calendarAllowed, "calendar access is turned off")
         }
     }
 
@@ -272,8 +272,8 @@ class RealProductGameReminderTest {
         calendarAllowed = calendar
     }
 
-    private fun grantedOr(allowed: Boolean, skipReason: GameReminderSkipReason, message: String) =
-        if (allowed) Result.success(Unit) else reminderPermissionRefused(skipReason, message)
+    private fun grantedOr(allowed: Boolean, message: String) =
+        if (allowed) Result.success(Unit) else reminderPermissionRefused(message)
 
     private fun withPendingNotificationsPrompt() =
         CompletableDeferred<Boolean>().also { pendingNotificationsAnswer = it }
