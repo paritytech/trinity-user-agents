@@ -57,3 +57,10 @@ public actor AsyncValue<Value> {
         continuation.resume(throwing: CancellationError())
     }
 }
+
+public extension AsyncValue where Value == Void {
+    /// A one-shot latch: `get()` suspends until the first `signal()`.
+    func signal() {
+        set(())
+    }
+}

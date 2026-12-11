@@ -183,10 +183,12 @@ after activation. A name the host passes is shown until a record answers.
 Both host configs carry a `Stack`, the core's only chain configuration. Its
 doc in `src/stack.rs` lists what it holds.
 
-A native or browser shell puts three things in its runtime config: the stack's
-pointer, the signed descriptor its build bundles, and the build's
-[`ReservedValuesPolicy`](src/stack.rs), whose doc says what the core reserves
-and which policies it refuses. The core resolves the `Stack` from them with
+A native or browser shell puts the bytes of two files in its runtime config:
+its build config and the descriptor copy the config names. The core
+reads the config with [`BuildConfig`](src/stack/build_config.rs), which gives
+the stack's link and the build's [`ReservedValuesPolicy`](src/stack.rs), whose
+doc says what the core reserves and which policies it refuses. It resolves the
+`Stack` from the link's pointer, the copy and the policy with
 `StackRefresh::load`.
 
 A stack its build ships no copy of, such as one a developer passes to the CLI,
@@ -296,12 +298,15 @@ belong to, so the host has to keep stacks apart. A host that can run more than
 one stack gives each one its own `CoreStorage`, `ProductStorage`, encrypted
 store and core database directory, and chooses them before it starts the core.
 
-It chooses them by the stack's pointer, not by anything in the descriptor. A
-fork has the same genesis hashes and TLD as its source, and its descriptor can
-declare any `id`, its source's included.
+It chooses them by the stack's pointer. The descriptor cannot tell stacks
+apart: a fork has the same genesis hashes and TLD as its source, and its
+descriptor can declare any `id`, its source's included.
 
 The CLI keeps each stack's state in a directory of its own, as its
-[README](../truapi-host-cli/README.md#state-directory) describes.
+[README](../truapi-host-cli/README.md#state-directory) describes. A native or
+browser shell hands the core its build config as bytes, and the core never
+gives the shell the pointer, only the URL in a fetch request once it has
+started, so a shell has no pointer to choose storage by yet.
 
 #### Descriptor refresh
 

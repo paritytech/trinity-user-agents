@@ -94,6 +94,7 @@ import io.paritytech.polkadotapp.database.migrations.Migration68To69
 import io.paritytech.polkadotapp.database.migrations.Migration69To70Spec
 import io.paritytech.polkadotapp.database.migrations.Migration72To73Spec
 import io.paritytech.polkadotapp.database.migrations.Migration73To74Spec
+import io.paritytech.polkadotapp.database.migrations.Migration77To78Spec
 import io.paritytech.polkadotapp.database.model.BrowserTabLocal
 import io.paritytech.polkadotapp.database.model.ChatAcceptanceLocal
 import io.paritytech.polkadotapp.database.model.ChatBotStateLocal
@@ -150,7 +151,7 @@ import io.paritytech.polkadotapp.database.model.chain.ChainNodeLocal
 import io.paritytech.polkadotapp.database.model.chain.ChainRuntimeInfoLocal
 
 @Database(
-    version = 77,
+    version = 78,
     entities = [
         ProductFundingOperationLocal::class,
         ChainLocal::class,
@@ -304,6 +305,7 @@ import io.paritytech.polkadotapp.database.model.chain.ChainRuntimeInfoLocal
         AutoMigration(from = 75, to = 76),
         // Add scheduled_product_notifications.title (the title a trusted product names)
         AutoMigration(from = 76, to = 77),
+        AutoMigration(from = 77, to = 78, spec = Migration77To78Spec::class),
     ]
 )
 @TypeConverters(

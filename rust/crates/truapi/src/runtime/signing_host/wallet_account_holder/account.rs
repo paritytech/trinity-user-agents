@@ -1,12 +1,18 @@
 //! Wallet account execution and access to other products' keys.
 
-use super::{WalletAccountHolder, WalletKeys, allowance::AllowanceAllocationError};
+use super::{
+	UndeliveredGrant, UndeliveredGrantKind, WalletAccountHolder, WalletKeys,
+	allowance::{AllowanceAllocationError, IssuedGrant},
+};
 use std::sync::Arc;
 
 use crate::{
 	host_internal::{
 		extrinsic::{Sr25519Signer, build_signed_transaction, local_transaction_metadata},
-		sso_messages::{OnExistingAllowancePolicy, RingVrfError},
+		sso_messages::{
+			HonourError, HonourOperation, HonourStatusQuery, HonourStatusResponse,
+			OnExistingAllowancePolicy, RingVrfError,
+		},
 		transaction::sign_extrinsic_payload,
 	},
 	host_logic::{
@@ -18,10 +24,9 @@ use crate::{
 	runtime::{
 		allowances::AllowanceResource,
 		authority::{
-			AccountGrant, AccountGrantOutcome, AccountHolder, AccountInvocation, Allowance,
-			AuthorityError, AuthoritySession, AutoSigningKey, BulletinAllowanceKey,
-			CreateTransactionAuthorityRequest, GrantKeeping, SignPayloadAuthorityRequest,
-			SignRawAuthorityRequest, StatementStoreAllowanceKey, SubtreeResolution,
+			AccountGrant, AccountGrantOutcome, AccountHolder, AccountInvocation, AuthorityError,
+			AuthoritySession, CreateTransactionAuthorityRequest, GrantKeeping, ReviewPrompt,
+			SignPayloadAuthorityRequest, SignRawAuthorityRequest, SubtreeResolution,
 		},
 		authority_cancellation_error,
 		contacts::ContactHandleKey,
@@ -52,6 +57,9 @@ use truapi::{
 };
 
 impl WalletAccountHolder {
+	/// Keep grants for the current wallet activation.
+	pub const GRANT_KEEPING: GrantKeeping = GrantKeeping::Wallet;
+
 	fn caller_key_handle(
 		invocation: &AccountInvocation<'_>,
 		index: DerivationIndex,
@@ -213,8 +221,7 @@ impl WalletAccountHolder {
 		entropy: &[u8; 32],
 	) -> Result<(), RingVrfError> {
 		(entry.public_key == Some(vrf.member(entropy)?)).ok_or_else(|| RingVrfError::Unknown {
-			reason: "registered ring-VRF public key does not match the active wallet"
-				.to_string(),
+			reason: "registered ring-VRF public key does not match the active wallet".to_string(),
 		})
 	}
 
@@ -260,8 +267,6 @@ impl WalletAccountHolder {
 
 #[async_trait::async_trait]
 impl AccountHolder for WalletAccountHolder {
-	const GRANT_KEEPING: GrantKeeping = GrantKeeping::Wallet;
-
 	fn current_session(&self) -> Option<AuthoritySession> {
 		let state = self.lifecycle.lock().expect("wallet lifecycle mutex poisoned");
 		let session = self.session_state.current()?;
@@ -292,6 +297,30 @@ impl AccountHolder for WalletAccountHolder {
 			.map_err(|reason| AuthorityError::Unknown { reason })
 	}
 
+	/// Issue the grants one at a time, each on a task that outlives the call.
+	///
+	/// The stream's final step, reached once every resource has been
+	/// answered and the consumer polls past the last outcome, settles what
+	/// the product was owed for the kinds this request registered itself and
+	/// the kinds it asked for under `Increase` and was served from the owed
+	/// registration instead, as [`IssuedGrant::settles`] records. It does so
+	/// only if the call is not withdrawn at that moment. An `Ignore` request
+	/// served from an existing registration, as the host's internal key
+	/// paths usually are, settles nothing, so what was registered stays owed
+	/// until the product's own request is served from it. A request that was
+	/// withdrawn or failed partway never reaches that step. Every consumer
+	/// drains the stream to its end: [`HostAccounts`] collects every outcome
+	/// into the response, the SSO service does the same for the pairing
+	/// host, and [`Self::ensure_allowance`] polls past its one outcome.
+	///
+	/// Accepted edges: a withdrawal landing between that check and the
+	/// dispatcher's own withdrawn check reaches the product as `Cancelled`
+	/// with the debt settled, which costs one slot in a window well under a
+	/// millisecond; concurrent requests from one product may be served from
+	/// the same registration; and a grant the host then fails to retain is
+	/// answered `NotAvailable` while its kind is still settled.
+	///
+	/// [`HostAccounts`]: crate::runtime::host_accounts::HostAccounts
 	async fn allocate_grants<'a>(
 		&'a self,
 		invocation: AccountInvocation<'a>,
@@ -301,9 +330,19 @@ impl AccountHolder for WalletAccountHolder {
 		let product_id = invocation.caller.product_id().ok_or(AuthorityError::Rejected)?.clone();
 		self.require_current_session(invocation.session)?;
 		Ok(stream::unfold(
-			(request.resources.into_iter(), product_id, invocation),
-			move |(mut resources, product_id, invocation)| async move {
-				let resource = resources.next()?;
+			(request.resources.into_iter(), product_id, invocation, Vec::new()),
+			move |(mut resources, product_id, invocation, mut granted)| async move {
+				let Some(resource) = resources.next() else {
+					if !invocation.call.cancel().is_cancelled() {
+						for kind in granted {
+							let grant =
+								UndeliveredGrant::new(invocation.session, product_id.clone(), kind);
+							self.clear_undelivered_grant(&grant).await;
+						}
+					}
+					return None;
+				};
+				let kind = UndeliveredGrantKind::of(&resource);
 				let outcome = async {
 					self.require_current_session(invocation.session)?;
 					if let Some(reason) = invocation.call.cancel().reason() {
@@ -314,51 +353,8 @@ impl AccountHolder for WalletAccountHolder {
 					// and then reporting a refusal would leave the two disagreeing.
 					#[cfg(feature = "test-host")]
 					self.resource_controls.refuse_withheld(&resource)?;
-					let grant = match resource {
-						api::AllocatableResource::StatementStoreAllowance => {
-							let allocation = self
-								.allocate_statement_store_allowance(
-									invocation.session,
-									&product_id,
-									policy,
-								)
-								.await?;
-							AccountGrant::Allowance(Allowance::StatementStore {
-								key: StatementStoreAllowanceKey::from_secret_bytes(
-									allocation.secret,
-								)?,
-								period: Some(allocation.period),
-							})
-						},
-						api::AllocatableResource::BulletinAllowance => AccountGrant::Allowance(
-							Allowance::Bulletin(BulletinAllowanceKey::from_secret_bytes(
-								self.allocate_bulletin_allowance(
-									invocation.session,
-									&product_id,
-									policy,
-								)
-								.await?,
-							)?),
-						),
-						api::AllocatableResource::SmartContractAllowance(index) => {
-							self.allocate_smart_contract_allowance(
-								invocation.session,
-								&product_id,
-								index,
-								policy,
-							)
-							.await?;
-							AccountGrant::SmartContract
-						},
-						api::AllocatableResource::AutoSigning => self
-							.with_keys::<_, AuthorityError>(invocation.session, |keys| {
-								Ok(AccountGrant::AutoSigning(AutoSigningKey::from_parts(
-									keys.product_subtree_keypair(&product_id)?.secret.to_bytes(),
-									keys.ring_vrf_domain_entropy(&product_id)?,
-								)))
-							})?,
-					};
-					Ok(grant)
+					self.allocate_resource_detached(&invocation, &product_id, resource, policy)
+						.await
 				}
 				.await;
 				let outcome = self
@@ -366,7 +362,12 @@ impl AccountHolder for WalletAccountHolder {
 					.map_err(AllowanceAllocationError::from)
 					.and(outcome);
 				let outcome = match outcome {
-					Ok(grant) => Ok(AccountGrantOutcome::Allocated(grant)),
+					Ok(IssuedGrant { grant, settles }) => {
+						if settles {
+							granted.extend(kind);
+						}
+						Ok(AccountGrantOutcome::Allocated(grant))
+					},
 					Err(AllowanceAllocationError::Authority(
 						error @ (AuthorityError::Disconnected | AuthorityError::Cancelled(_)),
 					)) => Err(error),
@@ -377,7 +378,7 @@ impl AccountHolder for WalletAccountHolder {
 						Ok(AccountGrantOutcome::NotAvailable { reason: Some(error.to_string()) })
 					},
 				};
-				Some((outcome, (resources, product_id, invocation)))
+				Some((outcome, (resources, product_id, invocation, granted)))
 			},
 		)
 		.boxed())
@@ -400,7 +401,10 @@ impl AccountHolder for WalletAccountHolder {
 				policy,
 			)
 			.await?;
-		match grants.next().await.transpose()? {
+		let outcome = grants.next().await.transpose()?;
+		// Polling past the outcome is what settles the debt it was served from.
+		while grants.next().await.is_some() {}
+		match outcome {
 			Some(AccountGrantOutcome::Allocated(grant)) => Ok(grant),
 			Some(AccountGrantOutcome::NotAvailable { reason }) => {
 				Err(AuthorityError::Unavailable {
@@ -705,6 +709,35 @@ impl AccountHolder for WalletAccountHolder {
 			Self::require_matching_registered_public_key(&vrf, &entry, &entropy)?;
 			vrf.sign(&entropy, &request.message)
 		})
+	}
+
+	async fn honour(
+		&self,
+		invocation: AccountInvocation<'_>,
+		operation: HonourOperation,
+		prompt: &ReviewPrompt<'_>,
+	) -> Result<(), HonourError> {
+		#[cfg(not(target_arch = "wasm32"))]
+		return self.submit_honour(invocation, operation, prompt).await;
+		#[cfg(target_arch = "wasm32")]
+		{
+			let _ = (invocation, operation, prompt);
+			Err(HonourError::Unsupported)
+		}
+	}
+
+	async fn honour_status(
+		&self,
+		invocation: AccountInvocation<'_>,
+		query: HonourStatusQuery,
+	) -> HonourStatusResponse {
+		#[cfg(not(target_arch = "wasm32"))]
+		return self.read_honour_status(invocation, query.subject).await;
+		#[cfg(target_arch = "wasm32")]
+		{
+			let _ = (invocation, query);
+			Err(HonourError::Unsupported)
+		}
 	}
 
 	async fn sign_statement_store_product_payload(

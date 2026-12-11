@@ -179,7 +179,7 @@ test(
       {
         hostConfig: {
           host: { name: "truapi-host node live test", platform: "Cli" },
-          stack: bundledStack("paseo-next-v2"),
+          stack: bundledStack("nightly"),
           pairing: { deeplinkScheme: "polkadotapp" },
         },
       },

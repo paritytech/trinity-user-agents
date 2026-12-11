@@ -157,7 +157,8 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
             secret: secret,
             liteUsername: settingsManager.string(for: .username),
             databaseDirectory: Self.coreDatabaseDirectory(),
-            deviceEncryptionKey: handedOverKey
+            deviceEncryptionKey: handedOverKey,
+            materialsEnabled: appliedConfig()?.materialsEnabled ?? false
         )
 
         let chainConnections = TrUAPIV2SpecConnectionPool(
@@ -220,12 +221,15 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
 
 extension TrUAPIHostRuntimeProvider {
     /// Assemble the immutable host-wide config. Every chain fact the core uses
-    /// comes from the stack this build bundles, ``TrUAPIBundledStack/current``.
+    /// comes from the stack this build bundles, ``TrUAPIBundledStack``.
+    /// `materialsEnabled` holds for the whole launch: with false the core draws
+    /// every Materials node Plain.
     static func makeRuntimeConfig(
         secret: Data,
         liteUsername: String?,
         databaseDirectory: String,
-        deviceEncryptionKey: Data?
+        deviceEncryptionKey: Data?,
+        materialsEnabled: Bool
     ) throws -> HostRuntimeConfig {
         let bundle = Bundle.main
         let version = bundle.appVersion.map { version in
@@ -237,8 +241,9 @@ extension TrUAPIHostRuntimeProvider {
             hostVersion: version,
             platformType: "ios",
             platformVersion: UIDevice.current.systemVersion,
-            stack: TrUAPIBundledStack.current.load(),
+            stack: TrUAPIBundledStack.load(),
             databaseDirectory: databaseDirectory,
+            materialsEnabled: materialsEnabled,
             localSessionSecret: secret,
             localSessionLiteUsername: liteUsername,
             deviceEncryptionKey: deviceEncryptionKey

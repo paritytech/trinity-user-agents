@@ -9,11 +9,15 @@ import * as S from "@parity/truapi/scale";
 import {
   AllocatableResource,
   Bytes32,
+  ChatRoomConfig,
   CodeFormat,
   ExecutableKind,
   FundingDirection,
   FundingQuote,
   FundingQuoteRefusal,
+  HonourAction,
+  HonourDirection,
+  HonourSubject,
   HostAccountSignVrfRequest,
   HostDevicePermissionRequest,
   HostSignPayloadRequest,
@@ -36,12 +40,16 @@ import type {
   FundingFrameTarget,
   GenericError,
   HostChatCreateRoomRequest,
+  HostChatDeleteRoomRequest,
   HostChatListSubscribeItem,
   HostChatPostMessageRequest,
   HostChatPostMessageResponse,
   HostChatRegisterBotRequest,
   HostChatRegisterBotResponse,
   HostChatSetRoomFooterRequest,
+  HostChatSetRoomMetadataRequest,
+  HostChatSetRoomPreviewRequest,
+  HostChatUpdateFeedRequest,
   HostFeatureSupportedRequest,
   HostFeatureSupportedResponse,
   HostFundingStatusSubscribeItem,
@@ -147,6 +155,37 @@ export interface ChainExtensionVersion {
    */
   extensionVersion: number;
 }
+
+/**
+ * What the host did with a change to a room: a metadata change, a preview, a
+ * delete or a feed update.
+ *
+ * It is the answer of the host, not an error, so a host returns it as it
+ * returns any other value. A host that does not serve the request answers
+ * `Unsupported`, and the product receives the `Unsupported` call error. An
+ * error that the host returns reaches the product as `HostFailure`.
+ */
+export type ChatRoomChangeOutcome = "Applied" | "Unsupported";
+
+/**
+ * How the product takes part in one room, as the host keeps it.
+ *
+ * `ChatPlatform::chat_room` answers it, so the core reads the room and its
+ * configuration in one host call.
+ */
+export type ChatRoomState =
+  /**
+   * The product never created the room.
+   */
+  | { tag: "Unknown"; value?: undefined }
+  /**
+   * The product takes part in the room as a bot.
+   */
+  | { tag: "Bot"; value?: undefined }
+  /**
+   * The product hosts the room.
+   */
+  | { tag: "Hosted"; value: { config: ChatRoomConfig } };
 
 /**
  * Core-owned host-private storage slots. Products never address these slots;
@@ -280,6 +319,15 @@ export type CoreStorageKey =
    * finds it finishes the same change.
    */
   | { tag: "PendingSessionRotation"; value?: undefined }
+  /**
+   * Allowances the signing host registered for a product that no
+   * request has yet carried to it: recorded as each registration lands,
+   * cleared when a request granted the allowance ends with its answer on
+   * the way to the product. The next request for the same product and
+   * resource delivers the registered allowance instead of spending
+   * another of the person's slots.
+   */
+  | { tag: "UndeliveredGrants"; value?: undefined }
   /**
    * The `ProductStorageScope` the values under unscoped product storage
    * keys belong to, SCALE-encoded.
@@ -538,6 +586,107 @@ export type FundingQuoteUnavailable =
   | { tag: "Timeout"; value?: undefined };
 
 /**
+ * Why an Honour request is not submitted.
+ */
+export type HonourNotice =
+  /**
+   * The user has a vote on the subject in this direction, or in either
+   * direction on a People runtime without `clear`.
+   */
+  | { tag: "AlreadyVoted"; value?: undefined }
+  /**
+   * The user's vote on the subject is in the other direction and its point
+   * is frozen.
+   */
+  | { tag: "ChangeTooSoon"; value: { availableAt: bigint } }
+  /**
+   * Every point is frozen or used by a vote in progress.
+   */
+  | { tag: "NoPointAvailable"; value: { availableAt: bigint } }
+  /**
+   * The user has no vote on the subject to clear.
+   */
+  | { tag: "NotVoted"; value?: undefined }
+  /**
+   * The point with the vote is frozen.
+   */
+  | { tag: "ClearTooSoon"; value: { availableAt: bigint } }
+  /**
+   * A vote or clear on the subject or on its point, from another product
+   * or another call, has no final status yet.
+   */
+  | { tag: "InProgress"; value?: undefined }
+  /**
+   * The user is not a full person, so cannot vote.
+   */
+  | { tag: "NotEligible"; value?: undefined };
+
+/**
+ * Sheet the core shows for an Honour vote or clear, on the device with the
+ * personhood key.
+ */
+export interface HonourReview {
+  /**
+   * Product the vote or clear is requested from.
+   */
+  callingProductId: ProductId;
+
+  /**
+   * The subject, with its name as the host normalized it.
+   */
+  subject: HonourSubject;
+
+  /**
+   * What the request does.
+   */
+  action: HonourAction;
+
+  /**
+   * Whether the sheet requests confirmation or states why the request is
+   * not submitted.
+   */
+  sheet: HonourSheet;
+}
+
+/**
+ * What an Honour sheet requests or states.
+ */
+export type HonourSheet =
+  /**
+   * Requests the user's confirmation.
+   */
+  | { tag: "Confirm"; value: { removal?: HonourVoteRemoval } }
+  /**
+   * States why the request is not submitted. The host shows one button,
+   * which acknowledges the notice and answers `true`. The product receives
+   * the reason only then, and `Declined` for any other answer.
+   */
+  | { tag: "Notice"; value: { reason: HonourNotice } };
+
+/**
+ * A vote of the user's that an Honour request removes. Times are seconds
+ * since the Unix epoch.
+ */
+export type HonourVoteRemoval =
+  /**
+   * The vote on this subject, which the request changes in direction or
+   * clears.
+   */
+  | {
+      tag: "SameSubject";
+      value: { direction: HonourDirection; voteTime: bigint };
+    }
+  /**
+   * A vote on another subject, which a new vote removes to free its point.
+   * The chain stores only that subject's id, so the sheet cannot show its
+   * name.
+   */
+  | {
+      tag: "OtherSubject";
+      value: { direction: HonourDirection; voteTime: bigint };
+    };
+
+/**
  * How a host's contact picker ended.
  */
 export type HostContactPick =
@@ -703,6 +852,9 @@ export type PermissionAuthorizationRequest =
   | { tag: "IdentityDisclosure"; value?: undefined }
   /**
    * Product-scoped permission to access another product's account context.
+   *
+   * One decision covers every executable of both products, so any executable
+   * id of either names the same decision.
    */
   | { tag: "AccountAccess"; value: { targetProductId: ProductId } }
   /**
@@ -1016,7 +1168,11 @@ export type UserConfirmationReview =
   /**
    * Move items out of an NFT purse the product does not own.
    */
-  | { tag: "NftPurseDrain"; value: NftPurseDrainReview };
+  | { tag: "NftPurseDrain"; value: NftPurseDrainReview }
+  /**
+   * Cast or clear the user's Honour vote for the requesting product.
+   */
+  | { tag: "Honour"; value: HonourReview };
 
 /**
  * Review shown before a product asks to access another product account.
@@ -1070,6 +1226,36 @@ export const ChainExtensionVersion: S.Codec<ChainExtensionVersion> = S.lazy(
       genesisHash: Bytes32,
       extensionVersion: S.u8,
     }) as S.Codec<ChainExtensionVersion>,
+);
+
+/**
+ * What the host did with a change to a room: a metadata change, a preview, a
+ * delete or a feed update.
+ *
+ * It is the answer of the host, not an error, so a host returns it as it
+ * returns any other value. A host that does not serve the request answers
+ * `Unsupported`, and the product receives the `Unsupported` call error. An
+ * error that the host returns reaches the product as `HostFailure`.
+ */
+export const ChatRoomChangeOutcome: S.Codec<ChatRoomChangeOutcome> = S.lazy(
+  (): S.Codec<ChatRoomChangeOutcome> => S.Status("Applied", "Unsupported"),
+);
+
+/**
+ * How the product takes part in one room, as the host keeps it.
+ *
+ * `ChatPlatform::chat_room` answers it, so the core reads the room and its
+ * configuration in one host call.
+ */
+export const ChatRoomState: S.Codec<ChatRoomState> = S.lazy(
+  (): S.Codec<ChatRoomState> =>
+    S.TaggedUnion({
+      Unknown: S._void,
+      Bot: S._void,
+      Hosted: S.Struct({ config: ChatRoomConfig }) as S.Codec<{
+        config: ChatRoomConfig;
+      }>,
+    }),
 );
 
 /**
@@ -1147,7 +1333,8 @@ export const CoreStorageKey: S.Codec<CoreStorageKey> = S.lazy(
       ] as const,
       SessionTimes: [18, S._void] as const,
       PendingSessionRotation: [19, S._void] as const,
-      UnscopedProductStorageOwner: [20, S._void] as const,
+      UndeliveredGrants: [20, S._void] as const,
+      UnscopedProductStorageOwner: [21, S._void] as const,
     }),
 );
 
@@ -1325,6 +1512,75 @@ export const FundingQuoteUnavailable: S.Codec<FundingQuoteUnavailable> = S.lazy(
         reason: FundingQuoteRefusal;
       }>,
       Timeout: S._void,
+    }),
+);
+
+/**
+ * Why an Honour request is not submitted.
+ */
+export const HonourNotice: S.Codec<HonourNotice> = S.lazy(
+  (): S.Codec<HonourNotice> =>
+    S.TaggedUnion({
+      AlreadyVoted: S._void,
+      ChangeTooSoon: S.Struct({ availableAt: S.u64 }) as S.Codec<{
+        availableAt: bigint;
+      }>,
+      NoPointAvailable: S.Struct({ availableAt: S.u64 }) as S.Codec<{
+        availableAt: bigint;
+      }>,
+      NotVoted: S._void,
+      ClearTooSoon: S.Struct({ availableAt: S.u64 }) as S.Codec<{
+        availableAt: bigint;
+      }>,
+      InProgress: S._void,
+      NotEligible: S._void,
+    }),
+);
+
+/**
+ * Sheet the core shows for an Honour vote or clear, on the device with the
+ * personhood key.
+ */
+export const HonourReview: S.Codec<HonourReview> = S.lazy(
+  (): S.Codec<HonourReview> =>
+    S.Struct({
+      callingProductId: ProductId,
+      subject: HonourSubject,
+      action: HonourAction,
+      sheet: HonourSheet,
+    }) as S.Codec<HonourReview>,
+);
+
+/**
+ * What an Honour sheet requests or states.
+ */
+export const HonourSheet: S.Codec<HonourSheet> = S.lazy(
+  (): S.Codec<HonourSheet> =>
+    S.TaggedUnion({
+      Confirm: S.Struct({ removal: S.Option(HonourVoteRemoval) }) as S.Codec<{
+        removal?: HonourVoteRemoval;
+      }>,
+      Notice: S.Struct({ reason: HonourNotice }) as S.Codec<{
+        reason: HonourNotice;
+      }>,
+    }),
+);
+
+/**
+ * A vote of the user's that an Honour request removes. Times are seconds
+ * since the Unix epoch.
+ */
+export const HonourVoteRemoval: S.Codec<HonourVoteRemoval> = S.lazy(
+  (): S.Codec<HonourVoteRemoval> =>
+    S.TaggedUnion({
+      SameSubject: S.Struct({
+        direction: HonourDirection,
+        voteTime: S.u64,
+      }) as S.Codec<{ direction: HonourDirection; voteTime: bigint }>,
+      OtherSubject: S.Struct({
+        direction: HonourDirection,
+        voteTime: S.u64,
+      }) as S.Codec<{ direction: HonourDirection; voteTime: bigint }>,
     }),
 );
 
@@ -1639,6 +1895,7 @@ export const UserConfirmationReview: S.Codec<UserConfirmationReview> = S.lazy(
       SignVrf: [10, SignVrfReview] as const,
       ProductSubtree: [11, ProductSubtreeReview] as const,
       NftPurseDrain: [12, NftPurseDrainReview] as const,
+      Honour: [13, HonourReview] as const,
     }),
 );
 
@@ -1702,14 +1959,23 @@ export interface ChainProvider {
  * storage and UI. Optional: a host that omits it leaves Chat requests
  * answered `Unsupported`. See `OptionalPlatform`.
  *
- * The core bounds and screens the product-supplied fields it forwards. Ids,
- * names and icons on `create_chat_room`, `register_chat_bot`,
- * `post_chat_message` and `set_chat_room_footer` are NFC-normalized and rejected for control and
- * bidi characters. Message bodies are bounded and screened but pass through
- * byte-for-byte, keeping line breaks and tabs, so a product reads back the
- * bytes it sent. Counts and byte budgets are enforced, and any URL a host may
- * fetch or open is restricted to `https` or an inline raster image and
- * delivered as the parser resolved it.
+ * The core bounds and screens the product-supplied fields it forwards. Ids and
+ * names on `register_chat_bot`, `post_chat_message`, `set_chat_room_footer` and a
+ * v1 `create_chat_room` are NFC-normalized and rejected for control and bidi
+ * characters. The icons of `register_chat_bot` and a v1 `create_chat_room` are
+ * trimmed and rejected for the same characters, without NFC. A v2
+ * `create_chat_room` keeps the room id source as the product wrote it and refuses
+ * one that NFC or trimming would change; its name is trimmed and has the rules of
+ * a display name without NFC, so it keeps the characters the product wrote.
+ * Message bodies are bounded and screened but pass through byte-for-byte, keeping
+ * line breaks and tabs, so a product reads back the bytes it sent. Counts and byte
+ * budgets are enforced, and any URL a host may fetch or open is restricted to
+ * `https` or an inline raster image and delivered as the parser resolved it. The
+ * one exception is the node of a HOP media item: it must be one of the HOP nodes
+ * the stack lists, exactly as the stack writes it, and reaches the host unchanged.
+ * The icon of a v2 `create_chat_room`, the icon of the room metadata and an image
+ * badge are an
+ * `ImageSource` that `validate_chat_image` accepted, never a URL to fetch.
  *
  * The core screens a URL's shape, not its reachability. `https://127.0.0.1`,
  * `https://[::1]`, a private range and `https://169.254.169.254` (the cloud
@@ -1730,6 +1996,26 @@ export interface ChatPlatform {
    * for a product built against the earlier client, the id that the product
    * gave. The host stores the room under this id, and every later call names
    * the room with it.
+   *
+   * A room id is unique only among the rooms of one product, so the host
+   * keeps each room under the product and the id. A product built against
+   * the earlier client chooses its room ids freely. The host never changes a
+   * room that the product does not host: a room of another product with the
+   * same id, or a room that the product takes part in as a bot.
+   *
+   * The icon is an image that `validate_chat_image` accepted, or ``undefined``
+   * for no icon. The icon of a product built against the earlier client is
+   * an inline PNG, JPEG or WebP image or ``undefined``: its `https` URL, GIF or
+   * AVIF icon has no image source, so its room has no icon.
+   *
+   * In the same step the host keeps `request.config` for the room, across
+   * restarts, for a new room and for a room that exists: the configuration
+   * replaces the one the host keeps, and `Self::chat_room` answers it. A
+   * change of `product_source` discards the stored messages or the cached
+   * pages of the room, and its preview. A host that cannot keep a
+   * configuration other than the default refuses it with `Unknown`, before
+   * it creates or changes anything. A request from a product built against
+   * the earlier client carries the default configuration.
    */
   createChatRoom(
     product: ProductContext,
@@ -1772,6 +2058,77 @@ export interface ChatPlatform {
   subscribeChatRooms(
     product: ProductContext,
   ): AsyncIterable<Result<HostChatListSubscribeItem, GenericError>>;
+
+  /**
+   * How the product takes part in one room, read one time.
+   *
+   * The core calls it once before each change to a room: to check that the
+   * product hosts the room, and to read whether the host stores its
+   * messages. The host looks the room up among the rooms of the product
+   * only. A host that cannot read its rooms returns an error, not
+   * `ChatRoomState::Unknown`.
+   */
+  chatRoom(product: ProductContext, roomId: string): Promise<ChatRoomState>;
+
+  /**
+   * Replace the name, description, icon and empty-room text of a room.
+   *
+   * The icon change keeps, removes or replaces the icon. If a Rust
+   * host does not implement this method, it answers `Unsupported`, and so
+   * does the product's request.
+   */
+  setChatRoomMetadata?(
+    product: ProductContext,
+    request: HostChatSetRoomMetadataRequest,
+  ): Promise<ChatRoomChangeOutcome>;
+
+  /**
+   * Replace how a room shows in the chat list.
+   *
+   * If a Rust host does not implement this method, it answers
+   * `Unsupported`, and so does the product's request.
+   */
+  setChatRoomPreview?(
+    product: ProductContext,
+    request: HostChatSetRoomPreviewRequest,
+  ): Promise<ChatRoomChangeOutcome>;
+
+  /**
+   * Delete a room with its messages, cache and declarations, and close its
+   * screen.
+   *
+   * The core calls it for every room except one that the product takes
+   * part in as a bot, so a room that does not exist is not an error. The
+   * core has not checked that the product created the room, so the host
+   * deletes only a room that the product hosts, and does nothing for any
+   * other id. If a Rust host does not implement this method, it answers
+   * `Unsupported`.
+   */
+  deleteChatRoom?(
+    product: ProductContext,
+    request: HostChatDeleteRoomRequest,
+  ): Promise<ChatRoomChangeOutcome>;
+
+  /**
+   * Apply one change to the messages of a room.
+   *
+   * With `persist` the host stores the change, because it keeps the
+   * messages of the room. Without it the host applies the change only to an
+   * open room screen and the chat list preview. A failure of the host
+   * reaches the product as `HostFailure`. If a Rust host does not implement
+   * this method, it answers `Unsupported`.
+   *
+   * The core decides `persist` from the room it read just before this call.
+   * A product that changes the `product_source` of a room with
+   * `create_chat_room` while it sends updates to that room can have an
+   * update applied with the configuration the room had before. Only that
+   * product's own room is affected.
+   */
+  updateChatFeed?(
+    product: ProductContext,
+    request: HostChatUpdateFeedRequest,
+    persist: boolean,
+  ): Promise<ChatRoomChangeOutcome>;
 }
 
 /**

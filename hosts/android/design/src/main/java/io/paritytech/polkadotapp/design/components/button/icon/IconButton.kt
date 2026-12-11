@@ -90,6 +90,39 @@ fun PolkadotIconButton(
     )
 }
 
+/** A [PolkadotIconButton] that draws its own icon [content], at the size's icon size and in the style's content color. */
+@Composable
+fun PolkadotIconButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    style: PolkadotButtonStyle = PolkadotButtonStyle.primary(),
+    size: PolkadotIconButtonSize = PolkadotIconButtonSize.extraLarge(),
+    shape: Shape = PolkadotButtonShape.rounded,
+    content: @Composable () -> Unit,
+) {
+    PolkadotButtonInternal(
+        onClick = onClick,
+        modifier = modifier,
+        enabled = enabled,
+        shape = shape,
+        containerBrush = style.colors.containerBrush(enabled),
+        contentColor = style.colors.contentColor(enabled),
+        rippleColor = style.rippleColor,
+        contentPadding = size.padding,
+        interactionSource = null,
+        border = null,
+        content = {
+            Box(
+                modifier = Modifier.size(size.iconSize),
+                contentAlignment = Alignment.Center,
+            ) {
+                content()
+            }
+        }
+    )
+}
+
 @Preview
 @Composable
 private fun PolkadotIconButtonPreview() {

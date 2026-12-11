@@ -10,8 +10,9 @@ use crate::{
 	logging::CoreEvent,
 	markers,
 	platform::{
-		CoreAdmin, ExecutableKind, PermissionAuthorizationRequest, PermissionAuthorizationStatus,
-		ProductContext, ProductId, SigningHostConfig, StackRefresh, StackStatus,
+		BuildConfig, CoreAdmin, ExecutableKind, PermissionAuthorizationRequest,
+		PermissionAuthorizationStatus, ProductContext, ProductId, SigningHostConfig, StackRefresh,
+		StackStatus,
 	},
 	time::{RealTimer, SystemClock},
 };
@@ -53,7 +54,7 @@ use super::{
 		BundledStack, HostRuntimeConfig, NativeResolvedHostRuntimeConfig, NativeRuntimeConfigError,
 		ProductExecutionConfig,
 	},
-	errors::{HostRejection, NativeCoreDatabaseError},
+	errors::{HostRejection, NativeCoreDatabaseError, NativeKeepMaterialError},
 	events::NativeEventBus,
 	executor::shared_native_executor,
 	platform::{
@@ -169,11 +170,12 @@ impl NativeTrUApiHostRuntime {
 			};
 		let core_db = futures::executor::block_on(Db::open(core_db_config(directory)))
 			.map_err(unavailable)?;
-		let BundledStack { pointer, descriptor, reserved_values } = runtime_config.stack;
+		let BundledStack { config, descriptor } = runtime_config.stack;
+		let config = BuildConfig::parse(&config)?;
 		let stack_refresh = futures::executor::block_on(StackRefresh::load(
-			&pointer,
+			config.pointer().clone(),
 			&descriptor,
-			reserved_values,
+			config.reserved_values().clone(),
 			Box::new(core_db.clone()),
 			Arc::new(RealTimer),
 			Box::new(SystemClock),
@@ -1037,6 +1039,17 @@ impl NativeTrUApiHostRuntime {
 		self.runtime.load_image(reference).await
 	}
 
+	/// Keeps `text` on the device as a material and returns its ID, for
+	/// resolutions started afterwards to draw without Bulletin. Keep before
+	/// anything resolves the material: a resolution that is already waiting on
+	/// Bulletin for it keeps waiting, and does not get the kept text. Refused
+	/// with its reason when the core cannot read it, and as unsupported when the
+	/// host draws no materials or before the core services start over a core
+	/// database.
+	pub async fn keep_material(&self, text: Vec<u8>) -> Result<Bytes32, NativeKeepMaterialError> {
+		Ok(self.runtime.keep_material(text).await?)
+	}
+
 	/// Follow the resolved materials of `tree` in `context`, a saved face or a preview:
 	/// `observer` gets it now and after each change, until cancelled. A node
 	/// that falls back is logged. Unless `float_filterable`, the shaders filter
@@ -1171,19 +1184,15 @@ pub struct NativeProductExecution {
 	/// Single Chat action buffer shared with every product connection this
 	/// execution opens; survives bridge restarts until [`Self::shutdown`].
 	chat_connection:
-		Arc<crate::runtime::ActionChannel<truapi::versioned::chat::HostChatActionSubscribeItem>>,
+		Arc<crate::runtime::ActionChannel<truapi::latest::HostChatActionSubscribeItem>>,
 	/// Single renderer action buffer shared with every product connection this
 	/// execution opens; survives bridge restarts until [`Self::shutdown`].
-	renderer_connection: Arc<
-		crate::runtime::ActionChannel<truapi::versioned::renderer::HostRendererActionSubscribeItem>,
-	>,
+	renderer_connection:
+		Arc<crate::runtime::ActionChannel<truapi::latest::HostRendererActionSubscribeItem>>,
 	/// The `Materials` nodes that fell back in this execution's bodies, shared
 	/// with every product connection it opens.
-	renderer_failures: Arc<
-		crate::runtime::ActionChannel<
-			truapi::versioned::renderer::HostRendererFailureSubscribeItem,
-		>,
-	>,
+	renderer_failures:
+		Arc<crate::runtime::ActionChannel<truapi::latest::HostRendererFailureSubscribeItem>>,
 	closed: AtomicBool,
 	ws_bridge: Arc<SharedWsBridge>,
 	bridge_token: Mutex<Option<String>>,
@@ -1410,7 +1419,7 @@ impl NativeProductExecution {
 		action: v01::HostChatActionSubscribeItem,
 	) -> Result<(), crate::ProductRuntimeError> {
 		self.require_chat()?;
-		self.chat_connection.publish(action.into())
+		self.chat_connection.publish(action)
 	}
 
 	/// Ask the product to draw one body, delivering each replacement tree to
@@ -1465,7 +1474,7 @@ impl NativeProductExecution {
 			let item = failure.report(reported.clone());
 			// A product that never subscribes fills the buffer, and later
 			// reports are dropped: the device log still has them.
-			let _ = channel.publish(item.into());
+			let _ = channel.publish(item);
 		});
 		resolve_materials(
 			&self.runtime,
@@ -1485,7 +1494,7 @@ impl NativeProductExecution {
 		item: truapi::latest::HostRendererActionSubscribeItem,
 	) -> Result<(), crate::ProductRuntimeError> {
 		self.require_renderer()?;
-		self.renderer_connection.publish(item.into())
+		self.renderer_connection.publish(item)
 	}
 
 	/// Permanently shut down this executable and all of its connection state.
