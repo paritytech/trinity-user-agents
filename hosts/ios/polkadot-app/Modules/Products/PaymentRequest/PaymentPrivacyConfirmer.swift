@@ -38,9 +38,7 @@ private extension PaymentPrivacyConfirmer {
             onCancel: { answer.deliver(false) }
         )
 
-        if !router.present(view: sheet) {
-            answer.deliver(false)
-        }
+        router.present(view: sheet) { answer.deliver(false) }
     }
 }
 
