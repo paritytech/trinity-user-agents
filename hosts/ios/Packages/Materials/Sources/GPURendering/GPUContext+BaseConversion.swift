@@ -7,6 +7,7 @@ extension GPUContext {
 
     /// The screen is Display P3, so a Base drawn in its space skips Core Graphics' per-pixel conversion. This pass
     /// converts those bytes to the sRGB the materials expect, on the materials queue so every frame reads it after.
+    /// The source is premultiplied, so the pass unpremultiplies it before converting.
     func convertToSRGB(_ source: MTLTexture, into destination: MTLTexture) throws {
         let pipeline = try displayP3ToSRGBPipelineState()
         guard let commandBuffer = queue(for: .materials).makeCommandBuffer() else {
@@ -77,6 +78,7 @@ extension GPUContext {
     fragment float4 displayP3_to_sRGB_fragment(float4 position [[position]],
                                                texture2d<float> source [[texture(0)]]) {
         float4 texel = source.read(uint2(position.xy));
+        texel.rgb = texel.a > 0.0 ? texel.rgb / texel.a : float3(0.0);
         float3 linearP3 = decodeSRGB(texel.rgb);
         float3 linearSRGB = float3(
             1.2249401 * linearP3.r - 0.2249404 * linearP3.g,

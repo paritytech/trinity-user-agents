@@ -4,35 +4,6 @@ import Foundation
 import Metal
 
 extension GPUContext {
-    /// Straight-alpha BGRA bytes of what `draw` paints into an 8-bit bitmap of that size in `colorSpace`.
-    static func straightBGRA(
-        width: Int,
-        height: Int,
-        colorSpace: CGColorSpace,
-        draw: (CGContext) -> Void
-    ) throws -> [UInt8] {
-        let bytesPerRow = width * 4
-        guard
-            let bitmap = CGContext(
-                data: nil,
-                width: width,
-                height: height,
-                bitsPerComponent: 8,
-                bytesPerRow: bytesPerRow,
-                space: colorSpace,
-                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
-            ),
-            let pixels = bitmap.data
-        else { throw GPUContextError.bitmapUnavailable }
-        bitmap.clear(CGRect(x: 0, y: 0, width: width, height: height))
-        draw(bitmap)
-
-        return try withExtendedLifetime(bitmap) {
-            try unpremultiply(pixels, width: width, height: height, bytesPerRow: bytesPerRow)
-            return Array(UnsafeRawBufferPointer(start: pixels, count: width * height * 4))
-        }
-    }
-
     /// The format and the channels it keeps of each RGBA pixel.
     static func floatFormat(channels: Int) -> (MTLPixelFormat, Int) {
         switch channels {
@@ -63,24 +34,6 @@ extension GPUContext {
             }
         }
         return values
-    }
-
-    /// The BGRA variant is a C macro that Swift cannot call; the RGBA variant also reads alpha from byte 3,
-    /// so it unpremultiplies BGRA the same way.
-    private static func unpremultiply(
-        _ pixels: UnsafeMutableRawPointer,
-        width: Int,
-        height: Int,
-        bytesPerRow: Int
-    ) throws {
-        var buffer = vImage_Buffer(
-            data: pixels,
-            height: vImagePixelCount(height),
-            width: vImagePixelCount(width),
-            rowBytes: bytesPerRow
-        )
-        let status = vImageUnpremultiplyData_RGBA8888(&buffer, &buffer, vImage_Flags(kvImageNoFlags))
-        guard status == kvImageNoError else { throw GPUContextError.unpremultiplyFailed(code: status) }
     }
 }
 

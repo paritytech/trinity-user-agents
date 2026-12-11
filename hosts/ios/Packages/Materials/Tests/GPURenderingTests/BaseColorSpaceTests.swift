@@ -1,6 +1,5 @@
 import CoreGraphics
 import Foundation
-import Metal
 import Testing
 @testable import GPURendering
 
@@ -21,32 +20,15 @@ struct BaseColorSpaceTests {
         }
 
         let base = try context.texture(width: fills.count, height: 1, draw: paint)
-        let expected = try GPUContext.straightBGRA(width: fills.count, height: 1, colorSpace: sRGB, draw: paint)
-        await Self.waitForGPU(on: context)
+        let expected: [UInt8] = [
+            0, 0, 255, 255,
+            128, 128, 128, 255,
+            230, 153, 51, 255,
+            0, 255, 0, 128
+        ]
+        await waitForGPU(on: context)
 
-        let actual = Self.readBytes(of: base)
+        let actual = readBytes(of: base)
         #expect(zip(actual, expected).allSatisfy { abs(Int($0) - Int($1)) <= 2 })
-    }
-}
-
-private extension BaseColorSpaceTests {
-    /// Commands on one queue run in order, so an empty buffer committed after the conversion completes after it.
-    static func waitForGPU(on context: GPUContextProtocol) async {
-        guard let marker = context.queue(for: .materials).makeCommandBuffer() else { return }
-        await withCheckedContinuation { continuation in
-            marker.addCompletedHandler { _ in continuation.resume() }
-            marker.commit()
-        }
-    }
-
-    static func readBytes(of texture: MTLTexture) -> [UInt8] {
-        var bytes = [UInt8](repeating: 0, count: texture.width * texture.height * 4)
-        texture.getBytes(
-            &bytes,
-            bytesPerRow: texture.width * 4,
-            from: MTLRegionMake2D(0, 0, texture.width, texture.height),
-            mipmapLevel: 0
-        )
-        return bytes
     }
 }

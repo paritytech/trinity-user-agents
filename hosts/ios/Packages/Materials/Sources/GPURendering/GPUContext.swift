@@ -1,4 +1,3 @@
-import Accelerate
 import CoreGraphics
 import Foundation
 import FoundationExt
@@ -92,7 +91,7 @@ public enum GPUContextError: Error, Equatable {
     case functionMissing(String)
     case pipelineFailed(reason: String)
     case bitmapUnavailable
-    case unpremultiplyFailed(code: vImage_Error)
+    case textureSizeUnsupported(width: Int, height: Int)
     case byteCountMismatch(expected: Int, actual: Int)
 }
 
@@ -117,9 +116,9 @@ public protocol GPUContextProtocol: AnyObject, Sendable {
     /// Compiles the Base colour conversion, so the first Base does not compile it on the caller's thread.
     func prepareBaseConversion() async throws
 
-    /// An 8-bit BGRA texture holding straight (unpremultiplied) alpha. `draw` paints into a Display P3 8-bit
-    /// bitmap of that size, which is unpremultiplied, uploaded and converted to sRGB on the GPU. The conversion
-    /// is committed on the `.materials` queue and not waited for, so only work on that queue is ordered after it.
+    /// An 8-bit BGRA texture holding straight (unpremultiplied) alpha. `draw` paints into a Display P3 8-bit bitmap of
+    /// that size, which the GPU reads and converts to sRGB. The conversion is committed on the `.materials` queue and
+    /// not waited for, so only work on that queue is ordered after it.
     func texture(width: Int, height: Int, draw: (CGContext) -> Void) throws -> MTLTexture
 
     /// A single-channel 8-bit texture holding `bytes`, row after row.
@@ -194,20 +193,11 @@ public final class GPUContext: GPUContextProtocol, @unchecked Sendable {
     }
 
     public func texture(width: Int, height: Int, draw: (CGContext) -> Void) throws -> MTLTexture {
-        guard let displayP3 = CGColorSpace(name: CGColorSpace.displayP3) else {
-            throw GPUContextError.bitmapUnavailable
+        let sides = 1 ... Self.maximumTextureSide
+        guard sides.contains(width), sides.contains(height) else {
+            throw GPUContextError.textureSizeUnsupported(width: width, height: height)
         }
-        let bytes = try Self.straightBGRA(width: width, height: height, colorSpace: displayP3, draw: draw)
-        let source = try makeTexture(pixelFormat: .bgra8Unorm, width: width, height: height)
-        bytes.withUnsafeBytes { buffer in
-            guard let base = buffer.baseAddress else { return }
-            source.replace(
-                region: MTLRegionMake2D(0, 0, width, height),
-                mipmapLevel: 0,
-                withBytes: base,
-                bytesPerRow: width * 4
-            )
-        }
+        let source = try premultipliedTexture(width: width, height: height, draw: draw)
         let texture = try makeTexture(
             pixelFormat: .bgra8Unorm,
             width: width,
@@ -288,6 +278,87 @@ private struct ScratchKey: Hashable {
 }
 
 private extension GPUContext {
+    /// The widest and tallest 2D texture every GPU that runs iOS 17 allows. Apple's Metal feature set tables list
+    /// 16,384 px for the Apple3 family (A9) and every later one up to Apple9, and more above that:
+    /// https://developer.apple.com/metal/Metal-Feature-Set-Tables.pdf
+    static let maximumTextureSide = 16_384
+
+    /// What `draw` paints into an 8-bit premultiplied BGRA Display P3 bitmap over `data`, cleared first.
+    static func baseBitmap(
+        width: Int,
+        height: Int,
+        data: UnsafeMutableRawPointer?,
+        bytesPerRow: Int,
+        draw: (CGContext) -> Void
+    ) throws -> CGContext {
+        guard
+            let displayP3 = CGColorSpace(name: CGColorSpace.displayP3),
+            let bitmap = CGContext(
+                data: data,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: bytesPerRow,
+                space: displayP3,
+                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+            )
+        else { throw GPUContextError.bitmapUnavailable }
+        bitmap.clear(CGRect(x: 0, y: 0, width: width, height: height))
+        draw(bitmap)
+        return bitmap
+    }
+
+    /// On a device, the GPU reads the bitmap's own buffer with no copy, and rows are padded to the device's
+    /// linear texture alignment. On the simulator, the bitmap is copied in once.
+    func premultipliedTexture(width: Int, height: Int, draw: (CGContext) -> Void) throws -> MTLTexture {
+        // Simulator textures can share storage only with private buffers, which the CPU cannot draw into.
+        #if targetEnvironment(simulator)
+            let bitmap = try Self.baseBitmap(
+                width: width,
+                height: height,
+                data: nil,
+                bytesPerRow: width * 4,
+                draw: draw
+            )
+            guard let pixels = bitmap.data else { throw GPUContextError.bitmapUnavailable }
+            let texture = try makeTexture(pixelFormat: .bgra8Unorm, width: width, height: height)
+            withExtendedLifetime(bitmap) {
+                texture.replace(
+                    region: MTLRegionMake2D(0, 0, width, height),
+                    mipmapLevel: 0,
+                    withBytes: pixels,
+                    bytesPerRow: bitmap.bytesPerRow
+                )
+            }
+            return texture
+        #else
+            let alignment = device.minimumLinearTextureAlignment(for: .bgra8Unorm)
+            let bytesPerRow = (width * 4 + alignment - 1) / alignment * alignment
+            guard let buffer = device.makeBuffer(length: bytesPerRow * height, options: .storageModeShared) else {
+                throw GPUContextError.resourceUnavailable("base buffer")
+            }
+            _ = try Self.baseBitmap(
+                width: width,
+                height: height,
+                data: buffer.contents(),
+                bytesPerRow: bytesPerRow,
+                draw: draw
+            )
+            let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+                pixelFormat: .bgra8Unorm,
+                width: width,
+                height: height,
+                mipmapped: false
+            )
+            descriptor.storageMode = .shared
+            descriptor.usage = .shaderRead
+            guard let view = buffer.makeTexture(descriptor: descriptor, offset: 0, bytesPerRow: bytesPerRow) else {
+                throw GPUContextError.resourceUnavailable("base texture")
+            }
+            return view
+        #endif
+    }
+
     func compile(_ description: GPUPipelineDescription) async throws -> Pipeline {
         let pipeline = MTLRenderPipelineDescriptor()
         pipeline.vertexFunction = try await function(description.vertexFunction, source: description.vertexSource)
