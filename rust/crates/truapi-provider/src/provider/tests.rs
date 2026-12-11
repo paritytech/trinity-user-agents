@@ -224,6 +224,47 @@ impl crate::storage::StorageClient for MemoryStorageClient {
 	}
 }
 
+#[cfg(feature = "smoldot")]
+#[test]
+fn saves_the_implicit_relays_database_with_every_host_pipe_open() {
+	use crate::test_specs::{PARACHAIN_GENESIS, PARACHAIN_SPEC, RELAY_GENESIS, RELAY_SPEC};
+	use futures::executor::block_on;
+
+	let store = std::sync::Arc::new(MemoryStorageClient::default());
+	let provider = EmbeddedChainProvider::builder()
+		.chain(RELAY_GENESIS, ChainSource::light_client(RELAY_SPEC).build())
+		.parachain(
+			PARACHAIN_GENESIS,
+			ChainSource::light_client(PARACHAIN_SPEC).build(),
+			RELAY_GENESIS,
+		)
+		.storage(store.clone())
+		.build();
+	let connections: Vec<_> = (0..32)
+		.map(|_| block_on(provider.connect(PARACHAIN_GENESIS)).expect("host pipe opens"))
+		.collect();
+	// A stalled People snapshot must not hold the relay's private pipe.
+	let _people_snapshot = block_on(provider.snapshot_pipe(PARACHAIN_GENESIS).lock_owned());
+	let save = block_on(async {
+		use futures::future::{Either, select};
+		let save = std::pin::pin!(provider.save_database(RELAY_GENESIS));
+		let deadline = futures_timer::Delay::new(core::time::Duration::from_secs(3));
+		match select(save, deadline).await {
+			Either::Left((result, _)) => result.expect("relay snapshot succeeds"),
+			Either::Right(_) => panic!("People's snapshot blocked the relay"),
+		}
+	});
+	assert!(save);
+	let blob = store.blob(RELAY_GENESIS).expect("the relay database was stored");
+	assert!(blob.contains("genesisHash"), "snapshot is a finalized database");
+	assert!(matches!(
+		block_on(provider.connect(PARACHAIN_GENESIS)),
+		Err(crate::ProviderError::TooManyConnections { limit: 32 })
+	));
+	drop(connections);
+	assert!(!provider.is_connected(RELAY_GENESIS), "no snapshot pipe holds the relay");
+}
+
 /// A stored blob reaches the chain source the light backend is handed.
 #[cfg(feature = "smoldot")]
 #[test]

@@ -183,7 +183,7 @@ struct LightInner {
 	/// it, which decides whether a stored blob can still be consumed and whether
 	/// there is anything to snapshot.
 	added: HashMap<[u8; 32], AddedChain>,
-	/// Live connections, bounded by [`MAX_CONNECTIONS`]. Counted here rather
+	/// Live host connections, bounded by [`MAX_CONNECTIONS`]. Counted here rather
 	/// than summed over `added`, whose refcounts a parachain connection raises
 	/// twice: once on its own chain and once on the relay it borrows.
 	connections: usize,
@@ -339,6 +339,7 @@ impl LightState {
 		genesis_hash: [u8; 32],
 		source: &ChainSource,
 		relay: Option<&([u8; 32], ChainSource)>,
+		host_connection: bool,
 	) -> Result<Box<dyn JsonRpcConnection>, ProviderError> {
 		let (specification, database_content, statement_protocol) = match source {
 			ChainSource::LightClient { specification, database_content, statement_protocol } => {
@@ -361,7 +362,7 @@ impl LightState {
 
 		// Ahead of the relay add below, so a refusal takes no chain reference
 		// to unwind.
-		if guard.connections >= MAX_CONNECTIONS {
+		if host_connection && guard.connections >= MAX_CONNECTIONS {
 			return Err(ProviderError::TooManyConnections { limit: MAX_CONNECTIONS });
 		}
 
@@ -415,7 +416,7 @@ impl LightState {
 		let entry = guard.added.entry(genesis_hash).or_default();
 		entry.connection_ids.push(success.chain_id);
 		entry.refcount += 1;
-		guard.connections += 1;
+		guard.connections += usize::from(host_connection);
 
 		let responses = success.json_rpc_responses.expect("JSON-RPC was enabled for this chain");
 		let lifecycle = guard.client.lifecycle_state(success.chain_id);
@@ -438,6 +439,7 @@ impl LightState {
 				closing: Mutex::new(Some(closing_tx)),
 			}),
 			genesis_hash,
+			host_connection,
 			relay: relay_genesis,
 			responses: Mutex::new(Some(ResponseSources {
 				responses,
@@ -700,6 +702,7 @@ fn statement_seed() -> u128 {
 /// One added smoldot chain exposed as a raw JSON-RPC pipe.
 struct LightConnection {
 	pipe: Arc<Pipe>,
+	host_connection: bool,
 	/// Genesis of the chain this connection is for. Its reference is released
 	/// on close, which is what stops reporting the chain as running.
 	genesis_hash: [u8; 32],
@@ -912,7 +915,7 @@ impl JsonRpcConnection for LightConnection {
 		if self.pipe.closing.lock().ok().and_then(|mut closing| closing.take()).is_none() {
 			return;
 		}
-		guard.connections -= 1;
+		guard.connections -= usize::from(self.host_connection);
 		// Removal makes JsonRpcResponses::next() return None; dropping `closing`
 		// above and closing the error channel end the other two parts of the
 		// merged stream, so `responses()` terminates cleanly.
