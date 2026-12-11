@@ -369,8 +369,9 @@ of the caller's accounts. The core decodes it with
 `Content` review, which carries everything the prompt shows: the asking product
 with the name and icon its manifest gives it, the account that signs, the call's
 pallet and function, and the whole call as text. Hosts show it as given. A call
-with the caller's own account needs no prompt. The core does not register or
-broadcast the call yet. Only native signing hosts serve it.
+with the caller's own account needs no prompt. An approved call becomes one of
+the product's durable transactions, described below. Only native signing hosts
+serve it.
 
 ### Durable transactions
 
@@ -411,6 +412,25 @@ The engine decides a claim by finding its extrinsic in a block, because
 whichever claim of that slot landed. NFT transfers that must be paid
 register their claims; a `SmartContractAllowance` request claims PGAS
 directly, without the durable ledger.
+
+### Products' durable transactions
+
+Native signing hosts serve the five `Signing` calls of the
+[durable transactions RFC](https://github.com/paritytech/trinity-user-agents/pull/2507) through
+`product_transactions`, with a product domain on Asset Hub and one on People.
+`createAndSubmitTransaction` registers a call the user confirmed, and the
+domain's policy builds, signs and broadcasts every attempt with the product
+account's key. It retries the failures the product's retry rules name, never a
+`DispatchFailed` one. It gives up as `Abandoned` once the retries or the
+deadline run out, once the origin's account differs from the one it had at
+registration, or once the call no longer decodes. A call waits while nobody is
+signed in. `submitTransaction` registers a
+mortal transaction the product signed, which the engine tracks and never
+rebuilds. Each transaction carries the product's group and key, which
+`product_durable_tx` holds over the ledger. A product reads only its own groups
+through `queryGroup`, `observeGroup` and `listGroups`. A product has at most 16
+live transactions and names each one once. Pairing hosts and the browser answer
+`Unsupported`.
 
 ### NFT purses
 

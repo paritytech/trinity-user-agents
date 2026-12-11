@@ -1,38 +1,41 @@
 //! Product-facing signing capability adapters.
 
+#[cfg(not(target_arch = "wasm32"))]
+mod durable_product_calls;
+#[cfg(target_arch = "wasm32")]
+mod unsupported_durable_product_calls;
+
 use tracing::{debug, instrument, warn};
 use truapi::{
-	CallContext, CallError,
+	CallContext, CallError, Subscription,
 	api::Signing,
 	latest,
 	versioned::signing::{
 		HostCreateAndSubmitTransactionError, HostCreateAndSubmitTransactionRequest,
 		HostCreateAndSubmitTransactionResponse, HostCreateTransactionError,
 		HostCreateTransactionResponse, HostCreateTransactionWithLegacyAccountError,
-		HostCreateTransactionWithLegacyAccountResponse, HostSignPayloadError,
-		HostSignPayloadRequest, HostSignPayloadResponse, HostSignPayloadWithLegacyAccountError,
-		HostSignPayloadWithLegacyAccountRequest, HostSignPayloadWithLegacyAccountResponse,
-		HostSignRawError, HostSignRawRequest, HostSignRawResponse,
-		HostSignRawWithLegacyAccountError, HostSignRawWithLegacyAccountRequest,
-		HostSignRawWithLegacyAccountResponse, LegacyAccountTxPayload, ProductAccountTxPayload,
+		HostCreateTransactionWithLegacyAccountResponse, HostDurableGroupError,
+		HostDurableGroupItem, HostDurableGroupRequest, HostDurableGroupResponse,
+		HostDurableListError, HostListDurableGroupsRequest, HostListDurableGroupsResponse,
+		HostSignPayloadError, HostSignPayloadRequest, HostSignPayloadResponse,
+		HostSignPayloadWithLegacyAccountError, HostSignPayloadWithLegacyAccountRequest,
+		HostSignPayloadWithLegacyAccountResponse, HostSignRawError, HostSignRawRequest,
+		HostSignRawResponse, HostSignRawWithLegacyAccountError,
+		HostSignRawWithLegacyAccountRequest, HostSignRawWithLegacyAccountResponse,
+		HostSubmitTransactionError, HostSubmitTransactionRequest, HostSubmitTransactionResponse,
+		LegacyAccountTxPayload, ProductAccountTxPayload,
 	},
 };
 
-use crate::{
-	chain::DecodedCall,
-	host_internal::extrinsic::{LocalTransactionError, local_transaction_metadata},
-	runtime::{
-		AccountHolder, LEGACY_ACCOUNT_UNAVAILABLE_REASON, LEGACY_PRODUCT_ACCOUNT_MISMATCH_REASON,
-		LegacySigner, ProductRuntimeHost,
-		authority::{
-			AuthorityError, CreateTransactionAuthorityRequest,
-			SignPayloadAuthorityRequest, SignRawAuthorityRequest,
-		},
-		legacy_transaction_call_error,
-		review_content::ProductCallDescription,
-		signing_call_error, transaction_call_error,
-		versioning::version,
+use crate::runtime::{
+	AccountHolder, LEGACY_ACCOUNT_UNAVAILABLE_REASON, LEGACY_PRODUCT_ACCOUNT_MISMATCH_REASON,
+	LegacySigner, ProductRuntimeHost,
+	authority::{
+		AuthorityError, CreateTransactionAuthorityRequest, SignPayloadAuthorityRequest,
+		SignRawAuthorityRequest,
 	},
+	legacy_transaction_call_error, signing_call_error, transaction_call_error,
+	versioning::version,
 };
 
 #[async_trait::async_trait]
@@ -135,14 +138,43 @@ impl<H: AccountHolder> Signing for ProductRuntimeHost<H> {
 		HostCreateAndSubmitTransactionResponse,
 		CallError<HostCreateAndSubmitTransactionError>,
 	> {
-		version(request)
-			.exec(|request| async move {
-				if !self.serves_product_calls() {
-					return Err(CallError::Unsupported);
-				}
-				self.confirm_product_call(cx, request).await
-			})
-			.await
+		version(request).exec(|request| self.confirm_and_register_call(cx, request)).await
+	}
+
+	#[instrument(skip_all, fields(runtime.method = "signing.submit_transaction"))]
+	async fn submit_transaction(
+		&self,
+		_cx: &CallContext,
+		request: HostSubmitTransactionRequest,
+	) -> Result<HostSubmitTransactionResponse, CallError<HostSubmitTransactionError>> {
+		version(request).exec(|request| self.register_signed_transaction(request)).await
+	}
+
+	#[instrument(skip_all, fields(runtime.method = "signing.query_group"))]
+	async fn query_group(
+		&self,
+		_cx: &CallContext,
+		request: HostDurableGroupRequest,
+	) -> Result<HostDurableGroupResponse, CallError<HostDurableGroupError>> {
+		version(request).exec(|request| self.read_group(request)).await
+	}
+
+	#[instrument(skip_all, fields(runtime.method = "signing.observe_group"))]
+	async fn observe_group(
+		&self,
+		_cx: &CallContext,
+		request: HostDurableGroupRequest,
+	) -> Subscription<HostDurableGroupItem, CallError<HostDurableGroupError>> {
+		version(request).exec(|request| async move { self.follow_group(request) }).await
+	}
+
+	#[instrument(skip_all, fields(runtime.method = "signing.list_groups"))]
+	async fn list_groups(
+		&self,
+		_cx: &CallContext,
+		request: HostListDurableGroupsRequest,
+	) -> Result<HostListDurableGroupsResponse, CallError<HostDurableListError>> {
+		version(request).exec(|_request| self.list_product_groups()).await
 	}
 
 	#[instrument(skip_all, fields(runtime.method = "signing.sign_payload_with_legacy_account"))]
@@ -270,67 +302,6 @@ impl<H: AccountHolder> Signing for ProductRuntimeHost<H> {
 }
 
 impl<H: AccountHolder> ProductRuntimeHost<H> {
-	/// Whether this host serves product calls. Only a host whose durable
-	/// engine runs does, which is a signing host outside the browser.
-	#[cfg(not(target_arch = "wasm32"))]
-	fn serves_product_calls(&self) -> bool {
-		self.connection.services.durable_engine().is_some()
-	}
-
-	/// The browser runs no durable engine, so it serves no product calls.
-	#[cfg(target_arch = "wasm32")]
-	fn serves_product_calls(&self) -> bool {
-		false
-	}
-
-	/// Checks that the caller may use the call's origin, decodes the call and
-	/// asks the user to confirm it. The call is not registered or broadcast.
-	async fn confirm_product_call(
-		&self,
-		cx: &CallContext,
-		request: latest::HostCreateAndSubmitTransactionRequest,
-	) -> Result<(), CallError<latest::HostCreateAndSubmitTransactionError>> {
-		let request = self.connection.serve(request)?;
-		let session = self.accounts.current_session().ok_or(CallError::Domain(
-			latest::HostCreateAndSubmitTransactionError::PermissionDenied,
-		))?;
-		let latest::TransactionOrigin::ProductAccount(origin) = &request.origin;
-		self.require_origin_access(cx, origin).await?;
-		let call = self.decode_product_call(request.genesis_hash, &request.call_data).await?;
-		let description = ProductCallDescription::new(&call);
-		self.accounts
-			.confirm_product_call(&session, cx, origin, &description)
-			.await
-			.map_err(product_call_error)
-	}
-
-	async fn require_origin_access(
-		&self,
-		cx: &CallContext,
-		origin: &latest::ProductAccountId,
-	) -> Result<(), CallError<latest::HostCreateAndSubmitTransactionError>> {
-		if self.may_use_product_account(&origin.dot_ns_identifier, cx).await {
-			return Ok(());
-		}
-		Err(CallError::Domain(latest::HostCreateAndSubmitTransactionError::PermissionDenied))
-	}
-
-	/// `call_data` decoded against the current metadata of the chain
-	/// `genesis_hash` names.
-	async fn decode_product_call(
-		&self,
-		genesis_hash: [u8; 32],
-		call_data: &[u8],
-	) -> Result<DecodedCall, CallError<latest::HostCreateAndSubmitTransactionError>> {
-		let metadata = local_transaction_metadata(&self.connection.services.chain, genesis_hash)
-			.await
-			.map_err(product_call_metadata_error)?;
-		DecodedCall::decode(&metadata, call_data).map_err(|error| {
-			debug!(%error, "create_and_submit_transaction: the call does not decode");
-			CallError::Domain(latest::HostCreateAndSubmitTransactionError::FailedToDecode)
-		})
-	}
-
 	async fn sign_raw_with_watermark(
 		&self,
 		cx: &CallContext,
@@ -385,56 +356,6 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 			.sign_raw(&session, cx, authority_request, watermarked)
 			.await
 			.map_err(raw_signing_call_error)
-	}
-}
-
-fn product_call_metadata_error(
-	error: LocalTransactionError,
-) -> CallError<latest::HostCreateAndSubmitTransactionError> {
-	let reason = error.to_string();
-	CallError::Domain(match error {
-		LocalTransactionError::NoChainConnection(_) |
-		LocalTransactionError::ChainUnavailable(_) => {
-			latest::HostCreateAndSubmitTransactionError::ChainUnavailable { reason }
-		},
-		LocalTransactionError::UnsupportedTxExtVersion { .. } |
-		LocalTransactionError::UnsupportedExtensions(_) |
-		LocalTransactionError::Other(_) => {
-			latest::HostCreateAndSubmitTransactionError::Unknown { reason }
-		},
-	})
-}
-
-fn product_call_error(
-	error: AuthorityError,
-) -> CallError<latest::HostCreateAndSubmitTransactionError> {
-	match error {
-		AuthorityError::ConfirmationFailed(error) => CallError::HostFailure {
-			reason: format!("product call confirmation failed: {error:?}"),
-		},
-		error => CallError::Domain(product_call_refusal(error)),
-	}
-}
-
-fn product_call_refusal(error: AuthorityError) -> latest::HostCreateAndSubmitTransactionError {
-	match error {
-		AuthorityError::Rejected | AuthorityError::Disconnected => {
-			latest::HostCreateAndSubmitTransactionError::Rejected
-		},
-		AuthorityError::ChainUnavailable { reason } => {
-			latest::HostCreateAndSubmitTransactionError::ChainUnavailable { reason }
-		},
-		AuthorityError::ConfirmationFailed(error) => {
-			latest::HostCreateAndSubmitTransactionError::Unknown { reason: format!("{error:?}") }
-		},
-		AuthorityError::Cancelled(error) => {
-			latest::HostCreateAndSubmitTransactionError::Unknown { reason: error.to_string() }
-		},
-		AuthorityError::NotSupported { reason } |
-		AuthorityError::Unavailable { reason } |
-		AuthorityError::Unknown { reason } => {
-			latest::HostCreateAndSubmitTransactionError::Unknown { reason }
-		},
 	}
 }
 

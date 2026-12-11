@@ -473,6 +473,15 @@ impl ProductConnection {
 		&self.services
 	}
 
+	/// Products' durable transactions. `Unsupported` on a host that runs no
+	/// durable engine, such as a pairing host.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub fn product_transactions<E>(
+		&self,
+	) -> Result<&crate::product_transactions::ProductTransactions, CallError<E>> {
+		self.services.product_transactions().ok_or(CallError::Unsupported)
+	}
+
 	fn permissions_service(&self) -> PermissionsService<'_, dyn Platform, dyn Platform> {
 		PermissionsService::new(
 			self.platform.as_ref(),

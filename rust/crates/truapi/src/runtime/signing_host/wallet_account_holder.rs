@@ -420,6 +420,15 @@ impl WalletAccountHolder {
 		})
 	}
 
+	/// The signer of the product account `origin` names. Fails without a
+	/// session, or for a product the stack does not serve.
+	pub fn product_signer(&self, origin: &ProductAccountId) -> Result<Sr25519Signer, AuthorityError> {
+		self.with_installed_keys(|keys| {
+			let keypair = keys.product_keypair(origin)?;
+			Ok(Sr25519Signer::from_keypair(&keypair))
+		})
+	}
+
 	/// Derive the item secrets for `slots`.
 	pub fn item_secrets(
 		&self,

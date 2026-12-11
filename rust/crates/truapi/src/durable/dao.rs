@@ -233,7 +233,7 @@ pub fn observe_status(
 }
 
 const GROUP: &str = concat!(
-	"SELECT id, tx_hash, policy_params, ",
+	"SELECT id, tx_hash, attempts, policy_params, ",
 	status_columns!(),
 	" FROM durable_tx WHERE domain = :domain AND group_id = :group_id ORDER BY id"
 );
@@ -381,12 +381,15 @@ impl SubmissionPlan {
 }
 
 impl DurableTxState {
-	fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+	/// The state a row of a query reads: its `id`, `tx_hash`, `attempts`,
+	/// `policy_params` and status columns, by name.
+	pub fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
 		let tx_hash: Option<[u8; 32]> = row.get("tx_hash")?;
 		Ok(Self {
 			id: DurableTxId(row.get("id")?),
 			status: status_from_row(row)?,
 			tx_hash: tx_hash.map(H256),
+			attempts: row.get("attempts")?,
 			plan: plan_from_row(row)?,
 		})
 	}

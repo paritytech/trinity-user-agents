@@ -19,6 +19,8 @@ use truapi::{
 #[cfg(test)]
 use crate::host_logic::session::SessionInfo;
 #[cfg(not(target_arch = "wasm32"))]
+use super::review_content::ProductCallDescription;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::platform::UserConfirmationReview;
 use crate::{
 	host_internal::sso_messages::{
@@ -38,7 +40,6 @@ use super::{
 	},
 	contacts::ContactHandleKey,
 	product_consent::ProductConsent,
-	review_content::ProductCallDescription,
 	served::Served,
 };
 
@@ -182,6 +183,7 @@ impl<H: AccountHolder> ProductAccounts<H> {
 	}
 
 	/// Confirm a call the product hands over for `origin`.
+	#[cfg(not(target_arch = "wasm32"))]
 	pub async fn confirm_product_call(
 		&self,
 		session: &AuthoritySession,

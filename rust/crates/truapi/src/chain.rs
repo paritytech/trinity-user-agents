@@ -41,8 +41,9 @@ pub use block_backend::{BlockBackend, DispatchOutcome};
 pub use extrinsic::{
 	CallDecodeError, DEFAULT_MORTALITY_PERIOD, DecodedCall, ExtensionError, ExtrinsicBuildError,
 	ExtrinsicBuilder, ExtrinsicOrigin, ExtrinsicService, ExtrinsicServiceDeps, ExtrinsicVersion,
-	InheritedImplication, SubstrateSigner, TransactionExtension,
+	InheritedImplication, IntoMortalError, SubstrateSigner, TransactionExtension,
 };
+pub(crate) use extrinsic::PreencodedCallArgs;
 pub use heads::{ChainHeads, HeadEvent, Heads};
 pub use mortality::{MortalExtrinsic, Mortality, MortalityError};
 pub use runtime_api::{RpcClientAtBlock, RuntimeApiCaller};

@@ -42,7 +42,7 @@ pub enum WireKind {
 /// `TRUAPI_WIRE_SCHEMA_HASH`. A host stamps it on each debug envelope so
 /// the debugger refuses to decode a frame whose contract differs from
 /// its own, even when the coarse handshake codec version is unchanged.
-pub const TRUAPI_WIRE_SCHEMA_HASH: &str = "0106b0c202dbbfdf";
+pub const TRUAPI_WIRE_SCHEMA_HASH: &str = "6c7799a4807f8bf4";
 
 /// Wire discriminants for `system_handshake`.
 pub const SYSTEM_HANDSHAKE: MethodIds = MethodIds {
@@ -522,6 +522,30 @@ pub const SIGNING_SIGN_RAW_UNWATERMARKED_DEPRECATED_WITH_LEGACY_ACCOUNT: MethodI
 pub const SIGNING_CREATE_AND_SUBMIT_TRANSACTION: MethodIds = MethodIds {
     trait_id: 13,
     method_id: 8,
+};
+
+/// Wire discriminants for `signing_submit_transaction`.
+pub const SIGNING_SUBMIT_TRANSACTION: MethodIds = MethodIds {
+    trait_id: 13,
+    method_id: 9,
+};
+
+/// Wire discriminants for `signing_query_group`.
+pub const SIGNING_QUERY_GROUP: MethodIds = MethodIds {
+    trait_id: 13,
+    method_id: 10,
+};
+
+/// Wire discriminants for `signing_observe_group`.
+pub const SIGNING_OBSERVE_GROUP: MethodIds = MethodIds {
+    trait_id: 13,
+    method_id: 11,
+};
+
+/// Wire discriminants for `signing_list_groups`.
+pub const SIGNING_LIST_GROUPS: MethodIds = MethodIds {
+    trait_id: 13,
+    method_id: 12,
 };
 
 /// Wire discriminants for `statement_store_subscribe`.
@@ -1123,6 +1147,22 @@ pub const WIRE_TABLE: &[WireEntry] = &[
     WireEntry {
         method: "signing_create_and_submit_transaction",
         kind: WireKind::Request(SIGNING_CREATE_AND_SUBMIT_TRANSACTION),
+    },
+    WireEntry {
+        method: "signing_submit_transaction",
+        kind: WireKind::Request(SIGNING_SUBMIT_TRANSACTION),
+    },
+    WireEntry {
+        method: "signing_query_group",
+        kind: WireKind::Request(SIGNING_QUERY_GROUP),
+    },
+    WireEntry {
+        method: "signing_observe_group",
+        kind: WireKind::Subscription(SIGNING_OBSERVE_GROUP),
+    },
+    WireEntry {
+        method: "signing_list_groups",
+        kind: WireKind::Request(SIGNING_LIST_GROUPS),
     },
     WireEntry {
         method: "statement_store_subscribe",

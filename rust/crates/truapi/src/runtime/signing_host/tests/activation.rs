@@ -169,6 +169,31 @@ fn the_static_receive_secret_is_the_users_chat_key() {
 	std::assert_matches!(signed_out, Err(AuthorityError::Disconnected));
 }
 
+/// The durable engine signs a product's calls as the product account the user
+/// confirmed, and no key signs them once nobody is signed in.
+#[test]
+fn product_signer_signs_as_the_product_account_and_needs_a_session() {
+	use subxt::tx::Signer;
+
+	use crate::product_transactions::ProductSigner;
+
+	let (_, authority) = signing_runtime_with_platform(Arc::new(StubPlatform::default()));
+	let origin = v01::ProductAccountId {
+		dot_ns_identifier: ProductId::for_test("myapp.dot"),
+		derivation_index: v01::DerivationIndex::Index(0),
+	};
+	let signed_out = authority.product_signer(&origin).map(|signer| signer.account_id().0);
+	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
+		.unwrap();
+	let product_account = RootEntropy::new(ENTROPY)
+		.derive_product_keypair(&ProductId::for_test("myapp.dot"), index_bytes(0))
+		.unwrap();
+
+	let signed_in = authority.product_signer(&origin).unwrap().account_id().0;
+	assert_eq!(signed_in, product_account.public.to_bytes());
+	std::assert_matches!(signed_out, Err(AuthorityError::Disconnected));
+}
+
 /// A host signs its own writes as the active identity through the runtime,
 /// so it keeps no entropy once the session is active.
 #[test]

@@ -4,12 +4,19 @@
 use core::fmt::{self, Write};
 
 use parity_scale_codec::Decode;
-use scale_info::{TypeDef, TypeDefPrimitive};
+use scale_info::{PortableRegistry, TypeDef, TypeDefPrimitive};
 use subxt::{
 	ArcMetadata, Metadata,
-	ext::scale_value::{self, Composite, Value, ValueDef},
+	ext::{
+		frame_decode::extrinsics::ExtrinsicCallInfo,
+		scale_value::{self, Composite, Value, ValueDef, Variant},
+	},
 };
 
+use super::{
+	ExtrinsicBuildError,
+	call::{AnyCall, call_info_by_name, encode_call_args},
+};
 use crate::chain_runtime::encode_hex;
 
 /// The prefix of the generic Substrate address format, for a chain whose
@@ -45,20 +52,13 @@ impl DecodedCall {
 	///
 	/// Fails when the bytes do not decode or when bytes follow the call.
 	pub fn decode(metadata: &ArcMetadata, call_data: &[u8]) -> Result<Self, CallDecodeError> {
-		let value = decode_whole_call(metadata, call_data)?;
+		let value = decode_call_checked(metadata, call_data)?;
 		Self::from_call_value(value, metadata.clone())
 	}
 
-	/// Reads the pallet and call names of a value of the outer `Call` enum,
-	/// which holds the pallet's own call enum as its one field.
+	/// Reads the pallet and call names of a value of the outer `Call` enum.
 	fn from_call_value(value: Value<u32>, metadata: ArcMetadata) -> Result<Self, CallDecodeError> {
-		let ValueDef::Variant(pallet) = &value.value else {
-			return Err(CallDecodeError::NotPalletCall);
-		};
-		let Some(Value { value: ValueDef::Variant(call), .. }) = pallet.values.values().next()
-		else {
-			return Err(CallDecodeError::NotPalletCall);
-		};
+		let (pallet, call) = pallet_and_call(&value)?;
 		let pallet_name = pallet.name.clone();
 		let call_name = call.name.clone();
 		Ok(Self { pallet_name, call_name, value, metadata })
@@ -95,7 +95,41 @@ impl DecodedCall {
 	}
 }
 
-fn decode_whole_call(metadata: &Metadata, call_data: &[u8]) -> Result<Value<u32>, CallDecodeError> {
+/// A call decoded against one runtime is encoded again against the runtime
+/// at birth, so its arguments follow that runtime's types.
+impl AnyCall for DecodedCall {
+	fn call_info<'m>(
+		&self,
+		metadata: &'m Metadata,
+	) -> Result<ExtrinsicCallInfo<'m, u32>, ExtrinsicBuildError> {
+		call_info_by_name(metadata, &self.pallet_name, &self.call_name)
+	}
+
+	fn encode_args(
+		&self,
+		call_info: &ExtrinsicCallInfo<'_, u32>,
+		types: &PortableRegistry,
+	) -> Result<Vec<u8>, ExtrinsicBuildError> {
+		let (_, call) = pallet_and_call(&self.value).expect("decode checked the call's shape");
+		encode_call_args(&call.values, call_info, types)
+	}
+}
+
+/// The pallet's variant and its call's variant in a value of the outer
+/// `Call` enum, which holds the pallet's own call enum as its one field.
+fn pallet_and_call(value: &Value<u32>) -> Result<(&Variant<u32>, &Variant<u32>), CallDecodeError> {
+	let ValueDef::Variant(pallet) = &value.value else {
+		return Err(CallDecodeError::NotPalletCall);
+	};
+	let Some(Value { value: ValueDef::Variant(call), .. }) = pallet.values.values().next() else {
+		return Err(CallDecodeError::NotPalletCall);
+	};
+	Ok((pallet, call))
+}
+
+/// `call_data` decoded as one call of the chain `metadata` describes, with
+/// nothing after it.
+fn decode_call_checked(metadata: &Metadata, call_data: &[u8]) -> Result<Value<u32>, CallDecodeError> {
 	let mut cursor = call_data;
 	let call_type = metadata.outer_enums().call_enum_ty();
 	let value = scale_value::scale::decode_as_type(&mut cursor, call_type, metadata.types())

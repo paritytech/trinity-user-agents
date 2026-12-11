@@ -23,7 +23,7 @@ use truapi::versioned::{
 };
 
 /// Seed `owner`'s manifest cache, so the grant resolves without a chain.
-fn cache_grant(platform: &StubPlatform, owner: &str, trusted: &str) {
+pub(super) fn cache_grant(platform: &StubPlatform, owner: &str, trusted: &str) {
 	let entry = encode_cached_root_manifest(
 		&test_run(UNSERVED_GENESIS),
 		Some(&format!(r#"{{"$v":1,"trustedProducts":{trusted}}}"#)),
