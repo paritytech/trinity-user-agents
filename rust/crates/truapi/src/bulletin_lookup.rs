@@ -27,8 +27,8 @@ use tracing::{debug, info, warn};
 use truapi::latest as api;
 
 use crate::{
-	host_internal::bulletin::{BitswapError, BulletinCid, bitswap_get},
-	platform::PreimageHost,
+	host_internal::bulletin::{BitswapError, bitswap_get},
+	platform::{BulletinCid, PreimageHost},
 	runtime::RuntimeServices,
 	time::{RealTimer, Timer, retry_on},
 };

@@ -151,7 +151,7 @@ import io.paritytech.polkadotapp.database.model.chain.ChainNodeLocal
 import io.paritytech.polkadotapp.database.model.chain.ChainRuntimeInfoLocal
 
 @Database(
-    version = 78,
+    version = 79,
     entities = [
         ProductFundingOperationLocal::class,
         ChainLocal::class,
@@ -306,6 +306,8 @@ import io.paritytech.polkadotapp.database.model.chain.ChainRuntimeInfoLocal
         // Add scheduled_product_notifications.title (the title a trusted product names)
         AutoMigration(from = 76, to = 77),
         AutoMigration(from = 77, to = 78, spec = Migration77To78Spec::class),
+        // Add contact_devices status, statusSentAt and locallyUpdatedAt
+        AutoMigration(from = 78, to = 79),
     ]
 )
 @TypeConverters(

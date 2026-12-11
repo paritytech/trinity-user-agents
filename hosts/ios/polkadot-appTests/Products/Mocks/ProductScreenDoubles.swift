@@ -22,15 +22,33 @@ final class StubProductPage: UIViewController, ProductPageShowing, ControllerBac
 
 @MainActor
 final class StubApplication: ApplicationStateProviding {
-    var applicationState: UIApplication.State = .active
+    /// How often the state was read, which tells a product's visibility is
+    /// being checked.
+    private(set) var stateReads = 0
+    private var state: UIApplication.State = .active
+
+    var applicationState: UIApplication.State {
+        get {
+            stateReads += 1
+            return state
+        }
+        set {
+            state = newValue
+        }
+    }
+}
+
+@MainActor
+final class TestWindow: PresentationReportingWindow, ProductPresentationQueueProviding {
+    private(set) lazy var productPresentationQueue = ProductPresentationQueue(window: self)
 }
 
 /// A visible window in the test host's scene, so UIKit really presents and
 /// dismisses over `root`.
 @MainActor
-func makeTestWindow(root: UIViewController) throws -> UIWindow {
+func makeTestWindow(root: UIViewController) throws -> TestWindow {
     let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-    let window = UIWindow(windowScene: scene)
+    let window = TestWindow(windowScene: scene)
     window.rootViewController = root
     window.isHidden = false
     return window

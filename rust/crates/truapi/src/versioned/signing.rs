@@ -43,6 +43,9 @@ truapi_macros::versioned_type! {
 	pub enum LegacyAccountTxPayload { V1 => v01::LegacyAccountTxPayload }
 	pub enum HostCreateTransactionWithLegacyAccountResponse { V1 => v01::HostCreateTransactionWithLegacyAccountResponse }
 	pub enum HostCreateTransactionWithLegacyAccountError { V1 => v01::HostCreateTransactionError }
+	pub enum HostCreateAndSubmitTransactionRequest { V1 => v01::HostCreateAndSubmitTransactionRequest }
+	pub enum HostCreateAndSubmitTransactionResponse { V1 }
+	pub enum HostCreateAndSubmitTransactionError { V1 => v01::HostCreateAndSubmitTransactionError }
 }
 
 impl ProductAccountTxPayload {

@@ -9,6 +9,7 @@ import Foundation_iOS
 protocol ChatEngineProtocol {
     func subscribe() async throws -> AsyncExtensions.AnyAsyncSequence<[Chat.LocalMessage]>
     func sendUserMessage(with content: Chat.LocalMessage.Content) async throws
+    func storedMessage(withId messageId: Chat.MessageId) async throws -> Chat.LocalMessage?
     func markAsSeen(messageIds: Set<Chat.MessageId>) async throws
     func leaveChat() async throws
     func blockUser() async throws
@@ -171,6 +172,10 @@ extension ChatEngine: ChatEngineProtocol {
             messages.map { overrides.applyOverrides(to: $0) }
         }
         .eraseToAnyAsyncSequence()
+    }
+
+    func storedMessage(withId messageId: Chat.MessageId) async throws -> Chat.LocalMessage? {
+        try await messageRepository.fetchOperation(by: { messageId }, options: .init()).asyncExecute()
     }
 
     func sendUserMessage(with content: Chat.LocalMessage.Content) async throws {

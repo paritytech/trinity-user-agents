@@ -15,7 +15,11 @@ import {
   FundingDirection,
   FundingQuote,
   FundingQuoteRefusal,
+  HonourAction,
+  HonourDirection,
+  HonourSubject,
   HostAccountSignVrfRequest,
+  HostChatUpdateFeedError,
   HostDevicePermissionRequest,
   HostSignPayloadRequest,
   HostSignPayloadWithLegacyAccountRequest,
@@ -138,6 +142,19 @@ export type AuthState =
   | { tag: "Authenticating"; value?: undefined };
 
 /**
+ * The CID transaction storage serves a preimage under, as a Bulletin node's `bitswap_v1_get`
+ * takes it: CIDv1, the `raw` codec and the blake2b-256 multihash of the content, which is the
+ * preimage key itself, in lower-case base32 with the multibase `b` prefix. Built from the
+ * preimage key, or parsed from that text. SCALE encodes the 32-byte digest.
+ */
+export interface BulletinCid {
+  /**
+   * The blake2b-256 digest of the content, which is its preimage key.
+   */
+  digest: Uint8Array;
+}
+
+/**
  * A chain the host builds as V5 general transactions, and the transaction
  * extension pipeline it uses there.
  */
@@ -154,8 +171,32 @@ export interface ChainExtensionVersion {
 }
 
 /**
- * What the host did with a change to a room: a metadata change, a preview, a
- * delete or a feed update.
+ * What a host did with one change to the messages of a room.
+ *
+ * It is the answer of the host, not an error, so a host returns it as it
+ * returns any other value: the web and native bridges turn each error that a
+ * callback throws into `HostFailure`. A host that does not serve feed updates
+ * answers `Unsupported`, and the product receives the `Unsupported` call
+ * error.
+ */
+export type ChatFeedOutcome =
+  /**
+   * The host applied the change.
+   */
+  | { tag: "Applied"; value?: undefined }
+  /**
+   * The host did not apply the change. The product receives `error` as
+   * the error of its call.
+   */
+  | { tag: "Refused"; value: { error: HostChatUpdateFeedError } }
+  /**
+   * The host does not serve feed updates.
+   */
+  | { tag: "Unsupported"; value?: undefined };
+
+/**
+ * What the host did with a change to a room: a metadata change, a preview or
+ * a delete.
  *
  * It is the answer of the host, not an error, so a host returns it as it
  * returns any other value. A host that does not serve the request answers
@@ -183,6 +224,75 @@ export type ChatRoomState =
    * The product hosts the room.
    */
   | { tag: "Hosted"; value: { config: ChatRoomConfig } };
+
+/**
+ * One part of a confirmation's details.
+ */
+export type ConfirmationBlock =
+  /**
+   * Text shown as monospace, such as a call in scale-value's notation.
+   */
+  { tag: "Text"; value: string };
+
+/**
+ * Who a confirmed request is authorized as.
+ */
+export type ConfirmationOrigin =
+  /**
+   * A product account signs.
+   */
+  { tag: "ProductAccount"; value: ProductAccountId };
+
+/**
+ * Product asking for a confirmation, as the prompt's header shows it.
+ */
+export interface ConfirmationRequester {
+  /**
+   * The product.
+   */
+  productId: ProductId;
+
+  /**
+   * Name and icon its root manifest gives it. ``undefined`` when it gives none or
+   * could not be read, and the host shows `product_id` instead.
+   */
+  brand?: ProductBrand;
+}
+
+/**
+ * What a confirmation is about.
+ */
+export type ConfirmationTitle =
+  /**
+   * A runtime call, such as `Balances` and `transfer_keep_alive`.
+   */
+  { tag: "Call"; value: { palletName: string; callName: string } };
+
+/**
+ * Review whose content the core renders in full. A host shows each part as
+ * given and answers approved or rejected; it decodes and looks up nothing.
+ */
+export interface ContentReview {
+  /**
+   * Product asking for the confirmation.
+   */
+  requester: ConfirmationRequester;
+
+  /**
+   * Who the request is authorized as once approved.
+   */
+  origin: ConfirmationOrigin;
+
+  /**
+   * What the request is about. The core chooses it and the host words it.
+   */
+  title: ConfirmationTitle;
+
+  /**
+   * Details, shown in order.
+   */
+  blocks: Array<ConfirmationBlock>;
+}
 
 /**
  * Core-owned host-private storage slots. Products never address these slots;
@@ -570,6 +680,107 @@ export type FundingQuoteUnavailable =
   | { tag: "Timeout"; value?: undefined };
 
 /**
+ * Why an Honour request is not submitted.
+ */
+export type HonourNotice =
+  /**
+   * The user has a vote on the subject in this direction, or in either
+   * direction on a People runtime without `clear`.
+   */
+  | { tag: "AlreadyVoted"; value?: undefined }
+  /**
+   * The user's vote on the subject is in the other direction and its point
+   * is frozen.
+   */
+  | { tag: "ChangeTooSoon"; value: { availableAt: bigint } }
+  /**
+   * Every point is frozen or used by a vote in progress.
+   */
+  | { tag: "NoPointAvailable"; value: { availableAt: bigint } }
+  /**
+   * The user has no vote on the subject to clear.
+   */
+  | { tag: "NotVoted"; value?: undefined }
+  /**
+   * The point with the vote is frozen.
+   */
+  | { tag: "ClearTooSoon"; value: { availableAt: bigint } }
+  /**
+   * A vote or clear on the subject or on its point, from another product
+   * or another call, has no final status yet.
+   */
+  | { tag: "InProgress"; value?: undefined }
+  /**
+   * The user is not a full person, so cannot vote.
+   */
+  | { tag: "NotEligible"; value?: undefined };
+
+/**
+ * Sheet the core shows for an Honour vote or clear, on the device with the
+ * personhood key.
+ */
+export interface HonourReview {
+  /**
+   * Product the vote or clear is requested from.
+   */
+  callingProductId: ProductId;
+
+  /**
+   * The subject, with its name as the host normalized it.
+   */
+  subject: HonourSubject;
+
+  /**
+   * What the request does.
+   */
+  action: HonourAction;
+
+  /**
+   * Whether the sheet requests confirmation or states why the request is
+   * not submitted.
+   */
+  sheet: HonourSheet;
+}
+
+/**
+ * What an Honour sheet requests or states.
+ */
+export type HonourSheet =
+  /**
+   * Requests the user's confirmation.
+   */
+  | { tag: "Confirm"; value: { removal?: HonourVoteRemoval } }
+  /**
+   * States why the request is not submitted. The host shows one button,
+   * which acknowledges the notice and answers `true`. The product receives
+   * the reason only then, and `Declined` for any other answer.
+   */
+  | { tag: "Notice"; value: { reason: HonourNotice } };
+
+/**
+ * A vote of the user's that an Honour request removes. Times are seconds
+ * since the Unix epoch.
+ */
+export type HonourVoteRemoval =
+  /**
+   * The vote on this subject, which the request changes in direction or
+   * clears.
+   */
+  | {
+      tag: "SameSubject";
+      value: { direction: HonourDirection; voteTime: bigint };
+    }
+  /**
+   * A vote on another subject, which a new vote removes to free its point.
+   * The chain stores only that subject's id, so the sheet cannot show its
+   * name.
+   */
+  | {
+      tag: "OtherSubject";
+      value: { direction: HonourDirection; voteTime: bigint };
+    };
+
+/**
  * How a host's contact picker ended.
  */
 export type HostContactPick =
@@ -643,6 +854,23 @@ export interface IdentityDisclosureReview {
    */
   productId: ProductId;
 }
+
+/**
+ * An image format the core passes on.
+ */
+export type ImageFormat = "Png" | "Jpeg" | "Webp" | "Gif";
+
+/**
+ * Where an image comes from.
+ */
+export type ImageReference =
+  /**
+   * A Bulletin blob.
+   */
+  {
+    tag: "Bulletin";
+    value: { cid: BulletinCid; declaredFormat?: ImageFormat };
+  };
 
 /**
  * Account a legacy-account request resolved to, so a host knows the signer
@@ -765,6 +993,23 @@ export type PermissionAuthorizationStatus =
  * User decision including how long an authorization should last.
  */
 export type PermissionDecision = "AllowOnce" | "AllowAlways" | "Deny";
+
+/**
+ * How a product is shown: the name and icon its root manifest gives it.
+ */
+export interface ProductBrand {
+  /**
+   * The product's name, never blank.
+   */
+  displayName: string;
+
+  /**
+   * Its icon, for `load_image`. ``undefined`` when the manifest's icon has a CID
+   * that does not parse or a format other than `png` or `jpeg`, which
+   * costs the product its icon and nothing else.
+   */
+  icon?: ImageReference;
+}
 
 /**
  * Product identity attached to one product-facing TrUAPI connection.
@@ -1051,7 +1296,15 @@ export type UserConfirmationReview =
   /**
    * Move items out of an NFT purse the product does not own.
    */
-  | { tag: "NftPurseDrain"; value: NftPurseDrainReview };
+  | { tag: "NftPurseDrain"; value: NftPurseDrainReview }
+  /**
+   * Cast or clear the user's Honour vote for the requesting product.
+   */
+  | { tag: "Honour"; value: HonourReview }
+  /**
+   * Content the core rendered.
+   */
+  | { tag: "Content"; value: ContentReview };
 
 /**
  * Review shown before a product asks to access another product account.
@@ -1096,6 +1349,17 @@ export const AuthState: S.Codec<AuthState> = S.lazy(
 );
 
 /**
+ * The CID transaction storage serves a preimage under, as a Bulletin node's `bitswap_v1_get`
+ * takes it: CIDv1, the `raw` codec and the blake2b-256 multihash of the content, which is the
+ * preimage key itself, in lower-case base32 with the multibase `b` prefix. Built from the
+ * preimage key, or parsed from that text. SCALE encodes the 32-byte digest.
+ */
+export const BulletinCid: S.Codec<BulletinCid> = S.lazy(
+  (): S.Codec<BulletinCid> =>
+    S.Struct({ digest: S.Bytes(32) }) as S.Codec<BulletinCid>,
+);
+
+/**
  * A chain the host builds as V5 general transactions, and the transaction
  * extension pipeline it uses there.
  */
@@ -1108,8 +1372,28 @@ export const ChainExtensionVersion: S.Codec<ChainExtensionVersion> = S.lazy(
 );
 
 /**
- * What the host did with a change to a room: a metadata change, a preview, a
- * delete or a feed update.
+ * What a host did with one change to the messages of a room.
+ *
+ * It is the answer of the host, not an error, so a host returns it as it
+ * returns any other value: the web and native bridges turn each error that a
+ * callback throws into `HostFailure`. A host that does not serve feed updates
+ * answers `Unsupported`, and the product receives the `Unsupported` call
+ * error.
+ */
+export const ChatFeedOutcome: S.Codec<ChatFeedOutcome> = S.lazy(
+  (): S.Codec<ChatFeedOutcome> =>
+    S.TaggedUnion({
+      Applied: S._void,
+      Refused: S.Struct({ error: HostChatUpdateFeedError }) as S.Codec<{
+        error: HostChatUpdateFeedError;
+      }>,
+      Unsupported: S._void,
+    }),
+);
+
+/**
+ * What the host did with a change to a room: a metadata change, a preview or
+ * a delete.
  *
  * It is the answer of the host, not an error, so a host returns it as it
  * returns any other value. A host that does not serve the request answers
@@ -1135,6 +1419,59 @@ export const ChatRoomState: S.Codec<ChatRoomState> = S.lazy(
         config: ChatRoomConfig;
       }>,
     }),
+);
+
+/**
+ * One part of a confirmation's details.
+ */
+export const ConfirmationBlock: S.Codec<ConfirmationBlock> = S.lazy(
+  (): S.Codec<ConfirmationBlock> => S.TaggedUnion({ Text: S.str }),
+);
+
+/**
+ * Who a confirmed request is authorized as.
+ */
+export const ConfirmationOrigin: S.Codec<ConfirmationOrigin> = S.lazy(
+  (): S.Codec<ConfirmationOrigin> =>
+    S.TaggedUnion({ ProductAccount: ProductAccountId }),
+);
+
+/**
+ * Product asking for a confirmation, as the prompt's header shows it.
+ */
+export const ConfirmationRequester: S.Codec<ConfirmationRequester> = S.lazy(
+  (): S.Codec<ConfirmationRequester> =>
+    S.Struct({
+      productId: ProductId,
+      brand: S.Option(ProductBrand),
+    }) as S.Codec<ConfirmationRequester>,
+);
+
+/**
+ * What a confirmation is about.
+ */
+export const ConfirmationTitle: S.Codec<ConfirmationTitle> = S.lazy(
+  (): S.Codec<ConfirmationTitle> =>
+    S.TaggedUnion({
+      Call: S.Struct({ palletName: S.str, callName: S.str }) as S.Codec<{
+        palletName: string;
+        callName: string;
+      }>,
+    }),
+);
+
+/**
+ * Review whose content the core renders in full. A host shows each part as
+ * given and answers approved or rejected; it decodes and looks up nothing.
+ */
+export const ContentReview: S.Codec<ContentReview> = S.lazy(
+  (): S.Codec<ContentReview> =>
+    S.Struct({
+      requester: ConfirmationRequester,
+      origin: ConfirmationOrigin,
+      title: ConfirmationTitle,
+      blocks: S.Vector(ConfirmationBlock),
+    }) as S.Codec<ContentReview>,
 );
 
 /**
@@ -1394,6 +1731,75 @@ export const FundingQuoteUnavailable: S.Codec<FundingQuoteUnavailable> = S.lazy(
 );
 
 /**
+ * Why an Honour request is not submitted.
+ */
+export const HonourNotice: S.Codec<HonourNotice> = S.lazy(
+  (): S.Codec<HonourNotice> =>
+    S.TaggedUnion({
+      AlreadyVoted: S._void,
+      ChangeTooSoon: S.Struct({ availableAt: S.u64 }) as S.Codec<{
+        availableAt: bigint;
+      }>,
+      NoPointAvailable: S.Struct({ availableAt: S.u64 }) as S.Codec<{
+        availableAt: bigint;
+      }>,
+      NotVoted: S._void,
+      ClearTooSoon: S.Struct({ availableAt: S.u64 }) as S.Codec<{
+        availableAt: bigint;
+      }>,
+      InProgress: S._void,
+      NotEligible: S._void,
+    }),
+);
+
+/**
+ * Sheet the core shows for an Honour vote or clear, on the device with the
+ * personhood key.
+ */
+export const HonourReview: S.Codec<HonourReview> = S.lazy(
+  (): S.Codec<HonourReview> =>
+    S.Struct({
+      callingProductId: ProductId,
+      subject: HonourSubject,
+      action: HonourAction,
+      sheet: HonourSheet,
+    }) as S.Codec<HonourReview>,
+);
+
+/**
+ * What an Honour sheet requests or states.
+ */
+export const HonourSheet: S.Codec<HonourSheet> = S.lazy(
+  (): S.Codec<HonourSheet> =>
+    S.TaggedUnion({
+      Confirm: S.Struct({ removal: S.Option(HonourVoteRemoval) }) as S.Codec<{
+        removal?: HonourVoteRemoval;
+      }>,
+      Notice: S.Struct({ reason: HonourNotice }) as S.Codec<{
+        reason: HonourNotice;
+      }>,
+    }),
+);
+
+/**
+ * A vote of the user's that an Honour request removes. Times are seconds
+ * since the Unix epoch.
+ */
+export const HonourVoteRemoval: S.Codec<HonourVoteRemoval> = S.lazy(
+  (): S.Codec<HonourVoteRemoval> =>
+    S.TaggedUnion({
+      SameSubject: S.Struct({
+        direction: HonourDirection,
+        voteTime: S.u64,
+      }) as S.Codec<{ direction: HonourDirection; voteTime: bigint }>,
+      OtherSubject: S.Struct({
+        direction: HonourDirection,
+        voteTime: S.u64,
+      }) as S.Codec<{ direction: HonourDirection; voteTime: bigint }>,
+    }),
+);
+
+/**
  * How a host's contact picker ended.
  */
 export const HostContactPick: S.Codec<HostContactPick> = S.lazy(
@@ -1443,6 +1849,26 @@ export const IdentityDisclosureReview: S.Codec<IdentityDisclosureReview> =
     (): S.Codec<IdentityDisclosureReview> =>
       S.Struct({ productId: ProductId }) as S.Codec<IdentityDisclosureReview>,
   );
+
+/**
+ * An image format the core passes on.
+ */
+export const ImageFormat: S.Codec<ImageFormat> = S.lazy(
+  (): S.Codec<ImageFormat> => S.Status("Png", "Jpeg", "Webp", "Gif"),
+);
+
+/**
+ * Where an image comes from.
+ */
+export const ImageReference: S.Codec<ImageReference> = S.lazy(
+  (): S.Codec<ImageReference> =>
+    S.TaggedUnion({
+      Bulletin: S.Struct({
+        cid: BulletinCid,
+        declaredFormat: S.Option(ImageFormat),
+      }) as S.Codec<{ cid: BulletinCid; declaredFormat?: ImageFormat }>,
+    }),
+);
 
 /**
  * Account a legacy-account request resolved to, so a host knows the signer
@@ -1532,6 +1958,17 @@ export const PermissionAuthorizationStatus: S.Codec<PermissionAuthorizationStatu
 export const PermissionDecision: S.Codec<PermissionDecision> = S.lazy(
   (): S.Codec<PermissionDecision> =>
     S.Status("AllowOnce", "AllowAlways", "Deny"),
+);
+
+/**
+ * How a product is shown: the name and icon its root manifest gives it.
+ */
+export const ProductBrand: S.Codec<ProductBrand> = S.lazy(
+  (): S.Codec<ProductBrand> =>
+    S.Struct({
+      displayName: S.str,
+      icon: S.Option(ImageReference),
+    }) as S.Codec<ProductBrand>,
 );
 
 /**
@@ -1704,6 +2141,8 @@ export const UserConfirmationReview: S.Codec<UserConfirmationReview> = S.lazy(
       SignVrf: [10, SignVrfReview] as const,
       ProductSubtree: [11, ProductSubtreeReview] as const,
       NftPurseDrain: [12, NftPurseDrainReview] as const,
+      Honour: [13, HonourReview] as const,
+      Content: [14, ContentReview] as const,
     }),
 );
 
@@ -1821,9 +2260,9 @@ export interface ChatPlatform {
    * replaces the one the host keeps, and `Self::chat_room` answers it. A
    * change of `product_source` discards the stored messages or the cached
    * pages of the room, and its preview. A host that cannot keep a
-   * configuration other than the default refuses it with `Unknown`, before
-   * it creates or changes anything. A request from a product built against
-   * the earlier client carries the default configuration.
+   * configuration other than the default answers `UnsupportedConfig` for it,
+   * before it creates or changes anything. A request from a product built
+   * against the earlier client carries the default configuration.
    */
   createChatRoom(
     product: ProductContext,
@@ -1922,9 +2361,11 @@ export interface ChatPlatform {
    *
    * With `persist` the host stores the change, because it keeps the
    * messages of the room. Without it the host applies the change only to an
-   * open room screen and the chat list preview. A failure of the host
-   * reaches the product as `HostFailure`. If a Rust host does not implement
-   * this method, it answers `Unsupported`.
+   * open room screen and the chat list preview. The host answers the
+   * outcome `Applied`, or `Refused` with the error that names why it did
+   * not apply the change. It answers an error only for a failure of its
+   * own, which the product receives as `HostFailure`. If a Rust host does
+   * not implement this method, it answers `Unsupported`.
    *
    * The core decides `persist` from the room it read just before this call.
    * A product that changes the `product_source` of a room with
@@ -1936,7 +2377,7 @@ export interface ChatPlatform {
     product: ProductContext,
     request: HostChatUpdateFeedRequest,
     persist: boolean,
-  ): Promise<ChatRoomChangeOutcome>;
+  ): Promise<ChatFeedOutcome>;
 }
 
 /**
