@@ -18,9 +18,11 @@ import io.paritytech.polkadotapp.common.data.network.IdentityBackendUrlProvider
 import io.paritytech.polkadotapp.common.data.network.NetworkApiCreator
 import io.paritytech.polkadotapp.common.data.network.OverrideBaseUrlInterceptor
 import io.paritytech.polkadotapp.common.data.network.RealNetworkApiCreator
+import io.paritytech.polkadotapp.common.data.network.SocketServiceFactory
 import io.paritytech.polkadotapp.common.data.network.TestnetEnvironment
 import io.paritytech.polkadotapp.common.data.network.WsConnectionLogger
 import io.paritytech.polkadotapp.common.data.network.addDebugLoggingInterceptor
+import kotlinx.serialization.json.Json
 import okhttp3.Cache
 import okhttp3.OkHttpClient
 import java.io.File
@@ -86,19 +88,31 @@ class NetworkModule {
     fun provideGson(): Gson = GsonBuilder().disableHtmlEscaping().create()
 
     @Provides
-    fun provideSocketService(jsonMapper: Gson): SocketService {
+    @Singleton
+    fun provideJson(): Json = Json {
+        ignoreUnknownKeys = true
+        explicitNulls = false
+    }
+
+    @Provides
+    fun provideSocketServiceFactory(jsonMapper: Gson): SocketServiceFactory = SocketServiceFactory { webSocketFactory ->
+        SocketService(
+            jsonMapper = jsonMapper,
+            logger = WsConnectionLogger(ignoreStateMachineLogs = true),
+            webSocketFactory = webSocketFactory,
+            reconnector = Reconnector(),
+            requestExecutor = RequestExecutor()
+        )
+    }
+
+    @Provides
+    fun provideSocketService(socketServiceFactory: SocketServiceFactory): SocketService {
         val wsFactory =
             WebSocketFactory().apply {
                 connectionTimeout = SOCKET_CONNECTION_TIMEOUT
             }
 
-        return SocketService(
-            jsonMapper = jsonMapper,
-            logger = WsConnectionLogger(ignoreStateMachineLogs = true),
-            webSocketFactory = wsFactory,
-            reconnector = Reconnector(),
-            requestExecutor = RequestExecutor()
-        )
+        return socketServiceFactory.create(wsFactory)
     }
 
     @Provides

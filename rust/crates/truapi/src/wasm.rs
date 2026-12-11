@@ -34,10 +34,10 @@ use futures::{
 	stream::{self, BoxStream, Stream, StreamExt},
 };
 use js_sys::{Array, Function, Reflect, Uint8Array};
-use parity_scale_codec::{Decode, Encode};
+use parity_scale_codec::Decode;
 use send_wrapper::SendWrapper;
 use truapi::{
-	latest::{GenericError, HostPlatform, RendererNode},
+	latest::{GenericError, HostPlatform},
 	v01,
 };
 use wasm_bindgen::{JsCast, prelude::*};
@@ -140,18 +140,18 @@ impl WasmPlatform {
 		self.bridge.has_contacts().then(|| self.clone() as Arc<dyn ContactsPlatform>)
 	}
 
-	fn install_on<Role>(self: &Arc<Self>, host: &HostRuntime<Role>) {
+	fn install_on<Role>(self: &Arc<Self>, runtime: &HostRuntime<Role>) {
 		if self.bridge.has_permission_status() {
-			host.set_permission_status_host(self.clone());
+			runtime.set_permission_status_host(self.clone());
 		}
 		if self.bridge.has_pocket() {
-			host.set_pocket_platform(self.clone());
+			runtime.set_pocket_platform(self.clone());
 		}
 		if self.bridge.has_game() {
-			host.set_game_platform(self.clone());
+			runtime.set_game_platform(self.clone());
 		}
 		if self.bridge.has_scanner() {
-			host.set_scanner_platform(self.clone());
+			runtime.set_scanner_platform(self.clone());
 		}
 	}
 }
@@ -905,7 +905,6 @@ struct WasmCoreInner {
 	owner: CoreOwner,
 	core: ProductRuntime,
 	dispose_fn: RefCell<Option<SendWrapper<Function>>>,
-	provider_close_result: RefCell<Option<Result<(), JsValue>>>,
 }
 
 impl WasmCoreInner {
@@ -931,9 +930,9 @@ fn claim_worker<Role>(runtime: &HostRuntime<Role>, raw_id: &str) -> Option<crate
 
 /// A worker observation that ends when its handle is freed.
 #[wasm_bindgen]
-pub struct WasmWorkerObservation(
-	#[expect(dead_code, reason = "Dropping the task cancels the observation")] crate::BackgroundTask,
-);
+pub struct WasmWorkerObservation {
+	_task: crate::BackgroundTask,
+}
 
 /// JS-callable handle to a long-lived pairing-host runtime shared by product
 /// cores.
@@ -1183,7 +1182,7 @@ impl WasmPairingHostRuntime {
 		claim_worker(&self.runtime, &raw_product_id)
 	}
 
-	/// Replace this product’s worker while its claims remain held.
+	/// Replace this product's worker while its claims remain held.
 	#[wasm_bindgen(js_name = reloadWorker)]
 	pub fn reload_worker(&self, product: &str) -> Result<(), JsValue> {
 		self.runtime.workers().reload(&product_id_from_js(product)?);
@@ -1477,7 +1476,7 @@ impl WasmSigningHostRuntime {
 		claim_worker(&self.runtime, &raw_product_id)
 	}
 
-	/// Replace this product’s worker while its claims remain held.
+	/// Replace this product's worker while its claims remain held.
 	#[wasm_bindgen(js_name = reloadWorker)]
 	pub fn reload_worker(&self, product: &str) -> Result<(), JsValue> {
 		self.runtime.workers().reload(&product_id_from_js(product)?);
@@ -1623,7 +1622,6 @@ impl WasmProductRuntime {
 				owner,
 				core,
 				dispose_fn: RefCell::new(Some(SendWrapper::new(dispose_fn))),
-				provider_close_result: RefCell::new(None),
 			}),
 		}
 	}
@@ -1741,19 +1739,10 @@ impl WasmProductRuntime {
 	/// Tear down the bridge. Invokes the JS-side `dispose` callback so the
 	/// host can drop its end of the wiring.
 	pub fn dispose(&self) -> Result<(), JsValue> {
-		if self.inner.provider_close_result.borrow().is_some() {
-			return Ok(());
-		}
 		if let CoreOwner::Worker(execution) = &self.inner.owner &&
-			self.inner.dispose_fn.borrow().is_some() &&
 			let Some(execution) = execution.upgrade()
 		{
-			// Manager teardown can synchronously close the JS channel on this call.
-			self.inner.provider_close_result.replace(Some(Ok(())));
-			crate::runtime::worker_manager::report_transport_closed(&execution);
-			if let Some(result) = self.inner.provider_close_result.take() {
-				result?;
-			}
+			execution.report_transport_closed();
 		}
 		self.inner.close()
 	}
@@ -1766,10 +1755,6 @@ impl WasmProductRuntime {
 		self.inner.core.disconnect_session().await;
 		Ok(())
 	}
-}
-
-fn worker_call_error(error: crate::ProductRuntimeError) -> JsValue {
-	JsValue::from_str(&error.to_string())
 }
 
 /// Cancellable observation of one render instance. Delivery stops when `cancel`

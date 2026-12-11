@@ -16,25 +16,12 @@ use crate::native::{ExecutionCallbacks, HostRejection, NativeProductExecution};
 #[cfg(target_arch = "wasm32")]
 use crate::wasm::WasmProductRuntime;
 use crate::{BackgroundTask, Spawner, platform::ProductId, time::Backoff};
-pub use execution::{
-	WorkerChatRooms, WorkerConnection, WorkerExecution, WorkerSocket, WorkerTransport, actions,
-	configure_chat, report_transport_closed, revocation,
-};
+pub use execution::{WorkerChatRooms, WorkerConnection, WorkerExecution, WorkerTransport};
 use readiness::{Observers, Readiness};
-pub use readiness::{
-	WorkerAttempt, WorkerObserver, WorkerOpenError, WorkerState, belongs_to, observe_with, opener,
-	reserved_execution,
-};
+pub use readiness::{WorkerAttempt, WorkerObserver, WorkerOpenError, WorkerState};
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::JsValue;
 pub use worker_hold::WorkerHold;
-
-#[cfg(test)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WorkerTransition {
-	Start,
-	Stop,
-}
 
 /// Launches the product worker requested by the core.
 ///
@@ -54,16 +41,12 @@ pub trait WorkerLaunch: Send + Sync {
 	fn stop(&self);
 }
 
-#[cfg(test)]
-impl<F: Fn() + Send + Sync> WorkerLaunch for F {
-	fn stop(&self) {
-		self();
-	}
-}
-
-/// Opens the transport offered by the host that issued a worker attempt.
+/// Opens the platform transport for an engine that runs outside the core.
 ///
-/// The associated types describe the platform's channel and error contract.
+/// A host engine, such as a WebView or a Web Worker, holds only its [`WorkerAttempt`] and
+/// reaches its host through this. An engine inside the core holds its host and calls
+/// [`WorkerManager::open_execution`] itself. The associated types describe the platform's
+/// channel and error contract.
 pub trait WorkerExecutionOpener: Send + Sync {
 	/// Host callbacks for the platform channel.
 	type Callbacks;
@@ -111,25 +94,23 @@ enum LedgerEvent {
 	Crashing(ProductId, u32),
 }
 
-enum WorkerFailure<'a> {
+/// Why a worker attempt is retired.
+#[derive(derive_more::Display)]
+pub enum WorkerFailure<'a> {
+	/// The engine reported the failure, in its own words.
+	#[display("{}", crate::logging::HostText::new(_0))]
 	Engine(&'a str),
+	/// The engine closed the transport of a running worker.
+	#[display("worker transport closed")]
 	TransportClosed,
+	/// The host could not build the transport.
+	#[display("worker transport setup failed")]
 	TransportSetup,
+	/// The worker did not become ready before the startup deadline.
+	#[display("worker startup timed out")]
 	Timeout,
 }
 
-impl std::fmt::Display for WorkerFailure<'_> {
-	fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-		match self {
-			Self::Engine(reason) => crate::logging::HostText::new(reason).fmt(formatter),
-			Self::TransportClosed => formatter.write_str("worker transport closed"),
-			Self::TransportSetup => formatter.write_str("worker transport setup failed"),
-			Self::Timeout => formatter.write_str("worker startup timed out"),
-		}
-	}
-}
-
-#[derive(Clone, Copy)]
 enum Retry {
 	Now,
 	After(Duration),
@@ -162,8 +143,8 @@ impl Demand {
 	}
 }
 
-// Holding a second reference across start lets shutdown dispose other workers immediately,
-// even when the engine calls back into shutdown before returning from this start.
+/// Holding a second reference across start lets shutdown dispose other workers immediately,
+/// even when the engine calls back into shutdown before returning from this start.
 #[derive(Default)]
 struct StartedWorker {
 	execution: OnceLock<Arc<WorkerExecution>>,
@@ -173,7 +154,7 @@ struct StartedWorker {
 impl Drop for StartedWorker {
 	fn drop(&mut self) {
 		if let Some(execution) = self.execution.get() {
-			execution::close(execution);
+			execution.close();
 		}
 		if let Some(launch) = self.launch.get() {
 			launch.stop();
@@ -190,7 +171,6 @@ struct WorkerLedger {
 	closed: bool,
 	pending: VecDeque<LedgerEvent>,
 	draining: bool,
-	startup_deadline: Duration,
 }
 
 impl WorkerLedger {
@@ -234,48 +214,50 @@ pub struct WorkerManager {
 	engine: OnceLock<Arc<dyn WorkerEngine>>,
 	crash_observer: OnceLock<Arc<dyn WorkerCrashObserver>>,
 	spawner: Spawner,
-	weak: Weak<Self>,
-}
-
-/// Create a manager whose deadlines and retries run on the host's executor.
-pub fn new(spawner: Spawner) -> Arc<WorkerManager> {
-	Arc::new_cyclic(|weak| WorkerManager {
-		ledger: Mutex::new(WorkerLedger {
-			startup_deadline: STARTUP_DEADLINE,
-			..Default::default()
-		}),
-		opener: OnceLock::new(),
-		engine: OnceLock::new(),
-		crash_observer: OnceLock::new(),
-		spawner,
-		weak: weak.clone(),
-	})
-}
-
-/// Install the platform callbacks for this manager.
-///
-/// Bind the opener first because a queued start may open an execution before installation returns.
-///
-/// # Panics
-///
-/// The host must install each callback once.
-pub fn install_host_engine(
-	manager: &WorkerManager,
-	opener: Arc<BoundWorkerOpener>,
-	engine: Arc<dyn WorkerEngine>,
-	crash_observer: Option<Arc<dyn WorkerCrashObserver>>,
-) {
-	if let Some(observer) = crash_observer {
-		assert!(manager.set_crash_observer(observer), "a host installs its crash observer once");
-	}
-	assert!(
-		manager.opener.set(Arc::downgrade(&opener)).is_ok(),
-		"a host binds its worker opener once"
-	);
-	assert!(manager.install_engine(engine), "a host installs its worker engine once");
+	startup_deadline: Duration,
 }
 
 impl WorkerManager {
+	/// Create a manager whose deadlines and retries run on the host's executor.
+	pub fn new(spawner: Spawner) -> Arc<Self> {
+		Self::new_with_startup_deadline(spawner, STARTUP_DEADLINE)
+	}
+
+	fn new_with_startup_deadline(spawner: Spawner, startup_deadline: Duration) -> Arc<Self> {
+		Arc::new(Self {
+			ledger: Mutex::default(),
+			opener: OnceLock::new(),
+			engine: OnceLock::new(),
+			crash_observer: OnceLock::new(),
+			spawner,
+			startup_deadline,
+		})
+	}
+
+	/// Install the platform callbacks for this manager.
+	///
+	/// Only an engine outside the core opens through `opener`. Bind the opener first because
+	/// a queued start may open an execution before installation returns.
+	///
+	/// # Panics
+	///
+	/// The host must install each callback once.
+	pub fn install_host_engine(
+		self: &Arc<Self>,
+		opener: Arc<BoundWorkerOpener>,
+		engine: Arc<dyn WorkerEngine>,
+		crash_observer: Option<Arc<dyn WorkerCrashObserver>>,
+	) {
+		if let Some(observer) = crash_observer {
+			assert!(self.set_crash_observer(observer), "a host installs its crash observer once");
+		}
+		assert!(
+			self.opener.set(Arc::downgrade(&opener)).is_ok(),
+			"a host binds its worker opener once"
+		);
+		assert!(self.install_engine(engine), "a host installs its worker engine once");
+	}
+
 	fn ledger(&self) -> MutexGuard<'_, WorkerLedger> {
 		self.ledger.lock().expect("worker ledger mutex poisoned")
 	}
@@ -291,8 +273,28 @@ impl WorkerManager {
 		receiver
 	}
 
+	/// Deliver the product's worker states to `observer` until the returned task is dropped.
+	pub fn observe_with(
+		&self,
+		product: &ProductId,
+		observer: Arc<dyn WorkerObserver>,
+	) -> BackgroundTask {
+		use futures::StreamExt;
+
+		let mut states = self.observe(product);
+		self.spawner.create_task(async move {
+			while let Some(state) = states.next().await {
+				observer.changed(state);
+			}
+			observer.finished();
+		})
+	}
+
 	/// Build and attach the transport for a start issued by this manager.
-	/// A resource created after retirement is closed before this call returns.
+	///
+	/// Every execution opens here: a platform opener calls it for an engine outside the core,
+	/// and an engine inside the core calls it with its own transport. A resource created
+	/// after retirement is closed before this call returns.
 	pub fn open_execution<T, E>(
 		&self,
 		attempt: &WorkerAttempt,
@@ -301,7 +303,7 @@ impl WorkerManager {
 	where
 		E: From<WorkerOpenError>,
 	{
-		if !readiness::belongs_to(attempt, self) {
+		if !attempt.belongs_to(self) {
 			return Err(WorkerOpenError::WrongHost.into());
 		}
 		let execution = {
@@ -311,13 +313,16 @@ impl WorkerManager {
 			let execution =
 				demand.readiness.as_mut().expect("current worker is active").reserve(attempt)?;
 			let started = ledger.started.get(&attempt.id()).expect("engine received this attempt");
-			assert!(started.execution.set(execution.clone()).is_ok());
+			assert!(
+				started.execution.set(execution.clone()).is_ok(),
+				"an attempt reserves one execution"
+			);
 			execution
 		};
 		let (result, transport) = build(&execution).inspect_err(|_| {
-			readiness::report_failure(attempt, WorkerFailure::TransportSetup);
+			attempt.report_failure(WorkerFailure::TransportSetup);
 		})?;
-		if execution::attach_transport(&execution, transport) {
+		if execution.attach_transport(transport) {
 			Ok(result)
 		} else {
 			Err(WorkerOpenError::Closed.into())
@@ -330,7 +335,7 @@ impl WorkerManager {
 	}
 
 	/// Hold the product's worker. Its first consumer starts an attempt.
-	fn acquire(&self, product: &ProductId) {
+	fn acquire(self: &Arc<Self>, product: &ProductId) {
 		{
 			let mut ledger = self.ledger();
 			if ledger.closed {
@@ -348,7 +353,7 @@ impl WorkerManager {
 	}
 
 	/// Release one consumer's hold. The last release disposes the worker.
-	fn release(&self, product: &ProductId) {
+	fn release(self: &Arc<Self>, product: &ProductId) {
 		{
 			let mut ledger = self.ledger();
 			let Some(demand) = ledger.references.get_mut(product) else { return };
@@ -367,7 +372,7 @@ impl WorkerManager {
 	}
 
 	fn fail(
-		&self,
+		self: &Arc<Self>,
 		product: &ProductId,
 		id: u64,
 		reason: WorkerFailure<'_>,
@@ -395,7 +400,7 @@ impl WorkerManager {
 		tracing::warn!(%product, %reason, "a worker attempt failed");
 		self.drain();
 		if let Retry::After(wait) = wait {
-			let manager = self.weak.clone();
+			let manager = Arc::downgrade(self);
 			let product = product.clone();
 			self.spawner.spawn(async move {
 				futures_timer::Delay::new(wait).await;
@@ -429,7 +434,7 @@ impl WorkerManager {
 		)
 	}
 
-	fn restart(&self, product: &ProductId, id: u64) {
+	fn restart(self: &Arc<Self>, product: &ProductId, id: u64) {
 		{
 			let mut ledger = self.ledger();
 			let Some(demand) = ledger.references.get(product) else { return };
@@ -441,10 +446,10 @@ impl WorkerManager {
 		self.drain();
 	}
 
-	fn arm_deadline(&self, product: &ProductId, id: u64, generation: u64) {
-		let weak = self.weak.clone();
+	fn arm_deadline(self: &Arc<Self>, product: &ProductId, id: u64, generation: u64) {
+		let weak = Arc::downgrade(self);
 		let target = product.clone();
-		let after = self.ledger().startup_deadline;
+		let after = self.startup_deadline;
 		let task = self.spawner.create_task(async move {
 			futures_timer::Delay::new(after).await;
 			if let Some(manager) = weak.upgrade() {
@@ -466,7 +471,7 @@ impl WorkerManager {
 	}
 
 	/// Replace a claimed worker after an update, preserving its consumers.
-	pub fn reload(&self, product: &ProductId) {
+	pub fn reload(self: &Arc<Self>, product: &ProductId) {
 		{
 			let mut ledger = self.ledger();
 			let Some(demand) = ledger.references.get_mut(product) else { return };
@@ -502,7 +507,7 @@ impl WorkerManager {
 
 	/// Install the engine once and deliver requests queued before installation.
 	#[must_use]
-	pub fn install_engine(&self, engine: Arc<dyn WorkerEngine>) -> bool {
+	pub fn install_engine(self: &Arc<Self>, engine: Arc<dyn WorkerEngine>) -> bool {
 		if self.engine.set(engine).is_err() {
 			return false;
 		}
@@ -511,7 +516,7 @@ impl WorkerManager {
 	}
 
 	/// Serialize engine calls without holding the ledger lock across a host callback.
-	fn drain(&self) {
+	fn drain(self: &Arc<Self>) {
 		let Some(engine) = self.engine.get() else { return };
 		{
 			let mut ledger = self.ledger();
@@ -534,7 +539,7 @@ impl WorkerManager {
 					if let Some(generation) = deadline {
 						self.arm_deadline(&product, id, generation);
 					}
-					let attempt = readiness::new_attempt(product, id, self.weak.clone());
+					let attempt = WorkerAttempt::new(product, id, Arc::downgrade(self));
 					let launch = engine.start(attempt);
 					assert!(started.launch.set(launch).is_ok(), "a start returns one launch");
 				},
@@ -568,12 +573,6 @@ impl WorkerManager {
 	#[cfg(test)]
 	pub fn ran(&self, product: &ProductId) -> bool {
 		self.ledger().references.get(product).is_some_and(|demand| demand.ran)
-	}
-
-	/// Set the timeout for subsequent startup and reconnect waits.
-	#[cfg(test)]
-	pub fn set_startup_deadline(&self, after: Duration) {
-		self.ledger().startup_deadline = after;
 	}
 
 	/// Whether an engine callback can acquire the worker ledger.

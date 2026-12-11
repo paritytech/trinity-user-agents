@@ -55,7 +55,7 @@ pub use config::{
 	BundledStack, HostRuntimeConfig, NativeRuntimeConfigError, ProductExecutionConfig,
 };
 pub use errors::{
-	HostRejection, NativeChatFieldError, NativeCoreDatabaseError, NativeRendererError,
+	HostRejection, NativeChatFieldError, NativeCoreDatabaseError, NativeKeepMaterialError, NativeRendererError,
 };
 pub use funding::funding_status_in_flight;
 pub use funding_feed::{FundingChangeKind, funding_resume_pending};
@@ -83,7 +83,8 @@ use serde::Deserialize;
 use truapi::latest;
 
 use crate::{
-	PairingProposal, PrivilegedProduct, ProductId, ProductIdError, host_logic::dotns, stack::Stack,
+	PairingProposal, PrivilegedProduct, ProductId, ProductIdError, host_logic::dotns,
+	platform::UserConfirmationReview, stack::Stack,
 };
 
 /// The stack a host build bundles, opened before the runtime starts.
@@ -156,6 +157,15 @@ pub fn product_content_scheme() -> String {
 	dotns::PRODUCT_SCHEME.to_owned()
 }
 
+/// The product a confirmation of `review` names as asking.
+///
+/// Every host titles its prompt by this one rule. See
+/// [`UserConfirmationReview::asking_product`].
+#[uniffi::export]
+pub fn confirmation_asking_product(review: UserConfirmationReview) -> Option<ProductId> {
+	review.asking_product()
+}
+
 /// The `@parity/truapi-host` release this core was built from, which the
 /// native host packages share.
 #[uniffi::export]
@@ -201,9 +211,7 @@ pub fn privileged_product_label(product: PrivilegedProduct) -> String {
 ///
 /// Fails when `network_suffix` is not a dotNS TLD.
 #[uniffi::export]
-pub fn pinned_pocket_cards(
-	network_suffix: String,
-) -> Result<Vec<PinnedPocketCard>, ProductIdError> {
+pub fn pinned_pocket_cards(network_suffix: String) -> Result<Vec<PinnedPocketCard>, ProductIdError> {
 	PinnedPocketCard::privileged(&network_suffix)
 }
 
@@ -427,8 +435,8 @@ pub fn screen_pocket_card_title(title: String) -> Result<String, NativeChatField
 	crate::platform::validate_chat_name("title", &title).map_err(Into::into)
 }
 
-/// Screen a product-supplied chat icon with the rules `create_room` and
-/// `register_bot` apply.
+/// Screen a product-supplied chat icon with the rules `register_bot` and the
+/// `create_room` of the earlier client apply.
 ///
 /// Hosts call this wherever they take a room icon from a product instead of
 /// screening it themselves: the rules are the core's, and a host that guesses
@@ -437,6 +445,18 @@ pub fn screen_pocket_card_title(title: String) -> Result<String, NativeChatField
 #[uniffi::export]
 pub fn screen_chat_icon(icon: String) -> Result<String, NativeChatFieldError> {
 	crate::platform::validate_chat_icon("icon", &icon).map_err(Into::into)
+}
+
+/// The text form of the room icon that `create_room` carries, for a host that
+/// takes the icon as text.
+///
+/// An inline PNG, JPEG or WebP image becomes a `data:` URL with a Base64
+/// payload, and a Bulletin image its CID. The answer is empty for no icon, for
+/// an archive image, which has no text form, and for inline bytes that are not
+/// PNG, JPEG or WebP.
+#[uniffi::export]
+pub fn chat_room_icon_text(icon: Option<latest::ImageSource>) -> String {
+	crate::platform::chat_room_icon_text(icon.as_ref())
 }
 
 /// Set the live log level (`off`/`error`/`warn`/`info`/`debug`/`trace`) for

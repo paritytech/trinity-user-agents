@@ -3,8 +3,10 @@
     import Sentry
 
     struct SentryHostEventRecorder: HostEventRecording {
-        func record(_ event: @autoclosure () -> HostEvent) {
-            let event = event()
+        func record(_ event: @autoclosure () -> HostEvent?) {
+            guard let event = event() else {
+                return
+            }
 
             switch event.route {
             case let .log(body, attributes):

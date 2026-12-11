@@ -56,7 +56,7 @@ use super::{
 	config::{
 		BundledStack, HostRuntimeConfig, NativeResolvedHostRuntimeConfig, NativeRuntimeConfigError,
 	},
-	errors::{HostRejection, NativeCoreDatabaseError},
+	errors::{HostRejection, NativeCoreDatabaseError, NativeKeepMaterialError},
 	events::NativeEventBus,
 	executor::shared_native_executor,
 	platform::{
@@ -237,16 +237,11 @@ impl NativeTrUApiHostRuntime {
 			database_directory: runtime_config.database_directory.clone(),
 			_host_sink: host_sink,
 		});
-		worker_manager::install_host_engine(
-			host.workers(),
-			host.clone(),
-			worker_engine,
-			Some(platform),
-		);
+		host.workers().install_host_engine(host.clone(), worker_engine, Some(platform));
 		Ok(host)
 	}
 
-	fn workers(&self) -> &WorkerManager {
+	fn workers(&self) -> &Arc<WorkerManager> {
 		self.runtime.workers()
 	}
 
@@ -277,9 +272,8 @@ impl NativeTrUApiHostRuntime {
 				Arc::new(GameCallbackPlatform { game })
 			});
 		let actions = worker_execution.as_ref().map_or_else(Default::default, |execution| {
-			let rooms: Arc<dyn crate::runtime::worker_manager::WorkerChatRooms> = events.clone();
-			crate::host_core::prepare_worker_actions(
-				&self.runtime,
+			let rooms: Arc<dyn worker_manager::WorkerChatRooms> = events.clone();
+			self.runtime.prepare_worker_actions(
 				execution,
 				chat.is_some(),
 				Some(Arc::downgrade(&rooms)),
@@ -656,7 +650,7 @@ impl NativeTrUApiHostRuntime {
 
 #[uniffi::export]
 impl NativeTrUApiHostRuntime {
-	/// Construct the shared runtime and deliver worker demand acquired during initialization.
+	/// Construct one host-level runtime and optionally activate its local session.
 	///
 	/// `worker_engine` runs the runtime's workers for as long as it lives. Its
 	/// start callback can run on this thread before the constructor returns.
@@ -666,7 +660,8 @@ impl NativeTrUApiHostRuntime {
 		runtime_config: HostRuntimeConfig,
 		worker_engine: Arc<dyn WorkerEngine>,
 	) -> Result<Arc<Self>, NativeRuntimeConfigError> {
-		Self::from_resolved(callbacks, runtime_config.try_into()?, worker_engine)
+		let runtime_config: NativeResolvedHostRuntimeConfig = runtime_config.try_into()?;
+		Self::from_resolved(callbacks, runtime_config, worker_engine)
 	}
 
 	/// Install the host's contacts adapter, which owns the contact list and
@@ -721,8 +716,14 @@ impl NativeTrUApiHostRuntime {
 
 	/// Open a connection-scoped App execution with immutable trusted context.
 	///
-	/// Fails if the stack does not serve `product_id`. A worker opens through the attempt supplied
-	/// to its engine.
+	/// `callbacks.chat` installs the host's Chat adapter; hosts without the
+	/// Chat modality pass `None`. `callbacks.game` does the same for game
+	/// reminders. A worker opens through the attempt supplied to its engine.
+	///
+	/// Fails when `product_id` is not an id the stack serves. For a name
+	/// under `dot` on a stack with another TLD the reason names the id to
+	/// open instead. A `product_id` UniFFI cannot parse throws in Swift and
+	/// Kotlin the same way.
 	pub fn open_app_execution(
 		&self,
 		product_id: ProductId,
@@ -735,7 +736,7 @@ impl NativeTrUApiHostRuntime {
 
 	/// Open a connection-scoped Widget execution with immutable trusted context.
 	///
-	/// Fails if the stack does not serve `product_id`.
+	/// Takes and fails as [`Self::open_app_execution`] does.
 	pub fn open_widget_execution(
 		&self,
 		product_id: ProductId,
@@ -1046,6 +1047,17 @@ impl NativeTrUApiHostRuntime {
 		self.runtime.load_image(reference).await
 	}
 
+	/// Keeps `text` on the device as a material and returns its ID, for
+	/// resolutions started afterwards to draw without Bulletin. Keep before
+	/// anything resolves the material: a resolution that is already waiting on
+	/// Bulletin for it keeps waiting, and does not get the kept text. Refused
+	/// with its reason when the core cannot read it, and as unsupported when the
+	/// host draws no materials or before the core services start over a core
+	/// database.
+	pub async fn keep_material(&self, text: Vec<u8>) -> Result<Bytes32, NativeKeepMaterialError> {
+		Ok(self.runtime.keep_material(text).await?)
+	}
+
 	/// Follow the resolved materials of `tree` in `context`, a saved face or a preview:
 	/// `observer` gets it now and after each change, until cancelled. A node
 	/// that falls back is logged. Unless `float_filterable`, the shaders filter
@@ -1160,6 +1172,9 @@ pub struct NativeProductExecution {
 	runtime: Arc<HostRuntime<SigningHost>>,
 	transport: Arc<NativeExecutionTransport>,
 	events: Arc<NativeEventBus>,
+	/// Host-runtime events back the process-wide services shared by every
+	/// product execution (chain, Statement Store, and Bulletin). Native
+	/// responses must reach this bus as well as the execution-scoped bus.
 	shared_events: Arc<NativeEventBus>,
 	spawner: Spawner,
 	callbacks: Arc<dyn HostCallbacks>,
@@ -1184,6 +1199,7 @@ impl NativeExecutionTransport {
 	}
 
 	fn stop_bridge(&self) {
+		// Release the token lock before waiting for connection cancellation.
 		let token = self.bridge_token.lock().expect("native product bridge mutex poisoned").take();
 		if let Some(token) = token {
 			self.ws_bridge.revoke(&token);
@@ -1353,11 +1369,12 @@ impl NativeProductExecution {
 			self.events.note_early_chain_close();
 		}
 	}
-}
 
-#[uniffi::export]
-impl NativeProductExecution {
-	/// Resolve a rendered tree and report any material fallback to the drawing execution.
+	/// Follow the resolved materials of `tree`, a body this execution's product rendered in
+	/// `context`: `observer` gets it now and after each change, until
+	/// cancelled. A node that falls back is logged and reported to the product
+	/// through `Renderer::failure_subscribe`. Unless `float_filterable`, the
+	/// shaders filter 32-bit float images themselves.
 	pub fn resolve_materials(
 		&self,
 		tree: latest::RendererNode,
@@ -1365,17 +1382,6 @@ impl NativeProductExecution {
 		float_filterable: bool,
 		observer: Box<dyn NativeMaterialsObserver>,
 	) -> Arc<NativeMaterialsResolution> {
-		if let Some(worker) = &self.worker {
-			return worker_execution::resolve_materials_for_observer(
-				worker,
-				&self.runtime,
-				&self.spawner,
-				tree,
-				context,
-				float_filterable,
-				observer,
-			);
-		}
 		let channel = self.transport.adapters.actions.renderer_failures.clone();
 		resolve_materials(
 			&self.runtime,
@@ -1384,15 +1390,14 @@ impl NativeProductExecution {
 			float_filterable,
 			observer.into(),
 			move |failure| {
-				let _ = channel.publish(failure.into());
+				// A product that never subscribes fills the buffer, and later
+				// reports are dropped: the device log still has them.
+				let _ = channel.publish(failure);
 			},
 			&self.spawner,
 		)
 	}
-}
 
-#[uniffi::export]
-impl NativeProductExecution {
 	/// Permanently shut down this executable and all of its connection state.
 	///
 	/// This is named `shutdown` rather than `close` because UniFFI Kotlin
@@ -1400,7 +1405,7 @@ impl NativeProductExecution {
 	/// foreign object handle.
 	pub fn shutdown(&self) {
 		if let Some(worker) = &self.worker {
-			worker_manager::report_transport_closed(worker);
+			worker.report_transport_closed();
 		} else {
 			crate::WorkerTransport::close(&*self.transport);
 		}
@@ -1415,7 +1420,7 @@ impl NativeProductExecution {
 /// execution's, which is what keeps a connection's events going to the
 /// execution that opened it. An unlisted marker is dropped, because nothing
 /// downstream knows what it carries.
-pub fn forward_bridge_event(callbacks: &dyn HostCallbacks, event: CoreEvent) {
+pub(crate) fn forward_bridge_event(callbacks: &dyn HostCallbacks, event: CoreEvent) {
 	let marker = event.marker();
 	if markers::class_of(marker.target).is_none() {
 		return;
@@ -1435,7 +1440,7 @@ impl super::ws_bridge::WsProductRuntimeFactory for Weak<NativeExecutionTransport
 			return Some(runtime.product_runtime_with(transport.product.clone(), adapters, sink));
 		};
 		let execution = shared.upgrade()?;
-		let connection = crate::host_core::connect_worker(&runtime, &execution, adapters, sink);
+		let connection = runtime.connect_worker(&execution, adapters, sink);
 		if !execution.is_current() {
 			connection.dispose();
 			return None;
@@ -1448,10 +1453,7 @@ impl super::ws_bridge::WsProductRuntimeFactory for Weak<NativeExecutionTransport
 impl NativeProductExecution {
 	/// Register this execution with its own token on the host's shared listener.
 	/// `bind_port` applies only when the listener first starts.
-	pub fn start_ws_bridge(
-		self: &Arc<Self>,
-		bind_port: u16,
-	) -> Result<WsBridgeEndpoint, WsBridgeStartError> {
+	pub fn start_ws_bridge(&self, bind_port: u16) -> Result<WsBridgeEndpoint, WsBridgeStartError> {
 		let mut guard = self
 			.transport
 			.bridge_token
@@ -1534,11 +1536,14 @@ impl WorkerAttempt {
 	}
 
 	/// Open the transport on the host that issued this attempt.
+	///
+	/// Fails once the attempt is retired or its host has shut down, and for a
+	/// second call on the same attempt: an attempt opens one execution.
 	pub fn open_execution(
 		&self,
 		callbacks: ExecutionCallbacks,
 	) -> Result<Arc<NativeProductExecution>, HostRejection> {
-		worker_manager::opener(self)?.open(self, callbacks)
+		self.opener()?.open(self, callbacks)
 	}
 }
 
