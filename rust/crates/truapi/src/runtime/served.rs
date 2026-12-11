@@ -10,10 +10,10 @@
 //! or under an id it does not serve it under.
 
 use truapi::latest::{
-	HostAccountCreateProofRequest, HostAccountGetAliasRequest, HostAccountListRingVrfKeysRequest,
-	HostAccountRingVrfSignRequest, HostAccountSignVrfRequest, HostSignPayloadRequest,
-	HostSignRawRequest, NftPurseOwner, ProductAccountId, ProductAccountTxPayload, RemotePermission,
-	RemotePermissionRequest,
+	HonourSubject, HostAccountCreateProofRequest, HostAccountGetAliasRequest,
+	HostAccountListRingVrfKeysRequest, HostAccountRingVrfSignRequest, HostAccountSignVrfRequest,
+	HostSignPayloadRequest, HostSignRawRequest, NftPurseOwner, ProductAccountId,
+	ProductAccountTxPayload, RemotePermission, RemotePermissionRequest,
 };
 
 use crate::{
@@ -142,6 +142,16 @@ impl NamesProducts for HostAccountListRingVrfKeysRequest {
 impl NamesProducts for HostAccountRingVrfSignRequest {
 	fn products(&mut self) -> Vec<&mut ProductId> {
 		self.key_handle.products()
+	}
+}
+
+impl NamesProducts for HonourSubject {
+	fn products(&mut self) -> Vec<&mut ProductId> {
+		match self {
+			Self::DotNs(name) => vec![name],
+			Self::Tag(_) => vec![],
+			Self::Item { scope, .. } => vec![scope],
+		}
 	}
 }
 

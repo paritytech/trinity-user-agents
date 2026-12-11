@@ -3,7 +3,7 @@ import Foundation
 import Operation_iOS
 @testable import Coinage
 
-/// Serves only the tracked-coin and tracked-voucher snapshot streams; anything else is a loud failure.
+/// Serves the snapshot streams and records voucher location writes; anything else is a loud failure.
 final class StubDatabaseDependencyFactory: DatabaseDependencyFactoring, @unchecked Sendable {
     let trackedCoins = AsyncCurrentValueSubject<[TrackedCoin]?>(nil)
     let trackedVouchers = AsyncCurrentValueSubject<[TrackedVoucher]>([])
@@ -42,7 +42,12 @@ final class StubDatabaseDependencyFactory: DatabaseDependencyFactoring, @uncheck
         derivationIndices _: [CoinageKeyIndex]
     ) -> AnyDataProviderRepository<TrackedVoucher> { unsupported() }
 
-    func makeVoucherLocationRepository() -> AnyDataProviderRepository<VoucherLocationUpdate> { unsupported() }
+    let voucherLocationRepository = RecordingRepository<VoucherLocationUpdate>()
+
+    func makeVoucherLocationRepository() -> AnyDataProviderRepository<VoucherLocationUpdate> {
+        AnyDataProviderRepository(voucherLocationRepository)
+    }
+
     func makeTrackedVoucherSnapshotStream() -> AnyAsyncSequence<[TrackedVoucher]> {
         trackedVouchers.eraseToAnyAsyncSequence()
     }

@@ -714,6 +714,50 @@ markers! {
 		"truapi.product_notification.limit_reached" => Export(Warn)
 		carries { "product": Text, "booked": Count }
 		with HOST_ORIGIN;
+
+	/// A payment a product asked for ended in a failed status. Carries
+	/// `product`, which product it was for, and `reason`, which of the host's
+	/// own failure constants the payment stopped on.
+	///
+	/// `reason` is a closed set the host writes in its own source, so it names
+	/// the condition rather than describing it, and an amount, a destination
+	/// or a provider's own words belong in none of it. This is a warning
+	/// because the payment ran its course and the product was told, so nothing
+	/// is left in an unknown state.
+	PRODUCT_PAYMENT_FAILED = "truapi.product_payment.failed" => Export(Warn)
+		carries { "product": Text, "reason": Text }
+		with HOST_ORIGIN;
+
+	/// A payment or a top-up a product asked for could not be started, for a
+	/// reason the host has no case for. Carries `product`, which product
+	/// asked, `request`, which of the two it was, and `error_type`, what the
+	/// host named the failure.
+	///
+	/// A refusal the host does have a case for, such as an insufficient
+	/// balance or a duplicate request, reaches the product as that case and
+	/// raises nothing here, so what is left is the remainder the host could
+	/// not name. `error_type` is the type behind the failure rather than its
+	/// message, so an amount, a destination or a provider's own words leave
+	/// in none of it.
+	PRODUCT_PAYMENT_REQUEST_FAILED =
+		"truapi.product_payment.request_failed" => Export(Error)
+		carries { "product": Text, "request": Text, "error_type": Text }
+		with HOST_ORIGIN;
+
+	/// A stream a product reads payment state from failed. Carries `stream`,
+	/// which of them it was, `error_type`, what the host named the failure,
+	/// and `product` where the stream was scoped to one, which the balance
+	/// stream is not.
+	///
+	/// This is a warning rather than an error because the host answers the
+	/// product that the state is unavailable rather than leaving it waiting.
+	/// `error_type` is the type behind the failure rather than its message,
+	/// so an amount, a destination or a provider's own words leave in none of
+	/// it.
+	PRODUCT_PAYMENT_STREAM_FAILED =
+		"truapi.product_payment.stream_failed" => Export(Warn)
+		carries { "stream": Text, "error_type": Text, "product": Text }
+		with HOST_ORIGIN;
 }
 
 #[cfg(test)]

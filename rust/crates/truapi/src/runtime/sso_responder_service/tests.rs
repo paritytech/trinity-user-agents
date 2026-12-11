@@ -885,18 +885,16 @@ fn subtree_request() -> IncomingSsoRequest {
 
 /// Serve one product subtree request from [`paired_peer`] over `platform`.
 fn serve_subtree_request(platform: Arc<StubPlatform>) -> Result<Option<ResponderExit>, String> {
-	deliver_subtree_request(platform, 1).remove(0)
+	deliver_request(platform, subtree_request, 1).remove(0)
 }
 
-/// Deliver one product subtree request from [`paired_peer`] `deliveries`
+/// Deliver the request `request` builds from [`paired_peer`] `deliveries`
 /// times to one responder over `platform`.
-fn deliver_subtree_request(
+fn deliver_request(
 	platform: Arc<StubPlatform>,
+	request: fn() -> IncomingSsoRequest,
 	deliveries: usize,
 ) -> Vec<Result<Option<ResponderExit>, String>> {
-	let peer = paired_peer();
-	let replay_scope = peer
-		.replay_scope(RootEntropy::new(ENTROPY).derive_root_keypair().unwrap().public.to_bytes());
 	let (_services, signing_host) = signing_fixture(platform);
 	let session = paired_session(&signing_host);
 	let service = sso_service(&signing_host);
@@ -907,11 +905,63 @@ fn deliver_subtree_request(
 				responder,
 				&service,
 				&session,
-				replay_scope,
-				subtree_request(),
+				paired_replay_scope(),
+				request(),
 			))
 		})
 		.collect()
+}
+
+fn paired_replay_scope() -> SsoReplayScope {
+	paired_peer()
+		.replay_scope(RootEntropy::new(ENTROPY).derive_root_keypair().unwrap().public.to_bytes())
+}
+
+fn status_request() -> IncomingSsoRequest {
+	IncomingSsoRequest {
+		request_id: "stmt-2".to_string(),
+		expires_at_unix_secs: None,
+		messages: vec![RemoteMessage::request(
+			"status-1".to_string(),
+			sso_messages::ProductRequest {
+				calling_product_id: ProductId::for_test("browse.dot"),
+				payload: sso_messages::HonourStatusQuery {
+					subject: truapi::latest::HonourSubject::DotNs(ProductId::for_test("chess.dot")),
+				},
+			},
+		)],
+	}
+}
+
+/// A paired host polls Honour statuses, so a status read takes no slot of the
+/// replay ledger, which refuses every request of that host once full. Any
+/// other request takes one.
+#[test]
+fn status_read_outside_replay_ledger() {
+	let ledger_present = |request: fn() -> IncomingSsoRequest| {
+		let core_storage = Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+		let platform = Arc::new(StubPlatform {
+			// The ack, then the answer.
+			rpc_method_responses: submit_answers("new", 2),
+			local_storage: core_storage.clone(),
+			..StubPlatform::default()
+		});
+		let served = deliver_request(platform, request, 1).remove(0);
+		let scope = paired_replay_scope();
+		let key = crate::test_support::core_storage_test_key(
+			crate::platform::CoreStorageKey::SsoResponderRequestLedger {
+				root_public_key: scope.root_public_key,
+				peer_statement_account_id: scope.peer_statement_account_id,
+				peer_encryption_public_key: scope.peer_encryption_public_key,
+			},
+		);
+		(served, core_storage.lock().unwrap().contains_key(&key))
+	};
+
+	assert_eq!(
+		(ledger_present(status_request), ledger_present(subtree_request)),
+		((Ok(None), false), (Ok(None), true))
+	);
 }
 
 /// The statement data the responder published on `platform`, oldest first.
@@ -1020,7 +1070,8 @@ fn a_refused_answer_is_published_when_the_request_is_delivered_again() {
 		..StubPlatform::default()
 	});
 
-	let [refused, redelivered] = deliver_subtree_request(platform.clone(), 2).try_into().unwrap();
+	let [refused, redelivered] =
+		deliver_request(platform.clone(), subtree_request, 2).try_into().unwrap();
 
 	let answers = published_statement_data(&platform)
 		.into_iter()

@@ -9,7 +9,7 @@ use std::{
 use anyhow::{Context, Result, anyhow, bail};
 use reqwest::Url;
 use trinity_stack::{Chain, Descriptor, Fetched, Pointer, accept};
-use truapi::platform::{Pinned, ReservedValuesPolicy, StackFetchResponse};
+use truapi::platform::{Pinned, ReservedValuesPolicy, Stack, StackError, StackFetchResponse};
 
 /// A local file has no URL of its own; the pointer only carries the key to check. Every local
 /// file is read under it, so its `stack_id` does not tell one file's stack from another's.
@@ -91,6 +91,15 @@ pub fn local_file_id(path: &str) -> Result<String> {
 		)
 	})?;
 	Ok(format!("file:{}", canonical.display()))
+}
+
+/// Whether the core runs the stack `descriptor` names, under `stack_id`, only
+/// when it is allowed reserved values, as it runs a stack that names
+/// Polkadot's genesis hashes or the `dot` TLD.
+pub fn needs_reserved_values(stack_id: &str, descriptor: &Descriptor) -> bool {
+	let unreserved = ReservedValuesPolicy::default();
+	let started = Stack::local(stack_id.to_owned(), descriptor, &unreserved);
+	matches!(started, Err(StackError::ReservedTld { .. } | StackError::ReservedGenesis { .. }))
 }
 
 /// One value for each chain role a host routes.

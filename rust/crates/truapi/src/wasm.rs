@@ -708,6 +708,7 @@ fn string_from_js(value: JsValue, path: &str) -> Result<String, JsValue> {
 		.ok_or_else(|| JsValue::from_str(&format!("{path} must be a string")))
 }
 
+#[cfg(feature = "test-host")]
 fn get_optional_bool_at(value: &JsValue, name: &str, path: &str) -> Result<Option<bool>, JsValue> {
 	get_optional_property(value, name)?
 		.map(|property| {
@@ -720,6 +721,7 @@ fn get_optional_bool_at(value: &JsValue, name: &str, path: &str) -> Result<Optio
 
 /// Each entry of an optional array property, read with `entry` at the entry's
 /// own path. Empty when the property is absent.
+#[cfg(feature = "test-host")]
 fn get_optional_array_at<T>(
 	value: &JsValue,
 	name: &str,
@@ -756,6 +758,7 @@ fn get_optional_bytes32_at(
 }
 
 /// A 32-byte value given as a hex string or a `Uint8Array`.
+#[cfg(feature = "test-host")]
 fn bytes32_from_js(value: JsValue, path: &str) -> Result<[u8; 32], JsValue> {
 	if let Some(hex) = value.as_string() {
 		return parse_hex32(&hex).map_err(|reason| JsValue::from_str(&format!("{path}: {reason}")));
@@ -775,6 +778,7 @@ fn get_required_bytes32_at(value: &JsValue, name: &str, path: &str) -> Result<[u
 		.ok_or_else(|| JsValue::from_str(&format!("{path} is required")))
 }
 
+#[cfg(feature = "test-host")]
 fn parse_hex32(value: &str) -> Result<[u8; 32], String> {
 	let raw = value.strip_prefix("0x").unwrap_or(value);
 	if raw.len() != 64 {

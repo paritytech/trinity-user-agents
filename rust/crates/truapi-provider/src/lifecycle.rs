@@ -5,7 +5,7 @@
 //! These mirror smoldot's `lifecycle_service` types, whose schema smoldot marks
 //! unstable, so a change there stays behind this crate's own types.
 
-use smoldot_light::lifecycle_service;
+use smoldot_light::{lifecycle_service, network_service::NotificationsProtocolKind};
 
 /// Lifecycle state of a chain. Every update carries the whole state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -13,10 +13,27 @@ use smoldot_light::lifecycle_service;
 pub struct ChainLifecycle {
 	/// How far the chain has bootstrapped.
 	pub phase: ChainPhase,
-	/// Number of peers currently connected on this chain.
-	pub peers: u32,
+	/// Peers connected on this chain, per notifications protocol.
+	pub peers: ChainPeers,
 	/// Whether the chain is making progress.
 	pub health: ChainHealth,
+}
+
+/// Number of peers with an open outbound substream on each notifications
+/// protocol of a chain. A peer counts once per protocol it is open on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(all(feature = "uniffi", not(target_arch = "wasm32")), derive(uniffi::Record))]
+pub struct ChainPeers {
+	/// Peers on the block-announces protocol. The chain syncs from these, and
+	/// smoldot's watchdog reports [`StallReason::NoPeers`] while there are none.
+	pub block_announces: u32,
+	/// Peers on the transactions protocol.
+	pub transactions: u32,
+	/// Peers on the GRANDPA protocol.
+	pub grandpa: u32,
+	/// Peers on the statement-store protocol. Zero on a chain that does not
+	/// run it.
+	pub statement: u32,
 }
 
 /// Bootstrap progress of a chain.
@@ -73,7 +90,12 @@ impl From<lifecycle_service::LifecycleState> for ChainLifecycle {
 				},
 				lifecycle_service::Phase::Ready => ChainPhase::Ready,
 			},
-			peers: state.num_peers,
+			peers: ChainPeers {
+				block_announces: state.peers.get(NotificationsProtocolKind::BlockAnnounces),
+				transactions: state.peers.get(NotificationsProtocolKind::Transactions),
+				grandpa: state.peers.get(NotificationsProtocolKind::Grandpa),
+				statement: state.peers.get(NotificationsProtocolKind::Statement),
+			},
 			health: match state.health {
 				lifecycle_service::Health::Ok => ChainHealth::Ok,
 				lifecycle_service::Health::Stalled { reason } => ChainHealth::Stalled {
