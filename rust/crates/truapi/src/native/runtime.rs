@@ -10,8 +10,9 @@ use crate::{
 	logging::CoreEvent,
 	markers,
 	platform::{
-		CoreAdmin, ExecutableKind, PermissionAuthorizationRequest, PermissionAuthorizationStatus,
-		ProductContext, ProductId, SigningHostConfig, StackRefresh, StackStatus,
+		BuildConfig, CoreAdmin, ExecutableKind, PermissionAuthorizationRequest,
+		PermissionAuthorizationStatus, ProductContext, ProductId, SigningHostConfig, StackRefresh,
+		StackStatus,
 	},
 	time::{RealTimer, SystemClock},
 };
@@ -170,11 +171,12 @@ impl NativeTrUApiHostRuntime {
 			};
 		let core_db = futures::executor::block_on(Db::open(core_db_config(directory)))
 			.map_err(unavailable)?;
-		let BundledStack { pointer, descriptor, reserved_values } = runtime_config.stack;
+		let BundledStack { config, descriptor } = runtime_config.stack;
+		let config = BuildConfig::parse(&config)?;
 		let stack_refresh = futures::executor::block_on(StackRefresh::load(
-			&pointer,
+			config.pointer().clone(),
 			&descriptor,
-			reserved_values,
+			config.reserved_values().clone(),
 			Box::new(core_db.clone()),
 			Arc::new(RealTimer),
 			Box::new(SystemClock),

@@ -75,16 +75,16 @@ struct VoucherLocationUpdatesTests {
         #expect(update.maxRecyclerFungibility == testCase.expectedMaximum)
     }
 
-    @Test("A non-recycler location passes through with no scores even when a count is delivered")
-    func onboardingPassesThroughWithoutScores() throws {
-        // Given
-        let location = Voucher.OnChainState.onboarding
-
+    @Test(
+        "A non-recycler location passes through with no scores even when a count is delivered",
+        arguments: [Voucher.OnChainState.onboarding, .unlocated, .unloaded]
+    )
+    func nonRecyclerLocationPassesThroughWithoutScores(_ location: Voucher.OnChainState) throws {
         // When
         let update = try #require(resolveUpdate(location: location, unloadedCounts: [0: .defined(2)]))
 
         // Then
-        #expect(update.remoteState == .onboarding)
+        #expect(update.remoteState == location)
         #expect(update.recyclerFungibility == nil)
         #expect(update.maxRecyclerFungibility == nil)
     }
