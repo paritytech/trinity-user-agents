@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use futures::StreamExt;
+use futures::{StreamExt, future::BoxFuture};
 use tracing::warn;
 use truapi::latest as api;
 
@@ -19,13 +19,14 @@ use crate::{
 		sso_messages::{
 			AutoRenewChange, CreateAccountProofResponse, CreateTransactionLegacyPayload,
 			CreateTransactionPayload, CreateTransactionRequest, CreateTransactionResponse,
-			CreateTransactionWithLegacyAccountRequest, GetAccountAliasResponse,
-			ListRingVrfKeysResponse, ProductRequest, ProductSubtreeRequest, ProductSubtreeResponse,
+			CreateTransactionWithLegacyAccountRequest, GetAccountAliasResponse, HonourOperation,
+			HonourResponse, HonourStatusQuery, HonourStatusResponse, ListRingVrfKeysResponse,
+			ProductRequest, ProductSubtreeRequest, ProductSubtreeResponse,
 			RegisterRingVrfKeyResponse, RemoteMessage, RenewalListResponse,
 			ResourceAllocationRequest, ResourceAllocationResponse, RingVrfSignResponse,
-			SetAutoRenewResponse, SignRawWithLegacyAccountRequest,
-			SignRawWithLegacyAccountResponse, SignRequest, SignResponse, SignVrfResponse,
-			SsoAllocatedResource, SsoAllocationOutcome,
+			RotateSessionError, RotateSessionRequest, RotateSessionResponse, SetAutoRenewResponse,
+			SignRawWithLegacyAccountRequest, SignRawWithLegacyAccountResponse, SignRequest,
+			SignResponse, SignVrfResponse, SsoAllocatedResource, SsoAllocationOutcome,
 		},
 		sso_wire::ResponseOutcome,
 	},
@@ -79,11 +80,21 @@ impl SsoAccountHolderService {
 	where
 		F: Future<Output = Result<T, AuthorityError>>,
 	{
+		self.review(&invocation, review).await?;
+		operation(invocation).await
+	}
+
+	/// Show `review` to the user, once the stack serves every product in it.
+	/// Fails when the user does not confirm it.
+	async fn review(
+		&self,
+		invocation: &AccountInvocation<'_>,
+		review: UserConfirmationReview,
+	) -> Result<(), AuthorityError> {
 		let review = self.wallet.serve(review)?.into_inner();
 		self.consent
 			.review(invocation.call, invocation.caller.clone(), self.platform.as_ref(), review)
-			.await?;
-		operation(invocation).await
+			.await
 	}
 
 	/// Require the activation that authenticated this peer.
@@ -412,6 +423,9 @@ impl SsoAccountHolderService {
 					Err(error) => return Err(error.to_string()),
 				});
 			}
+			// Polling past the last outcome is what settles the debts the grants
+			// were served from.
+			while grants.next().await.is_some() {}
 			Ok(outcomes)
 		}
 		.await;
@@ -505,6 +519,35 @@ impl SsoAccountHolderService {
 		self.wallet.create_proof(cx.account_invocation(Some(&caller)), payload).await
 	}
 
+	/// Submit the user's Honour vote or clear, with its sheet on this device.
+	async fn honour(
+		&self,
+		cx: &SsoRequestContext,
+		request: ProductRequest<HonourOperation>,
+	) -> HonourResponse {
+		let caller = self.wallet.serve(request.calling_product_id)?;
+		let prompt_invocation = cx.account_invocation(Some(&caller));
+		let prompt = |review: UserConfirmationReview| -> BoxFuture<'_, Result<(), AuthorityError>> {
+			Box::pin(self.review(&prompt_invocation, review))
+		};
+		self.wallet
+			.honour(cx.account_invocation(Some(&caller)), request.payload, &prompt)
+			.await
+	}
+
+	/// Report the status of the caller's latest Honour vote or clear on a
+	/// subject.
+	async fn honour_status(
+		&self,
+		cx: &SsoRequestContext,
+		request: ProductRequest<HonourStatusQuery>,
+	) -> HonourStatusResponse {
+		let caller = self.wallet.serve(request.calling_product_id)?;
+		self.wallet
+			.honour_status(cx.account_invocation(Some(&caller)), request.payload)
+			.await
+	}
+
 	/// Sign an RFC-0023 VRF transcript.
 	async fn sign_vrf(
 		&self,
@@ -527,6 +570,16 @@ impl SsoAccountHolderService {
 		}
 		.await
 		.map_err(api::HostAccountSignVrfError::from)
+	}
+
+	/// Refuse a change of the session's keys: this signing host keeps serving
+	/// the keys it paired with.
+	async fn rotate_session(
+		&self,
+		_cx: &SsoRequestContext,
+		_request: RotateSessionRequest,
+	) -> RotateSessionResponse {
+		Err(RotateSessionError::Unsupported)
 	}
 
 	/// Consent-free product hard-subtree public key.

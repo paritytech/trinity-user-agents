@@ -23,7 +23,10 @@ use truapi::{CallContext, latest as api};
 #[cfg(target_arch = "wasm32")]
 use web_time::Instant;
 
-use super::{WalletAccountHolder, WalletPersonhoodSigner, allowance::AllowanceAllocationError};
+use super::{
+	WalletAccountHolder, WalletPersonhoodSigner,
+	allowance::{AllowanceAllocationError, require_waiting},
+};
 use crate::{
 	host_internal::{bulletin::BulletinCall, sso_messages::AutoRenewChange},
 	platform::{CoreStorageKey, ProductId},
@@ -372,12 +375,15 @@ impl WalletAccountHolder {
 	/// authorization of its allowance account covers it.
 	///
 	/// The target stays the active one when a claim fails, so a repeated
-	/// request claims only what is missing. Returns the allowance key.
+	/// request claims only what is missing. No claim starts once `call`, the
+	/// request the claims answer, is withdrawn, and the claims made before
+	/// that remain. Returns the allowance key.
 	pub async fn allocate_bulletin_target(
 		&self,
 		session: &AuthoritySession,
 		product_id: &ProductId,
 		target: api::BulletinAmount,
+		call: &CallContext,
 	) -> Result<Vec<u8>, AllowanceAllocationError> {
 		self.update_bulletin_records(session, |records| match records.product_mut(product_id) {
 			Some(record) => record.target = target.clone(),
@@ -388,7 +394,7 @@ impl WalletAccountHolder {
 		if self.resource_controls.grants_allowances_unchecked() {
 			return self.bulletin_secret(session, product_id);
 		}
-		self.claim_until(session, product_id, &Need::Caps(target)).await?;
+		self.claim_until(session, product_id, &Need::Caps(target), Some(call)).await?;
 		// A higher target can pay for renewals the old one could not.
 		self.bulletin_renewals.wake.wake();
 		self.bulletin_secret(session, product_id)
@@ -538,7 +544,7 @@ impl WalletAccountHolder {
 		}
 
 		let need = Need::RenewalRoom(renewal_cost(&due));
-		let state = match self.claim_until(session, &record.product_id, &need).await {
+		let state = match self.claim_until(session, &record.product_id, &need, None).await {
 			Ok(state) => state,
 			// The claims do not pay for every renewal. The ones the
 			// authorization pays for are still submitted.
@@ -591,6 +597,7 @@ impl WalletAccountHolder {
 		session: &AuthoritySession,
 		product_id: &ProductId,
 		need: &Need,
+		call: Option<&CallContext>,
 	) -> Result<api::BulletinState, AllowanceAllocationError> {
 		let _claims = self.bulletin_renewals.claims_lock.lock().await;
 		let account = self.bulletin_account(session, product_id)?;
@@ -617,6 +624,9 @@ impl WalletAccountHolder {
 				return Err(AllowanceAllocationError::TargetExhausted { period: context.period });
 			}
 			for _ in 0..count {
+				if let Some(call) = call {
+					require_waiting(call)?;
+				}
 				self.claim_once(session, &context, &account).await?;
 				self.update_bulletin_records(session, |records| {
 					if let Some(record) = records.product_mut(product_id) {

@@ -3,12 +3,13 @@ package io.paritytech.polkadotapp.feature_products_impl.domain.truapi
 import io.paritytech.polkadotapp.common.domain.model.toDataByteArray
 import io.paritytech.polkadotapp.feature_account_api.domain.derivation.DerivationIndex32
 import io.paritytech.polkadotapp.feature_products_api.model.ProductAccountId
-import io.paritytech.polkadotapp.feature_products_api.model.signing.RawPayloadContent
-import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningAccount
-import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningRequestBody
+import io.paritytech.polkadotapp.feature_products_impl.model.signing.RawPayloadContent
+import io.paritytech.polkadotapp.feature_products_impl.model.signing.SigningAccount
+import io.paritytech.polkadotapp.feature_products_impl.model.signing.SigningRequestBody
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.truapi.AccountAccessReview
 import uniffi.truapi.AllocatableResource
@@ -190,7 +191,6 @@ class ConfirmationReviewMappingTest {
                         ),
                     ),
                     txExtVersion = 0u,
-                    contacts = emptyList(),
                 ),
             ),
         )
@@ -249,6 +249,21 @@ class ConfirmationReviewMappingTest {
         ),
     )
 
+    /**
+     * The sheet's title is where the user learns who is asking. A paired host relays a signature without naming its
+     * caller, so the product whose account signs stands in; the wallet's identity account names no product.
+     */
+    @Test
+    fun `a signature is titled with its caller, or else the product whose account signs`() {
+        val titles = listOf(
+            signRawReview(callingProductId = caller, signer = owner),
+            signRawReview(callingProductId = null, signer = owner),
+            legacySignRaw(LegacySigningAccount.Identity),
+        ).map { it.toConfirmation().requesterProductId }
+
+        assertEquals(listOf(caller, owner, null), titles)
+    }
+
     @Test
     fun `sign vrf maps transcript`() {
         val review = UserConfirmationReview.SignVrf(
@@ -286,9 +301,7 @@ class ConfirmationReviewMappingTest {
 
     @Test
     fun `raw derivation index of the wrong length is unsupported`() {
-        val review = signVrfReview(derivationIndex = DerivationIndex.Raw(ByteArray(31)))
-
-        assertThrows(UnsupportedReviewException::class.java) { review.toConfirmation(caller) }
+        assertTrue(DerivationIndex.Raw(ByteArray(31)).toDomain().isFailure)
     }
 
     private fun signVrfReview(derivationIndex: DerivationIndex) = UserConfirmationReview.SignVrf(
@@ -315,7 +328,7 @@ class ConfirmationReviewMappingTest {
             ),
         )
 
-        val confirmation = review.toConfirmation(caller) as TrUAPIConfirmation.StatementSign
+        val confirmation = review.toConfirmation() as TrUAPIConfirmation.StatementSign
 
         assertEquals(ProductId.parse("demo-product.dot").getOrThrow(), confirmation.requesterProductId)
         assertEquals(3, confirmation.payloadSize)
@@ -327,7 +340,7 @@ class ConfirmationReviewMappingTest {
             AccountAccessReview(requestingProductId = ProductId.parse("caller.dot").getOrThrow(), targetProductId = ProductId.parse("target.dot").getOrThrow()),
         )
 
-        val confirmation = review.toConfirmation(caller) as TrUAPIConfirmation.AccountAccess
+        val confirmation = review.toConfirmation() as TrUAPIConfirmation.AccountAccess
 
         assertEquals(ProductId.parse("caller.dot").getOrThrow(), confirmation.requesterProductId)
         assertEquals(ProductId.parse("target.dot").getOrThrow(), confirmation.targetProductId)
@@ -345,7 +358,7 @@ class ConfirmationReviewMappingTest {
             ),
         )
 
-        val confirmation = review.toConfirmation(caller)
+        val confirmation = review.toConfirmation()
 
         val expected = TrUAPIConfirmation.NftPurseDrain(
             requesterProductId = drainer,
@@ -369,7 +382,7 @@ class ConfirmationReviewMappingTest {
             ),
         )
 
-        val confirmation = review.toConfirmation(caller)
+        val confirmation = review.toConfirmation()
 
         val expected = TrUAPIConfirmation.NftPurseDrain(
             requesterProductId = drainer,
@@ -393,7 +406,7 @@ class ConfirmationReviewMappingTest {
             ),
         )
 
-        val confirmation = review.toConfirmation(caller)
+        val confirmation = review.toConfirmation()
 
         val expected = TrUAPIConfirmation.NftPurseDrain(
             requesterProductId = drainer,
@@ -409,7 +422,7 @@ class ConfirmationReviewMappingTest {
     fun `product subtree maps the product as its own requester`() {
         val review = UserConfirmationReview.ProductSubtree(ProductSubtreeReview(productId = ProductId.parse("self.dot").getOrThrow()))
 
-        val confirmation = review.toConfirmation(caller) as TrUAPIConfirmation.ProductSubtree
+        val confirmation = review.toConfirmation() as TrUAPIConfirmation.ProductSubtree
 
         assertEquals(ProductId.parse("self.dot").getOrThrow(), confirmation.requesterProductId)
     }
@@ -420,7 +433,7 @@ class ConfirmationReviewMappingTest {
             IdentityDisclosureReview(productId = ProductId.parse("discloser.dot").getOrThrow()),
         )
 
-        val confirmation = review.toConfirmation(caller) as TrUAPIConfirmation.IdentityDisclosure
+        val confirmation = review.toConfirmation() as TrUAPIConfirmation.IdentityDisclosure
 
         assertEquals(ProductId.parse("discloser.dot").getOrThrow(), confirmation.requesterProductId)
     }
@@ -437,16 +450,16 @@ class ConfirmationReviewMappingTest {
             ),
         )
 
-        val confirmation = review.toConfirmation(caller) as TrUAPIConfirmation.ResourceAllocation
+        val confirmation = review.toConfirmation() as TrUAPIConfirmation.ResourceAllocation
 
         assertEquals(2, confirmation.resources.size)
     }
 
     private fun UserConfirmationReview.signingRequest(): SigningRequestBody =
-        (toConfirmation(caller) as TrUAPIConfirmation.Signing).request
+        (toConfirmation() as TrUAPIConfirmation.Signing).request
 
     private fun UserConfirmationReview.signingAccount(): SigningAccount =
-        (toConfirmation(caller) as TrUAPIConfirmation.Signing).account
+        (toConfirmation() as TrUAPIConfirmation.Signing).account
 
     private fun demoAccount() =
         ProductAccountId(ProductId.parse("demo-product.dot").getOrThrow(), DerivationIndex32.fromUInt(7u))
@@ -474,3 +487,14 @@ class ConfirmationReviewMappingTest {
         withSignedTransaction = true,
     )
 }
+
+internal fun signRawReview(callingProductId: ProductId?, signer: ProductId) = UserConfirmationReview.SignRaw(
+    SignRawReview.Product(
+        callingProductId = callingProductId,
+        request = HostSignRawRequest(
+            account = NativeProductAccountId(dotNsIdentifier = signer, derivationIndex = DerivationIndex.Index(0u)),
+            payload = RawPayload.Bytes(byteArrayOf(1)),
+        ),
+        watermarked = true,
+    ),
+)

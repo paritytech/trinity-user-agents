@@ -6,8 +6,10 @@ import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
 import io.paritytech.polkadotapp.tools_authentication_api.data.AuthenticationSession
 import io.paritytech.polkadotapp.tools_authentication_api.domain.BiometricsService
+import io.paritytech.polkadotapp.tools_authentication_api.domain.DeviceLockStatus
 import io.paritytech.polkadotapp.tools_authentication_impl.data.AuthenticationMethod
 import io.paritytech.polkadotapp.tools_authentication_impl.data.InMemoryAuthenticationSession
+import io.paritytech.polkadotapp.tools_authentication_impl.data.KeyguardDeviceLockStatus
 import io.paritytech.polkadotapp.tools_authentication_impl.data.methods.BiometricPromptAuthenticationMethod
 import io.paritytech.polkadotapp.tools_authentication_impl.domain.RealBiometricsService
 import javax.inject.Singleton
@@ -26,4 +28,7 @@ interface BiometricsModule {
     @Binds
     @Singleton
     fun bindAuthenticationMethod(impl: BiometricPromptAuthenticationMethod): AuthenticationMethod
+
+    @Binds
+    fun bindDeviceLockStatus(impl: KeyguardDeviceLockStatus): DeviceLockStatus
 }

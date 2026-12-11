@@ -4,6 +4,8 @@
 //! <https://github.com/paritytech/host-spec/blob/adb3989208ae1c2107dbf0159611353e6989422c/spec/B-inter-host.md?plain=1#L189-L208>
 //! Additional deployed variants are tracked as divergence D-B.5.6:
 //! <https://github.com/paritytech/host-spec/blob/adb3989208ae1c2107dbf0159611353e6989422c/divergences.md?plain=1#L26-L35>
+//! The session key change, variants 25 and 26, is a truapi extension that
+//! host-spec does not describe yet.
 
 use parity_scale_codec::{Decode, Encode};
 use truapi::latest::{
@@ -14,11 +16,12 @@ use truapi::latest::{
 use super::{
 	AutoRenewChange, CreateAccountProofResponse, CreateTransactionRequest,
 	CreateTransactionResponse, CreateTransactionWithLegacyAccountRequest, GetAccountAliasResponse,
+	HonourOperation, HonourResponse, HonourStatusQuery, HonourStatusResponse,
 	ListRingVrfKeysResponse, ProductRequest, ProductSubtreeRequest, ProductSubtreeResponse,
 	RegisterRingVrfKeyResponse, RenewalListResponse, ResourceAllocationRequest,
-	ResourceAllocationResponse, Response, RingVrfSignResponse, SetAutoRenewResponse,
-	SignRawWithLegacyAccountRequest, SignRawWithLegacyAccountResponse, SignRequest, SignResponse,
-	SignVrfResponse, Withdrawal,
+	ResourceAllocationResponse, Response, RingVrfSignResponse, RotateSessionRequest,
+	RotateSessionResponse, SetAutoRenewResponse, SignRawWithLegacyAccountRequest,
+	SignRawWithLegacyAccountResponse, SignRequest, SignResponse, SignVrfResponse, Withdrawal,
 };
 
 /// v1 messages exchanged with the paired signing host over the encrypted SSO channel.
@@ -89,16 +92,35 @@ pub enum RemoteMessage {
 	/// the pairing host.
 	#[codec(index = 24)]
 	Cancel(Withdrawal),
-	/// Turn auto-renew on or off for data a product stored on Bulletin.
+	/// The pairing host replaces its session keys; meaningful only from the
+	/// pairing host.
 	#[codec(index = 25)]
+	RotateSessionRequest(RotateSessionRequest),
+	/// Signing host's answer to [`RemoteMessage::RotateSessionRequest`].
+	#[codec(index = 26)]
+	RotateSessionResponse(Response<RotateSessionResponse>),
+	/// Cast or clear the user's Honour vote with the personhood key.
+	#[codec(index = 27)]
+	HonourRequest(ProductRequest<HonourOperation>),
+	/// Account Holder's answer to [`RemoteMessage::HonourRequest`].
+	#[codec(index = 28)]
+	HonourResponse(Response<HonourResponse>),
+	/// Requests the status of an Honour vote or clear.
+	#[codec(index = 29)]
+	HonourStatusRequest(ProductRequest<HonourStatusQuery>),
+	/// Account Holder's answer to [`RemoteMessage::HonourStatusRequest`].
+	#[codec(index = 30)]
+	HonourStatusResponse(Response<HonourStatusResponse>),
+	/// Turn auto-renew on or off for data a product stored on Bulletin.
+	#[codec(index = 31)]
 	SetAutoRenewRequest(ProductRequest<AutoRenewChange>),
 	/// Account Holder's answer to [`RemoteMessage::SetAutoRenewRequest`].
-	#[codec(index = 26)]
+	#[codec(index = 32)]
 	SetAutoRenewResponse(Response<SetAutoRenewResponse>),
 	/// Ask the Account Holder for a product's renewal list.
-	#[codec(index = 27)]
+	#[codec(index = 33)]
 	RenewalListRequest(ProductRequest<()>),
 	/// Account Holder's answer to [`RemoteMessage::RenewalListRequest`].
-	#[codec(index = 28)]
+	#[codec(index = 34)]
 	RenewalListResponse(Response<RenewalListResponse>),
 }

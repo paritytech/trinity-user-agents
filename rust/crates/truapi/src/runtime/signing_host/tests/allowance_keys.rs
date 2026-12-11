@@ -103,11 +103,15 @@ fn an_existing_allowance_is_served_without_touching_the_ring() {
 	let allocation = futures::executor::block_on(async {
 		let session = signing_host.wallet.current_session().unwrap();
 		let product_id = ProductId::for_test(PRODUCT_ID);
+		let cx = CallContext::default();
+		let commitment = Default::default();
 		futures::select! {
 			result = signing_host.wallet.allocate_statement_store_allowance(
 				&session,
 				&product_id,
 				OnExistingAllowancePolicy::Ignore,
+				&cx,
+				&commitment,
 			)
 			.fuse() => result,
 			_ = futures_timer::Delay::new(std::time::Duration::from_secs(30)).fuse() => {

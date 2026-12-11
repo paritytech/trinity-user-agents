@@ -61,6 +61,10 @@ enum ClaimUsernameViewFactory {
             assetHubChainId: AppConfig.Chains.assethubChain,
             chainRegistry: ChainRegistryFacade.sharedRegistry
         )
+        let consumerRegistrationFormatProvider = ConsumerRegistrationFormatProvider(
+            peopleChainId: AppConfig.Chains.chatChain,
+            chainRegistry: ChainRegistryFacade.sharedRegistry
+        )
         let dependencies = ClaimLiteUsernameDependency(
             walletSetupManagerFactory: { createWalletManager() },
             registrationParamsFactory: { mainWallet, liteVrfManager in
@@ -72,6 +76,7 @@ enum ClaimUsernameViewFactory {
             },
             chainTimeProvider: { timeProvider },
             signingContextProvider: { signingContextProvider },
+            consumerRegistrationFormatProvider: { consumerRegistrationFormatProvider },
             usernameOperationFactory: { UsernameOperationFactory(tokenProvider: JWTTokenManager.shared) },
             usernameStorage: { UsernameStorage() },
             walletRepo: .shared,

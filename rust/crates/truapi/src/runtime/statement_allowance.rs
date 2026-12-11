@@ -141,6 +141,9 @@ pub enum ChainStateError {
 	/// Bulletin authorization storage failed to decode.
 	#[error("authorization: {0}")]
 	AuthorizationDecode(#[source] parity_scale_codec::Error),
+	/// `Honour.Points` storage failed to decode.
+	#[error("Honour point: {0}")]
+	HonourPointDecode(#[source] parity_scale_codec::Error),
 	/// Statement allowance storage failed to decode.
 	#[error("statement allowance: {0}")]
 	StatementAllowanceDecode(#[source] parity_scale_codec::Error),
@@ -717,11 +720,12 @@ async fn register_statement_account(
 			seq,
 			target_account: *params.target,
 		};
+		let authorizer = AsResourcesExtension::statement_store_allowance(proof);
 		let extrinsic = target_chain
 			.extrinsics
 			.build_mortal_extrinsic(target_chain.genesis)
 			.with_call_args(RESOURCES_PALLET, "set_statement_store_account", call)
-			.with_extension(AsResourcesExtension::statement_store_allowance(proof))
+			.with_origin(&authorizer)
 			.build()
 			.await?;
 
@@ -1106,11 +1110,12 @@ pub async fn claim_long_term_storage(
 		let context = slot::derive_long_term_storage_context(network_suffix, period, counter);
 		let proof = RingProof { signer, ring, context, revision };
 		let call = extrinsic::ClaimLongTermStorageCallArgs { period, counter, account_id: *target };
+		let authorizer = AsResourcesExtension::long_term_storage(proof);
 		let extrinsic = target_chain
 			.extrinsics
 			.build_mortal_extrinsic(target_chain.genesis)
 			.with_call_args(RESOURCES_PALLET, "claim_long_term_storage", call)
-			.with_extension(AsResourcesExtension::long_term_storage(proof))
+			.with_origin(&authorizer)
 			.build()
 			.await?;
 		debug!(

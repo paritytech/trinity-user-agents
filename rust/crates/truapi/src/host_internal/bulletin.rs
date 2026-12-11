@@ -40,7 +40,7 @@ pub async fn build_signed_store_transaction(
 	extrinsics
 		.build_mortal_extrinsic(genesis)
 		.with_call_args(STORE_PALLET_NAME, STORE_CALL_NAME, StoreCallArgs { data })
-		.with_signer(signer)
+		.with_origin(signer)
 		.build()
 		.await
 }
@@ -78,7 +78,7 @@ impl BulletinCall<'_> {
 				extrinsics
 					.build_mortal_extrinsic(genesis)
 					.with_call_args(RENEW_PALLET_NAME, RENEW_CALL_NAME, RenewCallArgs { entry })
-					.with_signer(signer)
+					.with_origin(signer)
 					.build()
 					.await
 			},

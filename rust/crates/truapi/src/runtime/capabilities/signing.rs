@@ -1,6 +1,6 @@
 //! Product-facing signing capability adapters.
 
-use tracing::{debug, instrument};
+use tracing::{debug, instrument, warn};
 use truapi::{
 	CallContext, CallError,
 	api::Signing,
@@ -18,7 +18,7 @@ use truapi::{
 };
 
 use crate::runtime::{
-	AccountHolder, ContactResolutionError, LEGACY_ACCOUNT_UNAVAILABLE_REASON,
+	AccountHolder, LEGACY_ACCOUNT_UNAVAILABLE_REASON,
 	LEGACY_PRODUCT_ACCOUNT_MISMATCH_REASON, LegacySigner, ProductRuntimeHost,
 	authority::{
 		AuthorityError, CreateTransactionAuthorityRequest, SignPayloadAuthorityRequest,
@@ -91,6 +91,9 @@ impl<H: AccountHolder> Signing for ProductRuntimeHost<H> {
 		cx: &CallContext,
 		request: ProductAccountTxPayload,
 	) -> Result<HostCreateTransactionResponse, CallError<HostCreateTransactionError>> {
+		if request.declares_contacts() {
+			warn!("create_transaction: ignoring the deprecated contacts the caller declared");
+		}
 		version(request)
 			.exec(|inner| async move {
 				debug!("create_transaction: requesting signing-host signature");
@@ -107,30 +110,7 @@ impl<H: AccountHolder> Signing for ProductRuntimeHost<H> {
 						latest::HostCreateTransactionError::PermissionDenied,
 					));
 				}
-				let call_data = self
-					.substitute_declared_contacts(payload.call_data.clone(), &payload.contacts)
-					.await
-					.map_err(|error| {
-						let error = match error {
-							ContactResolutionError::Unsupported => {
-								latest::HostCreateTransactionError::NotSupported {
-									reason: "this host resolves no contacts".to_string(),
-								}
-							},
-							ContactResolutionError::NotConnected => {
-								latest::HostCreateTransactionError::PermissionDenied
-							},
-							ContactResolutionError::Host(reason) => {
-								latest::HostCreateTransactionError::Unknown { reason }
-							},
-							ContactResolutionError::UnknownContact => {
-								latest::HostCreateTransactionError::UnknownContact
-							},
-						};
-						CallError::Domain(error)
-					})?;
-				let request =
-					CreateTransactionAuthorityRequest::Product(payload.with_call_data(call_data));
+				let request = CreateTransactionAuthorityRequest::Product(payload);
 				self.accounts
 					.create_transaction(&session, cx, request)
 					.await

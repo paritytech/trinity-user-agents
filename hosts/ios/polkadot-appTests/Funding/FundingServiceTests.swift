@@ -141,26 +141,32 @@ struct FundingServiceTests {
     }
 
     @Test
-    func leavingWhileTheProviderIsSelectedReportsNoStart() async throws {
-        let runtime = MockFundingRuntime(candidates: [candidate("routed", routes: [route(.card)])])
-        let service = makeService(runtime)
-        let outcome = Task { await service.presentFunding(intent: intent, direction: .in, amount: nil) }
-        _ = try await firstEvent(of: service)
-        service.select(selection(.card), for: intent)
-        service.quote(amount: 50_000_000, for: intent)
-        try await waitUntil { runtime.asks.count == 1 }
-        push(quotes(1, [("routed", quote("q1", send: "5200"))], best: "routed"), runtime, service)
-        try await waitUntil { await state(service).quotes != nil }
-        runtime.holdSelection()
+    func closingWhileTheProviderIsSelectedStillStartsTheSession() async throws {
+        let (runtime, service, outcome) = try await selectingCardProvider()
 
         let start = Task { try await service.start(intent, provider: provider("routed")) }
         try await waitUntil { runtime.selectedProviders.count == 1 }
         service.leave(intent)
         runtime.releaseSelection()
 
+        try await start.value
+        #expect(await outcome.value == .started)
+        #expect(runtime.cancels.isEmpty)
+    }
+
+    @Test
+    func closingWhileTheProviderRefusesDropsTheSession() async throws {
+        let (runtime, service, outcome) = try await selectingCardProvider()
+        runtime.refusesSelection = true
+
+        let start = Task { try await service.start(intent, provider: provider("routed")) }
+        try await waitUntil { runtime.selectedProviders.count == 1 }
+        service.leave(intent)
+        runtime.releaseSelection()
+
+        await #expect(throws: FundingStartError.self) { try await start.value }
         #expect(await outcome.value == .dismissed)
         #expect(runtime.cancels.isEmpty)
-        await #expect(throws: FundingStartError.left) { try await start.value }
     }
 
     @Test
@@ -239,7 +245,7 @@ struct FundingServiceTests {
     }
 
     @Test
-    func closingTheDepositScreenLeavesItsStartToTheCore() async throws {
+    func closingTheDepositScreenKeepsTheSessionStarting() async throws {
         let runtime = MockFundingRuntime(candidates: [candidate("crypto", routes: [cryptoRoute()])])
         let service = makeService(runtime)
         let outcome = Task { await service.presentFunding(intent: intent, direction: .in, amount: nil) }
@@ -250,9 +256,12 @@ struct FundingServiceTests {
         try await waitUntil { runtime.autoStarts == [.armed(requestId: 1)] }
 
         service.leave(intent)
+        runtime.hold(session(provider: "crypto"))
+        service.fundingChanged(intent: intent, kind: .session)
 
-        #expect(await outcome.value == .dismissed)
+        #expect(await outcome.value == .started)
         #expect(runtime.autoStarts == [.armed(requestId: 1)])
+        #expect(runtime.cancels.isEmpty)
     }
 
     @Test
@@ -458,6 +467,22 @@ private extension FundingServiceTests {
 
     func route(_ rail: FundingRail) -> FundingRoute {
         FundingRoute(rail: rail, directions: [.in, .out], assets: ["EUR"], networks: nil, countries: nil)
+    }
+
+    /// A card session presented and quoted, its provider selection held.
+    func selectingCardProvider() async throws
+        -> (MockFundingRuntime, FundingService, Task<FundingPresentOutcome, Never>) {
+        let runtime = MockFundingRuntime(candidates: [candidate("routed", routes: [route(.card)])])
+        let service = makeService(runtime)
+        let outcome = Task { await service.presentFunding(intent: intent, direction: .in, amount: nil) }
+        _ = try await firstEvent(of: service)
+        service.select(selection(.card), for: intent)
+        service.quote(amount: 50_000_000, for: intent)
+        try await waitUntil { runtime.asks.count == 1 }
+        push(quotes(1, [("routed", quote("q1", send: "5200"))], best: "routed"), runtime, service)
+        try await waitUntil { await state(service).quotes != nil }
+        runtime.holdSelection()
+        return (runtime, service, outcome)
     }
 
     func cryptoRoute() -> FundingRoute {

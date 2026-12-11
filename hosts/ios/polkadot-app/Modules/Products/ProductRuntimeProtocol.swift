@@ -4,7 +4,7 @@ import TrUAPIHost
 import UIKitExt
 
 /// A product runtime: boots a JS environment for one product and owns its
-/// lifecycle. Implementations are one-per-runtime-mode (native / rust).
+/// lifecycle.
 ///
 /// Ownership contract: the reference holder MUST call `dispose()` before
 /// releasing a started runtime — there is no deinit safety net. Holders
@@ -14,18 +14,14 @@ protocol ProductRuntimeProtocol: AnyObject, Sendable {
     func dispose() async
 }
 
-/// One rendered widget update. The native runtime's JS renderer emits the
-/// SCALE-encoded tree as hex; the rust runtime receives typed nodes from the
-/// core, which have no Swift SCALE encoder — so the stream carries whichever
-/// form the runtime produced and the consumer resolves both to a widget node.
+/// One rendered widget update: the typed renderer tree the core produced.
 enum ChatRendererOutput: Sendable {
-    case scaleEncoded(String)
     case native(RendererNode)
 }
 
 /// Chat-environment runtime surface consumed by ProductBot.
 protocol ChatRuntimeProtocol: ProductRuntimeProtocol {
-    func start(messagingSupport: ProductsNativeApi.MessagingSupport) async throws
+    func start(messagingSupport: ProductChatBinding) async throws
     func onUserMessage(text: String, roomId: String?) async throws
     func renderMessage(roomId: String?, messageId: String, messageType: String, messageData: Data) async
         -> AsyncThrowingStream<ChatRendererOutput, Error>

@@ -6,7 +6,7 @@ mod tests;
 use std::sync::Arc;
 
 use super::{
-	AccountHolder, HostAccounts, HostRole, HostSession, RemoteAccountHolder,
+	HostAccounts, HostRole, HostSession, RemoteAccountHolder,
 	host_grants::{GrantBarrier, HostGrantStore},
 	product_consent::ProductConsent,
 	renewal_list_copies::RenewalListCopies,

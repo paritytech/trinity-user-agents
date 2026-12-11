@@ -45,6 +45,12 @@ import kotlin.time.Duration.Companion.seconds
 import io.paritytech.polkadotapp.common.R as RCommon
 
 interface StalenessReportDisplay {
+    /**
+     * Whether an operation has overrun the budget and is still running. For screens that fold the report into a
+     * control they already show instead of placing [DisplayReport].
+     */
+    val isStalled: Boolean
+
     @Composable
     fun DisplayReport(modifier: Modifier = Modifier, background: Color = defaultStallReportBackground)
 }

@@ -171,32 +171,6 @@ struct TrUAPIReviewPromptMapperTests {
     }
 
     @Test
-    func mapsSignVrfRequest() throws {
-        let label = try Data.randomOrError(of: 8)
-        let itemLabel = try Data.randomOrError(of: 4)
-        let itemValue = try Data.randomOrError(of: 4)
-
-        let request = try mapper.makeSignVrfRequest(from: SignVrfReview(
-            callingProductId: callerId,
-            request: TrUAPIHostSignVrfRequest(
-                account: TrUAPIHostProductAccountId(
-                    dotNsIdentifier: try! ProductId("signer.dot"),
-                    derivationIndex: .index(2)
-                ),
-                transcriptLabel: label,
-                items: [TrUAPIHostVrfTranscriptItem(label: itemLabel, value: itemValue)]
-            )
-        ))
-
-        #expect(request.callingProductId?.rawValue == "caller.dot")
-        #expect(request.payload == SignVrfPayload(
-            account: Products.ProductAccountId(productId: try! ProductId("signer.dot"), derivationIndex: .index(2)),
-            transcriptLabel: label,
-            items: [KeyDerivation.VrfTranscriptItem(label: itemLabel, value: itemValue)]
-        ))
-    }
-
-    @Test
     func mapsStatementSignRequestFromSigningAccount() throws {
         let payload = try Data.randomOrError(of: 48)
 

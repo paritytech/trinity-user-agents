@@ -519,7 +519,8 @@ submission, but warns and continues with local cleanup if it fails.
 paired host saved for the selected managed session, optionally adds the host
 from `--deeplink`, and serves product frames until Ctrl-C or external process
 termination. `--auto-accept` is needed for confirmations because this mode has
-no terminal prompt.
+no terminal prompt. An Honour sheet still prompts on the terminal when stdin is
+one, and is declined otherwise (section 17.2).
 
 ### 6.6 Top-level `dev`
 
@@ -528,9 +529,10 @@ truapi-host dev [options] [-- <development-command>...]
 ```
 
 `dev` is the plain-browser development topology built on the signing host. It
-needs no TTY, ensures and activates a signer, auto-accepts confirmations, binds
-the loopback frame server and browser bridge, then starts the wrapped command.
-When no command follows `--`, it serves the host until stopped.
+needs no TTY, ensures and activates a signer, auto-accepts confirmations except
+Honour sheets (section 17.2), binds the loopback frame server and browser
+bridge, then starts the wrapped command. When no command follows `--`, it
+serves the host until stopped.
 
 | Option | Default | Behavior |
 | --- | --- | --- |
@@ -554,9 +556,7 @@ execution. The container consumes `window.__truapi_localhost` during startup.
 HTTP and WebSocket share the same TCP port. After a disconnect, the host
 replaces the socket. Calls and subscriptions already sent fail and are not
 replayed. Calls not yet sent go out on the replacement once its handshake
-completes. Older SDKs use the compatibility `window.__HOST_API_PORT__`
-MessagePort, which behaves the same way and reports what was lost as a
-`HostFailure` error.
+completes.
 Production builds must omit the tag.
 
 On Unix the wrapped command is the leader of a process group retained by the
@@ -591,7 +591,8 @@ print the rule's code, such as `refused (bad-signature): ...`.
 | `keygen --out <file>` | Creates `<file>` readable by its owner only, refusing an existing file, writes a new 0x-prefixed secret key and prints its public key. |
 | `publish <model> --generation <g> --out <dir>` | Renders the model as a `$v: 1` descriptor, checks it, signs it with `--signing-key-file` when given, and writes `<dir>/.well-known/trinity-stack.json`. With `--url` it checks the URL first and prints the stack's link. |
 | `verify <stack> [--key <k>]` | Reads a link, URL or local file and prints a JSON report: `signed`, `envelope`, `stale`, `expired` and the `descriptor`. Exits non-zero when a rule is broken or the stack is past `expiresAt`; a stale copy only reports. |
-| `bundle <stack> --key <k> --out <file> [--skip-same-projection] [--light-specs <specs>]` | Fetches and verifies a signed stack and writes the copy a host build ships. The existing `<file>` counts as the stored copy, so a lower `sequence` is refused as a rollback, and an expired copy is refused. A fetched copy whose `tld` differs from `<file>`'s is refused, since every derived account changes, and so is one whose `id` differs, since the CLI names the network by it, also when `<file>` was signed with another key; a `<file>` whose `tld` cannot be read is refused too. Remove `<file>` to bundle such a copy on purpose. With `--skip-same-projection`, a fetched copy that a `<file>` that verifies matches in every field the CLI or the core reads (§14.1), its light specs, `expiresAt` and `validUntil`, and every field the core pins for a stack its build allows reserved values, leaves `<file>` untouched and reports it as current; a copy the CLI cannot run on is always written. `scripts/update-stacks.sh` passes it. With `--light-specs`, the light specs the copy names for the relay, People, Asset Hub and Bulletin are fetched, checked against it and written to `<specs>` as a JSON object from `sha256` to spec text; a spec that is not named, cannot be fetched or fails the check writes nothing. The script passes it for each stack with a `stacks/light-specs/<name>.json`, which the binary ships (§14.3). |
+| `verify --config <file>` | Checks a host build config together with the descriptor copy it names, `<name>.json` in the same directory, without the network. Refuses a config that is not version 1 of the format: a field the format does not define or a missing required one, a `name` outside `[a-z0-9][a-z0-9-]*`, a `link` that does not parse, or an extra genesis hash that is not 32 bytes of 0x-prefixed hex. Then refuses what the core's `Stack::bundled` refuses for the config and copy together: a link without a key while the config allows reserved values, a copy that does not verify under the link's key when it carries one, a policy the core refuses, such as `allowed` with extra values, and a copy that names a value the policy reserves. Also refuses a config that allows reserved values for a stack naming none of Polkadot's genesis hashes or the `dot` TLD, which the core accepts but then pins to its bundled copy. Otherwise prints the same report as `verify <stack>` and fails the same way on a copy past `expiresAt`. It does not check the link's URL, which the copy does not hold. A config with the right key and a wrong URL passes, and a build that ships it fetches newer copies from that URL. |
+| `bundle <stack> --key <k> --out <file> [--skip-same-projection] [--light-specs <specs>]` | Fetches and verifies a stack and writes the copy a host build ships. Without `--key` or a key in the link the stack is unsigned, which only a build that does not allow reserved values may ship. The existing `<file>` counts as the stored copy, so a lower `sequence` of a signed stack is refused as a rollback, and an expired copy is refused. A fetched copy whose `tld` differs from `<file>`'s is refused, since every derived account changes, and so is one whose `id` differs, since the CLI names the network by it, also when `<file>` was signed with another key; a `<file>` whose `tld` cannot be read is refused too. Remove `<file>` to bundle such a copy on purpose. With `--skip-same-projection`, a fetched copy that a `<file>` that verifies matches in every field the CLI or the core reads (§14.1), its light specs, `expiresAt` and `validUntil`, and every field the core pins for a stack its build allows reserved values, leaves `<file>` untouched and reports it as current; a copy the CLI cannot run on is always written. `scripts/update-stacks.sh` passes it. With `--light-specs`, the light specs the copy names for the relay, People, Asset Hub and Bulletin are fetched, checked against it and written to `<specs>` as a JSON object from `sha256` to spec text; a spec that is not named, cannot be fetched or fails the check writes nothing. The script passes it for each stack with a `stacks/light-specs/<name>.json`, which the binary ships (§14.3). |
 | `link <url> [--key <k>]` | Prints the `polkadotapp://stack` link that carries the pointer, and its QR code. |
 
 `publish` keeps `sequence` in the `--state` file: unchanged content keeps it,
@@ -965,8 +966,8 @@ execution, preserving Allow once, Allow always and Deny semantics. These wrapper
 are also used by the full browser container loaded by dev's first blocking
 bootstrap tag.
 
-The runner exposes `window.__HOST_WEBVIEW_MARK__`, `__HOST_API_TRANSPORT__`, and
-the legacy `__HOST_API_PORT__` adapter over that same connection. Published Product
+The runner exposes `window.__HOST_WEBVIEW_MARK__` and `__HOST_API_TRANSPORT__`
+over that same connection. Published Product
 SDK imports discover the host automatically. The injected transport serves one
 client, so a script that imports an SDK built on it takes the connection over
 from the `truapi` global.
@@ -1244,7 +1245,7 @@ Pairing-host `/logout`:
 
 - invalidates an in-flight login;
 - disconnects the active account-authority session;
-- clears the persisted auth session;
+- clears the persisted auth session, its times and any unanswered key change;
 - tries to publish the disconnected SSO message;
 - deletes `PairingDeviceIdentity`; and
 - deletes `LastProcessedPairingStatement`.
@@ -1616,6 +1617,7 @@ When switching from one resolved user to another, only transient authentication
 keys move:
 
 - `AuthSession`;
+- `SessionTimes`;
 - `PairingDeviceIdentity`; and
 - `LastProcessedPairingStatement`.
 
@@ -2252,10 +2254,10 @@ Without `--auto-accept`, platform approval is deny-by-default.
 
 The interactive signing host accepts `/approval`, `/approval manual`, and
 `/approval automatic`. The bare command reports the current mode. A setter
-changes every future platform confirmation and remains active when a session
-or identity switch rebuilds the runtime. The setting is process-local and is
-not written to session state. A new process derives its initial policy from
-`--auto-accept` again.
+changes every future platform confirmation except an Honour sheet and remains
+active when a session or identity switch rebuilds the runtime. The setting is
+process-local and is not written to session state. A new process derives its
+initial policy from `--auto-accept` again.
 
 In the TUI it uses the approval card described in section 9. In plain mode:
 
@@ -2276,8 +2278,9 @@ Approval summaries exist for:
 - resource allocation;
 - preimage submission;
 - cross-product account access;
-- device permission; and
-- remote permission.
+- device permission;
+- remote permission; and
+- Honour vote, clear and notice.
 
 Remote permission summaries identify the domains or capability requested. Domain
 grants cover all ports, including local services. Device prompts identify the
@@ -2297,6 +2300,8 @@ only product and message length.
 ```
 
 It does not bypass product-id validation or core authorization rules.
+
+No policy answers an Honour sheet: a vote, a clear and a notice always prompt, so without a terminal they are declined. A `test-host` build reads `TRUAPI_APPROVE_ACTIONS` and `TRUAPI_DECLINE_ACTIONS`, each a comma-separated list of approval actions such as `cast Honour vote`. A listed action is approved or declined before any policy applies, and an action in both lists is declined.
 
 ### 17.3 Sensitive state and output
 
@@ -2602,6 +2607,8 @@ ended. This preserves the child status but bypasses later Rust destructors.
 | `FORCE_COLOR` | Force battery reporter color in non-TTY output. |
 | `TRUAPI_BATTERY_REPORT_PATH` | Override battery report destination. |
 | `TRUAPI_APPROVALS_LOG` | Append one line per decided confirmation to this file. |
+| `TRUAPI_APPROVE_ACTIONS` | `test-host` builds only: approve these comma-separated approval actions before any policy applies (section 17.2). |
+| `TRUAPI_DECLINE_ACTIONS` | `test-host` builds only: decline these comma-separated approval actions, also when `TRUAPI_APPROVE_ACTIONS` lists them. |
 | `TRUAPI_NAVIGATIONS_LOG` | Append one JSON line `{"url","at"}` (`at` in Unix milliseconds) per `navigate_to` destination the host accepted. Unset, nothing is written; set, a transcript that cannot be written fails that `navigate_to` call. The terminal UI shows each accepted destination either way. |
 
 ## 22. Current v0.1 operational constraints

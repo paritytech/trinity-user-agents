@@ -8,9 +8,9 @@ use super::{
 	authority::{
 		AccountGrant, AccountGrantOutcome, AccountHolder, AccountInvocation, Allowance,
 		AuthorityError, AuthoritySession, AutoSigningKey, BulletinAllowanceKey,
-		CreateTransactionAuthorityRequest, GrantKeeping, SignPayloadAuthorityRequest,
+		CreateTransactionAuthorityRequest, GrantKeeping, ReviewPrompt, SignPayloadAuthorityRequest,
 		SignRawAuthorityRequest, StatementStoreAllowanceKey, SubtreeResolution, TargetReview,
-		require_current_session,
+		honour_caller, require_current_session,
 	},
 	renewal_list_copies::RenewalListCopies,
 	ring_vrf_registry::{RingVrfRegistryStore, apply_ring_vrf_disclosure, validate_owner_listing},
@@ -23,11 +23,11 @@ use crate::{
 	host_internal::{
 		sso_messages::{
 			AutoRenewChange, CreateTransactionLegacyPayload, CreateTransactionPayload,
-			CreateTransactionRequest, CreateTransactionWithLegacyAccountRequest,
-			OnExistingAllowancePolicy, ProductRequest, ProductSubtreeRequest,
-			ResourceAllocationRequest, RingVrfError, SignRawWithLegacyAccountRequest, SignRequest,
-			SsoAllocatableResource, SsoAllocatedResource, SsoAllocationOutcome,
-			SsoProductTxPayload,
+			CreateTransactionRequest, CreateTransactionWithLegacyAccountRequest, HonourError,
+			HonourOperation, HonourStatusQuery, HonourStatusResponse, OnExistingAllowancePolicy,
+			ProductRequest, ProductSubtreeRequest, ResourceAllocationRequest, RingVrfError,
+			SignRawWithLegacyAccountRequest, SignRequest, SsoAllocatableResource,
+			SsoAllocatedResource, SsoAllocationOutcome, SsoProductTxPayload,
 		},
 		sso_wire::SsoRequest,
 	},
@@ -57,9 +57,17 @@ pub struct RemoteAccountHolder {
 	/// `ProductSubtreeRequest`s in flight, which concurrent callers join.
 	product_subtree_requests:
 		Mutex<HashMap<(SsoSessionKey, ProductId), Arc<InFlightProductSubtree>>>,
+	/// Locked by an Honour vote or clear until the phone answers, and by each
+	/// status read. The channel carries only the newest request, and only that
+	/// one can send its `Cancel`, so a status read sent during a vote would
+	/// stop a cancelled vote from closing its sheet on the phone.
+	honour_request_lock: futures::lock::Mutex<()>,
 }
 
 impl RemoteAccountHolder {
+	/// Keep grants across sessions for this pairing.
+	pub const GRANT_KEEPING: GrantKeeping = GrantKeeping::Paired;
+
 	/// Use the runtime's existing session and outbound transport, and keep
 	/// `registry` as this host's copy of the phone's ring-VRF registrations
 	/// and `renewal_lists` as its copies of the phone's renewal lists.
@@ -75,6 +83,7 @@ impl RemoteAccountHolder {
 			renewal_lists,
 			spawner,
 			product_subtree_requests: Mutex::new(HashMap::new()),
+			honour_request_lock: futures::lock::Mutex::new(()),
 		}
 	}
 
@@ -182,10 +191,10 @@ impl RemoteAccountHolder {
 			let Some(service) = service.upgrade() else {
 				return;
 			};
-			let cx = CallContext::with_request_id(format!(
+			let cx = super::remote_authority_context(&CallContext::with_request_id(format!(
 				"ring-vrf-registration-mirror:{}",
 				super::sso_remote::sso_message_id()
-			));
+			)));
 			let request = ProductRequest { calling_product_id, payload: request };
 			let result = forward(&service, &cx, &session, request)
 				.await
@@ -224,11 +233,13 @@ impl RemoteAccountHolder {
 		invocation: &AccountInvocation<'_>,
 		request: R,
 	) -> Result<R::Response, AuthorityError> {
-		forward(&self.service, invocation.call, invocation.session, request).await
+		let cx = super::remote_authority_context(invocation.call);
+		forward(&self.service, &cx, invocation.session, request).await
 	}
 }
 
-/// Send `request` over `service`'s channel while `session` stays selected.
+/// Send `request` over `service`'s channel while `session` stays selected,
+/// until `cx` is cancelled or its timeout passes.
 async fn forward<R: SsoRequest>(
 	service: &SsoRequestService,
 	cx: &CallContext,
@@ -236,15 +247,12 @@ async fn forward<R: SsoRequest>(
 	request: R,
 ) -> Result<R::Response, AuthorityError> {
 	let session = require_current_session(&service.session_state(), session)?;
-	let cx = super::remote_authority_context(cx);
-	super::remote_authority_call(&cx, async { Ok(service.call(&cx, &session, request).await?) })
+	super::remote_authority_call(cx, async { Ok(service.call(cx, &session, request).await?) })
 		.await
 }
 
 #[async_trait::async_trait]
 impl AccountHolder for RemoteAccountHolder {
-	const GRANT_KEEPING: GrantKeeping = GrantKeeping::Paired;
-
 	fn current_session(&self) -> Option<AuthoritySession> {
 		self.service.current_session()
 	}
@@ -376,7 +384,7 @@ impl AccountHolder for RemoteAccountHolder {
 				self.call(
 					&invocation,
 					CreateTransactionRequest {
-						payload: CreateTransactionPayload::V1(SsoProductTxPayload::from_resolved(
+						payload: CreateTransactionPayload::V1(SsoProductTxPayload::from_product_payload(
 							payload.into_inner(),
 						)),
 					},
@@ -480,6 +488,29 @@ impl AccountHolder for RemoteAccountHolder {
 		request: Served<latest::HostAccountRingVrfSignRequest>,
 	) -> Result<latest::HostAccountRingVrfSignResponse, RingVrfError> {
 		self.call_product(&invocation, request.into_inner()).await
+	}
+
+	async fn honour(
+		&self,
+		invocation: AccountInvocation<'_>,
+		operation: HonourOperation,
+		_prompt: &ReviewPrompt<'_>,
+	) -> Result<(), HonourError> {
+		let calling_product_id = honour_caller(&invocation)?;
+		let _lock = self.honour_request_lock.lock().await;
+		let request = ProductRequest { calling_product_id, payload: operation };
+		forward(&self.service, invocation.call, invocation.session, request).await?
+	}
+
+	async fn honour_status(
+		&self,
+		invocation: AccountInvocation<'_>,
+		query: HonourStatusQuery,
+	) -> HonourStatusResponse {
+		let calling_product_id = honour_caller(&invocation)?;
+		let _lock = self.honour_request_lock.lock().await;
+		self.call(&invocation, ProductRequest { calling_product_id, payload: query })
+			.await?
 	}
 
 	async fn sign_statement_store_product_payload(

@@ -111,7 +111,7 @@ extension ExtrinsicServiceFactory: ExtrinsicServiceCreating {
             feeEstimationRegistry: ExtrinsicFeeEstimationRegistry(
                 chain: chain,
                 estimatingWrapperFactory: feeEstimatingFactory,
-                feeInstallingWrapperFactory: ExtrinsicFeeInstallingFactory(host: host)
+                feeInstallingWrapperFactory: ExtrinsicFeeInstallingFactory()
             ),
             metadataHashOperationFactory: metadataHashOperationFactory,
             eraOperationFactory: MortalEraOperationFactory(chain: chainModel),
@@ -154,7 +154,7 @@ extension ExtrinsicServiceFactory: ExtrinsicServiceCreating {
             feeEstimationRegistry: ExtrinsicFeeEstimationRegistry(
                 chain: chain,
                 estimatingWrapperFactory: feeEstimatingFactory,
-                feeInstallingWrapperFactory: ExtrinsicFeeInstallingFactory(host: host)
+                feeInstallingWrapperFactory: ExtrinsicFeeInstallingFactory()
             ),
             runtimeRegistry: runtimeProvider,
             customExtensions: transactionExtensionFactory.createExtensions(),

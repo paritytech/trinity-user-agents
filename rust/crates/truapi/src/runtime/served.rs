@@ -10,10 +10,10 @@
 //! or under an id it does not serve it under.
 
 use truapi::latest::{
-	HostAccountCreateProofRequest, HostAccountGetAliasRequest, HostAccountListRingVrfKeysRequest,
-	HostAccountRingVrfSignRequest, HostAccountSignVrfRequest, HostSignPayloadRequest,
-	HostSignRawRequest, NftPurseOwner, ProductAccountId, ProductAccountTxPayload, RemotePermission,
-	RemotePermissionRequest,
+	HonourSubject, HostAccountCreateProofRequest, HostAccountGetAliasRequest,
+	HostAccountListRingVrfKeysRequest, HostAccountRingVrfSignRequest, HostAccountSignVrfRequest,
+	HostSignPayloadRequest, HostSignRawRequest, NftPurseOwner, ProductAccountId,
+	ProductAccountTxPayload, RemotePermission, RemotePermissionRequest,
 };
 
 use crate::{
@@ -42,15 +42,6 @@ impl<T> core::ops::Deref for Served<T> {
 
 	fn deref(&self) -> &T {
 		&self.0
-	}
-}
-
-impl Served<ProductAccountTxPayload> {
-	/// Replaces the call data. Call data names no product, so the payload
-	/// stays served.
-	pub fn with_call_data(mut self, call_data: Vec<u8>) -> Self {
-		self.0.call_data = call_data;
-		self
 	}
 }
 
@@ -151,6 +142,16 @@ impl NamesProducts for HostAccountListRingVrfKeysRequest {
 impl NamesProducts for HostAccountRingVrfSignRequest {
 	fn products(&mut self) -> Vec<&mut ProductId> {
 		self.key_handle.products()
+	}
+}
+
+impl NamesProducts for HonourSubject {
+	fn products(&mut self) -> Vec<&mut ProductId> {
+		match self {
+			Self::DotNs(name) => vec![name],
+			Self::Tag(_) => vec![],
+			Self::Item { scope, .. } => vec![scope],
+		}
 	}
 }
 

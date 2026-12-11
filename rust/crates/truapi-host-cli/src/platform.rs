@@ -29,11 +29,11 @@ use truapi::{
 	BulletinLookup, latest as api,
 	platform::{
 		AuthState, ChainProvider, CoreStorage, CoreStorageKey, CreateTransactionReview,
-		DevicePermissionStatus, Features, JsonRpcConnection, LocaleHost, Navigation,
-		NftPurseDrainDestination, Notifications, PermissionDecision, PermissionStatusHost,
-		Permissions, PreimageHost, ProductContext, ProductId, ProductStorage, ProductStorageKey,
-		ProviderError, SessionUiInfo, SignPayloadReview, SignRawReview, ThemeHost,
-		UserConfirmation, UserConfirmationReview,
+		DevicePermissionStatus, Features, HonourNotice, HonourReview, HonourSheet,
+		HonourVoteRemoval, JsonRpcConnection, LocaleHost, Navigation, NftPurseDrainDestination,
+		Notifications, PermissionDecision, PermissionStatusHost, Permissions, PreimageHost,
+		ProductContext, ProductId, ProductStorage, ProductStorageKey, ProviderError, SessionUiInfo,
+		SignPayloadReview, SignRawReview, ThemeHost, UserConfirmation, UserConfirmationReview,
 	},
 	v01,
 };
@@ -168,6 +168,11 @@ pub struct CliPlatform {
 	/// Serializes interactive CLI prompts so concurrent confirmations don't
 	/// interleave on stdin.
 	prompt_lock: AsyncMutex<()>,
+	/// Decisions for confirmation actions, by action label, from
+	/// `TRUAPI_APPROVE_ACTIONS` and `TRUAPI_DECLINE_ACTIONS`. They apply before
+	/// the approval policy, so an end-to-end suite can answer an Honour sheet.
+	#[cfg(feature = "test-host")]
+	action_decisions: HashMap<String, PermissionDecision>,
 }
 
 impl CliPlatform {
@@ -246,6 +251,11 @@ impl CliPlatform {
 			navigations_log: std::env::var_os("TRUAPI_NAVIGATIONS_LOG").map(PathBuf::from),
 			ui,
 			prompt_lock: AsyncMutex::new(()),
+			#[cfg(feature = "test-host")]
+			action_decisions: parse_action_decisions(
+				&std::env::var("TRUAPI_APPROVE_ACTIONS").unwrap_or_default(),
+				&std::env::var("TRUAPI_DECLINE_ACTIONS").unwrap_or_default(),
+			),
 		})
 	}
 
@@ -257,6 +267,16 @@ impl CliPlatform {
 	/// Change how future confirmation requests are decided.
 	pub fn set_approval_policy(&self, approval: ApprovalPolicy) {
 		*self.approval.lock().expect("approval policy mutex poisoned") = approval;
+	}
+
+	/// The policy for `review`. An Honour sheet always prompts: a vote, a
+	/// clear and what a notice lets the product learn are the user's own
+	/// decision.
+	fn policy_for(&self, review: &UserConfirmationReview) -> ApprovalPolicy {
+		match review {
+			UserConfirmationReview::Honour(_) => ApprovalPolicy::Prompt,
+			_ => self.approval_policy(),
+		}
 	}
 
 	fn core_key(key: &CoreStorageKey) -> Vec<u8> {
@@ -357,6 +377,7 @@ impl CliPlatform {
 		// allowances, and product KV remain isolated to their previous user.
 		let transient_keys = [
 			CoreStorageKey::AuthSession,
+			CoreStorageKey::SessionTimes,
 			CoreStorageKey::PairingDeviceIdentity,
 			CoreStorageKey::LastProcessedPairingStatement,
 		]
@@ -411,17 +432,22 @@ impl CliPlatform {
 	}
 
 	pub async fn decide(&self, action: &str, detail: String) -> bool {
-		self.decide_with(action, detail, ApprovalKind::Action).await != PermissionDecision::Deny
+		let decision = self
+			.decide_with(self.approval_policy(), action, detail, ApprovalKind::Action)
+			.await;
+		decision != PermissionDecision::Deny
 	}
 
 	async fn decide_with(
 		&self,
+		policy: ApprovalPolicy,
 		action: &str,
 		detail: String,
 		kind: ApprovalKind,
 	) -> PermissionDecision {
-		let decision = match self.approval_policy() {
-			ApprovalPolicy::AutoAccept => {
+		let decision = match (self.action_decision(action), policy) {
+			(Some(decision), _) => decision,
+			(None, ApprovalPolicy::AutoAccept) => {
 				if let Some(ui) = &self.ui {
 					ui.success(format!("Approved {action} automatically"), Some(detail));
 				} else {
@@ -432,7 +458,7 @@ impl CliPlatform {
 				}
 				PermissionDecision::AllowAlways
 			},
-			ApprovalPolicy::Prompt => {
+			(None, ApprovalPolicy::Prompt) => {
 				let _guard = self.prompt_lock.lock().await;
 				if let Some(ui) = &self.ui {
 					ui.decide(action, detail, kind).await
@@ -446,6 +472,35 @@ impl CliPlatform {
 		}
 		decision
 	}
+
+	#[cfg(feature = "test-host")]
+	fn action_decision(&self, action: &str) -> Option<PermissionDecision> {
+		self.action_decisions.get(action).copied()
+	}
+
+	#[cfg(not(feature = "test-host"))]
+	fn action_decision(&self, _action: &str) -> Option<PermissionDecision> {
+		None
+	}
+}
+
+/// Decisions by action label. `approve_list` and `decline_list` are
+/// comma-separated labels, and a label in both is declined.
+#[cfg(feature = "test-host")]
+fn parse_action_decisions(
+	approve_list: &str,
+	decline_list: &str,
+) -> HashMap<String, PermissionDecision> {
+	let mut decisions = HashMap::new();
+	// Declined labels go in last, so they replace an approval of the same label.
+	for (labels, decision) in
+		[(approve_list, PermissionDecision::AllowOnce), (decline_list, PermissionDecision::Deny)]
+	{
+		for label in labels.split(',').map(str::trim).filter(|label| !label.is_empty()) {
+			decisions.insert(label.to_owned(), decision);
+		}
+	}
+	decisions
 }
 
 /// Append one `<approved|denied> <action>` line to the approvals transcript.
@@ -753,6 +808,7 @@ impl Permissions for CliPlatform {
 		let product_id = &product.product_id;
 		Ok(self
 			.decide_with(
+				self.approval_policy(),
 				"device permission",
 				format!("{product_id} requested access to {request}."),
 				ApprovalKind::Permission,
@@ -774,7 +830,14 @@ impl Permissions for CliPlatform {
 			},
 			_ => format!("{product_id} requested {request}."),
 		};
-		Ok(self.decide_with("remote permission", detail, ApprovalKind::Permission).await)
+		Ok(self
+			.decide_with(
+				self.approval_policy(),
+				"remote permission",
+				detail,
+				ApprovalKind::Permission,
+			)
+			.await)
 	}
 }
 
@@ -858,7 +921,9 @@ impl UserConfirmation for CliPlatform {
 		review: UserConfirmationReview,
 	) -> Result<PermissionDecision, api::GenericError> {
 		let (action, detail) = approval_summary(&review);
-		Ok(self.decide_with(action, detail, ApprovalKind::Permission).await)
+		Ok(self
+			.decide_with(self.policy_for(&review), action, detail, ApprovalKind::Permission)
+			.await)
 	}
 
 	async fn confirm_user_action(
@@ -866,29 +931,28 @@ impl UserConfirmation for CliPlatform {
 		review: UserConfirmationReview,
 	) -> Result<bool, api::GenericError> {
 		let (action, detail) = approval_summary(&review);
-		Ok(self.decide(action, detail).await)
+		let decision = self
+			.decide_with(self.policy_for(&review), action, detail, ApprovalKind::Action)
+			.await;
+		Ok(decision != PermissionDecision::Deny)
 	}
 }
 
-/// Names the product that asked, for the reviews that carry one. A relayed
-/// request carries no caller, and saying so is more use than naming nobody.
-fn asking(calling_product_id: Option<&ProductId>) -> String {
-	match calling_product_id {
+/// Names the product asking, by the rule every host titles its prompt with.
+fn asking(review: &UserConfirmationReview) -> String {
+	match review.asking_product() {
 		Some(product_id) => format!("Product {product_id}"),
-		None => "A paired host".to_string(),
+		None => "A connected app".to_string(),
 	}
 }
 
 fn approval_summary(review: &UserConfirmationReview) -> (&'static str, String) {
 	match review {
-        UserConfirmationReview::SignPayload(SignPayloadReview::Product {
-            calling_product_id,
-            request,
-        }) => (
+        UserConfirmationReview::SignPayload(SignPayloadReview::Product { request, .. }) => (
             "sign payload",
             format!(
                 "{} requested a SCALE payload signature for the {} account.",
-                asking(calling_product_id.as_ref()),
+                asking(review),
                 request.account.dot_ns_identifier,
             ),
         ),
@@ -897,14 +961,14 @@ fn approval_summary(review: &UserConfirmationReview) -> (&'static str, String) {
             "A product requested a SCALE payload signature.".to_string(),
         ),
         UserConfirmationReview::SignRaw(SignRawReview::Product {
-            calling_product_id,
             request,
             watermarked: true,
+            ..
         }) => (
             "sign raw data",
             format!(
                 "{} requested a raw-data signature for the {} account. The payload is hidden here.",
-                asking(calling_product_id.as_ref()),
+                asking(review),
                 request.account.dot_ns_identifier,
             ),
         ),
@@ -928,23 +992,23 @@ fn approval_summary(review: &UserConfirmationReview) -> (&'static str, String) {
                 review.request.items.len()
             ),
         ),
-        UserConfirmationReview::StatementStoreProductSign(review) => (
+        UserConfirmationReview::StatementStoreProductSign(statement) => (
             "sign statement proof",
             format!(
                 "{} requested a Statement Store proof signature for the {} account over a {}-byte payload.",
-                asking(review.calling_product_id.as_ref()),
-                review.account.dot_ns_identifier,
-                review.payload.len()
+                asking(review),
+                statement.account.dot_ns_identifier,
+                statement.payload.len()
             ),
         ),
         UserConfirmationReview::CreateTransaction(CreateTransactionReview::Product {
-            calling_product_id,
             payload,
+            ..
         }) => (
             "create transaction",
             format!(
                 "{} requested a transaction from the {} account.",
-                asking(calling_product_id.as_ref()),
+                asking(review),
                 payload.signer.dot_ns_identifier,
             ),
         ),
@@ -1003,7 +1067,72 @@ fn approval_summary(review: &UserConfirmationReview) -> (&'static str, String) {
                 drain_destination(&review.destination),
             ),
         ),
+        UserConfirmationReview::Honour(review) => describe_honour_review(review),
     }
+}
+
+/// The label and the text of an Honour sheet. Approving a notice
+/// acknowledges why the request was not submitted.
+fn describe_honour_review(review: &HonourReview) -> (&'static str, String) {
+	let subject = match &review.subject {
+		api::HonourSubject::DotNs(name) => name.to_string(),
+		api::HonourSubject::Tag(tag) => format!("#{tag}"),
+		api::HonourSubject::Item { scope, id } => format!("{scope}/{id}"),
+	};
+	let (label, requested) = match review.action {
+		api::HonourAction::Vote(direction) => {
+			("cast Honour vote", format!("to vote {} on {subject}", direction_word(direction)))
+		},
+		api::HonourAction::Clear => {
+			("clear Honour vote", format!("to clear your vote on {subject}"))
+		},
+	};
+	let request_line = format!("Product {} requested {requested}.", review.calling_product_id);
+	match &review.sheet {
+		HonourSheet::Notice { reason } => (
+			"acknowledge Honour notice",
+			format!("{request_line} Not submitted: {}.", notice_text(reason)),
+		),
+		HonourSheet::Confirm { removal } => {
+			let removal_text = match removal {
+				None => String::new(),
+				Some(HonourVoteRemoval::SameSubject { direction, vote_time }) => format!(
+					" It removes your vote {} on it, cast at Unix time {vote_time}.",
+					direction_word(*direction)
+				),
+				Some(HonourVoteRemoval::OtherSubject { direction, vote_time }) => format!(
+					" It removes your vote {} on another subject, cast at Unix time {vote_time}.",
+					direction_word(*direction)
+				),
+			};
+			(label, format!("{request_line}{removal_text}"))
+		},
+	}
+}
+
+fn direction_word(direction: api::HonourDirection) -> &'static str {
+	match direction {
+		api::HonourDirection::Up => "up",
+		api::HonourDirection::Down => "down",
+	}
+}
+
+fn notice_text(reason: &HonourNotice) -> String {
+	match reason {
+		HonourNotice::AlreadyVoted => "you already voted on it".to_owned(),
+		HonourNotice::ChangeTooSoon { available_at } => {
+			format!("you can change your vote from Unix time {available_at}")
+		},
+		HonourNotice::NoPointAvailable { available_at } => {
+			format!("you can vote again from Unix time {available_at}")
+		},
+		HonourNotice::NotVoted => "you have no vote on it".to_owned(),
+		HonourNotice::ClearTooSoon { available_at } => {
+			format!("you can clear your vote from Unix time {available_at}")
+		},
+		HonourNotice::InProgress => "a vote on it is in progress".to_owned(),
+		HonourNotice::NotEligible => "only verified people can vote".to_owned(),
+	}
 }
 
 fn drain_destination(destination: &NftPurseDrainDestination) -> String {

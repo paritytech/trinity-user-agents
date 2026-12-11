@@ -179,6 +179,62 @@ fn late_remote_message_variants_match_host_papp_order() {
 	assert_eq!(RingVrfError::Unknown { reason: String::new() }.encode()[0], 6);
 }
 
+/// A paired host and its phone run different builds, so the Honour messages
+/// retain their indices and layouts, and each side decodes what the other
+/// encodes.
+#[test]
+fn honour_message_indices_27_to_30() {
+	let subject = truapi::latest::HonourSubject::DotNs(ProductId::for_test("chess.dot"));
+	let caller = ProductId::for_test("caller.dot");
+	let operation = ProductRequest {
+		calling_product_id: caller.clone(),
+		payload: HonourOperation {
+			subject: subject.clone(),
+			action: truapi::latest::HonourAction::Vote(truapi::latest::HonourDirection::Up),
+		},
+	};
+	let query =
+		ProductRequest { calling_product_id: caller, payload: HonourStatusQuery { subject } };
+	let response: HonourResponse = Err(HonourError::ChangeTooSoon { available_at: 7 });
+	let status: HonourStatusResponse = Ok(truapi::latest::HostHonourStatusSubscribeItem::InBlock {
+		action: truapi::latest::HonourAction::Vote(truapi::latest::HonourDirection::Up),
+		block_hash: [0x11; 32],
+		block_number: 125,
+	});
+	let response_message = ProductRequest::<HonourOperation>::response_into_message(Response {
+		responding_to: "1".to_owned(),
+		payload: response,
+	});
+	let status_message = ProductRequest::<HonourStatusQuery>::response_into_message(Response {
+		responding_to: "2".to_owned(),
+		payload: status,
+	});
+	let encoded = |message: &v1::RemoteMessage| {
+		hex::encode(
+			RemoteMessage { message_id: String::new(), data: RemoteMessageData::V1(message.clone()) }
+				.encode(),
+		)
+	};
+	// Message id "", V1, the message index, then its fields.
+	let request_fields = format!("28{}0024{}", hex::encode("caller.dot"), hex::encode("chess.dot"));
+
+	assert_eq!(
+		hex::encode(RemoteMessage::request(String::new(), operation).encode()),
+		format!("00001b{request_fields}0000")
+	);
+	// Responding to "1", Err, ChangeTooSoon at 7.
+	assert_eq!(encoded(&response_message), "00001c043101040700000000000000");
+	assert_eq!(
+		hex::encode(RemoteMessage::request(String::new(), query).encode()),
+		format!("00001d{request_fields}")
+	);
+	// Responding to "2", Ok, InBlock, Vote, Up, the block hash, block 125.
+	assert_eq!(
+		encoded(&status_message),
+		format!("00001e043200020000{}7d00000000000000", "11".repeat(32))
+	);
+}
+
 #[test]
 fn rfc_0024_requests_match_android_scale_fixtures() {
 	let ring = RingLocation {
@@ -503,6 +559,62 @@ fn product_subtree_messages_match_mobile_wire_contract() {
 	assert_eq!(
 		ProductSubtreeRequest::response_from_message(data),
 		Some(Response { responding_to: "request".to_string(), payload: Ok([0xAB; 32]) })
+	);
+}
+
+/// Wallets implement these messages and the signed bytes on their own, so the
+/// encodings are pinned here for them to check theirs against.
+#[test]
+fn session_key_change_messages_match_the_wire_contract() {
+	let request = RemoteMessage::request(
+		"request".to_string(),
+		RotateSessionRequest {
+			statement_account_id: [0x11; 32],
+			encryption_public_key: [0x22; 32],
+			signature: [0x33; 64],
+		},
+	);
+	let answer = |payload: RotateSessionResponse| {
+		hex::encode(
+			RemoteMessage {
+				message_id: "response".to_string(),
+				data: RemoteMessageData::V1(v1::RemoteMessage::RotateSessionResponse(Response {
+					responding_to: "request".to_string(),
+					payload,
+				})),
+			}
+			.encode(),
+		)
+	};
+	let answering = "20726573706f6e7365001a1c72657175657374";
+
+	assert_eq!(
+		[
+			hex::encode(request.encode()),
+			hex::encode(RotateSessionRequest::signed_payload([0xAA; 32], [0x11; 32], [0x22; 32])),
+			answer(Ok(())),
+			answer(Err(RotateSessionError::Unsupported)),
+			answer(Err(RotateSessionError::Replaced)),
+			answer(Err(RotateSessionError::Rejected { reason: "no".to_string() })),
+		],
+		[
+			format!(
+				"1c726571756573740019{}{}{}",
+				"11".repeat(32),
+				"22".repeat(32),
+				"33".repeat(64)
+			),
+			format!(
+				"547472756170693a726f746174652d73657373696f6e{}{}{}",
+				"aa".repeat(32),
+				"11".repeat(32),
+				"22".repeat(32)
+			),
+			format!("{answering}00"),
+			format!("{answering}0100"),
+			format!("{answering}0101"),
+			format!("{answering}0102086e6f"),
+		]
 	);
 }
 
@@ -1019,7 +1131,7 @@ fn renewal_list_messages_match_the_wire_contract() {
 	let header = concat!(
 		"1c72657175657374",       // message id
 		"00",                     // V1
-		"19",                     // SetAutoRenewRequest
+		"1f",                     // SetAutoRenewRequest
 		"2870686f746f732e646f74", // product id
 		"00",                     // On
 		"04",                     // one item
@@ -1042,7 +1154,7 @@ fn renewal_list_messages_match_the_wire_contract() {
 		concat!(
 			"20726573706f6e7365", // message id
 			"00",                 // V1
-			"1a",                 // SetAutoRenewResponse
+			"20",                 // SetAutoRenewResponse
 			"1c72657175657374",   // responding to
 			"01",                 // Err
 			"01",                 // TargetExceeded
@@ -1058,7 +1170,7 @@ fn renewal_list_messages_match_the_wire_contract() {
 		concat!(
 			"1c72657175657374",       // message id
 			"00",                     // V1
-			"1b",                     // RenewalListRequest
+			"21",                     // RenewalListRequest
 			"2870686f746f732e646f74", // product id
 		)
 	);
@@ -1074,7 +1186,7 @@ fn renewal_list_messages_match_the_wire_contract() {
 	let header = concat!(
 		"20726573706f6e7365", // message id
 		"00",                 // V1
-		"1c",                 // RenewalListResponse
+		"22",                 // RenewalListResponse
 		"1c72657175657374",   // responding to
 		"00",                 // Ok
 		"04",                 // one item
@@ -1086,4 +1198,30 @@ fn renewal_list_messages_match_the_wire_contract() {
 	);
 	let RemoteMessageData::V1(data) = answer.data;
 	assert_eq!(ProductRequest::<()>::response_from_message(data), Some(items));
+}
+
+/// A refused acknowledgement reads as a statement of its own, so a reader
+/// that waits for something else, such as a disconnect, skips it instead of
+/// stopping, while the request it answers learns why it was refused.
+#[test]
+fn a_refused_acknowledgement_decodes_as_the_refusal() {
+	let (host_session, responder_session) = sso_host_and_responder_sessions();
+	let refusal = |code: SsoResponseCode| {
+		let ack = build_signed_session_response_statement(
+			&responder_session,
+			"statement-1".to_string(),
+			code as u8,
+			fresh_expiry(),
+		)
+		.unwrap();
+		decode_sso_session_statement(&host_session, &ack, "statement-1")
+	};
+
+	assert_eq!(
+		[refusal(SsoResponseCode::DecryptionFailed), refusal(SsoResponseCode::DecodingFailed)],
+		[
+			Ok(Some(SsoSessionStatement::RequestRefused(SsoResponseCode::DecryptionFailed))),
+			Ok(Some(SsoSessionStatement::RequestRefused(SsoResponseCode::DecodingFailed))),
+		]
+	);
 }

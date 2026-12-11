@@ -65,10 +65,13 @@ jobs:
       # code that pattern matches over core types, and these test tasks compile
       # all of it, building :bindings:truapi-host on the way.
       #
-      # The products module's release tests and the instrumentation compile run
-      # for every call. A change to the app tree adds testGpDebugUnitTest, the
-      # app module and the only one with flavours, and testDebugUnitTest, every
-      # library module. Without those the build configures only what it runs.
+      # The products module's release tests and the bindings' instrumentation
+      # compile run for every call. A change to the app tree adds
+      # testGpDebugUnitTest, the app module and the only one with flavours,
+      # testDebugUnitTest, every library module, and the compile of the app's
+      # instrumented tests. Without those the build configures only what it
+      # runs. Release has no default build config, so the release tests are
+      # given Parity's, which selects the stack they start the core on.
       #
       # These values are configuration rather than credentials, and the app tree
       # reads each of them from the environment when it is absent from
@@ -91,6 +94,7 @@ jobs:
           GOOGLE_PROJECT_ID: "0"
           LOG_COLLECTION_EMAIL: ci@example.invalid
           NIGHTLY_FUNDING_MNEMONIC: ci
+          PASSKEY_RP_ID: passkeys.example.invalid
           PRIVACY_POLICY_URL: https://example.invalid/privacy
           SENTRY_ORG: ci
           SENTRY_PROJECT: ci
@@ -99,8 +103,9 @@ jobs:
         run: |
           set -euo pipefail
           tasks=(:feature:products:impl:testReleaseUnitTest :bindings:truapi-host:compileDebugAndroidTestKotlin)
+          tasks+=(-Ptruapi.stackBuildConfig.release=stacks/release.build.json)
           if [ "$ALL_UNIT_TESTS" = true ]; then
-            tasks+=(testGpDebugUnitTest testDebugUnitTest)
+            tasks+=(testGpDebugUnitTest testDebugUnitTest :app:compileGpDebugAndroidTestKotlin)
           else
             tasks+=(--configure-on-demand)
           fi
@@ -140,6 +145,7 @@ jobs:
           GOOGLE_PROJECT_ID: "0"
           LOG_COLLECTION_EMAIL: ci@example.invalid
           NIGHTLY_FUNDING_MNEMONIC: ci
+          PASSKEY_RP_ID: passkeys.example.invalid
           PRIVACY_POLICY_URL: https://example.invalid/privacy
           SENTRY_ORG: ci
           SENTRY_PROJECT: ci

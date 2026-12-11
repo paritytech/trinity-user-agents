@@ -2,10 +2,16 @@ import UIKit
 
 final class FundingDepositViewController: FundingScreenController<FundingDepositView> {
     private let presenter: FundingDepositPresenterProtocol
+    private lazy var actions = FundingDepositView.Actions(
+        close: presenter.close,
+        confirmCancel: presenter.confirmCancel,
+        showProgress: presenter.showProgress,
+        didCopy: presenter.didCopy
+    )
 
     init(presenter: FundingDepositPresenterProtocol) {
         self.presenter = presenter
-        super.init(screen: .deposit, onLoad: presenter.setup)
+        super.init(screen: .deposit, onLoad: presenter.setup, onBack: presenter.back)
     }
 
     @available(*, unavailable)
@@ -16,6 +22,6 @@ final class FundingDepositViewController: FundingScreenController<FundingDeposit
 
 extension FundingDepositViewController: FundingDepositViewProtocol {
     func didReceive(viewModel: FundingDepositViewModel, qrCode: UIImage?) {
-        rootView = FundingDepositView(viewModel: viewModel, qrCode: qrCode, presenter: presenter)
+        rootView = FundingDepositView(viewModel: viewModel, qrCode: qrCode, actions: actions)
     }
 }

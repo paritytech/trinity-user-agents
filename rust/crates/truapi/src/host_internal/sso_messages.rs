@@ -24,11 +24,12 @@ use core::fmt;
 
 use parity_scale_codec::{Decode, Encode};
 use truapi::latest::{
-	AllocatableResource, AutoRenewItem, BulletinAmount, DerivationIndex,
-	HostAccountCreateProofResponse, HostAccountGetAliasResponse, HostAccountSignVrfError,
-	HostSignPayloadRequest, HostSignPayloadResponse, HostSignRawRequest, LegacyAccountTxPayload,
-	ProductAccountId, ProductAccountTxPayload, RawPayload, RegisteredRingVrfKey,
-	RemotePreimageSetAutoRenewError, TxPayloadExtension, VrfSignature,
+	AllocatableResource, AutoRenewItem, BulletinAmount, DerivationIndex, HonourAction,
+	HonourSubject, HostAccountCreateProofResponse, HostAccountGetAliasResponse,
+	HostAccountSignVrfError, HostHonourStatusSubscribeItem, HostSignPayloadRequest,
+	HostSignPayloadResponse, HostSignRawRequest, LegacyAccountTxPayload, ProductAccountId,
+	ProductAccountTxPayload, RawPayload, RegisteredRingVrfKey, RemotePreimageSetAutoRenewError,
+	TxPayloadExtension, VrfSignature,
 };
 
 #[cfg(test)]
@@ -54,7 +55,7 @@ use crate::{
 pub mod v1;
 
 /// Transport-level acknowledgement code for an SSO session statement.
-#[derive(Clone, Encode, Decode, derive_more::Display)]
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, derive_more::Display)]
 pub enum SsoResponseCode {
 	/// The request statement was decrypted and decoded.
 	#[codec(index = 0)]
@@ -201,6 +202,81 @@ pub type RingVrfSignResponse = Result<Vec<u8>, RingVrfError>;
 
 /// Response returned by the Account Holder for a ring-VRF proof request.
 pub type CreateAccountProofResponse = Result<HostAccountCreateProofResponse, RingVrfError>;
+
+/// An Honour vote or clear that a product submits through the Account Holder.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub struct HonourOperation {
+	/// The subject the vote or clear is on.
+	pub subject: HonourSubject,
+	/// What it does.
+	pub action: HonourAction,
+}
+
+/// Why the Account Holder did not submit an Honour vote or clear, or cannot
+/// report its status.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, derive_more::Display)]
+pub enum HonourError {
+	/// The subject breaks a rule of [`HonourSubject`].
+	InvalidSubject,
+	/// A vote or clear on the subject or on its point has no final status.
+	InProgress,
+	/// The user declined.
+	Declined,
+	/// The user has a vote on the subject in the requested direction.
+	AlreadyVoted,
+	/// The user's vote is in the other direction and its point is frozen.
+	#[display("ChangeTooSoon until {available_at}")]
+	ChangeTooSoon {
+		/// When the point can move, in seconds since the Unix epoch.
+		available_at: u64,
+	},
+	/// Every point is frozen or used by a vote in progress.
+	#[display("NoPointAvailable until {available_at}")]
+	NoPointAvailable {
+		/// When the first point is free, in seconds since the Unix epoch.
+		available_at: u64,
+	},
+	/// The user has no vote on the subject to clear.
+	NotVoted,
+	/// The point with the vote is frozen.
+	#[display("ClearTooSoon until {available_at}")]
+	ClearTooSoon {
+		/// When the point can be cleared, in seconds since the Unix epoch.
+		available_at: u64,
+	},
+	/// The user is not a full person.
+	NotEligible,
+	/// The Account Holder cannot read the People chain, or cannot register the
+	/// transaction within 2 minutes of the user's confirmation.
+	Unreachable,
+	/// The Account Holder cannot serve the request: its People chain has no
+	/// `Honour` pallet or, for a clear, no `clear` call; it runs without a
+	/// durable engine or as a wasm32 build; or its app lacks Honour support.
+	Unsupported,
+	/// The Account Holder failed unexpectedly.
+	#[display("HostFailure: {reason}")]
+	HostFailure {
+		/// Diagnostic failure description.
+		reason: String,
+	},
+}
+
+/// Response returned by the Account Holder for an Honour vote or clear.
+pub type HonourResponse = Result<(), HonourError>;
+
+/// Requests the status of the latest Honour vote or clear on a subject from
+/// the calling product. The Account Holder answers with the current status
+/// instead of waiting for a change, so a paired host sends the query again to
+/// follow it. A query made between a confirmation and its registration waits
+/// for the registration.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub struct HonourStatusQuery {
+	/// The subject the vote or clear is on.
+	pub subject: HonourSubject,
+}
+
+/// Response returned by the Account Holder for an Honour status query.
+pub type HonourStatusResponse = Result<HostHonourStatusSubscribeItem, HonourError>;
 
 /// Request sent when a product asks the signing host to allocate SSO-backed
 /// resources.
@@ -395,6 +471,66 @@ pub struct Withdrawal {
 	pub message_id: String,
 }
 
+/// A pairing host replacing its session keys with new ones.
+///
+/// Sent over the session it replaces. `signature` is the new statement key's
+/// sr25519 signature, under the `substrate` signing context, over
+/// [`RotateSessionRequest::signed_payload`]: the SCALE encoding of the tuple
+/// (`b"truapi:rotate-session"` as a byte slice, so with its compact length
+/// prefix, the replaced statement account id, `statement_account_id`,
+/// `encryption_public_key`). Naming the replaced key keeps the request from
+/// moving another session.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub struct RotateSessionRequest {
+	/// The pairing host's new statement-store account id.
+	pub statement_account_id: [u8; 32],
+	/// The pairing host's new X25519 public key.
+	pub encryption_public_key: [u8; 32],
+	/// The new statement key's signature over the signed payload.
+	pub signature: [u8; 64],
+}
+
+/// Prefix of the bytes a [`RotateSessionRequest`] signature covers.
+const ROTATE_SESSION_SIGNING_PREFIX: &[u8] = b"truapi:rotate-session";
+
+impl RotateSessionRequest {
+	/// The bytes the new statement key signs to replace the session whose
+	/// statement account id is `replaces`.
+	pub fn signed_payload(
+		replaces: [u8; 32],
+		statement_account_id: [u8; 32],
+		encryption_public_key: [u8; 32],
+	) -> Vec<u8> {
+		(ROTATE_SESSION_SIGNING_PREFIX, replaces, statement_account_id, encryption_public_key)
+			.encode()
+	}
+}
+
+/// Why a signing host did not move a session to the requested keys.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, derive_more::Display)]
+pub enum RotateSessionError {
+	/// This signing host keeps serving the keys it paired with.
+	#[codec(index = 0)]
+	#[display("signing host does not change session keys")]
+	Unsupported,
+	/// Another change of this session was served first, so the requesting
+	/// keys no longer belong to it.
+	#[codec(index = 1)]
+	#[display("session keys were already replaced")]
+	Replaced,
+	/// Any other refusal.
+	#[codec(index = 2)]
+	#[display("{reason}")]
+	Rejected {
+		/// Human-readable refusal reason.
+		reason: String,
+	},
+}
+
+/// Signing host's answer to a [`RotateSessionRequest`]: `Ok` once it serves
+/// the new keys.
+pub type RotateSessionResponse = Result<(), RotateSessionError>;
+
 /// Consent-free request for `//product//{product_id}`'s sr25519 public key.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub struct ProductSubtreeRequest {
@@ -421,18 +557,13 @@ pub enum CreateTransactionPayload {
 }
 
 /// A product-account transaction as it crosses to the signing host.
-///
-/// [`ProductAccountTxPayload`] without `contacts`: the pairing host swaps every
-/// declared handle for its account before relaying, so the signing host has no
-/// handle to resolve, and the wire stays the shape host-papp and existing
-/// wallets encode.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub struct SsoProductTxPayload {
 	/// Product account that signs.
 	pub signer: ProductAccountId,
 	/// Chain the transaction is for.
 	pub genesis_hash: [u8; 32],
-	/// SCALE-encoded call, contacts already substituted.
+	/// SCALE-encoded call.
 	pub call_data: Vec<u8>,
 	/// Extensions the caller supplied.
 	pub extensions: Vec<TxPayloadExtension>,
@@ -441,8 +572,8 @@ pub struct SsoProductTxPayload {
 }
 
 impl SsoProductTxPayload {
-	/// The relayed form of a payload whose contacts are already substituted.
-	pub fn from_resolved(payload: ProductAccountTxPayload) -> Self {
+	/// The relayed form of a product transaction.
+	pub fn from_product_payload(payload: ProductAccountTxPayload) -> Self {
 		Self {
 			signer: payload.signer,
 			genesis_hash: payload.genesis_hash,
@@ -452,8 +583,7 @@ impl SsoProductTxPayload {
 		}
 	}
 
-	/// The payload the signing host reviews and signs. Its contacts were
-	/// resolved on the pairing host, so none are left to substitute.
+	/// The payload the signing host reviews and signs.
 	pub fn into_product_payload(self) -> ProductAccountTxPayload {
 		ProductAccountTxPayload {
 			signer: self.signer,
@@ -461,7 +591,6 @@ impl SsoProductTxPayload {
 			call_data: self.call_data,
 			extensions: self.extensions,
 			tx_ext_version: self.tx_ext_version,
-			contacts: Vec::new(),
 		}
 	}
 }
@@ -490,6 +619,9 @@ pub type CreateTransactionResponse = Result<Vec<u8>, String>;
 pub enum SsoSessionStatement {
 	/// The outbound request statement was acknowledged with a success code.
 	RequestAccepted,
+	/// The peer acknowledged the outbound request statement with this
+	/// failure code, so no answer to it is coming.
+	RequestRefused(SsoResponseCode),
 	/// Application messages in wire order, each decoded on its own so a
 	/// consumer can stop at its match before a later undecodable message.
 	RemoteMessages(Vec<Result<v1::RemoteMessage, String>>),
@@ -552,7 +684,7 @@ fn classify_response_ack(
 ) -> Result<SsoSessionStatement, String> {
 	match SsoResponseCode::try_from(response_code) {
 		Ok(SsoResponseCode::Success) => Ok(SsoSessionStatement::RequestAccepted),
-		Ok(code) => Err(format!("SSO request {request_id} was rejected: {code}")),
+		Ok(code) => Ok(SsoSessionStatement::RequestRefused(code)),
 		Err(()) => Err(format!("SSO request {request_id} was rejected: unknown")),
 	}
 }
