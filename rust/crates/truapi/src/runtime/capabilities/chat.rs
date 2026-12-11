@@ -31,7 +31,8 @@ use truapi::{
 
 use crate::{
 	platform::{
-		ChatFieldError, ChatPlatform, ChatRoomChangeOutcome, ChatRoomState, check_chat_identifier,
+		ChatFeedOutcome, ChatFieldError, ChatPlatform, ChatRoomChangeOutcome, ChatRoomState,
+		check_chat_identifier,
 		legacy_chat_room_icon, normalize_chat_identifier, validate_chat_custom_type,
 		validate_chat_feed_update, validate_chat_icon, validate_chat_image,
 		validate_chat_message_content, validate_chat_name, validate_chat_name_as_written,
@@ -238,11 +239,6 @@ impl<H: AccountHolder> Chat for ProductRuntimeHost<H> {
 				let platform = self.connection.chat_platform()?;
 				let hop_nodes = self.connection.services.stack().hop_nodes();
 				request.preview = validate_chat_room_preview(request.preview, hop_nodes)?;
-				// The core does not serve these bodies yet: a product could
-				// show a payment or a call that did not happen.
-				if request.preview.has_host_drawn_body() {
-					return Err(CallError::Unsupported);
-				}
 				let (room_id, room) = self.room(&*platform, &request.room_id).await?;
 				request.room_id = room_id;
 				let config = match room {
@@ -307,11 +303,6 @@ impl<H: AccountHolder> Chat for ProductRuntimeHost<H> {
 				let platform = self.connection.chat_platform()?;
 				let hop_nodes = self.connection.services.stack().hop_nodes();
 				request.update = validate_chat_feed_update(request.update, hop_nodes)?;
-				// The core does not serve these bodies yet: a product could
-				// show a payment or a call that did not happen.
-				if request.update.has_host_drawn_body() {
-					return Err(CallError::Unsupported);
-				}
 				let (room_id, room) = self.room(&*platform, &request.room_id).await?;
 				request.room_id = room_id;
 				let config = match room {
@@ -330,9 +321,15 @@ impl<H: AccountHolder> Chat for ProductRuntimeHost<H> {
 				if persist && request.update.names_the_user() {
 					return Err(CallError::Domain(latest::HostChatUpdateFeedError::NotOwner));
 				}
-				room_change(
-					platform.update_chat_feed(&self.connection.product, request, persist).await,
-				)
+				match platform
+					.update_chat_feed(&self.connection.product, request, persist)
+					.await
+					.map_err(room_host_error)?
+				{
+					ChatFeedOutcome::Applied => Ok(()),
+					ChatFeedOutcome::Refused { error } => Err(CallError::Domain(error)),
+					ChatFeedOutcome::Unsupported => Err(CallError::Unsupported),
+				}
 			})
 			.await
 	}

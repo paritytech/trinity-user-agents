@@ -151,19 +151,20 @@ defaults for a host that does not serve them yet:
 `ChatRoomConfig.hostDefault`, through `createRoom(roomId:name:icon:)`, and
 refuses any other configuration before it creates anything, `room(roomId:)`
 finds the room in `listRooms()` and pairs a room that the product hosts with
-`ChatRoomConfig.hostDefault`, and every other request answers
-`ChatRoomChangeOutcome.unsupported`, which the product receives as
-`Unsupported`. A host that serves one of them answers
-`.applied`. A room the product declares nothing for is a room the host stores,
-with the name and icon of `createRoom` and the text input.
+`ChatRoomConfig.hostDefault`, `setRoomMetadata`, `setRoomPreview` and
+`deleteRoom` answer `ChatRoomChangeOutcome.unsupported`, and `updateFeed`
+answers `ChatFeedOutcome.unsupported`, which the product receives as
+`Unsupported`. A host that serves one of them answers `.applied`. A room the
+product declares nothing for is a room the host stores, with the name and icon
+of `createRoom` and the text input.
 
 | Request | What the host does |
 | --- | --- |
-| `createRoom(roomId:name:icon:config:)` | Creates or resolves the room and keeps its configuration in the same step, across restarts. A room id is unique only among the rooms of one product, so the host keeps each room under the product and the id, and never changes a room that the product does not host: a room of another product with the same id, or a room that the product takes part in as a bot. The icon is an `ImageSource` the core accepted (inline PNG, JPEG or WebP bytes of at most 64 KiB, a Bulletin CID, or a path in the product archive), or nil for no icon. For a request of the earlier client, an icon that the earlier rules refuse still fails the request. Of the icons they accept, an inline PNG, JPEG or WebP image sent as a `data:` URL with a Base64 payload arrives as its bytes, and any other, such as an `https` URL, an inline GIF or AVIF image, or an image `data:` URL without a Base64 payload, creates the room without a custom icon. The default passes the icon to the three-argument `createRoom` as text, made by `chatRoomIconText`. Throw `HostChatCreateRoomError.Unknown` for a configuration the host cannot keep, before it creates anything |
+| `createRoom(roomId:name:icon:config:)` | Creates or resolves the room and keeps its configuration in the same step, across restarts. A room id is unique only among the rooms of one product, so the host keeps each room under the product and the id, and never changes a room that the product does not host: a room of another product with the same id, or a room that the product takes part in as a bot. The icon is an `ImageSource` the core accepted (inline PNG, JPEG or WebP bytes of at most 64 KiB, a Bulletin CID, or a path in the product archive), or nil for no icon. For a request of the earlier client, an icon that the earlier rules refuse still fails the request. Of the icons they accept, an inline PNG, JPEG or WebP image sent as a `data:` URL with a Base64 payload arrives as its bytes, and any other, such as an `https` URL, an inline GIF or AVIF image, or an image `data:` URL without a Base64 payload, creates the room without a custom icon. The default passes the icon to the three-argument `createRoom` as text, made by `chatRoomIconText`. Throw `HostChatCreateRoomError.UnsupportedConfig` for a configuration the host cannot keep, before it creates anything |
 | `room(roomId:)` | Answers how the product takes part in the room: `.unknown` for a room the product never created, `.bot` for a room it takes part in as a bot, or `.hosted(config:)` with the configuration of the last `createRoom` of a room it hosts. The host looks the room up among the rooms of the product only, and throws when it cannot read its rooms. The core reads it once before each change to a room |
 | `setRoomMetadata`, `setRoomPreview` | Replace the name, description and empty-room text, and keep, remove or replace the icon (`ChatIconChange`); and how the room shows in the chat list (sort time, pinning, badge, which can be an image, the newest message and reaction the preview line is made from, or an activity line that replaces it) |
 | `deleteRoom` | Deletes the room with its messages, cache and declarations, and closes its screen. The core has not checked that the product created the room, so the host deletes only a room that the product hosts, and does nothing for any other id |
-| `updateFeed` | Applies one change to the messages, a deletion included; `persist` is `true` for a room the host stores |
+| `updateFeed` | Applies one change to the messages, a deletion included; `persist` is `true` for a room the host stores. Answers `ChatFeedOutcome.applied`, or `.refused(error:)` with the `HostChatUpdateFeedError` that names why it did not apply the change |
 | `setRoomFooter` | Shows the text input, nothing, or a card that the product draws |
 
 The core checks that the product created the room before it calls any of
@@ -212,9 +213,8 @@ final class MyChatBridge: ChatHostBridge, @unchecked Sendable {
     // read: `.unknown`, `.bot` or `.hosted(config:)`.
     func room(roomId: String) throws -> ChatRoomState { store.room(roomId) }
 
-    func updateFeed(roomId: String, update: ChatFeedUpdate, persist: Bool) throws -> ChatRoomChangeOutcome {
-        store.apply(update, to: roomId, persist: persist)
-        return .applied
+    func updateFeed(roomId: String, update: ChatFeedUpdate, persist: Bool) throws -> ChatFeedOutcome {
+        store.apply(update, to: roomId, persist: persist) ? .applied : .refused(error: .unknownMessage)
     }
 }
 

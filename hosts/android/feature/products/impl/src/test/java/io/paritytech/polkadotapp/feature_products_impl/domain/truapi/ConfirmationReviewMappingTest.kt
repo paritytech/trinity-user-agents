@@ -13,8 +13,19 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.truapi.AccountAccessReview
 import uniffi.truapi.AllocatableResource
+import uniffi.truapi.ConfirmationBlock
+import uniffi.truapi.ConfirmationOrigin
+import uniffi.truapi.ConfirmationRequester
+import uniffi.truapi.ConfirmationTitle
+import uniffi.truapi.ContentReview
 import uniffi.truapi.CreateTransactionReview
 import uniffi.truapi.DerivationIndex
+import uniffi.truapi.HonourAction
+import uniffi.truapi.HonourDirection
+import uniffi.truapi.HonourVoteRemoval
+import uniffi.truapi.HonourReview
+import uniffi.truapi.HonourSheet
+import uniffi.truapi.HonourSubject
 import uniffi.truapi.HostAccountSignVrfRequest
 import uniffi.truapi.HostSignPayloadData
 import uniffi.truapi.HostSignPayloadRequest
@@ -22,12 +33,15 @@ import uniffi.truapi.HostSignPayloadWithLegacyAccountRequest
 import uniffi.truapi.HostSignRawRequest
 import uniffi.truapi.HostSignRawWithLegacyAccountRequest
 import uniffi.truapi.IdentityDisclosureReview
+import uniffi.truapi.ImageFormat
+import uniffi.truapi.ImageReference
 import uniffi.truapi.LegacyAccountTxPayload
 import uniffi.truapi.LegacySigningAccount
 import uniffi.truapi.NftPurseDrainDestination
 import uniffi.truapi.NftPurseDrainReview
 import uniffi.truapi.NftPurseOwner
 import uniffi.truapi.ProductAccountTxPayload
+import uniffi.truapi.ProductBrand
 import uniffi.truapi.ProductId
 import uniffi.truapi.ProductSubtreeReview
 import uniffi.truapi.RawPayload
@@ -454,6 +468,87 @@ class ConfirmationReviewMappingTest {
 
         assertEquals(2, confirmation.resources.size)
     }
+
+    @Test
+    fun `honour review with dotNS subject`() {
+        val action = HonourAction.Vote(HonourDirection.UP)
+        val sheet = HonourSheet.Confirm(removal = HonourVoteRemoval.OtherSubject(direction = HonourDirection.DOWN, voteTime = 7u))
+        val review = UserConfirmationReview.Honour(
+            HonourReview(
+                callingProductId = ProductId.parse("caller.dot").getOrThrow(),
+                subject = HonourSubject.DotNs(ProductId.parse("chess.dot").getOrThrow()),
+                action = action,
+                sheet = sheet,
+            ),
+        )
+
+        val expected = TrUAPIConfirmation.Honour(
+            requesterProductId = ProductId.parse("caller.dot").getOrThrow(),
+            subject = "chess.dot",
+            action = action,
+            sheet = sheet,
+        )
+        assertEquals(expected, review.toConfirmation())
+    }
+
+    @Test
+    fun `honour subject text on the sheet`() {
+        val subjects = listOf(
+            HonourSubject.DotNs(ProductId.parse("chess.dot").getOrThrow()),
+            HonourSubject.Tag("rust"),
+            HonourSubject.Item(scope = ProductId.parse("market.dot").getOrThrow(), id = "item-8f3a"),
+        )
+
+        val texts = subjects.map { subject ->
+            val review = UserConfirmationReview.Honour(
+                HonourReview(
+                    callingProductId = ProductId.parse("caller.dot").getOrThrow(),
+                    subject = subject,
+                    action = HonourAction.Clear,
+                    sheet = HonourSheet.Confirm(removal = null),
+                ),
+            )
+            (review.toConfirmation() as TrUAPIConfirmation.Honour).subject
+        }
+
+        assertEquals(listOf("chess.dot", "#rust", "market.dot/item-8f3a"), texts)
+    }
+
+    /** The sheet shows what the core rendered, so every value has to reach it unchanged. */
+    @Test
+    fun `content maps the brand, the call, its details and the signing account`() {
+        val icon = ImageReference.Bulletin("icon-cid", ImageFormat.PNG)
+        val review = contentReview(brand = ProductBrand(displayName = "Caller", icon = icon))
+
+        val confirmation = review.toConfirmation()
+
+        val expected = TrUAPIConfirmation.Content(
+            requesterProductId = caller,
+            requesterName = "Caller",
+            requesterIcon = icon,
+            callName = "System.remark",
+            details = "{}",
+            account = SigningAccount.Product(demoAccount()),
+        )
+        assertEquals(expected, confirmation)
+    }
+
+    /** A product whose manifest gives no brand is still named, by its id. */
+    @Test
+    fun `content without a brand is named by the product id`() {
+        val confirmation = contentReview(brand = null).toConfirmation() as TrUAPIConfirmation.Content
+
+        assertEquals(caller.value, confirmation.requesterName)
+    }
+
+    private fun contentReview(brand: ProductBrand?) = UserConfirmationReview.Content(
+        ContentReview(
+            requester = ConfirmationRequester(productId = caller, brand = brand),
+            origin = ConfirmationOrigin.ProductAccount(nativeAccount()),
+            title = ConfirmationTitle.Call(palletName = "System", callName = "remark"),
+            blocks = listOf(ConfirmationBlock.Text("{}")),
+        ),
+    )
 
     private fun UserConfirmationReview.signingRequest(): SigningRequestBody =
         (toConfirmation() as TrUAPIConfirmation.Signing).request

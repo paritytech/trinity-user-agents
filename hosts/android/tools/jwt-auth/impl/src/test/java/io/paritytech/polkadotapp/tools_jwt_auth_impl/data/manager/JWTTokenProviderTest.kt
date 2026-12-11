@@ -47,7 +47,7 @@ class JWTTokenProviderTest {
         authTokenApi = mock(AuthTokenApi::class.java)
         timeProvider = FakeTimeProvider()
         jwtParser = JWTParser(Gson())
-        manager = JWTTokenProvider(tokenStore, authTokenApi, timeProvider, jwtParser, Gson())
+        manager = JWTTokenProvider(tokenStore, authTokenApi, timeProvider, jwtParser)
     }
 
     // MARK: - Cached token
@@ -122,7 +122,7 @@ class JWTTokenProviderTest {
     @Test
     fun `invalidateAccessToken waits for in-flight obtainToken then evicts only if it matches`() = runTest {
         val api = DelayableAuthTokenApi()
-        val m = JWTTokenProvider(tokenStore, api, timeProvider, jwtParser, Gson())
+        val m = JWTTokenProvider(tokenStore, api, timeProvider, jwtParser)
         timeProvider.nowSeconds = 1_000_000_000L
 
         // Kick off obtainToken — it suspends inside DelayableAuthTokenApi.fetchToken.
@@ -148,7 +148,7 @@ class JWTTokenProviderTest {
     @Test
     fun `concurrent validToken calls share a single network fetch`() = runTest {
         val api = DelayableAuthTokenApi()
-        val m = JWTTokenProvider(tokenStore, api, timeProvider, jwtParser, Gson())
+        val m = JWTTokenProvider(tokenStore, api, timeProvider, jwtParser)
         timeProvider.nowSeconds = 1_000_000_000L
 
         // Valid JWT so the cache-recheck inside the Mutex treats it as live
