@@ -665,6 +665,35 @@ fn vrf_approval_names_both_products_without_dumping_transcript_values() {
 	assert!(!detail.contains("[66"));
 }
 
+/// The CLI approves what the core rendered, so it prints the call and the
+/// account that signs it.
+#[test]
+fn content_approval_shows_the_call_the_account_and_the_details() {
+	let review = UserConfirmationReview::Content(truapi::platform::ContentReview {
+		requester: truapi::platform::ConfirmationRequester {
+			product_id: ProductId::for_test("caller.dot"),
+			brand: None,
+		},
+		origin: truapi::platform::ConfirmationOrigin::ProductAccount(api::ProductAccountId {
+			dot_ns_identifier: ProductId::for_test("target.dot"),
+			derivation_index: api::DerivationIndex::Index(0),
+		}),
+		title: truapi::platform::ConfirmationTitle::Call {
+			pallet_name: "System".to_string(),
+			call_name: "remark".to_string(),
+		},
+		blocks: vec![truapi::platform::ConfirmationBlock::Text("{}".to_string())],
+	});
+
+	let (action, detail) = approval_summary(&review);
+
+	assert_eq!(action, "confirm call");
+	assert_eq!(
+		detail,
+		"Product caller.dot requested System.remark from the target.dot account.\n\n{}"
+	);
+}
+
 #[test]
 fn cli_notifications_return_stable_ids_and_cancel_idempotently() {
 	let platform = CliPlatform::new(&test_network(), None, ApprovalPolicy::AutoAccept, None);

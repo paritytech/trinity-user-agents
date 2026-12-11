@@ -9,6 +9,8 @@ sealed class SendError(message: String) : Throwable(message) {
 
     data object BalanceUnavailable : SendError("available balance could not be fetched")
 
+    data object RecipientLeftChat : SendError("the recipient left the chat")
+
     class Unknown(override val cause: Throwable) : SendError("failed to send coins")
 }
 

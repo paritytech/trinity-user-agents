@@ -28,17 +28,14 @@ class ChatFeedInteractorTest {
         incomingChatRequestProcessor = mockk(),
         callController = mockk(),
         callStateTracker = mockk(),
-        fileUploadRepository = mockk(),
-        fileUploadStarter = mockk(),
-        attachmentMetaBuilder = mockk(),
         attachmentFileStorage = mockk(),
-        hopNodeUrlProvider = mockk(),
         reclaimHandedOffCoinsUseCase = mockk(),
         chatSigners = mockk(),
         identitySigningConsent = mockk(),
         chatSeenRepository = mockk(),
-        chatRequestRepository = mockk(),
         outgoingChatRequestCanceller = mockk(),
+        subscribeUserInputStateUseCase = mockk(),
+        sendAttachmentMessageUseCase = mockk(),
     )
 
     private val chatId = ChatId.fromRawValue(byteArrayOf(0x01))

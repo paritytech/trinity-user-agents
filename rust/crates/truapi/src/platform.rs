@@ -22,7 +22,13 @@ pub use truapi_provider::{
 
 use truapi::Bytes32;
 
-use crate::BulletinCid;
+mod bulletin_cid;
+mod image_reference;
+mod product_brand;
+
+pub use bulletin_cid::{BulletinCid, BulletinCidError};
+pub use image_reference::{ImageFormat, ImageReference};
+pub use product_brand::ProductBrand;
 
 /// In-memory mock platform for tests and host simulators (enable the `mock` feature).
 #[cfg(feature = "mock")]
@@ -2620,6 +2626,61 @@ pub enum NftPurseDrainDestination {
 	Refund,
 }
 
+/// Review whose content the core renders in full. A host shows each part as
+/// given and answers approved or rejected; it decodes and looks up nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct ContentReview {
+	/// Product asking for the confirmation.
+	pub requester: ConfirmationRequester,
+	/// Who the request is authorized as once approved.
+	pub origin: ConfirmationOrigin,
+	/// What the request is about. The core chooses it and the host words it.
+	pub title: ConfirmationTitle,
+	/// Details, shown in order.
+	pub blocks: Vec<ConfirmationBlock>,
+}
+
+/// Product asking for a confirmation, as the prompt's header shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct ConfirmationRequester {
+	/// The product.
+	pub product_id: ProductId,
+	/// Name and icon its root manifest gives it. `None` when it gives none or
+	/// could not be read, and the host shows `product_id` instead.
+	pub brand: Option<ProductBrand>,
+}
+
+/// Who a confirmed request is authorized as.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+pub enum ConfirmationOrigin {
+	/// A product account signs.
+	ProductAccount(ProductAccountId),
+}
+
+/// What a confirmation is about.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+pub enum ConfirmationTitle {
+	/// A runtime call, such as `Balances` and `transfer_keep_alive`.
+	Call {
+		/// Pallet the call belongs to.
+		pallet_name: String,
+		/// The call within it.
+		call_name: String,
+	},
+}
+
+/// One part of a confirmation's details.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+pub enum ConfirmationBlock {
+	/// Text shown as monospace, such as a call in scale-value's notation.
+	Text(String),
+}
+
 /// Review shown before a user-confirmed core action continues.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
@@ -2657,6 +2718,9 @@ pub enum UserConfirmationReview {
 	/// Cast or clear the user's Honour vote for the requesting product.
 	#[codec(index = 13)]
 	Honour(HonourReview),
+	/// Content the core rendered.
+	#[codec(index = 14)]
+	Content(ContentReview),
 }
 
 /// The products a review names to the user: the caller first when it has one,
@@ -2716,6 +2780,11 @@ impl NamesProducts for UserConfirmationReview {
 			Self::NftPurseDrain(review) => match &mut review.owner {
 				NftPurseOwner::Product(owner) => vec![&mut review.calling_product_id, owner],
 				NftPurseOwner::Root => vec![&mut review.calling_product_id],
+			},
+			Self::Content(review) => match &mut review.origin {
+				ConfirmationOrigin::ProductAccount(account) => {
+					vec![&mut review.requester.product_id, &mut account.dot_ns_identifier]
+				},
 			},
 		}
 	}
