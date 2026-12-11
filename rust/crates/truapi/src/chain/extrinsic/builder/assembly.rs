@@ -77,7 +77,8 @@ fn encode_extrinsic(
 	let metadata = runtime.metadata.clone();
 	let mortality = Mortality::new(runtime.birth, period)?;
 	let chain = chain_values(genesis, &runtime, mortality, nonce);
-	let version = choose_extrinsic_version(version, &extensions, &chain, &metadata)?;
+	let supplied: Vec<&str> = extensions.iter().map(|extension| extension.name()).collect();
+	let version = choose_extrinsic_version(version, &supplied, &metadata)?;
 	check_format_supported(version, &metadata)?;
 	let pending_call = call.ok_or(ExtrinsicBuildError::NoCall)?;
 	let call = EncodedCall::new(pending_call.as_ref(), &metadata)?;
@@ -243,8 +244,8 @@ impl PipelineFold<'_> {
 		supplied: Option<SuppliedExtension<'_>>,
 		implication: &InheritedImplication,
 	) -> Result<EncodedExtensionValues, ExtrinsicBuildError> {
-		let Some(extension) =
-			supplied.or_else(|| well_known_extension(&declared.name, &self.chain))
+		let Some(extension) = supplied
+			.or_else(|| well_known_extension(&declared.name).map(|build| build(&self.chain)))
 		else {
 			return default_values(declared, self.types).ok_or_else(|| {
 				ExtrinsicBuildError::MissingExtension { extension: declared.name.to_string() }

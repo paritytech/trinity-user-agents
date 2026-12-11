@@ -8,13 +8,13 @@ use subxt::{
 };
 
 use super::{
-	error::{ExtrinsicBuildError, UnfitVersion},
-	extension::SuppliedExtension,
-	well_known::{ChainValues, VERIFY_MULTI_SIGNATURE, default_values, well_known_extension},
+	error::{ExtrinsicVersionError, UnfitVersion},
+	well_known::{VERIFY_MULTI_SIGNATURE, default_values, well_known_extension},
 };
 
 /// The extrinsic format and, for V5, the extension pipeline it uses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 pub enum ExtrinsicVersion {
 	/// A V4 signed extrinsic. It always uses extension pipeline 0.
 	V4,
@@ -33,10 +33,38 @@ impl ExtrinsicVersion {
 			Self::V5 { extension_version } => extension_version,
 		}
 	}
+
+	/// The version for a transaction a host builds itself on the runtime
+	/// `metadata` describes. `supplied` names the extensions the transaction
+	/// cannot go without, such as its origin's authorizer and, when it is
+	/// signed, `VerifyMultiSignature`. It is the version the core's own
+	/// builder picks for the same extensions, so it fits a builder that fills
+	/// every other extension the way the core's does.
+	///
+	/// `metadata` is what `Metadata_metadata_at_version` returns, or the
+	/// `RuntimeMetadataPrefixed` bytes `state_getMetadata` returns.
+	///
+	/// Fails with [`ExtrinsicVersionError::Metadata`] when the bytes are
+	/// runtime metadata in neither form or do not list their pipelines, with
+	/// [`ExtrinsicVersionError::UnknownPipeline`] when they list one they do
+	/// not describe, and with [`ExtrinsicVersionError::NoFitVersion`] when no
+	/// version can carry the transaction. When only V4 can and `supplied` has
+	/// no `VerifyMultiSignature`, it fails with
+	/// [`ExtrinsicVersionError::UnsignedV4`], where the core's builder would
+	/// pick V4 and fail at encoding.
+	pub fn for_metadata(metadata: &[u8], supplied: &[&str]) -> Result<Self, ExtrinsicVersionError> {
+		let metadata = decode_runtime_metadata(metadata)?;
+		let version = choose_extrinsic_version(None, supplied, &metadata)?;
+		if version == Self::V4 && !supplied.contains(&VERIFY_MULTI_SIGNATURE) {
+			return Err(ExtrinsicVersionError::UnsignedV4);
+		}
+		Ok(version)
+	}
 }
 
-/// The version a build uses: the caller's pin if there is one, else the
-/// newest version the runtime accepts that can carry the build.
+/// The version a build that carries the `supplied` extensions uses: the
+/// caller's pin if there is one, else the newest version the runtime accepts
+/// that can carry the build. A signed build supplies `VerifyMultiSignature`.
 ///
 /// V5 pipelines are tried from the highest number down, then V4. A version
 /// can carry the build when its pipeline lists every supplied extension and
@@ -44,40 +72,61 @@ impl ExtrinsicVersion {
 /// value, or the defaults of its value types. V4 carries the signature in its
 /// preamble, so its pipeline need not list `VerifyMultiSignature`. An
 /// unsigned build that only V4 can carry gets V4 here and fails when encoded,
-/// with [`ExtrinsicBuildError::UnsignedV4`].
+/// with [`ExtrinsicBuildError::UnsignedV4`](super::ExtrinsicBuildError::UnsignedV4).
 ///
-/// Fails with [`ExtrinsicBuildError::NoFitVersion`], naming why each version
-/// was passed over, when none can carry the build.
+/// Fails with [`ExtrinsicVersionError::NoFitVersion`], naming why each
+/// version was passed over, when none can carry the build. Fails with
+/// [`ExtrinsicVersionError::Metadata`] or
+/// [`ExtrinsicVersionError::UnknownPipeline`] when the metadata does not list
+/// or describe its pipelines.
 pub fn choose_extrinsic_version(
 	pinned: Option<ExtrinsicVersion>,
-	supplied: &[SuppliedExtension<'_>],
-	chain: &ChainValues,
+	supplied: &[&str],
 	metadata: &Metadata,
-) -> Result<ExtrinsicVersion, ExtrinsicBuildError> {
+) -> Result<ExtrinsicVersion, ExtrinsicVersionError> {
 	if let Some(version) = pinned {
 		return Ok(version);
 	}
 	let mut tried = Vec::new();
 	for version in versions_newest_first(metadata)? {
-		match unfit(version, supplied, chain, metadata)? {
+		match unfit(version, supplied, metadata)? {
 			None => return Ok(version),
 			Some(unfit) => tried.push(unfit),
 		}
 	}
-	Err(ExtrinsicBuildError::NoFitVersion { tried })
+	Err(ExtrinsicVersionError::NoFitVersion { tried })
 }
+
+/// Runtime metadata from either form [`ExtrinsicVersion::for_metadata`]
+/// takes. `RuntimeMetadataPrefixed` starts with the `meta` magic, which the
+/// `Option` around opaque metadata never does.
+fn decode_runtime_metadata(bytes: &[u8]) -> Result<Metadata, ExtrinsicVersionError> {
+	use parity_scale_codec::Decode;
+
+	let unreadable = |reason: String| ExtrinsicVersionError::Metadata { reason };
+	if bytes.starts_with(METADATA_MAGIC) {
+		return Metadata::decode_from(bytes).map_err(|error| unreadable(error.to_string()));
+	}
+	let opaque: Vec<u8> = Option::decode(&mut &bytes[..])
+		.map_err(|error| unreadable(error.to_string()))?
+		.ok_or_else(|| unreadable("the runtime has no metadata at that version".to_string()))?;
+	Metadata::decode_from(&opaque[..]).map_err(|error| unreadable(error.to_string()))
+}
+
+/// The first bytes of `RuntimeMetadataPrefixed`: `meta` in ASCII.
+const METADATA_MAGIC: &[u8] = b"meta";
 
 /// The versions the runtime accepts, V5 pipelines from the highest number
 /// down, then V4.
 fn versions_newest_first(
 	metadata: &Metadata,
-) -> Result<Vec<ExtrinsicVersion>, ExtrinsicBuildError> {
+) -> Result<Vec<ExtrinsicVersion>, ExtrinsicVersionError> {
 	let formats = metadata.extrinsic().supported_versions();
 	let mut versions = Vec::new();
 	if formats.contains(&5) {
 		let mut pipelines: Vec<u8> = metadata
 			.extrinsic_extension_version_info()
-			.map_err(|error| ExtrinsicBuildError::Metadata(error.to_string()))?
+			.map_err(|error| ExtrinsicVersionError::Metadata { reason: error.to_string() })?
 			.collect();
 		pipelines.sort_unstable_by(|left, right| right.cmp(left));
 		versions.extend(
@@ -95,14 +144,13 @@ fn versions_newest_first(
 /// Why `version` cannot carry the build, or `None` when it can.
 fn unfit(
 	version: ExtrinsicVersion,
-	supplied: &[SuppliedExtension<'_>],
-	chain: &ChainValues,
+	supplied: &[&str],
 	metadata: &Metadata,
-) -> Result<Option<UnfitVersion>, ExtrinsicBuildError> {
+) -> Result<Option<UnfitVersion>, ExtrinsicVersionError> {
 	let pipeline = extension_info(metadata, version.extension_version())?;
 	let carried: Vec<&str> = supplied
 		.iter()
-		.map(|extension| extension.name())
+		.copied()
 		.filter(|name| version != ExtrinsicVersion::V4 || *name != VERIFY_MULTI_SIGNATURE)
 		.collect();
 	let undeclared: Vec<String> = carried
@@ -114,7 +162,7 @@ fn unfit(
 		.extension_ids
 		.iter()
 		.filter(|declared| !carried.contains(&&*declared.name))
-		.filter(|declared| !has_unset_value(declared, chain, metadata))
+		.filter(|declared| !has_unset_value(declared, metadata))
 		.map(|declared| declared.name.to_string())
 		.collect();
 	if undeclared.is_empty() && missing.is_empty() {
@@ -125,25 +173,21 @@ fn unfit(
 
 /// Whether the builder fills `declared` when the caller leaves it unset: with
 /// its well-known value, or else with the defaults of its value types.
-fn has_unset_value(
-	declared: &ExtrinsicExtensionInfoArg<'_, u32>,
-	chain: &ChainValues,
-	metadata: &Metadata,
-) -> bool {
-	well_known_extension(&declared.name, chain).is_some() ||
+fn has_unset_value(declared: &ExtrinsicExtensionInfoArg<'_, u32>, metadata: &Metadata) -> bool {
+	well_known_extension(&declared.name).is_some() ||
 		default_values(declared, metadata.types()).is_some()
 }
 
 /// Pipeline `extension_version`, with each extension's name and value types.
 ///
-/// Fails with [`ExtrinsicBuildError::UnknownPipeline`] when the metadata has
-/// no pipeline `extension_version`.
+/// Fails with [`ExtrinsicVersionError::UnknownPipeline`] when the metadata
+/// has no pipeline `extension_version`.
 pub fn extension_info(
 	metadata: &Metadata,
 	extension_version: u8,
-) -> Result<ExtrinsicExtensionInfo<'_, u32>, ExtrinsicBuildError> {
+) -> Result<ExtrinsicExtensionInfo<'_, u32>, ExtrinsicVersionError> {
 	metadata.extrinsic_extension_info(Some(extension_version)).map_err(|error| {
-		ExtrinsicBuildError::UnknownPipeline { extension_version, reason: error.to_string() }
+		ExtrinsicVersionError::UnknownPipeline { extension_version, reason: error.to_string() }
 	})
 }
 
@@ -151,7 +195,7 @@ pub fn extension_info(
 pub fn pipeline_names(
 	metadata: &Metadata,
 	extension_version: u8,
-) -> Result<Vec<String>, ExtrinsicBuildError> {
+) -> Result<Vec<String>, ExtrinsicVersionError> {
 	let pipeline = extension_info(metadata, extension_version)?;
 	Ok(pipeline
 		.extension_ids

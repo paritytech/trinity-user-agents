@@ -20,7 +20,7 @@ mod well_known;
 mod tests;
 
 pub use builder::{DEFAULT_MORTALITY_PERIOD, ExtrinsicBuilder};
-pub use error::{ExtrinsicBuildError, UnfitVersion};
+pub use error::{ExtrinsicBuildError, ExtrinsicVersionError, UnfitVersion};
 pub use extension::{ExtensionError, InheritedImplication, TransactionExtension};
 pub use origin::ExtrinsicOrigin;
 pub use service::{ExtrinsicService, ExtrinsicServiceDeps};

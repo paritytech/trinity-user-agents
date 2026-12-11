@@ -31,8 +31,8 @@ use subxt::{
 };
 
 use super::{
-	ExtensionError, ExtrinsicBuildError, ExtrinsicBuilder, ExtrinsicVersion, InheritedImplication,
-	TransactionExtension, UnfitVersion, builder::RuntimeAtBirth,
+	ExtensionError, ExtrinsicBuildError, ExtrinsicBuilder, ExtrinsicVersion, ExtrinsicVersionError,
+	InheritedImplication, TransactionExtension, UnfitVersion, builder::RuntimeAtBirth,
 	signature::VerifySignatureExtension, version::pipeline_names,
 	well_known::default_value_for_type,
 };
@@ -390,6 +390,11 @@ fn asset_hub_pipelines() -> (Vec<String>, Vec<String>) {
 /// an extension whose value is a `bool`, so it has no default and no
 /// well-known value.
 fn asset_hub_with_pipelines(pipelines: &[Vec<String>]) -> Metadata {
+	Metadata::decode_from(&asset_hub_bytes_with_pipelines(pipelines)[..]).unwrap()
+}
+
+/// The `RuntimeMetadataPrefixed` bytes of [`asset_hub_with_pipelines`].
+fn asset_hub_bytes_with_pipelines(pipelines: &[Vec<String>]) -> Vec<u8> {
 	let mut prefixed = RuntimeMetadataPrefixed::decode(&mut &ASSET_HUB[..]).unwrap();
 	let RuntimeMetadata::V16(runtime) = &mut prefixed.1 else {
 		panic!("the Asset Hub fixture is metadata v16");
@@ -416,7 +421,7 @@ fn asset_hub_with_pipelines(pipelines: &[Vec<String>]) -> Metadata {
 		})
 		.collect();
 	runtime.extrinsic.transaction_extensions_by_version = by_version;
-	Metadata::try_from(prefixed).unwrap()
+	prefixed.encode()
 }
 
 /// A signed build takes the newest pipeline that verifies signatures, and an
@@ -497,7 +502,7 @@ fn a_build_no_version_can_carry_names_what_each_version_lacks() {
 		missing: Vec::new(),
 	};
 
-	let ExtrinsicBuildError::NoFitVersion { tried } = error else {
+	let ExtrinsicBuildError::Version(ExtrinsicVersionError::NoFitVersion { tried }) = error else {
 		panic!("expected NoFitVersion, got {error:?}");
 	};
 	assert_eq!(
@@ -524,6 +529,115 @@ fn a_pinned_version_wins_over_the_newest_that_fits() {
 	});
 
 	assert_eq!(version, ExtrinsicVersion::V4);
+}
+
+/// A host names what its transaction cannot go without and gets the newest
+/// pipeline that lists it: its authorizer, or `VerifyMultiSignature` when it
+/// is signed. On the newest pipeline the host's builder would drop the
+/// authorizer or the signature, and the node rejects what is left.
+#[test]
+fn a_host_transaction_takes_the_newest_pipeline_listing_what_it_carries() {
+	let (without_signature, with_signature) = asset_hub_pipelines();
+	let metadata = asset_hub_bytes_with_pipelines(&[with_signature, without_signature.clone()]);
+	let relay_like = asset_hub_bytes_with_pipelines(&[without_signature]);
+	let version_for = |metadata: &[u8], supplied: &[&str]| {
+		ExtrinsicVersion::for_metadata(metadata, supplied).unwrap()
+	};
+
+	assert_eq!(
+		[
+			version_for(&metadata, &[]),
+			version_for(&metadata, &["AsPgas"]),
+			version_for(&metadata, &["VerifyMultiSignature"]),
+			version_for(&relay_like, &["VerifyMultiSignature"]),
+		],
+		[
+			ExtrinsicVersion::V5 { extension_version: 1 },
+			ExtrinsicVersion::V5 { extension_version: 0 },
+			ExtrinsicVersion::V5 { extension_version: 0 },
+			ExtrinsicVersion::V4,
+		]
+	);
+}
+
+/// A host hands over the metadata its chain registry stored: what
+/// `Metadata_metadata_at_version` returns, an `Option` around the bytes, or
+/// the bare bytes `state_getMetadata` returns. Both read alike.
+#[test]
+fn both_forms_of_stored_metadata_give_the_same_version() {
+	let (without_signature, with_signature) = asset_hub_pipelines();
+	let bare = asset_hub_bytes_with_pipelines(&[with_signature, without_signature]);
+	let at_version = Some(bare.clone()).encode();
+
+	assert_eq!(
+		[
+			ExtrinsicVersion::for_metadata(&bare, &["AsPgas"]),
+			ExtrinsicVersion::for_metadata(&at_version, &["AsPgas"]),
+		],
+		[
+			Ok(ExtrinsicVersion::V5 { extension_version: 0 }),
+			Ok(ExtrinsicVersion::V5 { extension_version: 0 }),
+		]
+	);
+}
+
+/// Bytes that are not metadata are refused, so a host never builds with a
+/// version nothing chose.
+#[test]
+fn bytes_that_are_not_metadata_are_refused() {
+	for bytes in [None::<Vec<u8>>.encode(), b"not metadata".to_vec()] {
+		std::assert_matches!(
+			ExtrinsicVersion::for_metadata(&bytes, &[]),
+			Err(ExtrinsicVersionError::Metadata { .. })
+		);
+	}
+}
+
+/// A host learns what each version lacks, as the core's own builds do: the
+/// extensions it carries that a pipeline does not list, and the ones a
+/// pipeline lists that nothing fills.
+#[test]
+fn a_host_transaction_no_version_can_carry_names_what_each_version_lacks() {
+	let (without_signature, mut requires_new_authorizer) = asset_hub_pipelines();
+	requires_new_authorizer.push("NewAuthorizer".to_string());
+	let metadata = asset_hub_bytes_with_pipelines(&[without_signature, requires_new_authorizer]);
+	let names = |names: &[&str]| names.iter().map(|name| name.to_string()).collect();
+	let unfit = |version, undeclared: &[&str], missing: &[&str]| UnfitVersion {
+		version,
+		undeclared: names(undeclared),
+		missing: names(missing),
+	};
+
+	let error = ExtrinsicVersion::for_metadata(&metadata, &["VerifyMultiSignature", "AsPerson"]);
+
+	assert_eq!(
+		error,
+		Err(ExtrinsicVersionError::NoFitVersion {
+			tried: vec![
+				unfit(
+					ExtrinsicVersion::V5 { extension_version: 1 },
+					&["AsPerson"],
+					&["NewAuthorizer"]
+				),
+				unfit(
+					ExtrinsicVersion::V5 { extension_version: 0 },
+					&["VerifyMultiSignature", "AsPerson"],
+					&[]
+				),
+				unfit(ExtrinsicVersion::V4, &["AsPerson"], &[]),
+			]
+		})
+	);
+}
+
+/// A V4 transaction has no origin but its signature, so an unsigned one that
+/// only V4 can carry would reach the chain with no origin at all. It is
+/// refused.
+#[test]
+fn an_unsigned_host_transaction_on_a_v4_only_runtime_is_refused() {
+	let error = ExtrinsicVersion::for_metadata(BULLETIN_METADATA_BYTES, &[]);
+
+	assert_eq!(error, Err(ExtrinsicVersionError::UnsignedV4));
 }
 
 fn build_on(
