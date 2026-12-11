@@ -2630,11 +2630,28 @@ fn a_host_takes_its_services_from_the_copy_its_next_runtime_starts_from() {
 /// The account the DUB of [`ClaimHost`] names as its attester.
 const CLAIM_ATTESTER: [u8; 32] = [0xa7; 32];
 
+/// The DUB the stack of [`claim_stack`] names.
+const CLAIM_DUB: &str = "https://dub.test/";
+
+/// The genesis hash of the People chain of [`claim_stack`].
+const CLAIM_PEOPLE: [u8; 32] = [0xa2; 32];
+
+/// The stack a host bundles, on `paseo` with its DUB at [`CLAIM_DUB`].
+fn claim_stack() -> crate::native::BundledStack {
+	let descriptor =
+		crate::test_support::test_descriptor("paseo", CLAIM_PEOPLE, [0xbb; 32], [0xcc; 32]);
+	let descriptor = crate::test_support::with_host_services(descriptor, CLAIM_DUB);
+	native_bundled_stack(&descriptor, serde_json::json!({ "allowed": false }))
+}
+
 /// A host before it builds a runtime: its HTTP client reaches a DUB at
-/// `https://dub.test/` that names [`CLAIM_ATTESTER`], and People holds
-/// `attestations_left` for that account, or no entry when `None`.
+/// [`CLAIM_DUB`] that names [`CLAIM_ATTESTER`], and a stack server that
+/// serves `served`. Its People reader reads the chain [`CLAIM_PEOPLE`] names,
+/// where People holds `attestations_left` for that account, or no entry when
+/// `None`.
 struct ClaimHost {
 	attestations_left: Option<u32>,
+	served: serde_json::Value,
 }
 
 #[async_trait::async_trait]
@@ -2643,14 +2660,23 @@ impl NativeDubCheckCallbacks for ClaimHost {
 		&self,
 		request: StackFetchRequest,
 	) -> Result<StackFetchResponse, HostRejection> {
-		if request.url != "https://dub.test/api/v1/attester" {
-			return Err(HostRejection::Rejected { reason: format!("nothing at {}", request.url) });
-		}
-		let answer = format!(r#"{{"attester":"0x{}"}}"#, hex::encode(CLAIM_ATTESTER));
-		Ok(StackFetchResponse::Document { bytes: answer.into_bytes(), etag: None })
+		let bytes = if request.url == format!("{CLAIM_DUB}api/v1/attester") {
+			format!(r#"{{"attester":"0x{}"}}"#, hex::encode(CLAIM_ATTESTER)).into_bytes()
+		} else {
+			crate::test_support::sign_test_descriptor(&self.served).1
+		};
+		Ok(StackFetchResponse::Document { bytes, etag: None })
 	}
 
 	async fn people_storage(&self, key: Vec<u8>) -> Result<Option<Vec<u8>>, HostRejection> {
+		let block = 0u32.to_le_bytes();
+		let genesis_key = [
+			sp_crypto_hashing::twox_128(b"System").as_slice(),
+			&sp_crypto_hashing::twox_128(b"BlockHash"),
+			&sp_crypto_hashing::twox_64(&block),
+			&block,
+		]
+		.concat();
 		let allowance_key = [
 			sp_crypto_hashing::twox_128(b"PeopleLite").as_slice(),
 			&sp_crypto_hashing::twox_128(b"AttestationAllowance"),
@@ -2658,6 +2684,9 @@ impl NativeDubCheckCallbacks for ClaimHost {
 			&CLAIM_ATTESTER,
 		]
 		.concat();
+		if key == genesis_key {
+			return Ok(Some(CLAIM_PEOPLE.to_vec()));
+		}
 		Ok(self
 			.attestations_left
 			.filter(|_| key == allowance_key)
@@ -2667,29 +2696,43 @@ impl NativeDubCheckCallbacks for ClaimHost {
 
 /// A host claims a username before it builds a runtime, so it checks the DUB
 /// through its own HTTP client and People reader. The claim names the DUB's
-/// attester while People holds attestations for it, and stops before it is
-/// signed once People holds none, as after a wipe.
+/// attester while People holds attestations for it. Once People holds none,
+/// as after a wipe, the core fetches the stack before it refuses: a newer
+/// copy that names another DUB is stored, and the host is asked to restart
+/// onto it. A copy with the same DUB leaves the claim refused.
 #[test]
 fn a_claim_checks_the_dub_through_the_hosts_callbacks() {
-	let services = StackServices {
-		chains: vec![],
-		hop_nodes: vec![],
-		dub: "https://dub.test/".to_owned(),
-		turn: "https://turn.test/".to_owned(),
-		ipfs_gateway: "https://ipfs.test/ipfs/".to_owned(),
-		dotns_content_resolver: [0xb2; 20],
-		dotns_registry: None,
-		account_data_store: None,
-		coinage_instance: 3,
+	let newer = |dub| {
+		let descriptor = crate::test_support::published_test_descriptor(2, "first", CLAIM_PEOPLE);
+		crate::test_support::with_dub(descriptor, dub)
 	};
-	let check = |attestations_left| {
-		let host = Arc::new(ClaimHost { attestations_left });
-		futures::executor::block_on(check_stack_dub_for_claim(services.clone(), host))
+	let check = |attestations_left, served| {
+		let database_directory = tempfile::tempdir().unwrap().keep().to_string_lossy().into_owned();
+		let services = claim_stack()
+			.launch_services(database_directory.clone())
+			.expect("the bundled copy names every service");
+		let host = Arc::new(ClaimHost { attestations_left, served });
+		let outcome = futures::executor::block_on(check_stack_dub_for_claim(
+			claim_stack(),
+			database_directory.clone(),
+			services,
+			host,
+		));
+		let next_start = claim_stack().launch_services(database_directory);
+		(outcome, next_start.expect("the stored copy names every service").dub)
 	};
 
 	assert_eq!(
-		(check(Some(3)), check(None)),
-		(Ok(CLAIM_ATTESTER), Err(DubCheckError::OutOfService { attester: CLAIM_ATTESTER })),
+		[
+			check(Some(3), newer("https://other-dub.test/")),
+			check(None, newer(CLAIM_DUB)),
+			check(None, newer("https://other-dub.test/")),
+		],
+		[
+			(Ok(CLAIM_ATTESTER), CLAIM_DUB.to_owned()),
+			(Err(DubCheckError::OutOfService { attester: CLAIM_ATTESTER }), CLAIM_DUB.to_owned()),
+			(Err(DubCheckError::RestartRequired), "https://other-dub.test/".to_owned()),
+		],
 	);
 }
 

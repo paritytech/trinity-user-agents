@@ -19,7 +19,7 @@ use trinity_stack::{Descriptor, FetchRequest, Pointer, Served};
 use truapi::latest::GenericError;
 
 #[cfg(not(target_arch = "wasm32"))]
-use super::StackServices;
+use super::{StackServices, dub_attester::DubCheckError};
 use super::{
 	ReservedValuesPolicy, Stack, StackError, StackFetchRequest, StackFetchResponse, StackRecords,
 	StackStatus,
@@ -284,8 +284,8 @@ impl StackRefresh {
 		self.shared.source().next_fetch_in(self.shared.now()) == Some(Duration::ZERO)
 	}
 
-	/// Fetches the descriptor through `host` now, whatever the copy's age, and
-	/// returns the status once any newer copy is stored.
+	/// Fetches the descriptor through `fetcher` now, whatever the copy's age,
+	/// and returns the status once any newer copy is stored.
 	///
 	/// A newer copy that changes the stack sets
 	/// [`StackStatus::restart_required`]. Does nothing while another fetch is
@@ -295,12 +295,48 @@ impl StackRefresh {
 	/// fetch is out waits for the next chain answer or [`Self::refresh_now`]
 	/// before it fetches again. Once the refresh runs, ask
 	/// [`Self::refresh_now`] instead.
-	pub async fn fetch_now(&self, host: &dyn StackHost) -> StackStatus {
+	pub async fn fetch_now(&self, fetcher: &dyn StackFetcher) -> StackStatus {
 		let request = self.shared.source().forced_fetch(self.shared.now());
 		if let Some(request) = request {
-			self.shared.fetch(host, request).await;
+			self.shared.fetch(fetcher, request).await;
 		}
 		self.status()
+	}
+
+	/// Checks the DUB of `services`, which the host's own features took at
+	/// launch, before a username claim, as `stack::check_dub_for_claim` does,
+	/// and returns the attester the claim names.
+	///
+	/// When People holds no attestations for the attester, fetches the
+	/// descriptor through `fetcher`, as [`Self::fetch_now`] does, before it
+	/// refuses. Fails with [`DubCheckError::RestartRequired`] when the copy the
+	/// next start reads names another DUB or People chain than `services`, and
+	/// with [`DubCheckError::OutOfService`] when it names the same ones or
+	/// lacks a service the host needs.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub async fn check_dub_for_claim(
+		&self,
+		services: &StackServices,
+		fetcher: &dyn StackFetcher,
+		people: &dyn PeopleStorage,
+	) -> Result<[u8; 32], DubCheckError> {
+		let timer = self.shared.timer.as_ref();
+		let checked = dub_attester::check_dub_for_claim(services, fetcher, people, timer).await;
+		let Err(DubCheckError::OutOfService { .. }) = checked else { return checked };
+		self.fetch_now(fetcher).await;
+		match self.shared.source().next_start_services() {
+			Ok(next)
+				if next.dub != services.dub ||
+					next.people_genesis() != services.people_genesis() =>
+			{
+				Err(DubCheckError::RestartRequired)
+			},
+			Ok(_) => checked,
+			Err(error) => {
+				tracing::debug!("the copy the next start reads cannot run the host: {error}");
+				checked
+			},
+		}
 	}
 
 	/// The stack the core runs, with the checks of its chains.
@@ -539,9 +575,10 @@ impl Shared {
 		}
 	}
 
-	/// Makes one fetch through the host and stores the record it changed.
-	async fn fetch(&self, host: &dyn StackHost, request: FetchRequest) {
-		let response = fetcher::ask(host, descriptor_request(request), self.timer.as_ref()).await;
+	/// Makes one fetch through `fetcher` and stores the record it changed.
+	async fn fetch(&self, fetcher: &dyn StackFetcher, request: FetchRequest) {
+		let response =
+			fetcher::ask(fetcher, descriptor_request(request), self.timer.as_ref()).await;
 		let (stack_id, write) = {
 			let mut source = self.source();
 			let write = source.fetched(served(&response), self.now()).map(|record| {

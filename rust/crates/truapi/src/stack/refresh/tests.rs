@@ -8,7 +8,7 @@ use std::{
 };
 
 use parity_scale_codec::Encode;
-use sp_crypto_hashing::{blake2_128, twox_128};
+use sp_crypto_hashing::{blake2_128, twox_64, twox_128};
 use truapi::{CallContext, latest::GenericError};
 
 use super::*;
@@ -26,7 +26,7 @@ use crate::{
 		on_testnet, published_test_descriptor, published_test_descriptor_at,
 		recorded_rpc_method_count, redeployed_reserved_test_descriptor, refused_for_its_tld,
 		reserved_test_descriptor, sign_test_descriptor, stack_status, stored_test_record,
-		wait_until, with_dub, without_bulletin,
+		wait_until, with_dub, with_host_services, without_bulletin,
 	},
 	time::ManualTimer,
 };
@@ -1715,9 +1715,19 @@ impl PeopleStorage for Arc<People> {
 		if self.hung.load(Ordering::SeqCst) {
 			return core::future::pending().await;
 		}
+		if key == block_zero_hash_key() {
+			return Ok(Some(TEST_STACK_PEOPLE.to_vec()));
+		}
 		let attestations_left = self.attestations_left.load(Ordering::SeqCst);
 		Ok((key == allowance_key(&ATTESTER)).then(|| attestations_left.encode()))
 	}
+}
+
+/// The key of block 0's entry in `System.BlockHash`, where People keeps its
+/// genesis hash.
+fn block_zero_hash_key() -> Vec<u8> {
+	let block = 0u32.to_le_bytes();
+	[twox_128(b"System").as_slice(), &twox_128(b"BlockHash"), &twox_64(&block), &block].concat()
 }
 
 /// The key of `attester`'s entry in People's `PeopleLite.AttestationAllowance`.
@@ -1729,6 +1739,94 @@ fn allowance_key(attester: &[u8; 32]) -> Vec<u8> {
 		attester,
 	]
 	.concat()
+}
+
+/// A host whose DUBs all give [`ATTESTER`], and whose descriptor server
+/// serves `descriptor`, or fails while there is none.
+struct ClaimFetcher {
+	descriptor: Option<serde_json::Value>,
+}
+
+#[async_trait::async_trait]
+impl StackFetcher for ClaimFetcher {
+	async fn fetch_stack_descriptor(
+		&self,
+		request: StackFetchRequest,
+	) -> Result<StackFetchResponse, GenericError> {
+		if request.url.ends_with("/api/v1/attester") {
+			let answer = format!(r#"{{"attester":"0x{}"}}"#, hex::encode(ATTESTER));
+			return Ok(StackFetchResponse::Document { bytes: answer.into_bytes(), etag: None });
+		}
+		match &self.descriptor {
+			Some(descriptor) => published(descriptor),
+			None => unreachable(),
+		}
+	}
+}
+
+/// What a claim meets on a host launched with the services of the bundled
+/// copy, which names a DUB at [`TEST_STACK_DUB`], while the core stores `stored`, People holds
+/// `attestations_left` for [`ATTESTER`] and the descriptor server serves
+/// `served`.
+fn claim(
+	stored: Option<&serde_json::Value>,
+	attestations_left: u32,
+	served: Option<serde_json::Value>,
+) -> Result<[u8; 32], DubCheckError> {
+	let bundled = with_host_services(bundled(), TEST_STACK_DUB);
+	let launch = |records| {
+		let policy = ReservedValuesPolicy::default();
+		load_stack(&bundled, policy, records, Arc::default(), manual_clock())
+	};
+	let services = launch(Arc::default()).shared.source().launch_services();
+	let services = services.expect("the bundled copy names every service the host needs");
+	let records = match stored {
+		Some(stored) => holding(stored_test_record(stored, START as i64)),
+		None => Arc::default(),
+	};
+	let people = Arc::new(People {
+		attestations_left: AtomicU32::new(attestations_left),
+		..People::default()
+	});
+	let fetcher = ClaimFetcher { descriptor: served };
+	futures::executor::block_on(launch(records).check_dub_for_claim(&services, &fetcher, &people))
+}
+
+/// RFC 2 has a host fetch the descriptor again before it refuses a service
+/// that answers wrong: the operator may have published a copy that names an
+/// attested DUB, or People after its wipe. A claim the DUB stops only asks
+/// for a restart when the copy the next start reads names another DUB or
+/// People chain than the host launched with, as a copy the core stored
+/// earlier may, even when this fetch fails. Otherwise a restart would meet
+/// the same DUB.
+#[test]
+fn a_claim_the_dub_stops_fetches_the_descriptor_and_asks_for_a_restart_when_it_names_others() {
+	let newer = |people, dub| with_dub(published_test_descriptor(2, "first", people), dub);
+	let another_dub = newer(TEST_STACK_PEOPLE, "https://other-dub.test.invalid/");
+	let wiped_people =
+		with_dub(published_test_descriptor(2, "second", TEST_STACK_WIPED_PEOPLE), TEST_STACK_DUB);
+
+	let outcomes = [
+		claim(None, 3, Some(another_dub.clone())),
+		claim(None, 0, Some(another_dub.clone())),
+		claim(None, 0, Some(wiped_people)),
+		claim(None, 0, Some(newer(TEST_STACK_PEOPLE, TEST_STACK_DUB))),
+		claim(None, 0, None),
+		claim(Some(&another_dub), 0, None),
+	];
+
+	let out_of_service = Err(DubCheckError::OutOfService { attester: ATTESTER });
+	assert_eq!(
+		outcomes,
+		[
+			Ok(ATTESTER),
+			Err(DubCheckError::RestartRequired),
+			Err(DubCheckError::RestartRequired),
+			out_of_service.clone(),
+			out_of_service,
+			Err(DubCheckError::RestartRequired),
+		]
+	);
 }
 
 /// A refresh of [`bundled_with_a_dub`] that checks its DUB through `host`

@@ -547,6 +547,22 @@ pub fn with_dub(mut descriptor: serde_json::Value, dub: &str) -> serde_json::Val
 	descriptor
 }
 
+/// `descriptor` with a DUB at `dub`, as [`with_dub`] names it, and the
+/// other services and contracts a native host's own features need.
+pub fn with_host_services(descriptor: serde_json::Value, dub: &str) -> serde_json::Value {
+	let mut descriptor = with_dub(descriptor, dub);
+	descriptor["services"]
+		.as_array_mut()
+		.expect("with_dub names a list of services")
+		.push(
+			serde_json::json!({ "kind": "ipfs-gateway", "urls": ["https://ipfs.test.invalid/ipfs/"] }),
+		);
+	descriptor["dotns"] =
+		serde_json::json!({ "contentResolver": format!("0x{}", hex::encode([0xb2; 20])) });
+	descriptor["coinage"] = serde_json::json!({ "chain": "People", "instance": 3 });
+	descriptor
+}
+
 /// `descriptor` moved to the `testnet` TLD.
 pub fn on_testnet(mut descriptor: serde_json::Value) -> serde_json::Value {
 	descriptor["tld"] = "testnet".into();

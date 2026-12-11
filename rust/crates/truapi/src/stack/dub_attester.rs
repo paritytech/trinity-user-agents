@@ -10,6 +10,8 @@ use serde::Deserialize;
 use truapi::latest::GenericError;
 use url::Url;
 
+#[cfg(not(target_arch = "wasm32"))]
+use super::StackServices;
 use super::{
 	StackFetchRequest, StackFetchResponse,
 	fetcher::{self, StackFetcher},
@@ -22,8 +24,7 @@ const ATTESTER_PATH: &str = "api/v1/attester";
 /// The largest answer from the attester endpoint the core reads.
 const MAX_ATTESTER_BYTES: u32 = 4 * 1024;
 
-/// How long People has to answer a read of an attester's attestations before
-/// it counts as unreachable.
+/// How long People has to answer a read before it counts as unreachable.
 pub const PEOPLE_READ_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Reads storage on the stack's People chain, for the check of the DUB.
@@ -54,30 +55,42 @@ pub enum DubCheckError {
 		/// Why the attester could not be read.
 		reason: String,
 	},
+	/// People holds no attestations for the DUB's attester, and the copy of
+	/// the stack the host's next start reads names another DUB or People
+	/// chain than the host took at launch. A claim after a restart goes
+	/// through those.
+	#[error(
+		"the DUB is out of service, and the next start reads a copy with another DUB or People chain"
+	)]
+	RestartRequired,
 }
 
-/// Checks the DUB whose base URL is `dub` before a username claim, and
-/// returns the attester the claim names.
+/// Checks the DUB of `services`, which a host's own features took at launch,
+/// before a username claim, and returns the attester the claim names.
 ///
 /// Asks the DUB for its attester through `fetcher`, then People, through
-/// `people`, for the attester's attestations. When People cannot be read,
-/// the claim goes ahead with the attester and People decides. Fails with
+/// `people`, for the attester's attestations. The host reads the People
+/// chain it keeps, which may not be the stack's, so People's answer counts
+/// only when that chain's genesis hash is the one `services` names for
+/// People. When People cannot be read, or is another chain, the claim goes
+/// ahead with the attester and People decides. Fails with
 /// [`DubCheckError::OutOfService`] when People holds no attestations for the
 /// attester, and with [`DubCheckError::Unreachable`] when the DUB cannot be
 /// asked or names no attester.
 #[cfg(not(target_arch = "wasm32"))]
 pub async fn check_dub_for_claim(
-	dub: &str,
+	services: &StackServices,
 	fetcher: &dyn StackFetcher,
 	people: &dyn PeopleStorage,
 	timer: &dyn Timer,
 ) -> Result<[u8; 32], DubCheckError> {
+	let dub = &services.dub;
 	let url = attester_url(dub)
 		.ok_or_else(|| DubCheckError::Unreachable { reason: format!("{dub} is not a URL") })?;
 	let attester = ask_attester(&url, fetcher, timer)
 		.await
 		.map_err(|reason| DubCheckError::Unreachable { reason })?;
-	match read_attestations(attester, people, timer).await {
+	match read_stack_attestations(attester, services, people, timer).await {
 		Ok(0) => Err(DubCheckError::OutOfService { attester }),
 		Ok(_) => Ok(attester),
 		Err(reason) => {
@@ -124,16 +137,62 @@ pub async fn read_attestations(
 ) -> Result<u32, String> {
 	use parity_scale_codec::DecodeAll;
 
-	let read = people.storage(attestation_allowance_key(&attester));
-	let stored = match select(read, timer.sleep(PEOPLE_READ_TIMEOUT)).await {
-		Either::Left((stored, _)) => stored.map_err(|error| error.reason)?,
-		Either::Right(_) => {
-			return Err(format!("People gave no answer within {}s", PEOPLE_READ_TIMEOUT.as_secs()));
-		},
-	};
+	let stored = read_people(people, attestation_allowance_key(&attester), timer).await?;
 	let Some(bytes) = stored else { return Ok(0) };
 	u32::decode_all(&mut bytes.as_slice())
 		.map_err(|error| format!("PeopleLite.AttestationAllowance is not a u32: {error}"))
+}
+
+/// [`read_attestations`] on the chain `people` reads, once that chain gives
+/// the genesis hash `services` names for People. Fails with why People could
+/// not be read, or with the genesis hash of the chain it read instead.
+#[cfg(not(target_arch = "wasm32"))]
+async fn read_stack_attestations(
+	attester: [u8; 32],
+	services: &StackServices,
+	people: &dyn PeopleStorage,
+	timer: &dyn Timer,
+) -> Result<u32, String> {
+	let stack_people_genesis =
+		services.people_genesis().ok_or("the stack names no People chain")?;
+	let (host_genesis, attestations) =
+		futures::join!(read_genesis(people, timer), read_attestations(attester, people, timer));
+	let host_genesis = host_genesis?;
+	if host_genesis != stack_people_genesis {
+		return Err(format!(
+			"the host reads the chain with genesis 0x{}, not the stack's People 0x{}",
+			hex::encode(host_genesis),
+			hex::encode(stack_people_genesis)
+		));
+	}
+	attestations
+}
+
+/// The genesis hash of the chain `people` reads: its `System.BlockHash`
+/// entry for block 0, which a chain keeps for good. Fails with why it could
+/// not be read within [`PEOPLE_READ_TIMEOUT`].
+#[cfg(not(target_arch = "wasm32"))]
+async fn read_genesis(people: &dyn PeopleStorage, timer: &dyn Timer) -> Result<[u8; 32], String> {
+	let stored = read_people(people, block_zero_hash_key(), timer).await?;
+	let stored = stored.ok_or("People holds no hash for block 0")?;
+	stored.try_into().map_err(|stored: Vec<u8>| {
+		format!("People's hash for block 0 is {} bytes long", stored.len())
+	})
+}
+
+/// What People stores under `key`, read through `people` within
+/// [`PEOPLE_READ_TIMEOUT`]. Fails with why People gave no answer.
+async fn read_people(
+	people: &dyn PeopleStorage,
+	key: Vec<u8>,
+	timer: &dyn Timer,
+) -> Result<Option<Vec<u8>>, String> {
+	match select(people.storage(key), timer.sleep(PEOPLE_READ_TIMEOUT)).await {
+		Either::Left((stored, _)) => stored.map_err(|error| error.reason),
+		Either::Right(_) => {
+			Err(format!("People gave no answer within {}s", PEOPLE_READ_TIMEOUT.as_secs()))
+		},
+	}
 }
 
 /// The account `body` names, the endpoint's JSON answer
@@ -147,6 +206,18 @@ fn attester_in(body: &[u8]) -> Option<[u8; 32]> {
 	let Answer { attester } = serde_json::from_slice(body).ok()?;
 	let digits = attester.strip_prefix("0x").unwrap_or(&attester);
 	hex::decode(digits).ok()?.try_into().ok()
+}
+
+/// The key of block 0's entry in `System.BlockHash`, a map hashed with
+/// `Twox64Concat` over `u32` block numbers.
+#[cfg(not(target_arch = "wasm32"))]
+fn block_zero_hash_key() -> Vec<u8> {
+	[
+		sp_crypto_hashing::twox_128(b"System").as_slice(),
+		&sp_crypto_hashing::twox_128(b"BlockHash"),
+		&statement_allowance::twox_64_concat(&0u32.to_le_bytes()),
+	]
+	.concat()
 }
 
 /// The key of `attester`'s entry in `PeopleLite.AttestationAllowance`, a map

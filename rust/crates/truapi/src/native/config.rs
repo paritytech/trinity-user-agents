@@ -123,22 +123,45 @@ impl BundledStack {
 	}
 }
 
-/// Checks the DUB of `services` before a username claim and returns the
-/// attester the claim names. A host claims usernames before it builds a
-/// runtime, so it runs the check itself, through `callbacks`.
+/// Checks the DUB of `services`, which the host's own features took at
+/// launch, before a username claim, and returns the attester the claim names.
+/// A host claims usernames before it builds a runtime, so it runs the check
+/// itself, through `callbacks`.
 ///
-/// Fails with [`DubCheckError::OutOfService`] when People holds no
-/// attestations for the DUB's attester, and with
-/// [`DubCheckError::Unreachable`] when the DUB cannot be asked or names no
-/// attester. When People cannot be read, the check passes and People decides
-/// on the claim.
+/// People's answer counts only when the chain `callbacks` reads gives the
+/// genesis hash `services` names for People. When People cannot be read, or
+/// is another chain, the check passes and People decides on the claim.
+///
+/// Fails with [`DubCheckError::Unreachable`] when the DUB cannot be asked or
+/// names no attester. When People holds no attestations for the DUB's
+/// attester, fetches the descriptor of `stack` before it refuses, and stores
+/// a newer copy in the core database in `database_directory`. Then fails with
+/// [`DubCheckError::RestartRequired`] when the copy the next start reads
+/// names another DUB or People chain than `services`, and with
+/// [`DubCheckError::OutOfService`] otherwise. When the database does not open,
+/// it refuses without the fetch.
+// Not a `BundledStack` method: a record method that takes a foreign trait
+// drops the record's `Equatable` and `Hashable` conformance in Swift.
 #[uniffi::export]
 pub async fn check_stack_dub_for_claim(
+	stack: BundledStack,
+	database_directory: String,
 	services: StackServices,
 	callbacks: Arc<dyn NativeDubCheckCallbacks>,
 ) -> Result<Bytes32, DubCheckError> {
 	let host = DubCheckCallbackHost { callbacks };
-	stack::check_dub_for_claim(&services.dub, &host, &host, &RealTimer).await
+	let directory = Path::new(&database_directory);
+	let refresh = match Db::open(core_db_config(directory)).await {
+		Ok(core_db) => stack.start_on(core_db).await,
+		Err(error) => Err(NativeRuntimeConfigError::database_unavailable(directory, error)),
+	};
+	match refresh {
+		Ok(refresh) => refresh.check_dub_for_claim(&services, &host, &host).await,
+		Err(error) => {
+			tracing::warn!("checking the DUB without a fetch of the stack: {error}");
+			stack::check_dub_for_claim(&services, &host, &host, &RealTimer).await
+		},
+	}
 }
 
 impl BundledStack {
@@ -148,15 +171,21 @@ impl BundledStack {
 	/// Blocks the calling thread while it reads `core_db`. Fails with
 	/// `Invalid` when the build config or the bundled copy is refused.
 	pub fn load(&self, core_db: Db) -> Result<StackRefresh, NativeRuntimeConfigError> {
+		futures::executor::block_on(self.start_on(core_db))
+	}
+
+	/// [`Self::load`] without blocking.
+	async fn start_on(&self, core_db: Db) -> Result<StackRefresh, NativeRuntimeConfigError> {
 		let config = BuildConfig::parse(&self.config)?;
-		let stack_refresh = futures::executor::block_on(StackRefresh::load(
+		let stack_refresh = StackRefresh::load(
 			config.pointer().clone(),
 			&self.descriptor,
 			config.reserved_values().clone(),
 			Box::new(core_db),
 			Arc::new(RealTimer),
 			Box::new(SystemClock),
-		))?;
+		)
+		.await?;
 		Ok(stack_refresh)
 	}
 }

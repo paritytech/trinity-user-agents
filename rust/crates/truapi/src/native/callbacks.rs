@@ -588,10 +588,8 @@ pub trait NativeStackCallbacks: Send + Sync {
 }
 
 /// What the check of the stack's DUB before a username claim needs from the
-/// host, which runs it through [`check_stack_dub_for_claim`] before a runtime
+/// host, which runs it through `check_stack_dub_for_claim` before a runtime
 /// exists.
-///
-/// [`check_stack_dub_for_claim`]: super::config::check_stack_dub_for_claim
 #[uniffi::export(rust, foreign)]
 #[async_trait::async_trait]
 pub trait NativeDubCheckCallbacks: Send + Sync {

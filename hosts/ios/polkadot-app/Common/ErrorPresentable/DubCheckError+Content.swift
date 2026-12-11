@@ -10,6 +10,11 @@ extension DubCheckError: @retroactive ErrorContentConvertible {
                 title: String(localized: .claimUsernameOutOfServiceTitle),
                 message: String(localized: .claimUsernameOutOfServiceMessage)
             )
+        case .RestartRequired:
+            ErrorContent(
+                title: String(localized: .claimUsernameRestartRequiredTitle),
+                message: String(localized: .claimUsernameRestartRequiredMessage)
+            )
         case .Unreachable:
             ErrorContent(
                 title: String(localized: .Common.error),

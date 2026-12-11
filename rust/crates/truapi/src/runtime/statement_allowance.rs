@@ -31,7 +31,7 @@ mod view;
 mod view_cache;
 
 pub use authorizers::{AsPgasExtension, AsResourcesExtension, ExtrinsicTarget, RingProof};
-pub use key_hash::blake2_128_concat;
+pub use key_hash::{blake2_128_concat, twox_64_concat};
 pub use signer::{FixedPersonhoodSigner, PersonhoodSigner};
 pub use view::ViewFunctionError;
 

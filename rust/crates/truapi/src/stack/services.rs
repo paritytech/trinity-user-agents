@@ -3,6 +3,8 @@
 
 use trinity_stack::Descriptor;
 use truapi::Bytes20;
+#[cfg(not(target_arch = "wasm32"))]
+use truapi::latest::ChainIdentifier;
 
 use super::host_chain::HostChain;
 #[cfg(not(target_arch = "wasm32"))]
@@ -85,6 +87,19 @@ impl NamedServices {
 			dotns_content_resolver: dotns.dotns_content_resolver,
 			coinage_instance: self.coinage_instance.or(bundled.coinage_instance),
 		}
+	}
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl StackServices {
+	/// The genesis hash of the stack's People chain, or `None` when the stack
+	/// names none.
+	pub fn people_genesis(&self) -> Option<[u8; 32]> {
+		let people: &str = ChainIdentifier::People.into();
+		self.chains
+			.iter()
+			.find(|chain| chain.role == people)
+			.map(|chain| chain.genesis_hash)
 	}
 }
 

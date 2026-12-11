@@ -132,11 +132,15 @@ runtime as `HostRuntimeConfig.launchServices`. Both are documented in
 chain config, as
 [chain_config.rs](../../rust/crates/truapi/src/stack/chain_config.rs) describes.
 
-Before a username claim, call `checkDubForClaim(people:)` on those services
-with a `DubCheckHostBridge` that reads People's storage by key. It returns the
-attester to claim with, and throws `DubCheckError.OutOfService` when People
+Before a username claim, call
+`checkDubForClaim(databaseDirectory:services:people:)` on the same
+`BundledStack`, with the core database directory, those services and a
+`DubCheckHostBridge` that reads People's storage by key. It returns the
+attester to claim with. It throws `DubCheckError.OutOfService` when People
 holds no attestations for that attester, so the app stops before it signs a
-claim People would refuse.
+claim People would refuse. When a newer copy of the stack names another DUB or
+People chain, it throws `DubCheckError.RestartRequired` instead, since the app
+takes those at its next launch.
 
 Run the package tests in their UIKit host on an iOS simulator (the xcframework has no macOS slice). The helper installs pinned XcodeGen under `.agent/tools`, generates the project, and selects an available simulator:
 
