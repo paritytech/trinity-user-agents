@@ -96,6 +96,7 @@ class SsoTransportIdentityTest {
             override suspend fun read(key: String): ByteArray? = null
             override suspend fun write(key: String, value: ByteArray) = Unit
             override suspend fun clear(key: String) = Unit
+            override suspend fun keys(prefix: String): List<String> = emptyList()
         }
 
         override val coreStorage = object : HostCoreStorage {
