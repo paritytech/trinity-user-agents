@@ -2867,6 +2867,17 @@
         }
       }
     },
+    "settings.cell.tab.bar.always.shown" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Always show tab bar"
+          }
+        }
+      }
+    },
     "settings.cell.tab.bar.labels" : {
       "extractionState" : "manual",
       "localizations" : {

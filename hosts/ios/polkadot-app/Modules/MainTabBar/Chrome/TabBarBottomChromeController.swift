@@ -246,6 +246,10 @@ final class TabBarBottomChromeController: UIViewController {
         rebuildItems()
     }
 
+    func setAlwaysShown(_ isOn: Bool) {
+        foldController.setAlwaysShown(isOn)
+    }
+
     #if !FEATURE_PRODUCTS
         func setChainStatus(_ rows: [ChainConnectionStatusViewModel]) {
             barModel.chainStatusRows = rows

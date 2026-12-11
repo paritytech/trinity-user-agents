@@ -434,6 +434,10 @@ extension MainTabBarViewController: MainTabBarViewProtocol {
         chromeController.setLabels(visible: visible)
     }
 
+    func setAlwaysShown(_ isOn: Bool) {
+        chromeController.setAlwaysShown(isOn)
+    }
+
     func view(for tab: TabBarItem) -> UIViewController? {
         controllerByItem[tab]
     }

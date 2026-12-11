@@ -114,6 +114,10 @@ extension MainTabBarPresenter: MainTabBarInteractorOutputProtocol {
         view?.setLabels(visible: isEnabled)
     }
 
+    func didReceiveTabBarAlwaysShown(_ isOn: Bool) {
+        view?.setAlwaysShown(isOn)
+    }
+
     func didReceiveProductGamePill(_ pill: ProductGamePill?) {
         let viewModel = pill.map { pill in
             ProductGamePillViewModel(

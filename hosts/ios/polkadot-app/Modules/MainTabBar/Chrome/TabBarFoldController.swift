@@ -25,6 +25,8 @@ final class TabBarFoldController {
     private var foldDerived: TabBarFoldDerived = .none
     /// The keyboard is up. It covers the bar's resting place, so a tucked bar shows no Edge glow or Grab zone.
     private var isKeyboardUp = false
+    /// The user keeps the Docklet always shown, so no drag may fold it.
+    private var isAlwaysShown = false
     private weak var navigationScreen: UIViewController?
     /// The user's tuck or restore. Only a tucked value carries across navigation.
     private var userOverride: TabBarFoldOverride = .none
@@ -167,7 +169,12 @@ final class TabBarFoldController {
 
     /// Whether a pan with `translation` may fold the Docklet. A bar still settling takes a wider cone.
     func acceptsPan(translation: CGVector) -> Bool {
-        motion.acceptsPan(translation: translation)
+        !isAlwaysShown && motion.acceptsPan(translation: translation)
+    }
+
+    /// Whether a drag from the Grab zone may bring the Docklet back.
+    var acceptsGrabPan: Bool {
+        !isAlwaysShown
     }
 
     /// The screen edge the Docklet rests past when tucked.
@@ -212,6 +219,15 @@ final class TabBarFoldController {
     func setAutoHideBlocked(_ blocker: DockletHideBlocker, _ isBlocked: Bool) {
         autoHide.setBlocked(blocker, isBlocked, at: CACurrentMediaTime())
         rescheduleAutoHide()
+    }
+
+    /// Turns the always-shown setting on or off. Turning it on restores a tucked Docklet to Shown along its Path.
+    func setAlwaysShown(_ isOn: Bool) {
+        isAlwaysShown = isOn
+        setAutoHideBlocked(.alwaysShown, isOn)
+        if isOn, state == .tucked {
+            setUserOverride(.shown)
+        }
     }
 
     /// Records whether the keyboard is up, which blocks the auto-hide. A rising keyboard tucks a shown bar on the

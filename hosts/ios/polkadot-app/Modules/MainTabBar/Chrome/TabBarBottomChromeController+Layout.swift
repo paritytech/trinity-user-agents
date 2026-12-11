@@ -314,11 +314,14 @@ extension TabBarBottomChromeController: UIGestureRecognizerDelegate {
         return canStartFoldDrag(at: touch) && !touchIsInGrabZone
     }
 
-    /// Only a drag that leads sideways folds the bar, so a vertical scroll past it is left alone. A hidden bar
-    /// and an open panel take no drag.
+    /// Only a drag that leads sideways folds the bar, so a vertical scroll past it is left alone. A hidden bar,
+    /// an open panel and an Always shown bar take no drag.
     func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
-        guard let pan = recognizer as? UIPanGestureRecognizer, !isGrabPan(pan) else {
+        guard let pan = recognizer as? UIPanGestureRecognizer else {
             return true
+        }
+        guard !isGrabPan(pan) else {
+            return foldController.acceptsGrabPan
         }
         guard foldController.state != .hidden, panelController.open == nil else {
             return false
