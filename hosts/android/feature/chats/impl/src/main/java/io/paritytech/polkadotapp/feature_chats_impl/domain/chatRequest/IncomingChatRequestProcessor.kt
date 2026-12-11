@@ -296,9 +296,10 @@ class RealIncomingChatRequestProcessor @Inject constructor(
     ): IncomingRequestProcessingResult {
         val newRequest = createNewChatRequest(incomingData)
 
+        // The request that loses is kept as cancelled, so a later copy of it from the statement store is ignored
+        // rather than taken for a new invite once the contact is established.
         return if (newRequest.timestamp > existingRequest.timestamp) {
-            // We do explicit update in case messageId (and thus request id) has changed
-            chatRequestRepository.delete(existingRequest.id)
+            chatRequestRepository.updateStatus(existingRequest.id, ChatRequest.Status.CANCELLED)
             chatRequestRepository.save(newRequest)
 
             // Update contact link
@@ -312,7 +313,7 @@ class RealIncomingChatRequestProcessor @Inject constructor(
 
             IncomingRequestProcessingResult.RequestUpdated(newRequest)
         } else {
-            // Existing request is same or newer - ignore
+            chatRequestRepository.save(newRequest.copy(status = ChatRequest.Status.CANCELLED))
             IncomingRequestProcessingResult.Ignored.ChatRequestAlreadyProcessed
         }
     }
