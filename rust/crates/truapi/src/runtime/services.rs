@@ -18,7 +18,6 @@ use crate::{
 	Spawner,
 	chain::ExtrinsicService,
 	chain_runtime::{ChainRuntime, HostChainProvider},
-	host_logic::worker::WorkerLedger,
 	platform::{
 		BalancePlatform, ChatPlatform, ContactsPlatform, GamePlatform, HostInfo, PaymentPlatform,
 		PermissionStatusHost, Platform, PocketPlatform, ProductId, ScannerPlatform, Stack,
@@ -31,6 +30,7 @@ use crate::{
 		sso_responder_service::DevicePairingObserver,
 		statement_allowance,
 		statement_store_rpc::StatementStoreRpc,
+		worker_manager::WorkerLedger,
 	},
 };
 #[cfg(not(target_arch = "wasm32"))]

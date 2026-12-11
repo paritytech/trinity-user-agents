@@ -328,9 +328,25 @@ struct ProductsRouterTests {
         withExtendedLifetime(window) {}
     }
 
-    @Test
-    func actionReviewsOfferOnlyConfirmationAndRejection() async throws {
-        let request = TrUAPIActionConfirmationRequest.productSubtree(productId: try! ProductId("test.product.dot"))
+    @Test(arguments: [
+        (
+            TrUAPIActionConfirmationRequest.productSubtree(productId: try! ProductId("test.product.dot")),
+            "test.product.dot"
+        ),
+        (
+            TrUAPIActionConfirmationRequest.honour(
+                productId: try! ProductId("caller.dot"),
+                subject: "chess.dot",
+                action: .vote(.up),
+                sheet: .confirm(removal: .otherSubject(direction: .down, voteTime: 7))
+            ),
+            "chess.dot"
+        )
+    ])
+    func actionReviewConfirmAndRejectButtons(
+        request: TrUAPIActionConfirmationRequest,
+        bodyText: String
+    ) async throws {
         for approved in [true, false] {
             let context = TrUAPIActionConfirmationContext(request: request)
             let model = TrUAPIActionPromptViewFactory.makeViewModel(for: context)
@@ -346,7 +362,7 @@ struct ProductsRouterTests {
                 case let .normal(text): text
                 case let .attributed(text): text.string
                 }
-            #expect(body.contains("test.product.dot"))
+            #expect(body.contains(bodyText))
             #expect(!body.contains(String(localized: .Products.permissionBodyManageInSettingsHint)))
 
             let decision = await withCheckedContinuation { continuation in
@@ -361,5 +377,29 @@ struct ProductsRouterTests {
             }
             #expect(decision == approved)
         }
+    }
+
+    @Test
+    func honourNoticeCloseButton() async throws {
+        let request = TrUAPIActionConfirmationRequest.honour(
+            productId: try! ProductId("caller.dot"),
+            subject: "chess.dot",
+            action: .vote(.down),
+            sheet: .notice(reason: .changeTooSoon(availableAt: 5))
+        )
+        let context = TrUAPIActionConfirmationContext(request: request)
+        let model = TrUAPIActionPromptViewFactory.makeViewModel(for: context)
+        let close = try #require(model.mainAction)
+
+        #expect([
+            close.title.value(for: .current),
+            model.secondaryAction?.title.value(for: .current),
+            model.tertiaryAction?.title.value(for: .current)
+        ] == [String(localized: .Common.close), nil, nil])
+        let decision = await withCheckedContinuation { continuation in
+            context.setContinuation(continuation)
+            close.handler()
+        }
+        #expect(decision)
     }
 }

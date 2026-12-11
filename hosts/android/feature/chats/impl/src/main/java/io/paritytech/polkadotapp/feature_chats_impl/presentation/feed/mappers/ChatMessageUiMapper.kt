@@ -18,6 +18,7 @@ import io.paritytech.polkadotapp.feature_chats_api.presentation.model.MessagePop
 import io.paritytech.polkadotapp.feature_chats_api.presentation.model.ReactionDetail
 import io.paritytech.polkadotapp.feature_chats_api.presentation.model.ReplyPreview
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatUserInputState
+import io.paritytech.polkadotapp.feature_chats_impl.domain.models.isPeerLeft
 import io.paritytech.polkadotapp.feature_chats_impl.domain.originDisplay.MessageOriginDisplayResolver
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.ChatMenuActionsProvider
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.models.InputMessageRelation
@@ -45,10 +46,12 @@ class ChatMessageUiMapper @Inject constructor(
         peerSeenOrder: Long,
         reclaimRequestedMessageIds: Set<ChatMessageId>,
         customMessageRenderers: Map<String, CustomChatMessageRenderer<*>> = emptyMap(),
-        activeCall: ActiveCallState? = null
+        activeCall: ActiveCallState? = null,
+        userInputState: ChatUserInputState
     ): ImmutableList<ChatMessageUiModel> {
         val messagesById: Map<String, ChatMessage> = messages.associateBy { it.id }
         val callContext = buildCallResolutionContext(messages, activeCall)
+        val canCall = !userInputState.isPeerLeft()
 
         return messages.mapNotNull { message ->
             val messageReactions = reactions[message.id].orEmpty()
@@ -75,6 +78,7 @@ class ChatMessageUiMapper @Inject constructor(
                 messageReactions = messageReactions,
                 customMessageRenderers = customMessageRenderers,
                 callContext = callContext,
+                canCall = canCall,
                 isSeenByPeer = message.isSeenByPeer(peerSeenOrder),
                 isReclaimRequested = message.id in reclaimRequestedMessageIds
             )
@@ -154,6 +158,7 @@ class ChatMessageUiMapper @Inject constructor(
         messageReactions: ImmutableList<ChatMessageUiModel.Reaction>,
         customMessageRenderers: Map<String, CustomChatMessageRenderer<*>>,
         callContext: CallResolutionContext,
+        canCall: Boolean,
         isSeenByPeer: Boolean,
         isReclaimRequested: Boolean
     ): ChatMessageUiModel? {
@@ -252,7 +257,8 @@ class ChatMessageUiMapper @Inject constructor(
                 status = status,
                 origin = origin,
                 purpose = latestContent.purpose.toCallPurposeUi(),
-                state = resolveCallState(offer = this, callContext = callContext)
+                state = resolveCallState(offer = this, callContext = callContext),
+                canCall = canCall
             )
 
             is ChatMessage.Content.LeftChat,

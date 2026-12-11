@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="send_gaining_privacy_title">This payment might reduce your privacy</string>
-    <string name="send_gaining_privacy_full_amount">In this payment you are using funds that have not yet been fully processed by the privacy system.</string>
+    <string name="send_gaining_privacy_full_amount">This payment uses funds the privacy system hasn\'t finished processing yet.</string>
     <string name="send_gaining_privacy_send_anyway_button">Send %1$s anyway</string>
 
     <string name="send_payment_failed">Failed to submit transaction</string>
@@ -34,8 +34,8 @@
     <string name="common_permission_permissions_needed_message">Requested permissions are required to use this screen.</string>
     <string name="common_ask_again">Ask again</string>
 
-    <string name="common_permission_permissions_denied_title">Permissions denied</string>
-    <string name="common_permission_permissions_denied_message">Requested permissions are required to use this screen. You should enable them in Settings.</string>
+    <string name="common_permission_permissions_denied_title">Permission needed</string>
+    <string name="common_permission_permissions_denied_message">This screen needs a permission that\'s turned off. You can turn it on in Settings.</string>
     <string name="common_to_settings">Open Settings</string>
 
     <string name="common_error_general_title" translatable="false">Error</string>
@@ -86,7 +86,7 @@
     <string name="pick_username_just_claimed_new_digit">This username was just claimed. We picked a new number for you.</string>
     <string name="pick_username_just_claimed_taken">This username was just claimed. Try another.</string>
 
-    <string name="pick_username_action_too_short">Minimum %s characters</string>
+    <string name="pick_username_action_too_short">At least %s characters</string>
     <string name="pick_username_action_clear">Clear</string>
     <string name="pick_username_action_claim">Get username</string>
 
@@ -95,9 +95,9 @@
     <string name="username_error_verification_busy">Device verification is temporarily unavailable. Try again in a moment.</string>
     <string name="username_error_unknown">Couldn\'t check this username. Try again.</string>
 
-    <string name="create_wallet_toolbar_title">Account Recovery</string>
-    <string name="create_wallet_intro_title">Only you hold your keys</string>
-    <string name="create_wallet_intro_description">Nobody, not even Polkadot, can reach them. A passkey brings your wallet back if this phone is lost.</string>
+    <string name="create_wallet_toolbar_title">Account recovery</string>
+    <string name="create_wallet_intro_title">Only you can recover your account</string>
+    <string name="create_wallet_intro_description">Nobody else can get into it, not even Polkadot. If this phone is lost, a passkey gets you back in.</string>
     <string name="create_wallet_intro_action">Great, continue</string>
     <string name="create_wallet_waiting_title">Waiting for your phone</string>
     <string name="create_wallet_waiting_description">The passkey prompt is open. It takes a few seconds.</string>
@@ -107,20 +107,20 @@
     <string name="create_wallet_transient_title">That didn\'t go through</string>
     <string name="create_wallet_transient_description">Password Manager stopped before the passkey was made. Nothing was saved.</string>
     <string name="create_wallet_no_screen_lock_title">No screen lock yet</string>
-    <string name="create_wallet_no_screen_lock_description">Passkeys need a screen lock: face, fingerprint, PIN or pattern. You\'ll come back here after.</string>
+    <string name="create_wallet_no_screen_lock_description">Passkeys need a screen lock: face, fingerprint, PIN or pattern. You\'ll come back here afterward.</string>
     <string name="create_wallet_password_manager_locked_title">Password Manager is locked</string>
-    <string name="create_wallet_password_manager_locked_description">A Chrome sync passphrase locks your Google passwords. In Chrome, open Settings, tap your account and enter the passphrase. You\'ll come back here after.</string>
+    <string name="create_wallet_password_manager_locked_description">A Chrome sync passphrase locks your Google passwords. In Chrome, open Settings, tap your account and enter the passphrase. You\'ll come back here afterward.</string>
     <string name="create_wallet_open_chrome_action">I\'ll open Chrome</string>
     <string name="create_wallet_unavailable_title">Passkeys aren\'t supported</string>
-    <string name="create_wallet_unavailable_description">Password Manager on this phone can\'t make the passkeys Polkadot needs. A 12-word recovery phrase keeps your wallet safe instead.</string>
+    <string name="create_wallet_unavailable_description">Password Manager on this phone can\'t make the passkeys Polkadot needs. You can keep your account safe with a recovery phrase you write down.</string>
     <string name="create_wallet_try_again_action">I\'d like to try again</string>
     <string name="create_wallet_set_screen_lock_action">I\'ll set a screen lock</string>
-    <string name="create_wallet_use_phrase_action">I\'ll use a 12-word recovery phrase</string>
+    <string name="create_wallet_use_phrase_action">I\'ll use a recovery phrase instead</string>
     <string name="passkey_try_again_action">Try again</string>
     <string name="passkey_set_screen_lock_action">Set a screen lock</string>
     <string name="wallet_setup_phrase_toolbar_title">Recovery phrase</string>
-    <string name="write_down_phrase_title">Your 12 words</string>
-    <string name="write_down_phrase_description">On paper, in this order, they bring your wallet back. Anyone with these words has full access to it.</string>
+    <string name="write_down_phrase_title">Write these words down</string>
+    <string name="write_down_phrase_description">On paper, in this order, they bring your account back. Anyone with these words has full access to it.</string>
     <string name="write_down_phrase_done_action">I\'ve written them down</string>
     <string name="confirm_phrase_first_word_title">Which word comes first?</string>
     <string name="confirm_phrase_next_word_title">Which word is {0, selectordinal, one{#st} two{#nd} few{#rd} other{#th}}?</string>
@@ -134,35 +134,35 @@
     <string name="phrase_written_down_action">I\'ve written it down</string>
     <string name="backup_error_wrong_mnemonic">Those words don\'t match your recovery phrase. Try again.</string>
 
-    <string name="claim_username_creating_account">Creating new account</string>
+    <string name="claim_username_creating_account">Creating your account</string>
     <string name="claim_username_already_have_account">Already using Polkadot? %1$s</string>
     <string name="claim_username_recover_here">Recover here</string>
-    <string name="claim_username_terms_privacy_consent">By continuing you agree to our %1$s and %2$s</string>
+    <string name="claim_username_terms_privacy_consent">By continuing, you agree to our %1$s and %2$s</string>
     <string name="claim_username_terms">Terms</string>
     <string name="claim_username_privacy_policy">Privacy Policy</string>
     <string name="claim_username_welcome_header">Welcome to Polkadot</string>
     <string name="claim_username_onboarding_description">Choose a username to get started.</string>
     <string name="claim_username_recovered_header">Account restored</string>
-    <string name="claim_username_recovered_description">Claim a username - it\'s how people find, pay, and message you.</string>
+    <string name="claim_username_recovered_description">Claim a username. It\'s how people find, pay, and message you.</string>
 
     <string name="registration_queue_title">You\'re almost there</string>
-    <string name="registration_queue_description">The queue helps us protect the service from bots and fake mass sign-ups. It keeps access safe and fair for everyone.</string>
-    <string name="registration_queue_position_caption">Your position</string>
+    <string name="registration_queue_description">The line helps us keep out bots and fake sign-ups, so access stays safe and fair for everyone.</string>
+    <string name="registration_queue_position_caption">Your place in line</string>
     <string name="registration_queue_why_waiting">Why am I waiting?</string>
-    <string name="registration_queue_why_title">Why is there a queue?</string>
-    <string name="registration_queue_why_description">We use a queue to protect the service from bots, scripts, and automated mass sign-ups</string>
+    <string name="registration_queue_why_title">Why is there a line?</string>
+    <string name="registration_queue_why_description">We use a line to keep out bots, scripts, and automated mass sign-ups.</string>
     <string name="registration_queue_why_point_secure">Keep the system secure</string>
-    <string name="registration_queue_why_point_fair">Make access fair for real users</string>
+    <string name="registration_queue_why_point_fair">Make access fair for real people</string>
     <string name="registration_queue_why_point_abuse">Prevent abuse and overload</string>
 
     <string name="claim_unavailable_title">Device verification isn\'t available</string>
-    <string name="claim_unavailable_description">Free username claims require device verification, but this device doesn\'t support the required verification method.</string>
+    <string name="claim_unavailable_description">Getting a free username requires device verification, and this device doesn\'t support it.</string>
 
     <string name="integrity_failed_title">App safety check failed</string>
     <string name="integrity_failed_description">We couldn\'t confirm that this app is safe to use on this device</string>
 
     <string name="authentication_title">Verify it\'s you</string>
-    <string name="authentication_description">Use your device screen lock to verify it\'s you</string>
+    <string name="authentication_description">Use your screen lock to verify it\'s you</string>
     <string name="authentication_failed">Couldn\'t confirm it\'s you. Try again.</string>
 
     <string name="bottom_nav_menu_chats">Chats</string>
@@ -171,7 +171,7 @@
     <string name="bottom_nav_menu_settings">Settings</string>
     <string name="bottom_nav_scanner_tooltip_title">Scan a QR code</string>
     <string name="bottom_nav_scanner_tooltip_message">Scan to pay or add a contact.</string>
-    <string name="tab_bar_no_open_products">No open products</string>
+    <string name="tab_bar_no_open_products">No open apps</string>
     <string name="tab_bar_close_tab">Close tab</string>
 
     <string name="create_or_recover_options_recover_title">Recover Account</string>
@@ -192,25 +192,25 @@
     <string name="manual_backup_write_down_title">Write Down Your\nrecovery phrase</string>
     <string name="manual_backup_write_down_description">Never share the recovery phrase.</string>
     <string name="manual_backup_confirm_reveal_action_title">Tap to reveal</string>
-    <string name="manual_backup_confirm_reveal_action_description">Make sure no one can see your screen and do not take a screenshot</string>
+    <string name="manual_backup_confirm_reveal_action_description">Make sure no one can see your screen, and don\'t take a screenshot</string>
     <string name="manual_backup_confirm_warning">Keep your recovery phrase stored in a safe place and never share it with anyone</string>
 
     <string name="recover_mnemonic_title">Restore your account</string>
     <string name="recover_mnemonic_description">Enter your 12 or 24-word recovery phrase</string>
     <string name="recover_mnemonic_action">Restore account</string>
-    <string name="recover_mnemonic_invalid_mnemonic_title">Invalid recovery phrase</string>
-    <string name="recover_mnemonic_invalid_mnemonic_description">Please check your recovery phrase</string>
+    <string name="recover_mnemonic_invalid_mnemonic_title">That recovery phrase didn\'t work</string>
+    <string name="recover_mnemonic_invalid_mnemonic_description">Check the words and their order, then try again.</string>
     <string name="recover_mnemonic_invalid_mnemonic_action">Got it</string>
 
     <string name="add_withdrawal_scan_invalid_code_error_title">Invalid QR code</string>
-    <string name="add_withdrawal_scan_invalid_code_error_message">Be sure you’re scanning a Polkadot account address</string>
+    <string name="add_withdrawal_scan_invalid_code_error_message">Make sure you\'re scanning a Polkadot account address</string>
     <string name="add_withdrawal_scan_invalid_code_error_action">Got it</string>
 
     <string name="coinage_recycling_worker_notification_title">Coin recycling</string>
     <string name="coinage_recycling_worker_notification_message">Recycling aged coins to keep your wallet healthy</string>
 
     <string name="coinage_recovery_worker_notification_title">Confirming payments</string>
-    <string name="coinage_recovery_worker_notification_message">Waiting for your recent payments to settle on chain</string>
+    <string name="coinage_recovery_worker_notification_message">Waiting for your recent payments to settle</string>
     <string name="worker_crashing_notice">%1$s stopped working. Retrying…</string>
     <string name="core_recovery_worker_notification_title">Confirming transactions</string>
     <string name="core_recovery_worker_notification_message">Waiting for your recent transactions to settle on chain</string>
@@ -227,16 +227,16 @@
     <string name="external_payment_worker_notification_message">Completing your payment</string>
 
     <string name="chat_file_upload_worker_notification_title">Sending attachment…</string>
-    <string name="chat_file_upload_worker_notification_message">Your attachment is being uploaded</string>
+    <string name="chat_file_upload_worker_notification_message">Uploading your attachment</string>
 
     <string name="chat_file_download_worker_notification_title">Downloading attachment…</string>
-    <string name="chat_file_download_worker_notification_message">An attachment is being downloaded</string>
+    <string name="chat_file_download_worker_notification_message">Downloading an attachment</string>
 
     <string name="tracked_extrinsic_worker_notification_title">Submitting transaction…</string>
-    <string name="tracked_extrinsic_worker_notification_message">Waiting for on-chain confirmation</string>
+    <string name="tracked_extrinsic_worker_notification_message">Waiting for confirmation</string>
 
     <string name="video_game_pill_waiting_countdown_label">Game starting in</string>
-    <string name="video_game_pill_in_progress_label">Game Live</string>
+    <string name="video_game_pill_in_progress_label">Game live</string>
     <string name="video_game_pill_round_template">Round %1$d / %2$d</string>
     <string name="video_game_pill_review_label">Review</string>
 
@@ -245,7 +245,7 @@
     <string name="video_game_calendar_event_title">%1$s game</string>
 
     <string name="workers_notification_channel_id" translatable="false">workers_notification_channel_id</string>
-    <string name="workers_notification_channel_name">Background service workers</string>
+    <string name="workers_notification_channel_name">Background tasks</string>
 
     <string name="settings_backup_title">Backup</string>
     <string name="settings_backup_secret_phrase_action">View recovery phrase</string>
@@ -261,7 +261,7 @@
     <string name="settings_backup_phrase_header">Backed up with your recovery phrase</string>
     <string name="settings_backup_phrase_description">You wrote it down. Keep it safe.</string>
     <string name="settings_backup_imported_phrase_header">Restored from a recovery phrase</string>
-    <string name="settings_backup_imported_phrase_description">Keep that phrase safe: it restores your wallet.</string>
+    <string name="settings_backup_imported_phrase_description">Keep that phrase safe. It restores your account.</string>
     <string name="settings_backup_row_passkey">Backed up with passkey</string>
     <string name="settings_backup_row_passkey_not_found">Passkey not found</string>
     <string name="settings_backup_row_phrase">Backed up with recovery phrase</string>
@@ -272,9 +272,9 @@
     <string name="settings_payments_backup_delayed">Delayed</string>
     <string name="settings_payments_backup_done">Done</string>
 
-    <string name="payments_setup_notice_message">We\'re still setting up payments. You can keep using them, but settlement will be delayed until setup is finished.</string>
+    <string name="payments_setup_notice_message">We\'re still setting up payments. You can keep using them, but they\'ll take longer to settle until setup is finished.</string>
 
-    <string name="settings_backup_recovery_phrase_warning_title">View Private Key</string>
+    <string name="settings_backup_recovery_phrase_warning_title">View recovery phrase</string>
     <string name="settings_backup_recovery_phrase_warning_recommendation_1">Never share your recovery phrase or enter it into other apps or websites.</string>
     <string name="settings_backup_recovery_phrase_warning_recommendation_2">Anyone who has your recovery phrase can access your account.</string>
     <string name="settings_backup_recovery_phrase_warning_recommendation_3">Make sure nobody can see your screen when viewing your recovery phrase.</string>
@@ -308,9 +308,9 @@
     <string name="spa_browser_menu_reload">Reload</string>
     <string name="spa_browser_menu_share">Share</string>
     <string name="spa_browser_menu_close_app">Close app</string>
-    <string name="spa_browser_page_no_app_surface">This product doesn\'t have an app on this device.</string>
-    <string name="product_resolution_error_malformed_manifest">This product published a manifest this app can\'t read. Contact the product\'s developer.</string>
-    <string name="product_resolution_error_unknown">Couldn\'t load this product.</string>
+    <string name="spa_browser_page_no_app_surface">This app isn\'t available on this device.</string>
+    <string name="product_resolution_error_malformed_manifest">This app is set up in a way Polkadot can\'t read. Contact the app\'s developer.</string>
+    <string name="product_resolution_error_unknown">Couldn\'t load this app.</string>
     <string name="debug_menu_enable_retro_mode">Enable retro mode</string>
     <string name="debug_menu_disable_retro_mode">Disable retro mode</string>
     <string name="debug_menu_dotns_browser">DotNS Browser</string>
@@ -330,7 +330,7 @@
     <string name="debug_dev_server_address_hint">192.168.x.x:3000, add ?product_id=name.tld (the TLD of this network) to run as that product</string>
 
     <string name="settings_mnemonic_reveal_title">Recovery phrase</string>
-    <string name="settings_mnemonic_reveal_description">Never share the recovery phrase. Anyone with the recovery phrase has full access to your account, cash and collectables.</string>
+    <string name="settings_mnemonic_reveal_description">Never share your recovery phrase. Anyone who has it gets full access to your account, cash, and collectibles.</string>
     <string name="settings_mnemonic_reveal_copy_action">Copy To Clipboard</string>
 
     <plurals name="common_weeks_format">
@@ -358,24 +358,26 @@
     <string name="common_no_results_for">No results for\n“%1$s”</string>
 
 
-    <string name="send_payment_toolbar_title">Send Payment</string>
-    <string name="send_payment_search_placeholder">Type username</string>
+    <string name="send_payment_toolbar_title">Send payment</string>
+    <string name="send_payment_search_placeholder">Enter a username</string>
     <string name="send_payment_to">To:</string>
-    <string name="send_payment_open_chat_message">You need to first establish a chat before sending a payment</string>
+    <string name="send_payment_open_chat_message">Start a chat with this person before you send them a payment</string>
+    <string name="send_payment_recipient_left_chat">Left the chat</string>
     <string name="send_payment_send_to_yourself">Send to yourself</string>
     <string name="send_payment_send_to_yourself_description">Bank account or crypto wallet</string>
 
     <string name="send_enter_amount_placeholder">Enter Amount</string>
     <string name="send_enter_amount_ready_to_send">Ready</string>
-    <string name="send_enter_amount_privacy_cost_hint">Extra %1$s is spendable, but at the risk of reducing your privacy</string>
+    <string name="send_enter_amount_privacy_cost_hint">You can spend %1$s more, but it may reduce your privacy</string>
     <string name="send_enter_amount_not_enough_funds_error">You don’t have enough funds</string>
     <string name="send_enter_amount_cash_title">%1$s</string>
     <string name="send_enter_amount_send_button">Send %1$s %2$s</string>
     <string name="send_enter_amount_submitting">Sending…</string>
-    <string name="send_enter_amount_settling">Waiting for seller confirmation…</string>
-    <string name="send_error_settlement_timeout">The recipient didn\'t confirm the payment in time. Your money is still yours \u2014 try again later.</string>
-    <string name="send_error_not_enough_funds">Amount exceeds your available balance. Enter a smaller amount.</string>
+    <string name="send_enter_amount_settling">Waiting for the seller to confirm…</string>
+    <string name="send_error_settlement_timeout">The recipient didn\'t confirm the payment in time. Your money is still yours. Try again later.</string>
+    <string name="send_error_not_enough_funds">That\'s more than your available balance. Enter a smaller amount.</string>
     <string name="send_error_balance_unavailable">Couldn\'t check your balance. Try again.</string>
+    <string name="send_error_recipient_left_chat">The recipient left the chat</string>
 
     <string name="common_relative_time_now">Now</string>
     <string name="common_relative_time_today">Today</string>
@@ -389,7 +391,7 @@
         <item quantity="other">%dh</item>
     </plurals>
 
-    <string name="sso_pair_request_failed_title">Failed to load pairing request</string>
+    <string name="sso_pair_request_failed_title">Couldn\'t load this request</string>
     <string name="sso_pair_request_title">Polkadot sign in</string>
     <string name="sso_pair_request_subtitle">Sign in to %1$s\nusing %2$s</string>
     <string name="sso_pair_request_sign_in">Sign In</string>
@@ -397,9 +399,9 @@
     <string name="pair_request_connecting_title">Connecting device…</string>
     <string name="pair_request_device_platform">(%1$s)</string>
     <string name="pair_request_info_intro">This device will be connected to your account and synced securely:</string>
-    <string name="pair_request_info_chats">Chats and messages will be available</string>
-    <string name="pair_request_info_send_receive">Send and receive messages from this device</string>
-    <string name="pair_request_info_remove">Remove this device at any time in Settings</string>
+    <string name="pair_request_info_chats">Your chats and messages will be available on it</string>
+    <string name="pair_request_info_send_receive">You can send and receive messages from it</string>
+    <string name="pair_request_info_remove">You can remove it anytime in Settings</string>
     <string name="pair_request_progress_verifying">Verifying device</string>
     <string name="pair_request_progress_registering">Registering securely</string>
     <string name="pair_request_progress_syncing">Syncing data</string>
@@ -428,27 +430,27 @@
     <string name="pair_request_link_action">Link</string>
     <string name="pair_request_cancel_action">Cancel</string>
     <string name="pair_request_close_action">Close</string>
-    <string name="pair_request_limit_reached_title">Limit Reached</string>
-    <string name="pair_request_limit_reached_message">You can\'t add more than %1$d devices. Disconnect one of the devices to add a new one.</string>
+    <string name="pair_request_limit_reached_title">Device limit reached</string>
+    <string name="pair_request_limit_reached_message">You can link up to %1$d devices. Remove one to add another.</string>
 
     <string name="device_connected_notification">Device connected</string>
-    <string name="generic_error_notification">That didn\'t work. Try again \u2014 if it keeps happening, contact support.</string>
-    <string name="device_details_toolbar_title">Device Details</string>
+    <string name="generic_error_notification">That didn\'t work. Try again, and if it keeps happening, contact support.</string>
+    <string name="device_details_toolbar_title">Device details</string>
     <string name="device_details_field_device">Device</string>
     <string name="device_details_field_host">Host</string>
     <string name="device_details_field_added">Added</string>
     <string name="device_details_field_placeholder">—</string>
-    <string name="device_details_remove_action">Remove Device</string>
+    <string name="device_details_remove_action">Remove device</string>
     <string name="device_details_remove_confirm_title">Remove device?</string>
     <string name="device_details_remove_confirm_message_format">%1$s will lose access to your chats.</string>
     <string name="device_details_remove_confirm_subject_with_device">%1$s (%2$s)</string>
     <string name="device_details_remove_confirm_subject_fallback">This device</string>
-    <string name="device_details_remove_confirm_positive">Remove Device</string>
+    <string name="device_details_remove_confirm_positive">Remove device</string>
     <string name="device_details_remove_confirm_negative">Cancel</string>
 
-    <string name="sign_transaction_failed_title">Failed to load transaction</string>
-    <string name="sign_transaction_title">%s requests signature</string>
-    <string name="sign_transaction_view_details">View Details</string>
+    <string name="sign_transaction_failed_title">Couldn\'t load this request</string>
+    <string name="sign_transaction_title">%s is asking for your signature</string>
+    <string name="sign_transaction_view_details">View details</string>
     <string name="sign_transaction_reject">Reject</string>
     <string name="sign_transaction_approve">Sign</string>
     <string name="sign_transaction_details_title">Transaction details</string>
@@ -456,85 +458,85 @@
     <string name="sign_vrf_transcript_details_title">Transcript details</string>
     <string name="sign_transaction_signing_account">Signing account</string>
     <string name="sign_transaction_product_account">Product account %1$s #%2$s</string>
-    <string name="sign_transaction_identity_account">Identity Account</string>
+    <string name="sign_transaction_identity_account">Identity account</string>
     <string name="sign_transaction_wallet_account">Root account</string>
     <string name="sign_transaction_unknown_account">Unknown account</string>
     <string name="sign_transaction_signed">Signed</string>
 
     <!-- Product permission prompt -->
-    <string name="product_permission_allow_always">Allow always</string>
+    <string name="product_permission_allow_always">Always allow</string>
     <string name="product_permission_allow_once">Allow once</string>
     <string name="product_permission_deny">Don\'t allow</string>
     <string name="product_permission_subtitle">You can manage this later in Settings.</string>
     <string name="product_permission_network_title">%1$s would like to access %2$s</string>
-    <string name="product_permission_network_subtitle">Network access is required to communicate with external services. %1$s</string>
-    <string name="product_permission_account_title">%1$s would tike to access accounts of %2$s</string>
-    <string name="product_permission_account_subtitle">Account access is required to read account data. %1$s</string>
-    <string name="product_permission_balance_title">%1$s would Like to Access Your Balance</string>
-    <string name="product_permission_balance_subtitle">Balance access lets the product see funds available for spending. %1$s</string>
+    <string name="product_permission_network_subtitle">This lets it connect to outside services. %1$s</string>
+    <string name="product_permission_account_title">%1$s would like to access your %2$s accounts</string>
+    <string name="product_permission_account_subtitle">This lets it read account details. %1$s</string>
+    <string name="product_permission_balance_title">%1$s would like to see your balance</string>
+    <string name="product_permission_balance_subtitle">This lets it see how much you have available to spend. %1$s</string>
     <string name="product_permission_nft_purse_read_title">%1$s would Like to See the NFTs of %2$s</string>
     <string name="product_permission_nft_purse_read_subtitle">NFT purse access lets the product see these purses and the items in them. %1$s</string>
     <string name="product_permission_nft_purse_read_owner_account">your account</string>
-    <string name="product_permission_user_identity_title">%1$s Would like to know your identity</string>
-    <string name="product_permission_user_identity_subtitle">This reveals your primary username to the product. %1$s</string>
-    <string name="product_payment_request_title">Product %1$s requests payment of %2$s</string>
+    <string name="product_permission_user_identity_title">%1$s would like to know your username</string>
+    <string name="product_permission_user_identity_subtitle">This shares your main username with it. %1$s</string>
+    <string name="product_payment_request_title">%1$s is requesting a payment of %2$s</string>
     <string name="product_payment_request_approve">Approve</string>
     <string name="product_payment_request_reject">Reject</string>
-    <string name="product_top_up_failed_title">Failed to Accept Funds from %1$s</string>
-    <string name="product_top_up_failed_message">The funds could not be moved into your balance.</string>
+    <string name="product_top_up_failed_title">Couldn\'t accept funds from %1$s</string>
+    <string name="product_top_up_failed_message">The funds couldn\'t be added to your balance.</string>
     <string name="product_top_up_accepted_title">Accepted funds from %1$s</string>
-    <string name="product_top_up_amount_mismatch_warning">The detected amount differs from the amount stated by the product.</string>
+    <string name="product_top_up_amount_mismatch_warning">The amount received is different from what the app stated.</string>
     <string name="product_permission_device_camera_title">%1$s would like to access the camera</string>
-    <string name="product_permission_device_camera_subtitle">Camera access is required to take photos. %1$s</string>
-    <string name="product_permission_device_bluetooth_title">%1$s Would like to use bluetooth</string>
-    <string name="product_permission_device_bluetooth_subtitle">Bluetooth access is required for nearby device communication. %1$s</string>
+    <string name="product_permission_device_camera_subtitle">This lets it take photos. %1$s</string>
+    <string name="product_permission_device_bluetooth_title">%1$s would like to use Bluetooth</string>
+    <string name="product_permission_device_bluetooth_subtitle">This lets it connect to nearby devices. %1$s</string>
     <string name="product_permission_device_microphone_title">%1$s would like to access the microphone</string>
-    <string name="product_permission_device_microphone_subtitle">Microphone access is required to record audio. %1$s</string>
+    <string name="product_permission_device_microphone_subtitle">This lets it record audio. %1$s</string>
     <string name="product_permission_device_notifications_title">%1$s would like to send notifications</string>
-    <string name="product_permission_device_notifications_subtitle">Notification access is required to send you alerts. %1$s</string>
+    <string name="product_permission_device_notifications_subtitle">This lets it send you alerts. %1$s</string>
     <string name="product_permission_device_nfc_title">%1$s would like to use NFC</string>
-    <string name="product_permission_device_nfc_subtitle">NFC access is required for tap interactions. %1$s</string>
+    <string name="product_permission_device_nfc_subtitle">This lets it work with things you tap your phone on. %1$s</string>
     <string name="product_permission_device_location_title">%1$s would like to access your location</string>
-    <string name="product_permission_device_location_subtitle">Location access is required to determine your position. %1$s</string>
+    <string name="product_permission_device_location_subtitle">This lets it see where you are. %1$s</string>
     <string name="product_permission_device_clipboard_title">%1$s would like to access the clipboard</string>
-    <string name="product_permission_device_clipboard_subtitle">Clipboard access is required to read or write copied data. %1$s</string>
+    <string name="product_permission_device_clipboard_subtitle">This lets it read and change what you\'ve copied. %1$s</string>
     <string name="product_permission_device_biometrics_title">%1$s would like to use biometrics</string>
-    <string name="product_permission_device_biometrics_subtitle">Biometric access is required for authentication. %1$s</string>
+    <string name="product_permission_device_biometrics_subtitle">This lets it confirm it\'s you with your fingerprint or face. %1$s</string>
     <string name="product_permission_device_open_url_title">%1$s would like to open external links</string>
-    <string name="product_permission_device_open_url_subtitle">The app will open links in your browser or other apps. %1$s</string>
+    <string name="product_permission_device_open_url_subtitle">It will open links in your browser or other apps. %1$s</string>
     <string name="product_permission_device_motion_title">%1$s would like to use motion sensors</string>
     <string name="product_permission_device_motion_subtitle">Motion access lets the app respond to how you tilt and move your device. %1$s</string>
     <string name="product_permission_webrtc_title">%1$s would like to use WebRTC</string>
-    <string name="product_permission_webrtc_subtitle">WebRTC access can reveal your IP address to remote peers. %1$s</string>
+    <string name="product_permission_webrtc_subtitle">This can reveal your IP address to whoever it connects to. %1$s</string>
     <string name="product_permission_chain_submit_title">%1$s would like to submit transactions</string>
-    <string name="product_permission_chain_submit_subtitle">Signed transactions will be broadcast to the blockchain. %1$s</string>
+    <string name="product_permission_chain_submit_subtitle">Transactions you sign will be sent to the blockchain. %1$s</string>
     <string name="product_permission_statement_submit_title">%1$s would like to submit statements</string>
     <string name="product_permission_statement_submit_subtitle">Statements will be published to the statement store. %1$s</string>
     <string name="product_permission_preimage_submit_title">%1$s would like to submit preimages</string>
     <string name="product_permission_preimage_submit_subtitle">Preimages will be uploaded to the bulletin chain. %1$s</string>
-    <string name="product_permission_batched_title">%1$s Would Like Access to:</string>
+    <string name="product_permission_batched_title">%1$s would like access to:</string>
     <string name="product_permission_network_label">Access %1$s</string>
     <string name="product_permission_webrtc_label">Use WebRTC</string>
     <string name="product_permission_chain_submit_label">Submit transactions</string>
     <string name="product_permission_statement_submit_label">Submit statements</string>
     <string name="product_permission_preimage_submit_label">Submit preimages</string>
-    <string name="product_permission_allow_always_all">Allow always all</string>
-    <string name="product_permission_allow_once_all">Allow once all</string>
-    <string name="product_permission_deny_all">Deny all</string>
+    <string name="product_permission_allow_always_all">Always allow all</string>
+    <string name="product_permission_allow_once_all">Allow all once</string>
+    <string name="product_permission_deny_all">Don\'t allow any</string>
 
     <string name="scan_invalid_code_error_title">Invalid QR code</string>
-    <string name="scan_invalid_code_error_message">The scanned QR code is not recognized</string>
+    <string name="scan_invalid_code_error_message">We don\'t recognize this QR code</string>
     <string name="scan_invalid_code_error_action">Got it</string>
     <string name="scan_point_camera_at_qr_code">Scan the QR code to continue</string>
     <string name="scan_panel_camera_permission_hint">Allow camera access to scan QR codes</string>
 
-    <string name="chat_message_unsupported">Unsupported message content. Please update the app.</string>
-    <string name="chat_message_compaction_unavailable">Some messages could not be retrieved and are permanently unavailable.</string>
+    <string name="chat_message_unsupported">This message can\'t be shown in this version. Update the app to see it.</string>
+    <string name="chat_message_compaction_unavailable">Some messages couldn\'t be loaded and can\'t be recovered.</string>
     <string name="chat_message_edited">Edited</string>
     <string name="chat_message_edited_time">Edited %s</string>
     <string name="chat_echo_title">🔊 Echo</string>
-    <string name="chat_echo_watch_time">You watched this message for total of %s</string>
-    <string name="chat_echo_decode_failed">Failed to decode echo message</string>
+    <string name="chat_echo_watch_time">You\'ve watched this message for %s in total</string>
+    <string name="chat_echo_decode_failed">Couldn\'t read this echo message</string>
     <string name="chat_edit_history">Edit history</string>
     <string name="chat_reply_to">Reply to %1$s</string>
 
@@ -546,10 +548,10 @@
     </plurals>
     <string name="chat_emoji_category_smileys">Smileys</string>
     <string name="chat_emoji_category_people">People</string>
-    <string name="chat_emoji_category_animals">Animals &amp; Nature</string>
-    <string name="chat_emoji_category_food">Food &amp; Drink</string>
-    <string name="chat_emoji_category_activities">Activity</string>
-    <string name="chat_emoji_category_travel">Travel &amp; Places</string>
+    <string name="chat_emoji_category_animals">Animals &amp; nature</string>
+    <string name="chat_emoji_category_food">Food &amp; drink</string>
+    <string name="chat_emoji_category_activities">Activities</string>
+    <string name="chat_emoji_category_travel">Travel &amp; places</string>
     <string name="chat_emoji_category_objects">Objects</string>
     <string name="chat_emoji_category_symbols">Symbols</string>
     <string name="chat_emoji_category_flags">Flags</string>
@@ -571,12 +573,12 @@
     <!-- Chat Requests -->
     <string name="chat_request_new_requests">New requests</string>
     <string name="chat_request_message_requests">Message requests</string>
-    <string name="chat_request_message_requests_subtitle">Message requests from people who aren\'t in your contact list appear here.</string>
+    <string name="chat_request_message_requests_subtitle">Messages from people who aren\'t in your contacts show up here.</string>
     <string name="chat_request_label">Message request</string>
     <string name="chat_request_sent">Request sent</string>
-    <string name="chat_request_message_sent">Request message sent</string>
-    <string name="chat_request_approved">%s approved your request</string>
-    <string name="chat_request_approved_outgoing">You approved the request</string>
+    <string name="chat_request_message_sent">Message request sent</string>
+    <string name="chat_request_approved">%s accepted your request</string>
+    <string name="chat_request_approved_outgoing">You accepted the request</string>
     <string name="chat_request_accepted">Request accepted</string>
     <string name="chat_request_declined">Request declined</string>
     <string name="chat_request_accept">Accept</string>
@@ -586,23 +588,23 @@
     <string name="chat_request_welcome_message_hint">Add a welcome message (optional)</string>
     <string name="chat_request_decline_dialog_title">Decline message request?</string>
     <string name="chat_request_decline_title">Decline chat request?</string>
-    <string name="chat_request_decline_message">%1$s will not be notified. The chat will be removed.</string>
+    <string name="chat_request_decline_message">%1$s won\'t be notified. The chat will be removed.</string>
     <string name="chat_request_decline_keep">Keep request</string>
     <string name="chat_request_you_approved">You approved the request</string>
     <string name="chat_request_accept_title">Accept chat request from %s</string>
-    <string name="chat_request_wait_accept_title">Wait for %s to accept your message request.</string>
+    <string name="chat_request_wait_accept_title">Waiting for %s to accept your message request.</string>
     <string name="chat_request_cancel_button">Cancel request</string>
     <string name="chat_request_cancel_dialog_title">Cancel request?</string>
     <string name="chat_request_cancel_dialog_message">%s will no longer see your request.</string>
     <string name="chat_request_cancel_dialog_keep">Keep request</string>
-    <string name="chat_request_cancelled_by_peer">%s cancelled this chat request.</string>
+    <string name="chat_request_cancelled_by_peer">%s canceled this chat request.</string>
     <string name="chat_request_accept_description">Add %s to your contacts to accept the chat request. They won\'t know you\'ve seen their message until you accept.</string>
     <string name="chat_request_invite_title">Invite %s to chat</string>
     <string name="chat_request_invite_description">You can only send one message in this request.</string>
     <string name="chat_request_waiting_description">Wait for %s to accept your request message before sending the next message.</string>
 
-    <string name="call_initializing">Initializing\u2026</string>
-    <string name="call_requesting">Contacting\u2026</string>
+    <string name="call_initializing">Starting…</string>
+    <string name="call_requesting">Calling…</string>
     <string name="call_ringing">Ringing\u2026</string>
     <string name="call_connecting">Connecting\u2026</string>
     <string name="call_ended">Call ended</string>
@@ -617,7 +619,7 @@
     <string name="call_audio_device_headphones">Headphones</string>
     <string name="call_audio_device_bluetooth">Bluetooth</string>
     <string name="call_self_mic_off">Your microphone is off</string>
-    <string name="call_remote_mic_off">%s microphone is off</string>
+    <string name="call_remote_mic_off">%s\'s microphone is off</string>
     <string name="chat_last_message_call_started">Call</string>
     <plurals name="chat_last_message_media_collection_photos">
         <item quantity="one">%d photo</item>
@@ -654,28 +656,55 @@
     <string name="chat_message_call_subtitle_tap_to_call_again">Tap to call again</string>
 
     <string name="dev_reset_title">The environment has been reset</string>
-    <string name="dev_reset_message">The environment was updated and your account no longer exists on-chain. You\'ll need to start fresh.\n\nThe app will close after tapping \"Start Over\" — please reopen it manually.</string>
-    <string name="dev_reset_start_over">Start Over</string>
+    <string name="dev_reset_message">The environment was updated and your account no longer exists there. You\'ll need to start fresh.\n\nThe app will close when you tap \"Start over\". Open it again to continue.</string>
+    <string name="dev_reset_start_over">Start over</string>
     <string name="dev_reset_dismiss">Dismiss</string>
 
     <string name="common_search">Search</string>
 
-    <string name="app_not_found_error">No App found</string>
+    <string name="app_not_found_error">Couldn\'t find an app to open this</string>
 
     <string name="chats_empty_state_title">Add your first contact</string>
-    <string name="chats_empty_state_message">Tap the button below to find someone by username</string>
+    <string name="chats_empty_state_message">Find them by QR code or username.\nThe scan button below does both.</string>
 
     <string name="chat_search_empty_state_title">No results</string>
-    <string name="chat_search_empty_state_message">There is no result for “%1$s”. Try a new search</string>
-    <string name="chat_search_placeholder">Search contacts and messages</string>
+    <string name="chat_search_empty_state_message">No results for “%1$s”. Try a different search.</string>
+    <string name="chat_search_placeholder">Search usernames and messages</string>
     <string name="chat_search_prompt_message">Type a name or a word from a message</string>
     <string name="chat_search_section_apps">APPS</string>
     <string name="chat_search_section_chats">CHATS AND CONTACTS</string>
     <string name="chat_search_section_messages">MESSAGES</string>
     <string name="chat_search_recents_header">RECENT</string>
     <string name="chat_search_recents_clear">CLEAR</string>
-    <string name="chat_search_recent_menu_remove">Remove from Recents</string>
-    <string name="chat_search_error_message">Search failed. Please try again</string>
+    <string name="chat_search_recent_menu_remove">Remove from recents</string>
+    <string name="chat_search_error_message">Search didn\'t work. Try again.</string>
+
+    <string name="share_to_chat_section_header">SEND TO</string>
+    <string name="share_to_chat_no_chats_title">No chats to send to yet</string>
+    <string name="share_to_chat_no_chats_message">Photos and videos can go to a chat once its chat request is accepted.</string>
+    <string name="share_to_chat_confirmation_title">Send to</string>
+    <string name="share_to_chat_search_placeholder">Search chats</string>
+    <string name="share_to_chat_media_sent">Sent</string>
+    <string name="share_to_chat_media_not_sent">Not sent</string>
+    <string name="share_to_chat_notice_recipient_unavailable">You can\'t send photos or videos to this chat right now.</string>
+    <plurals name="share_to_chat_notice_unsupported">
+        <item quantity="one">%d item isn\'t a photo or video and won\'t be sent.</item>
+        <item quantity="other">%d items aren\'t photos or videos and won\'t be sent.</item>
+    </plurals>
+    <plurals name="share_to_chat_notice_unreadable">
+        <item quantity="one">%d item couldn\'t be opened and won\'t be sent.</item>
+        <item quantity="other">%d items couldn\'t be opened and won\'t be sent.</item>
+    </plurals>
+    <plurals name="share_to_chat_notice_too_large">
+        <item quantity="one">%1$d item is over %2$d MB and won\'t be sent.</item>
+        <item quantity="other">%1$d items are over %2$d MB and won\'t be sent.</item>
+    </plurals>
+    <plurals name="share_to_chat_notice_send_failed">
+        <item quantity="one">%d item failed to send. Tap Retry to send it again.</item>
+        <item quantity="other">%d items failed to send. Tap Retry to send them again.</item>
+    </plurals>
+    <string name="share_to_chat_error_no_account">Set up your account first to share photos and videos.</string>
+    <string name="share_to_chat_error_nothing_to_share">There was nothing to share. Try sharing the photo or video again.</string>
 
     <string name="search_section_recent">RECENT</string>
     <string name="search_section_contacts">CONTACTS</string>
@@ -685,16 +714,16 @@
     <string name="docklet_close_search">Close search</string>
     <string name="docklet_show_dock">Show dock</string>
     <string name="docklet_tucked_tip_title">Your dock is tucked away</string>
-    <string name="docklet_tucked_tip_message">Drag in from the right edge, or tap here</string>
+    <string name="docklet_tucked_tip_message">Swipe in from the right edge, or tap here</string>
     <string name="docklet_auto_hidden_tip_title">Docklet tucked itself away</string>
-    <string name="docklet_auto_hidden_tip_message">It hides when you\'re not using it. Drag it in from the glow, or tap here</string>
+    <string name="docklet_auto_hidden_tip_message">It hides when you\'re not using it. Swipe in from the right edge, or tap here</string>
 
-    <string name="add_contact_search_placeholder">Type username</string>
+    <string name="add_contact_search_placeholder">Enter a username</string>
     <string name="add_contact_no_recent_searches">No recent searches</string>
     <string name="add_contact_bottom_sheet_message">Add a contact\nand start a chat with\n%1$s</string>
     <string name="add_contact_bottom_sheet_description">After you enter the chat, make sure <b>%1$s</b> starts one with you as well, or your message may not be seen.</string>
     <string name="add_contact_bottom_sheet_button_text">Add to Contacts</string>
-    <string name="add_contact_search_error">Couldn\'t load search results.\nPlease try again.</string>
+    <string name="add_contact_search_error">Couldn\'t load search results.\nTry again.</string>
 
     <string name="chat_details_pay_button_text">Pay</string>
     <string name="chat_details_input_field_placeholder">Write a message…</string>
@@ -743,12 +772,12 @@
     <string name="chat_last_message_draft_prefix">Draft: %1$s</string>
     <string name="chat_last_message_reacted_outgoing">You: reacted with %1$s</string>
     <string name="chat_last_message_reacted_incoming">%1$s reacted with %2$s</string>
-    <string name="chat_last_message_reaction_removed_outgoing">You: removed reaction</string>
-    <string name="chat_last_message_reaction_removed_incoming">%1$s removed reaction</string>
+    <string name="chat_last_message_reaction_removed_outgoing">You: removed a reaction</string>
+    <string name="chat_last_message_reaction_removed_incoming">%1$s removed a reaction</string>
     <string name="chat_message_multimedia_uploading_progress">Uploading %1$d%%</string>
-    <string name="chat_message_multimedia_uploading_failed">Uploading failed · retry</string>
+    <string name="chat_message_multimedia_uploading_failed">Upload failed · retry</string>
     <string name="chat_message_multimedia_downloading_progress">Downloading %1$d%%</string>
-    <string name="chat_message_multimedia_downloading_failed">Downloading failed · retry</string>
+    <string name="chat_message_multimedia_downloading_failed">Download failed · retry</string>
     <string name="chat_feed_new_messages">New messages</string>
     <string name="chat_user_left_chat">%1$s left the chat</string>
     <string name="chat_last_message_left_chat_incoming">%1$s left the chat</string>
@@ -775,7 +804,7 @@
 
     <string name="chat_notification_contact_added">added you</string>
     <string name="chat_notification_payment">is sending you %1$s. Open the app to receive it.</string>
-    <string name="chat_notification_request_approved">approved the chat request</string>
+    <string name="chat_notification_request_approved">accepted your chat request</string>
 
     <string name="card_currency_title">Local currency</string>
     <string name="card_balance_will_be_available_soon">Available soon</string>
@@ -786,21 +815,21 @@
     <string name="asset_details_backup_in_progress">Updating balance</string>
     <string name="asset_details_backup_in_progress_subsequent">Continue updating balance</string>
     <string name="asset_details_balance_restored">Balance restored</string>
-    <string name="asset_details_balance_restored_description">If it differs from the previous value, press Update until correct</string>
+    <string name="asset_details_balance_restored_description">If it doesn\'t match what you had before, tap Update until it does</string>
     <string name="asset_details_balance_restored_why">Why update?</string>
-    <string name="asset_details_balance_why_update_title">Why is this required?</string>
-    <string name="asset_details_balance_why_update_description">Private accounts don\'t support automatic syncing. Manually updating your balance helps keep it accurate.</string>
+    <string name="asset_details_balance_why_update_title">Why do I need to do this?</string>
+    <string name="asset_details_balance_why_update_description">Private accounts can\'t sync automatically. Updating your balance yourself keeps it accurate.</string>
     <string name="asset_details_balance_close_confirm_title">Done updating your balance?</string>
-    <string name="asset_details_balance_close_confirm_description">Once you close this, manual update won\'t be available again</string>
+    <string name="asset_details_balance_close_confirm_description">Once you close this, you won\'t be able to update it manually again</string>
     <string name="asset_details_balance_close_confirm_confirm">Yes, I\'m done</string>
     <string name="asset_details_balance_CTA_close">Close</string>
     <string name="asset_details_balance_CTA_update">Update</string>
 
-    <string name="transaction_success_title">Your transaction was sent successfully</string>
-    <string name="transaction_success_finality_pending">The payment went through. You can wait here for the final confirmation report, it usually arrives in ~30 seconds</string>
+    <string name="transaction_success_title">Your payment was sent</string>
+    <string name="transaction_success_finality_pending">The payment went through. You can wait here for the final confirmation, which usually takes about 30 seconds.</string>
     <string name="transaction_success_finality_confirmed">The payment is confirmed</string>
     <string name="send_transaction_failure_title">Payment failed</string>
-    <string name="send_transaction_failure_description">Please review the details of your transaction and try to send it again</string>
+    <string name="send_transaction_failure_description">Check the payment details and try sending it again</string>
 
 
 
@@ -814,13 +843,13 @@
 
     <string name="settings_notifications">Notifications</string>
     <string name="settings_theme">Theme</string>
-    <string name="settings_theme_claim_title">Claim your interface</string>
-    <string name="settings_theme_claim_subtitle">Pick a theme that feels like yours. You stay in control.</string>
-    <string name="settings_theme_preview_message_first">Hey, are you going to Web3Summit? 🎉</string>
-    <string name="settings_theme_preview_message_second">Of course! You?</string>
-    <string name="settings_theme_preview_message_third">Wouldn\'t miss it 👋 See you there!</string>
+    <string name="settings_theme_footer_title">Make yourself at home</string>
+    <string name="settings_theme_footer_subtitle">Pick the theme that feels like you. You can move anytime in Settings.</string>
+    <string name="settings_theme_preview_message_first">Where should we go next? 🌍</string>
+    <string name="settings_theme_preview_message_second">You pick. I\'ll pack.</string>
+    <string name="settings_theme_preview_message_third">I have a few places in mind ✨</string>
     <string name="settings_auto_hide_docklet">Auto-hide docklet</string>
-    <string name="settings_connected_devices">Connected Devices</string>
+    <string name="settings_connected_devices">Connected devices</string>
     <string name="settings_revoke_payments">Revoke Payments</string>
 
     <string name="settings_backup">Backup</string>
@@ -828,18 +857,18 @@
     <string name="settings_privacy_policy">Privacy policy</string>
     <string name="settings_products">Apps</string>
     <string name="settings_blocked_contacts">Blocked contacts</string>
-    <string name="settings_legal_and_support">Legal &amp; Support</string>
+    <string name="settings_legal_and_support">Legal &amp; support</string>
     <string name="settings_contact_us">Contact us</string>
     <string name="settings_email_copied">Email copied to clipboard</string>
     <string name="settings_currency">Currency</string>
     <string name="settings_language">Language</string>
-    <string name="settings_linked_devices">Linked Devices</string>
-    <string name="settings_app_version">App Version: %1$s (%2$d)</string>
+    <string name="settings_linked_devices">Linked devices</string>
+    <string name="settings_app_version">App version: %1$s (%2$d)</string>
     <string name="linked_devices_link_new_title">Link a new device</string>
     <string name="linked_devices_link_new_description">Scan the QR code on your\ncomputer or another device to sync</string>
-    <string name="linked_devices_scan_qr_action">Scan QR Code</string>
-    <string name="linked_devices_safety_note">Your phone approves all devices.\nNo one can access your account without your permission</string>
-    <string name="linked_devices_category_laptop_desktop">Laptop / Desktop</string>
+    <string name="linked_devices_scan_qr_action">Scan QR code</string>
+    <string name="linked_devices_safety_note">Your phone approves every device.\nNo one can access your account without your permission.</string>
+    <string name="linked_devices_category_laptop_desktop">Laptop or desktop</string>
     <plurals name="linked_devices_count_format">
         <item quantity="one">%d device</item>
         <item quantity="other">%d devices</item>
@@ -849,24 +878,24 @@
     <string name="settings_debug_menu">Debug menu</string>
 
     <string name="products_toolbar_title">Apps</string>
-    <string name="products_empty_state_message">No products found</string>
+    <string name="products_empty_state_message">No apps found</string>
     <string name="products_message_custom_preview">Custom message</string>
     <string name="products_message_load_failed">Couldn\'t load this message.</string>
     <string name="products_message_render_failed">Couldn\'t display this message.</string>
     <string name="products_widget_image_unavailable">This image is not available</string>
     <string name="product_settings_version">version %1$s</string>
     <string name="product_settings_created_by">created by %1$s</string>
-    <string name="product_settings_section_privacy">Privacy &amp; Security</string>
+    <string name="product_settings_section_privacy">Privacy &amp; security</string>
     <string name="product_settings_permissions">Permissions</string>
-    <string name="product_permissions_toolbar_title">%1$s Permissions</string>
-    <string name="product_permission_type_device_capability">Device capability</string>
+    <string name="product_permissions_toolbar_title">%1$s permissions</string>
+    <string name="product_permission_type_device_capability">Device feature</string>
     <string name="product_permission_type_network_access">Network access</string>
     <string name="product_permission_type_account_access">Account access</string>
     <string name="product_permission_type_balance_access">Balance</string>
     <string name="product_permission_type_balance_access_description">Balance access</string>
     <string name="product_permission_type_nft_purse_read_description">NFT purse access</string>
     <string name="product_permission_type_user_identity_access">Identity</string>
-    <string name="product_permission_type_user_identity_access_description">Primary username disclosure</string>
+    <string name="product_permission_type_user_identity_access_description">Shares your main username</string>
     <string name="product_permission_capability_notifications">Notifications</string>
     <string name="product_permission_capability_camera">Camera</string>
     <string name="product_permission_capability_microphone">Microphone</string>
@@ -896,22 +925,23 @@
     <string name="chat_identity_signing_consent_body">All private slots are taken. You can send with your username instead: the chat stays end-to-end encrypted, but some activity, like when you send messages, may be linked to your username. If you don\'t, waiting messages won\'t be sent.</string>
     <string name="chat_identity_signing_consent_allow">Use username</string>
     <string name="chat_identity_signing_consent_decline">Don\'t send</string>
-    <string name="chat_leave_chat_confirmation">Are you sure you want to leave\nthe chat with %1$s?</string>
+    <string name="chat_leave_chat_confirmation">Are you sure you want to leave\nthe chat with %1$s?\nPayments you sent that haven\'t been claimed can\'t be reclaimed after you leave.</string>
+    <string name="chat_leave_chat_confirm_button">Leave</string>
     <string name="chat_block_user_question">Block %1$s?</string>
     <string name="chat_block_user_confirmation">They won\'t be able to send you a message request or call you.</string>
     <string name="common_block">Block</string>
-    <string name="chat_blocked_user_notice">You won\'t receive any messages and requests until you unblock %1$s</string>
+    <string name="chat_blocked_user_notice">You won\'t get messages or requests from %1$s until you unblock them</string>
 
     <string name="notification_channel_name_video_game">Weekly game</string>
     <string name="notification_channel_description_video_game">Notifications about upcoming weekly games</string>
-    <string name="notification_channel_name_video_game_alarm">Weekly game urgent</string>
-    <string name="notification_channel_description_video_game_alarm">Urgent notifications when games start</string>
+    <string name="notification_channel_name_video_game_alarm">Weekly game alerts</string>
+    <string name="notification_channel_description_video_game_alarm">Alerts when a game is about to start</string>
 
     <string name="notification_channel_name_calls">Calls</string>
     <string name="notification_channel_description_calls">Notifications about incoming calls</string>
 
-    <string name="notification_channel_name_products">Products</string>
-    <string name="notification_channel_description_products">Notifications from products</string>
+    <string name="notification_channel_name_products">Apps</string>
+    <string name="notification_channel_description_products">Notifications from apps</string>
 
     <string name="product_chat_menu_open_app">Open %s app</string>
     <string name="product_chat_menu_remove_chat">Remove chat</string>
@@ -929,24 +959,24 @@
     <string name="chain_health_live_percent">%1$d%%</string>
     <string name="chain_health_block_interval">~%1$s</string>
     <string name="chain_health_value_unknown">—</string>
-    <string name="chain_health_panel_title">Network Status</string>
+    <string name="chain_health_panel_title">Network status</string>
     <string name="chain_health_duration_seconds">%1$ds</string>
     <string name="chain_health_duration_minutes">%1$dm %2$ds</string>
     <string name="chain_health_indicator_description">%1$s, %2$s</string>
-    <string name="chain_health_chain_people">People Chain</string>
-    <string name="chain_health_chain_hub">Hub Chain</string>
-    <string name="chain_health_chain_bulletin">Bulletin Chain</string>
-    <string name="chain_health_statement_store">Statement Store</string>
+    <string name="chain_health_chain_people">People chain</string>
+    <string name="chain_health_chain_hub">Hub chain</string>
+    <string name="chain_health_chain_bulletin">Bulletin chain</string>
+    <string name="chain_health_statement_store">Statement store</string>
     <string name="chain_health_tooltip_title">Network status</string>
     <string name="chain_health_tooltip_message">These rings track your connection to each chain and to the statement store.</string>
 
     <string name="splash_waiting_for_network_title">Waiting for network connection…</string>
-    <string name="splash_waiting_for_network_message">Turn off Airplane Mode or check your internet</string>
+    <string name="splash_waiting_for_network_message">Turn off airplane mode or check your internet connection</string>
 
     <string name="pocket_action_get">Get</string>
-    <string name="pocket_action_get_description">Add %1$s via bank, crypto or credit card</string>
-    <string name="pocket_action_send_description">Move %1$s to your bank, crypto wallet or contacts</string>
-    <string name="pocket_error_get_cash_unavailable">Get %1$s isn\'t available right now. Try again later.</string>
+    <string name="pocket_action_get_description">Add %1$s by bank, crypto, or credit card</string>
+    <string name="pocket_action_send_description">Move %1$s to your bank, crypto wallet, or contacts</string>
+    <string name="pocket_error_get_cash_unavailable">Getting %1$s isn\'t available right now. Try again later.</string>
     <string name="pocket_error_withdraw_unavailable">Withdrawing %1$s isn\'t available right now. Try again later.</string>
     <string name="pocket_error_share_coinage_logs_failed">Couldn\'t share the coinage logs. Try again.</string>
     <string name="pocket_add_card_title">Add to Pocket</string>
@@ -965,7 +995,7 @@
     <string name="pocket_coinage_ready">Ready</string>
     <string name="pocket_coinage_clearing">Clearing</string>
     <string name="pocket_coinage_total_balance">Total</string>
-    <string name="pocket_coinage_share_logs">Share Coinage Logs</string>
+    <string name="pocket_coinage_share_logs">Share coinage logs</string>
     <string name="pocket_debug_features_title">Debug features</string>
     <string name="pocket_debug_features_subtitle">Not visible in production</string>
     <string name="pocket_debug_breakdown_private">Private</string>
@@ -981,8 +1011,8 @@
     <string name="pocket_debug_coinage_coin_set_varied">Varied</string>
     <string name="pocket_debug_coinage_coin_set_plain">Plain</string>
     <string name="pocket_coinage_trace_prior_owners">Prior owners: %d</string>
-    <string name="pocket_coinage_trace_quality">Coin Quality: %s</string>
-    <string name="pocket_coinage_trace_quality_explanation">The degree to which the coin is indistinguishable from other coins</string>
+    <string name="pocket_coinage_trace_quality">Coin quality: %s</string>
+    <string name="pocket_coinage_trace_quality_explanation">How hard it is to tell this coin apart from other coins</string>
     <string name="pocket_coinage_trace_quality_explanation_aside">(also known as fungibility)</string>
     <string name="pocket_coinage_trace_quality_unknown">Unknown</string>
     <string name="pocket_coinage_trace_quality_very_low">Very low</string>
@@ -991,8 +1021,8 @@
     <string name="pocket_coinage_trace_quality_good">Good</string>
     <string name="pocket_coinage_trace_quality_high">High</string>
 
-    <string name="payment_privacy_mode_title">%1$s Privacy Mode</string>
-    <string name="payment_privacy_mode_subtitle">Choose the balance between coin quality and waiting time.</string>
+    <string name="payment_privacy_mode_title">%1$s privacy mode</string>
+    <string name="payment_privacy_mode_subtitle">Choose your balance between coin quality and wait time.</string>
     <string name="payment_privacy_mode_coin_quality_title">What is coin quality?</string>
     <string name="payment_privacy_mode_coin_quality_description">%1$s describes how %2$s coins of the same denomination are from one another.\n\nCoins with %3$s behave more like real coins: they are harder to tell apart based on their individual histories or distinguishing characteristics.</string>
     <string name="payment_privacy_mode_coin_quality_highlight_coin_quality">Coin quality</string>
@@ -1003,15 +1033,15 @@
     <string name="payment_privacy_mode_why_it_matters_highlight_same_denomination">same denomination</string>
     <string name="payment_privacy_mode_why_it_matters_highlight_fungibility">fungibility</string>
     <string name="payment_privacy_mode_fastest_label">Fastest</string>
-    <string name="payment_privacy_mode_fastest_bullet_1">Minimises waiting time</string>
+    <string name="payment_privacy_mode_fastest_bullet_1">Minimizes wait time</string>
     <string name="payment_privacy_mode_fastest_bullet_2">Funds typically ready in seconds</string>
     <string name="payment_privacy_mode_fastest_bullet_3">Coins somewhat distinguishable</string>
     <string name="payment_privacy_mode_balanced_label">Balanced</string>
-    <string name="payment_privacy_mode_balanced_bullet_1">Balances coin quality and waiting time</string>
+    <string name="payment_privacy_mode_balanced_bullet_1">Balances coin quality and wait time</string>
     <string name="payment_privacy_mode_balanced_bullet_2">Most funds ready in seconds, the rest in minutes</string>
     <string name="payment_privacy_mode_balanced_bullet_3">Coins typically indistinguishable</string>
-    <string name="payment_privacy_mode_most_private_label">Most Private</string>
-    <string name="payment_privacy_mode_most_private_bullet_1">Maximises coin quality</string>
+    <string name="payment_privacy_mode_most_private_label">Most private</string>
+    <string name="payment_privacy_mode_most_private_bullet_1">Maximizes coin quality</string>
     <string name="payment_privacy_mode_most_private_bullet_2">Funds ready in minutes</string>
     <string name="payment_privacy_mode_most_private_bullet_3">Coins practically indistinguishable</string>
     <string name="payment_privacy_mode_state_selected">Selected</string>
@@ -1067,6 +1097,25 @@
     <string name="truapi_confirm_value_nft_cheque">A cheque for another user</string>
     <string name="truapi_confirm_value_nft_refund">Back to the sender of a deposited cheque</string>
     <string name="truapi_confirm_value_nft_owner_you">Your account</string>
+    <string name="truapi_confirm_title_honour_vote">Cast an Honour vote</string>
+    <string name="truapi_confirm_title_honour_clear">Clear an Honour vote</string>
+    <string name="truapi_confirm_label_honour_subject">Subject</string>
+    <string name="truapi_confirm_label_honour_direction">Vote</string>
+    <string name="truapi_confirm_label_honour_state">Status</string>
+    <string name="truapi_confirm_label_honour_replaces">Replaces your vote</string>
+    <string name="truapi_confirm_label_honour_clears">Clears your vote</string>
+    <string name="truapi_confirm_label_honour_removes_other">Removes your vote on another subject</string>
+    <string name="truapi_confirm_label_honour_vote_time">Cast on</string>
+    <string name="truapi_confirm_label_honour_vote_from">You can vote again from</string>
+    <string name="truapi_confirm_label_honour_change_from">You can change your vote from</string>
+    <string name="truapi_confirm_label_honour_clear_from">You can clear your vote from</string>
+    <string name="truapi_confirm_value_honour_up">Up</string>
+    <string name="truapi_confirm_value_honour_down">Down</string>
+    <string name="truapi_confirm_value_honour_new">New vote</string>
+    <string name="truapi_confirm_value_honour_already">You already voted on this subject</string>
+    <string name="truapi_confirm_value_honour_not_voted">You have no vote on this subject</string>
+    <string name="truapi_confirm_value_honour_in_progress">Another vote or clear that affects this subject is in progress</string>
+    <string name="truapi_confirm_value_honour_not_eligible">Only verified people can vote</string>
     <string name="truapi_confirm_requested_by">Requested by %1$s</string>
     <string name="truapi_confirm_approve">Approve</string>
     <string name="truapi_confirm_reject">Reject</string>

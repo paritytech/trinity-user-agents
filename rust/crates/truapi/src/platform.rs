@@ -22,7 +22,13 @@ pub use truapi_provider::{
 
 use truapi::Bytes32;
 
-use crate::BulletinCid;
+mod bulletin_cid;
+mod image_reference;
+mod product_brand;
+
+pub use bulletin_cid::{BulletinCid, BulletinCidError};
+pub use image_reference::{ImageFormat, ImageReference};
+pub use product_brand::ProductBrand;
 
 /// In-memory mock platform for tests and host simulators (enable the `mock` feature).
 #[cfg(feature = "mock")]
@@ -34,9 +40,10 @@ pub use crate::{
 	privileged_product::PrivilegedProduct,
 	product_id::{ExecutableKind, PRODUCT_ID_MAX_BYTES, ProductId, ProductIdError},
 	stack::{
-		CoreStorageRecords, Pinned, ReplaceCheck, ReservedValuesPolicy, Stack, StackChains,
-		StackError, StackFetchRequest, StackFetchResponse, StackHost, StackIdentity, StackMismatch,
-		StackRecords, StackRefresh, StackRefreshOutcome, StackRun, StackStatus, UnservedProduct,
+		BuildConfig, BuildConfigError, CoreStorageRecords, Pinned, ReplaceCheck,
+		ReservedValuesPolicy, Stack, StackChains, StackError, StackFetchRequest,
+		StackFetchResponse, StackHost, StackIdentity, StackMismatch, StackRecords, StackRefresh,
+		StackRefreshOutcome, StackRun, StackStatus, UnservedProduct,
 	},
 };
 
@@ -48,23 +55,23 @@ use truapi::{
 		ChatPreviewReaction, ChatReaction, ChatReactionSummary, ChatReply, ChatReplyPreview,
 		ChatResource, ChatRichText, ChatRoomActivity, ChatRoomBadge, ChatRoomConfig,
 		ChatRoomMetadata, ChatRoomPreview, ChatRoomRegistrationStatus, CodeFormat,
-		FundingDirection, FundingQuote, FundingQuoteRefusal, GenericError, HostChatCreateRoomError,
-		HostChatCreateRoomRequest, HostChatDeleteRoomRequest, HostChatListSubscribeItem,
-		HostChatPostMessageError, HostChatPostMessageRequest, HostChatPostMessageResponse,
-		HostChatRegisterBotError, HostChatRegisterBotRequest, HostChatRegisterBotResponse,
-		HostChatSetRoomFooterRequest, HostChatSetRoomMetadataRequest,
-		HostChatSetRoomPreviewRequest, HostChatUpdateFeedRequest, HostDevicePermissionRequest,
-		HostFeatureSupportedRequest, HostFeatureSupportedResponse, HostFundingStatusSubscribeItem,
-		HostLocalStorageChangeItem, HostLocaleSubscribeItem, HostNavigateToError,
-		HostPaymentBalanceSubscribeError, HostPaymentBalanceSubscribeItem, HostPaymentError,
-		HostPaymentRequest, HostPaymentStatusSubscribeError, HostPaymentStatusSubscribeItem,
-		HostPaymentTopUpError, HostPaymentTopUpRequest, HostPaymentTopUpStatusSubscribeError,
-		HostPaymentTopUpStatusSubscribeItem, HostPlatform, HostPocketListSubscribeItem,
-		HostPocketRemoveCardError, HostPocketRemoveCardRequest, HostPushNotificationRequest,
-		HostPushNotificationResponse, HostRemindNextGameResponse, HostScannerScanRequest,
-		HostSignPayloadRequest, HostSignPayloadWithLegacyAccountRequest, HostSignRawRequest,
-		HostSignRawWithLegacyAccountRequest, HostThemeSubscribeItem, ImageSource,
-		LegacyAccountTxPayload, NftPurseOwner, PocketCardSide, ProductAccountId,
+		FundingDirection, FundingQuote, FundingQuoteRefusal, GenericError, HonourAction,
+		HonourDirection, HonourSubject, HostChatCreateRoomError, HostChatCreateRoomRequest,
+		HostChatDeleteRoomRequest, HostChatListSubscribeItem, HostChatPostMessageError,
+		HostChatPostMessageRequest, HostChatPostMessageResponse, HostChatRegisterBotError,
+		HostChatRegisterBotRequest, HostChatRegisterBotResponse, HostChatSetRoomFooterRequest,
+		HostChatSetRoomMetadataRequest, HostChatSetRoomPreviewRequest, HostChatUpdateFeedRequest,
+		HostDevicePermissionRequest, HostFeatureSupportedRequest, HostFeatureSupportedResponse,
+		HostFundingStatusSubscribeItem, HostLocalStorageChangeItem, HostLocaleSubscribeItem,
+		HostNavigateToError, HostPaymentBalanceSubscribeError, HostPaymentBalanceSubscribeItem,
+		HostPaymentError, HostPaymentRequest, HostPaymentStatusSubscribeError,
+		HostPaymentStatusSubscribeItem, HostPaymentTopUpError, HostPaymentTopUpRequest,
+		HostPaymentTopUpStatusSubscribeError, HostPaymentTopUpStatusSubscribeItem, HostPlatform,
+		HostPocketListSubscribeItem, HostPocketRemoveCardError, HostPocketRemoveCardRequest,
+		HostPushNotificationRequest, HostPushNotificationResponse, HostRemindNextGameResponse,
+		HostScannerScanRequest, HostSignPayloadRequest, HostSignPayloadWithLegacyAccountRequest,
+		HostSignRawRequest, HostSignRawWithLegacyAccountRequest, HostThemeSubscribeItem,
+		ImageSource, LegacyAccountTxPayload, NftPurseOwner, PocketCardSide, ProductAccountId,
 		ProductAccountTxPayload, ProductProofContext, RemotePermission, RemotePermissionRequest,
 		RingLocation,
 	},
@@ -2121,7 +2128,9 @@ pub fn remote_domain_candidates(host: &str) -> Vec<String> {
 	}
 	let mut candidates = vec![normalized.clone()];
 	let mut descendant = normalized.as_str();
-	while let Some((_label, parent)) = descendant.split_once('.') && parent.contains('.') {
+	while let Some((_label, parent)) = descendant.split_once('.') &&
+		parent.contains('.')
+	{
 		candidates.push(format!("*.{parent}"));
 		descendant = parent;
 	}
@@ -2436,6 +2445,96 @@ pub struct ResourceAllocationReview {
 	pub resources: Vec<AllocatableResource>,
 }
 
+/// Sheet the core shows for an Honour vote or clear, on the device with the
+/// personhood key.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct HonourReview {
+	/// Product the vote or clear is requested from.
+	pub calling_product_id: ProductId,
+	/// The subject, with its name as the host normalized it.
+	pub subject: HonourSubject,
+	/// What the request does.
+	pub action: HonourAction,
+	/// Whether the sheet requests confirmation or states why the request is
+	/// not submitted.
+	pub sheet: HonourSheet,
+}
+
+/// What an Honour sheet requests or states.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+pub enum HonourSheet {
+	/// Requests the user's confirmation.
+	Confirm {
+		/// The user's vote the request removes, if any.
+		removal: Option<HonourVoteRemoval>,
+	},
+	/// States why the request is not submitted. The host shows one button,
+	/// which acknowledges the notice and answers `true`. The product receives
+	/// the reason only then, and `Declined` for any other answer.
+	Notice {
+		/// Why the request is not submitted.
+		reason: HonourNotice,
+	},
+}
+
+/// A vote of the user's that an Honour request removes. Times are seconds
+/// since the Unix epoch.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+pub enum HonourVoteRemoval {
+	/// The vote on this subject, which the request changes in direction or
+	/// clears.
+	SameSubject {
+		/// The direction of the removed vote.
+		direction: HonourDirection,
+		/// When the removed vote was cast.
+		vote_time: u64,
+	},
+	/// A vote on another subject, which a new vote removes to free its point.
+	/// The chain stores only that subject's id, so the sheet cannot show its
+	/// name.
+	OtherSubject {
+		/// The direction of the removed vote.
+		direction: HonourDirection,
+		/// When the removed vote was cast.
+		vote_time: u64,
+	},
+}
+
+/// Why an Honour request is not submitted.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+pub enum HonourNotice {
+	/// The user has a vote on the subject in this direction, or in either
+	/// direction on a People runtime without `clear`.
+	AlreadyVoted,
+	/// The user's vote on the subject is in the other direction and its point
+	/// is frozen.
+	ChangeTooSoon {
+		/// When the point can move, in seconds since the Unix epoch.
+		available_at: u64,
+	},
+	/// Every point is frozen or used by a vote in progress.
+	NoPointAvailable {
+		/// When the first point is free, in seconds since the Unix epoch.
+		available_at: u64,
+	},
+	/// The user has no vote on the subject to clear.
+	NotVoted,
+	/// The point with the vote is frozen.
+	ClearTooSoon {
+		/// When the point can be cleared, in seconds since the Unix epoch.
+		available_at: u64,
+	},
+	/// A vote or clear on the subject or on its point, from another product
+	/// or another call, has no final status yet.
+	InProgress,
+	/// The user is not a full person, so cannot vote.
+	NotEligible,
+}
+
 /// Review shown before a product asks to access another product account.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
@@ -2500,6 +2599,61 @@ pub enum NftPurseDrainDestination {
 	Refund,
 }
 
+/// Review whose content the core renders in full. A host shows each part as
+/// given and answers approved or rejected; it decodes and looks up nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct ContentReview {
+	/// Product asking for the confirmation.
+	pub requester: ConfirmationRequester,
+	/// Who the request is authorized as once approved.
+	pub origin: ConfirmationOrigin,
+	/// What the request is about. The core chooses it and the host words it.
+	pub title: ConfirmationTitle,
+	/// Details, shown in order.
+	pub blocks: Vec<ConfirmationBlock>,
+}
+
+/// Product asking for a confirmation, as the prompt's header shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct ConfirmationRequester {
+	/// The product.
+	pub product_id: ProductId,
+	/// Name and icon its root manifest gives it. `None` when it gives none or
+	/// could not be read, and the host shows `product_id` instead.
+	pub brand: Option<ProductBrand>,
+}
+
+/// Who a confirmed request is authorized as.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+pub enum ConfirmationOrigin {
+	/// A product account signs.
+	ProductAccount(ProductAccountId),
+}
+
+/// What a confirmation is about.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+pub enum ConfirmationTitle {
+	/// A runtime call, such as `Balances` and `transfer_keep_alive`.
+	Call {
+		/// Pallet the call belongs to.
+		pallet_name: String,
+		/// The call within it.
+		call_name: String,
+	},
+}
+
+/// One part of a confirmation's details.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+pub enum ConfirmationBlock {
+	/// Text shown as monospace, such as a call in scale-value's notation.
+	Text(String),
+}
+
 /// Review shown before a user-confirmed core action continues.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
@@ -2534,6 +2688,12 @@ pub enum UserConfirmationReview {
 	/// Move items out of an NFT purse the product does not own.
 	#[codec(index = 12)]
 	NftPurseDrain(NftPurseDrainReview),
+	/// Cast or clear the user's Honour vote for the requesting product.
+	#[codec(index = 13)]
+	Honour(HonourReview),
+	/// Content the core rendered.
+	#[codec(index = 14)]
+	Content(ContentReview),
 }
 
 /// The products a review names to the user: the caller first when it has one,
@@ -2589,9 +2749,15 @@ impl NamesProducts for UserConfirmationReview {
 				vec![&mut review.calling_product_id, &mut review.request.account.dot_ns_identifier]
 			},
 			Self::ProductSubtree(review) => vec![&mut review.product_id],
+			Self::Honour(review) => vec![&mut review.calling_product_id],
 			Self::NftPurseDrain(review) => match &mut review.owner {
 				NftPurseOwner::Product(owner) => vec![&mut review.calling_product_id, owner],
 				NftPurseOwner::Root => vec![&mut review.calling_product_id],
+			},
+			Self::Content(review) => match &mut review.origin {
+				ConfirmationOrigin::ProductAccount(account) => {
+					vec![&mut review.requester.product_id, &mut account.dot_ns_identifier]
+				},
 			},
 		}
 	}

@@ -5,6 +5,7 @@ import io.paritytech.polkadotapp.common.presentation.loading.LoadingState
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.coroutines.flow.StateFlow
 import uniffi.truapi.ProductId
+import kotlin.time.Instant
 
 interface TrUAPIConfirmationContract {
     val state: StateFlow<LoadingState<TrUAPIConfirmationUiState>>
@@ -18,6 +19,7 @@ data class TrUAPIConfirmationUiState(
     @StringRes val titleRes: Int,
     val productId: ProductId,
     val details: ImmutableList<TrUAPIConfirmationDetail>,
+    val closeOnly: Boolean,
 )
 
 data class TrUAPIConfirmationDetail(
@@ -26,6 +28,7 @@ data class TrUAPIConfirmationDetail(
 )
 
 sealed interface DetailValue {
-    class Text(val text: String) : DetailValue
-    class Resource(@StringRes val res: Int) : DetailValue
+    data class Text(val text: String) : DetailValue
+    data class Resource(@StringRes val res: Int) : DetailValue
+    data class DateTime(val time: Instant) : DetailValue
 }

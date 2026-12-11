@@ -198,7 +198,8 @@ private fun SendPaymentScreenPreview() {
                                         type = ExtractedAddress.DisplayType.USERNAME,
                                         accountId = io.paritytech.polkadotapp.common.domain.model.AccountId(ByteArray(32))
                                     ),
-                                    avatarModel = AvatarUiModel.Mock.fromName("bob.dot")
+                                    avatarModel = AvatarUiModel.Mock.fromName("bob.dot"),
+                                    hasLeftChat = true
                                 )
                             )
                         ),
@@ -212,7 +213,8 @@ private fun SendPaymentScreenPreview() {
                                         type = ExtractedAddress.DisplayType.USERNAME,
                                         accountId = io.paritytech.polkadotapp.common.domain.model.AccountId(ByteArray(32))
                                     ),
-                                    avatarModel = AvatarUiModel.Mock.fromName("alice.dot")
+                                    avatarModel = AvatarUiModel.Mock.fromName("alice.dot"),
+                                    hasLeftChat = false
                                 ),
                                 PaymentSearchResultUiModel(
                                     extractedAddress = ExtractedAddress(
@@ -220,7 +222,8 @@ private fun SendPaymentScreenPreview() {
                                         type = ExtractedAddress.DisplayType.ADDRESS,
                                         accountId = io.paritytech.polkadotapp.common.domain.model.AccountId(ByteArray(32))
                                     ),
-                                    avatarModel = AvatarUiModel.Mock.fromName("34t834ug03u2093ru20fu230f9u2330r9u2r")
+                                    avatarModel = AvatarUiModel.Mock.fromName("34t834ug03u2093ru20fu230f9u2330r9u2r"),
+                                    hasLeftChat = false
                                 )
                             )
                         )
