@@ -11,6 +11,7 @@ The package exposes tree-shakeable subpath exports — import only what your env
 | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------- |
 | `@parity/truapi-host`                      | Shared runtime types plus generated typed host callback contracts.                                                  |
 | `@parity/truapi-host/markers`              | `CORE_MARKERS`, the core's table of which log markers may leave the device and how loud each one is.                |
+| `@parity/truapi-host/dot-app-lifecycle`    | `DotAppLifecycle`, a host-side installer and release pin manager.                                                  |
 | `@parity/truapi-host/web`                  | Browser pairing host: `createIframeHost` (iframe MessageChannel handshake) and `createWebWorkerPairingHostRuntime`. |
 | `@parity/truapi-host/node`                 | Node pairing host: `createNodePairingHostRuntime` (core in a worker thread) and `createHeadlessHostCallbacks`.      |
 | `@parity/truapi-host/worker-runtime`       | Web Worker entrypoint (import with your bundler's `?worker` suffix) so the WASM core runs off the page main thread. |
@@ -22,6 +23,33 @@ The package exposes tree-shakeable subpath exports — import only what your env
 | `@parity/truapi-host/testing/dev-accounts` | Named dev accounts derived from fixed BIP-39 entropy, which sign for real.                                          |
 | `@parity/truapi-host/testing/host-page`    | The browser half the fixture drives, for a suite that boots its own page.                                           |
 | `@parity/truapi-host/wasm/testing`         | The raw glue for the signing-enabled bundle the test host runs on.                                                  |
+
+### Dot-app lifecycle
+
+Use `DotAppLifecycle` in the trusted host after selecting a release. Construct it with a
+host-scoped installation store, verified package store, and live document binding store.
+Those stores decide where to persist state, how to resolve and verify content, and when a
+document closes. Use canonical product IDs and CIDs from the trusted release resolver.
+
+- Call `install({ productId, release })` to install once. A request for the active
+  CID recovers its package if necessary. A different CID returns `alreadyInstalled`.
+- Call `update({ productId, expectedRevision, release })` with the installation revision
+  the host selected the update against. A stale revision does not activate the release.
+- Call `rollback({ productId, expectedRevision })` to restore the last active release.
+  Only one rollback target is retained.
+- Call `pin({ productId, documentId })` for a new document. Issue a new document ID on
+  navigation. Call `readPinned` for requests belonging to that document, even after an
+  update or rollback. The host must retire the binding when the document closes.
+
+`readVerified` returns `null` for missing or corrupt bytes. The lifecycle then asks
+`fetchVerified` to recover that exact CID and awaits `commitVerified` before it changes
+an active pointer or creates a pin. Package or storage failures reject the operation.
+Changing the pointer does not prompt the user or rewrite existing pins.
+
+Call `await lifecycle.retainedDotAppCids(productId, liveBindings)` to get the
+references to keep. It snapshots packages this lifecycle is publishing before it
+reads the installation. Use one lifecycle per package store, and coordinate
+deletion with the installation and binding stores.
 
 A suite moving from `@parity/host-api-test-sdk` follows the [migration guide](../../../docs/migration/test-host.md).
 
