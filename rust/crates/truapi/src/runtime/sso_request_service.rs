@@ -552,6 +552,7 @@ impl SsoRequestService {
 		if !self.install_session_if_current(session.clone(), activation_epoch, false, None) {
 			return Err(StoredSessionActivationError::Changed);
 		}
+		self.record_unscoped_storage_owner(&session).await;
 		self.look_up_usernames_in_background(session, Some(blob));
 		self.drain_session_deletions(&barrier).await;
 		self.discard_committed_pairing_keys().await;
@@ -887,6 +888,13 @@ impl SsoRequestService {
 		self.owner
 			.prepare_session(barrier, self.session_state.current().as_ref(), session)
 			.await;
+	}
+
+	/// Record the wallet of `session`, which this service has just installed,
+	/// as the owner of unscoped product storage values unless one is set.
+	/// Runs once the host has heard the session connect, so a host that keeps
+	/// core storage apart per wallet has selected that wallet's store.
+	async fn record_unscoped_storage_owner(&self, session: &SessionInfo) {
 		if let Err(error) = self.services.unscoped_storage_owner(session.storage_scope()).await {
 			warn!(%error, "recording the owner of unscoped product storage failed");
 		}
@@ -903,7 +911,16 @@ impl SsoRequestService {
 			return false;
 		}
 		self.prepare_session_installation(&barrier, &session).await;
-		self.install_session_if_current(session, activation_epoch, external_session, None)
+		let installed = self.install_session_if_current(
+			session.clone(),
+			activation_epoch,
+			external_session,
+			None,
+		);
+		if installed {
+			self.record_unscoped_storage_owner(&session).await;
+		}
+		installed
 	}
 
 	fn install_session_if_current(

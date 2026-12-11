@@ -673,10 +673,7 @@ describe("createMockHost TestHostAPI parity", () => {
   it("getIsAuthenticated follows the last auth state the core reported", async () => {
     const host = createMockHost();
     expect(host.getIsAuthenticated()).toBe(false);
-    await host.callbacks.auth.authStateChanged({
-      tag: "Connected",
-      value: { publicKey: `0x${"a".repeat(64)}` },
-    });
+    await host.callbacks.auth.authStateChanged({ tag: "Connected", value: {} });
     expect(host.getIsAuthenticated()).toBe(true);
     await host.callbacks.auth.authStateChanged({ tag: "Disconnected" });
     expect(host.getIsAuthenticated()).toBe(false);

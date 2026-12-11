@@ -117,8 +117,11 @@ export interface WorkerPairingHostRuntime {
   resetSessionState(): Promise<void>;
   /**
    * Forget one product: revoke its grants, Allow once answers and keys, and
-   * remove the values it wrote to product storage through
-   * `productStorage.clearProduct`. The session and other products are kept.
+   * remove every value it wrote to product storage.
+   * `productStorage.clearProduct` removes its values for every wallet and for
+   * the signed-out state, and the core removes those still under unscoped keys
+   * through `productStorage.keys` and `productStorage.clear`. The session and
+   * other products are kept.
    * Rejects on a disposed runtime, as
    * {@link WorkerPairingHostRuntime.activateStoredSession} does.
    */

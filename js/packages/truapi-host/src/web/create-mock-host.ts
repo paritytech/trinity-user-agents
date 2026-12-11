@@ -1422,7 +1422,9 @@ export function createMockHost(config: MockHostConfig = {}): MockHost {
       authStateChanged(state) {
         authStates.push(state);
         if (state.tag === "Connected") {
-          storageScope = normalizeHash(state.value.publicKey);
+          if (state.value.publicKey !== undefined) {
+            storageScope = normalizeHash(state.value.publicKey);
+          }
         } else if (state.tag === "Disconnected") {
           storageScope = SIGNED_OUT_STORAGE_SCOPE;
         }
