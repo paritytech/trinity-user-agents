@@ -383,6 +383,10 @@ struct FundingEndedSheetView: View {
     var onClose: () -> Void = {}
     var onStartOver: () -> Void = {}
     var onCopy: () -> Void = {}
+    /// Runs once, when the sheet first appears.
+    var onShown: () -> Void = {}
+
+    @State private var hasAppeared = false
 
     var body: some View {
         FundingEndedView(
@@ -394,5 +398,10 @@ struct FundingEndedSheetView: View {
             onStartOver: onStartOver
         )
         .fundingScreen()
+        .onAppear {
+            guard !hasAppeared else { return }
+            hasAppeared = true
+            onShown()
+        }
     }
 }

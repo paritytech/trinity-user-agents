@@ -20,7 +20,11 @@ import {
   ChatDiagnosis,
   type WorkerDiagnosisMethod,
 } from "./diagnosis";
+import { HOST_STORE_FOOTER_TYPE, HostStoreTest } from "./host-store-test";
 import { servePocket } from "./pocket";
+
+// Set by the worker bundle build to the commit it was built from.
+declare const __PLAYGROUND_REVISION__: string | undefined;
 
 const ROOM_ID_SOURCE = "truapi-playground";
 const ROOM_NAME = "TrUAPI Playground";
@@ -65,6 +69,15 @@ type RenderInstance = {
 };
 const activeRenderInstances = new Set<RenderInstance>();
 const pendingRenderInstances = new Set<RenderInstance>();
+// Writes only when a tester sends its command from the Playground room.
+const hostStoreTest = new HostStoreTest({
+  chat,
+  storage: client.localStorage,
+  revision:
+    typeof __PLAYGROUND_REVISION__ === "string"
+      ? __PLAYGROUND_REVISION__
+      : "unknown",
+});
 
 const diagnosis = new ChatDiagnosis(() => {
   if (diagnosis.isComplete()) {
@@ -415,6 +428,16 @@ function handleRenderRequest(
     reason?: CallErrorValue<VersionedProductRendererRenderError>,
   ) => void,
 ): () => void {
+  // The host keeps the footer card, so it asks for it again after a worker
+  // restart; the card needs nothing from this process.
+  if (request.context.tag === "ChatRoomFooter") {
+    const { roomId, messageType } = request.context.value;
+    if (messageType !== HOST_STORE_FOOTER_TYPE) {
+      throw new Error(`unsupported footer type: ${messageType}`);
+    }
+    send(hostStoreTest.renderFooter(roomId));
+    return () => {};
+  }
   if (request.context.tag !== "ChatMessage") {
     throw new Error(`unsupported renderer context: ${request.context.tag}`);
   }
@@ -502,6 +525,22 @@ async function handleAction(
       "Chat/action_subscribe",
       "received MessagePosted with the originating room",
     );
+    return;
+  }
+  if (HostStoreTest.isCommand(text)) {
+    // Commands from any other room are ignored, so the test rooms stay empty.
+    if (action.roomId !== (await playgroundRoom)) return;
+    const reply = await hostStoreTest.handle(text);
+    const posted = await chat.postMessage({
+      roomId: action.roomId,
+      payload: { tag: "Text", value: { text: reply } },
+    });
+    if (posted.isErr()) {
+      console.error(
+        "Unable to post the host store test reply",
+        JSON.stringify(posted.error),
+      );
+    }
     return;
   }
   if (!text.startsWith(ECHO_COMMAND)) return;

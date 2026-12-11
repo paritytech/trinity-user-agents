@@ -164,12 +164,19 @@ pub trait PassScope: Send + Sync {
     fn proven_not_completed(&self, _tx: &DurableTxEntry, _head: HeadKind) -> bool {
         false
     }
+
+    /// Positive proof that no block after `head` can include `tx`
+    fn proven_unincludable(&self, _tx: &DurableTxEntry, _head: HeadKind) -> bool {
+        false
+    }
 }
 ```
 
 The oracle works on batches of transactions so that consumers can read efficiently in bulk, for example when the side effects are storage entries. A recovery pass calls `open_pass` once per domain, with the domain's undecided transactions that no watch follows. An oracle whose answers depend on other transactions of its domain resolves those dependencies among the transactions it is given; one decided only later in the pass is taken into account on the next pass.
 
 `proven_completed` and `proven_not_completed` are separate methods because the oracle's answer has three possible values: completed, not completed, or unknown.
+
+`proven_unincludable` lets a transaction fail before its era ends. A transaction signed for a nonce, such as an account nonce or the state nonce of an NFT, can no longer be included once something else uses that nonce up. The engine asks it only at the finalized head. When the oracle proves it there and the block search has read every block up to that head without finding the transaction, the transaction fails as `Expired`. Finding the transaction still decides it, so a transaction whose own inclusion used up its nonce succeeds.
 
 ### Submission policies
 

@@ -9,23 +9,42 @@ struct MemberStatusResult: BatchStorageSubscriptionResult {
         let ringPosition: MembersPallet.RingPosition?
     }
 
-    /// Ring state is shared, so these arrive per ring rather than per voucher.
     struct RingStatusUpdate {
         let recycler: RecyclerKey
         let ringKeysStatus: MembersPallet.RingKeysStatus?
     }
 
-    /// `RecyclersUnloadedCount` for a ring. The entry is an `OptionQuery` populated only as aliases
-    /// are unloaded, so an absent reading means "none yet", not "unknown".
+    /// The entry is created on the first unload, so an absent reading means "none yet", not "unknown".
     struct UnloadedCountUpdate {
         let recycler: RecyclerKey
         let unloadedCount: UInt32?
     }
 
+    /// An unspent voucher has no alias row, so absent reads as unspent; only `.unloaded` proves a spend.
+    struct AliasUpdate {
+        let index: CoinageKeyIndex
+        let aliasState: CoinagePallet.AliasState?
+    }
+
     let ringPositionUpdates: [MemberUpdate]
     let ringStatusUpdates: [RingStatusUpdate]
     let unloadedCountUpdates: [UnloadedCountUpdate]
+    let aliasUpdates: [AliasUpdate]
     let blockHash: BlockHashData?
+
+    init(
+        ringPositionUpdates: [MemberUpdate] = [],
+        ringStatusUpdates: [RingStatusUpdate] = [],
+        unloadedCountUpdates: [UnloadedCountUpdate] = [],
+        aliasUpdates: [AliasUpdate] = [],
+        blockHash: BlockHashData? = nil
+    ) {
+        self.ringPositionUpdates = ringPositionUpdates
+        self.ringStatusUpdates = ringStatusUpdates
+        self.unloadedCountUpdates = unloadedCountUpdates
+        self.aliasUpdates = aliasUpdates
+        self.blockHash = blockHash
+    }
 
     init(
         values: [BatchStorageSubscriptionResultValue],
@@ -35,6 +54,7 @@ struct MemberStatusResult: BatchStorageSubscriptionResult {
         var updates: [MemberUpdate] = []
         var ringStatusUpdates: [RingStatusUpdate] = []
         var unloadedCountUpdates: [UnloadedCountUpdate] = []
+        var aliasUpdates: [AliasUpdate] = []
 
         for item in values {
             guard
@@ -77,12 +97,21 @@ struct MemberStatusResult: BatchStorageSubscriptionResult {
                     recycler: recycler,
                     unloadedCount: count?.value
                 ))
+
+            case let .alias(index):
+                let aliasState = try? item.value.map(
+                    to: CoinagePallet.AliasState?.self,
+                    with: context
+                )
+
+                aliasUpdates.append(.init(index: index, aliasState: aliasState))
             }
         }
 
         ringPositionUpdates = updates
         self.ringStatusUpdates = ringStatusUpdates
         self.unloadedCountUpdates = unloadedCountUpdates
+        self.aliasUpdates = aliasUpdates
         blockHash = try blockHashJson.map(to: BlockHashData?.self, with: context)
     }
 }
