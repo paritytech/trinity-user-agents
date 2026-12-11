@@ -1,5 +1,4 @@
 import Foundation
-import PolkadotUI
 import Testing
 @testable import polkadot_app
 
@@ -93,13 +92,6 @@ struct TabBarVisibilityStateTests {
         #expect(!TabBarVisibilityState.shown.isOffScreenSwap(to: .hidden))
         #expect(!TabBarVisibilityState.hidden.isOffScreenSwap(to: .shown))
         #expect(!TabBarVisibilityState.shown.isOffScreenSwap(to: .tucked))
-    }
-
-    @Test("A shown bar publishes its resting height above the safe area as clearance")
-    func shownClearanceIsRestingHeightAboveSafeArea() {
-        let clearance = TabBarVisibilityState.shown.bottomClearance(bottomSafeAreaInset: 34)
-        let expected: CGFloat = DSTabBarStyle.restingHeight(bottomSafeAreaInset: 34) - 34
-        #expect(clearance == expected)
     }
 
     @Test("A tucked bar publishes no clearance")

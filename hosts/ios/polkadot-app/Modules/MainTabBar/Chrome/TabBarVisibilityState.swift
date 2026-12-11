@@ -41,13 +41,17 @@ extension TabBarVisibilityState {
         }
     }
 
+    /// The space a shown bar keeps between its top edge and the content above it.
+    static let clearanceGap: CGFloat = 8
+
     /// The Clearance a bar in this state publishes for its content. A shown bar takes its resting height above the
-    /// bottom safe area; a tucked or hidden bar takes none.
+    /// bottom safe area plus `clearanceGap`; a tucked or hidden bar takes none.
     func bottomClearance(bottomSafeAreaInset: CGFloat) -> CGFloat {
         guard self == .shown else {
             return 0
         }
-        return DSTabBarStyle.restingHeight(bottomSafeAreaInset: bottomSafeAreaInset) - bottomSafeAreaInset
+        let restingHeight = DSTabBarStyle.restingHeight(bottomSafeAreaInset: bottomSafeAreaInset)
+        return restingHeight - bottomSafeAreaInset + Self.clearanceGap
     }
 
     /// The override a new screen starts with when the bar comes from this state. Only a tucked bar carries over,
