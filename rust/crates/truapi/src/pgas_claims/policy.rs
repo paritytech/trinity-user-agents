@@ -19,6 +19,7 @@ use super::{
 use crate::{
 	durable::{
 		DeferredDurableTx, DurableTxEntry, DurableTxId, PolicyError, PolicyParams, Preparation,
+		WaitCondition,
 		SubmissionPolicy, VerdictFailureKind,
 	},
 	unix_time::current_unix_secs,
@@ -53,12 +54,12 @@ enum PreparedClaim {
 }
 
 impl PreparedClaim {
-	/// The engine's answer for the claim, none when it is retried later.
-	fn into_answer(self) -> Option<Preparation> {
+	/// The engine's answer for the claim.
+	fn into_answer(self) -> Preparation {
 		match self {
-			Self::Success(built) => Some(Preparation::Ready { extrinsic: built.extrinsic, params: None }),
-			Self::GiveUp => Some(Preparation::GiveUp),
-			Self::Retry => None,
+			Self::Success(built) => Preparation::Ready { extrinsic: built.extrinsic, params: None },
+			Self::GiveUp => Preparation::GiveUp,
+			Self::Retry => Preparation::Wait(WaitCondition::AskAgain),
 		}
 	}
 }
@@ -110,15 +111,15 @@ impl SubmissionPolicy for PgasClaimPolicy {
 	) -> Result<HashMap<DurableTxId, Preparation>, PolicyError> {
 		let now = current_unix_secs();
 		let mut excluded = self.recent.lock().consumed_slots(now);
-		let mut answers = HashMap::new();
-		for claim in planned_claims(batch) {
+		let (planned, undecodable) = planned_claims(batch);
+		let mut answers: HashMap<DurableTxId, Preparation> =
+			undecodable.into_iter().map(|id| (id, Preparation::GiveUp)).collect();
+		for claim in planned {
 			let prepared = self.prepare_claim(&claim, &excluded, now).await;
 			if let PreparedClaim::Success(built) = &prepared {
 				self.consume_slot(&mut excluded, built.slot, now);
 			}
-			if let Some(answer) = prepared.into_answer() {
-				answers.insert(claim.id, answer);
-			}
+			answers.insert(claim.id, prepared.into_answer());
 		}
 		Ok(answers)
 	}
@@ -135,20 +136,19 @@ fn unbuilt_claim(claim: &PlannedClaim, error: &ClaimBuildError) -> PreparedClaim
 	}
 }
 
-/// The claims of `batch` whose params decode. Only registration writes
-/// these params, so a row that does not decode is left out rather than
-/// answered.
-fn planned_claims(batch: &[DeferredDurableTx]) -> Vec<PlannedClaim> {
-	batch.iter().filter_map(planned_claim).collect()
+/// The claims of `batch` whose params decode, and the ids of the rows whose
+/// params do not. Only registration writes these params, so a row that does
+/// not decode can never be built.
+fn planned_claims(batch: &[DeferredDurableTx]) -> (Vec<PlannedClaim>, Vec<DurableTxId>) {
+	use itertools::Itertools;
+	batch.iter().map(planned_claim).partition_result()
 }
 
-/// `deferred` as a claim, or `None` when its params do not decode.
-fn planned_claim(deferred: &DeferredDurableTx) -> Option<PlannedClaim> {
-	ClaimParams::try_from(&deferred.plan.params).ok().map(|params| PlannedClaim {
-		id: deferred.id,
-		attempts: deferred.attempts,
-		params,
-	})
+/// `deferred` as a claim, or its id when its params do not decode.
+fn planned_claim(deferred: &DeferredDurableTx) -> Result<PlannedClaim, DurableTxId> {
+	ClaimParams::try_from(&deferred.plan.params)
+		.map(|params| PlannedClaim { id: deferred.id, attempts: deferred.attempts, params })
+		.map_err(|_| deferred.id)
 }
 
 #[cfg(test)]

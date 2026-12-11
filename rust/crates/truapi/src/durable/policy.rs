@@ -30,8 +30,9 @@ pub trait SubmissionPolicy: Send + Sync {
 	/// succeeded or failed with
 	/// [`OnDependencyFailure::Ignore`](super::model::OnDependencyFailure::Ignore), so
 	/// decide each transaction from itself, the ledger and the chain, never
-	/// from what the batch holds. A transaction missing from the answer keeps
-	/// waiting. An error is never a verdict: the batch is asked again later.
+	/// from what the batch holds. The answer has an entry for every
+	/// transaction of `batch`. An error is never a verdict: the batch is asked
+	/// again later.
 	async fn prepare(
 		&self,
 		batch: &[DeferredDurableTx],
@@ -49,9 +50,31 @@ pub enum Preparation {
 		/// policy learned while building it. `None` keeps the row's.
 		params: Option<PolicyParams>,
 	},
+	/// It cannot be built yet. The engine asks again once `WaitCondition`
+	/// holds, and after a fixed interval at the latest.
+	Wait(WaitCondition),
 	/// It can never be built. The transaction fails.
 	GiveUp,
 }
+
+/// What a waiting transaction waits for, besides the fixed interval after
+/// which the engine asks about it again anyway.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WaitCondition {
+	/// Nothing the engine can watch. The transaction is asked about again
+	/// after the fixed interval, or sooner when a transaction of its domain
+	/// changes.
+	AskAgain,
+	/// The tag that [`DurableTxEngine::on_wait_tag`](super::DurableTxEngine::on_wait_tag)
+	/// fires for the transaction's domain. The transaction is asked about
+	/// again as soon as it fires.
+	Tag(PendingSubmissionWaitTag),
+}
+
+/// A domain's name for something its waiting transactions can wait for, such
+/// as one account's state. Only the domain gives it meaning.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingSubmissionWaitTag(pub Vec<u8>);
 
 /// Why a policy could not answer for a batch this time.
 #[derive(Debug, Clone, thiserror::Error)]

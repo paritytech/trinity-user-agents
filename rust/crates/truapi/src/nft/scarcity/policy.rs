@@ -15,7 +15,7 @@ use crate::{
 	chain::{ExtrinsicService, MortalExtrinsic},
 	durable::{
 		DeferredDurableTx, DependencyStatus, DependencyStatusRecord, DurableTxEntry, DurableTxId,
-		PolicyError, PolicyParams, Preparation, SubmissionPolicy, VerdictFailureKind,
+		PolicyError, PolicyParams, Preparation, SubmissionPolicy, VerdictFailureKind, WaitCondition,
 	},
 	host_internal::extrinsic::Sr25519Signer,
 	nft::{ImportedSecretStore, ItemKey, ItemSigner, ItemSlot},
@@ -224,17 +224,17 @@ impl SubmissionPolicy for ScarcityTransferPolicy {
 		&self,
 		batch: &[DeferredDurableTx],
 	) -> Result<HashMap<DurableTxId, Preparation>, PolicyError> {
-		let planned = planned_transfers(batch);
+		let (planned, undecodable) = planned_transfers(batch);
 		let context = self.deps.chain.transfer_context().await.map_err(policy_error)?;
 		let views = self.read_transfer_views(context.best.hash, &planned).await?;
 		let budget = self.deps.budget.current_budget().await.map_err(policy_error)?;
 		let build =
 			BatchBuild::born_at(&self.deps.extrinsics, self.deps.genesis, context, budget).await?;
-		let mut prepared = HashMap::new();
+		let mut prepared: HashMap<DurableTxId, Preparation> =
+			undecodable.into_iter().map(|id| (id, Preparation::GiveUp)).collect();
 		for (transfer, view) in planned.iter().zip(views) {
-			if let Some(answer) = self.preparation_of(transfer, view, &build).await {
-				prepared.insert(transfer.id, answer);
-			}
+			let answer = self.preparation_of(transfer, view, &build).await;
+			prepared.insert(transfer.id, answer);
 		}
 		Ok(prepared)
 	}
@@ -261,24 +261,24 @@ impl ScarcityTransferPolicy {
 		Ok(zip_views(sources_held, destinations_held, locks))
 	}
 
-	/// The answer for `transfer`, or `None` while it waits. A transfer that
-	/// cannot be signed yet, as without a session, waits like any other, so
-	/// its wait limit still applies.
+	/// The answer for `transfer`. A transfer that cannot be signed yet, as
+	/// without a session, waits like any other, so its wait limit still
+	/// applies.
 	async fn preparation_of(
 		&self,
 		transfer: &PlannedTransfer,
 		view: TransferView,
 		build: &BatchBuild,
-	) -> Option<Preparation> {
+	) -> Preparation {
 		let nft_transfer = match decide_from_chain(transfer, view, &build.budget) {
-			TransferDecision::GiveUp => return Some(Preparation::GiveUp),
-			TransferDecision::Wait => return give_up_after_limit(transfer, build.now),
+			TransferDecision::GiveUp => return Preparation::GiveUp,
+			TransferDecision::Wait => return wait_within_limit(transfer, build.now),
 			TransferDecision::Build(nft_transfer) => nft_transfer,
 		};
 		match self.sign_transfer(transfer, &nft_transfer, build).await {
-			SignedTransfer::Ready(ready) => Some(ready),
-			SignedTransfer::Unsignable => Some(Preparation::GiveUp),
-			SignedTransfer::Unavailable => give_up_after_limit(transfer, build.now),
+			SignedTransfer::Ready(ready) => ready,
+			SignedTransfer::Unsignable => Preparation::GiveUp,
+			SignedTransfer::Unavailable => wait_within_limit(transfer, build.now),
 		}
 	}
 
@@ -358,23 +358,24 @@ fn log_unsigned_transfer(error: impl core::fmt::Display) -> SignedTransfer {
 	SignedTransfer::Unavailable
 }
 
-/// The transfers of `batch` whose params decode. Only registration writes
-/// these params, so a row that does not decode is left out rather than
-/// answered.
-fn planned_transfers(batch: &[DeferredDurableTx]) -> Vec<PlannedTransfer> {
-	batch.iter().filter_map(planned_transfer).collect()
+/// The transfers of `batch` whose params decode, and the ids of the rows
+/// whose params do not. Only registration writes these params, so a row
+/// that does not decode can never be built.
+fn planned_transfers(batch: &[DeferredDurableTx]) -> (Vec<PlannedTransfer>, Vec<DurableTxId>) {
+	use itertools::Itertools;
+	batch.iter().map(planned_transfer).partition_result()
 }
 
-/// `deferred` as a transfer, or `None` when its params do not decode.
-fn planned_transfer(deferred: &DeferredDurableTx) -> Option<PlannedTransfer> {
+/// `deferred` as a transfer, or its id when its params do not decode.
+fn planned_transfer(deferred: &DeferredDurableTx) -> Result<PlannedTransfer, DurableTxId> {
 	TransferParams::try_from(&deferred.plan.params)
-		.ok()
 		.map(|params| PlannedTransfer {
 			id: deferred.id,
 			attempts: deferred.attempts,
 			params,
 			dependencies: deferred.dependencies.clone(),
 		})
+		.map_err(|_| deferred.id)
 }
 
 /// One view per transfer from the three reads, which answer in the same order.
@@ -394,9 +395,12 @@ fn zip_views(
 }
 
 /// [`Preparation::GiveUp`] once `transfer` waited past its limit, at unix
-/// time `now`.
-fn give_up_after_limit(transfer: &PlannedTransfer, now: u64) -> Option<Preparation> {
-	(now >= transfer.params.give_up_after).then_some(Preparation::GiveUp)
+/// time `now`, and a wait before that.
+fn wait_within_limit(transfer: &PlannedTransfer, now: u64) -> Preparation {
+	if now >= transfer.params.give_up_after {
+		return Preparation::GiveUp;
+	}
+	Preparation::Wait(WaitCondition::AskAgain)
 }
 
 /// What the chain says about `transfer`, against the move `budget`. A source

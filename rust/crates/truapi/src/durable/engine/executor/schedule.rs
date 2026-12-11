@@ -5,7 +5,10 @@ use core::time::Duration;
 use std::collections::{HashMap, HashSet};
 
 use super::backoff::{ASK_AGAIN, cooldown};
-use crate::durable::model::{DeferredDurableTx, DurableTxId};
+use crate::durable::{
+	model::{DeferredDurableTx, DurableTxId},
+	policy::PendingSubmissionWaitTag,
+};
 
 /// The time from which each waiting row may be handed to the policy. Held in
 /// the worker's memory only: a new worker starts every row afresh.
@@ -18,7 +21,9 @@ pub struct Schedule {
 struct Due {
 	attempts: u32,
 	at: Duration,
-	unanswered: bool,
+	asked: bool,
+	/// The tag its policy last said it waits for.
+	wait_tag: Option<PendingSubmissionWaitTag>,
 }
 
 impl Schedule {
@@ -32,7 +37,8 @@ impl Schedule {
 			let seen = self.rows.get(&row.id).is_some_and(|due| due.attempts == row.attempts);
 			if !seen {
 				let at = now + cooldown(row.attempts);
-				self.rows.insert(row.id, Due { attempts: row.attempts, at, unanswered: false });
+				let due = Due { attempts: row.attempts, at, asked: false, wait_tag: None };
+				self.rows.insert(row.id, due);
 			}
 		}
 	}
@@ -49,16 +55,34 @@ impl Schedule {
 		for id in ids {
 			if let Some(due) = self.rows.get_mut(&id) {
 				due.at = now + ASK_AGAIN;
-				due.unanswered = true;
+				due.asked = true;
+				due.wait_tag = None;
 			}
 		}
 	}
 
-	/// Makes every row asked about without an answer due at once: a change
+	/// Makes every row asked about and still waiting due at once: a change
 	/// in the domain may be what its policy was waiting for.
 	pub fn domain_changed(&mut self, now: Duration) {
-		for due in self.rows.values_mut().filter(|due| due.unanswered) {
+		for due in self.rows.values_mut().filter(|due| due.asked) {
 			due.at = due.at.min(now);
+		}
+	}
+
+	/// Makes `id` due at once when `tag` fires, as well as after
+	/// [`ASK_AGAIN`].
+	pub fn wait_for_tag(&mut self, id: DurableTxId, tag: PendingSubmissionWaitTag) {
+		if let Some(due) = self.rows.get_mut(&id) {
+			due.wait_tag = Some(tag);
+		}
+	}
+
+	/// Makes every row waiting for `tag` due at once.
+	pub fn tag_fired(&mut self, tag: &PendingSubmissionWaitTag, now: Duration) {
+		let waiting = self.rows.values_mut().filter(|due| due.wait_tag.as_ref() == Some(tag));
+		for due in waiting {
+			due.at = due.at.min(now);
+			due.wait_tag = None;
 		}
 	}
 

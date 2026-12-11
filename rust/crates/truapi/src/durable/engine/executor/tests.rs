@@ -2,6 +2,7 @@ mod batching;
 mod dependencies;
 mod pacing;
 mod races;
+mod wait_tags;
 
 use std::sync::{
 	Arc,
@@ -14,7 +15,7 @@ use super::*;
 use crate::{
 	durable::{
 		model::{DurableTxFailureKind, DurableTxId, DurableTxStatus, SubmissionPlan},
-		policy::{PolicyError, Preparation},
+		policy::{PolicyError, Preparation, WaitCondition},
 		testing::{
 			DeferredTxHarness, PrepareAnswer, ScriptedPolicy, answer_all_with, extrinsic,
 			extrinsic_for_index, first_builds, other_domain, test_domain, test_plan,

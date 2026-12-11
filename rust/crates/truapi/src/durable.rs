@@ -18,6 +18,7 @@ mod oracle;
 mod ownership;
 mod policy;
 mod search;
+mod wait_tag_signals;
 
 #[cfg(test)]
 mod testing;
@@ -38,4 +39,6 @@ pub use model::{
 	VerdictFailureKind, VerdictStatus, Window,
 };
 pub use oracle::{CompletionOracle, DurableRegistry, PassScope, Unobservable};
-pub use policy::{PolicyError, Preparation, SubmissionPolicy};
+pub use policy::{
+	PendingSubmissionWaitTag, PolicyError, Preparation, SubmissionPolicy, WaitCondition,
+};

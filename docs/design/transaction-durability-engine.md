@@ -199,7 +199,13 @@ pub trait SubmissionPolicy: Send + Sync {
 
 pub enum Preparation {
     Ready(MortalExtrinsic),
+    Wait(WaitCondition),
     GiveUp,
+}
+
+pub enum WaitCondition {
+    AskAgain,
+    Tag(PendingSubmissionWaitTag),
 }
 ```
 
@@ -208,6 +214,8 @@ pub enum Preparation {
 `prepare`, on the other hand, may take as long as it needs to build a transaction and wait until it is actually valid. For example, a policy that builds a ring-VRF proof might wait in `prepare` until the account is included in the ring.
 
 `prepare` can also return `GiveUp`, which abandons the transaction and marks it as `Failure(Abandoned)`.
+
+`prepare` answers every transaction it is given. `Wait` keeps a transaction in `PendingSubmission`, and the engine asks about it again after 30 seconds, or sooner when a transaction of its domain changes. `Wait(Tag(tag))` also names what the transaction waits for. A domain that sees that thing change calls `DurableTxEngine::on_wait_tag(domain, tag)`, and the engine asks again at once about every transaction of the domain that waits for the tag. The NFT domain, for example, can wait on an item key and fire its tag when the holding tracker sees what the key holds change. A tag only makes the next question earlier, so a policy that decides on its own clock, such as a wait limit, is still asked within 30 seconds.
 
 ### Dependencies
 
