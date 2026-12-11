@@ -277,8 +277,8 @@ fn a_missing_part_of_the_asset_is_named_and_not_retried() {
 }
 
 /// The host writes the facts kept for the chains it runs now. Facts kept for
-/// chains that restarted describe chains that are gone, so they are not
-/// these chains' facts, and storing these replaces them.
+/// chains that restarted describe chains that are gone, and storing these
+/// replaces them.
 #[test]
 fn facts_are_kept_for_the_chains_they_were_read_from() {
 	let db = open_memory_core_db();

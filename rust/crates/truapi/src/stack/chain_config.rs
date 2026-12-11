@@ -46,10 +46,10 @@ impl StackServices {
 	/// The entries of the chain that issues the payment asset and of the
 	/// chain that runs Coinage take the asset as [`PaymentAsset::write_into`]
 	/// describes, from the facts the core read from those chains and keeps
-	/// in the core database in `database_directory`. While the core keeps no
-	/// facts, as before its first read or after a chain said it does not hold
-	/// the asset, the asset stays as `config` lists it, and so it does when
-	/// the database does not open, which is logged. Once what the core keeps
+	/// in the core database in `database_directory`. The asset stays as
+	/// `config` lists it while the core keeps no facts, as before its first
+	/// read or after a chain said it does not hold the asset, and when the
+	/// database does not open, which is logged. Once what the core keeps
 	/// changes, [`NativeStackCallbacks::chain_config_changed`] asks the host
 	/// to take the config again.
 	///

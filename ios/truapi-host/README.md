@@ -132,7 +132,7 @@ runtime as `HostRuntimeConfig.launchServices`. Both are documented in
 into the app's own chain config, with the payment asset as the core read it from
 the stack's chains, as
 [chain_config.rs](../../rust/crates/truapi/src/stack/chain_config.rs) describes.
-Pass the directory the runtime keeps its database in. When what the core read
+Pass the directory the runtime keeps its database in. When a read of the core
 changes that config, the bridge's `chainConfigChanged()` asks the app to write it
 again.
 

@@ -154,9 +154,9 @@ impl PaymentAssetChains {
 		db.read(move |conn| Ok(stored_facts(conn, &read_for)?)).await
 	}
 
-	/// Keeps `facts` in `db` as the facts read for these chains, or keeps no
-	/// facts when `facts` is `None`, in place of any facts it holds, and
-	/// answers whether that differs from what it held for these chains.
+	/// Replaces any facts `db` holds with `facts`, read for these chains, or
+	/// with none when `facts` is `None`, and answers whether that differs
+	/// from what it held for these chains.
 	pub async fn store_facts(
 		&self,
 		db: &Db,
