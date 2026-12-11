@@ -4041,11 +4041,14 @@ impl crate::runtime::FundingFeed for GatedFundingPlatform {
 // asked of it, and is let go once the user leaves without picking one.
 #[test]
 fn provider_workers_run_while_the_overlay_is_up() {
-	use crate::host_logic::worker::WorkerTransition::{Start, Stop};
+	use WorkerTransition::{Start, Stop};
 	let services = funding_services();
 	offer_provider(&services, "ramp.dot", RAMP_MANIFEST);
 	let workers = Arc::new(DemandRecorder::default());
-	assert!(services.workers().install_worker_controller(workers.clone()));
+	assert!(
+		services.workers().install_engine(workers.clone()),
+		"a host installs its worker engine once"
+	);
 	let (answer, answered) = futures::channel::oneshot::channel();
 	let platform = GatedFundingPlatform::new(&services, Some(answered));
 	assert!(services.funding().install_feed(platform.clone()));
@@ -4086,7 +4089,7 @@ fn provider_workers_run_while_the_overlay_is_up() {
 // worker that would be refused each time it connects.
 #[test]
 fn the_overlay_starts_no_worker_for_a_provider_the_stack_does_not_serve() {
-	use crate::host_logic::worker::WorkerTransition::{Start, Stop};
+	use WorkerTransition::{Start, Stop};
 	let tasks = HeldTasks::default();
 	let services = funding_services_on(&crate::store::open_memory_core_db(), tasks.spawner());
 	let entry = |provider_id: &str| crate::host_logic::funding_providers::FundingProviderEntry {
@@ -4098,7 +4101,10 @@ fn the_overlay_starts_no_worker_for_a_provider_the_stack_does_not_serve() {
 	drop(tasks.take());
 	let offered = services.funding_providers().quote_targets();
 	let workers = Arc::new(DemandRecorder::default());
-	assert!(services.workers().install_worker_controller(workers.clone()));
+	assert!(
+		services.workers().install_engine(workers.clone()),
+		"a host installs its worker engine once"
+	);
 	assert!(services.funding().install_platform(RecordingFundingPlatform::answering(
 		crate::platform::FundingPresentOutcome::Dismissed,
 	)));
@@ -4130,7 +4136,10 @@ fn a_quote_starts_no_worker_for_a_provider_the_stack_does_not_serve() {
 	let services = funding_services_on(&crate::store::open_memory_core_db(), tasks.spawner());
 	offer_provider(&services, "ramp.elsewhere", RAMP_MANIFEST);
 	let workers = Arc::new(DemandRecorder::default());
-	assert!(services.workers().install_worker_controller(workers.clone()));
+	assert!(
+		services.workers().install_engine(workers.clone()),
+		"a host installs its worker engine once"
+	);
 	assert!(services.funding().install_platform(RecordingFundingPlatform::answering(
 		crate::platform::FundingPresentOutcome::Started,
 	)));
@@ -4176,7 +4185,7 @@ fn a_quote_starts_no_worker_for_a_provider_the_stack_does_not_serve() {
 // the host is not asked to start it, while a provider still served is held.
 #[test]
 fn a_restored_session_starts_no_worker_for_a_provider_the_stack_does_not_serve() {
-	use crate::host_logic::worker::WorkerTransition::Start;
+	use WorkerTransition::Start;
 	let db = crate::store::open_memory_core_db();
 	let (host_config, _) = runtime_config("funding.dot");
 	// Each session is stored by a host on its provider's TLD.
@@ -4223,7 +4232,10 @@ fn a_restored_session_starts_no_worker_for_a_provider_the_stack_does_not_serve()
 	let tasks = HeldTasks::default();
 	let after = funding_services_on(&db, tasks.spawner());
 	let workers = Arc::new(DemandRecorder::default());
-	assert!(after.workers().install_worker_controller(workers.clone()));
+	assert!(
+		after.workers().install_engine(workers.clone()),
+		"a host installs its worker engine once"
+	);
 	assert!(after.install_funding_platform(RecordingFundingPlatform::answering(
 		crate::platform::FundingPresentOutcome::Started,
 	)));
@@ -7180,28 +7192,32 @@ fn local_storage_subscribe_interrupts_on_a_platform_stream_failure() {
 	);
 }
 
-/// Records every worker-demand transition the ledger reports.
+/// Records every transition the worker manager requests.
 #[derive(Default)]
 struct DemandRecorder {
-	transitions: Mutex<Vec<(String, crate::host_logic::worker::WorkerTransition)>>,
+	transitions: Arc<Mutex<Vec<(String, WorkerTransition)>>>,
+	attempts: Mutex<std::collections::HashMap<String, Arc<crate::WorkerAttempt>>>,
 }
 
 impl DemandRecorder {
-	fn seen(&self) -> Vec<(String, crate::host_logic::worker::WorkerTransition)> {
+	fn seen(&self) -> Vec<(String, WorkerTransition)> {
 		self.transitions.lock().expect("demand recorder mutex poisoned").clone()
+	}
+
+	fn attempt(&self, product: &str) -> Arc<crate::WorkerAttempt> {
+		self.attempts.lock().expect("demand recorder mutex poisoned")[product].clone()
 	}
 }
 
-impl crate::host_logic::worker::WorkerController for DemandRecorder {
-	fn request_worker_transition(
-		&self,
-		product_id: &ProductId,
-		transition: crate::host_logic::worker::WorkerTransition,
-	) {
-		self.transitions
-			.lock()
-			.expect("demand recorder mutex poisoned")
-			.push((product_id.to_string(), transition));
+impl crate::WorkerEngine for DemandRecorder {
+	fn start(&self, attempt: Arc<crate::WorkerAttempt>) -> Arc<dyn crate::WorkerLaunch> {
+		let product = attempt.product().to_string();
+		self.attempts.lock().unwrap().insert(product.clone(), attempt);
+		let transitions = self.transitions.clone();
+		transitions.lock().unwrap().push((product.clone(), WorkerTransition::Start));
+		Arc::new(move || {
+			transitions.lock().unwrap().push((product.clone(), WorkerTransition::Stop))
+		})
 	}
 }
 
@@ -9854,14 +9870,17 @@ fn a_provider_closes_its_screen_for_a_session_it_serves() {
 // once it connects.
 #[test]
 fn a_provider_worker_that_crashes_mid_session_is_started_and_assigned_again() {
-	use crate::host_logic::worker::WorkerTransition::Start;
+	use WorkerTransition::Start;
 	let services = funding_services();
 	assert!(services.funding().install_platform(RecordingFundingPlatform::answering(
 		crate::platform::FundingPresentOutcome::Started,
 	)));
 	offer_provider(&services, "ramp.dot", RAMP_MANIFEST);
 	let workers = Arc::new(DemandRecorder::default());
-	assert!(services.workers().install_worker_controller(workers.clone()));
+	assert!(
+		services.workers().install_engine(workers.clone()),
+		"a host installs its worker engine once"
+	);
 	let intent = futures::executor::block_on(services.open_funding(
 		None,
 		new_intent(),
@@ -9884,12 +9903,15 @@ fn a_provider_worker_that_crashes_mid_session_is_started_and_assigned_again() {
 	services.funding().unlink(&ProductId::for_test("ramp.dot"), &crashed);
 	let before_crash = workers.seen().len();
 
-	services.worker_exited(&ProductId::for_test("ramp.dot"));
+	workers.attempt("ramp.dot").failed("provider exited");
 	let restarted = connect_provider(&services, "ramp.dot").calls(1);
 
 	assert_eq!(
 		(workers.seen().split_off(before_crash), restarted),
-		(vec![("ramp.dot".to_string(), Start)], assigned)
+		(
+			vec![("ramp.dot".to_string(), WorkerTransition::Stop), ("ramp.dot".to_string(), Start)],
+			assigned
+		)
 	);
 }
 
@@ -13310,28 +13332,22 @@ fn a_cancel_offer_lapses_on_time_once_money_moved() {
 	assert_eq!((offered, lapsed), (true, true));
 }
 
-/// A worker controller that, as `ramp.dot`'s worker starts, ends session
+/// A worker engine that, as `ramp.dot`'s worker starts, ends session
 /// `ends`, the way a worker that calls back while starting can.
-struct EndingWorkerController {
+struct EndingWorkerEngine {
 	services: std::sync::Weak<RuntimeServices>,
 	ends: Mutex<Option<String>>,
 }
 
-impl crate::host_logic::worker::WorkerController for EndingWorkerController {
-	fn request_worker_transition(
-		&self,
-		product_id: &ProductId,
-		transition: crate::host_logic::worker::WorkerTransition,
-	) {
-		if product_id.as_str() != "ramp.dot" ||
-			transition != crate::host_logic::worker::WorkerTransition::Start
-		{
-			return;
+impl crate::WorkerEngine for EndingWorkerEngine {
+	fn start(&self, attempt: Arc<crate::WorkerAttempt>) -> Arc<dyn crate::WorkerLaunch> {
+		if attempt.product().as_str() != "ramp.dot" {
+			return Arc::new(|| {});
 		}
 		let (Some(services), Some(intent)) =
 			(self.services.upgrade(), self.ends.lock().expect("ends mutex poisoned").take())
 		else {
-			return;
+			return Arc::new(|| {});
 		};
 		// Ended before the callback returns, on a thread of its own as the
 		// callback runs on the core's executor.
@@ -13347,6 +13363,7 @@ impl crate::host_logic::worker::WorkerController for EndingWorkerController {
 		})
 		.join()
 		.expect("ending thread");
+		Arc::new(|| {})
 	}
 }
 
@@ -13387,11 +13404,11 @@ fn a_session_ended_while_workers_start_lets_its_worker_go() {
 	);
 
 	let after = funding_services_on(&db, Spawner::for_test());
-	let controller = Arc::new(EndingWorkerController {
+	let engine = Arc::new(EndingWorkerEngine {
 		services: Arc::downgrade(&after),
 		ends: Mutex::new(Some(second.clone())),
 	});
-	assert!(after.workers().install_worker_controller(controller));
+	assert!(after.workers().install_engine(engine), "a host installs its worker engine once");
 	assert!(after.install_funding_platform(RecordingFundingPlatform::answering(
 		crate::platform::FundingPresentOutcome::Started,
 	)));

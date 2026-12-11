@@ -1,13 +1,11 @@
 mod public_profile;
+mod workers;
 
 use super::*;
 use crate::{
 	PairedSsoPeer,
 	native::tests::*,
-	platform::{
-		ExecutableKind, PermissionAuthorizationRequest, PermissionAuthorizationStatus,
-		PermissionDecision,
-	},
+	platform::{PermissionAuthorizationRequest, PermissionAuthorizationStatus, PermissionDecision},
 };
 use futures::stream::StreamExt;
 use std::sync::{Arc, atomic::Ordering};
@@ -41,16 +39,8 @@ fn a_worker_write_reaches_a_storage_subscription_in_the_products_other_execution
 	let mut config = native_host_runtime_config();
 	config.local_session_secret = None;
 	config.local_session_lite_username = None;
-	let host = native_host_runtime(callbacks.clone(), config);
+	let (host, _claim, worker) = claimed_worker(config, "myapp.dot", callbacks.clone(), None);
 	let screen = open_app(&host, callbacks.clone(), "myapp.dot");
-	let worker = host
-		.open_product_execution(
-			callbacks.clone(),
-			None,
-			None,
-			native_execution_config("myapp.dot", ExecutableKind::Worker),
-		)
-		.expect("open worker execution");
 
 	let key = "myapp.dot/progress".to_string();
 	let mut subscription = screen.transport.adapters.platform.subscribe_storage(key.clone());
@@ -112,56 +102,13 @@ fn the_native_runtime_installs_the_pairing_observer() {
 }
 
 #[test]
-fn process_runtime_shares_authority_and_replaces_one_chat_execution_per_product() {
-	let host = native_host_runtime(Arc::new(EventCallbacks::new()), native_host_runtime_config());
-	let app = open_app(&host, Arc::new(EventCallbacks::new()), "shared.dot");
-	let chat_host = Arc::new(EventCallbacks::new());
-	let chat = host
-		.open_product_execution(
-			chat_host.clone(),
-			Some(chat_host.clone()),
-			None,
-			native_execution_config("shared.dot", ExecutableKind::Worker),
-		)
-		.expect("Chat execution should open");
-
-	assert!(Arc::ptr_eq(&app.runtime, &chat.runtime));
-	std::assert_matches!(
-		app.publish_chat_action(text_chat_action("denied")),
-		Err(crate::ProductRuntimeError::Denied)
-	);
-	chat.publish_chat_action(text_chat_action("buffered"))
-		.expect("Chat action should buffer before connection");
-
-	let replacement = host
-		.open_product_execution(
-			chat_host.clone(),
-			Some(chat_host.clone()),
-			None,
-			native_execution_config("shared.dot", ExecutableKind::Worker),
-		)
-		.expect("replacement Chat execution should open");
-	std::assert_matches!(
-		chat.publish_chat_action(text_chat_action("closed")),
-		Err(crate::ProductRuntimeError::Closed)
-	);
-	assert!(!replacement.transport.is_closed());
-	replacement
-		.publish_chat_action(text_chat_action("fresh"))
-		.expect("replacement execution has a fresh buffer");
-}
-
-#[test]
 fn a_renderer_action_reaches_the_product_that_rendered_it() {
-	let host = native_host_runtime(Arc::new(EventCallbacks::new()), native_host_runtime_config());
-	let execution = host
-		.open_product_execution(
-			Arc::new(EventCallbacks::new()),
-			None,
-			None,
-			native_execution_config("chat.dot", ExecutableKind::Worker),
-		)
-		.expect("Worker execution should open");
+	let (_host, _claim, execution) = claimed_worker(
+		native_host_runtime_config(),
+		"chat.dot",
+		Arc::new(EventCallbacks::new()),
+		None,
+	);
 
 	let admin = execution.admin();
 	let mut actions = futures::executor::block_on(truapi::api::Renderer::action_subscribe(
@@ -180,6 +127,9 @@ fn a_renderer_action_reaches_the_product_that_rendered_it() {
 		payload: Vec::new(),
 	};
 	execution
+		.worker
+		.as_ref()
+		.expect("a worker's owning handle holds its execution")
 		.publish_renderer_action(published.clone())
 		.expect("a Worker execution may publish renderer actions");
 
@@ -194,80 +144,17 @@ fn a_renderer_action_reaches_the_product_that_rendered_it() {
 	assert!(admin.product_runtime().connection().recently_tapped());
 }
 
-struct Updates(std::sync::Mutex<Vec<crate::ResolvedMaterials>>);
-
-impl crate::NativeMaterialsObserver for Updates {
-	fn on_resolved(&self, materials: crate::ResolvedMaterials) {
-		self.0.lock().unwrap().push(materials);
-	}
-}
-
-fn materials_host() -> Arc<NativeTrUApiHostRuntime> {
+fn materials_worker()
+-> (Arc<NativeTrUApiHostRuntime>, Arc<crate::WorkerHold>, Arc<NativeProductExecution>) {
 	let mut config = native_host_runtime_config();
 	config.materials_enabled = true;
-	native_host_runtime(Arc::new(EventCallbacks::new()), config)
-}
-
-/// A material node that falls back in a body a product rendered is the
-/// product's to hear about: the resolution on its execution reports it through the
-/// product's failure stream. A report is not one of the user's taps.
-#[test]
-fn a_material_node_that_falls_back_reaches_the_product_that_rendered_it() {
-	let host = materials_host();
-	let execution = host
-		.open_product_execution(
-			Arc::new(EventCallbacks::new()),
-			None,
-			None,
-			native_execution_config("cards.dot", ExecutableKind::Worker),
-		)
-		.expect("Worker execution should open");
-	let admin = execution.admin();
-	let mut failures = futures::executor::block_on(truapi::api::Renderer::failure_subscribe(
-		admin.product_runtime().as_ref(),
-		&truapi::CallContext::with_request_id("failures-1".to_string()),
-		truapi::versioned::renderer::HostRendererFailureSubscribeRequest::V1,
-	));
-	let context = truapi::latest::RenderContext::PocketCard { card_id: "stamps".to_string() };
-	let over_the_layer_limit = (0..17)
-		.map(|_| truapi::latest::MaterialInstance { material: [7; 32], args: Vec::new() })
-		.collect();
-	let tree = truapi::latest::RendererNode::Materials {
-		props: truapi::latest::MaterialsProps { layers: over_the_layer_limit },
-		children: Vec::new(),
-	};
-
-	let updates = Box::new(Updates(std::sync::Mutex::new(Vec::new())));
-	let _resolution = execution.resolve_materials(tree, context.clone(), true, updates);
-	let delivered = crate::test_support::next(&mut failures)
-		.expect("a failure report")
-		.expect("a failure item")
-		.into_latest();
-
-	assert_eq!(
-		delivered,
-		truapi::latest::HostRendererFailureSubscribeItem {
-			context,
-			node: 0,
-			material: None,
-			reason: truapi::latest::MaterialFailure::LimitExceeded,
-		}
-	);
-	assert!(!admin.product_runtime().connection().recently_tapped());
+	claimed_worker(config, "cards.dot", Arc::new(EventCallbacks::new()), None)
 }
 
 /// A shut execution's products hear of no more failures.
 #[test]
 fn shutting_an_execution_down_closes_its_failure_stream() {
-	let host = materials_host();
-	let execution = host
-		.open_product_execution(
-			Arc::new(EventCallbacks::new()),
-			None,
-			None,
-			native_execution_config("cards.dot", ExecutableKind::Worker),
-		)
-		.expect("Worker execution should open");
+	let (_host, _claim, execution) = materials_worker();
 	let admin = execution.admin();
 
 	execution.shutdown();
@@ -547,6 +434,7 @@ fn a_missing_database_directory_fails_runtime_creation() {
 			database_directory: missing.to_string_lossy().into_owned(),
 			..native_host_runtime_config()
 		},
+		no_workers(),
 	);
 
 	assert!(matches!(result, Err(NativeRuntimeConfigError::DatabaseUnavailable { .. })));
@@ -568,14 +456,13 @@ fn an_execution_opens_only_for_a_product_the_stack_serves() {
 			local_session_lite_username: None,
 			..native_host_runtime_config()
 		};
-		native_host_runtime(callbacks.clone(), config)
-			.open_product_execution(
-				callbacks.clone(),
-				None,
-				None,
-				native_execution_config(product_id, ExecutableKind::App),
-			)
-			.map(|_| ())
+		let host = native_host_runtime(callbacks.clone(), config);
+		let callbacks = || ExecutionCallbacks { host: callbacks.clone(), chat: None, game: None };
+		let product = ProductId::for_test(product_id);
+		let app = host.open_app_execution(product.clone(), callbacks()).map(drop);
+		let widget = host.open_widget_execution(product, callbacks()).map(drop);
+		assert_eq!(widget, app, "both entry points must enforce the stack's product ID");
+		app
 	};
 	let refused =
 		|reason: &str| Err(NativeRuntimeConfigError::Invalid { reason: reason.to_string() });
@@ -605,25 +492,25 @@ fn an_execution_opens_only_for_a_product_the_stack_serves() {
 /// another network's id: the host claims the worker under the id it opens.
 #[test]
 fn a_worker_claim_for_an_unserved_product_starts_nothing() {
-	let callbacks = Arc::new(EventCallbacks::new());
 	let descriptor =
 		crate::test_support::test_descriptor("paseo", [0xa2; 32], [0xbb; 32], [0xcc; 32]);
-	let host = native_host_runtime(
-		callbacks.clone(),
+	let (starts, attempts) = std::sync::mpsc::channel();
+	let host = NativeTrUApiHostRuntime::with_runtime_config(
+		Arc::new(EventCallbacks::new()),
 		HostRuntimeConfig {
 			stack: native_bundled_stack(&descriptor, serde_json::json!({ "allowed": false })),
 			..native_host_runtime_config()
 		},
-	);
+		Arc::new(starts),
+	)
+	.expect("host runtime config should be valid");
 
-	let _unserved = host.claim_worker(ProductId::for_test("shared.elsewhere"));
-	let _under_dot = host.claim_worker(ProductId::for_test("shared.dot"));
-	let _served = host.claim_worker(ProductId::for_test("shared.paseo"));
+	let claims = ["shared.elsewhere", "shared.dot", "shared.paseo"].map(|product| {
+		let claim = host.claim_worker(ProductId::for_test(product));
+		(claim.is_some(), attempts.try_iter().count())
+	});
 
-	assert_eq!(
-		*callbacks.worker_demand.lock().expect("worker demand mutex poisoned"),
-		vec![(ProductId::for_test("shared.paseo"), crate::WorkerTransition::Start)]
-	);
+	assert_eq!(claims, [(false, 0), (false, 0), (true, 1)]);
 }
 
 /// The sink a runtime installs carries events as well as lines, so a host that

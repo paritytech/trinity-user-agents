@@ -24,10 +24,9 @@ use truapi::{latest, v01};
 use zeroize::Zeroizing;
 
 use crate::{
-	DevicePairingObserver, PairedSsoPeer, Spawner,
+	DevicePairingObserver, PairedSsoPeer, Spawner, WorkerCrashObserver,
 	encrypted_storage::EncryptedStorage,
 	host_internal::bulletin::preimage_key,
-	host_logic::worker::WorkerTransition,
 	installation::{InstallationId, InstallationIdProvider},
 	time::{RealTimer, Timer, retry},
 };
@@ -128,11 +127,7 @@ pub struct CallbackPlatform {
 	pub storage_events: Arc<NativeEventBus>,
 }
 
-impl crate::host_logic::worker::WorkerController for CallbackPlatform {
-	fn request_worker_transition(&self, product_id: &ProductId, transition: WorkerTransition) {
-		self.callbacks.request_worker_transition(product_id.clone(), transition);
-	}
-
+impl WorkerCrashObserver for CallbackPlatform {
 	fn worker_crashing(&self, product_id: &ProductId, crashes: u32) {
 		self.callbacks.worker_crashing(product_id.clone(), crashes);
 	}
@@ -664,6 +659,8 @@ impl crate::platform::ChatPlatform for ChatCallbackPlatform {
 		request: truapi::latest::HostChatCreateRoomRequest,
 	) -> Result<truapi::latest::ChatRoomRegistrationStatus, truapi::latest::HostChatCreateRoomError>
 	{
+		use crate::runtime::worker_manager::WorkerChatRooms;
+
 		let status: truapi::latest::ChatRoomRegistrationStatus = self
 			.chat
 			.create_room(room_id, request.name, request.icon, request.config)
@@ -672,7 +669,7 @@ impl crate::platform::ChatPlatform for ChatCallbackPlatform {
 		if status == truapi::latest::ChatRoomRegistrationStatus::New &&
 			let Ok(rooms) = self.chat.list_rooms().await
 		{
-			self.events.notify_chat_rooms_changed(rooms);
+			self.events.notify_rooms_changed(rooms);
 		}
 
 		Ok(status)
@@ -774,6 +771,8 @@ impl crate::platform::ChatPlatform for ChatCallbackPlatform {
 		_product: &ProductContext,
 		request: truapi::latest::HostChatDeleteRoomRequest,
 	) -> Result<crate::platform::ChatRoomChangeOutcome, truapi::latest::GenericError> {
+		use crate::runtime::worker_manager::WorkerChatRooms;
+
 		let outcome = self
 			.chat
 			.delete_room(request.room_id)
@@ -782,7 +781,7 @@ impl crate::platform::ChatPlatform for ChatCallbackPlatform {
 		if outcome == crate::platform::ChatRoomChangeOutcome::Applied &&
 			let Ok(rooms) = self.chat.list_rooms().await
 		{
-			self.events.notify_chat_rooms_changed(rooms);
+			self.events.notify_rooms_changed(rooms);
 		}
 		Ok(outcome)
 	}

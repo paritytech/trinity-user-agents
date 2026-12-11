@@ -65,6 +65,7 @@ impl<H: AccountHolder> System for ProductRuntimeHost<H> {
 		// funding provider's is handed the sessions it serves. Its own calls
 		// are refused while no user session is current, so that waits for one.
 		if self.connection.product.execution_kind == ExecutableKind::Worker {
+			self.connection.worker_connected();
 			let connection = Arc::downgrade(&self.connection);
 			let mut changes = self.connection.session_state.subscribe();
 			self.connection.services.spawner.spawn(async move {
