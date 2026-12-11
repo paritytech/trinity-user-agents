@@ -18,6 +18,7 @@ pub mod ring;
 pub mod rpc;
 mod signer;
 pub mod slot;
+mod stored_data;
 #[cfg(test)]
 mod test_fixtures;
 /// Captured chain metadata for wallet allowance tests.
@@ -32,6 +33,7 @@ mod view_cache;
 
 pub use authorizers::{AsPgasExtension, AsResourcesExtension, ExtrinsicTarget, RingProof};
 pub use signer::{FixedPersonhoodSigner, PersonhoodSigner};
+pub use stored_data::StoredData;
 pub use view::ViewFunctionError;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -50,6 +52,7 @@ use serde_json::{Value, json};
 use sp_crypto_hashing::twox_128;
 use thiserror::Error;
 use tracing::{debug, warn};
+use truapi::latest as api;
 
 use collection::PersonhoodCollection;
 use subxt::utils::H256;
@@ -141,6 +144,20 @@ pub enum ChainStateError {
 	/// Statement allowance storage failed to decode.
 	#[error("statement allowance: {0}")]
 	StatementAllowanceDecode(#[source] parity_scale_codec::Error),
+	/// Bulletin's storage about stored data failed to decode.
+	#[error("stored data: {0}")]
+	StoredDataDecode(#[source] parity_scale_codec::Error),
+	/// Bulletin points at a stored transaction that its block does not list.
+	#[error("Bulletin lists no transaction {index} in block {block}")]
+	StoredTransactionMissing {
+		/// Block the content hash points at.
+		block: u32,
+		/// Index within that block's stored transactions.
+		index: u32,
+	},
+	/// Bulletin has no `TransactionStorage.RetentionPeriod`.
+	#[error("Bulletin has no retention period")]
+	RetentionPeriodMissing,
 	/// `chain_getHeader` did not contain a block number string.
 	#[error("chain_getHeader returned no number")]
 	HeaderNumberMissing,
@@ -1140,6 +1157,33 @@ pub async fn fetch_bulletin_allowance(
 	};
 	let fetched_at = fetch_block_number(rpc).await?;
 	decode_bulletin_allowance(&bytes, fetched_at).map(Some)
+}
+
+/// What Bulletin stores for the allowance account `target`.
+///
+/// The authorization is `None` when the account has none, or when it expired by
+/// the block of the read: Bulletin keeps an expired authorization in storage.
+pub async fn fetch_bulletin_state(
+	rpc: &RpcClient,
+	target: &[u8; 32],
+) -> Result<api::BulletinState, StatementAllowanceError> {
+	let Some(bytes) = rpc.get_storage(&bulletin_authorization_key(target)).await? else {
+		return Ok(api::BulletinState { authorization: None });
+	};
+	let read_at = fetch_block_number(rpc).await?;
+	let stored = BulletinAuthorization::decode(&mut &bytes[..])
+		.map_err(ChainStateError::AuthorizationDecode)?;
+	let authorization = (read_at < stored.expiration).then_some(api::BulletinAuthorization {
+		expires_at: stored.expiration,
+		caps: api::BulletinAmount {
+			bytes: stored.bytes_allowance,
+			transactions: stored.transactions_allowance,
+		},
+		stored_bytes: stored.bytes,
+		renewed_bytes: stored.bytes_permanent,
+		transactions: stored.transactions,
+	});
+	Ok(api::BulletinState { authorization })
 }
 
 /// Wait until Bulletin authorization is available and fresher than `current`,

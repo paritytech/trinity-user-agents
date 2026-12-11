@@ -24,10 +24,11 @@ use core::fmt;
 
 use parity_scale_codec::{Decode, Encode};
 use truapi::latest::{
-	AllocatableResource, HostAccountCreateProofResponse, HostAccountGetAliasResponse,
-	HostAccountSignVrfError, HostSignPayloadRequest, HostSignPayloadResponse, HostSignRawRequest,
-	LegacyAccountTxPayload, ProductAccountId, ProductAccountTxPayload, RawPayload,
-	RegisteredRingVrfKey, TxPayloadExtension, VrfSignature,
+	AllocatableResource, AutoRenewItem, BulletinAmount, DerivationIndex,
+	HostAccountCreateProofResponse, HostAccountGetAliasResponse, HostAccountSignVrfError,
+	HostSignPayloadRequest, HostSignPayloadResponse, HostSignRawRequest, LegacyAccountTxPayload,
+	ProductAccountId, ProductAccountTxPayload, RawPayload, RegisteredRingVrfKey,
+	RemotePreimageSetAutoRenewError, TxPayloadExtension, VrfSignature,
 };
 
 #[cfg(test)]
@@ -212,9 +213,65 @@ pub struct ResourceAllocationRequest {
 	/// Product id the allocation is requested for.
 	pub calling_product_id: ProductId,
 	/// Resources to allocate; outcomes come back in the same order.
-	pub resources: Vec<AllocatableResource>,
+	pub resources: Vec<SsoAllocatableResource>,
 	/// Policy applied when an allocation already exists for this product.
+	///
+	/// It does not apply to a `BulletinAllowanceTarget`.
 	pub on_existing: OnExistingAllowancePolicy,
+}
+
+/// A resource a pairing host asks the Account Holder to allocate.
+///
+/// The first four variants keep the wire shape of TrUAPI v0.1's
+/// `AllocatableResource`, which every Account Holder decodes. An Account
+/// Holder without target support does not decode `BulletinAllowanceTarget`
+/// and acknowledges the whole request with `DecodingFailed`.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub enum SsoAllocatableResource {
+	/// Statement Store slot allowance for the product's own allowance account.
+	StatementStoreAllowance,
+	/// One Bulletin allocation for the product's own allowance account.
+	BulletinAllowance,
+	/// Pre-warmed PGAS balance for the product account selected by this
+	/// derivation index.
+	SmartContractAllowance(DerivationIndex),
+	/// Permission to sign on the product's behalf without per-call user prompts.
+	AutoSigning,
+	/// A Bulletin allowance target: the bytes and transactions the product
+	/// needs in each People period.
+	BulletinAllowanceTarget(BulletinAmount),
+}
+
+impl From<AllocatableResource> for SsoAllocatableResource {
+	fn from(resource: AllocatableResource) -> Self {
+		match resource {
+			AllocatableResource::StatementStoreAllowance => Self::StatementStoreAllowance,
+			AllocatableResource::BulletinAllowance(None) => Self::BulletinAllowance,
+			AllocatableResource::BulletinAllowance(Some(target)) => {
+				Self::BulletinAllowanceTarget(target)
+			},
+			AllocatableResource::SmartContractAllowance(index) => {
+				Self::SmartContractAllowance(index)
+			},
+			AllocatableResource::AutoSigning => Self::AutoSigning,
+		}
+	}
+}
+
+impl From<SsoAllocatableResource> for AllocatableResource {
+	fn from(resource: SsoAllocatableResource) -> Self {
+		match resource {
+			SsoAllocatableResource::StatementStoreAllowance => Self::StatementStoreAllowance,
+			SsoAllocatableResource::BulletinAllowance => Self::BulletinAllowance(None),
+			SsoAllocatableResource::BulletinAllowanceTarget(target) => {
+				Self::BulletinAllowance(Some(target))
+			},
+			SsoAllocatableResource::SmartContractAllowance(index) => {
+				Self::SmartContractAllowance(index)
+			},
+			SsoAllocatableResource::AutoSigning => Self::AutoSigning,
+		}
+	}
 }
 
 /// Signing-host policy for already-existing resource allowance.
@@ -266,6 +323,11 @@ pub enum SsoAllocatedResource {
 		/// Entropy of the product's ring-VRF domain.
 		ring_vrf_domain_entropy: [u8; 32],
 	},
+	/// Bulletin allowance material for a product with an active target.
+	BulletinAllowanceTarget {
+		/// Private key of the product's allowance account.
+		slot_account_key: Vec<u8>,
+	},
 }
 
 impl fmt::Debug for SsoAllocatedResource {
@@ -273,6 +335,58 @@ impl fmt::Debug for SsoAllocatedResource {
 		formatter.write_str(self.into())
 	}
 }
+
+/// A change to a product's renewal list, which a pairing host sends as a
+/// `ProductRequest<AutoRenewChange>`.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub enum AutoRenewChange {
+	/// Add data to the list, all of it or none.
+	On {
+		/// The data, each item with the size the pairing host read for it
+		/// from Bulletin.
+		items: Vec<AutoRenewItem>,
+	},
+	/// Remove data from the list.
+	Off {
+		/// Hashes of the data.
+		keys: Vec<Vec<u8>>,
+	},
+}
+
+impl AutoRenewChange {
+	/// How many items or keys the change names.
+	pub fn item_count(&self) -> usize {
+		match self {
+			Self::On { items } => items.len(),
+			Self::Off { keys } => keys.len(),
+		}
+	}
+
+	/// `list` after the change. Data the list does not name yet is appended in
+	/// the order of the change, and data to remove is taken out.
+	pub fn applied_to(&self, list: &[AutoRenewItem]) -> Vec<AutoRenewItem> {
+		let mut list = list.to_vec();
+		match self {
+			Self::On { items } => {
+				for item in items {
+					if !list.iter().any(|listed| listed.key == item.key) {
+						list.push(item.clone());
+					}
+				}
+			},
+			Self::Off { keys } => list.retain(|listed| !keys.contains(&listed.key)),
+		}
+		list
+	}
+}
+
+/// Account Holder response to an [`AutoRenewChange`]: `Ok` once the renewal
+/// list matches the requested state.
+pub type SetAutoRenewResponse = Result<(), RemotePreimageSetAutoRenewError>;
+
+/// Account Holder response carrying a product's renewal list, which a pairing
+/// host requests with a `ProductRequest<()>`.
+pub type RenewalListResponse = Result<Vec<AutoRenewItem>, String>;
 
 /// A pairing host withdrawing a request it published and no longer waits on.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]

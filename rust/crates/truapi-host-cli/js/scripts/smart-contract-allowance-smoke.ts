@@ -40,21 +40,22 @@ assert(
 );
 
 const [outcome] = result.value.outcomes;
-console.log("smart-contract allowance outcome:", outcome);
+const outcomeTag = typeof outcome === "string" ? outcome : outcome.tag;
+console.log("smart-contract allowance outcome:", outcomeTag);
 
 if (servesAssetHub) {
   // The claim has to succeed. Accepting `NotAvailable` here would make every
   // failure — an unreachable chain, a rejected proof, a spent day of slots — look
   // the same as a host that simply does not offer PGAS.
   assert(
-    outcome === "Allocated",
+    outcomeTag === "Allocated",
     "host serves Asset Hub, so the PGAS claim should have been allocated:",
     result.value,
   );
   console.log("PGAS allowance allocated for derivation index 0");
 } else {
   assert(
-    outcome === "NotAvailable",
+    outcomeTag === "NotAvailable",
     "host serves no Asset Hub role, so PGAS should be unavailable:",
     result.value,
   );

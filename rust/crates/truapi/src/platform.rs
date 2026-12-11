@@ -1286,6 +1286,21 @@ pub enum CoreStorageKey {
 		/// The stack's `stack_id`, the key in its link.
 		stack_id: String,
 	},
+	/// The Bulletin allowance targets a person approved for products and the
+	/// data those products turned auto-renew on for, which the signing host
+	/// keeps renewed.
+	#[codec(index = 20)]
+	BulletinRenewals {
+		/// Root public key identifying the wallet the records belong to.
+		root_public_key: [u8; 32],
+	},
+	/// A pairing host's copies of the renewal lists the Account Holder keeps
+	/// for products, which answer a product while the Account Holder does not.
+	#[codec(index = 21)]
+	RenewalListCopies {
+		/// Root public key identifying the wallet the lists belong to.
+		root_public_key: [u8; 32],
+	},
 }
 
 /// Permission storage payload, whose targets can be bare manifest labels.
@@ -1405,6 +1420,8 @@ pub fn describe_core_storage_key(
 			("AppManifest", Some(CoreStorageKeyOwner::ProductLabel(product_label)))
 		},
 		CoreStorageKey::StackRecord { .. } => ("StackRecord", None),
+		CoreStorageKey::BulletinRenewals { .. } => ("BulletinRenewals", None),
+		CoreStorageKey::RenewalListCopies { .. } => ("RenewalListCopies", None),
 	};
 	Ok(CoreStorageKeyDescription { kind, owner })
 }

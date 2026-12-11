@@ -196,7 +196,9 @@ pub fn grant_auto_signing(runtime: &ProductRuntimeHost<signing_host::WalletAccou
 		}),
 	))
 	.expect("approved AutoSigning allocation succeeds");
-	let HostRequestResourceAllocationResponse::V1(allocation) = allocation;
+	let HostRequestResourceAllocationResponse::V1(allocation) = allocation else {
+		panic!("a v0.1 request is answered in v0.1");
+	};
 	assert_eq!(allocation.outcomes, vec![v01::AllocationOutcome::Allocated]);
 }
 
@@ -7867,13 +7869,21 @@ fn resource_allocation_accepts_confirmation_then_returns_sso_response() {
 	let host = ProductRuntimeHost::new_compat(platform.clone(), Spawner::for_test());
 	install_pairing_session(&host, session.clone());
 	let cx = CallContext::with_request_id("alloc-1".to_string());
-	let response = futures::executor::block_on(ResourceAllocation::request(
-		&host,
-		&cx,
-		resource_allocation_request(),
-	))
-	.unwrap();
-	let HostRequestResourceAllocationResponse::V1(inner) = response;
+	// One resource per scripted outcome: an outcome answers the resource at
+	// its position.
+	let request =
+		HostRequestResourceAllocationRequest::V1(v01::HostRequestResourceAllocationRequest {
+			resources: vec![
+				v01::AllocatableResource::StatementStoreAllowance,
+				v01::AllocatableResource::AutoSigning,
+				v01::AllocatableResource::SmartContractAllowance(v01::DerivationIndex::Index(0)),
+			],
+		});
+	let response =
+		futures::executor::block_on(ResourceAllocation::request(&host, &cx, request)).unwrap();
+	let HostRequestResourceAllocationResponse::V1(inner) = response else {
+		panic!("a v0.1 request is answered in v0.1");
+	};
 	assert_eq!(
 		inner.outcomes,
 		vec![

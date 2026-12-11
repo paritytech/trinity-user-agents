@@ -7,7 +7,9 @@ use tracing::warn;
 use truapi::latest as api;
 
 use super::{
-	authority::{AccountGrant, AccountGrantOutcome, AccountInvocation, Allowance},
+	authority::{
+		AccountGrant, AccountGrantOutcome, AccountInvocation, AllocationReview, Allowance,
+	},
 	product_consent::ProductConsent,
 	signing_host::WalletAccountHolder,
 	validate_vrf_transcript,
@@ -15,12 +17,13 @@ use super::{
 use crate::{
 	host_internal::{
 		sso_messages::{
-			CreateAccountProofResponse, CreateTransactionLegacyPayload, CreateTransactionPayload,
-			CreateTransactionRequest, CreateTransactionResponse,
+			AutoRenewChange, CreateAccountProofResponse, CreateTransactionLegacyPayload,
+			CreateTransactionPayload, CreateTransactionRequest, CreateTransactionResponse,
 			CreateTransactionWithLegacyAccountRequest, GetAccountAliasResponse,
 			ListRingVrfKeysResponse, ProductRequest, ProductSubtreeRequest, ProductSubtreeResponse,
-			RegisterRingVrfKeyResponse, RemoteMessage, ResourceAllocationRequest,
-			ResourceAllocationResponse, RingVrfSignResponse, SignRawWithLegacyAccountRequest,
+			RegisterRingVrfKeyResponse, RemoteMessage, RenewalListResponse,
+			ResourceAllocationRequest, ResourceAllocationResponse, RingVrfSignResponse,
+			SetAutoRenewResponse, SignRawWithLegacyAccountRequest,
 			SignRawWithLegacyAccountResponse, SignRequest, SignResponse, SignVrfResponse,
 			SsoAllocatedResource, SsoAllocationOutcome,
 		},
@@ -208,6 +211,40 @@ impl SsoAccountHolderService {
 	}
 }
 
+/// The wire form of the `grant` issued for `requested`. A Bulletin allowance
+/// answers in the variant of what was requested, one allocation or a target.
+fn allocated_resource(
+	requested: &api::AllocatableResource,
+	grant: AccountGrant,
+) -> SsoAllocatedResource {
+	match grant {
+		AccountGrant::Allowance(Allowance::StatementStore { key, .. }) => {
+			SsoAllocatedResource::StatementStoreAllowance {
+				slot_account_key: key.as_secret_bytes().to_vec(),
+			}
+		},
+		AccountGrant::Allowance(Allowance::Bulletin(key)) => {
+			let slot_account_key = key.as_secret_bytes().to_vec();
+			match requested {
+				api::AllocatableResource::BulletinAllowance(Some(_)) => {
+					SsoAllocatedResource::BulletinAllowanceTarget { slot_account_key }
+				},
+				api::AllocatableResource::StatementStoreAllowance |
+				api::AllocatableResource::BulletinAllowance(None) |
+				api::AllocatableResource::SmartContractAllowance(_) |
+				api::AllocatableResource::AutoSigning => {
+					SsoAllocatedResource::BulletinAllowance { slot_account_key }
+				},
+			}
+		},
+		AccountGrant::SmartContract => SsoAllocatedResource::SmartContractAllowance,
+		AccountGrant::AutoSigning(key) => SsoAllocatedResource::AutoSigning {
+			product_root_private_key: *key.as_secret_bytes(),
+			ring_vrf_domain_entropy: *key.ring_vrf_domain_entropy(),
+		},
+	}
+}
+
 fn allocation_reply(
 	payload: Result<Vec<SsoAllocationOutcome>, String>,
 	failures: Vec<String>,
@@ -300,6 +337,11 @@ impl SsoAccountHolderService {
 	}
 
 	/// Allocate SSO-backed resources for a product.
+	///
+	/// The user confirms every resource but a Bulletin allowance target the
+	/// wallet needs no approval for, which is the product's active target. A
+	/// target the person has no unused claims for is answered `NotAvailable`
+	/// without a prompt.
 	async fn resource_allocation(
 		&self,
 		cx: &SsoRequestContext,
@@ -312,19 +354,30 @@ impl SsoAccountHolderService {
 				.wallet
 				.serve(request.calling_product_id)
 				.map_err(|error| error.to_string())?;
+			let resources: Vec<api::AllocatableResource> =
+				request.resources.into_iter().map(api::AllocatableResource::from).collect();
 			let invocation = cx.account_invocation(Some(&caller));
-			let review = UserConfirmationReview::ResourceAllocation(ResourceAllocationReview {
-				calling_product_id: ProductId::clone(&caller),
-				resources: request.resources.clone(),
-			});
+			let AllocationReview { confirmed, requested, served } =
+				AllocationReview::new(self.wallet.as_ref(), &invocation, &resources)
+					.await
+					.map_err(|error| error.to_string())?;
 			let allocation = |invocation| {
 				self.wallet.allocate_grants(
 					invocation,
-					api::HostRequestResourceAllocationRequest { resources: request.resources },
+					api::HostRequestResourceAllocationRequest { resources: requested },
 					request.on_existing,
 				)
 			};
-			let mut grants = match self.confirmed(invocation, review, allocation).await {
+			let grants = if confirmed.is_empty() {
+				allocation(invocation).await
+			} else {
+				let review = UserConfirmationReview::ResourceAllocation(ResourceAllocationReview {
+					calling_product_id: ProductId::clone(&caller),
+					resources: confirmed,
+				});
+				self.confirmed(invocation, review, allocation).await
+			};
+			let mut grants = match grants {
 				Ok(grants) => grants,
 				Err(AuthorityError::Rejected) => {
 					return Ok(vec![SsoAllocationOutcome::Rejected; count]);
@@ -332,28 +385,18 @@ impl SsoAccountHolderService {
 				Err(error) => return Err(error.to_string()),
 			};
 			let mut outcomes = Vec::with_capacity(count);
-			while let Some(grant) = grants.next().await {
+			for (resource, served) in resources.iter().zip(served) {
+				if !served {
+					failures.push("no unused claims for the Bulletin allowance target".to_string());
+					outcomes.push(SsoAllocationOutcome::NotAvailable);
+					continue;
+				}
+				let Some(grant) = grants.next().await else {
+					return Err("the wallet answered fewer resources than requested".to_string());
+				};
 				outcomes.push(match grant {
 					Ok(AccountGrantOutcome::Allocated(grant)) => {
-						SsoAllocationOutcome::Allocated(match grant {
-							AccountGrant::Allowance(Allowance::StatementStore { key, .. }) => {
-								SsoAllocatedResource::StatementStoreAllowance {
-									slot_account_key: key.as_secret_bytes().to_vec(),
-								}
-							},
-							AccountGrant::Allowance(Allowance::Bulletin(key)) => {
-								SsoAllocatedResource::BulletinAllowance {
-									slot_account_key: key.as_secret_bytes().to_vec(),
-								}
-							},
-							AccountGrant::SmartContract => {
-								SsoAllocatedResource::SmartContractAllowance
-							},
-							AccountGrant::AutoSigning(key) => SsoAllocatedResource::AutoSigning {
-								product_root_private_key: *key.as_secret_bytes(),
-								ring_vrf_domain_entropy: *key.ring_vrf_domain_entropy(),
-							},
-						})
+						SsoAllocationOutcome::Allocated(allocated_resource(resource, grant))
 					},
 					Ok(AccountGrantOutcome::Rejected) => {
 						failures.push(AuthorityError::Rejected.to_string());
@@ -376,6 +419,35 @@ impl SsoAccountHolderService {
 			warn!(%reason, "resource allocation request failed");
 		}
 		allocation_reply(payload, failures)
+	}
+
+	/// Add data to a product's renewal list, or remove it. The person is not
+	/// asked: the list spends only the claims of the target they approved.
+	async fn set_auto_renew(
+		&self,
+		cx: &SsoRequestContext,
+		request: ProductRequest<AutoRenewChange>,
+	) -> SetAutoRenewResponse {
+		let caller = self.wallet.serve(request.calling_product_id)?;
+		self.wallet
+			.set_auto_renew(cx.account_invocation(Some(&caller)), request.payload)
+			.await
+	}
+
+	/// The data for which a product turned auto-renew on.
+	async fn renewal_list(
+		&self,
+		cx: &SsoRequestContext,
+		request: ProductRequest<()>,
+	) -> RenewalListResponse {
+		let caller = self
+			.wallet
+			.serve(request.calling_product_id)
+			.map_err(|error| error.to_string())?;
+		self.wallet
+			.renewal_list(cx.account_invocation(Some(&caller)))
+			.await
+			.map_err(|error| error.to_string())
 	}
 
 	/// Build a signed transaction for a product account.

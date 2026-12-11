@@ -6,7 +6,7 @@ use std::sync::Arc;
 use crate::{
 	host_internal::{
 		extrinsic::{Sr25519Signer, build_signed_transaction, local_transaction_metadata},
-		sso_messages::{OnExistingAllowancePolicy, RingVrfError},
+		sso_messages::{AutoRenewChange, OnExistingAllowancePolicy, RingVrfError},
 		transaction::sign_extrinsic_payload,
 	},
 	host_logic::{
@@ -21,7 +21,7 @@ use crate::{
 			AccountGrant, AccountGrantOutcome, AccountHolder, AccountInvocation, Allowance,
 			AuthorityError, AuthoritySession, AutoSigningKey, BulletinAllowanceKey,
 			CreateTransactionAuthorityRequest, GrantKeeping, SignPayloadAuthorityRequest,
-			SignRawAuthorityRequest, StatementStoreAllowanceKey, SubtreeResolution,
+			SignRawAuthorityRequest, StatementStoreAllowanceKey, SubtreeResolution, TargetReview,
 		},
 		authority_cancellation_error,
 		contacts::ContactHandleKey,
@@ -330,16 +330,27 @@ impl AccountHolder for WalletAccountHolder {
 								period: Some(allocation.period),
 							})
 						},
-						api::AllocatableResource::BulletinAllowance => AccountGrant::Allowance(
-							Allowance::Bulletin(BulletinAllowanceKey::from_secret_bytes(
-								self.allocate_bulletin_allowance(
-									invocation.session,
-									&product_id,
-									policy,
-								)
-								.await?,
-							)?),
-						),
+						api::AllocatableResource::BulletinAllowance(target) => {
+							let session = invocation.session;
+							let secret = match target {
+								Some(target) => {
+									self.allocate_bulletin_target(session, &product_id, target)
+										.await?
+								},
+								// A product with a target gets claims only through
+								// the target.
+								None if self.has_bulletin_target(session, &product_id).await? => {
+									self.bulletin_secret(session, &product_id)?
+								},
+								None => {
+									self.allocate_bulletin_allowance(session, &product_id, policy)
+										.await?
+								},
+							};
+							AccountGrant::Allowance(Allowance::Bulletin(
+								BulletinAllowanceKey::from_secret_bytes(secret)?,
+							))
+						},
 						api::AllocatableResource::SmartContractAllowance(index) => {
 							self.allocate_smart_contract_allowance(
 								invocation.session,
@@ -391,7 +402,7 @@ impl AccountHolder for WalletAccountHolder {
 	) -> Result<AccountGrant, AuthorityError> {
 		let resource = match resource {
 			AllowanceResource::StatementStore => api::AllocatableResource::StatementStoreAllowance,
-			AllowanceResource::Bulletin => api::AllocatableResource::BulletinAllowance,
+			AllowanceResource::Bulletin => api::AllocatableResource::BulletinAllowance(None),
 		};
 		let mut grants = self
 			.allocate_grants(
@@ -409,6 +420,51 @@ impl AccountHolder for WalletAccountHolder {
 			},
 			Some(AccountGrantOutcome::Rejected) | None => Err(AuthorityError::Rejected),
 		}
+	}
+
+	async fn bulletin_allowance_account(
+		&self,
+		invocation: AccountInvocation<'_>,
+	) -> Result<Option<[u8; 32]>, AuthorityError> {
+		let product_id = invocation.caller.product_id().ok_or(AuthorityError::Rejected)?;
+		Ok(Some(self.bulletin_account(invocation.session, product_id)?))
+	}
+
+	async fn bulletin_target_review(
+		&self,
+		invocation: AccountInvocation<'_>,
+		target: &api::BulletinAmount,
+	) -> Result<TargetReview, AuthorityError> {
+		let product_id = invocation.caller.product_id().ok_or(AuthorityError::Rejected)?;
+		match self.review_bulletin_target(invocation.session, product_id, target).await {
+			Ok(review) => Ok(review),
+			Err(AllowanceAllocationError::Authority(
+				error @ (AuthorityError::Disconnected | AuthorityError::Cancelled(_)),
+			)) => Err(error),
+			// As for a claim that fails, so the other resources of the request
+			// are still served.
+			Err(error) => {
+				tracing::warn!(%product_id, %error, "Bulletin allowance target review failed");
+				Ok(TargetReview::NotAvailable)
+			},
+		}
+	}
+
+	async fn set_auto_renew(
+		&self,
+		invocation: AccountInvocation<'_>,
+		change: AutoRenewChange,
+	) -> Result<(), api::RemotePreimageSetAutoRenewError> {
+		let product_id = invocation.caller.product_id().ok_or(AuthorityError::Rejected)?;
+		self.update_renewal_list(invocation.session, product_id, change).await
+	}
+
+	async fn renewal_list(
+		&self,
+		invocation: AccountInvocation<'_>,
+	) -> Result<Vec<api::AutoRenewItem>, AuthorityError> {
+		let product_id = invocation.caller.product_id().ok_or(AuthorityError::Rejected)?;
+		Ok(self.product_renewal_list(invocation.session, product_id).await?)
 	}
 
 	async fn product_subtree_public_key<'a>(

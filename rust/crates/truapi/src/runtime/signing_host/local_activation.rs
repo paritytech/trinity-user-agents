@@ -1,4 +1,6 @@
-use super::SigningHost;
+use std::sync::Arc;
+
+use super::{SigningHost, WalletAccountHolder};
 use crate::{
 	host_logic::{root_entropy::RootEntropy, session::SessionInfo},
 	runtime::{
@@ -42,6 +44,12 @@ impl LocalActivation for SigningHost {
 		let session = self.accounts.change_activation(|| self.wallet.install(activation));
 		self.auth_state
 			.connected(&connected_session_ui_info(&session, device_enc_public_key));
+		if let Some(wallet_session) = self.wallet.current_session() {
+			self.services.spawner.spawn(WalletAccountHolder::keep_bulletin_data_renewed(
+				Arc::downgrade(&self.wallet),
+				wallet_session,
+			));
+		}
 
 		let services = self.services.clone();
 		let session_state = self.wallet.session_state();

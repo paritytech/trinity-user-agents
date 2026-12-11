@@ -5,9 +5,9 @@ use super::{
 	allowances::{AllowanceResource, current_unix_secs},
 	authority::{
 		AccountCaller, AccountGrant, AccountGrantOutcome, AccountHolder, AccountInvocation,
-		Allowance, AuthorityError, AuthoritySession, AutoSigningKey, BulletinAllowanceKey,
-		CreateTransactionAuthorityRequest, SignPayloadAuthorityRequest, SignRawAuthorityRequest,
-		StatementStoreAllowanceKey, SubtreeResolution,
+		AllocationReview, Allowance, AuthorityError, AuthoritySession, AutoSigningKey,
+		BulletinAllowanceKey, CreateTransactionAuthorityRequest, SignPayloadAuthorityRequest,
+		SignRawAuthorityRequest, StatementStoreAllowanceKey, SubtreeResolution,
 	},
 	host_grants::{HostGrantGuard, HostGrantStore},
 	product_consent::ProductConsent,
@@ -19,8 +19,9 @@ use super::{
 };
 use crate::{
 	host_internal::{
+		bulletin::allowance_signer,
 		extrinsic::{Sr25519Signer, build_signed_transaction, local_transaction_metadata},
-		sso_messages::{OnExistingAllowancePolicy, RingVrfError},
+		sso_messages::{AutoRenewChange, OnExistingAllowancePolicy, RingVrfError},
 		transaction::sign_extrinsic_payload,
 	},
 	host_logic::{
@@ -41,7 +42,11 @@ use crate::{
 use core::time::Duration;
 use futures::{FutureExt, StreamExt, pin_mut};
 use std::sync::Arc;
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Instant;
 use truapi::{CallContext, CancellationReason, latest as api};
+#[cfg(target_arch = "wasm32")]
+use web_time::Instant;
 use zeroize::Zeroizing;
 
 /// Receives, retains and uses product grants from one selected account holder.
@@ -351,7 +356,14 @@ impl<H: AccountHolder> HostAccounts<H> {
 	/// Confirm one allocation with the user, then retain each issued grant for
 	/// the selected session.
 	///
-	/// A declined review answers `Rejected` for every resource.
+	/// The user confirms every resource but a Bulletin allowance target the
+	/// account holder needs no approval for: the product's active target, or
+	/// any target when a paired account holder reviews it. A target the person
+	/// has no unused claims for answers `NotAvailable` without a prompt. A
+	/// declined review answers `Rejected` for every resource.
+	///
+	/// An allocated Bulletin allowance carries the authorization read from
+	/// Bulletin after the allocation, for a target once it covers the target.
 	pub async fn allocate_resources(
 		&self,
 		cx: &CallContext,
@@ -361,18 +373,26 @@ impl<H: AccountHolder> HostAccounts<H> {
 	) -> Result<api::HostRequestResourceAllocationResponse, AuthorityError> {
 		let revision = self.hold_session(session)?.0.revision();
 		let product = &connection.product;
-		let review = UserConfirmationReview::ResourceAllocation(ResourceAllocationReview {
-			calling_product_id: product.product_id.clone(),
-			resources: request.resources.clone(),
-		});
-		match self.confirm(cx, session, connection, review).await {
-			Ok(()) => {},
-			Err(AuthorityError::Rejected) => {
-				return Ok(api::HostRequestResourceAllocationResponse {
-					outcomes: vec![api::AllocationOutcome::Rejected; request.resources.len()],
-				});
-			},
-			Err(error) => return Err(error),
+		let AllocationReview { confirmed, requested, served } = AllocationReview::new(
+			self.holder.as_ref(),
+			&local_invocation(cx, session, product),
+			&request.resources,
+		)
+		.await?;
+		if !confirmed.is_empty() {
+			let review = UserConfirmationReview::ResourceAllocation(ResourceAllocationReview {
+				calling_product_id: product.product_id.clone(),
+				resources: confirmed,
+			});
+			match self.confirm(cx, session, connection, review).await {
+				Ok(()) => {},
+				Err(AuthorityError::Rejected) => {
+					return Ok(api::HostRequestResourceAllocationResponse {
+						outcomes: vec![api::AllocationOutcome::Rejected; request.resources.len()],
+					});
+				},
+				Err(error) => return Err(error),
+			}
 		}
 		let cx = super::remote_authority_context_with_default(
 			cx,
@@ -395,7 +415,7 @@ impl<H: AccountHolder> HostAccounts<H> {
 							if self.resource_controls.withholds(resource) {
 								api::AllocationOutcome::Rejected
 							} else {
-								api::AllocationOutcome::Allocated
+								api::AllocationOutcome::Allocated(unread_allocation(resource))
 							}
 						})
 						.collect(),
@@ -405,24 +425,32 @@ impl<H: AccountHolder> HostAccounts<H> {
 				.holder
 				.allocate_grants(
 					local_invocation(&cx, session, product),
-					request,
+					api::HostRequestResourceAllocationRequest { resources: requested },
 					OnExistingAllowancePolicy::Increase,
 				)
 				.await?;
 			let mut outcomes = Vec::new();
-			while let Some(outcome) = grants.next().await {
-				// A lock partway through reports the rest unavailable rather than
-				// failing the call, so the product still learns what it was granted.
-				let outcome = match outcome {
-					Err(error @ AuthorityError::Disconnected) => {
+			for (resource, served) in request.resources.iter().zip(served) {
+				if !served {
+					outcomes.push(api::AllocationOutcome::NotAvailable);
+					continue;
+				}
+				// A lock partway through, or an answer that ends early, reports the
+				// rest unavailable rather than failing the call, so the product still
+				// learns what it was granted.
+				let outcome = match grants.next().await {
+					Some(Err(error @ AuthorityError::Disconnected)) => {
 						AccountGrantOutcome::NotAvailable { reason: Some(error.to_string()) }
 					},
-					outcome => outcome?,
+					Some(outcome) => outcome?,
+					None => AccountGrantOutcome::NotAvailable {
+						reason: Some("the account holder answered no outcome".to_string()),
+					},
 				};
 				outcomes.push(match outcome {
 					AccountGrantOutcome::Allocated(grant) => {
-						match self.retain_grant(&cx, session, revision, product, grant).await {
-							Ok(()) => api::AllocationOutcome::Allocated,
+						match self.retain_allocation(&cx, session, revision, product, resource, grant).await {
+							Ok(allocated) => api::AllocationOutcome::Allocated(allocated),
 							Err(reason) => {
 								tracing::warn!(product_id = %product.product_id, %reason, "direct resource allocation item failed");
 								api::AllocationOutcome::NotAvailable
@@ -441,6 +469,146 @@ impl<H: AccountHolder> HostAccounts<H> {
 			Ok(api::HostRequestResourceAllocationResponse { outcomes })
 		})
 		.await
+	}
+
+	/// Retain the grant issued for `resource` and describe what was allocated.
+	///
+	/// For a Bulletin allowance that is the authorization read from Bulletin.
+	/// A target's claims reach Bulletin over XCM after the account holder
+	/// answers, so the read repeats until the authorization covers the target.
+	async fn retain_allocation(
+		&self,
+		cx: &CallContext,
+		session: &AuthoritySession,
+		revision: u64,
+		product: &ProductContext,
+		resource: &api::AllocatableResource,
+		grant: AccountGrant,
+	) -> Result<api::AllocatedResource, AuthorityError> {
+		let bulletin_account = match &grant {
+			AccountGrant::Allowance(Allowance::Bulletin(key)) => Some(bulletin_account(key)?),
+			AccountGrant::Allowance(Allowance::StatementStore { .. }) |
+			AccountGrant::SmartContract |
+			AccountGrant::AutoSigning(_) => None,
+		};
+		self.retain_grant(cx, session, revision, product, grant).await?;
+		Ok(match resource {
+			api::AllocatableResource::StatementStoreAllowance => {
+				api::AllocatedResource::StatementStoreAllowance
+			},
+			api::AllocatableResource::BulletinAllowance(target) => {
+				let account = bulletin_account.ok_or_else(|| AuthorityError::Unknown {
+					reason: "the account holder answered a Bulletin allowance without its key"
+						.to_string(),
+				})?;
+				let state = self.bulletin_state_covering(cx, &account, target.as_ref()).await?;
+				api::AllocatedResource::BulletinAllowance(state)
+			},
+			api::AllocatableResource::SmartContractAllowance(_) => {
+				api::AllocatedResource::SmartContractAllowance
+			},
+			api::AllocatableResource::AutoSigning => api::AllocatedResource::AutoSigning,
+		})
+	}
+
+	/// What Bulletin stores for `account`, read until its authorization covers
+	/// `target` when there is one.
+	///
+	/// Fails `Unavailable` when the authorization does not cover the target
+	/// within [`BULLETIN_TARGET_WAIT`], and as the call does when it is
+	/// withdrawn first.
+	async fn bulletin_state_covering(
+		&self,
+		cx: &CallContext,
+		account: &[u8; 32],
+		target: Option<&api::BulletinAmount>,
+	) -> Result<api::BulletinState, AuthorityError> {
+		let rpc = self.bulletin_rpc("Bulletin authorization state").await?;
+		let started = Instant::now();
+		loop {
+			let state = statement_allowance::fetch_bulletin_state(&rpc, account)
+				.await
+				.map_err(|error| AuthorityError::Unavailable { reason: error.to_string() })?;
+			let Some(target) = target else {
+				return Ok(state);
+			};
+			if state.covers(target) {
+				return Ok(state);
+			}
+			if started.elapsed() >= BULLETIN_TARGET_WAIT {
+				return Err(AuthorityError::Unavailable {
+					reason: "the Bulletin authorization does not cover the target yet".to_string(),
+				});
+			}
+			super::until_cancelled(cx, futures_timer::Delay::new(BULLETIN_TARGET_POLL_INTERVAL))
+				.await?;
+		}
+	}
+
+	async fn bulletin_rpc(
+		&self,
+		label: &'static str,
+	) -> Result<statement_allowance::rpc::RpcClient, AuthorityError> {
+		let client = self
+			.services
+			.bulletin
+			.client(label)
+			.await
+			.map_err(|error| AuthorityError::Unavailable { reason: error.to_string() })?;
+		Ok(statement_allowance::rpc::RpcClient::new(client))
+	}
+
+	/// What Bulletin stores for the product's allowance account.
+	///
+	/// Allocates nothing and asks the user nothing. The account comes from the
+	/// kept Bulletin key or from the account holder when it knows the account
+	/// without a request. A paired host without a kept key fails `Unavailable`
+	/// until an allocation or a submission on this host gives it the key.
+	pub async fn bulletin_state(
+		&self,
+		cx: &CallContext,
+		session: &AuthoritySession,
+		product: &ProductContext,
+	) -> Result<api::BulletinState, AuthorityError> {
+		let (current, revision) = self.grant_session(session)?;
+		let kept = self
+			.grants
+			.cached_allowance(&current, revision, &product.product_id, AllowanceResource::Bulletin)
+			.await?;
+		let account = match kept {
+			Some(Allowance::Bulletin(key)) => bulletin_account(&key)?,
+			Some(Allowance::StatementStore { .. }) | None => self
+				.holder
+				.bulletin_allowance_account(local_invocation(cx, session, product))
+				.await?
+				.ok_or_else(|| AuthorityError::Unavailable {
+					reason: "this host has no Bulletin allowance key for the product yet"
+						.to_string(),
+				})?,
+		};
+		self.bulletin_state_covering(cx, &account, None).await
+	}
+
+	/// Add data to the product's renewal list on the account holder, or
+	/// remove it.
+	pub async fn set_auto_renew(
+		&self,
+		cx: &CallContext,
+		session: &AuthoritySession,
+		product: &ProductContext,
+		change: AutoRenewChange,
+	) -> Result<(), api::RemotePreimageSetAutoRenewError> {
+		self.holder.set_auto_renew(local_invocation(cx, session, product), change).await
+	}
+
+	/// The product's renewal list, as the account holder keeps it.
+	pub async fn renewal_list(
+		&self,
+		cx: &CallContext,
+		session: &AuthoritySession,
+		product: &ProductContext,
+	) -> Result<Vec<api::AutoRenewItem>, AuthorityError> {
+		self.holder.renewal_list(local_invocation(cx, session, product)).await
 	}
 
 	/// Retain one issued grant for the product, under the revision read before its review.
@@ -547,7 +715,7 @@ impl<H: AccountHolder> HostAccounts<H> {
 		let (current, revision) = self.grant_session(session)?;
 		#[cfg(feature = "test-host")]
 		self.resource_controls
-			.refuse_withheld(&api::AllocatableResource::BulletinAllowance)?;
+			.refuse_withheld(&api::AllocatableResource::BulletinAllowance(None))?;
 		if let Some(Allowance::Bulletin(key)) = self
 			.grants
 			.cached_allowance(&current, revision, &product.product_id, AllowanceResource::Bulletin)
@@ -571,7 +739,7 @@ impl<H: AccountHolder> HostAccounts<H> {
 	) -> Result<BulletinAllowanceKey, AuthorityError> {
 		#[cfg(feature = "test-host")]
 		self.resource_controls
-			.refuse_withheld(&api::AllocatableResource::BulletinAllowance)?;
+			.refuse_withheld(&api::AllocatableResource::BulletinAllowance(None))?;
 		self.issue_bulletin_allowance_key(cx, session, product, OnExistingAllowancePolicy::Increase)
 			.await
 	}
@@ -1288,6 +1456,40 @@ impl<H: AccountHolder> KeptSigningKey<'_, H> {
 		)
 		.map_err(|error| AuthorityError::Unknown { reason: error.to_string() })?;
 		sign(&keypair)
+	}
+}
+
+/// How long an allocation waits for a target's claims to show on Bulletin
+/// after the account holder answered. The claims are on chain by then, so only
+/// propagation to this host's Bulletin node is left.
+const BULLETIN_TARGET_WAIT: Duration = Duration::from_secs(30);
+
+/// Pause between two reads of an authorization that does not cover its target yet.
+const BULLETIN_TARGET_POLL_INTERVAL: Duration = Duration::from_secs(2);
+
+/// The account a Bulletin allowance key signs for.
+fn bulletin_account(key: &BulletinAllowanceKey) -> Result<[u8; 32], AuthorityError> {
+	use subxt::tx::Signer;
+
+	let signer = allowance_signer(key).map_err(|reason| AuthorityError::Unavailable { reason })?;
+	Ok(signer.account_id().0)
+}
+
+/// What an unchecked test grant reports for `resource`: nothing was allocated,
+/// so there is no Bulletin authorization to read.
+#[cfg(feature = "test-host")]
+fn unread_allocation(resource: &api::AllocatableResource) -> api::AllocatedResource {
+	match resource {
+		api::AllocatableResource::StatementStoreAllowance => {
+			api::AllocatedResource::StatementStoreAllowance
+		},
+		api::AllocatableResource::BulletinAllowance(_) => {
+			api::AllocatedResource::BulletinAllowance(api::BulletinState { authorization: None })
+		},
+		api::AllocatableResource::SmartContractAllowance(_) => {
+			api::AllocatedResource::SmartContractAllowance
+		},
+		api::AllocatableResource::AutoSigning => api::AllocatedResource::AutoSigning,
 	}
 }
 

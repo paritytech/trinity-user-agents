@@ -9,9 +9,10 @@ use super::{
 		AccountGrant, AccountGrantOutcome, AccountHolder, AccountInvocation, Allowance,
 		AuthorityError, AuthoritySession, AutoSigningKey, BulletinAllowanceKey,
 		CreateTransactionAuthorityRequest, GrantKeeping, SignPayloadAuthorityRequest,
-		SignRawAuthorityRequest, StatementStoreAllowanceKey, SubtreeResolution,
+		SignRawAuthorityRequest, StatementStoreAllowanceKey, SubtreeResolution, TargetReview,
 		require_current_session,
 	},
+	renewal_list_copies::RenewalListCopies,
 	ring_vrf_registry::{RingVrfRegistryStore, apply_ring_vrf_disclosure, validate_owner_listing},
 	served::Served,
 	sso_remote::{SsoRemoteResponseError, SsoSessionKey},
@@ -21,11 +22,12 @@ use crate::{
 	Spawner,
 	host_internal::{
 		sso_messages::{
-			CreateTransactionLegacyPayload, CreateTransactionPayload, CreateTransactionRequest,
-			CreateTransactionWithLegacyAccountRequest, OnExistingAllowancePolicy, ProductRequest,
-			ProductSubtreeRequest, ResourceAllocationRequest, RingVrfError,
-			SignRawWithLegacyAccountRequest, SignRequest, SsoAllocatedResource,
-			SsoAllocationOutcome, SsoProductTxPayload,
+			AutoRenewChange, CreateTransactionLegacyPayload, CreateTransactionPayload,
+			CreateTransactionRequest, CreateTransactionWithLegacyAccountRequest,
+			OnExistingAllowancePolicy, ProductRequest, ProductSubtreeRequest,
+			ResourceAllocationRequest, RingVrfError, SignRawWithLegacyAccountRequest, SignRequest,
+			SsoAllocatableResource, SsoAllocatedResource, SsoAllocationOutcome,
+			SsoProductTxPayload,
 		},
 		sso_wire::SsoRequest,
 	},
@@ -50,6 +52,7 @@ use truapi::{CallContext, CancellationToken, latest};
 pub struct RemoteAccountHolder {
 	service: Arc<SsoRequestService>,
 	registry: Arc<RingVrfRegistryStore>,
+	renewal_lists: Arc<RenewalListCopies>,
 	spawner: Spawner,
 	/// `ProductSubtreeRequest`s in flight, which concurrent callers join.
 	product_subtree_requests:
@@ -58,13 +61,56 @@ pub struct RemoteAccountHolder {
 
 impl RemoteAccountHolder {
 	/// Use the runtime's existing session and outbound transport, and keep
-	/// `registry` as this host's copy of the phone's ring-VRF registrations.
+	/// `registry` as this host's copy of the phone's ring-VRF registrations
+	/// and `renewal_lists` as its copies of the phone's renewal lists.
 	pub fn new(
 		service: Arc<SsoRequestService>,
 		registry: Arc<RingVrfRegistryStore>,
+		renewal_lists: Arc<RenewalListCopies>,
 		spawner: Spawner,
 	) -> Self {
-		Self { service, registry, spawner, product_subtree_requests: Mutex::new(HashMap::new()) }
+		Self {
+			service,
+			registry,
+			renewal_lists,
+			spawner,
+			product_subtree_requests: Mutex::new(HashMap::new()),
+		}
+	}
+
+	/// Read `product_id`'s renewal list from the phone in the background and
+	/// replace this host's copy with it. One read runs per list. Its request
+	/// is named after the call `cx` that started it.
+	fn refresh_renewal_list(
+		&self,
+		cx: &CallContext,
+		session: &AuthoritySession,
+		product_id: ProductId,
+	) {
+		let Some(refresh) = self.renewal_lists.begin_refresh(session.public_key, &product_id)
+		else {
+			return;
+		};
+		let service = Arc::downgrade(&self.service);
+		let session = session.clone();
+		let cx = CallContext::with_request_id(format!("renewal-list-refresh:{}", cx.request_id()));
+		self.spawner.spawn(async move {
+			let Some(service) = service.upgrade() else {
+				return;
+			};
+			let request = ProductRequest { calling_product_id: product_id, payload: () };
+			let answer = forward(&service, &cx, &session, request)
+				.await
+				.and_then(|answer| answer.map_err(remote_authority_error));
+			match answer {
+				Ok(items) => {
+					if let Err(error) = refresh.store(items).await {
+						tracing::warn!(reason = %error.reason, "renewal list copy was not stored");
+					}
+				},
+				Err(error) => tracing::debug!(%error, "renewal list refresh was not answered"),
+			}
+		});
 	}
 
 	/// Join the `ProductSubtreeRequest` in flight for `product_id` in `session`,
@@ -490,7 +536,7 @@ impl AccountHolder for RemoteAccountHolder {
 				.product_id()
 				.ok_or(AuthorityError::Rejected)?
 				.clone(),
-			resources: request.resources,
+			resources: request.resources.into_iter().map(SsoAllocatableResource::from).collect(),
 			on_existing: policy,
 		};
 		let outcomes = self
@@ -517,15 +563,13 @@ impl AccountHolder for RemoteAccountHolder {
 		policy: OnExistingAllowancePolicy,
 	) -> Result<AccountGrant, AuthorityError> {
 		let expected = resource;
-		let resource = match resource {
+		let (resource, name) = match resource {
 			AllowanceResource::StatementStore => {
-				latest::AllocatableResource::StatementStoreAllowance
+				(SsoAllocatableResource::StatementStoreAllowance, "statement-store allowance")
 			},
-			AllowanceResource::Bulletin => latest::AllocatableResource::BulletinAllowance,
-		};
-		let name = match resource {
-			latest::AllocatableResource::StatementStoreAllowance => "statement-store allowance",
-			_ => "bulletin allowance",
+			AllowanceResource::Bulletin => {
+				(SsoAllocatableResource::BulletinAllowance, "bulletin allowance")
+			},
 		};
 		let outcomes = self
 			.call(
@@ -565,6 +609,69 @@ impl AccountHolder for RemoteAccountHolder {
 			None => Err(AuthorityError::Unknown { reason: format!("Empty {name} response") }),
 		}
 	}
+
+	async fn bulletin_allowance_account(
+		&self,
+		_invocation: AccountInvocation<'_>,
+	) -> Result<Option<[u8; 32]>, AuthorityError> {
+		Ok(None)
+	}
+
+	/// The paired Account Holder reviews a target with the user when the
+	/// allocation request reaches it.
+	async fn bulletin_target_review(
+		&self,
+		_invocation: AccountInvocation<'_>,
+		_target: &latest::BulletinAmount,
+	) -> Result<TargetReview, AuthorityError> {
+		Ok(TargetReview::Approved)
+	}
+
+	async fn set_auto_renew(
+		&self,
+		invocation: AccountInvocation<'_>,
+		change: AutoRenewChange,
+	) -> Result<(), latest::RemotePreimageSetAutoRenewError> {
+		let product_id = invocation.caller.product_id().ok_or(AuthorityError::Rejected)?.clone();
+		let request =
+			ProductRequest { calling_product_id: product_id.clone(), payload: change.clone() };
+		self.call(&invocation, request).await??;
+		let root_public_key = invocation.session.public_key;
+		if let Err(error) = self.renewal_lists.apply(root_public_key, &product_id, &change).await {
+			tracing::warn!(%product_id, reason = %error.reason, "renewal list copy was not updated");
+		}
+		Ok(())
+	}
+
+	/// Answers from this host's copy of the list when it has one, and reads
+	/// the list from the phone again for the next call. Without a copy the
+	/// phone answers.
+	async fn renewal_list(
+		&self,
+		invocation: AccountInvocation<'_>,
+	) -> Result<Vec<latest::AutoRenewItem>, AuthorityError> {
+		let product_id = invocation.caller.product_id().ok_or(AuthorityError::Rejected)?.clone();
+		let root_public_key = invocation.session.public_key;
+		let copy =
+			self.renewal_lists
+				.list(root_public_key, &product_id)
+				.await
+				.unwrap_or_else(|error| {
+					tracing::warn!(%product_id, reason = %error.reason, "renewal list copy was not read");
+					None
+				});
+		if let Some(items) = copy {
+			self.refresh_renewal_list(invocation.call, invocation.session, product_id);
+			return Ok(items);
+		}
+		let read = self.renewal_lists.begin_read(root_public_key, &product_id);
+		let request = ProductRequest { calling_product_id: product_id.clone(), payload: () };
+		let items = self.call(&invocation, request).await?.map_err(remote_authority_error)?;
+		if let Err(error) = self.renewal_lists.store(&read, items.clone()).await {
+			tracing::warn!(%product_id, reason = %error.reason, "renewal list copy was not stored");
+		}
+		Ok(items)
+	}
 }
 
 fn decode_grant(resource: SsoAllocatedResource) -> Result<AccountGrant, AuthorityError> {
@@ -575,7 +682,8 @@ fn decode_grant(resource: SsoAllocatedResource) -> Result<AccountGrant, Authorit
 				period: None,
 			})
 		},
-		SsoAllocatedResource::BulletinAllowance { slot_account_key } => AccountGrant::Allowance(
+		SsoAllocatedResource::BulletinAllowance { slot_account_key } |
+		SsoAllocatedResource::BulletinAllowanceTarget { slot_account_key } => AccountGrant::Allowance(
 			Allowance::Bulletin(BulletinAllowanceKey::from_secret_bytes(slot_account_key)?),
 		),
 		SsoAllocatedResource::SmartContractAllowance => AccountGrant::SmartContract,

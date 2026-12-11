@@ -26,7 +26,9 @@ fn allocate(
 		}),
 	))
 	.expect("an approved allocation request is answered");
-	let HostRequestResourceAllocationResponse::V1(response) = response;
+	let HostRequestResourceAllocationResponse::V1(response) = response else {
+		panic!("a v0.1 request is answered in v0.1");
+	};
 	response.outcomes
 }
 

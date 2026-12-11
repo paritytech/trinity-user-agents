@@ -1,6 +1,8 @@
 mod activation;
 mod allowance_keys;
 mod auto_signing;
+#[cfg(feature = "test-host")]
+mod bulletin_targets;
 mod cross_product_account;
 #[cfg(feature = "test-host")]
 mod local_preimages;
@@ -49,7 +51,7 @@ use truapi::{
 	CallContext, CallError,
 	api::{Account, Entropy, ResourceAllocation, Signing},
 	latest::{
-		HostAccountCreateProofRequest, HostAccountGetAliasRequest,
+		self, HostAccountCreateProofRequest, HostAccountGetAliasRequest,
 		HostAccountRegisterRingVrfKeyRequest,
 	},
 	v01,
@@ -2048,7 +2050,9 @@ fn approved_auto_signing_product_skips_vrf_confirmation_but_other_product_does_n
 		}),
 	))
 	.expect("approved AutoSigning allocation succeeds");
-	let HostRequestResourceAllocationResponse::V1(allocation) = allocation;
+	let HostRequestResourceAllocationResponse::V1(allocation) = allocation else {
+		panic!("a v0.1 request is answered in v0.1");
+	};
 	assert_eq!(allocation.outcomes, vec![v01::AllocationOutcome::Allocated],);
 	assert_eq!(
 		platform
@@ -2192,8 +2196,8 @@ fn stale_auto_signing_completion_cannot_grant_same_wallet_reactivation() {
 		&CallContext::default(),
 		&stale,
 		&connection(&authority, "myapp.dot"),
-		v01::HostRequestResourceAllocationRequest {
-			resources: vec![v01::AllocatableResource::AutoSigning],
+		latest::HostRequestResourceAllocationRequest {
+			resources: vec![latest::AllocatableResource::AutoSigning],
 		},
 	))
 	.expect_err("completion captured from the old activation is stale");
@@ -2643,8 +2647,8 @@ fn a_pgas_request_waits_on_the_asset_hub_connection() {
 		&cx,
 		&session,
 		&connection,
-		v01::HostRequestResourceAllocationRequest {
-			resources: vec![v01::AllocatableResource::SmartContractAllowance(
+		latest::HostRequestResourceAllocationRequest {
+			resources: vec![latest::AllocatableResource::SmartContractAllowance(
 				v01::DerivationIndex::Index(0),
 			)],
 		},
@@ -2676,8 +2680,8 @@ fn a_withdrawn_allocation_is_refused_before_its_review() {
 		&cx,
 		&session,
 		&connection(&authority, "myapp.dot"),
-		v01::HostRequestResourceAllocationRequest {
-			resources: vec![v01::AllocatableResource::AutoSigning],
+		latest::HostRequestResourceAllocationRequest {
+			resources: vec![latest::AllocatableResource::AutoSigning],
 		},
 	));
 
@@ -2717,8 +2721,8 @@ fn a_withdrawn_allocation_starts_no_further_resource() {
 			session: &session,
 			caller: AccountCaller::Remote { product_id: Some(&caller) },
 		},
-		v01::HostRequestResourceAllocationRequest {
-			resources: vec![v01::AllocatableResource::AutoSigning; 2],
+		latest::HostRequestResourceAllocationRequest {
+			resources: vec![latest::AllocatableResource::AutoSigning; 2],
 		},
 		OnExistingAllowancePolicy::Increase,
 	))
@@ -2770,7 +2774,7 @@ fn direct_allocation_handles_empty_and_optional_resource_batches() {
 		&cx,
 		&session,
 		&connection(&authority, "myapp.dot"),
-		v01::HostRequestResourceAllocationRequest { resources: vec![] },
+		latest::HostRequestResourceAllocationRequest { resources: vec![] },
 	))
 	.expect("empty allocation succeeds");
 	assert!(empty.outcomes.is_empty());
@@ -2779,10 +2783,10 @@ fn direct_allocation_handles_empty_and_optional_resource_batches() {
 		&cx,
 		&session,
 		&connection(&authority, "myapp.dot"),
-		v01::HostRequestResourceAllocationRequest {
+		latest::HostRequestResourceAllocationRequest {
 			resources: vec![
-				v01::AllocatableResource::SmartContractAllowance(v01::DerivationIndex::Index(0)),
-				v01::AllocatableResource::AutoSigning,
+				latest::AllocatableResource::SmartContractAllowance(v01::DerivationIndex::Index(0)),
+				latest::AllocatableResource::AutoSigning,
 			],
 		},
 	))
@@ -2792,9 +2796,9 @@ fn direct_allocation_handles_empty_and_optional_resource_batches() {
 		vec![
 			// The chain is unreachable, so the claim degrades rather than
 			// failing the request.
-			v01::AllocationOutcome::NotAvailable,
+			latest::AllocationOutcome::NotAvailable,
 			// And the resource that needs no chain still allocates.
-			v01::AllocationOutcome::Allocated,
+			latest::AllocationOutcome::Allocated(latest::AllocatedResource::AutoSigning),
 		]
 	);
 }

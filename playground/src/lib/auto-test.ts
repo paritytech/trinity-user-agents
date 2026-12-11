@@ -52,6 +52,8 @@ const LONG_TIMEOUT_METHODS = new Set([
   "Signing/create_transaction",
   "Signing/create_transaction_with_legacy_account",
   "Preimage/submit",
+  "Preimage/set_auto_renew",
+  "Preimage/status",
 ]);
 
 const METHOD_TIMEOUT_MS = new Map<string, number>([
@@ -60,6 +62,9 @@ const METHOD_TIMEOUT_MS = new Map<string, number>([
   ["Resource Allocation/request", LIVE_ALLOCATION_TIMEOUT_MS],
   ["Preimage/lookup_subscribe", LIVE_ALLOCATION_TIMEOUT_MS],
   ["Preimage/submit", LIVE_ALLOCATION_TIMEOUT_MS],
+  ["Preimage/set_auto_renew", LIVE_ALLOCATION_TIMEOUT_MS],
+  ["Preimage/status", LIVE_ALLOCATION_TIMEOUT_MS],
+  ["Preimage/list", SSO_TIMEOUT_MS],
   ["Signing/create_transaction", SSO_TIMEOUT_MS],
   ["Statement Store/create_proof_authorized", LIVE_ALLOCATION_TIMEOUT_MS],
   ["Statement Store/submit", LIVE_ALLOCATION_TIMEOUT_MS],

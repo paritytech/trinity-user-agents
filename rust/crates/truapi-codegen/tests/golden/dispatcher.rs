@@ -2216,7 +2216,7 @@ where
         });
     }
     {
-        let host = host;
+        let host = host.clone();
         dispatcher.on_request(wire_table::PREIMAGE_SUBMIT, move |request_id: String, request: versioned::preimage::RemotePreimageSubmitRequest, cancel: truapi::CancellationToken| {
             let host = host.clone();
             Box::pin(async move {
@@ -2225,6 +2225,63 @@ where
                 let result: Result<versioned::preimage::RemotePreimageSubmitResponse, truapi::CallError<versioned::preimage::PreimageSubmitError>> =
                     match host.submit(&cx, request).await {
                         Ok(response) => Ok(<versioned::preimage::RemotePreimageSubmitResponse as truapi::versioned::FromLatest>::from_latest(
+                            truapi::versioned::IntoLatest::into_latest(response),
+                            target_version,
+                        )),
+                        Err(err) => Err(downgrade_call_error(err, target_version)),
+                    };
+                result.encode()
+            })
+        });
+    }
+    {
+        let host = host.clone();
+        dispatcher.on_request(wire_table::PREIMAGE_SET_AUTO_RENEW, move |request_id: String, request: versioned::preimage::RemotePreimageSetAutoRenewRequest, cancel: truapi::CancellationToken| {
+            let host = host.clone();
+            Box::pin(async move {
+                let target_version = request.version();
+                let cx = CallContext::with_parts(request_id, cancel);
+                let result: Result<versioned::preimage::RemotePreimageSetAutoRenewResponse, truapi::CallError<versioned::preimage::RemotePreimageSetAutoRenewError>> =
+                    match host.set_auto_renew(&cx, request).await {
+                        Ok(_) => Ok(<versioned::preimage::RemotePreimageSetAutoRenewResponse as truapi::versioned::FromLatest>::from_latest(
+                            (),
+                            target_version,
+                        )),
+                        Err(err) => Err(downgrade_call_error(err, target_version)),
+                    };
+                result.encode()
+            })
+        });
+    }
+    {
+        let host = host.clone();
+        dispatcher.on_request(wire_table::PREIMAGE_STATUS, move |request_id: String, request: versioned::preimage::RemotePreimageStatusRequest, cancel: truapi::CancellationToken| {
+            let host = host.clone();
+            Box::pin(async move {
+                let target_version = request.version();
+                let cx = CallContext::with_parts(request_id, cancel);
+                let result: Result<versioned::preimage::RemotePreimageStatusResponse, truapi::CallError<versioned::preimage::RemotePreimageStatusError>> =
+                    match host.status(&cx, request).await {
+                        Ok(response) => Ok(<versioned::preimage::RemotePreimageStatusResponse as truapi::versioned::FromLatest>::from_latest(
+                            truapi::versioned::IntoLatest::into_latest(response),
+                            target_version,
+                        )),
+                        Err(err) => Err(downgrade_call_error(err, target_version)),
+                    };
+                result.encode()
+            })
+        });
+    }
+    {
+        let host = host;
+        dispatcher.on_request(wire_table::PREIMAGE_LIST, move |request_id: String, request: versioned::preimage::RemotePreimageListRequest, cancel: truapi::CancellationToken| {
+            let host = host.clone();
+            Box::pin(async move {
+                let target_version = request.version();
+                let cx = CallContext::with_parts(request_id, cancel);
+                let result: Result<versioned::preimage::RemotePreimageListResponse, truapi::CallError<versioned::preimage::RemotePreimageListError>> =
+                    match host.list(&cx, request).await {
+                        Ok(response) => Ok(<versioned::preimage::RemotePreimageListResponse as truapi::versioned::FromLatest>::from_latest(
                             truapi::versioned::IntoLatest::into_latest(response),
                             target_version,
                         )),
@@ -2305,7 +2362,7 @@ where
     P: ResourceAllocation + Send + Sync + 'static,
 {
     {
-        let host = host;
+        let host = host.clone();
         dispatcher.on_request(wire_table::RESOURCE_ALLOCATION_REQUEST, move |request_id: String, request: versioned::resource_allocation::HostRequestResourceAllocationRequest, cancel: truapi::CancellationToken| {
             let host = host.clone();
             Box::pin(async move {
@@ -2314,6 +2371,25 @@ where
                 let result: Result<versioned::resource_allocation::HostRequestResourceAllocationResponse, truapi::CallError<versioned::resource_allocation::HostRequestResourceAllocationError>> =
                     match host.request(&cx, request).await {
                         Ok(response) => Ok(<versioned::resource_allocation::HostRequestResourceAllocationResponse as truapi::versioned::FromLatest>::from_latest(
+                            truapi::versioned::IntoLatest::into_latest(response),
+                            target_version,
+                        )),
+                        Err(err) => Err(downgrade_call_error(err, target_version)),
+                    };
+                result.encode()
+            })
+        });
+    }
+    {
+        let host = host;
+        dispatcher.on_request(wire_table::RESOURCE_ALLOCATION_STATE, move |request_id: String, request: versioned::resource_allocation::HostResourceAllocationStateRequest, cancel: truapi::CancellationToken| {
+            let host = host.clone();
+            Box::pin(async move {
+                let target_version = request.version();
+                let cx = CallContext::with_parts(request_id, cancel);
+                let result: Result<versioned::resource_allocation::HostResourceAllocationStateResponse, truapi::CallError<versioned::resource_allocation::HostResourceAllocationStateError>> =
+                    match host.state(&cx, request).await {
+                        Ok(response) => Ok(<versioned::resource_allocation::HostResourceAllocationStateResponse as truapi::versioned::FromLatest>::from_latest(
                             truapi::versioned::IntoLatest::into_latest(response),
                             target_version,
                         )),

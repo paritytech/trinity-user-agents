@@ -42,7 +42,7 @@ pub enum WireKind {
 /// `TRUAPI_WIRE_SCHEMA_HASH`. A host stamps it on each debug envelope so
 /// the debugger refuses to decode a frame whose contract differs from
 /// its own, even when the coarse handshake codec version is unchanged.
-pub const TRUAPI_WIRE_SCHEMA_HASH: &str = "df1f9bf154c57a96";
+pub const TRUAPI_WIRE_SCHEMA_HASH: &str = "470fbf1936183445";
 
 /// Wire discriminants for `system_handshake`.
 pub const SYSTEM_HANDSHAKE: MethodIds = MethodIds {
@@ -464,10 +464,34 @@ pub const PREIMAGE_SUBMIT: MethodIds = MethodIds {
     method_id: 1,
 };
 
+/// Wire discriminants for `preimage_set_auto_renew`.
+pub const PREIMAGE_SET_AUTO_RENEW: MethodIds = MethodIds {
+    trait_id: 11,
+    method_id: 2,
+};
+
+/// Wire discriminants for `preimage_status`.
+pub const PREIMAGE_STATUS: MethodIds = MethodIds {
+    trait_id: 11,
+    method_id: 3,
+};
+
+/// Wire discriminants for `preimage_list`.
+pub const PREIMAGE_LIST: MethodIds = MethodIds {
+    trait_id: 11,
+    method_id: 4,
+};
+
 /// Wire discriminants for `resource_allocation_request`.
 pub const RESOURCE_ALLOCATION_REQUEST: MethodIds = MethodIds {
     trait_id: 12,
     method_id: 0,
+};
+
+/// Wire discriminants for `resource_allocation_state`.
+pub const RESOURCE_ALLOCATION_STATE: MethodIds = MethodIds {
+    trait_id: 12,
+    method_id: 1,
 };
 
 /// Wire discriminants for `signing_create_transaction`.
@@ -1061,8 +1085,24 @@ pub const WIRE_TABLE: &[WireEntry] = &[
         kind: WireKind::Request(PREIMAGE_SUBMIT),
     },
     WireEntry {
+        method: "preimage_set_auto_renew",
+        kind: WireKind::Request(PREIMAGE_SET_AUTO_RENEW),
+    },
+    WireEntry {
+        method: "preimage_status",
+        kind: WireKind::Request(PREIMAGE_STATUS),
+    },
+    WireEntry {
+        method: "preimage_list",
+        kind: WireKind::Request(PREIMAGE_LIST),
+    },
+    WireEntry {
         method: "resource_allocation_request",
         kind: WireKind::Request(RESOURCE_ALLOCATION_REQUEST),
+    },
+    WireEntry {
+        method: "resource_allocation_state",
+        kind: WireKind::Request(RESOURCE_ALLOCATION_STATE),
     },
     WireEntry {
         method: "signing_create_transaction",

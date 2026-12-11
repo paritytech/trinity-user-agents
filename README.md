@@ -400,6 +400,27 @@ whichever claim of that slot landed. NFT transfers that must be paid
 register their claims; a `SmartContractAllowance` request claims PGAS
 directly, without the durable ledger.
 
+### Bulletin allowance targets and auto-renew
+
+A product requests a Bulletin allowance target, the bytes and transactions it
+needs in each People period, with `resourceAllocation.request`. The signing
+host's wallet keeps the target the person approved and claims long-term storage
+for the product's allowance account until its Bulletin authorization covers the
+target, at most the target in one People period. `preimage.setAutoRenew` adds
+data the product stored to its renewal list, which the wallet keeps beside the
+target. One request names up to 256 keys and applies to all of them or to none,
+and a list has at most 256 items, so that a request and a list each fit one
+statement between hosts. For as long as a wallet session lasts, the wallet runs a renewal pass
+when the session starts, after a list or a target changes, and every hour: it
+submits one prepaid `DataRenewal.renew` for each listed item that Bulletin
+stores without one, claiming first what the renewals need, within the target.
+The wallet keeps targets and lists in core storage per wallet, so they do not
+move to another device. `preimage.status` and `resourceAllocation.state` read
+Bulletin; `preimage.list` asks the wallet. A paired host relays the target and
+the list changes to the wallet. It stores a copy of each list the wallet sent,
+answers `preimage.list` from the copy, and requests the list from the wallet
+again on every call, so the copy follows changes made on other devices.
+
 ### NFT purses
 
 Native signing hosts serve the `NftPurse` API from the

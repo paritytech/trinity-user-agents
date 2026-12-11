@@ -7,22 +7,23 @@ use crate::platform::{ProductContext, ProductId};
 use truapi::{
 	CallContext, CancellationReason,
 	latest::{
-		HostAccountCreateProofRequest, HostAccountCreateProofResponse, HostAccountGetAliasRequest,
-		HostAccountGetAliasResponse, HostAccountListRingVrfKeysRequest,
-		HostAccountListRingVrfKeysResponse, HostAccountRegisterRingVrfKeyRequest,
-		HostAccountRegisterRingVrfKeyResponse, HostAccountRingVrfSignRequest,
-		HostAccountRingVrfSignResponse, HostAccountSignVrfError, HostAccountSignVrfRequest,
-		HostCreateTransactionResponse, HostRequestResourceAllocationRequest,
-		HostSignPayloadRequest, HostSignPayloadResponse, HostSignPayloadWithLegacyAccountRequest,
-		HostSignRawRequest, HostSignRawWithLegacyAccountRequest, LegacyAccountTxPayload,
-		ProductAccountId, ProductAccountTxPayload, VrfSignature,
+		AllocatableResource, AutoRenewItem, BulletinAmount, HostAccountCreateProofRequest,
+		HostAccountCreateProofResponse, HostAccountGetAliasRequest, HostAccountGetAliasResponse,
+		HostAccountListRingVrfKeysRequest, HostAccountListRingVrfKeysResponse,
+		HostAccountRegisterRingVrfKeyRequest, HostAccountRegisterRingVrfKeyResponse,
+		HostAccountRingVrfSignRequest, HostAccountRingVrfSignResponse, HostAccountSignVrfError,
+		HostAccountSignVrfRequest, HostCreateTransactionResponse,
+		HostRequestResourceAllocationRequest, HostSignPayloadRequest, HostSignPayloadResponse,
+		HostSignPayloadWithLegacyAccountRequest, HostSignRawRequest,
+		HostSignRawWithLegacyAccountRequest, LegacyAccountTxPayload, ProductAccountId,
+		ProductAccountTxPayload, RemotePreimageSetAutoRenewError, VrfSignature,
 	},
 };
 
 use crate::{
 	host_internal::{
 		extrinsic::LocalTransactionError,
-		sso_messages::{OnExistingAllowancePolicy, RingVrfError},
+		sso_messages::{AutoRenewChange, OnExistingAllowancePolicy, RingVrfError},
 		transaction::ExtrinsicPayloadError,
 	},
 	host_logic::{
@@ -39,6 +40,7 @@ use super::sso_remote::{
 };
 
 /// Wallet call bound to a session and the origin that supplied its caller.
+#[derive(Clone)]
 pub struct AccountInvocation<'a> {
 	/// Cancellation and deadline for this operation.
 	pub call: &'a CallContext,
@@ -299,6 +301,12 @@ impl From<AuthorityError> for RingVrfError {
 	}
 }
 
+impl From<AuthorityError> for RemotePreimageSetAutoRenewError {
+	fn from(error: AuthorityError) -> Self {
+		Self::Unknown { reason: error.to_string() }
+	}
+}
+
 impl From<AuthorityError> for HostAccountSignVrfError {
 	fn from(err: AuthorityError) -> Self {
 		match err {
@@ -545,6 +553,19 @@ pub enum AccountGrantOutcome {
 	},
 }
 
+/// What a holder needs before it serves a Bulletin allowance target.
+#[derive(PartialEq)]
+pub enum TargetReview {
+	/// Nothing. The target is the product's active one, or the holder reviews
+	/// it with the user itself when the request arrives.
+	Approved,
+	/// The user has to approve the target first.
+	NeedsApproval,
+	/// The person has no unused claims left for the target, or the holder
+	/// could not read them.
+	NotAvailable,
+}
+
 /// Where a product's public subtree comes from.
 pub enum SubtreeResolution<'a> {
 	/// The holder derived it without asking anyone.
@@ -623,6 +644,43 @@ pub trait AccountHolder: Send + Sync + 'static {
 		resource: AllowanceResource,
 		policy: OnExistingAllowancePolicy,
 	) -> Result<AccountGrant, AuthorityError>;
+
+	/// The calling product's Bulletin allowance account, when the holder knows
+	/// it without a request to the user's wallet.
+	///
+	/// The wallet derives it. A paired holder has no request that returns it
+	/// without allocating, so it answers `None`.
+	async fn bulletin_allowance_account(
+		&self,
+		invocation: AccountInvocation<'_>,
+	) -> Result<Option<[u8; 32]>, AuthorityError>;
+
+	/// What this holder needs before `allocate_grants` serves `target` for the
+	/// calling product.
+	///
+	/// `allocate_grants` makes an approved target the product's active one.
+	async fn bulletin_target_review(
+		&self,
+		invocation: AccountInvocation<'_>,
+		target: &BulletinAmount,
+	) -> Result<TargetReview, AuthorityError>;
+
+	/// Add data to the calling product's renewal list, or remove it.
+	///
+	/// The holder keeps the list beside the product's active Bulletin
+	/// allowance target, and submits one prepaid renewal per item in each
+	/// retention period. The call claims nothing and does not prompt.
+	async fn set_auto_renew(
+		&self,
+		invocation: AccountInvocation<'_>,
+		change: AutoRenewChange,
+	) -> Result<(), RemotePreimageSetAutoRenewError>;
+
+	/// The data for which the calling product turned auto-renew on.
+	async fn renewal_list(
+		&self,
+		invocation: AccountInvocation<'_>,
+	) -> Result<Vec<AutoRenewItem>, AuthorityError>;
 
 	/// Resolve the public hard subtree under the selected account holder.
 	async fn product_subtree_public_key<'a>(
@@ -743,6 +801,53 @@ pub trait AccountHolder: Send + Sync + 'static {
 		session: &AuthoritySession,
 		product_id: &ProductId,
 	) -> Result<super::contacts::ContactHandleKey, AuthorityError>;
+}
+
+/// How an allocation request splits between what the user confirms and what
+/// the holder is asked for.
+pub struct AllocationReview {
+	/// The resources the user confirms before the holder acts.
+	pub confirmed: Vec<AllocatableResource>,
+	/// The resources the holder is asked for, in request order.
+	pub requested: Vec<AllocatableResource>,
+	/// Per resource of the request, whether the holder is asked for it.
+	pub served: Vec<bool>,
+}
+
+impl AllocationReview {
+	/// Review `resources` for the caller of `invocation` with `holder`.
+	///
+	/// The user confirms every resource but a Bulletin allowance target the
+	/// holder needs no approval for. A target the person has no unused claims
+	/// for is not served, and answers `NotAvailable` without a prompt.
+	pub async fn new<H: AccountHolder>(
+		holder: &H,
+		invocation: &AccountInvocation<'_>,
+		resources: &[AllocatableResource],
+	) -> Result<Self, AuthorityError> {
+		let mut confirmed = Vec::new();
+		let mut requested = Vec::new();
+		let mut served = Vec::new();
+		for resource in resources {
+			let review = match resource {
+				AllocatableResource::BulletinAllowance(Some(target)) => {
+					holder.bulletin_target_review(invocation.clone(), target).await?
+				},
+				AllocatableResource::StatementStoreAllowance |
+				AllocatableResource::BulletinAllowance(None) |
+				AllocatableResource::SmartContractAllowance(_) |
+				AllocatableResource::AutoSigning => TargetReview::NeedsApproval,
+			};
+			if review == TargetReview::NeedsApproval {
+				confirmed.push(resource.clone());
+			}
+			if review != TargetReview::NotAvailable {
+				requested.push(resource.clone());
+			}
+			served.push(review != TargetReview::NotAvailable);
+		}
+		Ok(Self { confirmed, requested, served })
+	}
 }
 
 /// Build the neutral authority-session snapshot for `session`.

@@ -6,7 +6,7 @@
 
 use core::fmt::Display;
 
-use truapi::latest::HostAccountSignVrfError;
+use truapi::latest::{HostAccountSignVrfError, RemotePreimageSetAutoRenewError};
 
 use super::sso_messages::{RemoteMessage, RemoteMessageData, Response, RingVrfError, v1};
 
@@ -45,6 +45,12 @@ impl SsoError for RingVrfError {
 impl SsoError for HostAccountSignVrfError {
 	fn not_connected() -> Self {
 		Self::NotConnected
+	}
+}
+
+impl SsoError for RemotePreimageSetAutoRenewError {
+	fn not_connected() -> Self {
+		Self::Unknown { reason: String::not_connected() }
 	}
 }
 

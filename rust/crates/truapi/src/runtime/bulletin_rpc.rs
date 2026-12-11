@@ -17,7 +17,7 @@ use crate::{
 	chain_runtime::{ChainRuntime, RuntimeFailure},
 	host_internal::{
 		bulletin::{
-			STORE_PALLET_NAME, allowance_signer, build_signed_store_transaction, preimage_key,
+			BulletinCall, STORE_PALLET_NAME, allowance_signer, preimage_key,
 		},
 		extrinsic::Sr25519Signer,
 	},
@@ -319,6 +319,21 @@ impl BulletinRpc {
 		allowance: &BulletinAllowanceKey,
 		value: &[u8],
 	) -> Result<Vec<u8>, BulletinSubmitError> {
+		self.submit(cx, deadline, allowance, BulletinCall::Store { data: value }).await?;
+		Ok(preimage_key(value).to_vec())
+	}
+
+	/// Submit `call` signed by `allowance`, once the transaction is included
+	/// and its dispatch succeeded. Returns the number of the block the
+	/// transaction was built on, which is at most its inclusion block.
+	#[instrument(skip_all, fields(runtime.method = "bulletin_rpc.submit"))]
+	pub async fn submit(
+		&self,
+		cx: &CallContext,
+		deadline: Instant,
+		allowance: &BulletinAllowanceKey,
+		call: BulletinCall<'_>,
+	) -> Result<u64, BulletinSubmitError> {
 		// Serialize submissions, keeping the lock wait cancellable.
 		let lock = self.submit_lock.lock().fuse();
 		let lock_cancelled = cx.cancel().cancelled().fuse();
@@ -334,7 +349,7 @@ impl BulletinRpc {
 			let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
 				return Err(BulletinSubmitError::Timeout { phase: self.current_phase() });
 			};
-			let flow = self.submit_flow(allowance, value).fuse();
+			let flow = self.submit_flow(allowance, call).fuse();
 			let timeout = futures_timer::Delay::new(remaining).fuse();
 			let cancelled = cx.cancel().cancelled().fuse();
 			pin_mut!(flow, timeout, cancelled);
@@ -359,10 +374,8 @@ impl BulletinRpc {
 	async fn submit_flow(
 		&self,
 		allowance: &BulletinAllowanceKey,
-		value: &[u8],
-	) -> Result<Vec<u8>, BulletinSubmitError> {
-		let key = preimage_key(value);
-
+		call: BulletinCall<'_>,
+	) -> Result<u64, BulletinSubmitError> {
 		self.enter_phase(SubmissionPhase::Connect);
 		let client = self.chain.online_client(&self.genesis_hash).await?;
 		let finalized = client.at_current_block().await?;
@@ -372,7 +385,8 @@ impl BulletinRpc {
 		self.enter_phase(SubmissionPhase::Build);
 		let signer =
 			allowance_signer(allowance).map_err(BulletinSubmitError::InvalidAllowanceKey)?;
-		let signed = self.build_signed_and_dry_run(&mut best_blocks, head, &signer, value).await?;
+		let built_on = head.number();
+		let signed = self.build_signed_and_dry_run(&mut best_blocks, head, &signer, call).await?;
 		drop(best_blocks);
 
 		self.enter_phase(SubmissionPhase::Watch);
@@ -421,7 +435,7 @@ impl BulletinRpc {
 			self.enter_phase(SubmissionPhase::Watch);
 		}
 
-		Ok(key.to_vec())
+		Ok(built_on)
 	}
 
 	/// Build, sign, and dry-run the extrinsic against the chosen best block.
@@ -432,21 +446,17 @@ impl BulletinRpc {
 		best_blocks: &mut Blocks<SubstrateConfig>,
 		head: Block<SubstrateConfig>,
 		signer: &Sr25519Signer,
-		value: &[u8],
+		call: BulletinCall<'_>,
 	) -> Result<SignedStore, BulletinSubmitError> {
 		let mut block = head;
 		let mut allowance_rejections = 0;
 		let mut allowance_rejection_started = None;
 		loop {
 			self.enter_phase(SubmissionPhase::Build);
-			let built = build_signed_store_transaction(
-				&self.extrinsics,
-				H256(self.genesis_hash),
-				signer,
-				value,
-			)
-			.await
-			.map_err(BulletinSubmitError::Build)?;
+			let built = call
+				.build_signed(&self.extrinsics, H256(self.genesis_hash), signer)
+				.await
+				.map_err(BulletinSubmitError::Build)?;
 
 			self.enter_phase(SubmissionPhase::DryRun);
 			let birth = built.mortality.birth().number;

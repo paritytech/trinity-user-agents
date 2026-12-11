@@ -826,6 +826,12 @@ fn core_key(key: &CoreStorageKey) -> String {
 			"core:last-processed-pairing-statement".to_string()
 		},
 		CoreStorageKey::StackRecord { stack_id } => format!("core:stack-record:{stack_id}"),
+		CoreStorageKey::BulletinRenewals { root_public_key } => {
+			format!("core:bulletin-renewals:{}", hex_key(root_public_key))
+		},
+		CoreStorageKey::RenewalListCopies { root_public_key } => {
+			format!("core:renewal-list-copies:{}", hex_key(root_public_key))
+		},
 	}
 }
 

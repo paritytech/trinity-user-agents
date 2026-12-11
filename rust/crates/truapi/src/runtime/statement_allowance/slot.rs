@@ -620,6 +620,27 @@ pub async fn scan_long_term_storage_counter_excluding(
 	Err(SlotError::NoFreeLongTermStorageSlot { period, max }.into())
 }
 
+/// How many long-term-storage counters `0..max` of `period` the signer has
+/// not spent in `collection`, read in one batched storage query.
+pub async fn count_free_long_term_storage_counters(
+	rpc: &RpcClient,
+	metadata: &Metadata,
+	signer: &dyn PersonhoodSigner,
+	collection: PersonhoodCollection,
+	network_suffix: &[u8],
+	period: u32,
+) -> Result<u32, StatementAllowanceError> {
+	let max = long_term_storage_claims_per_period(rpc, metadata).await?;
+	let mut keys = Vec::with_capacity(usize::from(max));
+	for counter in 0..max {
+		let alias = long_term_storage_alias(signer, collection, network_suffix, period, counter)?;
+		keys.push(spent_long_term_storage_alias_key(period, &alias));
+	}
+	let spent = rpc.get_storage_many(&keys).await?;
+	let free = spent.iter().filter(|value| value.is_none()).count();
+	Ok(u32::try_from(free).expect("at most u8::MAX counters"))
+}
+
 #[cfg(test)]
 pub mod testing;
 

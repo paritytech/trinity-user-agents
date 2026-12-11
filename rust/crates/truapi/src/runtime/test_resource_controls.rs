@@ -50,7 +50,7 @@ impl TestResourceControls {
 			truapi::latest::AllocatableResource::StatementStoreAllowance => {
 				"StatementStoreAllowance"
 			},
-			truapi::latest::AllocatableResource::BulletinAllowance => "BulletinAllowance",
+			truapi::latest::AllocatableResource::BulletinAllowance(_) => "BulletinAllowance",
 			truapi::latest::AllocatableResource::SmartContractAllowance(_) => {
 				"SmartContractAllowance"
 			},

@@ -1274,3 +1274,48 @@ fn registration_fails_when_the_included_block_lacks_the_slot() {
 	let err = outcome.unwrap_err();
 	assert!(err.to_string().contains("0xb10c"), "unexpected error: {err}");
 }
+
+/// The state read for an account whose authorization expires at block 100,
+/// from a chain whose best block is `read_at`.
+fn bulletin_state_at(read_at: &str) -> api::BulletinState {
+	let entry = BulletinAuthorization {
+		transactions: 3,
+		transactions_allowance: 10,
+		bytes: 1024,
+		bytes_permanent: 512,
+		bytes_allowance: 4 << 20,
+		expiration: 100,
+	}
+	.encode();
+	let storage = format!(r#""0x{}""#, hex::encode(entry));
+	let header = format!(r#"{{"number":"{read_at}"}}"#);
+	let scripted = ScriptedRpc::new([storage.as_str(), header.as_str()]);
+	let rpc = RpcClient::new(HostRpcClient::new(scripted));
+	futures::executor::block_on(fetch_bulletin_state(&rpc, &[0x22; 32]))
+		.expect("the chain answered both reads")
+}
+
+#[test]
+fn a_live_authorization_reports_its_caps_and_what_was_used() {
+	// Stored and renewed bytes are separate counters on Bulletin, and a
+	// product sizes its renewals from the renewed one.
+	assert_eq!(
+		bulletin_state_at("0x63"),
+		api::BulletinState {
+			authorization: Some(api::BulletinAuthorization {
+				expires_at: 100,
+				caps: api::BulletinAmount { bytes: 4 << 20, transactions: 10 },
+				stored_bytes: 1024,
+				renewed_bytes: 512,
+				transactions: 3,
+			}),
+		}
+	);
+}
+
+#[test]
+fn an_authorization_reads_as_none_from_its_expiry_block_on() {
+	// Bulletin keeps an expired authorization in storage, and rejects a
+	// submission from it, so reporting it would promise room that is gone.
+	assert_eq!(bulletin_state_at("0x64"), api::BulletinState { authorization: None });
+}

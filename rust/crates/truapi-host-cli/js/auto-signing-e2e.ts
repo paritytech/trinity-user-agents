@@ -79,8 +79,9 @@ export async function runAutoSigningE2e(
       );
     }
     const outcome = allocation.value.outcomes[0];
-    if (outcome !== "Allocated") {
-      return finish("fail", `AutoSigning was not allocated: ${outcome}`);
+    const outcomeTag = typeof outcome === "string" ? outcome : outcome?.tag;
+    if (outcomeTag !== "Allocated") {
+      return finish("fail", `AutoSigning was not allocated: ${outcomeTag}`);
     }
     // The allocation consent must be visible in the transcript; otherwise the
     // empty sign_vrf windows below would prove nothing.

@@ -51,6 +51,19 @@ pub enum AllowanceAllocationError {
 		/// Resource name.
 		resource: &'static str,
 	},
+	/// The wallet's Bulletin targets and renewal lists could not be read or
+	/// written.
+	#[error("Bulletin renewal records: {0}")]
+	RenewalRecords(api::GenericError),
+	/// The product has no Bulletin allowance target to claim within.
+	#[error("the product has no Bulletin allowance target")]
+	NoBulletinTarget,
+	/// The product's target allows no further claim in this People period.
+	#[error("the Bulletin allowance target allows no further claim in People period {period}")]
+	TargetExhausted {
+		/// The People period whose claims are used up.
+		period: u32,
+	},
 }
 
 impl From<AllowanceAllocationError> for AuthorityError {
@@ -329,7 +342,8 @@ impl WalletAccountHolder {
 		self.bulletin_secret(session, product_id)
 	}
 
-	fn bulletin_secret(
+	/// The sr25519 secret of the product's Bulletin allowance account.
+	pub fn bulletin_secret(
 		&self,
 		session: &AuthoritySession,
 		product_id: &ProductId,

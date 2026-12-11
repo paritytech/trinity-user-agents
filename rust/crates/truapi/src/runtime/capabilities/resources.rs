@@ -9,13 +9,15 @@ use truapi::{
 		entropy::{HostDeriveEntropyError, HostDeriveEntropyRequest, HostDeriveEntropyResponse},
 		resource_allocation::{
 			HostRequestResourceAllocationError, HostRequestResourceAllocationRequest,
-			HostRequestResourceAllocationResponse,
+			HostRequestResourceAllocationResponse, HostResourceAllocationStateError,
+			HostResourceAllocationStateRequest, HostResourceAllocationStateResponse,
 		},
 	},
 };
 
 use crate::runtime::{
-	AccountHolder, ProductRuntimeHost, authority::AuthorityError, versioning::version,
+	AccountHolder, ProductRuntimeHost, authority::AuthorityError, remote_authority_call,
+	remote_authority_context, versioning::version,
 };
 
 #[async_trait::async_trait]
@@ -44,6 +46,41 @@ impl<H: AccountHolder> ResourceAllocation for ProductRuntimeHost<H> {
 						}),
 					}
 				})
+			})
+			.await
+	}
+
+	#[instrument(skip_all, fields(runtime.method = "resource_allocation.state"))]
+	async fn state(
+		&self,
+		cx: &CallContext,
+		request: HostResourceAllocationStateRequest,
+	) -> Result<HostResourceAllocationStateResponse, CallError<HostResourceAllocationStateError>> {
+		version(request)
+			.exec(|latest::HostResourceAllocationStateRequest { resources }| async move {
+				let unknown = |reason: String| {
+					CallError::Domain(latest::ResourceAllocationError::Unknown { reason })
+				};
+				let session = self
+					.accounts
+					.current_session()
+					.ok_or_else(|| unknown("No active session".to_string()))?;
+				let mut states = Vec::with_capacity(resources.len());
+				for resource in resources {
+					states.push(match resource {
+						latest::ResourceKind::BulletinAllowance => {
+							let cx = remote_authority_context(cx);
+							let state = remote_authority_call(
+								&cx,
+								self.accounts.bulletin_state(&cx, &session),
+							)
+							.await
+							.map_err(|error| unknown(error.to_string()))?;
+							latest::ResourceState::BulletinAllowance(state)
+						},
+					});
+				}
+				Ok(latest::HostResourceAllocationStateResponse { states })
 			})
 			.await
 	}

@@ -10,24 +10,31 @@ use truapi::{
 	api::Preimage,
 	latest,
 	versioned::preimage::{
-		PreimageSubmitError, RemotePreimageLookupSubscribeError, RemotePreimageLookupSubscribeItem,
-		RemotePreimageLookupSubscribeRequest, RemotePreimageSubmitRequest,
-		RemotePreimageSubmitResponse,
+		PreimageSubmitError, RemotePreimageListError, RemotePreimageListRequest,
+		RemotePreimageListResponse, RemotePreimageLookupSubscribeError,
+		RemotePreimageLookupSubscribeItem, RemotePreimageLookupSubscribeRequest,
+		RemotePreimageSetAutoRenewError, RemotePreimageSetAutoRenewRequest,
+		RemotePreimageSetAutoRenewResponse, RemotePreimageStatusError, RemotePreimageStatusRequest,
+		RemotePreimageStatusResponse, RemotePreimageSubmitRequest, RemotePreimageSubmitResponse,
 	},
 };
 #[cfg(target_arch = "wasm32")]
 use web_time::Instant;
 
 use crate::{
-	host_internal::bulletin::{allowance_signer, preimage_key},
+	host_internal::{
+		bulletin::{allowance_signer, preimage_key},
+		sso_messages::AutoRenewChange,
+	},
 	runtime::{
 		AccountHolder, AuthoritySession, BulletinAllowanceKey, PERMISSION_DENIED_REASON,
 		PREIMAGE_BULLETIN_AUTHORIZATION_WAIT, PREIMAGE_REMOTE_AUTHORITY_RESPONSE_TIMEOUT,
 		PREIMAGE_SUBMIT_TIMEOUT, ProductRuntimeHost, bulletin_allowance_error_reason,
 		bulletin_rpc::BulletinSubmitError,
-		preimage_submit_error, remote_authority_call, remote_authority_context_until,
+		preimage_submit_error, remote_authority_call, remote_authority_context,
+		remote_authority_context_until,
 		statement_allowance::{
-			fetch_bulletin_allowance, rpc::RpcClient, wait_bulletin_authorization,
+			StoredData, fetch_bulletin_allowance, rpc::RpcClient, wait_bulletin_authorization,
 		},
 		versioning::version,
 	},
@@ -247,5 +254,147 @@ impl<H: AccountHolder> Preimage for ProductRuntimeHost<H> {
 				Ok(key)
 			})
 			.await
+	}
+
+	#[instrument(skip_all, fields(runtime.method = "preimage.set_auto_renew"))]
+	async fn set_auto_renew(
+		&self,
+		cx: &CallContext,
+		request: RemotePreimageSetAutoRenewRequest,
+	) -> Result<RemotePreimageSetAutoRenewResponse, CallError<RemotePreimageSetAutoRenewError>> {
+		version(request)
+			.exec(|latest::RemotePreimageSetAutoRenewRequest { keys, enabled }| async move {
+				use latest::RemotePreimageSetAutoRenewError as Error;
+
+				let unknown = |reason: String| CallError::Domain(Error::Unknown { reason });
+				if keys.len() > latest::RENEWAL_LIST_MAX_ITEMS {
+					return Err(CallError::Domain(Error::TooManyKeys));
+				}
+				if keys.is_empty() {
+					return Ok(());
+				}
+				let session = self
+					.accounts
+					.current_session()
+					.ok_or_else(|| unknown("No active session".to_string()))?;
+				self.connection
+					.require_remote_permission(
+						latest::RemotePermission::PreimageSubmit,
+						Error::Unknown { reason: PERMISSION_DENIED_REASON.to_string() },
+					)
+					.await?;
+				let change = if enabled {
+					let sizes = self.stored_sizes(&keys).await.map_err(unknown)?;
+					let mut items = Vec::new();
+					let mut missing = Vec::new();
+					for (key, size) in keys.into_iter().zip(sizes) {
+						match size {
+							Some(size) => items.push(latest::AutoRenewItem { key, size }),
+							None => missing.push(key),
+						}
+					}
+					if !missing.is_empty() {
+						return Err(CallError::Domain(Error::NotFound { keys: missing }));
+					}
+					AutoRenewChange::On { items }
+				} else {
+					AutoRenewChange::Off { keys }
+				};
+				let cx = remote_authority_context(cx);
+				remote_authority_call(&cx, self.accounts.set_auto_renew(&cx, &session, change))
+					.await
+					.map_err(CallError::Domain)
+			})
+			.await
+	}
+
+	#[instrument(skip_all, fields(runtime.method = "preimage.status"))]
+	async fn status(
+		&self,
+		_cx: &CallContext,
+		request: RemotePreimageStatusRequest,
+	) -> Result<RemotePreimageStatusResponse, CallError<RemotePreimageStatusError>> {
+		version(request)
+			.exec(|latest::RemotePreimageStatusRequest { key }| async move {
+				use latest::RemotePreimageStatusError as Error;
+
+				let stored = self
+					.stored_data(&key)
+					.await
+					.map_err(|reason| CallError::Domain(Error::Unknown { reason }))?;
+				let StoredData { size, stored_until, prepaid_renewal } =
+					stored.ok_or(CallError::Domain(Error::NotFound))?;
+				Ok(latest::RemotePreimageStatusResponse { size, stored_until, prepaid_renewal })
+			})
+			.await
+	}
+
+	#[instrument(skip_all, fields(runtime.method = "preimage.list"))]
+	async fn list(
+		&self,
+		cx: &CallContext,
+		request: RemotePreimageListRequest,
+	) -> Result<RemotePreimageListResponse, CallError<RemotePreimageListError>> {
+		version(request)
+			.exec(|()| async move {
+				let unknown = |reason: String| CallError::Domain(latest::GenericError { reason });
+				let session = self
+					.accounts
+					.current_session()
+					.ok_or_else(|| unknown("No active session".to_string()))?;
+				let cx = remote_authority_context(cx);
+				let items = remote_authority_call(&cx, self.accounts.renewal_list(&cx, &session))
+					.await
+					.map_err(|error| unknown(error.to_string()))?;
+				Ok(latest::RemotePreimageListResponse { items })
+			})
+			.await
+	}
+}
+
+impl<H: AccountHolder> ProductRuntimeHost<H> {
+	/// What Bulletin stores under `key`, or `None` when it stores nothing.
+	///
+	/// A preimage key is a blake2b-256 digest, so nothing is stored under a
+	/// key of any other length.
+	async fn stored_data(&self, key: &[u8]) -> Result<Option<StoredData>, String> {
+		let Ok(key) = <[u8; 32]>::try_from(key) else {
+			return Ok(None);
+		};
+		let client = self
+			.connection
+			.services
+			.bulletin
+			.client("Bulletin stored data")
+			.await
+			.map_err(|error| error.to_string())?;
+		StoredData::fetch(&RpcClient::new(client), &key)
+			.await
+			.map_err(|error| error.to_string())
+	}
+
+	/// The sizes of the data Bulletin stores under `keys`, in their order,
+	/// `None` where it stores nothing.
+	async fn stored_sizes(&self, keys: &[Vec<u8>]) -> Result<Vec<Option<u64>>, String> {
+		// As in `stored_data`, nothing is stored under a key that is no digest.
+		let hashes: Vec<[u8; 32]> = keys
+			.iter()
+			.filter_map(|key| <[u8; 32]>::try_from(key.as_slice()).ok())
+			.collect();
+		let client = self
+			.connection
+			.services
+			.bulletin
+			.client("Bulletin stored sizes")
+			.await
+			.map_err(|error| error.to_string())?;
+		let mut sizes = StoredData::fetch_sizes(&RpcClient::new(client), &hashes)
+			.await
+			.map_err(|error| error.to_string())?
+			.into_iter();
+		Ok(keys
+			.iter()
+			.map(|key| if key.len() == 32 { sizes.next().flatten() } else { None })
+			.collect())
 	}
 }

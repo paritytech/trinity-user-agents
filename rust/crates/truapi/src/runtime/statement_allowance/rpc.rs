@@ -151,14 +151,36 @@ impl RpcClient {
 		&self,
 		keys: &[Vec<u8>],
 	) -> Result<Vec<Option<Vec<u8>>>, StatementAllowanceError> {
+		self.get_storage_many_maybe_at(keys, None).await
+	}
+
+	/// `state_queryStorageAt(keys, at)` pinned to block `at` -> each key's raw
+	/// value in the order asked, `None` where the key is absent.
+	pub async fn get_storage_many_at(
+		&self,
+		keys: &[Vec<u8>],
+		at: &str,
+	) -> Result<Vec<Option<Vec<u8>>>, StatementAllowanceError> {
+		self.get_storage_many_maybe_at(keys, Some(at)).await
+	}
+
+	async fn get_storage_many_maybe_at(
+		&self,
+		keys: &[Vec<u8>],
+		at: Option<&str>,
+	) -> Result<Vec<Option<Vec<u8>>>, StatementAllowanceError> {
 		if keys.is_empty() {
 			return Ok(Vec::new());
 		}
 		let hex_keys: Vec<String> =
 			keys.iter().map(|key| format!("0x{}", hex::encode(key))).collect();
+		let params = match at {
+			Some(at) => rpc_params![hex_keys.clone(), at],
+			None => rpc_params![hex_keys.clone()],
+		};
 		let response = self
 			.inner
-			.request::<Value>("state_queryStorageAt", rpc_params![hex_keys.clone()])
+			.request::<Value>("state_queryStorageAt", params)
 			.await
 			.map_err(|err| RpcError::Request {
 				method: "state_queryStorageAt".to_string(),

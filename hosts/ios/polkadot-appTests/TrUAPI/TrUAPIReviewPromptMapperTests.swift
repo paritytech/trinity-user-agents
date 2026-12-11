@@ -153,7 +153,7 @@ struct TrUAPIReviewPromptMapperTests {
             callingProductId: callerId,
             resources: [
                 .statementStoreAllowance,
-                .bulletinAllowance,
+                .bulletinAllowance(nil),
                 .smartContractAllowance(.index(4)),
                 .autoSigning
             ]

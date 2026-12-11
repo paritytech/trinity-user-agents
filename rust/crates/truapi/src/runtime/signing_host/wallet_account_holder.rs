@@ -3,6 +3,7 @@
 mod account;
 mod allowance;
 mod allowance_renewal;
+mod bulletin_renewal;
 #[cfg(not(target_arch = "wasm32"))]
 mod data_store;
 #[cfg(not(target_arch = "wasm32"))]
@@ -59,6 +60,7 @@ pub struct WalletAccountHolder {
 	ring_resolver: Arc<dyn RingResolver>,
 	ring_vrf_registry: Arc<RingVrfRegistryStore>,
 	renewal: allowance_renewal::RenewalState,
+	bulletin_renewals: bulletin_renewal::BulletinRenewalState,
 	/// Unchecked grants and withheld resources for test-host suites. Compiled
 	/// only into a build carrying `test-host`, which is off by default and which
 	/// neither the production browser bundle nor a released native host
@@ -187,6 +189,7 @@ impl WalletAccountHolder {
 			ring_resolver,
 			ring_vrf_registry,
 			renewal: allowance_renewal::RenewalState::default(),
+			bulletin_renewals: bulletin_renewal::BulletinRenewalState::default(),
 			#[cfg(feature = "test-host")]
 			resource_controls: Default::default(),
 			consent,

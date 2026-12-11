@@ -494,9 +494,9 @@ fn allocation_failure_details_reach_the_response_transcript() {
 		sso_messages::ResourceAllocationRequest {
 			calling_product_id: ProductId::for_test("myapp.dot"),
 			resources: vec![
-				api::AllocatableResource::AutoSigning,
-				api::AllocatableResource::BulletinAllowance,
-				api::AllocatableResource::StatementStoreAllowance,
+				sso_messages::SsoAllocatableResource::AutoSigning,
+				sso_messages::SsoAllocatableResource::BulletinAllowance,
+				sso_messages::SsoAllocatableResource::StatementStoreAllowance,
 			],
 			on_existing: OnExistingAllowancePolicy::Ignore,
 		},
@@ -574,7 +574,7 @@ fn resource_allocation_requires_confirmation_before_allocation() {
 		"alloc-1",
 		v1::RemoteMessage::ResourceAllocationRequest(sso_messages::ResourceAllocationRequest {
 			calling_product_id: ProductId::for_test("myapp.paseo"),
-			resources: vec![api::AllocatableResource::StatementStoreAllowance],
+			resources: vec![sso_messages::SsoAllocatableResource::StatementStoreAllowance],
 			on_existing: sso_messages::OnExistingAllowancePolicy::Ignore,
 		}),
 	);
@@ -658,7 +658,7 @@ fn allocation_after_session_change(replacement: Option<Vec<u8>>) {
 		"alloc-stale".to_string(),
 		sso_messages::ResourceAllocationRequest {
 			calling_product_id: ProductId::for_test("myapp.dot"),
-			resources: vec![api::AllocatableResource::AutoSigning],
+			resources: vec![sso_messages::SsoAllocatableResource::AutoSigning],
 			on_existing: OnExistingAllowancePolicy::Ignore,
 		},
 	);
@@ -721,7 +721,7 @@ fn allocation_request(message_id: &str) -> RemoteMessage {
 		message_id.to_string(),
 		sso_messages::ResourceAllocationRequest {
 			calling_product_id: ProductId::for_test("myapp.paseo"),
-			resources: vec![api::AllocatableResource::AutoSigning],
+			resources: vec![sso_messages::SsoAllocatableResource::AutoSigning],
 			on_existing: OnExistingAllowancePolicy::Ignore,
 		},
 	)

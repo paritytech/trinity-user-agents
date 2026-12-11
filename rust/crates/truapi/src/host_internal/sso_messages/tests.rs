@@ -10,10 +10,10 @@ use crate::{
 use schnorrkel::{ExpansionMode, MiniSecretKey};
 use truapi::{
 	latest::{
-		DerivationIndex, HostAccountSignVrfRequest, HostSignPayloadData, ProductAccountId,
-		RingLocation,
+		AutoRenewItem, BulletinAmount, DerivationIndex, HostAccountSignVrfRequest,
+		HostSignPayloadData, ProductAccountId, RingLocation,
 	},
-	v01::RingLocationJunction,
+	v01::{self, RingLocationJunction},
 };
 use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret as X25519SecretKey};
 
@@ -335,10 +335,10 @@ fn resource_allocation_message_wire_shape_pin() {
 		ResourceAllocationRequest {
 			calling_product_id: ProductId::for_test("truapi-playground.dot"),
 			resources: vec![
-				AllocatableResource::StatementStoreAllowance,
-				AllocatableResource::BulletinAllowance,
-				AllocatableResource::SmartContractAllowance(DerivationIndex::Index(9)),
-				AllocatableResource::AutoSigning,
+				SsoAllocatableResource::StatementStoreAllowance,
+				SsoAllocatableResource::BulletinAllowance,
+				SsoAllocatableResource::SmartContractAllowance(DerivationIndex::Index(9)),
+				SsoAllocatableResource::AutoSigning,
 			],
 			on_existing: OnExistingAllowancePolicy::Increase,
 		},
@@ -359,7 +359,7 @@ fn a_request_from_a_caller_that_is_not_a_product_id_does_not_decode() {
 		"m-resource".to_string(),
 		ResourceAllocationRequest {
 			calling_product_id: ProductId::for_test("myapp.dot"),
-			resources: vec![AllocatableResource::StatementStoreAllowance],
+			resources: vec![SsoAllocatableResource::StatementStoreAllowance],
 			on_existing: OnExistingAllowancePolicy::Ignore,
 		},
 	)
@@ -913,4 +913,177 @@ fn ignores_expired_session_response_ack() {
 	let decoded = decode_sso_session_statement(&session, &statement, "statement-1").unwrap();
 
 	assert_eq!(decoded, None);
+}
+
+#[test]
+fn the_resources_every_account_holder_knows_keep_their_v01_encoding() {
+	// An Account Holder that predates targets decodes v0.1's
+	// `AllocatableResource`, so the four resources it names must encode the
+	// same on the inter-host channel.
+	let pairs = [
+		(
+			SsoAllocatableResource::StatementStoreAllowance,
+			v01::AllocatableResource::StatementStoreAllowance,
+		),
+		(SsoAllocatableResource::BulletinAllowance, v01::AllocatableResource::BulletinAllowance),
+		(
+			SsoAllocatableResource::SmartContractAllowance(DerivationIndex::Index(9)),
+			v01::AllocatableResource::SmartContractAllowance(DerivationIndex::Index(9)),
+		),
+		(SsoAllocatableResource::AutoSigning, v01::AllocatableResource::AutoSigning),
+	];
+	let (encoded, expected): (Vec<Vec<u8>>, Vec<Vec<u8>>) =
+		pairs.into_iter().map(|(sso, v01)| (sso.encode(), v01.encode())).unzip();
+
+	assert_eq!(encoded, expected);
+}
+
+#[test]
+fn an_account_holder_that_predates_targets_cannot_read_one() {
+	// It acknowledges the request with `DecodingFailed`, so the call fails as a
+	// whole instead of reading the target as another resource.
+	let target = SsoAllocatableResource::BulletinAllowanceTarget(BulletinAmount {
+		bytes: 1,
+		transactions: 1,
+	})
+	.encode();
+
+	assert!(
+		v01::AllocatableResource::decode(&mut &target[..]).is_err(),
+		"a target must not decode as a resource an older Account Holder knows"
+	);
+}
+
+#[test]
+fn a_target_request_and_its_allocation_match_the_wire_contract() {
+	let request = RemoteMessage::request(
+		"request".to_string(),
+		ResourceAllocationRequest {
+			calling_product_id: ProductId::for_test("photos.dot"),
+			resources: vec![SsoAllocatableResource::BulletinAllowanceTarget(BulletinAmount {
+				bytes: 4096,
+				transactions: 2,
+			})],
+			on_existing: OnExistingAllowancePolicy::Ignore,
+		},
+	);
+	assert_eq!(
+		hex::encode(request.encode()),
+		concat!(
+			"1c72657175657374",       // message id
+			"00",                     // V1
+			"05",                     // ResourceAllocationRequest
+			"2870686f746f732e646f74", // product id
+			"04",                     // one resource
+			"04",                     // BulletinAllowanceTarget
+			"0010000000000000",       // bytes
+			"02000000",               // transactions
+			"00",                     // Ignore
+		)
+	);
+
+	let response = RemoteMessage {
+		message_id: "response".to_string(),
+		data: RemoteMessageData::V1(v1::RemoteMessage::ResourceAllocationResponse(Response {
+			responding_to: "request".to_string(),
+			payload: Ok(vec![SsoAllocationOutcome::Allocated(
+				SsoAllocatedResource::BulletinAllowanceTarget { slot_account_key: vec![0xAB; 64] },
+			)]),
+		})),
+	};
+	let header = concat!(
+		"20726573706f6e7365", // message id
+		"00",                 // V1
+		"06",                 // ResourceAllocationResponse
+		"1c72657175657374",   // responding to
+		"00",                 // Ok
+		"04",                 // one outcome
+		"00",                 // Allocated
+		"04",                 // BulletinAllowanceTarget
+		"0101",               // a 64-byte key
+	);
+	assert_eq!(hex::encode(response.encode()), format!("{header}{}", "ab".repeat(64)));
+}
+
+#[test]
+fn renewal_list_messages_match_the_wire_contract() {
+	let set = RemoteMessage::request(
+		"request".to_string(),
+		ProductRequest {
+			calling_product_id: ProductId::for_test("photos.dot"),
+			payload: AutoRenewChange::On {
+				items: vec![AutoRenewItem { key: vec![0x22; 32], size: 4096 }],
+			},
+		},
+	);
+	let header = concat!(
+		"1c72657175657374",       // message id
+		"00",                     // V1
+		"19",                     // SetAutoRenewRequest
+		"2870686f746f732e646f74", // product id
+		"00",                     // On
+		"04",                     // one item
+		"80",                     // a 32-byte key
+	);
+	assert_eq!(
+		hex::encode(set.encode()),
+		format!("{header}{}{}", "22".repeat(32), "0010000000000000")
+	);
+
+	let outcome = RemoteMessage {
+		message_id: "response".to_string(),
+		data: RemoteMessageData::V1(v1::RemoteMessage::SetAutoRenewResponse(Response {
+			responding_to: "request".to_string(),
+			payload: Err(truapi::latest::RemotePreimageSetAutoRenewError::TargetExceeded),
+		})),
+	};
+	assert_eq!(
+		hex::encode(outcome.encode()),
+		concat!(
+			"20726573706f6e7365", // message id
+			"00",                 // V1
+			"1a",                 // SetAutoRenewResponse
+			"1c72657175657374",   // responding to
+			"01",                 // Err
+			"01",                 // TargetExceeded
+		)
+	);
+
+	let list = RemoteMessage::request(
+		"request".to_string(),
+		ProductRequest { calling_product_id: ProductId::for_test("photos.dot"), payload: () },
+	);
+	assert_eq!(
+		hex::encode(list.encode()),
+		concat!(
+			"1c72657175657374",       // message id
+			"00",                     // V1
+			"1b",                     // RenewalListRequest
+			"2870686f746f732e646f74", // product id
+		)
+	);
+
+	let items = Response {
+		responding_to: "request".to_string(),
+		payload: Ok(vec![AutoRenewItem { key: vec![0x22; 32], size: 4096 }]),
+	};
+	let answer = RemoteMessage {
+		message_id: "response".to_string(),
+		data: RemoteMessageData::V1(v1::RemoteMessage::RenewalListResponse(items.clone())),
+	};
+	let header = concat!(
+		"20726573706f6e7365", // message id
+		"00",                 // V1
+		"1c",                 // RenewalListResponse
+		"1c72657175657374",   // responding to
+		"00",                 // Ok
+		"04",                 // one item
+		"80",                 // a 32-byte key
+	);
+	assert_eq!(
+		hex::encode(answer.encode()),
+		format!("{header}{}{}", "22".repeat(32), "0010000000000000")
+	);
+	let RemoteMessageData::V1(data) = answer.data;
+	assert_eq!(ProductRequest::<()>::response_from_message(data), Some(items));
 }

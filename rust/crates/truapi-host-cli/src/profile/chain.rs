@@ -116,7 +116,10 @@ impl<'a> ProfileBackend for ChainProfileBackend<'a> {
 		.map_err(|error| anyhow!("smart contract allowance failed: {error:?}"))?
 		.into_latest();
 		ensure!(
-			response.outcomes == [latest::AllocationOutcome::Allocated],
+			response.outcomes ==
+				[latest::AllocationOutcome::Allocated(
+					latest::AllocatedResource::SmartContractAllowance
+				)],
 			"smart contract allowance was not allocated: {:?}",
 			response.outcomes
 		);

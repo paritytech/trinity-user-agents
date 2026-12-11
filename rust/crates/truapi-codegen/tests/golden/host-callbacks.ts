@@ -265,7 +265,18 @@ export type CoreStorageKey =
    * start does not go back to the bundled copy. A native core keeps this
    * record in its own database instead.
    */
-  | { tag: "StackRecord"; value: { stackId: string } };
+  | { tag: "StackRecord"; value: { stackId: string } }
+  /**
+   * The Bulletin allowance targets a person approved for products and the
+   * data those products turned auto-renew on for, which the signing host
+   * keeps renewed.
+   */
+  | { tag: "BulletinRenewals"; value: { rootPublicKey: Uint8Array } }
+  /**
+   * A pairing host's copies of the renewal lists the Account Holder keeps
+   * for products, which answer a product while the Account Holder does not.
+   */
+  | { tag: "RenewalListCopies"; value: { rootPublicKey: Uint8Array } };
 
 /**
  * Review shown before a product creates a ring-VRF proof (RFC 0004).
@@ -1153,6 +1164,18 @@ export const CoreStorageKey: S.Codec<CoreStorageKey> = S.lazy(
       StackRecord: [
         17,
         S.Struct({ stackId: S.str }) as S.Codec<{ stackId: string }>,
+      ] as const,
+      BulletinRenewals: [
+        20,
+        S.Struct({ rootPublicKey: S.Bytes(32) }) as S.Codec<{
+          rootPublicKey: Uint8Array;
+        }>,
+      ] as const,
+      RenewalListCopies: [
+        21,
+        S.Struct({ rootPublicKey: S.Bytes(32) }) as S.Codec<{
+          rootPublicKey: Uint8Array;
+        }>,
       ] as const,
     }),
 );

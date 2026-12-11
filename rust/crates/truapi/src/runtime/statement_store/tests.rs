@@ -369,7 +369,7 @@ fn statement_store_create_proof_authorized_signs_with_allowance_key() {
 	);
 	assert_eq!(
 		request.resources,
-		vec![truapi::latest::AllocatableResource::StatementStoreAllowance]
+		vec![crate::host_internal::sso_messages::SsoAllocatableResource::StatementStoreAllowance]
 	);
 }
 

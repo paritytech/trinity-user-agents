@@ -6,13 +6,14 @@ use std::sync::Arc;
 use truapi::{
 	CallContext,
 	latest::{
-		HostAccountCreateProofRequest, HostAccountCreateProofResponse, HostAccountGetAliasRequest,
-		HostAccountGetAliasResponse, HostAccountListRingVrfKeysRequest,
-		HostAccountListRingVrfKeysResponse, HostAccountRegisterRingVrfKeyRequest,
-		HostAccountRegisterRingVrfKeyResponse, HostAccountRingVrfSignRequest,
-		HostAccountRingVrfSignResponse, HostAccountSignVrfRequest, HostCreateTransactionResponse,
-		HostRequestResourceAllocationRequest, HostRequestResourceAllocationResponse,
-		HostSignPayloadResponse, ProductAccountId, VrfSignature,
+		AutoRenewItem, BulletinState, HostAccountCreateProofRequest,
+		HostAccountCreateProofResponse, HostAccountGetAliasRequest, HostAccountGetAliasResponse,
+		HostAccountListRingVrfKeysRequest, HostAccountListRingVrfKeysResponse,
+		HostAccountRegisterRingVrfKeyRequest, HostAccountRegisterRingVrfKeyResponse,
+		HostAccountRingVrfSignRequest, HostAccountRingVrfSignResponse, HostAccountSignVrfRequest,
+		HostCreateTransactionResponse, HostRequestResourceAllocationRequest,
+		HostRequestResourceAllocationResponse, HostSignPayloadResponse, ProductAccountId,
+		RemotePreimageSetAutoRenewError, VrfSignature,
 	},
 };
 
@@ -20,7 +21,10 @@ use truapi::{
 use crate::host_logic::session::SessionInfo;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::platform::UserConfirmationReview;
-use crate::{host_internal::sso_messages::RingVrfError, platform::ProductId};
+use crate::{
+	host_internal::sso_messages::{AutoRenewChange, RingVrfError},
+	platform::ProductId,
+};
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::authority::AccountCaller;
@@ -280,6 +284,37 @@ impl<H: AccountHolder> ProductAccounts<H> {
 		self.accounts
 			.refresh_bulletin_allowance_key(cx, session, &self.connection.product)
 			.await
+	}
+
+	/// What Bulletin stores for this product's allowance account.
+	pub async fn bulletin_state(
+		&self,
+		cx: &CallContext,
+		session: &AuthoritySession,
+	) -> Result<BulletinState, AuthorityError> {
+		self.accounts.bulletin_state(cx, session, &self.connection.product).await
+	}
+
+	/// Add data to this product's renewal list on the account holder, or
+	/// remove it.
+	pub async fn set_auto_renew(
+		&self,
+		cx: &CallContext,
+		session: &AuthoritySession,
+		change: AutoRenewChange,
+	) -> Result<(), RemotePreimageSetAutoRenewError> {
+		self.accounts
+			.set_auto_renew(cx, session, &self.connection.product, change)
+			.await
+	}
+
+	/// This product's renewal list, as the account holder keeps it.
+	pub async fn renewal_list(
+		&self,
+		cx: &CallContext,
+		session: &AuthoritySession,
+	) -> Result<Vec<AutoRenewItem>, AuthorityError> {
+		self.accounts.renewal_list(cx, session, &self.connection.product).await
 	}
 
 	/// Sign exact statement-store proof bytes with a product account.

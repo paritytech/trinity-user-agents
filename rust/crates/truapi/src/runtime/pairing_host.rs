@@ -9,6 +9,7 @@ use super::{
 	AccountHolder, HostAccounts, HostRole, HostSession, RemoteAccountHolder,
 	host_grants::{GrantBarrier, HostGrantStore},
 	product_consent::ProductConsent,
+	renewal_list_copies::RenewalListCopies,
 	ring_vrf_registry::RingVrfRegistryStore,
 	services::RuntimeServices,
 	signing_host::ring_vrf::ChainRingResolver,
@@ -96,12 +97,14 @@ impl PairingHost {
 			session_state,
 			Arc::new(PairedGrants { grants: grants.clone(), consent: consent.clone() }),
 		);
+		let renewal_lists = RenewalListCopies::new(platform.clone());
 		let ring_vrf_registry = RingVrfRegistryStore::new(platform, services.stack());
 		let accounts = Arc::new(HostAccounts::new(
 			services.clone(),
 			Arc::new(RemoteAccountHolder::new(
 				session.clone(),
 				ring_vrf_registry.clone(),
+				renewal_lists,
 				services.spawner.clone(),
 			)),
 			grants,

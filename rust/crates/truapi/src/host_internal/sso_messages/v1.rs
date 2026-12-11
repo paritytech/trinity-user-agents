@@ -12,10 +12,11 @@ use truapi::latest::{
 };
 
 use super::{
-	CreateAccountProofResponse, CreateTransactionRequest, CreateTransactionResponse,
-	CreateTransactionWithLegacyAccountRequest, GetAccountAliasResponse, ListRingVrfKeysResponse,
-	ProductRequest, ProductSubtreeRequest, ProductSubtreeResponse, RegisterRingVrfKeyResponse,
-	ResourceAllocationRequest, ResourceAllocationResponse, Response, RingVrfSignResponse,
+	AutoRenewChange, CreateAccountProofResponse, CreateTransactionRequest,
+	CreateTransactionResponse, CreateTransactionWithLegacyAccountRequest, GetAccountAliasResponse,
+	ListRingVrfKeysResponse, ProductRequest, ProductSubtreeRequest, ProductSubtreeResponse,
+	RegisterRingVrfKeyResponse, RenewalListResponse, ResourceAllocationRequest,
+	ResourceAllocationResponse, Response, RingVrfSignResponse, SetAutoRenewResponse,
 	SignRawWithLegacyAccountRequest, SignRawWithLegacyAccountResponse, SignRequest, SignResponse,
 	SignVrfResponse, Withdrawal,
 };
@@ -88,4 +89,16 @@ pub enum RemoteMessage {
 	/// the pairing host.
 	#[codec(index = 24)]
 	Cancel(Withdrawal),
+	/// Turn auto-renew on or off for data a product stored on Bulletin.
+	#[codec(index = 25)]
+	SetAutoRenewRequest(ProductRequest<AutoRenewChange>),
+	/// Account Holder's answer to [`RemoteMessage::SetAutoRenewRequest`].
+	#[codec(index = 26)]
+	SetAutoRenewResponse(Response<SetAutoRenewResponse>),
+	/// Ask the Account Holder for a product's renewal list.
+	#[codec(index = 27)]
+	RenewalListRequest(ProductRequest<()>),
+	/// Account Holder's answer to [`RemoteMessage::RenewalListRequest`].
+	#[codec(index = 28)]
+	RenewalListResponse(Response<RenewalListResponse>),
 }
