@@ -6,6 +6,8 @@ import ChainRegistry
 
 final class MockRemoteConfigManager: RemoteConfigManaging {
     var chainsToReturn: [RemoteChainModel] = []
+    /// Bytes `asyncWaitChainConfig` returns in place of `chainsToReturn` as JSON.
+    var chainConfigToReturn: Data?
     var errorToThrow: Error?
     var collectiblesEnabled = false
     var txExtensionVersions: [ChainModel.Id: UInt8] = [:]
@@ -40,14 +42,30 @@ final class MockRemoteConfigManager: RemoteConfigManaging {
         txExtensionVersions
     }
 
-    func asyncWaitChainsForRemoteConfigValues() -> CompoundOperationWrapper<[RemoteChainModel]> {
+    func asyncWaitChainConfig() -> CompoundOperationWrapper<Data> {
         if let error = errorToThrow {
             return CompoundOperationWrapper.createWithError(error)
         }
-        return CompoundOperationWrapper.createWithResult(chainsToReturn)
+        if let chainConfigToReturn {
+            return CompoundOperationWrapper.createWithResult(chainConfigToReturn)
+        }
+        do {
+            return try CompoundOperationWrapper.createWithResult(JSONEncoder().encode(chainsToReturn))
+        } catch {
+            return CompoundOperationWrapper.createWithError(error)
+        }
     }
 
     func asyncWaitW3sMerchants<T: Decodable>() -> CompoundOperationWrapper<T> {
         CompoundOperationWrapper.createWithError(NSError(domain: "mock", code: 0))
+    }
+}
+
+extension MockRemoteConfigManager: RemoteChainsProviding {
+    func asyncWaitChains() -> CompoundOperationWrapper<[RemoteChainModel]> {
+        if let error = errorToThrow {
+            return CompoundOperationWrapper.createWithError(error)
+        }
+        return CompoundOperationWrapper.createWithResult(chainsToReturn)
     }
 }

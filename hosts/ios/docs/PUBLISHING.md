@@ -177,7 +177,7 @@ Required for the app to start:
 
 | Parameter | Type | Value |
 |-----------|------|-------|
-| `chains_v2` | JSON array | The chain set. Decoded as `[RemoteChainModel]` (`Packages/ChainRegistry/Sources/ChainRegistry/Model/RemoteChain/`): each entry carries `chainId`, `name`, `addressPrefix`, `assets` (`assetId`, `symbol`, `precision`, …), `nodes` (`url`, `name`) and optional `genesisHash`, `options`, `explorers`, `types`, `additional`. The `chainId` values and asset indices are fixed by the build configuration — see below. |
+| `chains_v2` | JSON array | The chain set. Decoded as `[RemoteChainModel]` (`Packages/ChainRegistry/Sources/ChainRegistry/Model/RemoteChain/`): each entry carries `chainId`, `name`, `addressPrefix`, `assets` (`assetId`, `symbol`, `precision`, …), `nodes` (`url`, `name`) and optional `genesisHash`, `options`, `explorers`, `types`, `additional`. The `chainId` values and asset indices are fixed by the build configuration — see below. For a chain of the Trinity stack the app launched on, `genesisHash`, `nodes`, `parentId` and `externalApi.hop` come from the stack, and only the Bulletin entry gets HOP nodes. Everything else, such as `name`, `icon`, `assets` and `options`, comes from the entry. The app drops an entry that names a stack chain's genesis hash under another `chainId`, and does not list a stack chain that has no entry. |
 
 Optional — an absent key disables or degrades the feature it drives:
 
@@ -204,6 +204,12 @@ configuration sets which flag). Your chain set must use the same identifiers:
 | `UNSTABLE` | `preview-people` | `preview-ah` | `preview-bulletin` |
 | `NIGHTLY` | `nightly-people` | `nightly-ah` | `nightly-bulletin` |
 | neither (release) | `release-people` | `release-ah` | `release-bulletin` |
+
+These are also the ids the core gives the relay, Asset Hub, People and Bulletin chains of the stack each environment
+ships: `previewnet` under `UNSTABLE`, `paseo-next-v2` under `NIGHTLY` and `polkadot` in release, with `preview-relay`,
+`nightly-relay` and `release-relay` for the relay. A chain of any other stack gets its stack id and role joined by `/`,
+such as `<stack id>/People` for a fork's People chain. `KnownChainId` does not name those ids, so a fork that ships its
+own stack changes `KnownChainId` to match.
 
 Asset Hub entries must expose the native asset at index `0`, USDT at `1`, USDC at
 `2`, the funded stable asset at `3` (not used in `UNSTABLE`) and PGAS at `4`; the
