@@ -19,6 +19,7 @@ import {
   HonourDirection,
   HonourSubject,
   HostAccountSignVrfRequest,
+  HostChatUpdateFeedError,
   HostDevicePermissionRequest,
   HostSignPayloadRequest,
   HostSignPayloadWithLegacyAccountRequest,
@@ -166,11 +167,19 @@ export interface ChainExtensionVersion {
  * error.
  */
 export type ChatFeedOutcome =
-  | "Applied"
-  | "UnknownMessage"
-  | "DuplicateMessage"
-  | "NotOwner"
-  | "Unsupported";
+  /**
+   * The host applied the change.
+   */
+  | { tag: "Applied"; value?: undefined }
+  /**
+   * The host did not apply the change. The product receives `error` as
+   * the error of its call.
+   */
+  | { tag: "Refused"; value: { error: HostChatUpdateFeedError } }
+  /**
+   * The host does not serve feed updates.
+   */
+  | { tag: "Unsupported"; value?: undefined };
 
 /**
  * What the host did with a change to a room: a metadata change, a preview or
@@ -1242,13 +1251,13 @@ export const ChainExtensionVersion: S.Codec<ChainExtensionVersion> = S.lazy(
  */
 export const ChatFeedOutcome: S.Codec<ChatFeedOutcome> = S.lazy(
   (): S.Codec<ChatFeedOutcome> =>
-    S.Status(
-      "Applied",
-      "UnknownMessage",
-      "DuplicateMessage",
-      "NotOwner",
-      "Unsupported",
-    ),
+    S.TaggedUnion({
+      Applied: S._void,
+      Refused: S.Struct({ error: HostChatUpdateFeedError }) as S.Codec<{
+        error: HostChatUpdateFeedError;
+      }>,
+      Unsupported: S._void,
+    }),
 );
 
 /**
@@ -2137,10 +2146,10 @@ export interface ChatPlatform {
    * With `persist` the host stores the change, because it keeps the
    * messages of the room. Without it the host applies the change only to an
    * open room screen and the chat list preview. The host answers the
-   * outcome `Applied`, or the outcome that names why it did not apply the
-   * change. It answers an error only for a failure of its own, which the
-   * product receives as `HostFailure`. If a Rust host does not implement
-   * this method, it answers `Unsupported`.
+   * outcome `Applied`, or `Refused` with the error that names why it did
+   * not apply the change. It answers an error only for a failure of its
+   * own, which the product receives as `HostFailure`. If a Rust host does
+   * not implement this method, it answers `Unsupported`.
    *
    * The core decides `persist` from the room it read just before this call.
    * A product that changes the `product_source` of a room with
