@@ -26,7 +26,7 @@ use crate::{
 };
 
 use crate::platform::{
-	AccountAccessReview, AuthPresenter, AuthState, ChainProvider,
+	AccountAccessReview, AuthPresenter, AuthState, ChainProvider, ContentReview,
 	CoreStorage as PlatformCoreStorage, CoreStorageKey, CreateTransactionReview,
 	Features as PlatformFeatures, HostInfo, JsonRpcConnection, LocaleHost,
 	Navigation as PlatformNavigation, NftPurseDrainReview, Notifications as PlatformNotifications,
@@ -210,6 +210,9 @@ pub struct StubPlatform {
 	pub product_subtree_reviews: Arc<Mutex<Vec<ProductSubtreeReview>>>,
 	pub nft_purse_drain_confirmed: bool,
 	pub nft_purse_drain_reviews: Arc<Mutex<Vec<NftPurseDrainReview>>>,
+	pub content_confirmed: bool,
+	/// Every `Content` review passed to `confirm_user_action`, in order.
+	pub content_reviews: Arc<Mutex<Vec<ContentReview>>>,
 	/// Every Honour sheet shown, in order.
 	pub honour_reviews: Arc<Mutex<Vec<crate::platform::HonourReview>>>,
 	/// Every Honour sheet is declined instead of confirmed.
@@ -2462,6 +2465,13 @@ impl UserConfirmation for StubPlatform {
 					.push(review);
 				(None, self.nft_purse_drain_confirmed)
 			},
+			UserConfirmationReview::Content(review) => {
+				self.content_reviews
+					.lock()
+					.expect("content review list mutex poisoned")
+					.push(review);
+				(None, self.content_confirmed)
+			},
 			UserConfirmationReview::Honour(review) => {
 				self.honour_reviews
 					.lock()
@@ -2537,4 +2547,40 @@ impl PreimageHost for StubPlatform {
 		let value = self.preimage_lookup_value.clone();
 		Box::pin(stream::once(async move { Ok(value) }))
 	}
+}
+
+/// The Paseo Next Asset Hub metadata the decoding tests read calls against.
+pub fn asset_hub_fixture_metadata() -> subxt::ArcMetadata {
+	let bytes = include_bytes!(concat!(
+		env!("CARGO_MANIFEST_DIR"),
+		"/tests/fixtures/paseo-next-asset-hub-3004000-metadata.scale"
+	));
+	subxt::Metadata::decode_from(&bytes[..])
+		.expect("the Asset Hub fixture decodes")
+		.arc()
+}
+
+/// `System::remark(b"hi")` on the Asset Hub fixture: pallet 0, call 0, then
+/// the compact length and the bytes.
+pub const REMARK_HI_CALL: [u8; 5] = [0x00, 0x00, 0x08, 0x68, 0x69];
+
+/// A `create_and_submit_transaction` request for [`REMARK_HI_CALL`] on
+/// `genesis_hash`, signed by `origin_owner`'s first account.
+pub fn remark_hand_over_request(
+	origin_owner: &str,
+	genesis_hash: [u8; 32],
+) -> truapi::versioned::signing::HostCreateAndSubmitTransactionRequest {
+	truapi::versioned::signing::HostCreateAndSubmitTransactionRequest::V1(
+		v01::HostCreateAndSubmitTransactionRequest {
+			name: v01::DurableTransactionName { group: "group".into(), key: "key".into() },
+			origin: v01::TransactionOrigin::ProductAccount(account_id(origin_owner, 0)),
+			genesis_hash,
+			call_data: REMARK_HI_CALL.to_vec(),
+			retry_rules: v01::RetryRules {
+				max_retries: 1,
+				deadline: None,
+				retry_on: v01::RetryableFailures { expired: true, rejected: true },
+			},
+		},
+	)
 }

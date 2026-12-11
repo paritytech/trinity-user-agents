@@ -2,7 +2,7 @@ use serde::Deserialize;
 use truapi::latest::{ImageRef, ImageSource, MaterialFailure, Parameter};
 
 use super::*;
-use crate::host_internal::bulletin::{BulletinCid, preimage_key};
+use crate::{host_internal::bulletin::preimage_key, platform::BulletinCid};
 
 /// Shaderlab's format vectors, from shaderlab-spa `main` at `66dd4552`.
 const VECTORS: &str = include_str!("../../../tests/fixtures/materials/material-format.v1.json");

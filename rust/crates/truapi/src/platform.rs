@@ -22,7 +22,13 @@ pub use truapi_provider::{
 
 use truapi::Bytes32;
 
-use crate::BulletinCid;
+mod bulletin_cid;
+mod image_reference;
+mod product_brand;
+
+pub use bulletin_cid::{BulletinCid, BulletinCidError};
+pub use image_reference::{ImageFormat, ImageReference};
+pub use product_brand::ProductBrand;
 
 /// In-memory mock platform for tests and host simulators (enable the `mock` feature).
 #[cfg(feature = "mock")]
@@ -54,18 +60,19 @@ use truapi::{
 		HostChatDeleteRoomRequest, HostChatListSubscribeItem, HostChatPostMessageError,
 		HostChatPostMessageRequest, HostChatPostMessageResponse, HostChatRegisterBotError,
 		HostChatRegisterBotRequest, HostChatRegisterBotResponse, HostChatSetRoomFooterRequest,
-		HostChatSetRoomMetadataRequest, HostChatSetRoomPreviewRequest, HostChatUpdateFeedRequest,
-		HostDevicePermissionRequest, HostFeatureSupportedRequest, HostFeatureSupportedResponse,
-		HostFundingStatusSubscribeItem, HostLocalStorageChangeItem, HostLocaleSubscribeItem,
-		HostNavigateToError, HostPaymentBalanceSubscribeError, HostPaymentBalanceSubscribeItem,
-		HostPaymentError, HostPaymentRequest, HostPaymentStatusSubscribeError,
-		HostPaymentStatusSubscribeItem, HostPaymentTopUpError, HostPaymentTopUpRequest,
-		HostPaymentTopUpStatusSubscribeError, HostPaymentTopUpStatusSubscribeItem, HostPlatform,
-		HostPocketListSubscribeItem, HostPocketRemoveCardError, HostPocketRemoveCardRequest,
-		HostPushNotificationRequest, HostPushNotificationResponse, HostRemindNextGameResponse,
-		HostScannerScanRequest, HostSignPayloadRequest, HostSignPayloadWithLegacyAccountRequest,
-		HostSignRawRequest, HostSignRawWithLegacyAccountRequest, HostThemeSubscribeItem,
-		ImageSource, LegacyAccountTxPayload, NftPurseOwner, PocketCardSide, ProductAccountId,
+		HostChatSetRoomMetadataRequest, HostChatSetRoomPreviewRequest, HostChatUpdateFeedError,
+		HostChatUpdateFeedRequest, HostDevicePermissionRequest, HostFeatureSupportedRequest,
+		HostFeatureSupportedResponse, HostFundingStatusSubscribeItem, HostLocalStorageChangeItem,
+		HostLocaleSubscribeItem, HostNavigateToError, HostPaymentBalanceSubscribeError,
+		HostPaymentBalanceSubscribeItem, HostPaymentError, HostPaymentRequest,
+		HostPaymentStatusSubscribeError, HostPaymentStatusSubscribeItem, HostPaymentTopUpError,
+		HostPaymentTopUpRequest, HostPaymentTopUpStatusSubscribeError,
+		HostPaymentTopUpStatusSubscribeItem, HostPlatform, HostPocketListSubscribeItem,
+		HostPocketRemoveCardError, HostPocketRemoveCardRequest, HostPushNotificationRequest,
+		HostPushNotificationResponse, HostRemindNextGameResponse, HostScannerScanRequest,
+		HostSignPayloadRequest, HostSignPayloadWithLegacyAccountRequest, HostSignRawRequest,
+		HostSignRawWithLegacyAccountRequest, HostThemeSubscribeItem, ImageSource,
+		LegacyAccountTxPayload, NftPurseOwner, PocketCardSide, ProductAccountId,
 		ProductAccountTxPayload, ProductProofContext, RemotePermission, RemotePermissionRequest,
 		RingLocation,
 	},
@@ -734,6 +741,15 @@ fn inline_chat_image_bytes(candidate: &str) -> Option<Vec<u8>> {
 	STANDARD.decode(data).ok().filter(|bytes| !bytes.is_empty())
 }
 
+/// Largest accepted length for a room description, in bytes.
+pub const CHAT_DESCRIPTION_MAX_BYTES: usize = 1024;
+
+/// Largest accepted number of reaction summaries on one message.
+pub const CHAT_REACTIONS_MAX: usize = 64;
+
+/// The largest file a [`ChatResource::Hop`] names: the largest the native chat sends.
+pub const CHAT_HOP_FILE_MAX_BYTES: u64 = 128 * 1024 * 1024;
+
 /// Validate the resource of a media item against `hop_nodes`, the HOP nodes of
 /// the stack the host runs.
 ///
@@ -746,9 +762,15 @@ fn validate_chat_media_resource(
 	resource: ChatResource,
 	hop_nodes: &[String],
 ) -> Result<ChatResource, ChatFieldError> {
-	let ChatResource::Hop { node, .. } = &resource;
+	let ChatResource::Hop { node, size, .. } = &resource;
 	if !hop_nodes.contains(node) {
 		return Err(ChatFieldError::UnlistedHopNode { field });
+	}
+	if *size == 0 {
+		return Err(ChatFieldError::Empty { field });
+	}
+	if *size > CHAT_HOP_FILE_MAX_BYTES {
+		return Err(ChatFieldError::TooLong { field, limit: CHAT_HOP_FILE_MAX_BYTES as usize });
 	}
 	Ok(resource)
 }
@@ -761,6 +783,15 @@ fn validate_chat_mime_type(field: &'static str, mime_type: &str) -> Result<Strin
 		return Err(ChatFieldError::Empty { field });
 	}
 	Ok(mime_type)
+}
+
+/// Bound and screen a description. A description can have more than one line,
+/// so the core keeps its line breaks and does not normalize it.
+fn validate_chat_description(field: &'static str, value: &str) -> Result<String, ChatFieldError> {
+	if value.len() > CHAT_DESCRIPTION_MAX_BYTES {
+		return Err(ChatFieldError::TooLong { field, limit: CHAT_DESCRIPTION_MAX_BYTES });
+	}
+	validate_chat_body(field, value)
 }
 
 /// Reject a list longer than `limit`.
@@ -778,7 +809,8 @@ fn check_chat_count<T>(
 /// Validate the name, description, icon and empty-room text of a room.
 ///
 /// A new icon passes [`validate_chat_image`]. A description or an empty-room
-/// text can have more than one line, so it has the rules of a message body.
+/// text can have more than one line, so it has the rules of a message body,
+/// within [`CHAT_DESCRIPTION_MAX_BYTES`].
 pub fn validate_chat_room_metadata(
 	metadata: ChatRoomMetadata,
 ) -> Result<ChatRoomMetadata, ChatFieldError> {
@@ -786,7 +818,7 @@ pub fn validate_chat_room_metadata(
 		name: validate_chat_name_as_written("name", &metadata.name)?,
 		description: metadata
 			.description
-			.map(|description| validate_chat_body("description", &description))
+			.map(|description| validate_chat_description("description", &description))
 			.transpose()?,
 		icon: match metadata.icon {
 			ChatIconChange::Set(icon) => ChatIconChange::Set(validate_chat_image("icon", icon)?),
@@ -794,7 +826,7 @@ pub fn validate_chat_room_metadata(
 		},
 		placeholder: metadata
 			.placeholder
-			.map(|placeholder| validate_chat_body("placeholder", &placeholder))
+			.map(|placeholder| validate_chat_description("placeholder", &placeholder))
 			.transpose()?,
 	})
 }
@@ -926,6 +958,7 @@ fn validate_chat_message(
 	message: ChatMessage,
 	hop_nodes: &[String],
 ) -> Result<ChatMessage, ChatFieldError> {
+	check_chat_count("reactions", &message.reactions, CHAT_REACTIONS_MAX)?;
 	let mut seen = BTreeSet::new();
 	let reactions: Vec<ChatReactionSummary> = message
 		.reactions
@@ -2635,6 +2668,61 @@ pub enum NftPurseDrainDestination {
 	Refund,
 }
 
+/// Review whose content the core renders in full. A host shows each part as
+/// given and answers approved or rejected; it decodes and looks up nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct ContentReview {
+	/// Product asking for the confirmation.
+	pub requester: ConfirmationRequester,
+	/// Who the request is authorized as once approved.
+	pub origin: ConfirmationOrigin,
+	/// What the request is about. The core chooses it and the host words it.
+	pub title: ConfirmationTitle,
+	/// Details, shown in order.
+	pub blocks: Vec<ConfirmationBlock>,
+}
+
+/// Product asking for a confirmation, as the prompt's header shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct ConfirmationRequester {
+	/// The product.
+	pub product_id: ProductId,
+	/// Name and icon its root manifest gives it. `None` when it gives none or
+	/// could not be read, and the host shows `product_id` instead.
+	pub brand: Option<ProductBrand>,
+}
+
+/// Who a confirmed request is authorized as.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+pub enum ConfirmationOrigin {
+	/// A product account signs.
+	ProductAccount(ProductAccountId),
+}
+
+/// What a confirmation is about.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+pub enum ConfirmationTitle {
+	/// A runtime call, such as `Balances` and `transfer_keep_alive`.
+	Call {
+		/// Pallet the call belongs to.
+		pallet_name: String,
+		/// The call within it.
+		call_name: String,
+	},
+}
+
+/// One part of a confirmation's details.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+pub enum ConfirmationBlock {
+	/// Text shown as monospace, such as a call in scale-value's notation.
+	Text(String),
+}
+
 /// Review shown before a user-confirmed core action continues.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
@@ -2672,6 +2760,9 @@ pub enum UserConfirmationReview {
 	/// Cast or clear the user's Honour vote for the requesting product.
 	#[codec(index = 13)]
 	Honour(HonourReview),
+	/// Content the core rendered.
+	#[codec(index = 14)]
+	Content(ContentReview),
 }
 
 /// The products a review names to the user: the caller first when it has one,
@@ -2731,6 +2822,11 @@ impl NamesProducts for UserConfirmationReview {
 			Self::NftPurseDrain(review) => match &mut review.owner {
 				NftPurseOwner::Product(owner) => vec![&mut review.calling_product_id, owner],
 				NftPurseOwner::Root => vec![&mut review.calling_product_id],
+			},
+			Self::Content(review) => match &mut review.origin {
+				ConfirmationOrigin::ProductAccount(account) => {
+					vec![&mut review.requester.product_id, &mut account.dot_ns_identifier]
+				},
 			},
 		}
 	}
@@ -2858,9 +2954,9 @@ pub trait ChatPlatform: Send + Sync {
 	/// replaces the one the host keeps, and [`Self::chat_room`] answers it. A
 	/// change of `product_source` discards the stored messages or the cached
 	/// pages of the room, and its preview. A host that cannot keep a
-	/// configuration other than the default refuses it with `Unknown`, before
-	/// it creates or changes anything. A request from a product built against
-	/// the earlier client carries the default configuration.
+	/// configuration other than the default answers `UnsupportedConfig` for it,
+	/// before it creates or changes anything. A request from a product built
+	/// against the earlier client carries the default configuration.
 	async fn create_chat_room(
 		&self,
 		product: &ProductContext,
@@ -2959,9 +3055,11 @@ pub trait ChatPlatform: Send + Sync {
 	///
 	/// With `persist` the host stores the change, because it keeps the
 	/// messages of the room. Without it the host applies the change only to an
-	/// open room screen and the chat list preview. A failure of the host
-	/// reaches the product as `HostFailure`. If a Rust host does not implement
-	/// this method, it answers `Unsupported`.
+	/// open room screen and the chat list preview. The host answers the
+	/// outcome `Applied`, or `Refused` with the error that names why it did
+	/// not apply the change. It answers an error only for a failure of its
+	/// own, which the product receives as `HostFailure`. If a Rust host does
+	/// not implement this method, it answers `Unsupported`.
 	///
 	/// The core decides `persist` from the room it read just before this call.
 	/// A product that changes the `product_source` of a room with
@@ -2973,8 +3071,8 @@ pub trait ChatPlatform: Send + Sync {
 		_product: &ProductContext,
 		_request: HostChatUpdateFeedRequest,
 		_persist: bool,
-	) -> Result<ChatRoomChangeOutcome, GenericError> {
-		Ok(ChatRoomChangeOutcome::Unsupported)
+	) -> Result<ChatFeedOutcome, GenericError> {
+		Ok(ChatFeedOutcome::Unsupported)
 	}
 }
 
@@ -2996,8 +3094,8 @@ pub enum ChatRoomState {
 	},
 }
 
-/// What the host did with a change to a room: a metadata change, a preview, a
-/// delete or a feed update.
+/// What the host did with a change to a room: a metadata change, a preview or
+/// a delete.
 ///
 /// It is the answer of the host, not an error, so a host returns it as it
 /// returns any other value. A host that does not serve the request answers
@@ -3009,6 +3107,28 @@ pub enum ChatRoomChangeOutcome {
 	/// The host applied the change.
 	Applied,
 	/// The host does not serve this request.
+	Unsupported,
+}
+
+/// What a host did with one change to the messages of a room.
+///
+/// It is the answer of the host, not an error, so a host returns it as it
+/// returns any other value: the web and native bridges turn each error that a
+/// callback throws into `HostFailure`. A host that does not serve feed updates
+/// answers `Unsupported`, and the product receives the `Unsupported` call
+/// error.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+pub enum ChatFeedOutcome {
+	/// The host applied the change.
+	Applied,
+	/// The host did not apply the change. The product receives `error` as
+	/// the error of its call.
+	Refused {
+		/// Why the host did not apply the change.
+		error: HostChatUpdateFeedError,
+	},
+	/// The host does not serve feed updates.
 	Unsupported,
 }
 

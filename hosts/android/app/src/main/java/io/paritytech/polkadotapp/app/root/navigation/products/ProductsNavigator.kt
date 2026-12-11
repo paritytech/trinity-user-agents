@@ -101,6 +101,11 @@ class ProductsNavigator @Inject constructor(
 
     override fun closeTrUAPIConfirmation() = closeIfShowing(R.id.truapiConfirmationBottomSheet)
 
+    override suspend fun openContentConfirmation() =
+        openSheet(R.id.action_global_to_contentConfirmationBottomSheet, R.id.contentConfirmationBottomSheet)
+
+    override fun closeContentConfirmation() = closeIfShowing(R.id.contentConfirmationBottomSheet)
+
     override suspend fun openTrUAPIContactPick() = withContext(dispatchers.main) {
         performNavigation(R.id.action_global_to_truapiContactPickBottomSheet)
     }

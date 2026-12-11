@@ -6,7 +6,6 @@ import io.paritytech.polkadotapp.common.utils.network.networkSwitches
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-import timber.log.Timber
 
 /**
  * Closes every chain socket of [chainProvider] each time the system moves app traffic to another
@@ -21,7 +20,6 @@ internal fun CoroutineScope.closeChainSocketsOnNetworkSwitch(
     chainProvider: RpcChainProvider,
 ): Job = launch {
     networkStateService.defaultNetwork.networkSwitches().collect {
-        Timber.tag("truapi.chain").i("default network changed, closing the chain sockets")
         chainProvider.closeAll()
     }
 }
