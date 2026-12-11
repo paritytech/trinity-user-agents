@@ -173,6 +173,25 @@ impl SigningHost {
 		self.wallet.adopt_encryption_secret(secret).await
 	}
 
+	/// Make `secret` this install's X25519 encryption secret while a wallet
+	/// session may be active, for an install that takes over the device key of
+	/// the install it replaces in a device transfer.
+	///
+	/// An active session's `AuthState::Connected` is announced again with the
+	/// new public key. Hosts that paired with this install before keep the
+	/// public key their pairing answer named. Fails when the host storage write
+	/// fails, and the previous key then stays in effect.
+	pub async fn replace_device_encryption_secret(&self, secret: [u8; 32]) -> Result<(), String> {
+		self.wallet.adopt_encryption_secret(secret).await?;
+		if let Some(session) = self.wallet.session_state().current() {
+			self.auth_state.connected(&connected_session_ui_info(
+				&session,
+				Some(device_enc_public_key(secret)),
+			));
+		}
+		Ok(())
+	}
+
 	/// Clear one product's grants and Allow once answers.
 	///
 	/// The wallet session and other products' grants are kept.

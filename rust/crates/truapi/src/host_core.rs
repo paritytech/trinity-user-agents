@@ -740,6 +740,21 @@ impl HostRuntime<SigningHost> {
 		self.role.adopt_device_encryption_secret(secret).await.map_err(Into::into)
 	}
 
+	/// Make `secret` this device's X25519 encryption secret while a wallet
+	/// session may be active, for a device that takes over the key of the
+	/// device it replaces in a device transfer.
+	///
+	/// An active session's `AuthState::Connected` is announced again with the
+	/// new public key. Fails when the host storage write fails, and the
+	/// previous key then stays in effect.
+	#[instrument(skip_all, fields(runtime.method = "signing_host_runtime.replace_device_encryption_key"))]
+	pub async fn replace_device_encryption_key(
+		&self,
+		secret: [u8; 32],
+	) -> Result<(), latest::GenericError> {
+		self.role.replace_device_encryption_secret(secret).await.map_err(Into::into)
+	}
+
 	/// End funding session `intent` with `stage` as though its funds had
 	/// moved, so a test host can drive the flow with no chain behind it.
 	/// Returns whether it was still in flight.

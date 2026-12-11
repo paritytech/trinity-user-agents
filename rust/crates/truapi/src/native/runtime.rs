@@ -923,6 +923,18 @@ impl NativeTrUApiHostRuntime {
 		Ok(futures::executor::block_on(self.runtime.device_encryption_key())?)
 	}
 
+	/// Make `secret` this device's X25519 encryption secret while the host
+	/// runs, for a device that takes over the key of the device it replaces in
+	/// a device transfer, so contacts that encrypt to that key stay readable.
+	///
+	/// [`Self::device_encryption_key`] and `SessionUiInfo.deviceEncPublicKey`
+	/// give the new key from then on. Hosts that paired with this device before
+	/// keep the public key their pairing answer named. Fails when the host
+	/// storage write fails, and the previous key then stays in effect.
+	pub fn replace_device_encryption_key(&self, secret: Bytes32) -> Result<(), HostRejection> {
+		Ok(futures::executor::block_on(self.runtime.replace_device_encryption_key(secret))?)
+	}
+
 	/// Stop renewing one fixed statement account, returning whether the ledger
 	/// held it.
 	///
