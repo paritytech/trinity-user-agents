@@ -24,6 +24,8 @@ use truapi::{
 	versioned::account::HostAccountConnectionStatusSubscribeItem as VersionedItem,
 };
 
+use crate::platform::ProductStorageScope;
+
 /// Session info for a pairing host's active signing-host session. The 32-byte
 /// sr25519 public key plus optional usernames are sourced from the signing host
 /// and dotNS identity record (read from Asset Hub).
@@ -50,6 +52,14 @@ pub struct SessionInfo {
 	pub lite_username: Option<String>,
 	/// Fully qualified username (e.g. `Alice Smith`).
 	pub full_username: Option<String>,
+}
+
+impl SessionInfo {
+	/// The scope a product's storage calls reach while this session is
+	/// signed in.
+	pub fn storage_scope(&self) -> ProductStorageScope {
+		ProductStorageScope::Account(self.public_key)
+	}
 }
 
 impl crate::session_usernames::SessionUsernames for SessionInfo {

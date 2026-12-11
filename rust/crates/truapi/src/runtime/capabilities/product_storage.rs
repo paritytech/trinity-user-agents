@@ -173,7 +173,7 @@ impl ProductConnection {
 /// The scope a product's storage calls reach while `session` is signed in.
 fn scope_of(session: Option<&SessionInfo>) -> ProductStorageScope {
 	match session {
-		Some(session) => ProductStorageScope::Account(session.public_key),
+		Some(session) => session.storage_scope(),
 		None => ProductStorageScope::Anonymous,
 	}
 }

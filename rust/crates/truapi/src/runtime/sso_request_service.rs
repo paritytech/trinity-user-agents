@@ -185,6 +185,10 @@ pub struct SsoRequestService {
 	login_in_flight: Mutex<Option<LoginInFlight>>,
 	selection: Mutex<Selection>,
 	owner: Arc<dyn PairedSessionOwner>,
+	/// Records the wallet of the first session this service installs as the
+	/// owner of unscoped product storage values
+	/// ([`CoreStorageKey::UnscopedProductStorageOwner`]).
+	services: Arc<RuntimeServices>,
 	session_store_activation: futures::lock::Mutex<()>,
 	/// The username lookup of the session last restored from the slot or
 	/// passed in by the host; a login starts none. Replacing it, or dropping
@@ -315,6 +319,7 @@ impl SsoRequestService {
 			login_in_flight: Mutex::new(None),
 			selection: Mutex::new(Selection::default()),
 			owner,
+			services: services.clone(),
 			session_store_activation: futures::lock::Mutex::new(()),
 			username_lookup: Mutex::new(None),
 			rotation: futures::lock::Mutex::new(()),
@@ -882,6 +887,9 @@ impl SsoRequestService {
 		self.owner
 			.prepare_session(barrier, self.session_state.current().as_ref(), session)
 			.await;
+		if let Err(error) = self.services.unscoped_storage_owner(session.storage_scope()).await {
+			warn!(%error, "recording the owner of unscoped product storage failed");
+		}
 	}
 
 	async fn set_connected_session_if_current(

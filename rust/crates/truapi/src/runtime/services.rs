@@ -193,8 +193,8 @@ pub struct RuntimeServices {
 	/// The move of each product's unscoped product storage values into each
 	/// scope, shared by the product's connections so it runs once.
 	unscoped_storage_moves: Mutex<HashMap<UnscopedStorageMove, Arc<OnceCell<()>>>>,
-	/// Held while the core reads or fixes whose those values are, so two
-	/// products never fix it to different scopes.
+	/// Held while the core reads or fixes whose those values are, so it never
+	/// fixes them to two different scopes.
 	unscoped_storage_owner: async_lock::Mutex<()>,
 	/// Task spawner for background runtime work.
 	pub spawner: Spawner,

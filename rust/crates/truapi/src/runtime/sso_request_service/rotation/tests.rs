@@ -218,7 +218,7 @@ fn a_session_due_for_a_key_change_moves_to_new_keys_with_its_lifetime_and_grants
 	);
 	let rotated = host.session_state.current().unwrap();
 	let rotated_sso = rotated.sso.clone().unwrap();
-	let values = storage.values.lock().unwrap().clone();
+	let values = storage.session_values();
 	let StoredSessionTimes::Current(times) = SessionTimes::from_stored(
 		values.get(&CoreStorageKey::SessionTimes.encode()).map(Vec::as_slice),
 		&rotated_sso,
@@ -269,10 +269,7 @@ fn keys_changed_within_a_day_are_left_alone() {
 
 	block_on(host.rotate_due_keys());
 
-	assert_eq!(
-		(sent_changes(&platform), storage.values.lock().unwrap().clone()),
-		(Vec::new(), stored)
-	);
+	assert_eq!((sent_changes(&platform), storage.session_values()), (Vec::new(), stored));
 }
 
 /// An old wallet cannot decode the request, and the core's own signing host
@@ -288,11 +285,7 @@ fn a_signing_host_that_keeps_the_keys_leaves_the_session_on_them() {
 		block_on(host.rotate_due_keys());
 
 		assert_eq!(
-			(
-				sent_changes(&platform).len(),
-				storage.values.lock().unwrap().clone(),
-				host.session_state.current(),
-			),
+			(sent_changes(&platform).len(), storage.session_values(), host.session_state.current(),),
 			(1, stored, Some(sso_session_info()))
 		);
 	}
@@ -315,7 +308,7 @@ fn keys_another_change_replaced_end_the_session() {
 	assert_eq!(
 		(
 			host.session_state.current(),
-			storage.values.lock().unwrap().clone(),
+			storage.session_values(),
 			platform.auth_states.lock().unwrap().last().cloned(),
 		),
 		(None, BTreeMap::new(), Some(AuthState::Disconnected))
@@ -417,10 +410,7 @@ fn a_change_whose_requests_all_go_unanswered_is_given_up() {
 		sent += sent_changes(&platform).len();
 	}
 
-	assert_eq!(
-		(sent, storage.values.lock().unwrap().clone()),
-		(usize::from(MAX_UNANSWERED_REQUESTS), stored)
-	);
+	assert_eq!((sent, storage.session_values()), (usize::from(MAX_UNANSWERED_REQUESTS), stored));
 }
 
 /// A pairing host whose answer was lost hears only the signing host's
@@ -471,7 +461,7 @@ fn a_disconnect_the_pending_change_does_not_explain_ends_the_session() {
 	block_on(host.handle_signing_host_disconnected(fixture_key()));
 
 	wait_until(
-		|| host.session_state.current().is_none() && storage.values.lock().unwrap().is_empty(),
+		|| host.session_state.current().is_none() && storage.session_values().is_empty(),
 		"the session and everything stored for it end",
 	);
 	assert_eq!(platform.auth_states.lock().unwrap().last().cloned(), Some(AuthState::Disconnected));
@@ -493,7 +483,7 @@ fn a_disconnect_during_an_unanswered_change_ends_the_session_after_the_wait() {
 	block_on(host.handle_signing_host_disconnected(fixture_key()));
 
 	wait_until(
-		|| host.session_state.current().is_none() && storage.values.lock().unwrap().is_empty(),
+		|| host.session_state.current().is_none() && storage.session_values().is_empty(),
 		"the session and everything stored for it end after the wait",
 	);
 }
@@ -512,7 +502,7 @@ fn a_disconnect_that_leaves_the_pending_change_unanswered_ends_the_session_quick
 	block_on(host.handle_signing_host_disconnected(fixture_key()));
 
 	wait_until(
-		|| host.session_state.current().is_none() && storage.values.lock().unwrap().is_empty(),
+		|| host.session_state.current().is_none() && storage.session_values().is_empty(),
 		"the session and everything stored for it end",
 	);
 	assert!(
@@ -548,7 +538,7 @@ fn a_refused_change_leaves_the_session_another_instance_stored() {
 
 	wait_until(|| sent_changes(&platform).len() == 1, "the change is asked for again");
 	wait_until(
-		|| *storage.values.lock().unwrap() == stored,
+		|| storage.session_values() == stored,
 		"the refused change is dropped and the other session stays",
 	);
 	assert!(!platform.auth_states.lock().unwrap().contains(&AuthState::Disconnected));
@@ -571,7 +561,7 @@ fn a_disconnect_after_another_instance_finished_the_change_keeps_the_stored_sess
 
 	assert_eq!(
 		(
-			storage.values.lock().unwrap().clone(),
+			storage.session_values(),
 			platform.auth_states.lock().unwrap().contains(&AuthState::Disconnected),
 		),
 		(stored, false)
@@ -595,7 +585,7 @@ fn a_change_whose_session_cannot_be_stored_is_rolled_back_and_kept() {
 
 	block_on(host.rotate_due_keys());
 
-	assert_eq!(storage.values.lock().unwrap().clone(), stored);
+	assert_eq!(storage.session_values(), stored);
 }
 
 /// A sign-out while the change waits for its answer deletes the new keys, and
@@ -614,7 +604,7 @@ fn signing_out_during_a_change_leaves_nothing_behind() {
 	block_on(host.clear_disconnected_session(true, None));
 
 	wait_until(|| host.rotation.try_lock().is_some(), "the change stops");
-	assert_eq!(storage.values.lock().unwrap().clone(), BTreeMap::new());
+	assert_eq!(storage.session_values(), BTreeMap::new());
 }
 
 #[test]
@@ -626,7 +616,7 @@ fn signing_out_deletes_a_pending_change_with_its_keys() {
 
 	block_on(host.clear_disconnected_session(true, None));
 
-	assert_eq!(storage.values.lock().unwrap().clone(), BTreeMap::new());
+	assert_eq!(storage.session_values(), BTreeMap::new());
 }
 
 /// A long-running instance asks again between restores for a change that
@@ -717,7 +707,7 @@ fn a_change_started_as_the_user_signs_out_is_not_kept() {
 	release.send(()).unwrap();
 
 	wait_until(|| host.rotation.try_lock().is_some(), "the change stops");
-	assert_eq!(storage.values.lock().unwrap().clone(), BTreeMap::new());
+	assert_eq!(storage.session_values(), BTreeMap::new());
 }
 
 /// The signing host serves only the new keys once it answers, so a change
@@ -743,7 +733,7 @@ fn a_served_change_is_stored_when_the_old_times_cannot_be_read() {
 		"the served change is stored",
 	);
 	assert_eq!(
-		storage.values.lock().unwrap().clone(),
+		storage.session_values(),
 		BTreeMap::from([
 			(CoreStorageKey::AuthSession.encode(), rotated),
 			(CoreStorageKey::SessionTimes.encode(), newer_times),

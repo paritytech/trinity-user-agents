@@ -7733,6 +7733,93 @@ fn restoring_the_stored_session_lets_a_waiting_storage_call_through() {
 	}
 }
 
+/// The owner of unscoped product storage values `platform` records.
+fn recorded_unscoped_storage_owner(platform: &StubPlatform) -> Option<ProductStorageScope> {
+	let stored = futures::executor::block_on(
+		platform.read_core_storage(CoreStorageKey::UnscopedProductStorageOwner),
+	)
+	.expect("the stub reads its core storage");
+	stored.map(|owner| {
+		ProductStorageScope::decode(&mut owner.as_slice()).expect("the core records a scope")
+	})
+}
+
+/// What `platform` stores, without a stored session, as a pairing host finds
+/// it at the next boot after signing out.
+fn next_boot_after_sign_out(platform: &StubPlatform) -> Arc<StubPlatform> {
+	let next_boot = Arc::new(StubPlatform::default());
+	*next_boot.local_storage.lock().expect("mutex") =
+		platform.local_storage.lock().expect("mutex").clone();
+	next_boot
+}
+
+/// The wallet signed in when the update landed is the best guess of whose the
+/// old values are. Leaving the choice to the first product that reads them
+/// would hand them to the signed-out state, or to the next wallet on a shared
+/// device, if that wallet signs out first.
+#[test]
+fn unscoped_values_stay_with_the_restored_wallet_when_it_signs_out_before_a_product_reads_them() {
+	let stored = sso_session_info();
+	let platform = Arc::new(StubPlatform {
+		session_blob: Some(encode_persisted_session(&stored)),
+		..Default::default()
+	});
+	let (host, pairing_host) = booting_host_with_an_unscoped_value(platform.clone(), "myapp.dot");
+	run_boot_restore(&host, &pairing_host);
+	futures::executor::block_on(host.disconnect());
+
+	let (host, pairing_host) =
+		booting_host_with_an_unscoped_value(next_boot_after_sign_out(&platform), "myapp.dot");
+	run_boot_restore(&host, &pairing_host);
+	let signed_out = read_own_storage(&host, "k");
+	let sessions = host.test_session_state();
+	sessions.set_session(wallet_session(2));
+	let next_wallet = read_own_storage(&host, "k");
+	sessions.set_session(stored);
+	let restored_wallet = read_own_storage(&host, "k");
+
+	assert_eq!(
+		(signed_out, next_wallet, restored_wallet),
+		(None, None, Some(b"from before".to_vec()))
+	);
+}
+
+/// A way a pairing host's core installs the session `blob` holds.
+type InstallSession = fn(&ProductRuntimeHost<RemoteAccountHolder>, &PairingHost, &[u8]);
+
+/// However a pairing host's core gets a wallet's session, restored from the
+/// host's store at boot or when the host asks, or handed over by a host that
+/// keeps it, that wallet becomes the owner of the unscoped values.
+#[test]
+fn every_session_a_pairing_host_installs_records_its_wallet_as_the_owner_of_unscoped_values() {
+	let stored = sso_session_info();
+	let blob = encode_persisted_session(&stored);
+	let installs: [InstallSession; 3] = [
+		|host, pairing_host, _| run_boot_restore(host, pairing_host),
+		|_, pairing_host, _| {
+			futures::executor::block_on(pairing_host.session().activate_stored_session())
+				.expect("the stored session activates")
+		},
+		|_, pairing_host, blob| {
+			futures::executor::block_on(pairing_host.session().activate_external_session(blob))
+				.expect("the host's session activates")
+		},
+	];
+	let owners: Vec<Option<ProductStorageScope>> = installs
+		.into_iter()
+		.map(|install| {
+			let platform =
+				Arc::new(StubPlatform { session_blob: Some(blob.clone()), ..Default::default() });
+			let (host, pairing_host) =
+				booting_host_with_an_unscoped_value(platform.clone(), "myapp.dot");
+			install(&host, &pairing_host, &blob);
+			recorded_unscoped_storage_owner(&platform)
+		})
+		.collect();
+
+	assert_eq!(owners, vec![Some(ProductStorageScope::Account(stored.public_key)); 3]);
+}
+
 /// Records every worker-demand transition the ledger reports.
 #[derive(Default)]
 struct DemandRecorder {
