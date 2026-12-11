@@ -1099,6 +1099,34 @@ impl HostRuntime<SigningHost> {
 		self.start_nft_purses(db, engine);
 	}
 
+	/// Starts reading the facts of the payment asset of `services`, the
+	/// services the host launched with, from its chains into the core
+	/// database. The read tries again while a chain does not answer, and
+	/// calls `changed` from its task when the facts it keeps change the chain
+	/// config [`StackServices::chain_config`] writes.
+	///
+	/// The read stops when the returned task drops. `None`, and nothing is
+	/// read, without a core database or when `services` names no payment
+	/// asset.
+	///
+	/// [`StackServices::chain_config`]: crate::platform::StackServices::chain_config
+	#[cfg(not(target_arch = "wasm32"))]
+	#[must_use = "dropping the task stops the read"]
+	pub fn read_payment_asset(
+		&self,
+		services: &crate::platform::StackServices,
+		changed: impl FnOnce() + Send + 'static,
+	) -> Option<crate::BackgroundTask> {
+		let chains = crate::stack::PaymentAssetChains::of(services)?;
+		let db = self.services.core_db().ok()?;
+		let reads = crate::stack::PaymentAssetReads {
+			chain: self.services.chain.clone(),
+			db,
+			timer: Arc::new(crate::time::RealTimer),
+		};
+		Some(self.services.spawner.create_task(reads.run(chains, changed)))
+	}
+
 	/// Installs the NFT ledger over `db` and `durable`, whose new purses wait
 	/// for backup recovery, and the static receive secret NFT purses open
 	/// cheques with, then starts tracking its holdings. Does nothing without

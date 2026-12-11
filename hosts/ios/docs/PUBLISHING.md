@@ -214,7 +214,13 @@ own stack changes `KnownChainId` to match.
 Asset Hub entries must expose the native asset at index `0`, USDT at `1`, USDC at
 `2`, the funded stable asset at `3` (not used in `UNSTABLE`) and PGAS at `4`; the
 People chain exposes the native asset at `0` and the app's main asset at `1`
-(`65` in `UNSTABLE`).
+(`65` in `UNSTABLE`). Asset Hub's `3` and People's `1` are the stack's payment
+asset, issued on Asset Hub and paid in on People. Once the core has read the asset
+from those chains, both entries take its symbol, precision and sufficiency from the
+chains, and `type` `statemine`. On Asset Hub the pallet name and id are the ones
+the stack names; on People they are the `Assets` pallet and the asset's location.
+Both entries keep the rest, such as the icon and name. An entry without the asset
+gets it.
 
 ---
 

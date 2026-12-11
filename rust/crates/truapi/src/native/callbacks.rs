@@ -584,6 +584,16 @@ pub trait NativeStackCallbacks: Send + Sync {
 	/// whenever it changes. Arrives on a core thread: hand it off rather than
 	/// blocking.
 	fn stack_changed(&self, status: StackStatus);
+
+	/// The chain config [`StackServices::chain_config`] writes changed, as
+	/// when the core first reads the payment asset from its chains, or reads
+	/// facts that differ from those it kept. Take it again, even while a sync
+	/// that took it earlier is still running, since that sync may have read
+	/// it before the change. Arrives on a core thread: hand it off rather than
+	/// blocking.
+	///
+	/// [`StackServices::chain_config`]: crate::platform::StackServices::chain_config
+	fn chain_config_changed(&self);
 }
 
 /// Native funding overlay. A host with a funding modality passes an

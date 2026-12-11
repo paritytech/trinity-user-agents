@@ -1,14 +1,19 @@
 //! A host's own chain config with the stack's chains written into it.
 
+use std::path::Path;
+
 use serde_json::{Map, Value, json};
 use truapi::latest::ChainIdentifier;
 
-use super::{StackServices, host_chain::HostChain};
+use super::{
+	StackServices, host_chain::HostChain, payment_asset::PaymentAssetFacts,
+	payment_asset_reads::PaymentAssetChains,
+};
+use crate::store::{Db, core_db_config};
 
 /// Why a host's chain config could not take the stack's chains.
 #[must_use]
-#[derive(Debug, derive_more::Display, derive_more::Error)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Error))]
+#[derive(Debug, derive_more::Display, derive_more::Error, uniffi::Error)]
 pub enum ChainConfigError {
 	/// The config is not a JSON array of chain objects that each carry a
 	/// string `chainId`.
@@ -19,10 +24,10 @@ pub enum ChainConfigError {
 	},
 }
 
-#[cfg_attr(not(target_arch = "wasm32"), uniffi::export)]
+#[uniffi::export]
 impl StackServices {
 	/// `config`, the host's own chain config, with the stack's chains taken
-	/// from the stack.
+	/// from the stack, and its payment asset from the stack's chains.
 	///
 	/// `config` is a JSON array of chains as the apps' `chains_v2` config
 	/// writes them. An entry under one of [`Self::chains`]' ids keeps what
@@ -38,9 +43,41 @@ impl StackServices {
 	/// A stack chain the config has no entry for is left out and logged: the
 	/// core still runs it, but the host's own features have no config for it.
 	///
-	/// Fails with [`ChainConfigError::Malformed`] when `config` is not a JSON
-	/// array of objects that each carry a string `chainId`.
-	pub fn chain_config(&self, config: &str) -> Result<String, ChainConfigError> {
+	/// The entries of the chain that issues the payment asset and of the
+	/// chain that runs Coinage take the asset as [`PaymentAsset::write_into`]
+	/// describes, from the facts the core read from those chains and keeps
+	/// in the core database in `database_directory`. While the core keeps no
+	/// facts, as before its first read or after a chain said it does not hold
+	/// the asset, the asset stays as `config` lists it, and so it does when
+	/// the database does not open, which is logged. Once what the core keeps
+	/// changes, [`NativeStackCallbacks::chain_config_changed`] asks the host
+	/// to take the config again.
+	///
+	/// Blocks the calling thread while it opens the database, which creates
+	/// it and applies pending migrations, and reads the facts. Fails with
+	/// [`ChainConfigError::Malformed`] when `config` is not a JSON array of
+	/// objects that each carry a string `chainId`.
+	///
+	/// [`PaymentAsset::write_into`]: super::PaymentAsset::write_into
+	/// [`NativeStackCallbacks::chain_config_changed`]: crate::native::NativeStackCallbacks::chain_config_changed
+	pub fn chain_config(
+		&self,
+		config: &str,
+		database_directory: String,
+	) -> Result<String, ChainConfigError> {
+		let facts = self.stored_payment_asset_facts(Path::new(&database_directory));
+		self.write_chain_config(config, facts.as_ref())
+	}
+}
+
+impl StackServices {
+	/// `config` with the stack's chains written into it, and the payment
+	/// asset when `facts` gives what its chains say of it.
+	fn write_chain_config(
+		&self,
+		config: &str,
+		facts: Option<&PaymentAssetFacts>,
+	) -> Result<String, ChainConfigError> {
 		let malformed = |reason: String| ChainConfigError::Malformed { reason };
 		let entries: Vec<Map<String, Value>> =
 			serde_json::from_str(config).map_err(|error| malformed(error.to_string()))?;
@@ -72,11 +109,29 @@ impl StackServices {
 				chain.role,
 			);
 		}
+		if let (Some(asset), Some(facts)) = (&self.payment_asset, facts) {
+			asset.write_into(&mut taken, facts);
+		}
 		Ok(serde_json::to_string(&taken).expect("JSON values always serialise"))
 	}
-}
 
-impl StackServices {
+	/// The payment asset's facts the core database in `directory` keeps for
+	/// these services' chains. `None` when it keeps none, and when the
+	/// database does not open or read, which is logged.
+	fn stored_payment_asset_facts(&self, directory: &Path) -> Option<PaymentAssetFacts> {
+		let chains = PaymentAssetChains::of(self)?;
+		let stored = futures::executor::block_on(async {
+			let db = Db::open(core_db_config(directory)).await?;
+			chains.stored_facts(&db).await
+		});
+		stored
+			.inspect_err(|error| {
+				tracing::warn!("writing the payment asset as the chain config lists it: {error}");
+			})
+			.ok()
+			.flatten()
+	}
+
 	/// Whether the entry under `chain_id`, which is none of this stack's ids,
 	/// has the genesis hash of a chain of this stack. A config writes the
 	/// genesis hash as `genesisHash`, or as the `chainId` of an entry without
