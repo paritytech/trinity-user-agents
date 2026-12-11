@@ -70,6 +70,10 @@ final class StackChainsSource: RemoteChainsProviding {
     }
 }
 
+enum StackChainsSourceError: Error {
+    case configNotUtf8
+}
+
 private extension StackChainsSource {
     static func chainConfig(
         _ config: Data,
@@ -79,10 +83,10 @@ private extension StackChainsSource {
         guard let services else {
             return config
         }
-        let chains = try services.chainConfig(
-            config: String(decoding: config, as: UTF8.self),
-            databaseDirectory: databaseDirectory()
-        )
+        guard let configText = String(bytes: config, encoding: .utf8) else {
+            throw StackChainsSourceError.configNotUtf8
+        }
+        let chains = try services.chainConfig(config: configText, databaseDirectory: databaseDirectory())
         return Data(chains.utf8)
     }
 }
