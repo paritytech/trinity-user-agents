@@ -1101,9 +1101,9 @@ impl HostRuntime<SigningHost> {
 
 	/// Starts reading the facts of the payment asset of `services`, the
 	/// services the host launched with, from its chains into the core
-	/// database. The read tries again while a chain does not answer, and
-	/// calls `changed` from its task when the facts it keeps change the chain
-	/// config [`StackServices::chain_config`] writes.
+	/// database. The read tries again until it has the facts or a failure
+	/// that is permanent, and calls `changed` from its task when the facts it
+	/// keeps change the chain config [`StackServices::chain_config`] writes.
 	///
 	/// The read stops when the returned task drops. `None`, and nothing is
 	/// read, without a core database or when `services` names no payment

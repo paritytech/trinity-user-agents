@@ -1,8 +1,8 @@
 //! Reads what a stack's chains say of its payment asset, and keeps it in the
 //! core database, where [`StackServices::chain_config`] reads it.
 //!
-//! [`PaymentAssetReads::run`] reads once per launch, in the background, and
-//! tries again while the chains do not answer.
+//! [`PaymentAssetReads::run`] reads until it has the facts or a failure that
+//! [is permanent](PaymentAssetReadError::is_permanent).
 
 use core::time::Duration;
 use std::sync::Arc;
@@ -26,17 +26,17 @@ use crate::{
 	time::Timer,
 };
 
-/// How long a read waits before it tries again after a chain did not
-/// answer.
+/// How long a read waits before it tries again after a failure that is not
+/// permanent.
 const RETRY_DELAY: Duration = Duration::from_secs(30);
 
 /// Why the facts of a payment asset could not be read.
 #[must_use]
 #[derive(Debug, thiserror::Error)]
 pub enum PaymentAssetReadError {
-	/// A chain did not answer, answered with a value the read cannot decode,
-	/// or its runtime does not declare an entry the read needs with the keys
-	/// it reads. Only the last is permanent.
+	/// A chain did not answer, answered with a value that does not decode as
+	/// the entry's type, or its runtime does not declare an entry the read
+	/// needs with the keys it reads. Only the last is permanent.
 	#[error(transparent)]
 	Chain(#[from] StorageWatchError),
 	/// The runtime of the chain that issues the asset has no such pallet.
@@ -66,8 +66,10 @@ pub enum PaymentAssetReadError {
 }
 
 impl PaymentAssetReadError {
-	/// Whether reading again during this launch cannot help: only a chain
-	/// that did not answer may answer later.
+	/// Whether reading again cannot help.
+	///
+	/// Every failure is permanent except the [`Self::Chain`] failures that
+	/// variant does not call permanent.
 	pub fn is_permanent(&self) -> bool {
 		match self {
 			Self::Chain(error) => error.is_permanent(),
@@ -103,9 +105,9 @@ impl PaymentAssetChains {
 
 	/// Reads the facts from the two chains, each at its finalized block.
 	///
-	/// Fails with [`PaymentAssetReadError::Chain`] when a chain does not
-	/// answer, and with another variant when a chain answers that it does
-	/// not hold the asset as the descriptor names it.
+	/// Fails with [`PaymentAssetReadError::Chain`] for the reasons that
+	/// variant names, and with another variant when a chain answers that it
+	/// does not hold the asset as the descriptor names it.
 	pub async fn read<C>(&self, chain: &C) -> Result<PaymentAssetFacts, PaymentAssetReadError>
 	where
 		C: WatchedStorage + ChainHeads + 'static,
@@ -272,13 +274,14 @@ where
 	/// Reads the facts of the payment asset over `chains`, the chains of the
 	/// services the host launched with, and keeps them in the database.
 	///
-	/// Reads again every thirty seconds while a chain does not answer. When a
-	/// chain says it does not hold the asset as the descriptor names it, the
-	/// read gives up for this launch, logging why, and keeps no facts, so the
+	/// Reads again every thirty seconds after a failure that is not
+	/// [permanent](PaymentAssetReadError::is_permanent). After a permanent one,
+	/// such as a chain saying it does not hold the asset as the descriptor
+	/// names it, the read gives up, logging why, and keeps no facts, so the
 	/// chain config [`StackServices::chain_config`] writes lists the asset as
 	/// the host's own config does. Calls `changed` once what it kept differs
 	/// from what the database held for these chains, which changes that chain
-	/// config. A database that fails is logged.
+	/// config. A failed write to the database is logged.
 	pub async fn run(self, chains: PaymentAssetChains, changed: impl FnOnce()) {
 		let facts = loop {
 			match chains.read(&self.chain).await {
