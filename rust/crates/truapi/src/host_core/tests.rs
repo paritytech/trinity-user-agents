@@ -946,7 +946,7 @@ fn worker_connection_renders_and_receives_actions_without_a_session() {
 	);
 	let host = runtime.admin.product_runtime().clone();
 	assert!(
-		runtime.core.session_state().current().is_none(),
+		runtime.activity.core.session_state().current().is_none(),
 		"the fixture must be signed out for this test to mean anything"
 	);
 
