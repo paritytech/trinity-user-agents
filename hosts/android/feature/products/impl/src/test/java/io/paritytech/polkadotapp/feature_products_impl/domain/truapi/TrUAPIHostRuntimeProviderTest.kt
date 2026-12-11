@@ -12,6 +12,7 @@ import io.mockk.verify
 import io.paritytech.polkadotapp.common.BuildConfig
 import io.paritytech.polkadotapp.common.data.app.AppLifecycleState
 import io.paritytech.polkadotapp.common.data.network.TestnetEnvironment
+import io.paritytech.polkadotapp.common.data.stack.StackServicesProvider
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker.WorkerCrashes
 import io.paritytech.polkadotapp.test_shared.testDispatchers
 import kotlinx.coroutines.flow.Flow
@@ -35,6 +36,7 @@ import uniffi.truapi.HostRuntimeConfig
 import uniffi.truapi.NativeTrUApiHostRuntime
 import uniffi.truapi.ProductId
 import uniffi.truapi.Stack
+import uniffi.truapi.StackServices
 import java.io.File
 import java.util.Base64
 
@@ -115,6 +117,24 @@ class TrUAPIHostRuntimeProviderTest {
         assertEquals(tld, stack.tld())
     }
 
+    // The core asks for a restart when the copy it starts from gives other services than the app's features run with,
+    // which it can tell only from the services the app read.
+    @Test
+    fun `hands the core the services the app's features run with`() = runTest {
+        val launched = StackServices(
+            dub = "https://dub.example/",
+            turn = "https://turn.example/",
+            ipfsGateway = "https://ipfs.example/ipfs/",
+            dotnsContentResolver = ByteArray(20) { 0x11 },
+            dotnsRegistry = null,
+            accountDataStore = null,
+            coinageInstance = 0u,
+        )
+        provider(stackServices = mockk { coEvery { services() } returns Result.success(launched) }).runtime().getOrThrow()
+
+        assertEquals(launched, runtimeConfig.captured.launchServices)
+    }
+
     /** The runtime's sheet must agree with a product's: see `ProductTrUAPIHostBridgeTest`. */
     @Test
     fun `a signature with no caller is titled with the signing account's product`() = runTest {
@@ -137,6 +157,7 @@ class TrUAPIHostRuntimeProviderTest {
     private fun TestScope.provider(
         confirmationLauncher: TrUAPIConfirmationLauncher = mockk(relaxed = true),
         lifecycle: Flow<AppLifecycleState> = emptyFlow(),
+        stackServices: StackServicesProvider = mockk { coEvery { services() } returns Result.failure(IllegalStateException()) },
     ) = TrUAPIHostRuntimeProvider(
         context = context(),
         chainDirectory = mockk(relaxed = true),
@@ -152,6 +173,7 @@ class TrUAPIHostRuntimeProviderTest {
         paymentPlatforms = mockk(relaxed = true),
         scannerBridge = mockk(),
         stackBridge = mockk(relaxed = true),
+        stackServices = stackServices,
         installations = mockk(),
         extensionVersions = mockk(),
         coreEventLogger = CoreEventLogger { _, _, _, _ -> },

@@ -9,6 +9,7 @@ import io.parity.truapi.HostStorage
 import io.parity.truapi.RpcChainProvider
 import io.parity.truapi.TrUAPIHostRuntime
 import io.paritytech.polkadotapp.common.data.app.AppLifecycleState
+import io.paritytech.polkadotapp.common.data.stack.StackServicesProvider
 import io.paritytech.polkadotapp.common.data.storage.preferences.encrypted.EncryptedPreferences
 import io.paritytech.polkadotapp.common.presentation.AppLifecycleObserver
 import io.paritytech.polkadotapp.common.utils.CoroutineDispatchers
@@ -77,6 +78,7 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
     private val paymentPlatforms: TrUAPIPaymentPlatforms,
     private val scannerBridge: TrUAPIProductScans,
     private val stackBridge: AppStackHostBridge,
+    private val stackServices: StackServicesProvider,
     private val installations: CurrentInstallationProvider,
     private val extensionVersions: TrUAPIExtensionVersions,
     private val coreEventLogger: CoreEventLogger,
@@ -164,6 +166,7 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
             databaseDirectory = truapiDatabaseDirectory(context).apply { mkdirs() }.absolutePath,
             deviceEncryptionKey = deviceEncryptionKey,
             materialsEnabled = materialsSwitch.isOn(),
+            launchServices = stackServices.services().getOrNull(),
         )
     }
 

@@ -23,51 +23,22 @@ import io.paritytech.polkadotapp.design.components.spacer.VerticalSpacer
 import io.paritytech.polkadotapp.design.components.surface.PolkadotSurface
 import io.paritytech.polkadotapp.design.components.text.NovaText
 import io.paritytech.polkadotapp.design.theme.PolkadotTheme
+import io.paritytech.polkadotapp.feature_splash_impl.presentation.SplashState
 import io.paritytech.polkadotapp.feature_splash_impl.presentation.SplashViewModel
 import io.paritytech.polkadotapp.feature_splash_impl.presentation.compose.components.icons.PolkadotLogo
 import io.paritytech.polkadotapp.common.R as RCommon
 
 @Composable
 fun SplashScreen(viewModel: SplashViewModel) {
-    val waitingForNetworkVisible by viewModel.waitingForNetworkVisible.collectAsStateWithLifecycle()
+    val state by viewModel.state.collectAsStateWithLifecycle()
 
     PolkadotSurface {
         AnimatedContent(
             modifier = Modifier.fillMaxSize(),
-            targetState = waitingForNetworkVisible
-        ) { waitingForNetwork ->
-            if (waitingForNetwork) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(PolkadotTheme.spacings.mediumIncreased),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    Image(
-                        imageVector = PolkadotLogo,
-                        contentDescription = "logo",
-                        colorFilter = ColorFilter.tint(PolkadotTheme.colors.fg.primary)
-                    )
-
-                    VerticalSpacer { mediumIncreased }
-
-                    NovaText(
-                        text = stringResource(RCommon.string.splash_waiting_for_network_title),
-                        style = PolkadotTheme.typography.title.medium,
-                        color = PolkadotTheme.colors.fg.secondary
-                    )
-
-                    VerticalSpacer { tiny }
-
-                    NovaText(
-                        text = stringResource(RCommon.string.splash_waiting_for_network_message),
-                        style = PolkadotTheme.typography.body.medium,
-                        color = PolkadotTheme.colors.fg.secondary
-                    )
-                }
-            } else {
-                Box(
+            targetState = state
+        ) { shown ->
+            when (shown) {
+                SplashState.Starting -> Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .progressSemantics(),
@@ -80,8 +51,51 @@ fun SplashScreen(viewModel: SplashViewModel) {
                         colorFilter = ColorFilter.tint(PolkadotTheme.colors.fg.primary)
                     )
                 }
+
+                SplashState.WaitingForNetwork -> SplashMessage(
+                    title = stringResource(RCommon.string.splash_waiting_for_network_title),
+                    message = stringResource(RCommon.string.splash_waiting_for_network_message)
+                )
+
+                SplashState.ServicesUnavailable -> SplashMessage(
+                    title = stringResource(RCommon.string.splash_services_failed_title),
+                    message = stringResource(RCommon.string.splash_services_failed_message)
+                )
             }
         }
+    }
+}
+
+@Composable
+private fun SplashMessage(title: String, message: String) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(PolkadotTheme.spacings.mediumIncreased),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Image(
+            imageVector = PolkadotLogo,
+            contentDescription = "logo",
+            colorFilter = ColorFilter.tint(PolkadotTheme.colors.fg.primary)
+        )
+
+        VerticalSpacer { mediumIncreased }
+
+        NovaText(
+            text = title,
+            style = PolkadotTheme.typography.title.medium,
+            color = PolkadotTheme.colors.fg.secondary
+        )
+
+        VerticalSpacer { tiny }
+
+        NovaText(
+            text = message,
+            style = PolkadotTheme.typography.body.medium,
+            color = PolkadotTheme.colors.fg.secondary
+        )
     }
 }
 

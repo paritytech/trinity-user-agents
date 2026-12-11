@@ -8,7 +8,7 @@ import dagger.multibindings.IntoSet
 import io.paritytech.polkadotapp.common.presentation.AppInitializer
 import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsResolver
 import io.paritytech.polkadotapp.feature_dotns_impl.data.config.DotNsConfigProvider
-import io.paritytech.polkadotapp.feature_dotns_impl.data.config.RemoteConfigDotNsConfigProvider
+import io.paritytech.polkadotapp.feature_dotns_impl.data.config.StackDotNsConfigProvider
 import io.paritytech.polkadotapp.feature_dotns_impl.data.contract.DotNsContractApi
 import io.paritytech.polkadotapp.feature_dotns_impl.data.contract.RealDotNsContractApi
 import io.paritytech.polkadotapp.feature_dotns_impl.data.ipfs.CarFetcher
@@ -46,7 +46,7 @@ internal interface DotNsModule {
 
     @Binds
     @Singleton
-    fun bindDotNsConfigProvider(impl: RemoteConfigDotNsConfigProvider): DotNsConfigProvider
+    fun bindDotNsConfigProvider(impl: StackDotNsConfigProvider): DotNsConfigProvider
 
     @Binds
     @IntoSet

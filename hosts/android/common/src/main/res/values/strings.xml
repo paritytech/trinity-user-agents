@@ -977,6 +977,8 @@
 
     <string name="splash_waiting_for_network_title">Waiting for network connection…</string>
     <string name="splash_waiting_for_network_message">Turn off airplane mode or check your internet connection</string>
+    <string name="splash_services_failed_title">Service configuration failed</string>
+    <string name="splash_services_failed_message">We\'re working on a fix.</string>
 
     <string name="pocket_action_get">Get</string>
     <string name="pocket_action_get_description">Add %1$s by bank, crypto, or credit card</string>

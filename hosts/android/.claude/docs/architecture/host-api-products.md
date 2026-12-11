@@ -235,6 +235,23 @@ stack's TLD it writes a warning under `truapi.stack`, which leaves the device
 on builds that report to Sentry: the install's accounts then derive under other
 keys, which the app cannot show otherwise.
 
+The services and contracts the app's own features use come from the stack too:
+the DUB, the TURN issuer, the IPFS gateway, the dotNS content resolver and
+registry, the Coinage instance and the AccountDataStore contract.
+`StackServicesStore`, which `ProductsModule` binds as the
+`StackServicesProvider` in `common`, reads them once per launch with
+`BundledStack.launchServices`, from the copy the core starts from: the bundled
+one, or a newer one the core stored, with what a stored copy lacks taken from
+the bundled one. Every later read in the launch gets that answer, a failure
+included, so a newer copy that changes a service takes effect at the next
+launch. The runtime gets the same answer as `HostRuntimeConfig.launchServices`,
+so the core can set `restartRequired` when the copy it starts from gives other
+services. The read fails when neither copy names the DUB with its TURN issuer,
+the IPFS gateway, the dotNS content resolver or the Coinage instance; the
+registry and the AccountDataStore contract are optional. The splash reads the
+services before it opens the first screen, and a launch without them stays on
+the splash with the services failure message.
+
 ### Chain agreement
 
 `featureSupported(Chain)` and `chainConnect` both answer from one

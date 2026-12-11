@@ -19,6 +19,7 @@ import io.paritytech.polkadotapp.common.data.network.NetworkApiCreator
 import io.paritytech.polkadotapp.common.data.network.OverrideBaseUrlInterceptor
 import io.paritytech.polkadotapp.common.data.network.RealNetworkApiCreator
 import io.paritytech.polkadotapp.common.data.network.SocketServiceFactory
+import io.paritytech.polkadotapp.common.data.network.TURN_ISSUER_SENTINEL_HOST
 import io.paritytech.polkadotapp.common.data.network.TestnetEnvironment
 import io.paritytech.polkadotapp.common.data.network.WsConnectionLogger
 import io.paritytech.polkadotapp.common.data.network.addDebugLoggingInterceptor
@@ -54,11 +55,16 @@ class NetworkModule {
             .readTimeout(TIMEOUT_SECONDS, TimeUnit.SECONDS)
             .cache(cache)
             .retryOnConnectionFailure(true)
-            // First, so it applies to every client built from this builder and so logging and other
-            // interceptors observe the rewritten identity-backend URL.
+            // First, so they apply to every client built from this builder and so logging and other
+            // interceptors observe the rewritten identity-backend and TURN issuer URLs.
             .addInterceptor(
                 OverrideBaseUrlInterceptor(IDENTITY_BACKEND_SENTINEL_HOST) {
                     identityBackendUrlProvider.getBaseUrl().getOrThrow()
+                }
+            )
+            .addInterceptor(
+                OverrideBaseUrlInterceptor(TURN_ISSUER_SENTINEL_HOST) {
+                    identityBackendUrlProvider.getTurnUrl().getOrThrow()
                 }
             )
         return builder

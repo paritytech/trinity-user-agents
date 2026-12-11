@@ -11,8 +11,10 @@ import dagger.multibindings.IntoSet
 import dagger.multibindings.Multibinds
 import io.paritytech.polkadotapp.common.BuildConfig
 import io.paritytech.polkadotapp.common.data.image.ImageLoaderComponentRegistrar
+import io.paritytech.polkadotapp.common.data.stack.StackServicesProvider
 import io.paritytech.polkadotapp.common.presentation.AppInitializer
 import io.paritytech.polkadotapp.common.presentation.deeplink.DeepLinkHandler
+import io.paritytech.polkadotapp.common.utils.CoroutineDispatchers
 import io.paritytech.polkadotapp.common.utils.FeatureOption
 import io.paritytech.polkadotapp.common.utils.isEnabled
 import io.paritytech.polkadotapp.design.components.avatar.PublicProfileAvatarSource
@@ -122,6 +124,7 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.topUpRequest.RealE
 import io.paritytech.polkadotapp.feature_products_impl.domain.topUpRequest.RealTopUpService
 import io.paritytech.polkadotapp.feature_products_impl.domain.topUpRequest.TopUpService
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.BundledStackTldProvider
+import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.StackServicesStore
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIFundingCore
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIHostFunding
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIOurDeviceKeypairProvider
@@ -165,6 +168,9 @@ internal interface ProductsModule {
 
     @Binds
     fun bindDotNsTldProvider(impl: BundledStackTldProvider): DotNsTldProvider
+
+    @Binds
+    fun bindStackServicesProvider(impl: StackServicesStore): StackServicesProvider
 
     @Binds
     @Singleton
@@ -408,6 +414,13 @@ internal interface ProductsModule {
         @Provides
         @Singleton
         fun provideStack(@ApplicationContext context: Context): Stack? = TrUAPIStack.openedOrNull(context)
+
+        @Provides
+        @Singleton
+        fun provideStackServicesStore(
+            @ApplicationContext context: Context,
+            coroutineDispatchers: CoroutineDispatchers,
+        ): StackServicesStore = StackServicesStore(read = { TrUAPIStack.launchServices(context) }, coroutineDispatchers)
 
         // Release builds are run by users, and Safetynet shows what Release ships. The other builds are run by
         // testers, who see every state of the stack.
