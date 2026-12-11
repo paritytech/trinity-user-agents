@@ -58,9 +58,9 @@ code with its own configuration, and Parity's testnet builds do the same with th
 
 - A build takes each pointer from its publisher. Parity's testnet builds take them from the testnets' operators, and
   PCF's production build takes Polkadot's from PCF's own key. The build step fetches and verifies the descriptor and
-  bundles the copy, as `truapi-host stack bundle` does: it refuses an unsigned or expired copy and never lowers
+  bundles the copy, as `truapi-host stack bundle` does: it refuses an expired copy and never lowers a signed stack's
   `sequence` below the copy it replaces.
-- A Built-in stack MUST be signed, because the host refreshes it unseen.
+- A Built-in stack that may use reserved values MUST be signed. Any other Built-in stack MAY be unsigned.
 
 ### Reserved values
 
@@ -148,6 +148,9 @@ its bundled catalog.
 - **Fork replay.** A transaction signed on a fork of Polkadot can be valid on Polkadot. Only builds that ship such a
   fork can sign one, and they should not hold a production seed.
 - **Name shadowing.** Only a stack a build allows reserved values can use `dot`.
+- **Unsigned stacks.** No key proves who published an unsigned stack's descriptor, so whoever controls what its URL
+  serves can move the host to other chains and services or roll it back to an older copy. Since an unsigned stack is
+  never allowed reserved values, the host refuses any copy of it that names Polkadot's genesis hashes or `dot`.
 
 ## Alternatives Considered
 

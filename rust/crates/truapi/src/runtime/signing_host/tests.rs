@@ -1,7 +1,10 @@
 mod activation;
+#[cfg(not(target_arch = "wasm32"))]
+mod allocation_withdrawal;
 mod allowance_keys;
 mod auto_signing;
 mod cross_product_account;
+mod honour_vote;
 #[cfg(feature = "test-host")]
 mod local_preimages;
 mod raw_signing;
@@ -2092,93 +2095,46 @@ fn approved_auto_signing_product_skips_vrf_confirmation_but_other_product_does_n
 	assert_eq!(reviews[0].calling_product_id, ProductId::for_test("other.dot"));
 }
 
+/// A kept AutoSigning key belongs to the root that granted it, so a replacement
+/// root does not sign with it.
 #[test]
 fn auto_signing_grant_does_not_cross_root_identity_replacement() {
-	let platform = Arc::new(StubPlatform {
-		resource_allocation_confirmed: true,
-		sign_vrf_confirmed: false,
-		..StubPlatform::default()
-	});
-	let (services, authority) = signing_runtime_with_platform(platform.clone());
+	let platform =
+		Arc::new(StubPlatform { resource_allocation_confirmed: true, ..StubPlatform::default() });
+	let (services, authority) = signing_runtime_with_platform(platform);
 	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("first activation succeeds");
-	let runtime = product_runtime(services, authority.clone());
-	futures::executor::block_on(ResourceAllocation::request(
-		&runtime,
-		&CallContext::default(),
-		HostRequestResourceAllocationRequest::V1(v01::HostRequestResourceAllocationRequest {
-			resources: vec![v01::AllocatableResource::AutoSigning],
-		}),
-	))
-	.expect("AutoSigning allocation succeeds");
+	grant_auto_signing(&product_runtime(services, authority.clone()));
+	assert!(keeps_auto_signing_key(&authority, "myapp.dot"), "the grant keeps a key");
 
 	futures::executor::block_on(authority.activate_local_session(RootEntropy::new([0xCD; 16])))
 		.expect("replacement activation succeeds");
-	let replacement = authority.accounts().current_session().expect("replacement session");
-	let error = futures::executor::block_on(authority.accounts().sign_vrf(
-		&replacement,
-		&CallContext::default(),
-		&connection(&authority, "myapp.dot"),
-		served(vrf_request("myapp.dot")),
-	))
-	.expect_err("replacement root must receive its own confirmation");
-	assert_eq!(error, AuthorityError::Rejected);
-	assert_eq!(
-		platform
-			.sign_vrf_reviews
-			.lock()
-			.expect("VRF signing review list mutex poisoned")
-			.len(),
-		1,
-	);
+
+	assert!(!keeps_auto_signing_key(&authority, "myapp.dot"), "the replacement root keeps none");
 }
 
+/// A disconnect drops the kept AutoSigning keys, so the same wallet signing in
+/// again has to be granted again.
 #[test]
 fn auto_signing_grant_does_not_cross_disconnect_and_same_wallet_reactivation() {
-	let platform = Arc::new(StubPlatform {
-		resource_allocation_confirmed: true,
-		sign_vrf_confirmed: false,
-		..StubPlatform::default()
-	});
-	let (services, authority) = signing_runtime_with_platform(platform.clone());
+	let platform =
+		Arc::new(StubPlatform { resource_allocation_confirmed: true, ..StubPlatform::default() });
+	let (services, authority) = signing_runtime_with_platform(platform);
 	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("first activation succeeds");
-	let runtime = product_runtime(services, authority.clone());
-	futures::executor::block_on(ResourceAllocation::request(
-		&runtime,
-		&CallContext::default(),
-		HostRequestResourceAllocationRequest::V1(v01::HostRequestResourceAllocationRequest {
-			resources: vec![v01::AllocatableResource::AutoSigning],
-		}),
-	))
-	.expect("AutoSigning allocation succeeds");
+	grant_auto_signing(&product_runtime(services, authority.clone()));
+	assert!(keeps_auto_signing_key(&authority, "myapp.dot"), "the grant keeps a key");
 
 	futures::executor::block_on(authority.disconnect());
 	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("same wallet reactivation succeeds");
-	let reactivated = authority.accounts().current_session().expect("reactivated session");
-	let error = futures::executor::block_on(authority.accounts().sign_vrf(
-		&reactivated,
-		&CallContext::default(),
-		&connection(&authority, "myapp.dot"),
-		served(vrf_request("myapp.dot")),
-	))
-	.expect_err("reactivated wallet must receive its own confirmation");
-	assert_eq!(error, AuthorityError::Rejected);
-	assert_eq!(
-		platform
-			.sign_vrf_reviews
-			.lock()
-			.expect("VRF signing review list mutex poisoned")
-			.len(),
-		1,
-	);
+
+	assert!(!keeps_auto_signing_key(&authority, "myapp.dot"), "the reactivated wallet keeps none");
 }
 
 #[test]
 fn stale_auto_signing_completion_cannot_grant_same_wallet_reactivation() {
-	let platform = Arc::new(StubPlatform { sign_vrf_confirmed: false, ..StubPlatform::default() });
-	let (_services, authority) = signing_runtime_with_platform(platform.clone());
+	let (_services, authority) = signing_runtime_with_platform(Arc::new(StubPlatform::default()));
 	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("first activation succeeds");
 	let stale = authority.accounts().current_session().expect("first session snapshot");
@@ -2199,66 +2155,40 @@ fn stale_auto_signing_completion_cannot_grant_same_wallet_reactivation() {
 	.expect_err("completion captured from the old activation is stale");
 	assert_eq!(error, AuthorityError::Disconnected);
 
-	let error = futures::executor::block_on(authority.accounts().sign_vrf(
-		&current,
-		&CallContext::default(),
-		&connection(&authority, "myapp.dot"),
-		served(vrf_request("myapp.dot")),
-	))
-	.expect_err("stale allocation must not grant the replacement activation");
-	assert_eq!(error, AuthorityError::Rejected);
-	assert_eq!(
-		platform
-			.sign_vrf_reviews
-			.lock()
-			.expect("VRF signing review list mutex poisoned")
-			.len(),
-		1,
+	assert!(
+		!keeps_auto_signing_key(&authority, "myapp.dot"),
+		"a stale allocation keeps no key for the replacement activation",
 	);
 }
 
+/// Kept AutoSigning keys live in one runtime, so another runtime over the same
+/// root keeps none.
 #[test]
 fn auto_signing_grant_does_not_cross_runtime_instance() {
-	let platform = Arc::new(StubPlatform {
-		resource_allocation_confirmed: true,
-		sign_vrf_confirmed: false,
-		..StubPlatform::default()
-	});
+	let platform =
+		Arc::new(StubPlatform { resource_allocation_confirmed: true, ..StubPlatform::default() });
 	let (services, granting_authority) = signing_runtime_with_platform(platform.clone());
 	futures::executor::block_on(
 		granting_authority.activate_local_session(RootEntropy::new(ENTROPY)),
 	)
 	.expect("granting runtime activates");
-	let granting_runtime = product_runtime(services, granting_authority);
-	futures::executor::block_on(ResourceAllocation::request(
-		&granting_runtime,
-		&CallContext::default(),
-		HostRequestResourceAllocationRequest::V1(v01::HostRequestResourceAllocationRequest {
-			resources: vec![v01::AllocatableResource::AutoSigning],
-		}),
-	))
-	.expect("AutoSigning allocation succeeds");
+	grant_auto_signing(&product_runtime(services, granting_authority.clone()));
+	assert!(keeps_auto_signing_key(&granting_authority, "myapp.dot"), "the grant keeps a key");
 
-	let (_replacement_services, replacement) = signing_runtime_with_platform(platform.clone());
+	let (_replacement_services, replacement) = signing_runtime_with_platform(platform);
 	futures::executor::block_on(replacement.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("replacement runtime activates with the same root");
-	let session = replacement.accounts().current_session().expect("replacement session");
-	let error = futures::executor::block_on(replacement.accounts().sign_vrf(
-		&session,
-		&CallContext::default(),
-		&connection(&replacement, "myapp.dot"),
-		served(vrf_request("myapp.dot")),
-	))
-	.expect_err("a separate runtime must receive its own confirmation");
-	assert_eq!(error, AuthorityError::Rejected);
-	assert_eq!(
-		platform
-			.sign_vrf_reviews
-			.lock()
-			.expect("VRF signing review list mutex poisoned")
-			.len(),
-		1,
-	);
+
+	assert!(!keeps_auto_signing_key(&replacement, "myapp.dot"), "the other runtime keeps none");
+}
+
+/// Whether the host keeps an AutoSigning key for `product_id` in its current
+/// session, which is what lets it sign for the product with that key.
+fn keeps_auto_signing_key(host: &SigningHost, product_id: &str) -> bool {
+	let session = host.wallet.session_state().current().expect("a session is active");
+	let product_id = ProductId::for_test(product_id);
+	let key = host.accounts().grants().auto_signing_key(&session, &product_id);
+	futures::executor::block_on(key).expect("the grant store is readable").is_some()
 }
 
 #[test]

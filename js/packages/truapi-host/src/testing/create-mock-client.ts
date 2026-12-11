@@ -15,7 +15,7 @@
 // rather than a direct function call. What it does NOT exercise is the iframe
 // boundary and the browser's origin checks; the fixture covers those.
 
-import type { ProductId } from "@parity/truapi";
+import type { ExecutableKind, ProductId } from "@parity/truapi";
 import {
   createClient,
   createMessagePortProvider,
@@ -45,6 +45,11 @@ export interface MockClientOptions {
   runtimeConfig?: Partial<MockRuntimeConfig>;
   /** Account the host signs as. Defaults to `"alice"`. */
   account?: DevAccountName | DevAccount;
+  /**
+   * How the product runs. Defaults to `"App"`. The core serves Chat only to a
+   * `"Worker"`.
+   */
+  executionKind?: ExecutableKind;
   /**
    * Resolved WASM entry.
    *
@@ -99,11 +104,15 @@ export async function createMockClient(
     servedChains: stackGenesisHashes(hostConfig.testStack),
     ...options.mock,
   });
+  const workerStart = Promise.withResolvers<WorkerAttempt>();
   const runtime = await glue.WasmSigningHostRuntime.create(
     {
       // Supplied outside the generated adapter, as the worker runtime does.
       ...createWasmRawCallbacks(host.callbacks),
-      startWorker: () => ({ stop() {} }),
+      startWorker(attempt: WorkerAttempt) {
+        workerStart.resolve(attempt);
+        return { stop() {} };
+      },
     },
     hostConfig,
   );
@@ -118,14 +127,26 @@ export async function createMockClient(
   // Both ends in one process, but still over a real MessagePort: the frames
   // crossing here are the same bytes that cross an iframe boundary.
   const channel = new MessageChannel();
-  const core = runtime.productRuntime(
-    { productId },
-    {
-      emitFrame(frame: Uint8Array) {
-        channel.port1.postMessage(frame);
-      },
+  const sink = {
+    emitFrame(frame: Uint8Array) {
+      channel.port1.postMessage(frame);
     },
-  );
+  };
+  let claim: WorkerClaim | undefined;
+  let core: ProductCore;
+  if (options.executionKind === "Worker") {
+    // The core opens a worker's connection only for a start it asked for.
+    claim = runtime.claimWorker(productId);
+    if (!claim) throw new Error(`the core runs no worker for ${productId}`);
+    const attempt = await workerStart.promise;
+    core = attempt.openExecution(sink);
+    attempt.moduleStarted();
+  } else {
+    core = runtime.productRuntime(
+      { productId, executionKind: options.executionKind },
+      sink,
+    );
+  }
   channel.port1.onmessage = (event: MessageEvent) => {
     const frame = event.data;
     if (frame instanceof Uint8Array) void core.receiveFrame(frame);
@@ -142,6 +163,7 @@ export async function createMockClient(
     dispose() {
       provider.dispose();
       core.dispose();
+      claim?.release();
       channel.port1.close();
       channel.port2.close();
     },
@@ -153,9 +175,25 @@ interface SigningRuntime {
   activateLocalSession(secret: Uint8Array): Promise<void>;
   parseProductId(name: string): ProductId;
   productRuntime(
-    product: { productId: ProductId },
-    sink: { emitFrame(frame: Uint8Array): void },
+    product: { productId: ProductId; executionKind?: ExecutableKind },
+    sink: FrameSink,
   ): ProductCore;
+  claimWorker(productId: ProductId): WorkerClaim | undefined;
+}
+
+interface FrameSink {
+  emitFrame(frame: Uint8Array): void;
+}
+
+/** What keeps a product's worker running until it is released. */
+interface WorkerClaim {
+  release(): void;
+}
+
+/** The subset of one worker start this module drives. */
+interface WorkerAttempt {
+  openExecution(sink: FrameSink): ProductCore;
+  moduleStarted(): void;
 }
 
 /** The subset of a per-product core this module drives. */

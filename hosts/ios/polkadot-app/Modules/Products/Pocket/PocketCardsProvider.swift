@@ -1,6 +1,7 @@
 import Foundation
 import PolkadotUI
 import Products
+import TrUAPIHost
 
 /// One card as the Wallet tab draws it.
 struct PocketCardViewModel: Identifiable {
@@ -8,6 +9,8 @@ struct PocketCardViewModel: Identifiable {
     let title: String
     let privileged: Bool
     let face: CustomMessageWidgetNode?
+    /// The tree `face` was drawn from, which its Materials are resolved against.
+    let tree: RendererNode?
 
     var id: String { key.storageId }
 }
@@ -71,7 +74,8 @@ struct PocketCardsProvider {
             key: card.key,
             title: card.title,
             privileged: card.privileged,
-            face: face?.toWidgetNode()
+            face: face?.toWidgetNode(),
+            tree: face
         )
     }
 }

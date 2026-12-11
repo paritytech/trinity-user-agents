@@ -7,7 +7,6 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
-import okhttp3.OkHttpClient
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -69,7 +68,7 @@ class TrUAPIDiagnosticsTest {
         // any genesis to the configured node so chain-touching methods can
         // reach a backend.
         val chainNode = args.getString("truapi.chainWs")
-        val chainProvider = WebSocketChainProvider({ listOfNotNull(chainNode) }, OkHttpClient())
+        val chainProvider = RpcChainProvider({ listOfNotNull(chainNode) })
 
         val authStates = ArrayList<AuthState>()
         val logs = ArrayList<String>()
@@ -107,7 +106,7 @@ class TrUAPIDiagnosticsTest {
         val config = HostRuntimeConfig(
             hostName = "Polkadot Android (diagnostics)",
             hostIcon = "https://dot.li/dotli.png",
-            stack = previewnetStack(),
+            stack = bundledStack(),
             databaseDirectory = createTempDirectory("truapi").toString(),
             // 32 bytes of BIP-39 entropy → a deterministic local signing session
             // (no SSO pairing, fully offline).

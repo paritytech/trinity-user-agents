@@ -1,33 +1,23 @@
 //! Calls and transport resources owned by one worker start.
 
-use std::{
-	fmt,
-	sync::{
-		Arc, Mutex, OnceLock, Weak,
-		atomic::{AtomicBool, Ordering},
-	},
+use core::fmt;
+use std::sync::{
+	Arc, Mutex, OnceLock, Weak,
+	atomic::{AtomicBool, Ordering},
 };
 
 use truapi::{CallError, Subscription, latest};
 
-use super::{WorkerAttempt, WorkerFailure, WorkerManager, readiness};
+use super::{WorkerAttempt, WorkerFailure, WorkerManager};
 use crate::{
 	BackgroundTask, ProductId, ProductRuntimeError,
-	host_core::ConnectionActions,
+	host_core::{ConnectionActions, WorkerSocket},
 	host_logic::session::SessionState,
 	runtime::{
 		chat::chat_access_for,
 		renderer::{RendererObserver, deliver_render},
 	},
 };
-
-pub trait WorkerSocket: Send + Sync {
-	fn render(
-		&self,
-		request: latest::ProductRendererRenderRequest,
-	) -> Result<Subscription<latest::RendererNode, CallError<latest::GenericError>>, ProductRuntimeError>;
-	fn dispose(&self);
-}
 
 /// Owns the platform resource opened for one worker attempt.
 pub trait WorkerTransport: Send + Sync {
@@ -44,6 +34,7 @@ struct Endpoint {
 
 /// The host's room updates for the subscribers of one worker.
 pub trait WorkerChatRooms: Send + Sync {
+	/// Deliver a full room-list replacement to every live Chat subscriber.
 	fn notify_rooms_changed(&self, rooms: Vec<latest::ChatRoom>);
 }
 
@@ -63,57 +54,6 @@ pub struct WorkerExecution {
 	actions: ConnectionActions,
 }
 
-pub fn new(attempt: WorkerAttempt) -> Arc<WorkerExecution> {
-	Arc::new(WorkerExecution {
-		revoked: Arc::default(),
-		attempt,
-		endpoint: Mutex::default(),
-		chat: OnceLock::new(),
-		actions: ConnectionActions::default(),
-	})
-}
-
-pub fn configure_chat(
-	execution: &WorkerExecution,
-	session: Arc<SessionState>,
-	supported: bool,
-	rooms: Option<Weak<dyn WorkerChatRooms>>,
-) {
-	execution
-		.chat
-		.get_or_init(|| Chat { session: Arc::downgrade(&session), supported, rooms });
-}
-
-/// Retire the attempt whose engine permanently closed its transport.
-///
-/// Closing during `WorkerEngine::start` also revokes the endpoint before the launch returns.
-pub fn report_transport_closed(execution: &WorkerExecution) {
-	readiness::report_failure(&execution.attempt, WorkerFailure::TransportClosed);
-	close(execution);
-}
-
-/// Revoke an execution and release its registered channels.
-///
-/// Repeated calls leave an already closed endpoint alone.
-pub fn close(execution: &WorkerExecution) {
-	execution.revoked.store(true, Ordering::Release);
-	let (connections, resource) = {
-		let mut endpoint = execution.endpoint.lock().expect("worker endpoint mutex poisoned");
-		if endpoint.closed {
-			return;
-		}
-		endpoint.closed = true;
-		(std::mem::take(&mut endpoint.connections), endpoint.transport.take())
-	};
-	execution.actions.close();
-	for socket in connections.into_iter().filter_map(|connection| connection.socket.upgrade()) {
-		socket.dispose();
-	}
-	if let Some(resource) = resource {
-		resource.close();
-	}
-}
-
 impl fmt::Debug for WorkerExecution {
 	fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
 		formatter
@@ -126,13 +66,101 @@ impl fmt::Debug for WorkerExecution {
 
 impl PartialEq for WorkerExecution {
 	fn eq(&self, other: &Self) -> bool {
-		std::ptr::eq(self, other)
+		core::ptr::eq(self, other)
 	}
 }
 
-impl Eq for WorkerExecution {}
-
 impl WorkerExecution {
+	/// Create the execution that serves `attempt`.
+	pub fn new(attempt: WorkerAttempt) -> Arc<Self> {
+		Arc::new(Self {
+			revoked: Arc::default(),
+			attempt,
+			endpoint: Mutex::default(),
+			chat: OnceLock::new(),
+			actions: ConnectionActions::default(),
+		})
+	}
+
+	/// Set whether this execution may use Chat and who hears its room updates.
+	///
+	/// The first call decides; later calls change nothing.
+	pub fn configure_chat(
+		&self,
+		session: Arc<SessionState>,
+		supported: bool,
+		rooms: Option<Weak<dyn WorkerChatRooms>>,
+	) {
+		self.chat
+			.get_or_init(|| Chat { session: Arc::downgrade(&session), supported, rooms });
+	}
+
+	/// Retire the attempt whose engine permanently closed its transport.
+	///
+	/// Closing during `WorkerEngine::start` also revokes the endpoint before the launch returns.
+	pub fn report_transport_closed(&self) {
+		self.attempt.report_failure(WorkerFailure::TransportClosed);
+		self.close();
+	}
+
+	/// Revoke this execution and release its registered channels.
+	///
+	/// Repeated calls leave an already closed endpoint alone.
+	pub fn close(&self) {
+		self.revoke();
+		let (connections, resource) = {
+			let mut endpoint = self.endpoint.lock().expect("worker endpoint mutex poisoned");
+			if endpoint.closed {
+				return;
+			}
+			endpoint.closed = true;
+			(core::mem::take(&mut endpoint.connections), endpoint.transport.take())
+		};
+		self.actions.close();
+		for socket in connections.into_iter().filter_map(|connection| connection.socket.upgrade()) {
+			socket.dispose();
+		}
+		if let Some(resource) = resource {
+			resource.close();
+		}
+	}
+
+	/// Keep `transport` open for as long as this execution is.
+	///
+	/// Returns false, and closes `transport`, when the attempt was retired first.
+	pub fn attach_transport(&self, transport: Arc<dyn WorkerTransport>) -> bool {
+		let attached = self.attempt.attach(|| {
+			let mut endpoint = self.endpoint.lock().expect("worker endpoint mutex poisoned");
+			if endpoint.closed {
+				return false;
+			}
+			endpoint.transport = Some(transport.clone());
+			true
+		});
+		if !attached {
+			transport.close();
+		}
+		attached
+	}
+
+	/// Stop this execution from taking calls.
+	///
+	/// Its channels and transport stay open until [`Self::close`].
+	pub fn revoke(&self) {
+		self.revoked.store(true, Ordering::Release);
+	}
+
+	/// The flag set once this execution is revoked, for a connection to read without holding
+	/// its execution.
+	pub fn revocation(&self) -> &Arc<AtomicBool> {
+		&self.revoked
+	}
+
+	/// The action channels every connection of this execution shares.
+	pub fn actions(&self) -> ConnectionActions {
+		self.actions.clone()
+	}
+
 	/// The identity of the start that owns this execution.
 	pub fn id(&self) -> u64 {
 		self.attempt.id()
@@ -147,7 +175,7 @@ impl WorkerExecution {
 	///
 	/// Material services belong to one host, so only that host may resolve this worker's trees.
 	pub fn issued_by(&self, manager: &WorkerManager) -> bool {
-		readiness::belongs_to(&self.attempt, manager)
+		self.attempt.belongs_to(manager)
 	}
 
 	/// Whether this attempt can still receive calls.
@@ -159,7 +187,7 @@ impl WorkerExecution {
 		if self.is_current() { Ok(()) } else { Err(ProductRuntimeError::Closed) }
 	}
 
-	fn live_control(&self) -> Option<Arc<dyn WorkerSocket>> {
+	fn live_control(&self) -> Option<Arc<WorkerSocket>> {
 		self.endpoint
 			.lock()
 			.expect("worker endpoint mutex poisoned")
@@ -171,11 +199,13 @@ impl WorkerExecution {
 	}
 
 	/// Ask this worker to draw a body and stream its redraws.
-	pub fn render(
+	pub fn render_stream(
 		&self,
 		request: latest::ProductRendererRenderRequest,
-	) -> Result<Subscription<latest::RendererNode, CallError<latest::GenericError>>, ProductRuntimeError>
-	{
+	) -> Result<
+		Subscription<latest::RendererNode, CallError<latest::GenericError>>,
+		ProductRuntimeError,
+	> {
 		self.check_open()?;
 		let control = self.live_control().ok_or(ProductRuntimeError::NotConnected)?;
 		control.render(request).map_err(|error| match error {
@@ -194,7 +224,7 @@ impl WorkerExecution {
 		observer: Arc<dyn RendererObserver>,
 	) -> Result<BackgroundTask, ProductRuntimeError> {
 		let manager = self.attempt.manager().ok_or(ProductRuntimeError::Closed)?;
-		let stream = self.render(request)?;
+		let stream = self.render_stream(request)?;
 		Ok(manager.spawner.create_task(deliver_render(stream, observer)))
 	}
 }
@@ -213,7 +243,7 @@ impl WorkerExecution {
 			chat.session.upgrade().is_some_and(|session| session.current().is_some()),
 			chat.supported.then_some(()),
 		)?;
-		self.actions.chat.publish(action.into())
+		self.actions.chat.publish(action)
 	}
 
 	/// Deliver an action from a rendered body, buffering it until the worker subscribes.
@@ -222,7 +252,7 @@ impl WorkerExecution {
 		action: latest::HostRendererActionSubscribeItem,
 	) -> Result<(), ProductRuntimeError> {
 		self.check_open()?;
-		self.actions.renderer.publish(action.into())
+		self.actions.renderer.publish(action)
 	}
 
 	/// Forward the host's room update to this execution's Chat subscribers.
@@ -248,7 +278,7 @@ impl WorkerExecution {
 		item: latest::HostRendererFailureSubscribeItem,
 	) -> Result<(), ProductRuntimeError> {
 		self.check_open()?;
-		self.actions.renderer_failures.publish(item.into())
+		self.actions.renderer_failures.publish(item)
 	}
 
 	/// Whether a registered connection can currently receive calls.
@@ -260,28 +290,32 @@ impl WorkerExecution {
 	/// Simulate a live connection in the manager timing tests.
 	#[cfg(test)]
 	pub fn connected(&self) -> bool {
-		readiness::connection_changed(&self.attempt, true, || Some(true))
+		self.attempt.connection_changed(true, || Some(true))
 	}
 
 	/// Simulate the last connection closing in the manager timing tests.
 	#[cfg(test)]
 	pub fn disconnected(&self) -> bool {
-		readiness::connection_changed(&self.attempt, false, || Some(false))
+		self.attempt.connection_changed(false, || Some(false))
 	}
 }
 
 /// The connection reports its own readiness without keeping its execution or host alive.
 pub struct WorkerConnection {
 	execution: Weak<WorkerExecution>,
-	socket: Weak<dyn WorkerSocket>,
+	socket: Weak<WorkerSocket>,
 	disposed: Arc<AtomicBool>,
 	reported: OnceLock<()>,
 }
 
 impl WorkerConnection {
+	/// Register `socket` as a connection of `execution`.
+	///
+	/// It takes calls once it reports [`Self::connected`]. A closed or retired execution
+	/// registers nothing.
 	pub fn new(
 		execution: &Arc<WorkerExecution>,
-		socket: &Arc<dyn WorkerSocket>,
+		socket: &Arc<WorkerSocket>,
 		disposed: Arc<AtomicBool>,
 	) -> Arc<Self> {
 		let connection = Arc::new(Self {
@@ -302,17 +336,23 @@ impl WorkerConnection {
 		self.reported.get().is_some() && !self.disposed.load(Ordering::Acquire)
 	}
 
+	/// Report that this connection can take the core's calls.
+	///
+	/// Only the first report counts, and none does after the connection is disposed.
 	pub fn connected(self: &Arc<Self>) {
 		self.update(true);
 	}
 
+	/// Report that this connection ended.
+	///
+	/// The worker stays available while another connection is live.
 	pub fn disconnected(self: &Arc<Self>) {
 		self.update(false);
 	}
 
 	fn update(self: &Arc<Self>, connected: bool) {
 		let Some(execution) = self.execution.upgrade() else { return };
-		readiness::connection_changed(&execution.attempt, connected, || {
+		execution.attempt.connection_changed(connected, || {
 			let mut endpoint = execution.endpoint.lock().expect("worker endpoint mutex poisoned");
 			if endpoint.closed {
 				return None;
@@ -328,27 +368,4 @@ impl WorkerConnection {
 			Some(endpoint.connections.iter().any(|entry| entry.live()))
 		});
 	}
-}
-
-pub fn attach_transport(execution: &WorkerExecution, transport: Arc<dyn WorkerTransport>) -> bool {
-	let attached = readiness::attach(&execution.attempt, || {
-		let mut endpoint = execution.endpoint.lock().expect("worker endpoint mutex poisoned");
-		if endpoint.closed {
-			return false;
-		}
-		endpoint.transport = Some(transport.clone());
-		true
-	});
-	if !attached {
-		transport.close();
-	}
-	attached
-}
-
-pub fn revocation(execution: &WorkerExecution) -> &Arc<AtomicBool> {
-	&execution.revoked
-}
-
-pub fn actions(execution: &WorkerExecution) -> ConnectionActions {
-	execution.actions.clone()
 }

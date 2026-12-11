@@ -5,19 +5,66 @@ import SwiftUI
 
 extension RendererNode {
     func toWidgetNode() -> CustomMessageWidgetNode? {
+        var materialsCounter = MaterialsNodeCounter()
+        return toWidgetNode(materialsCounter: &materialsCounter)
+    }
+}
+
+/// Numbers Materials nodes as the core does: depth first, each node before its children, children in order, and
+/// counting the ones inside a Text or a Button that the face does not draw.
+private struct MaterialsNodeCounter {
+    private var next = 0
+
+    mutating func take() -> Int {
+        defer { next += 1 }
+        return next
+    }
+
+    mutating func skip(_ nodes: [RendererNode]) {
+        for node in nodes {
+            switch node {
+            case let .materials(_, children):
+                next += 1
+                skip(children)
+            case let .box(_, _, children),
+                 let .column(_, _, children),
+                 let .row(_, _, children),
+                 let .text(_, _, children),
+                 let .button(_, _, children):
+                skip(children)
+            case .nil,
+                 .string,
+                 .image,
+                 .spacer,
+                 .textField:
+                continue
+            }
+        }
+    }
+}
+
+private extension RendererNode {
+    func toWidgetNode(materialsCounter: inout MaterialsNodeCounter) -> CustomMessageWidgetNode? {
         switch self {
         case .nil,
              .string,
              .image,
              .spacer,
-             .text,
-             .button,
              .textField:
             return leafWidgetNode()
 
+        case let .text(_, _, children),
+             let .button(_, _, children):
+            materialsCounter.skip(children)
+            return leafWidgetNode()
+
         case let .materials(_, children):
+            let index = materialsCounter.take()
             return CustomMessageWidgetNode(
-                content: .box(.init(), children: children.widgetNodes()),
+                content: .materials(
+                    index: index,
+                    children: children.widgetNodes(materialsCounter: &materialsCounter)
+                ),
                 modifiers: .empty
             )
 
@@ -26,7 +73,7 @@ extension RendererNode {
                 CustomMessageWidgetNode.BoxProps(alignment: $0.swiftUIAlignment)
             }
             return CustomMessageWidgetNode(
-                content: .box(boxProps ?? .init(), children: children.widgetNodes()),
+                content: .box(boxProps ?? .init(), children: children.widgetNodes(materialsCounter: &materialsCounter)),
                 modifiers: modifiers.toNodeModifiers()
             )
 
@@ -36,7 +83,7 @@ extension RendererNode {
             return CustomMessageWidgetNode(
                 content: .column(
                     .init(alignment: alignment, arrangement: arrangement),
-                    children: children.widgetNodes()
+                    children: children.widgetNodes(materialsCounter: &materialsCounter)
                 ),
                 modifiers: modifiers.toNodeModifiers()
             )
@@ -47,7 +94,7 @@ extension RendererNode {
             return CustomMessageWidgetNode(
                 content: .row(
                     .init(alignment: alignment, arrangement: arrangement),
-                    children: children.widgetNodes()
+                    children: children.widgetNodes(materialsCounter: &materialsCounter)
                 ),
                 modifiers: modifiers.toNodeModifiers()
             )
@@ -122,17 +169,10 @@ private extension RendererNode {
     }
 }
 
-private extension RendererNode {
-    /// The nodes this one contributes to its parent's children: its own, or
-    /// none when it does not draw.
-    func widgetNodesInPlace() -> [CustomMessageWidgetNode] {
-        toWidgetNode().map { [$0] } ?? []
-    }
-}
-
 private extension [RendererNode] {
-    func widgetNodes() -> [CustomMessageWidgetNode] {
-        flatMap { $0.widgetNodesInPlace() }
+    /// The children that draw: a node that does not draw leaves no place among them.
+    func widgetNodes(materialsCounter: inout MaterialsNodeCounter) -> [CustomMessageWidgetNode] {
+        compactMap { $0.toWidgetNode(materialsCounter: &materialsCounter) }
     }
 }
 

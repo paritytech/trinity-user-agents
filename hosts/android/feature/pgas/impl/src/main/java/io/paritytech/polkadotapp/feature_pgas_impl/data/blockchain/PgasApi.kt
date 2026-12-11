@@ -8,10 +8,8 @@ import io.paritytech.polkadotapp.chains.storage.source.query.api.QueryableStorag
 import io.paritytech.polkadotapp.chains.storage.source.query.api.constant
 import io.paritytech.polkadotapp.chains.storage.source.query.api.storage2
 import io.paritytech.polkadotapp.chains.util.WithRuntime
-import io.paritytech.polkadotapp.chains.util.numberConstant
 import io.paritytech.polkadotapp.chains.util.pgas
 import io.paritytech.polkadotapp.common.utils.scale.BigEndianU32Scale
-import java.math.BigInteger
 
 @JvmInline
 value class PgasApi(override val module: Module) : QueryableModule
@@ -26,10 +24,6 @@ val PgasApi.maxClaimsPerPeriodPerPerson: UInt
 context(withRuntime: WithRuntime)
 val PgasApi.maxClaimsPerPeriodPerLitePerson: UInt
     get() = constant("MaxClaimsPerPeriodPerLitePerson")
-
-context(withRuntime: WithRuntime)
-val PgasApi.pgasClaimAmount: BigInteger
-    get() = module.numberConstant("PgasClaimAmount")
 
 context(withRuntime: WithRuntime)
 val PgasApi.claimedGasAliases: QueryableStorageEntry2<BigEndianU32Scale, BandersnatchAlias, Unit>

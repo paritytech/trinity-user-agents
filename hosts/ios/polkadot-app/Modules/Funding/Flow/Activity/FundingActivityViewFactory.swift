@@ -19,33 +19,24 @@ enum FundingActivityViewFactory {
         )
         interactor.presenter = presenter
 
-        let model = FundingActivityViewModel()
-        let content =
-            switch mode {
-            case .history:
-                AnyView(FundingHistoryView(model: model, presenter: presenter).fundingScreen())
-            case let .pending(direction):
-                AnyView(
-                    FundingPendingView(direction: direction, model: model, presenter: presenter)
-                        .fundingScreen()
-                )
-            }
-        let view = FundingActivitySheetController(model: model, content: content, onLoad: presenter.setup)
+        let view = FundingActivityViewController(mode: mode, presenter: presenter)
         presenter.view = view
-        wireframe.sheet = view
-        return view
+        let sheet = AppNavigationController.pageSheet(root: view, background: .bgSurfaceContainer)
+        wireframe.sheet = sheet
+        return sheet
     }
 }
 
-/// A session list, on the same sheet as a funding flow.
-final class FundingActivitySheetController: FundingSheetHostingController<AnyView>, FundingActivityViewProtocol {
+/// A session list, on a sheet like a funding flow's.
+final class FundingActivityViewController: UIHostingController<AnyView>, FundingActivityViewProtocol {
     private let model: FundingActivityViewModel
     private let onLoad: () -> Void
 
-    init(model: FundingActivityViewModel, content: AnyView, onLoad: @escaping () -> Void) {
+    init(mode: FundingActivityMode, presenter: FundingActivityPresenterProtocol) {
+        let model = FundingActivityViewModel()
         self.model = model
-        self.onLoad = onLoad
-        super.init(rootView: content)
+        onLoad = presenter.setup
+        super.init(rootView: Self.content(mode: mode, model: model, actions: Self.actions(presenter)))
     }
 
     @available(*, unavailable)
@@ -55,10 +46,31 @@ final class FundingActivitySheetController: FundingSheetHostingController<AnyVie
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        view.backgroundColor = .bgSurfaceContainer
         onLoad()
     }
 
     func didReceive(state: FundingActivityState) {
         model.state = state
+    }
+}
+
+private extension FundingActivityViewController {
+    static func actions(_ presenter: FundingActivityPresenterProtocol) -> FundingHistoryView.Actions {
+        FundingHistoryView.Actions(
+            open: presenter.open,
+            showHistory: presenter.showHistory,
+            startNew: presenter.startNew
+        )
+    }
+
+    static func content(mode: FundingActivityMode, model: FundingActivityViewModel, actions: FundingHistoryView.Actions)
+        -> AnyView {
+        switch mode {
+        case .history:
+            AnyView(FundingHistoryView(model: model, actions: actions).fundingScreen())
+        case let .pending(direction):
+            AnyView(FundingPendingView(direction: direction, model: model, actions: actions).fundingScreen())
+        }
     }
 }

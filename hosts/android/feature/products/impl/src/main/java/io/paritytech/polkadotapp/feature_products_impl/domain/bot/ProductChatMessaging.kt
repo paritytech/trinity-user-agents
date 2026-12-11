@@ -9,8 +9,8 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.bot.model.ProductC
 import kotlinx.coroutines.flow.Flow
 
 /**
- * The chat-specific slice of [ProductsBotApi] that only makes sense while a chat surface drives
- * the worker. Chat binds an implementation onto the shared worker when it attaches and unbinds on
+ * The chat calls of a product worker, which only make sense while a chat surface drives the
+ * worker. Chat binds an implementation onto the shared worker when it attaches and unbinds on
  * detach; a headless worker (kept alive only by the funding screen or an operation) has none bound.
  */
 interface ProductChatMessaging {
