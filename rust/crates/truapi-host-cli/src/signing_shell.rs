@@ -171,7 +171,9 @@ pub enum FundingRoute {
 	Bank(Option<String>),
 }
 
-/// What the user does with their balance or a funding session.
+/// What the user does with their balance or a funding session. A command on
+/// a session names it by its id or by any part of it no other session
+/// shares, or names none to mean the only open one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FundingCommand {
 	/// Open a funding session on the host's own behalf, as an app's Balance
@@ -181,15 +183,14 @@ pub enum FundingCommand {
 	/// Pay `amount` from the balance to the contact called `name`, or else to
 	/// the one the contact picker offers.
 	SendContact { name: Option<String>, amount: u128 },
-	/// Say where the session with this intent stands and show its provider's
-	/// screen again.
-	Resume(String),
+	/// Say where the session stands and show its provider's screen again.
+	Resume(Option<String>),
 	/// List the sessions the core holds, with where each stands.
 	Sessions,
-	/// Cancel the session with this intent.
-	Cancel(String),
-	/// Close the provider screen open for this session.
-	Close(String),
+	/// Cancel the session.
+	Cancel(Option<String>),
+	/// Close the provider screen open for the session.
+	Close(Option<String>),
 	/// Write `value` under `key` of the storage of the provider serving
 	/// `intent`, as the provider's own screen would.
 	Write { intent: String, key: String, value: String },
@@ -456,8 +457,9 @@ const FUNDS_USAGE: &str =
 	"usage: /funds add <crypto|card|bank> <amount> [<network>:<token> | <country>]
        /funds send <crypto|card|bank> <amount> [<network>:<token> | <country>]
        /funds send contact [<name>] <amount>
-       /funds resume <intent> | sessions | cancel <intent> | close <intent>
-       /funds write <intent> <key> <value>";
+       /funds sessions | resume [<session>] | cancel [<session>] | close [<session>]
+       /funds write <session> <key> <value>
+       <session> is a session's id or any part of it no other session shares";
 
 /// How many decimals a CASH amount carries.
 pub const CASH_DECIMALS: usize = 6;
@@ -477,10 +479,10 @@ fn parse_funding(argument: &str) -> Result<FundingCommand, CommandParseError> {
 		("send", [rail, amount, pick @ ..]) => {
 			parse_open(FundingDirection::Out, rail, amount, pick)
 		},
-		("resume", [intent]) => Some(FundingCommand::Resume(intent.to_string())),
+		("resume", session @ ([] | [_])) => Some(FundingCommand::Resume(named(session))),
 		("sessions", []) => Some(FundingCommand::Sessions),
-		("cancel", [intent]) => Some(FundingCommand::Cancel(intent.to_string())),
-		("close", [intent]) => Some(FundingCommand::Close(intent.to_string())),
+		("cancel", session @ ([] | [_])) => Some(FundingCommand::Cancel(named(session))),
+		("close", session @ ([] | [_])) => Some(FundingCommand::Close(named(session))),
 		// The value is everything after the key, spaces included.
 		("write", [intent, key, _, ..]) => rest
 			.trim_start()
@@ -494,6 +496,11 @@ fn parse_funding(argument: &str) -> Result<FundingCommand, CommandParseError> {
 		_ => None,
 	};
 	command.ok_or_else(|| FUNDS_USAGE.into())
+}
+
+/// The session a command names, if it names one.
+fn named(session: &[&str]) -> Option<String> {
+	session.first().map(|session| session.to_string())
 }
 
 /// `/funds add` or `send` over a rail: `pick` is at most the one word that
@@ -1054,11 +1061,13 @@ pub const HELP_TEXT: &str = "\
 /funds add <crypto|card|bank> <amount> add to your balance through a funding provider
 /funds send <crypto|card|bank> <amount> send from your balance through a funding provider
 /funds send contact [<name>] <amount> pay a contact from your balance
-/funds resume <intent>  show where a funding session stands and its provider's screen
 /funds sessions         list funding sessions the core holds
-/funds cancel <intent>  cancel a funding session
-/funds close <intent>   close the provider screen open for a session
-/funds write <intent> <key> <value> write to the provider's storage, as its screen would
+/funds resume [<session>] show where a funding session stands and its provider's screen
+/funds cancel [<session>] cancel a funding session
+/funds close [<session>] close the provider screen open for a session
+/funds write <session> <key> <value> write to the provider's storage, as its screen would
+                        <session> is an id or any part of it no other session shares;
+                        left out, it is the only open session
 /help                   show this help
 /clear                  clear the visible transcript
 /copy                   copy the transcript to the clipboard

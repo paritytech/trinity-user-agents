@@ -257,6 +257,9 @@ export async function runFundingStart(
   const rows: DiagnosisRow[] = [];
   const check = cases(rows);
 
+  // The provider's App opens under its dotNS label on the stack's web gateway.
+  const providerLabel = run.provider.split(".")[0];
+
   // Nothing has asked for the worker yet, so the host runs none.
   const runningBefore = workerTransitions(run).length > 0;
   let delivered = "";
@@ -279,7 +282,7 @@ export async function runFundingStart(
       (line) =>
         line.kind === "frame" &&
         line.intent === delivered &&
-        line.link?.startsWith("https://dot.li/") === true &&
+        line.link?.startsWith(`https://${providerLabel}.`) === true &&
         line.link.endsWith("/kyc"),
       `of the link to the provider's screen`,
     );

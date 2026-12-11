@@ -969,21 +969,27 @@ the overlay and provider screens.
 
    Switching session with `/session` or importing a mnemonic kills the
    workers the previous session started; the new session starts its own.
-5. **Screens.** A provider's `presentFrame` prints a link: its App at
-   `https://dot.li/<product><route>`, or the page URL. Under `--auto-accept`
+5. **Screens.** A provider's `presentFrame` prints a link: its App at the
+   route on the stack's `web-gateway`
+   (`https://fundtest-provider.paseo.li/kyc` on Paseo Next v2), or the page
+   URL. Under `--auto-accept`
    the screen finishes at once (a page at its return URL). Otherwise it stays
    open until the provider closes it or the user types `/funds close`.
    The user acts on a session with:
    - `/funds sessions`: list the sessions the core holds;
-   - `/funds resume <intent>`: say where a session stands, with a cancel
+   - `/funds resume [<session>]`: say where a session stands, with a cancel
      offer waiting on the user, and show its provider's screen again;
-   - `/funds cancel <intent>`: cancel a session; a cancel offer from the
+   - `/funds cancel [<session>]`: cancel a session; a cancel offer from the
      provider goes to the approval policy;
-   - `/funds close <intent>`: close the open screen;
-   - `/funds write <intent> <key> <value>`: write the provider's storage as
+   - `/funds close [<session>]`: close the open screen;
+   - `/funds write <session> <key> <value>`: write the provider's storage as
      its screen would, which its worker hears through `localStorage.subscribe`
      (`/funds write fs_1 fundtest:action:fs_1 {"kind":"wallet-sent"}` is
      Send on fundtest's `/wallet`).
+
+   `<session>` is a session's id, or any part of it no other session
+   shares (`/funds cancel pvD` for `fs_4n4EGo_pvD`). Left out, it is the only
+   open session.
 
    With `--script`, a stdin that is not a terminal takes the `/funds`
    commands.

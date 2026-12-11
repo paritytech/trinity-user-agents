@@ -52,6 +52,33 @@ async fn a_route_no_provider_serves_ends_once_every_provider_is_read() {
 }
 
 #[test]
+fn a_session_is_named_by_any_part_of_its_id_or_not_at_all() {
+	let held = ["fs_abc123", "fs_abd456", "fs_xyz789"];
+	let pick = |open: &[&str], named| pick_session(&held, open, named);
+
+	assert_eq!(pick(&[], Some("fs_abc123")), Ok("fs_abc123".to_string()));
+	assert_eq!(pick(&[], Some("xyz")), Ok("fs_xyz789".to_string()));
+	assert_eq!(pick(&[], Some("456")), Ok("fs_abd456".to_string()));
+	// An id the core does not hold in full is left for the command to answer.
+	assert_eq!(pick(&[], Some("fs_gone")), Ok("fs_gone".to_string()));
+	assert!(pick(&[], Some("fs_ab")).is_err());
+
+	assert_eq!(pick(&["fs_xyz789"], None), Ok("fs_xyz789".to_string()));
+	assert!(pick(&[], None).is_err());
+	assert!(pick(&["fs_abc123", "fs_xyz789"], None).is_err());
+}
+
+#[test]
+fn a_provider_screen_opens_on_the_stack_web_gateway() {
+	let provider: ProductId = "ramp.paseo".parse().expect("valid product");
+	let app_url = "https://ramp.paseo.li/".to_string();
+
+	assert_eq!(app_link(Some(&app_url), &provider, "/kyc"), "https://ramp.paseo.li/kyc");
+	// A stack with no web gateway leaves the name for a host to open.
+	assert_eq!(app_link(None, &provider, "/kyc"), "ramp.paseo/kyc");
+}
+
+#[test]
 fn an_amount_reads_as_dollars_with_at_least_two_decimals() {
 	assert_eq!(cash(10_000_000), "$10.00");
 	assert_eq!(cash(10_500_000), "$10.50");

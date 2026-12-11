@@ -59,9 +59,6 @@ const PROVIDER_READ_WAIT: Duration = Duration::from_secs(30);
 /// answered for each, as an answer that changes nothing is not announced.
 const PROVIDER_READ_POLL: Duration = Duration::from_millis(250);
 
-/// Where a provider's App screen is opened.
-const APP_GATEWAY: &str = "https://dot.li";
-
 /// Offer the providers `TRUAPI_FUNDING_PROVIDER_NAMES` names, as an app offers
 /// those its remote configuration lists.
 pub fn offer_providers(runtime: &HostRuntime<SigningHost>) {
@@ -97,9 +94,11 @@ fn transcript() -> Arc<Transcript> {
 
 /// Where each offered provider's worker comes from: the bundle it publishes,
 /// unless `TRUAPI_FUNDING_WORKERS` gives a local script in its place.
-fn worker_sources(network: &Stack, user: &CliPlatform) -> HashMap<ProductId, WorkerSource> {
-	let (offered, _invalid) = provider_config(&provider_names(), network.tld());
-	let offered: Vec<ProductId> = offered.into_iter().map(|entry| entry.product_id).collect();
+fn worker_sources(
+	network: &Stack,
+	user: &CliPlatform,
+	offered: &[ProductId],
+) -> HashMap<ProductId, WorkerSource> {
 	let mut sources = HashMap::new();
 	match PublishedWorkers::new(network, user.chains()).zip(user.state_dir()) {
 		Some((workers, state_dir)) => {
@@ -107,7 +106,7 @@ fn worker_sources(network: &Stack, user: &CliPlatform) -> HashMap<ProductId, Wor
 				workers: Arc::new(workers),
 				cache: state_dir.join("published-workers"),
 			};
-			for provider in &offered {
+			for provider in offered {
 				sources.insert(provider.clone(), published.clone());
 			}
 		},
@@ -147,6 +146,9 @@ pub struct CliFundingHost {
 	/// Whether any provider is offered, so an overlay with none yet waits for
 	/// the core to read their manifests.
 	offers_providers: bool,
+	/// Where each offered provider's App opens on the stack's `web-gateway`.
+	/// Empty when the stack names none.
+	app_urls: HashMap<ProductId, String>,
 }
 
 impl CliFundingHost {
@@ -159,7 +161,16 @@ impl CliFundingHost {
 		user: Arc<CliPlatform>,
 		ui: Option<UiHandle>,
 	) -> anyhow::Result<Arc<CliWorkerHost>> {
-		let sources = worker_sources(network, &user);
+		let (offered, _invalid) = provider_config(&provider_names(), network.tld());
+		let offered: Vec<ProductId> = offered.into_iter().map(|entry| entry.product_id).collect();
+		let sources = worker_sources(network, &user, &offered);
+		let app_urls = offered
+			.into_iter()
+			.filter_map(|provider| {
+				let url = network.web_url(provider.as_str())?;
+				Some((provider, url))
+			})
+			.collect();
 		let transcript = transcript();
 		let offers_providers = !sources.is_empty();
 		let workers = CliWorkerHost::install(runtime, sources, ui, transcript.clone())?;
@@ -171,6 +182,7 @@ impl CliFundingHost {
 			quotes_pushed: watch::Sender::new(0),
 			options_changed: watch::Sender::new(0),
 			offers_providers,
+			app_urls,
 		});
 		runtime.set_funding_feed(host.clone());
 		runtime.set_funding_platform(host);
@@ -393,6 +405,15 @@ fn answer_frame(intent: &str, outcome: FundingFrameOutcome) -> bool {
 	frame.is_some_and(|frame| frame.answer.send(outcome).is_ok())
 }
 
+/// Where `provider`'s App opens at `route`: under `app_url`, its address on
+/// the stack's `web-gateway`, or else by its dotNS name, which a host opens.
+fn app_link(app_url: Option<&String>, provider: &ProductId, route: &str) -> String {
+	match app_url {
+		Some(app_url) => format!("{}{route}", app_url.trim_end_matches('/')),
+		None => format!("{provider}{route}"),
+	}
+}
+
 /// Where the user finds session `intent`'s provider screen, and how they say
 /// they are done with it.
 fn frame_prompt(link: &str, intent: &str) -> String {
@@ -521,6 +542,46 @@ pub fn sessions(runtime: &HostRuntime<SigningHost>) -> Vec<String> {
 		.into_iter()
 		.map(|entry| format!("{} {:?}", entry.session.intent, entry.session.status(now)))
 		.collect()
+}
+
+/// The id of the session a `/funds` command acts on: the one `named`, by its
+/// id or by any part of it no other session the core holds shares, or else
+/// the only open one.
+pub fn session_id(
+	runtime: &HostRuntime<SigningHost>,
+	named: Option<&str>,
+) -> Result<String, String> {
+	let entries = runtime.funding_entries();
+	let ids = |open_only: bool| -> Vec<&str> {
+		entries
+			.iter()
+			.filter(|entry| !open_only || !entry.session.is_terminal())
+			.map(|entry| entry.session.intent.as_str())
+			.collect()
+	};
+	pick_session(&ids(false), &ids(true), named)
+}
+
+/// [`session_id`] among the ids of the sessions `held` and of those `open`.
+fn pick_session(held: &[&str], open: &[&str], named: Option<&str>) -> Result<String, String> {
+	let Some(named) = named else {
+		return match open {
+			[id] => Ok(id.to_string()),
+			[] => Err("no funding session is open".to_string()),
+			several => Err(format!("name one of the open sessions: {}", several.join(", "))),
+		};
+	};
+	if held.contains(&named) {
+		return Ok(named.to_string());
+	}
+	let matching: Vec<&str> = held.iter().copied().filter(|id| id.contains(named)).collect();
+	match matching.as_slice() {
+		[id] => Ok(id.to_string()),
+		// Not one the core holds in full: the command answers for it, as
+		// `resume` does for a session that ended.
+		[] => Ok(named.to_string()),
+		several => Err(format!("{named} is part of several ids: {}", several.join(", "))),
+	}
 }
 
 /// Cancel session `intent` as the user, and record what that did.
@@ -668,8 +729,8 @@ impl FundingPlatform for CliFundingHost {
 		Ok(FundingPresentOutcome::Started)
 	}
 
-	/// Print a link to the provider's screen: its App on dotNS at the route,
-	/// or the page itself. It stays open until the provider closes it or the
+	/// Print a link to the provider's screen: its App at the route on the
+	/// stack's `web-gateway`, or the page itself. It stays open until the provider closes it or the
 	/// user types `/funds close`. Under `--auto-accept` it finishes at once,
 	/// a page at its return URL.
 	async fn present_provider_frame(
@@ -680,7 +741,7 @@ impl FundingPlatform for CliFundingHost {
 	) -> Result<FundingFrameOutcome, GenericError> {
 		let (link, finished) = match target {
 			FundingFrameTarget::App { route } => (
-				format!("{APP_GATEWAY}/{}{route}", provider.product_id),
+				app_link(self.app_urls.get(&provider.product_id), &provider.product_id, &route),
 				FundingFrameOutcome::Closed,
 			),
 			FundingFrameTarget::Page { url, return_url } => (

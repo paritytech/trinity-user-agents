@@ -445,9 +445,14 @@ fn funds(line: &str) -> Result<FundingCommand, CommandParseError> {
 #[test]
 fn funds_commands_act_on_sessions() {
 	assert_eq!(funds("/funds sessions"), Ok(FundingCommand::Sessions));
-	assert_eq!(funds("/funds cancel fs_abc"), Ok(FundingCommand::Cancel("fs_abc".to_string())));
-	assert_eq!(funds("/funds close fs_abc"), Ok(FundingCommand::Close("fs_abc".to_string())));
-	assert_eq!(funds("/funds resume fs_abc"), Ok(FundingCommand::Resume("fs_abc".to_string())));
+	let session = || Some("fs_abc".to_string());
+	assert_eq!(funds("/funds cancel fs_abc"), Ok(FundingCommand::Cancel(session())));
+	assert_eq!(funds("/funds close fs_abc"), Ok(FundingCommand::Close(session())));
+	assert_eq!(funds("/funds resume fs_abc"), Ok(FundingCommand::Resume(session())));
+	// With no session named, the command acts on the only open one.
+	assert_eq!(funds("/funds cancel"), Ok(FundingCommand::Cancel(None)));
+	assert_eq!(funds("/funds close"), Ok(FundingCommand::Close(None)));
+	assert_eq!(funds("/funds resume"), Ok(FundingCommand::Resume(None)));
 	assert_eq!(
 		funds(r#"/funds write fs_abc fundtest:action:fs_abc {"kind": "wallet-sent"}"#),
 		Ok(FundingCommand::Write {
@@ -459,9 +464,8 @@ fn funds_commands_act_on_sessions() {
 	for refused in [
 		"/funds",
 		"/funds write fs_abc key",
-		"/funds cancel",
 		"/funds cancel fs_abc extra",
-		"/funds resume",
+		"/funds resume fs_abc extra",
 	] {
 		assert!(funds(refused).is_err(), "{refused}");
 	}

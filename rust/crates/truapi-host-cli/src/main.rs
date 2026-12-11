@@ -2836,6 +2836,9 @@ async fn run_funding(
 	platform: Option<&CliPlatform>,
 	command: FundingCommand,
 ) -> Result<String> {
+	let session_id = |named: Option<String>| {
+		funding_host::session_id(runtime, named.as_deref()).map_err(|reason| anyhow!(reason))
+	};
 	match command {
 		FundingCommand::Open { direction, route, amount } => {
 			funding_host::open(runtime, direction, route, amount)
@@ -2848,22 +2851,30 @@ async fn run_funding(
 				.await
 				.map_err(|reason| anyhow!("sending to a contact failed: {reason}"))
 		},
-		FundingCommand::Resume(intent) => {
+		FundingCommand::Resume(session) => {
+			let intent = session_id(session)?;
 			funding_host::resume(runtime, &intent).map_err(|reason| anyhow!(reason))
 		},
 		FundingCommand::Sessions => {
 			let lines = funding_host::sessions(runtime);
 			Ok(if lines.is_empty() { "No funding sessions".to_string() } else { lines.join("\n") })
 		},
-		FundingCommand::Cancel(intent) => funding_host::cancel(runtime, &intent)
-			.await
-			.map_err(|reason| anyhow!("cancelling {intent} failed: {reason}")),
-		FundingCommand::Close(intent) => Ok(if funding_host::close_frame(&intent) {
-			format!("Closed the provider's screen for {intent}")
-		} else {
-			format!("No provider screen is open for {intent}")
-		}),
+		FundingCommand::Cancel(session) => {
+			let intent = session_id(session)?;
+			funding_host::cancel(runtime, &intent)
+				.await
+				.map_err(|reason| anyhow!("cancelling {intent} failed: {reason}"))
+		},
+		FundingCommand::Close(session) => {
+			let intent = session_id(session)?;
+			Ok(if funding_host::close_frame(&intent) {
+				format!("Closed the provider's screen for {intent}")
+			} else {
+				format!("No provider screen is open for {intent}")
+			})
+		},
 		FundingCommand::Write { intent, key, value } => {
+			let intent = session_id(Some(intent))?;
 			let platform = platform.context("no provider storage to write to")?;
 			funding_host::write_provider_storage(runtime, platform, &intent, key, value)
 				.await
