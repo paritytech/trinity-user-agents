@@ -1858,20 +1858,12 @@ pub enum CoreStorageKey {
 	/// another of the person's slots.
 	#[codec(index = 20)]
 	UndeliveredGrants,
-	/// The [`ProductStorageScope`] the values under unscoped product storage
-	/// keys belong to, SCALE-encoded.
-	///
-	/// Once set, the core never changes it. A pairing host's core sets it to
-	/// the wallet of the first session it restores or installs, even when no
-	/// such values are stored, so the values stay with that wallet if it signs
-	/// out before a product reads them. Until then, the first product that
-	/// has such values and uses its own storage sets it: to the wallet signed
-	/// in then, or to the signed-out state once the core has found no session
-	/// to restore in the host's store. A signing host hands the core its
-	/// wallet rather than a store to read, so there the values wait for a
-	/// wallet. The core moves them into that scope only. Kept with product
-	/// storage: a host that keeps product storage apart per user keeps this
-	/// slot apart the same way.
+	/// The [`ProductStorageScope`] that values under unscoped product storage
+	/// keys belong to, SCALE-encoded. Set once: to the first wallet a pairing
+	/// host restores or installs, or else by the first product call that finds
+	/// such values, to the wallet signed in then or the confirmed signed-out
+	/// state. A host that keeps product storage per user keeps this slot per
+	/// user too.
 	#[codec(index = 21)]
 	UnscopedProductStorageOwner,
 }

@@ -37,16 +37,12 @@ impl RuntimeServices {
 }
 
 impl ProductConnection {
-	/// The key `owner`'s value at `key` is stored under for the wallet signed
-	/// in now, or for the signed-out state.
+	/// The key that `owner`'s value at `key` is stored under for the signed-in
+	/// wallet or the signed-out state.
 	///
-	/// Waits until the core has read the session the host keeps, so a call
-	/// made while the host boots reaches the wallet that is signed in. When
-	/// `owner` is this product, its unscoped values move first, if they belong
-	/// to that scope. Another product's values move only when that product
-	/// calls: a host that keeps one store per product would put them in this
-	/// product's store. Fails when the move fails, so the product never acts
-	/// on storage that is missing them.
+	/// Waits until the core has read the stored session. When `owner` is this
+	/// product, first moves its unscoped values in if they belong to that
+	/// scope, and fails if the move fails.
 	pub async fn product_storage_key(
 		&self,
 		owner: &ProductId,
@@ -54,20 +50,19 @@ impl ProductConnection {
 	) -> Result<String, HostLocalStorageReadError> {
 		self.session_state.restored().await;
 		let scope = scope_of(self.session_state.current().as_ref());
+		// Writes land in this product's store, so another product's values
+		// wait for that product to call.
 		if owner == self.product_id() {
 			self.move_unscoped_values(scope).await?;
 		}
 		Ok(ProductStorageKey::new(owner.clone(), scope, key).encode())
 	}
 
-	/// This product's value at `key`, then each change to it, for whichever
-	/// wallet is signed in.
+	/// This product's value at `key`, then each change to it, following
+	/// sign-ins, sign-outs and wallet switches.
 	///
-	/// Starts once the core has read the session the host keeps. A sign-in,
-	/// a sign-out or a switch to another wallet moves the subscription to
-	/// that scope's value. Ends with an error when the move of the product's
-	/// unscoped values fails, and when the host ends the subscription it is
-	/// following.
+	/// Ends when the host's subscription ends, or with an error when moving
+	/// the unscoped values fails.
 	pub fn subscribe_own_storage(
 		self: &Arc<Self>,
 		key: String,
@@ -108,14 +103,10 @@ impl ProductConnection {
 			.switch_latest()
 	}
 
-	/// Moves this product's unscoped values into `scope` when they belong to
-	/// it, once for every connection of the product. A failed move runs again
-	/// on the product's next storage call.
-	///
-	/// The signed-out state takes them only once the core has confirmed that
-	/// nobody is signed in. A host that could not read or hand over the
-	/// wallet's session is signed out too, and that wallet's values wait for
-	/// it.
+	/// Moves this product's unscoped values into `scope` if they belong to it,
+	/// once for all its connections; a failed move runs again on the next
+	/// storage call. The signed-out state takes them only once the core has
+	/// confirmed nobody is signed in.
 	async fn move_unscoped_values(
 		&self,
 		scope: ProductStorageScope,
@@ -130,14 +121,10 @@ impl ProductConnection {
 			.await
 	}
 
-	/// Moves each of the product's unscoped values into `scope`, when those
-	/// values belong to it, unless `scope` already holds one under that key,
-	/// and clears the unscoped key.
-	///
-	/// Asks whose the values are only when there are some, so a product with
-	/// none never fixes their owner. Each key is written before it is cleared,
-	/// so a move cut short leaves the rest to move on the next try and loses
-	/// nothing.
+	/// Moves the product's unscoped values into `scope` if they belong to it,
+	/// keeping any value `scope` already holds under the same key. Fixes the
+	/// owner only when there are values, and writes each key before clearing
+	/// it, so a move cut short loses nothing.
 	async fn adopt_unscoped_values(
 		&self,
 		scope: ProductStorageScope,
