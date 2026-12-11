@@ -5,7 +5,7 @@ import AsyncExtensions
 import AsyncAlgorithms
 import Products
 
-protocol ChatExtensionDiscoverContextProtocol: ChatProductRoomDeclaring, ChatProductFeedApplying {
+protocol ChatExtensionDiscoverContextProtocol {
     @discardableResult
     func sendNewMessage(
         from chatBot: ChatExtensionBotProtocol,
@@ -39,25 +39,6 @@ protocol ChatExtensionDiscoverContextProtocol: ChatProductRoomDeclaring, ChatPro
         for chatBot: ChatExtensionBotProtocol,
         roomId: String,
         footer: Chat.RoomFooter
-    ) async throws
-
-    /// Removes a room, its messages and its declarations.
-    func deleteRoom(for chatBot: ChatExtensionBotProtocol, roomId: String) async throws
-
-    /// Replaces the name and the placeholder of a room and changes its icon. The native chat draws no description.
-    func setRoomMetadata(
-        for chatBot: ChatExtensionBotProtocol,
-        roomId: String,
-        name: String,
-        icon: Chat.RoomIconChange,
-        placeholder: String?
-    ) async throws
-
-    /// Replaces the chat-list preview of a room and leaves the rest of the room alone.
-    func setRoomPreview(
-        for chatBot: ChatExtensionBotProtocol,
-        roomId: String,
-        preview: Chat.RoomPreview
     ) async throws
 
     func subscribeRooms(
@@ -108,23 +89,19 @@ actor ChatExtensionDiscoverContext {
     let roomMetadataRepository: AnyDataProviderRepository<Chat.RoomMetadataUpdate>
     let roomFooterRepository: AnyDataProviderRepository<Chat.RoomFooterUpdate>
     let chatsProviderFactory: ChatContactDataProviderMaking
-    let roomRemover: ChatRoomRemoving
-    let messageOrderAllocator: ChatMessageOrderAllocating
 
     init(
         settings: SettingsManagerProtocol & ChatExtensionBotSettings,
         storageFacade: StorageFacadeProtocol,
         operationQueue: OperationQueue,
-        logger: LoggerProtocol,
-        messageOrderAllocator: ChatMessageOrderAllocating = FileChatMessageOrderAllocator.shared
+        logger: LoggerProtocol
     ) {
         self.settings = settings
         self.storageFacade = storageFacade
-        self.messageOrderAllocator = messageOrderAllocator
 
         messageRepository = AnyDataProviderRepository(
             storageFacade.createRepository(
-                mapper: AnyCoreDataMapper(ChatMessageEntityMapper(orderAllocator: messageOrderAllocator))
+                mapper: AnyCoreDataMapper(ChatMessageEntityMapper())
             )
         )
 
@@ -151,8 +128,6 @@ actor ChatExtensionDiscoverContext {
             operationQueue: operationQueue,
             logger: logger
         )
-
-        roomRemover = ChatRoomRemover(databaseService: storageFacade.databaseService)
     }
 }
 
@@ -415,36 +390,6 @@ extension ChatExtensionDiscoverContext: ChatExtensionDiscoverContextProtocol {
 
         let update = Chat.RoomFooterUpdate(chatId: chatId, footer: footer)
         try await roomFooterRepository.saveOperation({ [update] }, { [] }).asyncExecute()
-    }
-
-    func deleteRoom(for chatBot: ChatExtensionBotProtocol, roomId: String) async throws {
-        let chatId = Chat.Id.chatExtension(chatBot.identifier, roomId: roomId)
-
-        guard try await roomRemover.removeRoom(chatId) else {
-            throw ChatRoomError.unknownRoom(roomId)
-        }
-    }
-
-    func setRoomMetadata(
-        for chatBot: ChatExtensionBotProtocol,
-        roomId: String,
-        name: String,
-        icon: Chat.RoomIconChange,
-        placeholder: String?
-    ) async throws {
-        let chatId = try await requireRoom(of: chatBot, roomId: roomId)
-        try await saveDeclaration(
-            Chat.RoomNameUpdate(chatId: chatId, name: name, icon: icon, placeholder: placeholder)
-        )
-    }
-
-    func setRoomPreview(
-        for chatBot: ChatExtensionBotProtocol,
-        roomId: String,
-        preview: Chat.RoomPreview
-    ) async throws {
-        let chatId = try await requireRoom(of: chatBot, roomId: roomId)
-        try await saveDeclaration(Chat.RoomPreviewUpdate(chatId: chatId, preview: preview))
     }
 
     func subscribeRooms(

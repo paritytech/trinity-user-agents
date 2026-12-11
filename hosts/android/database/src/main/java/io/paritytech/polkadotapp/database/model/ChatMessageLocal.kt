@@ -69,7 +69,6 @@ class ChatMessageLocal(
         DEVICE_ADDED,
         DEVICE_REMOVED,
         COMPACTION_COMMIT,
-        COMPACTION_UNAVAILABLE,
-        PRODUCT_BODY,
+        COMPACTION_UNAVAILABLE
     }
 }

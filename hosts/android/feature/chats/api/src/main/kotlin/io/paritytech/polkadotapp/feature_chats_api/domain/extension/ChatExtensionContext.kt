@@ -4,11 +4,6 @@ import io.paritytech.polkadotapp.common.data.memory.ComputationalScope
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatId
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessage
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageId
-import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomConfigModel
-import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomDeclarations
-import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomMetadataModel
-import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomPreviewModel
-import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.ProductFeedUpdateModel
 import kotlinx.coroutines.flow.Flow
 import kotlin.reflect.KClass
 
@@ -39,28 +34,6 @@ interface ChatExtensionContext {
     suspend fun markMessageProcessed(chatId: ChatId, messageId: ChatMessageId)
 
     fun subscribeOwnRooms(): Flow<List<ChatId>>
-
-    // Chat Extension v2. Each call below fails with `UnknownChatRoomException` when the extension owns no such room.
-
-    /** What the extension declared for the room. Null when it declared nothing. */
-    suspend fun roomDeclarations(chatId: ChatId): ChatRoomDeclarations?
-
-    /**
-     * Replaces the configuration of the room and starts a new configuration generation, also for the same
-     * configuration. A change of [ChatRoomConfigModel.productSource] discards the stored messages of the room.
-     */
-    suspend fun setRoomConfig(chatId: ChatId, config: ChatRoomConfigModel): Result<Unit>
-
-    /** Replaces the name and the description of the room. A null [iconChange] keeps the icon of the room. */
-    suspend fun setRoomMetadata(chatId: ChatId, name: String, iconChange: RoomIconChange?, metadata: ChatRoomMetadataModel): Result<Unit>
-
-    suspend fun setRoomPreview(chatId: ChatId, preview: ChatRoomPreviewModel): Result<Unit>
-
-    /**
-     * Stores one change that the extension pushes to a room whose messages the host keeps. Message ids are the
-     * ids of the extension. A refusal is a `ProductFeedRejection`.
-     */
-    suspend fun applyFeedUpdate(chatId: ChatId, update: ProductFeedUpdateModel): Result<Unit>
 }
 
 suspend fun ChatExtensionContext.markMessageProcessed(message: ChatMessage) {

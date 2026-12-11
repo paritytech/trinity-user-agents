@@ -68,26 +68,17 @@ extension ChatModelMapper: CoreDataMapperProtocol {
                 peerSeenOrder: peerSeenOrder
             )
         case let .chatExtension(extId, roomId):
-            let declarations = entity.roomMetadata.map { Chat.RoomDeclarations(entity: $0) }
-            let preview = declarations?.preview ?? .hostDefault
-            // A product that counts the unread messages of its room gives the count of the chat list.
-            let unreadCount =
-                switch preview.badge {
-                case .hostDefault: Self.nonReactionUnreadCount(for: entity)
-                case .image: 0
-                case let .unreadCount(count): Int(max(count, 0))
-                }
+            let unreadCount = Self.nonReactionUnreadCount(for: entity)
 
             return DataProviderModel(
                 peer: .chatExtension(extId, roomId: roomId),
-                message: preview.lastMessage?.localMessage(chatId: chatId) ?? lastDisplayMessage,
+                message: lastDisplayMessage,
                 unreadDisplayMessageCount: unreadCount,
-                hasIncomingReaction: hasIncomingReaction || preview.unseenReaction,
+                hasIncomingReaction: hasIncomingReaction,
                 createdAt: entity.createdAt,
                 roomMetadata: roomMetadata,
                 peerSeenOrder: peerSeenOrder,
-                roomFooter: entity.footer.flatMap(Chat.RoomFooter.init(storedValue:)),
-                roomDeclarations: declarations
+                roomFooter: entity.footer.flatMap(Chat.RoomFooter.init(storedValue:))
             )
         }
     }
@@ -115,14 +106,15 @@ extension ChatModelMapper: CoreDataMapperProtocol {
         case .chatExtension:
             entity.createdAt = model.createdAt
 
-            // A model without room metadata does not delete the stored room. The stored room also keeps the
-            // declarations of the product, and only a delete of the chat removes them.
             if let metadata = model.roomMetadata {
                 let metadataEntity = try entity.roomMetadata ?? context.insertNew(CDChatRoomMetadata.self)
 
                 ChatRoomMetadataEntityMapper().populate(entity: metadataEntity, from: metadata)
 
                 entity.roomMetadata = metadataEntity
+            } else if let existing = entity.roomMetadata {
+                context.delete(existing)
+                entity.roomMetadata = nil
             }
         }
     }

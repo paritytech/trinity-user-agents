@@ -16,7 +16,6 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.middleware.bot.asAnyRe
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatId
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessage
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.isIncoming
-import io.paritytech.polkadotapp.feature_chats_api.presentation.model.ActivityPreviewUiModel
 import io.paritytech.polkadotapp.feature_chats_api.presentation.model.ChatFeedPayload
 import io.paritytech.polkadotapp.feature_chats_api.presentation.model.ChatPreviewUiModel
 import io.paritytech.polkadotapp.feature_chats_api.presentation.model.CustomChatPreviewUiModel
@@ -39,7 +38,6 @@ import io.paritytech.polkadotapp.feature_chats_impl.domain.interactors.ChatListI
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.Chat
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatDraft
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatSummaryBadge
-import io.paritytech.polkadotapp.feature_chats_impl.domain.models.toRichText
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.models.toUi
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.list.models.ChatListUiState
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.util.CallResolutionContext
@@ -111,11 +109,10 @@ class ChatListViewModel @Inject constructor(
         callContext: CallResolutionContext,
     ): ChatListUiState.ChatItem {
         val draftText = drafts[id]?.text?.takeIf { it.isNotBlank() }
-        // An activity is live, so it shows also over a draft.
-        val previewModel = when {
-            activity != null -> ActivityPreviewUiModel(timestamp = timestamp, text = activity.text, ongoing = activity.ongoing)
-            draftText != null -> DraftPreviewUiModel(timestamp = timestamp, text = draftText)
-            else -> preview.toUi(
+        val previewModel = if (draftText != null) {
+            DraftPreviewUiModel(timestamp = timestamp, text = draftText)
+        } else {
+            preview.toUi(
                 timestamp = timestamp,
                 customMessageRenderers = customMessageRenderers,
                 customPreviewDelegate = customPreviewRenderer,
@@ -123,16 +120,14 @@ class ChatListViewModel @Inject constructor(
             )
         }
 
-        // A row without a preview shows only the badge that a product declares for its room.
-        val isEmpty = previewModel == null
         return ChatListUiState.ChatItem(
             chatId = id,
             display = display.toUi(forceFresh = false),
-            badge = if (isEmpty) unreadBadge.declaredOnly().toUi() else unreadBadge.toUi(),
+            badge = unreadBadge.toUi(),
             preview = previewModel,
             // TODO: wire mute state from domain Chat once the field exists.
             isMuted = false,
-            hasReaction = hasUnseenReaction && !isEmpty,
+            hasReaction = hasUnseenReaction,
         )
     }
 
@@ -141,17 +136,7 @@ class ChatListViewModel @Inject constructor(
             is ChatSummaryBadge.Notification,
             is ChatSummaryBadge.None -> ChatListUiState.Badge.None
             is ChatSummaryBadge.Unread -> ChatListUiState.Badge.Unread(count)
-            is ChatSummaryBadge.DeclaredCount -> ChatListUiState.Badge.Unread(count)
-            is ChatSummaryBadge.Image -> ChatListUiState.Badge.Image(icon)
         }
-    }
-
-    private fun ChatSummaryBadge.declaredOnly(): ChatSummaryBadge = when (this) {
-        is ChatSummaryBadge.DeclaredCount,
-        is ChatSummaryBadge.Image -> this
-        is ChatSummaryBadge.Unread,
-        is ChatSummaryBadge.Notification,
-        is ChatSummaryBadge.None -> ChatSummaryBadge.None
     }
 
     private suspend fun ChatPreview.toUi(
@@ -315,9 +300,6 @@ class ChatListViewModel @Inject constructor(
                     isIncoming = isIncoming
                 )
             }
-
-            // A message of a product room, as the product gives it.
-            is ChatMessage.Content.ProductBody -> copy(content = content.toRichText()).toUi(customRenderers, callContext)
 
             is ChatMessage.Content.DataChannelAnswer,
             is ChatMessage.Content.DataChannelIceCandidate,

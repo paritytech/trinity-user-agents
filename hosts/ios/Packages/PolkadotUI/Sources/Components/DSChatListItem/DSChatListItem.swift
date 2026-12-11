@@ -11,10 +11,6 @@ public struct DSChatListItem<Avatar: View>: View {
         public let isMuted: Bool
         public let hasReaction: Bool
         public let unreadCount: Int
-        /// An image in place of the unread count.
-        public let badgeImage: DSChatListBadgeImage?
-        /// The message line tells of an activity that continues, so the row animates it.
-        public let isMessageOngoing: Bool
 
         public init(
             sender: String,
@@ -24,9 +20,7 @@ public struct DSChatListItem<Avatar: View>: View {
             messageContext: DSChatMessage.Context = .single,
             isMuted: Bool = false,
             hasReaction: Bool = false,
-            unreadCount: Int = 0,
-            badgeImage: DSChatListBadgeImage? = nil,
-            isMessageOngoing: Bool = false
+            unreadCount: Int = 0
         ) {
             self.sender = sender
             self.timestamp = timestamp
@@ -36,8 +30,6 @@ public struct DSChatListItem<Avatar: View>: View {
             self.isMuted = isMuted
             self.hasReaction = hasReaction
             self.unreadCount = unreadCount
-            self.badgeImage = badgeImage
-            self.isMessageOngoing = isMessageOngoing
         }
     }
 
@@ -110,8 +102,7 @@ public struct DSChatListItem<Avatar: View>: View {
             DSChatMessage(
                 text: data.message,
                 kind: data.messageKind,
-                context: data.messageContext,
-                isOngoing: data.isMessageOngoing
+                context: data.messageContext
             )
             .equatable()
             badges
@@ -120,16 +111,13 @@ public struct DSChatListItem<Avatar: View>: View {
 
     @ViewBuilder
     private var badges: some View {
-        if data.hasReaction || data.unreadCount > 0 || data.badgeImage != nil {
+        if data.hasReaction || data.unreadCount > 0 {
             HStack(spacing: DSSpacings.small) {
                 if data.hasReaction {
                     DSChatListBadge(kind: .reaction, isMuted: data.isMuted)
                         .equatable()
                 }
-                if let badgeImage = data.badgeImage {
-                    DSChatListImageBadge(image: badgeImage)
-                        .equatable()
-                } else if data.unreadCount > 0 {
+                if data.unreadCount > 0 {
                     DSChatListBadge(kind: .counter(data.unreadCount), isMuted: data.isMuted)
                         .equatable()
                 }
