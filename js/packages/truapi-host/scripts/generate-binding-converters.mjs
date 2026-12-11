@@ -66,7 +66,7 @@ export async function generateBindingConverters(bindingsPath) {
   const emitted = new Map();
   const skipped = [];
   const pending = new Set();
-  const constructors = new Set();
+  const bindingMembers = new Set();
   const typeName = (type) =>
     checker.typeToString(type, undefined, ts.TypeFormatFlags.NoTruncation);
   const isString = (type) => Boolean(type.flags & ts.TypeFlags.StringLike);
@@ -101,6 +101,14 @@ export async function generateBindingConverters(bindingsPath) {
     if (!top && name) {
       emit(name);
       return `${direction}${name}(${value})`;
+    }
+    if (top && current === "BulletinCid") {
+      const helper =
+        direction === "from" ? "bulletinCidDigest" : "bulletinCidFromDigest";
+      bindingMembers.add(helper);
+      return direction === "from"
+        ? `{ digest: bindings.${helper}(${value}) }`
+        : `bindings.${helper}(${value}.digest)`;
     }
     const sourceOptional =
       withoutUndefined(source).length < members(source).length;
@@ -203,7 +211,7 @@ export async function generateBindingConverters(bindingsPath) {
         tagType?.symbol?.parent?.name?.replace(/_Tags$/, "");
       if (!owner || !native.has(owner))
         throw new IncompatibleBindingType(`Missing enum owner ${current}`);
-      constructors.add(owner);
+      bindingMembers.add(owner);
       const cases = sourceVariants.map((variant) => {
         const sourceTag = propertyType(variant, "tag")?.value ?? variant.value;
         const targetVariant = targetVariants.find(
@@ -296,7 +304,7 @@ export async function generateBindingConverters(bindingsPath) {
     if (declaration && members(clientType).every(isString)) {
       const values = members(clientType).map((part) => part.value);
       const owner = declaration.name.text;
-      constructors.add(owner);
+      bindingMembers.add(owner);
       const cases = declaration.members.map((member) => {
         const enumName = member.name.getText().replaceAll('"', "");
         const clientName = values.find(
@@ -361,7 +369,7 @@ export async function generateBindingConverters(bindingsPath) {
   }
   for (const name of pairs.keys()) {
     const completed = new Set(emitted.keys());
-    const used = new Set(constructors);
+    const used = new Set(bindingMembers);
     try {
       emit(name);
     } catch (error) {
@@ -369,11 +377,11 @@ export async function generateBindingConverters(bindingsPath) {
       skipped.push({ name, reason: error.message });
       for (const key of emitted.keys())
         if (!completed.has(key)) emitted.delete(key);
-      for (const key of constructors)
-        if (!used.has(key)) constructors.delete(key);
+      for (const key of bindingMembers)
+        if (!used.has(key)) bindingMembers.delete(key);
     }
   }
-  const output = `// Generated from the UniFFI and protocol TypeScript declarations.\nimport type * as Native from "../wasm/web/truapi.js";\nimport type * as Protocol from "@parity/truapi";\nimport type * as Host from "./host-callbacks.js";\nimport { bytesToHex, hexToBytes } from "@parity/truapi/scale";\n\nexport function createBindingConverters(bindings: Pick<typeof Native, ${[...constructors].map(quote).join(" | ") || "never"}>) {\n${[...emitted.values()].join("\n")}\nreturn { ${[...emitted.keys()].flatMap((name) => [`from${name}`, `to${name}`]).join(", ")} };\n}\n`;
+  const output = `// Generated from the UniFFI and protocol TypeScript declarations.\nimport type * as Native from "../wasm/web/truapi.js";\nimport type * as Protocol from "@parity/truapi";\nimport type * as Host from "./host-callbacks.js";\nimport { bytesToHex, hexToBytes } from "@parity/truapi/scale";\n\nexport function createBindingConverters(bindings: Pick<typeof Native, ${[...bindingMembers].map(quote).join(" | ") || "never"}>) {\n${[...emitted.values()].join("\n")}\nreturn { ${[...emitted.keys()].flatMap((name) => [`from${name}`, `to${name}`]).join(", ")} };\n}\n`;
   await writeFile(
     resolve(dirname(bindingsPath), "conversion-report.json"),
     JSON.stringify(skipped, null, 2),

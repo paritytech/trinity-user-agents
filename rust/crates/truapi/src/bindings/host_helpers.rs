@@ -8,7 +8,7 @@ use super::{
 use truapi::latest;
 
 use crate::{
-	PrivilegedProduct, ProductId, ProductIdError,
+	BulletinCid, BulletinCidError, Bytes32, ImageError, PrivilegedProduct, ProductId, ProductIdError,
 	host_logic::dotns,
 	platform::UserConfirmationReview,
 	stack::{BuildConfig, Stack},
@@ -84,6 +84,26 @@ pub fn notification_settings_url() -> String {
 #[uniffi::export]
 pub fn product_content_scheme() -> String {
 	dotns::PRODUCT_SCHEME.to_owned()
+}
+
+/// The digest of a canonical Bulletin CID. Invalid text returns [`ImageError::Unsupported`].
+#[uniffi::export]
+pub fn bulletin_cid_digest(cid: String) -> Result<Bytes32, ImageError> {
+	let cid = cid.parse::<BulletinCid>().map_err(|rejection| ImageError::Unsupported {
+		reason: rejection.to_string(),
+	})?;
+	Ok(cid.digest)
+}
+
+/// The canonical Bulletin CID of a 32-byte digest.
+///
+/// Returns [`ImageError::Unsupported`] when the digest is not 32 bytes long.
+#[uniffi::export]
+pub fn bulletin_cid_from_digest(digest: Vec<u8>) -> Result<BulletinCid, ImageError> {
+	let digest: Bytes32 = digest.try_into().map_err(|_| ImageError::Unsupported {
+		reason: BulletinCidError::Length.to_string(),
+	})?;
+	Ok(BulletinCid::from(digest))
 }
 
 /// The product a confirmation of `review` names as asking.

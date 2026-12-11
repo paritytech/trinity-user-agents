@@ -4,7 +4,7 @@ use core::str::FromStr;
 
 use parity_scale_codec::{Decode, Encode};
 
-use super::preimage_key;
+use crate::host_internal::bulletin::preimage_key;
 
 /// CIDv1, the `raw` codec, then the multihash header: blake2b-256 (0xb220 as a
 /// varint) of 32 bytes.
@@ -17,13 +17,16 @@ const BASE32_ALPHABET: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
 /// preimage key itself, in lower-case base32 with the multibase `b` prefix. Built from the
 /// preimage key, or parsed from that text. SCALE encodes the 32-byte digest.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, derive_more::Display, derive_more::From)]
-#[display("{}", encode(_0))]
-pub struct BulletinCid([u8; 32]);
+#[display("{}", encode(digest))]
+pub struct BulletinCid {
+	/// The blake2b-256 digest of the content, which is its preimage key.
+	pub digest: [u8; 32],
+}
 
 impl BulletinCid {
 	/// Whether `bytes` hash to this CID.
 	pub fn matches(&self, bytes: &[u8]) -> bool {
-		preimage_key(bytes) == self.0
+		preimage_key(bytes) == self.digest
 	}
 }
 
@@ -74,7 +77,7 @@ impl FromStr for BulletinCid {
 		if encode(&key) != cid {
 			return Err(BulletinCidError::Encoding);
 		}
-		Ok(Self(key))
+		Ok(Self { digest: key })
 	}
 }
 

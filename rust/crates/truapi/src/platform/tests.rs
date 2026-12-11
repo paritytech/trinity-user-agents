@@ -2018,6 +2018,21 @@ fn a_review_names_the_caller_and_every_product_it_asks_about() {
 			UserConfirmationReview::NftPurseDrain(purse_drain(NftPurseOwner::Root)),
 			vec!["caller.dot"],
 		),
+		(
+			UserConfirmationReview::Content(ContentReview {
+				requester: ConfirmationRequester {
+					product_id: ProductId::for_test("caller.dot"),
+					brand: None,
+				},
+				origin: ConfirmationOrigin::ProductAccount(account_id("owner.dot", 0)),
+				title: ConfirmationTitle::Call {
+					pallet_name: "System".into(),
+					call_name: "remark".into(),
+				},
+				blocks: vec![],
+			}),
+			vec!["caller.dot", "owner.dot"],
+		),
 	];
 
 	for (mut review, expected) in reviews {

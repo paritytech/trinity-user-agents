@@ -42,7 +42,7 @@ pub enum WireKind {
 /// `TRUAPI_WIRE_SCHEMA_HASH`. A host stamps it on each debug envelope so
 /// the debugger refuses to decode a frame whose contract differs from
 /// its own, even when the coarse handshake codec version is unchanged.
-pub const TRUAPI_WIRE_SCHEMA_HASH: &str = "e39d601dbddd5e21";
+pub const TRUAPI_WIRE_SCHEMA_HASH: &str = "0106b0c202dbbfdf";
 
 /// Wire discriminants for `system_handshake`.
 pub const SYSTEM_HANDSHAKE: MethodIds = MethodIds {
@@ -516,6 +516,12 @@ pub const SIGNING_SIGN_RAW_UNWATERMARKED_DEPRECATED: MethodIds = MethodIds {
 pub const SIGNING_SIGN_RAW_UNWATERMARKED_DEPRECATED_WITH_LEGACY_ACCOUNT: MethodIds = MethodIds {
     trait_id: 13,
     method_id: 7,
+};
+
+/// Wire discriminants for `signing_create_and_submit_transaction`.
+pub const SIGNING_CREATE_AND_SUBMIT_TRANSACTION: MethodIds = MethodIds {
+    trait_id: 13,
+    method_id: 8,
 };
 
 /// Wire discriminants for `statement_store_subscribe`.
@@ -1113,6 +1119,10 @@ pub const WIRE_TABLE: &[WireEntry] = &[
     WireEntry {
         method: "signing_sign_raw_unwatermarked_deprecated_with_legacy_account",
         kind: WireKind::Request(SIGNING_SIGN_RAW_UNWATERMARKED_DEPRECATED_WITH_LEGACY_ACCOUNT),
+    },
+    WireEntry {
+        method: "signing_create_and_submit_transaction",
+        kind: WireKind::Request(SIGNING_CREATE_AND_SUBMIT_TRANSACTION),
     },
     WireEntry {
         method: "statement_store_subscribe",

@@ -52,7 +52,8 @@ pub use funding_page::{
 };
 pub use host_events::HostEvents;
 pub use host_helpers::{
-	HostEventRecord, app_deeplink_scheme, chat_room_icon_text, confirmation_asking_product,
+	HostEventRecord, app_deeplink_scheme, bulletin_cid_digest, bulletin_cid_from_digest,
+	chat_room_icon_text, confirmation_asking_product,
 	core_markers, executable_kind_label, export_host_event, notification_settings_url,
 	parse_dev_server, parse_product_link, privileged_product_id, privileged_product_label,
 	product_content_scheme, product_id_executable, product_id_from_name,

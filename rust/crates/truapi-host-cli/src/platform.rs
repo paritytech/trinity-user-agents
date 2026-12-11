@@ -28,7 +28,8 @@ use tokio::{
 use truapi::{
 	BulletinLookup, latest as api,
 	platform::{
-		AuthState, ChainProvider, CoreStorage, CoreStorageKey, CreateTransactionReview,
+		AuthState, ChainProvider, ConfirmationBlock, ConfirmationOrigin, ConfirmationTitle,
+		ContentReview, CoreStorage, CoreStorageKey, CreateTransactionReview,
 		DevicePermissionStatus, Features, HonourNotice, HonourReview, HonourSheet,
 		HonourVoteRemoval, JsonRpcConnection, LocaleHost, Navigation, NftPurseDrainDestination,
 		Notifications, PermissionDecision, PermissionStatusHost, Permissions, PreimageHost,
@@ -1067,8 +1068,27 @@ fn approval_summary(review: &UserConfirmationReview) -> (&'static str, String) {
                 drain_destination(&review.destination),
             ),
         ),
+        UserConfirmationReview::Content(content) => {
+            ("confirm call", format!("{} requested {}", asking(review), content_summary(content)))
+        },
         UserConfirmationReview::Honour(review) => describe_honour_review(review),
     }
+}
+
+/// What a review the core rendered asks for, followed by its details.
+fn content_summary(content: &ContentReview) -> String {
+	let ConfirmationTitle::Call { pallet_name, call_name } = &content.title;
+	let ConfirmationOrigin::ProductAccount(account) = &content.origin;
+	let details: Vec<&str> = content
+		.blocks
+		.iter()
+		.map(|ConfirmationBlock::Text(text)| text.as_str())
+		.collect();
+	format!(
+		"{pallet_name}.{call_name} from the {} account.\n\n{}",
+		account.dot_ns_identifier,
+		details.join("\n"),
+	)
 }
 
 /// The label and the text of an Honour sheet. Approving a notice
