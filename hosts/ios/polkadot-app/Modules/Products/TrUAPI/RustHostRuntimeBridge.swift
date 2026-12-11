@@ -162,10 +162,6 @@ final class RustHostRuntimeBridge: HostBridge, @unchecked Sendable {
     func transactionExtensionVersions() async throws -> ExtensionVersionMap {
         try TrUAPIExtensionVersions.make(chainRegistry: chainRegistry)
     }
-
-    func authStateChanged(state: AuthState) {
-        logger.info("[truapi.auth] \(state.logMarker)")
-    }
 }
 
 // MARK: - Notify-back event handlers
