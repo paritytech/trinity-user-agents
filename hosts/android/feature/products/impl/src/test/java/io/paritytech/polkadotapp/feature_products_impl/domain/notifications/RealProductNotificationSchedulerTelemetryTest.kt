@@ -17,7 +17,6 @@ import io.paritytech.polkadotapp.common.data.telemetry.HostEventCapture
 import io.paritytech.polkadotapp.common.data.telemetry.HostEventLevel
 import io.paritytech.polkadotapp.common.data.telemetry.HostEventOriginProvider
 import io.paritytech.polkadotapp.common.data.telemetry.HostMarkerReporter
-import io.paritytech.polkadotapp.common.data.time.TimeProvider
 import io.paritytech.polkadotapp.feature_products_impl.data.scheduledNotification.ScheduledProductNotification
 import io.paritytech.polkadotapp.feature_products_impl.data.scheduledNotification.ScheduledProductNotificationRepository
 import kotlinx.coroutines.CancellationException
@@ -38,19 +37,14 @@ class RealProductNotificationSchedulerTelemetryTest {
         every { getSystemService(AlarmManager::class.java) } returns alarmManager
     }
     private val repository = mockk<ScheduledProductNotificationRepository>(relaxUnitFun = true)
-    private val timeProvider = mockk<TimeProvider>()
     private val originProvider = HostEventOriginProvider { testOrigin }
     private val captured = mutableListOf<HostEvent>()
     private val capture = HostEventCapture { build -> build()?.let { captured += it } }
+    private val requestCodes = mutableListOf<Int>()
     private val scheduler = RealProductNotificationScheduler(
         context,
         repository,
-        ProductNotificationTelemetry(
-            timeProvider,
-            originProvider,
-            capture,
-            HostMarkerReporter(originProvider, capture),
-        ),
+        ProductNotificationTelemetry(HostMarkerReporter(originProvider, capture)),
     )
 
     private val productId = ProductId.parse("acme.dot").getOrThrow()
@@ -64,7 +58,7 @@ class RealProductNotificationSchedulerTelemetryTest {
         every { anyConstructed<Intent>().putExtra(any<String>(), any<String>()) } returns mockk()
         every { anyConstructed<Intent>().putExtra(any<String>(), any<Int>()) } returns mockk()
         mockkStatic(PendingIntent::class)
-        every { PendingIntent.getBroadcast(any(), any(), any(), any()) } returns mockk()
+        every { PendingIntent.getBroadcast(any(), capture(requestCodes), any(), any()) } returns mockk()
         coEvery { repository.countAll() } returns 0
         coEvery { repository.exists(any(), any()) } returns false
     }
@@ -75,24 +69,13 @@ class RealProductNotificationSchedulerTelemetryTest {
     }
 
     @Test
-    fun `an accepted booking records scheduled with its id and due time`() = runBlocking {
+    fun `an accepted booking records nothing`() = runBlocking {
         // When
-        val id = scheduler.schedule(productId, title = null, "hello", deeplink = "polkadot://secret", scheduledAt).getOrThrow()
+        val result = scheduler.schedule(productId, title = null, "hello", deeplink = "polkadot://secret", scheduledAt)
 
         // Then
-        assertEquals(
-            listOf(
-                event(
-                    ProductNotificationStep.SCHEDULED,
-                    tags = productTags,
-                    extras = baseExtras + mapOf(
-                        "product_notification.id" to id.value.toUInt().toLong(),
-                        "product_notification.scheduled_at_unix_ms" to DUE,
-                    ),
-                ),
-            ),
-            captured,
-        )
+        assertTrue(result.isSuccess)
+        assertEquals(emptyList<HostEvent>(), captured)
     }
 
     @Test
@@ -293,21 +276,9 @@ class RealProductNotificationSchedulerTelemetryTest {
     }
 
     @Test
-    fun `cancel of a stored booking records cancelled`() = runBlocking {
+    fun `cancel of a stored booking records nothing`() = runBlocking {
         // Given
         coEvery { repository.delete(productId, any()) } returns true
-
-        // When
-        scheduler.cancel(productId, NotificationId(7))
-
-        // Then
-        assertEquals(listOf(cancelled(productTags, id = 7)), captured)
-    }
-
-    @Test
-    fun `cancel of an unknown id records nothing`() = runBlocking {
-        // Given
-        coEvery { repository.delete(productId, any()) } returns false
 
         // When
         scheduler.cancel(productId, NotificationId(7))
@@ -330,7 +301,7 @@ class RealProductNotificationSchedulerTelemetryTest {
     }
 
     @Test
-    fun `uninstall records one cancelled per stored row of that product`() = runBlocking {
+    fun `uninstall cancels the alarm of each stored row of that product and records nothing`() = runBlocking {
         // Given
         coEvery { repository.getAll() } returns listOf(
             stored(productId, 7),
@@ -342,7 +313,8 @@ class RealProductNotificationSchedulerTelemetryTest {
         scheduler.cancelAllForProduct(productId)
 
         // Then
-        assertEquals(listOf(cancelled(productTags, id = 7), cancelled(productTags, id = 9)), captured)
+        assertEquals(listOf(7, 9), requestCodes)
+        assertEquals(emptyList<HostEvent>(), captured)
     }
 
     private fun stored(product: ProductId, id: Int) = ScheduledProductNotification(
@@ -367,15 +339,6 @@ class RealProductNotificationSchedulerTelemetryTest {
         tags = mapOf("product" to "acme.dot", "reason" to reason, "error_type" to errorType),
         extras = buildMap { id?.let { put("notification_id", it.toUInt().toLong()) } },
     )
-
-    private fun cancelled(tags: Map<String, String>, id: Int) = event(
-        ProductNotificationStep.CANCELLED,
-        tags,
-        baseExtras + ("product_notification.id" to id.toUInt().toLong()),
-    )
-
-    private fun event(step: ProductNotificationStep, tags: Map<String, String>, extras: Map<String, Any>) =
-        HostEvent(name = step.eventName, tags = tags, extras = extras, level = HostEventLevel.INFO)
 
     private companion object {
         const val DUE = 2_000_000_000_000L

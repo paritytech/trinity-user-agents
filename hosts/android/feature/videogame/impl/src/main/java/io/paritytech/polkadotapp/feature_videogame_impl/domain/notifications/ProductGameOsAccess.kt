@@ -11,7 +11,15 @@ interface ProductGameOsAccess {
     suspend fun requestCalendar(): Result<Unit>
 }
 
-// The message is the reason the product receives, and skipReason is what telemetry reports.
+/** Which of the three preconditions the OS turned down. */
+enum class GameReminderSkipReason {
+    NOTIFICATIONS_REFUSED,
+    ALARMS_REFUSED,
+    ALARM_PROMPT_UNAVAILABLE,
+    CALENDAR_REFUSED,
+}
+
+// The message is the reason the product receives, and skipReason is which precondition failed.
 class ReminderPermissionRefused(
     val skipReason: GameReminderSkipReason,
     message: String,

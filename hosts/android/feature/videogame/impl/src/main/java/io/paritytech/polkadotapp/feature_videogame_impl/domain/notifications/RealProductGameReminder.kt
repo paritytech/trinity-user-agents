@@ -41,7 +41,6 @@ class RealProductGameReminder @Inject constructor(
     private val calendar: ProductGameCalendar,
     private val osAccess: ProductGameOsAccess,
     private val timeProvider: TimeProvider,
-    private val telemetry: GameReminderTelemetry,
 ) : ProductGameReminder {
     private val lock = Mutex()
 
@@ -56,8 +55,6 @@ class RealProductGameReminder @Inject constructor(
     fun scheduledFor(productId: ProductId): ScheduledProductGame? =
         currentlyScheduled().firstOrNull { it.productId == productId }
 
-    override fun scheduledStartFor(productId: ProductId): Long? = scheduledFor(productId)?.startsAtMillis
-
     override suspend fun schedule(productId: ProductId, startsAtMillis: Long): Result<HostRemindNextGameResponse> =
         requestLock.withLock {
             osAccess.requestNotifications()
@@ -70,19 +67,11 @@ class RealProductGameReminder @Inject constructor(
                 }
                 .onFailure { failure ->
                     lock.withLock { scheduledFor(productId)?.also(::remove) }
-                    val reason = (failure as? ReminderPermissionRefused)?.skipReason ?: GameReminderSkipReason.FAILED
-                    telemetry.report(GameReminderEvent.NotScheduled(productId, startsAtMillis, reason))
                 }
         }
 
     override suspend fun cancel(productId: ProductId) {
         cancelHeld(productId)
-    }
-
-    override suspend fun cancelByProduct(productId: ProductId) {
-        cancelHeld(productId)?.let { game ->
-            telemetry.report(GameReminderEvent.Cancelled(productId, game.startsAtMillis))
-        }
     }
 
     private suspend fun cancelHeld(productId: ProductId): ScheduledProductGame? = requestLock.withLock {

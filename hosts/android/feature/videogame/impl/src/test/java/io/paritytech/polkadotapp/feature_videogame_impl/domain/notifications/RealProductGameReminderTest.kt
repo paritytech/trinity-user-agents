@@ -27,7 +27,6 @@ class RealProductGameReminderTest {
     private val scheduler: VideoGameReminderScheduler = mockk(relaxUnitFun = true)
     private val publisher: VideoGameNotificationPublisher = mockk(relaxUnitFun = true)
     private val calendar: ProductGameCalendar = mockk(relaxUnitFun = true)
-    private val telemetry: GameReminderTelemetry = mockk(relaxUnitFun = true)
 
     private var notificationsAllowed = false
     private var exactAlarmsAllowed = false
@@ -57,7 +56,6 @@ class RealProductGameReminderTest {
         calendar,
         osAccess,
         FakeTimeProvider { NOW },
-        telemetry,
     )
 
     private val game = ProductId.parse("game.dot").getOrThrow()
@@ -84,7 +82,6 @@ class RealProductGameReminderTest {
         assertTrue(result.isFailure)
         assertTrue(reminder.currentlyScheduled().isEmpty())
         coVerifySequence { osAccess.requestNotifications() }
-        verifyReported(GameReminderEvent.NotScheduled(game, START, GameReminderSkipReason.NOTIFICATIONS_REFUSED))
         verify(exactly = 0) { scheduler.scheduleProductGameStart(game, START) }
         coVerify(exactly = 0) { calendar.addGame(any()) }
     }
@@ -138,7 +135,6 @@ class RealProductGameReminderTest {
 
         assertEquals("calendar access is turned off", result.exceptionOrNull()?.message)
         assertTrue(reminder.currentlyScheduled().isEmpty())
-        verifyReported(GameReminderEvent.NotScheduled(game, SHORT_LEAD_START, GameReminderSkipReason.CALENDAR_REFUSED))
         verify(exactly = 0) { scheduler.scheduleProductGameStart(any(), any()) }
         coVerify(exactly = 0) { calendar.addGame(any()) }
     }
@@ -155,7 +151,6 @@ class RealProductGameReminderTest {
             osAccess.requestNotifications()
             osAccess.requestExactAlarms()
         }
-        verifyReported(GameReminderEvent.NotScheduled(game, START, GameReminderSkipReason.ALARMS_REFUSED))
         verify(exactly = 0) { scheduler.scheduleProductGameStart(any(), any()) }
         coVerify(exactly = 0) { calendar.addGame(any()) }
     }
@@ -239,34 +234,6 @@ class RealProductGameReminderTest {
     }
 
     @Test
-    fun `a product cancellation reports the cancelled game with its start`() = runTest {
-        withOsAllowing(notifications = true, calendar = true)
-        reminder.schedule(game, START)
-
-        reminder.cancelByProduct(game)
-
-        verifyReported(GameReminderEvent.Cancelled(game, START))
-    }
-
-    @Test
-    fun `a product cancellation with nothing scheduled reports nothing`() = runTest {
-        reminder.cancelByProduct(game)
-
-        verifyNothingReported()
-    }
-
-    @Test
-    fun `a host cancellation is not reported as a product cancellation`() = runTest {
-        withOsAllowing(notifications = true, calendar = true)
-        reminder.schedule(game, START)
-
-        reminder.cancel(game)
-
-        assertTrue(reminder.currentlyScheduled().isEmpty())
-        verifyNothingReported()
-    }
-
-    @Test
     fun `clear leaves a newer schedule alone`() = runTest {
         withOsAllowing(notifications = true, calendar = true)
         reminder.schedule(game, START)
@@ -310,14 +277,6 @@ class RealProductGameReminderTest {
 
     private fun withPendingNotificationsPrompt() =
         CompletableDeferred<Boolean>().also { pendingNotificationsAnswer = it }
-
-    private fun verifyReported(event: GameReminderEvent) {
-        verify { telemetry.report(event) }
-    }
-
-    private fun verifyNothingReported() {
-        verify(exactly = 0) { telemetry.report(any()) }
-    }
 
     private companion object {
         const val NOW = 1_000_000_000_000L

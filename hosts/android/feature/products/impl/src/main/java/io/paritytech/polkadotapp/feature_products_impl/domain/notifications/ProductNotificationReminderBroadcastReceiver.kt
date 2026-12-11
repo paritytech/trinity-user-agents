@@ -43,22 +43,13 @@ class ProductNotificationReminderBroadcastReceiver : BroadcastReceiver() {
 
         launchAsyncJob {
             val row = repository.find(productId, notificationId)
-            if (row == null) {
-                telemetry.suppressed(
-                    productId,
-                    notificationId,
-                    scheduledAt = null,
-                    SuppressedReason.BOOKING_MISSING,
-                )
-                return@launchAsyncJob
-            }
+            if (row == null) return@launchAsyncJob
             notificationPublisher.publishNotification(
                 notificationId,
                 productId,
                 row.title,
                 row.text,
                 row.deeplink,
-                row.scheduledAt,
             )
             repository.delete(productId, notificationId)
         }
