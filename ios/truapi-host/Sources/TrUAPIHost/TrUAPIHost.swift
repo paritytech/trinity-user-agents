@@ -1283,6 +1283,7 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
             object: nil,
             queue: nil
         ) { _ in
+            inner.refreshStack()
             DispatchQueue.global().async(flags: .noQoS) {
                 inner.relistenWsBridge()
             }
@@ -1313,6 +1314,27 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
         let adapter = ScannerCallbackAdapter(bridge: scanner)
         scannerRetainer = adapter
         return inner.setScannerCallbacks(callbacks: adapter)
+    }
+
+    /// Follow the stack's published descriptor, fetched on the core's schedule
+    /// and when the app returns to the foreground.
+    ///
+    /// Only the first call installs; returns whether this one did. The runtime
+    /// keeps `stack` alive, so `stack` must hold the runtime weakly.
+    @discardableResult
+    public func setStack(_ stack: StackHostBridge) -> Bool {
+        inner.setStackCallbacks(callbacks: StackCallbackAdapter(bridge: stack))
+    }
+
+    /// The current status of the stack the runtime runs.
+    public func stackStatus() -> StackStatus {
+        inner.stackStatus()
+    }
+
+    /// Fetch the descriptor now without waiting. Does nothing before
+    /// ``setStack(_:)``.
+    public func refreshStack() {
+        inner.refreshStack()
     }
 
     /// Install the host's funding overlay, which every funding session is
@@ -2028,7 +2050,7 @@ private func withHostRejection<T>(_ operation: () async throws -> T) async throw
 /// completed. (Module.Type error 1.)" — which names the host's module and says
 /// nothing about the failure. That string reaches the product, so prefer what
 /// the host actually wrote.
-private func hostRejectionReason(_ error: Error) -> String {
+func hostRejectionReason(_ error: Error) -> String {
     let reason: String
     if let described = (error as? LocalizedError)?.errorDescription {
         reason = described
