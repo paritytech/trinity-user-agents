@@ -5,8 +5,8 @@ use std::{
 };
 
 use crate::platform::{
-	AuthPresenter, AuthState, ChainProvider, DevicePermissionStatus, ExecutableKind, LocaleHost,
-	PermissionAuthorizationRequest, PermissionAuthorizationStatus, PermissionDecision,
+	AuthPresenter, AuthState, ChainProvider, DevicePermissionStatus, DubCheckError, ExecutableKind,
+	LocaleHost, PermissionAuthorizationRequest, PermissionAuthorizationStatus, PermissionDecision,
 	PreimageHost, ProductContext, ProductId, ProductStorage, ProductStorageKey, ProviderError,
 	StackFetchRequest, StackFetchResponse, StackRefreshOutcome, StackServices, StackStatus,
 	ThemeHost, UserConfirmation, UserConfirmationReview,
@@ -27,10 +27,10 @@ use crate::{
 };
 
 use super::{
-	callbacks::{HostCallbacks, NativeChatCallbacks, NativeGameCallbacks},
+	callbacks::{HostCallbacks, NativeChatCallbacks, NativeDubCheckCallbacks, NativeGameCallbacks},
 	config::{
 		HostRuntimeConfig, NativeResolvedHostRuntimeConfig, NativeRuntimeConfigError,
-		ProductExecutionConfig, native_host_platform,
+		ProductExecutionConfig, check_stack_dub_for_claim, native_host_platform,
 	},
 	errors::HostRejection,
 	events::NativeEventBus,
@@ -2612,6 +2612,70 @@ fn a_host_takes_its_services_from_the_copy_its_next_runtime_starts_from() {
 			("second".to_owned(), true),
 			("second".to_owned(), false),
 		)
+	);
+}
+
+/// The account the DUB of [`ClaimHost`] names as its attester.
+const CLAIM_ATTESTER: [u8; 32] = [0xa7; 32];
+
+/// A host before it builds a runtime: its HTTP client reaches a DUB at
+/// `https://dub.test/` that names [`CLAIM_ATTESTER`], and People holds
+/// `attestations_left` for that account, or no entry when `None`.
+struct ClaimHost {
+	attestations_left: Option<u32>,
+}
+
+#[async_trait::async_trait]
+impl NativeDubCheckCallbacks for ClaimHost {
+	async fn fetch_stack_descriptor(
+		&self,
+		request: StackFetchRequest,
+	) -> Result<StackFetchResponse, HostRejection> {
+		if request.url != "https://dub.test/api/v1/attester" {
+			return Err(HostRejection::Rejected { reason: format!("nothing at {}", request.url) });
+		}
+		let answer = format!(r#"{{"attester":"0x{}"}}"#, hex::encode(CLAIM_ATTESTER));
+		Ok(StackFetchResponse::Document { bytes: answer.into_bytes(), etag: None })
+	}
+
+	async fn people_storage(&self, key: Vec<u8>) -> Result<Option<Vec<u8>>, HostRejection> {
+		let allowance_key = [
+			sp_crypto_hashing::twox_128(b"PeopleLite").as_slice(),
+			&sp_crypto_hashing::twox_128(b"AttestationAllowance"),
+			&sp_crypto_hashing::blake2_128(&CLAIM_ATTESTER),
+			&CLAIM_ATTESTER,
+		]
+		.concat();
+		Ok(self
+			.attestations_left
+			.filter(|_| key == allowance_key)
+			.map(|left| left.encode()))
+	}
+}
+
+/// A host claims a username before it builds a runtime, so it checks the DUB
+/// through its own HTTP client and People reader. The claim names the DUB's
+/// attester while People holds attestations for it, and stops before it is
+/// signed once People holds none, as after a wipe.
+#[test]
+fn a_claim_checks_the_dub_through_the_hosts_callbacks() {
+	let services = StackServices {
+		dub: "https://dub.test/".to_owned(),
+		turn: "https://turn.test/".to_owned(),
+		ipfs_gateway: "https://ipfs.test/ipfs/".to_owned(),
+		dotns_content_resolver: [0xb2; 20],
+		dotns_registry: None,
+		account_data_store: None,
+		coinage_instance: 3,
+	};
+	let check = |attestations_left| {
+		let host = Arc::new(ClaimHost { attestations_left });
+		futures::executor::block_on(check_stack_dub_for_claim(services.clone(), host))
+	};
+
+	assert_eq!(
+		(check(Some(3)), check(None)),
+		(Ok(CLAIM_ATTESTER), Err(DubCheckError::OutOfService { attester: CLAIM_ATTESTER })),
 	);
 }
 

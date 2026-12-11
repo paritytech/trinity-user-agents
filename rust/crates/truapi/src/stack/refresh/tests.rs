@@ -118,7 +118,7 @@ struct QueuedHost {
 }
 
 #[async_trait::async_trait]
-impl StackHost for QueuedHost {
+impl StackFetcher for QueuedHost {
 	async fn fetch_stack_descriptor(
 		&self,
 		_request: StackFetchRequest,
@@ -130,7 +130,9 @@ impl StackHost for QueuedHost {
 			None => core::future::pending().await,
 		}
 	}
+}
 
+impl StackHost for QueuedHost {
 	fn stack_changed(&self, status: StackStatus) {
 		let _ = self.statuses.lock().expect("statuses mutex poisoned").send(status);
 	}
@@ -688,7 +690,7 @@ fn a_host_that_never_answers_counts_as_unreachable() {
 	let _at_start = started.next_status();
 
 	started.wait_for_sleeps(1);
-	started.advance(FETCH_TIMEOUT);
+	started.advance(fetcher::FETCH_TIMEOUT);
 
 	assert_eq!(started.next_status().last_refresh, unreachable_because("no answer within 30s"));
 }
@@ -705,11 +707,11 @@ fn requests_made_during_a_fetch_lead_to_one_more_fetch() {
 	for _ in 0..3 {
 		started.refresh.refresh_now();
 	}
-	started.advance(FETCH_TIMEOUT);
+	started.advance(fetcher::FETCH_TIMEOUT);
 	// The first fetch gave up; the loop waited, woke for the requests and
 	// started the second.
 	started.wait_for_sleeps(3);
-	started.advance(FETCH_TIMEOUT);
+	started.advance(fetcher::FETCH_TIMEOUT);
 	started.wait_for_sleeps(4);
 	std::thread::sleep(Duration::from_millis(50));
 
@@ -858,7 +860,7 @@ fn a_chain_that_restarted_is_reported_before_the_fetch_it_brings_forward() {
 
 	assert_eq!(
 		(once_told.mismatches, started.timer.remaining().last()),
-		(people_gave(TEST_STACK_WIPED_PEOPLE), Some(&FETCH_TIMEOUT))
+		(people_gave(TEST_STACK_WIPED_PEOPLE), Some(&fetcher::FETCH_TIMEOUT))
 	);
 }
 
@@ -1670,7 +1672,7 @@ struct DubHost {
 }
 
 #[async_trait::async_trait]
-impl StackHost for Arc<DubHost> {
+impl StackFetcher for Arc<DubHost> {
 	async fn fetch_stack_descriptor(
 		&self,
 		request: StackFetchRequest,
@@ -1686,7 +1688,9 @@ impl StackHost for Arc<DubHost> {
 		let answer = format!(r#"{{"attester":"0x{}"}}"#, hex::encode(ATTESTER));
 		Ok(StackFetchResponse::Document { bytes: answer.into_bytes(), etag: None })
 	}
+}
 
+impl StackHost for Arc<DubHost> {
 	fn stack_changed(&self, status: StackStatus) {
 		let statuses = self.statuses.lock().expect("statuses mutex poisoned");
 		if let Some(statuses) = statuses.as_ref() {
@@ -1696,7 +1700,7 @@ impl StackHost for Arc<DubHost> {
 }
 
 /// People as the DUB check reads it: `attestations_left` for [`ATTESTER`],
-/// none for any other account, and no answer at all while `hung` is set.
+/// no entry for any other account, and no answer at all while `hung` is set.
 #[derive(Default)]
 struct People {
 	attestations_left: AtomicU32,
@@ -1705,14 +1709,26 @@ struct People {
 }
 
 #[async_trait::async_trait]
-impl AttestationAllowances for Arc<People> {
-	async fn attestations_left(&self, verifier: [u8; 32]) -> Result<u32, GenericError> {
+impl PeopleStorage for Arc<People> {
+	async fn storage(&self, key: Vec<u8>) -> Result<Option<Vec<u8>>, GenericError> {
 		self.reads.fetch_add(1, Ordering::SeqCst);
 		if self.hung.load(Ordering::SeqCst) {
 			return core::future::pending().await;
 		}
-		Ok(if verifier == ATTESTER { self.attestations_left.load(Ordering::SeqCst) } else { 0 })
+		let attestations_left = self.attestations_left.load(Ordering::SeqCst);
+		Ok((key == allowance_key(&ATTESTER)).then(|| attestations_left.encode()))
 	}
+}
+
+/// The key of `attester`'s entry in People's `PeopleLite.AttestationAllowance`.
+fn allowance_key(attester: &[u8; 32]) -> Vec<u8> {
+	[
+		twox_128(b"PeopleLite").as_slice(),
+		&twox_128(b"AttestationAllowance"),
+		&blake2_128(attester),
+		attester,
+	]
+	.concat()
 }
 
 /// A refresh of [`bundled_with_a_dub`] that checks its DUB through `host`
@@ -1740,8 +1756,8 @@ impl CheckingDub {
 		let (told, statuses) = channel();
 		let host = Arc::new(DubHost { statuses: Mutex::new(Some(told)), ..host });
 		let people = Arc::new(people);
-		let allowances: Box<dyn AttestationAllowances> = Box::new(people.clone());
-		assert!(refresh.start(Box::new(host.clone()), Some(allowances), &Spawner::for_test()));
+		let storage: Box<dyn PeopleStorage> = Box::new(people.clone());
+		assert!(refresh.start(Box::new(host.clone()), Some(storage), &Spawner::for_test()));
 		Self { refresh, host, people, timer, clock, statuses }
 	}
 
@@ -1830,7 +1846,7 @@ fn people_that_never_answers_counts_as_out_of_reach() {
 	let people = People { hung: AtomicBool::new(true), ..People::default() };
 	let checking = CheckingDub::start(DubHost::default(), people);
 	wait_until(|| checking.people.reads.load(Ordering::SeqCst) == 1, "People was not read");
-	checking.advance(PEOPLE_READ_TIMEOUT);
+	checking.advance(dub_attester::PEOPLE_READ_TIMEOUT);
 	checking.wait_for_waits(FIVE_MINUTES, 1);
 	let while_hung = checking.refresh.status().mismatches;
 
@@ -1875,29 +1891,21 @@ fn a_refresh_the_host_asks_for_checks_the_dub_again() {
 	assert_eq!(ran_out.mismatches, unattested());
 }
 
-/// The runtime reads the attester's entry on the stack's People chain, the
-/// one its genesis check vouches for, and an account with no entry holds no
-/// attestations.
+/// The runtime reads storage on the stack's People chain, the one its genesis
+/// check vouches for, and a key People stores nothing under reads as `None`.
 #[test]
 fn the_runtime_reads_the_attesters_allowance_on_people() {
 	let refresh = load(Arc::default(), Arc::default(), manual_clock());
-	let key = [
-		twox_128(b"PeopleLite").as_slice(),
-		&twox_128(b"AttestationAllowance"),
-		&blake2_128(&ATTESTER),
-		&ATTESTER,
-	]
-	.concat();
-	let (services, _node) =
-		runtime_storing(&refresh, TEST_STACK_PEOPLE, vec![(key, 7u32.encode())]);
-	let allowances = services.attestation_allowances();
+	let stored = vec![(allowance_key(&ATTESTER), 7u32.encode())];
+	let (services, _node) = runtime_storing(&refresh, TEST_STACK_PEOPLE, stored);
+	let people = services.people_storage();
 
 	let read = finish(ANSWER_WAIT, async {
 		(
-			allowances.attestations_left(ATTESTER).await,
-			allowances.attestations_left([0x01; 32]).await,
+			people.storage(allowance_key(&ATTESTER)).await,
+			people.storage(allowance_key(&[0x01; 32])).await,
 		)
 	});
 
-	assert_eq!(read, (Ok(7), Ok(0)));
+	assert_eq!(read, (Ok(Some(7u32.encode())), Ok(None)));
 }

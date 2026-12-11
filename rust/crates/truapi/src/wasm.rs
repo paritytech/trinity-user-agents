@@ -1031,7 +1031,7 @@ impl WasmPairingHostRuntime {
 		platform.install_on(&runtime, &callbacks)?;
 		// Last, so a host is told of a stack only once the runtime exists.
 		if let Some(refresh) = &stack_refresh {
-			start_refresh(refresh, runtime.attestation_allowances(), &callbacks, &spawner)?;
+			start_refresh(refresh, runtime.people_storage(), &callbacks, &spawner)?;
 		}
 		Ok(Self { runtime, stack_refresh })
 	}
@@ -1369,7 +1369,7 @@ impl WasmSigningHostRuntime {
 		platform.install_on(&runtime, &callbacks)?;
 		// Last, so a host is told of a stack only once the runtime exists.
 		if let Some(refresh) = &stack_refresh {
-			start_refresh(refresh, runtime.attestation_allowances(), &callbacks, &spawner)?;
+			start_refresh(refresh, runtime.people_storage(), &callbacks, &spawner)?;
 		}
 		Ok(Self { runtime, stack_refresh })
 	}

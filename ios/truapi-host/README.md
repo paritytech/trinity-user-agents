@@ -129,6 +129,12 @@ features use, such as the DUB and the dotNS contracts, with
 as `HostRuntimeConfig.launchServices`. Both are documented in
 [config.rs](../../rust/crates/truapi/src/native/config.rs).
 
+Before a username claim, call `checkDubForClaim(people:)` on those services
+with a `DubCheckHostBridge` that reads People's storage by key. It returns the
+attester to claim with, and throws `DubCheckError.OutOfService` when People
+holds no attestations for that attester, so the app stops before it signs a
+claim People would refuse.
+
 Run the package tests in their UIKit host on an iOS simulator (the xcframework has no macOS slice). The helper installs pinned XcodeGen under `.agent/tools`, generates the project, and selects an available simulator:
 
 ```bash

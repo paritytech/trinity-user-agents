@@ -1356,6 +1356,30 @@
         }
       }
     },
+    "claim.username.out.of.service.message" : {
+      "comment" : "Message of the alert shown when a username cannot be claimed because the network's username service is not allowed to attest usernames on the People Chain, as after the chain was reset",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This network can't register new usernames right now. Try again later."
+          }
+        }
+      }
+    },
+    "claim.username.out.of.service.title" : {
+      "comment" : "Title of the alert shown when a username cannot be claimed because the network's username service is not allowed to attest usernames on the People Chain, as after the chain was reset",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Usernames unavailable"
+          }
+        }
+      }
+    },
     "claim.username.placeholder" : {
       "extractionState" : "manual",
       "localizations" : {

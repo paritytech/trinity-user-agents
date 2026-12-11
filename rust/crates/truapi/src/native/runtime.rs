@@ -688,8 +688,8 @@ impl NativeTrUApiHostRuntime {
 	/// refresh, running after the host builds a new one.
 	pub fn set_stack_callbacks(&self, callbacks: Arc<dyn NativeStackCallbacks>) -> bool {
 		let host = Box::new(StackCallbackHost { stack: callbacks });
-		let allowances = self.runtime.attestation_allowances();
-		self.stack_refresh.start(host, Some(allowances), &self.spawner)
+		let people = self.runtime.people_storage();
+		self.stack_refresh.start(host, Some(people), &self.spawner)
 	}
 
 	/// The stack the runtime runs: its verified descriptor, whether it is

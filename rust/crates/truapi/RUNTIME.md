@@ -313,6 +313,18 @@ answer is kept in memory only, so a runtime built again lists no DUB until it
 checks it. Neither a host that only takes status reports nor the CLI checks
 the DUB.
 
+A native host claims usernames before it builds a runtime, so it runs the
+check itself before a claim, through `check_stack_dub_for_claim` with the
+services it read at launch. Its `NativeDubCheckCallbacks` fetch over HTTP
+as `fetch_stack_descriptor` does, and read People's storage by key over the
+host's own connection. The core asks the DUB for its attester, reads the
+attester's entry as above, and returns the attester for the claim to name.
+When People holds no attestations for it, the check fails with
+`DubCheckError::OutOfService`, and the host stops before it signs a claim
+People would refuse. The check fails with `DubCheckError::Unreachable` when
+the DUB cannot be asked or names no attester. When People cannot be read, the
+claim goes ahead and People decides.
+
 #### Storage per stack
 
 Apart from `StackRecord`, the core's storage keys do not say which stack they

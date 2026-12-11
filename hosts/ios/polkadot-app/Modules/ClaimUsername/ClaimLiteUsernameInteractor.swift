@@ -16,6 +16,7 @@ struct ClaimLiteUsernameDependency {
     let signingContextProvider: () -> AccountSigningContextProviding
     let consumerRegistrationFormatProvider: () -> ConsumerRegistrationFormatProviding
     let usernameOperationFactory: () -> UsernameOperationFactoryProtocol
+    let attesterProvider: () -> UsernameAttesterProviding
     let usernameStorage: () -> UsernameStoring
     let walletRepo: WalletManagerRepositoryProtocol
     let vrfRepo: BandersnatchManagerRepositoryProtocol
@@ -93,7 +94,7 @@ private extension ClaimLiteUsernameInteractor {
         username: Username,
         registrationFactory: LitePersonParamsFactoryProtocol
     ) async throws -> Username {
-        async let attester = usernameOperationFactory.attester().asyncExecute().attester
+        async let attester = dependencies.attesterProvider().attester()
         async let signingContexts = dependencies.signingContextProvider().fetchContexts()
         async let registrationFormat = dependencies.consumerRegistrationFormatProvider().fetchFormat()
         let (resolvedAttester, resolvedContexts, resolvedFormat) = try await (

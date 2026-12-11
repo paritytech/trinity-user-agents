@@ -10,3 +10,7 @@ the DUB passes or a copy that names another DUB waits for the next start. Once t
 every hour and on each `refreshStack()`. A DUB or People that cannot be reached changes nothing, and the core asks again
 five minutes later. The fetch callback, `fetchStackDescriptor` on the web and `NativeStackCallbacks` on native hosts,
 gets the request for the attester too. `StackNoticeTracker` shows the new `DubOutOfService` notice to testers only.
+Native hosts claim usernames before they build a runtime, so they check the DUB before a claim with
+`StackServices.checkDubForClaim`, which returns the attester to claim with and fails with `DubCheckError.OutOfService`
+when People holds no attestations for that attester. In Swift the host passes a `DubCheckHostBridge` that reads People's
+storage.

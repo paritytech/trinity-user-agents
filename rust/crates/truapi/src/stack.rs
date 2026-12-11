@@ -11,10 +11,12 @@
 //! [`Stack`] checks the genesis hash of each chain it connects to and, on a
 //! signing host, People's `NetworkSuffix`. A refresh started with the
 //! runtime's People reads checks that the DUB's attester holds attestations
-//! on People. The refresh reports what differs from the descriptor.
+//! on People, and a native host runs the same check before a username claim.
+//! The refresh reports what differs from the descriptor.
 
 mod build_config;
 mod dub_attester;
+mod fetcher;
 mod held;
 mod pinned;
 mod records;
@@ -31,9 +33,13 @@ use truapi::latest::{
 use crate::{CallError, ProductId, dotns_name::is_dns_label, product_id::PRODUCT_SHARE_SUFFIX};
 
 pub use build_config::{BuildConfig, BuildConfigError};
+#[cfg(not(target_arch = "wasm32"))]
+pub use dub_attester::check_dub_for_claim;
+pub use dub_attester::{DubCheckError, PeopleStorage};
+pub use fetcher::StackFetcher;
 pub use pinned::Pinned;
 pub use records::{CoreStorageRecords, ReplaceCheck, StackRecords};
-pub use refresh::{AttestationAllowances, StackChecks, StackHost, StackRefresh};
+pub use refresh::{StackChecks, StackHost, StackRefresh};
 pub use services::StackServices;
 pub use source::{
 	StackFetchRequest, StackFetchResponse, StackMismatch, StackRefreshOutcome, StackStatus,

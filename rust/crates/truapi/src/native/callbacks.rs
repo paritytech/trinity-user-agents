@@ -587,6 +587,28 @@ pub trait NativeStackCallbacks: Send + Sync {
 	fn stack_changed(&self, status: StackStatus);
 }
 
+/// What the check of the stack's DUB before a username claim needs from the
+/// host, which runs it through [`check_stack_dub_for_claim`] before a runtime
+/// exists.
+///
+/// [`check_stack_dub_for_claim`]: super::config::check_stack_dub_for_claim
+#[uniffi::export(rust, foreign)]
+#[async_trait::async_trait]
+pub trait NativeDubCheckCallbacks: Send + Sync {
+	/// Fetch the attester of the stack's DUB over HTTP as `request`
+	/// describes, the way [`NativeStackCallbacks::fetch_stack_descriptor`]
+	/// fetches. The core counts a fetch that takes too long as failed.
+	async fn fetch_stack_descriptor(
+		&self,
+		request: StackFetchRequest,
+	) -> Result<StackFetchResponse, HostRejection>;
+
+	/// The raw SCALE value the stack's People chain stores under `key`, or
+	/// `None` when it stores none. Fail when People cannot be read. The core
+	/// counts a read that takes too long as failed.
+	async fn people_storage(&self, key: Vec<u8>) -> Result<Option<Vec<u8>>, HostRejection>;
+}
+
 /// Native funding overlay. A host with a funding modality passes an
 /// implementation to [`NativeTrUApiHostRuntime::set_funding_callbacks`];
 /// without one, funding requests answer `Unsupported`.

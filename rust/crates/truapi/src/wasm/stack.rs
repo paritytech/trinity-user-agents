@@ -25,8 +25,8 @@ use crate::{
 	Spawner,
 	chain_runtime::encode_hex,
 	platform::{
-		AttestationAllowances, BuildConfig, CoreStorage, CoreStorageRecords, Stack,
-		StackFetchRequest, StackFetchResponse, StackHost, StackMismatch, StackRefresh,
+		BuildConfig, CoreStorage, CoreStorageRecords, PeopleStorage, Stack, StackFetchRequest,
+		StackFetchResponse, StackFetcher, StackHost, StackMismatch, StackRefresh,
 		StackRefreshOutcome, StackStatus,
 	},
 	time::{RealTimer, SystemClock},
@@ -73,14 +73,14 @@ pub async fn stack_from_js(
 }
 
 /// Starts keeping `refresh` current through the host's `fetchStackDescriptor`
-/// callback, checking the stack's DUB through it and `allowances`, and
+/// callback, checking the stack's DUB through it and `people`, and
 /// reports the status to `stackChanged` at start and on each change. Without
 /// `fetchStackDescriptor` the core stays on the copy it started from, checks
 /// no DUB, and `stackChanged` gets the status at start and again whenever
 /// what a chain answered changes it.
 pub fn start_refresh(
 	refresh: &StackRefresh,
-	allowances: Box<dyn AttestationAllowances>,
+	people: Box<dyn PeopleStorage>,
 	callbacks: &JsValue,
 	spawner: &Spawner,
 ) -> Result<(), JsValue> {
@@ -89,7 +89,7 @@ pub fn start_refresh(
 	let started = match (fetch, changed) {
 		(Some(fetch), changed) => {
 			let host = JsStackHost { fetch: SendWrapper::new(fetch), changed };
-			refresh.start(Box::new(host), Some(allowances), spawner)
+			refresh.start(Box::new(host), Some(people), spawner)
 		},
 		(None, Some(changed)) => refresh
 			.start_reporting(Box::new(move |status| report_status(&changed, status)), spawner),
@@ -250,7 +250,7 @@ struct JsStackHost {
 }
 
 #[async_trait::async_trait]
-impl StackHost for JsStackHost {
+impl StackFetcher for JsStackHost {
 	async fn fetch_stack_descriptor(
 		&self,
 		request: StackFetchRequest,
@@ -262,7 +262,9 @@ impl StackHost for JsStackHost {
 		});
 		Ok(answer.await?)
 	}
+}
 
+impl StackHost for JsStackHost {
 	fn stack_changed(&self, status: StackStatus) {
 		if let Some(changed) = &self.changed {
 			report_status(changed, &status);

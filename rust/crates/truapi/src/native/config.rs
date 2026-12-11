@@ -3,12 +3,14 @@ use std::{
 	sync::Arc,
 };
 
+use super::{callbacks::NativeDubCheckCallbacks, platform::DubCheckCallbackHost};
 use crate::{
 	platform::{
-		BuildConfig, BuildConfigError, ExecutableKind, HostIdentity, HostInfo, PlatformInfo,
-		ProductContext, ProductId, RuntimeConfigValidationError, StackError, StackRefresh,
-		StackServices,
+		BuildConfig, BuildConfigError, DubCheckError, ExecutableKind, HostIdentity, HostInfo,
+		PlatformInfo, ProductContext, ProductId, RuntimeConfigValidationError, StackError,
+		StackRefresh, StackServices,
 	},
+	stack,
 	store::{Db, DbError, core_db_config},
 	time::{RealTimer, SystemClock},
 };
@@ -116,6 +118,24 @@ impl BundledStack {
 		))?;
 		Ok(services)
 	}
+}
+
+/// Checks the DUB of `services` before a username claim and returns the
+/// attester the claim names. A host claims usernames before it builds a
+/// runtime, so it runs the check itself, through `callbacks`.
+///
+/// Fails with [`DubCheckError::OutOfService`] when People holds no
+/// attestations for the DUB's attester, and with
+/// [`DubCheckError::Unreachable`] when the DUB cannot be asked or names no
+/// attester. When People cannot be read, the check passes and People decides
+/// on the claim.
+#[uniffi::export]
+pub async fn check_stack_dub_for_claim(
+	services: StackServices,
+	callbacks: Arc<dyn NativeDubCheckCallbacks>,
+) -> Result<Bytes32, DubCheckError> {
+	let host = DubCheckCallbackHost { callbacks };
+	stack::check_dub_for_claim(&services.dub, &host, &host, &RealTimer).await
 }
 
 impl BundledStack {

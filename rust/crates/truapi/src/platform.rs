@@ -34,10 +34,10 @@ pub use crate::{
 	privileged_product::PrivilegedProduct,
 	product_id::{ExecutableKind, PRODUCT_ID_MAX_BYTES, ProductId, ProductIdError},
 	stack::{
-		AttestationAllowances, BuildConfig, BuildConfigError, CoreStorageRecords, Pinned,
+		BuildConfig, BuildConfigError, CoreStorageRecords, DubCheckError, PeopleStorage, Pinned,
 		ReplaceCheck, ReservedValuesPolicy, Stack, StackChains, StackError, StackFetchRequest,
-		StackFetchResponse, StackHost, StackIdentity, StackMismatch, StackRecords, StackRefresh,
-		StackRefreshOutcome, StackRun, StackServices, StackStatus, UnservedProduct,
+		StackFetchResponse, StackFetcher, StackHost, StackIdentity, StackMismatch, StackRecords,
+		StackRefresh, StackRefreshOutcome, StackRun, StackServices, StackStatus, UnservedProduct,
 	},
 };
 
