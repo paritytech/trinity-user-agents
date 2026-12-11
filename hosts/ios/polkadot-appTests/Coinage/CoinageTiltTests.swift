@@ -1,5 +1,5 @@
 import CoreMotion
-import Metal
+import GPURendering
 import simd
 import Testing
 
@@ -241,8 +241,8 @@ struct CoinageStaggerTests {
 @Suite("Coin shader parameters")
 struct CoinageParamsTests {
     @Test("The parameter block is the size the shader's struct is padded to")
-    func packedMatchesTheShaderStruct() throws {
-        let store = try? CoinageAssetStore(device: MTLCreateSystemDefaultDevice()!)
+    func packedMatchesTheShaderStruct() async throws {
+        let store = try? await CoinageAssetStore(context: GPUContext.shared!)
         let packed = try #require(store?.params.packed(), "assets did not load")
         let bytes = packed.count * MemoryLayout<Float>.size
 

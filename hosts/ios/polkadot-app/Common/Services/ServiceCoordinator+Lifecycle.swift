@@ -31,7 +31,6 @@ extension ServiceCoordinator {
         tldProvider.refresh()
 
         chatCoordinator.setup()
-        productWorkerFacade.setup()
         chatExtensionsRegistry.discover()
         chatRequestCoordinator.setup()
         attachmentUploadService.setup()
@@ -51,7 +50,6 @@ extension ServiceCoordinator {
             // Recovering backup 1st
             await coinageTransferMonitor.setup()
             await w3sPaymentTracking.setup()
-            await depositService.setup()
         }
     }
 
@@ -76,7 +74,6 @@ extension ServiceCoordinator {
             await coinageTransferMonitor.throttle()
             await w3sPaymentTracking.throttle()
             await signInHostCoordinator.throttle()
-            await depositService.throttle()
         }
     }
 
@@ -90,7 +87,7 @@ extension ServiceCoordinator {
         // rather than in stopInteractive, because the Pocket is started once
         // when the coordinator is built and a coordinator kept alive by a
         // background run is started again when the dashboard returns.
-        pocket?.stop()
+        pocket.stop()
     }
 }
 

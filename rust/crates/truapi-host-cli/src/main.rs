@@ -14,12 +14,14 @@
 mod accounts;
 mod attestation;
 mod bootstrap;
+mod build_config;
 mod bulletin_lookup;
 mod chain;
 mod chat;
 mod cleartext_storage;
 mod contacts;
 mod dotns_read;
+mod file_access;
 mod frame_server;
 #[cfg(feature = "test-host")]
 mod funding_host;
@@ -43,6 +45,7 @@ mod stack_descriptor;
 mod terminal_ui;
 mod transcript;
 mod update;
+mod username_search;
 
 use std::{
 	collections::HashMap,
@@ -87,11 +90,15 @@ use truapi::{
 use crate::{
 	accounts::{ResolveSignerConfig, ResolvedSigner, SignerAccount},
 	chain::{ChainAccess, ChainBackend},
-	network::{Network, NetworkSource, STACK_ENV, Stack, StackArg},
+	file_access::FileAccess,
+	network::{
+		ALLOW_RESERVED_VALUES_ENV, AllowReservedValues, Network, NetworkSource, STACK_ENV, Stack,
+		StackArg,
+	},
 	platform::{ApprovalPolicy, CliPlatform, CliStoragePaths},
 	sessions::{
-		CurrentSession, DEFAULT_SESSION_NAME, PairedHost, PairedHostMetadata, SessionCatalog,
-		SessionClearTarget, SessionProfile,
+		CurrentSession, DEFAULT_SESSION_NAME, PairedHost, PairedHostMetadata, PreparedClear,
+		SessionCatalog, SessionClearTarget, SessionProfile,
 	},
 	signing_shell::{
 		ApprovalCommand, DeviceCommand, HELP_TEXT, PAIRING_HELP_TEXT, PairCommand, ProductCommand,
@@ -104,13 +111,16 @@ use crate::{
 };
 
 /// Default product served by the pairing host's frame endpoint. Product ids
-/// must be a dotNS name (`.dot`, `.paseo` or `.testnet`) or a `localhost`
-/// identifier (host-spec product id).
+/// must be a dotNS name under `.dot` or the stack's TLD, or a `localhost`
+/// identifier (host-spec product id). A name under `.dot` selects the same
+/// name under the stack's TLD.
 const DEFAULT_PRODUCT_ID: &str = "headless-playground.dot";
 /// Deeplink scheme advertised by the pairing host.
 const DEEPLINK_SCHEME: &str = "polkadotapp";
 const LOG_LEVEL_FILE: &str = "log-level";
 const STATE_VERSION: &str = "v2";
+/// Env var supplying `--base-path`, read by commands without the flag too.
+const BASE_PATH_ENV: &str = "TRUAPI_HOST_BASE_PATH";
 
 #[derive(Parser)]
 #[command(
@@ -142,11 +152,21 @@ struct Cli {
 	network: Option<Network>,
 	/// Run against this Trinity stack instead of a built-in network: a
 	/// descriptor URL, a stack link (`polkadotapp://stack?...`) or a local
-	/// descriptor file. Its chains, identity backend and TLD are used, under
-	/// the product namespace of the descriptor's `id` without a trailing
-	/// `-fork`. Defaults to `HOST_CLI_STACK` when that is not blank.
+	/// descriptor file. Its chains, identity backend and TLD are used, and its
+	/// state is kept apart from every other stack's. Defaults to
+	/// `HOST_CLI_STACK` when that is not blank.
 	#[arg(long, global = true, value_name = "STACK")]
 	stack: Option<String>,
+	/// Let the `--stack` name Polkadot's genesis hashes or the `dot` TLD, as a
+	/// fork of Polkadot does. The core then pins the stack to the first copy
+	/// it fetches: a newer copy that changes the chain roles, a chain's
+	/// genesis hash, `assets`, `contracts`, `dotns` or `coinage` is refused.
+	/// Refused for a stack that names
+	/// neither, and for a built-in network, which has its own policy: only
+	/// pcf-devnet allows them. `HOST_CLI_ALLOW_RESERVED_VALUES` sets it too,
+	/// unless that is blank or a spelling of "no" such as `0` or `false`.
+	#[arg(long, global = true)]
+	allow_reserved_values: bool,
 	#[command(subcommand)]
 	command: Command,
 }
@@ -220,8 +240,8 @@ fn load_log_level(base_path: &Path) -> Result<Option<LogLevel>> {
 
 fn store_log_level(base_path: &Path, level: LogLevel) -> Result<()> {
 	let path = base_path.join(LOG_LEVEL_FILE);
-	platform::atomic_write(&path, format!("{level}\n").as_bytes())
-		.with_context(|| format!("persist saved log level {}", path.display()))
+	file_access::write_atomically(&path, format!("{level}\n").as_bytes(), FileAccess::Private)
+		.context("persist saved log level")
 }
 
 #[derive(Clone)]
@@ -400,7 +420,7 @@ struct PairingHostArgs {
 	#[arg(long)]
 	frame_listen: Option<SocketAddr>,
 	/// Base directory; CLI-managed state lives in its v2 subdirectory.
-	#[arg(long = "base-path", env = "TRUAPI_HOST_BASE_PATH")]
+	#[arg(long = "base-path", env = BASE_PATH_ENV)]
 	base_path: Option<PathBuf>,
 	/// Approve every confirmation without prompting on the CLI.
 	#[arg(long)]
@@ -434,7 +454,7 @@ struct DevArgs {
 	#[arg(long, env = "HOST_CLI_SIGNER_MNEMONIC", hide_env_values = true)]
 	mnemonic: Option<String>,
 	/// Base directory; CLI-managed state lives in its v2 subdirectory.
-	#[arg(long = "base-path", env = "TRUAPI_HOST_BASE_PATH")]
+	#[arg(long = "base-path", env = BASE_PATH_ENV)]
 	base_path: Option<PathBuf>,
 	/// Local product config declaring `trustedProducts`, as the publisher will
 	/// read it. Repeat to serve a grant between two products. The grants are
@@ -481,7 +501,7 @@ struct SigningHostArgs {
 	#[arg(long = "reserved-username")]
 	reserved_username: Option<String>,
 	/// Base directory; CLI-managed state lives in its v2 subdirectory.
-	#[arg(long = "base-path", env = "TRUAPI_HOST_BASE_PATH")]
+	#[arg(long = "base-path", env = BASE_PATH_ENV)]
 	base_path: Option<PathBuf>,
 	/// TCP address to serve product WebSocket frames on. When omitted, use a
 	/// private per-process Unix-domain socket.
@@ -544,7 +564,10 @@ fn command_base_path(command: &Command) -> PathBuf {
 		Command::Materials { command: materials::MaterialsCommand::Resolve { base_path, .. } } => {
 			base_path.clone()
 		},
-		_ => None,
+		// The commands without `--base-path` still keep their stack's record.
+		_ => std::env::var_os(BASE_PATH_ENV)
+			.filter(|value| !value.is_empty())
+			.map(PathBuf::from),
 	};
 	state_base_path(base_path)
 }
@@ -578,7 +601,7 @@ async fn main() -> Result<()> {
 		reload: Arc::new(move |level| {
 			reload.reload(tracing_subscriber::EnvFilter::new(level.scoped_filter()))
 		}),
-		base_path,
+		base_path: base_path.clone(),
 	};
 	let log_layer = tracing_subscriber::fmt::layer()
 		.with_ansi(false)
@@ -613,7 +636,15 @@ async fn main() -> Result<()> {
 			ChainAccess::LightClient { spec_directory: default_base_path().join("light-specs") }
 		},
 	};
-	let source = NetworkSource::new(chain_access, cli.network, stack)?;
+	let allow_reserved_values = if cli.allow_reserved_values {
+		Some(AllowReservedValues { source: "--allow-reserved-values" })
+	} else {
+		std::env::var(ALLOW_RESERVED_VALUES_ENV)
+			.is_ok_and(|value| sets_flag(&value))
+			.then_some(AllowReservedValues { source: ALLOW_RESERVED_VALUES_ENV })
+	};
+	let source =
+		NetworkSource::new(chain_access, cli.network, stack, allow_reserved_values, base_path)?;
 
 	// A background check runs alongside the command rather than delaying it, and
 	// reports through `tracing`, which the terminal UI renders in its transcript
@@ -722,6 +753,7 @@ fn print_network(stack: &Stack) {
 		serde_json::json!({
 			"schema_version": 1,
 			"network": stack.namespace(),
+			"state_directory": stack.state_directory(),
 			"namespace": stack.tld(),
 			"identity_backend_base": stack.identity_backend(),
 			"people": chain(&chains.people),
@@ -912,6 +944,11 @@ fn log_target_is_visible(target: &str) -> bool {
 		!target.starts_with("tungstenite::protocol::")
 }
 
+/// How long `alloc-check --submit` waits for a registered allowance to be
+/// readable at the People node's best block.
+const ALLOWANCE_AT_BEST_TIMEOUT: Duration = Duration::from_secs(60);
+const ALLOWANCE_AT_BEST_POLL_INTERVAL: Duration = Duration::from_secs(2);
+
 /// Check statement-store allowance for a mnemonic: ring membership, the chosen
 /// slot, and (with `submit`) the `set_statement_store_account` extrinsic.
 async fn run_alloc_check(
@@ -1062,8 +1099,16 @@ async fn run_alloc_check(
 				ring_index,
 				collection,
 			}) => {
+				let best = alloc::wait_statement_allowance_at_best(
+					&rpc,
+					&target,
+					ALLOWANCE_AT_BEST_TIMEOUT,
+					ALLOWANCE_AT_BEST_POLL_INTERVAL,
+				)
+				.await
+				.map_err(|err| anyhow::anyhow!("registered in block {block_hash}, but {err}"))?;
 				println!(
-					"REGISTERED in {collection} seq={seq} ring_index={ring_index} block={block_hash}"
+					"REGISTERED in {collection} seq={seq} ring_index={ring_index} block={block_hash} best={best}"
 				)
 			},
 			Ok(alloc::RegistrationOutcome::AlreadyAllocated { seq, collection }) => {
@@ -1255,10 +1300,14 @@ async fn run_pairing_host(
 	}
 	let network = source.resolve_checked().await?;
 	let base_path = state_base_path(args.base_path);
-	let product =
-		frame_server::ProductSelection::new(args.product_id, args.execution_kind.context());
+	let stack = network.core_stack();
+	let product = frame_server::ProductSelection::new(
+		args.product_id,
+		args.execution_kind.context(),
+		&stack,
+	)?;
 	let product_id = product.current();
-	let storage_paths = CliStoragePaths::pairing(base_path.join(network.namespace()));
+	let storage_paths = CliStoragePaths::pairing(base_path.join(network.state_directory()));
 	let (terminal_ui, ui_handle) = if interactive {
 		let (ui, handle) = TerminalUi::new_pairing(
 			network.namespace(),
@@ -1281,7 +1330,7 @@ async fn run_pairing_host(
 	let config = PairingHostConfig::new(
 		host_info("Headless Pairing Host"),
 		platform_info(),
-		network.core_stack().context("invalid stack")?,
+		stack,
 		DEEPLINK_SCHEME.to_string(),
 	)
 	.context("invalid pairing host config")?;
@@ -1371,12 +1420,16 @@ async fn run_signing_host(
 	let exec_command = exec_input
 		.as_deref()
 		.map(|input| parse_command(input).unwrap_or_else(|error| invalid_invocation(error)));
-	let product =
-		frame_server::ProductSelection::new(args.product_id.clone(), args.execution_kind.context());
-	let product_id = product.current();
 	let network = source.resolve_checked().await?;
+	let stack = network.core_stack();
+	let product = frame_server::ProductSelection::new(
+		args.product_id.clone(),
+		args.execution_kind.context(),
+		&stack,
+	)?;
+	let product_id = product.current();
 	let base_path = state_base_path(args.base_path.clone());
-	let session_catalog = SessionCatalog::new(base_path.clone(), network.namespace())?;
+	let session_catalog = SessionCatalog::new(base_path.clone(), network.state_directory())?;
 	let initial_session_name = initial_session_name(&args, &session_catalog)?;
 	let initial_session_names = session_catalog.list()?;
 	let (terminal_ui, ui_handle) = if interactive {
@@ -1476,7 +1529,8 @@ async fn run_signing_host(
 	let initial_deeplink = args.deeplink.clone();
 	if let Some(command) = exec_command {
 		let cleanup_catalog = session.catalog.clone();
-		let clear_target =
+		let network_name = session.network.state_label();
+		let pending_clear =
 			with_frame_server(runtime_for_frames, product.clone(), frame_server, async move {
 				if let Some(deeplink) = initial_deeplink {
 					start_deeplink_responder(&mut session, deeplink).await?;
@@ -1493,8 +1547,8 @@ async fn run_signing_host(
 				result
 			})
 			.await?;
-		if let Some(target) = clear_target {
-			clear_sessions_after_shutdown(&cleanup_catalog, &target)?;
+		if let Some(clear) = pending_clear {
+			clear_sessions_after_shutdown(&cleanup_catalog, &network_name, clear)?;
 		}
 		return Ok(());
 	}
@@ -1509,7 +1563,8 @@ async fn run_signing_host(
 	};
 	restore_paired_responders(&mut session).await;
 	let cleanup_catalog = session.catalog.clone();
-	let clear_target =
+	let network_name = session.network.state_label();
+	let pending_clear =
 		with_frame_server(runtime_for_frames, product.clone(), frame_server, async move {
 			signing_interactive_loop(
 				&mut session,
@@ -1522,8 +1577,8 @@ async fn run_signing_host(
 			.await
 		})
 		.await?;
-	if let Some(target) = clear_target {
-		clear_sessions_after_shutdown(&cleanup_catalog, &target)?;
+	if let Some(clear) = pending_clear {
+		clear_sessions_after_shutdown(&cleanup_catalog, &network_name, clear)?;
 	}
 	Ok(())
 }
@@ -1728,14 +1783,18 @@ async fn start_signing_host(
 	let pocket = args.execution_kind.pocket_host();
 	let (runtime, platform) = build_signing_runtime(
 		&network,
-		storage_profile.path,
-		storage_profile.product_storage_dir,
+		&storage_profile,
 		approval,
 		ui.clone(),
 		chat.clone(),
 		pocket.clone(),
 	)?;
-	apply_local_product_grants(platform.as_ref(), &args.product_config).await?;
+	apply_local_product_grants(
+		platform.as_ref(),
+		&network.core_stack().run(),
+		&args.product_config,
+	)
+	.await?;
 	let runtime_factory = frame_server::SwitchableSigningRuntime::new(runtime.clone());
 	let last_script = profile
 		.as_ref()
@@ -1769,7 +1828,12 @@ async fn start_signing_host(
 		{
 			ui.session(profile.name.clone(), catalog.list()?);
 		}
-		if signer.is_some() || normalized(args.session.clone()).is_none() || args.action.is_some() {
+		// An `--account` that did not resolve leaves the remembered session in
+		// place, so a later run without it does not start on the default one.
+		if signer.is_some() ||
+			(default_account.is_none() &&
+				(normalized(args.session.clone()).is_none() || args.action.is_some()))
+		{
 			catalog.set_current(&profile.name)?;
 		}
 	}
@@ -1803,14 +1867,14 @@ async fn start_signing_host(
 
 fn build_signing_runtime(
 	network: &Stack,
-	storage_path: PathBuf,
-	product_storage_dir: PathBuf,
+	profile: &SessionProfile,
 	approval: ApprovalPolicy,
 	ui: Option<UiHandle>,
 	chat: Option<Arc<chat::CliChatHost>>,
 	pocket: Option<Arc<pocket::CliPocketHost>>,
 ) -> Result<(Arc<HostRuntime<SigningHost>>, Arc<CliPlatform>)> {
-	std::fs::create_dir_all(&storage_path)
+	let storage_path = profile.path.clone();
+	file_access::create_dir_all(&storage_path, FileAccess::Private)
 		.with_context(|| format!("creating state directory {}", storage_path.display()))?;
 	let core_db = futures::executor::block_on(truapi::store::Db::open(
 		truapi::store::core_db_config(&storage_path),
@@ -1823,14 +1887,14 @@ fn build_signing_runtime(
 		Arc::new(cleartext_storage::CliCleartextStorage::new(cleartext_storage_path));
 	let platform = CliPlatform::new(
 		network,
-		Some(CliStoragePaths::new(storage_path, product_storage_dir)),
+		Some(CliStoragePaths::new(storage_path, profile.product_storage_dir.clone())),
 		approval,
 		ui,
 	);
 	let mut config = SigningHostConfig::new(
 		host_info("Headless Signing Host"),
 		platform_info(),
-		network.core_stack().context("invalid stack")?,
+		network.core_stack(),
 	)
 	.context("invalid signing host config")?;
 	// It draws nothing, but with a Pocket host it resolves the materials of every face its Worker
@@ -1927,6 +1991,15 @@ fn validate_signing_args(args: &SigningHostArgs) -> Result<()> {
 		);
 	}
 	Ok(())
+}
+
+/// Whether an environment variable's `value` sets a flag: any value but a
+/// blank one or a spelling of "no".
+fn sets_flag(value: &str) -> bool {
+	!matches!(
+		value.trim().to_ascii_lowercase().as_str(),
+		"" | "0" | "false" | "no" | "off" | "n" | "f"
+	)
 }
 
 fn normalized(value: Option<String>) -> Option<String> {
@@ -2150,7 +2223,11 @@ const INTERRUPTED_EXIT_CODE: i32 = 130;
 /// cannot tell them is that the manifest is not published yet, so the host says
 /// it every run: a grant that works locally and was never deployed is the
 /// failure this feature would otherwise cause.
-async fn apply_local_product_grants(platform: &CliPlatform, paths: &[PathBuf]) -> Result<()> {
+async fn apply_local_product_grants(
+	platform: &CliPlatform,
+	run: &truapi::platform::StackRun,
+	paths: &[PathBuf],
+) -> Result<()> {
 	if paths.is_empty() {
 		return Ok(());
 	}
@@ -2159,7 +2236,7 @@ async fn apply_local_product_grants(platform: &CliPlatform, paths: &[PathBuf]) -
 		.duration_since(std::time::UNIX_EPOCH)
 		.context("system clock is before the Unix epoch")?
 		.as_secs();
-	let applied = product_config::apply(platform, &configs, now).await?;
+	let applied = product_config::apply(platform, run, &configs, now).await?;
 	if applied.is_empty() {
 		return Ok(());
 	}
@@ -2192,7 +2269,7 @@ async fn run_dev(
 		product_config: args.product_config,
 		frame_listen: Some(SocketAddr::from((Ipv4Addr::LOCALHOST, args.port))),
 		// A process with no terminal cannot prompt, so `dev` approves every
-		// confirmation.
+		// confirmation except an Honour sheet.
 		serve: true,
 		auto_accept: true,
 		..Default::default()
@@ -2520,7 +2597,7 @@ async fn prepare_pairing_response(
 					let account_base_path = current_account_base_path(session)?;
 					accounts::mark_account_exhausted(
 						&account_base_path,
-						session.network.namespace(),
+						&session.network,
 						name,
 						period,
 					)?;
@@ -2794,12 +2871,7 @@ fn mark_current_account_exhausted(session: &SigningHostSession) -> Result<()> {
 	};
 	let period = accounts::current_statement_period()?;
 	let account_base_path = current_account_base_path(session)?;
-	accounts::mark_account_exhausted(
-		&account_base_path,
-		session.network.namespace(),
-		&name,
-		period,
-	)?;
+	accounts::mark_account_exhausted(&account_base_path, &session.network, &name, period)?;
 	terminal_ui::output_event(SystemEvent::SigningHostAccountExhausted { name, period });
 	Ok(())
 }
@@ -2907,20 +2979,24 @@ async fn remove_paired_host_locally(
 	Ok(())
 }
 
+/// What a clear of `target` removes, with a name resolved as session selection
+/// resolves it, and whether that includes the running session, which the host
+/// has to stop before its data goes.
 fn validate_session_clear(
 	session: &SigningHostSession,
 	target: &SessionClearTarget,
-) -> Result<bool> {
+) -> Result<(SessionClearTarget, bool)> {
 	if session.mnemonic.is_some() {
 		bail!("session clearing is unavailable when launched with --mnemonic");
 	}
-	session.catalog.validate_clear_target(target)?;
-	Ok(match target {
+	let target = session.catalog.resolve_clear_target(target)?;
+	let active = match &target {
 		SessionClearTarget::All => true,
 		SessionClearTarget::Named(name) => {
 			session.profile.as_ref().is_some_and(|profile| profile.name == *name)
 		},
-	})
+	};
+	Ok((target, active))
 }
 
 fn session_clear_confirmation(
@@ -2931,20 +3007,22 @@ fn session_clear_confirmation(
 	let action = match target {
 		SessionClearTarget::Named(name) => format!("Clear session {name}"),
 		SessionClearTarget::All => {
-			format!("Clear all sessions for {}", session.catalog.network_id())
+			format!("Clear all sessions for {}", session.network.state_label())
 		},
 	};
 	let scope = match target {
 		SessionClearTarget::Named(_) => {
-			"This permanently deletes its local signer keys, scripts, storage, and permissions"
+			"This permanently deletes its signer keys, scripts, storage, and permissions"
 		},
 		SessionClearTarget::All => {
-			"This permanently deletes every local session's signer keys, scripts, storage, and permissions"
+			"This permanently deletes every session's signer keys, scripts, storage, and permissions"
 		},
 	};
 	let mut detail = format!(
-		"{scope} for {}. On-chain usernames are not removed.",
-		session.catalog.network_id()
+		"{scope} for {}. On-chain usernames are not removed. Copies of the mnemonics may remain \
+		 in other sessions' accounts.json, and in accounts.json directly under v2 from an \
+		 earlier release.",
+		session.network.state_label()
 	);
 	if active {
 		detail.push_str(" The active session is included, so the signing host will stop.");
@@ -2953,30 +3031,30 @@ fn session_clear_confirmation(
 }
 
 fn session_clear_success(
-	network_id: &str,
+	network: &str,
 	target: &SessionClearTarget,
 	stopped: bool,
 ) -> (String, String) {
 	let title = match target {
 		SessionClearTarget::Named(name) => format!("Session {name} cleared"),
-		SessionClearTarget::All => format!("All sessions cleared for {network_id}"),
+		SessionClearTarget::All => format!("All sessions cleared for {network}"),
 	};
 	let detail = if stopped {
 		"Signing host stopped. Restart it to create or select another session.".to_string()
 	} else {
-		format!(
-			"Local signer keys, scripts, storage, and permissions were deleted for {network_id}."
-		)
+		format!("Local signer keys, scripts, storage, and permissions were deleted for {network}.")
 	};
 	(title, detail)
 }
 
 fn clear_sessions_after_shutdown(
 	catalog: &SessionCatalog,
-	target: &SessionClearTarget,
+	network: &str,
+	clear: PreparedClear,
 ) -> Result<()> {
-	catalog.clear(target)?;
-	let (title, detail) = session_clear_success(catalog.network_id(), target, true);
+	let target = clear.target().clone();
+	catalog.clear(clear)?;
+	let (title, detail) = session_clear_success(network, &target, true);
 	terminal_ui::output_success(title, Some(detail));
 	Ok(())
 }
@@ -3113,7 +3191,7 @@ async fn activate_session(session: &mut SigningHostSession, name: String) -> Res
 	)?;
 	if is_lite_label(&name) &&
 		accounts::AccountStore::load(&provisional_profile.account_base_path)?
-			.created_at(session.network.namespace(), account.as_deref())?
+			.created_at(session.network.state_directory(), account.as_deref())?
 			.is_none()
 	{
 		bail!("session {name:?} has no saved account; choose a username base to create one");
@@ -3167,8 +3245,7 @@ async fn activate_session(session: &mut SigningHostSession, name: String) -> Res
 	let last_script = session.catalog.last_script(&profile)?;
 	let (runtime, platform) = build_signing_runtime(
 		&session.network,
-		profile.path.clone(),
-		profile.product_storage_dir.clone(),
+		&profile,
 		session.platform.approval_policy(),
 		session.ui.clone(),
 		session.chat.clone(),
@@ -3252,8 +3329,7 @@ async fn import_mnemonic_session(
 	let last_script = session.catalog.last_script(&profile)?;
 	let (runtime, platform) = build_signing_runtime(
 		&session.network,
-		profile.path.clone(),
-		profile.product_storage_dir.clone(),
+		&profile,
 		session.platform.approval_policy(),
 		session.ui.clone(),
 		session.chat.clone(),
@@ -3373,15 +3449,17 @@ async fn pairing_interactive_loop(
 			},
 			ShellCommand::Product(ProductCommand::Current) => ui.system(product.current()),
 			ShellCommand::Product(ProductCommand::Switch(product_id)) => {
-				if product.select(product_id) {
-					let product_id = product.current();
-					ui.set_product(product_id.clone());
-					ui.success(
-						format!("Product set to {product_id}"),
-						Some("Reconnect product clients to continue.".to_string()),
-					);
-				} else {
-					ui.system(product.current());
+				match product.select(product_id, runtime.stack()) {
+					Ok(true) => {
+						let product_id = product.current();
+						ui.set_product(product_id.clone());
+						ui.success(
+							format!("Product set to {product_id}"),
+							Some("Reconnect product clients to continue.".to_string()),
+						);
+					},
+					Ok(false) => ui.system(product.current()),
+					Err(error) => ui.error(error.to_string()),
 				}
 			},
 			ShellCommand::Quit => return Ok(()),
@@ -3415,6 +3493,7 @@ async fn pairing_interactive_loop(
 			ShellCommand::Approval(_) |
 			ShellCommand::Session(_) |
 			ShellCommand::Profile(_) |
+			ShellCommand::Search(_) |
 			ShellCommand::Renew => {
 				ui.error("command is only available on the signing host");
 			},
@@ -3501,7 +3580,7 @@ async fn signing_interactive_loop(
 	initial_command: Option<(String, ShellCommand)>,
 	mut ui: ActiveTerminalUi,
 	log_controller: LogController,
-) -> Result<Option<SessionClearTarget>> {
+) -> Result<Option<PreparedClear>> {
 	if let Some((input, command)) = initial_command {
 		ui.command(input.clone());
 		let product_id = product.current();
@@ -3561,15 +3640,17 @@ async fn signing_interactive_loop(
 			},
 			ShellCommand::Product(ProductCommand::Current) => ui.system(product.current()),
 			ShellCommand::Product(ProductCommand::Switch(product_id)) => {
-				if product.select(product_id) {
-					let product_id = product.current();
-					ui.set_product(product_id.clone());
-					ui.success(
-						format!("Product set to {product_id}"),
-						Some("Reconnect product clients to continue.".to_string()),
-					);
-				} else {
-					ui.system(product.current());
+				match product.select(product_id, session.runtime.stack()) {
+					Ok(true) => {
+						let product_id = product.current();
+						ui.set_product(product_id.clone());
+						ui.success(
+							format!("Product set to {product_id}"),
+							Some("Reconnect product clients to continue.".to_string()),
+						);
+					},
+					Ok(false) => ui.system(product.current()),
+					Err(error) => ui.error(error.to_string()),
 				}
 			},
 			ShellCommand::Session(SessionCommand::Current) => {
@@ -3634,8 +3715,8 @@ async fn signing_interactive_loop(
 				}
 			},
 			ShellCommand::Session(SessionCommand::Clear(target)) => {
-				let active = match validate_session_clear(session, &target) {
-					Ok(active) => active,
+				let (target, active) = match validate_session_clear(session, &target) {
+					Ok(resolved) => resolved,
 					Err(error) => {
 						ui.error(error.to_string());
 						continue;
@@ -3652,16 +3733,23 @@ async fn signing_interactive_loop(
 					ui.system("Session clear cancelled");
 					continue;
 				}
+				let clear = match session.catalog.prepare_clear(&target) {
+					Ok(clear) => clear,
+					Err(error) => {
+						ui.error(error.to_string());
+						continue;
+					},
+				};
 				if active || target == SessionClearTarget::All {
 					session.responders.stop_all();
 					session.runtime_factory.reset_connections();
 					tokio::task::yield_now().await;
-					return Ok(Some(target));
+					return Ok(Some(clear));
 				}
-				match session.catalog.clear(&target) {
+				match session.catalog.clear(clear) {
 					Ok(_) => {
 						let (title, detail) =
-							session_clear_success(session.catalog.network_id(), &target, false);
+							session_clear_success(&session.network.state_label(), &target, false);
 						ui.success(title, Some(detail));
 						let current = session
 							.profile
@@ -3674,9 +3762,8 @@ async fn signing_interactive_loop(
 			},
 			ShellCommand::Quit => return Ok(None),
 			ShellCommand::Pair(PairCommand::Scan) => {
-				let input = match ui.read_pairing_image().await? {
-					DriveResult::Complete(input) => input,
-					DriveResult::Cancelled => continue,
+				let DriveResult::Complete(input) = ui.read_pairing_image().await? else {
+					continue;
 				};
 				run_interactive_pairing_image(session, input, &mut ui).await?;
 			},
@@ -3828,6 +3915,7 @@ async fn execute_interactive_operation(
 		},
 		ShellCommand::Renew => run_renew(session).await?,
 		ShellCommand::Profile(command) => run_profile_command(session, command).await?,
+		ShellCommand::Search(prefix) => run_search(session, &prefix).await?,
 		ShellCommand::Login => bail!("/login is only available on the pairing host"),
 		ShellCommand::Logout => bail!("/logout is only available on the pairing host"),
 		ShellCommand::Product(_) | ShellCommand::Devices(_) | ShellCommand::Approval(_) => {
@@ -3853,7 +3941,7 @@ async fn execute_non_interactive_command(
 	product: &frame_server::ProductSelection,
 	command: ShellCommand,
 	log_controller: &LogController,
-) -> Result<Option<SessionClearTarget>> {
+) -> Result<Option<PreparedClear>> {
 	match command {
 		ShellCommand::Pair(PairCommand::Deeplink(deeplink)) => {
 			respond_to_deeplink(session, deeplink).await?
@@ -3914,7 +4002,7 @@ async fn execute_non_interactive_command(
 			println!("{}", product.current());
 		},
 		ShellCommand::Product(ProductCommand::Switch(product_id)) => {
-			if product.select(product_id) {
+			if product.select(product_id, session.runtime.stack())? {
 				terminal_ui::output_success(
 					format!("Product set to {}", product.current()),
 					Some("Reconnect product clients to continue.".to_string()),
@@ -3961,14 +4049,16 @@ async fn execute_non_interactive_command(
 			import_mnemonic_session(session, &mnemonic).await?;
 		},
 		ShellCommand::Session(SessionCommand::Clear(target)) => {
-			validate_session_clear(session, &target)?;
+			let (target, _) = validate_session_clear(session, &target)?;
+			let clear = session.catalog.prepare_clear(&target)?;
 			session.responders.stop_all();
 			session.runtime_factory.reset_connections();
 			tokio::task::yield_now().await;
-			return Ok(Some(target));
+			return Ok(Some(clear));
 		},
 		ShellCommand::Renew => run_renew(session).await?,
 		ShellCommand::Profile(command) => run_profile_command(session, command).await?,
+		ShellCommand::Search(prefix) => run_search(session, &prefix).await?,
 	}
 	Ok(None)
 }
@@ -3985,6 +4075,11 @@ async fn run_profile_command(session: &SigningHostSession, command: ProfileComma
 		},
 	};
 	terminal_ui::output_info(output);
+	Ok(())
+}
+
+async fn run_search(session: &SigningHostSession, prefix: &str) -> Result<()> {
+	terminal_ui::output_info(username_search::search(&session.network, prefix).await?);
 	Ok(())
 }
 

@@ -18,6 +18,7 @@ use truapi::api::{
     Funding,
     Game,
     FundingProvider,
+    Honour,
     LocalStorage,
     Locale,
     NftPurse,
@@ -60,6 +61,7 @@ where
     register_funding(dispatcher, host.clone());
     register_game(dispatcher, host.clone());
     register_funding_provider(dispatcher, host.clone());
+    register_honour(dispatcher, host.clone());
     register_local_storage(dispatcher, host.clone());
     register_locale(dispatcher, host.clone());
     register_nft_purse(dispatcher, host.clone());
@@ -1220,19 +1222,19 @@ where
     {
         let execution_allowed = dispatcher.allows_execution(ExecutableKind::Widget);
         let host = host.clone();
-        dispatcher.on_request(wire_table::EXPANDED_CARD_SET_FACE_SHOWN, move |request_id: String, request: versioned::expanded_card::HostExpandedCardSetFaceShownRequest, cancel: truapi::CancellationToken| {
+        dispatcher.on_request(wire_table::EXPANDED_CARD_SET_CARD_COVERED, move |request_id: String, request: versioned::expanded_card::HostExpandedCardSetCardCoveredRequest, cancel: truapi::CancellationToken| {
             let host = host.clone();
             Box::pin(async move {
                 let target_version = request.version();
                 let cx = CallContext::with_parts(request_id, cancel);
                 if !execution_allowed {
-                    let error: truapi::CallError<versioned::expanded_card::HostExpandedCardSetFaceShownError> = truapi::CallError::Denied;
-                    let result: Result<versioned::expanded_card::HostExpandedCardSetFaceShownResponse, truapi::CallError<versioned::expanded_card::HostExpandedCardSetFaceShownError>> = Err(error);
+                    let error: truapi::CallError<versioned::expanded_card::HostExpandedCardSetCardCoveredError> = truapi::CallError::Denied;
+                    let result: Result<versioned::expanded_card::HostExpandedCardSetCardCoveredResponse, truapi::CallError<versioned::expanded_card::HostExpandedCardSetCardCoveredError>> = Err(error);
                     return result.encode();
                 }
-                let result: Result<versioned::expanded_card::HostExpandedCardSetFaceShownResponse, truapi::CallError<versioned::expanded_card::HostExpandedCardSetFaceShownError>> =
-                    match host.set_face_shown(&cx, request).await {
-                        Ok(_) => Ok(<versioned::expanded_card::HostExpandedCardSetFaceShownResponse as truapi::versioned::FromLatest>::from_latest(
+                let result: Result<versioned::expanded_card::HostExpandedCardSetCardCoveredResponse, truapi::CallError<versioned::expanded_card::HostExpandedCardSetCardCoveredError>> =
+                    match host.set_card_covered(&cx, request).await {
+                        Ok(_) => Ok(<versioned::expanded_card::HostExpandedCardSetCardCoveredResponse as truapi::versioned::FromLatest>::from_latest(
                             (),
                             target_version,
                         )),
@@ -1245,19 +1247,19 @@ where
     {
         let execution_allowed = dispatcher.allows_execution(ExecutableKind::Widget);
         let host = host;
-        dispatcher.on_request(wire_table::EXPANDED_CARD_SET_BACK_SHOWN, move |request_id: String, request: versioned::expanded_card::HostExpandedCardSetBackShownRequest, cancel: truapi::CancellationToken| {
+        dispatcher.on_request(wire_table::EXPANDED_CARD_TURN_CARD, move |request_id: String, request: versioned::expanded_card::HostExpandedCardTurnCardRequest, cancel: truapi::CancellationToken| {
             let host = host.clone();
             Box::pin(async move {
                 let target_version = request.version();
                 let cx = CallContext::with_parts(request_id, cancel);
                 if !execution_allowed {
-                    let error: truapi::CallError<versioned::expanded_card::HostExpandedCardSetBackShownError> = truapi::CallError::Denied;
-                    let result: Result<versioned::expanded_card::HostExpandedCardSetBackShownResponse, truapi::CallError<versioned::expanded_card::HostExpandedCardSetBackShownError>> = Err(error);
+                    let error: truapi::CallError<versioned::expanded_card::HostExpandedCardTurnCardError> = truapi::CallError::Denied;
+                    let result: Result<versioned::expanded_card::HostExpandedCardTurnCardResponse, truapi::CallError<versioned::expanded_card::HostExpandedCardTurnCardError>> = Err(error);
                     return result.encode();
                 }
-                let result: Result<versioned::expanded_card::HostExpandedCardSetBackShownResponse, truapi::CallError<versioned::expanded_card::HostExpandedCardSetBackShownError>> =
-                    match host.set_back_shown(&cx, request).await {
-                        Ok(_) => Ok(<versioned::expanded_card::HostExpandedCardSetBackShownResponse as truapi::versioned::FromLatest>::from_latest(
+                let result: Result<versioned::expanded_card::HostExpandedCardTurnCardResponse, truapi::CallError<versioned::expanded_card::HostExpandedCardTurnCardError>> =
+                    match host.turn_card(&cx, request).await {
+                        Ok(_) => Ok(<versioned::expanded_card::HostExpandedCardTurnCardResponse as truapi::versioned::FromLatest>::from_latest(
                             (),
                             target_version,
                         )),
@@ -1331,8 +1333,8 @@ where
                 let cx = CallContext::with_parts(request_id, cancel);
                 let result: Result<versioned::game::HostRemindNextGameResponse, truapi::CallError<versioned::game::HostRemindNextGameError>> =
                     match host.remind_next_game(&cx, request).await {
-                        Ok(_) => Ok(<versioned::game::HostRemindNextGameResponse as truapi::versioned::FromLatest>::from_latest(
-                            (),
+                        Ok(response) => Ok(<versioned::game::HostRemindNextGameResponse as truapi::versioned::FromLatest>::from_latest(
+                            truapi::versioned::IntoLatest::into_latest(response),
                             target_version,
                         )),
                         Err(err) => Err(downgrade_call_error(err, target_version)),
@@ -1438,6 +1440,74 @@ where
                         Err(err) => Err(downgrade_call_error(err, target_version)),
                     };
                 result.encode()
+            })
+        });
+    }
+}
+
+fn register_honour<P>(dispatcher: &mut Dispatcher, host: Arc<P>)
+where
+    P: Honour + Send + Sync + 'static,
+{
+    {
+        let host = host.clone();
+        dispatcher.on_request(wire_table::HONOUR_VOTE, move |request_id: String, request: versioned::honour::HostHonourVoteRequest, cancel: truapi::CancellationToken| {
+            let host = host.clone();
+            Box::pin(async move {
+                let target_version = request.version();
+                let cx = CallContext::with_parts(request_id, cancel);
+                let result: Result<versioned::honour::HostHonourVoteResponse, truapi::CallError<versioned::honour::HostHonourVoteError>> =
+                    match host.vote(&cx, request).await {
+                        Ok(_) => Ok(<versioned::honour::HostHonourVoteResponse as truapi::versioned::FromLatest>::from_latest(
+                            (),
+                            target_version,
+                        )),
+                        Err(err) => Err(downgrade_call_error(err, target_version)),
+                    };
+                result.encode()
+            })
+        });
+    }
+    {
+        let host = host.clone();
+        dispatcher.on_request(wire_table::HONOUR_CLEAR, move |request_id: String, request: versioned::honour::HostHonourClearRequest, cancel: truapi::CancellationToken| {
+            let host = host.clone();
+            Box::pin(async move {
+                let target_version = request.version();
+                let cx = CallContext::with_parts(request_id, cancel);
+                let result: Result<versioned::honour::HostHonourClearResponse, truapi::CallError<versioned::honour::HostHonourClearError>> =
+                    match host.clear(&cx, request).await {
+                        Ok(_) => Ok(<versioned::honour::HostHonourClearResponse as truapi::versioned::FromLatest>::from_latest(
+                            (),
+                            target_version,
+                        )),
+                        Err(err) => Err(downgrade_call_error(err, target_version)),
+                    };
+                result.encode()
+            })
+        });
+    }
+    {
+        let host = host;
+        dispatcher.on_subscription(wire_table::HONOUR_STATUS_SUBSCRIBE, move |request_id: String, request: versioned::honour::HostHonourStatusSubscribeRequest| {
+            let host = host.clone();
+            Box::pin(async move {
+                let target_version = request.version();
+                let cx = CallContext::with_request_id(request_id);
+                let stream = host.status_subscribe(&cx, request).await;
+                let stream = futures::StreamExt::map(
+                    stream,
+                    move |item: Result<versioned::honour::HostHonourStatusSubscribeItem, truapi::CallError<versioned::honour::HostHonourStatusSubscribeError>>| {
+                        item.map(|item| {
+                            <versioned::honour::HostHonourStatusSubscribeItem as truapi::versioned::FromLatest>::from_latest(
+                                truapi::versioned::IntoLatest::into_latest(item),
+                                target_version,
+                            )
+                        })
+                        .map_err(|error| downgrade_call_error(error, target_version))
+                    },
+                );
+                Ok(subscription_stream(stream))
             })
         });
     }
@@ -2488,7 +2558,7 @@ where
         });
     }
     {
-        let host = host;
+        let host = host.clone();
         dispatcher.on_request(wire_table::SIGNING_SIGN_RAW_UNWATERMARKED_DEPRECATED_WITH_LEGACY_ACCOUNT, move |request_id: String, request: versioned::signing::HostSignRawWithLegacyAccountRequest, cancel: truapi::CancellationToken| {
             let host = host.clone();
             Box::pin(async move {
@@ -2498,6 +2568,25 @@ where
                     match host.sign_raw_unwatermarked_deprecated_with_legacy_account(&cx, request).await {
                         Ok(response) => Ok(<versioned::signing::HostSignRawWithLegacyAccountResponse as truapi::versioned::FromLatest>::from_latest(
                             truapi::versioned::IntoLatest::into_latest(response),
+                            target_version,
+                        )),
+                        Err(err) => Err(downgrade_call_error(err, target_version)),
+                    };
+                result.encode()
+            })
+        });
+    }
+    {
+        let host = host;
+        dispatcher.on_request(wire_table::SIGNING_CREATE_AND_SUBMIT_TRANSACTION, move |request_id: String, request: versioned::signing::HostCreateAndSubmitTransactionRequest, cancel: truapi::CancellationToken| {
+            let host = host.clone();
+            Box::pin(async move {
+                let target_version = request.version();
+                let cx = CallContext::with_parts(request_id, cancel);
+                let result: Result<versioned::signing::HostCreateAndSubmitTransactionResponse, truapi::CallError<versioned::signing::HostCreateAndSubmitTransactionError>> =
+                    match host.create_and_submit_transaction(&cx, request).await {
+                        Ok(_) => Ok(<versioned::signing::HostCreateAndSubmitTransactionResponse as truapi::versioned::FromLatest>::from_latest(
+                            (),
                             target_version,
                         )),
                         Err(err) => Err(downgrade_call_error(err, target_version)),

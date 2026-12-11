@@ -1,6 +1,7 @@
 use subxt_rpcs::RpcClient as HostRpcClient;
 
 use super::{rpc::testing::ScriptedRpc, slot::testing::lite_people, *};
+use crate::test_support::LIVE_COLLECTION;
 
 /// Fixture metadata captured from paseo-next-v2 (raw `RuntimeMetadataPrefixed`).
 const FIXTURE: &[u8] = include_bytes!("../../../tests/fixtures/paseo-next-v2-metadata.scale");
@@ -75,7 +76,7 @@ fn wait_for_extension(
 		&[0x22; 32],
 		Some(allowance(16, 1, 100)),
 		size,
-		Duration::from_secs(60),
+		Duration::from_mins(1),
 	))
 }
 
@@ -98,16 +99,82 @@ fn an_extension_that_holds_the_payload_is_returned() {
 fn an_extension_too_small_for_the_payload_fails_at_once() {
 	let result = wait_for_extension(64, 128);
 
-	assert!(
-		matches!(
-			result,
-			Err(StatementAllowanceError::BulletinAuthorizationTooSmall {
-				size: 128,
-				remained_size: 64,
-			})
-		),
+	std::assert_matches!(
+		result,
+		Err(StatementAllowanceError::BulletinAuthorizationTooSmall {
+			size: 128,
+			remained_size: 64,
+		}),
 		"{result:?}"
 	);
+}
+
+/// `sp_statement_store::statement_allowance_key([0x22; 32])`.
+const ALLOWANCE_KEY_0X22: &str = concat!(
+	"0x3a73746174656d656e745f616c6c6f77616e63653a",
+	"2222222222222222222222222222222222222222222222222222222222222222",
+);
+
+/// The node checks a statement against its best block, so a registration in a
+/// block the node has not made best is not usable yet, and the wait continues
+/// until a best block has the allowance.
+#[test]
+fn wait_returns_first_best_block_with_allowance() {
+	let scripted = ScriptedRpc::new([r#""0xa1""#, "null", r#""0xb2""#, r#""0x0200000000d00700""#]);
+	let rpc = RpcClient::new(HostRpcClient::new(scripted.clone()));
+
+	let best = futures::executor::block_on(wait_statement_allowance_at_best(
+		&rpc,
+		&[0x22; 32],
+		Duration::from_secs(60),
+		Duration::from_millis(1),
+	))
+	.unwrap();
+
+	assert_eq!(best, "0xb2");
+	let read_at = |block: &str| {
+		("state_getStorage".to_string(), format!(r#"["{ALLOWANCE_KEY_0X22}","{block}"]"#))
+	};
+	let best_head = ("chain_getBlockHash".to_string(), "[]".to_string());
+	assert_eq!(scripted.calls(), [best_head.clone(), read_at("0xa1"), best_head, read_at("0xb2")]);
+}
+
+/// The store rejects statements while `max_count` or `max_size` is 0, so a
+/// depleted allowance at best keeps the wait going.
+#[test]
+fn wait_continues_past_depleted_allowance() {
+	let scripted = ScriptedRpc::new([
+		r#""0xa1""#,
+		r#""0x0000000000d00700""#,
+		r#""0xb2""#,
+		r#""0x0200000000d00700""#,
+	]);
+	let rpc = RpcClient::new(HostRpcClient::new(scripted));
+
+	let best = futures::executor::block_on(wait_statement_allowance_at_best(
+		&rpc,
+		&[0x22; 32],
+		Duration::from_secs(60),
+		Duration::from_millis(1),
+	))
+	.unwrap();
+
+	assert_eq!(best, "0xb2");
+}
+
+#[test]
+fn statement_allowance_missing_at_best_times_out() {
+	let scripted = ScriptedRpc::new([r#""0xa1""#, "null"]);
+	let rpc = RpcClient::new(HostRpcClient::new(scripted));
+
+	let result = futures::executor::block_on(wait_statement_allowance_at_best(
+		&rpc,
+		&[0x22; 32],
+		Duration::ZERO,
+		Duration::from_millis(1),
+	));
+
+	assert!(matches!(result.unwrap_err(), StatementAllowanceError::StatementAllowanceTimeout));
 }
 
 #[test]
@@ -239,7 +306,7 @@ impl subxt_rpcs::client::RpcClientT for CountingRpc {
 		Box::pin(async move {
 			// Yield so a concurrently polled caller reaches the same point.
 			let mut yielded = false;
-			futures::future::poll_fn(move |cx| {
+			core::future::poll_fn(move |cx| {
 				if yielded {
 					core::task::Poll::Ready(())
 				} else {
@@ -571,7 +638,7 @@ fn a_full_people_table_falls_back_to_a_free_lite_people_slot() {
 	let target = [0x22; 32];
 	let mut responses = tables(
 		(0..20).map(|seq| Some(occupied([0x99; 32], 1_000 + seq))).collect(),
-		(0..10).map(|_| None).collect(),
+		std::iter::repeat_n(None, 10).collect(),
 	);
 	// Ring revision, then the post-submit verification read.
 	responses.push("null".to_string());
@@ -593,7 +660,7 @@ fn a_full_people_table_falls_back_to_a_free_lite_people_slot() {
 #[test]
 fn a_free_people_slot_is_preferred_to_a_free_lite_people_slot() {
 	let target = [0x22; 32];
-	let mut responses = tables((0..20).map(|_| None).collect(), (0..10).map(|_| None).collect());
+	let mut responses = tables(std::iter::repeat_n(None, 20).collect(), std::iter::repeat_n(None, 10).collect());
 	responses.push("null".to_string());
 	responses.push(occupied(target, 5_000));
 
@@ -613,20 +680,18 @@ fn a_free_people_slot_is_preferred_to_a_free_lite_people_slot() {
 fn an_allocation_in_lite_people_blocks_a_second_one_in_people() {
 	let target = [0x22; 32];
 	let responses = tables(
-		(0..20).map(|_| None).collect(),
+		std::iter::repeat_n(None, 20).collect(),
 		(0..10).map(|seq| (seq == 3).then(|| occupied(target, 4_000))).collect(),
 	);
 
 	let (outcome, scripted) = scripted_pooled(responses, target, &[], true);
 
-	assert!(
-		matches!(
-			outcome,
-			Ok(RegistrationOutcome::AlreadyAllocated {
-				seq: 3,
-				collection: PersonhoodCollection::LitePeople
-			})
-		),
+	std::assert_matches!(
+		outcome,
+		Ok(RegistrationOutcome::AlreadyAllocated {
+			seq: 3,
+			collection: PersonhoodCollection::LitePeople
+		}),
 		"expected the existing LitePeople slot to be reported: {outcome:?}"
 	);
 	assert!(
@@ -706,14 +771,12 @@ fn exhaustion_names_the_summed_budget() {
 	let (outcome, _) = scripted_pooled(responses, target, &[], true);
 
 	let err = outcome.expect_err("a full pool cannot register");
-	assert!(
-		matches!(
-			err,
-			StatementAllowanceError::Slot(SlotError::NoFreeStatementStoreSlot {
-				period: 7,
-				max: 30
-			})
-		),
+	std::assert_matches!(
+		err,
+		StatementAllowanceError::Slot(SlotError::NoFreeStatementStoreSlot {
+			period: 7,
+			max: 30
+		}),
 		"expected the pooled budget of 20 + 10: {err:?}"
 	);
 }
@@ -766,22 +829,15 @@ fn a_pooled_takeover_does_not_evict_a_second_slot_on_retry() {
 		scripted_pooled_with_submit_error(responses, target, "Priority is too low").unwrap_err();
 
 	// Exhaustion, not a second eviction, and it names the pooled budget.
-	assert!(
-		matches!(
-			err,
-			StatementAllowanceError::Slot(SlotError::NoFreeStatementStoreSlot {
-				period: 7,
-				max: 30
-			})
-		),
+	std::assert_matches!(
+		err,
+		StatementAllowanceError::Slot(SlotError::NoFreeStatementStoreSlot {
+			period: 7,
+			max: 30
+		}),
 		"a retry after a takeover should give up rather than evict again: {err:?}"
 	);
 }
-
-/// A real `Members.Collections[LitePeople]` value from the live People chain.
-/// Hand-encoding one means encoding `CollectionOwner` and `RingMode` too, and
-/// a wrong guess would make the test pass for the wrong reason.
-const LIVE_LITE_COLLECTION: &str = r#""0x000001043e000900""#;
 
 /// The regression this guards: a device that can only prove light personhood
 /// must still get its allowance when the full-personhood storage is broken.
@@ -802,7 +858,7 @@ fn a_broken_people_collection_does_not_discard_a_lite_people_membership() {
 		r#""0x00""#.to_string(),
 		// LitePeople: resolves normally.
 		r#""0xfinal""#.to_string(),
-		LIVE_LITE_COLLECTION.to_string(),
+		LIVE_COLLECTION.to_string(),
 		r#""0x00000000""#.to_string(),
 		page,
 		"null".to_string(),
@@ -850,7 +906,7 @@ fn every_collection_failing_is_reported_as_an_error() {
 		u32::MAX,
 	))
 	.expect_err("no collection resolved, so this is a failure not an empty answer");
-	assert!(matches!(err, StatementAllowanceError::Ring(_)), "unexpected error: {err:?}");
+	std::assert_matches!(err, StatementAllowanceError::Ring(_), "unexpected error: {err:?}");
 }
 
 /// Exhaustion raised by the inner rescan has to name the device's budget on
@@ -860,7 +916,7 @@ fn every_collection_failing_is_reported_as_an_error() {
 fn a_retry_from_a_free_slot_still_names_the_summed_budget() {
 	let target = [0x22; 32];
 	// Both tables free, so the first choice is a free People slot.
-	let mut responses = tables((0..20).map(|_| None).collect(), (0..10).map(|_| None).collect());
+	let mut responses = tables(std::iter::repeat_n(None, 20).collect(), std::iter::repeat_n(None, 10).collect());
 	// Ring revision, then the rescan the duplicate-submit retry performs:
 	// People is now full and every slot is inside its cooldown.
 	responses.push("null".to_string());
@@ -870,14 +926,12 @@ fn a_retry_from_a_free_slot_still_names_the_summed_budget() {
 	let err =
 		scripted_pooled_with_submit_error(responses, target, "Priority is too low").unwrap_err();
 
-	assert!(
-		matches!(
-			err,
-			StatementAllowanceError::Slot(SlotError::NoFreeStatementStoreSlot {
-				period: 7,
-				max: 30
-			})
-		),
+	std::assert_matches!(
+		err,
+		StatementAllowanceError::Slot(SlotError::NoFreeStatementStoreSlot {
+			period: 7,
+			max: 30
+		}),
 		"expected the pooled budget of 20 + 10, not one branch's share: {err:?}"
 	);
 }
@@ -896,14 +950,12 @@ fn on_demand_allocation_reports_exhaustion_rather_than_evicting() {
 	let (outcome, scripted) = scripted_pooled(responses, target, &[], false);
 
 	let err = outcome.expect_err("a full pool cannot allocate without evicting");
-	assert!(
-		matches!(
-			err,
-			StatementAllowanceError::Slot(SlotError::NoFreeStatementStoreSlot {
-				period: 7,
-				max: 30
-			})
-		),
+	std::assert_matches!(
+		err,
+		StatementAllowanceError::Slot(SlotError::NoFreeStatementStoreSlot {
+			period: 7,
+			max: 30
+		}),
 		"unexpected error: {err:?}"
 	);
 	assert!(
@@ -1016,8 +1068,8 @@ fn a_full_table_replaces_the_oldest_replaceable_slot() {
 		},
 	));
 
-	assert!(
-		matches!(outcome.unwrap(), RegistrationOutcome::Registered { seq: 3, .. }),
+	std::assert_matches!(
+		outcome.unwrap(), RegistrationOutcome::Registered { seq: 3, .. },
 		"the oldest occupied slot should have been replaced",
 	);
 }
@@ -1171,7 +1223,7 @@ fn a_full_table_within_the_cooldown_still_fails() {
 fn registration_is_verified_at_the_included_block() {
 	let (outcome, scripted) = scripted_registration(&slot_entry([0x22; 32]));
 
-	assert!(matches!(
+	std::assert_matches!(
 		outcome.unwrap(),
 		RegistrationOutcome::Registered {
 			block_hash,
@@ -1180,7 +1232,7 @@ fn registration_is_verified_at_the_included_block() {
 			collection: PersonhoodCollection::LitePeople,
 		}
 			if block_hash == "0xb10c"
-	));
+	);
 	let (method, params) = scripted.calls().last().cloned().unwrap();
 	assert_eq!(method, "state_getStorage");
 	assert!(
@@ -1196,7 +1248,7 @@ fn a_preselected_slot_is_not_rescanned() {
 	let (outcome, scripted) =
 		scripted_registration_with(&slot_entry([0x22; 32]), Some(Preselected::Free(0)), 0);
 
-	assert!(matches!(outcome.unwrap(), RegistrationOutcome::Registered { seq: 0, .. }));
+	std::assert_matches!(outcome.unwrap(), RegistrationOutcome::Registered { seq: 0, .. });
 	// The ring revision and the verification read at the included block,
 	// and nothing else.
 	assert_eq!(storage_reads(&scripted), 2);

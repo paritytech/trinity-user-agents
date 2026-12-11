@@ -17,11 +17,10 @@ final class MockRemoteConfigManager: RemoteConfigManaging {
         dotNsResolver: nil,
         dotNsNameRegistry: nil,
         coinageInstanceId: nil,
-        fundingUrl: nil,
-        offrampUrl: nil,
         accountDataStoreContract: nil,
         paymentAsset: nil,
-        appSharingUrl: nil
+        appSharingUrl: nil,
+        coinagePrivacyConfig: nil
     )
 
     func fetchRemoteConfigValues() {
@@ -51,14 +50,6 @@ final class MockRemoteConfigManager: RemoteConfigManaging {
             return CompoundOperationWrapper.createWithError(error)
         }
         return CompoundOperationWrapper.createWithResult(chainsToReturn)
-    }
-
-    func asyncWaitXcmTransfers<T: Decodable>() -> CompoundOperationWrapper<T> {
-        CompoundOperationWrapper.createWithError(NSError(domain: "mock", code: 0))
-    }
-
-    func asyncWaitXcmGeneralConfig<T: Decodable>() -> CompoundOperationWrapper<T> {
-        CompoundOperationWrapper.createWithError(NSError(domain: "mock", code: 0))
     }
 
     func asyncWaitW3sMerchants<T: Decodable>() -> CompoundOperationWrapper<T> {

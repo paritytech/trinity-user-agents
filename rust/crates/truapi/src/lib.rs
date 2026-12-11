@@ -43,10 +43,13 @@ use parity_scale_codec::{Decode, Encode};
 pub mod api;
 mod dotns_name;
 pub mod markers;
+mod privileged_product;
+pub use privileged_product::PrivilegedProduct;
 mod product_id;
 pub use product_id::{ExecutableKind, PRODUCT_ID_MAX_BYTES, ProductId, ProductIdError};
 pub mod v01;
 pub mod v02;
+pub mod v03;
 pub mod versioned;
 
 /// A 32-byte value, passed as plain bytes on FFI surfaces. Version-neutral:
@@ -80,44 +83,45 @@ pub mod latest {
 		ChatActions, ChatBotRegistrationStatus, ChatCustomMessage, ChatFile, ChatMedia,
 		ChatMessageContent, ChatReaction, ChatRichText, ChatRoom, ChatRoomParticipation,
 		CodeFormat, ColorToken, ColumnProps, ContactHandle, ContactPickOutcome, ContentAlignment,
-		ContextualAlias, DerivationIndex, Dimensions, FUNDING_DEPOSIT_URI_MAX_BYTES,
-		FUNDING_DETAIL_MAX_BYTES, FUNDING_DETAIL_MAX_CHARS, FundingAssignment, FundingCancelAnswer,
-		FundingCancelDecision, FundingDeposit, FundingDetail, FundingDirection, FundingFact,
-		FundingFailure, FundingFrameOutcome, FundingFrameTarget, FundingInboundUpdate,
-		FundingOutboundUpdate, FundingPayout, FundingQuote, FundingQuoteAnswer, FundingQuoteAsk,
-		FundingQuoteRefusal, FundingRail, FundingReceived, FundingUpdate, GenericError,
-		HorizontalAlignment, HostPlatform, HostSignPayloadData, ImageFit, ImageProps, ImageRef,
-		ImageSource, MaterialFailure, MaterialInstance, MaterialsProps, Modifier,
-		NFT_PURSE_MAX_NAME_BYTES, NftPurseCheque, NftPurseChequeDestination, NftPurseChequeId,
-		NftPurseChequeRecipient, NftPurseChequeRecord, NftPurseClearedItem,
+		ContextualAlias, DerivationIndex, Dimensions, DurableTransactionName,
+		FUNDING_DEPOSIT_URI_MAX_BYTES, FUNDING_DETAIL_MAX_BYTES, FUNDING_DETAIL_MAX_CHARS,
+		FundingAssignment, FundingCancelAnswer, FundingCancelDecision, FundingDeposit,
+		FundingDetail, FundingDirection, FundingFact, FundingFailure, FundingFrameOutcome,
+		FundingFrameTarget, FundingInboundUpdate, FundingOutboundUpdate, FundingPayout,
+		FundingQuote, FundingQuoteAnswer, FundingQuoteAsk, FundingQuoteRefusal, FundingRail,
+		FundingReceived, FundingUpdate, GenericError, HonourAction, HonourDirection, HonourFailure,
+		HonourSubject, HorizontalAlignment, HostPlatform, HostSignPayloadData, ImageFit,
+		ImageProps, ImageRef, ImageSource, MaterialFailure, MaterialInstance, MaterialsProps,
+		Modifier, NFT_PURSE_MAX_NAME_BYTES, NftPurseCheque, NftPurseChequeDestination,
+		NftPurseChequeId, NftPurseChequeRecipient, NftPurseChequeRecord, NftPurseClearedItem,
 		NftPurseClearingReference, NftPurseId, NftPurseIdempotencyKey, NftPurseInfoPage,
 		NftPurseItemKey, NftPurseOwner, NftPursePaymentTransmissionChannel, NftPursePurse,
 		NftPurseReceiveKey, NftPurseStatus, OperationStartedResult, Parameter, PaymentTopUpSource,
-		PocketCard, ProductAccount, ProductAccountId, ProductProofContext, RawPayload,
-		RegisteredRingVrfKey, RemotePermission, RendererNode, ResourceAllocationError,
-		RingLocation, RingLocationJunction, RingVrfKeyDisclosure, RowProps, RuntimeApi,
-		RuntimeSpec, RuntimeType, ScanOutcome, Shape, SignedStatement, Size, Statement,
-		StatementProof, StatementTopic, StorageQueryItem, StorageQueryType, StorageResultItem,
-		TextFieldProps, TextProps, ThemeName, ThemeVariant, TxPayloadExtension, TypographyStyle,
-		VerticalAlignment, VrfSignature, X25519PublicKey,
+		PocketCard, PocketCardSide, ProductAccount, ProductAccountId, ProductProofContext,
+		RawPayload, RegisteredRingVrfKey, RemotePermission, RendererNode, ResourceAllocationError,
+		RetryRules, RetryableFailures, RingLocation, RingLocationJunction, RingVrfKeyDisclosure,
+		RowProps, RuntimeApi, RuntimeSpec, RuntimeType, ScanOutcome, Shape, SignedStatement, Size,
+		Statement, StatementProof, StatementTopic, StorageQueryItem, StorageQueryType,
+		StorageResultItem, TextFieldProps, TextProps, ThemeName, ThemeVariant, TransactionOrigin,
+		TxPayloadExtension, TypographyStyle, VerticalAlignment, VrfSignature, X25519PublicKey,
 	};
 
 	pub use crate::v02::{
 		ChatCallClose, ChatCallRecord, ChatContactEvent, ChatCustomBody, ChatFeedUpdate,
-		ChatMediaItem, ChatMediaMeta, ChatMessage, ChatMessageBody, ChatMessageOrigin,
-		ChatMessageStatus, ChatPageAnchor, ChatPaymentRecord, ChatPreviewMessage,
-		ChatPreviewReaction, ChatReactionDetail, ChatReactionSummary, ChatReply, ChatReplyPreview,
-		ChatResource, ChatRoomActivity, ChatRoomBadge, ChatRoomConfig, ChatRoomFooter,
-		ChatRoomMetadata, ChatRoomPreview, ChatRoomRegistrationStatus, ChatUserAction,
-		RenderContext,
+		ChatIconChange, ChatMediaItem, ChatMediaMeta, ChatMessage, ChatMessageBody,
+		ChatMessageOrigin, ChatMessageStatus, ChatPageAnchor, ChatPaymentRecord,
+		ChatPreviewMessage, ChatPreviewReaction, ChatReactionDetail, ChatReactionSummary,
+		ChatReply, ChatReplyPreview, ChatResource, ChatRoomActivity, ChatRoomBadge, ChatRoomConfig,
+		ChatRoomFooter, ChatRoomMetadata, ChatRoomPreview, ChatRoomRegistrationStatus,
+		ChatUserAction, GameReminderPermission, RenderContext,
 	};
 
 	pub use crate::versioned::{
 		account::latest::*, chain::latest::*, chat::latest::*, coin_payment::latest::*,
 		contacts::latest::*, entropy::latest::*, expanded_card::latest::*, funding::latest::*,
-		funding_provider::latest::*, game::latest::*, local_storage::latest::*, locale::latest::*,
-		nft_purse::latest::*, notifications::latest::*, payment::latest::*, permissions::latest::*,
-		pocket::latest::*, preimage::latest::*, renderer::latest::*,
+		funding_provider::latest::*, game::latest::*, honour::latest::*, local_storage::latest::*,
+		locale::latest::*, nft_purse::latest::*, notifications::latest::*, payment::latest::*,
+		permissions::latest::*, pocket::latest::*, preimage::latest::*, renderer::latest::*,
 		resource_allocation::latest::*, scanner::latest::*, signing::latest::*,
 		statement_store::latest::*, system::latest::*, theme::latest::*,
 	};
@@ -404,7 +408,6 @@ impl<Item, Interrupt> Subscription<Item, Interrupt> {
 
 cfg_select! {
 	feature = "runtime" => {
-		pub mod background_task;
 		pub mod bootstrap;
 		pub mod chain;
 		mod chain_runtime;
@@ -477,6 +480,9 @@ cfg_select! {
 		mod nft_purse;
 
 		#[cfg(not(target_arch = "wasm32"))]
+		mod pgas_claims;
+
+		#[cfg(not(target_arch = "wasm32"))]
 		mod pocket_cards;
 
 		#[cfg(not(target_arch = "wasm32"))]
@@ -485,7 +491,7 @@ cfg_select! {
 		#[cfg(not(target_arch = "wasm32"))]
 		mod materials;
 
-		pub use spawner::Spawner;
+		pub use spawner::{BackgroundTask, Spawner};
 
 		pub use truapi_core::TrUApiCore;
 
@@ -497,7 +503,7 @@ cfg_select! {
 			ProductRuntime, ProductRuntimeControl, ProductRuntimeError,
 		};
 		pub use host_internal::{
-			bulletin::{BitswapError, BulletinCid, BulletinCidError, bitswap_get, preimage_key},
+			bulletin::{BitswapError, bitswap_get, preimage_key},
 			extrinsic::Sr25519Signer,
 		};
 		pub use host_logic::{
@@ -508,7 +514,7 @@ cfg_select! {
 			worker::{WorkerLedger, WorkerTransition},
 		};
 		pub use host_rpc_client::HostRpcClient;
-		pub use image_loader::{ImageError, ImageFormat, ImageReference, LoadedImage, check_image};
+		pub use image_loader::{ImageError, LoadedImage, check_image};
 		#[cfg(not(target_arch = "wasm32"))]
 		pub use materials::{
 			KeepMaterialError, MaterialShader, MaterialsResolution, NodeFallback, NodeMaterials,
@@ -523,8 +529,9 @@ cfg_select! {
 		#[cfg(not(target_arch = "wasm32"))]
 		pub use native_debug::{DebugSinkError, WsDebugSink};
 		pub use platform::{
-			CoreStorageKeyDescription, CoreStorageKeyDescriptionError, CoreStorageKeyOwner,
-			HostIdentity, PairingHostConfig, PermissionAuthorizationRequest,
+			BulletinCid, BulletinCidError, CoreStorageKeyDescription,
+			CoreStorageKeyDescriptionError, CoreStorageKeyOwner, HostIdentity, ImageFormat,
+			ImageReference, PairingHostConfig, PermissionAuthorizationRequest,
 			PermissionAuthorizationStatus, Platform, ProductContext, SigningHostConfig,
 			describe_core_storage_key,
 		};
@@ -536,7 +543,6 @@ cfg_select! {
 			AnnouncedPairing, DevicePairingObserver, FundingFeed, MAX_PAIRING_METADATA_CHARS,
 			PairedSsoPeer, PairingHost, PairingProposal, PairingProposalMetadata, ResponderExit,
 			ResumePairingError, SigningHost, StatementRenewalTarget, WorkerHold,
-			contacts::contact_handle,
 			login_failure::reports_exhausted_period,
 			product_manifest::{encode_cached_root_manifest, worker_manifest_cache_key},
 			statement_allowance,
@@ -549,8 +555,7 @@ cfg_select! {
 		pub use wasm::{
 			WasmPairingHostRuntime, WasmProductRuntime, WasmRendererSubscription,
 			derive_product_account_public_key, describe_core_storage_key_for_wasm,
-			has_trusted_remote_permissions_for_wasm, product_account_address, set_log_level,
-			wire_schema_hash,
+			product_account_address, set_log_level, wire_schema_hash,
 		};
 	},
 	_ => {},

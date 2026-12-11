@@ -24,12 +24,17 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.chatRequest.ChatReques
 import io.paritytech.polkadotapp.feature_chats_api.domain.middleware.bot.ChatBotStateController
 import io.paritytech.polkadotapp.feature_chats_api.domain.middleware.bot.ChatOverlay
 import io.paritytech.polkadotapp.feature_chats_impl.domain.ChatEngine
+import io.paritytech.polkadotapp.feature_chats_impl.domain.error.MediaShareError
+import io.paritytech.polkadotapp.feature_chats_impl.domain.error.asMediaShareError
+import io.paritytech.polkadotapp.feature_chats_impl.presentation.error.toPresentationError
+import io.paritytech.polkadotapp.feature_chats_impl.presentation.shareToChat.ShareToChatPayload
+import io.paritytech.polkadotapp.feature_chats_impl.share.MediaShareHandler
 import io.paritytech.polkadotapp.feature_coinage_api.domain.deposit.AutoConvertDepositService
 import io.paritytech.polkadotapp.feature_coinage_api.domain.externalPayment.ExternalPaymentWorkerStarter
 import io.paritytech.polkadotapp.feature_coinage_api.domain.service.CoinageServiceStarter
 import io.paritytech.polkadotapp.feature_connection_status_api.presentation.mixin.ChainHealthMixin
 import io.paritytech.polkadotapp.feature_products_impl.domain.exploreProducts.ExploreProductsService
-import io.paritytech.polkadotapp.feature_products_impl.domain.funding.FundingProductsWarmUp
+import io.paritytech.polkadotapp.feature_products_impl.presentation.workerCrash.WorkerCrashNotifier
 import io.paritytech.polkadotapp.feature_settings_impl.domain.interactors.SyncPriceCurrencyChange
 import io.paritytech.polkadotapp.feature_splash_api.presentation.SplashPassedObserver
 import io.paritytech.polkadotapp.feature_sso_impl.domain.SsoService
@@ -40,6 +45,7 @@ import io.paritytech.polkadotapp.tools_remoteconfig_api.RemoteConfigService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
@@ -62,8 +68,9 @@ class RootViewModel @Inject constructor(
     private val ssoService: SsoService,
     private val chatRequestServiceCoordinator: ChatRequestServiceCoordinator,
     private val exploreProductsService: ExploreProductsService,
-    private val fundingProductsWarmUp: FundingProductsWarmUp,
     private val jwtAuthWarmUpService: JwtAuthWarmUpService,
+    private val mediaShareHandler: MediaShareHandler,
+    private val workerCrashNotifier: WorkerCrashNotifier,
     navigationHolder: NavigationHolder,
     appThemeSelector: AppThemeSelector,
     chatBotStateController: ChatBotStateController,
@@ -123,6 +130,7 @@ class RootViewModel @Inject constructor(
             launch { chatBotStateController.applyDefaultBotStates() }
             launch { rootInteractor.printAccountAddresses() }
             launch { checkDevReset() }
+            launch { workerCrashNotifier.showNotices() }
         }
         watchSsoEvents(servicesScope)
     }
@@ -143,7 +151,6 @@ class RootViewModel @Inject constructor(
         if (FeatureOption.BROWSE_TAB.isEnabled) {
             scope.launch { exploreProductsService.warmUpExploreLoading() }
         }
-        scope.launch { fundingProductsWarmUp.warmUp() }
     }
 
     override val showDevResetPrompt = MutableStateFlow(false)
@@ -175,12 +182,28 @@ class RootViewModel @Inject constructor(
     private val _showDeeplinkOutcome = OneShotEventChannel<DeeplinkProcessingOutcome>()
     val showDeeplinkOutcome = _showDeeplinkOutcome.receiveAsFlow()
 
+    fun onRestoredPastSplash() {
+        splashPassedObserver.setSplashPassed()
+    }
+
     fun handleDeepLink(uri: Uri) = launch {
         splashPassedObserver.awaitSplashPassed()
         val outcome = deeplinkHandler.handle(uri)
             .onFailure { Timber.e(it, "Failed to handle deeplink") }
             .flatten()
         _showDeeplinkOutcome.trySend(outcome)
+    }
+
+    fun handleMediaShare(payload: ShareToChatPayload) = launch {
+        splashPassedObserver.awaitSplashPassed()
+
+        val result = if (isOnboarded.first()) {
+            mediaShareHandler.handle(payload)
+        } else {
+            Result.failure(MediaShareError.NoAccount)
+        }
+
+        result.onFailure { showPresentationError(it.asMediaShareError().toPresentationError()) }
     }
 
     private fun watchSsoEvents(scope: CoroutineScope) {

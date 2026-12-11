@@ -9,7 +9,7 @@ struct TrUAPIWsBridgeTests {
     func anOpenRenderDoesNotHoldAWorkerAfterTheLastConsumerLeaves() async throws {
         let bridge = StubHostBridge()
         let runtime = try TrUAPIHostRuntime(bridge: bridge, runtimeConfig: Self.makeHostRuntimeConfig())
-        let product = try ProductId("shared.dot")
+        let product = try ProductId("shared.testnet")
         let chat = runtime.claimWorker(productId: product)
         let pocket = runtime.claimWorker(productId: product)
         let execution = try runtime.openProductExecution(
@@ -90,7 +90,7 @@ struct TrUAPIWsBridgeTests {
         let execution = try runtime.openProductExecution(
             bridge: bridge,
             configuration: ProductExecutionConfig(
-                productId: ProductId("test.dot"),
+                productId: ProductId("test.testnet"),
                 executionKind: .app
             )
         )
@@ -127,7 +127,7 @@ struct TrUAPIWsBridgeTests {
         let execution = try runtime.openProductExecution(
             bridge: bridge,
             configuration: ProductExecutionConfig(
-                productId: ProductId("test.dot"),
+                productId: ProductId("test.testnet"),
                 executionKind: .app
             )
         )
@@ -165,7 +165,7 @@ struct TrUAPIWsBridgeTests {
         let execution = try runtime.openProductExecution(
             bridge: bridge,
             configuration: ProductExecutionConfig(
-                productId: ProductId("test.dot"),
+                productId: ProductId("test.testnet"),
                 executionKind: .app
             )
         )
@@ -178,10 +178,10 @@ struct TrUAPIWsBridgeTests {
 
         let rebound = "truapi.ws_bridge.relistened port=\(endpoint.port)"
         let deadline = Date().addingTimeInterval(5)
-        while !bridge.coreLogs.contains(rebound), Date() < deadline {
+        while !bridge.coreEvents.contains(rebound), Date() < deadline {
             try await Task.sleep(for: .milliseconds(20))
         }
-        #expect(bridge.coreLogs.contains(rebound))
+        #expect(bridge.coreEvents.contains(rebound))
         let url = try #require(URL(string: "ws://127.0.0.1:\(endpoint.port)/?t=\(endpoint.token)"))
         let task = URLSession.shared.webSocketTask(with: url)
         task.resume()
@@ -274,8 +274,9 @@ final class StubCoreStorage: HostCoreStorageBackend, @unchecked Sendable {
     }
 }
 
-/// The previewnet stack host builds bundle, read from the repository's
-/// `stacks/`, so the core verifies a real descriptor against its link.
+/// The previewnet stack the preview build bundles: its config and descriptor
+/// read from the repository's `stacks/`, so the core reads a real config and
+/// verifies a real descriptor against its link.
 ///
 /// The tests run on a simulator, which reads the host file system, so the
 /// path comes from this file's location rather than a test bundle resource.
@@ -284,11 +285,9 @@ func previewnetStack() throws -> BundledStack {
         .deletingLastPathComponent()
         .appendingPathComponent("../../../stacks")
         .standardizedFileURL
-    let link = try String(contentsOf: stacks.appendingPathComponent("previewnet.link"), encoding: .utf8)
     return try BundledStack(
-        pointer: link.trimmingCharacters(in: .whitespacesAndNewlines),
-        descriptor: Data(contentsOf: stacks.appendingPathComponent("previewnet.json")),
-        reservedValues: ReservedValuesPolicy(allowed: false)
+        config: Data(contentsOf: stacks.appendingPathComponent("preview.build.json")),
+        descriptor: Data(contentsOf: stacks.appendingPathComponent("previewnet.json"))
     )
 }
 
@@ -315,6 +314,7 @@ final class StubHostBridge: HostBridge, @unchecked Sendable {
     let coreStorage: HostCoreStorageBackend = StubCoreStorage()
     private let logLock = NSLock()
     private var logs: [String] = []
+    private var events: [String] = []
     private let permissionLock = NSLock()
     private var remoteDecisions: [PermissionDecision]
     private var deviceDecisions: [PermissionDecision]
@@ -333,8 +333,17 @@ final class StubHostBridge: HostBridge, @unchecked Sendable {
         logLock.withLock { logs }
     }
 
+    var coreEvents: [String] {
+        logLock.withLock { events }
+    }
+
     func onCoreLog(marker: String, detail: String) {
         logLock.withLock { logs.append("\(marker) \(detail)") }
+    }
+
+    func onCoreEvent(marker: String, attributes: [CoreAttribute]) {
+        let fields = attributes.map { "\($0.key)=\($0.value.testText)" }.joined(separator: " ")
+        logLock.withLock { events.append("\(marker) \(fields)") }
     }
 
     private func nextDeviceDecision(request: HostDevicePermissionRequest) -> PermissionDecision {
@@ -371,13 +380,20 @@ final class StubHostBridge: HostBridge, @unchecked Sendable {
     func localStorageClear(key: String) throws { try storage.clear(key: key) }
 }
 
-// Conforms to `ChatHostBridge` so a new requirement there fails this job.
-// Every member is written out: the protocol supplies no defaults.
+// Conforms to `ChatHostBridge`, so a new requirement without a default fails
+// this job. The stub writes each member, also the members that have a default.
 final class StubChatHostBridge: ChatHostBridge {
     func createRoom(
         roomId _: String,
         name _: String,
         icon _: String
+    ) async throws -> ChatRoomRegistrationStatus { .new }
+
+    func createRoom(
+        roomId _: String,
+        name _: String,
+        icon _: ImageSource?,
+        config _: ChatRoomConfig
     ) async throws -> ChatRoomRegistrationStatus { .new }
 
     func registerBot(
@@ -393,4 +409,33 @@ final class StubChatHostBridge: ChatHostBridge {
     func setRoomFooter(roomId _: String, footer _: ChatRoomFooter) async throws {}
 
     func listRooms() async throws -> [ChatRoom] { [] }
+
+    func room(roomId _: String) async throws -> ChatRoomState { .unknown }
+
+    func setRoomMetadata(roomId _: String, metadata _: ChatRoomMetadata) async throws -> ChatRoomChangeOutcome {
+        .applied
+    }
+
+    func setRoomPreview(roomId _: String, preview _: ChatRoomPreview) async throws -> ChatRoomChangeOutcome {
+        .applied
+    }
+
+    func deleteRoom(roomId _: String) async throws -> ChatRoomChangeOutcome { .applied }
+
+    func updateFeed(
+        roomId _: String,
+        update _: ChatFeedUpdate,
+        persist _: Bool
+    ) async throws -> ChatRoomChangeOutcome { .applied }
+}
+
+private extension CoreAttributeValue {
+    /// What an attribute reads as in an expectation here.
+    var testText: String {
+        switch self {
+        case let .text(value): value
+        case let .count(value): String(value)
+        case let .flag(value): String(value)
+        }
+    }
 }

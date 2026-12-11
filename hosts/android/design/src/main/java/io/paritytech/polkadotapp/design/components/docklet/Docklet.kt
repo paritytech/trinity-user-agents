@@ -8,10 +8,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.indication
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -21,14 +18,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -36,6 +31,7 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -59,7 +55,6 @@ import io.paritytech.polkadotapp.design.utils.blurEffect
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 
-private val SlotIconSize = 28.dp
 private val HighlightMillis = DockletMotion.HighlightDuration.inWholeMilliseconds.toInt()
 
 enum class DockletSlotHighlight { None, Emphasized, Selected }
@@ -71,6 +66,7 @@ data class DockletSlot(
     val highlight: DockletSlotHighlight,
     val badgeCount: Int,
     val warning: Boolean,
+    val testTag: String? = null,
     val onClick: () -> Unit,
 )
 
@@ -161,6 +157,7 @@ private fun SlotRow(
     BoxWithConstraints(modifier = modifier) {
         val centres = DockletGeometry.slotCentres(maxWidth)
         val spans = DockletGeometry.touchSpans(maxWidth)
+        val highlightWidth = DockletGeometry.highlightWidth(maxWidth)
         val selectedIndex = slots.indexOfFirst { it.highlight == DockletSlotHighlight.Selected }
         val highlightCentre by animateDpAsState(
             targetValue = centres.getOrElse(selectedIndex) { centres.first() },
@@ -170,8 +167,8 @@ private fun SlotRow(
         if (selectedIndex in centres.indices) {
             PolkadotSurface(
                 modifier = Modifier
-                    .offset { IntOffset((highlightCentre - DockletGeometry.SlotWidth / 2).roundToPx(), 0) }
-                    .size(DockletGeometry.SlotWidth, DockletGeometry.ItemRowHeight),
+                    .offset { IntOffset((highlightCentre - highlightWidth / 2).roundToPx(), 0) }
+                    .size(highlightWidth, DockletGeometry.ItemRowHeight),
                 shape = CircleShape,
                 color = LocalDockletPalette.current.highlight,
             ) {}
@@ -188,8 +185,12 @@ private fun SlotRow(
 }
 
 @Composable
-private fun SlotItem(span: DockletSpan, slot: DockletSlot, iconShift: Dp, onClick: () -> Unit) {
-    val interactionSource = remember { MutableInteractionSource() }
+private fun SlotItem(
+    span: DockletSpan,
+    slot: DockletSlot,
+    iconShift: Dp,
+    onClick: () -> Unit,
+) {
     val selection by animateFloatAsState(
         targetValue = if (slot.highlight == DockletSlotHighlight.None) 0f else 1f,
         animationSpec = tween(HighlightMillis, easing = DockletMotion.HighlightEasing),
@@ -202,26 +203,20 @@ private fun SlotItem(span: DockletSpan, slot: DockletSlot, iconShift: Dp, onClic
             .width(span.width)
             .fillMaxHeight()
             .semantics { contentDescription = slot.contentDescription }
+            .then(slot.testTag?.let { Modifier.testTag(it) } ?: Modifier)
             .clickable(
-                interactionSource = interactionSource,
+                interactionSource = null,
                 indication = null,
                 role = Role.Tab,
                 onClick = onClick,
             ),
         contentAlignment = Alignment.Center,
     ) {
-        Box(
-            modifier = Modifier
-                .offset { IntOffset(iconShift.roundToPx(), 0) }
-                .requiredSize(DockletGeometry.SlotWidth, DockletGeometry.ItemRowHeight)
-                .clip(CircleShape)
-                .indication(interactionSource, LocalIndication.current),
-        )
         Box(modifier = Modifier.offset { IntOffset(iconShift.roundToPx(), 0) }) {
             Box(
                 modifier = Modifier
                     .padding(horizontal = PolkadotTheme.spacings.small)
-                    .size(SlotIconSize),
+                    .size(DockletGeometry.SlotIconSize),
             ) {
                 NovaIcon(
                     modifier = Modifier.fillMaxSize(),

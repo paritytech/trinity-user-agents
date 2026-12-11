@@ -1,0 +1,162 @@
+name: Refresh Stack Descriptors
+
+# Refresh the stack descriptors bundled in truapi-host (how the CLI uses them:
+# rust/crates/truapi-host-cli/SPEC.md §14.1) and the light specs they list. A descriptor that changed
+# only the light specs it lists, such as a relay's new warp-sync checkpoint, is refreshed once a week
+# like the chain specs in update-chain-specs.yml. Any other change opens the PR the day the stack
+# publishes it.
+on:
+  schedule:
+    # Daily at 01:00 UTC.
+    - cron: "0 1 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  branch:
+    name: Find an open refresh PR
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    outputs:
+      open: ${{ steps.pull-request.outputs.open }}
+    steps:
+      - name: Find an open refresh PR
+        id: pull-request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          open="$(gh pr list --repo "$GITHUB_REPOSITORY" --head auto/stack-update --state open \
+            --json number --jq length)"
+          if [ "$open" -gt 0 ]; then
+            echo "::notice::the refresh PR from auto/stack-update is open; merge or close it to resume the scheduled refresh"
+            echo "open=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  update:
+    name: Update Stack Descriptors
+    needs: branch
+    if: ${{ !cancelled() && needs.branch.result != 'failure' && needs.branch.outputs.open != 'true' }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The released truapi-host bundles the stacks, so a change to what `stack bundle`
+      # compares or pins applies here one release later.
+      - name: Install truapi-host
+        uses: ./.github/actions/install-truapi-host
+        with:
+          version: latest
+
+      - name: Refresh stack descriptors
+        run: bash scripts/update-stacks.sh
+
+      - name: Limit light-spec-only refreshes to one a week
+        if: ${{ !cancelled() && github.event_name == 'schedule' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          projection='del(.sequence) | .chains |= map(del(.lightSpec.sha256, .lightSpec.url))'
+          for copy in $(git diff --name-only --diff-filter=M -- 'stacks/*.json' ':(exclude)stacks/light-specs/*' ':(exclude)stacks/*.build.json'); do
+            head_payload="$(git show "HEAD:$copy" | jq -r .payload | base64 -d | jq -S "$projection")"
+            if [ "$head_payload" = "$(jq -r .payload "$copy" | base64 -d | jq -S "$projection")" ]; then
+              light_specs="stacks/light-specs/$(basename "$copy")"
+              [ -f "$light_specs" ] || light_specs=""
+              bash scripts/defer-checkpoint-refresh.sh "$copy" ${light_specs:+"$light_specs"}
+            fi
+          done
+
+      # A failed stack refresh still opens the PR with what did refresh, and leaves the run red.
+      - name: Check for changes
+        id: diff
+        if: ${{ !cancelled() }}
+        run: |
+          if git diff --quiet stacks/; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Write changeset
+        if: ${{ !cancelled() && steps.diff.outputs.changed == 'true' }}
+        run: bash scripts/write-refresh-changeset.sh "$GITHUB_RUN_ID"
+
+      # A copy is one line of base64, and the core pins a stack allowed reserved values to
+      # the copy its build bundles, so the PR shows whoever approves it what changed inside.
+      - name: Decode the changed copies
+        id: copies
+        if: ${{ !cancelled() && steps.diff.outputs.changed == 'true' }}
+        run: |
+          decode() { jq -r .payload | base64 -d | jq -S .; }
+          section="$RUNNER_TEMP/copies.md"
+          : >"$section"
+          for copy in $(git status --porcelain --untracked-files=all -- 'stacks/*.json' ':(exclude)stacks/light-specs/*' ':(exclude)stacks/*.build.json' | cut -c4-); do
+            {
+              echo "\`$copy\`:"
+              echo
+              echo '```diff'
+              diff -u --label main --label refreshed \
+                <(git show "HEAD:$copy" 2>/dev/null | decode) \
+                <([ ! -f "$copy" ] || decode <"$copy") || true
+              echo '```'
+              echo
+            } >>"$section"
+          done
+          cat "$section"
+          if [ -s "$section" ]; then
+            delimiter="copies-$(openssl rand -hex 8)"
+            {
+              echo "diff<<$delimiter"
+              echo "Each changed descriptor, decoded and compared with main:"
+              echo
+              cat "$section"
+              echo "$delimiter"
+            } >>"$GITHUB_OUTPUT"
+          fi
+
+      - name: Create Pull Request
+        if: ${{ !cancelled() && steps.diff.outputs.changed == 'true' }}
+        uses: peter-evans/create-pull-request@5f6978faf089d4d20b00c7766989d076bb2fc7f1 # v8.1.1
+        with:
+          title: "chore: refresh bundled stack descriptors"
+          body: |
+            Automated refresh of the stack descriptors bundled in truapi-host (`stacks/`), with
+            the changeset they need.
+
+            The scheduled refresh leaves this branch alone while this PR is open, so a commit
+            pushed to it stays and a queued merge is not disturbed. Merge or close this PR to
+            resume it. A manual run rebuilds the branch from main regardless and drops pushed
+            commits.
+            The newest head can also end up with no checks attached even though earlier ones had
+            them. If none are shown below, push an empty commit before merging rather than
+            assuming the suite passed.
+
+            If `test_bundled_light_specs_match_the_bundled_copies` fails, a descriptor in `stacks/`
+            names a light spec that `stacks/light-specs/` does not hold or that fails the check.
+            `scripts/update-stacks.sh` writes both together, so rerun it rather than editing either
+            file.
+
+            If `test_stacks_build_configs` fails, a refreshed copy no longer passes a host build
+            config in `stacks/`, for instance because it now names a reserved value.
+            `scripts/update-stacks.sh` keeps the previous copy of such a stack when the released
+            truapi-host can check that config. Otherwise put that stack's previous copy, and
+            its `stacks/light-specs/` file if it has one, back on this branch so the other
+            refreshes can merge.
+
+            If `test_built_in_network_hosts` fails, a stack moved an endpoint: confirm the new
+            host is a test network before adding it to `TEST_NETWORK_HOSTS` in
+            `rust/crates/truapi-host-cli/src/network/tests.rs`.
+
+            Users get the refreshed stack descriptors with the next truapi-host release.
+
+            ${{ steps.copies.outputs.diff }}
+          branch: auto/stack-update
+          commit-message: "chore: refresh bundled stack descriptors"
+          delete-branch: true
+          labels: dependencies

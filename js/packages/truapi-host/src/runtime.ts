@@ -57,21 +57,18 @@ export interface ChainConnection {
 export type LogLevel = string;
 
 /**
- * A host build's policy on reserved values for its stack. The core reserves
- * Polkadot's genesis hashes and the `dot` TLD. A build can reserve more here
- * and cannot reserve fewer. A stack that names a reserved value, the core's or
- * the build's, under any chain role starts only when `allowed` is set.
- *
- * The core refuses a policy that would reserve less than it says: a field this
- * type does not have, `allowed` together with extra values, which the allowed
- * stack may name anyway, and an extra TLD that no stack can have. It refuses
- * the policy before it reads the stack.
+ * A test stack's policy on reserved values. The core reserves Polkadot's
+ * genesis hashes and the `dot` TLD, and a policy can reserve more. A stack
+ * that names a reserved value starts only when `allowed` is set. The core
+ * refuses a policy it cannot read or that would reserve less than it says,
+ * before it checks the stack. `ReservedValuesPolicy` in
+ * `rust/crates/truapi/src/stack.rs` has the rules. A bundled stack's policy
+ * is in its build config.
  */
 export interface ReservedValuesPolicy {
   /**
-   * Whether the stack may name reserved values. Only a Polkadot or
-   * Polkadot-fork build sets it, and then reserves no extra values. Defaults
-   * to `false`.
+   * Whether the stack may name reserved values. A build that sets it reserves
+   * no extra values. Defaults to `false`.
    */
   allowed?: boolean;
   /**
@@ -81,26 +78,27 @@ export interface ReservedValuesPolicy {
   extraGenesisHashes?: (string | Uint8Array)[];
   /**
    * dotNS TLDs reserved on top of the core's, each written as a stack's TLD
-   * is, without the leading dot. The core's refusal of any other entry names
-   * the TLDs a stack can have.
+   * is, without the leading dot. The core refuses an entry no stack can have:
+   * one that is not a DNS label, or is `li` or `localhost`.
    */
   extraTlds?: string[];
 }
 
-/** The Trinity stack a host build bundles. */
+/**
+ * The Trinity stack a host build bundles: the bytes of its build config and
+ * of the descriptor copy the config names, as the build ships them. The core
+ * reads the stack's link and the build's policy on reserved values from the
+ * config, and refuses a config it cannot read. `BuildConfig` in
+ * `rust/crates/truapi/src/stack/build_config.rs` has the format.
+ */
 export interface BundledStack {
+  /** The build config's bytes, a `*.build.json` file. */
+  config: Uint8Array;
   /**
-   * The stack's link, `polkadotapp://stack?key=0x…&url=…`. It must carry a key:
-   * the core refuses an unsigned stack.
-   */
-  pointer: string;
-  /**
-   * The bundled descriptor's bytes as served: a signed envelope that verifies
-   * under the pointer's key.
+   * The bundled descriptor's bytes as served. When the config's link carries
+   * a key, they are a signed envelope that verifies under it.
    */
   descriptor: Uint8Array;
-  /** The build's policy on reserved values. Defaults to refusing the core's. */
-  reservedValues?: ReservedValuesPolicy;
 }
 
 /** A fetch of the stack's descriptor for the host to make. */
@@ -126,17 +124,68 @@ export type StackFetchResponse =
   /** `304 Not Modified`. */
   | { status: "notModified" };
 
+/**
+ * A difference between the stack's descriptor and what one of its chains
+ * answered.
+ */
+export type StackMismatch =
+  | {
+      /**
+       * The chain's last connection reached one with a different genesis
+       * hash from the descriptor's, as happens after a chain restarts from
+       * genesis. The core refused that connection.
+       */
+      kind: "genesisHash";
+      /** The chain's role in the descriptor. */
+      role: string;
+      /** The genesis hash the descriptor names, as `0x` hex. */
+      named: string;
+      /** The genesis hash the chain gave, as `0x` hex. */
+      answered: string;
+    }
+  | {
+      /**
+       * People's `NetworkSuffix` is not the descriptor's `tld`. The core
+       * derives its identities under `peopl.<tld>` and builds proof contexts
+       * with People's suffix, so an identity derived under one does not match
+       * the other. The core keeps using People.
+       *
+       * A signing host reads the suffix during its allowance work and keeps it
+       * in memory only. A runtime built again, after a relaunch or for
+       * `restartRequired`, lists none until it reads the suffix itself.
+       */
+      kind: "networkSuffix";
+      /** The descriptor's `tld`. */
+      named: string;
+      /**
+       * The suffix People gave. Printable ASCII stays as it is, apart from a
+       * backslash, single quote or double quote, which gets a backslash before
+       * it. Any other byte is written as `\t`, `\r`, `\n` or `\xNN`.
+       */
+      answered: string;
+    };
+
 /** The stack the core runs, and what the host shows and does about it. */
 export interface StackStatus {
   /**
    * The verified descriptor the core runs, as plain descriptor JSON. The
-   * host's own features read their chains and services from it.
+   * host's own features read their chains and services from it. On a `stack`
+   * allowed reserved values each chain's `lightSpec` is the bundled
+   * descriptor's. It carries no signature, so a light client opens from the
+   * served bytes of a copy instead. On a `stack` allowed reserved values that
+   * is the bundled one. On any other stack the bundled copy names the chains
+   * from before a wipe, and the core does not hand out the served bytes of a
+   * copy it took: a host that follows a wipe on its light client runs its own
+   * stack reader, such as `@parity/trinity-stack/reader`, and opens from the
+   * copy it accepted.
    */
   descriptor: string;
   /**
    * The descriptor's `generation`, which changes when the stack restarts its
-   * chains. Key cached chain data by it, such as a light client's database:
-   * data kept under another generation is for chains that are gone.
+   * chains. An operator can leave it unchanged after a wipe that gave a chain a
+   * new genesis hash, so store data cached for a chain, such as a light
+   * client's database, under the generation and that chain's genesis hash: data
+   * stored under another pair is for a chain that is gone.
    */
   generation: string;
   /**
@@ -150,12 +199,19 @@ export interface StackStatus {
    */
   expired: boolean;
   /**
-   * The core stored a newer copy that changes a chain, the network or the
-   * generation. It runs that copy from its next start, so build the runtime
-   * again to follow it. A copy on another TLD is refused and never sets it.
+   * The core stored a newer copy that changes the genesis hash of the relay,
+   * Asset Hub, People or Bulletin chain, the network, the generation or the
+   * `accountDataStore` contract. It runs that copy from its next start, so
+   * build the runtime again to follow it. A copy that changes a field the
+   * bundled descriptor pins, such as the TLD, never sets it: the core refuses
+   * that copy.
    */
   restartRequired: boolean;
-  /** The last finished fetch. Not set before the first one. */
+  /**
+   * The last finished fetch. Not set before the first one. A fetch that
+   * changed the stored record finishes once that record is stored or its
+   * store fails; the whole status shows it only from then on.
+   */
   lastRefresh?: {
     /**
      * `current`: the published descriptor is the copy the core holds.
@@ -171,6 +227,18 @@ export interface StackStatus {
      */
     reason?: string;
   };
+  /**
+   * Where a chain's last answer differed from the descriptor the core runs:
+   * its chains in the descriptor's order, then People's `NetworkSuffix`. The
+   * suffix is listed only once this runtime has read it, so a suffix that is
+   * not listed may not have been read yet. While a chain is listed, a host
+   * with `fetchStackDescriptor` is asked for the descriptor every five minutes
+   * instead of every hour, until a newer copy sets `restartRequired` or the
+   * published copy changes a pinned field, which only a new build takes. A light
+   * client answers from its own chain spec, so it never lists a chain that
+   * restarted.
+   */
+  mismatches: StackMismatch[];
 }
 
 /**
@@ -190,16 +258,21 @@ export interface StackCallbacks {
     request: StackFetchRequest,
   ): StackFetchResponse | Promise<StackFetchResponse>;
   /**
-   * The stack's status when the runtime starts, and on each change. A host
-   * without `fetchStackDescriptor` gets the one at start. A runtime built
-   * from a test stack has no status and calls neither callback.
+   * The stack's status when the runtime starts, and on each change. For a
+   * host without `fetchStackDescriptor` only `mismatches` can change. A
+   * runtime built from a test stack has no status and calls neither callback.
    */
   stackChanged?(status: StackStatus): void;
 }
 
 /** Configuration for one product runtime hosted by the wasm core. */
 export interface ProductRuntimeConfig {
-  /** Stable identifier used to scope product accounts, permissions, and storage. */
+  /**
+   * Stable identifier used to scope product accounts, permissions, and storage.
+   * It is an id the host's stack serves. A pairing or signing host runtime's
+   * `parseProductId` gives it for a name, such as one written under `dot` on
+   * a stack with another TLD.
+   */
   productId: ProductId;
   /** Trusted executable kind selected by the host; defaults to `App`. */
   executionKind?: ExecutableKind;

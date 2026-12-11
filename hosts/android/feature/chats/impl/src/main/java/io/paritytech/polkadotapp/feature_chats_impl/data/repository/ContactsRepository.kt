@@ -8,6 +8,7 @@ import io.paritytech.polkadotapp.database.dao.ContactDao
 import io.paritytech.polkadotapp.feature_chats_api.domain.BlockedContactsRepository
 import io.paritytech.polkadotapp.feature_chats_api.domain.ChatPushId
 import io.paritytech.polkadotapp.feature_chats_api.domain.ChatPushToken
+import io.paritytech.polkadotapp.feature_chats_api.domain.PeerLeftChatRepository
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatId
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.Contact
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ContactWithChatRequest
@@ -16,6 +17,7 @@ import io.paritytech.polkadotapp.feature_chats_impl.data.model.toDomain
 import io.paritytech.polkadotapp.feature_chats_impl.data.model.toLocal
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ContactWithDevicePresence
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import javax.inject.Inject
 import kotlin.time.Instant
@@ -28,6 +30,12 @@ interface ContactsRepository {
 
     /** Established contacts (`establishedAt != null && > after`). Used for device-sync. */
     suspend fun getEstablishedAfter(after: Instant): List<Contact>
+
+    suspend fun getBlockedContacts(): List<Contact>
+
+    suspend fun getBlockChangedAfter(after: Instant): List<Contact>
+
+    suspend fun setBlockedFromSync(accountId: AccountId, isBlocked: Boolean)
 
     fun subscribeContacts(): Flow<List<Contact>>
     fun subscribeContact(accountId: AccountId): Flow<Contact?>
@@ -92,7 +100,7 @@ fun ContactsRepository.subscribeContactsWithChatRequestsByContactId(): Flow<Map<
 class RealContactsRepository @Inject constructor(
     private val dao: ContactDao,
     private val chatSearchRecentsRepository: ChatSearchRecentsRepository,
-) : ContactsRepository, BlockedContactsRepository {
+) : ContactsRepository, BlockedContactsRepository, PeerLeftChatRepository {
     override suspend fun getContacts(): List<Contact> {
         return dao.getAll().map { it.toDomain() }
     }
@@ -111,6 +119,14 @@ class RealContactsRepository @Inject constructor(
 
     override suspend fun getEstablishedAfter(after: Instant): List<Contact> {
         return dao.getEstablishedAfter(after.toEpochMilliseconds()).map { it.toDomain() }
+    }
+
+    override suspend fun getBlockedContacts(): List<Contact> {
+        return dao.getBlocked().map { it.toDomain() }
+    }
+
+    override suspend fun getBlockChangedAfter(after: Instant): List<Contact> {
+        return dao.getBlockChangedAfter(after.toEpochMilliseconds()).map { it.toDomain() }
     }
 
     override fun subscribeContacts(): Flow<List<Contact>> {
@@ -172,7 +188,11 @@ class RealContactsRepository @Inject constructor(
     }
 
     override suspend fun setBlocked(accountId: AccountId, isBlocked: Boolean) {
-        dao.updateIsBlocked(accountId.value, isBlocked)
+        dao.updateIsBlocked(accountId.value, isBlocked, changedAt = System.currentTimeMillis())
+    }
+
+    override suspend fun setBlockedFromSync(accountId: AccountId, isBlocked: Boolean) {
+        dao.updateIsBlockedFromSync(accountId.value, isBlocked)
     }
 
     override fun subscribeBlockedContacts(): Flow<List<Contact>> {
@@ -187,6 +207,12 @@ class RealContactsRepository @Inject constructor(
     override fun subscribeContact(accountId: AccountId): Flow<Contact?> {
         return dao.subscribeByAccountId(accountId.value)
             .map { it?.toDomain() }
+    }
+
+    override fun subscribeIsPeerLeft(contactAccountId: AccountId): Flow<Boolean> {
+        return subscribeContact(contactAccountId)
+            .map { it?.isPeerLeft == true }
+            .distinctUntilChanged()
     }
 
     override suspend fun updateChatRequestId(accountId: AccountId, chatRequestId: String?) {

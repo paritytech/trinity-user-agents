@@ -168,13 +168,14 @@ Optional — an absent key disables or degrades the feature it drives:
 | Parameter | Type | Used for |
 |-----------|------|----------|
 | `latest_ios_version` | string | Latest published app version; logged only. |
-| `funding_config` | JSON object | `{"onrampUrl": "getcash.dot", "offrampUrl": "https://getcash.dot/offramp"}` — the dApp destinations the CASH card opens for top up and withdraw, each a dot-domain or a full URL. Without them the CASH card entry points report unavailable. |
-| `funding_domain` | string | Legacy DotNS label of the funding dApp; read only when `funding_config.onrampUrl` is absent. |
 | `cross_chain_transfers`, `xcm_general_config` | JSON | XCM transfer routes for the deposit flow (`XcmTransfersSyncService`). Deposits via XCM stay unavailable without them. |
 | `transaction_extension_versions` | JSON object | `{"<chainId>": <uint8>}` — transaction-extension version per chain; defaults to `0`. |
+| `coinage_privacy_config` | JSON object | `{"balanced":{"ringFillPercent":20,"anonymityMinutes":10,"anonymityMembers":8},"maxPrivacy":{"ringFillPercent":90,"anonymityMinutes":10,"anonymityMembers":16}}` (the bundled defaults) — when a Balanced or Max privacy voucher becomes spendable (`CoinagePrivacyConfigStore`). `ringFillPercent` (0–100) releases it once the ring holds that share of its capacity; `0` releases it as soon as it lands in a ring. `anonymityMinutes` × `anonymityMembers` (both > 0) is the member-minutes budget of the slower route: ready once minutes since inclusion × (members − unloaded) reaches it, so 8 unclaimed members wait 10 min and 16 wait 5 min under the Balanced defaults. That route stays shut until the inclusion time and the ring's unloaded count have been read, which is where a restored install starts. Every field is optional: a missing or out-of-range field takes its own default, while a value of the wrong type (`7.5`, `"abc"`) drops the whole key to the defaults. A newly activated value applies at the next readiness evaluation, without a restart. Minimum privacy is not configurable. |
 | `collectibles_enabled` | bool | Feature gate for the Collectibles card on the Pocket tab. The card opens the `stash` product on the network's dotNS suffix. |
+| `materials_enabled` | bool | Remote switch for Materials on Pocket card faces. Read once at launch, from the config applied when the core runtime is built, and passed to the core. `false` draws every Materials node Plain from the next launch, and the core answers products that Materials are unsupported. Without the key Materials stay off. |
 | `payment_asset_config` | JSON object | `{"symbol": "CASH", "iconSquareUrl": "https://…/square.svg", "iconWideUrl": "https://…/wide.svg"}` — the payment asset's symbol and logos: a square mark for amounts and payment messages, a wide mark-plus-wordmark for the balance card, as absolute web URLs (SVG or PNG; an SVG must not set `fill="none"` on its root element, which the iOS renderer cannot draw). Each field is optional; anything missing or failing to load falls back to the bundled brand (`BRAND_CASH_SYMBOL` and the built-in mark). Logos are fetched as soon as the config is applied and kept cached by URL, so a change shows on the next config refresh without an app update; publish a changed logo under a new URL. Test assets live in `docs/assets/payment-asset/`. |
 | `app_sharing_url` | string | Download link included in the message the ID card's Share button composes ("Download it at {link} and add me – my username is {username}."). Without it the message is shared without the link sentence. |
+| `funding_config` | JSON object | `{"providers": ["ramp.dot", …]}` — `providers` are the dotNS names of the funding providers the overlay offers; the host lists only these, and the core reads each one's manifest and Worker from dotNS. Names that are not product ids are skipped and logged; repeats count once. A config refresh relists them without a restart. Without it no published provider is offered (test builds still offer the providers they bundle). |
 
 **Chain ids per environment.** `KnownChainId` (`polkadot-app/AppConfig/KnownChains.swift`)
 hardcodes the `chainId` strings the app looks up in `chains_v2`, and
@@ -203,6 +204,14 @@ People chain exposes the native asset at `0` and the app's main asset at `1`
 | `Nightly` | production id | `NIGHTLY` | Stable testnet, full feature set — TestFlight internal testers |
 | `Release` | production id | — | Mainnet — TestFlight internal testers |
 | `Safetynet` | `…​.safety` | `NIGHTLY` | Nightly chains, Release feature set — the release build proven before release; separate app, installs alongside production |
+
+Each configuration also ships the Trinity stack its build config names, through the `TRINITY_STACK_BUILD_CONFIG`
+build setting: `stacks/preview.build.json` for Debug and DevCI, and `stacks/nightly.build.json` for Nightly and
+Safetynet, as paths relative to the repository root. Release names none, so a Release build or archive fails until one
+is passed. Parity's is `stacks/release.build.json`, and a fork passes its own. The TestFlight Release pipeline runs
+`truapi-host stack verify --config stacks/release.build.json` before it builds, so a copy that expired after the last
+refresh fails the run. When the installed `truapi-host` cannot check a build config, the pipeline warns and builds
+without the check. A fork's pipeline needs the same step with its own config.
 
 Brand identity lives in `Configs/brand.xcconfig`, included by every
 `Configs/base.*.xcconfig`. Change it to your own identifiers before signing or
@@ -259,11 +268,12 @@ provisioning profile via the export options when archiving.
 # Generate build-time config (also run automatically by the Xcode build phase)
 ./Runscripts/generate_secrets.sh
 
-# Archive
+# Archive, with the build config the release ships
 xcodebuild -project polkadot-app.xcodeproj \
   -scheme polkadot-app \
   -configuration Release \
   -archivePath build/polkadot-app.xcarchive \
+  TRINITY_STACK_BUILD_CONFIG=stacks/release.build.json \
   archive
 
 # Export a signed .ipa (provide an ExportOptions.plist describing the method,

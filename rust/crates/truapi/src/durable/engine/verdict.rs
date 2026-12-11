@@ -73,6 +73,13 @@ fn policy_retries(
 			domain = observed.domain.as_str(),
 			"durable failure belongs to a domain that is not registered"
 		);
+		// The line above keeps the domain for whoever reads the device. It is a
+		// label read back out of the ledger, and this marker fires because the
+		// registry does not hold it, so there is no set to gate it against and
+		// it does not leave.
+		crate::logging::CoreEvent::new(crate::markers::DURABLE_DOMAIN_NOT_REGISTERED)
+			.count("id", observed.id.0.unsigned_abs())
+			.emit();
 		return false;
 	};
 	policy.can_retry(observed, &plan.params, failure)

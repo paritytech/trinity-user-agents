@@ -25,7 +25,7 @@ async fn follow_initializes(source: ChainSource) {
 		r#"{"jsonrpc":"2.0","id":1,"method":"chainHead_v1_follow","params":[false]}"#.to_owned(),
 	);
 
-	let initialized = tokio::time::timeout(Duration::from_secs(300), async {
+	let initialized = tokio::time::timeout(Duration::from_mins(5), async {
 		loop {
 			let frame = responses.next().await.expect("the connection stays alive");
 			let frame: Value = serde_json::from_str(&frame).expect("frames are valid JSON");
@@ -76,7 +76,7 @@ async fn paseo_network_follows_finalized_blocks() {
 				r#"{"jsonrpc":"2.0","id":1,"method":"chainHead_v1_follow","params":[false]}"#
 					.to_owned(),
 			);
-			let event = tokio::time::timeout(Duration::from_secs(300), async {
+			let event = tokio::time::timeout(Duration::from_mins(5), async {
 				let mut initialized = false;
 				loop {
 					let frame = responses.next().await.expect("the connection stays alive");
@@ -130,7 +130,7 @@ async fn light_lifecycle_reaches_ready() {
 
 	// A checkpoint close to the finalized head has nothing to warp through,
 	// so `Syncing` may be skipped.
-	let ready = tokio::time::timeout(Duration::from_secs(300), async {
+	let ready = tokio::time::timeout(Duration::from_mins(5), async {
 		loop {
 			let state = lifecycle.next().await.expect("the chain stays running");
 			match state.phase {
@@ -145,6 +145,19 @@ async fn light_lifecycle_reaches_ready() {
 	.await
 	.expect("the chain reaches ready in time");
 
-	assert!(ready.peers > 0, "ready with peers, not stranded offline");
+	assert!(ready.peers.block_announces > 0, "ready with peers, not stranded offline");
+
+	// A synced chain has finalized past genesis, which only the metrics read
+	// from the chain's own sync can show.
+	let reading = provider
+		.read_metrics(PASEO_GENESIS)
+		.await
+		.expect("a connected chain has metrics");
+	let finalized = reading
+		.metrics
+		.iter()
+		.find(|metric| metric.name == "syncFinalizedBlockHeight")
+		.expect("smoldot reports the finalized height");
+	assert!(finalized.entries[0].value > 0.0, "a synced chain has finalized past genesis");
 	connection.close();
 }

@@ -10,32 +10,36 @@ use send_wrapper::SendWrapper;
 use truapi::latest::GenericError;
 use wasm_bindgen::{JsCast, JsValue};
 
-#[cfg(feature = "test-host")]
-use super::get_required_bytes32_at;
 use super::{
-	await_optional_promise, bytes32_from_js, call_js_function, get_optional_array_at,
-	get_optional_bool_at, get_optional_function, get_optional_object, get_optional_string_at,
-	get_required_object, get_required_string_at, js_to_string, string_from_js,
+	await_optional_promise, call_js_function, get_optional_function, get_optional_string_at,
+	get_required_object, js_to_string,
 };
 #[cfg(feature = "test-host")]
-use crate::platform::{StackChains, StackIdentity};
+use super::{
+	bytes32_from_js, get_optional_array_at, get_optional_bool_at, get_optional_object,
+	get_required_bytes32_at, get_required_string_at, string_from_js,
+};
+#[cfg(feature = "test-host")]
+use crate::platform::{ReservedValuesPolicy, StackChains, StackIdentity};
 use crate::{
 	Spawner,
+	chain_runtime::encode_hex,
 	platform::{
-		CoreStorage, CoreStorageRecords, ReservedValuesPolicy, Stack, StackFetchRequest,
-		StackFetchResponse, StackHost, StackRefresh, StackRefreshOutcome, StackStatus,
+		BuildConfig, CoreStorage, CoreStorageRecords, Stack, StackFetchRequest, StackFetchResponse,
+		StackHost, StackMismatch, StackRefresh, StackRefreshOutcome, StackStatus,
 	},
 	time::{RealTimer, SystemClock},
 };
 
 /// The stack `runtimeConfig` names, and the refresh of its descriptor, not
-/// started yet: `stack`, the pointer and descriptor copy a host build
-/// bundles, or, in a test-host build only, `testStack`, built from its parts
-/// because a test host has no descriptor to bundle. A test stack has no
-/// refresh.
+/// started yet: `stack`, the bytes of the build config and descriptor copy a
+/// host build bundles, or, in a test-host build only, `testStack`, built from
+/// its parts because a test host has no descriptor to bundle. A test stack has
+/// no refresh.
 ///
 /// The core keeps the last descriptor it verified in `storage`, and starts
-/// from it when it is newer than the bundled copy.
+/// from it when it passes the checks a fetched copy has to pass and
+/// [`trinity_stack::StackReader::load`] picks it over the bundled copy.
 pub async fn stack_from_js(
 	runtime_config: &JsValue,
 	storage: Arc<dyn CoreStorage>,
@@ -47,19 +51,17 @@ pub async fn stack_from_js(
 		return Ok((test_stack_from_js(&test_stack)?, None));
 	}
 	let stack = get_required_object(runtime_config, "stack", "runtimeConfig.stack")?;
-	refuse_unknown_fields(
-		&stack,
-		"runtimeConfig.stack",
-		&["pointer", "descriptor", "reservedValues"],
-	)?;
-	let pointer = get_required_string_at(&stack, "pointer", "runtimeConfig.stack.pointer")?;
+	refuse_unknown_fields(&stack, "runtimeConfig.stack", &["config", "descriptor"])?;
+	let config = bytes_at(&stack, "config")?
+		.ok_or_else(|| JsValue::from_str("runtimeConfig.stack.config must be a Uint8Array"))?;
+	let config = BuildConfig::parse(&config)
+		.map_err(|error| JsValue::from_str(&format!("runtimeConfig.stack.config: {error}")))?;
 	let descriptor = bytes_at(&stack, "descriptor")?
 		.ok_or_else(|| JsValue::from_str("runtimeConfig.stack.descriptor must be a Uint8Array"))?;
-	let reserved_values = reserved_values_from_js(&stack, "runtimeConfig.stack.reservedValues")?;
 	let refresh = StackRefresh::load(
-		&pointer,
+		config.pointer().clone(),
 		&descriptor,
-		reserved_values,
+		config.reserved_values().clone(),
 		Box::new(CoreStorageRecords::new(storage)),
 		Arc::new(RealTimer),
 		Box::new(SystemClock),
@@ -71,26 +73,26 @@ pub async fn stack_from_js(
 
 /// Starts keeping `refresh` current through the host's `fetchStackDescriptor`
 /// callback, and reports the status to `stackChanged` at start and on each
-/// change. A host without `fetchStackDescriptor` gets the status once, at
-/// start: nothing changes it after that.
+/// change. Without `fetchStackDescriptor` the core stays on the copy it
+/// started from, and `stackChanged` gets the status at start and again
+/// whenever what a chain answered changes it.
 pub fn start_refresh(
 	refresh: &StackRefresh,
 	callbacks: &JsValue,
 	spawner: &Spawner,
 ) -> Result<(), JsValue> {
 	let changed = get_optional_function(callbacks, "stackChanged")?.map(SendWrapper::new);
-	match get_optional_function(callbacks, "fetchStackDescriptor")? {
-		Some(fetch) => {
+	let fetch = get_optional_function(callbacks, "fetchStackDescriptor")?;
+	let started = match (fetch, changed) {
+		(Some(fetch), changed) => {
 			let host = JsStackHost { fetch: SendWrapper::new(fetch), changed };
-			let started = refresh.start(Box::new(host), spawner);
-			debug_assert!(started, "a refresh that was just loaded has not started");
+			refresh.start(Box::new(host), spawner)
 		},
-		None => {
-			if let Some(changed) = &changed {
-				report_status(changed, &refresh.status());
-			}
-		},
-	}
+		(None, Some(changed)) => refresh
+			.start_reporting(Box::new(move |status| report_status(&changed, status)), spawner),
+		(None, None) => return Ok(()),
+	};
+	debug_assert!(started, "a refresh that was just loaded has not started");
 	Ok(())
 }
 
@@ -100,9 +102,24 @@ pub fn stack_status_to_js(refresh: Option<&StackRefresh>) -> JsValue {
 	refresh.map_or(JsValue::UNDEFINED, |refresh| status_to_js(&refresh.status()))
 }
 
+/// The id the test stack `test_stack` serves the product `product_id` names
+/// under. Fails for a stack the core would refuse and for a product the stack
+/// does not serve.
+#[cfg(feature = "test-host")]
+pub fn test_stack_served_id(test_stack: &JsValue, product_id: &str) -> Result<String, JsValue> {
+	let product_id = product_id
+		.parse::<crate::ProductId>()
+		.map_err(|error| JsValue::from_str(&error.to_string()))?;
+	test_stack_from_js(test_stack)?
+		.served_id(&product_id)
+		.map(String::from)
+		.map_err(|error| JsValue::from_str(&error.to_string()))
+}
+
 /// `runtimeConfig.testStack`: `id`, `generation`, `network`, `tld`,
 /// `assetHub`, `people`, `bulletin` and the optional `relay`, each
-/// `{ genesisHash }`, and the optional `reservedValues`.
+/// `{ genesisHash }`, the optional `reservedValues`, and the optional
+/// `hopNodes`, the HOP node URLs product media may name, none when absent.
 #[cfg(feature = "test-host")]
 fn test_stack_from_js(stack: &JsValue) -> Result<Stack, JsValue> {
 	refuse_unknown_fields(
@@ -118,6 +135,7 @@ fn test_stack_from_js(stack: &JsValue) -> Result<Stack, JsValue> {
 			"people",
 			"bulletin",
 			"reservedValues",
+			"hopNodes",
 		],
 	)?;
 	let genesis = |role: &str| {
@@ -147,11 +165,18 @@ fn test_stack_from_js(stack: &JsValue) -> Result<Stack, JsValue> {
 			"runtimeConfig.testStack.generation",
 		)?,
 	};
+	let hop_nodes = get_optional_array_at(
+		stack,
+		"hopNodes",
+		"runtimeConfig.testStack.hopNodes",
+		string_from_js,
+	)?;
 	Stack::new(
 		identity,
 		get_required_string_at(stack, "network", "runtimeConfig.testStack.network")?,
 		get_required_string_at(stack, "tld", "runtimeConfig.testStack.tld")?,
 		chains,
+		hop_nodes,
 		&reserved_values_from_js(stack, "runtimeConfig.testStack.reservedValues")?,
 	)
 	.map_err(|error| JsValue::from_str(&format!("runtimeConfig.testStack: {error}")))
@@ -176,8 +201,9 @@ fn refuse_unknown_fields(object: &JsValue, path: &str, fields: &[&str]) -> Resul
 	}
 }
 
-/// A stack config's optional `reservedValues`, at `path`. Each of its fields
-/// is optional, and one it does not have is refused.
+/// A test stack's optional `reservedValues`, at `path`. Each of its fields is
+/// optional, and one it does not have is refused.
+#[cfg(feature = "test-host")]
 fn reserved_values_from_js(stack: &JsValue, path: &str) -> Result<ReservedValuesPolicy, JsValue> {
 	let Some(reserved_values) = get_optional_object(stack, "reservedValues", path)? else {
 		return Ok(ReservedValuesPolicy::default());
@@ -289,11 +315,19 @@ fn response_from_js(response: &JsValue) -> Result<StackFetchResponse, String> {
 }
 
 /// `{ descriptor, generation, stale, expired, restartRequired,
-/// lastRefresh? }`, where `lastRefresh` is `{ outcome, reason? }` and
-/// `outcome` is `current`, `unreachable`, `refused` or `notStored`.
+/// lastRefresh?, mismatches }`, where `lastRefresh` is `{ outcome, reason? }`
+/// and `outcome` is `current`, `unreachable`, `refused` or `notStored`.
+/// `mismatches` holds what [`mismatch_to_js`] gives for each.
 fn status_to_js(status: &StackStatus) -> JsValue {
-	let StackStatus { descriptor, generation, stale, expired, restart_required, last_refresh } =
-		status;
+	let StackStatus {
+		descriptor,
+		generation,
+		stale,
+		expired,
+		restart_required,
+		last_refresh,
+		mismatches,
+	} = status;
 	let last_refresh = last_refresh.as_ref().map_or(JsValue::UNDEFINED, |outcome| {
 		let (outcome, reason) = match outcome {
 			StackRefreshOutcome::Current => ("current", None),
@@ -303,6 +337,7 @@ fn status_to_js(status: &StackStatus) -> JsValue {
 		};
 		object(&[("outcome", JsValue::from_str(outcome)), ("reason", JsValue::from(reason))])
 	});
+	let mismatches: Array = mismatches.iter().map(mismatch_to_js).collect();
 	object(&[
 		("descriptor", JsValue::from_str(descriptor)),
 		("generation", JsValue::from_str(generation)),
@@ -310,5 +345,24 @@ fn status_to_js(status: &StackStatus) -> JsValue {
 		("expired", JsValue::from(*expired)),
 		("restartRequired", JsValue::from(*restart_required)),
 		("lastRefresh", last_refresh),
+		("mismatches", mismatches.into()),
 	])
+}
+
+/// `{ kind: "genesisHash", role, named, answered }`, with both hashes as `0x`
+/// hex, or `{ kind: "networkSuffix", named, answered }`.
+fn mismatch_to_js(mismatch: &StackMismatch) -> JsValue {
+	match mismatch {
+		StackMismatch::GenesisHash { role, named, answered } => object(&[
+			("kind", JsValue::from_str("genesisHash")),
+			("role", JsValue::from_str(role)),
+			("named", JsValue::from_str(&encode_hex(named))),
+			("answered", JsValue::from_str(&encode_hex(answered))),
+		]),
+		StackMismatch::NetworkSuffix { named, answered } => object(&[
+			("kind", JsValue::from_str("networkSuffix")),
+			("named", JsValue::from_str(named)),
+			("answered", JsValue::from_str(answered)),
+		]),
+	}
 }

@@ -10,6 +10,8 @@ use std::{
 	thread,
 };
 
+use sha2::{Digest, Sha256};
+
 fn stack(args: &[&str]) -> Output {
 	Command::new(env!("CARGO_BIN_EXE_truapi-host"))
 		.arg("stack")
@@ -244,17 +246,67 @@ fn bundle_refuses_an_expired_stack_and_never_lowers_sequence() {
 	assert_eq!(fs::read(out).unwrap(), newer, "the bundled copy is still the newer one");
 }
 
+/// A build that does not allow reserved values may ship an unsigned stack, such as a local
+/// previewnet-engine network, so `bundle` writes the copy a URL without a key serves.
 #[test]
-fn bundle_refuses_an_unsigned_stack() {
-	let output = stack(&["bundle", "https://stack.example/s.json", "--out", "/dev/null"]);
-	assert!(!output.status.success());
-	assert!(stderr(&output).contains("signed stack"), "{}", stderr(&output));
+fn bundle_writes_an_unsigned_stack() {
+	let dir = tempfile::tempdir().unwrap();
+	let model = write_model(dir.path(), "Local", None);
+	let site = dir.path().join("site");
+	let published =
+		stack(&["publish", &model, "--generation", "g1", "--out", site.to_str().unwrap()]);
+	assert!(published.status.success(), "{}", stderr(&published));
+	let served = fs::read(site.join(".well-known/trinity-stack.json")).unwrap();
+	let out = dir.path().join("bundled.json");
+
+	let output = stack(&["bundle", &serve_once(served.clone()), "--out", out.to_str().unwrap()]);
+
+	assert!(output.status.success(), "{}", stderr(&output));
+	assert_eq!(fs::read(&out).unwrap(), served);
 }
 
-/// With `--skip-same-projection`, a bundled copy changes only when a field truapi-host reads,
-/// the generation or the validity window does, so a republish that raises only `sequence`
-/// leaves it in place. Without it, other hosts' build steps get every accepted copy, since
-/// they read fields truapi-host does not.
+/// A publisher runs `stack verify --config` on its own config before a build, from wherever its
+/// pipeline runs, so the copy is read from beside the config. A copy past `expiresAt` fails as
+/// `verify` fails on one, since the build would ship it.
+#[test]
+fn verify_config_reads_the_copy_beside_the_config() {
+	let dir = tempfile::tempdir().unwrap();
+	let key_file = dir.path().join("key");
+	let key = stdout(&stack(&["keygen", "--out", key_file.to_str().unwrap()]))
+		.trim()
+		.to_owned();
+	let key_file = key_file.to_str().unwrap();
+	let state = dir.path().join("state.json");
+	let state = state.to_str().unwrap();
+	let link = format!("polkadotapp://stack?key={key}&url=https%3A%2F%2Fstack.example%2Fs.json");
+	let config = dir.path().join("production.build.json");
+	let written = serde_json::json!({
+		"$v": 1, "name": "local", "link": link, "reservedValues": { "allowed": false },
+	});
+	fs::write(&config, written.to_string()).unwrap();
+	let copy = dir.path().join("local.json");
+	let verify_with_copy = |document: Vec<u8>| {
+		fs::write(&copy, document).unwrap();
+		let output = stack(&["verify", "--config", config.to_str().unwrap()]);
+		let report: serde_json::Value = serde_json::from_str(&stdout(&output))
+			.unwrap_or_else(|_| panic!("no report: {}", stderr(&output)));
+		(output.status.success(), report["signed"].clone(), report["expired"].clone())
+	};
+
+	let current = publish(dir.path(), &write_model(dir.path(), "Current", None), key_file, state);
+	let expired =
+		publish(dir.path(), &write_model(dir.path(), "Expired", Some(LONG_AGO)), key_file, state);
+
+	assert_eq!(
+		[verify_with_copy(current), verify_with_copy(expired)],
+		[(true, true.into(), false.into()), (false, true.into(), true.into()),]
+	);
+}
+
+/// With `--skip-same-projection`, a bundled copy changes only when a field truapi-host reads or a
+/// build pins, the generation or the validity window does, so a republish that raises only
+/// `sequence` leaves it in place. Without it, other hosts' build steps get every accepted copy,
+/// since they read fields truapi-host does not.
 #[test]
 fn test_bundle_skip_same_projection() {
 	let dir = tempfile::tempdir().unwrap();
@@ -442,7 +494,8 @@ fn write_descriptor(dir: &Path, descriptor: &[u8]) -> String {
 }
 
 /// A local stack resolves from the file alone: exit 0 without any node on the loopback ports
-/// shows no chain was contacted.
+/// shows no chain was contacted. Its state directory is named from the file's path, the id of a
+/// local stack, and not from the `id` its descriptor declares.
 #[test]
 fn test_network_check_local_stack() {
 	let dir = tempfile::tempdir().unwrap();
@@ -451,11 +504,14 @@ fn test_network_check_local_stack() {
 	assert!(output.status.success());
 	let report: serde_json::Value = serde_json::from_str(&stdout(&output)).unwrap();
 	let genesis = |byte: &str| format!("0x{}", byte.repeat(32));
+	let stack_id = format!("file:{}", fs::canonicalize(&file).unwrap().display());
+	let tag = hex::encode(&Sha256::digest(stack_id)[..16]);
 	assert_eq!(
 		report,
 		serde_json::json!({
 			"schema_version": 1,
 			"network": "staging",
+			"state_directory": format!("stack-{tag}"),
 			"namespace": "paseo",
 			"identity_backend_base": "https://dub.example/api/v1",
 			"people": { "ws": "ws://127.0.0.1:2", "genesis": genesis("02") },
@@ -463,6 +519,31 @@ fn test_network_check_local_stack() {
 			"bulletin": { "ws": "ws://127.0.0.1:4", "genesis": genesis("04") },
 		})
 	);
+}
+
+/// A host keeps its state under the name `network-check` prints and nowhere else, so not under
+/// the descriptor's namespace, which a fork has in common with its source. The pairing host
+/// stops at a script that does not exist, after it has opened its storage.
+#[test]
+fn test_pairing_host_state_directory() {
+	let dir = tempfile::tempdir().unwrap();
+	let file = write_descriptor(dir.path(), &local_descriptor(|_| {}));
+	let report: serde_json::Value =
+		serde_json::from_str(&stdout(&network_check(&file, &[]))).unwrap();
+	let base = dir.path().join("base");
+	let script = dir.path().join("no-such-script.ts");
+	let pairing_host = ["pairing-host", "--frame-listen", "127.0.0.1:0", "--base-path"];
+	let mut command = vec!["--stack", &file];
+	command.extend(pairing_host);
+	command.extend([base.to_str().unwrap(), "--script", script.to_str().unwrap()]);
+	let output = host_with_env(&command, &[]);
+
+	let stored: Vec<_> = fs::read_dir(base.join("v2"))
+		.into_iter()
+		.flatten()
+		.map(|entry| entry.unwrap().file_name().into_string().unwrap())
+		.collect();
+	assert_eq!(stored, [report["state_directory"].as_str().unwrap()], "{}", stderr(&output));
 }
 
 #[test]
@@ -487,10 +568,11 @@ fn test_network_check_url_and_link() {
 	assert!(stderr(&wrong_key).contains("bad-signature"));
 }
 
-/// A stack never runs under the `polkadot` namespace, which may contain sessions of real Polkadot
-/// identities. A Polkadot fork on the `dot` TLD and Polkadot's genesis resolves under its own
-/// namespace: whether its chains are Polkadot itself is checked against the chains before a command
-/// runs, which `network-check` does not contact.
+/// A stack never runs under the `polkadot` namespace, so that the CLI presents none as Polkadot.
+/// A Polkadot fork on the `dot` TLD and Polkadot's genesis runs only with `--allow-reserved-values`
+/// or `HOST_CLI_ALLOW_RESERVED_VALUES`, which the error names, and then resolves under its own
+/// namespace: whether its chains are Polkadot itself is checked against the chains before a
+/// command runs, which `network-check` does not contact.
 #[test]
 fn test_network_check_polkadot_values() {
 	let dir = tempfile::tempdir().unwrap();
@@ -504,9 +586,27 @@ fn test_network_check_polkadot_values() {
 		descriptor["chains"][1]["genesisHash"] =
 			"0x67fa177a097bfa18f77ea95ab56e9bcdfeb0e5b8a40e46298bb93e16b6fc5008".into();
 	});
-	let output = network_check(&write_descriptor(dir.path(), &polkadot_fork), &[]);
+	let fork_file = write_descriptor(dir.path(), &polkadot_fork);
+	let refused = network_check(&fork_file, &[]);
+	assert!(
+		stderr(&refused).contains("pass --allow-reserved-values"),
+		"the refusal names the flag that lets the fork run"
+	);
+	let output = network_check(&fork_file, &["--allow-reserved-values"]);
 	let routing: serde_json::Value = serde_json::from_str(&stdout(&output)).unwrap();
 	assert_eq!(routing["network"], "polkadot-fork");
+	let with_env = |value| {
+		host_with_env(
+			&["--stack", &fork_file, "network-check"],
+			&[("HOST_CLI_ALLOW_RESERVED_VALUES", value)],
+		)
+	};
+	let from_env = with_env("1");
+	assert!(from_env.status.success(), "{}", stderr(&from_env));
+	assert!(
+		stderr(&with_env("0")).contains("pass --allow-reserved-values"),
+		"`0` leaves the flag unset, so the fork is refused"
+	);
 }
 
 /// `--network` picks a built-in network and a stack any other one, and the error names where
@@ -565,11 +665,17 @@ fn test_blank_stack_variable() {
 }
 
 /// Runs `truapi-host <args>` with `env` set and no `HOST_CLI_STACK` inherited.
+///
+/// Its state goes to a directory of its own, since commands without
+/// `--base-path` keep a stack's descriptor under the user's state directory.
 fn host_with_env(args: &[&str], env: &[(&str, &str)]) -> Output {
+	let state = tempfile::tempdir().expect("temporary directory");
 	let mut command = Command::new(env!("CARGO_BIN_EXE_truapi-host"));
 	command
 		.args(args)
 		.env("TRUAPI_HOST_NO_UPDATE", "1")
-		.env_remove("HOST_CLI_STACK");
+		.env("XDG_STATE_HOME", state.path())
+		.env_remove("HOST_CLI_STACK")
+		.env_remove("HOST_CLI_ALLOW_RESERVED_VALUES");
 	command.envs(env.iter().copied()).output().expect("truapi-host did not start")
 }

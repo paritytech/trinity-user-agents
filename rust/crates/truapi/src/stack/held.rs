@@ -24,9 +24,11 @@ impl HeldCopy {
 	}
 }
 
-/// What a copy must pass before the core runs it: it verifies under the
-/// stack's pointer, names a stack the core can run, and keeps the pinned
-/// fields.
+/// What a copy must pass before the core runs it.
+///
+/// It verifies under the stack's pointer, names a stack the core can run,
+/// and keeps the pinned fields. On a stack allowed reserved values the copy
+/// the core holds keeps the first copy's light specs.
 #[derive(Clone)]
 pub struct CopyRules {
 	pointer: Pointer,
@@ -35,8 +37,8 @@ pub struct CopyRules {
 }
 
 impl CopyRules {
-	/// The rules for `pointer`'s stack, pinned to `bundled`, the signed copy
-	/// the build ships, under `reserved_values`, the build's policy, already
+	/// The rules for `pointer`'s stack, pinned to `bundled`, the copy the
+	/// build ships, under `reserved_values`, the build's policy, already
 	/// checked.
 	///
 	/// Fails when `bundled` does not verify under the pointer or is not a
@@ -48,9 +50,22 @@ impl CopyRules {
 		reserved_values: ReservedValuesPolicy,
 	) -> Result<Self, StackError> {
 		let bundled = open(bundled, &pointer).map_err(StackError::Descriptor)?;
-		Stack::from_descriptor(&pointer, &bundled.descriptor, &reserved_values)?;
-		let pinned = Pinned::new(&bundled.descriptor);
-		Ok(Self { pointer, reserved_values, pinned })
+		Stack::from_descriptor(pointer.stack_id(), &bundled.descriptor, &reserved_values)?;
+		Ok(Self::pinned_to(pointer, &bundled.descriptor, reserved_values))
+	}
+
+	/// The rules for `pointer`'s stack, pinned to `first`, the copy the core
+	/// first held of a stack its build ships no copy of, under
+	/// `reserved_values`, a policy already checked.
+	///
+	/// Checks nothing: [`Self::hold`] refuses `first` when the core cannot
+	/// run it.
+	pub fn pinned_to(
+		pointer: Pointer,
+		first: &Descriptor,
+		reserved_values: ReservedValuesPolicy,
+	) -> Self {
+		Self { pointer, reserved_values, pinned: Pinned::new(first) }
 	}
 
 	/// The stack's pointer.
@@ -62,10 +77,15 @@ impl CopyRules {
 	///
 	/// Fails with the rule it breaks.
 	pub fn hold(&self, verified: Verified) -> Result<HeldCopy, StackError> {
-		let stack =
-			Stack::from_descriptor(&self.pointer, &verified.descriptor, &self.reserved_values)?;
-		self.pinned.refuse_change(&verified.descriptor)?;
-		Ok(HeldCopy { descriptor: verified.descriptor, stack })
+		let stack = Stack::from_descriptor(
+			self.pointer.stack_id(),
+			&verified.descriptor,
+			&self.reserved_values,
+		)?;
+		self.pinned.refuse_change(&verified.descriptor, &self.reserved_values)?;
+		let descriptor =
+			self.pinned.keep_first_light_specs(verified.descriptor, &self.reserved_values);
+		Ok(HeldCopy { descriptor, stack })
 	}
 
 	/// The copy in `record`, a record from the stack's store.

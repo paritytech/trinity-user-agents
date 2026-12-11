@@ -213,7 +213,7 @@ pub struct FundingCandidate {
 	/// serve any rail, whatever its answers confirmed so far.
 	pub declares_routes: bool,
 	/// The name and icon its root manifest gives it, once the core has one.
-	pub brand: Option<crate::host_internal::product_manifest::ProductBrand>,
+	pub brand: Option<crate::platform::ProductBrand>,
 }
 
 impl FundingCandidate {
@@ -234,15 +234,13 @@ impl FundingCandidate {
 	) -> Option<Self> {
 		let funding = manifest?.funding.as_ref()?;
 		let declared = funding.routes.as_ref();
-		let mut routes: Vec<FundingRoute> = declared
-			.map(|routes| {
-				routes
-					.iter()
-					.filter(|route| route.directions.contains(&direction))
-					.cloned()
-					.collect()
-			})
-			.unwrap_or_default();
+		let mut routes: Vec<FundingRoute> = declared.map_or_default(|routes| {
+			routes
+				.iter()
+				.filter(|route| route.directions.contains(&direction))
+				.cloned()
+				.collect()
+		});
 		let mut unsupported = Vec::new();
 		let mut limits = Vec::new();
 		let fresh = learned.iter().filter(|support| {

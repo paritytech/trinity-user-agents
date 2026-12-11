@@ -103,6 +103,12 @@ export function makeHostCallbacks(
             postChatMessage: async () => ({ messageId: "message" }),
             setChatRoomFooter: async () => {},
             async *subscribeChatRooms() {},
+            // No room exists until a fixture overrides this.
+            chatRoom: async () => ({ tag: "Unknown" }),
+            setChatRoomMetadata: async () => "Applied",
+            setChatRoomPreview: async () => "Applied",
+            deleteChatRoom: async () => "Applied",
+            updateChatFeed: async () => "Applied",
             ...overrides.chat,
           },
         }
@@ -133,7 +139,11 @@ export function makeHostCallbacks(
     ...(overrides.game
       ? {
           game: {
-            scheduleGameReminder: async () => {},
+            scheduleGameReminder: async () => ({
+              alarm: "NotAsked",
+              notifications: "NotAsked",
+              calendar: "NotAsked",
+            }),
             cancelGameReminder: async () => {},
             ...overrides.game,
           },
@@ -158,15 +168,15 @@ export function settle(): Promise<void> {
 }
 
 /**
- * The previewnet stack as a host build bundles it: the link and signed copy
- * in the repository's `stacks/`.
+ * The stack the preview build bundles: its config and the signed copy the
+ * config names, in the repository's `stacks/`.
  */
 export function bundledTestStack(): BundledStack {
   const stacks = new URL("../../../../stacks/", import.meta.url);
+  const config = readFileSync(new URL("preview.build.json", stacks));
+  const { name } = JSON.parse(config.toString("utf8")) as { name: string };
   return {
-    pointer: readFileSync(new URL("previewnet.link", stacks), "utf8").trim(),
-    descriptor: new Uint8Array(
-      readFileSync(new URL("previewnet.json", stacks)),
-    ),
+    config: new Uint8Array(config),
+    descriptor: new Uint8Array(readFileSync(new URL(`${name}.json`, stacks))),
   };
 }

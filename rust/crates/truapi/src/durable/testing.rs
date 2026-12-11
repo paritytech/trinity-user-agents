@@ -1,9 +1,11 @@
 //! Fixtures shared by the durable engine's tests.
 
 mod harness;
+mod live;
 mod policy;
 
 pub use harness::{DeferredTxHarness, cascading_dependency, other_domain, test_domain};
+pub use live::live_engine;
 pub use policy::{
 	PrepareAnswer, PrepareScript, RetryQuestion, ScriptedPolicy, answer_all_with,
 	extrinsic_for_index, first_build_gated, first_builds, insert_retryable, test_plan,
@@ -102,6 +104,7 @@ pub struct ScriptedScope {
 	pub completed_at_best: bool,
 	pub not_completed_at_finalized: bool,
 	pub not_completed_at_best: bool,
+	pub unincludable_after_finalized: bool,
 }
 
 impl PassScope for ScriptedScope {
@@ -116,6 +119,13 @@ impl PassScope for ScriptedScope {
 		match head {
 			HeadKind::Finalized => self.not_completed_at_finalized,
 			HeadKind::Best => self.not_completed_at_best,
+		}
+	}
+
+	fn proven_unincludable(&self, _tx: &DurableTxEntry, head: HeadKind) -> bool {
+		match head {
+			HeadKind::Finalized => self.unincludable_after_finalized,
+			HeadKind::Best => false,
 		}
 	}
 }
@@ -178,6 +188,8 @@ pub struct ChainState {
 	pub unreadable_bodies: HashSet<H256>,
 	pub unreadable_outcomes: HashSet<H256>,
 	pub heads_unavailable: bool,
+	/// Chains whose heads reads and head subscriptions never complete.
+	pub unresponsive: HashSet<H256>,
 	pub validation: Result<ValidationResult, RuntimeFailure>,
 	pub submit_fails: bool,
 	pub submitted: Vec<EncodedExtrinsic>,
@@ -201,6 +213,7 @@ impl FakeChain {
 				unreadable_bodies: HashSet::new(),
 				unreadable_outcomes: HashSet::new(),
 				heads_unavailable: false,
+				unresponsive: HashSet::new(),
 				validation: Ok(ValidationResult::Valid(TransactionValid {
 					priority: 0,
 					requires: Vec::new(),
@@ -275,13 +288,21 @@ fn unavailable(method: &'static str) -> RuntimeFailure {
 
 #[async_trait::async_trait]
 impl ChainHeads for FakeChain {
-	async fn heads(&self, _genesis: H256) -> Result<Heads, RuntimeFailure> {
-		let mut state = self.state.lock();
-		state.heads_reads += 1;
-		if state.heads_unavailable {
-			return Err(unavailable("heads"));
+	async fn heads(&self, genesis: H256) -> Result<Heads, RuntimeFailure> {
+		{
+			let mut state = self.state.lock();
+			state.heads_reads += 1;
+			if state.heads_unavailable {
+				return Err(unavailable("heads"));
+			}
+			if !state.unresponsive.contains(&genesis) {
+				return Ok(Heads {
+					finalized: state.head(state.finalized),
+					best: state.head(state.best),
+				});
+			}
 		}
-		Ok(Heads { finalized: state.head(state.finalized), best: state.head(state.best) })
+		futures::future::pending().await
 	}
 
 	async fn finalized_block(&self, _genesis: H256) -> Result<HashAndNumber, RuntimeFailure> {
@@ -294,8 +315,11 @@ impl ChainHeads for FakeChain {
 
 	async fn head_events(
 		&self,
-		_genesis: H256,
+		genesis: H256,
 	) -> Result<BoxStream<'static, Result<HeadEvent, RuntimeFailure>>, RuntimeFailure> {
+		if self.state.lock().unresponsive.contains(&genesis) {
+			return futures::future::pending().await;
+		}
 		self.state
 			.lock()
 			.head_streams

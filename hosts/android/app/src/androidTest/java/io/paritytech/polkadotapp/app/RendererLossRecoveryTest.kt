@@ -123,12 +123,12 @@ class RendererLossRecoveryTest : BaseIntegrationTest() {
             }
         }
 
-        private val PRODUCT = ProductId.parse("recovery.paseo").getOrThrow()
+        private val PRODUCT = ProductId.parse("recovery.testnet").getOrThrow()
         private const val ORIGIN = "http://localhost"
         private const val PAGE_URL = "$ORIGIN/"
         private val CONFIG = HostRuntimeConfig(
             hostName = "Renderer loss test",
-            stack = TrUAPIStack.PREVIEWNET.bundled(InstrumentationRegistry.getInstrumentation().targetContext),
+            stack = TrUAPIStack.bundled(InstrumentationRegistry.getInstrumentation().targetContext),
             databaseDirectory = createTempDirectory("truapi").toString(),
         )
 

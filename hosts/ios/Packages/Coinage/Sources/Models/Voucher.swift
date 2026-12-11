@@ -27,12 +27,16 @@ public struct Voucher: Equatable, CoinageDerivable, Sendable {
         case unlocated
         case onboarding
         case inRecycler(Recycler)
+        /// Spent by an unload this installation did not submit. Reversible: a fork that retracts the
+        /// alias re-resolves the voucher from its ring position.
+        case unloaded
 
         var recycler: Recycler? {
             switch self {
             case let .inRecycler(recycler): recycler
             case .unlocated,
-                 .onboarding: nil
+                 .onboarding,
+                 .unloaded: nil
             }
         }
 
@@ -40,7 +44,8 @@ public struct Voucher: Equatable, CoinageDerivable, Sendable {
             switch self {
             case .unlocated,
                  .onboarding: true
-            case .inRecycler: false
+            case .inRecycler,
+                 .unloaded: false
             }
         }
     }
@@ -51,11 +56,14 @@ public struct Voucher: Equatable, CoinageDerivable, Sendable {
         /// First locally confirmed inclusion in this ring.
         /// Nil until confirmed. Saved across restarts and reset on restore.
         public let enteredAt: Date?
+        /// The ring's `RecyclersUnloadedCount`. Nil while not yet delivered by the chain.
+        public let unloadedCount: UInt32?
 
-        public init(index: UInt32, membersCount: UInt32, enteredAt: Date? = nil) {
+        public init(index: UInt32, membersCount: UInt32, enteredAt: Date? = nil, unloadedCount: UInt32? = nil) {
             self.index = index
             self.membersCount = membersCount
             self.enteredAt = enteredAt
+            self.unloadedCount = unloadedCount
         }
     }
 

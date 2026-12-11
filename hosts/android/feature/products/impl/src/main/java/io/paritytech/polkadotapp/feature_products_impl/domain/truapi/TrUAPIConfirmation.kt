@@ -1,7 +1,8 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.truapi
 
-import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningAccount
-import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningRequestBody
+import io.paritytech.polkadotapp.feature_products_impl.model.signing.SigningAccount
+import io.paritytech.polkadotapp.feature_products_impl.model.signing.SigningRequestBody
+import uniffi.truapi.ImageReference
 import uniffi.truapi.ProductId
 
 /**
@@ -21,6 +22,23 @@ sealed interface TrUAPIConfirmation {
     class Signing(
         override val requesterProductId: ProductId?,
         val request: SigningRequestBody,
+        val account: SigningAccount,
+    ) : TrUAPIConfirmation
+
+    /**
+     * A confirmation the core rendered in full. The signing sheet shows what it carries and decodes nothing. The
+     * app only answers it.
+     */
+    data class Content(
+        override val requesterProductId: ProductId,
+        /** The name the product's manifest gives it, or its id when it gives none. */
+        val requesterName: String,
+        /** The icon the product's manifest gives it, loaded through the core, or null when it gives none. */
+        val requesterIcon: ImageReference?,
+        /** The call's pallet and function, as `Balances.transfer_keep_alive`. */
+        val callName: String,
+        /** The call as text, shown under "View details". */
+        val details: String,
         val account: SigningAccount,
     ) : TrUAPIConfirmation
 

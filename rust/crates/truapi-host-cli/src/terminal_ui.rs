@@ -2546,7 +2546,7 @@ fn header_line(app: &App, width: u16) -> Line<'static> {
 
 	if fixed_width < width {
 		let product = ellipsize_display_width(
-			app.product.as_ref().map(ProductId::as_str).unwrap_or_default(),
+			app.product.as_ref().map_or_default(ProductId::as_str),
 			width - fixed_width,
 		);
 		return Line::from(vec![
@@ -2593,7 +2593,7 @@ fn header_line(app: &App, width: u16) -> Line<'static> {
 		Span::raw(product_prefix),
 		Span::styled(
 			ellipsize_display_width(
-				app.product.as_ref().map(ProductId::as_str).unwrap_or_default(),
+				app.product.as_ref().map_or_default(ProductId::as_str),
 				product_budget,
 			),
 			semantic_style(Color::Cyan),
@@ -2701,32 +2701,7 @@ fn feed_item_lines(item: &FeedItem, width: usize, height: usize) -> Vec<Line<'st
 			Some(PermissionDecision::Deny) => {
 				status_lines(NoticeTone::Warning, &format!("Rejected {action}"), None)
 			},
-			None => {
-				vec![
-					Line::default(),
-					Line::from(vec![
-						Span::styled(
-							"! ",
-							semantic_style(Color::Yellow).add_modifier(Modifier::BOLD),
-						),
-						Span::styled(
-							"Approval required",
-							Style::default().add_modifier(Modifier::BOLD),
-						),
-					]),
-					Line::default(),
-					Line::from(format!("  {action}")),
-					Line::from(Span::styled(
-						format!("  {detail}"),
-						Style::default().add_modifier(Modifier::DIM),
-					)),
-					Line::default(),
-					Line::from(Span::styled(
-						format!("  {}   Esc deny", kind.choices()),
-						semantic_style(Color::Cyan),
-					)),
-				]
-			},
+			None => pending_approval_lines(action, detail, *kind),
 		},
 		FeedItem::Request { name, state, metadata, elapsed_ms, reason, .. } => {
 			let label =
@@ -2740,6 +2715,26 @@ fn feed_item_lines(item: &FeedItem, width: usize, height: usize) -> Vec<Line<'st
 			activity_lines(*state, &label, detail.as_deref())
 		},
 	}
+}
+
+/// The card of an approval the user has not answered. Each line of `detail`
+/// is a row of its own, so a call shown over several lines keeps its layout.
+fn pending_approval_lines(action: &str, detail: &str, kind: ApprovalKind) -> Vec<Line<'static>> {
+	let heading = Line::from(vec![
+		Span::styled("! ", semantic_style(Color::Yellow).add_modifier(Modifier::BOLD)),
+		Span::styled("Approval required", Style::default().add_modifier(Modifier::BOLD)),
+	]);
+	let detail_style = Style::default().add_modifier(Modifier::DIM);
+	let detail_lines = detail
+		.lines()
+		.map(|line| Line::from(Span::styled(format!("  {line}"), detail_style)));
+	let choices = format!("  {}   Esc deny", kind.choices());
+	let mut lines =
+		vec![Line::default(), heading, Line::default(), Line::from(format!("  {action}"))];
+	lines.extend(detail_lines);
+	let choices_line = Line::from(Span::styled(choices, semantic_style(Color::Cyan)));
+	lines.extend([Line::default(), choices_line]);
+	lines
 }
 
 fn pairing_qr_lines(qr: &PairingQr, width: usize, height: usize) -> Vec<Line<'static>> {
@@ -2956,10 +2951,9 @@ pub fn sanitize_terminal_text(text: &str) -> String {
 				},
 				Some(']') => {
 					characters.next();
-					while let Some(value) = characters.next() {
-						if value == '\u{7}' {
-							break;
-						}
+					while let Some(value) = characters.next() &&
+						value != '\u{7}'
+					{
 						if value == '\u{1b}' && characters.peek() == Some(&'\\') {
 							characters.next();
 							break;
@@ -2982,9 +2976,7 @@ fn truncate_utf8(text: &str, max_bytes: usize) -> String {
 		return text.to_string();
 	}
 	let mut end = max_bytes.saturating_sub('…'.len_utf8());
-	while end > 0 && !text.is_char_boundary(end) {
-		end -= 1;
-	}
+	end = text.floor_char_boundary(end);
 	format!("{}…", &text[..end])
 }
 

@@ -1,29 +1,39 @@
-//! The Trinity stack a host runs, read from a signed descriptor.
+//! The Trinity stack a host runs, read from its descriptor.
 //!
 //! The core takes all of its chain configuration from the stack.
-//! [`StackRefresh::load`] checks the descriptor a host build bundles against
-//! the key in the stack's link and against the build's
-//! [`ReservedValuesPolicy`], starts from it or from a newer copy the core
-//! stored, and fetches newer copies while the core runs. Every copy is held to
-//! the same policy, and a copy on another TLD than the bundled one is refused.
-//! It resolves the [`Stack`] the core runs on.
+//! [`StackRefresh::load`] starts a stack its build bundles, checked against the
+//! key in its link, when the link carries one, and the build's
+//! [`ReservedValuesPolicy`].
+//! [`StackRefresh::import`] starts one the build ships no copy of. Either keeps
+//! the descriptor current while the core runs, and refuses a copy that changes
+//! a field the first copy pins: the TLD on every stack, and more on a stack
+//! the policy allows reserved values. A runtime built on the resulting
+//! [`Stack`] checks the genesis hash of each chain it connects to and, on a
+//! signing host, People's `NetworkSuffix`, and the refresh reports what
+//! differs from the descriptor.
 
+mod build_config;
 mod held;
 mod pinned;
 mod records;
 mod refresh;
 mod source;
 
+use parity_scale_codec::{Decode, Encode};
 use trinity_stack::{Chain, Descriptor, Pointer, open};
 use truapi::latest::{
 	ChainIdentifier, RemoteChainInfoError, RemoteChainInfoRequest, RemoteChainInfoResponse,
 };
 
-use crate::dotns_name::DOTNS_TLDS;
+use crate::{CallError, ProductId, dotns_name::is_dns_label, product_id::PRODUCT_SHARE_SUFFIX};
 
+pub use build_config::{BuildConfig, BuildConfigError};
+pub use pinned::Pinned;
 pub use records::{CoreStorageRecords, ReplaceCheck, StackRecords};
-pub use refresh::{StackHost, StackRefresh};
-pub use source::{StackFetchRequest, StackFetchResponse, StackRefreshOutcome, StackStatus};
+pub use refresh::{StackChecks, StackHost, StackRefresh};
+pub use source::{
+	StackFetchRequest, StackFetchResponse, StackMismatch, StackRefreshOutcome, StackStatus,
+};
 
 const POLKADOT_RELAY_GENESIS: [u8; 32] = [
 	0x91, 0xb1, 0x71, 0xbb, 0x15, 0x8e, 0x2d, 0x38, 0x48, 0xfa, 0x23, 0xa9, 0xf1, 0xc2, 0x51, 0x82,
@@ -58,34 +68,87 @@ const RESERVED_GENESIS_HASHES: [[u8; 32]; 4] = [
 /// The `contracts` name of the contract each seed registers its installations in.
 const ACCOUNT_DATA_STORE_CONTRACT: &str = "accountDataStore";
 
+/// The `services` kind that lists the stack's HOP nodes.
+const HOP_SERVICE: &str = "hop";
+
 /// Polkadot's dotNS TLD. The RFC-0022 identities derived under it are a
 /// person's Polkadot identities.
 const RESERVED_TLD: &str = "dot";
 
+/// The TLD RFC 6761 reserves for the local machine: every name under it
+/// resolves there.
+const LOOPBACK_TLD: &str = "localhost";
+
+/// An id the stack serves no product under.
+#[derive(Debug, Clone, PartialEq, Eq, derive_more::Error)]
+pub struct UnservedProduct {
+	/// The id that was named.
+	pub product_id: ProductId,
+	/// The stack's own TLD.
+	pub stack_tld: String,
+	/// The id the stack serves the named product under, when the id is a
+	/// name it reads as one of its own: a `dot` name on a stack with another
+	/// TLD.
+	pub served_as: Option<ProductId>,
+}
+
+impl core::fmt::Display for UnservedProduct {
+	fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+		let Self { product_id, stack_tld, served_as } = self;
+		write!(formatter, "the {stack_tld} stack serves no product under the id {product_id}")?;
+		match served_as {
+			Some(served) => write!(formatter, ", which names its product {served}"),
+			None => Ok(()),
+		}
+	}
+}
+
+/// A request naming such a product is malformed, the same as one whose id
+/// does not parse.
+impl<D> From<UnservedProduct> for CallError<D> {
+	fn from(error: UnservedProduct) -> Self {
+		CallError::MalformedFrame { reason: error.to_string() }
+	}
+}
+
 /// A host build's policy on reserved values for its stack.
 ///
-/// The core reserves Polkadot's genesis hashes and the `dot` TLD. A build can
-/// reserve more here and cannot reserve fewer. A stack that names a reserved
-/// value, the core's or the build's, under any chain role starts only when
-/// `allowed` is set.
+/// The core reserves Polkadot's genesis hashes and the `dot` TLD, and a build
+/// can reserve more. A stack that names a reserved value starts only with
+/// `allowed`. With it, the stack is pinned to its first copy, the bundled one
+/// or for an imported stack the first one the core held: a newer copy that
+/// changes its chain roles, genesis hashes, `assets`, `contracts`, `dotns` or
+/// `coinage` is refused. Any other stack would no longer follow a wipe, so a
+/// build sets `allowed` only on a stack that names a reserved value. The core
+/// also keeps each chain's `lightSpec` from the bundled copy, or from the
+/// copy an imported stack started from, because a light spec decides which
+/// chain a light client follows. Every stack also keeps its TLD, and nothing
+/// else is pinned. A newer copy can still change the RPC endpoints,
+/// `services` and `paraId`, so only reads through a light client are
+/// protected. It can also change `network`, `generation`, `validUntil` and
+/// `expiresAt`: a new `network` or `generation` makes the host restart, and a
+/// copy past `expiresAt` marks the stack expired. The core reads none of the
+/// other fields, such as `name`.
 ///
 /// The core refuses a policy that would reserve less than it says: `allowed`
 /// together with extra values, which the allowed stack may name anyway, and
-/// an extra TLD that no stack can have, one outside
-/// [`DOTNS_TLDS`](crate::platform::DOTNS_TLDS). It refuses the policy before
+/// an extra TLD that no stack can have: one that is not a DNS label, or a
+/// TLD whose names already mean something else. It refuses the policy before
 /// it reads the stack.
+///
+/// The pins hold for a stack the core resolves with [`StackRefresh::load`] or
+/// [`StackRefresh::import`]. A host that builds its stack with [`Stack::new`]
+/// and fetches newer copies itself has to refuse such a copy itself.
 #[derive(Clone, Default)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct ReservedValuesPolicy {
-	/// Whether the stack may name reserved values. Only a Polkadot or
-	/// Polkadot-fork build sets it, and then reserves no extra values.
+	/// Whether the stack may name reserved values. A build that sets it
+	/// reserves no extra values, and [`Stack::bundled`] and
+	/// [`StackRefresh::load`] refuse its pointer when it carries no key.
 	pub allowed: bool,
 	/// Genesis hashes reserved on top of the core's.
-	#[cfg_attr(not(target_arch = "wasm32"), uniffi(default))]
 	pub extra_genesis_hashes: Vec<[u8; 32]>,
 	/// dotNS TLDs reserved on top of the core's, each written as a stack's TLD
 	/// is, without the leading dot.
-	#[cfg_attr(not(target_arch = "wasm32"), uniffi(default))]
 	pub extra_tlds: Vec<String>,
 }
 
@@ -100,9 +163,20 @@ impl ReservedValuesPolicy {
 		if self.allowed && !(self.extra_genesis_hashes.is_empty() && self.extra_tlds.is_empty()) {
 			return Err(StackError::AllowedWithExtras);
 		}
-		match self.extra_tlds.iter().find(|tld| !DOTNS_TLDS.contains(&tld.as_str())) {
+		let no_stack_can_have =
+			|tld: &&String| !is_dns_label(tld) || taken_tld_reason(tld).is_some();
+		match self.extra_tlds.iter().find(no_stack_can_have) {
 			Some(tld) => Err(StackError::UnsupportedReservedTld { tld: tld.clone() }),
 			None => Ok(()),
+		}
+	}
+
+	/// Refuses a pointer without a key when the stack is allowed reserved
+	/// values. Any other stack may be unsigned.
+	fn refuse_unsigned(&self, pointer: &Pointer) -> Result<(), StackError> {
+		match (self.allowed, pointer.key()) {
+			(true, None) => Err(StackError::Unsigned),
+			_ => Ok(()),
 		}
 	}
 
@@ -136,14 +210,22 @@ impl ReservedValuesPolicy {
 
 /// The stack a host runs: its [`StackIdentity`], the network `get_chain_info`
 /// reports, the dotNS TLD, the genesis hash of each chain role the core uses,
-/// and the Asset Hub contracts the core reads.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// the Asset Hub contracts the core reads, and the HOP nodes it lists.
+///
+/// Two stacks are equal when all of these are. The stack a [`StackRefresh`]
+/// hands out also carries the checks of its chains, which equality ignores.
+#[derive(derive_more::Debug, Clone, derive_more::PartialEq, derive_more::Eq)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Object))]
 pub struct Stack {
 	identity: StackIdentity,
 	network: String,
 	tld: String,
 	chains: StackChains,
 	account_data_store: Option<[u8; 20]>,
+	hop_nodes: Vec<String>,
+	#[debug(skip)]
+	#[partial_eq(skip)]
+	checks: Option<StackChecks>,
 }
 
 /// A stack's id and the generation of its chains.
@@ -152,14 +234,76 @@ pub struct StackIdentity {
 	/// An opaque, non-empty string that tells this stack apart from others,
 	/// including a fork with its source's genesis hashes.
 	///
-	/// [`Stack::bundled`] and [`StackRefresh::load`] take
-	/// `trinity_stack::Pointer::stack_id` of the pointer, the key in hex. The CLI takes the same
-	/// for a link or a URL, and `file:` and the canonical path for a local descriptor file. A
-	/// test host passes any string.
+	/// A stack read from its link takes `trinity_stack::Pointer::stack_id`:
+	/// the key in hex, or the URL of a stack without a key. [`Stack::local`]
+	/// takes the tool's own id for a local file, and a test host passes any
+	/// string.
 	pub id: String,
 	/// The descriptor's `generation`, which changes whenever the stack
 	/// restarts its chains, as after a wipe. Must not be empty.
 	pub generation: String,
+}
+
+/// One run of a stack's chains, from one wipe to the next: the stack's id, the
+/// descriptor's `generation` and the genesis hashes of the chains the core
+/// reads. Both the generation and the hashes are compared, so a wipe is
+/// noticed when the operator changed either. The relay chain is left out: the
+/// core never reads it, so adding or removing it is not a wipe.
+#[derive(PartialEq, Encode, Decode)]
+pub struct StackRun {
+	stack_id: String,
+	generation: String,
+	asset_hub: [u8; 32],
+	people: [u8; 32],
+	bulletin: [u8; 32],
+}
+
+/// The byte that leads a value [`StackRun::stamp`] wrote, ahead of the run.
+/// A value led by another byte, or too short to hold a run after it, reads as
+/// stored without a run.
+const STAMP_TAG: u8 = 3;
+
+impl StackRun {
+	/// `value` led by this run, for a value read from the chains that is
+	/// stored. [`Self::read_stamped`] gives it back only in the same run.
+	pub fn stamp(&self, value: &[u8]) -> Vec<u8> {
+		let mut stamped = vec![STAMP_TAG];
+		self.encode_to(&mut stamped);
+		stamped.extend_from_slice(value);
+		stamped
+	}
+
+	/// The value [`Self::stamp`] stored in `stamped` in this run, or `None`
+	/// when another run stamped it or nothing did.
+	pub fn read_stamped<'a>(&self, stamped: &'a [u8]) -> Option<&'a [u8]> {
+		Self::split_stamped(stamped)
+			.filter(|(run, _)| run == self)
+			.map(|(_, value)| value)
+	}
+
+	/// The run that stamped `stamped` and the value it leads, or `None` when
+	/// `stamped` carries no stamp.
+	pub fn split_stamped(stamped: &[u8]) -> Option<(Self, &[u8])> {
+		let mut value = stamped.strip_prefix(&[STAMP_TAG])?;
+		Some((Self::decode(&mut value).ok()?, value))
+	}
+
+	/// Whether one of the chains of this run has `genesis_hash`.
+	fn has_chain(&self, genesis_hash: [u8; 32]) -> bool {
+		[self.asset_hub, self.people, self.bulletin].contains(&genesis_hash)
+	}
+
+	/// Whether what `earlier` stored about `chain`, one of its chains, is stale
+	/// in this run: `earlier` ran another stack, the generation changed, which
+	/// restarts every chain, or this run no longer has the chain. A chain
+	/// restarted under the same generation leaves what was stored about the
+	/// others.
+	pub fn lost_since(&self, earlier: &Self, chain: [u8; 32]) -> bool {
+		earlier.has_chain(chain) &&
+			(earlier.stack_id != self.stack_id ||
+				earlier.generation != self.generation ||
+				!self.has_chain(chain))
+	}
 }
 
 /// The genesis hash of each chain role the host serves. Asset Hub, People and
@@ -167,8 +311,9 @@ pub struct StackIdentity {
 /// preimage submission over them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StackChains {
-	/// The relay chain, which the core never reads itself. `None` for a host
-	/// that serves none, such as the CLI.
+	/// The relay chain. The core reads nothing from it itself, but reports its
+	/// genesis hash through `get_chain_info`, so a new one also asks for a
+	/// restart. `None` for a host that serves none, such as the CLI.
 	pub relay: Option<[u8; 32]>,
 	/// Asset Hub, where the dotNS contracts are deployed. Product manifests and
 	/// session usernames resolve from it.
@@ -185,10 +330,19 @@ pub enum StackError {
 	/// The pointer is not a stack link.
 	#[display("stack pointer is not a stack link: {_0}")]
 	Pointer(#[error(not(source))] trinity_stack::Error),
-	/// The pointer carries no key. A host runs only a signed stack, so that a
-	/// copy it fetches later verifies against the same key as the bundled one.
-	#[display("stack pointer has no key; a host's stack must be signed")]
+	/// The pointer carries no key, but the stack is allowed reserved values.
+	/// The build pins such a stack to its bundled copy, so it must be signed:
+	/// only the key ties a copy it fetches later to the publisher of that one.
+	#[display("stack pointer has no key; a stack allowed reserved values must be signed")]
 	Unsigned,
+	/// A stack its build ships no copy of, with no stored copy either, could
+	/// not be fetched.
+	#[display("stack descriptor could not be fetched: {reason}")]
+	Unreachable {
+		/// Why the fetch failed: the host's error, or the limit of the core's
+		/// that the answer broke.
+		reason: String,
+	},
 	/// The descriptor breaks a rule or does not verify under the pointer's
 	/// key.
 	#[display("stack descriptor refused ({}): {_0}", _0.code())]
@@ -212,11 +366,21 @@ pub enum StackError {
 		/// `id` or `generation`.
 		field: &'static str,
 	},
-	/// The TLD is not one the core serves dotNS names under.
-	#[display("stack tld {tld:?} is not one of {}", DOTNS_TLDS.join(", "))]
-	UnsupportedTld {
+	/// The TLD is not a DNS label, so no dotNS name can end in it.
+	#[display("stack tld {tld:?} is not a lowercase DNS label")]
+	InvalidTld {
 		/// The descriptor's TLD.
 		tld: String,
+	},
+	/// The TLD is a DNS label whose names already mean something else: share
+	/// hosts end in `.li`, and every name under `localhost` resolves to the
+	/// local machine (RFC 6761).
+	#[display("stack tld {tld:?} is reserved: {reason}")]
+	TakenTld {
+		/// The descriptor's TLD.
+		tld: String,
+		/// What names under it already are.
+		reason: &'static str,
 	},
 	/// The build allows its stack reserved values and also reserves extra
 	/// ones, which that stack may then name.
@@ -225,7 +389,7 @@ pub enum StackError {
 	)]
 	AllowedWithExtras,
 	/// The build reserves a TLD that no stack can have, so it reserves nothing.
-	#[display("reserved tld {tld:?} is not one of {}", DOTNS_TLDS.join(", "))]
+	#[display("reserved tld {tld:?} is not a TLD a stack can have")]
 	UnsupportedReservedTld {
 		/// The entry as the build wrote it.
 		tld: String,
@@ -246,44 +410,59 @@ pub enum StackError {
 		/// The reserved genesis hash.
 		genesis_hash: [u8; 32],
 	},
-	/// A stored or fetched copy changes a field the bundled copy pins.
-	#[display("stack descriptor changes {field}, which the bundled copy pins")]
+	/// A stored or fetched copy changes a field the bundled copy pins, or
+	/// for a stack its build ships no copy of, the first copy the core held.
+	#[display("stack descriptor changes {field}, which its first copy pins")]
 	PinnedFieldChanged {
-		/// The field, as the descriptor spells it.
+		/// What differs: a top-level field by the name the descriptor gives
+		/// it, or a few words for a part of its `chains`.
 		field: &'static str,
 	},
 }
 
 impl Stack {
 	/// The stack a host build bundles, read from the bundled copy alone:
-	/// `pointer` is the stack's link (`polkadotapp://stack?key=0x…&url=…`),
-	/// `descriptor` the signed copy the build ships, and `reserved_values` the
-	/// build's policy on reserved values. A host starts through
-	/// [`StackRefresh::load`] instead, which also reads the copy the core
-	/// stored.
+	/// `pointer` is the stack's pointer, which must carry a key when
+	/// `reserved_values` allows reserved values, `descriptor` the copy the
+	/// build ships, and `reserved_values` the build's policy on reserved
+	/// values. A host starts through [`StackRefresh::load`] instead, which
+	/// also reads the copy the core stored.
 	///
-	/// Fails with a [`StackError`] naming the rule the policy or the copy
-	/// breaks, the policy's first. `validUntil` and `expiresAt` are not
+	/// Fails with a [`StackError`] naming the rule the policy, the pointer or
+	/// the copy breaks, in that order. `validUntil` and `expiresAt` are not
 	/// checked.
 	pub fn bundled(
-		pointer: &str,
+		pointer: &Pointer,
 		descriptor: &[u8],
 		reserved_values: &ReservedValuesPolicy,
 	) -> Result<Self, StackError> {
 		reserved_values.refuse_extras_that_reserve_nothing()?;
-		let pointer = signed_pointer(pointer)?;
-		let verified = open(descriptor, &pointer).map_err(StackError::Descriptor)?;
-		Self::from_descriptor(&pointer, &verified.descriptor, reserved_values)
+		reserved_values.refuse_unsigned(pointer)?;
+		let verified = open(descriptor, pointer).map_err(StackError::Descriptor)?;
+		Self::from_descriptor(pointer.stack_id(), &verified.descriptor, reserved_values)
 	}
 
-	/// The stack a verified descriptor read from `pointer` names, when the
-	/// core can run it under `reserved_values`, a policy already checked. Its
-	/// id is the pointer's and its generation the descriptor's. A reserved
-	/// genesis hash is refused under any role, including one the core does
-	/// not read.
+	/// The stack a local descriptor file names, under `stack_id`, the tool's
+	/// own id for the file, since a file has no pointer.
+	///
+	/// Fails with the rule the descriptor or `reserved_values` breaks. Nothing
+	/// refreshes the stack, and `validUntil` and `expiresAt` are not checked.
+	pub fn local(
+		stack_id: String,
+		descriptor: &Descriptor,
+		reserved_values: &ReservedValuesPolicy,
+	) -> Result<Self, StackError> {
+		reserved_values.refuse_extras_that_reserve_nothing()?;
+		Self::from_descriptor(stack_id, descriptor, reserved_values)
+	}
+
+	/// The stack a verified descriptor names, when the core can run it under
+	/// `reserved_values`, a policy already checked. Its id is `stack_id` and
+	/// its generation the descriptor's. A reserved genesis hash is refused
+	/// under any role, including one the core does not read.
 	/// `validUntil` and `expiresAt` are not checked.
 	fn from_descriptor(
-		pointer: &Pointer,
+		stack_id: String,
 		descriptor: &Descriptor,
 		reserved_values: &ReservedValuesPolicy,
 	) -> Result<Self, StackError> {
@@ -297,8 +476,7 @@ impl Stack {
 			people: required(ChainIdentifier::People)?,
 			bulletin: required(ChainIdentifier::Bulletin)?,
 		};
-		let identity =
-			StackIdentity { id: pointer.stack_id(), generation: descriptor.generation.clone() };
+		let identity = StackIdentity { id: stack_id, generation: descriptor.generation.clone() };
 		let stack = Self::from_chains(
 			identity,
 			descriptor.network.clone(),
@@ -306,11 +484,18 @@ impl Stack {
 			chains,
 			reserved_values,
 		)?;
-		Ok(Self { account_data_store: account_data_store_in(descriptor), ..stack })
+		Ok(Self {
+			account_data_store: account_data_store_in(descriptor),
+			hop_nodes: hop_nodes_in(descriptor),
+			..stack
+		})
 	}
 
 	/// A stack from genesis hashes a host resolved itself rather than from a
-	/// bundled descriptor, such as the CLI's. It names no contracts.
+	/// descriptor, such as a test host's. It names no contracts. `hop_nodes`
+	/// are the URLs of the HOP nodes the host lists, as a descriptor's `hop`
+	/// service writes them; the core refuses product media on any other node,
+	/// so with none it refuses all of it.
 	///
 	/// Applies the same policy, TLD and reserved-value rules as
 	/// [`Self::bundled`], and refuses an empty id or generation and an
@@ -320,10 +505,12 @@ impl Stack {
 		network: String,
 		tld: String,
 		chains: StackChains,
+		hop_nodes: Vec<String>,
 		reserved_values: &ReservedValuesPolicy,
 	) -> Result<Self, StackError> {
 		reserved_values.refuse_extras_that_reserve_nothing()?;
-		Self::from_chains(identity, network, tld, chains, reserved_values)
+		let stack = Self::from_chains(identity, network, tld, chains, reserved_values)?;
+		Ok(Self { hop_nodes, ..stack })
 	}
 
 	/// Checks a stack's identity, TLD and chains under a policy already
@@ -339,8 +526,11 @@ impl Stack {
 		if let Some((field, _)) = fields.into_iter().find(|(_, value)| value.is_empty()) {
 			return Err(StackError::EmptyIdentity { field });
 		}
-		if !DOTNS_TLDS.contains(&tld.as_str()) {
-			return Err(StackError::UnsupportedTld { tld });
+		if !is_dns_label(&tld) {
+			return Err(StackError::InvalidTld { tld });
+		}
+		if let Some(reason) = taken_tld_reason(&tld) {
+			return Err(StackError::TakenTld { tld, reason });
 		}
 		let StackChains { relay, asset_hub, people, bulletin } = chains;
 		if relay == Some([0; 32]) {
@@ -351,7 +541,23 @@ impl Stack {
 		}
 		reserved_values.refuse_tld(&tld)?;
 		reserved_values.refuse_genesis(relay.into_iter().chain([asset_hub, people, bulletin]))?;
-		Ok(Self { identity, network, tld, chains, account_data_store: None })
+		Ok(Self {
+			identity,
+			network,
+			tld,
+			chains,
+			account_data_store: None,
+			hop_nodes: Vec::new(),
+			checks: None,
+		})
+	}
+
+	/// This stack without its relay chain, for a host that serves none, such
+	/// as the CLI. The core then offers products no relay and connects to
+	/// none.
+	#[must_use]
+	pub fn without_relay(self) -> Self {
+		Self { chains: StackChains { relay: None, ..self.chains }, ..self }
 	}
 
 	/// The stack's identity. See [`StackIdentity::id`].
@@ -359,9 +565,16 @@ impl Stack {
 		&self.identity.id
 	}
 
-	/// The run of the stack's chains. See [`StackIdentity::generation`].
+	/// The descriptor's `generation`. See [`StackIdentity::generation`].
 	pub fn generation(&self) -> &str {
 		&self.identity.generation
+	}
+
+	/// The run the stack's chains are in.
+	pub fn run(&self) -> StackRun {
+		let StackChains { asset_hub, people, bulletin, .. } = self.chains;
+		let (stack_id, generation) = (self.identity.id.clone(), self.identity.generation.clone());
+		StackRun { stack_id, generation, asset_hub, people, bulletin }
 	}
 
 	/// The ecosystem `get_chain_info` reports, such as `polkadot` or `paseo`.
@@ -376,6 +589,93 @@ impl Stack {
 		&self.tld
 	}
 
+	/// The dotNS TLDs a product name can be written under on this stack:
+	/// Polkadot's reserved TLD, then its own when it is another one.
+	///
+	/// Navigation and share hosts recognise a name under either, and
+	/// [`Self::served_id`] gives the id the stack serves it under. The native
+	/// helpers that take a `network_suffix`, such as `parse_product_link` and
+	/// `product_id_matches_network`, judge against the suffix the host passes
+	/// instead.
+	pub fn accepted_tlds(&self) -> impl Iterator<Item = &str> {
+		let own = (self.tld != RESERVED_TLD).then_some(self.tld.as_str());
+		[RESERVED_TLD].into_iter().chain(own)
+	}
+
+	/// Whether `tld` is one of [`Self::accepted_tlds`].
+	pub fn accepts_tld(&self, tld: &str) -> bool {
+		self.accepted_tlds().any(|accepted| accepted == tld)
+	}
+
+	/// The id this stack serves the product `product_id` names under.
+	///
+	/// A localhost development id and a name under the stack's own TLD are
+	/// ids the stack serves, and come back as they are. On a stack with
+	/// another TLD, a name under `dot` is read as the same name under the
+	/// stack's TLD, because the stack's own dotNS registry resolves it:
+	/// `game.dot` on a `paseo` stack is `game.paseo`. Keys, entropy, storage
+	/// and permissions are keyed by the id returned here, so what a stack's
+	/// registry publishes never gets the keys of a Polkadot product.
+	///
+	/// The core reads a name this way where one is written by a product or a
+	/// person: a call or a paired host's request that names a product, and a
+	/// link. A host does the same with a name it is given, and passes the
+	/// core the id it got.
+	///
+	/// Fails for a name under any other TLD, and for a `dot` name too long to
+	/// be an id under the stack's TLD.
+	pub fn served_id(&self, product_id: &ProductId) -> Result<ProductId, UnservedProduct> {
+		if self.serves(product_id) {
+			return Ok(product_id.clone());
+		}
+		let unserved = || UnservedProduct {
+			product_id: product_id.clone(),
+			stack_tld: self.tld.clone(),
+			served_as: None,
+		};
+		match product_id.network_suffix() {
+			Some(tld) if self.accepts_tld(tld) => {
+				product_id.under_tld(&self.tld).map_err(|_| unserved())
+			},
+			_ => Err(unserved()),
+		}
+	}
+
+	/// Whether `product_id` is an id this stack serves a product under.
+	///
+	/// Those are localhost development ids and names under its own TLD. A
+	/// `dot` name on a stack with another TLD is not one. It names a product
+	/// the stack serves under another id, which [`Self::served_id`] gives.
+	pub fn serves(&self, product_id: &ProductId) -> bool {
+		product_id.network_suffix().is_none_or(|tld| tld == self.tld)
+	}
+
+	/// [`Self::serves`] as a check.
+	///
+	/// The error carries the id the stack serves the product under when
+	/// `product_id` is a name [`Self::served_id`] reads.
+	pub fn require_served(&self, product_id: &ProductId) -> Result<(), UnservedProduct> {
+		if self.serves(product_id) {
+			return Ok(());
+		}
+		Err(UnservedProduct {
+			product_id: product_id.clone(),
+			stack_tld: self.tld.clone(),
+			served_as: self.served_id(product_id).ok(),
+		})
+	}
+
+	/// Whether this stack trusts `product_id` as part of the host: a
+	/// privileged product under an id it serves. It gets every permission
+	/// without a prompt, and first-party standing for consent and the
+	/// `Context` manifest scope.
+	///
+	/// A funding provider the host lists gets remote permissions without a
+	/// prompt too, but is not trusted here.
+	pub fn trusts(&self, product_id: &ProductId) -> bool {
+		self.serves(product_id) && product_id.has_trusted_remote_permissions()
+	}
+
 	/// The stack's chains.
 	pub fn chains(&self) -> &StackChains {
 		&self.chains
@@ -386,6 +686,13 @@ impl Stack {
 	/// all-zero address.
 	pub fn account_data_store(&self) -> Option<[u8; 20]> {
 		self.account_data_store
+	}
+
+	/// The URLs of the HOP nodes the stack lists, as its descriptor writes
+	/// them. Empty when the descriptor lists no `hop` service, and for a stack
+	/// built from parts with none.
+	pub fn hop_nodes(&self) -> &[String] {
+		&self.hop_nodes
 	}
 
 	/// The genesis hash of the chain with this role, or `None` when the stack
@@ -417,6 +724,14 @@ impl Stack {
 	}
 }
 
+/// The checks of `stack`'s chains against its descriptor.
+///
+/// `None` unless a [`StackRefresh`] handed the stack out: the core does not
+/// check the chains of a stack built any other way.
+pub fn checks(stack: &Stack) -> Option<&StackChecks> {
+	stack.checks.as_ref()
+}
+
 /// The `AccountDataStore` address `descriptor` names, or `None` when it names
 /// none or the all-zero address, which no contract has.
 fn account_data_store_in(descriptor: &Descriptor) -> Option<[u8; 20]> {
@@ -425,14 +740,21 @@ fn account_data_store_in(descriptor: &Descriptor) -> Option<[u8; 20]> {
 		.filter(|address| *address != [0; 20])
 }
 
-/// The pointer a stack link carries. A host runs only a signed stack, so a
-/// link without a key is refused.
-fn signed_pointer(link: &str) -> Result<Pointer, StackError> {
-	let pointer = Pointer::from_link(link).map_err(StackError::Pointer)?;
-	match pointer.key() {
-		Some(_) => Ok(pointer),
-		None => Err(StackError::Unsigned),
+/// The URLs of the `hop` service `descriptor` lists, or none.
+fn hop_nodes_in(descriptor: &Descriptor) -> Vec<String> {
+	descriptor
+		.service(HOP_SERVICE)
+		.map(|service| service.urls.clone())
+		.unwrap_or_default()
+}
+
+/// What names under `tld` already are, when that rules it out as a stack's
+/// TLD.
+fn taken_tld_reason(tld: &str) -> Option<&'static str> {
+	if PRODUCT_SHARE_SUFFIX.strip_prefix('.') == Some(tld) {
+		return Some("share hosts end in .li");
 	}
+	(tld == LOOPBACK_TLD).then_some("every name under localhost resolves to the local machine")
 }
 
 #[cfg(test)]

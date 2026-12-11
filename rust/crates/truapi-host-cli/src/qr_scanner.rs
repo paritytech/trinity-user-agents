@@ -124,10 +124,7 @@ fn validate_rgba_frame(width: usize, height: usize, pixels: &[u8]) -> Result<(),
 		})
 		.ok_or(FrameError::Dimensions { width, height })?;
 	let expected = pixel_count.checked_mul(4).ok_or(FrameError::Dimensions { width, height })?;
-	if pixels.len() != expected {
-		return Err(FrameError::Length { expected, actual: pixels.len() });
-	}
-	Ok(())
+	(pixels.len() == expected).ok_or(FrameError::Length { expected, actual: pixels.len() })
 }
 
 fn decode_rgba_frame(
@@ -188,9 +185,8 @@ fn detected_payloads(width: usize, height: usize, pixels: &[u8], inverted: bool)
 
 fn axis_aligned_payloads(width: usize, height: usize, pixels: &[u8]) -> Vec<String> {
 	let threshold = otsu_threshold(pixels);
-	let mut finders = match finder_points(width, height, pixels, threshold) {
-		Some(finders) => finders,
-		None => return Vec::new(),
+	let Some(mut finders) = finder_points(width, height, pixels, threshold) else {
+		return Vec::new();
 	};
 	finders.sort_by_key(|finder| std::cmp::Reverse(finder.matches));
 	finders.truncate(MAX_GRID_FINDERS);
