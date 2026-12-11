@@ -23,7 +23,6 @@ mod contacts;
 mod dotns_read;
 mod file_access;
 mod frame_server;
-#[cfg(feature = "test-host")]
 mod funding_host;
 mod game;
 mod installation;
@@ -33,6 +32,7 @@ mod platform;
 mod pocket;
 mod product_config;
 mod profile;
+mod published_worker;
 mod qr_scanner;
 mod register_name;
 mod scanner;
@@ -46,6 +46,7 @@ mod terminal_ui;
 mod transcript;
 mod update;
 mod username_search;
+mod worker_host;
 
 use std::{
 	collections::HashMap,
@@ -60,7 +61,7 @@ use std::{
 	time::Duration,
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use clap::{
 	ArgMatches, Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum,
 	parser::ValueSource,
@@ -101,8 +102,8 @@ use crate::{
 		SessionCatalog, SessionClearTarget, SessionProfile,
 	},
 	signing_shell::{
-		ApprovalCommand, DeviceCommand, HELP_TEXT, PAIRING_HELP_TEXT, PairCommand, ProductCommand,
-		ProfileCommand, ScriptCommand, SessionCommand, ShellCommand, parse_command,
+		ApprovalCommand, DeviceCommand, FundingCommand, HELP_TEXT, PAIRING_HELP_TEXT, PairCommand,
+		ProductCommand, ProfileCommand, ScriptCommand, SessionCommand, ShellCommand, parse_command,
 	},
 	terminal_ui::{
 		ActiveTerminalUi, ActivityState, DriveResult, PairingImageInput, SystemEvent, TerminalUi,
@@ -1473,6 +1474,9 @@ async fn run_signing_host(
 	};
 
 	if let Some(script) = args.script {
+		if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+			read_script_user_commands(session.runtime_factory.clone());
+		}
 		let product_id = product.current();
 		let script_product_id = product_id.clone();
 		let script_frame_url = frame_url.clone();
@@ -1605,6 +1609,9 @@ struct SigningHostSession {
 	/// Set when this host serves a Pocket product. Held across runtime rebuilds
 	/// so switching session keeps the card set it was seeded with.
 	pocket: Option<Arc<pocket::CliPocketHost>>,
+	/// Runs the funding providers' workers `runtime` asks for; shut down when
+	/// `runtime` is replaced, so no worker keeps the old one alive.
+	workers: Arc<worker_host::CliWorkerHost>,
 }
 
 #[derive(derive_more::Display, derive_more::Error, Debug)]
@@ -1781,7 +1788,7 @@ async fn start_signing_host(
 	}
 	let chat = args.execution_kind.chat_host();
 	let pocket = args.execution_kind.pocket_host();
-	let (runtime, platform) = build_signing_runtime(
+	let (runtime, platform, workers) = build_signing_runtime(
 		&network,
 		&storage_profile,
 		approval,
@@ -1795,7 +1802,9 @@ async fn start_signing_host(
 		&args.product_config,
 	)
 	.await?;
+	funding_host::offer_providers(&runtime);
 	let runtime_factory = frame_server::SwitchableSigningRuntime::new(runtime.clone());
+	runtime_factory.set_platform(platform.clone());
 	let last_script = profile
 		.as_ref()
 		.map(|profile| catalog.last_script(profile))
@@ -1862,8 +1871,14 @@ async fn start_signing_host(
 		ui,
 		chat,
 		pocket,
+		workers,
 	})
 }
+
+/// A signing runtime, its platform, and the host running the funding
+/// providers' workers it asks for.
+type SigningRuntime =
+	(Arc<HostRuntime<SigningHost>>, Arc<CliPlatform>, Arc<worker_host::CliWorkerHost>);
 
 fn build_signing_runtime(
 	network: &Stack,
@@ -1872,7 +1887,7 @@ fn build_signing_runtime(
 	ui: Option<UiHandle>,
 	chat: Option<Arc<chat::CliChatHost>>,
 	pocket: Option<Arc<pocket::CliPocketHost>>,
-) -> Result<(Arc<HostRuntime<SigningHost>>, Arc<CliPlatform>)> {
+) -> Result<SigningRuntime> {
 	let storage_path = profile.path.clone();
 	file_access::create_dir_all(&storage_path, FileAccess::Private)
 		.with_context(|| format!("creating state directory {}", storage_path.display()))?;
@@ -1889,7 +1904,7 @@ fn build_signing_runtime(
 		network,
 		Some(CliStoragePaths::new(storage_path, profile.product_storage_dir.clone())),
 		approval,
-		ui,
+		ui.clone(),
 	);
 	let mut config = SigningHostConfig::new(
 		host_info("Headless Signing Host"),
@@ -1908,19 +1923,19 @@ fn build_signing_runtime(
 		chat.map(|chat| chat as Arc<dyn ChatPlatform>),
 	));
 	runtime.set_permission_status_host(status_host);
+	// Before funding, which loads its sessions from it.
+	runtime.set_core_db(core_db);
 	if let Some(pocket) = pocket {
 		runtime.set_pocket_platform(pocket);
 	}
-	#[cfg(feature = "test-host")]
-	funding_host::CliFundingHost::install_from_env(&runtime);
+	let workers = funding_host::CliFundingHost::install(&runtime, network, platform.clone(), ui)?;
 	runtime.set_game_platform(Arc::new(game::CliGameHost));
 	runtime.set_scanner_platform(Arc::new(scanner::CliScannerHost));
-	runtime.set_core_db(core_db);
 	runtime.set_installation_provider(installation);
 	runtime.set_encrypted_storage(cleartext_storage);
 	runtime.start_core_services();
 	runtime.start_statement_allowance_renewal();
-	Ok((runtime, platform))
+	Ok((runtime, platform, workers))
 }
 
 fn core_db_cleanup_request(storage_path: &Path) -> String {
@@ -2786,6 +2801,88 @@ async fn renew_pairing_allowances(
 	Ok(())
 }
 
+/// While a script runs, read `/funds` commands from a stdin that is not a
+/// terminal, so a battery can act as the user. Each one acts on the session
+/// current when it arrives, as the host may switch sessions meanwhile.
+fn read_script_user_commands(sessions: Arc<frame_server::SwitchableSigningRuntime>) {
+	tokio::spawn(async move {
+		use tokio::io::AsyncBufReadExt;
+		let mut lines = tokio::io::BufReader::new(tokio::io::stdin()).lines();
+		while let Ok(Some(line)) = lines.next_line().await {
+			if line.trim().is_empty() {
+				continue;
+			}
+			let done = match parse_command(&line) {
+				Ok(ShellCommand::Funding(command)) => {
+					let platform = sessions.current_platform();
+					run_funding(&sessions.current(), platform.as_deref(), command).await
+				},
+				Ok(_) => Err(anyhow!("only /funds is available while a script runs")),
+				Err(error) => Err(anyhow!(error)),
+			};
+			match done {
+				Ok(done) => terminal_ui::output_success(done, None),
+				Err(error) => terminal_ui::output_warning(error.to_string(), None),
+			}
+		}
+	});
+}
+
+/// Add or send funds, or act on a funding session, as the user, and say what
+/// that did. `platform` asks the user to approve a payment to a contact and
+/// holds the provider storage `/funds write` writes to.
+async fn run_funding(
+	runtime: &HostRuntime<SigningHost>,
+	platform: Option<&CliPlatform>,
+	command: FundingCommand,
+) -> Result<String> {
+	let session_id = |named: Option<String>| {
+		funding_host::session_id(runtime, named.as_deref()).map_err(|reason| anyhow!(reason))
+	};
+	match command {
+		FundingCommand::Open { direction, route, amount } => {
+			funding_host::open(runtime, direction, route, amount)
+				.await
+				.map_err(|reason| anyhow!("opening a funding session failed: {reason}"))
+		},
+		FundingCommand::SendContact { name, amount } => {
+			let platform = platform.context("no user to approve the payment")?;
+			funding_host::send_to_contact(platform, name.as_deref(), amount)
+				.await
+				.map_err(|reason| anyhow!("sending to a contact failed: {reason}"))
+		},
+		FundingCommand::Resume(session) => {
+			let intent = session_id(session)?;
+			funding_host::resume(runtime, &intent).map_err(|reason| anyhow!(reason))
+		},
+		FundingCommand::Sessions => {
+			let lines = funding_host::sessions(runtime);
+			Ok(if lines.is_empty() { "No funding sessions".to_string() } else { lines.join("\n") })
+		},
+		FundingCommand::Cancel(session) => {
+			let intent = session_id(session)?;
+			funding_host::cancel(runtime, &intent)
+				.await
+				.map_err(|reason| anyhow!("cancelling {intent} failed: {reason}"))
+		},
+		FundingCommand::Close(session) => {
+			let intent = session_id(session)?;
+			Ok(if funding_host::close_frame(&intent) {
+				format!("Closed the provider's screen for {intent}")
+			} else {
+				format!("No provider screen is open for {intent}")
+			})
+		},
+		FundingCommand::Write { intent, key, value } => {
+			let intent = session_id(Some(intent))?;
+			let platform = platform.context("no provider storage to write to")?;
+			funding_host::write_provider_storage(runtime, platform, &intent, key, value)
+				.await
+				.map_err(|reason| anyhow!("writing for {intent} failed: {reason}"))
+		},
+	}
+}
+
 /// Renew tracked statement-store allowances now, reporting each target.
 async fn run_renew(session: &mut SigningHostSession) -> Result<()> {
 	use truapi::statement_allowance::renewal::TargetRenewalStatus;
@@ -3243,7 +3340,7 @@ async fn activate_session(session: &mut SigningHostSession, name: String) -> Res
 		(provisional_profile, None)
 	};
 	let last_script = session.catalog.last_script(&profile)?;
-	let (runtime, platform) = build_signing_runtime(
+	let (runtime, platform, workers) = build_signing_runtime(
 		&session.network,
 		&profile,
 		session.platform.approval_policy(),
@@ -3267,10 +3364,16 @@ async fn activate_session(session: &mut SigningHostSession, name: String) -> Res
 		promotion.commit();
 	}
 
+	// Each runtime the host builds offers its funding providers, so one
+	// provisioned or imported after startup serves them as the first did.
+	funding_host::offer_providers(&runtime);
 	session.responders.stop_all();
+	session.workers.shut_down();
 	session.runtime_factory.replace(runtime.clone());
+	session.runtime_factory.set_platform(platform.clone());
 	session.runtime = runtime;
 	session.platform = platform;
+	session.workers = workers;
 	session.cached_user_id = signer.lite_username.clone();
 	session.signer = Some(signer);
 	session.last_script = last_script;
@@ -3327,7 +3430,7 @@ async fn import_mnemonic_session(
 
 	let profile = session.catalog.ensure_profile(&session_name)?;
 	let last_script = session.catalog.last_script(&profile)?;
-	let (runtime, platform) = build_signing_runtime(
+	let (runtime, platform, workers) = build_signing_runtime(
 		&session.network,
 		&profile,
 		session.platform.approval_policy(),
@@ -3357,10 +3460,16 @@ async fn import_mnemonic_session(
 	session.catalog.set_current(&session_name)?;
 	let available_sessions = session.catalog.list()?;
 
+	// Each runtime the host builds offers its funding providers, so one
+	// provisioned or imported after startup serves them as the first did.
+	funding_host::offer_providers(&runtime);
 	session.responders.stop_all();
+	session.workers.shut_down();
 	session.runtime_factory.replace(runtime.clone());
+	session.runtime_factory.set_platform(platform.clone());
 	session.runtime = runtime;
 	session.platform = platform;
+	session.workers = workers;
 	session.cached_user_id = username.clone();
 	session.signer = Some(signer);
 	session.last_script = last_script;
@@ -3494,7 +3603,8 @@ async fn pairing_interactive_loop(
 			ShellCommand::Session(_) |
 			ShellCommand::Profile(_) |
 			ShellCommand::Search(_) |
-			ShellCommand::Renew => {
+			ShellCommand::Renew |
+			ShellCommand::Funding(_) => {
 				ui.error("command is only available on the signing host");
 			},
 		}
@@ -3914,6 +4024,10 @@ async fn execute_interactive_operation(
 			import_mnemonic_session(session, &mnemonic).await?;
 		},
 		ShellCommand::Renew => run_renew(session).await?,
+		ShellCommand::Funding(command) => {
+			let done = run_funding(&session.runtime, Some(&session.platform), command).await?;
+			ui.success(done, None);
+		},
 		ShellCommand::Profile(command) => run_profile_command(session, command).await?,
 		ShellCommand::Search(prefix) => run_search(session, &prefix).await?,
 		ShellCommand::Login => bail!("/login is only available on the pairing host"),
@@ -4057,6 +4171,10 @@ async fn execute_non_interactive_command(
 			return Ok(Some(clear));
 		},
 		ShellCommand::Renew => run_renew(session).await?,
+		ShellCommand::Funding(command) => {
+			let done = run_funding(&session.runtime, Some(&session.platform), command).await?;
+			terminal_ui::output_success(done, None);
+		},
 		ShellCommand::Profile(command) => run_profile_command(session, command).await?,
 		ShellCommand::Search(prefix) => run_search(session, &prefix).await?,
 	}

@@ -825,7 +825,7 @@ Scripts under `js/scripts/` include:
   make e2e-chat-cli                     # chat phase only
   scripts/battery.sh --pocket-host      # Pocket phase only
   make e2e-pocket-cli                   # Pocket phase only
-  scripts/battery.sh --funding-host     # funding phase only, on a test-host build
+  scripts/battery.sh --funding-host     # funding phase only
   make e2e-funding-cli                  # funding phase only
   scripts/battery.sh --release          # release binary
   scripts/battery.sh -- --network foo   # arguments after `--` go to every host process
@@ -847,13 +847,7 @@ Scripts under `js/scripts/` include:
   The cases read that transcript, so a pass means the host and the product agree
   rather than resting on the product's word.
 
-  The funding phase builds the host with `--features test-host` and installs
-  a scripted funding overlay: each request the product makes is answered with
-  the next outcome from `TRUAPI_FUNDING_OUTCOMES`
-  (`deliver:900,release:500,fail,dismiss`), and a started session is settled
-  through the core's test hook with no chain behind it. Every overlay request
-  and session change is recorded in `TRUAPI_FUNDING_LOG`, which the cases read.
-  The live on-ramp on Paseo Next is `truapi-host funding-check`.
+  The funding phase is described under [Funding](#funding).
 
   The CLI accepts and logs Game reminders on every execution kind, without
   holding or firing them. The core serves Game to the game product (`dim2`)
@@ -931,6 +925,127 @@ slots. Statement Store registration replaces the oldest slot whose replacement
 cooldown has elapsed, so exhaustion needs every slot to be within that
 cooldown; the signing host rotates auto-managed signer accounts if that
 happens.
+
+## Funding
+
+The signing host serves funding as an app does, with a terminal in place of
+the overlay and provider screens.
+
+1. **Providers.** `TRUAPI_FUNDING_PROVIDER_NAMES` lists the providers the
+   host offers, comma-separated, each a dotNS name without a TLD
+   (`fundtest-provider` is `fundtest-provider.paseo` on Paseo Next v2). The
+   apps take the same list from remote config.
+2. **Manifest.** The core reads each provider's Worker manifest from dotNS.
+   Until a provider serves the request, the overlay waits, up to 30
+   seconds; once every provider has been read and none serves it, the
+   request is dismissed at once.
+3. **Quotes.** The overlay opens for a product's `funding.request`, or for the
+   user's own ask, as an app's Balance card makes it:
+   - `/funds add <crypto|card|bank> <amount>` adds to the balance;
+   - `/funds send <crypto|card|bank> <amount>` sends from it.
+
+   An amount is in dollars (`$10`, `10.50`). A last word narrows the route:
+   `<network>:<token>` for crypto (`/funds add crypto $10 polkadot:USDT`), a
+   country for card and bank (`/funds add card $10 DE`). What is left open
+   takes the core's defaults: for crypto its first token and network, for card
+   and bank the country it detects. A product's ask takes the core's first
+   rail, or the crypto route `TRUAPI_FUNDING_SELECT=<network>:<token>` names.
+   The host asks the core for quotes and puts each to the approval policy:
+   under `--auto-accept` the first one is picked, otherwise the terminal asks.
+4. **Worker.** The core asks the host to start a provider's worker when it
+   needs one, for a quote or a session. The host serves the provider as a
+   Worker execution on a frame socket of its own and runs its worker under
+   `bun`, through the same runner as `--execution-kind worker`:
+   - by default the bundle the provider publishes: the host reads the
+     `worker.<name>.<tld>` contenthash and the `entrypoint` of its
+     `executable` manifest, fetches the archive as a CAR from the stack's
+     `ipfs-gateway`, checks that the CAR is rooted at that CID and every
+     block against its CID, and unpacks it under
+     `<state dir>/published-workers/<cid>/`, once per CID. The download and
+     what it unpacks to are capped at 64 MiB, with caps on entries and
+     depth;
+   - or, for a provider `TRUAPI_FUNDING_WORKERS` names
+     (`<product id>=<script>`, comma-separated), that local script.
+
+   Switching session with `/session` or importing a mnemonic kills the
+   workers the previous session started; the new session starts its own.
+5. **Screens.** A provider's `presentFrame` prints a link to open in a
+   browser. For a screen of its App the host fetches the App the provider
+   publishes (the `<name>.<tld>` contenthash, checked and kept as the worker
+   bundle is) and serves it on a loopback port of its own, as the provider's
+   App on this host: `http://127.0.0.1:<port>/card?intent=fs_1`. The page
+   reads and writes the storage the provider's worker does, as in an app's
+   frame, so what the user does on it reaches the session. It needs the
+   browser sandbox (`make cli-runner` in a source checkout). When the App
+   cannot be served, the link is its address on the stack's `web-gateway`
+   (`https://fundtest-provider.paseo.li/card` on Paseo Next v2), which only
+   shows the screen: another host runs it. For a page the link is its URL.
+   Under `--auto-accept` the screen finishes at once (a page at its return
+   URL) and nothing is served. Otherwise it stays open until the provider
+   closes it or the user types `/funds close`.
+   The user acts on a session with:
+   - `/funds sessions`: list the sessions the core holds;
+   - `/funds resume [<session>]`: say where a session stands, with a cancel
+     offer waiting on the user, and show its provider's screen again;
+   - `/funds cancel [<session>]`: cancel a session; a cancel offer from the
+     provider goes to the approval policy;
+   - `/funds close [<session>]`: close the open screen;
+   - `/funds write <session> <key> <value>`: write the provider's storage as
+     its screen would, which its worker hears through `localStorage.subscribe`
+     (`/funds write fs_1 fundtest:action:fs_1 {"kind":"wallet-sent"}` is
+     Send on fundtest's `/wallet`).
+
+   `<session>` is a session's id, or any part of it no other session
+   shares (`/funds cancel pvD` for `fs_4n4EGo_pvD`). Left out, it is the only
+   open session.
+
+   With `--script`, a stdin that is not a terminal takes the `/funds`
+   commands.
+6. **Ledger.** With `TRUAPI_FUNDING_LEDGER=<file>`, top-ups and payment
+   requests complete in full once started and are kept in that file across
+   restarts. `/funds send contact [<name>] <amount>` pays a contact from
+   `TRUAPI_CONTACTS` through it, once the user approves: the one named, or
+   else the one the contact picker offers. There is no chain behind the
+   ledger, so no money moves; use it on test networks only. Without it the
+   host has no payment engine.
+7. **Stop.** When nothing holds a provider's worker any more, the core asks
+   the host to stop it, and the host kills the process. A worker that exits
+   on its own is reported to the core, which starts it again while a session
+   still holds it, waiting longer after each crash.
+
+`TRUAPI_FUNDING_LOG=<file>` records what the host sees (overlays, quotes,
+screens, cancels, session changes, worker starts, stops and exits) as JSON
+lines.
+
+### Run it
+
+```sh
+make e2e-funding-cli
+```
+
+The battery offers `fundtest-provider` from Paseo Next v2 and runs
+`js/scripts/funding-worker.ts` in place of its published worker. It covers
+quotes, a provider screen, top-ups, payments, cancels (stopped and offered),
+the worker starting on demand, stopping and starting again, the user's own
+`/funds add` and payment to a contact, and a host restart with a session still
+open. It needs `bun`, network access to Paseo Next v2,
+and a signer; set `HOST_CLI_SIGNER_MNEMONIC` to use a development one. The
+battery sets the `TRUAPI_FUNDING_*` variables itself; see the funding phase in
+`scripts/battery.sh`.
+
+### Security
+
+Published workers are not OS-sandboxed. A published bundle runs with a cleared
+environment (no `HOME`, no credentials; `PATH`, Bun's install cache and the
+runner's variables only) and a scratch directory of its own as `TMPDIR`, but
+it can read and write what the user running the host can, and reach the
+network. The host runs one only for a provider named in
+`TRUAPI_FUNDING_PROVIDER_NAMES`, so list only providers you trust. A local
+script from `TRUAPI_FUNDING_WORKERS` runs with the host's environment.
+
+A provider's App is served on `127.0.0.1` only while the host runs, to
+loopback clients and origins only, like the `dev` bridge. Any page or process
+on the machine that finds the port can connect to it as that provider's App.
 
 ## Confirmations
 

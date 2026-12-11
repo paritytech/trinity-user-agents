@@ -8,6 +8,7 @@ import {
   createTransport,
   decodeWireMessage,
   encodeWireMessage,
+  MESSAGE_TYPE_REQUEST,
   MESSAGE_TYPE_RESPONSE,
   type ProtocolMessage,
   scale,
@@ -17,7 +18,7 @@ import {
   VersionedHostHandshakeResponse,
   VersionedHostHandshakeError,
 } from "@parity/truapi";
-import { PERMISSIONS_AUTHORIZE_REMOTE_PERMISSION, SYSTEM_HANDSHAKE } from "../js/packages/truapi/src/generated/wire-table.ts";
+import { FUNDING_PROVIDER_QUOTE, PERMISSIONS_AUTHORIZE_REMOTE_PERMISSION, SYSTEM_HANDSHAKE } from "../js/packages/truapi/src/generated/wire-table.ts";
 
 function replyToHealth(socket: { send(bytes: Uint8Array): unknown }, request: ProtocolMessage): boolean {
   if (request.payload.traitId !== SYSTEM_HANDSHAKE.trait ||
@@ -467,6 +468,91 @@ it("keeps browser SDK calls and one-use permissions on the same connection", asy
       frames: 8,
       requests: ["/allowed", "/recovered"],
       decisions: [true, false, true, false],
+    });
+  } finally {
+    clearTimeout(timeout);
+    child.kill();
+    server.stop(true);
+  }
+}, 15_000);
+
+it("makes a worker's own SDK the only client, so it gets the host's first call", async () => {
+  const call = new Uint8Array([7]);
+  let sent = false;
+  // Handshakes from a product client: the runner must open none of its own.
+  const productHandshakes: string[] = [];
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request, server) {
+      if (server.upgrade(request)) return;
+      return new Response("unexpected", { status: 404 });
+    },
+    websocket: {
+      message(socket, message) {
+        const request = decodeWireMessage(
+          new Uint8Array(message as Buffer),
+        )._unsafeUnwrap();
+        if (!request.requestId.startsWith("host:"))
+          productHandshakes.push(request.requestId);
+        if (!replyToHealth(socket, request) || sent) return;
+        // A host-initiated call, sent as soon as the connection lands.
+        sent = true;
+        socket.send(
+          encodeWireMessage({
+            requestId: "h:1",
+            payload: {
+              traitId: FUNDING_PROVIDER_QUOTE.trait,
+              methodId: FUNDING_PROVIDER_QUOTE.method,
+              messageType: MESSAGE_TYPE_REQUEST,
+              value: call,
+            },
+          })._unsafeUnwrap(),
+        );
+      },
+    },
+  });
+  const script = join(directory, "transport-worker.ts");
+  await writeFile(
+    script,
+    `
+    // As a bundled SDK does, some time after it loads: subscribe to the
+    // injected transport, which dials the host.
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    window.__HOST_API_TRANSPORT__.subscribe((frame) => {
+      // A frame starts with its SCALE-encoded request id.
+      console.log(new TextDecoder().decode(frame.subarray(1, 4)));
+      process.exit(0);
+    });
+  `,
+  );
+  const child = Bun.spawn([process.execPath, join(directory, "runner.js")], {
+    cwd: tmpdir(),
+    env: {
+      PATH: process.env.PATH,
+      TRUAPI_FRAME_URL: `ws://127.0.0.1:${server.port}/frames`,
+      TRUAPI_PRODUCT_ID: "package-test.dot",
+      TRUAPI_SCRIPT: script,
+      TRUAPI_SCRIPT_EXECUTION: "worker",
+    },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const timeout = setTimeout(() => child.kill(), 10_000);
+  try {
+    const [status, output, error] = await Promise.all([
+      child.exited,
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ]);
+    expect(
+      { status, output: output.trim(), sent, productHandshakes },
+      error,
+    ).toEqual({
+      status: 0,
+      output: "h:1",
+      sent: true,
+      productHandshakes: [],
     });
   } finally {
     clearTimeout(timeout);

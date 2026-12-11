@@ -900,6 +900,12 @@ impl HostRuntime<SigningHost> {
 		self.services.funding_options(intent)
 	}
 
+	/// Whether dotNS has answered for every funding provider the host offers,
+	/// so a session no candidate serves will not be served by a later read.
+	pub fn funding_providers_read(&self) -> bool {
+		self.services.funding_providers().all_read()
+	}
+
 	/// Funding session `intent`'s latest quote list, while its overlay is up.
 	pub fn funding_quotes(&self, intent: &str) -> Option<crate::platform::FundingQuoteList> {
 		self.services.funding_quotes().list(intent)

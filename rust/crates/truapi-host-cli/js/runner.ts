@@ -93,27 +93,86 @@ async function main() {
   installWebSocketGate(globalThis, authorization.network);
   installXhrGate(globalThis, authorization.network);
   reportLockdownFailures();
+
+  if (process.env.TRUAPI_SCRIPT_EXECUTION === "worker")
+    return runWorker(connection, frameUrl, scriptPath, context);
+
   const client = getClientSync();
   if (!client) throw new Error("No client over the injected host transport");
   globalThis.truapi = client;
-
   const timer = setTimeout(() => {
     console.error(`[runner] timed out connecting to ${frameUrl}`);
     process.exit(2);
-  }, 15_000);
+  }, CONNECT_TIMEOUT_MS);
   try {
     const handshake = await client.system.handshake();
     if (handshake.isErr())
       throw new Error("Host connection failed", { cause: handshake.error });
     clearTimeout(timer);
-    if (process.env.TRUAPI_SCRIPT_CWD)
-      process.chdir(process.env.TRUAPI_SCRIPT_CWD);
-    const module = await import(pathToFileURL(scriptPath).href);
-    if (typeof module.default === "function") await module.default(context);
+    await runScript(scriptPath, context);
   } finally {
     clearTimeout(timer);
     connection.dispose();
   }
+}
+
+/** How long a script's host connection has to come up. */
+const CONNECT_TIMEOUT_MS = 15_000;
+
+/**
+ * Run a Worker until the host drops its connection. The core sends a worker
+ * its calls as soon as the connection lands, and the injected transport
+ * holds one subscriber, so the runner opens nothing itself: the worker's
+ * own SDK is the only client, and dials and handshakes when it first uses
+ * the transport (or the legacy port). `truapi` is built on first use, for
+ * scripts that use the runner's client rather than bundling an SDK.
+ */
+async function runWorker(
+  connection: ReturnType<typeof createHostConnection>,
+  frameUrl: string,
+  scriptPath: string,
+  context: HostContext,
+) {
+  Object.defineProperty(globalThis, "truapi", {
+    get: () => {
+      const client = getClientSync();
+      if (!client)
+        throw new Error("No client over the injected host transport");
+      return client;
+    },
+    set() {},
+    configurable: false,
+  });
+  let connected = false;
+  const timer = setTimeout(() => {
+    console.error(`[runner] timed out connecting to ${frameUrl}`);
+    process.exit(2);
+  }, CONNECT_TIMEOUT_MS);
+  let unsubscribe = () => {};
+  const ended = new Promise<void>((resolve) => {
+    unsubscribe = connection.subscribeConnectionStatus((status) => {
+      if (status === "connected") {
+        connected = true;
+        clearTimeout(timer);
+      } else if (status === "disconnected" && connected) resolve();
+    });
+  });
+  try {
+    await runScript(scriptPath, context);
+    await ended;
+  } finally {
+    clearTimeout(timer);
+    unsubscribe();
+    connection.dispose();
+  }
+}
+
+/** Import the script from its directory and run its default export. */
+async function runScript(scriptPath: string, context: HostContext) {
+  if (process.env.TRUAPI_SCRIPT_CWD)
+    process.chdir(process.env.TRUAPI_SCRIPT_CWD);
+  const module = await import(pathToFileURL(scriptPath).href);
+  if (typeof module.default === "function") await module.default(context);
 }
 
 main().then(

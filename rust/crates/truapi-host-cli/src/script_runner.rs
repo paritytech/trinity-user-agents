@@ -168,6 +168,95 @@ pub async fn run_captured(
 	capture(command, ui).await
 }
 
+/// Run `script` as `product_id`'s worker until it exits. Dropping the future
+/// kills it. Its output goes to the terminal UI when there is one.
+///
+/// A local script runs as `--execution-kind worker` runs one. A published
+/// bundle, unpacked in `bundle`, runs under the same runner with a cleared
+/// environment: no `HOME`, no credentials, and a scratch directory of its own
+/// as `TMPDIR`. It is not sandboxed otherwise.
+pub async fn run_worker(
+	frame_url: &str,
+	product_id: &ProductId,
+	script: &Path,
+	bundle: Option<&Path>,
+	ui: Option<UiHandle>,
+) -> Result<ExitStatus> {
+	// The scratch directory lives as long as the worker.
+	let (mut command, _scratch) = match bundle {
+		None => {
+			script_project::prepare(script, ui.clone()).await?;
+			(command(frame_url, product_id, script, ScriptHostRole::SigningHost)?, None)
+		},
+		Some(bundle) => {
+			let scratch = tempfile::Builder::new()
+				.prefix("truapi-worker-")
+				.tempdir()
+				.context("create the worker's scratch directory")?;
+			(
+				published_command(frame_url, product_id, script, bundle, scratch.path())?,
+				Some(scratch),
+			)
+		},
+	};
+	// The runner keeps a worker alive until the host drops its connection.
+	command.env("TRUAPI_SCRIPT_EXECUTION", "worker");
+	// The host reads the user's commands from its own stdin.
+	command.stdin(Stdio::null());
+	match ui {
+		Some(ui) => capture(command, ui).await,
+		None => command
+			.kill_on_drop(true)
+			.status()
+			.await
+			.context("failed to spawn `bun` for the worker (is bun installed?)"),
+	}
+}
+
+/// The runner command for a published bundle, with only the variables the
+/// runner and `bun` need.
+fn published_command(
+	frame_url: &str,
+	product_id: &ProductId,
+	script: &Path,
+	bundle: &Path,
+	scratch: &Path,
+) -> Result<Command> {
+	let script = script
+		.canonicalize()
+		.with_context(|| format!("script not found: {}", script.display()))?;
+	let mut command = bun_command(&runner_path(), bundle)?;
+	command
+		.env_clear()
+		.env("TRUAPI_FRAME_URL", frame_url)
+		.env("TRUAPI_PRODUCT_ID", product_id.as_str())
+		.env("TRUAPI_SCRIPT", &script)
+		.env("TRUAPI_SCRIPT_CWD", bundle)
+		.env("TRUAPI_CLI_HOST_ROLE", <&str>::from(ScriptHostRole::SigningHost))
+		.env("TMPDIR", scratch)
+		// Without a home, Bun is told where its install cache is and not to
+		// cache transpiled modules.
+		.env("BUN_RUNTIME_TRANSPILER_CACHE_PATH", "0");
+	if let Some(path) = std::env::var_os("PATH") {
+		command.env("PATH", path);
+	}
+	if let Some(cache) = bun_install_cache() {
+		command.env("BUN_INSTALL_CACHE_DIR", cache);
+	}
+	Ok(command)
+}
+
+/// The install cache the host's own `bun` uses: `BUN_INSTALL_CACHE_DIR`, or
+/// `install/cache` under `BUN_INSTALL` or `~/.bun`.
+fn bun_install_cache() -> Option<PathBuf> {
+	std::env::var_os("BUN_INSTALL_CACHE_DIR").map(PathBuf::from).or_else(|| {
+		std::env::var_os("BUN_INSTALL")
+			.map(PathBuf::from)
+			.or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".bun")))
+			.map(|install| install.join("install/cache"))
+	})
+}
+
 /// Stream a child process into the terminal UI and stop it on cancellation.
 pub async fn capture(mut command: Command, ui: UiHandle) -> Result<ExitStatus> {
 	command.stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
