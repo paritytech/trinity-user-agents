@@ -1,6 +1,6 @@
 use super::*;
 use crate::test_support::{
-	sign_test_descriptor, test_descriptor, test_descriptor_chain, test_stack_link,
+	sign_test_descriptor, test_descriptor, test_descriptor_chain, test_stack_pointer,
 };
 
 const POLKADOT_PEOPLE: [u8; 32] = [
@@ -37,7 +37,8 @@ fn bundled(
 	descriptor: &serde_json::Value,
 	reserved_values: &ReservedValuesPolicy,
 ) -> Result<Stack, StackError> {
-	let (pointer, bytes) = sign_test_descriptor(descriptor);
+	let (link, bytes) = sign_test_descriptor(descriptor);
+	let pointer = Pointer::from_link(&link).expect("test link is a stack link");
 	Stack::bundled(&pointer, &bytes, reserved_values)
 }
 
@@ -87,27 +88,22 @@ fn a_bundled_stack_answers_get_chain_info_from_its_descriptor() {
 	);
 }
 
-/// Only a stack link names a stack, so any other pointer is refused.
+/// A stack allowed reserved values is pinned to its bundled copy, and only its
+/// key ties a later copy to that copy's publisher, so it must be signed. Any
+/// other stack may be unsigned, as a local previewnet-engine network is, and
+/// runs from the plain copy its build ships.
 #[test]
-fn a_pointer_that_is_not_a_stack_link_is_refused() {
-	let (_, bytes) =
-		sign_test_descriptor(&test_descriptor("paseo", [0xa1; 32], [0xb2; 32], [0xc3; 32]));
-
-	let refused =
-		Stack::bundled("https://example.invalid", &bytes, &ReservedValuesPolicy::default());
-	std::assert_matches!(refused, Err(StackError::Pointer(_)), "{refused:?}");
-}
-
-/// A later copy is checked against the pointer's key, so a pointer without
-/// one is refused even when the bundled copy is signed.
-#[test]
-fn a_pointer_without_a_key_is_refused() {
-	let (_, bytes) =
-		sign_test_descriptor(&test_descriptor("paseo", [0xa1; 32], [0xb2; 32], [0xc3; 32]));
+fn only_a_stack_allowed_reserved_values_must_be_signed() {
+	let plain = serde_json::to_vec(&test_descriptor("paseo", [0xa1; 32], [0xb2; 32], [0xc3; 32]))
+		.expect("a JSON value serialises");
+	let tld_under = |policy: ReservedValuesPolicy| {
+		Stack::bundled(&test_stack_pointer(None), &plain, &policy)
+			.map(|stack| stack.tld().to_string())
+	};
 
 	assert_eq!(
-		Stack::bundled(&test_stack_link(None), &bytes, &ReservedValuesPolicy::default()),
-		Err(StackError::Unsigned)
+		[ReservedValuesPolicy::default(), ReservedValuesPolicy::ALLOWED].map(tld_under),
+		[Ok("paseo".to_string()), Err(StackError::Unsigned)],
 	);
 }
 
@@ -117,7 +113,7 @@ fn a_pointer_without_a_key_is_refused() {
 fn a_copy_signed_by_another_key_is_refused() {
 	let (_, bytes) =
 		sign_test_descriptor(&test_descriptor("paseo", [0xa1; 32], [0xb2; 32], [0xc3; 32]));
-	let other_key = test_stack_link(Some(&[0x42; 32]));
+	let other_key = test_stack_pointer(Some(&[0x42; 32]));
 
 	let refused = Stack::bundled(&other_key, &bytes, &ReservedValuesPolicy::default())
 		.expect_err("another key's copy");
@@ -523,7 +519,7 @@ fn an_extra_tld_no_stack_can_have_is_refused() {
 fn a_policy_fault_is_reported_before_the_stacks() {
 	let policy = ReservedValuesPolicy {
 		extra_tlds: vec!["li".to_string()],
-		..ReservedValuesPolicy::default()
+		..ReservedValuesPolicy::ALLOWED
 	};
 	let on_li = test_descriptor("li", [0xa1; 32], [0xb2; 32], [0xc3; 32]);
 	let (_, bytes) = sign_test_descriptor(&on_li);
@@ -533,7 +529,7 @@ fn a_policy_fault_is_reported_before_the_stacks() {
 	assert_eq!(
 		[
 			bundled(&on_li, &policy),
-			Stack::bundled(&test_stack_link(None), &bytes, &policy),
+			Stack::bundled(&test_stack_pointer(None), &bytes, &policy),
 			Stack::new(
 				identity(),
 				"paseo".into(),
@@ -543,7 +539,7 @@ fn a_policy_fault_is_reported_before_the_stacks() {
 				&policy
 			),
 		],
-		[(); 3].map(|()| Err(StackError::UnsupportedReservedTld { tld: "li".to_string() })),
+		[(); 3].map(|()| Err(StackError::AllowedWithExtras)),
 	);
 }
 

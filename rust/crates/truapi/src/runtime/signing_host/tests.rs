@@ -4,6 +4,7 @@ mod allocation_withdrawal;
 mod allowance_keys;
 mod auto_signing;
 mod cross_product_account;
+mod honour_vote;
 #[cfg(feature = "test-host")]
 mod local_preimages;
 mod raw_signing;
