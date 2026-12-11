@@ -53,14 +53,15 @@ fn a_worker_write_reaches_a_storage_subscription_in_the_products_other_execution
 		.expect("open worker execution");
 
 	let key = "myapp.dot/progress".to_string();
-	let mut subscription = screen.platform.subscribe_storage(key.clone());
+	let mut subscription = screen.transport.adapters.platform.subscribe_storage(key.clone());
 	assert_eq!(
 		futures::executor::block_on(futures::StreamExt::next(&mut subscription)),
 		Some(Ok(v01::HostLocalStorageChangeItem { value: None })),
 		"a subscription opens on the key's current value"
 	);
 
-	futures::executor::block_on(worker.platform.write(key, vec![9])).expect("write");
+	futures::executor::block_on(worker.transport.adapters.platform.write(key, vec![9]))
+		.expect("write");
 
 	assert_eq!(
 		futures::FutureExt::now_or_never(futures::StreamExt::next(&mut subscription)),
@@ -80,7 +81,7 @@ fn a_host_pushed_storage_change_reaches_the_products_subscription() {
 	let execution = open_app(&host, callbacks.clone(), "myapp.dot");
 
 	let key = "myapp.dot/progress".to_string();
-	let mut subscription = execution.platform.subscribe_storage(key.clone());
+	let mut subscription = execution.transport.adapters.platform.subscribe_storage(key.clone());
 	assert_eq!(
 		futures::executor::block_on(futures::StreamExt::next(&mut subscription)),
 		Some(Ok(v01::HostLocalStorageChangeItem { value: None })),
@@ -144,7 +145,7 @@ fn process_runtime_shares_authority_and_replaces_one_chat_execution_per_product(
 		chat.publish_chat_action(text_chat_action("closed")),
 		Err(crate::ProductRuntimeError::Closed)
 	);
-	assert!(!replacement.closed.load(Ordering::Acquire));
+	assert!(!replacement.transport.is_closed());
 	replacement
 		.publish_chat_action(text_chat_action("fresh"))
 		.expect("replacement execution has a fresh buffer");

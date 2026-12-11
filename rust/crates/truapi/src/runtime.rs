@@ -73,7 +73,7 @@ use std::{
 pub use actions::ActionChannel;
 use authority::AuthorityCancelError;
 pub use authority::{AccountHolder, AuthorityError, AuthoritySession, BulletinAllowanceKey};
-pub use chat::chat_platform_for;
+pub use chat::chat_access_for;
 pub use funding::{FundingFeed, FundingProviderLink};
 pub use host_session::HostSession;
 pub use remote_account_holder::RemoteAccountHolder;
@@ -658,14 +658,14 @@ impl ProductConnection {
 		Ok(status)
 	}
 
-	/// Chat access policy for this connection; see [`chat_platform_for`].
+	/// Chat access policy for this connection; see [`chat_access_for`].
 	fn native_chat_platform(
 		&self,
 	) -> Result<Arc<dyn crate::platform::ChatPlatform>, crate::host_core::ProductRuntimeError> {
-		chat_platform_for(
+		chat_access_for(
 			self.product.execution_kind,
 			self.session_state.current().is_some(),
-			self.chat_platform.as_ref(),
+			self.chat_platform.clone(),
 		)
 	}
 
@@ -694,7 +694,7 @@ impl ProductConnection {
 	/// Open one more Chat action stream for this connection's product.
 	///
 	/// The stream first hears the actions buffered while none was open. A
-	/// product that [`chat_platform_for`] refuses reads `Denied` or
+	/// product that [`chat_access_for`] refuses reads `Denied` or
 	/// `Unsupported` as the interrupt, and a channel the execution closed
 	/// interrupts with `HostFailure`.
 	pub fn subscribe_chat_actions<E: Send + 'static>(
