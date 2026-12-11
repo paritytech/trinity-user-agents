@@ -205,7 +205,7 @@ private extension MaterialsNodeView {
     }
 
     /// Queues this node's Base on the shared scheduler while its children are settled, and cancels a queued one
-    /// otherwise, so the layers keep the last Base. A newer key replaces the queued closure in place, so a burst of
+    /// otherwise, so the layers keep the last Base. A newer key replaces the queued taker in place, so a burst of
     /// changes takes one Base. A renderer that already holds a Base taken for this key needs none, so a node that
     /// appears again takes no snapshot.
     func updateBaseRequest() {
@@ -213,7 +213,7 @@ private extension MaterialsNodeView {
             face.baseScheduler.cancel(node: liveHost)
             return
         }
-        face.baseScheduler.request(node: liveHost, isVisible: isVisible) { snapshotBase() }
+        face.baseScheduler.request(node: liveHost, isVisible: isVisible, taker: self)
     }
 
     /// Draws the live children into the Base. The scheduler calls it on the second display frame after the request,
@@ -230,5 +230,11 @@ private extension MaterialsNodeView {
         } catch {
             face.baseFailed(at: index, error: error)
         }
+    }
+}
+
+extension MaterialsNodeView: MaterialsBaseTaker {
+    func takeBase() {
+        snapshotBase()
     }
 }

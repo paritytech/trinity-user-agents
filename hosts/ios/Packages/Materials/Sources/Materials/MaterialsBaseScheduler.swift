@@ -11,7 +11,7 @@ public final class MaterialsBaseScheduler {
         weak var node: AnyObject?
         var isVisible: Bool
         var queuedAt: Int
-        var take: @MainActor () -> Void
+        var taker: MaterialsBaseTaker
     }
 
     private let frameLimit: Duration
@@ -33,16 +33,16 @@ public final class MaterialsBaseScheduler {
         source.onFrame = { [weak self] in self?.runFrame() }
     }
 
-    /// Queues `take` for `node`. A node that is already queued keeps its place and takes the new closure. A Base drawn
+    /// Queues `taker` for `node`. A node that is already queued keeps its place and takes the new taker. A Base drawn
     /// without forcing a commit must wait until the turn that changed its node has committed, so a request runs on the
     /// second frame after it is queued.
-    func request(node: AnyObject, isVisible: Bool, take: @escaping @MainActor () -> Void) {
+    func request(node: AnyObject, isVisible: Bool, taker: MaterialsBaseTaker) {
         if let index = index(of: node) {
             requests[index].isVisible = isVisible
-            requests[index].take = take
+            requests[index].taker = taker
             requests[index].queuedAt = frame
         } else {
-            requests.append(Request(node: node, isVisible: isVisible, queuedAt: frame, take: take))
+            requests.append(Request(node: node, isVisible: isVisible, queuedAt: frame, taker: taker))
         }
         updateFrameSource()
     }
@@ -84,8 +84,7 @@ private extension MaterialsBaseScheduler {
         for node in waiting {
             if startedAny, now() - frameStart >= frameLimit { break }
             guard let index = index(of: node), requests[index].isVisible else { continue }
-            let take = requests.remove(at: index).take
-            take()
+            requests.remove(at: index).taker.takeBase()
             startedAny = true
         }
         updateFrameSource()
@@ -116,6 +115,12 @@ public final class MaterialsBaseHold {
 }
 
 private let materialsBaseClockStart = ContinuousClock.now
+
+/// The work the scheduler runs for a queued node: drawing that node's Base.
+@MainActor
+protocol MaterialsBaseTaker {
+    func takeBase()
+}
 
 /// The display frames the scheduler takes Bases on. Production uses a display link; tests inject a fake.
 @MainActor

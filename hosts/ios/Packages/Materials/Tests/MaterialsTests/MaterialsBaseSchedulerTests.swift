@@ -7,15 +7,15 @@ import Testing
 @Suite("Materials Base scheduler")
 @MainActor
 struct MaterialsBaseSchedulerTests {
-    @Test func aNodeAskedTwiceBeforeAFrameTakesOneBaseWithTheNewestClosure() {
+    @Test func aNodeAskedTwiceBeforeAFrameTakesOneBaseWithTheNewestTaker() {
         let recorder = Recorder()
         let frames = FakeFrameSource()
         let scheduler = MaterialsBaseScheduler(frameSource: frames, now: { recorder.elapsed })
         let node = NSObject()
 
         withExtendedLifetime(node) {
-            scheduler.request(node: node, isVisible: true) { recorder.log.append("first") }
-            scheduler.request(node: node, isVisible: true) { recorder.log.append("second") }
+            scheduler.request(node: node, isVisible: true, taker: RecordingTaker { recorder.log.append("first") })
+            scheduler.request(node: node, isVisible: true, taker: RecordingTaker { recorder.log.append("second") })
             frames.tickPastWait()
 
             #expect(recorder.log == ["second"])
@@ -29,7 +29,7 @@ struct MaterialsBaseSchedulerTests {
         let node = NSObject()
 
         withExtendedLifetime(node) {
-            scheduler.request(node: node, isVisible: true) { recorder.log.append("a") }
+            scheduler.request(node: node, isVisible: true, taker: RecordingTaker { recorder.log.append("a") })
             frames.tick()
             #expect(recorder.log == [])
 
@@ -38,16 +38,16 @@ struct MaterialsBaseSchedulerTests {
         }
     }
 
-    @Test func aNewClosureForAQueuedNodeRestartsItsWait() {
+    @Test func aNewTakerForAQueuedNodeRestartsItsWait() {
         let recorder = Recorder()
         let frames = FakeFrameSource()
         let scheduler = MaterialsBaseScheduler(frameSource: frames, now: { recorder.elapsed })
         let node = NSObject()
 
         withExtendedLifetime(node) {
-            scheduler.request(node: node, isVisible: true) { recorder.log.append("first") }
+            scheduler.request(node: node, isVisible: true, taker: RecordingTaker { recorder.log.append("first") })
             frames.tick()
-            scheduler.request(node: node, isVisible: true) { recorder.log.append("second") }
+            scheduler.request(node: node, isVisible: true, taker: RecordingTaker { recorder.log.append("second") })
             frames.tick()
             #expect(recorder.log == [])
 
@@ -64,9 +64,13 @@ struct MaterialsBaseSchedulerTests {
         let second = NSObject()
 
         withExtendedLifetime((first, second)) {
-            scheduler.request(node: first, isVisible: true) { recorder.log.append("first") }
-            scheduler.request(node: second, isVisible: true) { recorder.log.append("second") }
-            scheduler.request(node: first, isVisible: true) { recorder.log.append("first again") }
+            scheduler.request(node: first, isVisible: true, taker: RecordingTaker { recorder.log.append("first") })
+            scheduler.request(node: second, isVisible: true, taker: RecordingTaker { recorder.log.append("second") })
+            scheduler.request(
+                node: first,
+                isVisible: true,
+                taker: RecordingTaker { recorder.log.append("first again") }
+            )
             frames.tickPastWait()
 
             #expect(recorder.log == ["first again", "second"])
@@ -82,9 +86,9 @@ struct MaterialsBaseSchedulerTests {
         let third = NSObject()
 
         withExtendedLifetime((first, second, third)) {
-            scheduler.request(node: first, isVisible: true, take: costly("a", .milliseconds(3), recorder))
-            scheduler.request(node: second, isVisible: true, take: costly("b", .milliseconds(3), recorder))
-            scheduler.request(node: third, isVisible: true, take: costly("c", .milliseconds(3), recorder))
+            scheduler.request(node: first, isVisible: true, taker: costly("a", .milliseconds(3), recorder))
+            scheduler.request(node: second, isVisible: true, taker: costly("b", .milliseconds(3), recorder))
+            scheduler.request(node: third, isVisible: true, taker: costly("c", .milliseconds(3), recorder))
             frames.tickPastWait()
             #expect(recorder.log == ["a", "b"])
 
@@ -101,8 +105,8 @@ struct MaterialsBaseSchedulerTests {
         let second = NSObject()
 
         withExtendedLifetime((first, second)) {
-            scheduler.request(node: first, isVisible: true, take: costly("a", .milliseconds(11), recorder))
-            scheduler.request(node: second, isVisible: true, take: costly("b", .milliseconds(3), recorder))
+            scheduler.request(node: first, isVisible: true, taker: costly("a", .milliseconds(11), recorder))
+            scheduler.request(node: second, isVisible: true, taker: costly("b", .milliseconds(3), recorder))
             frames.tickPastWait()
 
             #expect(recorder.log == ["a"])
@@ -117,8 +121,12 @@ struct MaterialsBaseSchedulerTests {
         let kept = NSObject()
 
         withExtendedLifetime((cancelled, kept)) {
-            scheduler.request(node: cancelled, isVisible: true) { recorder.log.append("cancelled") }
-            scheduler.request(node: kept, isVisible: true) { recorder.log.append("kept") }
+            scheduler.request(
+                node: cancelled,
+                isVisible: true,
+                taker: RecordingTaker { recorder.log.append("cancelled") }
+            )
+            scheduler.request(node: kept, isVisible: true, taker: RecordingTaker { recorder.log.append("kept") })
             scheduler.cancel(node: cancelled)
             frames.tickPastWait()
 
@@ -134,8 +142,8 @@ struct MaterialsBaseSchedulerTests {
         let shown = NSObject()
 
         withExtendedLifetime((hidden, shown)) {
-            scheduler.request(node: hidden, isVisible: false) { recorder.log.append("hidden") }
-            scheduler.request(node: shown, isVisible: true) { recorder.log.append("shown") }
+            scheduler.request(node: hidden, isVisible: false, taker: RecordingTaker { recorder.log.append("hidden") })
+            scheduler.request(node: shown, isVisible: true, taker: RecordingTaker { recorder.log.append("shown") })
             frames.tickPastWait()
             #expect(recorder.log == ["shown"])
 
@@ -161,7 +169,7 @@ struct MaterialsBaseSchedulerTests {
         let node = NSObject()
 
         withExtendedLifetime(node) {
-            scheduler.request(node: node, isVisible: true) {}
+            scheduler.request(node: node, isVisible: true, taker: RecordingTaker {})
             #expect(frames.isRunning)
 
             frames.tickPastWait()
@@ -176,11 +184,11 @@ struct MaterialsBaseSchedulerTests {
         let hidden = NSObject()
 
         withExtendedLifetime((cancelled, hidden)) {
-            scheduler.request(node: cancelled, isVisible: true) {}
+            scheduler.request(node: cancelled, isVisible: true, taker: RecordingTaker {})
             scheduler.cancel(node: cancelled)
             #expect(frames.isRunning == false)
 
-            scheduler.request(node: hidden, isVisible: true) {}
+            scheduler.request(node: hidden, isVisible: true, taker: RecordingTaker {})
             scheduler.setVisible(node: hidden, isVisible: false)
             #expect(frames.isRunning == false)
         }
@@ -192,7 +200,7 @@ struct MaterialsBaseSchedulerTests {
         let node = NSObject()
 
         withExtendedLifetime(node) {
-            scheduler.request(node: node, isVisible: false) {}
+            scheduler.request(node: node, isVisible: false, taker: RecordingTaker {})
 
             #expect(frames.isRunning == false)
         }
@@ -206,7 +214,7 @@ struct MaterialsBaseSchedulerTests {
 
         withExtendedLifetime(node) {
             var hold: MaterialsBaseHold? = scheduler.hold()
-            scheduler.request(node: node, isVisible: true) { recorder.log.append("a") }
+            scheduler.request(node: node, isVisible: true, taker: RecordingTaker { recorder.log.append("a") })
             frames.tick()
 
             #expect(recorder.log == [])
@@ -228,7 +236,7 @@ struct MaterialsBaseSchedulerTests {
         withExtendedLifetime(node) {
             var firstHold: MaterialsBaseHold? = scheduler.hold()
             var secondHold: MaterialsBaseHold? = scheduler.hold()
-            scheduler.request(node: node, isVisible: true) { recorder.log.append("a") }
+            scheduler.request(node: node, isVisible: true, taker: RecordingTaker { recorder.log.append("a") })
 
             firstHold = nil
             #expect(frames.isRunning == false)
@@ -243,10 +251,19 @@ struct MaterialsBaseSchedulerTests {
     }
 }
 
+@MainActor
+private struct RecordingTaker: MaterialsBaseTaker {
+    let work: @MainActor () -> Void
+
+    func takeBase() {
+        work()
+    }
+}
+
 /// A take that records its name and spends `cost` of the frame's time.
 @MainActor
-private func costly(_ name: String, _ cost: Duration, _ recorder: Recorder) -> @MainActor () -> Void {
-    {
+private func costly(_ name: String, _ cost: Duration, _ recorder: Recorder) -> RecordingTaker {
+    RecordingTaker {
         recorder.log.append(name)
         recorder.elapsed += cost
     }
