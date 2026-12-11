@@ -71,6 +71,7 @@ class SsoTransportIdentityTest {
                 databaseDirectory = createTempDirectory(context.cacheDir.toPath(), "truapi").toString(),
                 localSessionSecret = mnemonic.entropy,
             ),
+            NoWorkers,
         )
     }
 
