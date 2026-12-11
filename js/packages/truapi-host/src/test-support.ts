@@ -108,7 +108,7 @@ export function makeHostCallbacks(
             setChatRoomMetadata: async () => "Applied",
             setChatRoomPreview: async () => "Applied",
             deleteChatRoom: async () => "Applied",
-            updateChatFeed: async () => "Applied",
+            updateChatFeed: async () => ({ tag: "Applied" }),
             ...overrides.chat,
           },
         }
