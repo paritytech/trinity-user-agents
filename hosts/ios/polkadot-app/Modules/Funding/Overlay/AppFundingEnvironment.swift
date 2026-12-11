@@ -59,8 +59,8 @@ final class AppFundingEnvironment: FundingOverlayEnvironment {
         }
     }
 
-    func present(_ controller: UIViewController) -> Bool {
-        router.present(view: FundingPresentedController(controller: controller))
+    func present(_ controller: UIViewController, onDrop: @escaping @MainActor () -> Void) {
+        router.present(view: FundingPresentedController(controller: controller), onDrop: onDrop)
     }
 
     func providerPage(providerId: ProductId, route: String, title: String) -> UIViewController? {

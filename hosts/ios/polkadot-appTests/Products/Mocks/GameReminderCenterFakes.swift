@@ -14,29 +14,13 @@ final class GameReminderCenterFakes: @unchecked Sendable {
     var openNavigates = true
     let calendar = RecordingCalendar()
     let recorder = RecordingHostEventRecorder()
-    var currentAlertingAlarms: Set<UUID> = []
-    private(set) var alertingAlarmReads = 0
-    private let isReporting: Bool
-    var diagnostics: GameReminderDiagnostics {
-        .recording(
-            into: recorder,
-            now: { self.now },
-            applicationState: { self.applicationState },
-            isReporting: isReporting
-        )
-    }
-
-    let alarmAlerts: AsyncStream<Set<UUID>>.Continuation
-    private let alarmAlertStream: AsyncStream<Set<UUID>>
     private let alarmAvailable: Bool
     private var alarms: [ProductId: RecordingGameReminder] = [:]
     private var notifications: [ProductId: RecordingGameReminder] = [:]
 
-    init(now: Date, alarmAvailable: Bool, isReporting: Bool) {
+    init(now: Date, alarmAvailable: Bool) {
         self.now = now
-        self.isReporting = isReporting
         self.alarmAvailable = alarmAvailable
-        (alarmAlertStream, alarmAlerts) = AsyncStream.makeStream()
     }
 
     func alarm(for productId: ProductId) -> RecordingGameReminder {
@@ -74,15 +58,6 @@ extension GameReminderCenterFakes: ProductGameReminderServicesMaking, Applicatio
         calendar
     }
 
-    func alertingAlarms() -> AsyncStream<Set<UUID>> {
-        alarmAlertStream
-    }
-
-    func currentAlertingAlarmIds() -> Set<UUID> {
-        alertingAlarmReads += 1
-        return currentAlertingAlarms
-    }
-
     func open(productId: ProductId) -> Bool {
         opened.append(productId)
         return openNavigates
@@ -94,10 +69,9 @@ extension GameReminderCenterFakes {
     static func makeCenter(
         now: Date,
         alarmAvailable: Bool = true,
-        isReporting: Bool = true,
         settings: SettingsManagerProtocol = InMemorySettingsManager()
     ) -> (center: ProductGameReminderCenter, fakes: GameReminderCenterFakes) {
-        let fakes = GameReminderCenterFakes(now: now, alarmAvailable: alarmAvailable, isReporting: isReporting)
+        let fakes = GameReminderCenterFakes(now: now, alarmAvailable: alarmAvailable)
         let center = ProductGameReminderCenter(
             dependencies: .init(
                 services: fakes,
@@ -105,8 +79,7 @@ extension GameReminderCenterFakes {
                 applicationState: fakes,
                 applicationStateStreams: ApplicationStateStreamFactory(),
                 productOpener: fakes,
-                dateProvider: fakes,
-                diagnostics: fakes.diagnostics
+                dateProvider: fakes
             )
         )
         center.start()

@@ -39,3 +39,33 @@ fn a_value_is_served_only_when_every_product_it_names_is() {
 		]
 	);
 }
+
+/// A product on a `paseo` stack that votes on `chess.dot` votes on the
+/// product the stack serves as `chess.paseo`, so both names key one score.
+#[test]
+fn honour_subject_names_under_the_stack_tld() {
+	let served = |subject| {
+		serve(&crate::test_support::paseo_test_stack(), subject)
+			.map(Served::into_inner)
+			.map_err(|unserved| String::from(unserved.product_id))
+	};
+	let item = |scope| HonourSubject::Item {
+		scope: ProductId::for_test(scope),
+		id: "item-8f3a".to_owned(),
+	};
+
+	assert_eq!(
+		[
+			served(HonourSubject::DotNs(ProductId::for_test("chess.dot"))),
+			served(item("market.dot")),
+			served(HonourSubject::Tag("rust".to_owned())),
+			served(HonourSubject::DotNs(ProductId::for_test("example.com"))),
+		],
+		[
+			Ok(HonourSubject::DotNs(ProductId::for_test("chess.paseo"))),
+			Ok(item("market.paseo")),
+			Ok(HonourSubject::Tag("rust".to_owned())),
+			Err("example.com".to_string()),
+		]
+	);
+}
