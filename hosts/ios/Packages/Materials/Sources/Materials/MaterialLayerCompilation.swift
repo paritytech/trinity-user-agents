@@ -83,8 +83,8 @@ extension MaterialStackRenderer {
             inputIsFloat: index > 0,
             floatFilterable: context.device.supports32BitFloatFiltering
         )
-        for case let .image(argument) in binding.slots where textures[argument] == nil {
-            throw MaterialStackRendererError.imageMissing(argument: argument)
+        if let missing = binding.slots.compactMap(\.imageArgument).first(where: { textures[$0] == nil }) {
+            throw MaterialStackRendererError.imageMissing(argument: missing)
         }
         let pipeline = try await context.pipeline(
             GPUPipelineDescription(

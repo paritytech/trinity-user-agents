@@ -22,6 +22,12 @@ enum MaterialSlotSource: Equatable {
     case image(argument: UInt32)
 }
 
+extension MaterialSlotSource {
+    var imageArgument: UInt32? {
+        if case let .image(argument) = self { argument } else { nil }
+    }
+}
+
 /// How one layer is fed: its uniform blocks by role at the core's std140 offsets, and the source of each texture slot.
 struct MaterialBinding {
     let layer: ReadyLayer
