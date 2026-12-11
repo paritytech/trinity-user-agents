@@ -9,7 +9,7 @@
 //! single-threaded.
 
 use core::{
-	cell::Cell,
+	cell::RefCell,
 	future::Future,
 	pin::Pin,
 	task::{Context, Poll},
@@ -158,7 +158,7 @@ impl WasmPlatform {
 		if self.bridge.has_scanner() {
 			runtime.set_scanner_platform(self.clone());
 		}
-		install_worker_controller(runtime.worker_ledger(), callbacks)
+		install_worker_controller(runtime.workers(), callbacks)
 	}
 }
 
@@ -905,9 +905,15 @@ fn served_product_id(stack: &Stack, name: &str) -> Result<String, JsValue> {
 
 struct WasmCoreInner {
 	core: ProductRuntime,
-	dispose_fn: SendWrapper<Function>,
-	disposed: Cell<bool>,
-	disposing: Cell<bool>,
+	dispose_fn: RefCell<Option<SendWrapper<Function>>>,
+}
+
+impl WasmCoreInner {
+	fn close(&self) -> Result<(), JsValue> {
+		let Some(dispose) = self.dispose_fn.take() else { return Ok(()) };
+		self.core.dispose();
+		dispose.call0(&JsValue::NULL).map(|_| ())
+	}
 }
 
 /// Forwards every worker transition request to the host's
@@ -942,16 +948,16 @@ impl crate::host_logic::worker::WorkerController for WasmWorkerController {
 	}
 }
 
-/// Install the host's `requestWorkerTransition` callback as `ledger`'s controller.
+/// Install the host's `requestWorkerTransition` callback as `workers`' controller.
 /// Required: a host that omits it would never learn that a worker is wanted.
 fn install_worker_controller(
-	ledger: &crate::host_logic::worker::WorkerLedger,
+	workers: &crate::host_logic::worker::WorkerManager,
 	callbacks: &JsValue,
 ) -> Result<(), JsValue> {
 	let request = get_function(callbacks, "requestWorkerTransition")?;
 	let crashing = get_optional_function(callbacks, "workerCrashing")?;
 	assert!(
-		ledger.install_worker_controller(Arc::new(WasmWorkerController {
+		workers.install_worker_controller(Arc::new(WasmWorkerController {
 			request: SendWrapper::new(request),
 			crashing: crashing.map(SendWrapper::new),
 		})),
@@ -987,7 +993,7 @@ fn worker_exited<Role>(runtime: &HostRuntime<Role>, product_id: &str) {
 /// cores.
 #[wasm_bindgen]
 pub struct WasmPairingHostRuntime {
-	runtime: HostRuntime<PairingHost>,
+	runtime: Arc<HostRuntime<PairingHost>>,
 	/// The refresh of the stack's descriptor, or `None` for a test stack.
 	stack_refresh: Option<StackRefresh>,
 }
@@ -1021,13 +1027,13 @@ impl WasmPairingHostRuntime {
 		let spawner = Spawner::default();
 		let (stack, stack_refresh) = stack_from_js(&host_config, platform.clone()).await?;
 		let host_config = pairing_host_config_from_js(&host_config, stack)?;
-		let runtime = HostRuntime::<PairingHost>::with_platforms(
+		let runtime = Arc::new(HostRuntime::<PairingHost>::with_platforms(
 			platform.clone(),
 			host_config,
 			spawner.clone(),
 			platform.chat(),
 			platform.contacts(),
-		);
+		));
 		platform.install_on(&runtime, &callbacks)?;
 		// Last, so a host is told of a stack only once the runtime exists.
 		if let Some(refresh) = &stack_refresh {
@@ -1277,7 +1283,7 @@ pub fn describe_core_storage_key_for_wasm(encoded: Vec<u8>) -> Result<JsValue, J
 /// JS-callable handle to a wallet-local signing-host runtime.
 #[wasm_bindgen]
 pub struct WasmSigningHostRuntime {
-	runtime: HostRuntime<SigningHost>,
+	runtime: Arc<HostRuntime<SigningHost>>,
 	/// The refresh of the stack's descriptor, or `None` for a test stack.
 	stack_refresh: Option<StackRefresh>,
 }
@@ -1358,13 +1364,13 @@ impl WasmSigningHostRuntime {
 		let spawner = Spawner::default();
 		let (stack, stack_refresh) = stack_from_js(&host_config, platform.clone()).await?;
 		let host_config = signing_host_config_from_js(&host_config, stack)?;
-		let runtime = HostRuntime::<SigningHost>::with_platforms(
+		let runtime = Arc::new(HostRuntime::<SigningHost>::with_platforms(
 			platform.clone(),
 			host_config,
 			spawner.clone(),
 			platform.chat(),
 			platform.contacts(),
-		);
+		));
 		platform.install_on(&runtime, &callbacks)?;
 		// Last, so a host is told of a stack only once the runtime exists.
 		if let Some(refresh) = &stack_refresh {
@@ -1636,9 +1642,7 @@ impl WasmProductRuntime {
 		Self {
 			inner: Rc::new(WasmCoreInner {
 				core,
-				dispose_fn: SendWrapper::new(dispose_fn),
-				disposed: Cell::new(false),
-				disposing: Cell::new(false),
+				dispose_fn: RefCell::new(Some(SendWrapper::new(dispose_fn))),
 			}),
 		}
 	}
@@ -1672,13 +1676,13 @@ impl WasmProductRuntime {
 		let spawner = Spawner::default();
 		let (stack, _no_refresh) = stack_from_js(&runtime_config, platform.clone()).await?;
 		let (host_config, product) = runtime_config_from_js(&runtime_config, stack)?;
-		let pairing = HostRuntime::<PairingHost>::with_platforms(
+		let pairing = Arc::new(HostRuntime::<PairingHost>::with_platforms(
 			platform.clone(),
 			host_config,
 			spawner,
 			platform.chat(),
 			platform.contacts(),
-		);
+		));
 		platform.install_on(&pairing, &callbacks)?;
 		let core = pairing.product_runtime(product, frame_sink);
 		Ok(Self::from_parts(core, channel.dispose))
@@ -1753,20 +1757,7 @@ impl WasmProductRuntime {
 	/// Tear down the bridge. Invokes the JS-side `dispose` callback so the
 	/// host can drop its end of the wiring.
 	pub fn dispose(&self) -> Result<(), JsValue> {
-		if self.inner.disposed.get() {
-			return Ok(());
-		}
-		if self.inner.disposing.replace(true) {
-			return Ok(());
-		}
-
-		self.inner.core.dispose();
-
-		let result = self.inner.dispose_fn.call0(&JsValue::NULL).map(|_| ());
-
-		self.inner.disposed.set(true);
-		self.inner.disposing.set(false);
-		result
+		self.inner.close()
 	}
 
 	/// Core-owned logout/disconnect. Best-effort notifies the SSO peer when
