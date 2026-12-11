@@ -139,8 +139,9 @@ Firebase project define the set, so a fork can point the same build at Polkadot,
 The project has two flavors (`gp` with Google Play Services, `vanilla` without — it
 keeps Firebase Remote Config, which the app requires and which needs no Play Services
 on the device) and `debug` / `nightly` / `safetynet` / `release` build types — e.g.
-`./gradlew assembleGpRelease` for a production build (requires the release keystore
-and secrets). Both flavors read the same set of mandatory variables; `vanilla` merely
+`./gradlew assembleGpRelease -Ptruapi.stackBuildConfig.release=stacks/release.build.json`
+for a production build (requires the release keystore and secrets, and names the build
+config that selects the Trinity stack, as `docs/DEPLOYMENT.md` §6 explains). Both flavors read the same set of mandatory variables; `vanilla` merely
 ignores the Google values at runtime.
 
 ## How it works

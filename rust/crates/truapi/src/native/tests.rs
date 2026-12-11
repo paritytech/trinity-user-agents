@@ -767,12 +767,10 @@ pub fn native_host_runtime_config() -> HostRuntimeConfig {
 		platform_version: None,
 		// On `dot`, the TLD the tests' products are under, in a build that
 		// allows it.
-		stack: crate::native::BundledStack {
-			reserved_values: crate::platform::ReservedValuesPolicy::ALLOWED,
-			..native_bundled_stack(&crate::test_support::test_descriptor(
-				"dot", [0xa2; 32], [0xbb; 32], [0xcc; 32],
-			))
-		},
+		stack: native_bundled_stack(
+			&crate::test_support::test_descriptor("dot", [0xa2; 32], [0xbb; 32], [0xcc; 32]),
+			serde_json::json!({ "allowed": true }),
+		),
 		// Every runtime opens its own database; the directory is left for the
 		// OS to clean so the fixture can stay a plain value.
 		database_directory: tempfile::tempdir().unwrap().keep().to_string_lossy().into_owned(),
@@ -786,19 +784,21 @@ pub fn native_host_runtime_config() -> HostRuntimeConfig {
 /// The bundled copy [`crate::test_support::published_test_descriptor`] is a
 /// later publication of: the same chains on `paseo`.
 fn native_bundled_paseo_stack() -> crate::native::BundledStack {
-	native_bundled_stack(&crate::test_support::test_descriptor(
-		"paseo", [0xa2; 32], [0xbb; 32], [0xcc; 32],
-	))
+	native_bundled_stack(
+		&crate::test_support::test_descriptor("paseo", [0xa2; 32], [0xbb; 32], [0xcc; 32]),
+		serde_json::json!({ "allowed": false }),
+	)
 }
 
-/// `descriptor` signed, as a native host bundles it.
-pub fn native_bundled_stack(descriptor: &serde_json::Value) -> crate::native::BundledStack {
-	let (pointer, descriptor) = crate::test_support::sign_test_descriptor(descriptor);
-	crate::native::BundledStack {
-		pointer,
-		descriptor,
-		reserved_values: crate::platform::ReservedValuesPolicy::default(),
-	}
+/// `descriptor` signed, with a build config whose policy is
+/// `reserved_values`, as a native host bundles them.
+pub fn native_bundled_stack(
+	descriptor: &serde_json::Value,
+	reserved_values: serde_json::Value,
+) -> crate::native::BundledStack {
+	let (link, descriptor) = crate::test_support::sign_test_descriptor(descriptor);
+	let config = crate::test_support::test_build_config(&link, reserved_values);
+	crate::native::BundledStack { config, descriptor }
 }
 
 /// A host runtime on `config` that reports to `callbacks` and starts no worker.
@@ -1142,9 +1142,10 @@ fn the_runtime_pins_humanity_on_the_network_of_the_stack_it_runs() {
 		}
 	}
 	let mut config = native_host_runtime_config();
-	config.stack = native_bundled_stack(&crate::test_support::test_descriptor(
-		"testnet", [0xa2; 32], [0xbb; 32], [0xcc; 32],
-	));
+	config.stack = native_bundled_stack(
+		&crate::test_support::test_descriptor("testnet", [0xa2; 32], [0xbb; 32], [0xcc; 32]),
+		serde_json::json!({ "allowed": false }),
+	);
 	let host = native_host_runtime(Arc::new(EventCallbacks::new()), config);
 	let recorder = Arc::new(Recorder(Mutex::new(Vec::new())));
 
@@ -2617,31 +2618,57 @@ fn build_runtime(
 }
 
 #[test]
-fn runtime_config_refuses_a_stack_pointer_without_a_key() {
-	// A copy the host fetches later is checked against the pointer's key, so
-	// only a signed stack may start.
-	let mut stack = native_host_runtime_config().stack;
-	stack.pointer = crate::test_support::test_stack_link(None);
-	let err = build_runtime(HostRuntimeConfig { stack, ..native_host_runtime_config() }).err();
+fn runtime_config_takes_an_unsigned_stack_only_without_reserved_values() {
+	// A testnet or dev build may ship an unsigned stack, such as a local
+	// previewnet-engine network. A build allowed reserved values pins its stack
+	// to copies signed with the key in the config's link, so it needs one.
+	let descriptor =
+		crate::test_support::test_descriptor("paseo", [0xa1; 32], [0xb2; 32], [0xc3; 32]);
+	let unsigned = |reserved_values| {
+		build_runtime(HostRuntimeConfig {
+			stack: crate::native::BundledStack {
+				config: crate::test_support::test_build_config(
+					&crate::test_support::test_stack_link(None),
+					reserved_values,
+				),
+				descriptor: serde_json::to_vec(&descriptor).expect("a JSON value serialises"),
+			},
+			..native_host_runtime_config()
+		})
+	};
+	let tld = |runtime: Arc<NativeTrUApiHostRuntime>| {
+		serde_json::from_str::<serde_json::Value>(&runtime.stack_status().descriptor)
+			.expect("the status carries descriptor JSON")["tld"]
+			.clone()
+	};
 
 	assert_eq!(
-		err,
-		Some(NativeRuntimeConfigError::Invalid {
-			reason: crate::platform::StackError::Unsigned.to_string()
-		})
+		(
+			unsigned(serde_json::json!({ "allowed": false })).map(tld).ok(),
+			unsigned(serde_json::json!({ "allowed": true })).err(),
+		),
+		(
+			Some("paseo".into()),
+			Some(NativeRuntimeConfigError::Invalid {
+				reason: crate::platform::StackError::Unsigned.to_string()
+			}),
+		),
 	);
 }
 
 #[test]
 fn runtime_config_passes_the_reserved_values_through() {
 	// A testnet build must not run a stack on `dot`; a Polkadot build may.
-	let mut stack = native_bundled_stack(&crate::test_support::test_descriptor(
-		"dot", [0xa1; 32], [0xb2; 32], [0xc3; 32],
-	));
-	let refused =
-		build_runtime(HostRuntimeConfig { stack: stack.clone(), ..native_host_runtime_config() });
-	stack.reserved_values.allowed = true;
-	let allowed = build_runtime(HostRuntimeConfig { stack, ..native_host_runtime_config() });
+	let on_dot = |reserved_values| {
+		let descriptor =
+			crate::test_support::test_descriptor("dot", [0xa1; 32], [0xb2; 32], [0xc3; 32]);
+		build_runtime(HostRuntimeConfig {
+			stack: native_bundled_stack(&descriptor, reserved_values),
+			..native_host_runtime_config()
+		})
+	};
+	let refused = on_dot(serde_json::json!({ "allowed": false }));
+	let allowed = on_dot(serde_json::json!({ "allowed": true }));
 	let tld = |runtime: Arc<NativeTrUApiHostRuntime>| {
 		serde_json::from_str::<serde_json::Value>(&runtime.stack_status().descriptor)
 			.expect("the status carries descriptor JSON")["tld"]
@@ -2663,12 +2690,11 @@ fn runtime_config_passes_the_reserved_values_through() {
 #[test]
 fn runtime_config_holds_the_stack_to_the_builds_extra_reserved_values() {
 	// A build that reserves a TLD or a genesis hash must not start a stack on it.
-	let stack = native_bundled_stack(&crate::test_support::test_descriptor(
-		"paseo", [0xa1; 32], [0xb2; 32], [0xc3; 32],
-	));
+	let descriptor =
+		crate::test_support::test_descriptor("paseo", [0xa1; 32], [0xb2; 32], [0xc3; 32]);
 	let reserving = |reserved_values| {
 		build_runtime(HostRuntimeConfig {
-			stack: crate::native::BundledStack { reserved_values, ..stack.clone() },
+			stack: native_bundled_stack(&descriptor, reserved_values),
 			..native_host_runtime_config()
 		})
 		.err()
@@ -2681,14 +2707,11 @@ fn runtime_config_holds_the_stack_to_the_builds_extra_reserved_values() {
 
 	assert_eq!(
 		[
-			reserving(crate::platform::ReservedValuesPolicy {
-				extra_tlds: vec!["paseo".to_string()],
-				..Default::default()
-			}),
-			reserving(crate::platform::ReservedValuesPolicy {
-				extra_genesis_hashes: vec![[0xc3; 32]],
-				..Default::default()
-			}),
+			reserving(serde_json::json!({ "allowed": false, "extraTlds": ["paseo"] })),
+			reserving(serde_json::json!({
+				"allowed": false,
+				"extraGenesisHashes": [format!("0x{}", "c3".repeat(32))],
+			})),
 		],
 		[
 			refused("stack uses the reserved tld paseo"),
@@ -4624,9 +4647,10 @@ fn a_host_reads_links_and_trust_from_the_bundled_stack() {
 	let open = |tld: &str| {
 		let descriptor =
 			crate::test_support::test_descriptor(tld, [0xa1; 32], [0xb2; 32], [0xc3; 32]);
-		let (pointer, descriptor) = crate::test_support::sign_test_descriptor(&descriptor);
-		let reserved_values = crate::platform::ReservedValuesPolicy::default();
-		Stack::open_bundled(BundledStack { pointer, descriptor, reserved_values })
+		Stack::open_bundled(native_bundled_stack(
+			&descriptor,
+			serde_json::json!({ "allowed": false }),
+		))
 	};
 
 	let fork = open("fork").expect("a fork's stack opens");
@@ -4799,8 +4823,8 @@ fn host_text_is_escaped_and_bounded() {
 	);
 }
 
-/// Every marker a host raises, so a new one is held to the same checks
-/// without anyone remembering to add it here.
+/// Every marker a host raises, so each is held to the same checks. A marker
+/// added to the table joins this list for them to reach it.
 const HOST_RAISED: &[(markers::CoreMarker, markers::Marker)] = &[
 	(
 		markers::CoreMarker::ProductNotificationNotScheduled,
@@ -4810,6 +4834,9 @@ const HOST_RAISED: &[(markers::CoreMarker, markers::Marker)] = &[
 		markers::CoreMarker::ProductNotificationLimitReached,
 		markers::PRODUCT_NOTIFICATION_LIMIT_REACHED,
 	),
+	(markers::CoreMarker::ProductPaymentFailed, markers::PRODUCT_PAYMENT_FAILED),
+	(markers::CoreMarker::ProductPaymentRequestFailed, markers::PRODUCT_PAYMENT_REQUEST_FAILED),
+	(markers::CoreMarker::ProductPaymentStreamFailed, markers::PRODUCT_PAYMENT_STREAM_FAILED),
 ];
 
 /// A value of the shape `kind` admits, or `None` for a kind a host cannot

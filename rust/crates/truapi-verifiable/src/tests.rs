@@ -37,12 +37,7 @@ fn a_signature_verifies() {
 	));
 }
 
-#[test]
-fn a_proof_verifies_against_the_ring_commitment() {
-	let ring = [key(1), key(2), key(3)];
-	let (proof, alias): (Vec<u8>, [u8; 32]) =
-		answer(prove(&[2; 32], DOMAIN.value(), &ring[1], &ring.concat(), b"context", b"message"));
-
+fn ring_members(ring: &[[u8; 32]]) -> <BandersnatchVrfVerifiable as GenerateVerifiable>::Members {
 	let builder = ring_verifier_builder_params::<BandersnatchSha512Ell2>(DOMAIN);
 	let lookup = |range: core::ops::Range<usize>| {
 		(&builder)
@@ -53,15 +48,52 @@ fn a_proof_verifies_against_the_ring_commitment() {
 	let mut members = BandersnatchVrfVerifiable::start_members(DOMAIN);
 	BandersnatchVrfVerifiable::push_members(&mut members, ring.iter().copied(), lookup)
 		.expect("the ring fits the domain");
+	BandersnatchVrfVerifiable::finish_members(members)
+}
+
+#[test]
+fn a_proof_verifies_against_the_ring_commitment() {
+	let ring = [key(1), key(2), key(3)];
+	let (proof, alias): (Vec<u8>, [u8; 32]) =
+		answer(prove(&[2; 32], DOMAIN.value(), &ring[1], &ring.concat(), b"context", b"message"));
 
 	assert_eq!(
 		BandersnatchVrfVerifiable::validate(
 			DOMAIN,
-			&proof.try_into().expect("the proof fits its bound"),
-			&BandersnatchVrfVerifiable::finish_members(members),
+			&proof.try_into().expect("the proof exceeds its bound"),
+			&ring_members(&ring),
 			b"context",
 			b"message",
 		),
 		Ok(alias),
 	);
+}
+
+/// A runtime that checks one proof over several contexts, such as an Honour
+/// vote over its subject and point, derives the same aliases the key has in
+/// each context on its own.
+#[test]
+fn multi_context_proof_alias_per_context() {
+	let ring = [key(1), key(2), key(3)];
+	let contexts = [[7; 32], [8; 32]];
+	let (proof, aliases): (Vec<u8>, Vec<[u8; 32]>) = answer(prove_multi_context(
+		&[2; 32],
+		DOMAIN.value(),
+		&ring[1],
+		&ring.concat(),
+		&contexts.concat(),
+		b"message",
+	));
+
+	let validated = BandersnatchVrfVerifiable::validate_multi_context(
+		DOMAIN,
+		&proof.try_into().expect("the proof exceeds its bound"),
+		&ring_members(&ring),
+		&[&contexts[0], &contexts[1]],
+		b"message",
+	)
+	.expect("the multi-context proof does not validate");
+	let own_aliases: Vec<[u8; 32]> =
+		contexts.iter().map(|context| answer(alias(&[2; 32], context))).collect();
+	assert_eq!((validated.to_vec(), aliases), (own_aliases.clone(), own_aliases));
 }

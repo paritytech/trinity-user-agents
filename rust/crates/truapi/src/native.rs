@@ -83,8 +83,10 @@ use serde::Deserialize;
 use truapi::latest;
 
 use crate::{
-	PairingProposal, PrivilegedProduct, ProductId, ProductIdError, host_logic::dotns,
-	platform::UserConfirmationReview, stack::Stack,
+	PairingProposal, PrivilegedProduct, ProductId, ProductIdError,
+	host_logic::dotns,
+	platform::UserConfirmationReview,
+	stack::{BuildConfig, Stack},
 };
 
 /// The stack a host build bundles, opened before the runtime starts.
@@ -97,12 +99,14 @@ use crate::{
 #[uniffi::export]
 impl Stack {
 	/// Open the bundled copy alone, under the same checks the runtime applies
-	/// to it. Fails `Invalid` when the descriptor does not verify under the
-	/// pointer's key or breaks the build's reserved-value rule.
+	/// to it. Fails `Invalid` when the config is not a build config, when it
+	/// allows reserved values but its link carries no key, or when the
+	/// descriptor does not verify under the link's key or breaks the build's
+	/// reserved-value rule.
 	#[uniffi::constructor]
 	pub fn open_bundled(stack: BundledStack) -> Result<Arc<Self>, NativeRuntimeConfigError> {
-		let BundledStack { pointer, descriptor, reserved_values } = stack;
-		Ok(Arc::new(Self::bundled(&pointer, &descriptor, &reserved_values)?))
+		let config = BuildConfig::parse(&stack.config)?;
+		Ok(Arc::new(Self::bundled(config.pointer(), &stack.descriptor, config.reserved_values())?))
 	}
 
 	/// Classify a navigation input exactly like the core's internal navigate

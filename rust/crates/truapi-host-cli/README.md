@@ -28,7 +28,7 @@ One binary, `truapi-host`:
 | `pgas-check` | Diagnose (or `--submit`) an Asset Hub PGAS allowance claim: ring membership on People, whether Asset Hub has imported that ring revision, the day's first unclaimed slot, and the `Pgas.claim_pgas` extrinsic. |
 | `attest` | Attest a given mnemonic's `peopl.<tld>` identity for a lite username, wait for its ring membership, and print `{address, publicKey, liteUsername}` as JSON. For e2e suites that hold their own mnemonics. |
 | `network-check` | Resolve the network (`--network` or `--stack`) and print it as JSON, without contacting a chain. |
-| `stack` | Trinity stack descriptors: `keygen`, `publish` a model to `.well-known/trinity-stack.json`, `verify` a link, URL or file, `bundle` the signed copy a host build ships, and print a pointer's `link` and QR code. The rules come from the [`trinity-stack`](../trinity-stack) crate. |
+| `stack` | Trinity stack descriptors: `keygen`, `publish` a model to `.well-known/trinity-stack.json`, `verify` a link, URL or file, `bundle` the copy a host build ships, and print a pointer's `link` and QR code. The rules come from the [`trinity-stack`](../trinity-stack) crate. |
 | `materials` | `resolve` a card face's materials as a phone would: each node loading, ready with its shaders, or drawn plain and why. Checks a material end to end without a phone. |
 
 The repository's `make e2e-dotli` target builds this binary and runs the
@@ -197,9 +197,8 @@ itself:
 
 That script installs the SDK bridge and the shared `js/container` sandbox
 synchronously. Keep it before application scripts, without `async` or `defer`.
-Updated SDKs build their own client over the injected `__HOST_API_TRANSPORT__`
-and keep it across reconnects. Older SDKs use the `__HOST_API_PORT__` adapter,
-which survives a reconnect too. SDK calls and sandbox permission checks share
+Each SDK builds its own client over the injected `__HOST_API_TRANSPORT__`
+and keeps it across reconnects. SDK calls and sandbox permission checks share
 one host WebSocket and its temporary permissions.
 `/script` uses the same fetch and WebSocket permission checks in Bun, and the
 XHR wrapper when that API is available. Dev keeps automatic approvals, and the
@@ -1072,6 +1071,27 @@ checks them against the descriptor and writes them to `<file>` by `sha256`; the
 script passes it for each stack with a `stacks/light-specs/<name>.json`, which
 the binary ships.
 [SPEC.md](SPEC.md#67-top-level-stack) has every option.
+
+A host build config names the one stack a build runs and the build's policy on
+reserved values, and sits next to that stack's descriptor copy. `stacks/` holds
+Parity's: `nightly.build.json`, `preview.build.json` and `release.build.json`.
+
+```json
+{
+  "$v": 1,
+  "name": "paseo-next-v2",
+  "link": "polkadotapp://stack?key=0x…&url=…",
+  "reservedValues": { "allowed": false }
+}
+```
+
+`name` is the copy's file name without `.json`, and `reservedValues` takes the
+fields of the core's `ReservedValuesPolicy`: `allowed`, and optionally
+`extraGenesisHashes` and `extraTlds`. `truapi-host stack verify --config
+stacks/nightly.build.json` checks a config and its copy together without the
+network, and exits non-zero on, for instance, a copy the core would refuse
+under the config or one past `expiresAt`. It cannot check the link's URL.
+[SPEC.md](SPEC.md#67-top-level-stack) lists every check.
 
 ## Statement-store allowance
 
