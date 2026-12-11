@@ -56,7 +56,9 @@ pub trait PassScope: Send + Sync {
 	///
 	/// Asked at the finalized head before the transaction's era ends. A yes
 	/// fails the transaction early, once the block search has not found it
-	/// in any block up to that head.
+	/// in any block up to that head. The implementation does not need to
+	/// know whether `tx` was included at or before `head`: the caller checks
+	/// that with the block search.
 	fn proven_unincludable(&self, _tx: &DurableTxEntry, _head: HeadKind) -> bool {
 		false
 	}
