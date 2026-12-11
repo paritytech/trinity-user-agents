@@ -31,6 +31,7 @@ import uniffi.truapi.HostRuntimeConfig
 import uniffi.truapi.PermissionDecision
 import uniffi.truapi.ProductExecutionConfig
 import uniffi.truapi.RemotePermission
+import uniffi.truapi.Stack
 import kotlin.io.path.createTempDirectory
 
 // sr25519 needs its native library, so this runs on a device rather than the JVM.
@@ -39,6 +40,7 @@ class SsoTransportIdentityTest {
     private val mnemonic = MnemonicCreator.fromWords(
         "bottom drive obey lake curtain smoke basket hold race lonely fit walk",
     )
+    private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
     /**
      * Paired hosts hold the statement account and the encryption key the app answered their pairing with.
@@ -62,7 +64,6 @@ class SsoTransportIdentityTest {
     }
 
     private fun coreRuntime(): TrUAPIHostRuntime {
-        val context = InstrumentationRegistry.getInstrumentation().targetContext
         return TrUAPIHostRuntime(
             InertHostBridge,
             HostRuntimeConfig(
@@ -76,7 +77,7 @@ class SsoTransportIdentityTest {
 
     // On a device mockk hands a suspend function's Result back wrapped twice, so this double is written by hand.
     private val tldProvider = object : DotNsTldProvider {
-        private val tld = requireNotNull(DotNsTld.parse(DEBUG_STACK_TLD))
+        private val tld = Stack.openBundled(TrUAPIStack.bundled(context)).use { requireNotNull(DotNsTld.parse(it.tld())) }
 
         override fun currentTldOrNull() = tld
 
@@ -121,8 +122,5 @@ class SsoTransportIdentityTest {
 
     private companion object {
         const val WALLET_META_ID = 1L
-
-        // The TLD of previewnet, the stack `stacks/preview.build.json` makes debug builds bundle.
-        const val DEBUG_STACK_TLD = "testnet"
     }
 }

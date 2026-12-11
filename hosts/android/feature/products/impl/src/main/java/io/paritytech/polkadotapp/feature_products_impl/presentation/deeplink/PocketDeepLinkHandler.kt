@@ -80,8 +80,7 @@ internal class PocketDeepLinkHandler @Inject constructor(
         }
     }
 
-    // The TLD `canHandle` used for a card. Reading it again from the People chain would block the link when the
-    // app starts offline.
+    // The TLD `canHandle` used for a card.
     private suspend fun claimedTld(): Result<DotNsTld> =
         dotNsTldProvider.currentTldOrNull()?.let { Result.success(it) } ?: dotNsTldProvider.getTld()
 

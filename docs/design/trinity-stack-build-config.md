@@ -170,7 +170,9 @@ the core refuses the config, the app stops at launch with a configuration error,
 under the TLD it reads from the bundled stack.
 
 On Android, `:bindings:truapi-host` has one sync task per build type, which copies that build type's config and
-descriptor into its `stacks/` assets under the same two names. `TrUAPIStack` passes their bytes to the core.
+descriptor into its `stacks/` assets under the same two names. `TrUAPIStack` passes their bytes to the core, and the
+app takes its dotNS TLD from the same bundled stack. If the core refuses the config, the runtime does not start and the
+app has no TLD, so the wallet derives no keys.
 
 On the web, the page passes the two byte arrays in `ProductRuntimeConfig.stack`, and the core reads the config in the
 worker. A dotli deployment that offers one network has its bundler read `TRINITY_STACK_BUILD_CONFIG` and import that
