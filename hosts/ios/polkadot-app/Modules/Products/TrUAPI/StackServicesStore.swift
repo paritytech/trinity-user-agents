@@ -1,4 +1,5 @@
 import Foundation
+import IssueMonitoring
 import TrUAPIHost
 
 extension StackServices {
@@ -24,17 +25,20 @@ final class StackServicesStore: StackServicesProviding, @unchecked Sendable {
             try TrUAPIBundledStack.load()
                 .launchServices(databaseDirectory: TrUAPIHostRuntimeProvider.coreDatabaseDirectory())
         },
-        logger: Logger.shared
+        logger: Logger.shared,
+        issues: IssueReportingFacade.shared
     )
 
     private let read: () throws -> StackServices
     private let logger: LoggerProtocol
+    private let issues: IssueReporting
     private let lock = NSLock()
     private lazy var launched: StackServices? = readOnce()
 
-    init(read: @escaping () throws -> StackServices, logger: LoggerProtocol) {
+    init(read: @escaping () throws -> StackServices, logger: LoggerProtocol, issues: IssueReporting) {
         self.read = read
         self.logger = logger
+        self.issues = issues
     }
 
     func services() -> StackServices? {
@@ -48,6 +52,7 @@ private extension StackServicesStore {
             return try read()
         } catch {
             logger.error("[truapi] the app cannot read its services from the stack: \(error)")
+            issues.report(CriticalIssue(flow: "trinity-stack", kind: "services-unreadable", error: error))
             return nil
         }
     }

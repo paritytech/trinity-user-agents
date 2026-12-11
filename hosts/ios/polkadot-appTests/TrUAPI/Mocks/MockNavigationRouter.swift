@@ -14,8 +14,13 @@ final class MockNavigationRouter: ProductsNavigationRouting {
 
     var isReady: Bool { false }
 
-    @discardableResult
-    func present(view _: ControllerBackedProtocol) -> Bool { false }
+    func present(
+        view _: ControllerBackedProtocol,
+        onDrop: @escaping @MainActor () -> Void
+    ) -> ProductPresentationCancellation {
+        onDrop()
+        return .none
+    }
 
     func navigateTo(destination: ProductPage) async throws {
         if let error = errorToThrow { throw error }

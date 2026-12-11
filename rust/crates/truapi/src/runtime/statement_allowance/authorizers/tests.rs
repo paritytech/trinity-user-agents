@@ -2,7 +2,9 @@ use parity_scale_codec::Encode;
 use subxt::{Metadata, ext::frame_decode::extrinsics::ExtrinsicTypeInfo};
 
 use super::*;
-use crate::runtime::statement_allowance::test_fixtures::{ASSET_HUB_METADATA, PEOPLE_METADATA};
+use crate::{
+	runtime::statement_allowance::test_fixtures::ASSET_HUB_METADATA, test_support::PEOPLE_METADATA,
+};
 
 /// Encodes `value` as the explicit value of `extension` in `metadata`'s
 /// pipeline 0.
