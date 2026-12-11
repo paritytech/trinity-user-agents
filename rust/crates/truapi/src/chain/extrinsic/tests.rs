@@ -32,8 +32,10 @@ use subxt::{
 
 use super::{
 	ExtensionError, ExtrinsicBuildError, ExtrinsicBuilder, ExtrinsicVersion, ExtrinsicVersionError,
-	InheritedImplication, TransactionExtension, UnfitVersion, builder::RuntimeAtBirth,
-	signature::VerifySignatureExtension, version::{TransactionSigning, pipeline_names},
+	InheritedImplication, TransactionExtension, UnfitVersion,
+	builder::RuntimeAtBirth,
+	signature::VerifySignatureExtension,
+	version::{TransactionSigning, pipeline_names},
 	well_known::default_value_for_type,
 };
 use crate::{

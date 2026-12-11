@@ -159,10 +159,10 @@ pub enum ExtrinsicVersionError {
 		tried: Vec<UnfitVersion>,
 	},
 	/// The transaction would be V4, pinned or as the only version that can
-	/// carry it, and may be unsigned. A V4 transaction has no origin but its
-	/// signature.
+	/// carry it, and is not always signed. A V4 transaction has no origin but
+	/// its signature.
 	#[error(
-		"a V4 transaction needs a signature and this one may be unsigned, expected a signer or a V5 version that can carry it"
+		"a V4 transaction needs a signature and this one is not always signed, expected it signed or a V5 version that can carry it"
 	)]
 	UnsignedV4,
 }

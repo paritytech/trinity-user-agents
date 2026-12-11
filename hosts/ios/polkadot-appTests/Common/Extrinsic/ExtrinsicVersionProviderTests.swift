@@ -80,19 +80,23 @@ struct ExtrinsicVersionProviderTests {
         #expect(core.asked.map(\.metadata) == [Data([0x01]), Data([0x02])])
     }
 
-    @Test("each flow reaches the core with its own extensions and signing")
-    func eachFlowReachesTheCore() async throws {
-        let core = StubCore(answers: [Data([0x01]): .v5(extensionVersion: 1)])
+    @Test("flows that differ only in signing each get the core's own answer")
+    func signingReachesTheCore() async throws {
+        let core = StubCore(answers: [Data([0x01]): .v4])
         let provider = ExtrinsicVersionProvider(
             chainRegistry: registry(runtime: MockCoderFactory()),
             metadataItemProvider: StubMetadataItemProvider(item: StubMetadataItem(version: 1, metadata: Data([0x01]))),
             versionForMetadata: core.answer
         )
+        let alwaysSigned = RequiredTransactionExtensions(
+            extensions: RequiredTransactionExtensions.coinage.extensions,
+            signing: .always
+        )
 
+        _ = try await provider.getExtrinsicVersion(for: chainId, carrying: alwaysSigned)
         _ = try await provider.getExtrinsicVersion(for: chainId, carrying: .coinage)
-        _ = try await provider.getExtrinsicVersion(for: chainId, carrying: .pgasClaim)
 
-        #expect(core.asked.map(\.required) == [.coinage, .pgasClaim])
+        #expect(core.asked.map(\.required) == [alwaysSigned, .coinage])
     }
 }
 
