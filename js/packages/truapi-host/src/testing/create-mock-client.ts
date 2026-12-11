@@ -15,7 +15,7 @@
 // rather than a direct function call. What it does NOT exercise is the iframe
 // boundary and the browser's origin checks; the fixture covers those.
 
-import type { ExecutableKind, ProductId } from "@parity/truapi";
+import type { ExecutableKind } from "@parity/truapi";
 import {
   createClient,
   createMessagePortProvider,
@@ -30,6 +30,9 @@ import {
   type MockHostConfig,
   type MockRuntimeConfig,
 } from "../web/create-mock-host.js";
+import { createHostCallbackBridge } from "../generated/host-callbacks-adapter.js";
+import { createSigningHost } from "../host-runtime.js";
+import { loadTestingCore } from "./core-loader.js";
 import { stackGenesisHashes } from "./networks.js";
 import {
   resolveAccount,
@@ -83,19 +86,7 @@ export interface MockClient {
 export async function createMockClient(
   options: MockClientOptions = {},
 ): Promise<MockClient> {
-  const wasmUrl =
-    options.wasmUrl ??
-    new URL("../../dist/wasm/testing/truapi_server.js", import.meta.url).href;
-  const glue = (await import(/* @vite-ignore */ wasmUrl)) as {
-    default: () => Promise<unknown>;
-    WasmSigningHostRuntime: {
-      create(callbacks: unknown, config: unknown): Promise<SigningRuntime>;
-    };
-  };
-  await glue.default();
-
-  const { createWasmRawCallbacks } =
-    await import("../generated/host-callbacks-adapter.js");
+  const bindings = await loadTestingCore(options.wasmUrl);
 
   const { productId: requestedProduct, ...hostConfig } = mockRuntimeConfig(
     options.runtimeConfig ?? {},
@@ -104,13 +95,11 @@ export async function createMockClient(
     servedChains: stackGenesisHashes(hostConfig.testStack),
     ...options.mock,
   });
-  const runtime = await glue.WasmSigningHostRuntime.create(
-    {
-      // Supplied outside the generated adapter, as the worker runtime does.
-      ...createWasmRawCallbacks(host.callbacks),
-      requestWorkerTransition: () => {},
-    },
+  const runtime = await createSigningHost(
+    bindings,
+    createHostCallbackBridge(host.callbacks),
     hostConfig,
+    { requestWorkerTransition: () => {} },
   );
 
   const account = resolveAccount(options.account ?? "alice");
@@ -147,24 +136,10 @@ export async function createMockClient(
     dispose() {
       provider.dispose();
       core.dispose();
+      core.uniffiDestroy();
+      runtime.uniffiDestroy();
       channel.port1.close();
       channel.port2.close();
     },
   };
-}
-
-/** The subset of the generated signing runtime this module drives. */
-interface SigningRuntime {
-  activateLocalSession(secret: Uint8Array): Promise<void>;
-  parseProductId(name: string): ProductId;
-  productRuntime(
-    product: { productId: ProductId; executionKind?: ExecutableKind },
-    sink: { emitFrame(frame: Uint8Array): void },
-  ): ProductCore;
-}
-
-/** The subset of a per-product core this module drives. */
-interface ProductCore {
-  receiveFrame(frame: Uint8Array): Promise<void>;
-  dispose(): void;
 }

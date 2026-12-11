@@ -32,8 +32,8 @@ enum MultideviceComponentFactory {
 
     static func makeDeviceEncryptionKeyFactory(
         deviceEncryptionKeyManager: DeviceEncryptionKeyManaging
-    ) throws -> MessageExchangeEncryptionMaking {
-        let devicePrivateKey = try deviceEncryptionKeyManager.getOrCreatePrivateKey()
+    ) async throws -> MessageExchangeEncryptionMaking {
+        let devicePrivateKey = try await deviceEncryptionKeyManager.getOrCreatePrivateKey()
         return X25519ChaChaPolyEncryptorFactory(privateKey: devicePrivateKey)
     }
 }

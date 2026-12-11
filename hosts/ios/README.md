@@ -20,7 +20,7 @@ If you experience problems with any product or service that was built on or depl
 
 </div>
 
-The app uses the in-tree TrUAPIHost SDK in this repository.
+The app uses the in-tree TrUAPIHost SDK in this repository. Runtime startup is asynchronous and shared across product executions, chat and Pocket. The Swift shell retains the persistent store and WebSocket transport while the shared Rust runtime owns session and permission state.
 
 ## Features
 

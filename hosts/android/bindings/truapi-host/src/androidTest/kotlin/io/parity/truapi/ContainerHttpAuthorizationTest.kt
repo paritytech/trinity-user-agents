@@ -28,7 +28,7 @@ import uniffi.truapi.PermissionAuthorizationStatus
 import uniffi.truapi.PermissionDecision
 import uniffi.truapi.HostRuntimeConfig
 import uniffi.truapi.ProductId
-import uniffi.truapi.ProductExecutionConfig
+import uniffi.truapi.ProductContext
 import uniffi.truapi.ExecutableKind
 import java.io.Closeable
 import java.net.InetAddress
@@ -51,7 +51,7 @@ class ContainerHttpAuthorizationTest {
     @Test
     fun hiddenWorkerSharesOneUseHttpGrantsWithRustAndRecovers() = verifyAuthorization(ExecutableKind.WORKER)
 
-    private fun verifyAuthorization(kind: ExecutableKind) {
+    private fun verifyAuthorization(kind: ExecutableKind) = runBlocking<Unit> {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         val container = ContainerScriptBundle.load(context)
@@ -67,8 +67,8 @@ class ContainerHttpAuthorizationTest {
             databaseDirectory = createTempDirectory("truapi").toString(),
         )
 
-        TrUAPIHostRuntime(bridge, config).use { runtime ->
-            runtime.openProductExecution(bridge, ProductExecutionConfig(ProductId.parse("http-policy.testnet").getOrThrow(), kind)).use { execution ->
+        TrUAPIHostRuntime.create(bridge, config).use { runtime ->
+            runtime.openProductExecution(bridge, ProductContext(ProductId.parse("http-policy.testnet").getOrThrow(), kind)).use { execution ->
                 val endpoint = execution.startWsBridge()
                 BridgeProxy(endpoint.port.toInt()).use { proxy ->
                     MockWebServer().use { server ->
@@ -173,9 +173,9 @@ class ContainerHttpAuthorizationTest {
         override val coreStorage: HostCoreStorage = memory
         override suspend fun navigateTo(url: String) = Unit
         override suspend fun featureSupported(request: HostFeatureSupportedRequest) = false
-        override suspend fun devicePermission(product: ProductExecutionConfig, request: HostDevicePermissionRequest) =
+        override suspend fun devicePermission(product: ProductContext, request: HostDevicePermissionRequest) =
             PermissionDecision.DENY
-        override suspend fun remotePermission(product: ProductExecutionConfig, request: RemotePermission): PermissionDecision {
+        override suspend fun remotePermission(product: ProductContext, request: RemotePermission): PermissionDecision {
             requests.add(request)
             return decisions.poll() ?: PermissionDecision.DENY
         }

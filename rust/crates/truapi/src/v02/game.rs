@@ -4,8 +4,7 @@
 use parity_scale_codec::{Decode, Encode};
 
 /// What the OS answered for one permission a game reminder relies on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, uniffi::Enum)]
 pub enum GameReminderPermission {
 	/// The OS allows it, from a prompt the user answered now or from a
 	/// standing answer.
@@ -26,8 +25,7 @@ pub enum GameReminderPermission {
 /// calendar and the permission that delivers the reminder `Granted`, and
 /// `Refused` only for a permission the reminder does not need. A host that asks
 /// the OS nothing answers `NotAsked` for all three.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, uniffi::Record)]
 pub struct HostRemindNextGameResponse {
 	/// Whether the OS lets the reminder ring an alarm.
 	pub alarm: GameReminderPermission,

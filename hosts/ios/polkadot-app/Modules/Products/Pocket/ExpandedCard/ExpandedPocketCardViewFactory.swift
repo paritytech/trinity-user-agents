@@ -90,8 +90,8 @@ private struct ExpandedPocketCardRuntimeFactory: ExpandedPocketCardRuntimeMaking
     let schemeHandlerProxy: SchemeHandlerProxy
     let routers: ProductRoutersFacadeProtocol
 
-    func makeRuntime(card: any ExpandedCardCovering) throws -> SPARuntimeProtocol {
-        let executionModel = try rust.makeExpandedCardExecution(
+    func makeRuntime(card: any ExpandedCardCovering) async throws -> SPARuntimeProtocol {
+        let executionModel = try await rust.makeExpandedCardExecution(
             productId: configuration.productId,
             routers: routers,
             card: card

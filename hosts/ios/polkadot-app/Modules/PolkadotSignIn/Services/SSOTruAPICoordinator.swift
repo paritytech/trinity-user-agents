@@ -32,7 +32,7 @@ final class SSOTruAPICoordinator {
         serviceFactory: MessageExchageServiceMaking,
         signerResolver: PeerSessionSignerResolving,
         runtimeProvider: TrUAPIHostRuntimeProviding,
-        makeAccountHolderService: @escaping () throws -> SsoAccountHolderService,
+        makeAccountHolderService: @escaping () async throws -> SsoAccountHolderService,
         chainId: ChainModel.Id = AppConfig.Chains.chatChain,
         chainRegistry: ChainRegistryProtocol = ChainRegistryFacade.sharedRegistry,
         hostsDataProviderFactory: PolkadotSignInHostDataProviderMaking = PolkadotSignInHostDataProviderFactory(),
@@ -110,7 +110,7 @@ extension SSOTruAPICoordinator: MessageExchangeSignInHostCoordinating {
             return
         }
 
-        let disconnectBytes = try runtimeProvider.sharedRuntime().prepareDisconnectRequest()
+        let disconnectBytes = try await runtimeProvider.sharedRuntime().prepareDisconnectRequest()
 
         logger.debug("Posting disconnect request to host \(host.name)")
         try await rawSender.postMessage(SSORawHostMessage(rawBytes: disconnectBytes), to: host)
@@ -206,14 +206,15 @@ private extension SSOTruAPICoordinator {
             let service: SsoAccountHolderService
         }
 
-        private let makeService: () throws -> SsoAccountHolderService
+        private let makeService: () async throws -> SsoAccountHolderService
         private let logger: LoggerProtocol
         private var hostsByAccountId = [Data: PolkadotSignInHost]()
         private var exchangeService: AnyMessageExchangeService<OpaqueSSORawHostMessage>?
         private var peersByAccountId = [Data: Peer]()
+        private var generation = 0
         private var hostSubscriptionTask: Task<Void, Never>?
 
-        init(makeService: @escaping () throws -> SsoAccountHolderService, logger: LoggerProtocol) {
+        init(makeService: @escaping () async throws -> SsoAccountHolderService, logger: LoggerProtocol) {
             self.makeService = makeService
             self.logger = logger
         }
@@ -222,15 +223,22 @@ private extension SSOTruAPICoordinator {
             hostsByAccountId[accountId]
         }
 
-        func peer(matching peer: MessageExchange.Peer) -> Peer? {
+        func peer(matching peer: MessageExchange.Peer) async -> Peer? {
             guard let host = hostsByAccountId[peer.accountId], host.publicKey == peer.publicKey else {
                 return nil
             }
             if let entry = peersByAccountId[peer.accountId] {
                 return entry
             }
+            let generation = generation
             do {
-                let entry = try Peer(host: host, service: makeService())
+                let service = try await makeService()
+                guard generation == self.generation,
+                      let current = hostsByAccountId[peer.accountId], current.publicKey == peer.publicKey else {
+                    return nil
+                }
+                if let entry = peersByAccountId[peer.accountId] { return entry }
+                let entry = Peer(host: current, service: service)
                 peersByAccountId[peer.accountId] = entry
                 return entry
             } catch {
@@ -261,6 +269,7 @@ private extension SSOTruAPICoordinator {
         }
 
         func reset() {
+            generation += 1
             exchangeService?.updateSessions([])
             peersByAccountId = [:]
             hostSubscriptionTask?.cancel()

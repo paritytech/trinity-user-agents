@@ -31,8 +31,7 @@ const HTTPS_SCHEME: &str = "https";
 const POCKET_HOST: &str = "pocket";
 
 /// What a `polkadotapp://pocket/<action>` deeplink asks the host to do.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum PocketDeeplinkAction {
 	/// Offer to add a published card, behind the host's approval dialog.
 	Add,
@@ -45,8 +44,7 @@ pub enum PocketDeeplinkAction {
 /// any platform callback. The open variants carry the ready-to-load canonical
 /// URL; `DotName` and `Localhost` also carry the product's id, the one the
 /// host opens it under.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum NavigateDecision {
 	/// A dotNS identifier plus path/query/hash suffix (no leading `/`).
 	DotName {
@@ -113,8 +111,7 @@ pub enum NavigateDecision {
 }
 
 /// A product destination verified against a host's explicit network suffix.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ProductLink {
 	/// The full executable or product identity, with a share suffix removed.
 	pub identifier: ProductId,

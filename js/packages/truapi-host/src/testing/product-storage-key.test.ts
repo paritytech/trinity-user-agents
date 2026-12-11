@@ -1,40 +1,24 @@
 import { describe, expect, it } from "bun:test";
-import { readFile } from "node:fs/promises";
-import { pathToFileURL } from "node:url";
+import { asProductId } from "@parity/truapi";
+import { testStackConfiguration } from "../host-configuration.js";
+import { loadTestingCore } from "./core-loader.js";
 
 import {
   coreProductStorageKey,
   mockTestStack,
-  type TestStack,
 } from "../web/create-mock-host.js";
-import { wasmArtifact, wasmIsBuilt } from "./require-wasm.js";
+import { wasmIsBuilt } from "./require-wasm.js";
 
-const suite = wasmIsBuilt("testing/truapi_server.js")
-  ? describe
-  : describe.skip;
-
-/** The core's seeding helpers, loaded the way `productAccountAddress` loads its own. */
-async function seedingHelpers() {
-  const glue = (await import(
-    pathToFileURL(wasmArtifact("testing/truapi_server.js")).href
-  )) as {
-    default: (init: { module_or_path: Uint8Array }) => Promise<unknown>;
-    productStorageKey(productId: string, key: string): string;
-    testStackServedProductId(testStack: TestStack, productId: string): string;
-  };
-  await glue.default({
-    module_or_path: await readFile(
-      wasmArtifact("testing/truapi_server_bg.wasm"),
-    ),
-  });
-  return glue;
-}
+const suite = wasmIsBuilt("testing/index.js") ? describe : describe.skip;
 
 async function productStorageKey(
   productId: string,
   key: string,
 ): Promise<string> {
-  return (await seedingHelpers()).productStorageKey(productId, key);
+  return (await loadTestingCore()).productStorageKey(
+    asProductId(productId),
+    key,
+  );
 }
 
 suite("the key a seeded product storage entry is stored under", () => {
@@ -61,19 +45,37 @@ suite("the key a seeded product storage entry is stored under", () => {
     // On the mock stack the name `calc.dot` is the product `calc.paseo`, and
     // the core reads its storage by that id, so a seed keyed by the id as
     // written would land where the product never looks.
-    const { testStackServedProductId } = await seedingHelpers();
+    const { testStackServedProductId } = await loadTestingCore();
     const onDot = {
       ...mockTestStack(),
       tld: "dot",
       reservedValues: { allowed: true },
     };
     expect([
-      testStackServedProductId(mockTestStack(), "calc.dot"),
-      testStackServedProductId(mockTestStack(), "localhost:5173"),
-      testStackServedProductId(onDot, "calc.dot"),
+      testStackServedProductId(
+        testStackConfiguration(mockTestStack()),
+        asProductId("calc.dot"),
+      ),
+      testStackServedProductId(
+        testStackConfiguration(mockTestStack()),
+        asProductId("localhost:5173"),
+      ),
+      testStackServedProductId(
+        testStackConfiguration(onDot),
+        asProductId("calc.dot"),
+      ),
     ]).toEqual(["calc.paseo", "localhost:5173", "calc.dot"]);
     expect(() =>
-      testStackServedProductId(mockTestStack(), "calc.testnet"),
-    ).toThrow("the paseo stack serves no product under the id calc.testnet");
+      testStackServedProductId(
+        testStackConfiguration(mockTestStack()),
+        asProductId("calc.testnet"),
+      ),
+    ).toThrow(
+      expect.objectContaining({
+        inner: {
+          reason: "the paseo stack serves no product under the id calc.testnet",
+        },
+      }),
+    );
   });
 });

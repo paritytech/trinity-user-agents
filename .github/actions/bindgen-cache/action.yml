@@ -1,0 +1,32 @@
+name: UniFFI TypeScript tool cache
+description: Cache the pinned generator sources and installed binding tools.
+
+inputs:
+  save:
+    description: Save only in the owning job on main.
+    required: false
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - if: inputs.save == 'true' && github.ref == 'refs/heads/main'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          target/tools/ubrn-*/source
+          target/tools/ubrn-*/bin
+          target/tools/ubrn-*/patched
+          target/tools/wasm-bindgen-*/bin
+          target/tools/binaryen-*
+        key: bindgen-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'js/packages/truapi-host/scripts/build-bindings.mjs', 'js/packages/truapi-host/scripts/install-wasm-opt.mjs', 'js/packages/truapi-host/scripts/patches/ubrn.patch') }}
+    - if: inputs.save != 'true' || github.ref != 'refs/heads/main'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          target/tools/ubrn-*/source
+          target/tools/ubrn-*/bin
+          target/tools/ubrn-*/patched
+          target/tools/wasm-bindgen-*/bin
+          target/tools/binaryen-*
+        key: bindgen-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'js/packages/truapi-host/scripts/build-bindings.mjs', 'js/packages/truapi-host/scripts/install-wasm-opt.mjs', 'js/packages/truapi-host/scripts/patches/ubrn.patch') }}

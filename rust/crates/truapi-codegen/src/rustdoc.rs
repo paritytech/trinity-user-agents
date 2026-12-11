@@ -73,25 +73,6 @@ pub struct ApiDefinition {
 	pub framework_types: Vec<TypeDef>,
 }
 
-impl ApiDefinition {
-	/// Resolve protocol types named by platform callbacks.
-	///
-	/// A plain name refers to the latest payload, including when a wire
-	/// envelope has the same name. An explicitly versioned name keeps its type.
-	pub fn platform_types(&self) -> BTreeMap<&str, &TypeDef> {
-		let mut types: BTreeMap<_, _> =
-			self.types.iter().map(|ty| (ty.name.as_str(), ty)).collect();
-		for ty in &self.types {
-			let Some((version, name)) = split_versioned_type_name(&ty.name) else { continue };
-			let previous = types.get(name).and_then(|known| split_versioned_type_name(&known.name));
-			if previous.is_none_or(|(known, _)| version > known) {
-				types.insert(name, ty);
-			}
-		}
-		types
-	}
-}
-
 /// Trait extracted from the rustdoc index: name, methods, and rustdoc.
 #[derive(Debug, PartialEq, Eq)]
 pub struct TraitDef {
@@ -625,17 +606,6 @@ fn build_name_context(
 /// newest, such as `V01HostChatPostMessageRequest`.
 fn versioned_type_name(version: u32, simple_name: &str) -> String {
 	format!("V{version:02}{simple_name}")
-}
-
-/// Splits a name built by [`versioned_type_name`] into its version and simple
-/// name, or `None` for a name that carries no version.
-pub fn split_versioned_type_name(name: &str) -> Option<(u32, &str)> {
-	let rest = name.strip_prefix('V')?;
-	let (digits, simple_name) = (rest.get(..2)?, rest.get(2..)?);
-	if simple_name.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
-		return None;
-	}
-	Some((digits.parse().ok()?, simple_name))
 }
 
 fn disambiguated_type_name(simple_name: &str, path: &[String]) -> String {

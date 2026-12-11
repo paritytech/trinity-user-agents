@@ -93,7 +93,7 @@ final class DebugPocketFacePreviewViewModel {
             draws += 1
             refusal = nil
             await keepMaterials(of: tree, faceURL: address)
-            drawMaterials(of: tree, faceURL: address)
+            await drawMaterials(of: tree, faceURL: address)
         } catch {
             show(refusal: "\(error)")
         }
@@ -129,7 +129,7 @@ private extension DebugPocketFacePreviewViewModel {
         }
     }
 
-    func drawMaterials(of tree: RendererNode, faceURL: URL) {
+    func drawMaterials(of tree: RendererNode, faceURL: URL) async {
         guard let runtimeProvider, let gpuContext, let noiseCache else {
             keepLog.append("materials: no runtime or no Metal device")
             return
@@ -143,8 +143,8 @@ private extension DebugPocketFacePreviewViewModel {
             logger: Logger.shared,
             recorder: IssueMonitoringFactory.createHostEventRecorder()
         )
-        materialsFace.show(tree)
         self.materialsFace = materialsFace
+        await materialsFace.show(tree)
     }
 
     static func lines(forNode index: Int, of face: MaterialsFace) -> [String] {

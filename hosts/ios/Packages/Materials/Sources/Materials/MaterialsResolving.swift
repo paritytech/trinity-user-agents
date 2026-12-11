@@ -6,7 +6,7 @@ public protocol MaterialsResolving {
         tree: RendererNode,
         context: RenderContext,
         floatFilterable: Bool
-    ) throws -> any MaterialsResolutionProtocol
+    ) async throws -> any MaterialsResolutionProtocol
 }
 
 /// One tree's resolution, as a face follows it.

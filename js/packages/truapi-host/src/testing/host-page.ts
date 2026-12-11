@@ -23,8 +23,13 @@
 // has no UI to keep responsive, and one less moving part is one less thing to
 // debug when a suite fails.
 
-import type { ProductId } from "@parity/truapi";
-import { DerivationIndex } from "@parity/truapi";
+import type { ProductId, HostChatActionSubscribeItem } from "@parity/truapi";
+import { loadTestingCore } from "./core-loader.js";
+import { createBindingConverters } from "../generated/binding-converters.js";
+import { createHostCallbackBridge } from "../generated/host-callbacks-adapter.js";
+import { createSigningHost } from "../host-runtime.js";
+import type { WorkerSigningHostRuntime } from "../wasm-module.js";
+import type { WorkerPairingHostRuntime } from "../web/create-worker-host-runtime.js";
 import {
   createLoginRequests,
   type LoginRequestBehavior,
@@ -150,7 +155,7 @@ export interface AccountControl {
    *
    * Rejects when no product is connected: there is no stream to publish into.
    */
-  injectChatAction(action: unknown): Promise<void>;
+  injectChatAction(action: HostChatActionSubscribeItem): Promise<void>;
   /** Re-activate the session as `name`. */
   switchAccount(name: string): Promise<void>;
   /** Replace the roster, activating the first entry. */
@@ -272,8 +277,8 @@ export async function startTestHost(
   // on pairing UI is asserting on a host role this is not.
   let worker: Worker | undefined;
   // Exactly one of these is set; which one is the topology.
-  let workerRuntime: WorkerSigningRuntime | undefined;
-  let directRuntime: DirectSigningRuntime | undefined;
+  let workerRuntime: WorkerPairingHostRuntime | undefined;
+  let directRuntime: WorkerSigningHostRuntime | undefined;
   let runtime: {
     activateLocalSession(
       secret: Uint8Array,
@@ -281,21 +286,8 @@ export async function startTestHost(
     ): Promise<void>;
     disconnectSession(): Promise<void>;
   };
-  // The derivation and storage-key helpers are pure: they need `default()` and
-  // no session. So the worker topology, which keeps the core off this thread,
-  // loads the glue here just to call them.
-  const wasmUrl = options.wasmUrl ?? "./wasm/testing/truapi_server.js";
-  let derivation: Promise<ProductAccountDerivation> | undefined;
-  const deriveHelpers = (): Promise<ProductAccountDerivation> => {
-    derivation ??= (async () => {
-      const glue = (await import(/* @vite-ignore */ wasmUrl)) as {
-        default: () => Promise<unknown>;
-      } & ProductAccountDerivation;
-      await glue.default();
-      return glue;
-    })();
-    return derivation;
-  };
+  let derivation: ReturnType<typeof loadTestingCore> | undefined;
+  const deriveHelpers = () => (derivation ??= loadTestingCore(options.wasmUrl));
 
   if ((options.topology ?? "worker") === "worker") {
     // Production topology: the core runs in a Web Worker, reached over the
@@ -303,11 +295,11 @@ export async function startTestHost(
     worker = new Worker(options.workerUrl ?? "/test-host-worker.js", {
       type: "module",
     });
-    workerRuntime = (await createWebWorkerPairingHostRuntime(
+    workerRuntime = await createWebWorkerPairingHostRuntime(
       worker,
       host.callbacks,
-      { hostConfig: hostConfig as never, role: "signing" },
-    )) as unknown as WorkerSigningRuntime;
+      { hostConfig, role: "signing" },
+    );
     if (options.logLevel) workerRuntime.setLogLevel?.(options.logLevel);
     if ((options.allowances ?? "granted") === "granted") {
       await workerRuntime.setGrantAllowancesUnchecked?.(true);
@@ -317,29 +309,13 @@ export async function startTestHost(
     }
     runtime = workerRuntime;
   } else {
-    const glue = (await import(/* @vite-ignore */ wasmUrl)) as {
-      default: () => Promise<unknown>;
-      setLogLevel?: (level: string) => void;
-      WasmSigningHostRuntime: {
-        create(
-          callbacks: unknown,
-          config: unknown,
-        ): Promise<DirectSigningRuntime>;
-      };
-    };
-    await glue.default();
-    if (options.logLevel) glue.setLogLevel?.(options.logLevel);
-    const { createWasmRawCallbacks } =
-      await import("../generated/host-callbacks-adapter.js");
-    directRuntime = await glue.WasmSigningHostRuntime.create(
-      {
-        // A raw bridge callback rather than a generated host callback, so it
-        // is supplied here the way the worker runtime does. The test host runs
-        // one product and starts no workers.
-        ...createWasmRawCallbacks(host.callbacks),
-        requestWorkerTransition: () => {},
-      },
+    const bindings = await deriveHelpers();
+    if (options.logLevel) bindings.setLogLevel(options.logLevel);
+    directRuntime = await createSigningHost(
+      bindings,
+      createHostCallbackBridge(host.callbacks),
       hostConfig,
+      { requestWorkerTransition: () => {} },
     );
     // The direct core takes a name through a separate entry point, so the
     // shared `activate` above cannot call it directly. Adapt here rather than
@@ -403,7 +379,9 @@ export async function startTestHost(
   // wire provider, the main thread hands back a product core -- so each is
   // normalised to the same "pipe this port" step.
   // Set when the product connects, by whichever topology is running.
-  let publishChatAction: ((action: unknown) => Promise<void>) | undefined;
+  let publishChatAction:
+    | ((action: HostChatActionSubscribeItem) => Promise<void>)
+    | undefined;
   // A suite names a product as it likes, and the core opens a product only
   // under an id its stack serves: `tx-demo.dot` names `tx-demo.paseo` on the
   // mock stack. The host asks for that id once and uses it for everything it
@@ -415,6 +393,8 @@ export async function startTestHost(
   const hostProduct = await servedId(requestedProduct).catch(
     (error: unknown) => {
       // The stack serves no such product, so nothing here will be used.
+      workerRuntime?.dispose();
+      directRuntime?.uniffiDestroy();
       worker?.terminate();
       host.dispose();
       throw error;
@@ -469,7 +449,8 @@ export async function startTestHost(
             provider.postMessage(frame);
           };
           const publish = provider.publishChatAction
-            ? (action: unknown) => provider.publishChatAction!(action)
+            ? (action: HostChatActionSubscribeItem) =>
+                provider.publishChatAction!(action)
             : undefined;
           publishChatAction = publish;
           detach = () => {
@@ -496,21 +477,13 @@ export async function startTestHost(
             }
             void core.receiveFrame(frame);
           };
-          // The direct core takes bytes, so the value is encoded here rather
-          // than inside the provider.
-          const publish = core.publishChatAction
-            ? async (action: unknown) => {
-                const { HostChatActionSubscribeItem } =
-                  await import("@parity/truapi");
-                core.publishChatAction!(
-                  HostChatActionSubscribeItem.enc(action as never),
-                );
-              }
-            : undefined;
+          const publish = async (action: HostChatActionSubscribeItem) =>
+            core.publishChatAction(action);
           publishChatAction = publish;
           detach = () => {
             if (publishChatAction === publish) publishChatAction = undefined;
             core.dispose();
+            core.uniffiDestroy();
           };
         }
         port.start();
@@ -553,16 +526,17 @@ export async function startTestHost(
       // would name an account the host cannot sign for.
       if (!subtree) return undefined;
       const helpers = await deriveHelpers();
-      // The index crosses SCALE-encoded, so the chain code stays core-owned.
-      const encoded = DerivationIndex.enc({
+      const derivationIndex = createBindingConverters(
+        helpers,
+      ).toDerivationIndex({
         tag: "Index",
         value: checkDerivationIndex(index),
       });
       return helpers.productAccountAddress(
-        helpers.deriveProductAccountPublicKey(subtree, encoded),
+        helpers.deriveProductAccountPublicKey(subtree, derivationIndex),
       );
     },
-    injectChatAction: async (action: unknown) => {
+    injectChatAction: async (action: HostChatActionSubscribeItem) => {
       if (!publishChatAction) {
         throw new Error(
           "no product is connected, so there is no Chat action stream to " +
@@ -613,73 +587,10 @@ export async function startTestHost(
     dispose() {
       unpublish();
       iframeHost.dispose();
+      workerRuntime?.dispose();
+      directRuntime?.uniffiDestroy();
       worker?.terminate();
       host.dispose();
     },
   };
-}
-
-/** The core's pure product-account derivation helpers. */
-interface ProductAccountDerivation {
-  deriveProductAccountPublicKey(
-    productSubtreePublicKey: Uint8Array,
-    derivationIndex: Uint8Array,
-  ): Uint8Array;
-  productAccountAddress(publicKey: Uint8Array): string;
-  productStorageKey(productId: string, key: string): string;
-}
-
-/** The main-thread signing runtime: hands back a product core directly. */
-interface DirectSigningRuntime {
-  parseProductId(name: string): ProductId;
-  setGrantAllowancesUnchecked?(granted: boolean): void;
-  productSubtreePublicKey(
-    productId: ProductId,
-    timeoutMs?: number,
-  ): Promise<Uint8Array | undefined>;
-  setWithheldResources?(tags: string[]): void;
-  activateLocalSession(secret: Uint8Array): Promise<void>;
-  activateLocalSessionWithIdentity?(
-    secret: Uint8Array,
-    liteUsername?: string | null,
-  ): Promise<void>;
-  disconnectSession(): Promise<void>;
-  productRuntime(
-    product: { productId: ProductId },
-    sink: { emitFrame(frame: Uint8Array): void },
-  ): ProductCore;
-}
-
-/** The worker-backed signing runtime: hands back a wire provider. */
-interface WorkerSigningRuntime {
-  activateLocalSession(
-    secret: Uint8Array,
-    liteUsername?: string,
-  ): Promise<void>;
-  disconnectSession(): Promise<void>;
-  parseProductId(name: string): Promise<ProductId>;
-  setLogLevel?(level: string): void;
-  setGrantAllowancesUnchecked?(granted: boolean): Promise<void>;
-  getProductSubtreePublicKey(
-    productId: ProductId,
-    timeoutMs?: number,
-  ): Promise<Uint8Array | undefined>;
-  setWithheldResources?(tags: string[]): Promise<void>;
-  createProvider(product: { productId: ProductId }): Promise<{
-    postMessage(frame: Uint8Array): void;
-    subscribe(listener: (frame: Uint8Array) => void): () => void;
-    dispose(): void;
-    // The core's inbound Chat path. Narrowing it away here is what made
-    // `injectChatAction` look unservable: `ChatPlatform` has no inbound method,
-    // but the product provider does.
-    publishChatAction?(action: unknown): Promise<void>;
-  }>;
-}
-
-/** The subset of a per-product core this page drives. */
-interface ProductCore {
-  receiveFrame(frame: Uint8Array): Promise<void>;
-  dispose(): void;
-  /** Takes the SCALE-encoded item, where the worker provider takes the value. */
-  publishChatAction?(action: Uint8Array): void;
 }

@@ -94,7 +94,7 @@ class RustProductExecutionBridge: HostBridge, @unchecked Sendable {
     }
 
     func devicePermission(
-        product _: ProductExecutionConfig,
+        product _: ProductContext,
         request: HostDevicePermissionRequest
     ) async throws -> TrUAPIPermissionDecision {
         try await dependencies.permissionGuard.requestDevicePermissionDecision(
@@ -126,7 +126,7 @@ class RustProductExecutionBridge: HostBridge, @unchecked Sendable {
     }
 
     func remotePermission(
-        product _: ProductExecutionConfig,
+        product _: ProductContext,
         request: RemotePermission
     ) async throws -> TrUAPIPermissionDecision {
         try await dependencies.permissionGuard.requestPermissionsDecision(

@@ -315,7 +315,7 @@ fn a_kept_face_reads_back_as_the_product_drew_it() {
 		env!("CARGO_MANIFEST_DIR")
 	))
 	.unwrap();
-	let devicehood = crate::native::parse_renderer_node_json(json).unwrap();
+	let devicehood = crate::bindings::parse_renderer_node_json(json).unwrap();
 	let (_dir, cards) = open(Vec::new());
 
 	block_on(cards.add(product(LOYALTY), "stamps".into(), "Stamps".into(), devicehood.clone()))
@@ -395,7 +395,13 @@ fn the_newest_face_is_kept_at_most_every_interval_and_at_once_when_drawing_stops
 	let keeper_timer = timer.clone();
 	Spawner::for_test().spawn(async move {
 		keeper
-			.keep_faces(product(LOYALTY), "stamps".into(), PocketCardSide::Front, drawn, keeper_timer)
+			.keep_faces(
+				product(LOYALTY),
+				"stamps".into(),
+				PocketCardSide::Front,
+				drawn,
+				keeper_timer,
+			)
 			.await;
 	});
 	let kept = || kept_face(&cards, LOYALTY, "stamps");

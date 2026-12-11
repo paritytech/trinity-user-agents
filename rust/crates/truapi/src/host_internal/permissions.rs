@@ -118,7 +118,6 @@ pub struct TemporaryPermissions {
 }
 
 impl TemporaryPermissions {
-	#[cfg(not(target_arch = "wasm32"))]
 	pub fn clear(&self) {
 		self.grants.lock().expect("temporary permissions mutex poisoned").clear();
 	}

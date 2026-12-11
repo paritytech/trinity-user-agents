@@ -56,7 +56,7 @@ offering again, `NoContacts` is not, and a host with no picker will never have o
 | Host syscall trait | `rust/crates/truapi/src/platform.rs` (`ContactsPlatform`) |
 | `pick` handler | `rust/crates/truapi/src/runtime.rs` |
 | Minting | `rust/crates/truapi/src/runtime/contacts.rs` |
-| Native callback boundary | `rust/crates/truapi/src/native/callbacks.rs` (`NativeContactsCallbacks`) |
+| Native callback boundary | `rust/crates/truapi/src/bindings/callbacks.rs` (`NativeContactsCallbacks`) |
 | iOS bridge + picker | `hosts/ios/polkadot-app/Modules/Products/TrUAPI/AppContactsHostBridge.swift`, `Modules/Products/APContactPick/` |
 | Android bridge + picker | `hosts/android/feature/products/impl/.../truapi/AppContactsHostBridge.kt`, `presentation/truapiContactPick/` |
 | Headless host | `rust/crates/truapi-host-cli/src/contacts.rs` |

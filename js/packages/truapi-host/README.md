@@ -11,10 +11,11 @@ The package exposes tree-shakeable subpath exports — import only what your env
 | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------- |
 | `@parity/truapi-host`                      | Shared runtime types plus generated typed host callback contracts.                                                  |
 | `@parity/truapi-host/markers`              | `CORE_MARKERS`, the core's table of which log markers may leave the device and how loud each one is.                |
+| `@parity/truapi-host/product-id`           | `parseProductId` and `ProductIdError`, generated from the same UniFFI declarations as Swift and Kotlin.             |
 | `@parity/truapi-host/web`                  | Browser pairing host: `createIframeHost` (iframe MessageChannel handshake) and `createWebWorkerPairingHostRuntime`. |
 | `@parity/truapi-host/node`                 | Node pairing host: `createNodePairingHostRuntime` (core in a worker thread) and `createHeadlessHostCallbacks`.      |
 | `@parity/truapi-host/worker-runtime`       | Web Worker entrypoint (import with your bundler's `?worker` suffix) so the WASM core runs off the page main thread. |
-| `@parity/truapi-host/wasm/web`             | The raw browser `wasm-bindgen` glue, if you need to instantiate the core yourself.                                  |
+| `@parity/truapi-host/wasm/web`             | Generated UniFFI API and module initialization for direct embedding.                                  |
 | `@parity/truapi-host/testing`              | `createMockHost`: the in-memory host seam a product is tested against.                                              |
 | `@parity/truapi-host/testing/playwright`   | Playwright fixture that boots the test host and embeds the product in an iframe.                                    |
 | `@parity/truapi-host/testing/server`       | Node server that serves the host page and its bundle.                                                               |
@@ -25,13 +26,41 @@ The package exposes tree-shakeable subpath exports — import only what your env
 
 A suite moving from `@parity/host-api-test-sdk` follows the [migration guide](../../../docs/migration/test-host.md).
 
+## Product identities
+
+```ts
+import { parseProductId, ProductIdError } from "@parity/truapi-host/product-id";
+
+const productId = parseProductId(" PEOPL.DOT "); // peopl.dot
+```
+
+The module initializes its WASM before the import completes. `parseProductId` then runs synchronously, returning
+the SDK's branded `ProductId` or throwing a `ProductIdError.Empty`, `.Invalid` or `.TooLong`. It checks syntax and
+normalizes case and whitespace. `runtime.parseProductId` additionally resolves names against the host's stack.
+
+The canonical Rust type, error and export live in the core's [product_id module](../../../rust/crates/truapi/src/product_id.rs).
+Mozilla UniFFI generates Swift and Kotlin;
+the [TypeScript generator](https://github.com/VIDLG/uniffi-bindgen-react-native/tree/2c2a72425a483abea187453542afd2b27e8bf2ca)
+is pinned to a revision compatible with UniFFI 0.32. The generated web module uses the full `truapi` runtime. The build applies checked-in source patches
+to the pinned generator and bundles its matching `@ubjs/core` and `@ubjs/wasm` runtimes.
+
+The package's `build` generates missing bindings before compiling TypeScript. After changing the Rust API, rebuild them with
+`npm run build:bindings --prefix js/packages/truapi-host`, then rebuild this package. This requires Rust's
+`wasm32-unknown-unknown` target (`rustup target add wasm32-unknown-unknown`), `wasm-pack` 0.14.0 for the lazy VRF module,
+and the client sources from `make codegen`.
+The build installs the pinned generator, Binaryen and the wasm-bindgen CLI matching `Cargo.lock` under `target/tools/`,
+stages bindings under `target/uniffi/`, and emits
+publishable files under `dist/wasm/`, linked from `src/wasm/` for source builds and tests. All are gitignored.
+`npm run build:wasm` performs the same complete build. Set `TRUAPI_WASM_PROFILE=dev` for development artifacts.
+
+## Host runtime
+
 `scripts/build-wasm.mjs` builds two WASM bundles, both `--no-default-features`. `wasm/web` is the production browser
-host and excludes `WasmSigningHostRuntime`; `wasm/testing` adds the Rust `wasm-signing-host` and `test-host` features,
+host and excludes `SigningHostRuntime`; `wasm/testing` adds the Rust `wasm-signing-host` and `test-host` features,
 which is what lets the test host hold keys and answer resource allocation as granted without allocating anything.
 
-A host that uses the raw glue builds each runtime with an async `create`, as in
-`await WasmPairingHostRuntime.create(callbacks, hostConfig)`. Building one reads the core's stack record from the host's
-core storage, which answers asynchronously.
+The worker host adapter constructs `PairingHostRuntime` through generated UniFFI bindings, passing canonical
+configuration, callbacks, capabilities and an event handle. Construction reads the core's stack record from the host's core storage asynchronously. Product executions share that runtime and its services.
 
 `ProductRuntimeConfig` configures both host roles. `stack` is the Trinity stack the host build runs:
 
@@ -60,8 +89,7 @@ product id, so the host and the core hold one id for a product. With `chat-bot.d
 
 Ids the core hands to a host are ids the stack serves, also when a product wrote a `dot` name in a call.
 
-A pairing or signing host runtime keeps the descriptor current when the host passes two raw callbacks to `create`, typed
-as `StackCallbacks`. A `WasmProductRuntime` built on its own starts from the stored copy but does not refresh it.
+A pairing or signing host runtime keeps the descriptor current through the optional callbacks typed as `StackCallbacks`.
 
 - `fetchStackDescriptor(request)`: fetch `request.url` with a `GET`, without following redirects, and answer `document`
   or `notModified`. Throw for anything else. The core asks once its copy is an hour old, which is at start unless the
@@ -85,8 +113,7 @@ different hash or say the chain is halted. While a chain is listed, the core ask
 minutes instead of every hour, until `restartRequired` is set.
 
 A chain that cannot be reached is unavailable and is not listed. A light client never lists a restarted chain either,
-because it answers from its own chain spec. A `WasmProductRuntime` built on its own also refuses a chain with a
-different hash, but has no status to report it in.
+because it answers from its own chain spec.
 
 The core keeps the last copy it verified in core storage, under the `StackRecord` key. It starts from that copy when it
 passes the checks a fetched copy has to pass and is newer than the bundled one. For an unsigned stack, whose server may
@@ -134,8 +161,8 @@ keeps its usernames, unless it has none and the activated blob has some.
 ## Bundler requirements
 
 The worker imports the WASM glue by a literal specifier, so every bundler resolves it statically and emits
-`truapi_server.js` as a chunk. Whether the `truapi_server_bg.wasm` payload comes with it depends on the bundler:
-emitting it requires treating `new URL("truapi_server_bg.wasm", import.meta.url)` inside the glue as an asset reference,
+`index.js` as a chunk. Whether the `truapi.wasm` payload comes with it depends on the bundler:
+emitting it requires treating `new URL("truapi.wasm", import.meta.url)` inside the module loader as an asset reference,
 and not all of them do.
 
 | Bundler             | Emits the `.wasm`? | Host action                                                    |
@@ -148,8 +175,8 @@ and not all of them do.
 
 esbuild and Bun pass `new URL(..., import.meta.url)` through verbatim: the build succeeds and the glue chunk is emitted,
 but no `.wasm` is written and the worker 404s at runtime. No flag changes this — `--loader:.wasm=file` only fires on
-`import` statements, never on `new URL`. Hosts on those bundlers must copy `truapi_server_bg.wasm` out of
-`@parity/truapi-host/dist/wasm/web/` into the same output directory as the emitted `truapi_server-*.js` chunk, since the
+`import` statements, never on `new URL`. Hosts on those bundlers must copy `truapi.wasm` out of
+`@parity/truapi-host/dist/wasm/web/` into the same output directory as the emitted `index-*.js` chunk, since the
 glue resolves the payload relative to its own URL.
 
 Running Vite under Bun (`bunx --bun vite build`) uses Vite's bundler and is unaffected; only `bun build` is.
@@ -162,7 +189,7 @@ export default defineConfig({ worker: { format: "es" } });
 ```
 
 Only the `.wasm` the glue references is emitted, and bundlers content-hash it — Vite writes
-`assets/truapi_server_bg-<hash>.wasm`, webpack writes a bare `<hash>.wasm`. The `.wasm.gz` / `.wasm.br` sidecars under
+`assets/truapi-<hash>.wasm`, webpack writes a bare `<hash>.wasm`. The `.wasm.gz` / `.wasm.br` sidecars under
 `dist/wasm/web/` therefore cannot be copied into a host's output: `gzip_static` / `brotli_static` serve
 `<request-path>.gz` / `.br`, and the request path now carries the bundler's hash. Hosts that serve precompressed assets
 should generate them from their own build output, after hashing — either a post-build pass over `dist` (gzip level 9 and
@@ -345,11 +372,13 @@ and `setScanAnswer(answer)` changes the next answer.
 
 The ignored bundle under `dist/wasm/web/` is built with host-owned chain access. Hosts wire their JSON-RPC provider
 through `chainConnect`; if they omit it, chain calls fail with the core's standard unavailable error. Release builds use
-the workspace size-optimized Rust profile plus `wasm-opt -Oz`, validate that debug/name/producers custom sections were
-stripped, and emit `.wasm.gz` and `.wasm.br` sidecars for hosts that serve precompressed assets.
+the workspace size-optimized Rust profile and pinned Binaryen 117 with `wasm-opt -Oz` for both the core and the
+separate VRF module. Both modules are checked for stripped debug/name/producers custom sections and emitted with `.wasm.gz` and `.wasm.br`
+sidecars for hosts that serve precompressed assets. The compressed sidecars are checked by decompressing them back
+to the original bytes.
 
 Build them after editing `rust/crates/truapi` and before packaging, publishing, or running tests that load the raw WASM
-bundle (requires `wasm-pack` on PATH):
+bundle (`wasm-pack` remains required for the separate lazy VRF module):
 
 ```bash
 npm run build:wasm   # or `make wasm` from the repo root

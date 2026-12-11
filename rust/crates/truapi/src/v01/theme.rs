@@ -1,8 +1,7 @@
 use parity_scale_codec::{Decode, Encode};
 
 /// Identifies a named theme.
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, uniffi::Enum)]
 pub enum ThemeName {
 	/// A custom named theme.
 	Custom(String),
@@ -11,8 +10,7 @@ pub enum ThemeName {
 }
 
 /// Light or dark variant.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, uniffi::Enum)]
 pub enum ThemeVariant {
 	/// Light appearance.
 	Light,
@@ -21,8 +19,7 @@ pub enum ThemeVariant {
 }
 
 /// Current theme state pushed to subscribers.
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, uniffi::Record)]
 pub struct HostThemeSubscribeItem {
 	/// Theme name.
 	pub name: ThemeName,

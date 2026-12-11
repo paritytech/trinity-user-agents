@@ -32,7 +32,7 @@ const MISMATCH_REFRESH_MAX_AGE_SECS: u64 = 5 * 60;
 ///
 /// Send a `GET` to `url`. Do not follow redirects: the descriptor's URL rules
 /// hold only for the URL the stack's link names.
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+#[derive(uniffi::Record)]
 pub struct StackFetchRequest {
 	/// The descriptor's URL.
 	pub url: String,
@@ -46,7 +46,7 @@ pub struct StackFetchRequest {
 /// What a fetch of the stack's descriptor got. Anything but these two is a
 /// failed fetch: a transport error, a timeout, a redirect, another status, or
 /// a body larger than [`StackFetchRequest::max_bytes`].
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+#[derive(uniffi::Enum)]
 pub enum StackFetchResponse {
 	/// `200 OK`.
 	Document {
@@ -60,8 +60,7 @@ pub enum StackFetchResponse {
 }
 
 /// What the last finished fetch of the stack's descriptor came to.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum StackRefreshOutcome {
 	/// The published descriptor is the copy the core holds.
 	Current,
@@ -86,8 +85,7 @@ pub enum StackRefreshOutcome {
 }
 
 /// A difference between the stack's descriptor and what one of its chains answered.
-#[derive(Debug, Clone, PartialEq, Eq, derive_more::Display)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+#[derive(Debug, Clone, PartialEq, Eq, derive_more::Display, uniffi::Enum)]
 pub enum StackMismatch {
 	/// The chain's last connection reached one with a different genesis hash
 	/// from the descriptor's, as happens after a chain restarts from genesis.
@@ -135,8 +133,7 @@ pub enum Listing {
 }
 
 /// The stack the core runs, and what the host shows and does about it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct StackStatus {
 	/// The verified descriptor the core runs, as plain descriptor JSON with
 	/// the fields this core knows. The host's own features read their chains

@@ -1,28 +1,10 @@
 #!/usr/bin/env node
-// Rebuild the browser WASM artefacts of the `truapi` runtime generated under
-// `dist/wasm/`. wasm-pack is required. The core keeps its published
-// `truapi_server` file names, which bundler setups copy by name.
-//
-// Two bundles are built, and the difference is deliberate:
-//
-//   web/      the production browser host. Built with the `runtime` feature
-//             alone, so it carries no signing host: a browser host pairs with a wallet that
-//             holds the keys, and never holds key material itself.
-//   testing/  the mock host used by tests. Adds `wasm-signing-host`, because a
-//             test host owns dev accounts and signs locally instead of waiting
-//             on a wallet that is not there, and `test-host`, which carries the
-//             shortcuts a shipping host must not have. Shipped under the
-//             `./testing` subpath so a product bundling `./web` never pulls it
-//             in.
-//
-// Each carries its own copy of `truapi_verifiable`, the ring-VRF module the
-// core loads on first use, beside the core's own files. It is built first, and
-// both cores are built against its hash.
-
 import { execFile } from "node:child_process";
+import { buildBindings, reuseBindings } from "./build-bindings.mjs";
+import { prepareWasmOpt } from "./install-wasm-opt.mjs";
 import { createHash } from "node:crypto";
 import { cp, readFile, rm, writeFile } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { delimiter, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import {
@@ -131,6 +113,25 @@ function readCustomSectionNames(bytes) {
   return names;
 }
 
+async function optimizeReleaseWasm(executable, wasmPath) {
+  if (wasmProfile !== "release") return;
+  await execFileAsync(executable, [
+    wasmPath,
+    "-o",
+    wasmPath,
+    "-Oz",
+    "--one-caller-inline-max-function-size",
+    "0",
+    "--enable-bulk-memory",
+    "--enable-nontrapping-float-to-int",
+    "--enable-reference-types",
+    "--enable-sign-ext",
+    "--strip-debug",
+    "--strip-dwarf",
+    "--strip-producers",
+  ]);
+}
+
 async function validateReleaseWasm(wasmPath) {
   if (wasmProfile !== "release") return;
 
@@ -197,7 +198,7 @@ async function build(crate, outName, target, subdir, features = [], env = {}) {
   } catch (err) {
     if (err?.code === "ENOENT") {
       console.error(
-        "wasm-pack is required. Install it with `cargo install wasm-pack` " +
+        "wasm-pack is required. Install it with `cargo install wasm-pack --version 0.14.0 --locked` " +
           "or see https://rustwasm.github.io/wasm-pack/installer/",
       );
       process.exit(1);
@@ -225,51 +226,66 @@ async function build(crate, outName, target, subdir, features = [], env = {}) {
   return wasmPath;
 }
 
-// The cores are built against this hash and load no other module. It is staged
-// apart, since each wasm-pack build writes its own `package.json`, and only
-// the module's glue and payload are copied into each bundle.
-const verifiableStage = resolve(pkgRoot, "dist/wasm/.verifiable");
-const verifiableWasm = await build(
-  "truapi-verifiable",
-  "truapi_verifiable",
-  "web",
-  ".verifiable",
-);
-const env = {
-  TRUAPI_VERIFIABLE_SHA256: createHash("sha256")
-    .update(await readFile(verifiableWasm))
-    .digest("hex"),
-};
-// `--web-only` skips the testing bundle, for a caller that needs only what
-// ships to products.
-const bundles = process.argv.includes("--web-only")
-  ? ["web"]
-  : ["web", "testing"];
-await build("truapi", "truapi_server", "web", "web", ["runtime"], env);
-if (bundles.includes("testing")) {
-  await build(
-    "truapi",
-    "truapi_server",
+export async function buildHostWasm(bundles = ["web", "testing"]) {
+  const wasmOpt =
+    wasmProfile === "release"
+      ? await prepareWasmOpt(
+          resolve(
+            process.env.TRUAPI_BINDGEN_TOOLS_DIR ??
+              resolve(repoRoot, "target/tools"),
+          ),
+        )
+      : undefined;
+  const optimizerEnvironment = wasmOpt
+    ? { PATH: `${dirname(wasmOpt)}${delimiter}${process.env.PATH ?? ""}` }
+    : {};
+  const verifiableStage = resolve(pkgRoot, "dist/wasm/.verifiable");
+  const verifiableWasm = await build(
+    "truapi-verifiable",
+    "truapi_verifiable",
     "web",
-    "testing",
-    ["wasm-signing-host", "test-host"],
-    env,
+    ".verifiable",
+    [],
+    optimizerEnvironment,
   );
+  const env = {
+    TRUAPI_VERIFIABLE_SHA256: createHash("sha256")
+      .update(await readFile(verifiableWasm))
+      .digest("hex"),
+  };
+  const verifiableFiles = [
+    "truapi_verifiable.js",
+    "truapi_verifiable_bg.wasm",
+    ...(wasmProfile === "release"
+      ? ["truapi_verifiable_bg.wasm.br", "truapi_verifiable_bg.wasm.gz"]
+      : []),
+  ];
+  for (const bundle of bundles) {
+    const wasm = await buildBindings(bundle, wasmProfile, env);
+    await optimizeReleaseWasm(wasmOpt, wasm);
+    await validateReleaseWasm(wasm);
+    await writeCompressedSidecars(wasm);
+    for (const file of verifiableFiles) {
+      await cp(
+        resolve(verifiableStage, file),
+        resolve(pkgRoot, "dist/wasm", bundle, file),
+      );
+    }
+  }
+  await rm(verifiableStage, { recursive: true, force: true });
 }
-// The compressed sidecars exist only in a release build.
-const verifiableFiles = [
-  "truapi_verifiable.js",
-  "truapi_verifiable_bg.wasm",
-  ...(wasmProfile === "release"
-    ? ["truapi_verifiable_bg.wasm.br", "truapi_verifiable_bg.wasm.gz"]
-    : []),
-];
-for (const bundle of bundles) {
-  for (const file of verifiableFiles) {
-    await cp(
-      resolve(verifiableStage, file),
-      resolve(pkgRoot, "dist/wasm", bundle, file),
-    );
+
+if (
+  process.argv[1] &&
+  resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+) {
+  const bundles = process.argv.includes("--web-only")
+    ? ["web"]
+    : ["web", "testing"];
+  if (
+    !process.argv.includes("--if-missing") ||
+    !(await reuseBindings(bundles))
+  ) {
+    await buildHostWasm(bundles);
   }
 }
-await rm(verifiableStage, { recursive: true, force: true });

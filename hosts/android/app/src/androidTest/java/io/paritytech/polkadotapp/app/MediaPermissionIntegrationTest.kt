@@ -25,6 +25,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -35,7 +36,7 @@ import uniffi.truapi.HostRuntimeConfig
 import uniffi.truapi.PermissionAuthorizationRequest
 import uniffi.truapi.PermissionAuthorizationStatus
 import uniffi.truapi.PermissionDecision
-import uniffi.truapi.ProductExecutionConfig
+import uniffi.truapi.ProductContext
 import uniffi.truapi.ExecutableKind
 import uniffi.truapi.ProductId
 import uniffi.truapi.RemotePermission
@@ -50,7 +51,7 @@ import kotlin.io.path.createTempDirectory
 @RunWith(AndroidJUnit4::class)
 class MediaPermissionIntegrationTest : BaseIntegrationTest() {
     @Test
-    fun rustConsentPrecedesNativeCaptureAndAllowOnceIsConsumedOnce() {
+    fun rustConsentPrecedesNativeCaptureAndAllowOnceIsConsumedOnce() = runBlocking<Unit> {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         for (permission in listOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)) {
@@ -71,8 +72,8 @@ class MediaPermissionIntegrationTest : BaseIntegrationTest() {
             stack = TrUAPIStack.bundled(context),
             databaseDirectory = createTempDirectory("truapi").toString(),
         )
-        TrUAPIHostRuntime(bridge, config).use { runtime ->
-            runtime.openProductExecution(bridge, ProductExecutionConfig(ProductId.parse("media.testnet").getOrThrow(), ExecutableKind.APP)).use { execution ->
+        TrUAPIHostRuntime.create(bridge, config).use { runtime ->
+            runtime.openProductExecution(bridge, ProductContext(ProductId.parse("media.testnet").getOrThrow(), ExecutableKind.APP)).use { execution ->
                 val endpoint = execution.startWsBridge()
                 lateinit var webView: WebView
                 instrumentation.runOnMainSync {
@@ -158,9 +159,9 @@ class MediaPermissionIntegrationTest : BaseIntegrationTest() {
         }
         override suspend fun navigateTo(url: String) = Unit
         override suspend fun featureSupported(request: HostFeatureSupportedRequest) = false
-        override suspend fun remotePermission(product: ProductExecutionConfig, request: RemotePermission) = PermissionDecision.DENY
+        override suspend fun remotePermission(product: ProductContext, request: RemotePermission) = PermissionDecision.DENY
         override suspend fun devicePermission(
-            product: ProductExecutionConfig,
+            product: ProductContext,
             request: HostDevicePermissionRequest,
         ): PermissionDecision {
             events.add("prompt:$request")

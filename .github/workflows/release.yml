@@ -239,11 +239,15 @@ jobs:
         uses: dtolnay/rust-toolchain@5b842231ba77f5c045dba54ac5560fed2db780e2 # stable
         with:
           toolchain: stable
+          targets: wasm32-unknown-unknown
 
       - if: steps.version.outputs.proceed == 'true'
         uses: ./.github/actions/rust-cache
         with:
           save: "false"
+
+      - if: steps.version.outputs.proceed == 'true' && contains(steps.version.outputs.packages, '@parity/truapi-host|')
+        uses: ./.github/actions/bindgen-cache
 
       - name: Install dependencies
         if: steps.version.outputs.proceed == 'true'
@@ -259,8 +263,8 @@ jobs:
           set -euo pipefail
           ./scripts/codegen.sh
           if grep -q '^@parity/truapi-host|' <<< "${STEPS_VERSION_OUTPUTS_PACKAGES}"; then
-            npm run build --prefix js/packages/truapi-host
             npm run build:wasm --prefix js/packages/truapi-host
+            npm run build --prefix js/packages/truapi-host
           fi
           # The debugger ships `files: ["dist"]`, and `dist/` is gitignored: without
           # this the pack step would upload a tarball with no code in it and the

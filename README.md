@@ -232,8 +232,20 @@ The container publishes `window.__HOST_API_TRANSPORT__`, a frame channel over it
 host connection. Each product's SDK builds its own client over it.
 The [container permission boundary](js/container/README.md) documents the protected
 operations and the built-ins that remain mutable for product compatibility.
-Native bindings expose the canonical Rust domain and protocol value types;
-native-only adapter types are limited to lifecycle and callback behavior.
+Native and web bindings expose the canonical Rust domain and protocol types through
+one UniFFI namespace. Shared callbacks and lifecycle handles live in
+[`bindings`](rust/crates/truapi/src/bindings.rs). `SigningHostRuntime` and
+`PairingHostRuntime` share host setup and create the same `ProductExecution`, whose
+permissions and action streams survive transport reconnections. Browser callbacks
+and the native WebSocket bridge attach connections to that execution. Native
+storage and payment feeds own their platform resources separately. Native adapters
+live behind the target-gated [`bindings::native`](rust/crates/truapi/src/bindings/native.rs)
+module and are re-exported through `bindings`. `ProductContext`
+and `BackgroundTask` are the canonical identity and cancellation types used by the
+bindings. Mozilla UniFFI generates Swift and Kotlin, and the
+pinned TypeScript backend generates the browser and Node bindings from the same
+Rust declarations. The host package's [`/product-id` entry](js/packages/truapi-host/README.md#product-identities)
+uses that same core module. Generated bindings and WASM artifacts stay out of git.
 The core requests product worker transitions through `requestWorkerTransition`
 (`request_worker_transition` in Rust). `Start` requires the worker to run;
 `Stop` permits it to stop when no references remain.
@@ -668,15 +680,19 @@ make wasm     # rebuild truapi WASM artifacts under js/packages/truapi-host/dist
 
 CI regenerates the shared bindings before building and testing both npm
 packages, so generated client and host callback changes are checked together.
+The host package build generates missing WASM bundles through the same command
+used by `make wasm`.
 
 CI and `make check` enforce Rust formatting, including the runtime module tree, and Prettier formatting for the JS host package. Run `make fmt` and `npm run format --prefix js/packages/truapi-host` to apply the same rules locally. Use `make fmt-check` or `format:check` for the JS package to check without writing. Rust uses the nightly in `nightly-toolchain` and the [Polkadot SDK formatting rules](https://github.com/paritytech/polkadot-sdk/blob/master/.rustfmt.toml) with edition 2024.
 
 Rust linting treats correctness and complexity diagnostics as errors, and public Rust items must have documentation.
 
-Rust runtime tests live beside their components; [native binding tests](rust/crates/truapi/src/native/tests.rs) exercise the exported host API. Unit tests schedule tasks with the `#[cfg(test)]` helpers in [`spawner.rs`](rust/crates/truapi/src/spawner.rs). Integration tests in `rust/crates/truapi/tests/` share platform and spawner helpers, while frame recording stays with the wire-shape tests that use it.
+Rust runtime tests live beside their components; [native binding tests](rust/crates/truapi/src/bindings/tests.rs) exercise the exported host API. Unit tests schedule tasks with the `#[cfg(test)]` helpers in [`spawner.rs`](rust/crates/truapi/src/spawner.rs). Integration tests in `rust/crates/truapi/tests/` share platform and spawner helpers, while frame recording stays with the wire-shape tests that use it.
 Contract response fixtures encode the Revive result structs, re-exported only in test builds.
 Run the crate's runtime integration tests with `cargo test -p truapi --features mock`;
 their product fixtures use `ProductId::for_test` from that feature.
+`make wasm-crypto-test` runs the existing crypto vectors through generated UniFFI WASM bindings;
+the test-only `tests/wasm-crypto` package reuses the native integration test source.
 Product ID and link parsing rules are tested in Rust. Native ProductId tests
 cover serialization, persistence and host integration.
 
@@ -879,7 +895,7 @@ open `https://dot.li/localhost:3000` in the Polkadot Desktop Host. See
 The `Bundle size` CI job builds the packages and runs
 [`.github/actions/bundle-size`](.github/actions/bundle-size/action.yml) on them.
 The action's `assets` input lists the groups it measures (raw, gzip and
-brotli): the wasm-pack output of the Rust crates (the `@parity/truapi-host` web
+brotli): the WASM output of the Rust crates (the `@parity/truapi-host` web
 bundle and `@parity/truapi-provider`) and the compiled TypeScript of
 `@parity/truapi` and `@parity/truapi-host`, without
 the test host behind `@parity/truapi-host/testing`. A push to `main` stores the

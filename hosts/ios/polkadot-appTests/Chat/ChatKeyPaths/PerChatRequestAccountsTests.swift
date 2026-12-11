@@ -138,7 +138,7 @@ struct PerChatRequestAccountsTests {
         #expect(proof.proof.toHex() == "c58f1326d87a7778cbdfbf08592ee72ff2eebb3837b64c5cd0978eba5928bcad")
     }
 
-    @Test func acceptorAdvertisesIdentityAccountAsDevice() throws {
+    @Test func acceptorAdvertisesIdentityAccountAsDevice() async throws {
         let deviceKeyManager = StubDeviceEncryptionKeyManager()
         let service = ChatRequestStoreService(
             storageFacade: UserDataStorageTestFacade(),
@@ -152,7 +152,7 @@ struct PerChatRequestAccountsTests {
             encryptionManager: ChatEncryptionManager(entropyManager: entropyManager),
             walletRepo: MockWalletManagerRepository(entropyManager: entropyManager)
         )
-        let device = try service.buildLocalAcceptorDevice()
+        let device = try await service.buildLocalAcceptorDevice()
 
         #expect(try device.statementAccountId == identityAccountId())
         #expect(try device.encryptionPublicKey == (deviceKeyManager.getPublicKey()))

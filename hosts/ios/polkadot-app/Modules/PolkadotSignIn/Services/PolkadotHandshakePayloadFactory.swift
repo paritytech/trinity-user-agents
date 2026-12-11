@@ -10,7 +10,7 @@ protocol PolkadotHandshakePayloadMaking {
         deviceData: HandshakeDeviceData,
         rootAccountId: Data,
         identityAccountId: Data
-    ) throws -> Data
+    ) async throws -> Data
 
     func makeV2StatusPayload(
         response: EncryptedHandshakeResponseV2,
@@ -43,7 +43,7 @@ extension PolkadotHandshakePayloadFactory: PolkadotHandshakePayloadMaking {
         deviceData: HandshakeDeviceData,
         rootAccountId: Data,
         identityAccountId: Data
-    ) throws -> Data {
+    ) async throws -> Data {
         switch hostData {
         case .v1:
             let sensitiveData = HandshakeSuccessV1(
@@ -56,7 +56,7 @@ extension PolkadotHandshakePayloadFactory: PolkadotHandshakePayloadMaking {
                 deviceData: deviceData
             )
         case .v2:
-            let successData = try HandshakeSuccessV2(
+            let successData = try await HandshakeSuccessV2(
                 identityAccountId: identityAccountId,
                 rootAccountId: rootAccountId,
                 identityChatPrivateKey: chatEncryptorFactory.localPrivateKey,

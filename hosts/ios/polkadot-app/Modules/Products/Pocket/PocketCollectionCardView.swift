@@ -16,6 +16,7 @@ struct PocketCollectionCardView: View {
 
     @State private var streamed: CustomMessageWidgetNode?
     @State private var materialsFace: MaterialsFace?
+    @State private var keptFaceTask: Task<Void, Never>?
 
     var body: some View {
         PocketProductCardView(
@@ -39,8 +40,10 @@ struct PocketCollectionCardView: View {
         .task(id: DrawingKey(cardId: card.id, installation: pocket?.installation ?? 0)) { await draw() }
         .onChange(of: card.tree) { _, tree in
             guard streamed == nil, let tree else { return }
-            materialsFace?.show(tree)
+            keptFaceTask?.cancel()
+            keptFaceTask = Task { await materialsFace?.show(tree) }
         }
+        .onDisappear { keptFaceTask?.cancel() }
     }
 
     /// What a card's drawing task is keyed on: the card, and the Pocket it is
@@ -51,19 +54,21 @@ struct PocketCollectionCardView: View {
     }
 
     private func draw() async {
+        keptFaceTask?.cancel()
         materialsFace = MaterialsFace.pocketCard(
             cardId: card.key.cardId.value,
             images: pocket?.images(of: card.key.productId),
             privileged: card.privileged
         )
         if let tree = card.tree {
-            materialsFace?.show(tree)
+            await materialsFace?.show(tree)
         }
         guard let pocket else { return }
 
         for await face in pocket.faces(for: card.key) {
+            keptFaceTask?.cancel()
             streamed = face.toWidgetNode()
-            materialsFace?.show(face)
+            await materialsFace?.show(face)
         }
     }
 

@@ -1,0 +1,13 @@
+name: truapi-host
+rust:
+  directory: ../../..
+  manifestPath: rust/crates/truapi/Cargo.toml
+bindings:
+  ts: ../../../target/uniffi/truapi-host/testing
+  uniffiToml: bindings.toml
+wasm2:
+  ts: ../../../target/uniffi/truapi-host/testing
+  defaultFeatures: false
+  features: [wasm-signing-host, test-host]
+  cargoExtras:
+    - --locked

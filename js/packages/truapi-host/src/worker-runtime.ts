@@ -21,7 +21,7 @@ import {
   createDebuggerLink,
 } from "./worker-debugger-link.js";
 import {
-  createWorkerRawCallbacks,
+  createWorkerCallbacks,
   type CallbackName,
   type OptionalCapabilities,
 } from "./generated/worker-callbacks.js";
@@ -31,7 +31,6 @@ import {
   handleSetPermissionAuthorizationStatus,
 } from "./worker-permission-authorization.js";
 import type {
-  WasmModuleShape,
   WorkerPairingHostRuntime,
   WorkerSigningHostRuntime,
   WorkerProductRuntime,
@@ -60,12 +59,11 @@ import {
   disposeAwaitingFrames,
 } from "./worker-core-registry.js";
 
-// A literal specifier so bundlers resolve the glue statically and emit it
-// alongside `truapi_server_bg.wasm`. It is typed by the ambient declaration in
-// `src/wasm/web/`, and resolves against `dist/worker-runtime.js` at runtime,
-// where `make wasm` puts the artifact.
-const wasmModulePromise: Promise<WasmModuleShape> =
-  import("./wasm/web/truapi_server.js");
+import { loadCore } from "./core-loader.js";
+import type { CoreBindings } from "./core-loader.js";
+import { createPairingHost, createSigningHost } from "./host-runtime.js";
+
+const wasmModulePromise = loadCore();
 
 const ctx = self as unknown as DedicatedWorkerGlobalScope;
 
@@ -103,7 +101,7 @@ function callbackRequest(
 
 function startSubscription<T>(
   name: SubscriptionName,
-  payload: Uint8Array | string | null,
+  payload: unknown,
   sendItem: (value: T) => void,
   sendError: (error: GenericError) => void,
 ): () => void {
@@ -178,31 +176,23 @@ function chainConnect(
   });
 }
 
-/** Build the host-level callback object passed to the WASM runtime. */
-function buildRawCallbacks(capabilities: OptionalCapabilities) {
-  return {
-    ...createWorkerRawCallbacks(
-      {
-        callbackRequest,
-        startSubscription,
-        chainConnect,
-      },
-      capabilities,
-    ),
-    /**
-     * Deliver worker demand changes in the order the Rust ledger reports them.
-     */
-    requestWorkerTransition(
-      productId: ProductId,
-      transition: WorkerTransition,
-    ): void {
-      postToMain({
-        kind: "workerDemandChanged",
-        productId,
-        wanted: transition === "Start",
-      });
-    },
-  };
+/** Proxy host capabilities across the worker transport. */
+function buildCallbacks(capabilities: OptionalCapabilities) {
+  return createWorkerCallbacks(
+    { callbackRequest, startSubscription, chainConnect },
+    capabilities,
+  );
+}
+
+function requestWorkerTransition(
+  productId: ProductId,
+  transition: WorkerTransition,
+): void {
+  postToMain({
+    kind: "workerDemandChanged",
+    productId,
+    wanted: transition === "Start",
+  });
 }
 
 let debuggerLink: ReturnType<typeof createDebuggerLink> | null = null;
@@ -238,19 +228,19 @@ let host: HostRuntime | null = null;
 /** Set while `init` builds the runtime. */
 let initializing = false;
 const cores = new Map<number, WorkerProductRuntime>();
-const workerClaims = new Map<number, { free(): void }>();
-// Outstanding receiveFrame calls per core. wasm-bindgen holds a borrow of the
-// core for the whole duration of an async method, so `free()` throws while one
-// is in flight. `disposeCore` aborts these then awaits them before freeing.
+const workerClaims = new Map<
+  number,
+  { release(): void; uniffiDestroy(): void }
+>();
+// Settle active dispatch before releasing each product connection.
 const inFlightFrames = new Map<number, Set<Promise<void>>>();
 /** Live render subscriptions, keyed by main-thread render id. */
 const renders: RenderSubscriptions = new Map();
-let wasm: WasmModuleShape | null = null;
+let wasm: CoreBindings | null = null;
 
 (async () => {
   try {
     wasm = await wasmModulePromise;
-    await wasm.default();
     postToMain({ kind: "loaded" });
   } catch (err) {
     postToMain({ kind: "fatalError", error: errorMessage(err) });
@@ -344,7 +334,8 @@ ctx.addEventListener("message", (ev: MessageEvent<MainToWorker>) => {
       break;
     }
     case "releaseWorker":
-      workerClaims.get(msg.claimId)?.free();
+      workerClaims.get(msg.claimId)?.release();
+      workerClaims.get(msg.claimId)?.uniffiDestroy();
       workerClaims.delete(msg.claimId);
       break;
     case "activateStoredSession":
@@ -378,18 +369,9 @@ ctx.addEventListener("message", (ev: MessageEvent<MainToWorker>) => {
         "activateLocalSession",
         (booted) => {
           const signing = signingRuntime(booted, "activateLocalSession");
-          // Activating with a name is a separate core entry point. Fall back
-          // when the name is absent, or when a core predating it is loaded.
-          if (
-            liteUsername !== undefined &&
-            typeof signing.activateLocalSessionWithIdentity === "function"
-          ) {
-            return signing.activateLocalSessionWithIdentity(
-              secret,
-              liteUsername,
-            );
-          }
-          return signing.activateLocalSession(secret);
+          return liteUsername === undefined
+            ? signing.activateLocalSession(secret)
+            : signing.activateLocalSessionWithIdentity(secret, liteUsername);
         },
       );
       break;
@@ -590,14 +572,17 @@ ctx.addEventListener("message", (ev: MessageEvent<MainToWorker>) => {
       // down; free the captured handle after the cores finish disposing.
       const disposing = host?.runtime;
       host = null;
-      for (const claim of workerClaims.values()) claim.free();
+      for (const claim of workerClaims.values()) {
+        claim.release();
+        claim.uniffiDestroy();
+      }
       workerClaims.clear();
       void (async () => {
         try {
           await Promise.all(
             [...cores.keys()].map((coreId) => disposeCore(coreId)),
           );
-          disposing?.free();
+          disposing?.uniffiDestroy();
         } catch (err) {
           postToMain({ kind: "disposeError", error: errorMessage(err) });
         }
@@ -685,36 +670,28 @@ async function handleInit(
     });
   }
   try {
-    if (msg.role === "signing") {
-      // Only the `testing` bundle carries a signing host; the production
-      // `web` one is built without it, so say that rather than let an
-      // undefined constructor surface as a generic type error.
-      const SigningRuntime = glue.WasmSigningHostRuntime;
-      if (!SigningRuntime) {
-        postToMain({
-          kind: "fatalError",
-          error:
-            "init: this WASM bundle has no signing host. Use the " +
-            "`testing` bundle, which is built with `wasm-signing-host`.",
-        });
-        return;
-      }
-      host = {
-        role: "signing",
-        runtime: await SigningRuntime.create(
-          buildRawCallbacks(msg.capabilities),
-          msg.hostConfig,
-        ),
-      };
-    } else {
-      host = {
-        role: "pairing",
-        runtime: await glue.WasmPairingHostRuntime.create(
-          buildRawCallbacks(msg.capabilities),
-          msg.hostConfig,
-        ),
-      };
-    }
+    const callbacks = buildCallbacks(msg.capabilities);
+    const hooks = { requestWorkerTransition };
+    host =
+      msg.role === "signing"
+        ? {
+            role: "signing",
+            runtime: await createSigningHost(
+              glue,
+              callbacks,
+              msg.hostConfig,
+              hooks,
+            ),
+          }
+        : {
+            role: "pairing",
+            runtime: await createPairingHost(
+              glue,
+              callbacks,
+              msg.hostConfig,
+              hooks,
+            ),
+          };
     postToMain({ kind: "ready", schema: coreWireSchemaHash(glue) });
   } catch (err) {
     postToMain({ kind: "fatalError", error: `init: ${errorMessage(err)}` });

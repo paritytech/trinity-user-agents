@@ -101,7 +101,7 @@ pub use sso_responder_service::{
 	PairingProposal, PairingProposalMetadata, ResponderExit, ResumePairingError,
 };
 use versioning::version;
-#[cfg(all(target_arch = "wasm32", feature = "test-host"))]
+#[cfg(feature = "test-host")]
 pub use vrf::ring_vrf_member;
 pub use worker_manager::WorkerHold;
 // `TrackedStatementRenewalTarget` is only read back by the native renewal
@@ -652,7 +652,8 @@ impl ProductConnection {
 			.confirm_permission(UserConfirmationReview::IdentityDisclosure(
 				IdentityDisclosureReview { product_id: self.product_id().clone() },
 			))
-			.await else {
+			.await
+		else {
 			return Ok(PermissionAuthorizationStatus::NotDetermined);
 		};
 		let status = match decision {

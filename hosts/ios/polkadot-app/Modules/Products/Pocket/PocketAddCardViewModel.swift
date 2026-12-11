@@ -53,7 +53,7 @@ final class PocketAddCardViewModel {
         do {
             let offer = try await interactor.loadOffer(productId: productId, cardId: cardId)
             materialsFace = makeMaterialsFace(offer)
-            materialsFace?.show(offer.face)
+            await materialsFace?.show(offer.face)
             state = .offered(offer, face: offer.face.toWidgetNode())
         } catch {
             state = .refused(message(for: error))

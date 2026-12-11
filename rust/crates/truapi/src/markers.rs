@@ -22,8 +22,7 @@
 pub const HOST_MARKER_PREFIX: &str = "truapi.";
 
 /// Whether a marker may leave the device, and at what severity if it may.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum MarkerClass {
 	/// Stays on the device. Its detail may name what the person is doing.
 	Local,
@@ -45,7 +44,7 @@ pub enum MarkerClass {
 /// cannot be declared exportable at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, strum::IntoStaticStr)]
 #[strum(serialize_all = "lowercase")]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+#[derive(uniffi::Enum)]
 pub enum Severity {
 	/// Something degraded that was recovered from or worked around.
 	Warn,
@@ -221,7 +220,7 @@ macro_rules! markers {
 			/// arrives. The variant is the constant's name in camel case,
 			/// and [`CoreMarker::marker`] is the entry it stands for.
 			#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-			#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+			#[derive(uniffi::Enum)]
 			pub enum CoreMarker {
 				$(
 					$(#[$entry])*

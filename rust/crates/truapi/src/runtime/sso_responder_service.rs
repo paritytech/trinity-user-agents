@@ -124,8 +124,7 @@ impl DecodeFailureRequestIds {
 }
 
 /// Terminal outcome of one responder serve loop.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum ResponderExit {
 	/// The pairing host announced `Disconnected`; its durable pairing may be removed.
 	PeerDisconnected,
@@ -155,8 +154,7 @@ pub enum ResumePairingError {
 }
 
 /// Public key material identifying one pairing host's resumable SSO session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Record)]
 pub struct PairedSsoPeer {
 	/// Pairing host's statement-store account id.
 	pub statement_account_id: [u8; 32],
@@ -173,8 +171,7 @@ pub struct PairedSsoPeer {
 ///
 /// Sanitized is not verified. Nothing signs this metadata, so a prompt built
 /// from it states what the peer calls itself, never who it is.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+#[derive(Debug, Clone, Default, PartialEq, Eq, uniffi::Record)]
 pub struct PairingProposalMetadata {
 	/// Human-readable host name.
 	pub host_name: Option<String>,
@@ -189,8 +186,7 @@ pub struct PairingProposalMetadata {
 }
 
 /// Everything a pairing deeplink offers a host before it answers.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct PairingProposal {
 	/// Key material this pairing would be established and resumed on.
 	pub peer: PairedSsoPeer,

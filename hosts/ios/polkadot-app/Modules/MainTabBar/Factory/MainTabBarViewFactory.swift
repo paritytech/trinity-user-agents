@@ -12,11 +12,11 @@ enum MainTabBarViewFactory {
         deepLinkHandling: DeferredLinkHandling,
         flowStateProvider: any SPAFlowStateProviding,
         windowScene: UIWindowScene?
-    ) -> MainTabBarViewProtocol? {
+    ) async -> MainTabBarViewProtocol? {
         let spaFlowState = flowStateProvider.flowState()
 
         // Taking the lease starts the services; the interactor releases it.
-        guard let servicesLease = DashboardServices.manager.acquireInteractive() else {
+        guard let servicesLease = await DashboardServices.manager.acquireInteractive() else {
             return nil
         }
 

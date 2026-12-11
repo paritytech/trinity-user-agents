@@ -63,8 +63,7 @@ static HOST_SINK: RwLock<Option<HostSinkHandle>> = RwLock::new(None);
 ///
 /// Keys are written in the core's own source and never built from runtime
 /// text, so the set a host can be handed is the set the core names.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct CoreAttribute {
 	/// What the value measures.
 	pub key: String,
@@ -73,8 +72,7 @@ pub struct CoreAttribute {
 }
 
 /// A core event attribute's value.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum CoreAttributeValue {
 	/// A label, either one the core chooses from a fixed set or a runtime
 	/// identifier. The builder only bounds its length, so a caller passing a
@@ -468,8 +466,7 @@ impl CoreEvent {
 		let Some(listed) = markers::marker_of(self.marker.target) else {
 			return true;
 		};
-		!matches!(listed.class, markers::MarkerClass::Export { .. }) ||
-			listed.declares(key, kind)
+		!matches!(listed.class, markers::MarkerClass::Export { .. }) || listed.declares(key, kind)
 	}
 
 	fn push(
@@ -817,13 +814,18 @@ fn emit(_level: Level, line: &str) {
 
 #[cfg(target_arch = "wasm32")]
 fn emit(level: Level, line: &str) {
-	let js = wasm_bindgen::JsValue::from_str(line);
-	match level {
-		Level::ERROR => web_sys::console::error_1(&js),
-		Level::WARN => web_sys::console::warn_1(&js),
-		Level::INFO => web_sys::console::info_1(&js),
-		Level::DEBUG | Level::TRACE => web_sys::console::debug_1(&js),
-	}
+	use crate::runtime_environment::{self, ConsoleLogLevel};
+
+	let Ok(host) = runtime_environment::host() else {
+		return;
+	};
+	let level = match level {
+		Level::ERROR => ConsoleLogLevel::Error,
+		Level::WARN => ConsoleLogLevel::Warn,
+		Level::INFO => ConsoleLogLevel::Info,
+		Level::DEBUG | Level::TRACE => ConsoleLogLevel::Debug,
+	};
+	host.console_log(level, line.to_owned());
 }
 
 /// Test helpers for code whose logging reaches the host sink.

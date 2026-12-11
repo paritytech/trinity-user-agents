@@ -33,7 +33,7 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import uniffi.truapi.HostRuntimeConfig
-import uniffi.truapi.ProductExecutionConfig
+import uniffi.truapi.ProductContext
 import uniffi.truapi.ExecutableKind
 import uniffi.truapi.ProductId
 import java.util.concurrent.LinkedBlockingQueue
@@ -47,15 +47,15 @@ class RendererLossRecoveryTest : BaseIntegrationTest() {
     // WebView, so the product only comes back if a fresh one loads the route it was on with the
     // same bootstrap and reconnects to the execution it already has.
     @Test
-    fun productReconnectsFromAFreshWebViewAfterItsRendererDies() {
+    fun productReconnectsFromAFreshWebViewAfterItsRendererDies() = runBlocking<Unit> {
         assumeTrue(Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
         val reports = Reports()
         val bridge = mockk<HostBridge>(relaxed = true) { coEvery { coreStorage.read(any()) } returns null }
-        TrUAPIHostRuntime(bridge, CONFIG).use { runtime ->
-            runtime.openProductExecution(bridge, ProductExecutionConfig(PRODUCT, ExecutableKind.APP)).use { execution ->
+        TrUAPIHostRuntime.create(bridge, CONFIG).use { runtime ->
+            runtime.openProductExecution(bridge, ProductContext(PRODUCT, ExecutableKind.APP)).use { execution ->
                 val endpoint = execution.startWsBridge()
                 val provider = PageProvider(context, scope)
                 try {

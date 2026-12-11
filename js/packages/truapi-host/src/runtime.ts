@@ -8,13 +8,16 @@ import type {
 } from "@parity/truapi";
 import { CoreStorageKey as GeneratedCoreStorageKey } from "./generated/host-callbacks.js";
 import type { CoreAdmin, CoreStorageKey } from "./generated/host-callbacks.js";
+import type { BundledStack, StackFetchRequest } from "./wasm/web/truapi.js";
+
+export type { BundledStack, StackFetchRequest };
 
 // The typed capability interfaces below come straight from the
 // `truapi::platform` Rust module via `truapi-codegen --platform-ts-output`.
 // They are the host-author-facing surface: each method takes/returns
 // typed wrappers (`HostDevicePermissionRequest`, etc.) rather than raw
-// SCALE bytes. The web worker pairing-host runtime adapts this typed surface
-// into the byte-oriented callback bridge consumed by the WASM core.
+// SCALE bytes. The worker transports typed values and the binding adapter
+// converts them into the canonical records consumed by the UniFFI core.
 export * from "./generated/host-callbacks.js";
 export type { JsonRpcConnection as PlatformJsonRpcConnection } from "./generated/host-callbacks.js";
 
@@ -82,35 +85,6 @@ export interface ReservedValuesPolicy {
    * one that is not a DNS label, or is `li` or `localhost`.
    */
   extraTlds?: string[];
-}
-
-/**
- * The Trinity stack a host build bundles: the bytes of its build config and
- * of the descriptor copy the config names, as the build ships them. The core
- * reads the stack's link and the build's policy on reserved values from the
- * config, and refuses a config it cannot read. `BuildConfig` in
- * `rust/crates/truapi/src/stack/build_config.rs` has the format.
- */
-export interface BundledStack {
-  /** The build config's bytes, a `*.build.json` file. */
-  config: Uint8Array;
-  /**
-   * The bundled descriptor's bytes as served. When the config's link carries
-   * a key, they are a signed envelope that verifies under it.
-   */
-  descriptor: Uint8Array;
-}
-
-/** A fetch of the stack's descriptor for the host to make. */
-export interface StackFetchRequest {
-  /** The descriptor's URL. Send a `GET` and do not follow redirects. */
-  url: string;
-  /** The `ETag` to send as `If-None-Match`, when the core holds one. */
-  ifNoneMatch?: string;
-  /**
-   * The largest body to read. Stop reading and throw once a body passes it.
-   */
-  maxBytes: number;
 }
 
 /**

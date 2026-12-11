@@ -2,6 +2,10 @@
 // directly rather than going through the frame path, which carries product
 // requests only.
 
+import type {
+  HostChatActionSubscribeItem,
+  HostRendererActionSubscribeItem,
+} from "@parity/truapi";
 import type { WorkerProductRuntime } from "./wasm-module.js";
 import type { WorkerToMain } from "./worker-protocol.js";
 import { errorMessage } from "./error.js";
@@ -9,32 +13,34 @@ import { errorMessage } from "./error.js";
 type PostToMain = (msg: WorkerToMain) => void;
 
 /** One host-authored action stream, as the worker sees it. */
-export interface ActionEntryPoint {
+export interface ActionEntryPoint<Item> {
   /** Request kind the host posts; the response kind is this plus `Response`. */
   name: "publishChatAction" | "publishRendererAction";
-  publish: (core: WorkerProductRuntime, item: Uint8Array) => void;
+  publish: (core: WorkerProductRuntime, item: Item) => void;
 }
 
 /** The Chat action stream, carrying a `HostChatActionSubscribeItem`. */
-export const CHAT_ACTION_ENTRY_POINT: ActionEntryPoint = {
-  name: "publishChatAction",
-  publish: (core, item) => core.publishChatAction(item),
-};
+export const CHAT_ACTION_ENTRY_POINT: ActionEntryPoint<HostChatActionSubscribeItem> =
+  {
+    name: "publishChatAction",
+    publish: (core, item) => core.publishChatAction(item),
+  };
 
 /** The Renderer action stream, carrying a `HostRendererActionSubscribeItem`. */
-export const RENDERER_ACTION_ENTRY_POINT: ActionEntryPoint = {
-  name: "publishRendererAction",
-  publish: (core, item) => core.publishRendererAction(item),
-};
+export const RENDERER_ACTION_ENTRY_POINT: ActionEntryPoint<HostRendererActionSubscribeItem> =
+  {
+    name: "publishRendererAction",
+    publish: (core, item) => core.publishRendererAction(item),
+  };
 
 /** Hand one host-authored action to the core and answer the caller. */
-export function handlePublishAction(
-  entryPoint: ActionEntryPoint,
+export function handlePublishAction<Item>(
+  entryPoint: ActionEntryPoint<Item>,
   core: WorkerProductRuntime | undefined,
   postToMain: PostToMain,
   coreId: number,
   requestId: number,
-  item: Uint8Array,
+  item: Item,
 ): void {
   const kind = `${entryPoint.name}Response` as const;
   if (!core) {

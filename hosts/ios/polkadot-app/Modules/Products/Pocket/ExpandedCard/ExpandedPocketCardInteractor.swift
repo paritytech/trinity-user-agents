@@ -86,27 +86,31 @@ extension ExpandedPocketCardInteractor: SPAProductReloading {
 
 private extension ExpandedPocketCardInteractor {
     func startRuntime(engine: JSEngineProtocol) {
-        do {
-            let newRuntime = try runtimeFactory.makeRuntime(card: self)
-            runtime = newRuntime
-
-            let onPhase = phaseHandler()
-            setupTask = Task { [weak self] in
-                do {
-                    let start = try await newRuntime.start(with: engine, onPhase: onPhase)
-                    self?.presenter?.didRequestNavigation(to: start.url)
-                    self?.didServe(start.resolution.content)
-                } catch is CancellationError {
-                    // Torn down with the card, so there is no one to report to.
-                } catch {
-                    self?.logger.error("Expanded card: setup failed: \(error)")
-                    self?.presenter?.didFail(error: error)
+        let onPhase = phaseHandler()
+        setupTask = Task { [weak self] in
+            do {
+                guard let newRuntime = try await self?.makeRuntime() else { return }
+                guard !Task.isCancelled else {
+                    await newRuntime.dispose()
+                    return
                 }
+                self?.runtime = newRuntime
+                let start = try await newRuntime.start(with: engine, onPhase: onPhase)
+                guard !Task.isCancelled else { return }
+                self?.presenter?.didRequestNavigation(to: start.url)
+                self?.didServe(start.resolution.content)
+            } catch is CancellationError {
+                // Torn down with the card, so there is no one to report to.
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.logger.error("Expanded card: setup failed: \(error)")
+                self?.presenter?.didFail(error: error)
             }
-        } catch {
-            logger.error("Expanded card: runtime creation failed: \(error)")
-            presenter?.didFail(error: error)
         }
+    }
+
+    func makeRuntime() async throws -> SPARuntimeProtocol {
+        try await runtimeFactory.makeRuntime(card: self)
     }
 
     func phaseHandler() -> ProductLoadPhaseHandler {

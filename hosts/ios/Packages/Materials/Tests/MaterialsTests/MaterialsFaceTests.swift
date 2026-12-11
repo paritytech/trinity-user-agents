@@ -13,11 +13,11 @@ import TrUAPIHost
 @Suite("Materials face lifecycle", .timeLimit(.minutes(2)))
 @MainActor
 struct MaterialsFaceTests {
-    @Test func aNewTreeStartsItsResolutionBeforeTheOldOneIsCancelled() throws {
+    @Test func aNewTreeStartsItsResolutionBeforeTheOldOneIsCancelled() async throws {
         let harness = try makeHarness()
 
-        harness.face.show(.string(text: "first"))
-        harness.face.show(.string(text: "second"))
+        await harness.face.show(.string(text: "first"))
+        await harness.face.show(.string(text: "second"))
 
         #expect(harness.resolver.events == [.started(0), .started(1), .cancelled(0)])
     }
@@ -26,7 +26,7 @@ struct MaterialsFaceTests {
         let harness = try makeHarness()
         let failing = drawing([layerWithMissingImage()], noiseSeed: 0)
         let expected = StubMaterialsResolution.Report(node: 0, material: material(1), reason: .notFound)
-        harness.face.show(.string(text: "face"))
+        await harness.face.show(.string(text: "face"))
         let first = try harness.resolution(at: 0)
 
         first.push(failing)
@@ -38,7 +38,7 @@ struct MaterialsFaceTests {
         }
         #expect(first.reports == [expected])
 
-        harness.face.show(.string(text: "face"))
+        await harness.face.show(.string(text: "face"))
         let second = try harness.resolution(at: 1)
         second.push(failing)
         #expect(try await withTimeout(.hangGuard) { await second.nextReport() } == expected)
@@ -47,7 +47,7 @@ struct MaterialsFaceTests {
 
     @Test func aRendererIsKeptWhileItsLayersAreUnchangedAndReplacedWhenTheyChange() async throws {
         let harness = try makeHarness()
-        harness.face.show(.string(text: "face"))
+        await harness.face.show(.string(text: "face"))
         let resolution = try harness.resolution(at: 0)
         let original = try drawnLayer(material: 1)
 
@@ -72,7 +72,7 @@ struct MaterialsFaceTests {
 
     @Test func aNodeOverBudgetIsReportedLimitExceededOnceAndStaysPlain() async throws {
         let harness = try makeHarness()
-        harness.face.show(.string(text: "face"))
+        await harness.face.show(.string(text: "face"))
         let resolution = try harness.resolution(at: 0)
         let drawn = try drawnLayer(material: 1)
         try await awaitChange(of: { harness.face.materials }) { resolution.push(drawing([drawn])) }
@@ -87,7 +87,7 @@ struct MaterialsFaceTests {
 
     @Test func aFaceOfLoadingAndPlainNodesMakesNoRendererAndAsksForNoNoise() async throws {
         let harness = try makeHarness()
-        harness.face.show(.string(text: "face"))
+        await harness.face.show(.string(text: "face"))
         let resolution = try harness.resolution(at: 0)
         let nodes = ResolvedMaterials(nodes: [.loading, .plain(reason: .unsupported)], noiseSeed: 7)
 

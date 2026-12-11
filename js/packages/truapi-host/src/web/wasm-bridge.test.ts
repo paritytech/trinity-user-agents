@@ -1,3 +1,6 @@
+import { loadCore } from "../core-loader.js";
+import { createPairingHost } from "../host-runtime.js";
+import { createHostCallbackBridge } from "../generated/host-callbacks-adapter.js";
 import {
   asProductId,
   createClient,
@@ -5,7 +8,6 @@ import {
   createTransport,
 } from "@parity/truapi";
 import { describe, expect, it } from "bun:test";
-import { readFileSync } from "node:fs";
 
 import {
   CoreStorageKey,
@@ -79,7 +81,7 @@ function chainWithGenesis(genesisHash: string): JsonRpcConnection {
 }
 
 // Drives the REAL truapi WASM core against createMockHost's callbacks —
-// headless, no browser, no worker — to prove the JS↔SCALE↔WASM callback bridge.
+// headless, no browser, no worker — to prove the JS↔UniFFI↔WASM callback bridge.
 // Requires the built WASM artifact (`npm run build:wasm`); skipped when it is
 // absent so a plain `bun test` on a fresh checkout stays green.
 //
@@ -87,43 +89,28 @@ function chainWithGenesis(genesisHash: string): JsonRpcConnection {
 // missing artefact fails that run loudly rather than skipping green. `ts-host`
 // does not build the WASM, so this suite skips there, which is why the two jobs
 // are separate.
-const wasmUrl = new URL(
-  "../../dist/wasm/web/truapi_server_bg.wasm",
-  import.meta.url,
-);
-const glueUrl = new URL(
-  "../../dist/wasm/web/truapi_server.js",
-  import.meta.url,
-);
 /** Starts a pairing host on a stack, as the production bundle does. */
 async function pairingHostStarter(): Promise<
   (stack: BundledStack) => Promise<unknown>
 > {
-  const { initSync, WasmPairingHostRuntime } = await import(glueUrl.href);
-  const { createWasmRawCallbacks } =
-    await import("../generated/host-callbacks-adapter.js");
-  initSync({ module: readFileSync(wasmUrl) });
+  const bindings = await loadCore();
   const { productId: _productId, ...hostConfig } = bundledRuntimeConfig();
   return (stack) =>
-    WasmPairingHostRuntime.create(
-      {
-        ...createWasmRawCallbacks(createMockHost().callbacks),
-        requestWorkerTransition: () => {},
-      },
+    createPairingHost(
+      bindings,
+      createHostCallbackBridge(createMockHost().callbacks),
       { ...hostConfig, stack },
+      { requestWorkerTransition: () => {} },
     );
 }
 
 // The gate lives in `require-wasm.ts` so rewriting any one suite cannot
 // quietly disable it for the others.
-const suite = wasmIsBuilt("web/truapi_server_bg.wasm")
-  ? describe
-  : describe.skip;
+const suite = wasmIsBuilt("web/truapi.wasm") ? describe : describe.skip;
 
 suite("real WASM core ↔ createMockHost bridge", () => {
   it("constructs normalized product IDs through the existing Rust core", async () => {
-    const { initSync, parseProductId } = await import(glueUrl.href);
-    initSync({ module: readFileSync(wasmUrl) });
+    const { parseProductId } = await import("../product-id.js");
     expect([
       parseProductId(" PEOPL.DOT "),
       parseProductId("localhost:3000"),
@@ -137,20 +124,19 @@ suite("real WASM core ↔ createMockHost bridge", () => {
   });
 
   it("opens a product only under an id the stack serves, and names that id", async () => {
-    const { WasmPairingHostRuntime, initSync } = await import(glueUrl.href);
-    const { createWasmRawCallbacks } =
-      await import("../generated/host-callbacks-adapter.js");
-    initSync({ module: readFileSync(wasmUrl) });
+    const bindings = await loadCore();
     const { productId: _productId, ...hostConfig } = bundledRuntimeConfig();
-    const runtime = await WasmPairingHostRuntime.create(
-      {
-        ...createWasmRawCallbacks(createMockHost().callbacks),
-        requestWorkerTransition: () => {},
-      },
+    const runtime = await createPairingHost(
+      bindings,
+      createHostCallbackBridge(createMockHost().callbacks),
       hostConfig,
+      { requestWorkerTransition: () => {} },
     );
     const open = (productId: string) =>
-      runtime.productRuntime({ productId }, { emitFrame: () => {} });
+      runtime.productRuntime(
+        { productId: asProductId(productId) },
+        { emitFrame: () => {} },
+      );
 
     // The bundled stack is previewnet, on `testnet`. A name under `dot` is
     // that stack's own product, which the host asks for before it opens it,
@@ -173,8 +159,7 @@ suite("real WASM core ↔ createMockHost bridge", () => {
   });
 
   it("distinguishes product IDs from shared labels in persisted storage keys", async () => {
-    const { initSync, describeCoreStorageKey } = await import(glueUrl.href);
-    initSync({ module: readFileSync(wasmUrl) });
+    const { describeCoreStorageKey, CoreStorageKeyOwner } = await loadCore();
     const keys: CoreStorageKey[] = [
       { tag: "ProductManifest", value: { productLabel: "peopl" } },
       { tag: "AutoSigningKey", value: { productId: asProductId("peopl.dot") } },
@@ -192,17 +177,23 @@ suite("real WASM core ↔ createMockHost bridge", () => {
     expect(
       keys.map((key) => describeCoreStorageKey(CoreStorageKey.enc(key))),
     ).toEqual([
-      { kind: "ProductManifest", productLabel: "peopl" },
-      { kind: "AutoSigningKey", productId: "peopl.dot" },
-      { kind: "PermissionAuthorization", productLabel: "caller" },
+      {
+        kind: "ProductManifest",
+        owner: new CoreStorageKeyOwner.ProductLabel("peopl"),
+      },
+      {
+        kind: "AutoSigningKey",
+        owner: new CoreStorageKeyOwner.Product(asProductId("peopl.dot")),
+      },
+      {
+        kind: "PermissionAuthorization",
+        owner: new CoreStorageKeyOwner.ProductLabel("caller"),
+      },
     ]);
   });
 
-  it("the core invokes createMockHost callbacks across the JS↔SCALE↔WASM boundary", async () => {
-    const { initSync, WasmPairingHostRuntime } = await import(glueUrl.href);
-    const { createWasmRawCallbacks } =
-      await import("../generated/host-callbacks-adapter.js");
-    initSync({ module: readFileSync(wasmUrl) });
+  it("the core invokes createMockHost callbacks across the JS↔UniFFI↔WASM boundary", async () => {
+    const bindings = await loadCore();
 
     const mock = createMockHost();
     const invoked: string[] = [];
@@ -213,22 +204,18 @@ suite("real WASM core ↔ createMockHost bridge", () => {
       return readCoreStorage(key);
     };
 
-    // The pairing-host runtime takes the platform callbacks and host config;
-    // the per-product core is derived from it with its own frame sink.
-    // `requestWorkerTransition` is a raw bridge callback rather than a generated
-    // host callback, so the worker runtime supplies it outside the adapter and
-    // a harness has to do the same.
-    const raw = {
-      ...createWasmRawCallbacks(mock.callbacks),
-      requestWorkerTransition: () => {},
-    };
     const { productId, ...hostConfig } = bundledRuntimeConfig();
-    const runtime = await WasmPairingHostRuntime.create(raw, hostConfig);
+    const runtime = await createPairingHost(
+      bindings,
+      createHostCallbackBridge(mock.callbacks),
+      hostConfig,
+      { requestWorkerTransition: () => {} },
+    );
     // The core emits response frames through `emitFrame`; the worker supplies
     // it per-core outside the generated adapter, so the harness does too.
     runtime.productRuntime({ productId }, { emitFrame: () => {} });
     // The real core reads its auth session on startup, which crosses the bridge
-    // into the mock's readCoreStorage with a SCALE-decoded CoreStorageKey.
+    // into the mock's readCoreStorage with a typed CoreStorageKey.
     await new Promise((resolve) => setTimeout(resolve, 200));
 
     // Building the runtime also reads the stack record, so the auth session
@@ -258,7 +245,7 @@ suite("real WASM core ↔ createMockHost bridge", () => {
 
     await expect(start(keyless(false))).resolves.toBeDefined();
     await expect(start(keyless(true))).rejects.toThrow(
-      "runtimeConfig.stack: stack pointer has no key",
+      "stack pointer has no key",
     );
   });
 
@@ -278,18 +265,14 @@ suite("real WASM core ↔ createMockHost bridge", () => {
 
     await expect(
       reserving({ allowed: false, extraTlds: ["testnet"] }),
-    ).rejects.toThrow(
-      "runtimeConfig.stack: stack uses the reserved tld testnet",
-    );
+    ).rejects.toThrow("stack uses the reserved tld testnet");
     await expect(
       reserving({ allowed: false, extraGenesisHashes: [genesisHash] }),
-    ).rejects.toThrow(
-      `runtimeConfig.stack: stack uses the reserved genesis hash ${genesisHash}`,
-    );
+    ).rejects.toThrow(`stack uses the reserved genesis hash ${genesisHash}`);
     await expect(
       reserving({ allowed: true, extraTlds: ["testnet"] }),
     ).rejects.toThrow(
-      "runtimeConfig.stack: reserved values that allow the stack every reserved value cannot reserve extra ones",
+      "reserved values that allow the stack every reserved value cannot reserve extra ones",
     );
     await expect(reserving({ allowed: true })).resolves.toBeDefined();
   });
@@ -320,7 +303,7 @@ suite("real WASM core ↔ createMockHost bridge", () => {
         await start(attempt);
         return "started";
       } catch (error) {
-        return String(error);
+        return error instanceof Error ? error.message : String(error);
       }
     };
 
@@ -337,9 +320,9 @@ suite("real WASM core ↔ createMockHost bridge", () => {
       ),
     ).toEqual([
       "runtimeConfig.stack.config must be a Uint8Array",
-      "runtimeConfig.stack.config: build config $v is 2; this core reads 1",
+      "build config $v is 2; this core reads 1",
       expect.stringContaining(
-        "runtimeConfig.stack.config: build config is malformed: missing field `allowed`",
+        "build config is malformed: missing field `allowed`",
       ),
     ]);
   });
@@ -348,10 +331,7 @@ suite("real WASM core ↔ createMockHost bridge", () => {
     // The published descriptor moves when a stack restarts its chains. The
     // core has no HTTP client, so a web host follows it only if the request,
     // the answer, the status and the record all cross the bridge intact.
-    const { initSync, WasmPairingHostRuntime } = await import(glueUrl.href);
-    const { createWasmRawCallbacks } =
-      await import("../generated/host-callbacks-adapter.js");
-    initSync({ module: readFileSync(wasmUrl) });
+    const bindings = await loadCore();
     const { productId: _productId, ...hostConfig } = bundledRuntimeConfig();
     const requests: StackFetchRequest[] = [];
     const statuses: StackStatus[] = [];
@@ -373,13 +353,11 @@ suite("real WASM core ↔ createMockHost bridge", () => {
     // second one reads.
     const mock = createMockHost();
     const start = () =>
-      WasmPairingHostRuntime.create(
-        {
-          ...createWasmRawCallbacks(mock.callbacks),
-          requestWorkerTransition: () => {},
-          ...stackCallbacks,
-        },
+      createPairingHost(
+        bindings,
+        createHostCallbackBridge(mock.callbacks),
         hostConfig,
+        { requestWorkerTransition: () => {}, ...stackCallbacks },
       );
 
     const runtime = await start();
@@ -422,20 +400,18 @@ suite("real WASM core ↔ createMockHost bridge", () => {
   it("tells a host without fetchStackDescriptor the status at start", async () => {
     // stackChanged is documented to report the status at start. A host that
     // does not fetch the descriptor still shows which stack it runs.
-    const { initSync, WasmPairingHostRuntime } = await import(glueUrl.href);
-    const { createWasmRawCallbacks } =
-      await import("../generated/host-callbacks-adapter.js");
-    initSync({ module: readFileSync(wasmUrl) });
+    const bindings = await loadCore();
     const { productId: _productId, ...hostConfig } = bundledRuntimeConfig();
     const statuses: StackStatus[] = [];
 
-    const runtime = await WasmPairingHostRuntime.create(
+    const runtime = await createPairingHost(
+      bindings,
+      createHostCallbackBridge(createMockHost().callbacks),
+      hostConfig,
       {
-        ...createWasmRawCallbacks(createMockHost().callbacks),
         requestWorkerTransition: () => {},
         stackChanged: (status: StackStatus) => statuses.push(status),
       },
-      hostConfig,
     );
 
     try {
@@ -443,7 +419,7 @@ suite("real WASM core ↔ createMockHost bridge", () => {
       expect(statuses[0].lastRefresh).toBeUndefined();
       expect(statuses[0].mismatches).toEqual([]);
     } finally {
-      runtime.free();
+      runtime.uniffiDestroy();
     }
   });
 
@@ -452,10 +428,7 @@ suite("real WASM core ↔ createMockHost bridge", () => {
     // does not fetch the descriptor still has to keep its own features off
     // such a chain, so what the chain answered has to reach `stackChanged`
     // in the shape `StackMismatch` documents.
-    const { initSync, WasmPairingHostRuntime } = await import(glueUrl.href);
-    const { createWasmRawCallbacks } =
-      await import("../generated/host-callbacks-adapter.js");
-    initSync({ module: readFileSync(wasmUrl) });
+    const bindings = await loadCore();
     const { productId, ...hostConfig } = bundledRuntimeConfig();
     const statuses: StackStatus[] = [];
     let mismatchReported = () => {};
@@ -465,16 +438,17 @@ suite("real WASM core ↔ createMockHost bridge", () => {
     const mock = createMockHost();
     const restarted = `0x${"ab".repeat(32)}`;
     mock.callbacks.chain.connect = async () => chainWithGenesis(restarted);
-    const runtime = await WasmPairingHostRuntime.create(
+    const runtime = await createPairingHost(
+      bindings,
+      createHostCallbackBridge(mock.callbacks),
+      hostConfig,
       {
-        ...createWasmRawCallbacks(mock.callbacks),
         requestWorkerTransition: () => {},
         stackChanged: (status: StackStatus) => {
           statuses.push(status);
           if (status.mismatches.length > 0) mismatchReported();
         },
       },
-      hostConfig,
     );
     const channel = new MessageChannel();
     const core = runtime.productRuntime(
@@ -530,7 +504,7 @@ suite("real WASM core ↔ createMockHost bridge", () => {
     } finally {
       provider.dispose();
       core.dispose();
-      runtime.free();
+      runtime.uniffiDestroy();
       channel.port1.close();
       channel.port2.close();
     }
@@ -539,10 +513,7 @@ suite("real WASM core ↔ createMockHost bridge", () => {
   it("tells a host of its stack only once the runtime exists", async () => {
     // A config the core refuses must not leave the host holding the status of
     // a runtime that was never built.
-    const { initSync, WasmPairingHostRuntime } = await import(glueUrl.href);
-    const { createWasmRawCallbacks } =
-      await import("../generated/host-callbacks-adapter.js");
-    initSync({ module: readFileSync(wasmUrl) });
+    const bindings = await loadCore();
     const {
       productId: _productId,
       pairing: _pairing,
@@ -551,15 +522,16 @@ suite("real WASM core ↔ createMockHost bridge", () => {
     const statuses: StackStatus[] = [];
 
     await expect(
-      WasmPairingHostRuntime.create(
+      createPairingHost(
+        bindings,
+        createHostCallbackBridge(createMockHost().callbacks),
+        withoutPairing,
         {
-          ...createWasmRawCallbacks(createMockHost().callbacks),
           requestWorkerTransition: () => {},
           stackChanged: (status: StackStatus) => statuses.push(status),
         },
-        withoutPairing,
       ),
-    ).rejects.toThrow("runtimeConfig.pairing");
+    ).rejects.toThrow("pairing_deeplink_scheme must not be empty");
     expect(statuses).toEqual([]);
   });
 
@@ -568,20 +540,16 @@ suite("real WASM core ↔ createMockHost bridge", () => {
     // control methods. It cannot prove those methods hold against a real core.
     // Test isolation is the property a product suite actually depends on: a
     // recording made while one core ran must not leak into the next case.
-    const { initSync, WasmPairingHostRuntime } = await import(glueUrl.href);
-    const { createWasmRawCallbacks } =
-      await import("../generated/host-callbacks-adapter.js");
-    initSync({ module: readFileSync(wasmUrl) });
+    const bindings = await loadCore();
 
     const mock = createMockHost();
     const { productId, ...hostConfig } = bundledRuntimeConfig();
     const boot = async () => {
-      const runtime = await WasmPairingHostRuntime.create(
-        {
-          ...createWasmRawCallbacks(mock.callbacks),
-          requestWorkerTransition: () => {},
-        },
+      const runtime = await createPairingHost(
+        bindings,
+        createHostCallbackBridge(mock.callbacks),
         hostConfig,
+        { requestWorkerTransition: () => {} },
       );
       runtime.productRuntime({ productId }, { emitFrame: () => {} });
       await new Promise((resolve) => setTimeout(resolve, 200));

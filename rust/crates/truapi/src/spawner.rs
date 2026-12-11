@@ -1,7 +1,6 @@
 //! Platform executor for background tasks.
 
 use core::future::Future;
-#[cfg(test)]
 use std::sync::Arc;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 use std::sync::atomic::Ordering;
@@ -51,7 +50,7 @@ impl Spawner {
 				handle.spawn(task);
 			},
 			#[cfg(target_arch = "wasm32")]
-			Executor::Wasm => wasm_bindgen_futures::spawn_local(task),
+			Executor::Wasm => crate::runtime_environment::spawn(task),
 			#[cfg(test)]
 			Executor::Test(spawn) => spawn(Box::pin(task)),
 		}
@@ -67,14 +66,35 @@ impl Spawner {
 		self.spawn(abortable);
 		BackgroundTask(abort)
 	}
+
+	/// Observe a stream until its shared handle is cancelled or dropped.
+	///
+	/// Cancelling the handle stops only this observation.
+	pub fn spawn_observation(
+		&self,
+		observation: impl Future<Output = ()> + Send + 'static,
+	) -> Arc<BackgroundTask> {
+		Arc::new(self.create_task(observation))
+	}
 }
 
 /// A task running on a [`Spawner`] until this handle is dropped.
+#[derive(uniffi::Object)]
 pub struct BackgroundTask(AbortHandle);
+
+#[uniffi::export]
+impl BackgroundTask {
+	/// Stop this task at its next await point.
+	///
+	/// Cancelling an already stopped task has no effect.
+	pub fn cancel(&self) {
+		self.0.abort();
+	}
+}
 
 impl Drop for BackgroundTask {
 	fn drop(&mut self) {
-		self.0.abort();
+		self.cancel();
 	}
 }
 

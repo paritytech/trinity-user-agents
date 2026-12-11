@@ -1,20 +1,23 @@
 import type { ProductId } from "@parity/truapi";
-import type { PermissionAuthorizationStatus } from "./runtime.js";
+import type {
+  PermissionAuthorizationRequest,
+  PermissionAuthorizationStatus,
+} from "./runtime.js";
 import type { WorkerToMain } from "./worker-protocol.js";
 import { errorMessage } from "./error.js";
 
 export interface PermissionAuthorizationRuntime {
   permissionAuthorizationStatus(
     productId: ProductId,
-    request: Uint8Array,
+    request: PermissionAuthorizationRequest,
   ): Promise<PermissionAuthorizationStatus>;
   permissionAuthorizationStatuses(
     productId: ProductId,
-    requests: Uint8Array[],
+    requests: PermissionAuthorizationRequest[],
   ): Promise<PermissionAuthorizationStatus[]>;
   setPermissionAuthorizationStatus(
     productId: ProductId,
-    request: Uint8Array,
+    request: PermissionAuthorizationRequest,
     status: PermissionAuthorizationStatus,
   ): Promise<void>;
 }
@@ -26,7 +29,7 @@ export async function handleGetPermissionAuthorizationStatus(
   postToMain: PostToMain,
   productId: ProductId,
   requestId: number,
-  request: Uint8Array,
+  request: PermissionAuthorizationRequest,
 ): Promise<void> {
   if (!runtime) {
     postToMain({
@@ -63,7 +66,7 @@ export async function handleGetPermissionAuthorizationStatuses(
   postToMain: PostToMain,
   productId: ProductId,
   requestId: number,
-  requests: Uint8Array[],
+  requests: PermissionAuthorizationRequest[],
 ): Promise<void> {
   if (!runtime) {
     postToMain({
@@ -100,7 +103,7 @@ export async function handleSetPermissionAuthorizationStatus(
   postToMain: PostToMain,
   productId: ProductId,
   requestId: number,
-  request: Uint8Array,
+  request: PermissionAuthorizationRequest,
   status: PermissionAuthorizationStatus,
 ): Promise<void> {
   if (!runtime) {

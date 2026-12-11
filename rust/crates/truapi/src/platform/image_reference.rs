@@ -5,8 +5,7 @@ use parity_scale_codec::{Decode, Encode};
 use super::BulletinCid;
 
 /// An image format the core passes on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, uniffi::Enum)]
 pub enum ImageFormat {
 	/// PNG.
 	#[codec(index = 0)]
@@ -23,8 +22,7 @@ pub enum ImageFormat {
 }
 
 /// Where an image comes from.
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, uniffi::Enum)]
 pub enum ImageReference {
 	/// A Bulletin blob.
 	Bulletin {

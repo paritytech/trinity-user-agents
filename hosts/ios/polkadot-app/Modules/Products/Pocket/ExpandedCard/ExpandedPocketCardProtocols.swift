@@ -51,5 +51,5 @@ protocol ExpandedPocketCardWireframeProtocol: AnyObject, AlertPresentable, Error
 
 @MainActor
 protocol ExpandedPocketCardRuntimeMaking {
-    func makeRuntime(card: any ExpandedCardCovering) throws -> SPARuntimeProtocol
+    func makeRuntime(card: any ExpandedCardCovering) async throws -> SPARuntimeProtocol
 }

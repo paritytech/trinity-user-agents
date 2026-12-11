@@ -86,14 +86,14 @@ final class RustHostRuntimeBridge: HostBridge, @unchecked Sendable {
     }
 
     func devicePermission(
-        product _: ProductExecutionConfig,
+        product _: ProductContext,
         request _: HostDevicePermissionRequest
     ) async throws -> TrUAPIPermissionDecision {
         .deny
     }
 
     func remotePermission(
-        product _: ProductExecutionConfig,
+        product _: ProductContext,
         request _: RemotePermission
     ) async throws -> TrUAPIPermissionDecision {
         .deny

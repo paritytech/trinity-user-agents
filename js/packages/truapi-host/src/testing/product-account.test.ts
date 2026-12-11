@@ -5,9 +5,7 @@ import { mockTestStack } from "../web/create-mock-host.js";
 import { productAccountAddress } from "./product-account.js";
 import { wasmIsBuilt } from "./require-wasm.js";
 
-const suite = wasmIsBuilt("testing/truapi_server.js")
-  ? describe
-  : describe.skip;
+const suite = wasmIsBuilt("testing/index.js") ? describe : describe.skip;
 
 suite("the address a product account will be given", () => {
   // Captured from the running products: `product-sdk`'s contracts-demo and
@@ -63,9 +61,12 @@ suite("the address a product account will be given", () => {
         account: "bob",
         productId: asProductId("tx-demo.testnet"),
       }),
-    ).rejects.toThrow(
-      "the paseo stack serves no product under the id tx-demo.testnet",
-    );
+    ).rejects.toMatchObject({
+      inner: {
+        reason:
+          "the paseo stack serves no product under the id tx-demo.testnet",
+      },
+    });
   });
 
   it("gives each product its own account", async () => {

@@ -45,7 +45,7 @@ import uniffi.truapi.HostLocalStorageReadException
 import uniffi.truapi.HostNavigateToException
 import uniffi.truapi.HostRuntimeConfig
 import uniffi.truapi.PermissionDecision
-import uniffi.truapi.ProductExecutionConfig
+import uniffi.truapi.ProductContext
 import uniffi.truapi.ProductId
 import uniffi.truapi.RemotePermission
 import uniffi.truapi.UserConfirmationReview
@@ -122,7 +122,7 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
         val handedOverKey = deviceKeyHandOver.keyToHandOver()
         val config = buildRuntimeConfig(handedOverKey)
         cachedChains.set(chainDirectory.resolve())
-        TrUAPIHostRuntime(HostRuntimeBridge(), config).also {
+        TrUAPIHostRuntime.create(HostRuntimeBridge(), config).also {
             if (handedOverKey != null) deviceKeyHandOver.forgetHandedOverKey()
         }
     }
@@ -260,13 +260,13 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
         }
 
         override suspend fun devicePermission(
-            product: ProductExecutionConfig,
+            product: ProductContext,
             request: HostDevicePermissionRequest,
         ): PermissionDecision =
             PermissionDecision.DENY
 
         override suspend fun remotePermission(
-            product: ProductExecutionConfig,
+            product: ProductContext,
             request: RemotePermission,
         ): PermissionDecision =
             PermissionDecision.DENY

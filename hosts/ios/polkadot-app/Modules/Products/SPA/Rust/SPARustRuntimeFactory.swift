@@ -31,12 +31,12 @@ final class SPARustRuntimeFactory {
 
 extension SPARustRuntimeFactory: SPARuntimeFactoryProtocol {
     @MainActor
-    func createRuntime(for productId: ProductId) throws -> SPARuntimeProtocol {
+    func createRuntime(for productId: ProductId) async throws -> SPARuntimeProtocol {
         if let presentationView {
             environment.routers.setPresentationView(presentationView)
         }
 
-        let executionModel = try environment.rust.makeSPAExecution(
+        let executionModel = try await environment.rust.makeSPAExecution(
             productId: productId,
             routers: environment.routers
         )

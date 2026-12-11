@@ -1,0 +1,24 @@
+[package]
+name = "truapi-crypto-vectors"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+path = "lib.rs"
+crate-type = ["cdylib"]
+test = false
+doctest = false
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+truapi = { path = "../..", default-features = false, features = ["mock"] }
+hex = { workspace = true }
+parity-scale-codec = { workspace = true, features = ["derive"] }
+schnorrkel = { workspace = true, features = ["alloc", "getrandom"] }
+uniffi = { workspace = true }
+uniffi-runtime-wasm = { workspace = true }
+x25519-dalek = { workspace = true, features = ["static_secrets"] }
+
+[lints]
+workspace = true

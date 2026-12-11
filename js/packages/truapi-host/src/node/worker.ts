@@ -2,10 +2,7 @@
 // gives the thread the Web Worker globals `worker-runtime` uses, loads the core
 // from disk, then runs the same `worker-runtime` a browser host runs.
 
-import { readFileSync } from "node:fs";
 import { parentPort } from "node:worker_threads";
-
-import { initSync } from "../wasm/web/truapi_server.js";
 
 if (!parentPort)
   throw new Error(
@@ -34,14 +31,6 @@ Object.assign(globalThis, {
     port.postMessage(message, transfer as never),
   addEventListener: events.addEventListener.bind(events),
   removeEventListener: events.removeEventListener.bind(events),
-});
-
-// `worker-runtime` initialises the glue with no argument, which would fetch the
-// `.wasm` by URL. Initialising it from disk first turns that call into a no-op.
-initSync({
-  module: readFileSync(
-    new URL("../wasm/web/truapi_server_bg.wasm", import.meta.url),
-  ),
 });
 
 await import("../worker-runtime.js");

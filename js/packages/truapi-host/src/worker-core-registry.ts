@@ -1,12 +1,7 @@
-// Frame and dispose lifecycle for worker-hosted product cores, extracted from
-// the worker entry so the borrow ordering (a dispose must await in-flight
-// receiveFrame calls before free) is unit-testable without the worker's
-// `self`-bound module.
-
 /** The subset of a product core this module drives. */
 export interface DisposableCore {
   dispose(): void;
-  free(): void;
+  uniffiDestroy(): void;
   receiveFrame(bytes: Uint8Array): Promise<void>;
 }
 
@@ -39,13 +34,7 @@ export async function dispatchFrame(
   }
 }
 
-/**
- * Dispose a core, then free it. `dispose()` aborts in-flight dispatch, but
- * wasm-bindgen releases the core's borrow only once the aborted receiveFrame
- * promise settles, so calling free() in the same turn throws "attempted to take
- * ownership of Rust value while it was borrowed" and leaks the core. Await the
- * tracked frames first.
- */
+/** Stop dispatch and settle in-flight frames before releasing the core handle. */
 export async function disposeAwaitingFrames(
   core: DisposableCore,
   coreId: number,
@@ -55,7 +44,7 @@ export async function disposeAwaitingFrames(
     core.dispose();
     const pending = inFlightFrames.get(coreId);
     if (pending && pending.size > 0) await Promise.all([...pending]);
-    core.free();
+    core.uniffiDestroy();
   } finally {
     inFlightFrames.delete(coreId);
   }

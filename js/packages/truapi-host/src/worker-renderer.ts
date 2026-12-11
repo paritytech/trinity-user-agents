@@ -2,6 +2,7 @@
 // directly rather than going through the frame path, which carries product
 // requests only.
 
+import type { ProductRendererRenderRequest } from "@parity/truapi";
 import type {
   WorkerRendererSubscription,
   WorkerProductRuntime,
@@ -31,7 +32,7 @@ export function handleRenderStart(
   renders: RenderSubscriptions,
   coreId: number,
   renderId: number,
-  request: Uint8Array,
+  request: ProductRendererRenderRequest,
 ): void {
   if (!core) {
     postToMain({
@@ -73,7 +74,7 @@ export function stopRender(
   if (!entry) return;
   renders.delete(renderId);
   entry.subscription.cancel();
-  entry.subscription.free();
+  entry.subscription.uniffiDestroy();
 }
 
 /** Cancel every render belonging to one core, before that core is freed. */

@@ -1,12 +1,8 @@
-import { asProductId, type ProductId } from "@parity/truapi";
-import { afterEach, describe, expect, it } from "bun:test";
+import { asProductId } from "@parity/truapi";
+import { describe, expect, it } from "bun:test";
 import { err, ok } from "neverthrow";
 
-import {
-  HostPushNotificationRequest,
-  HostPushNotificationResponse,
-  RendererNode,
-} from "@parity/truapi";
+import { HostPushNotificationRequest, RendererNode } from "@parity/truapi";
 import { bytesToHex } from "@parity/truapi/scale";
 import type {
   GenericError,
@@ -15,12 +11,7 @@ import type {
   ThemeVariant,
 } from "@parity/truapi";
 
-import { createWasmRawCallbacks } from "../generated/host-callbacks-adapter.js";
-import {
-  AuthState,
-  CoreStorageKey,
-  ProductContext,
-} from "../generated/host-callbacks.js";
+import { createHostCallbackBridge } from "../generated/host-callbacks-adapter.js";
 import type {
   AuthState as AuthStateValue,
   PreimageHost,
@@ -701,13 +692,13 @@ describe("createWebWorkerPairingHostRuntime", () => {
   it("dispatches callback requests to host hooks", async () => {
     const worker = new FakeWorker();
     let clears = 0;
-    const authSessionKey = CoreStorageKey.enc({ tag: "AuthSession" });
+    const authSessionKey = { tag: "AuthSession" };
     const providerPromise = createProviderFromRuntime(
       asWorker(worker),
       makeHostCallbacks({
         coreStorage: {
           clearCoreStorage: async (key) => {
-            expect(key).toEqual({ tag: "AuthSession", value: undefined });
+            expect(key).toEqual({ tag: "AuthSession" });
             clears += 1;
           },
         },
@@ -742,10 +733,10 @@ describe("createWebWorkerPairingHostRuntime", () => {
     // host while the worker is still in init. Left unanswered until `ready`,
     // every start would wait out the read's timeout and lose the record.
     const worker = new FakeWorker();
-    const stackRecordKey = CoreStorageKey.enc({
+    const stackRecordKey = {
       tag: "StackRecord",
       value: { stackId: "0xabc" },
-    });
+    };
     const reads: unknown[] = [];
     const runtimePromise = createWebWorkerPairingHostRuntime(
       asWorker(worker),
@@ -834,13 +825,13 @@ describe("createWebWorkerPairingHostRuntime", () => {
       requestId: 3,
       name: "authStateChanged",
       args: [
-        AuthState.enc({
+        {
           tag: "Connected",
           value: {
             publicKey,
             liteUsername: "alice",
           },
-        }),
+        },
       ],
     });
     await settle();
@@ -1203,9 +1194,9 @@ describe("createWebWorkerPairingHostRuntime", () => {
     expect(worker.terminated).toBe(true);
   });
 
-  it("decodes raw v01 push notification payloads", async () => {
+  it("forwards typed push notification payloads", async () => {
     let notification: HostPushNotificationRequest | undefined;
-    const callbacks = createWasmRawCallbacks(
+    const callbacks = createHostCallbackBridge(
       makeHostCallbacks({
         notifications: {
           pushNotification: async (request) => {
@@ -1216,22 +1207,20 @@ describe("createWebWorkerPairingHostRuntime", () => {
       }),
     );
 
-    const encoded = await callbacks.pushNotification!(
-      HostPushNotificationRequest.enc({
-        text: "Hello!",
-        deeplink: undefined,
-        scheduledAt: undefined,
-      }),
-    );
+    const encoded = await callbacks.pushNotification!({
+      text: "Hello!",
+      deeplink: undefined,
+      scheduledAt: undefined,
+    });
 
-    expect(HostPushNotificationResponse.dec(encoded).id).toBe(42);
+    expect(encoded.id).toBe(42);
     expect(notification).toEqual({
       text: "Hello!",
       deeplink: undefined,
       scheduledAt: undefined,
     });
   });
-  it("ends a render whose tree cannot be decoded instead of stranding it", async () => {
+  it("settles a render when the worker reports an error", async () => {
     const worker = new FakeWorker();
     const provider = await readyProvider(worker);
 
@@ -1244,38 +1233,34 @@ describe("createWebWorkerPairingHostRuntime", () => {
     });
     const { renderId } = lastMessageOfKind(worker, "renderStart");
 
-    // 0xff is not a RendererNode discriminant.
     expect(() =>
       worker.emit({
-        kind: "renderItem",
+        kind: "renderError",
         renderId,
-        node: new Uint8Array([0xff]),
+        error: "product rejected render",
       }),
     ).not.toThrow();
+    worker.emit({ kind: "renderComplete", renderId });
 
-    expect(errors).toHaveLength(1);
+    expect(errors.map((error) => error.message)).toEqual([
+      "product rejected render",
+    ]);
     expect(completed).toBe(0);
-    // The worker must be told to stop, or its wasm subscription leaks.
-    expect(lastMessageOfKind(worker, "renderStop").renderId).toBe(renderId);
   });
 
-  it("fails a render the codec rejects without registering it", async () => {
+  it("releases a render after the worker refuses its request", async () => {
     const worker = new FakeWorker();
     const provider = await readyProvider(worker);
 
     const errors: Error[] = [];
-    const stop = provider.render!(
-      // Odd-length hex: a `HexString` the codec cannot turn into bytes.
-      {
-        context: { tag: "PocketCard", value: { cardId: "card" } },
-        payload: "0xabc",
-      },
-      { onUpdate: () => {}, onError: (error) => errors.push(error) },
-    );
+    const stop = provider.render!(renderRequest(), {
+      onUpdate: () => {},
+      onError: (error) => errors.push(error),
+    });
+    const { renderId } = lastMessageOfKind(worker, "renderStart");
+    worker.emit({ kind: "renderError", renderId, error: "permission denied" });
 
-    expect(errors).toHaveLength(1);
-    // Nothing was registered, so nothing is left for the worker to stop.
-    expect(indexOfKind(worker, "renderStart")).toBe(-1);
+    expect(errors.map((error) => error.message)).toEqual(["permission denied"]);
     stop();
     expect(indexOfKind(worker, "renderStop")).toBe(-1);
   });
@@ -1354,7 +1339,7 @@ describe("createWebWorkerPairingHostRuntime", () => {
       worker.emit({
         kind: "renderItem",
         renderId,
-        node: RendererNode.enc({ tag: "Nil", value: undefined }),
+        node: { tag: "Nil", value: undefined },
       }),
     ).not.toThrow();
 
@@ -1403,7 +1388,7 @@ describe("createWebWorkerPairingHostRuntime", () => {
       worker.emit({
         kind: "renderItem",
         renderId,
-        node: RendererNode.enc({ tag: "Nil", value: undefined }),
+        node: { tag: "Nil", value: undefined },
       }),
     ).not.toThrow();
 

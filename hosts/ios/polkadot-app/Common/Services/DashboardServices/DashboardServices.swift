@@ -20,7 +20,7 @@ struct ServiceCoordinatorFactory: DashboardServicesCoordinatorMaking {
     let flowStateProvider: SPAFlowStateProviding
 
     @MainActor
-    func makeCoordinator() -> ServiceCoordinator? {
-        ServiceCoordinator.createDefault(spaFlowState: flowStateProvider.flowState())
+    func makeCoordinator() async -> ServiceCoordinator? {
+        await ServiceCoordinator.createDefault(spaFlowState: flowStateProvider.flowState())
     }
 }

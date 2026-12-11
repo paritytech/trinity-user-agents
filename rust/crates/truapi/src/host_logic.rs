@@ -7,8 +7,6 @@
 // Links `verifiable` directly, which the browser core loads on demand instead.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod attestation;
-// Only native hosts open a page from a development server.
-#[cfg(not(target_arch = "wasm32"))]
 pub mod dev_server;
 pub mod device_key;
 pub mod dotns;
@@ -35,8 +33,7 @@ pub mod worker {
 	pub use crate::runtime::worker_manager::{WorkerController, WorkerLedger};
 
 	/// What the host does with a product's worker after demand on it changed.
-	#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-	#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+	#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 	pub enum WorkerTransition {
 		/// Demand went from none to some: the host starts the worker.
 		Start,

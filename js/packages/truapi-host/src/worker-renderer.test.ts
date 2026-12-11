@@ -1,5 +1,8 @@
 import { describe, expect, it } from "bun:test";
-import { ProductRendererRenderRequest } from "@parity/truapi";
+import type {
+  ProductRendererRenderRequest,
+  RendererNode,
+} from "@parity/truapi";
 
 import {
   handleRenderStart,
@@ -13,15 +16,15 @@ import type {
 } from "./wasm-module.js";
 import type { WorkerToMain } from "./worker-protocol.js";
 
-const renderRequest = ProductRendererRenderRequest.enc({
+const renderRequest: ProductRendererRenderRequest = {
   context: { tag: "PocketCard", value: { cardId: "card" } },
   payload: "0x",
-});
+};
 
 function fakeSubscription(log: string[]): WorkerRendererSubscription {
   return {
     cancel: () => log.push("cancel"),
-    free: () => log.push("free"),
+    uniffiDestroy: () => log.push("free"),
   };
 }
 
@@ -29,7 +32,7 @@ function fakeSubscription(log: string[]): WorkerRendererSubscription {
 function fakeCore(
   log: string[],
   onStart?: (emit: {
-    update: (node: Uint8Array) => void;
+    update: (node: RendererNode) => void;
     complete: () => void;
     fail: (reason: string) => void;
   }) => void,
@@ -37,9 +40,9 @@ function fakeCore(
   return {
     receiveFrame: async () => {},
     dispose: () => {},
-    free: () => {},
-    publishChatAction: (action) => log.push(`chat:${action.join(",")}`),
-    publishRendererAction: (item) => log.push(`renderer:${item.join(",")}`),
+    uniffiDestroy: () => {},
+    publishChatAction: () => {},
+    publishRendererAction: () => {},
     render: (_request, onUpdate, onComplete, onError) => {
       onStart?.({ update: onUpdate, complete: onComplete, fail: onError });
       return fakeSubscription(log);
@@ -53,7 +56,7 @@ describe("worker render subscription", () => {
     const log: string[] = [];
     const renders: RenderSubscriptions = new Map();
     let emit!: {
-      update: (node: Uint8Array) => void;
+      update: (node: RendererNode) => void;
       complete: () => void;
       fail: (reason: string) => void;
     };
@@ -68,11 +71,15 @@ describe("worker render subscription", () => {
     );
     expect(renders.has(5)).toBe(true);
 
-    emit.update(new Uint8Array([2, 3]));
+    emit.update({ tag: "String", value: { text: "hello" } });
     emit.complete();
 
     expect(messages).toEqual([
-      { kind: "renderItem", renderId: 5, node: new Uint8Array([2, 3]) },
+      {
+        kind: "renderItem",
+        renderId: 5,
+        node: { tag: "String", value: { text: "hello" } },
+      },
       { kind: "renderComplete", renderId: 5 },
     ]);
     // Completing must free the wasm handle, not just stop delivering.
@@ -133,7 +140,7 @@ describe("worker render subscription", () => {
     const log: string[] = [];
     const renders: RenderSubscriptions = new Map();
     let emit!: {
-      update: (node: Uint8Array) => void;
+      update: (node: RendererNode) => void;
       complete: () => void;
       fail: (reason: string) => void;
     };
@@ -147,12 +154,16 @@ describe("worker render subscription", () => {
       renderRequest,
     );
 
-    emit.update(new Uint8Array([9]));
+    emit.update({ tag: "Nil", value: undefined });
     emit.fail("product interrupted the host-initiated subscription");
 
     // The partial tree must be followed by an error, never a completion.
     expect(messages).toEqual([
-      { kind: "renderItem", renderId: 6, node: new Uint8Array([9]) },
+      {
+        kind: "renderItem",
+        renderId: 6,
+        node: { tag: "Nil", value: undefined },
+      },
       {
         kind: "renderError",
         renderId: 6,

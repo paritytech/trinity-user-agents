@@ -139,7 +139,7 @@ impl<D> From<UnservedProduct> for CallError<D> {
 /// The pins hold for a stack the core resolves with [`StackRefresh::load`] or
 /// [`StackRefresh::import`]. A host that builds its stack with [`Stack::new`]
 /// and fetches newer copies itself has to refuse such a copy itself.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, uniffi::Record)]
 pub struct ReservedValuesPolicy {
 	/// Whether the stack may name reserved values. A build that sets it
 	/// reserves no extra values, and [`Stack::bundled`] and
@@ -214,8 +214,7 @@ impl ReservedValuesPolicy {
 ///
 /// Two stacks are equal when all of these are. The stack a [`StackRefresh`]
 /// hands out also carries the checks of its chains, which equality ignores.
-#[derive(derive_more::Debug, Clone, derive_more::PartialEq, derive_more::Eq)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Object))]
+#[derive(derive_more::Debug, Clone, derive_more::PartialEq, derive_more::Eq, uniffi::Object)]
 pub struct Stack {
 	identity: StackIdentity,
 	network: String,
@@ -229,7 +228,7 @@ pub struct Stack {
 }
 
 /// A stack's id and the generation of its chains.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct StackIdentity {
 	/// An opaque, non-empty string that tells this stack apart from others,
 	/// including a fork with its source's genesis hashes.
@@ -309,7 +308,7 @@ impl StackRun {
 /// The genesis hash of each chain role the host serves. Asset Hub, People and
 /// Bulletin are required: the core reads dotNS and runs SSO and its own
 /// preimage submission over them.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct StackChains {
 	/// The relay chain. The core reads nothing from it itself, but reports its
 	/// genesis hash through `get_chain_info`, so a new one also asks for a

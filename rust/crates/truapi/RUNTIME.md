@@ -244,8 +244,7 @@ A host learns of a mismatch through its stack callbacks, and can read it from
 `stack_status`. truapi-host's `/web` and `/node` hosts run the core in a worker
 (`worker-runtime.ts`), which builds the pairing runtime without the stack
 callbacks and exposes no `stackStatus()` to the host, so a host on them sees a
-refused chain only as failing calls. A `WasmProductRuntime` built on its own
-has no status either. A browser host that passes `stackChanged` without
+refused chain only as failing calls. A browser host that passes `stackChanged` without
 `fetchStackDescriptor` still gets the reports, and nothing is fetched for it.
 Without the callbacks the chain is still refused, and nothing is fetched. A host
 shows a listed chain as out of service and keeps its own features off it. A
@@ -570,7 +569,7 @@ pairing produced, which is also what `resume_pairing` and
 `disconnect_paired_host` take.
 
 A native host reaches the responder through
-`NativeTrUApiHostRuntime`: `notify_pairing_allowance_allocation` and
+`SigningHostRuntime`: `notify_pairing_allowance_allocation` and
 `notify_pairing_failed` for the two notices a peer gets before the answer,
 `establish_pairing` for the answer itself, `resume_pairing` to serve the
 session, and `disconnect_paired_host` to end it. Answering and serving are
@@ -688,9 +687,9 @@ under such an id stay in the store, where no product reads them.
 of an id the stack serves and of an id it serves nothing under. They refuse a
 `dot` name on a stack with another TLD, as the product a status belongs to or
 as a product the request names: the stack keeps that product's statuses under
-its own id, and a status stored under the name would be one no product reads. A native host can clear with `clear_product_state`, but it
-reads and sets stored statuses only through a `NativeProductExecution`, which
-opens only for a served product.
+its own id, and a status stored under the name would be one no product reads. A host can clear with `clear_product_state` and manage stored statuses through
+the shared runtime. `ProductExecution` carries the permissions of one execution
+and opens only for a served product.
 
 `PrivilegedProduct` names the privileged products (Humanity `peopl`, Jollity
 `dim2`, Collectibles `stash`) by the label reserved for each on every network,
@@ -737,8 +736,8 @@ for raw bytes signed inside the `<Bytes>` watermark.
   Balance card opens sessions with `open_funding`. The core owns the sessions,
   persists them, expires them, and answers Funding calls `Unsupported` while no
   overlay is installed.
-  Native hosts reach this through `NativeTrUApiHostRuntime`:
-  `set_funding_callbacks` (the overlay), `open_funding`,
+  Native hosts install the overlay through `HostStorage::set_funding_callbacks`
+  and use `SigningHostRuntime` for `open_funding`,
   `set_funding_providers`, `get_funding_quote`, `select_funding_options`, `select_funding_provider`, `cancel_funding`,
   `confirm_funding_cancel` and `acknowledge_funding_session`. Each of these
   reports something the user did or the host owns. The core tells the host
@@ -992,8 +991,9 @@ for raw bytes signed inside the `<Bytes>` watermark.
   money moved; a cancel after that asks again.
 - `BalancePlatform`: stream what a payment request can spend right now, the
   current value first and then each change. Installed with
-  `set_balance_platform`; native hosts use `set_balance_callbacks` with
-  `notify_balance`. The core requires a session and the product's
+  `set_balance_platform`; native hosts retain the `BalanceFeed` returned by
+  `set_balance_callbacks` and call its `notify_balance`. The core requires a
+  session and the product's
   `BalanceAccess` remote permission, asking for it on the first subscription
   and answering `PermissionDenied` when the user refuses. The balance is the
   user's, per purse: one `notify_balance` reaches every product following the
@@ -1005,9 +1005,10 @@ for raw bytes signed inside the `<Bytes>` watermark.
 - `PaymentPlatform`: pay from the user's balance to an account once the user
   approves, and stream each payment's status by its caller-chosen id.
   Installed with `set_payment_platform`; native hosts use
-  `set_payment_callbacks`: the core asks the host to `follow_payment` an id
-  and the host pushes each engine status with `notify_payment_status`. The
-  core keeps the latest status per id, shows the pending one when the engine
+  `set_payment_callbacks` and retain its `PaymentFeed`: the core asks the host
+  to `follow_payment` an id, and the host pushes each engine status through
+  the feed's `notify_status`. The core keeps the latest status per id, shows
+  the pending one when the engine
   has not answered within 250 ms, keeps the last 512 final statuses, and
   ends a stream whose engine stopped early with the abandoned status. The
   core requires a session and hands the host each id hashed with the product,
@@ -1015,8 +1016,9 @@ for raw bytes signed inside the `<Bytes>` watermark.
   `request` and `statusSubscribe` answer `Unsupported`.
 - `TopUpPlatform`: claim a top-up source's funds into the user's balance and
   stream each top-up's status. Installed with `set_top_up_platform`; native
-  hosts use `set_top_up_callbacks`, following ids through `follow_top_up` and
-  `notify_top_up_status` by the same rules as payments. The core
+  hosts retain the `TopUpFeed` returned by `set_top_up_callbacks`, following
+  ids through `follow_top_up` and the feed's `notify_status` by the same rules
+  as payments. The core
   requires a session, checks the source keys, passes a `ProductAccount`
   source through for the host to derive, and hands the host each id hashed
   with the product. The host owns claiming, retries, partial claims and

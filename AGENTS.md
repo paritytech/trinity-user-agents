@@ -69,6 +69,7 @@ js/packages/
   truapi-host/            @parity/truapi-host: WASM-backed host runtime. Subpath entries:
                           `.` (shared host types), `/markers` (the core's
                           table of which log markers may leave the device),
+                          `/product-id` (shared UniFFI parser),
                           `/web` (iframe + Web Worker), `/node` (worker
                           thread), `/worker-runtime`
                           (Worker entry), and the test host `/testing`
@@ -166,12 +167,22 @@ rust-toolchain.toml        pins every other cargo command in the repo to stable
   runtime (`--no-default-features`), which is what codegen links and reads, so
   protocol modules never depend on runtime modules. The feature gates only the
   runtime block in `lib.rs`. Protocol types, their derives and their methods
-  do not depend on it (UniFFI derives are native-only); what they need lives on
+  do not depend on it. Canonical types use UniFFI on native and WASM. What they need lives on
   the protocol side too. Syscall traits live in the `platform` module,
   host-side runtime types in the runtime modules. The whole
-  crate is one UniFFI namespace, `truapi`, so native bindings use protocol types
-  directly. The published binaries keep their `truapi_server` names
-  (`truapi_server.xcframework`, `dist/wasm/*/truapi_server*`).
+  crate is one UniFFI namespace, `truapi`, so native and web bindings use protocol
+  types directly. Shared callback and lifecycle adapters live in `bindings`;
+  native database and socket adapters remain target-gated. Native binaries keep
+  their `truapi_server` names; web bundles contain `truapi.wasm`.
+- Native and web hosts use the same `ProductExecution` and role-specific
+  `SigningHostRuntime` or `PairingHostRuntime`. Executions own permissions and
+  action streams; transports attach connections and own their transport resources.
+  Native storage, feeds and WebSocket listeners are separate capabilities, not
+  parallel runtime implementations. Standalone native adapters live in the private,
+  target-gated `bindings::native` subtree and are re-exported through `bindings`;
+  native extensions that access shared object state live under that object's module.
+  Reuse canonical `ProductContext` and
+  `BackgroundTask` at the binding boundary.
 - Treat concrete modules such as `truapi::v01` as implementation details of
   the canonical `truapi` crate and its version-conversion impls. Everywhere
   else, import concrete protocol payload and error types from `truapi::latest`.
@@ -198,11 +209,21 @@ rust-toolchain.toml        pins every other cargo command in the repo to stable
   handler signatures name their result payload
   and response variant. Transcript classification belongs in shared reply handling
   or the handler; request context carries only the call and signing session.
-- Native bindings expose canonical Rust domain and protocol types directly.
-  Add feature-gated UniFFI derives to those types and custom conversions for
+- Native and web bindings expose canonical Rust domain and protocol types directly.
+  Add UniFFI derives to those types and custom conversions for
   unsupported leaf values instead of defining parallel `Native*` mirrors.
   Boundary-specific native types are reserved for lifecycle or callback
   behavior that has no canonical value-type equivalent.
+- The host package's `build:bindings` and `build:wasm` generate full UniFFI
+  TypeScript bindings and WASM for production and testing hosts. `build` creates
+  missing outputs. `src/wasm/`, `dist/wasm/` and tools under `target/tools/` are
+  ignored. The `/product-id` entry shares the production core module. Keep
+  syntax parsing in `product_id`, and stack resolution in the runtime.
+- Browser facilities enter the core through `RuntimeEnvironment`: module-wide
+  background execution, wall-clock time, console output and verified lazy VRF
+  loading. Individual runtime teardown must not stop that shared executor.
+  The core crate has no direct wasm-bindgen bridge or dependency; upstream
+  browser dependencies and the separate VRF module may still use wasm-bindgen.
 - `truapi-host-cli`'s crate version tracks `js/packages/truapi/package.json`,
   kept in sync by `scripts/sync-release-versions.mjs`. A
   `release: @parity/truapi <version>` therefore also publishes prebuilt

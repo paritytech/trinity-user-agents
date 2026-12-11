@@ -8,25 +8,6 @@ description = "TrUAPI trait and type definitions, and the runtime hosts embed"
 [lib]
 crate-type = ["rlib", "cdylib", "staticlib"]
 
-[package.metadata.wasm-pack.profile.release]
-wasm-opt = [
-    "-Oz",
-    "--one-caller-inline-max-function-size",
-    "0",
-    "--enable-bulk-memory",
-    "--enable-nontrapping-float-to-int",
-    "--enable-reference-types",
-    "--enable-sign-ext",
-    "--strip-debug",
-    "--strip-dwarf",
-    "--strip-producers",
-]
-
-[package.metadata.wasm-pack.profile.release.wasm-bindgen]
-debug-js-glue = false
-demangle-name-section = false
-dwarf-debug-info = false
-
 [features]
 default = ["runtime", "wasm-signing-host"]
 # The host runtime: dispatcher, frames, host logic, native and WASM surfaces.
@@ -65,13 +46,7 @@ runtime = [
     "dep:truapi-verifiable",
     "dep:subxt",
     "dep:subxt-rpcs",
-    "dep:js-sys",
-    "dep:wasm-bindgen",
-    "dep:wasm-bindgen-futures",
-    "dep:console_error_panic_hook",
-    "dep:send_wrapper",
     "dep:web-time",
-    "dep:web-sys",
     "dep:tokio",
     "dep:tokio-tungstenite",
     "dep:base64",
@@ -114,6 +89,7 @@ paste = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 unicode-normalization = { workspace = true }
 sp-crypto-hashing = { workspace = true }
+uniffi = { workspace = true }
 
 truapi-provider = { path = "../truapi-provider", default-features = false, optional = true }
 trinity-stack = { path = "../trinity-stack", optional = true }
@@ -152,7 +128,6 @@ imagesize = { workspace = true, features = ["gif", "jpeg", "png", "webp"], optio
 emojis = { workspace = true, optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-uniffi = { workspace = true }
 anyhow = { workspace = true, optional = true }
 # The browser core loads `truapi-verifiable` as a separate WASM module instead.
 verifiable = { git = "https://github.com/paritytech/verifiable.git", rev = "19b03deb89b8dea484b143afc8bbe048a74bc1ff", optional = true }
@@ -179,16 +154,12 @@ hash-db = { workspace = true, optional = true }
 mime_guess = { workspace = true, optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+uniffi_core = { workspace = true, features = ["wasm-unstable-single-threaded"] }
+uniffi-runtime-wasm = { workspace = true }
 futures-timer = { workspace = true, features = ["wasm-bindgen"], optional = true }
-js-sys = { workspace = true, optional = true }
 subxt = { workspace = true, features = ["web"], optional = true }
 subxt-rpcs = { workspace = true, features = ["web"], optional = true }
-wasm-bindgen = { workspace = true, optional = true }
-wasm-bindgen-futures = { workspace = true, optional = true }
-console_error_panic_hook = { workspace = true, optional = true }
-send_wrapper = { workspace = true, features = ["futures"], optional = true }
 web-time = { workspace = true, optional = true }
-web-sys = { workspace = true, features = ["console"], optional = true }
 
 [dev-dependencies]
 bip39 = { workspace = true }
@@ -208,7 +179,7 @@ name = "platform_bounds"
 required-features = ["mock"]
 
 [[test]]
-name = "wasm_crypto_vectors"
+name = "crypto_vectors"
 required-features = ["mock"]
 
 [[test]]
@@ -218,9 +189,6 @@ required-features = ["mock"]
 [[test]]
 name = "signing_host_mock_platform"
 required-features = ["mock"]
-
-[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
-wasm-bindgen-test = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "sync", "macros", "io-util", "time"] }

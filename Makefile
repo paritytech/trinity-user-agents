@@ -18,8 +18,8 @@ PROVIDER_WASM_PKG := $(JS_PACKAGES)/truapi-provider
 HOST_CALLBACKS_GENERATED := $(HOST_WASM_PKG)/src/generated/host-callbacks.ts
 HOST_WASM_ADAPTER_GENERATED := $(HOST_WASM_PKG)/src/generated/host-callbacks-adapter.ts
 HOST_WASM_WORKER_CALLBACKS_GENERATED := $(HOST_WASM_PKG)/src/generated/worker-callbacks.ts
-HOST_WASM_WEB := $(HOST_WASM_PKG)/dist/wasm/web/truapi_server.js
-HOST_WASM_WEB_BINARY := $(HOST_WASM_PKG)/dist/wasm/web/truapi_server_bg.wasm
+HOST_WASM_WEB := $(HOST_WASM_PKG)/dist/wasm/web/index.js
+HOST_WASM_WEB_BINARY := $(HOST_WASM_PKG)/dist/wasm/web/truapi.wasm
 DOTLI_HOST_VITE_CONFIG := $(DOTLI)/apps/host/vite.config.ts
 DOTLI_UI := $(DOTLI)/packages/ui
 DOTLI_NODE_MODULES := $(DOTLI)/node_modules
@@ -43,8 +43,7 @@ DOTLI_PREVIEW ?= preview:debug
 GENERATED_RUST := \
 	rust/crates/truapi/src/generated/mod.rs \
 	rust/crates/truapi/src/generated/dispatcher.rs \
-	rust/crates/truapi/src/generated/wire_table.rs \
-	rust/crates/truapi/src/wasm/generated_bridge.rs
+	rust/crates/truapi/src/generated/wire_table.rs
 
 check-generated:
 	@for file in $(GENERATED_RUST); do \
@@ -141,8 +140,8 @@ wasm: check-generated ## Rebuild the truapi runtime and truapi-provider WASM bun
 	cd $(HOST_WASM_PKG) && npm run build:wasm
 	cd $(PROVIDER_WASM_PKG) && npm run build
 
-wasm-crypto-test: ## Run crypto/vector tests on wasm32 via wasm-pack/node.
-	wasm-pack test --node rust/crates/truapi --test wasm_crypto_vectors --no-default-features --features mock
+wasm-crypto-test: ## Run crypto vectors through the generated UniFFI WASM bindings.
+	node js/packages/truapi-host/scripts/test-crypto-vectors.mjs
 
 dotli-link: ## Link dotli to this checkout's local @parity/truapi packages.
 	cd $(DOTLI) && TRUAPI_REPO="$(CURDIR)" bun run link:truapi

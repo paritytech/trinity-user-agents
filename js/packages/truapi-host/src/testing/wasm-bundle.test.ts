@@ -16,22 +16,19 @@ const packageRoot = dirname(
   fileURLToPath(new URL("../../package.json", import.meta.url)),
 );
 const testingGlue = fileURLToPath(
-  new URL("../../dist/wasm/testing/truapi_server.d.ts", import.meta.url),
+  new URL("../../dist/wasm/testing/truapi.d.ts", import.meta.url),
 );
 const webGlue = fileURLToPath(
-  new URL("../../dist/wasm/web/truapi_server.d.ts", import.meta.url),
+  new URL("../../dist/wasm/web/truapi.d.ts", import.meta.url),
 );
 
-const suite = wasmIsBuilt(
-  "testing/truapi_server.d.ts",
-  "web/truapi_server.d.ts",
-)
+const suite = wasmIsBuilt("testing/truapi.d.ts", "web/truapi.d.ts")
   ? describe
   : describe.skip;
 
 /** Only a release `dist` carries the `.gz`/`.br` sidecars to exclude. */
 const sidecarsBuilt = existsSync(
-  join(packageRoot, "dist/wasm/web/truapi_server_bg.wasm.gz"),
+  join(packageRoot, "dist/wasm/web/truapi.wasm.gz"),
 )
   ? it
   : it.skip;
@@ -39,7 +36,7 @@ const sidecarsBuilt = existsSync(
 suite("testing wasm bundle", () => {
   it("carries a signing host", () => {
     expect(readFileSync(testingGlue, "utf8")).toContain(
-      "export class WasmSigningHostRuntime",
+      "export declare class SigningHostRuntime",
     );
   });
 
@@ -47,7 +44,7 @@ suite("testing wasm bundle", () => {
     // The production browser host pairs with a wallet and must not ship a
     // key-holding runtime; that separation is the reason for two bundles.
     expect(readFileSync(webGlue, "utf8")).not.toContain(
-      "export class WasmSigningHostRuntime",
+      "export declare class SigningHostRuntime",
     );
   });
 
@@ -95,8 +92,8 @@ suite("testing wasm bundle", () => {
 
     // The bundles themselves must still ship, so an exclusion widened to
     // `*.wasm*` is a failure here rather than a package that loads nothing.
-    expect(paths).toContain("dist/wasm/testing/truapi_server_bg.wasm");
-    expect(paths).toContain("dist/wasm/web/truapi_server_bg.wasm");
+    expect(paths).toContain("dist/wasm/testing/truapi.wasm");
+    expect(paths).toContain("dist/wasm/web/truapi.wasm");
 
     expect(paths.filter((path) => /\.wasm\.(gz|br)$/.test(path))).toEqual([]);
   });

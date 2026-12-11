@@ -1,0 +1,545 @@
+use std::sync::Arc;
+
+use crate::platform::{
+	AuthState, DevicePermissionStatus, PermissionDecision, ProductId, StackFetchRequest,
+	StackFetchResponse, StackStatus, UserConfirmationReview,
+};
+use truapi::latest;
+
+use crate::{PairedSsoPeer, host_logic::worker::WorkerTransition};
+
+use super::{
+	callback_stream::{BytesObserver, ChatRoomsObserver, HostSubscription},
+	config::ProductContext,
+	errors::HostRejection,
+};
+#[cfg(doc)]
+use crate::platform::CoreStorageKey;
+
+/// Callback surface that native and web hosts implement.
+///
+/// Callbacks execute on the core's executor: worker threads on native and
+/// the host event loop on web. Blocking that executor stalls the bridge. Async callbacks
+/// (`navigate_to`, `push_notification`, `device_permission`,
+/// `remote_permission`, `feature_supported`, `confirm_user_action`, `confirm_permission`,
+/// `lookup_preimage`, `chain_connect`, and the core and local storage callbacks) are awaited by the
+/// core. Implementations hop to the main thread for any UI and may keep the future pending
+/// arbitrarily long, but must suspend rather than block the polling thread (foreign
+/// implementations bridged through UniFFI suspend naturally; the rule
+/// chiefly binds Rust implementations). Dropping the returned future
+/// cancels the foreign task. The remaining sync callbacks run inline on the
+/// dispatcher thread and must return promptly without blocking; in
+/// particular `auth_state_changed` should only hand the state to the host
+/// UI thread, never wait for the user. `chain_send` and `chain_close` are
+/// sync so requests reach the connection in the order the core sent them;
+/// they must only enqueue work on the host's connection, never wait on the
+/// network.
+#[uniffi::export(rust, foreign)]
+#[async_trait::async_trait]
+pub trait HostCallbacks: Send + Sync {
+	/// Lifecycle logger. Marker is a stable slug, detail is free-form.
+	fn on_core_log(&self, marker: String, detail: String);
+
+	/// Structured lifecycle fact. Marker is the same stable slug
+	/// [`Self::on_core_log`] carries, and each attribute is a key the core's
+	/// own source names with a label, a count or a condition under it.
+	///
+	/// Hand these to the host's reporter as attributes, so a marker can be
+	/// grouped and filtered by what it carries. Every marker here is listed in
+	/// the table [`core_markers`] returns, and its class decides what the host
+	/// may do with it, exactly as for a log line.
+	///
+	/// Runs inline on the dispatcher thread: return promptly.
+	///
+	/// [`core_markers`]: super::core_markers
+	fn on_core_event(&self, marker: String, attributes: Vec<crate::logging::CoreAttribute>);
+
+	/// Open a URL in the system browser.
+	async fn navigate_to(&self, url: String) -> Result<(), latest::HostNavigateToError>;
+
+	/// Deliver a push notification.
+	async fn push_notification(
+		&self,
+		request: latest::HostPushNotificationRequest,
+	) -> Result<u32, HostRejection>;
+
+	/// Cancel a notification by id.
+	async fn cancel_notification(&self, id: u32) -> Result<(), HostRejection>;
+
+	/// Prompt the user for a device-level permission (camera, mic, ...)
+	/// `product` requested; the host preserves whether approval applies once
+	/// or always.
+	async fn device_permission(
+		&self,
+		product: ProductContext,
+		request: latest::HostDevicePermissionRequest,
+	) -> Result<PermissionDecision, HostRejection>;
+
+	/// Report the OS status of a device capability without prompting.
+	///
+	/// Answer from the platform's own authorization APIs. This must not show
+	/// UI: the core calls it before every device-permission request and status
+	/// read, and prompting here would re-ask a question the user has already
+	/// answered. A host with no OS gate for the capability answers
+	/// `NotApplicable`, which leaves the stored product decision governing.
+	///
+	/// It is async because reading notification authorization on iOS is
+	/// `UNUserNotificationCenter.getNotificationSettings(completionHandler:)`.
+	async fn device_permission_status(
+		&self,
+		request: latest::HostDevicePermissionRequest,
+	) -> Result<DevicePermissionStatus, HostRejection>;
+
+	/// Cover (`true`) or uncover (`false`) the card under this execution's
+	/// page.
+	///
+	/// Answer `NotPresented` when the execution is not under its card and
+	/// `UserMoving` while the user moves the card.
+	async fn set_expanded_card_covered(
+		&self,
+		covered: bool,
+	) -> Result<crate::platform::ExpandedCardCoverOutcome, HostRejection>;
+
+	/// Turn this execution's expanded card so `side` is up.
+	///
+	/// Answer `NoBack` when asked for a back the card does not have to show,
+	/// and `NotPresented` and `UserMoving` as for covering. Return without
+	/// waiting for the animation to finish.
+	async fn turn_expanded_card(
+		&self,
+		side: latest::PocketCardSide,
+	) -> Result<crate::platform::ExpandedCardTurnOutcome, HostRejection>;
+
+	/// Prompt the user for a remote permission `product` requested.
+	async fn remote_permission(
+		&self,
+		product: ProductContext,
+		request: latest::RemotePermission,
+	) -> Result<PermissionDecision, HostRejection>;
+
+	/// Observe an auth state change, in transition order: render `Pairing` as
+	/// the pairing QR UI, `Connected`/`Disconnected` as the account badge,
+	/// `LoginFailed` as a retryable error unless its `kind` is
+	/// `NoFreeAllowanceSlots`, which is unlikely to succeed before the period
+	/// rolls over, so retry should not be the primary action. A pairing host
+	/// always receives an opening state once the core has restored the
+	/// persisted session, `Disconnected` included; later emissions happen
+	/// only when the state changes.
+	fn auth_state_changed(&self, state: AuthState);
+
+	/// Read a core-owned host-private storage slot. `key` is a SCALE-encoded
+	/// [`CoreStorageKey`].
+	async fn core_storage_read(&self, key: Vec<u8>) -> Result<Option<Vec<u8>>, HostRejection>;
+
+	/// Persist a core-owned host-private storage slot. `key` is a
+	/// SCALE-encoded [`CoreStorageKey`].
+	async fn core_storage_write(&self, key: Vec<u8>, value: Vec<u8>) -> Result<(), HostRejection>;
+
+	/// Clear a core-owned host-private storage slot. `key` is a SCALE-encoded
+	/// [`CoreStorageKey`].
+	async fn core_storage_clear(&self, key: Vec<u8>) -> Result<(), HostRejection>;
+
+	/// Open a JSON-RPC connection for a chain. Return a host-assigned
+	/// connection id, or `None` when unsupported.
+	async fn chain_connect(&self, genesis_hash: Vec<u8>) -> Result<Option<u32>, HostRejection>;
+
+	/// Send one JSON-RPC request over a previously opened chain connection.
+	/// A rejection loses the request, so the core closes the connection.
+	fn chain_send(&self, connection_id: u32, request: String) -> Result<(), HostRejection>;
+
+	/// Close a previously opened chain connection.
+	fn chain_close(&self, connection_id: u32) -> Result<(), HostRejection>;
+
+	/// Confirm one user-reviewed core action.
+	async fn confirm_user_action(
+		&self,
+		review: UserConfirmationReview,
+	) -> Result<bool, HostRejection>;
+
+	/// Preserve the lifetime of consent for identity and account disclosures.
+	async fn confirm_permission(
+		&self,
+		review: UserConfirmationReview,
+	) -> Result<PermissionDecision, HostRejection>;
+
+	/// Look up one preimage value by key. The callback adapter emits this as the
+	/// current item in its subscription stream and calls again after a miss.
+	/// Return `None` if the fetch fails. An error ends the lookup.
+	async fn lookup_preimage(&self, key: Vec<u8>) -> Result<Option<Vec<u8>>, HostRejection>;
+
+	/// Observe a preimage through a host-owned subscription.
+	///
+	/// Reports the initial value and later updates. `None` uses snapshot lookups and host events.
+	fn subscribe_preimage(
+		&self,
+		key: Vec<u8>,
+		observer: Arc<BytesObserver>,
+	) -> Result<Option<Arc<dyn HostSubscription>>, HostRejection>;
+
+	/// Observe a product storage key through a host-owned subscription.
+	///
+	/// Reports the initial value and later updates. `None` uses snapshot reads and host events.
+	fn subscribe_storage(
+		&self,
+		key: String,
+		observer: Arc<BytesObserver>,
+	) -> Result<Option<Arc<dyn HostSubscription>>, HostRejection>;
+
+	/// Current host theme, named variant included. The callback adapter emits this
+	/// as the current item in its subscription stream.
+	fn current_theme(&self) -> Result<latest::HostThemeSubscribeItem, HostRejection>;
+
+	/// Locale the host currently presents its interface in. The callback adapter
+	/// emits this as the current item in its subscription stream.
+	fn current_locale(&self) -> Result<latest::HostLocaleSubscribeItem, HostRejection>;
+
+	/// Answer a feature-support query.
+	async fn feature_supported(
+		&self,
+		request: latest::HostFeatureSupportedRequest,
+	) -> Result<bool, HostRejection>;
+
+	/// The chains the host builds as V5 general transactions, each with its
+	/// transaction extension pipeline. A chain not listed is built as V4.
+	async fn transaction_extension_versions(
+		&self,
+	) -> Result<crate::platform::ExtensionVersionMap, HostRejection>;
+
+	/// Report a product's first claim (`Start`) or final release (`Stop`) in ledger order.
+	///
+	/// The callback belongs to the host runtime and can run synchronously on the thread that
+	/// acquires or releases a claim. Dispatch work to the appropriate thread without blocking.
+	fn request_worker_transition(&self, product_id: ProductId, transition: WorkerTransition);
+
+	/// The product's worker crashed `crashes` times in a row while it was
+	/// needed: tell the user that product is not working. The core keeps
+	/// starting it again, waiting longer each time, so this needs no answer.
+	/// Can arrive on any thread.
+	fn worker_crashing(&self, product_id: ProductId, crashes: u32);
+
+	/// A device finished pairing with this signing host.
+	///
+	/// The core has no chat of its own, so announcing the new device to the
+	/// user's existing contacts is the host's to do. At least once per
+	/// pairing, and the host keeps its own record of which devices it has
+	/// already seen: a resumed pairing reports nothing and the core has no
+	/// list to replay.
+	///
+	/// Arrives on the thread answering the handshake, while the pairing call
+	/// is still running: hand the device off rather than announcing it
+	/// inline.
+	fn device_paired(&self, device: PairedSsoPeer);
+
+	/// Whether durable transactions are still awaiting a verdict. `true`
+	/// means keep a background task running that awaits
+	/// `SigningHostRuntime::run_durable_recovery`; `false` that
+	/// nothing needs it any more. Reported on change, starting with the state
+	/// the runtime finds at launch.
+	///
+	/// Runtime-wide, so invoked only on the callbacks the runtime was built
+	/// with. Arrives on a core thread: hand it off rather than blocking.
+	fn durable_work_changed(&self, pending: bool);
+
+	/// The 32-byte id of the current app installation, created on first use.
+	/// Item keys of NFT purses are derived under it, so it must be the one
+	/// the host registers for recovery.
+	///
+	/// Runtime-wide, so invoked only on the callbacks the runtime was built
+	/// with.
+	async fn current_installation(&self) -> Result<Vec<u8>, HostRejection>;
+
+	/// Read a value the host keeps encrypted at rest: the Keychain on iOS,
+	/// encrypted preferences on Android. Return `None` when nothing is stored
+	/// under `key`, and an error when the store cannot be read or the value
+	/// no longer decrypts.
+	///
+	/// Runtime-wide, so invoked only on the callbacks the runtime was built
+	/// with.
+	async fn encrypted_storage_read(&self, key: Vec<u8>) -> Result<Option<Vec<u8>>, HostRejection>;
+
+	/// Store `value` under `key`, encrypted at rest and excluded from backups,
+	/// replacing any earlier value.
+	///
+	/// Runtime-wide, so invoked only on the callbacks the runtime was built
+	/// with.
+	async fn encrypted_storage_write(
+		&self,
+		key: Vec<u8>,
+		value: Vec<u8>,
+	) -> Result<(), HostRejection>;
+
+	/// Delete the value stored under `key`. Deleting nothing succeeds.
+	///
+	/// Runtime-wide, so invoked only on the callbacks the runtime was built
+	/// with.
+	async fn encrypted_storage_delete(&self, key: Vec<u8>) -> Result<(), HostRejection>;
+
+	// The host answers storage calls with v01's error: `latest` names v02's,
+	// which UniFFI does not export.
+	/// Read a value from the host's scoped key-value store.
+	async fn local_storage_read(
+		&self,
+		key: String,
+	) -> Result<Option<Vec<u8>>, truapi::v01::HostLocalStorageReadError>;
+	/// Write a value to the host's scoped key-value store.
+	async fn local_storage_write(
+		&self,
+		key: String,
+		value: Vec<u8>,
+	) -> Result<(), truapi::v01::HostLocalStorageReadError>;
+	/// Clear a value from the host's scoped key-value store.
+	async fn local_storage_clear(
+		&self,
+		key: String,
+	) -> Result<(), truapi::v01::HostLocalStorageReadError>;
+	/// Remove every value `product_id` owns from the host's scoped key-value
+	/// store. Idempotent.
+	///
+	/// Runtime-wide, so invoked only on the callbacks the runtime was built
+	/// with, from `SigningHostRuntime::clear_product_state`: a product
+	/// that is not running has no callbacks of its own.
+	async fn clear_product_storage(
+		&self,
+		product_id: ProductId,
+	) -> Result<(), truapi::v01::HostLocalStorageReadError>;
+}
+
+/// Host Chat storage and UI adapter.
+///
+/// Hosts install this capability for product chat operations. Callbacks run on
+/// the core executor and carry the calling product execution.
+#[uniffi::export(rust, foreign)]
+#[async_trait::async_trait]
+pub trait NativeChatCallbacks: Send + Sync {
+	/// Create or resolve a product Chat room. `room_id` is the id that
+	/// the core resolved for the room, and every later call names the room with
+	/// it: the id that the core derived, or, for a product built against the
+	/// earlier client, the id that the product gave.
+	///
+	/// A room id is unique only among the rooms of one product, so the host
+	/// keeps each room under the product and the id. A product built against
+	/// the earlier client chooses its room ids freely. The host never changes a
+	/// room that this product does not host: a room of another product with
+	/// the same id, or a room that this product takes part in as a bot.
+	///
+	/// The icon is an image that the core accepted, or `None` for no icon. The
+	/// icon of a product built against the earlier client is an inline PNG,
+	/// JPEG or WebP image or `None`.
+	///
+	/// In the same step the host keeps `config` for the room across restarts,
+	/// for a new room and for a room that exists. A change of `product_source`
+	/// discards the stored messages or the cached pages of the room, and its
+	/// preview. A host that cannot keep `config` refuses it with `Unknown`
+	/// before it creates or changes anything.
+	async fn create_room(
+		&self,
+		product: ProductContext,
+		room_id: String,
+		room_id_source: String,
+		name: String,
+		icon: Option<latest::ImageSource>,
+		config: latest::ChatRoomConfig,
+	) -> Result<latest::ChatRoomRegistrationStatus, latest::HostChatCreateRoomError>;
+
+	/// Register or resolve a native product Chat bot.
+	async fn register_bot(
+		&self,
+		product: ProductContext,
+		bot_id: String,
+		name: String,
+		icon: String,
+	) -> Result<latest::ChatBotRegistrationStatus, HostRejection>;
+
+	/// Persist a product-authored message in native Chat storage. A host that
+	/// cannot render a given content variant returns a rejection for it.
+	///
+	/// The returned id is [`HostChatPostMessageResponse`]'s `message_id`, which
+	/// chat actions carry back for as long as the host stores this message.
+	///
+	/// `alt` is the product's one-line description of the message, for places
+	/// that list it without drawing it, such as a chat list preview.
+	///
+	/// [`HostChatPostMessageResponse`]: truapi::latest::HostChatPostMessageResponse
+	async fn post_message(
+		&self,
+		product: ProductContext,
+		room_id: String,
+		content: latest::ChatMessageContent,
+		alt: Option<String>,
+	) -> Result<String, HostRejection>;
+
+	/// Set what a product's native Chat room shows below its messages, and keep
+	/// it until the product sets another. The core has already checked the
+	/// product created the room. A room the product never set a footer on shows
+	/// the text input.
+	async fn set_room_footer(
+		&self,
+		product: ProductContext,
+		room_id: String,
+		footer: latest::ChatRoomFooter,
+	) -> Result<(), HostRejection>;
+
+	/// Return the current product-scoped native Chat room list.
+	async fn list_rooms(
+		&self,
+		product: ProductContext,
+	) -> Result<Vec<latest::ChatRoom>, HostRejection>;
+
+	/// Observe one product's rooms through a host-owned subscription.
+	///
+	/// Reports the initial list and later replacements. `None` uses snapshots and host events.
+	fn subscribe_rooms(
+		&self,
+		product: ProductContext,
+		observer: Arc<ChatRoomsObserver>,
+	) -> Result<Option<Arc<dyn HostSubscription>>, HostRejection>;
+
+	/// Return how the product takes part in one room.
+	///
+	/// That is a room that the product never created, a room that it takes
+	/// part in as a bot, or a room that it hosts with the configuration of its
+	/// last `create_room`. The core reads it once before each change to a
+	/// room. The host looks the room up among the rooms of this product only.
+	/// A host that cannot read its rooms returns a rejection, not
+	/// [`ChatRoomState::Unknown`].
+	///
+	/// [`ChatRoomState::Unknown`]: crate::platform::ChatRoomState::Unknown
+	async fn room(
+		&self,
+		product: ProductContext,
+		room_id: String,
+	) -> Result<crate::platform::ChatRoomState, HostRejection>;
+
+	/// Replace the name, description, icon and empty-room text of a room. The
+	/// icon change keeps, removes or replaces the icon. A host that
+	/// does not serve it answers `Unsupported`.
+	async fn set_room_metadata(
+		&self,
+		product: ProductContext,
+		room_id: String,
+		metadata: latest::ChatRoomMetadata,
+	) -> Result<crate::platform::ChatRoomChangeOutcome, HostRejection>;
+
+	/// Replace how a room shows in the chat list. A host that does not serve it
+	/// answers `Unsupported`.
+	async fn set_room_preview(
+		&self,
+		product: ProductContext,
+		room_id: String,
+		preview: latest::ChatRoomPreview,
+	) -> Result<crate::platform::ChatRoomChangeOutcome, HostRejection>;
+
+	/// Delete a room with its messages, cache and declarations, and close its
+	/// screen. A room that does not exist is not an error. The core has not
+	/// checked that this product created the room, so the host deletes only a
+	/// room that this product hosts, and does nothing for any other id. A host
+	/// that does not serve it answers `Unsupported`.
+	async fn delete_room(
+		&self,
+		product: ProductContext,
+		room_id: String,
+	) -> Result<crate::platform::ChatRoomChangeOutcome, HostRejection>;
+
+	/// Apply one change to the messages of a room. With `persist` the host
+	/// stores the change; without it the host applies it only to an open room
+	/// screen and the chat list preview. A host that does not serve it answers
+	/// `Unsupported`. A rejection reaches the product as `HostFailure`.
+	async fn update_feed(
+		&self,
+		product: ProductContext,
+		room_id: String,
+		update: latest::ChatFeedUpdate,
+		persist: bool,
+	) -> Result<crate::platform::ChatRoomChangeOutcome, HostRejection>;
+}
+
+/// Host game-reminder adapter.
+///
+/// Both callbacks are async so a host may hop to its own thread to answer
+/// without blocking the core executor. An absent capability remains unsupported.
+///
+/// Each call carries its product execution. The host owns the reminder: see
+/// [`crate::platform::GamePlatform`] for what it must do with one.
+#[uniffi::export(rust, foreign)]
+#[async_trait::async_trait]
+pub trait NativeGameCallbacks: Send + Sync {
+	/// Hold `starts_at` (Unix milliseconds, UTC) as this product's reminder,
+	/// replacing any it holds.
+	///
+	/// Answers what the OS said about each permission the host consulted. A
+	/// refusal rejects with a reason that names it and drops the reminder this
+	/// product held.
+	async fn schedule_reminder(
+		&self,
+		product: ProductContext,
+		starts_at: u64,
+	) -> Result<latest::HostRemindNextGameResponse, HostRejection>;
+
+	/// Drop this product's reminder. Idempotent.
+	async fn cancel_reminder(&self, product: ProductContext) -> Result<(), HostRejection>;
+}
+
+/// Host contacts adapter.
+///
+/// A host without this capability leaves `contacts.pick` answering `Unsupported`.
+/// Both callbacks are async so address-book reads and user interaction can suspend.
+///
+/// No account reaches a product: the picker returns the one person the user
+/// chose. Usernames reach the core only through [`Self::contact_usernames`],
+/// for the game product.
+#[uniffi::export(rust, foreign)]
+#[async_trait::async_trait]
+pub trait NativeContactsCallbacks: Send + Sync {
+	/// Present the picker on behalf of `product` and report what the user
+	/// did. A host with no contacts answers `NoContacts`
+	/// instead of drawing an empty overlay.
+	async fn pick_contact(
+		&self,
+		product: ProductContext,
+	) -> Result<crate::platform::HostContactPick, HostRejection>;
+
+	/// List the dotNS usernames of the unblocked contacts the picker would
+	/// offer, asked on behalf of `product`.
+	///
+	/// The core asks only for the game product. A host that does not list
+	/// usernames answers `Unsupported`.
+	async fn contact_usernames(
+		&self,
+		product: ProductContext,
+	) -> Result<crate::platform::HostContactUsernames, HostRejection>;
+}
+
+/// Host scanner capability following [`crate::platform::ScannerPlatform`].
+///
+/// The host owns viewfinder presentation and returns the user's scan result.
+#[uniffi::export(rust, foreign)]
+#[async_trait::async_trait]
+pub trait NativeScannerCallbacks: Send + Sync {
+	/// Open the viewfinder on behalf of `product` and report how it ended.
+	async fn scan_code(
+		&self,
+		product: ProductContext,
+		request: latest::HostScannerScanRequest,
+	) -> Result<crate::platform::HostScan, HostRejection>;
+}
+
+/// Host side of the stack's descriptor refresh.
+///
+/// Without this capability the core stays on the copy it started from.
+#[uniffi::export(rust, foreign)]
+#[async_trait::async_trait]
+pub trait NativeStackCallbacks: Send + Sync {
+	/// Fetch the stack's descriptor over HTTP, as `request` describes, with
+	/// the host's HTTP client. Fail when the server gave no usable answer:
+	/// the status reports the failure's reason. The core awaits this on a
+	/// background thread, and counts a fetch that takes too long as failed.
+	async fn fetch_stack_descriptor(
+		&self,
+		request: StackFetchRequest,
+	) -> Result<StackFetchResponse, HostRejection>;
+
+	/// The stack's status, once when the callbacks are installed and again
+	/// whenever it changes. Arrives on a core thread: hand it off rather than
+	/// blocking.
+	fn stack_changed(&self, status: StackStatus);
+}

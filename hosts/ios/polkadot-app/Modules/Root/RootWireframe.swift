@@ -22,8 +22,8 @@ final class RootWireframe: RootWireframeProtocol {
         self.flowStateProvider = flowStateProvider
     }
 
-    func showDashboard() {
-        guard let dashboard = MainTabBarViewFactory.createView(
+    func showDashboard() async {
+        guard let dashboard = await MainTabBarViewFactory.createView(
             userNotificationService: userNotificationService,
             foregroundVisibilityReporter: foregroundVisibilityReporter,
             deepLinkHandling: deepLinkHandler,
@@ -33,6 +33,7 @@ final class RootWireframe: RootWireframeProtocol {
             return
         }
 
+        guard !Task.isCancelled else { return }
         animation.animateTransition(to: dashboard.controller, in: window)
     }
 

@@ -39,7 +39,7 @@ const RECORD_TTL_SECS: u64 = 60 * 60;
 /// Controls profile metadata freshness and the initial stream value.
 ///
 /// Options affect metadata resolution; image bytes remain cached separately by CID.
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+#[derive(uniffi::Record)]
 pub struct PublicProfileResolutionOptions {
 	/// Reads dotNS even when stored metadata is still fresh.
 	pub force_fresh: bool,
@@ -50,17 +50,15 @@ pub struct PublicProfileResolutionOptions {
 /// The understood metadata in a dotNS public profile.
 ///
 /// Image bytes are loaded separately by CID. Missing or malformed records have no avatar.
-#[derive(Debug, PartialEq)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+#[derive(Debug, PartialEq, uniffi::Record)]
 pub struct PublicProfile {
 	/// The first understood avatar, if the record names one.
 	pub avatar: Option<ProfileAvatar>,
 }
 
 /// Why a public profile could not be resolved.
-#[derive(Debug, thiserror::Error, derive_more::From)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Error))]
-#[cfg_attr(not(target_arch = "wasm32"), uniffi(flat_error))]
+#[derive(Debug, thiserror::Error, derive_more::From, uniffi::Error)]
+#[uniffi(flat_error)]
 pub enum PublicProfileError {
 	/// Not a username the core resolves.
 	#[error("not a dotNS username")]
@@ -263,7 +261,8 @@ impl PublicProfilesService {
 }
 
 fn validate_username(username: &str) -> Result<(), PublicProfileError> {
-	(is_dns_label(username) || is_dotted_lite_username(username)).ok_or(PublicProfileError::InvalidUsername)
+	(is_dns_label(username) || is_dotted_lite_username(username))
+		.ok_or(PublicProfileError::InvalidUsername)
 }
 
 fn username_node(tld: &str, username: &str) -> [u8; 32] {

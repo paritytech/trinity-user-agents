@@ -40,7 +40,7 @@ extension ServiceCoordinator {
                 logger: logger
             )
 
-            let encryptionKey = try DeviceEncryptionKeyManager.shared.getOrCreatePrivateKey()
+            let encryptionKey = try await DeviceEncryptionKeyManager.shared.getOrCreatePrivateKey()
 
             let ownKeyId = try Chat.Contact.Own.main()
 

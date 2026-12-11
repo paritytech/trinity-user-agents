@@ -27,7 +27,7 @@ final class CorePocketCardStore: @unchecked Sendable {
 
 extension CorePocketCardStore: PocketCardStore {
     func cards() async throws -> [PocketCardEntry] {
-        for try await cards in try runtimeProvider.sharedRuntime().pocketCards() {
+        for try await cards in try await runtimeProvider.sharedRuntime().pocketCards() {
             return cards.map(Self.entry)
         }
         throw CancellationError()
@@ -42,7 +42,7 @@ extension CorePocketCardStore: PocketCardStore {
                 var attempt = 0
                 while !Task.isCancelled {
                     do {
-                        for try await cards in try runtimeProvider.sharedRuntime().pocketCards() {
+                        for try await cards in try await runtimeProvider.sharedRuntime().pocketCards() {
                             continuation.yield(cards.map(Self.entry))
                             attempt = 0
                         }

@@ -97,7 +97,7 @@ const CONTENT_TYPES: Record<string, string> = {
  * Bundle one browser entry, resolving its bare imports.
  *
  * `wasmBundle` picks which WASM the output loads. The production worker
- * imports `./wasm/web/truapi_server.js` as a literal so bundlers can emit the
+ * imports `./wasm/web/index.js` as a literal so bundlers can emit the
  * glue statically -- correct for production, but the test host needs the
  * `testing` bundle, the only one with a signing host. Rewriting the specifier
  * here keeps that production property untouched instead of making the worker's
@@ -127,16 +127,18 @@ async function bundle(
       {
         name: "truapi-wasm-path",
         setup(build) {
-          // Left external: the glue fetches a sibling `.wasm` by relative URL,
-          // and bundling it would break that. Only the path is redirected, to
-          // an absolute one the server serves.
           build.onResolve(
-            { filter: /wasm\/(web|testing)\/truapi_server\.js$/ },
-            () => ({
-              path: `/wasm/${wasmBundle}/truapi_server.js`,
-              external: true,
-            }),
+            { filter: /wasm\/(web|testing)\/index\.js$/ },
+            () => ({ path: join(distRoot, "wasm", wasmBundle, "index.js") }),
           );
+          build.onLoad({ filter: /core-loader\.js$/ }, async ({ path }) => ({
+            contents: (await readFile(path, "utf8")).replace(
+              /new URL\("\.\.?\/wasm\/(web|testing)\/([^"]+)", import\.meta\.url\)/g,
+              `new URL("/wasm/${wasmBundle}/$2", import.meta.url)`,
+            ),
+            loader: "js",
+            resolveDir: dirname(path),
+          }));
         },
       },
     ],

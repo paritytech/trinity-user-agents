@@ -17,7 +17,7 @@ import StructuredConcurrencyTestSupport
 
 // MARK: - Helpers
 
-private let testProduct = ProductExecutionConfig(productId: try! ProductId("test.product.dot"), executionKind: .app)
+private let testProduct = ProductContext(productId: try! ProductId("test.product.dot"), executionKind: .app)
 
 private func makeRegistryPool(chainRegistry: ChainRegistryProtocol) -> TrUAPIV2SpecConnectionPool {
     TrUAPIV2SpecConnectionPool(

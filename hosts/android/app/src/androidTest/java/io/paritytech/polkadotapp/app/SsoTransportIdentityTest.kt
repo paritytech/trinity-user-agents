@@ -29,7 +29,7 @@ import uniffi.truapi.HostDevicePermissionRequest
 import uniffi.truapi.HostFeatureSupportedRequest
 import uniffi.truapi.HostRuntimeConfig
 import uniffi.truapi.PermissionDecision
-import uniffi.truapi.ProductExecutionConfig
+import uniffi.truapi.ProductContext
 import uniffi.truapi.RemotePermission
 import kotlin.io.path.createTempDirectory
 
@@ -61,9 +61,9 @@ class SsoTransportIdentityTest {
         }
     }
 
-    private fun coreRuntime(): TrUAPIHostRuntime {
+    private suspend fun coreRuntime(): TrUAPIHostRuntime {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        return TrUAPIHostRuntime(
+        return TrUAPIHostRuntime.create(
             InertHostBridge,
             HostRuntimeConfig(
                 hostName = "Instrumented test host",
@@ -107,12 +107,12 @@ class SsoTransportIdentityTest {
         override suspend fun navigateTo(url: String) = Unit
 
         override suspend fun devicePermission(
-            product: ProductExecutionConfig,
+            product: ProductContext,
             request: HostDevicePermissionRequest,
         ) = PermissionDecision.DENY
 
         override suspend fun remotePermission(
-            product: ProductExecutionConfig,
+            product: ProductContext,
             request: RemotePermission,
         ) = PermissionDecision.DENY
 

@@ -8,7 +8,7 @@ import TrUAPIHost
 
 // MARK: - Helpers
 
-private let testProduct = ProductExecutionConfig(productId: try! ProductId("host.product.dot"), executionKind: .app)
+private let testProduct = ProductContext(productId: try! ProductId("host.product.dot"), executionKind: .app)
 
 private func makeHostDefaults() -> UserDefaults {
     UserDefaults(suiteName: "io.polkadotapp.tests.truapi-host-bridge") ?? .standard
@@ -144,7 +144,7 @@ struct TrUAPIHostRuntimeProviderConfigTests {
     /// The core reads the build config and verifies the bundled descriptor
     /// under its link before it starts, so a stack the core refuses leaves the
     /// app with no runtime and no product can open.
-    @Test func runtimeStartsFromTheAssembledConfig() throws {
+    @Test func runtimeStartsFromTheAssembledConfig() async throws {
         let config = try TrUAPIHostRuntimeProvider.makeRuntimeConfig(
             secret: Data(repeating: 7, count: 32),
             liteUsername: nil,
@@ -153,6 +153,6 @@ struct TrUAPIHostRuntimeProviderConfigTests {
             materialsEnabled: true
         )
 
-        _ = try TrUAPIHostRuntime(bridge: makeHostBridge(), runtimeConfig: config)
+        _ = try await TrUAPIHostRuntime(bridge: makeHostBridge(), runtimeConfig: config)
     }
 }

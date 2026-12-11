@@ -1,8 +1,4 @@
-// Hand-written runtime support for the generated `createWasmRawCallbacks`
-// adapter (`./generated/host-callbacks-adapter.ts`). The adapter is mechanical
-// (decode params, call the typed host callback, read the result); the pieces
-// here are the genuinely bespoke runtime plumbing it leans on: stream driving
-// and the chain-connection handle.
+// Stream and connection ownership for the generated host callback transport.
 
 import { type GenericError, type Result } from "@parity/truapi";
 import { hexToBytes } from "@parity/truapi/scale";
@@ -105,8 +101,8 @@ export function driveResultStream<T>(
 }
 
 /**
- * Bridge the typed `ChainProvider.connect` callback onto the raw
- * `chainConnect` the WASM core invokes: decode the genesis hash, pump the
+ * Bridge the typed `ChainProvider.connect` callback onto the worker
+ * `chainConnect` callback: decode the genesis hash, pump the
  * connection's `responses()` stream into `onResponse`, and expose
  * `send`/`close`.
  */

@@ -8,6 +8,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import org.junit.Assert.assertTrue
+import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import org.junit.runner.RunWith
 import uniffi.truapi.AuthState
@@ -18,7 +19,7 @@ import uniffi.truapi.PermissionDecision
 import uniffi.truapi.UserConfirmationReview
 import uniffi.truapi.HostRuntimeConfig
 import uniffi.truapi.ProductId
-import uniffi.truapi.ProductExecutionConfig
+import uniffi.truapi.ProductContext
 import uniffi.truapi.ExecutableKind
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
@@ -45,7 +46,7 @@ import kotlin.io.path.createTempDirectory
 class TrUAPIDiagnosticsTest {
 
     @Test
-    fun coreBoots_localSession_playgroundReachesConnected() {
+    fun coreBoots_localSession_playgroundReachesConnected() = runBlocking<Unit> {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val args = InstrumentationRegistry.getArguments()
 
@@ -89,11 +90,11 @@ class TrUAPIDiagnosticsTest {
             }
             override suspend fun navigateTo(url: String) = onCoreLog("truapi.host.navigate_to", url)
             override suspend fun devicePermission(
-                product: ProductExecutionConfig,
+                product: ProductContext,
                 request: HostDevicePermissionRequest,
             ): PermissionDecision = PermissionDecision.ALLOW_ALWAYS
             override suspend fun remotePermission(
-                product: ProductExecutionConfig,
+                product: ProductContext,
                 request: RemotePermission,
             ): PermissionDecision = PermissionDecision.ALLOW_ALWAYS
             override suspend fun confirmUserAction(review: UserConfirmationReview): Boolean = true
@@ -114,10 +115,10 @@ class TrUAPIDiagnosticsTest {
             localSessionLiteUsername = "android-diag",
         )
 
-        val runtime = TrUAPIHostRuntime(bridge, config)
+        val runtime = TrUAPIHostRuntime.create(bridge, config)
         val execution = runtime.openProductExecution(
             bridge = bridge,
-            configuration = ProductExecutionConfig(ProductId.parse("dotli.testnet").getOrThrow(), ExecutableKind.APP),
+            configuration = ProductContext(ProductId.parse("dotli.testnet").getOrThrow(), ExecutableKind.APP),
         )
         chainProvider.attach(
             onResponse = execution::notifyChainResponse,

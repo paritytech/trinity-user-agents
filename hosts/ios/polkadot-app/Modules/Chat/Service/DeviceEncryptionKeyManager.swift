@@ -5,8 +5,8 @@ import KeyDerivation
 import TrUAPIHost
 
 protocol DeviceEncryptionKeyManaging {
-    func getOrCreatePrivateKey() throws -> Curve25519.KeyAgreement.PrivateKey
-    func getPublicKey() throws -> Data
+    func getOrCreatePrivateKey() async throws -> Curve25519.KeyAgreement.PrivateKey
+    func getPublicKey() async throws -> Data
 }
 
 enum DeviceEncryptionKeyError: Error {
@@ -55,16 +55,16 @@ final class DeviceEncryptionKeyManager: DeviceEncryptionKeyManaging {
         }
     }
 
-    func getOrCreatePrivateKey() throws -> Curve25519.KeyAgreement.PrivateKey {
+    func getOrCreatePrivateKey() async throws -> Curve25519.KeyAgreement.PrivateKey {
         guard let runtimeProvider = runtimeProvider() else {
             throw DeviceEncryptionKeyError.runtimeProviderMissing
         }
-        let key = try runtimeProvider.sharedRuntime().deviceEncryptionKey()
+        let key = try await runtimeProvider.sharedRuntime().deviceEncryptionKey()
         return try Curve25519.KeyAgreement.PrivateKey(rawRepresentation: key)
     }
 
-    func getPublicKey() throws -> Data {
-        try getOrCreatePrivateKey().publicKey.rawRepresentation
+    func getPublicKey() async throws -> Data {
+        try await getOrCreatePrivateKey().publicKey.rawRepresentation
     }
 }
 

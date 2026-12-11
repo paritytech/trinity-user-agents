@@ -47,7 +47,7 @@ struct TrUAPIWorkerBuilder: TrUAPIWorkerBuilding {
             logger: logger
         )
 
-        return try TrUAPIWorkerRuntime(
+        return try await TrUAPIWorkerRuntime(
             productUrl: engine.productUrl,
             executionModel: environment().makeWorkerExecution(
                 productId: productId,

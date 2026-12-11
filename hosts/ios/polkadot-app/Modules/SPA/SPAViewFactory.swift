@@ -100,16 +100,8 @@ extension SPAViewFactory {
             return nil
         }
 
-        let runtime: TrUAPIHostRuntime
-        do {
-            runtime = try runtimeProvider.sharedRuntime()
-        } catch {
-            Logger.shared.error("Rust runtime unavailable: \(error)")
-            return nil
-        }
-
         return RustRuntimeEnvironment(
-            runtime: runtime,
+            runtimeProvider: runtimeProvider,
             chainRegistry: ChainRegistryFacade.sharedRegistry,
             notificationScheduler: ProductNotificationScheduler.shared,
             gameReminders: RootDependencyLocator.getDependency(),

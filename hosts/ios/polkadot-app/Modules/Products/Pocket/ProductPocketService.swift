@@ -124,8 +124,8 @@ final class ProductPocketService: @unchecked Sendable {
                 environment: { [weak runtimeProvider, logger] in
                     guard let runtimeProvider else { throw PocketServiceError.gone }
 
-                    return try RustRuntimeEnvironment(
-                        runtime: runtimeProvider.sharedRuntime(),
+                    return RustRuntimeEnvironment(
+                        runtimeProvider: runtimeProvider,
                         chainRegistry: chainRegistry,
                         notificationScheduler: ProductNotificationScheduler.shared,
                         gameReminders: gameReminders,
@@ -143,7 +143,7 @@ final class ProductPocketService: @unchecked Sendable {
             references: { [weak runtimeProvider] in
                 guard let runtimeProvider else { throw PocketServiceError.gone }
 
-                return try runtimeProvider.sharedRuntime()
+                return try await runtimeProvider.sharedRuntime()
             },
             // A worker the core starts on demand, such as a funding provider,
             // has no screen, and its permission prompts present from the app's.

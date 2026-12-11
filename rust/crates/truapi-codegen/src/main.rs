@@ -68,7 +68,7 @@ struct Cli {
 	///
 	/// When provided together with `--platform-ts-output`, walks the
 	/// `platform` modules' capability traits and emits the typed TS
-	/// `HostCallbacks` surface plus the WASM raw callback adapter.
+	/// `HostCallbacks` surface plus the typed host callback transport.
 	#[arg(long)]
 	platform_input: Vec<String>,
 
@@ -77,16 +77,11 @@ struct Cli {
 	#[arg(long)]
 	platform_ts_output: Option<String>,
 
-	/// Output directory for the generated WASM host-callback adapter
+	/// Output directory for the generated host-callback transport
 	/// (optional). Only honored when `--platform-input` and
 	/// `--platform-ts-output` are also set. Defaults to `--platform-ts-output`.
 	#[arg(long)]
-	platform_wasm_adapter_output: Option<String>,
-
-	/// Output directory for the generated Rust WASM platform bridge.
-	/// Only honored when `--platform-input` is also set.
-	#[arg(long)]
-	platform_rust_output: Option<PathBuf>,
+	platform_adapter_output: Option<String>,
 
 	/// Output directory for the core's marker table (optional). When set,
 	/// writes `markers.ts`, which carries the table to the web hosts that
@@ -177,8 +172,8 @@ fn main() -> Result<()> {
 		println!("Wrote Rust dispatcher to {}", path.display());
 	}
 	if !cli.platform_input.is_empty() {
-		if cli.platform_wasm_adapter_output.is_some() && cli.platform_ts_output.is_none() {
-			anyhow::bail!("--platform-wasm-adapter-output requires --platform-ts-output");
+		if cli.platform_adapter_output.is_some() && cli.platform_ts_output.is_none() {
+			anyhow::bail!("--platform-adapter-output requires --platform-ts-output");
 		}
 		let krates = cli
 			.platform_input
@@ -192,25 +187,16 @@ fn main() -> Result<()> {
 		let definition =
 			platform::extract_all(&krates).context("extracting platform definition")?;
 		if let Some(output) = &cli.platform_ts_output {
-			let adapter_output =
-				cli.platform_wasm_adapter_output.as_deref().unwrap_or(output.as_str());
-			ts::generate_host_callbacks(&definition, &api, output, adapter_output)
+			let adapter_output = cli.platform_adapter_output.as_deref().unwrap_or(output.as_str());
+			ts::generate_host_callbacks(&definition, output, adapter_output)
 				.with_context(|| format!("writing host callbacks TS to {output}"))?;
 			println!("Generated typed HostCallbacks TS surface in {output}");
-			println!("Generated WASM HostCallbacks adapter in {adapter_output}");
+			println!("Generated HostCallbacks transport in {adapter_output}");
 		}
-		if let Some(output) = &cli.platform_rust_output {
-			rust::generate_wasm_bridge_file(&definition, &api, output)
-				.with_context(|| format!("writing Rust WASM bridge to {}", output.display()))?;
-			println!("Generated Rust WASM bridge in {}", output.display());
-		}
-	} else if cli.platform_ts_output.is_some() ||
-		cli.platform_wasm_adapter_output.is_some() ||
-		cli.platform_rust_output.is_some()
-	{
+	} else if cli.platform_ts_output.is_some() || cli.platform_adapter_output.is_some() {
 		anyhow::bail!(
 			"--platform-input is required for platform output; \
-             --platform-wasm-adapter-output additionally requires --platform-ts-output"
+             --platform-adapter-output additionally requires --platform-ts-output"
 		);
 	}
 	if let Some(path) = &cli.markers_ts_output {

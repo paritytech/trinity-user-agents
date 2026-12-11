@@ -76,8 +76,7 @@ impl From<StatementRenewalError> for GenericError {
 }
 
 /// A statement account or derivation recipe the wallet keeps renewed.
-#[derive(Clone, derive_more::Debug, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+#[derive(Clone, derive_more::Debug, PartialEq, Eq, Encode, Decode, uniffi::Enum)]
 pub enum StatementRenewalTarget {
 	/// `//allowance//statement-store//{product_id}` from the active root entropy.
 	ProductStatementAllowance {
@@ -97,8 +96,7 @@ pub enum StatementRenewalTarget {
 }
 
 /// Renewal recipes follow the active wallet; fixed accounts belong to their recorded owner.
-#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, uniffi::Record)]
 pub struct TrackedStatementRenewalTarget {
 	/// The account, or the recipe for one, that the host promised to renew.
 	pub target: StatementRenewalTarget,

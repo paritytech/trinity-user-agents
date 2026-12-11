@@ -102,8 +102,7 @@ fn is_handshake_proposal(payload: &str) -> bool {
 }
 
 /// What a host does with one code the camera read.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum ScanVerdict {
 	/// Close the viewfinder and answer with this code.
 	Accept,
@@ -114,7 +113,7 @@ pub enum ScanVerdict {
 }
 
 /// Decides, code by code, what the viewfinder does for one scan.
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Object))]
+#[derive(uniffi::Object)]
 pub struct ScanFilter {
 	request: HostScannerScanRequest,
 	state: Mutex<FilterState>,
@@ -126,10 +125,10 @@ struct FilterState {
 	refused: BTreeSet<(u8, String)>,
 }
 
-#[cfg_attr(not(target_arch = "wasm32"), uniffi::export)]
+#[uniffi::export]
 impl ScanFilter {
 	/// A filter for one scan of `request`.
-	#[cfg_attr(not(target_arch = "wasm32"), uniffi::constructor)]
+	#[uniffi::constructor]
 	pub fn new(request: HostScannerScanRequest) -> Self {
 		Self { request, state: Mutex::default() }
 	}

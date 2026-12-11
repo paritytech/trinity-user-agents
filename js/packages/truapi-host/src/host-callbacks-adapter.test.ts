@@ -2,39 +2,22 @@ import { asProductId } from "@parity/truapi";
 import { describe, expect, it } from "bun:test";
 import { err, ok } from "neverthrow";
 
-import {
-  ChatRoomRegistrationStatus,
-  ExecutableKind,
-  HostChatCreateRoomRequest,
-  HostDevicePermissionRequest,
-  HostFeatureSupportedRequest,
-  HostFeatureSupportedResponse,
-  HostPushNotificationRequest,
-  HostPushNotificationResponse,
-  HostThemeSubscribeItem,
-  RemotePermissionRequest,
-} from "@parity/truapi";
+import { ExecutableKind } from "@parity/truapi";
 import type {
   GenericError,
+  HostChatCreateRoomRequest,
   HostSignPayloadData,
   HostThemeSubscribeItem as HostThemeSubscribeItemValue,
   ThemeVariant,
 } from "@parity/truapi";
 
-import { createWasmRawCallbacks } from "./generated/host-callbacks-adapter.js";
-import {
-  AuthState,
+import { createHostCallbackBridge } from "./generated/host-callbacks-adapter.js";
+import { ProductContext } from "./generated/host-callbacks.js";
+import type {
   CoreStorageKey,
-  PermissionDecision,
-  ProductContext,
   UserConfirmationReview,
 } from "./generated/host-callbacks.js";
 import { makeHostCallbacks, settle } from "./test-support.js";
-
-// The generated `createWasmRawCallbacks` adapter speaks the symmetric SCALE
-// byte boundary: codec-typed requests arrive as `Uint8Array` and are decoded
-// for the typed host callback; codec-typed responses are SCALE-encoded back to
-// `Uint8Array`. Primitives, strings and byte blobs pass through unchanged.
 
 const GENESIS = `0x${"11".repeat(32)}` as `0x${string}`;
 
@@ -45,7 +28,7 @@ it("preserves one-use permission decisions across the WASM callback", async () =
   };
   for (const decision of ["AllowOnce", "AllowAlways", "Deny"] as const) {
     const reviews: UserConfirmationReview[] = [];
-    const raw = createWasmRawCallbacks(
+    const raw = createHostCallbackBridge(
       makeHostCallbacks({
         userConfirmation: {
           confirmPermission: async (request) => {
@@ -55,10 +38,8 @@ it("preserves one-use permission decisions across the WASM callback", async () =
         },
       }),
     );
-    const encoded = await raw.confirmPermission(
-      UserConfirmationReview.enc(review),
-    );
-    expect({ decision: PermissionDecision.dec(encoded), reviews }).toEqual({
+    const result = await raw.confirmPermission(review);
+    expect({ decision: result, reviews }).toEqual({
       decision,
       reviews: [review],
     });
@@ -106,8 +87,8 @@ const SIGN_PAYLOAD: HostSignPayloadData = {
   mode: undefined,
 };
 
-describe("createWasmRawCallbacks", () => {
-  it("decodes requests and encodes typed responses", async () => {
+describe("createHostCallbackBridge", () => {
+  it("forwards typed requests and responses", async () => {
     const writes: [string, number[]][] = [];
     const clears: string[] = [];
     const cancelled: number[] = [];
@@ -116,7 +97,7 @@ describe("createWasmRawCallbacks", () => {
       productId: asProductId("camera.dot"),
       executionKind: "Worker",
     };
-    const raw = createWasmRawCallbacks(
+    const raw = createHostCallbackBridge(
       makeHostCallbacks({
         notifications: {
           pushNotification: async (notification) => ({
@@ -157,43 +138,27 @@ describe("createWasmRawCallbacks", () => {
     );
 
     expect(
-      HostPushNotificationResponse.dec(
-        await raw.pushNotification!(
-          HostPushNotificationRequest.enc({
-            text: "hello",
-            deeplink: undefined,
-            scheduledAt: undefined,
-          }),
-        ),
+      (
+        await raw.pushNotification!({
+          text: "hello",
+          deeplink: undefined,
+          scheduledAt: undefined,
+        })
       ).id,
     ).toBe(5);
+    expect(await raw.devicePermission!(worker, "Camera")).toBe("AllowAlways");
     expect(
-      PermissionDecision.dec(
-        await raw.devicePermission!(
-          ProductContext.enc(worker),
-          HostDevicePermissionRequest.enc("Camera"),
-        ),
-      ),
-    ).toBe("AllowAlways");
-    expect(
-      PermissionDecision.dec(
-        await raw.remotePermission!(
-          ProductContext.enc(worker),
-          RemotePermissionRequest.enc({
-            permission: { tag: "ChainSubmit" },
-          }),
-        ),
-      ),
+      await raw.remotePermission!(worker, {
+        permission: { tag: "ChainSubmit" },
+      }),
     ).toBe("AllowOnce");
     expect(askedBy).toEqual([worker, worker]);
     expect(
-      HostFeatureSupportedResponse.dec(
-        await raw.featureSupported!(
-          HostFeatureSupportedRequest.enc({
-            tag: "Chain",
-            value: { genesisHash: GENESIS },
-          }),
-        ),
+      (
+        await raw.featureSupported!({
+          tag: "Chain",
+          value: { genesisHash: GENESIS },
+        })
       ).supported,
     ).toBe(true);
     expect(await raw.read!("session")).toEqual(
@@ -216,7 +181,7 @@ describe("createWasmRawCallbacks", () => {
       yield ok(new Uint8Array([4, 5, 6]));
     }
 
-    const raw = createWasmRawCallbacks(
+    const raw = createHostCallbackBridge(
       makeHostCallbacks({
         auth: {
           authStateChanged: (state) => {
@@ -304,122 +269,106 @@ describe("createWasmRawCallbacks", () => {
       (error) => preimageErrors.push(error.reason),
     );
 
-    raw.authStateChanged?.(
-      AuthState.enc({
-        tag: "Pairing",
-        value: { deeplink: "polkadotapp://example" },
-      }),
-    );
-    const authSessionKey = CoreStorageKey.enc({ tag: "AuthSession" });
+    raw.authStateChanged?.({
+      tag: "Pairing",
+      value: { deeplink: "polkadotapp://example" },
+    });
+    const authSessionKey: CoreStorageKey = { tag: "AuthSession" };
     expect(await raw.readCoreStorage!(authSessionKey)).toEqual(
       new Uint8Array([1, 2, 3]),
     );
     await raw.writeCoreStorage!(authSessionKey, new Uint8Array([3, 2, 1]));
     await raw.clearCoreStorage!(authSessionKey);
     expect(
-      await raw.confirmUserAction?.(
-        UserConfirmationReview.enc({
-          tag: "SignPayload",
+      await raw.confirmUserAction?.({
+        tag: "SignPayload",
+        value: {
+          tag: "Product",
           value: {
-            tag: "Product",
-            value: {
-              callingProductId: asProductId("playground.dot"),
-              request: {
-                account: PRODUCT_ACCOUNT,
-                payload: SIGN_PAYLOAD,
-              },
+            callingProductId: asProductId("playground.dot"),
+            request: {
+              account: PRODUCT_ACCOUNT,
+              payload: SIGN_PAYLOAD,
             },
           },
-        }),
-      ),
+        },
+      }),
     ).toBe(true);
     expect(
-      await raw.confirmUserAction?.(
-        UserConfirmationReview.enc({
-          tag: "SignRaw",
+      await raw.confirmUserAction?.({
+        tag: "SignRaw",
+        value: {
+          tag: "Product",
           value: {
-            tag: "Product",
-            value: {
-              callingProductId: asProductId("playground.dot"),
-              request: {
-                account: PRODUCT_ACCOUNT,
-                payload: {
-                  tag: "Bytes",
-                  value: { bytes: "0x0304" },
-                },
-              },
-              watermarked: false,
-            },
-          },
-        }),
-      ),
-    ).toBe(true);
-    expect(
-      await raw.confirmUserAction?.(
-        UserConfirmationReview.enc({
-          tag: "CreateTransaction",
-          value: {
-            tag: "Product",
-            value: {
-              callingProductId: asProductId("playground.dot"),
+            callingProductId: asProductId("playground.dot"),
+            request: {
+              account: PRODUCT_ACCOUNT,
               payload: {
-                signer: PRODUCT_ACCOUNT,
-                genesisHash: GENESIS,
-                callData: "0x0506",
-                extensions: [],
-                txExtVersion: 0,
+                tag: "Bytes",
+                value: { bytes: "0x0304" },
               },
             },
+            watermarked: false,
           },
-        }),
-      ),
+        },
+      }),
     ).toBe(true);
     expect(
-      await raw.confirmUserAction?.(
-        UserConfirmationReview.enc({
-          tag: "AccountAlias",
+      await raw.confirmUserAction?.({
+        tag: "CreateTransaction",
+        value: {
+          tag: "Product",
           value: {
             callingProductId: asProductId("playground.dot"),
-            context: PROOF_CONTEXT,
-            ringLocation: RING_LOCATION,
+            payload: {
+              signer: PRODUCT_ACCOUNT,
+              genesisHash: GENESIS,
+              callData: "0x0506",
+              extensions: [],
+              txExtVersion: 0,
+            },
           },
-        }),
-      ),
+        },
+      }),
     ).toBe(true);
     expect(
-      await raw.confirmUserAction?.(
-        UserConfirmationReview.enc({
-          tag: "CreateProof",
-          value: {
-            callingProductId: asProductId("playground.dot"),
-            context: PROOF_CONTEXT,
-            ringLocation: RING_LOCATION,
-            message: new Uint8Array([7, 8]),
-          },
-        }),
-      ),
+      await raw.confirmUserAction?.({
+        tag: "AccountAlias",
+        value: {
+          callingProductId: asProductId("playground.dot"),
+          context: PROOF_CONTEXT,
+          ringLocation: RING_LOCATION,
+        },
+      }),
     ).toBe(true);
     expect(
-      await raw.confirmUserAction?.(
-        UserConfirmationReview.enc({
-          tag: "AccountAccess",
-          value: {
-            requestingProductId: asProductId("playground.dot"),
-            targetProductId: asProductId("wallet.dot"),
-          },
-        }),
-      ),
+      await raw.confirmUserAction?.({
+        tag: "CreateProof",
+        value: {
+          callingProductId: asProductId("playground.dot"),
+          context: PROOF_CONTEXT,
+          ringLocation: RING_LOCATION,
+          message: new Uint8Array([7, 8]),
+        },
+      }),
     ).toBe(true);
     expect(
-      await raw.confirmUserAction?.(
-        UserConfirmationReview.enc({
-          tag: "ResourceAllocation",
-          value: {
-            callingProductId: asProductId("playground.dot"),
-            resources: [{ tag: "StatementStoreAllowance" }],
-          },
-        }),
-      ),
+      await raw.confirmUserAction?.({
+        tag: "AccountAccess",
+        value: {
+          requestingProductId: asProductId("playground.dot"),
+          targetProductId: asProductId("wallet.dot"),
+        },
+      }),
+    ).toBe(true);
+    expect(
+      await raw.confirmUserAction?.({
+        tag: "ResourceAllocation",
+        value: {
+          callingProductId: asProductId("playground.dot"),
+          resources: [{ tag: "StatementStoreAllowance" }],
+        },
+      }),
     ).toBe(true);
 
     await settle();
@@ -431,7 +380,7 @@ describe("createWasmRawCallbacks", () => {
         "authStateChanged",
         { tag: "Pairing", value: { deeplink: "polkadotapp://example" } },
       ],
-      ["writeCoreStorage", { tag: "AuthSession", value: undefined }, [3, 2, 1]],
+      ["writeCoreStorage", { tag: "AuthSession" }, [3, 2, 1]],
       ["clearCoreStorage", { tag: "AuthSession", value: undefined }],
     ]);
 
@@ -439,7 +388,7 @@ describe("createWasmRawCallbacks", () => {
   });
 
   it("omits the chat callbacks when the host does not serve chat", () => {
-    const raw = createWasmRawCallbacks(makeHostCallbacks());
+    const raw = createHostCallbackBridge(makeHostCallbacks());
 
     expect(raw.createChatRoom).toBeUndefined();
     expect(raw.registerChatBot).toBeUndefined();
@@ -449,7 +398,7 @@ describe("createWasmRawCallbacks", () => {
 
   it("adapts the chat callbacks when the host serves chat", async () => {
     const seen: string[] = [];
-    const raw = createWasmRawCallbacks(
+    const raw = createHostCallbackBridge(
       makeHostCallbacks({
         chat: {
           createChatRoom: async (product, roomId, request) => {
@@ -460,22 +409,22 @@ describe("createWasmRawCallbacks", () => {
       }),
     );
 
-    const product = ProductContext.enc({
+    const product: ProductContext = {
       productId: asProductId("chat.dot"),
       executionKind: "Worker",
-    });
-    const request = HostChatCreateRoomRequest.enc({
+    };
+    const request: HostChatCreateRoomRequest = {
       roomIdSource: "support",
       name: "Support",
       config: {
         productSource: false,
         reactionDetails: false,
       },
-    });
+    };
     const response = await raw.createChatRoom!(product, "0x01", request);
 
     expect(seen).toEqual(["chat.dot:0x01:support"]);
-    expect(ChatRoomRegistrationStatus.dec(response)).toEqual("Exists");
+    expect(response).toEqual("Exists");
   });
 
   it("adapts typed result subscriptions", async () => {
@@ -484,7 +433,7 @@ describe("createWasmRawCallbacks", () => {
       yield ok<HostThemeSubscribeItemValue>(defaultTheme("Light"));
     }
 
-    const raw = createWasmRawCallbacks(
+    const raw = createHostCallbackBridge(
       makeHostCallbacks({
         theme: {
           subscribeTheme: () => themes(),
@@ -494,7 +443,7 @@ describe("createWasmRawCallbacks", () => {
     const seen: HostThemeSubscribeItemValue[] = [];
     const themeErrors: string[] = [];
     const dispose = raw.subscribeTheme?.(
-      (theme) => seen.push(HostThemeSubscribeItem.dec(theme!)),
+      (theme) => seen.push(theme!),
       (error) => themeErrors.push(error.reason),
     );
 
@@ -515,7 +464,7 @@ describe("createWasmRawCallbacks", () => {
       });
     }
 
-    const raw = createWasmRawCallbacks(
+    const raw = createHostCallbackBridge(
       makeHostCallbacks({
         theme: {
           subscribeTheme: () => themes(),
@@ -525,7 +474,7 @@ describe("createWasmRawCallbacks", () => {
     const seen: HostThemeSubscribeItemValue[] = [];
     const errors: GenericError[] = [];
     const dispose = raw.subscribeTheme?.(
-      (theme) => seen.push(HostThemeSubscribeItem.dec(theme!)),
+      (theme) => seen.push(theme!),
       (error) => errors.push(error),
     );
 
@@ -542,7 +491,7 @@ describe("createWasmRawCallbacks", () => {
       throw new Error("theme iterator failed");
     }
 
-    const raw = createWasmRawCallbacks(
+    const raw = createHostCallbackBridge(
       makeHostCallbacks({
         theme: {
           subscribeTheme: () => themes(),
@@ -552,7 +501,7 @@ describe("createWasmRawCallbacks", () => {
     const seen: HostThemeSubscribeItemValue[] = [];
     const errors: GenericError[] = [];
     const dispose = raw.subscribeTheme?.(
-      (theme) => seen.push(HostThemeSubscribeItem.dec(theme!)),
+      (theme) => seen.push(theme!),
       (error) => errors.push(error),
     );
 
@@ -567,7 +516,7 @@ describe("createWasmRawCallbacks", () => {
     const sent: string[] = [];
     const responses = ['{"jsonrpc":"2.0","id":1,"result":"ok"}'];
     let closes = 0;
-    const raw = createWasmRawCallbacks(
+    const raw = createHostCallbackBridge(
       makeHostCallbacks({
         chain: {
           connect: async (genesisHash) => {
@@ -606,12 +555,6 @@ describe("createWasmRawCallbacks", () => {
 });
 
 describe("ProductContext codec", () => {
-  // Mirror of the Rust test
-  // `product_context_encoding_matches_the_generated_host_codec` in
-  // `rust/crates/truapi/src/platform.rs`, which pins these same bytes
-  // through `parity-scale-codec`. Both halves must be edited together: a
-  // ProductContext travels the wasm callback boundary encoded in Rust and
-  // decoded here.
   it("product context encoding matches the Rust platform codec", () => {
     expect([...ExecutableKind.enc("App")]).toEqual([0]);
     expect([...ExecutableKind.enc("Widget")]).toEqual([1]);

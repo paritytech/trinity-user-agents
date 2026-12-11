@@ -144,38 +144,6 @@ fn workspace_tempdir(workspace: &Path) -> tempfile::TempDir {
 		.expect("workspace tempdir")
 }
 
-fn rustfmt_generated(files: &[PathBuf]) {
-	if files.is_empty() {
-		return;
-	}
-
-	// Keep this hermetic: rustfmt otherwise walks up from the generated file
-	// in the system temp directory and may inherit another checkout's config.
-	let config_dir = tempfile::tempdir().expect("rustfmt config tempdir");
-	let config_path = config_dir.path().join("rustfmt.toml");
-	fs::write(&config_path, "edition = \"2024\"\n").expect("write rustfmt config");
-
-	let toolchain = nightly_toolchain();
-	let mut command = Command::new("rustfmt");
-	command
-		.arg(format!("+{toolchain}"))
-		.args(["--edition", "2024", "--config-path"])
-		.arg(config_path);
-	for file in files {
-		command.arg(file);
-	}
-	let output = command
-		.output()
-		.expect("failed to spawn rustfmt; install rustfmt for the pinned nightly via rustup");
-	assert!(
-		output.status.success(),
-		"rustfmt failed (status {}).\nstdout:\n{}\nstderr:\n{}",
-		output.status,
-		String::from_utf8_lossy(&output.stdout),
-		String::from_utf8_lossy(&output.stderr),
-	);
-}
-
 fn prettier_generated(workspace_root: &Path, files: &[PathBuf]) {
 	if files.is_empty() {
 		return;
@@ -357,10 +325,8 @@ fn golden_host_callbacks_ts() {
 			provider_json.to_str().unwrap(),
 			"--platform-ts-output",
 			tempdir.path().join("host").to_str().unwrap(),
-			"--platform-wasm-adapter-output",
+			"--platform-adapter-output",
 			tempdir.path().join("wasm").to_str().unwrap(),
-			"--platform-rust-output",
-			tempdir.path().join("rust-wasm").to_str().unwrap(),
 		])
 		.output()
 		.expect("run truapi-codegen");
@@ -378,7 +344,6 @@ fn golden_host_callbacks_ts() {
 			tempdir.path().join("wasm/worker-callbacks.ts"),
 		],
 	);
-	rustfmt_generated(&[tempdir.path().join("rust-wasm/generated_bridge.rs")]);
 
 	let golden_path = manifest_dir.join("tests/golden/host-callbacks.ts");
 	let golden =
@@ -411,37 +376,17 @@ fn golden_host_callbacks_ts() {
 		panic!("golden mismatch for worker-callbacks.ts; wrote actual to {}", dump.display());
 	}
 
-	let wasm_bridge_golden_path = manifest_dir.join("tests/golden/wasm_bridge.rs");
-	let wasm_bridge_actual =
-		fs::read_to_string(tempdir.path().join("rust-wasm/generated_bridge.rs"))
-			.expect("read generated wasm bridge");
-	let wasm_bridge_golden = fs::read_to_string(&wasm_bridge_golden_path).unwrap_or_default();
-	if wasm_bridge_golden != wasm_bridge_actual {
-		let dump = manifest_dir.join("tests/golden/wasm_bridge.rs.actual");
-		let _ = fs::write(&dump, &wasm_bridge_actual);
-		panic!("golden mismatch for wasm_bridge.rs; wrote actual to {}", dump.display());
-	}
-
 	assert!(
 		!worker_actual.contains("OPTIONAL_CALLBACK_NAMES"),
 		"worker callback generation should not expose an optional callback manifest"
 	);
 	let mut generated_names = quoted_strings_in_const_array(&worker_actual, "CALLBACK_NAMES");
 	generated_names.extend(quoted_strings_in_const_array(&worker_actual, "SUBSCRIPTION_NAMES"));
-	// rustfmt wraps a binding whose callback name is long and adds a trailing
-	// comma, so compare without whitespace and up to the name.
-	let wasm_bridge_compact: String = wasm_bridge_actual
-		.chars()
-		.filter(|character| !character.is_whitespace())
-		.collect();
 	for name in generated_names {
-		// Callbacks of an optional capability bind through the optional getter;
-		// either way the bridge must name every callback the worker proxies.
 		assert!(
-			wasm_bridge_compact.contains(&format!("get_function(callbacks,\"{name}\"")) ||
-				wasm_bridge_compact
-					.contains(&format!("get_optional_function(callbacks,\"{name}\"")),
-			"generated wasm bridge must bind worker callback `{name}`"
+			adapter_actual.contains(&format!("{name}(")) ||
+				adapter_actual.contains(&format!("{name}:")),
+			"host transport must declare worker callback `{name}`"
 		);
 	}
 }

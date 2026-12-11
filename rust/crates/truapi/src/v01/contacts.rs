@@ -8,8 +8,7 @@ use crate::Bytes32;
 /// 32 bytes. A product that could pass one where the other is expected would
 /// build a valid-looking transfer to an address nobody controls. A handle is
 /// not an address, and the type is where that is said.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, uniffi::Record)]
 pub struct ContactHandle {
 	/// The handle's bytes.
 	pub bytes: Bytes32,

@@ -120,7 +120,7 @@ import uniffi.truapi.ExecutableKind
 import uniffi.truapi.HostRejection
 import uniffi.truapi.HostRuntimeConfig
 import uniffi.truapi.ImageSource
-import uniffi.truapi.ProductExecutionConfig
+import uniffi.truapi.ProductContext
 import uniffi.truapi.ProductId
 
 // Called from a shared dispatch pool, so the backing store must be
@@ -157,7 +157,8 @@ class MyChatBridge(private val store: ChatStore) : ChatHostBridge {
     }
 }
 
-val runtime = TrUAPIHostRuntime(
+// Create the runtime from a coroutine; startup awaits core storage.
+val runtime = TrUAPIHostRuntime.create(
     bridge = bridge,
     runtimeConfig = HostRuntimeConfig(
         hostName = "My Chat Host",
@@ -169,7 +170,7 @@ runtime.activateLocalSession(secret)
 
 val execution = runtime.openProductExecution(
     bridge = bridge,
-    configuration = ProductExecutionConfig(ProductId.parse("chat.paseo").getOrThrow(), ExecutableKind.WORKER),
+    configuration = ProductContext(ProductId.parse("chat.paseo").getOrThrow(), ExecutableKind.WORKER),
     chat = MyChatBridge(store),
 )
 val endpoint = execution.startWsBridge()
@@ -206,7 +207,7 @@ The `NativeAnnouncedPairing` that `notifyPairingAllowanceAllocation` returns ret
 
 `durableWorkChanged` on the runtime bridge reports whether the core has durable transactions still awaiting a verdict, starting with the state it finds at launch. While it is `true`, enqueue unique background work requiring a network connection that awaits `runDurableRecovery()`, which returns once nothing is live and throws `RecoveryException` when recovery stopped early, so the work is retried. Defaults to a no-op for a host that runs no durable work.
 
-On the execution: `publishChatAction` delivers a user's action back to the product (buffered until it subscribes), `notifyChatRoomsChanged` republishes the room list, `render` returns a `Flow` of `RendererNode` trees for one render context, `publishRendererAction` delivers a renderer action back to the product, and `sessionChatIdentityKey` reads the session's X25519 chat identity key. A feature takes a worker reference with `runtime.claimWorker(productId)` when it needs the product and calls `claim.release()` when that work ends. The runtime bridge receives the resulting `requestWorkerTransition` calls. Opening, replacing or closing a render stream leaves the feature's claim intact. Two rules the core cannot check are the host's to keep: send a render context only for a surface the product's manifest `includes`, and publish a renderer action only from the current tree of an open render stream.
+On the execution: `publishChatAction` delivers a user's action back to the product (buffered until it subscribes), `notifyChatRoomsChanged` republishes the room list, `render` returns a `Flow` of `RendererNode` trees for one render context, `publishRendererAction` delivers a renderer action back to the product, and `sessionChatIdentityKey` reads the session's X25519 chat identity key. A feature takes a worker reference with `runtime.claimWorker(productId)` when it needs the product and calls `claim?.release()` when that work ends. An unserved product has no claim. The runtime bridge receives the resulting `requestWorkerTransition` calls. Opening, replacing or closing a render stream leaves the feature's claim intact. Two rules the core cannot check are the host's to keep: send a render context only for a surface the product's manifest `includes`, and publish a renderer action only from the current tree of an open render stream.
 
 ## SSO session handling
 
@@ -260,7 +261,7 @@ The core's `Permissions` platform trait has two methods, and so does the bridge:
 - `devicePermission(product, request)` - OS-scoped grants (camera, mic, location, push). `request` is a typed `HostDevicePermissionRequest`.
 - `remotePermission(product, request)` - per-product capabilities. `request` is a typed `RemotePermission`.
 
-`product` is the requesting execution's `ProductExecutionConfig`.
+`product` is the requesting execution's `ProductContext`.
 
 Both return `PermissionDecision` (`ALLOW_ONCE`, `ALLOW_ALWAYS`, or `DENY`). Preserve the choice so the core can consume one-use grants without persisting them. OS refusal after app consent should throw rather than record a product denial. The same typed values drive the `TrUAPIProductExecution` permission admin API (`permissionAuthorizationStatus`, `setPermissionAuthorizationStatus`), which reads and updates the persisted decisions without prompting.
 
@@ -368,7 +369,7 @@ import io.parity.truapi.HostStorage
 import io.parity.truapi.LocalhostBridgeBootstrap
 import uniffi.truapi.BundledStack
 import uniffi.truapi.HostRuntimeConfig
-import uniffi.truapi.ProductExecutionConfig
+import uniffi.truapi.ProductContext
 import uniffi.truapi.ExecutableKind
 import uniffi.truapi.ProductId
 import io.parity.truapi.TrUAPIHostRuntime
@@ -424,7 +425,7 @@ class MyBridge(private val webView: WebView) : HostBridge {
     }
 
     override suspend fun devicePermission(
-        product: ProductExecutionConfig,
+        product: ProductContext,
         request: HostDevicePermissionRequest,
     ): PermissionDecision {
         // Awaited by the core: present the prompt for the requested capability
@@ -434,7 +435,7 @@ class MyBridge(private val webView: WebView) : HostBridge {
     }
 
     override suspend fun remotePermission(
-        product: ProductExecutionConfig,
+        product: ProductContext,
         request: RemotePermission,
     ): PermissionDecision = PermissionDecision.DENY
     override suspend fun featureSupported(request: HostFeatureSupportedRequest): Boolean = false
@@ -487,7 +488,7 @@ val runtimeConfig = HostRuntimeConfig(
     // (no SSO pairing). Omit for the QR pairing flow.
     localSessionSecret = null,
 )
-val runtime = TrUAPIHostRuntime(bridge, runtimeConfig)
+val runtime = TrUAPIHostRuntime.create(bridge, runtimeConfig)
 check(WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
     "WebView lacks DOCUMENT_START_SCRIPT"
 }
@@ -495,7 +496,7 @@ val container = ContainerScriptBundle.load(webView.context)
 val execution = runtime.openProductExecution(
     bridge = bridge,
     // An id the bundled stack serves: a name under the stack's TLD.
-    configuration = ProductExecutionConfig(ProductId.parse("my-product.paseo").getOrThrow(), ExecutableKind.APP),
+    configuration = ProductContext(ProductId.parse("my-product.paseo").getOrThrow(), ExecutableKind.APP),
 )
 val endpoint = execution.startWsBridge()
 
