@@ -723,7 +723,7 @@ impl ProductConnection {
 	/// Open one more Chat action stream for this connection's product.
 	///
 	/// The stream first hears the actions buffered while none was open. A
-	/// product that [`chat_platform_for`] refuses reads `Denied` or
+	/// product that [`chat::chat_access_for`] refuses reads `Denied` or
 	/// `Unsupported` as the interrupt, and a channel the execution closed
 	/// interrupts with `HostFailure`.
 	pub fn subscribe_chat_actions<E: Send + 'static>(
