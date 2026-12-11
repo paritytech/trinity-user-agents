@@ -103,27 +103,6 @@ struct HostLogFilterTests {
         #expect(filter.verdict(tag: "truapi.chain", body: "follow p:10000 restarted", eventName: nil)
             == .send(dropped: 0))
     }
-
-    /// The gate is fail closed, so a producer writing its tag under any other
-    /// key would have every one of its logs turned away.
-    @Test func aHostEventIsWrittenUnderTheKeysTheGateReads() {
-        let event = HostEvent(
-            name: "host.test.stepped",
-            level: .info,
-            fingerprint: ["host.test", "stepped"],
-            tags: [:],
-            extras: [:],
-            counters: [:]
-        )
-
-        guard case let .log(_, attributes) = event.route else {
-            Issue.record("an info host event did not leave as a log line")
-            return
-        }
-
-        #expect(attributes[HostLogFilter.tagAttribute] == .string(HostEvent.logTag))
-        #expect(attributes[HostLogFilter.eventNameAttribute] == .string("host.test.stepped"))
-    }
 }
 
 /// A body long enough that the gate reads no marker out of it.

@@ -2,8 +2,17 @@ import Foundation
 import IssueMonitoring
 @testable import polkadot_app
 
-/// What `GameReminderDiagnostics.testOrigin` becomes in a marker event, which is the table's shared
-/// host origin group.
+/// The build every host-event suite describes to the table.
+let testHostEventOrigin = HostEventOrigin(
+    launchID: UUID(uuidString: "D93FE846-8F3C-4CFA-A440-402B6F7B43D3")!,
+    osVersion: "26.5",
+    appVersion: "1.2.3",
+    appBuild: 456,
+    appVariant: "test"
+)
+
+/// What `testHostEventOrigin` becomes in a marker event, which is the table's shared host origin
+/// group.
 ///
 /// Every key is written here rather than read back from the record, so a key a host stops offering,
 /// or one the table never declared, fails the tests that assert against it. It lives in one place so

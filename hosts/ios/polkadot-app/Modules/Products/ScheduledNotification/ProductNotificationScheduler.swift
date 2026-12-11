@@ -168,7 +168,6 @@ private extension ProductNotificationScheduler {
             try await store(entry, in: repository)
         }
 
-        diagnostics.scheduled(entry: entry, scheduledAtMs: request.scheduledAtMs)
         logger.debug("Scheduled push notification for \(productId)")
 
         return notificationId
@@ -230,7 +229,6 @@ private extension ProductNotificationScheduler {
         guard storedEntry != nil else { return }
 
         try await repository.saveOperation({ [] }, { [entry.identifier] }).asyncExecute()
-        diagnostics.cancelled(entry: entry)
 
         logger.debug("Cancelled notification \(notificationId) \(productId)")
     }
@@ -247,7 +245,6 @@ private extension ProductNotificationScheduler {
         notificationCenter.removePendingNotificationRequests(withIdentifiers: unIdentifiers)
 
         try await repository.deleteAllOperation().asyncExecute()
-        entries.forEach(diagnostics.cancelled(entry:))
 
         logger.debug("Cancelled notifications \(productId)")
     }
@@ -306,22 +303,7 @@ private extension ProductNotificationScheduler {
 
         guard !staleEntries.isEmpty else { return }
 
-        let deliveredNotifications = await notificationCenter.deliveredNotifications()
-        let deliveredDates = Dictionary(
-            deliveredNotifications.map { ($0.request.identifier, $0.date) },
-            uniquingKeysWith: { first, _ in first }
-        )
-
-        // Pruning first means a failed prune retries without reporting an entry twice.
         try await repository.saveOperation({ [] }, { staleEntries.map(\.identifier) }).asyncExecute()
-
-        for entry in staleEntries {
-            if let deliveredAt = deliveredDates[entry.unIdentifier] {
-                diagnostics.delivered(entry: entry, deliveredAt: deliveredAt)
-            } else {
-                diagnostics.gone(entry: entry)
-            }
-        }
 
         logger.debug("Pruned \(staleEntries.count) stale scheduled notification entries")
     }

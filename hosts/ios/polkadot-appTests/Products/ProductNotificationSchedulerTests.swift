@@ -17,7 +17,6 @@ struct ProductNotificationSchedulerTests {
         deeplink: "example.dot/game/7",
         scheduledAtMs: nil
     )
-    private let firedAt = Date(timeIntervalSince1970: 2_000_000_000)
     private let center = FakeScheduledNotificationCenter()
     private let recorder = RecordingHostEventRecorder()
     private let applicationEvents = NotificationCenter()
@@ -33,22 +32,11 @@ struct ProductNotificationSchedulerTests {
         )
     }
 
-    private func scheduled(_ id: UInt32) -> HostEvent {
-        expectedProductNotificationHostEvent("scheduled", productId: Self.product, id: id)
-    }
+    @Test func bookingLeavesOneRequestPendingAndRecordsNothing() async throws {
+        _ = try await scheduler.schedule(productId: productId, title: nil, request: request)
 
-    private func cancelled(_ id: UInt32) -> HostEvent {
-        expectedProductNotificationHostEvent("cancelled", productId: Self.product, id: id)
-    }
-
-    private func gone(_ id: UInt32) -> HostEvent {
-        expectedProductNotificationHostEvent("gone", productId: Self.product, id: id)
-    }
-
-    @Test func bookingRecordsScheduled() async throws {
-        let id = try await scheduler.schedule(productId: productId, title: nil, request: request)
-
-        #expect(recorder.events == [scheduled(id)])
+        #expect(await center.pendingNotificationRequests().count == 1)
+        #expect(recorder.events == [])
     }
 
     @Test func refusedHandOverRecordsTheFailureWithItsErrorAndStillThrows() async throws {
@@ -83,70 +71,36 @@ struct ProductNotificationSchedulerTests {
         }
 
         #expect(error?.localizedDescription == ProductNativeApiError.scheduleLimitReached.localizedDescription)
-        let refused = expectedLimitReachedMarkerEvent(productId: Self.product, booked: Self.slotLimit)
-        #expect(recorder.events == ids.map(scheduled) + [refused])
+        #expect(ids.count == Self.slotLimit)
+        #expect(recorder.events == [expectedLimitReachedMarkerEvent(productId: Self.product, booked: Self.slotLimit)])
     }
 
-    @Test func cancelRecordsCancelled() async throws {
+    @Test func cancelTakesTheBookingOffTheScreenAndRecordsNothing() async throws {
         let id = try await scheduler.schedule(productId: productId, title: nil, request: request)
 
         try await scheduler.cancel(productId: productId, notificationId: id)
 
-        #expect(recorder.events == [scheduled(id), cancelled(id)])
+        #expect(await center.pendingNotificationRequests().isEmpty)
+        #expect(recorder.events == [])
     }
 
-    @Test func cancelAllRecordsOneCancelledPerBooking() async throws {
-        let first = try await scheduler.schedule(productId: productId, title: nil, request: request)
-        let second = try await scheduler.schedule(productId: productId, title: nil, request: request)
+    @Test func cancelAllTakesEveryBookingOfThatProductOffTheScreen() async throws {
+        _ = try await scheduler.schedule(productId: productId, title: nil, request: request)
+        _ = try await scheduler.schedule(productId: productId, title: nil, request: request)
 
         try await scheduler.cancelAll(forProductId: productId)
 
         #expect(await center.pendingNotificationRequests().isEmpty)
-        #expect(Array(recorder.events.prefix(2)) == [scheduled(first), scheduled(second)])
-        #expect(
-            sortedByBookingId(recorder.events.dropFirst(2)) == sortedByBookingId([cancelled(first), cancelled(second)])
-        )
+        #expect(recorder.events == [])
     }
 
-    @Test func aCancelledBookingIsNotAlsoReportedGone() async throws {
-        let cancelledId = try await scheduler.schedule(productId: productId, title: nil, request: request)
-        try await scheduler.cancel(productId: productId, notificationId: cancelledId)
-
-        let nextId = try await scheduler.schedule(productId: productId, title: nil, request: request)
-
-        #expect(recorder.events == [scheduled(cancelledId), cancelled(cancelledId), scheduled(nextId)])
-    }
-
-    @Test func startReportsABookingStillInNotificationCenterAsDelivered() async throws {
-        let id = try await scheduler.schedule(productId: productId, title: nil, request: request)
-        center.firePending(at: firedAt)
-
-        await scheduler.start()
-        try await recorder.waitForEvents(count: 2)
-
-        #expect(
-            recorder.events == [
-                scheduled(id),
-                expectedProductNotificationHostEvent("delivered", productId: Self.product, id: id, deliveredAt: firedAt)
-            ]
-        )
-    }
-
-    @Test func theNextBookingReportsAStaleBookingOnce() async throws {
-        let lostId = try await scheduler.schedule(productId: productId, title: nil, request: request)
+    @Test func aBookingThatLeftTheSystemIsSweptAndRecordsNothing() async throws {
+        _ = try await scheduler.schedule(productId: productId, title: nil, request: request)
         center.losePending()
 
-        let secondId = try await scheduler.schedule(productId: productId, title: nil, request: request)
-        let thirdId = try await scheduler.schedule(productId: productId, title: nil, request: request)
+        _ = try await scheduler.schedule(productId: productId, title: nil, request: request)
 
-        #expect(recorder.events == [scheduled(lostId), gone(lostId), scheduled(secondId), scheduled(thirdId)])
-    }
-
-    @Test func aBookingStillPendingIsNotReported() async throws {
-        let firstId = try await scheduler.schedule(productId: productId, title: nil, request: request)
-
-        let secondId = try await scheduler.schedule(productId: productId, title: nil, request: request)
-
-        #expect(recorder.events == [scheduled(firstId), scheduled(secondId)])
+        #expect(await center.pendingNotificationRequests().count == 1)
+        #expect(recorder.events == [])
     }
 }
