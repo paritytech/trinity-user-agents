@@ -101,11 +101,11 @@ fn services(people_genesis: Option<[u8; 32]>) -> StackServices {
 }
 
 /// A host whose DUB names [`ATTESTER`], or fails while `dub_down`, and whose
-/// People reader reads the chain with `genesis` and answers `attestations`
-/// for the attester's entry.
+/// People reader reads the chain with `genesis`, or one that holds no hash
+/// for block 0, and answers `attestations` for the attester's entry.
 struct ClaimHost {
 	dub_down: bool,
-	genesis: [u8; 32],
+	genesis: Option<[u8; 32]>,
 	attestations: Result<Option<Vec<u8>>, String>,
 }
 
@@ -128,7 +128,7 @@ impl StackFetcher for ClaimHost {
 impl PeopleStorage for ClaimHost {
 	async fn storage(&self, key: Vec<u8>) -> Result<Option<Vec<u8>>, GenericError> {
 		if key == block_zero_hash_key() {
-			return Ok(Some(self.genesis.to_vec()));
+			return Ok(self.genesis.map(Vec::from));
 		}
 		if key == attestation_allowance_key(&ATTESTER) {
 			return self.attestations.clone().map_err(GenericError::from);
@@ -145,10 +145,10 @@ fn check_claim(services: &StackServices, host: ClaimHost) -> Result<[u8; 32], Du
 /// A claim names the attester the DUB gives. The stack's People that holds
 /// no attestations for it, whether it has no entry or one at zero, refuses
 /// what the DUB attests, so the claim stops before the user signs. People
-/// that cannot be read, or whose entry is not a count, is unavailable, not
-/// wrong, so the claim goes ahead and People decides. A host that reads
-/// another chain as People, as an app whose own chain list lags the stack
-/// does, says nothing about the stack's People, and neither does a stack that
+/// that cannot be read, whose genesis hash cannot be read, or whose entry is
+/// not a count, is unavailable, not wrong, so the claim goes ahead and People
+/// decides. A host that reads another chain as People, as an app whose own chain list lags the
+/// stack does, says nothing about the stack's People, and neither does a stack that
 /// names no People. Without an attester from the DUB there is nothing to
 /// claim with.
 #[test]
@@ -158,14 +158,16 @@ fn a_claim_goes_ahead_unless_the_stacks_people_holds_no_attestations_or_the_dub_
 
 	let stacks = services(Some(PEOPLE_GENESIS));
 	let people =
-		|attestations| ClaimHost { dub_down: false, genesis: PEOPLE_GENESIS, attestations };
-	let other_chain = ClaimHost { genesis: [0xee; 32], ..people(Ok(Some(0u32.encode()))) };
+		|attestations| ClaimHost { dub_down: false, genesis: Some(PEOPLE_GENESIS), attestations };
+	let no_genesis = ClaimHost { genesis: None, ..people(Ok(Some(0u32.encode()))) };
+	let other_chain = ClaimHost { genesis: Some([0xee; 32]), ..people(Ok(Some(0u32.encode()))) };
 	let outcomes = [
 		check_claim(&stacks, people(Ok(Some(3u32.encode())))),
 		check_claim(&stacks, people(Ok(Some(0u32.encode())))),
 		check_claim(&stacks, people(Ok(None))),
 		check_claim(&stacks, people(Err("People is syncing".to_owned()))),
 		check_claim(&stacks, people(Ok(Some(vec![0x01, 0x02])))),
+		check_claim(&stacks, no_genesis),
 		check_claim(&stacks, other_chain),
 		check_claim(&services(None), people(Ok(None))),
 		check_claim(&stacks, ClaimHost { dub_down: true, ..people(Ok(Some(3u32.encode()))) }),
@@ -178,6 +180,7 @@ fn a_claim_goes_ahead_unless_the_stacks_people_holds_no_attestations_or_the_dub_
 			Ok(ATTESTER),
 			out_of_service.clone(),
 			out_of_service,
+			Ok(ATTESTER),
 			Ok(ATTESTER),
 			Ok(ATTESTER),
 			Ok(ATTESTER),

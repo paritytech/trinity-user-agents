@@ -210,9 +210,10 @@ pub struct StackStatus {
 	/// are listed only once this runtime has read them, so one that is not
 	/// listed may not have been read yet. While a chain or the DUB is listed,
 	/// a refresh that was started fetches the descriptor every five minutes
-	/// instead of every hour, until a newer copy that names another genesis
-	/// hash for that chain, or another DUB, waits for the next start, or the
-	/// published copy changes a pinned field, which only a new build takes.
+	/// instead of every hour. It stops once a newer copy waits for the next
+	/// start that names another genesis hash for each chain listed and, when
+	/// the DUB is listed, another DUB, or once the published copy changes a
+	/// pinned field, which only a new build takes.
 	pub mismatches: Vec<StackMismatch>,
 }
 
@@ -426,10 +427,10 @@ impl StackSource {
 		&self.running.stack
 	}
 
-	/// The DUB the core runs with: the running copy's when that copy also
-	/// names a TURN server, the bundled copy's otherwise, and `None` when
-	/// neither names one. A copy that names another DUB waits for the next
-	/// start, so it stays the same while the core runs.
+	/// The DUB the core runs with: the running copy's, or the bundled copy's
+	/// when the build ships one and the running copy does not name both a
+	/// DUB and a TURN server. `None` when there is none. A copy that names another DUB waits for
+	/// the next start, so it stays the same while the core runs.
 	pub fn dub(&self) -> Option<&str> {
 		self.running.services.dub()
 	}

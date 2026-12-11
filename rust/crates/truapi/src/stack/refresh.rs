@@ -18,8 +18,6 @@ use futures::{
 use trinity_stack::{Descriptor, FetchRequest, Pointer, Served};
 use truapi::latest::GenericError;
 
-#[cfg(not(target_arch = "wasm32"))]
-use super::{StackServices, dub_attester::DubCheckError};
 use super::{
 	ReservedValuesPolicy, Stack, StackError, StackFetchRequest, StackFetchResponse, StackRecords,
 	StackStatus,
@@ -27,6 +25,8 @@ use super::{
 	fetcher::{self, StackFetcher},
 	source::{Listing, StackSource},
 };
+#[cfg(not(target_arch = "wasm32"))]
+use super::{StackServices, dub_attester::DubCheckError};
 use crate::{
 	BackgroundTask, Spawner,
 	chain_runtime::{GenesisCheck, GenesisHashes},
@@ -55,8 +55,8 @@ const STORE_TIMEOUT: Duration = Duration::from_secs(30);
 /// past this the core starts as if it stored none.
 const RECORD_READ_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// What a host does for the stack the core runs: fetch its descriptor, and
-/// show what the core reports about it. After a failed fetch the core keeps
+/// What a host does for the stack the core runs: fetch its descriptor and
+/// its DUB's attester, and show what the core reports about it. After a failed fetch the core keeps
 /// what it holds and tries again later.
 pub trait StackHost: StackFetcher {
 	/// The stack's status when the refresh starts, and again whenever it
@@ -324,7 +324,8 @@ impl StackRefresh {
 		let checked = dub_attester::check_dub_for_claim(services, fetcher, people, timer).await;
 		let Err(DubCheckError::OutOfService { .. }) = checked else { return checked };
 		self.fetch_now(fetcher).await;
-		match self.shared.source().next_start_services() {
+		let next_start = self.shared.source().next_start_services();
+		match next_start {
 			Ok(next)
 				if next.dub != services.dub ||
 					next.people_genesis() != services.people_genesis() =>

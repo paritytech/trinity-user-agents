@@ -2707,7 +2707,8 @@ fn a_claim_checks_the_dub_through_the_hosts_callbacks() {
 		crate::test_support::with_dub(descriptor, dub)
 	};
 	let check = |attestations_left, served| {
-		let database_directory = tempfile::tempdir().unwrap().keep().to_string_lossy().into_owned();
+		let directory = tempfile::tempdir().expect("a temporary directory");
+		let database_directory = directory.path().to_string_lossy().into_owned();
 		let services = claim_stack()
 			.launch_services(database_directory.clone())
 			.expect("the bundled copy names every service");

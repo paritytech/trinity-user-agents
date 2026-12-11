@@ -139,7 +139,7 @@ impl BundledStack {
 /// [`DubCheckError::RestartRequired`] when the copy the next start reads
 /// names another DUB or People chain than `services`, and with
 /// [`DubCheckError::OutOfService`] otherwise. When the database does not open,
-/// it refuses without the fetch.
+/// or the stack does not load from it, it refuses without the fetch.
 // Not a `BundledStack` method: a record method that takes a foreign trait
 // drops the record's `Equatable` and `Hashable` conformance in Swift.
 #[uniffi::export]
