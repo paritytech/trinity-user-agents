@@ -20,10 +20,15 @@ enum TabBarFoldDerived: Equatable {
 }
 
 extension TabBarVisibilityState {
-    /// The state a bar shows for a screen's derived fold and the user's override; a derived hide wins.
-    init(derived: TabBarFoldDerived, override: TabBarFoldOverride) {
+    /// The state a bar shows for a screen's derived fold and the user's override; a derived hide wins. While the
+    /// bar is always shown, a tuck is ignored and every other fold resolves to shown.
+    init(derived: TabBarFoldDerived, override: TabBarFoldOverride, isAlwaysShown: Bool) {
         guard derived != .hidden else {
             self = .hidden
+            return
+        }
+        guard !isAlwaysShown else {
+            self = .shown
             return
         }
         switch override {
@@ -46,9 +51,12 @@ extension TabBarVisibilityState {
     }
 
     /// The override a new screen starts with when the bar comes from this state. Only a tucked bar carries over,
-    /// so the new screen's derived state decides otherwise.
-    var carriedOverride: TabBarFoldOverride {
-        self == .tucked ? .tucked : .none
+    /// so the new screen's derived state decides otherwise. Nothing carries while the bar is always shown.
+    func carriedOverride(isAlwaysShown: Bool) -> TabBarFoldOverride {
+        guard !isAlwaysShown, self == .tucked else {
+            return .none
+        }
+        return .tucked
     }
 
     /// A swap between tucked and hidden keeps the bar off screen at both ends, so it is written without animation.

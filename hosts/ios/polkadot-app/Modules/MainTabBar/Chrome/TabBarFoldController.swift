@@ -79,7 +79,7 @@ final class TabBarFoldController {
 
     func update(context: TabBarChromeContext) {
         if context.screen !== navigationScreen {
-            userOverride = state.carriedOverride
+            userOverride = state.carriedOverride(isAlwaysShown: isAlwaysShown)
         }
         foldDerived = context.foldDerived
         navigationScreen = context.screen
@@ -101,8 +101,8 @@ final class TabBarFoldController {
     func resolvedState(for context: TabBarChromeContext) -> TabBarVisibilityState {
         let override = context.screen === navigationScreen
             ? userOverride
-            : state.carriedOverride
-        return TabBarVisibilityState(derived: context.foldDerived, override: override)
+            : state.carriedOverride(isAlwaysShown: isAlwaysShown)
+        return TabBarVisibilityState(derived: context.foldDerived, override: override, isAlwaysShown: isAlwaysShown)
     }
 
     /// Moves the chrome toward `state` in sync with a navigation transition. Unlike `apply(state:)`
@@ -221,12 +221,17 @@ final class TabBarFoldController {
         rescheduleAutoHide()
     }
 
-    /// Turns the always-shown setting on or off. Turning it on restores a tucked Docklet to Shown along its Path.
+    /// Turns the always-shown setting on or off. Turning it on restores a tucked Docklet to Shown along its Path and
+    /// drops any tuck the user chose. Turning it off moves nothing: a Shown Docklet on a tucked-derived screen stays
+    /// Shown as the screen's override.
     func setAlwaysShown(_ isOn: Bool) {
         isAlwaysShown = isOn
         setAutoHideBlocked(.alwaysShown, isOn)
-        if isOn, state == .tucked {
-            setUserOverride(.shown)
+        if isOn {
+            userOverride = .none
+            apply(state: policyState, isUserDriven: true)
+        } else if state == .shown, foldDerived == .tucked {
+            userOverride = .shown
         }
     }
 
@@ -250,7 +255,7 @@ private extension TabBarFoldController {
     }
 
     var policyState: TabBarVisibilityState {
-        TabBarVisibilityState(derived: foldDerived, override: userOverride)
+        TabBarVisibilityState(derived: foldDerived, override: userOverride, isAlwaysShown: isAlwaysShown)
     }
 
     var geometry: DockletGeometry {
