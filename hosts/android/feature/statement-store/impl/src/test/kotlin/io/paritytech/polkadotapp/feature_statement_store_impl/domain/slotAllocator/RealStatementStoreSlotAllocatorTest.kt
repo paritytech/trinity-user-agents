@@ -31,7 +31,9 @@ import io.paritytech.polkadotapp.test_shared.anyUInt
 import io.paritytech.polkadotapp.test_shared.eq
 import io.paritytech.polkadotapp.test_shared.eqUInt
 import io.paritytech.polkadotapp.test_shared.whenever
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -98,6 +100,15 @@ class RealStatementStoreSlotAllocatorTest {
         withChainContext()
         withRenewerSucceeds()
         withNoTrackedPriorities()
+    }
+
+    @Test
+    fun `propagates cancellation instead of returning a failure`() {
+        runBlocking { whenever(contextResolver.resolve()).thenReturn(Result.failure(CancellationException("teardown"))) }
+
+        assertThrows(CancellationException::class.java) {
+            runBlocking { allocate(OnExistingAllocationStrategy.IGNORE, SlotPriority.Normal) }
+        }
     }
 
     @Test
