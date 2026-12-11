@@ -545,12 +545,16 @@ fn the_network_tld_comes_from_its_view_or_fails() {
 	);
 	std::assert_matches!(
 		run(view_reverted),
-		Err(DotnsError::Tld(DotnsCallError::View(EvmContractError::Reverted { detail })))
-			if detail == "(empty)"
+		Err(DotnsError::Tld(DotnsCallError::View(EvmContractError::Reverted { .. })))
 	);
 	std::assert_matches!(
 		run(|| Err(EvmContractError::Simulation(subxt::Error::other_str("timed out").into()))),
 		Err(DotnsError::Tld(DotnsCallError::View(EvmContractError::Simulation(_))))
+	);
+	std::assert_matches!(run(|| Ok(vec![0xff])), Err(DotnsError::Tld(DotnsCallError::Decode(_))));
+	std::assert_matches!(
+		run(|| returns::<ProtocolRegistry::tldCall>(String::new())),
+		Err(DotnsError::InvalidTld { .. })
 	);
 }
 

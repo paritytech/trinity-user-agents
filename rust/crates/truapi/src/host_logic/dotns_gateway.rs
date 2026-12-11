@@ -482,6 +482,12 @@ pub enum DotnsError {
 	/// The network's top-level domain could not be read.
 	#[error("ProtocolRegistry.tld()")]
 	Tld(#[source] DotnsCallError),
+	/// The network's top-level domain is invalid.
+	#[error("ProtocolRegistry.tld() returned {tld:?}, which is not a valid TLD")]
+	InvalidTld {
+		/// Value that `tld()` returned.
+		tld: String,
+	},
 	/// The dotNS release the deployment declares could not be read.
 	#[error("ProtocolRegistry.protocolVersion()")]
 	ProtocolVersion(#[source] DotnsCallError),

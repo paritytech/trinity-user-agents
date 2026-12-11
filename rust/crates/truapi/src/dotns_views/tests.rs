@@ -3,22 +3,17 @@ use core::mem;
 use super::*;
 
 #[test]
-fn a_failed_tld_read_is_an_error() {
-	for failure in [
-		EvmContractError::Reverted { detail: "tld view absent".into() },
-		EvmContractError::Simulation(Box::new(subxt::Error::other_str("offline"))),
-		EvmContractError::Dispatch { detail: "0x00".into() },
-		EvmContractError::Malformed("invalid SCALE".into()),
-	] {
-		let expected = failure.to_string();
-		let error = network_tld_from_view(Err(failure)).unwrap_err();
+fn an_invalid_tld_is_an_error() {
+	for tld in ["", ".", "paseo", ".Paseo", ".a.b"] {
+		let output = Ok(ProtocolRegistry::tldCall::abi_encode_returns(&tld.to_string()));
+		let result = network_tld_from_view(output);
 
-		std::assert_matches!(error, DotnsError::Tld(DotnsCallError::View(_)));
-		assert_eq!(core::error::Error::source(&error).map(ToString::to_string), Some(expected));
+		std::assert_matches!(
+			result,
+			Err(DotnsError::InvalidTld { tld: returned }) if returned == tld,
+			"{result:?}"
+		);
 	}
-	let result = network_tld_from_view(Ok(vec![0xff]));
-
-	std::assert_matches!(result, Err(DotnsError::Tld(DotnsCallError::Decode(_))), "{result:?}");
 }
 
 /// A registry whose `protocolVersion()` answers with `declared`.

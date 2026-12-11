@@ -10,6 +10,7 @@ use crate::{
 		DotnsCallError, DotnsError, DotnsPopController, DotnsTransport, ProtocolRegistry,
 		discover_pop_controller, namehash_under,
 	},
+	platform::is_dns_label,
 };
 
 /// Runs a contract view and decodes its return data, retaining which stage failed.
@@ -87,24 +88,30 @@ pub async fn declares_release_at_least<T: DotnsTransport + ?Sized>(
 
 /// The network TLD with its leading dot (`.paseo`), read from `ProtocolRegistry.tld()`.
 ///
-/// Every failure to read the TLD, including the revert of a registry without
-/// `tld()`, returns [`DotnsError::Tld`], because a wrong TLD would drop every
-/// label that carries the real one.
+/// Returns the same errors as [`network_tld_from_view`].
 pub async fn network_tld<T: DotnsTransport + ?Sized>(
 	transport: &mut T,
-	registry: &[u8; 20],
+	protocol_registry: &[u8; 20],
 ) -> Result<String, DotnsError> {
-	let output = transport.view(registry, ProtocolRegistry::tldCall {}.abi_encode()).await;
+	let output = transport
+		.view(protocol_registry, ProtocolRegistry::tldCall {}.abi_encode())
+		.await;
 	network_tld_from_view(output)
 }
 
 /// Decodes a completed `ProtocolRegistry.tld()` view.
 ///
-/// Returns [`DotnsError::Tld`] when [`decode_view`] fails.
+/// Returns [`DotnsError::Tld`] when [`decode_view`] fails, and
+/// [`DotnsError::InvalidTld`] when the TLD is not a dot followed by a label that
+/// [`is_dns_label`] accepts. A wrong TLD would drop every label carrying the real one.
 pub fn network_tld_from_view(
 	output: Result<Vec<u8>, EvmContractError>,
 ) -> Result<String, DotnsError> {
-	decode_view::<ProtocolRegistry::tldCall>(output).map_err(DotnsError::Tld)
+	let tld = decode_view::<ProtocolRegistry::tldCall>(output).map_err(DotnsError::Tld)?;
+	if !tld.strip_prefix('.').is_some_and(is_dns_label) {
+		return Err(DotnsError::InvalidTld { tld });
+	}
+	Ok(tld)
 }
 
 /// The node of the network TLD: `namehash(tld)` for a single-label TLD.

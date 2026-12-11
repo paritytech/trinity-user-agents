@@ -146,7 +146,7 @@ async fn a_profile_location_uses_the_deployments_contracts_and_tld() {
 }
 
 #[tokio::test]
-async fn missing_profile_contracts_mean_no_location_even_if_the_tld_view_fails() {
+async fn a_missing_profile_contract_means_no_location() {
 	for (registry, resolver) in
 		[(Address::ZERO, Address::repeat_byte(0x44)), (Address::repeat_byte(0x33), Address::ZERO)]
 	{
