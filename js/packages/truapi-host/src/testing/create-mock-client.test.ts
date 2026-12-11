@@ -187,6 +187,27 @@ suite("createMockClient", () => {
     );
   });
 
+  it("keeps a worker's host alive while the client is in use", async () => {
+    // The core stops a host's workers when the host is freed. A client that
+    // dropped its host would lose the worker at the next garbage collection,
+    // and every later call would wait for an answer that never comes.
+    const { client, dispose } = await createMockClient({
+      executionKind: "Worker",
+    });
+    try {
+      Bun.gc(true);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      const created = await client.chat.createRoom({
+        roomIdSource: "kept",
+        name: "Kept",
+        config: { productSource: true, reactionDetails: false },
+      });
+      expect(created.isOk()).toBe(true);
+    } finally {
+      dispose();
+    }
+  });
+
   it("passes HOP media to the host only from a node the test stack lists", async () => {
     // A host connects to the node of a HOP file to read it, so the core takes
     // media only from a node the stack lists. A suite lists its node in the
