@@ -122,13 +122,28 @@ jobs:
           CI_KEYSTORE_PASS: ${{ secrets.CI_KEYSTORE_PASS }}
           CI_KEYSTORE_KEY_ALIAS: ${{ secrets.CI_KEYSTORE_KEY_ALIAS }}
           CI_KEYSTORE_KEY_PASS: ${{ secrets.CI_KEYSTORE_KEY_PASS }}
+        # gradle.properties gives Gradle and the Kotlin daemon 8 GB each, which
+        # fills this runner's 16 GB before Cargo, so they are capped as in the
+        # nightly build. The emulator is x86_64, so the Rust libraries are built
+        # for that ABI alone. Memory is printed every 30 seconds so a runner that
+        # still dies leaves its last reading in this log.
         run: |
           set -euo pipefail
+          free -m
+          while sleep 30; do
+            free -m | awk '/^Mem:/ { m = "used=" $3 "M available=" $7 "M" }
+              /^Swap:/ { print "memory: " m " swap=" $3 "M" }'
+          done &
+          sampler=$!
+          trap 'kill "${sampler}" 2>/dev/null || true' EXIT
+          echo "rust.targets=x86_64" > local.properties
           ./gradlew --no-daemon \
+            "-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g" \
+            "-Pkotlin.daemon.jvmargs=-Xmx4g" \
             --init-script "${GITHUB_WORKSPACE}/e2e/host-playground/android/e2e.init.gradle.kts" \
             :app:assembleGpNightly
           mv app/build/outputs/apk/gp/nightly/app-gp-nightly.apk "${RUNNER_TEMP}/app-e2e.apk"
-          rm -f develop_key.jks app/google-services.json
+          rm -f develop_key.jks app/google-services.json local.properties
 
       # Readable only by this user, and never on a command line.
       - name: Write the test account's mnemonic
