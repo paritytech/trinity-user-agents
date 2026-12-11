@@ -11,29 +11,41 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
-class Migration78To79Test {
+class Migration79To80Test {
     @get:Rule
     val helper = MigrationTestHelper(
         InstrumentationRegistry.getInstrumentation(),
         AppDatabase::class.java
     )
 
-    // The migration only adds the declarations table, so the messages of a room keep their rows. A room starts with no
-    // declarations, and a new row starts at configuration generation 0.
+    // The migration only adds the declarations table, so the messages of a room and the contact device state that v79
+    // added keep their rows. A room starts with no declarations, and a new row starts at configuration generation 0.
     @Test
-    fun keepsTheMessagesAndStartsWithoutDeclarations() {
-        helper.createDatabase(TEST_DB, 78).apply {
+    fun keepsExistingRowsAndStartsWithoutDeclarations() {
+        helper.createDatabase(TEST_DB, 79).apply {
             execSQL(
                 "INSERT INTO chat_messages (id, chatId, timestamp, updatedAt, sortOrder, status, type, searchableContent, " +
                     "content, replyToMessageId, isInternal, origintype, originkey) " +
                     "VALUES ('m1', X'01', 1, 1, 1, 'NEW', 'TEXT', 'hi', X'00', NULL, 0, 'MIDDLEWARE', X'02')"
             )
+            execSQL(
+                "INSERT INTO contacts (accountId, chatKey, ourMetaAccountId, sharedSecretDerivationPath) " +
+                    "VALUES (X'0A', X'0B', 1, '//contact')"
+            )
+            execSQL(
+                "INSERT INTO contact_devices (contactAccountId, statementAccountId, encryptionPublicKey, status, " +
+                    "statusSentAt, locallyUpdatedAt) VALUES (X'0A', X'0C', X'0D', 'INACTIVE', 5, 7)"
+            )
             close()
         }
 
-        val migrated = helper.runMigrationsAndValidate(TEST_DB, 79, true)
+        val migrated = helper.runMigrationsAndValidate(TEST_DB, 80, true)
         try {
             assertEquals(listOf(listOf("m1", "hi")), migrated.rows("SELECT id, searchableContent FROM chat_messages"))
+            assertEquals(
+                listOf(listOf("INACTIVE", "5", "7")),
+                migrated.rows("SELECT status, statusSentAt, locallyUpdatedAt FROM contact_devices"),
+            )
             assertEquals(emptyList<List<String?>>(), migrated.rows("SELECT chatId FROM chat_room_declarations"))
 
             migrated.execSQL("INSERT INTO chat_room_declarations (chatId, description, placeholder) VALUES (X'01', 'A room', 'No games yet')")
