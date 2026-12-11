@@ -14,11 +14,15 @@ use std::time::Duration;
 #[cfg(target_arch = "wasm32")]
 use web_time::Duration;
 
+use std::sync::Arc;
+
 use crate::{
+	chain::{WatchedHead, WatchedStorage},
 	chain_runtime::ChainRuntime,
 	host_logic::{
 		dotns_gateway::{
-			DotnsError, DotnsIdentity, classify_labels, discover_pop_controller, resolve_labels,
+			DotnsError, DotnsIdentity, account_names_entry, classify_labels,
+			discover_pop_controller, resolve_labels,
 		},
 		session::SessionInfo,
 	},
@@ -26,7 +30,8 @@ use crate::{
 	session_usernames::SessionUsernames,
 };
 
-use futures::{FutureExt, pin_mut};
+use futures::{FutureExt, StreamExt, future::ready, pin_mut, stream::BoxStream};
+use subxt::utils::{AccountId32, H256};
 use tracing::{debug, instrument, warn};
 
 /// Budget for the whole username resolution of one session: every attempt for
@@ -129,6 +134,41 @@ pub async fn lookup_session_identity(
 		})
 		.await
 		.unwrap_or(LookupOutcome::Failed)
+}
+
+/// Yields when the gateway records a name for `session`'s identity account or
+/// root key in `DotnsGateway.AccountNames`, and first when such a record exists
+/// as the watch starts. The records are read at finalized heads, so a lookup at
+/// the best block after an item includes the registration.
+pub fn watch_gateway_registrations(
+	chain_storage: Arc<dyn WatchedStorage>,
+	asset_hub_chain_genesis_hash: [u8; 32],
+	session: &SessionInfo,
+) -> BoxStream<'static, ()> {
+	let accounts: Vec<(AccountId32,)> = [session.identity_account_id, Some(session.public_key)]
+		.into_iter()
+		.flatten()
+		.map(|account| (AccountId32(account),))
+		.collect();
+	chain_storage
+		.watch_entry_changes(
+			H256(asset_hub_chain_genesis_hash),
+			WatchedHead::Finalized,
+			account_names_entry(),
+			accounts,
+		)
+		.filter_map(|read| {
+			ready(match read {
+				Ok(records) => {
+					records.changed.iter().any(|(_, record)| record.is_some()).then_some(())
+				},
+				Err(error) => {
+					warn!(%error, "reading DotnsGateway.AccountNames failed");
+					None
+				},
+			})
+		})
+		.boxed()
 }
 
 /// Maximum lookup attempts per account on transient failure. The first attempt

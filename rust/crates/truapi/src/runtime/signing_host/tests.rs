@@ -10,6 +10,8 @@ mod local_preimages;
 mod product_call;
 mod raw_signing;
 mod remote_consent;
+#[cfg(not(target_arch = "wasm32"))]
+mod username_lookup;
 #[cfg(feature = "test-host")]
 mod withheld_resources;
 

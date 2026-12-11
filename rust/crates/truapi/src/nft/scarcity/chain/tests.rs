@@ -12,7 +12,7 @@ use crate::{
 		serve,
 	},
 	chain_runtime::{ChainRuntime, RuntimeFailure},
-	nft::scarcity::testing::{ASSET_HUB_METADATA_BYTES, asset_hub_metadata},
+	test_support::{ASSET_HUB_METADATA_BYTES, asset_hub_metadata},
 	time::{ManualTimer, Timer},
 };
 

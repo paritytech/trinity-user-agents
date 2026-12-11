@@ -1,28 +1,22 @@
 use std::{
-	sync::{Arc, Mutex},
+	sync::Arc,
 	time::{Duration, Instant},
 };
 
 use futures::{
 	StreamExt,
-	channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded},
+	channel::mpsc::{UnboundedReceiver, unbounded},
 	executor::block_on,
-	stream::BoxStream,
 };
-use subxt::{client::OnlineClientAtBlock, config::SubstrateConfig, utils::H256};
+use subxt::utils::H256;
 use tempfile::TempDir;
 
 use super::*;
 use crate::{
-	chain::{DecodableAtBlock, HashAndNumber, Node, RawStorageChanges, StorageSnapshot, serve},
-	chain_runtime::{ChainRuntime, RuntimeFailure},
-	nft::{
-		HeldItem, PurseId, PurseTag, insert_item_row,
-		scarcity::testing::{ASSET_HUB_METADATA_BYTES, asset_hub_metadata},
-		test_ledger,
-	},
+	chain::{DecodableAtBlock, HashAndNumber, RawStorageChanges},
+	nft::{HeldItem, PurseId, PurseTag, insert_item_row, test_ledger},
 	store::{Db, open_temporary_core_db},
-	time::{ManualTimer, Timer},
+	test_support::{AnnouncingWatchedStorage, WatchAnnouncement, asset_hub_metadata},
 };
 
 const GENESIS: H256 = H256([0xab; 32]);
@@ -57,83 +51,13 @@ const HOLDER_ITEM: TrackedHolding =
 /// How long a test waits for the tracker to write what it was told.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// A watch the tracker opened: the raw keys it asked for, and the channel a
-/// test reports their changes on.
-struct OpenedWatch {
-	keys: Vec<Vec<u8>>,
-	changes: UnboundedSender<Result<RawStorageChanges, RuntimeFailure>>,
-}
-
-/// A chain whose every watch a test scripts by hand. The client for encoding
-/// keys comes from a scripted node serving the Asset Hub runtime.
-struct ScriptedChain {
-	chain: ChainRuntime,
-	opened: Mutex<UnboundedSender<OpenedWatch>>,
-}
-
-impl ScriptedChain {
-	fn new(opened: UnboundedSender<OpenedWatch>) -> Self {
-		let mut node = Node::new(3, 5);
-		node.metadata = ASSET_HUB_METADATA_BYTES;
-		let (_node, _provider, chain) = serve(node);
-		Self { chain, opened: Mutex::new(opened) }
-	}
-}
-
-#[async_trait::async_trait]
-impl WatchedStorage for ScriptedChain {
-	async fn client_at_finalized_head(
-		&self,
-		genesis: H256,
-	) -> Result<OnlineClientAtBlock<SubstrateConfig>, RuntimeFailure> {
-		self.chain.client_at_finalized_head(genesis).await
-	}
-
-	async fn client_at(
-		&self,
-		genesis: H256,
-		at: HashAndNumber,
-	) -> Result<OnlineClientAtBlock<SubstrateConfig>, RuntimeFailure> {
-		self.chain.client_at(genesis, at).await
-	}
-
-	async fn watch_raw_key_changes(
-		&self,
-		_genesis: H256,
-		_head: WatchedHead,
-		keys: Vec<Vec<u8>>,
-	) -> Result<BoxStream<'static, Result<RawStorageChanges, RuntimeFailure>>, RuntimeFailure> {
-		let (changes, reported) = unbounded();
-		let opened = OpenedWatch { keys, changes };
-		self.opened
-			.lock()
-			.unwrap()
-			.unbounded_send(opened)
-			.expect("the test listens for watches");
-		Ok(reported.boxed())
-	}
-
-	async fn read_raw_keys_at(
-		&self,
-		_genesis: H256,
-		_at: H256,
-		_keys: Vec<Vec<u8>>,
-	) -> Result<StorageSnapshot, RuntimeFailure> {
-		Err(RuntimeFailure::host_failure("test", "this fake only watches"))
-	}
-
-	fn timer(&self) -> Arc<dyn Timer> {
-		Arc::new(ManualTimer::default())
-	}
-}
-
 /// A running tracker over a fresh ledger, the watches it opens, and the
 /// database it writes to.
 struct TrackerFixture {
 	_dir: TempDir,
 	db: Db,
 	ledger: NftLedger,
-	opened: UnboundedReceiver<OpenedWatch>,
+	opened: UnboundedReceiver<WatchAnnouncement>,
 	_tracker: HoldingTracker,
 }
 
@@ -146,7 +70,7 @@ fn tracker_after(prepare: impl FnOnce(&Db)) -> TrackerFixture {
 	let (announce, opened) = unbounded();
 	let tracker = HoldingTracker::start(HoldingTrackerDeps {
 		ledger: ledger.clone(),
-		storage: Arc::new(ScriptedChain::new(announce)),
+		storage: Arc::new(AnnouncingWatchedStorage::new(announce)),
 		genesis: GENESIS,
 		spawner: Spawner::for_test(),
 	});
@@ -178,7 +102,7 @@ fn raw_changes_at(number: u64, changed: Vec<(usize, Option<Vec<u8>>)>) -> RawSto
 }
 
 impl TrackerFixture {
-	fn next_watch(&mut self) -> OpenedWatch {
+	fn next_watch(&mut self) -> WatchAnnouncement {
 		block_on(self.opened.next()).expect("the tracker opens a watch")
 	}
 
@@ -211,7 +135,7 @@ fn holding_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<([u8; 32], TrackedHo
 	Ok((row.get("key")?, TrackedHolding { item, moves: row.get("moves")? }))
 }
 
-impl OpenedWatch {
+impl WatchAnnouncement {
 	/// Reports `changed`, by key position, at block `number`.
 	fn report(&self, number: u64, changed: Vec<(usize, Option<Vec<u8>>)>) {
 		let changes = raw_changes_at(number, changed);
@@ -291,7 +215,7 @@ fn new_item_keys_are_watched_by_a_watch_of_their_own() {
 	let allocated = block_on(fixture.ledger.allocate_items(PurseId(0), count)).expect("allocates");
 	let second = fixture.next_watch();
 
-	let watched_owners = |watch: &OpenedWatch| -> Vec<Vec<u8>> {
+	let watched_owners = |watch: &WatchAnnouncement| -> Vec<Vec<u8>> {
 		watch.keys.iter().map(|key| key[key.len() - 32..].to_vec()).collect()
 	};
 	assert_eq!(watched_owners(&first), vec![holder().to_vec()]);
