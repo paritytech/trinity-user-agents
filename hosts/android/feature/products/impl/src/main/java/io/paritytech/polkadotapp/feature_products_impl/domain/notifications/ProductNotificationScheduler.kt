@@ -68,7 +68,7 @@ class RealProductNotificationScheduler @Inject constructor(
 
     override suspend fun cancel(productId: ProductId, notificationId: NotificationId): Result<Unit> = runCancellableCatching {
         alarmManager.cancel(buildAlarmPendingIntent(productId, notificationId))
-        if (repository.delete(productId, notificationId)) telemetry.cancelled(productId, notificationId)
+        repository.delete(productId, notificationId)
     }
 
     override suspend fun cancelAllForProduct(productId: ProductId): Result<Unit> = runCancellableCatching {
@@ -77,7 +77,6 @@ class RealProductNotificationScheduler @Inject constructor(
             alarmManager.cancel(buildAlarmPendingIntent(row.productId, row.notificationId))
         }
         repository.deleteAllByProduct(productId)
-        pending.forEach { row -> telemetry.cancelled(row.productId, row.notificationId) }
     }
 
     override suspend fun restoreAll(): Result<Unit> = runCancellableCatching {
@@ -121,10 +120,7 @@ class RealProductNotificationScheduler @Inject constructor(
                 runCancellableCatching { repository.insert(scheduled) }
                     .mapError { ProductPushNotificationException.StoreFailed(notificationId, it) }
             }
-            .map {
-                telemetry.scheduled(scheduled)
-                notificationId
-            }
+            .map { notificationId }
     }
 
     private suspend fun <T> readBookings(read: suspend () -> T): Result<T> =

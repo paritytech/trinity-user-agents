@@ -12,14 +12,14 @@ enum HostLogVerdict: Equatable {
 /// Decides which logs leave the device, at the last gate before the SDK sends
 /// one.
 ///
-/// A log goes out only when it carries a `tag` this host writes, so a line that
-/// reaches the logger by a route nobody planned is turned away here rather than
-/// sent. What is left sends at most `linesPerWindow` lines per `window` under
-/// one key. A `truapi.core` line counts against its marker and a host event
-/// against its name, so one noisy marker cannot hide the others. The first line
-/// after a window that turned any away carries `droppedAttribute`, which counts
-/// them, so a key stuck in a loop costs that many lines a minute and says how
-/// many it stood in for.
+/// A log goes out only when it carries a `truapi.` tag, so a line that reaches
+/// the logger by a route nobody planned is turned away here rather than sent.
+/// What is left sends at most `linesPerWindow` lines per `window` under one
+/// key, and a `truapi.core` line counts against its marker rather than its tag,
+/// so one noisy marker cannot hide the others. The first line after a window
+/// that turned any away carries `droppedAttribute`, which counts them, so a key
+/// stuck in a loop costs that many lines a minute and says how many it stood in
+/// for.
 final class HostLogFilter: @unchecked Sendable {
     static let linesPerWindow = 60
     static let window: TimeInterval = 60
@@ -28,7 +28,6 @@ final class HostLogFilter: @unchecked Sendable {
     static let markerSeparator = ": "
     static let markerLimit = 96
     static let tagAttribute = "tag"
-    static let eventNameAttribute = "event.name"
     static let droppedAttribute = "dropped"
 
     private struct Window {
@@ -45,27 +44,16 @@ final class HostLogFilter: @unchecked Sendable {
         self.now = now
     }
 
-    /// Whether a log carrying `tag`, `body` and `eventName` may be sent.
-    func verdict(tag: String?, body: String, eventName: String?) -> HostLogVerdict {
-        guard let tag, Self.isOurs(tag) else { return .drop }
-        return admit(key: Self.key(tag: tag, body: body, eventName: eventName))
-    }
-
-    /// Whether this host writes `tag`. A log carrying any other tag, or none,
-    /// reached the logger by a route this host does not own.
-    private static func isOurs(_ tag: String) -> Bool {
-        tag == HostEvent.logTag || tag.hasPrefix(tagPrefix)
+    /// Whether a log carrying `tag` and `body` may be sent.
+    func verdict(tag: String?, body: String) -> HostLogVerdict {
+        guard let tag, tag.hasPrefix(Self.tagPrefix) else { return .drop }
+        return admit(key: Self.key(tag: tag, body: body))
     }
 
     /// What a log counts against: its marker where it has one, else its tag.
-    private static func key(tag: String, body: String, eventName: String?) -> String {
-        if tag == coreTag, let marker = coreMarker(of: body) {
-            return "\(tag) \(marker)"
-        }
-        if tag == HostEvent.logTag, let eventName, !eventName.isEmpty {
-            return "\(tag) \(eventName)"
-        }
-        return tag
+    private static func key(tag: String, body: String) -> String {
+        guard tag == coreTag, let marker = coreMarker(of: body) else { return tag }
+        return "\(tag) \(marker)"
     }
 
     /// The marker a `truapi.core` body names. A core event's body is the marker

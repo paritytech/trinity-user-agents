@@ -29,7 +29,8 @@ pub struct HostChatCreateRoomRequest {
 	/// exists. The host keeps it across restarts. A change of
 	/// `product_source` discards the stored messages or the cached pages of
 	/// the room, and its preview. A host that cannot keep this configuration
-	/// refuses the request and creates and changes nothing.
+	/// refuses the request with `UnsupportedConfig` and creates and changes
+	/// nothing.
 	pub config: ChatRoomConfig,
 }
 
@@ -68,6 +69,10 @@ pub enum HostChatCreateRoomError {
 		/// Human-readable reason.
 		reason: String,
 	},
+	/// The host cannot keep the configuration of the request. It created and
+	/// changed nothing.
+	#[display("the host cannot keep this room configuration")]
+	UnsupportedConfig,
 }
 
 /// Request to post a message to a chat room.
@@ -600,6 +605,7 @@ pub struct HostChatUpdateFeedRequest {
 
 /// Failure to push a change to the messages of a room.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 pub enum HostChatUpdateFeedError {
 	/// This product created no room with this id.
 	UnknownRoom,
@@ -613,8 +619,8 @@ pub enum HostChatUpdateFeedError {
 	MessageTooLarge,
 	/// In a room the host stores: a new or replaced message that names `"user"`
 	/// as its author, as the author of the message it quotes, or as one who
-	/// reacted to it; a reaction placed or removed as `"user"`; or `Edited` or
-	/// `Deleted` of a message the product did not write.
+	/// reacted to it; a reaction placed or removed as `"user"`; or `Edited`,
+	/// `Replaced` or `Deleted` of a message the product did not write.
 	NotOwner,
 }
 
@@ -832,32 +838,7 @@ pub struct HostChatSetRoomFooterRequest {
 /// product cannot write or react as this participant.
 const USER_PARTICIPANT_ID: &str = "user";
 
-impl ChatMessageBody {
-	/// Whether the body is a contact event, a call or a payment, which the
-	/// host draws with its own strings.
-	pub fn is_host_drawn(&self) -> bool {
-		matches!(self, Self::Event(_) | Self::Call(_) | Self::Payment(_))
-	}
-}
-
 impl ChatFeedUpdate {
-	/// Whether the update carries a body that the host draws itself: in the
-	/// message, in the message that a reply quotes, or in an edit.
-	pub fn has_host_drawn_body(&self) -> bool {
-		match self {
-			Self::New(message) | Self::Replaced(message) => {
-				let quoted = message.reply.as_ref().and_then(|reply| reply.preview.as_ref());
-				message.body.is_host_drawn() ||
-					quoted.is_some_and(|preview| preview.body.is_host_drawn())
-			},
-			Self::Edited { body, .. } => body.is_host_drawn(),
-			Self::ReactionPlaced { .. } |
-			Self::ReactionRemoved { .. } |
-			Self::StatusChanged { .. } |
-			Self::Deleted { .. } => false,
-		}
-	}
-
 	/// Whether the update names the host's user as the author of a message, of
 	/// the message that a reply quotes, of a reaction, or of a reaction that a
 	/// message's summaries count.
@@ -886,13 +867,6 @@ impl ChatMessage {
 }
 
 impl ChatRoomPreview {
-	/// Whether the preview shows a body that the host draws itself.
-	pub fn has_host_drawn_body(&self) -> bool {
-		let host_drawn = |message: &ChatPreviewMessage| message.body.is_host_drawn();
-		let reacted_to = self.last_reaction.as_ref().and_then(|reaction| reaction.message.as_ref());
-		self.last_message.as_ref().is_some_and(host_drawn) || reacted_to.is_some_and(host_drawn)
-	}
-
 	/// Whether the preview shows a message or a reaction of the host's user.
 	pub fn shows_the_user(&self) -> bool {
 		let by_user =

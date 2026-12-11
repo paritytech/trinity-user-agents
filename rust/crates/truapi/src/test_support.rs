@@ -2,6 +2,7 @@
 //! recording json-rpc connection, and SSO statement/frame builders.
 
 use std::{
+	collections::VecDeque,
 	sync::{
 		Arc, Mutex,
 		atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -25,7 +26,7 @@ use crate::{
 };
 
 use crate::platform::{
-	AccountAccessReview, AuthPresenter, AuthState, ChainProvider,
+	AccountAccessReview, AuthPresenter, AuthState, ChainProvider, ContentReview,
 	CoreStorage as PlatformCoreStorage, CoreStorageKey, CreateTransactionReview,
 	Features as PlatformFeatures, HostInfo, JsonRpcConnection, LocaleHost,
 	Navigation as PlatformNavigation, NftPurseDrainReview, Notifications as PlatformNotifications,
@@ -78,6 +79,55 @@ pub type MethodGates = Arc<Mutex<Vec<(&'static str, futures::channel::oneshot::R
 /// Response frames produced for an incoming JSON-RPC request on a connection
 /// opened for the chain with this genesis hash.
 pub type ChainRpcResponder = Arc<dyn Fn([u8; 32], &str) -> Vec<String> + Send + Sync>;
+
+/// People metadata whose `Honour` pallet has no `clear` call and stores every
+/// point as a vote.
+pub const PEOPLE_METADATA: &[u8] =
+	include_bytes!("../tests/fixtures/paseo-next-v2-metadata-v16.scale");
+
+/// Metadata of `next-people-paseo` at individuality-community `96a2438`, whose
+/// `Honour` pallet has `clear` and stores a point as a vote or a cleared point.
+pub const PEOPLE_METADATA_WITH_CLEAR: &[u8] =
+	include_bytes!("../tests/fixtures/next-people-paseo-metadata-v16.scale");
+
+/// People metadata without the `Honour` pallet.
+pub const PEOPLE_METADATA_WITHOUT_HONOUR: &[u8] =
+	include_bytes!("../tests/fixtures/paseo-next-v2-metadata.scale");
+
+/// A real `Members.Collections` value from the live People chain.
+/// Hand-encoding one means encoding `CollectionOwner` and `RingMode` too, and
+/// a wrong guess would make a test pass for the wrong reason.
+pub const LIVE_COLLECTION: &str = r#""0x000001043e000900""#;
+
+/// The answers a People chain client needs to open on `metadata`.
+pub fn people_chain(metadata: &[u8]) -> Vec<(&'static str, String)> {
+	vec![
+		(
+			"state_getRuntimeVersion",
+			r#"{"specVersion":1000000,"transactionVersion":1}"#.to_string(),
+		),
+		("chain_getBlockHash", format!(r#""0x{}""#, hex::encode([0u8; 32]))),
+		(
+			"Metadata_metadata_at_version",
+			format!(r#""0x{}""#, hex::encode(Some(metadata.to_vec()).encode())),
+		),
+	]
+}
+
+/// A People chain whose `Honour` pallet has no `clear` call, and whose only
+/// People ring has no keys, so the signed-in user is not a full person.
+pub fn people_chain_with_empty_ring() -> Vec<(&'static str, String)> {
+	let mut answers = people_chain(PEOPLE_METADATA);
+	answers.extend([
+		("chain_getFinalizedHead", format!(r#""0x{}""#, hex::encode([1u8; 32]))),
+		("state_getStorage", LIVE_COLLECTION.to_string()),
+		// `CurrentRingIndex` is 0, and ring 0 has no keys and no status.
+		("state_getStorage", r#""0x00000000""#.to_string()),
+		("state_getStorage", "null".to_string()),
+		("state_getStorage", "null".to_string()),
+	]);
+	answers
+}
 
 /// Block until `condition` holds, failing with `message` after two seconds.
 /// Background runtime tasks run on their own threads, so a test that observes
@@ -160,6 +210,18 @@ pub struct StubPlatform {
 	pub product_subtree_reviews: Arc<Mutex<Vec<ProductSubtreeReview>>>,
 	pub nft_purse_drain_confirmed: bool,
 	pub nft_purse_drain_reviews: Arc<Mutex<Vec<NftPurseDrainReview>>>,
+	pub content_confirmed: bool,
+	/// Every `Content` review passed to `confirm_user_action`, in order.
+	pub content_reviews: Arc<Mutex<Vec<ContentReview>>>,
+	/// Every Honour sheet shown, in order.
+	pub honour_reviews: Arc<Mutex<Vec<crate::platform::HonourReview>>>,
+	/// Every Honour sheet is declined instead of confirmed.
+	pub honour_declined: bool,
+	/// Pause the first Honour sheet until the test releases it.
+	pub honour_confirmation_gate: Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
+	/// Pause the first RPC answer after the user confirms an Honour sheet until
+	/// the test releases it, through `rpc_method_responses_gate`.
+	pub honour_registration_gate: Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
 	pub identity_disclosure_confirmed: bool,
 	pub identity_disclosure_error: Option<&'static str>,
 	pub identity_disclosure_calls: Arc<AtomicUsize>,
@@ -237,8 +299,8 @@ pub struct StubPlatform {
 	/// cannot outrun the response pump. Prefer it whenever a test drives a path
 	/// that decodes metadata or does other work between calls.
 	pub rpc_method_responses: Vec<(&'static str, String)>,
-	/// Hold the first connection's `rpc_method_responses` answers until the
-	/// test releases them.
+	/// Pause the next `rpc_method_responses` answer until the test releases
+	/// it.
 	pub rpc_method_responses_gate: Arc<Mutex<Option<futures::channel::oneshot::Receiver<()>>>>,
 	/// Hold the frames answering the next request whose frame contains each
 	/// key, usually a method name, until its receiver fires, so a chain
@@ -345,6 +407,9 @@ impl StubPlatform {
 pub enum SsoResponseScript {
 	/// Peer acknowledges the request and replies with `response`.
 	Success { session: SessionInfo, response: Box<RemoteMessage> },
+	/// Peer acknowledges each request and replies with the next of
+	/// `responses`, one request per connection.
+	Sequence { session: SessionInfo, responses: Arc<Mutex<VecDeque<RemoteMessage>>> },
 	/// Peer acknowledges the request and then sends `Disconnected`.
 	PeerDisconnect { session: SessionInfo },
 }
@@ -1010,6 +1075,18 @@ pub fn sso_success_response_script(
 	response: RemoteMessage,
 ) -> SsoResponseScript {
 	SsoResponseScript::Success { session: session.clone(), response: Box::new(response) }
+}
+
+/// Dynamic JSON-RPC response script whose SSO peer answers successive requests
+/// with `responses` in order.
+pub fn sso_response_sequence_script(
+	session: &SessionInfo,
+	responses: impl IntoIterator<Item = RemoteMessage>,
+) -> SsoResponseScript {
+	SsoResponseScript::Sequence {
+		session: session.clone(),
+		responses: Arc::new(Mutex::new(responses.into_iter().collect())),
+	}
 }
 
 /// Dynamic JSON-RPC response script where the SSO peer sends `Disconnected`.
@@ -1726,6 +1803,28 @@ fn retarget_sso_response(mut response: RemoteMessage, message_id: &str) -> Remot
 	response
 }
 
+/// Peer statement frame that answers the connection's submitted request with
+/// `response`.
+fn sso_response_frame(
+	sent: &Arc<Mutex<Vec<String>>>,
+	session: &SessionInfo,
+	response: RemoteMessage,
+) -> String {
+	let (_, request) = submitted_sso_request(sent, session);
+	let response = retarget_sso_response(response, &request.message_id);
+	new_statements_frame(
+		"peer-sub",
+		vec![sso_statement(
+			session,
+			pairing::SsoStatementData::Request {
+				request_id: format!("wallet-response-{}", request.message_id),
+				data: vec![response.encode()],
+			},
+			2,
+		)],
+	)
+}
+
 fn sso_scripted_responses(
 	sent: Arc<Mutex<Vec<String>>>,
 	script: SsoResponseScript,
@@ -1764,6 +1863,7 @@ fn sso_scripted_responses(
 				},
 				3 => match &script {
 					SsoResponseScript::Success { session, .. } |
+					SsoResponseScript::Sequence { session, .. } |
 					SsoResponseScript::PeerDisconnect { session } => {
 						let (statement_request_id, _) = submitted_sso_request(&sent, session);
 						Some((
@@ -1784,25 +1884,15 @@ fn sso_scripted_responses(
 				},
 				4 => match script {
 					SsoResponseScript::Success { session, response } => {
-						let (_, request) = submitted_sso_request(&sent, &session);
-						let response = retarget_sso_response(*response, &request.message_id);
-						Some((
-							new_statements_frame(
-								"peer-sub",
-								vec![sso_statement(
-									&session,
-									pairing::SsoStatementData::Request {
-										request_id: format!(
-											"wallet-response-{}",
-											request.message_id
-										),
-										data: vec![response.encode()],
-									},
-									2,
-								)],
-							),
-							5,
-						))
+						Some((sso_response_frame(&sent, &session, *response), 5))
+					},
+					SsoResponseScript::Sequence { session, responses } => {
+						let response = responses
+							.lock()
+							.expect("response list mutex poisoned")
+							.pop_front()
+							.expect("the SSO script has no response left");
+						Some((sso_response_frame(&sent, &session, response), 5))
 					},
 					SsoResponseScript::PeerDisconnect { session } => {
 						let (_, request) = submitted_sso_request(&sent, &session);
@@ -2022,22 +2112,21 @@ impl JsonRpcConnection for RecordingConnection {
 			return sso_scripted_responses(self.sent.clone(), script, self.sso_halted_subscribes);
 		}
 		if !self.method_responses.is_empty() {
-			let answers = method_keyed_responses(self.sent.clone(), self.method_responses.clone());
-			let gate = self
-				.method_responses_gate
-				.lock()
-				.expect("method responses gate mutex poisoned")
-				.take();
-			return match gate {
-				Some(gate) => Box::pin(
-					stream::once(async move {
-						gate.await.expect("method responses gate was released");
-						answers
-					})
-					.flatten(),
+			let gate = self.method_responses_gate.clone();
+			return Box::pin(
+				method_keyed_responses(self.sent.clone(), self.method_responses.clone()).then(
+					move |answer| {
+						let gate =
+							gate.lock().expect("method responses gate mutex poisoned").take();
+						async move {
+							if let Some(gate) = gate {
+								let _ = gate.await;
+							}
+							answer
+						}
+					},
 				),
-				None => answers,
-			};
+			);
 		}
 		if self.responses.is_empty() {
 			if self.chain_responses_end {
@@ -2393,6 +2482,43 @@ impl UserConfirmation for StubPlatform {
 					.push(review);
 				(None, self.nft_purse_drain_confirmed)
 			},
+			UserConfirmationReview::Content(review) => {
+				self.content_reviews
+					.lock()
+					.expect("content review list mutex poisoned")
+					.push(review);
+				(None, self.content_confirmed)
+			},
+			UserConfirmationReview::Honour(review) => {
+				self.honour_reviews
+					.lock()
+					.expect("Honour review list mutex poisoned")
+					.push(review);
+				let gate = self
+					.honour_confirmation_gate
+					.lock()
+					.expect("Honour confirmation gate mutex poisoned")
+					.take();
+				if let Some(gate) = gate {
+					gate.await.expect("the test dropped the Honour confirmation gate");
+				}
+				let confirmed = !self.honour_declined;
+				if confirmed {
+					// Moved under this lock, so a test that finds both gates empty
+					// knows a request waits for it.
+					let mut registration_gate = self
+						.honour_registration_gate
+						.lock()
+						.expect("Honour registration gate mutex poisoned");
+					if let Some(gate) = registration_gate.take() {
+						*self
+							.rpc_method_responses_gate
+							.lock()
+							.expect("method responses gate mutex poisoned") = Some(gate);
+					}
+				}
+				(None, confirmed)
+			},
 		};
 		if let Some(reason) = error {
 			return Err(v01::GenericError { reason: reason.to_string() });
@@ -2438,4 +2564,40 @@ impl PreimageHost for StubPlatform {
 		let value = self.preimage_lookup_value.clone();
 		Box::pin(stream::once(async move { Ok(value) }))
 	}
+}
+
+/// The Paseo Next Asset Hub metadata the decoding tests read calls against.
+pub fn asset_hub_fixture_metadata() -> subxt::ArcMetadata {
+	let bytes = include_bytes!(concat!(
+		env!("CARGO_MANIFEST_DIR"),
+		"/tests/fixtures/paseo-next-asset-hub-3004000-metadata.scale"
+	));
+	subxt::Metadata::decode_from(&bytes[..])
+		.expect("the Asset Hub fixture decodes")
+		.arc()
+}
+
+/// `System::remark(b"hi")` on the Asset Hub fixture: pallet 0, call 0, then
+/// the compact length and the bytes.
+pub const REMARK_HI_CALL: [u8; 5] = [0x00, 0x00, 0x08, 0x68, 0x69];
+
+/// A `create_and_submit_transaction` request for [`REMARK_HI_CALL`] on
+/// `genesis_hash`, signed by `origin_owner`'s first account.
+pub fn remark_hand_over_request(
+	origin_owner: &str,
+	genesis_hash: [u8; 32],
+) -> truapi::versioned::signing::HostCreateAndSubmitTransactionRequest {
+	truapi::versioned::signing::HostCreateAndSubmitTransactionRequest::V1(
+		v01::HostCreateAndSubmitTransactionRequest {
+			name: v01::DurableTransactionName { group: "group".into(), key: "key".into() },
+			origin: v01::TransactionOrigin::ProductAccount(account_id(origin_owner, 0)),
+			genesis_hash,
+			call_data: REMARK_HI_CALL.to_vec(),
+			retry_rules: v01::RetryRules {
+				max_retries: 1,
+				deadline: None,
+				retry_on: v01::RetryableFailures { expired: true, rejected: true },
+			},
+		},
+	)
 }

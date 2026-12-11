@@ -36,7 +36,8 @@ const RETRY_DELAY: Duration = Duration::from_secs(30);
 pub enum PaymentAssetReadError {
 	/// A chain did not answer, answered with a value that does not decode as
 	/// the entry's type, or its runtime does not declare an entry the read
-	/// needs with the keys it reads. Only the last is permanent.
+	/// needs with the keys it reads. Only the last is permanent; the other two
+	/// may pass.
 	#[error(transparent)]
 	Chain(#[from] StorageWatchError),
 	/// The runtime of the chain that issues the asset has no such pallet.
@@ -68,8 +69,8 @@ pub enum PaymentAssetReadError {
 impl PaymentAssetReadError {
 	/// Whether reading again cannot help.
 	///
-	/// Every failure is permanent except the [`Self::Chain`] failures that
-	/// variant does not call permanent.
+	/// Every failure is permanent except the two [`Self::Chain`] failures
+	/// that may pass.
 	pub fn is_permanent(&self) -> bool {
 		match self {
 			Self::Chain(error) => error.is_permanent(),
