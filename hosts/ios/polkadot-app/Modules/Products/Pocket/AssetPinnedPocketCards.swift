@@ -36,7 +36,7 @@ struct AssetPinnedPocketCards: PinnedPocketCards {
     ///
     /// shortcut: the app's copy shadows the product's file at the same path
     /// until the next app release.
-    static func image(at path: String) -> URL? {
+    nonisolated static func image(at path: String) -> URL? {
         guard path.hasPrefix("pocket/") else { return nil }
 
         return Bundle.main.url(forResource: path.replacingOccurrences(of: "/", with: "-"), withExtension: nil)
