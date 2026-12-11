@@ -581,6 +581,70 @@ fn statement_store_subscription_leaves_out_an_expired_statement() {
 	assert_eq!(first_page.statements, vec![signed_statement([9; 32])]);
 }
 
+/// Once the Statement Store reports a statement to any subscription, the
+/// store serves it and the host stops keeping it, whichever product
+/// submitted it.
+#[test]
+fn statement_store_page_drops_a_statement_another_product_submitted() {
+	let submitted = unexpired_statement([7; 32]);
+	let stored =
+		crate::host_logic::statement_store::signed_statement_to_scale(submitted.clone()).unwrap();
+	let platform = Arc::new(StubPlatform {
+		rpc_responses: vec![
+			subscribe_ack_frame("truapi:1", "remote-sub"),
+			new_statements_frame("remote-sub", vec![stored]),
+		],
+		..Default::default()
+	});
+	let host = ProductRuntimeHost::new(platform, runtime_config("myapp.dot"), Spawner::for_test());
+	let services = &host.connection.services;
+	services.cache_statement(&ProductId::for_test("other.dot"), submitted.clone());
+	let mut subscription = futures::executor::block_on(StatementStore::subscribe(
+		&host,
+		&CallContext::with_request_id("sub-other".to_string()),
+		RemoteStatementStoreSubscribeRequest::V1(
+			latest::RemoteStatementStoreSubscribeRequest::MatchAny(vec![[7; 32]]),
+		),
+	));
+
+	let Some(Ok(RemoteStatementStoreSubscribeItem::V1(page))) =
+		futures::executor::block_on(subscription.next())
+	else {
+		panic!("expected a statement page")
+	};
+
+	assert_eq!(page.statements, vec![submitted]);
+	assert!(
+		services
+			.cached_statements(
+				&ProductId::for_test("other.dot"),
+				TopicFilterKind::MatchAny,
+				&[[7; 32]]
+			)
+			.is_empty()
+	);
+}
+
+/// A statement already past its expiry is not kept, so at the bound it does
+/// not push out a statement that is still live.
+#[test]
+fn an_expired_statement_does_not_push_out_a_live_one() {
+	let platform = Arc::new(StubPlatform::default());
+	let host = ProductRuntimeHost::new(platform, runtime_config("myapp.dot"), Spawner::for_test());
+	let services = &host.connection.services;
+	let live = ProductId::for_test("myapp.dot");
+	for topic in 0..64u8 {
+		services.cache_statement(&live, unexpired_statement([topic; 32]));
+	}
+
+	services.cache_statement(&ProductId::for_test("other.dot"), signed_statement([200; 32]));
+
+	assert_eq!(
+		services.cached_statements(&live, TopicFilterKind::MatchAny, &[[0; 32]]),
+		vec![unexpired_statement([0; 32])]
+	);
+}
+
 /// A signed statement on `topic` whose expiry is far in the future.
 fn unexpired_statement(topic: [u8; 32]) -> latest::SignedStatement {
 	latest::SignedStatement { expiry: Some(u64::MAX), ..signed_statement(topic) }
