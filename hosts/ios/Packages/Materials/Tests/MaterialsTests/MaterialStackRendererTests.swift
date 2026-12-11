@@ -3,15 +3,16 @@ import Foundation
 import Metal
 import StructuredConcurrency
 import StructuredConcurrencyTestSupport
-import SwiftUI
 import Testing
 import TrUAPIHost
+import UIKit
 @testable import GPURendering
 @testable import Materials
 
 /// The renderer drives the core's own orientation Material on the simulator's GPU. The Base decides each row, so the
 /// colours at the top and bottom of the target show which way the Base was drawn.
 @Suite("Material stack renderer on the GPU", .timeLimit(.minutes(2)))
+@MainActor
 struct MaterialStackRendererTests {
     @Test func aBrokenFragmentFailsToPrepare() async throws {
         let fragment = try OrientationLayerFixture.source("orientation.fragment")
@@ -104,22 +105,55 @@ struct MaterialStackRendererTests {
 
     @MainActor
     @Test(arguments: [1, 2] as [CGFloat])
-    func aSnapshotOfAViewFillsTheBaseUprightAtEveryScale(scale: CGFloat) async throws {
+    func aUIKitDrawFillsTheBaseUprightAtEveryScale(scale: CGFloat) async throws {
         let gpu = try #require(GPUContext.shared)
         let renderer = try makeRenderer(fragment: OrientationLayerFixture.source("orientation.fragment"))
         try await renderer.prepare(context: gpu)
-        let content = VStack(spacing: 0) {
-            Color.red
-            Color.blue
+        try renderer.setBase(size: CGSize(width: 2, height: 2), scale: scale) { rect in
+            let (top, bottom) = rect.divided(atDistance: rect.height / 2, from: .minYEdge)
+            UIColor.red.setFill()
+            UIRectFill(top)
+            UIColor.blue.setFill()
+            UIRectFill(bottom)
+            return true
         }
-        try renderer.setBase(snapshotOf: content, size: CGSize(width: 2, height: 2), scale: scale)
         let target = try makeTarget(on: gpu)
 
         try await drawFrame(of: renderer, into: target, on: gpu, time: 0)
         expectRedAboveBlue(target)
     }
 
-    @Test func aBaseSurvivesWhileAnotherSurfaceShowsTheRenderer() async throws {
+    @MainActor
+    @Test func aDrawThatFailsLeavesNoBase() async throws {
+        let gpu = try #require(GPUContext.shared)
+        let renderer = try makeRenderer(fragment: OrientationLayerFixture.source("orientation.fragment"))
+        try await renderer.prepare(context: gpu)
+
+        #expect {
+            try renderer.setBase(size: CGSize(width: 2, height: 2), scale: 1) { _ in false }
+        } throws: { error in
+            if case .snapshotUnavailable? = error as? MaterialStackRendererError { return true }
+            return false
+        }
+        #expect(renderer.hasBase == false)
+    }
+
+    @MainActor
+    @Test func aSnapshotOfAViewOutsideAWindowThrowsSnapshotUnavailable() async throws {
+        let gpu = try #require(GPUContext.shared)
+        let renderer = try makeRenderer(fragment: OrientationLayerFixture.source("orientation.fragment"))
+        try await renderer.prepare(context: gpu)
+
+        #expect {
+            try renderer.setBase(snapshotOf: splitView(), size: CGSize(width: 2, height: 2), scale: 1)
+        } throws: { error in
+            if case .snapshotUnavailable? = error as? MaterialStackRendererError { return true }
+            return false
+        }
+        #expect(renderer.hasBase == false)
+    }
+
+    @Test func aBaseSurvivesItsLastSurfaceLeavingTheWindow() async throws {
         let gpu = try #require(GPUContext.shared)
         let renderer = try makeRenderer(fragment: OrientationLayerFixture.source("orientation.fragment"))
         try await renderer.prepare(context: gpu)
@@ -131,56 +165,27 @@ struct MaterialStackRendererTests {
         #expect(renderer.hasBase == true)
 
         renderer.surfaceDidChange(isInWindow: false)
-        #expect(renderer.hasBase == false)
+        #expect(renderer.hasBase == true)
     }
 
-    @Test func aRendererLeftOutOfItsWindowDrawsNothingOverItsNode() async throws {
-        let gpu = try #require(GPUContext.shared)
-        let renderer = try makeRenderer(fragment: OrientationLayerFixture.source("orientation.fragment"))
-        try await renderer.prepare(context: gpu)
-        renderer.surfaceDidChange(isInWindow: true)
-        try setBase(twoRowBase(), on: renderer)
-        let target = try makeTarget(on: gpu)
-        try await drawFrame(of: renderer, into: target, on: gpu, time: 0)
-
-        renderer.surfaceDidChange(isInWindow: false)
-        try await drawFrame(of: renderer, into: target, on: gpu, time: 0)
-
-        #expect(renderer.hasBase == false)
-        #expect(pixels(of: target) == [UInt8](repeating: 0, count: 16))
-
-        renderer.surfaceDidChange(isInWindow: false)
-        renderer.surfaceDidChange(isInWindow: true)
-        #expect(renderer.isInWindow == true)
-    }
-
-    @Test func returningToAWindowAsksForANewBaseThatDrawsTheSamePixels() async throws {
+    @Test func returningToAWindowDrawsTheKeptBaseWithoutANewOne() async throws {
         let gpu = try #require(GPUContext.shared)
         let fragment = try OrientationLayerFixture.source("orientation.fragment")
         let renderer = try makeRenderer(fragment: fragment, layerCount: 2, lastLayerReadsTime: true)
         try await renderer.prepare(context: gpu)
         renderer.surfaceDidChange(isInWindow: true)
-        let base = try twoRowBase()
-        try setBase(base, on: renderer)
+        try setBase(twoRowBase(), on: renderer)
         let target = try makeTarget(on: gpu)
         try await drawFrame(of: renderer, into: target, on: gpu, time: 0)
         let framePixels = pixels(of: target)
 
         renderer.surfaceDidChange(isInWindow: false)
         renderer.surfaceDidChange(isInWindow: true)
-        #expect(renderer.baseRequests == 1)
-
-        try setBase(base, on: renderer)
         try await drawFrame(of: renderer, into: target, on: gpu, time: 0)
+
+        #expect(renderer.isInWindow == true)
+        #expect(renderer.hasBase == true)
         #expect(pixels(of: target) == framePixels)
-    }
-
-    @Test func enteringAWindowBeforeAnyBaseDoesNotAskForOne() throws {
-        let renderer = try makeRenderer(fragment: OrientationLayerFixture.source("orientation.fragment"))
-
-        renderer.surfaceDidChange(isInWindow: true)
-
-        #expect(renderer.baseRequests == 0)
     }
 
     @Test func aBaseThatHasNotDrawnReportsNoDrawnBase() async throws {
@@ -207,7 +212,7 @@ struct MaterialStackRendererTests {
         renderer.encode(frame: GPUFrame(time: 0, motion: nil), into: commandBuffer, target: target)
         #expect(renderer.hasDrawnBase == false)
         try await completed(commandBuffer)
-        try await awaitDrawnBase(renderer)
+        try await awaitUntil { renderer.hasDrawnBase }
         #expect(renderer.hasDrawnBase == true)
 
         renderer.surfaceDidChange(isInWindow: false)
@@ -289,6 +294,19 @@ private extension MaterialStackRendererTests {
         try await completed(commandBuffer)
     }
 
+    /// A 2x2 point view whose top row is red and bottom row is blue.
+    @MainActor
+    func splitView() -> UIView {
+        let view = UIView(frame: CGRect(x: 0, y: 0, width: 2, height: 2))
+        let top = UIView(frame: CGRect(x: 0, y: 0, width: 2, height: 1))
+        top.backgroundColor = .red
+        let bottom = UIView(frame: CGRect(x: 0, y: 1, width: 2, height: 1))
+        bottom.backgroundColor = .blue
+        view.addSubview(top)
+        view.addSubview(bottom)
+        return view
+    }
+
     /// For a target drawn from a Base whose top row is red and bottom row is blue.
     func expectRedAboveBlue(_ target: MTLTexture) {
         let top = blueAndRed(of: target, row: 0)
@@ -307,22 +325,6 @@ private extension MaterialStackRendererTests {
                 return
             }
             throw CancellationError()
-        }
-    }
-
-    /// Returns once `renderer` has drawn its Base, failing rather than hanging if it never does. Observation is armed
-    /// before each check, so a change between two checks wakes the wait rather than being missed.
-    @MainActor
-    func awaitDrawnBase(_ renderer: MaterialStackRenderer) async throws {
-        try await withTimeout(.hangGuard) { @MainActor in
-            let (changes, signal) = AsyncStream.makeStream(of: Void.self)
-            while true {
-                try Task.checkCancellation()
-                if withObservationTracking({ renderer.hasDrawnBase }, onChange: { signal.yield() }) { return }
-                for await _ in changes {
-                    break
-                }
-            }
         }
     }
 
