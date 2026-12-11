@@ -651,6 +651,11 @@ async fn connection_setup(
 	registry: Arc<WsBridgeRegistry>,
 	logger: BridgeLogger,
 ) {
+	// Frames are small and answer one another; with Nagle on, one written before the last is ACKed
+	// waits for the peer's delayed ACK (40 ms or more on Android).
+	if let Err(err) = stream.set_nodelay(true) {
+		logger(with_socket_cause(CoreEvent::new(markers::WS_BRIDGE_ACCEPT_ERROR), &err));
+	}
 	let auth_result = tokio::time::timeout(
 		HANDSHAKE_TIMEOUT,
 		authenticate_and_upgrade(stream, peer, &registry, logger.clone()),
