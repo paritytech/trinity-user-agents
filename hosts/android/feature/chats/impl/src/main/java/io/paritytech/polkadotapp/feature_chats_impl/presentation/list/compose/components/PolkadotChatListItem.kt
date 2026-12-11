@@ -86,6 +86,14 @@ internal fun PolkadotChatListItem(
                     badge = chat.badge,
                     hasReaction = chat.hasReaction,
                 )
+            } else {
+                ChatItemBadges(
+                    modifier = Modifier
+                        .align(Alignment.End)
+                        .padding(top = PolkadotTheme.spacings.tiny),
+                    badge = chat.badge,
+                    hasReaction = chat.hasReaction,
+                )
             }
         }
     }

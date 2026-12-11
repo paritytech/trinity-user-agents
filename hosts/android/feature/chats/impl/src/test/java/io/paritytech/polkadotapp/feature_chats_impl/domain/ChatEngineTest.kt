@@ -43,6 +43,8 @@ class ChatEngineTest {
         originConfigurations = emptyMap(),
         chatRoomRepository = mockk(),
         deleteRoomUseCase = mockk(),
+        productRoomDeclarer = mockk(),
+        productFeedApplier = mockk(),
     )
 
     private val contactAccountId = ByteArray(32) { 1 }.intoAccountId()
