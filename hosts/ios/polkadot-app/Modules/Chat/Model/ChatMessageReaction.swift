@@ -27,6 +27,10 @@ extension Chat {
 
 extension Chat.MessageReaction: Operation_iOS.Identifiable {
     var identifier: String {
-        "\(messageId)_\(emoji)_\(origin.rawType)"
+        Self.identifier(messageId: messageId, emoji: emoji, originType: origin.rawType)
+    }
+
+    static func identifier(messageId: Chat.MessageId, emoji: String, originType: Int16) -> String {
+        "\(messageId)_\(emoji)_\(originType)"
     }
 }

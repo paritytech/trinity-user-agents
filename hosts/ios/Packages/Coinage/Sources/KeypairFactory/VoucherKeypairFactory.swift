@@ -14,6 +14,13 @@ public extension VoucherKeyDeriving {
     }
 }
 
+extension VoucherKeyDeriving {
+    func alias(for index: CoinageKeyIndex) throws -> Data {
+        try createKeyManager(index: index)
+            .deriveAlias(for: UnloadTokenContextBuilder.recyclerAliasContext)
+    }
+}
+
 enum VoucherEntropyDerivingError: Error {
     case invalidDerivationPath
 }
