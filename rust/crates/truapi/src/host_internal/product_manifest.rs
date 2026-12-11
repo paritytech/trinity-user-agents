@@ -9,11 +9,7 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
-use crate::{
-	host_internal::bulletin::BulletinCid,
-	image_loader::{ImageFormat, ImageReference},
-	platform::ProductId,
-};
+use crate::platform::{BulletinCid, ImageFormat, ImageReference, ProductBrand, ProductId};
 
 /// Manifest schema version this core parses.
 const SUPPORTED_SCHEMA_VERSION: u32 = 1;
@@ -54,18 +50,6 @@ pub struct RootManifest {
 	/// with no TLD suffix.
 	#[serde(default, rename = "trustedProducts")]
 	pub trusted_products: BTreeMap<String, Vec<Granted>>,
-}
-
-/// How a product is shown: the name and icon its root manifest gives it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
-pub struct ProductBrand {
-	/// The product's name, never blank.
-	pub display_name: String,
-	/// Its icon, for `load_image`. `None` when the manifest's icon has a CID
-	/// that does not parse or a format other than `png` or `jpeg`, which
-	/// costs the product its icon and nothing else.
-	pub icon: Option<ImageReference>,
 }
 
 /// The fields of a root manifest a brand is read from.

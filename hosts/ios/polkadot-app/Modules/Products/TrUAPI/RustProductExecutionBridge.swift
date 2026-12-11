@@ -209,10 +209,6 @@ class RustProductExecutionBridge: HostBridge, @unchecked Sendable {
     func transactionExtensionVersions() async throws -> ExtensionVersionMap {
         try TrUAPIExtensionVersions.make(chainRegistry: dependencies.chainRegistry)
     }
-
-    func authStateChanged(state: AuthState) {
-        dependencies.logger.info("[truapi.auth] \(dependencies.productId): \(state.logMarker)")
-    }
 }
 
 // MARK: - Theme
@@ -253,11 +249,7 @@ extension RustProductExecutionBridge: GameHostBridge {
         do {
             reply = try await askReminderPermissions(dependencies.reminderPermissionAsker)
         } catch {
-            await dependencies.gameReminders?.refuse(
-                productId: dependencies.productId,
-                startsAt: startDate,
-                reason: error.skipReason
-            )
+            await dependencies.gameReminders?.cancel(productId: dependencies.productId)
             throw HostRejection.Rejected(reason: error.reason)
         }
         await dependencies.gameReminders?.schedule(
@@ -313,14 +305,6 @@ private enum ReminderRefusal: Error {
         case .alarms: "alarms are turned off"
         case .notifications: "notifications are not allowed"
         case .calendar: "calendar access is turned off"
-        }
-    }
-
-    var skipReason: GameReminderEvent.SkipReason {
-        switch self {
-        case .alarms: .alarmsRefused
-        case .notifications: .notificationsRefused
-        case .calendar: .calendarRefused
         }
     }
 }

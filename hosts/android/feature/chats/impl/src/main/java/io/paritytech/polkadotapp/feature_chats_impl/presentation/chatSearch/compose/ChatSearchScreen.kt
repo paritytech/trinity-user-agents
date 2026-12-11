@@ -6,21 +6,13 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
@@ -44,7 +36,6 @@ import io.paritytech.polkadotapp.design.components.error.DefaultErrorState
 import io.paritytech.polkadotapp.design.components.icon.NovaIcons
 import io.paritytech.polkadotapp.design.components.icon.vectors.ArrowLeft
 import io.paritytech.polkadotapp.design.components.icon.vectors.Search
-import io.paritytech.polkadotapp.design.components.navigationbar.LocalAppNavigationBarInsets
 import io.paritytech.polkadotapp.design.components.progress.NovaCircularProgressIndicator
 import io.paritytech.polkadotapp.design.components.surface.PolkadotSurface
 import io.paritytech.polkadotapp.design.components.text.NovaText
@@ -53,7 +44,7 @@ import io.paritytech.polkadotapp.design.theme.PolkadotTheme
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatId
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.chatSearch.ChatSearchViewModel
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.chatSearch.compose.components.ChatSearchNoResults
-import io.paritytech.polkadotapp.feature_chats_impl.presentation.chatSearch.compose.components.ChatSearchPersonAvatarSize
+import io.paritytech.polkadotapp.feature_chats_impl.presentation.chatSearch.compose.components.ChatSearchPersonList
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.chatSearch.compose.components.ChatSearchPersonRow
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.chatSearch.compose.components.ChatSearchPrompt
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.chatSearch.compose.components.ChatSearchResultsSections
@@ -222,66 +213,33 @@ private fun RecentsList(
     recents: ImmutableList<RecentChatUiModel>,
     actions: RecentsActions,
 ) {
-    Column(modifier = Modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(
-                    horizontal = PolkadotTheme.spacings.extraMedium,
-                    vertical = PolkadotTheme.spacings.small
-                ),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            NovaText(
-                text = stringResource(RCommon.string.chat_search_recents_header),
-                style = PolkadotTheme.typography.caption.medium,
-                color = PolkadotTheme.colors.fg.secondary,
-            )
-
+    ChatSearchPersonList(
+        title = stringResource(RCommon.string.chat_search_recents_header),
+        items = recents,
+        key = { it.key },
+        headerAction = {
             NovaText(
                 modifier = Modifier.clickable(onClick = actions.onClearAll),
                 text = stringResource(RCommon.string.chat_search_recents_clear),
                 style = PolkadotTheme.typography.caption.medium,
                 color = PolkadotTheme.colors.fg.secondary,
             )
-        }
+        },
+    ) { recent ->
+        Box {
+            ChatSearchPersonRow(
+                title = recent.title,
+                avatarModel = recent.avatarModel,
+                status = recent.status,
+                onClick = { actions.onTapped(recent.chatId) },
+                onLongClick = { actions.onLongPress(recent.chatId) },
+            )
 
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = LocalAppNavigationBarInsets.current.asPaddingValues()
-        ) {
-            itemsIndexed(
-                items = recents,
-                key = { _, recent -> recent.key }
-            ) { index, recent ->
-                Column {
-                    Box {
-                        ChatSearchPersonRow(
-                            title = recent.title,
-                            avatarModel = recent.avatarModel,
-                            status = recent.status,
-                            onClick = { actions.onTapped(recent.chatId) },
-                            onLongClick = { actions.onLongPress(recent.chatId) },
-                        )
-
-                        RecentActionMenu(
-                            expanded = recent.isMenuOpen,
-                            onDismissRequest = actions.onDismissMenu,
-                            onRemoveClick = { actions.onRemove(recent.chatId) },
-                        )
-                    }
-
-                    if (index < recents.lastIndex) {
-                        HorizontalDivider(
-                            modifier = Modifier.padding(
-                                start = ChatSearchPersonAvatarSize + PolkadotTheme.spacings.extraMedium * 2,
-                                end = PolkadotTheme.spacings.extraMedium
-                            )
-                        )
-                    }
-                }
-            }
+            RecentActionMenu(
+                expanded = recent.isMenuOpen,
+                onDismissRequest = actions.onDismissMenu,
+                onRemoveClick = { actions.onRemove(recent.chatId) },
+            )
         }
     }
 }

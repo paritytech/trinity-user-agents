@@ -6,7 +6,10 @@ use truapi::latest::{
 };
 
 use crate::{
-	platform::{ProductContext, ResourceAllocationReview, SignVrfReview},
+	platform::{
+		ConfirmationRequester, ConfirmationTitle, ContentReview, ProductContext,
+		ResourceAllocationReview, SignVrfReview,
+	},
 	test_support::{
 		StubPlatform, account_id, dot_test_stack, paseo_test_stack, raw_payload, sign_payload_data,
 	},
@@ -165,7 +168,7 @@ fn transaction_signed_by(owner: &str) -> ProductAccountTxPayload {
 
 /// Every review that asks `caller` for a signature by `owner`'s first account,
 /// through the product calls and the legacy-account calls.
-fn signing_reviews(caller: &ProductId, owner: &str) -> [UserConfirmationReview; 7] {
+fn signing_reviews(caller: &ProductId, owner: &str) -> [UserConfirmationReview; 8] {
 	let calling_product_id = Some(caller.clone());
 	let account = account_id(owner, 0);
 	let legacy = LegacySigningAccount::Product(account.clone());
@@ -216,7 +219,21 @@ fn signing_reviews(caller: &ProductId, owner: &str) -> [UserConfirmationReview; 
 			request: legacy_raw_request(),
 			watermarked: false,
 		}),
+		product_call_review(caller, owner),
 	]
+}
+
+/// The review of a call `caller` hands over for `owner`'s first account.
+fn product_call_review(caller: &ProductId, owner: &str) -> UserConfirmationReview {
+	UserConfirmationReview::Content(ContentReview {
+		requester: ConfirmationRequester { product_id: caller.clone(), brand: None },
+		origin: ConfirmationOrigin::ProductAccount(account_id(owner, 0)),
+		title: ConfirmationTitle::Call {
+			pallet_name: String::from("System"),
+			call_name: String::from("remark"),
+		},
+		blocks: vec![],
+	})
 }
 
 fn legacy_raw_request() -> HostSignRawWithLegacyAccountRequest {
@@ -231,7 +248,7 @@ fn a_product_signs_with_its_own_account_without_a_review() {
 	let skips = signing_reviews(&product.product_id, "myapp.dot").map(|review| {
 		skips_review(&dot_test_stack(), AccountCaller::Local { product: &product }, &review)
 	});
-	assert_eq!(skips, [true; 7]);
+	assert_eq!(skips, [true; 8]);
 }
 
 /// Signing with another product's account needs that product's grant, which
@@ -242,7 +259,20 @@ fn a_product_signing_with_another_products_account_is_reviewed() {
 	let skips = signing_reviews(&product.product_id, "other.dot").map(|review| {
 		skips_review(&dot_test_stack(), AccountCaller::Local { product: &product }, &review)
 	});
-	assert_eq!(skips, [false; 7]);
+	assert_eq!(skips, [false; 8]);
+}
+
+/// A product the stack trusts hands over calls for other products' accounts
+/// as it signs transactions with them.
+#[test]
+fn a_trusted_product_hands_over_a_call_for_another_products_account_without_a_review() {
+	let product = ProductContext::new(ProductId::for_test("dim2.dot"));
+	let review = product_call_review(&product.product_id, "other.dot");
+	let caller = AccountCaller::Local { product: &product };
+	assert!(
+		skips_review(&dot_test_stack(), caller, &review),
+		"a product the stack trusts approves transactions for any account without a prompt"
+	);
 }
 
 /// The wallet's identity account belongs to no product, so a product signing

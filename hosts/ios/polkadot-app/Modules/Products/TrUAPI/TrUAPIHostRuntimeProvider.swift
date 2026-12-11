@@ -167,8 +167,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         let chainConnections = TrUAPIV2SpecConnectionPool(
             chainRegistry: chainRegistry,
             applicationHandler: ApplicationHandler(),
-            dateProvider: NowDateProvider(),
-            logger: logger
+            dateProvider: NowDateProvider()
         )
 
         let bridge = RustHostRuntimeBridge(
