@@ -108,7 +108,7 @@ async function pairingHostStarter(): Promise<
     WasmPairingHostRuntime.create(
       {
         ...createWasmRawCallbacks(createMockHost().callbacks),
-        requestWorkerTransition: () => {},
+        startWorker: () => ({ stop() {} }),
       },
       { ...hostConfig, stack },
     );
@@ -121,6 +121,122 @@ const suite = wasmIsBuilt("web/truapi_server_bg.wasm")
   : describe.skip;
 
 suite("real WASM core ↔ createMockHost bridge", () => {
+  it.skipIf(!wasmIsBuilt("testing/truapi_server_bg.wasm"))(
+    "uses the Rust lifecycle for module, transport and late failure reports",
+    async () => {
+      const { createWasmRawCallbacks } =
+        await import("../generated/host-callbacks-adapter.js");
+      const { productId, ...config } = bundledRuntimeConfig();
+      for (const [bundle, hostRole] of [
+        ["web", "WasmPairingHostRuntime"],
+        ["testing", "WasmSigningHostRuntime"],
+      ] as const) {
+        const glue = new URL(
+          `../../dist/wasm/${bundle}/truapi_server.js`,
+          import.meta.url,
+        );
+        const binary = new URL(
+          `../../dist/wasm/${bundle}/truapi_server_bg.wasm`,
+          import.meta.url,
+        );
+        const module = await import(glue.href);
+        module.initSync({ module: readFileSync(binary) });
+        const Host = module[hostRole];
+        type Attempt = InstanceType<typeof module.WorkerAttempt>;
+        type Execution = InstanceType<typeof module.WasmWorkerExecution>;
+        const starts: Attempt[] = [];
+        const stops: bigint[] = [];
+        const callbacks = {
+          ...createWasmRawCallbacks(createMockHost().callbacks),
+          startWorker(attempt: Attempt) {
+            expect(attempt.productId).toBe(productId);
+            starts.push(attempt);
+            return {
+              id: attempt.id,
+              stop() {
+                stops.push(this.id);
+              },
+            };
+          },
+        };
+        const host = await Host.create(callbacks, config);
+        const states: unknown[] = [];
+        const finished = Promise.withResolvers<void>();
+        const observer = host.observeWorker(
+          productId,
+          (name: string, execution?: Execution) => {
+            states.push(execution === undefined ? name : [name, execution.id]);
+            execution?.free();
+            if (name === "finished") finished.resolve();
+          },
+        );
+        const claim = host.claimWorker(productId);
+        const first = starts[0]!;
+        function connect(attempt: Attempt) {
+          const channel = new MessageChannel();
+          const core = attempt.openExecution({
+            emitFrame: (frame: Uint8Array) => channel.port1.postMessage(frame),
+          });
+          channel.port1.onmessage = (event: MessageEvent) =>
+            void core.receiveFrame(event.data);
+          const provider = createMessagePortProvider(channel.port2);
+          return {
+            handshake: () =>
+              createClient(createTransport(provider)).system.handshake(),
+            close() {
+              channel.port1.close();
+              channel.port2.close();
+              core.free();
+            },
+          };
+        }
+        const other = await Host.create(callbacks, config);
+        const otherClaim = other.claimWorker(productId);
+        const otherAttempt = starts.pop()!;
+        expect(first).toBeInstanceOf(module.WorkerAttempt);
+        expect(otherAttempt.id).toBe(first.id);
+        const original = connect(first);
+        const concurrent = connect(otherAttempt);
+        (await original.handshake())._unsafeUnwrap();
+        expect(first.moduleStarted()).toBe(true);
+        expect(first.failed("module exited")).toBe(true);
+        const second = starts[1]!;
+        expect(second.id).toBeGreaterThan(first.id);
+        expect(first.failed("late exit")).toBe(false);
+        expect(() => first.openExecution({ emitFrame() {} })).toThrow(/closed/);
+        const replacement = connect(second);
+        expect(second.moduleStarted()).toBe(true);
+        (await replacement.handshake())._unsafeUnwrap();
+        claim.free();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(stops).toEqual([first.id, second.id]);
+        expect(states).toEqual([
+          "idle",
+          "pending",
+          ["running", first.id],
+          "pending",
+          ["running", second.id],
+          "idle",
+        ]);
+        otherClaim.free();
+        other.free();
+        expect(() => otherAttempt.openExecution({ emitFrame() {} })).toThrow(
+          /closed/,
+        );
+        otherAttempt.free();
+        concurrent.close();
+        original.close();
+        replacement.close();
+        first.free();
+        second.free();
+        host.free();
+        await finished.promise;
+        expect(states.at(-1)).toBe("finished");
+        observer.free();
+      }
+    },
+  );
+
   it("constructs normalized product IDs through the existing Rust core", async () => {
     const { initSync, parseProductId } = await import(glueUrl.href);
     initSync({ module: readFileSync(wasmUrl) });
@@ -145,7 +261,7 @@ suite("real WASM core ↔ createMockHost bridge", () => {
     const runtime = await WasmPairingHostRuntime.create(
       {
         ...createWasmRawCallbacks(createMockHost().callbacks),
-        requestWorkerTransition: () => {},
+        startWorker: () => ({ stop() {} }),
       },
       hostConfig,
     );
@@ -213,14 +329,9 @@ suite("real WASM core ↔ createMockHost bridge", () => {
       return readCoreStorage(key);
     };
 
-    // The pairing-host runtime takes the platform callbacks and host config;
-    // the per-product core is derived from it with its own frame sink.
-    // `requestWorkerTransition` is a raw bridge callback rather than a generated
-    // host callback, so the worker runtime supplies it outside the adapter and
-    // a harness has to do the same.
     const raw = {
       ...createWasmRawCallbacks(mock.callbacks),
-      requestWorkerTransition: () => {},
+      startWorker: () => ({ stop() {} }),
     };
     const { productId, ...hostConfig } = bundledRuntimeConfig();
     const runtime = await WasmPairingHostRuntime.create(raw, hostConfig);
@@ -376,7 +487,7 @@ suite("real WASM core ↔ createMockHost bridge", () => {
       WasmPairingHostRuntime.create(
         {
           ...createWasmRawCallbacks(mock.callbacks),
-          requestWorkerTransition: () => {},
+          startWorker: () => ({ stop() {} }),
           ...stackCallbacks,
         },
         hostConfig,
@@ -432,7 +543,7 @@ suite("real WASM core ↔ createMockHost bridge", () => {
     const runtime = await WasmPairingHostRuntime.create(
       {
         ...createWasmRawCallbacks(createMockHost().callbacks),
-        requestWorkerTransition: () => {},
+        startWorker: () => ({ stop() {} }),
         stackChanged: (status: StackStatus) => statuses.push(status),
       },
       hostConfig,
@@ -468,7 +579,7 @@ suite("real WASM core ↔ createMockHost bridge", () => {
     const runtime = await WasmPairingHostRuntime.create(
       {
         ...createWasmRawCallbacks(mock.callbacks),
-        requestWorkerTransition: () => {},
+        startWorker: () => ({ stop() {} }),
         stackChanged: (status: StackStatus) => {
           statuses.push(status);
           if (status.mismatches.length > 0) mismatchReported();
@@ -554,7 +665,7 @@ suite("real WASM core ↔ createMockHost bridge", () => {
       WasmPairingHostRuntime.create(
         {
           ...createWasmRawCallbacks(createMockHost().callbacks),
-          requestWorkerTransition: () => {},
+          startWorker: () => ({ stop() {} }),
           stackChanged: (status: StackStatus) => statuses.push(status),
         },
         withoutPairing,
@@ -579,7 +690,7 @@ suite("real WASM core ↔ createMockHost bridge", () => {
       const runtime = await WasmPairingHostRuntime.create(
         {
           ...createWasmRawCallbacks(mock.callbacks),
-          requestWorkerTransition: () => {},
+          startWorker: () => ({ stop() {} }),
         },
         hostConfig,
       );

@@ -104,11 +104,15 @@ export async function createMockClient(
     servedChains: stackGenesisHashes(hostConfig.testStack),
     ...options.mock,
   });
+  const workerStart = Promise.withResolvers<WorkerAttempt>();
   const runtime = await glue.WasmSigningHostRuntime.create(
     {
       // Supplied outside the generated adapter, as the worker runtime does.
       ...createWasmRawCallbacks(host.callbacks),
-      requestWorkerTransition: () => {},
+      startWorker(attempt: WorkerAttempt) {
+        workerStart.resolve(attempt);
+        return { stop() {} };
+      },
     },
     hostConfig,
   );
@@ -123,14 +127,26 @@ export async function createMockClient(
   // Both ends in one process, but still over a real MessagePort: the frames
   // crossing here are the same bytes that cross an iframe boundary.
   const channel = new MessageChannel();
-  const core = runtime.productRuntime(
-    { productId, executionKind: options.executionKind },
-    {
-      emitFrame(frame: Uint8Array) {
-        channel.port1.postMessage(frame);
-      },
+  const sink = {
+    emitFrame(frame: Uint8Array) {
+      channel.port1.postMessage(frame);
     },
-  );
+  };
+  let claim: WorkerClaim | undefined;
+  let core: ProductCore;
+  if (options.executionKind === "Worker") {
+    // The core opens a worker's connection only for a start it asked for.
+    claim = runtime.claimWorker(productId);
+    if (!claim) throw new Error(`the core runs no worker for ${productId}`);
+    const attempt = await workerStart.promise;
+    core = attempt.openExecution(sink);
+    attempt.moduleStarted();
+  } else {
+    core = runtime.productRuntime(
+      { productId, executionKind: options.executionKind },
+      sink,
+    );
+  }
   channel.port1.onmessage = (event: MessageEvent) => {
     const frame = event.data;
     if (frame instanceof Uint8Array) void core.receiveFrame(frame);
@@ -146,7 +162,11 @@ export async function createMockClient(
     host,
     dispose() {
       provider.dispose();
+      claim?.release();
       core.dispose();
+      // The core stops a host's workers when the host is freed, so the client
+      // holds the host until here.
+      runtime.free();
       channel.port1.close();
       channel.port2.close();
     },
@@ -159,8 +179,25 @@ interface SigningRuntime {
   parseProductId(name: string): ProductId;
   productRuntime(
     product: { productId: ProductId; executionKind?: ExecutableKind },
-    sink: { emitFrame(frame: Uint8Array): void },
+    sink: FrameSink,
   ): ProductCore;
+  claimWorker(productId: ProductId): WorkerClaim | undefined;
+  free(): void;
+}
+
+interface FrameSink {
+  emitFrame(frame: Uint8Array): void;
+}
+
+/** What keeps a product's worker running until it is released. */
+interface WorkerClaim {
+  release(): void;
+}
+
+/** The subset of one worker start this module drives. */
+interface WorkerAttempt {
+  openExecution(sink: FrameSink): ProductCore;
+  moduleStarted(): void;
 }
 
 /** The subset of a per-product core this module drives. */
