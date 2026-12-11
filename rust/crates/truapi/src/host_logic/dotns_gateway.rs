@@ -18,7 +18,11 @@ use alloy_primitives::{Address, B256, U256};
 use alloy_sol_types::SolCall;
 use parity_scale_codec::Encode;
 use sp_crypto_hashing::{blake2_128, blake2_256, keccak_256, twox_128};
-use subxt::{ext::scale_encode::EncodeAsType, utils::MultiSignature};
+use subxt::{
+	ext::{scale_encode::EncodeAsType, scale_value::Value},
+	storage::{DynamicAddress, dynamic},
+	utils::{AccountId32, MultiSignature},
+};
 use thiserror::Error;
 use tracing::warn;
 
@@ -918,6 +922,13 @@ pub fn account_alias_key(account: &[u8; 32]) -> Vec<u8> {
 /// The value is the account's gateway names, each with its chat key.
 pub fn account_names_key(account: &[u8; 32]) -> Vec<u8> {
 	gateway_map_key(b"AccountNames", account)
+}
+
+/// The `DotnsGateway.AccountNames` entry, for watching whether the gateway
+/// registered a name for an account. The value decodes as a dynamic value, so
+/// a change of the record's layout does not stop the watch.
+pub fn account_names_entry() -> DynamicAddress<(AccountId32,), Value> {
+	dynamic("DotnsGateway", "AccountNames")
 }
 
 /// `DotnsGateway.LiteLabelOwner[lite_label]` storage key, the dotted lite
