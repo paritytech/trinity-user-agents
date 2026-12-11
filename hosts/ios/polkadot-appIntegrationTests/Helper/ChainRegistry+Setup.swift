@@ -1,4 +1,5 @@
 import Foundation
+import Keystore_iOS
 import SDKLogger
 import ChainRegistry
 @testable import polkadot_app
@@ -8,7 +9,10 @@ extension ChainRegistryFacade {
         with storageFacade: StorageFacadeProtocol,
         logger: LoggerProtocol = Logger.shared
     ) -> ChainRegistryProtocol {
-        let chainRegistry = ChainRegistryFactory.createDefaultRegistry(from: storageFacade)
+        let chainRegistry = ChainRegistryFactory.createDefaultRegistry(
+            from: storageFacade,
+            settings: InMemorySettingsManager()
+        )
         chainRegistry.syncUp()
 
         let target = NSObject()

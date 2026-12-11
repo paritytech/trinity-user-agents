@@ -66,8 +66,11 @@ final class FirebaseApplicationService: RemoteConfigManaging {
         handleRemoteConfigStatus(status)
     }
 
-    func asyncWaitChainsForRemoteConfigValues() -> CompoundOperationWrapper<[RemoteChainModel]> {
-        asyncWaitForRemoteConfigValues(for: .chains)
+    func asyncWaitChainConfig() -> CompoundOperationWrapper<Data> {
+        CompoundOperationWrapper(targetOperation: ClosureOperation { [weak self] in
+            guard let self else { throw BaseOperationError.parentOperationCancelled }
+            return remoteConfig[.chains].dataValue
+        })
     }
 
     func asyncWaitW3sMerchants<T: Decodable>() -> CompoundOperationWrapper<T> {

@@ -5,6 +5,17 @@ import Foundation
 public protocol StackHostBridge: AnyObject, Sendable {
     /// Called on install and on every change, on a core thread, so don't block.
     func stackChanged(status: StackStatus)
+
+    /// Called when the chain config that `StackServices.chainConfig(config:databaseDirectory:)` writes changes, as
+    /// when the core first reads the payment asset from its chains. Take it again, even while a sync that took it
+    /// earlier is still running. Called on a core thread, so don't block.
+    func chainConfigChanged()
+}
+
+public extension StackHostBridge {
+    /// A host that writes no chain config with `StackServices.chainConfig(config:databaseDirectory:)` has nothing to
+    /// take again.
+    func chainConfigChanged() {}
 }
 
 /// Fetches the stack descriptor and the attester of the stack's DUB, and
@@ -25,6 +36,10 @@ final class StackCallbackAdapter: NativeStackCallbacks, Sendable {
 
     func stackChanged(status: StackStatus) {
         bridge.stackChanged(status: status)
+    }
+
+    func chainConfigChanged() {
+        bridge.chainConfigChanged()
     }
 }
 

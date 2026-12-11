@@ -25,6 +25,7 @@ enum SettingsKey: String {
     case tabBarLabelsEnabled
     case debugPocketCards
     case issueReportGitHubUsername
+    case stackChainCacheKeys
     #if TESTNET_FEATURE
         case tipsResetPending
     #endif

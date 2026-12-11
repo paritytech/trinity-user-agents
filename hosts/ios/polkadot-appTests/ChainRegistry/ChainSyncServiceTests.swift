@@ -15,8 +15,6 @@ struct ChainSyncServiceTests {
         let service: ChainSyncService
         let repository: AnyDataProviderRepository<ChainModel>
         let eventCenter: MockEventCenter
-        // remoteConfig is unowned inside ChainSyncService, must be retained here
-        let remoteConfig: MockRemoteConfigManager
 
         func fetchAll() async throws -> [ChainModel] {
             try await repository.fetchAllOperation(with: .init()).asyncExecute()
@@ -38,7 +36,8 @@ struct ChainSyncServiceTests {
     private func makeSUT(
         localChains: [ChainModel] = [],
         remoteChains: [RemoteChainModel]? = nil,
-        remoteError: Error? = nil
+        remoteError: Error? = nil,
+        chainsSource: RemoteChainsProviding? = nil
     ) async throws -> SUTModel {
         let storageFacade = SubstrateStorageTestFacade()
         let mapper = ChainModelMapper()
@@ -58,7 +57,7 @@ struct ChainSyncServiceTests {
         }
 
         let service = ChainSyncService(
-            remoteConfigManager: remoteConfig,
+            chainsSource: chainsSource ?? remoteConfig,
             chainConverter: ChainModelConverter(),
             repository: repository,
             eventCenter: eventCenter,
@@ -69,8 +68,7 @@ struct ChainSyncServiceTests {
         return SUTModel(
             service: service,
             repository: repository,
-            eventCenter: eventCenter,
-            remoteConfig: remoteConfig
+            eventCenter: eventCenter
         )
     }
 
@@ -324,5 +322,102 @@ struct ChainSyncServiceTests {
 
         let stored = try await sut.fetchAll()
         #expect(stored.count == 2)
+    }
+
+    // MARK: - Stack Chain Config
+
+    /// The core usually reads the payment asset after the launch sync ended, and nothing else syncs the chains again
+    /// before the next launch, so the change has to start a sync itself.
+    @Test("Syncs at once when the stack's chain config changes between syncs")
+    func syncsAChainConfigChangeBetweenSyncs() async throws {
+        let (before, after) = Self.chainBeforeAndAfterTheChange()
+        let source = ChangingChainsSource(listing: [before])
+        let sut = try await makeSUT(chainsSource: source)
+        sut.service.syncUpChains()
+        _ = try await sut.awaitSyncComplete()
+        while sut.service.getIsSyncing() {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        source.list([after])
+        sut.eventCenter.notify(with: StackChainConfigChanged())
+
+        _ = await sut.awaitSyncComplete(saving: after)
+        #expect(try await sut.fetchAll().map(\.name) == [after.name])
+    }
+
+    /// A sync that read the chain config before the change saves the old one. The chains sync again once it ends,
+    /// or the change would wait for the next launch.
+    @Test("Syncs again after a running sync when the stack's chain config changes during it")
+    func syncsAChainConfigChangeAfterTheRunningSync() async throws {
+        let (before, after) = Self.chainBeforeAndAfterTheChange()
+        let source = ChangingChainsSource(listing: [before])
+        source.holdNextRead()
+        let sut = try await makeSUT(chainsSource: source)
+        sut.service.syncUpChains()
+
+        source.list([after])
+        sut.eventCenter.notify(with: StackChainConfigChanged())
+        source.releaseHeldRead()
+
+        _ = await sut.awaitSyncComplete(saving: after)
+        #expect(try await sut.fetchAll().map(\.name) == [after.name])
+    }
+}
+
+private extension ChainSyncServiceTests {
+    static func chainBeforeAndAfterTheChange() -> (RemoteChainModel, RemoteChainModel) {
+        let chainId = ChainMock.randomChainId()
+        return (
+            ChainMock.makeRemoteChain(id: chainId, name: "Polkadot"),
+            ChainMock.makeRemoteChain(id: chainId, name: "Polkadot v2")
+        )
+    }
+}
+
+private extension ChainSyncServiceTests.SUTModel {
+    func awaitSyncComplete(saving chain: RemoteChainModel) async -> EventProtocol {
+        await eventCenter.waitForEvent { event in
+            (event as? ChainSyncDidComplete)?.newOrUpdatedChains.contains { $0.name == chain.name } == true
+        }
+    }
+}
+
+/// Answers each sync with the chains it lists when the sync starts, as a sync that read the chain config before a
+/// change does, and can hold a sync's read until the test releases it.
+private final class ChangingChainsSource: RemoteChainsProviding, @unchecked Sendable {
+    private let lock = NSLock()
+    private let release = DispatchSemaphore(value: 0)
+    private var listed: [RemoteChainModel]
+    private var holdsNextRead = false
+
+    init(listing chains: [RemoteChainModel]) {
+        listed = chains
+    }
+
+    func list(_ chains: [RemoteChainModel]) {
+        lock.withLock { listed = chains }
+    }
+
+    func holdNextRead() {
+        lock.withLock { holdsNextRead = true }
+    }
+
+    func releaseHeldRead() {
+        release.signal()
+    }
+
+    func asyncWaitChains() -> CompoundOperationWrapper<[RemoteChainModel]> {
+        let (chains, held) = lock.withLock {
+            defer { holdsNextRead = false }
+            return (listed, holdsNextRead)
+        }
+        let read = ClosureOperation<[RemoteChainModel]> { [release] in
+            if held {
+                release.wait()
+            }
+            return chains
+        }
+        return CompoundOperationWrapper(targetOperation: read)
     }
 }

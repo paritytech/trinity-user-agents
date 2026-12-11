@@ -4,6 +4,7 @@ import Operation_iOS
 import ChainRegistry
 import EventCenter
 import SubstrateSdk
+import Keystore_iOS
 
 enum ChainRegistryFactory {
     ///  Creates chain registry with on-disk database manager. This function must be used by the application
@@ -22,10 +23,13 @@ enum ChainRegistryFactory {
     ///
     ///  - Parameters:
     ///      - repositoryFacade: Database manager to use for chain registry.
+    ///      - settings: Where the registry keeps the cache keys of the stack's chains, which describe the caches in
+    ///        `repositoryFacade`.
     ///
     ///  - Returns: new instance conforming to `ChainRegistryProtocol`.
     static func createDefaultRegistry(
-        from repositoryFacade: StorageFacadeProtocol
+        from repositoryFacade: StorageFacadeProtocol,
+        settings: SettingsManagerProtocol = SettingsManager.shared
     ) -> ChainRegistryProtocol {
         let runtimeMetadataRepository: CoreDataRepository<RuntimeMetadataItem, CDRuntimeMetadataItem> =
             repositoryFacade.createRepository()
@@ -74,7 +78,11 @@ enum ChainRegistryFactory {
         let chainProvider = createChainProvider(from: repositoryFacade, chainRepository: chainRepository)
 
         let chainSyncService = ChainSyncService(
-            remoteConfigManager: FirebaseFacade.shared,
+            chainsSource: createStackChainsSource(
+                from: repositoryFacade,
+                settings: settings,
+                runtimeMetadataRepository: runtimeMetadataRepository
+            ),
             chainConverter: ChainModelConverter(),
             repository: AnyDataProviderRepository(chainRepository),
             eventCenter: EventCenter.shared,
@@ -96,6 +104,26 @@ enum ChainRegistryFactory {
             chainProvider: chainProvider,
             specVersionSubscriptionFactory: specVersionSubscriptionFactory,
             logger: Logger.shared
+        )
+    }
+
+    private static func createStackChainsSource(
+        from repositoryFacade: StorageFacadeProtocol,
+        settings: SettingsManagerProtocol,
+        runtimeMetadataRepository: CoreDataRepository<RuntimeMetadataItem, CDRuntimeMetadataItem>
+    ) -> RemoteChainsProviding {
+        let chainCaches = StackChainCaches(
+            settings: settings,
+            runtimeMetadataRepository: AnyDataProviderRepository(runtimeMetadataRepository),
+            storageRepository: OnChainStorageRepositoryFactory(storageFacade: repositoryFacade)
+                .createChainStorageItemRepository()
+        )
+        return StackChainsSource(
+            remoteConfig: FirebaseFacade.shared,
+            stackServices: StackServicesStore.shared,
+            databaseDirectory: { try TrUAPIHostRuntimeProvider.coreDatabaseDirectory() },
+            chainCaches: chainCaches,
+            operationQueue: OperationManagerFacade.runtimeSyncQueue
         )
     }
 

@@ -13,16 +13,17 @@ final class ChainSyncService: BaseSyncService {
 
     // MARK: Properties
 
-    private unowned let remoteConfigManager: RemoteConfigManaging
+    private let chainsSource: RemoteChainsProviding
     private let chainConverter: ChainModelConversionProtocol
     private let repository: AnyDataProviderRepository<ChainModel>
     private let eventCenter: EventCenterProtocol
     private let operationQueue: OperationQueue
+    private var resyncAfterCurrentSync = false
 
     // MARK: Initial methods
 
     init(
-        remoteConfigManager: RemoteConfigManaging,
+        chainsSource: RemoteChainsProviding,
         chainConverter: ChainModelConversionProtocol,
         repository: AnyDataProviderRepository<ChainModel>,
         eventCenter: EventCenterProtocol,
@@ -30,20 +31,22 @@ final class ChainSyncService: BaseSyncService {
         retryStrategy: ReconnectionStrategyProtocol = ExponentialReconnection(),
         logger: LoggerProtocol = Logger.shared
     ) {
-        self.remoteConfigManager = remoteConfigManager
+        self.chainsSource = chainsSource
         self.chainConverter = chainConverter
         self.repository = repository
         self.eventCenter = eventCenter
         self.operationQueue = operationQueue
 
         super.init(retryStrategy: retryStrategy, logger: logger)
+
+        eventCenter.add(observer: self, dispatchIn: nil)
     }
 
     override func performSyncUp() {
         logger.debug("[ChainSync] Did start chains sync")
 
         let localChainsOperation = repository.fetchAllOperation(with: .init())
-        let remoteChainsWrapper = remoteConfigManager.asyncWaitChainsForRemoteConfigValues()
+        let remoteChainsWrapper = chainsSource.asyncWaitChains()
 
         let mappingOperation = createMappingOperation(
             localChainsOperation: localChainsOperation,
@@ -108,6 +111,7 @@ final class ChainSyncService: BaseSyncService {
 
                 return SyncModel(newOrUpdated: newOrUpdated, removed: chainsToRemove)
             } catch {
+                self.logger.error("[ChainSync] Keeping the local chains because the remote ones are unavailable: \(error)")
                 return SyncModel(newOrUpdated: localModels, removed: [])
             }
         }
@@ -142,6 +146,36 @@ final class ChainSyncService: BaseSyncService {
             eventCenter.notify(with: event)
 
             complete(error)
+        }
+
+        resyncIfAsked()
+    }
+
+    private func resyncIfAsked() {
+        let asked = mutex.withLock {
+            let asked = resyncAfterCurrentSync
+            resyncAfterCurrentSync = false
+            return asked
+        }
+        if asked {
+            syncUp()
+        }
+    }
+}
+
+// MARK: - AppEventVisiting
+
+extension ChainSyncService: AppEventVisiting {
+    /// A running sync may have read the chain config before it changed, so the chains sync again once it ends.
+    func processStackChainConfigChanged(event _: StackChainConfigChanged) {
+        let syncing = mutex.withLock {
+            if isSyncing {
+                resyncAfterCurrentSync = true
+            }
+            return isSyncing
+        }
+        if !syncing {
+            syncUp()
         }
     }
 }

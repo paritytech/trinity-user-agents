@@ -23,6 +23,7 @@ extension StackServices {
         dotnsContentResolver: Data(repeating: 0xD2, count: 20),
         dotnsRegistry: nil,
         accountDataStore: nil,
-        coinageInstance: 0
+        coinageInstance: 0,
+        paymentAsset: nil
     )
 }
