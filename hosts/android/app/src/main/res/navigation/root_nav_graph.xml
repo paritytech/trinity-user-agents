@@ -310,6 +310,14 @@
         app:destination="@id/truapiConfirmationBottomSheet" />
 
     <dialog
+        android:id="@+id/contentConfirmationBottomSheet"
+        android:name="io.paritytech.polkadotapp.feature_products_impl.presentation.contentConfirm.ContentConfirmationBottomSheet" />
+
+    <action
+        android:id="@+id/action_global_to_contentConfirmationBottomSheet"
+        app:destination="@id/contentConfirmationBottomSheet" />
+
+    <dialog
         android:id="@+id/truapiContactPickBottomSheet"
         android:name="io.paritytech.polkadotapp.feature_products_impl.presentation.truapiContactPick.TrUAPIContactPickBottomSheet" />
 

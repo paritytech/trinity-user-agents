@@ -28,7 +28,7 @@ fn only_a_canonical_blake2b_cid_parses() {
 
 	assert_eq!(
 		[cid, &cid.to_uppercase(), &cid[..cid.len() - 1], sha2_cid, dag_pb_cid]
-			.map(|text| text.parse::<BulletinCid>().map(|parsed| hex::encode(parsed.0))),
+			.map(|text| text.parse::<BulletinCid>().map(|parsed| hex::encode(parsed.digest))),
 		[
 			Ok("0bd1bb57e3f9ea801956a770fe1068f950383547aca45e1d3d354d57d014cb0c".to_string()),
 			Err(BulletinCidError::Encoding),

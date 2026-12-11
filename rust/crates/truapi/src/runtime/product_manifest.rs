@@ -12,7 +12,7 @@
 use core::{future::Future, time::Duration};
 
 use crate::platform::{
-	CoreStorageKey, PermissionAuthorizationStatus, Platform, ProductId, StackRun,
+	CoreStorageKey, PermissionAuthorizationStatus, Platform, ProductBrand, ProductId, StackRun,
 };
 use parity_scale_codec::{Decode, Encode};
 use tracing::{info, instrument, warn};
@@ -24,7 +24,7 @@ use crate::{
 	dotns_views::{network_tld, protocol_component, protocol_registry, read_view, tld_node},
 	host_internal::{
 		permissions::account_access_status,
-		product_manifest::{Granted, ProductBrand, RootManifest},
+		product_manifest::{Granted, RootManifest},
 		sso_messages::RingVrfError,
 	},
 	host_logic::{
@@ -760,14 +760,16 @@ pub fn app_manifest_cache_key(product_id: &ProductId) -> CoreStorageKey {
 }
 
 /// The name and icon `product_id`'s root manifest gives it, read through the
-/// root manifest cache. `Ok(None)` when it publishes no root manifest or
-/// one that gives no brand; `Err` when the chain could not be read.
+/// root manifest cache. `Ok(None)` when it publishes no root manifest or one
+/// that gives no brand. `Err` when the chain could not be read within the
+/// manifest resolution ceiling.
 pub async fn product_brand(
 	services: &RuntimeServices,
 	platform: &dyn Platform,
 	product_id: &ProductId,
 ) -> Result<Option<ProductBrand>, String> {
-	let (json, source) = root_manifest(services, platform, product_id).await;
+	let (json, source) =
+		root_manifest_within(MANIFEST_RESOLUTION_CEILING, services, platform, product_id).await;
 	if !matches!(source, ManifestSource::Cached { .. } | ManifestSource::Fetched) {
 		return Err(source.to_string());
 	}

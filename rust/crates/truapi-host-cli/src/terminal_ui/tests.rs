@@ -1148,6 +1148,37 @@ fn approval_text_is_sanitized_before_storage() {
 	assert!(!transcript.contains('\u{1b}'));
 }
 
+/// A ratatui `Line` is one row, so a call shown over several lines would
+/// lose its layout if the card put the whole detail in one `Line`.
+#[test]
+fn a_pending_approval_shows_each_detail_line_as_its_own_row() {
+	let approval = FeedItem::Approval {
+		id: 1,
+		action: "confirm call".to_string(),
+		detail: "System.remark\n\nSystem (\n  remark\n)".to_string(),
+		kind: ApprovalKind::Action,
+		outcome: None,
+	};
+
+	let rows: Vec<String> =
+		feed_item_lines(&approval, 80, 24).iter().map(ToString::to_string).collect();
+
+	let expected = [
+		"",
+		"! Approval required",
+		"",
+		"  confirm call",
+		"  System.remark",
+		"  ",
+		"  System (",
+		"    remark",
+		"  )",
+		"",
+		"  [y] Approve   [n] Reject   Esc deny",
+	];
+	assert_eq!(rows, expected);
+}
+
 #[test]
 fn sso_request_and_response_collapse_to_one_human_row() {
 	let mut app = test_app();

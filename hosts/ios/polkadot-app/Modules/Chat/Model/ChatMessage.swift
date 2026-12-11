@@ -491,6 +491,9 @@ extension Chat.LocalMessage.Content {
         switch self {
         case let .edited(content):
             content.messageId
+        case let .reacted(content),
+             let .reactionRemoved(content):
+            content.messageId
         case let .chatAccepted(content):
             // we don't use it for now for filtering
             // but still good to have for future use cases
@@ -507,8 +510,6 @@ extension Chat.LocalMessage.Content {
              .coinageSend,
              .contactAdded,
              .leftChat,
-             .reacted,
-             .reactionRemoved,
              .reply,
              .unsupported,
              .staticTextImageContent,
