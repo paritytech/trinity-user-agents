@@ -82,7 +82,7 @@ struct ChatProductFeedTests {
             roomId: "lobby",
             update: .new(message("m1", body: .text(text: "hi"), participant: "user")),
             persist: true
-        ) == .notOwner)
+        ) == .refused(error: .notOwner))
         #expect(try await fixture.messages("lobby").isEmpty)
     }
 
@@ -100,12 +100,12 @@ struct ChatProductFeedTests {
             roomId: "lobby",
             update: .new(message("m1", body: .text(text: "b"))),
             persist: true
-        ) == .duplicateMessage)
+        ) == .refused(error: .duplicateMessage))
         #expect(try await bridge.updateFeed(
             roomId: "lobby",
             update: .new(message(user.messageId, body: .text(text: "c"))),
             persist: true
-        ) == .duplicateMessage)
+        ) == .refused(error: .duplicateMessage))
     }
 
     /// A product picks the id of a message in one room only, so two rooms can use the same id.
@@ -185,7 +185,7 @@ struct ChatProductFeedTests {
             roomId: "lobby",
             update: .edited(messageId: user.messageId, body: .text(text: "yours"), editedAt: 1),
             persist: true
-        ) == .notOwner)
+        ) == .refused(error: .notOwner))
         #expect(try await fixture.messages("lobby").map(\.content) == [.text("mine")])
     }
 
@@ -196,7 +196,7 @@ struct ChatProductFeedTests {
             roomId: "lobby",
             update: .edited(messageId: "m9", body: .text(text: "x"), editedAt: 1),
             persist: true
-        ) == .unknownMessage)
+        ) == .refused(error: .unknownMessage))
     }
 
     /// A pushed message is stored under the raw chat id, which starts with the number of the chat type, whatever
@@ -279,12 +279,12 @@ struct ChatProductFeedTests {
             roomId: "lobby",
             update: .reactionPlaced(messageId: editId, participantId: "alice", emoji: "👍"),
             persist: true
-        ) == .unknownMessage)
+        ) == .refused(error: .unknownMessage))
         #expect(try await bridge.updateFeed(
             roomId: "lobby",
             update: .deleted(messageId: editId),
             persist: true
-        ) == .unknownMessage)
+        ) == .refused(error: .unknownMessage))
         #expect(try await fixture.messages("lobby").map(\.content) == stored)
     }
 
@@ -327,7 +327,7 @@ struct ChatProductFeedTests {
             roomId: "lobby",
             update: .deleted(messageId: user.messageId),
             persist: true
-        ) == .notOwner)
+        ) == .refused(error: .notOwner))
         #expect(try await fixture.messages("lobby").map(\.content) == [.text("mine")])
     }
 
@@ -338,7 +338,7 @@ struct ChatProductFeedTests {
             roomId: "lobby",
             update: .deleted(messageId: "m9"),
             persist: true
-        ) == .unknownMessage)
+        ) == .refused(error: .unknownMessage))
     }
 
     // MARK: - Reactions
@@ -385,12 +385,12 @@ struct ChatProductFeedTests {
             roomId: "lobby",
             update: .reactionPlaced(messageId: "m1", participantId: "user", emoji: "👍"),
             persist: true
-        ) == .notOwner)
+        ) == .refused(error: .notOwner))
         #expect(try await bridge.updateFeed(
             roomId: "lobby",
             update: .reactionPlaced(messageId: "m9", participantId: "alice", emoji: "👍"),
             persist: true
-        ) == .unknownMessage)
+        ) == .refused(error: .unknownMessage))
         #expect(try await reactions(of: Chat.ProductMessageId.stored("m1", in: fixture.chatId("lobby"))).isEmpty)
     }
 
@@ -437,7 +437,7 @@ struct ChatProductFeedTests {
             roomId: "lobby",
             update: .statusChanged(messageId: "m9", status: .read),
             persist: true
-        ) == .unknownMessage)
+        ) == .refused(error: .unknownMessage))
     }
 
     // MARK: - Rooms

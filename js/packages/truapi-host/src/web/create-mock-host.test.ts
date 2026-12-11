@@ -832,7 +832,7 @@ describe("createMockHost TestHostAPI parity", () => {
         { roomId: "main", update },
         false,
       ),
-    ).toBe("Applied");
+    ).toEqual({ tag: "Applied" });
 
     expect(host.chatRoomDeclarations("main")).toEqual({
       feed: [{ update, persist: false }],

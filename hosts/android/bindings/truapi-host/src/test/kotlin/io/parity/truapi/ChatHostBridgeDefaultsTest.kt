@@ -100,7 +100,7 @@ class ChatHostBridgeDefaultsTest {
                 bridge.deleteRoom("room"),
             ),
         )
-        assertEquals(ChatFeedOutcome.UNSUPPORTED, bridge.updateFeed("room", update, persist = true))
+        assertEquals(ChatFeedOutcome.Unsupported, bridge.updateFeed("room", update, persist = true))
     }
 
     // The core reaches a bridge as a `ChatHostBridge`. A host that keeps

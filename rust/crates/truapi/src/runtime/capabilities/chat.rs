@@ -321,30 +321,18 @@ impl<H: AccountHolder> Chat for ProductRuntimeHost<H> {
 				if persist && request.update.names_the_user() {
 					return Err(CallError::Domain(latest::HostChatUpdateFeedError::NotOwner));
 				}
-				let outcome = platform
+				match platform
 					.update_chat_feed(&self.connection.product, request, persist)
 					.await
-					.map_err(room_host_error)?;
-				feed_outcome(outcome)
+					.map_err(room_host_error)?
+				{
+					ChatFeedOutcome::Applied => Ok(()),
+					ChatFeedOutcome::Refused { error } => Err(CallError::Domain(error)),
+					ChatFeedOutcome::Unsupported => Err(CallError::Unsupported),
+				}
 			})
 			.await
 	}
-}
-
-/// The answer to the product for what the host did with a feed update. A host
-/// that does not serve feed updates answers `Unsupported`, so a product can
-/// tell it from a failure worth a retry.
-fn feed_outcome(
-	outcome: ChatFeedOutcome,
-) -> Result<(), CallError<latest::HostChatUpdateFeedError>> {
-	let refusal = match outcome {
-		ChatFeedOutcome::Applied => return Ok(()),
-		ChatFeedOutcome::UnknownMessage => latest::HostChatUpdateFeedError::UnknownMessage,
-		ChatFeedOutcome::DuplicateMessage => latest::HostChatUpdateFeedError::DuplicateMessage,
-		ChatFeedOutcome::NotOwner => latest::HostChatUpdateFeedError::NotOwner,
-		ChatFeedOutcome::Unsupported => return Err(CallError::Unsupported),
-	};
-	Err(CallError::Domain(refusal))
 }
 
 /// A `create_room` request, with the rules of the version that sent it.

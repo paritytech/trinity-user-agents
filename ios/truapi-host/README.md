@@ -149,7 +149,7 @@ of `createRoom` and the text input.
 | `room(roomId:)` | Answers how the product takes part in the room: `.unknown` for a room the product never created, `.bot` for a room it takes part in as a bot, or `.hosted(config:)` with the configuration of the last `createRoom` of a room it hosts. The host looks the room up among the rooms of the product only, and throws when it cannot read its rooms. The core reads it once before each change to a room |
 | `setRoomMetadata`, `setRoomPreview` | Replace the name, description and empty-room text, and keep, remove or replace the icon (`ChatIconChange`); and how the room shows in the chat list (sort time, pinning, badge, which can be an image, the newest message and reaction the preview line is made from, or an activity line that replaces it) |
 | `deleteRoom` | Deletes the room with its messages, cache and declarations, and closes its screen. The core has not checked that the product created the room, so the host deletes only a room that the product hosts, and does nothing for any other id |
-| `updateFeed` | Applies one change to the messages, a deletion included; `persist` is `true` for a room the host stores. Answers `ChatFeedOutcome.applied`, or the outcome that names why it did not apply the change |
+| `updateFeed` | Applies one change to the messages, a deletion included; `persist` is `true` for a room the host stores. Answers `ChatFeedOutcome.applied`, or `.refused(error:)` with the `HostChatUpdateFeedError` that names why it did not apply the change |
 | `setRoomFooter` | Shows the text input, nothing, or a card that the product draws |
 
 The core checks that the product created the room before it calls any of
@@ -199,7 +199,7 @@ final class MyChatBridge: ChatHostBridge, @unchecked Sendable {
     func room(roomId: String) throws -> ChatRoomState { store.room(roomId) }
 
     func updateFeed(roomId: String, update: ChatFeedUpdate, persist: Bool) throws -> ChatFeedOutcome {
-        store.apply(update, to: roomId, persist: persist) ? .applied : .unknownMessage
+        store.apply(update, to: roomId, persist: persist) ? .applied : .refused(error: .unknownMessage)
     }
 }
 

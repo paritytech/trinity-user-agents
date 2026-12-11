@@ -35,6 +35,7 @@ import uniffi.truapi.ChatReactionSummary
 import uniffi.truapi.ChatReply
 import uniffi.truapi.ChatReplyPreview
 import uniffi.truapi.ChatResource
+import uniffi.truapi.HostChatUpdateFeedError
 import uniffi.truapi.HostRejection
 import uniffi.truapi.ChatMessage as CoreChatMessage
 import uniffi.truapi.ProductId
@@ -130,7 +131,7 @@ class ProductChatHostBridgeFeedTest {
     fun `a deletion reaches the store with the product id of the message`() = runTest {
         coEvery { messaging.applyFeedUpdate(room, any()) } returns Result.success(Unit)
 
-        assertEquals(ChatFeedOutcome.APPLIED, bridge.updateFeed(ROOM, ChatFeedUpdate.Deleted("m1"), persist = true))
+        assertEquals(ChatFeedOutcome.Applied, bridge.updateFeed(ROOM, ChatFeedUpdate.Deleted("m1"), persist = true))
 
         coVerify { messaging.applyFeedUpdate(room, ProductFeedUpdateModel.Deleted("m1")) }
     }
@@ -142,9 +143,9 @@ class ProductChatHostBridgeFeedTest {
             return runCatching { bridge.updateFeed(ROOM, ChatFeedUpdate.Replaced(coreMessage(ChatMessageBody.Text("hi"))), persist = true) }
         }
 
-        assertEquals(ChatFeedOutcome.UNKNOWN_MESSAGE, answerTo(ProductFeedRejection.UnknownMessage()).getOrNull())
-        assertEquals(ChatFeedOutcome.DUPLICATE_MESSAGE, answerTo(ProductFeedRejection.DuplicateMessage()).getOrNull())
-        assertEquals(ChatFeedOutcome.NOT_OWNER, answerTo(ProductFeedRejection.NotOwner()).getOrNull())
+        assertEquals(ChatFeedOutcome.Refused(HostChatUpdateFeedError.UNKNOWN_MESSAGE), answerTo(ProductFeedRejection.UnknownMessage()).getOrNull())
+        assertEquals(ChatFeedOutcome.Refused(HostChatUpdateFeedError.DUPLICATE_MESSAGE), answerTo(ProductFeedRejection.DuplicateMessage()).getOrNull())
+        assertEquals(ChatFeedOutcome.Refused(HostChatUpdateFeedError.NOT_OWNER), answerTo(ProductFeedRejection.NotOwner()).getOrNull())
         // A room that is gone or a broken store is a failure of the host, not an outcome.
         assertTrue(answerTo(ProductFeedRejection.UnknownRoom()).exceptionOrNull() is HostRejection.Rejected)
         assertTrue(answerTo(IllegalStateException("disk full")).exceptionOrNull() is HostRejection.Rejected)

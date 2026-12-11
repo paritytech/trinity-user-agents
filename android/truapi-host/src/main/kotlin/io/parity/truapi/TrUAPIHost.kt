@@ -669,14 +669,15 @@ interface ChatHostBridge {
      * stores the change. Without it the host applies the change only to an
      * open room screen and to the chat list preview.
      *
-     * Return [ChatFeedOutcome.APPLIED], or the outcome that names why the host
-     * did not apply the change. The product receives each outcome as its own
-     * error. Throw only for a failure of the host, which the product receives
-     * as `HostFailure`. The default answers [ChatFeedOutcome.UNSUPPORTED].
+     * Return [ChatFeedOutcome.Applied], or [ChatFeedOutcome.Refused] with the
+     * error that names why the host did not apply the change. The product
+     * receives that error as its own. Throw only for a failure of the host,
+     * which the product receives as `HostFailure`. The default answers
+     * [ChatFeedOutcome.Unsupported].
      */
     @Throws(HostRejection::class)
     suspend fun updateFeed(roomId: String, update: ChatFeedUpdate, persist: Boolean): ChatFeedOutcome =
-        ChatFeedOutcome.UNSUPPORTED
+        ChatFeedOutcome.Unsupported
 }
 
 /**

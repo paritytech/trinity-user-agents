@@ -380,9 +380,10 @@ public protocol ChatHostBridge: AnyObject, Sendable {
     /// stores the change. Without it the host applies the change only to an
     /// open room screen and to the chat list preview.
     ///
-    /// Return ``ChatFeedOutcome/applied``, or the outcome that names why the
-    /// host did not apply the change. The product receives each outcome as its
-    /// own error. Throw only for a failure of the host, which the product
+    /// Return ``ChatFeedOutcome/applied``, or ``ChatFeedOutcome/refused(error:)``
+    /// with the error that names why the host did not apply the change. The
+    /// product receives that error as its own. Throw only for a failure of the
+    /// host, which the product
     /// receives as `HostFailure`. The default answers
     /// ``ChatFeedOutcome/unsupported``.
     func updateFeed(roomId: String, update: ChatFeedUpdate, persist: Bool) async throws -> ChatFeedOutcome

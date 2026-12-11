@@ -30,6 +30,7 @@ import uniffi.truapi.ChatRoomPreview
 import uniffi.truapi.ChatRoomRegistrationStatus
 import uniffi.truapi.ChatRoomState
 import uniffi.truapi.HostChatCreateRoomException
+import uniffi.truapi.HostChatUpdateFeedError
 import uniffi.truapi.HostRejection
 import uniffi.truapi.ImageSource
 import uniffi.truapi.ProductId
@@ -127,11 +128,11 @@ class ProductChatHostBridge(
 
         if (!persist) {
             if (!chatMessaging.deliverLiveFeedUpdate(room, model)) Timber.d("truapi.chat.updateFeed for %s: no open room", roomId)
-            return ChatFeedOutcome.APPLIED
+            return ChatFeedOutcome.Applied
         }
 
         return chatMessaging.applyFeedUpdate(room, model)
-            .map { ChatFeedOutcome.APPLIED }
+            .map { ChatFeedOutcome.Applied }
             .recoverCatching { failure -> failure.toFeedOutcome() ?: throw failure }
             .orReject()
     }
@@ -142,9 +143,9 @@ class ProductChatHostBridge(
     }
 
     private fun Throwable.toFeedOutcome(): ChatFeedOutcome? = when (this) {
-        is ProductFeedRejection.UnknownMessage -> ChatFeedOutcome.UNKNOWN_MESSAGE
-        is ProductFeedRejection.DuplicateMessage -> ChatFeedOutcome.DUPLICATE_MESSAGE
-        is ProductFeedRejection.NotOwner -> ChatFeedOutcome.NOT_OWNER
+        is ProductFeedRejection.UnknownMessage -> ChatFeedOutcome.Refused(HostChatUpdateFeedError.UNKNOWN_MESSAGE)
+        is ProductFeedRejection.DuplicateMessage -> ChatFeedOutcome.Refused(HostChatUpdateFeedError.DUPLICATE_MESSAGE)
+        is ProductFeedRejection.NotOwner -> ChatFeedOutcome.Refused(HostChatUpdateFeedError.NOT_OWNER)
         else -> null
     }
 

@@ -207,7 +207,7 @@ impl ChatPlatform for RecordingHost {
 			return Ok(ChatFeedOutcome::Unsupported);
 		}
 		self.feed.lock().unwrap().push((request, persist));
-		Ok(self.feed_outcome.lock().unwrap().unwrap_or(ChatFeedOutcome::Applied))
+		Ok(self.feed_outcome.lock().unwrap().clone().unwrap_or(ChatFeedOutcome::Applied))
 	}
 }
 
@@ -1033,19 +1033,16 @@ fn an_oversized_feed_update_is_too_large() {
 fn the_host_names_why_it_did_not_apply_an_update() {
 	let chat = RecordingHost::with_rooms(&[hosted("stored")]);
 	let runtime = chat_runtime(chat.clone());
-	let deleted = || latest::ChatFeedUpdate::Deleted { message_id: "m1".to_string() };
+	let deleted = latest::ChatFeedUpdate::Deleted { message_id: "m1".to_string() };
+	*chat.feed_outcome.lock().unwrap() =
+		Some(ChatFeedOutcome::Refused { error: latest::HostChatUpdateFeedError::UnknownMessage });
 
-	for (outcome, error) in [
-		(ChatFeedOutcome::UnknownMessage, latest::HostChatUpdateFeedError::UnknownMessage),
-		(ChatFeedOutcome::DuplicateMessage, latest::HostChatUpdateFeedError::DuplicateMessage),
-		(ChatFeedOutcome::NotOwner, latest::HostChatUpdateFeedError::NotOwner),
-	] {
-		*chat.feed_outcome.lock().unwrap() = Some(outcome);
-		assert_eq!(
-			update_feed(&runtime, "stored", deleted()),
-			Err(CallError::Domain(HostChatUpdateFeedError::V2(error)))
-		);
-	}
+	assert_eq!(
+		update_feed(&runtime, "stored", deleted),
+		Err(CallError::Domain(HostChatUpdateFeedError::V2(
+			latest::HostChatUpdateFeedError::UnknownMessage
+		)))
+	);
 }
 
 // A product sends a delete again when it lost the answer, so a room that is

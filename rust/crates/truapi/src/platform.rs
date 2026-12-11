@@ -54,18 +54,19 @@ use truapi::{
 		HostChatDeleteRoomRequest, HostChatListSubscribeItem, HostChatPostMessageError,
 		HostChatPostMessageRequest, HostChatPostMessageResponse, HostChatRegisterBotError,
 		HostChatRegisterBotRequest, HostChatRegisterBotResponse, HostChatSetRoomFooterRequest,
-		HostChatSetRoomMetadataRequest, HostChatSetRoomPreviewRequest, HostChatUpdateFeedRequest,
-		HostDevicePermissionRequest, HostFeatureSupportedRequest, HostFeatureSupportedResponse,
-		HostFundingStatusSubscribeItem, HostLocalStorageChangeItem, HostLocaleSubscribeItem,
-		HostNavigateToError, HostPaymentBalanceSubscribeError, HostPaymentBalanceSubscribeItem,
-		HostPaymentError, HostPaymentRequest, HostPaymentStatusSubscribeError,
-		HostPaymentStatusSubscribeItem, HostPaymentTopUpError, HostPaymentTopUpRequest,
-		HostPaymentTopUpStatusSubscribeError, HostPaymentTopUpStatusSubscribeItem, HostPlatform,
-		HostPocketListSubscribeItem, HostPocketRemoveCardError, HostPocketRemoveCardRequest,
-		HostPushNotificationRequest, HostPushNotificationResponse, HostRemindNextGameResponse,
-		HostScannerScanRequest, HostSignPayloadRequest, HostSignPayloadWithLegacyAccountRequest,
-		HostSignRawRequest, HostSignRawWithLegacyAccountRequest, HostThemeSubscribeItem,
-		ImageSource, LegacyAccountTxPayload, NftPurseOwner, PocketCardSide, ProductAccountId,
+		HostChatSetRoomMetadataRequest, HostChatSetRoomPreviewRequest, HostChatUpdateFeedError,
+		HostChatUpdateFeedRequest, HostDevicePermissionRequest, HostFeatureSupportedRequest,
+		HostFeatureSupportedResponse, HostFundingStatusSubscribeItem, HostLocalStorageChangeItem,
+		HostLocaleSubscribeItem, HostNavigateToError, HostPaymentBalanceSubscribeError,
+		HostPaymentBalanceSubscribeItem, HostPaymentError, HostPaymentRequest,
+		HostPaymentStatusSubscribeError, HostPaymentStatusSubscribeItem, HostPaymentTopUpError,
+		HostPaymentTopUpRequest, HostPaymentTopUpStatusSubscribeError,
+		HostPaymentTopUpStatusSubscribeItem, HostPlatform, HostPocketListSubscribeItem,
+		HostPocketRemoveCardError, HostPocketRemoveCardRequest, HostPushNotificationRequest,
+		HostPushNotificationResponse, HostRemindNextGameResponse, HostScannerScanRequest,
+		HostSignPayloadRequest, HostSignPayloadWithLegacyAccountRequest, HostSignRawRequest,
+		HostSignRawWithLegacyAccountRequest, HostThemeSubscribeItem, ImageSource,
+		LegacyAccountTxPayload, NftPurseOwner, PocketCardSide, ProductAccountId,
 		ProductAccountTxPayload, ProductProofContext, RemotePermission, RemotePermissionRequest,
 		RingLocation,
 	},
@@ -2944,10 +2945,10 @@ pub trait ChatPlatform: Send + Sync {
 	/// With `persist` the host stores the change, because it keeps the
 	/// messages of the room. Without it the host applies the change only to an
 	/// open room screen and the chat list preview. The host answers the
-	/// outcome `Applied`, or the outcome that names why it did not apply the
-	/// change. It answers an error only for a failure of its own, which the
-	/// product receives as `HostFailure`. If a Rust host does not implement
-	/// this method, it answers `Unsupported`.
+	/// outcome `Applied`, or `Refused` with the error that names why it did
+	/// not apply the change. It answers an error only for a failure of its
+	/// own, which the product receives as `HostFailure`. If a Rust host does
+	/// not implement this method, it answers `Unsupported`.
 	///
 	/// The core decides `persist` from the room it read just before this call.
 	/// A product that changes the `product_source` of a room with
@@ -3005,18 +3006,17 @@ pub enum ChatRoomChangeOutcome {
 /// callback throws into `HostFailure`. A host that does not serve feed updates
 /// answers `Unsupported`, and the product receives the `Unsupported` call
 /// error.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 pub enum ChatFeedOutcome {
 	/// The host applied the change.
 	Applied,
-	/// The change names a message that the room does not hold.
-	UnknownMessage,
-	/// `New` names a message that the room holds already.
-	DuplicateMessage,
-	/// The change edits, replaces or deletes a message that the product did
-	/// not write.
-	NotOwner,
+	/// The host did not apply the change. The product receives `error` as
+	/// the error of its call.
+	Refused {
+		/// Why the host did not apply the change.
+		error: HostChatUpdateFeedError,
+	},
 	/// The host does not serve feed updates.
 	Unsupported,
 }

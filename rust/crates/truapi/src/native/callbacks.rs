@@ -399,8 +399,9 @@ pub trait NativeChatCallbacks: Send + Sync {
 	/// Apply one change to the messages of a room. With `persist` the host
 	/// stores the change; without it the host applies it only to an open room
 	/// screen and the chat list preview. The host answers
-	/// [`ChatFeedOutcome::Applied`], or the outcome that names why it did not
-	/// apply the change. A host that does not serve it answers
+	/// [`ChatFeedOutcome::Applied`], or [`ChatFeedOutcome::Refused`] with the
+	/// error that names why it did not apply the change. A host that does not
+	/// serve it answers
 	/// [`ChatFeedOutcome::Unsupported`]. It throws only for a failure of its
 	/// own, which the product receives as `HostFailure`.
 	async fn update_feed(

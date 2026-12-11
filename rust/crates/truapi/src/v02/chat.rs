@@ -605,6 +605,7 @@ pub struct HostChatUpdateFeedRequest {
 
 /// Failure to push a change to the messages of a room.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 pub enum HostChatUpdateFeedError {
 	/// This product created no room with this id.
 	UnknownRoom,

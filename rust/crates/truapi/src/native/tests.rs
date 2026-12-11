@@ -2281,12 +2281,12 @@ fn native_chat_adapter_reports_feed_outcomes_by_kind() {
 		apply(true)
 	};
 	for outcome in [
-		crate::platform::ChatFeedOutcome::UnknownMessage,
-		crate::platform::ChatFeedOutcome::DuplicateMessage,
-		crate::platform::ChatFeedOutcome::NotOwner,
+		crate::platform::ChatFeedOutcome::Refused {
+			error: truapi::latest::HostChatUpdateFeedError::UnknownMessage,
+		},
 		crate::platform::ChatFeedOutcome::Unsupported,
 	] {
-		assert_eq!(answered(Ok(outcome)), Ok(outcome));
+		assert_eq!(answered(Ok(outcome.clone())), Ok(outcome));
 	}
 	// A thrown error names no outcome: it is a failure of the host.
 	assert_eq!(

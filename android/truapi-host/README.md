@@ -91,7 +91,7 @@ Host callbacks and lifecycle APIs live in [`src/main/kotlin/io/parity/truapi/TrU
 
 ## Chat
 
-A host serving the Chat modality implements `ChatHostBridge` and passes it when it opens the product's `ExecutableKind.WORKER` execution. The bridge carries the requests of Chat Extension v2. `registerBot`, `postMessage`, `setRoomFooter` and `listRooms` have no default, and a host implements one of the two `createRoom` methods: the default three-argument `createRoom` refuses the room. The other requests have defaults for a host that does not serve them yet: the four-argument `createRoom` creates the room only with `HOST_DEFAULT_CHAT_ROOM_CONFIG`, through the three-argument one, and refuses any other configuration before it creates anything, `room` finds the room in `listRooms` and pairs a room that the product hosts with `HOST_DEFAULT_CHAT_ROOM_CONFIG`, `setRoomMetadata`, `setRoomPreview` and `deleteRoom` answer `ChatRoomChangeOutcome.UNSUPPORTED`, and `updateFeed` answers `ChatFeedOutcome.UNSUPPORTED`, which the product receives as `Unsupported`. A host that serves one of them answers `APPLIED`. A room the product declares nothing for is a room the host stores, with the name and icon of `createRoom` and the text input.
+A host serving the Chat modality implements `ChatHostBridge` and passes it when it opens the product's `ExecutableKind.WORKER` execution. The bridge carries the requests of Chat Extension v2. `registerBot`, `postMessage`, `setRoomFooter` and `listRooms` have no default, and a host implements one of the two `createRoom` methods: the default three-argument `createRoom` refuses the room. The other requests have defaults for a host that does not serve them yet: the four-argument `createRoom` creates the room only with `HOST_DEFAULT_CHAT_ROOM_CONFIG`, through the three-argument one, and refuses any other configuration before it creates anything, `room` finds the room in `listRooms` and pairs a room that the product hosts with `HOST_DEFAULT_CHAT_ROOM_CONFIG`, `setRoomMetadata`, `setRoomPreview` and `deleteRoom` answer `ChatRoomChangeOutcome.UNSUPPORTED`, and `updateFeed` answers `ChatFeedOutcome.Unsupported`, which the product receives as `Unsupported`. A host that serves one of them answers `APPLIED`, or `ChatFeedOutcome.Applied` for `updateFeed`. A room the product declares nothing for is a room the host stores, with the name and icon of `createRoom` and the text input.
 
 | Request | What the host does |
 | --- | --- |
@@ -99,7 +99,7 @@ A host serving the Chat modality implements `ChatHostBridge` and passes it when 
 | `room` | Answers how the product takes part in the room: `ChatRoomState.Unknown` for a room the product never created, `ChatRoomState.Bot` for a room it takes part in as a bot, or `ChatRoomState.Hosted` with the configuration of the last `createRoom` of a room it hosts. The host looks the room up among the rooms of the product only, and throws when it cannot read its rooms. The core reads it once before each change to a room |
 | `setRoomMetadata`, `setRoomPreview` | Replace the name, description and empty-room text, and keep, remove or replace the icon (`ChatIconChange`); and how the room shows in the chat list (sort time, pinning, badge, which can be an image, the newest message and reaction the preview line is made from, or an activity line that replaces it) |
 | `deleteRoom` | Deletes the room with its messages, cache and declarations, and closes its screen. The core has not checked that the product created the room, so the host deletes only a room that the product hosts, and does nothing for any other id |
-| `updateFeed` | Applies one change to the messages, a deletion included; `persist` is `true` for a room the host stores. Answers `ChatFeedOutcome.APPLIED`, or the outcome that names why it did not apply the change |
+| `updateFeed` | Applies one change to the messages, a deletion included; `persist` is `true` for a room the host stores. Answers `ChatFeedOutcome.Applied`, or `ChatFeedOutcome.Refused` with the `HostChatUpdateFeedError` that names why it did not apply the change |
 | `setRoomFooter` | Shows the text input, nothing, or a card that the product draws |
 
 The core checks that the product created the room before it calls any of these, except `createRoom` and `deleteRoom`. It calls `deleteRoom` for every room except one that the product takes part in as a bot, so a room that does not exist is not an error.
@@ -117,6 +117,7 @@ import uniffi.truapi.ChatRoomParticipation
 import uniffi.truapi.ChatRoomRegistrationStatus
 import uniffi.truapi.ChatRoomState
 import uniffi.truapi.ExecutableKind
+import uniffi.truapi.HostChatUpdateFeedError
 import uniffi.truapi.HostRejection
 import uniffi.truapi.HostRuntimeConfig
 import uniffi.truapi.ImageSource
@@ -152,7 +153,7 @@ class MyChatBridge(private val store: ChatStore) : ChatHostBridge {
     override suspend fun room(roomId: String): ChatRoomState = store.room(roomId)
 
     override suspend fun updateFeed(roomId: String, update: ChatFeedUpdate, persist: Boolean) =
-        if (store.apply(roomId, update, persist)) ChatFeedOutcome.APPLIED else ChatFeedOutcome.UNKNOWN_MESSAGE
+        if (store.apply(roomId, update, persist)) ChatFeedOutcome.Applied else ChatFeedOutcome.Refused(HostChatUpdateFeedError.UNKNOWN_MESSAGE)
 }
 
 val runtime = TrUAPIHostRuntime(
