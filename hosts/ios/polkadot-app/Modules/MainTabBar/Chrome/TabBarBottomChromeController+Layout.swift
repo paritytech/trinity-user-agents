@@ -125,6 +125,37 @@ extension TabBarBottomChromeController {
         applyKeyboardLift(animation: UIAccessibility.isReduceMotionEnabled ? nil : DSTabBarStyle.centerEaseOut)
     }
 
+    /// The bar's host is a fixed size, so this sets the region of it that accepts touches: the bar row plus
+    /// the taller of the resting centre button's stand and the open panel's rise. The open panel is one value,
+    /// so the centre panel and the shelf never both contribute a rise.
+    func applyBarLiveHeight() {
+        let rise: CGFloat =
+            switch panelController.open {
+            case .content(.scan):
+                DSTabBarStyle.centerPanelRise(contentHeight: barModel.centerContentHeight)
+            case .shelf:
+                min(barModel.shelfContentHeight, barModel.availablePanelHeight)
+            case nil,
+                 .content:
+                0
+            }
+        chromeSurface
+            .setBarLiveHeight(
+                DSTabBarStyle.height + max(DSTabBarStyle.centerButtonRestingRise, rise) + barModel.keyboardLift
+            )
+    }
+
+    /// The room above the bar row down to the top safe area, which the chrome's own layout already measures,
+    /// less whatever the keyboard lifts the bar by. It caps both the shelf's growth and the centre panel's height.
+    func refreshAvailablePanelHeight() {
+        let availableHeight = max(0, chromeSurface.restingPanelHeight - barModel.keyboardLift)
+        guard availableHeight != barModel.availablePanelHeight else {
+            return
+        }
+        barModel.availablePanelHeight = availableHeight
+        applyBarLiveHeight()
+    }
+
     func installBar() {
         addChild(barHost)
         chromeSurface.addBar(barHost.view)
