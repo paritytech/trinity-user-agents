@@ -2,7 +2,7 @@ import Foundation
 import UIKit
 
 /// Takes the Base of every Materials node on display frames, so the Bases of many nodes share the main thread instead
-/// of stacking into one stall. One Base costs about 10 ms of main thread on an iPhone 12. Visible nodes go first.
+/// of stacking into one stall. Visible nodes go first.
 @MainActor
 public final class MaterialsBaseScheduler {
     @MainActor public static let shared = MaterialsBaseScheduler()
