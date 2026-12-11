@@ -15,10 +15,27 @@ struct MaterialImage {
     let channels: Int
 }
 
-/// An image argument that cannot be drawn. `layer` is the index, in drawing order, of the layer it fills.
-struct MaterialImageFailure: Error, Equatable {
+/// An image argument that cannot be drawn. `layer` is the index, in drawing order, of the layer it fills. `underlying`
+/// is the loader error behind a `notFound`, kept for the log and left out of equality.
+struct MaterialImageFailure: Error, Equatable, CustomStringConvertible {
     let layer: Int
     let reason: MaterialFailure
+    let underlying: Error?
+
+    init(layer: Int, reason: MaterialFailure, underlying: Error? = nil) {
+        self.layer = layer
+        self.reason = reason
+        self.underlying = underlying
+    }
+
+    static func == (lhs: MaterialImageFailure, rhs: MaterialImageFailure) -> Bool {
+        lhs.layer == rhs.layer && lhs.reason == rhs.reason
+    }
+
+    var description: String {
+        guard let underlying else { return "layer \(layer): \(reason)" }
+        return "layer \(layer): \(reason), loader error: \(underlying)"
+    }
 }
 
 /// A node's image arguments, by layer index and then by argument index.
@@ -31,7 +48,7 @@ extension [ReadyLayer] {
         let loads = try await loadImages(of: Dictionary(grouping: imageArguments(), by: \.source), loader: loader)
         try Task.checkCancellation()
         var images: MaterialImages = [:]
-        var failures: [(argument: ImageArgument, reason: MaterialFailure)] = []
+        var failures: [(argument: ImageArgument, reason: MaterialFailure, underlying: Error?)] = []
         for load in loads {
             switch load.outcome {
             case let .loaded(image):
@@ -42,15 +59,19 @@ extension [ReadyLayer] {
                         channels: argument.channels
                     )
                 }
-            case let .failed(reason):
-                failures += load.arguments.map { (argument: $0, reason: reason) }
+            case let .failed(reason, underlying):
+                failures += load.arguments.map { (argument: $0, reason: reason, underlying: underlying) }
             }
         }
         let firstFailure = failures.min { lhs, rhs in
             (lhs.argument.layer, lhs.argument.position) < (rhs.argument.layer, rhs.argument.position)
         }
         if let firstFailure {
-            throw MaterialImageFailure(layer: firstFailure.argument.layer, reason: firstFailure.reason)
+            throw MaterialImageFailure(
+                layer: firstFailure.argument.layer,
+                reason: firstFailure.reason,
+                underlying: firstFailure.underlying
+            )
         }
         return images
     }
@@ -86,7 +107,7 @@ private struct ImageArgument {
 
 private enum ImageOutcome {
     case loaded(CGImage)
-    case failed(MaterialFailure)
+    case failed(MaterialFailure, underlying: Error? = nil)
 }
 
 /// One source's outcome and every argument that names it, in drawing order.
@@ -138,7 +159,7 @@ private extension ImageSource {
             bytes = try await loader.bytes(for: self)
         } catch {
             try Task.checkCancellation()
-            return .failed(.notFound)
+            return .failed(.notFound, underlying: error)
         }
         try Task.checkCancellation()
         if let reason = checkMaterialImage(bytes: bytes) {
