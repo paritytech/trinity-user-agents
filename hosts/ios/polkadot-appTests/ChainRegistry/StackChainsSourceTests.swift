@@ -71,6 +71,21 @@ struct StackChainsSourceTests {
         #expect(chainCaches.droppedFor == [])
     }
 
+    /// A config that is not UTF-8 cannot be handed to the core, so the read fails before any cache is dropped and the
+    /// sync keeps the chains it has.
+    @Test
+    func aConfigThatIsNotUtf8FailsTheRead() async throws {
+        let remoteConfig = Self.remoteConfig(listing: [])
+        remoteConfig.chainConfigToReturn = Data([0xFF, 0xFE])
+        let chainCaches = RecordingChainCaches()
+        let source = Self.source(remoteConfig: remoteConfig, stackChains: [Self.stackPeople], chainCaches: chainCaches)
+
+        await #expect(throws: StackChainsSourceError.configNotUtf8) {
+            try await source.asyncWaitChains().asyncExecute()
+        }
+        #expect(chainCaches.droppedFor == [])
+    }
+
     /// Saving a moved chain over caches that are still there would let the wallet read the old chain's data under its
     /// id. A failed drop fails the read instead, so the sync keeps the chains it has and the next sync drops again.
     @Test

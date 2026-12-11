@@ -6,6 +6,8 @@ import ChainRegistry
 
 final class MockRemoteConfigManager: RemoteConfigManaging {
     var chainsToReturn: [RemoteChainModel] = []
+    /// Bytes `asyncWaitChainConfig` returns in place of `chainsToReturn` as JSON.
+    var chainConfigToReturn: Data?
     var errorToThrow: Error?
     var collectiblesEnabled = false
     var txExtensionVersions: [ChainModel.Id: UInt8] = [:]
@@ -43,6 +45,9 @@ final class MockRemoteConfigManager: RemoteConfigManaging {
     func asyncWaitChainConfig() -> CompoundOperationWrapper<Data> {
         if let error = errorToThrow {
             return CompoundOperationWrapper.createWithError(error)
+        }
+        if let chainConfigToReturn {
+            return CompoundOperationWrapper.createWithResult(chainConfigToReturn)
         }
         do {
             return try CompoundOperationWrapper.createWithResult(JSONEncoder().encode(chainsToReturn))
