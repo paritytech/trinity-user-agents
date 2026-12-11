@@ -335,8 +335,13 @@ impl<'m> EncodedCall<'m> {
 		let info = call.call_info(metadata)?;
 		let args = call.encode_args(&info, metadata.types())?;
 		let mut bytes = Vec::new();
-		encode_call_data_with_info_to(&PreencodedCallArgs(&args), &info, metadata.types(), &mut bytes)
-			.map_err(encode_error)?;
+		encode_call_data_with_info_to(
+			&PreencodedCallArgs(&args),
+			&info,
+			metadata.types(),
+			&mut bytes,
+		)
+		.map_err(encode_error)?;
 		Ok(Self { info, args, bytes })
 	}
 }

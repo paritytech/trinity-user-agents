@@ -7,7 +7,9 @@ use truapi::latest::ProductAccountId;
 
 use crate::{host_internal::extrinsic::Sr25519Signer, runtime::AuthorityError};
 
-/// Signs with product account keys. The secrets never leave the implementor.
+/// Signs with product account keys.
+///
+/// The secrets never leave the implementor.
 pub trait ProductSigner: Send + Sync {
 	/// A signer for the product account `origin` names. Fails without a
 	/// session.

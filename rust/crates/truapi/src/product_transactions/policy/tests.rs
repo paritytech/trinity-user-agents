@@ -100,7 +100,10 @@ fn a_call_past_its_deadline_gives_up() {
 	let policy = policy_in(Session::Wallet(1));
 	let deadline = crate::unix_time::current_unix_millis() - 1;
 
-	assert_eq!(answer(&policy, waiting_call(1, params(4, Some(deadline)))), Some(Preparation::GiveUp));
+	assert_eq!(
+		answer(&policy, waiting_call(1, params(4, Some(deadline)))),
+		Some(Preparation::GiveUp)
+	);
 }
 
 /// The engine starts before the session does, so a call still waiting at

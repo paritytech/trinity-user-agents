@@ -1,15 +1,11 @@
 //! The `Signing` calls over a product's durable transactions. Only a signing
 //! host outside the browser serves them, once its durable engine runs.
 
-use futures::StreamExt;
 use truapi::{CallContext, CallError, Subscription, latest};
 
-use crate::{
-	product_transactions::ProductTransactionGroupId,
-	runtime::{
-		AccountHolder, ProductRuntimeHost, authority::AuthorityError,
-		review_content::ProductCallDescription,
-	},
+use crate::runtime::{
+	AccountHolder, ProductRuntimeHost, authority::AuthorityError,
+	review_content::ProductCallDescription,
 };
 
 impl<H: AccountHolder> ProductRuntimeHost<H> {
@@ -28,7 +24,8 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 		let latest::TransactionOrigin::ProductAccount(origin) = request.origin.clone();
 		self.require_origin_access(cx, &origin).await?;
 		let product = &self.connection.product.product_id;
-		let prepared = transactions.prepare_call(product, request).await.map_err(CallError::Domain)?;
+		let prepared =
+			transactions.prepare_call(product, request).await.map_err(CallError::Domain)?;
 		let description = ProductCallDescription::new(prepared.call());
 		self.accounts
 			.confirm_product_call(&session, cx, &origin, &description)
@@ -57,8 +54,10 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 	) -> Result<latest::DurableGroup, CallError<latest::HostDurableGroupError>> {
 		let transactions = self.connection.product_transactions()?;
 		let product = &self.connection.product.product_id;
-		let group_id = ProductTransactionGroupId::new(request.group);
-		transactions.query_group(product, &group_id).await.map_err(CallError::Domain)
+		transactions
+			.query_group(product, &request.group)
+			.await
+			.map_err(CallError::Domain)
 	}
 
 	/// One of the caller's groups, and again after every change.
@@ -66,13 +65,14 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 		&self,
 		request: latest::HostDurableGroupRequest,
 	) -> Subscription<latest::DurableGroup, CallError<latest::HostDurableGroupError>> {
+		use futures::StreamExt;
+
 		let transactions = match self.connection.product_transactions() {
 			Ok(transactions) => transactions,
 			Err(error) => return Subscription::interrupted(error),
 		};
 		let product = self.connection.product.product_id.clone();
-		let group_id = ProductTransactionGroupId::new(request.group);
-		let groups = transactions.observe_group(product, group_id);
+		let groups = transactions.observe_group(product, request.group);
 		Subscription::new(groups.map(|group| group.map_err(CallError::Domain)))
 	}
 
@@ -82,10 +82,7 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 	) -> Result<Vec<String>, CallError<latest::HostDurableListError>> {
 		let transactions = self.connection.product_transactions()?;
 		let product = &self.connection.product.product_id;
-		let group_ids = transactions.list_groups(product).await.map_err(CallError::Domain)?;
-		let group_names: Vec<String> =
-			group_ids.into_iter().map(ProductTransactionGroupId::into_string).collect();
-		Ok(group_names)
+		transactions.list_groups(product).await.map_err(CallError::Domain)
 	}
 
 	async fn require_origin_access(

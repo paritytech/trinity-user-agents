@@ -1,7 +1,10 @@
 //! The limits every host applies to a product's durable transactions, so a
 //! product can rely on them.
 
-use truapi::latest::{DurableTransactionName, RetryRules};
+use truapi::latest::{
+	DurableTransactionName, HostCreateAndSubmitTransactionError, HostSubmitTransactionError,
+	RetryRules,
+};
 
 /// Attempts after the first one a call may ask for.
 const MAX_RETRIES: u8 = 4;
@@ -16,7 +19,7 @@ pub const MAX_LIVE_TRANSACTIONS: u32 = 16;
 const MAX_NAME_BYTES: usize = 64;
 
 /// A field of a request that is out of range.
-#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, PartialEq, thiserror::Error)]
 #[must_use]
 pub enum InvalidField {
 	/// A group or key is too long.
@@ -39,7 +42,9 @@ pub enum InvalidField {
 	#[error("max_retries is {0}, expected 1 to {MAX_RETRIES}")]
 	MaxRetries(u8),
 	/// The deadline has passed.
-	#[error("deadline {deadline} is not after now, {now}, expected a later Unix time in milliseconds")]
+	#[error(
+		"deadline {deadline} is not after now, {now}, expected a later Unix time in milliseconds"
+	)]
 	PastDeadline {
 		/// The deadline, in Unix milliseconds.
 		deadline: u64,
@@ -47,7 +52,9 @@ pub enum InvalidField {
 		now: u64,
 	},
 	/// The deadline is too far ahead.
-	#[error("deadline {deadline} is more than 6 hours after now, {now}, expected at most {MAX_DEADLINE_AHEAD_MS} milliseconds ahead")]
+	#[error(
+		"deadline {deadline} is more than 6 hours after now, {now}, expected at most {MAX_DEADLINE_AHEAD_MS} milliseconds ahead"
+	)]
 	DistantDeadline {
 		/// The deadline, in Unix milliseconds.
 		deadline: u64,
@@ -85,6 +92,18 @@ pub fn check_retry_rules(rules: &RetryRules, now: u64) -> Result<(), InvalidFiel
 		return Err(InvalidField::DistantDeadline { deadline, now });
 	}
 	Ok(())
+}
+
+impl From<InvalidField> for HostCreateAndSubmitTransactionError {
+	fn from(field: InvalidField) -> Self {
+		Self::InvalidRequest { reason: field.to_string() }
+	}
+}
+
+impl From<InvalidField> for HostSubmitTransactionError {
+	fn from(field: InvalidField) -> Self {
+		Self::InvalidRequest { reason: field.to_string() }
+	}
 }
 
 #[cfg(test)]

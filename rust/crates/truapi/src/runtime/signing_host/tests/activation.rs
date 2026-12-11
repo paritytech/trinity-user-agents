@@ -174,13 +174,14 @@ fn the_static_receive_secret_is_the_users_chat_key() {
 #[test]
 fn product_signer_signs_as_the_product_account_and_needs_a_session() {
 	use subxt::tx::Signer;
+	use truapi::latest::{DerivationIndex, ProductAccountId};
 
 	use crate::product_transactions::ProductSigner;
 
 	let (_, authority) = signing_runtime_with_platform(Arc::new(StubPlatform::default()));
-	let origin = v01::ProductAccountId {
+	let origin = ProductAccountId {
 		dot_ns_identifier: ProductId::for_test("myapp.dot"),
-		derivation_index: v01::DerivationIndex::Index(0),
+		derivation_index: DerivationIndex::Index(0),
 	};
 	let signed_out = authority.product_signer(&origin).map(|signer| signer.account_id().0);
 	futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))

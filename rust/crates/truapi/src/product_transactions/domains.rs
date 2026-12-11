@@ -41,7 +41,12 @@ pub fn with_product_transactions(
 ) -> DurableRegistry {
 	domains.chains().into_iter().fold(registry, |registry, genesis| {
 		let policy = ProductCallPolicy::new(genesis, signer.clone(), extrinsics.clone());
-		registry.with_domain(product_domain(genesis), genesis, Arc::new(Unobservable), Arc::new(policy))
+		registry.with_domain(
+			product_domain(genesis),
+			genesis,
+			Arc::new(Unobservable),
+			Arc::new(policy),
+		)
 	})
 }
 

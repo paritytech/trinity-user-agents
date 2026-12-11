@@ -3,7 +3,7 @@
 
 use std::{collections::HashMap, sync::Arc};
 
-use subxt::{tx::Signer, utils::H256};
+use subxt::utils::H256;
 use tracing::{debug, info};
 
 use super::{
@@ -18,7 +18,7 @@ use crate::{
 	},
 	host_internal::extrinsic::Sr25519Signer,
 	runtime::AuthorityError,
-	unix_time::current_unix_millis,
+	unix_time,
 };
 
 /// Builds the calls of one chain's product domain.
@@ -69,7 +69,10 @@ impl ProductCallPolicy {
 		&self,
 		origin: &ProductCallOriginParams,
 	) -> Result<Sr25519Signer, NoAttempt> {
-		let ProductCallOriginParams::ProductAccount { requested, resolved_at_registration } = origin;
+		use subxt::tx::Signer;
+
+		let ProductCallOriginParams::ProductAccount { requested, resolved_at_registration } =
+			origin;
 		let signer = self.signer.product_signer(requested).map_err(signer_failure)?;
 		if signer.account_id() != *resolved_at_registration {
 			info!("a product call's origin no longer derives its registered account, giving up");
@@ -132,7 +135,12 @@ fn signer_failure(error: AuthorityError) -> NoAttempt {
 			debug!(%error, "no product signer yet, asking later");
 			NoAttempt::AskLater
 		},
-		error => {
+		AuthorityError::Rejected |
+		AuthorityError::ConfirmationFailed(_) |
+		AuthorityError::Cancelled(_) |
+		AuthorityError::ChainUnavailable { .. } |
+		AuthorityError::NotSupported { .. } |
+		AuthorityError::Unknown { .. } => {
 			info!(%error, "no product signer, giving up");
 			NoAttempt::GiveUp
 		},
@@ -148,7 +156,22 @@ fn build_failure(error: ExtrinsicBuildError) -> NoAttempt {
 			debug!(%error, "a product call could not be built yet, asking later");
 			NoAttempt::AskLater
 		},
-		error => {
+		ExtrinsicBuildError::NoCall |
+		ExtrinsicBuildError::Call { .. } |
+		ExtrinsicBuildError::Metadata(_) |
+		ExtrinsicBuildError::NoPipelineDeclares { .. } |
+		ExtrinsicBuildError::UnknownPipeline { .. } |
+		ExtrinsicBuildError::UnsupportedVersion { .. } |
+		ExtrinsicBuildError::UnsignedV4 |
+		ExtrinsicBuildError::UndeclaredExtension { .. } |
+		ExtrinsicBuildError::DuplicateExtension { .. } |
+		ExtrinsicBuildError::SuppliedMortality |
+		ExtrinsicBuildError::MissingExtension { .. } |
+		ExtrinsicBuildError::ExtensionShape { .. } |
+		ExtrinsicBuildError::ExtensionEncode { .. } |
+		ExtrinsicBuildError::Extension { .. } |
+		ExtrinsicBuildError::Mortality(_) |
+		ExtrinsicBuildError::Encode(_) => {
 			info!(%error, "a product call cannot be built, giving up");
 			NoAttempt::GiveUp
 		},
@@ -175,7 +198,7 @@ impl SubmissionPolicy for ProductCallPolicy {
 		&self,
 		batch: &[DeferredDurableTx],
 	) -> Result<HashMap<DurableTxId, Preparation>, PolicyError> {
-		let now = current_unix_millis();
+		let now = unix_time::current_unix_millis();
 		let mut answers = HashMap::new();
 		for call in batch {
 			let answer = match self.next_attempt(call, now).await {

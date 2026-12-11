@@ -129,7 +129,10 @@ fn pallet_and_call(value: &Value<u32>) -> Result<(&Variant<u32>, &Variant<u32>),
 
 /// `call_data` decoded as one call of the chain `metadata` describes, with
 /// nothing after it.
-fn decode_call_checked(metadata: &Metadata, call_data: &[u8]) -> Result<Value<u32>, CallDecodeError> {
+fn decode_call_checked(
+	metadata: &Metadata,
+	call_data: &[u8],
+) -> Result<Value<u32>, CallDecodeError> {
 	let mut cursor = call_data;
 	let call_type = metadata.outer_enums().call_enum_ty();
 	let value = scale_value::scale::decode_as_type(&mut cursor, call_type, metadata.types())

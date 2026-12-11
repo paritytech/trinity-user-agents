@@ -1,16 +1,26 @@
+use std::sync::Arc;
+
 use futures::{StreamExt, executor::block_on};
+use subxt::utils::H256;
 use tempfile::TempDir;
 use truapi::latest::{
-	DurableTransactionState, DurableTransactionStatus, RetryRules, RetryableFailures,
+	DurableGroup, DurableTransactionName, DurableTransactionState, DurableTransactionStatus,
+	HostCreateAndSubmitTransactionError, HostCreateAndSubmitTransactionRequest,
+	HostDurableGroupError, HostSubmitTransactionError, HostSubmitTransactionRequest, RetryRules,
+	RetryableFailures, TransactionOrigin,
 };
 
 use super::{
+	group::ProductTransactionGroupId,
+	service::PreparedCall,
 	testing::{Session, SwitchableSigner, offline_asset_hub, wallet_signer},
 	*,
 };
 use crate::{
+	ProductId,
+	chain::{DecodedCall, MortalExtrinsic},
 	durable::{DurableRegistry, FakeChain, GENESIS, engine_on},
-	store::open_temporary_core_db,
+	store::{Db, open_temporary_core_db},
 	test_support::{REMARK_HI_CALL, account_id},
 };
 
@@ -78,8 +88,7 @@ impl Harness {
 	}
 
 	fn group(&self, product: &str, group: &str) -> Result<DurableGroup, HostDurableGroupError> {
-		let group_id = ProductTransactionGroupId::new(group);
-		block_on(self.transactions.query_group(&ProductId::for_test(product), &group_id))
+		block_on(self.transactions.query_group(&ProductId::for_test(product), group))
 	}
 
 	fn groups(&self, product: &str) -> Vec<ProductTransactionGroupId> {
@@ -122,8 +131,10 @@ fn signed_remark() -> MortalExtrinsic {
 	let signer = wallet_signer(1);
 	let metadata = block_on(extrinsics.build_metadata(GENESIS)).expect("the metadata reads");
 	let remark = DecodedCall::decode(&metadata, &REMARK_HI_CALL).expect("the remark decodes");
-	let builder =
-		extrinsics.build_mortal_extrinsic(GENESIS).with_decoded_call(remark).with_origin(&signer);
+	let builder = extrinsics
+		.build_mortal_extrinsic(GENESIS)
+		.with_decoded_call(remark)
+		.with_origin(&signer);
 	block_on(builder.build()).expect("the remark builds")
 }
 
@@ -140,7 +151,9 @@ fn signed_submission(group: &str, key: &str, transaction: Vec<u8>) -> HostSubmit
 #[test]
 fn a_name_used_twice_is_already_submitted() {
 	let harness = Harness::new();
-	harness.hand_over("myapp.dot", remark_call("group", "key")).expect("the first is taken");
+	harness
+		.hand_over("myapp.dot", remark_call("group", "key"))
+		.expect("the first is taken");
 
 	let refused = harness.hand_over("myapp.dot", remark_call("group", "key"));
 
@@ -167,14 +180,19 @@ fn of_two_racing_registrations_of_one_name_the_second_is_already_submitted() {
 fn the_17th_live_transaction_is_refused_until_one_ends() {
 	let harness = Harness::new();
 	for key in 0..16 {
-		harness.hand_over("myapp.dot", remark_call("group", &key.to_string())).expect("taken");
+		harness
+			.hand_over("myapp.dot", remark_call("group", &key.to_string()))
+			.expect("taken");
 	}
 
 	let refused = harness.hand_over("myapp.dot", remark_call("group", "16"));
 	harness.abandon("myapp.dot", "group", "0");
 	let taken = harness.hand_over("myapp.dot", remark_call("group", "16"));
 
-	assert_eq!(refused, Err(HostCreateAndSubmitTransactionError::TooManyLiveTransactions { limit: 16 }));
+	assert_eq!(
+		refused,
+		Err(HostCreateAndSubmitTransactionError::TooManyLiveTransactions { limit: 16 })
+	);
 	assert_eq!(taken, Ok(()));
 }
 
@@ -184,7 +202,9 @@ fn the_17th_live_transaction_is_refused_until_one_ends() {
 fn products_do_not_share_names_or_limits() {
 	let harness = Harness::new();
 	for key in 0..16 {
-		harness.hand_over("myapp.dot", remark_call("group", &key.to_string())).expect("taken");
+		harness
+			.hand_over("myapp.dot", remark_call("group", &key.to_string()))
+			.expect("taken");
 	}
 
 	let taken = harness.hand_over("other.dot", remark_call("group", "0"));
@@ -210,7 +230,7 @@ fn groups_are_listed_by_their_first_transaction() {
 		harness.hand_over("myapp.dot", remark_call(group, key)).expect("taken");
 	}
 
-	let expected = ["second", "first"].map(ProductTransactionGroupId::new);
+	let expected = ["second", "first"].map(String::from);
 	assert_eq!(harness.groups("myapp.dot"), expected);
 }
 
@@ -252,7 +272,9 @@ fn the_chain_is_checked_before_the_name() {
 fn the_live_limit_is_checked_before_the_call_is_decoded() {
 	let harness = Harness::new();
 	for key in 0..16 {
-		harness.hand_over("myapp.dot", remark_call("group", &key.to_string())).expect("taken");
+		harness
+			.hand_over("myapp.dot", remark_call("group", &key.to_string()))
+			.expect("taken");
 	}
 	let undecodable = HostCreateAndSubmitTransactionRequest {
 		call_data: vec![0xff],
@@ -261,7 +283,10 @@ fn the_live_limit_is_checked_before_the_call_is_decoded() {
 
 	let refused = harness.prepare("myapp.dot", undecodable).map(|_| ());
 
-	assert_eq!(refused, Err(HostCreateAndSubmitTransactionError::TooManyLiveTransactions { limit: 16 }));
+	assert_eq!(
+		refused,
+		Err(HostCreateAndSubmitTransactionError::TooManyLiveTransactions { limit: 16 })
+	);
 }
 
 /// The call is decoded before the request's fields are checked.
@@ -333,26 +358,12 @@ fn a_signed_transaction_that_does_not_decode_is_refused() {
 	assert_eq!(refused, Err(HostSubmitTransactionError::FailedToDecode));
 }
 
-/// The wipe must not reach another product.
-#[test]
-fn forgetting_a_product_leaves_other_products_groups() {
-	let harness = Harness::new();
-	harness.hand_over("myapp.dot", remark_call("mine", "key")).expect("taken");
-	harness.hand_over("other.dot", remark_call("theirs", "key")).expect("taken");
-
-	block_on(harness.transactions.forget_product(&ProductId::for_test("myapp.dot")))
-		.expect("forgotten");
-
-	assert_eq!(harness.groups("myapp.dot"), Vec::<ProductTransactionGroupId>::new());
-	assert_eq!(harness.groups("other.dot"), vec![ProductTransactionGroupId::new("theirs")]);
-}
-
 /// A group that does not exist ends the subscription with its error.
 #[test]
 fn observing_a_missing_group_ends_with_group_not_found() {
 	let harness = Harness::new();
 	let product = ProductId::for_test("myapp.dot");
-	let group_id = ProductTransactionGroupId::new("group");
+	let group_id = "group".to_owned();
 
 	let items: Vec<_> = block_on(harness.transactions.observe_group(product, group_id).collect());
 

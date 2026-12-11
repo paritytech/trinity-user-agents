@@ -1,14 +1,15 @@
 //! Queries over `product_durable_tx`, which names each ledger row a product
 //! registered.
 
+use const_format::concatcp;
 use futures::stream::BoxStream;
-use rusqlite::{Connection, named_params};
+use rusqlite::{Connection, Row, named_params};
 use truapi::latest::DurableTransactionName;
 
 use super::group::ProductTransactionGroupId;
 use crate::{
 	ProductId,
-	durable::{DurableTxId, DurableTxState},
+	durable::{DurableTxId, DurableTxState, LIVE_STATUSES, STATUS_COLUMNS},
 	store::{Db, DbError},
 };
 
@@ -20,8 +21,15 @@ pub struct KeyedState {
 	pub state: DurableTxState,
 }
 
-const NAME_TAKEN: &str = "SELECT EXISTS (SELECT 1 FROM product_durable_tx
-	WHERE product = :product AND group_id = :group_id AND key = :key)";
+const NAME_TAKEN: &str = r#"
+	SELECT EXISTS (
+		SELECT 1
+		FROM product_durable_tx
+		WHERE product = :product
+			AND group_id = :group_id
+			AND key = :key
+	)
+"#;
 
 /// Whether `product` already named a transaction `name`.
 pub fn name_taken(
@@ -35,11 +43,14 @@ pub fn name_taken(
 	Ok(conn.prepare_cached(NAME_TAKEN)?.query_row(params, |row| row.get(0))?)
 }
 
-const LIVE_COUNT: &str = concat!(
-	"SELECT COUNT(*) FROM product_durable_tx AS named
+const LIVE_COUNT: &str = concatcp!(
+	r#"
+	SELECT COUNT(*)
+	FROM product_durable_tx AS named
 	JOIN durable_tx AS tx ON tx.id = named.tx
-	WHERE named.product = :product AND tx.status IN ",
-	live_statuses!()
+	WHERE named.product = :product
+		AND tx.status IN "#,
+	LIVE_STATUSES
 );
 
 /// How many of `product`'s transactions are not terminal yet.
@@ -48,8 +59,10 @@ pub fn live_count(conn: &Connection, product: &ProductId) -> Result<u32, DbError
 	Ok(conn.prepare_cached(LIVE_COUNT)?.query_row(params, |row| row.get(0))?)
 }
 
-const INSERT: &str = "INSERT INTO product_durable_tx (product, group_id, key, tx)
-	VALUES (:product, :group_id, :key, :tx)";
+const INSERT: &str = r#"
+	INSERT INTO product_durable_tx (product, group_id, key, tx)
+	VALUES (:product, :group_id, :key, :tx)
+"#;
 
 /// Names the ledger row `tx` as `product`'s transaction `name`.
 pub fn insert(
@@ -65,15 +78,26 @@ pub fn insert(
 	Ok(())
 }
 
-const GROUP: &str = concat!(
-	"SELECT named.key AS key, tx.id AS id, tx.tx_hash AS tx_hash, tx.attempts AS attempts,
-	tx.policy_params AS policy_params, ",
-	status_columns!(),
-	" FROM product_durable_tx AS named JOIN durable_tx AS tx ON tx.id = named.tx
-	WHERE named.product = :product AND named.group_id = :group_id ORDER BY tx.id"
+const GROUP: &str = concatcp!(
+	r#"
+	SELECT
+		named.key AS key,
+		tx.id AS id,
+		tx.tx_hash AS tx_hash,
+		tx.attempts AS attempts,
+		tx.policy_params AS policy_params,
+		"#,
+	STATUS_COLUMNS,
+	r#"
+	FROM product_durable_tx AS named
+	JOIN durable_tx AS tx ON tx.id = named.tx
+	WHERE named.product = :product
+		AND named.group_id = :group_id
+	ORDER BY tx.id
+"#
 );
 
-fn keyed_state_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<KeyedState> {
+fn keyed_state_from_row(row: &Row<'_>) -> rusqlite::Result<KeyedState> {
 	Ok(KeyedState { key: row.get("key")?, state: DurableTxState::from_row(row)? })
 }
 
@@ -81,9 +105,9 @@ fn keyed_state_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<KeyedState>
 pub fn group(
 	conn: &Connection,
 	product: &ProductId,
-	group_id: &ProductTransactionGroupId,
+	group_id: &str,
 ) -> Result<Vec<KeyedState>, DbError> {
-	let params = named_params! { ":product": product.as_str(), ":group_id": group_id.as_str() };
+	let params = named_params! { ":product": product.as_str(), ":group_id": group_id };
 	let mut statement = conn.prepare_cached(GROUP)?;
 	let rows = statement.query_map(params, keyed_state_from_row)?;
 	Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -96,13 +120,18 @@ pub fn observe_group(
 	group_id: ProductTransactionGroupId,
 ) -> BoxStream<'static, Result<Vec<KeyedState>, DbError>> {
 	db.observe(GROUP, move |statement| {
-		let params = named_params! { ":product": product.as_str(), ":group_id": group_id.as_str() };
+		let params = named_params! { ":product": product.as_str(), ":group_id": group_id };
 		statement.query_map(params, keyed_state_from_row)
 	})
 }
 
-const GROUP_IDS: &str = "SELECT group_id FROM product_durable_tx WHERE product = :product
-	GROUP BY group_id ORDER BY MIN(tx)";
+const GROUP_IDS: &str = r#"
+	SELECT group_id
+	FROM product_durable_tx
+	WHERE product = :product
+	GROUP BY group_id
+	ORDER BY MIN(tx)
+"#;
 
 /// `product`'s group ids, in the order of each group's first transaction.
 pub fn group_ids(
@@ -111,19 +140,6 @@ pub fn group_ids(
 ) -> Result<Vec<ProductTransactionGroupId>, DbError> {
 	let params = named_params! { ":product": product.as_str() };
 	let mut statement = conn.prepare_cached(GROUP_IDS)?;
-	let rows = statement.query_map(params, group_id_from_row)?;
+	let rows = statement.query_map(params, |row| row.get("group_id"))?;
 	Ok(rows.collect::<rusqlite::Result<_>>()?)
-}
-
-fn group_id_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProductTransactionGroupId> {
-	let group_id: String = row.get("group_id")?;
-	Ok(ProductTransactionGroupId::new(group_id))
-}
-
-const FORGET: &str = "DELETE FROM product_durable_tx WHERE product = :product";
-
-/// Removes `product`'s names. Its ledger rows stay, and live ones run on.
-pub fn forget(conn: &Connection, product: &ProductId) -> Result<(), DbError> {
-	conn.prepare_cached(FORGET)?.execute(named_params! { ":product": product.as_str() })?;
-	Ok(())
 }

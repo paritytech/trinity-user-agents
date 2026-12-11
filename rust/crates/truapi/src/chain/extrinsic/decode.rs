@@ -1,7 +1,6 @@
 //! A signed extrinsic someone else built, read back into the era it was
 //! signed with.
 
-use parity_scale_codec::Decode;
 use subxt::{
 	Metadata,
 	ext::frame_decode::extrinsics::{Extrinsic, ExtrinsicDecodeError, decode_extrinsic},
@@ -77,6 +76,8 @@ impl EncodedExtrinsic {
 
 	/// The era of the one extrinsic the bytes hold.
 	fn mortal_era(&self, metadata: &Metadata) -> Result<MortalEra, IntoMortalError> {
+		use parity_scale_codec::Decode;
+
 		let mut era_bytes = self.mortality_bytes(metadata)?;
 		let era = Era::decode(&mut era_bytes).map_err(IntoMortalError::MalformedEra)?;
 		match era {
@@ -89,7 +90,8 @@ impl EncodedExtrinsic {
 	fn mortality_bytes(&self, metadata: &Metadata) -> Result<&[u8], IntoMortalError> {
 		let bytes = self.bytes();
 		let decoded = decode_extrinsic_checked(bytes, metadata)?;
-		let extensions = decoded.transaction_extension_payload().ok_or(IntoMortalError::Immortal)?;
+		let extensions =
+			decoded.transaction_extension_payload().ok_or(IntoMortalError::Immortal)?;
 		let mortality = extensions
 			.iter()
 			.find(|extension| extension.name() == CHECK_MORTALITY)

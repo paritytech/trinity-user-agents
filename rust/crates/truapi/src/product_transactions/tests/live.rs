@@ -1,6 +1,7 @@
 //! A product's call on the live Paseo Next Asset Hub. Ignored by default; run
 //! with
-//! `cargo test -p truapi --all-features --lib product_transactions::tests::live -- --ignored --nocapture`.
+//! `cargo test -p truapi --all-features --lib product_transactions::tests::live -- --ignored
+//! --nocapture`.
 //!
 //! Needs a wallet whose `myapp.dot` product account holds native tokens on
 //! the Asset Hub. `TRUAPI_LIVE_PRODUCT_MNEMONIC` names it, and the test skips
@@ -10,6 +11,7 @@ use core::time::Duration;
 use std::sync::Arc;
 
 use futures::{StreamExt, future::ready};
+use truapi::latest::ProductAccountId;
 
 use super::*;
 use crate::{
@@ -19,6 +21,7 @@ use crate::{
 	host_logic::{product_account::derivation_index_bytes, root_entropy::RootEntropy},
 	nft::ASSET_HUB_PIPELINE,
 	runtime::AuthorityError,
+	unix_time,
 };
 
 /// Signs with the product accounts of one wallet.
@@ -51,14 +54,26 @@ async fn a_product_call_finalizes_on_asset_hub() {
 	let signer: Arc<dyn ProductSigner> = Arc::new(LiveWallet(entropy));
 	let domains = ProductDomains { asset_hub, people: PEOPLE };
 	let (_dir, db) = open_temporary_core_db();
-	let registry =
-		with_product_transactions(DurableRegistry::new(), &domains, signer.clone(), extrinsics.clone());
+	let registry = with_product_transactions(
+		DurableRegistry::new(),
+		&domains,
+		signer.clone(),
+		extrinsics.clone(),
+	);
 	let engine = live_engine(&chain, db.clone(), registry);
 	let heads = Arc::new(chain.clone());
-	let deps = ProductTransactionsDeps { db, engine, domains, signer, extrinsics, heads: heads.clone(), blocks: heads };
+	let deps = ProductTransactionsDeps {
+		db,
+		engine,
+		domains,
+		signer,
+		extrinsics,
+		heads: heads.clone(),
+		blocks: heads,
+	};
 	let transactions = ProductTransactions::new(deps);
 	let product = ProductId::for_test("myapp.dot");
-	let key = format!("remark-{}", current_unix_millis());
+	let key = format!("remark-{}", unix_time::current_unix_millis());
 	let call = HostCreateAndSubmitTransactionRequest {
 		genesis_hash: asset_hub.0,
 		..remark_call("live", &key)
@@ -67,15 +82,19 @@ async fn a_product_call_finalizes_on_asset_hub() {
 	let prepared = transactions.prepare_call(&product, call).await.unwrap();
 	transactions.register_call(prepared).await.unwrap();
 	let finalized = transactions
-		.observe_group(product, ProductTransactionGroupId::new("live"))
+		.observe_group(product, "live".to_owned())
 		.filter(|group| ready(matches!(group, Ok(group) if is_finalized(group))));
 	let first = tokio::time::timeout(Duration::from_mins(4), Box::pin(finalized).next()).await;
 
-	first.expect("the call finalizes in time").expect("the group stays readable").unwrap();
+	first
+		.expect("the call finalizes in time")
+		.expect("the group stays readable")
+		.unwrap();
 }
 
 fn is_finalized(group: &DurableGroup) -> bool {
-	group.transactions.iter().all(|transaction| {
-		matches!(transaction.status, DurableTransactionStatus::Finalized { .. })
-	})
+	group
+		.transactions
+		.iter()
+		.all(|transaction| matches!(transaction.status, DurableTransactionStatus::Finalized { .. }))
 }

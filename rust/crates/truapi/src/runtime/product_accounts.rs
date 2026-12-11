@@ -16,10 +16,10 @@ use truapi::{
 	},
 };
 
-#[cfg(test)]
-use crate::host_logic::session::SessionInfo;
 #[cfg(not(target_arch = "wasm32"))]
 use super::review_content::ProductCallDescription;
+#[cfg(test)]
+use crate::host_logic::session::SessionInfo;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::platform::UserConfirmationReview;
 use crate::{

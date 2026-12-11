@@ -10,7 +10,7 @@ use subxt::{
 use crate::{
 	chain::extrinsic::{
 		DecodedCall, ExtrinsicBuilder,
-		tests::{ASSET_HUB, GENESIS, offline_source::OfflineSource, runtime, test_signer},
+		tests::{ASSET_HUB, GENESIS, OfflineSource, runtime, test_signer},
 	},
 	test_support::asset_hub_fixture_metadata,
 };
@@ -32,10 +32,8 @@ fn transfer() -> impl Payload + Send {
 /// The transfer as one value of the runtime's Call enum, encoded.
 fn encoded_transfer(metadata: &Metadata) -> Vec<u8> {
 	let args = [("dest", destination()), ("value", Value::u128(AMOUNT))];
-	let call = Value::unnamed_variant(
-		"Balances",
-		[Value::named_variant("transfer_keep_alive", args)],
-	);
+	let call =
+		Value::unnamed_variant("Balances", [Value::named_variant("transfer_keep_alive", args)]);
 	let mut call_data = Vec::new();
 	let call_type = metadata.outer_enums().call_enum_ty();
 	scale_value::scale::encode_as_type(&call, call_type, metadata.types(), &mut call_data)

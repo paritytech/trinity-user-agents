@@ -8,8 +8,7 @@ use subxt::{
 };
 
 use super::{
-	ExtrinsicBuildError, ExtrinsicOrigin, ExtrinsicVersion, TransactionExtension,
-	DecodedCall,
+	DecodedCall, ExtrinsicBuildError, ExtrinsicOrigin, ExtrinsicVersion, TransactionExtension,
 	call::AnyCall,
 	extension::SuppliedExtension,
 	signature::{SubstrateSigner, VerifySignatureExtension},

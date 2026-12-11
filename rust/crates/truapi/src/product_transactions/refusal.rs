@@ -7,9 +7,7 @@ use truapi::latest::{
 };
 
 use super::{dao, limits::MAX_LIVE_TRANSACTIONS};
-use crate::{
-	ProductId, chain::IntoMortalError, durable::RegistrationError, store::DbError,
-};
+use crate::{ProductId, chain::IntoMortalError, durable::RegistrationError, store::DbError};
 
 /// Why a product may not register a transaction under a name.
 #[derive(Debug, thiserror::Error)]
@@ -42,46 +40,73 @@ pub fn check_registrable(
 	Ok(())
 }
 
-/// How both registering calls report a refusal. They answer with errors of
-/// different types that share these variants.
-macro_rules! report_refusal_as {
-	($($error:ty),+) => {$(
-		impl From<RegistrationRefusal> for $error {
-			fn from(refusal: RegistrationRefusal) -> Self {
-				match refusal {
-					RegistrationRefusal::AlreadySubmitted(_) => Self::AlreadySubmitted,
-					RegistrationRefusal::TooManyLive => {
-						Self::TooManyLiveTransactions { limit: MAX_LIVE_TRANSACTIONS }
-					},
-					RegistrationRefusal::Db(error) => Self::Unknown { reason: error.to_string() },
-				}
-			}
+impl From<RegistrationRefusal> for HostCreateAndSubmitTransactionError {
+	fn from(refusal: RegistrationRefusal) -> Self {
+		match refusal {
+			RegistrationRefusal::AlreadySubmitted(_) => Self::AlreadySubmitted,
+			RegistrationRefusal::TooManyLive => {
+				Self::TooManyLiveTransactions { limit: MAX_LIVE_TRANSACTIONS }
+			},
+			RegistrationRefusal::Db(error) => Self::Unknown { reason: error.to_string() },
 		}
-
-		impl From<RegistrationError<RegistrationRefusal>> for $error {
-			fn from(error: RegistrationError<RegistrationRefusal>) -> Self {
-				match error {
-					RegistrationError::Hook(refusal) => refusal.into(),
-					error => Self::Unknown { reason: error.to_string() },
-				}
-			}
-		}
-	)+};
+	}
 }
 
-report_refusal_as!(HostCreateAndSubmitTransactionError, HostSubmitTransactionError);
+impl From<RegistrationRefusal> for HostSubmitTransactionError {
+	fn from(refusal: RegistrationRefusal) -> Self {
+		match refusal {
+			RegistrationRefusal::AlreadySubmitted(_) => Self::AlreadySubmitted,
+			RegistrationRefusal::TooManyLive => {
+				Self::TooManyLiveTransactions { limit: MAX_LIVE_TRANSACTIONS }
+			},
+			RegistrationRefusal::Db(error) => Self::Unknown { reason: error.to_string() },
+		}
+	}
+}
+
+impl From<RegistrationError<RegistrationRefusal>> for HostCreateAndSubmitTransactionError {
+	fn from(error: RegistrationError<RegistrationRefusal>) -> Self {
+		match error {
+			RegistrationError::Hook(refusal) => refusal.into(),
+			RegistrationError::UnknownDomain(_) |
+			RegistrationError::Db(_) |
+			RegistrationError::UnknownDependency(_) |
+			RegistrationError::DependencyOnOtherChain { .. } |
+			RegistrationError::DependencyInUnservedDomain { .. } => {
+				Self::Unknown { reason: error.to_string() }
+			},
+		}
+	}
+}
+
+impl From<RegistrationError<RegistrationRefusal>> for HostSubmitTransactionError {
+	fn from(error: RegistrationError<RegistrationRefusal>) -> Self {
+		match error {
+			RegistrationError::Hook(refusal) => refusal.into(),
+			RegistrationError::UnknownDomain(_) |
+			RegistrationError::Db(_) |
+			RegistrationError::UnknownDependency(_) |
+			RegistrationError::DependencyOnOtherChain { .. } |
+			RegistrationError::DependencyInUnservedDomain { .. } => {
+				Self::Unknown { reason: error.to_string() }
+			},
+		}
+	}
+}
 
 /// How `submit_transaction` reports a transaction that is not a mortal
 /// transaction of the chain.
-pub fn signed_transaction_error(error: IntoMortalError) -> HostSubmitTransactionError {
-	match error {
-		IntoMortalError::Malformed(_) |
-		IntoMortalError::LeftoverBytes(_) |
-		IntoMortalError::MalformedEra(_) |
-		IntoMortalError::Mortality(_) => HostSubmitTransactionError::FailedToDecode,
-		IntoMortalError::Immortal => HostSubmitTransactionError::ImmortalTransaction,
-		IntoMortalError::Chain(_) | IntoMortalError::UnknownBirth(_) => {
-			HostSubmitTransactionError::Unknown { reason: error.to_string() }
-		},
+impl From<IntoMortalError> for HostSubmitTransactionError {
+	fn from(error: IntoMortalError) -> Self {
+		match error {
+			IntoMortalError::Malformed(_) |
+			IntoMortalError::LeftoverBytes(_) |
+			IntoMortalError::MalformedEra(_) |
+			IntoMortalError::Mortality(_) => Self::FailedToDecode,
+			IntoMortalError::Immortal => Self::ImmortalTransaction,
+			IntoMortalError::Chain(_) | IntoMortalError::UnknownBirth(_) => {
+				Self::Unknown { reason: error.to_string() }
+			},
+		}
 	}
 }

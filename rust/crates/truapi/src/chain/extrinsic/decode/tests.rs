@@ -12,7 +12,10 @@ use crate::{
 	chain::{
 		EncodedExtrinsic, MortalExtrinsic, Mortality,
 		extrinsic::{
-			tests::{ASSET_HUB, GENESIS, build_offline, offline_source::OfflineSource, runtime, test_signer},
+			tests::{
+				ASSET_HUB, GENESIS, build_offline, OfflineSource, runtime,
+				test_signer,
+			},
 			well_known::CHECK_MORTALITY,
 		},
 	},
@@ -48,7 +51,10 @@ fn read_back(extrinsic: EncodedExtrinsic) -> Result<MortalExtrinsic, IntoMortalE
 }
 
 /// `extrinsic` read back while the chain's best block is `best`.
-fn read_back_at(extrinsic: EncodedExtrinsic, best: u64) -> Result<MortalExtrinsic, IntoMortalError> {
+fn read_back_at(
+	extrinsic: EncodedExtrinsic,
+	best: u64,
+) -> Result<MortalExtrinsic, IntoMortalError> {
 	let chain = FakeChain::new(best.saturating_sub(10), best);
 	block_on(extrinsic.into_mortal(H256(GENESIS), &metadata(), &*chain, &*chain))
 }

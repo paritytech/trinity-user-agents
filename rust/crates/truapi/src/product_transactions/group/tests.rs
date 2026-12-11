@@ -7,7 +7,8 @@ use crate::{
 };
 
 fn keyed(status: DurableTxStatus, attempts: u32, plan: Option<SubmissionPlan>) -> KeyedState {
-	let state = DurableTxState { id: DurableTxId(1), status, tx_hash: Some(H256([9; 32])), attempts, plan };
+	let state =
+		DurableTxState { id: DurableTxId(1), status, tx_hash: Some(H256([9; 32])), attempts, plan };
 	KeyedState { key: "key".into(), state }
 }
 
@@ -16,7 +17,10 @@ fn deferred(status: DurableTxStatus, attempts: u32) -> KeyedState {
 }
 
 fn product_state(keyed: KeyedState) -> DurableTransactionState {
-	durable_group(vec![keyed]).expect("one transaction makes a group").transactions.remove(0)
+	durable_group(vec![keyed])
+		.expect("one transaction makes a group")
+		.transactions
+		.remove(0)
 }
 
 /// A group nobody registered into does not exist for the product.
@@ -56,8 +60,10 @@ fn engine_statuses_map_to_the_rfc_statuses() {
 		DurableTxStatus::Failure(DurableTxFailureKind::Abandoned),
 	];
 
-	let mapped: Vec<_> =
-		statuses.into_iter().map(|status| product_state(deferred(status, 1)).status).collect();
+	let mapped: Vec<_> = statuses
+		.into_iter()
+		.map(|status| product_state(deferred(status, 1)).status)
+		.collect();
 
 	assert_eq!(
 		mapped,

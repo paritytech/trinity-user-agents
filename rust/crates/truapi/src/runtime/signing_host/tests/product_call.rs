@@ -6,8 +6,9 @@ use truapi::{
 	latest::{HostCreateAndSubmitTransactionError, HostDurableGroupError},
 	versioned::signing::{
 		HostCreateAndSubmitTransactionError as VersionedError,
-		HostDurableGroupError as VersionedGroupError, HostDurableGroupItem, HostDurableGroupRequest,
-		HostDurableGroupResponse, HostListDurableGroupsRequest, HostListDurableGroupsResponse,
+		HostDurableGroupError as VersionedGroupError, HostDurableGroupItem,
+		HostDurableGroupRequest, HostDurableGroupResponse, HostListDurableGroupsRequest,
+		HostListDurableGroupsResponse,
 	},
 };
 
@@ -15,8 +16,8 @@ use super::{cross_product_account::cache_grant, *};
 use crate::{
 	durable::{DurableRegistry, FakeChain, engine_on},
 	product_transactions::{
-		ProductDomains, ProductTransactions, ProductTransactionsDeps,
-		testing::offline_asset_hub, with_product_transactions,
+		ProductDomains, ProductTransactions, ProductTransactionsDeps, offline_asset_hub,
+		with_product_transactions,
 	},
 	store::open_temporary_core_db,
 	test_support::remark_hand_over_request,
@@ -30,11 +31,16 @@ fn install_product_transactions(
 ) -> TempDir {
 	let (dir, db) = open_temporary_core_db();
 	let chains = services.stack().chains();
-	let domains = ProductDomains { asset_hub: chains.asset_hub.into(), people: chains.people.into() };
+	let domains =
+		ProductDomains { asset_hub: chains.asset_hub.into(), people: chains.people.into() };
 	let signer = Arc::new(Arc::downgrade(authority));
 	let extrinsics = offline_asset_hub();
-	let registry =
-		with_product_transactions(DurableRegistry::new(), &domains, signer.clone(), extrinsics.clone());
+	let registry = with_product_transactions(
+		DurableRegistry::new(),
+		&domains,
+		signer.clone(),
+		extrinsics.clone(),
+	);
 	let chain = FakeChain::new(130, 140);
 	services.install_product_transactions(ProductTransactions::new(ProductTransactionsDeps {
 		db: db.clone(),
@@ -64,7 +70,8 @@ fn hand_over(
 fn group_keys(
 	runtime: &ProductRuntimeHost<WalletAccountHolder>,
 ) -> Result<Vec<String>, CallError<HostDurableGroupError>> {
-	let request = HostDurableGroupRequest::V1(v01::HostDurableGroupRequest { group: "group".into() });
+	let request =
+		HostDurableGroupRequest::V1(v01::HostDurableGroupRequest { group: "group".into() });
 	let group = futures::executor::block_on(runtime.query_group(&CallContext::default(), request));
 	group
 		.map(|HostDurableGroupResponse::V1(group)| {
@@ -80,7 +87,8 @@ fn first_observed_keys(
 ) -> Result<Vec<String>, CallError<HostDurableGroupError>> {
 	use futures::StreamExt;
 
-	let request = HostDurableGroupRequest::V1(v01::HostDurableGroupRequest { group: "group".into() });
+	let request =
+		HostDurableGroupRequest::V1(v01::HostDurableGroupRequest { group: "group".into() });
 	let mut observed =
 		futures::executor::block_on(runtime.observe_group(&CallContext::default(), request));
 	let first = futures::executor::block_on(observed.next()).expect("the observation yields");
@@ -240,7 +248,9 @@ fn a_product_lists_only_its_own_groups() {
 /// it belongs to.
 #[test]
 fn a_signed_transaction_without_a_signed_in_user_is_denied() {
-	use truapi::{latest::HostSubmitTransactionError, versioned::signing::HostSubmitTransactionRequest};
+	use truapi::{
+		latest::HostSubmitTransactionError, versioned::signing::HostSubmitTransactionRequest,
+	};
 
 	let (services, activation) = signing_runtime();
 	let _dir = install_product_transactions(&services, &activation);
@@ -260,5 +270,8 @@ fn a_signed_transaction_without_a_signed_in_user_is_denied() {
 		})
 	});
 
-	std::assert_matches!(submitted, Err(CallError::Domain(HostSubmitTransactionError::PermissionDenied)));
+	std::assert_matches!(
+		submitted,
+		Err(CallError::Domain(HostSubmitTransactionError::PermissionDenied))
+	);
 }

@@ -3,13 +3,14 @@
 
 use std::sync::{Arc, Mutex};
 
-use subxt::{tx::Signer, utils::AccountId32};
+use subxt::utils::AccountId32;
 use truapi::latest::ProductAccountId;
 
 use super::signer::ProductSigner;
 use crate::{
 	chain::{ExtrinsicService, Node, extrinsic_service_over_node},
 	host_internal::extrinsic::Sr25519Signer,
+	nft::ASSET_HUB_PIPELINE,
 	runtime::AuthorityError,
 };
 
@@ -19,12 +20,7 @@ const ASSET_HUB_METADATA: &[u8] = include_bytes!(concat!(
 	"/tests/fixtures/paseo-next-asset-hub-3004000-metadata.scale"
 ));
 
-/// The Asset Hub pipeline the native hosts build, signed by
-/// `VerifyMultiSignature`.
-const ASSET_HUB_PIPELINE: u8 = 1;
-
 /// What the signer holds now.
-#[derive(Clone, Copy, Debug)]
 pub enum Session {
 	/// The wallet whose product keys derive from this seed.
 	Wallet(u8),
@@ -62,6 +58,8 @@ pub fn wallet_signer(seed: u8) -> Sr25519Signer {
 
 /// The account wallet `seed` derives for every product account.
 pub fn wallet_account(seed: u8) -> AccountId32 {
+	use subxt::tx::Signer;
+
 	wallet_signer(seed).account_id()
 }
 

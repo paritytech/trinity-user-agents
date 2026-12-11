@@ -9,7 +9,11 @@ fn name(group: &str, key: &str) -> DurableTransactionName {
 }
 
 fn rules(max_retries: u8, deadline: Option<u64>) -> RetryRules {
-	RetryRules { max_retries, deadline, retry_on: RetryableFailures { expired: true, rejected: true } }
+	RetryRules {
+		max_retries,
+		deadline,
+		retry_on: RetryableFailures { expired: true, rejected: true },
+	}
 }
 
 /// A name of 64 bytes fits, so products can rely on the limit exactly.
@@ -37,7 +41,10 @@ fn a_group_with_a_slash_is_refused() {
 /// The RFC allows 1 to 4 retries, to protect the user's fees.
 #[test]
 fn retries_outside_1_to_4_are_refused() {
-	let refused: Vec<_> = [0, 1, 4, 5].into_iter().map(|max| check_retry_rules(&rules(max, None), NOW)).collect();
+	let refused: Vec<_> = [0, 1, 4, 5]
+		.into_iter()
+		.map(|max| check_retry_rules(&rules(max, None), NOW))
+		.collect();
 
 	assert_eq!(
 		refused,
