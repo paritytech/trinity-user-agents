@@ -211,9 +211,7 @@ pub fn privileged_product_label(product: PrivilegedProduct) -> String {
 ///
 /// Fails when `network_suffix` is not a dotNS TLD.
 #[uniffi::export]
-pub fn pinned_pocket_cards(
-	network_suffix: String,
-) -> Result<Vec<PinnedPocketCard>, ProductIdError> {
+pub fn pinned_pocket_cards(network_suffix: String) -> Result<Vec<PinnedPocketCard>, ProductIdError> {
 	PinnedPocketCard::privileged(&network_suffix)
 }
 
