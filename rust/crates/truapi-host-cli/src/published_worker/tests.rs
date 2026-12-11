@@ -10,6 +10,13 @@ fn the_worker_node_is_the_namehash_of_the_worker_subname() {
 }
 
 #[test]
+fn an_app_is_published_under_the_name_its_worker_is_a_subname_of() {
+	let app = app_node("paseo", "fundtest-provider");
+	assert_eq!(namehash_under(&app, "worker"), worker_node("paseo", "fundtest-provider"));
+	assert_eq!(app, app_node(".paseo", "fundtest-provider"));
+}
+
+#[test]
 fn an_ipfs_contenthash_names_its_cid() {
 	// What `worker.fundtest-provider.paseo` holds on Paseo Next v2.
 	let contenthash =

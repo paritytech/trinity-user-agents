@@ -1,5 +1,6 @@
 //! A product's Worker as it is published on dotNS, fetched and unpacked so
-//! the host can run it.
+//! the host can run it, and its App, the archive `<name>.<tld>`'s contenthash
+//! names, fetched the same way so the host can serve its screens.
 //!
 //! The worker lives under the product's `worker.<name>.<tld>` subname: its
 //! `executable` text record is the Worker manifest, whose `entrypoint` names
@@ -94,13 +95,58 @@ impl PublishedWorkers {
 	/// already holds it.
 	pub async fn unpack(&self, product_id: &ProductId, cache: &Path) -> Result<UnpackedWorker> {
 		let worker = self.resolve(product_id).await?;
-		let directory = cache.join(worker.archive.to_base32());
-		if !directory.is_dir() {
-			let car = self.fetch(&worker.archive).await?;
-			store(&directory, &car, &worker.archive)?;
-		}
+		let directory = self.stored(&worker.archive, cache).await?;
 		let script = entry_script(&directory, &worker.entrypoint)?;
 		Ok(UnpackedWorker { archive: directory, script })
+	}
+
+	/// `product_id`'s published App, the archive `<product>.<tld>`'s
+	/// contenthash names, fetched into `cache` unless it already holds it.
+	/// Answers the directory it is unpacked in.
+	pub async fn unpack_app(&self, product_id: &ProductId, cache: &Path) -> Result<PathBuf> {
+		let mut reader =
+			AssetHubReader::over(&self.chains, self.asset_hub, self.pop_controller).await?;
+		let node = app_node(&self.tld, product_id.bare_label());
+		let what = format!("{product_id}'s App");
+		let (_, archive) = self.contenthash(&mut reader, node, &what).await?;
+		self.stored(&archive, cache).await
+	}
+
+	/// The directory under `cache` that `archive` is unpacked in, fetched
+	/// first unless it is already there.
+	async fn stored(&self, archive: &Cid, cache: &Path) -> Result<PathBuf> {
+		let directory = cache.join(archive.to_base32());
+		if !directory.is_dir() {
+			let car = self.fetch(archive).await?;
+			store(&directory, &car, archive)?;
+		}
+		Ok(directory)
+	}
+
+	/// The resolver of `node` and the archive its contenthash names. `what`
+	/// says whose it is, for the error.
+	async fn contenthash(
+		&self,
+		reader: &mut AssetHubReader,
+		node: [u8; 32],
+		what: &str,
+	) -> Result<([u8; 20], Cid)> {
+		let resolver =
+			read_view(reader, &self.registry, DotnsRegistry::resolverCall { node: node.into() })
+				.await
+				.map_err(|error| anyhow::anyhow!("reading the resolver of {what}: {error}"))?;
+		ensure!(!resolver.is_zero(), "{what} is not published on dotNS");
+		let resolver = resolver.into_array();
+		let contenthash = read_view(
+			reader,
+			&resolver,
+			ContenthashResolver::contenthashCall { node: node.into() },
+		)
+		.await
+		.map_err(|error| anyhow::anyhow!("reading the contenthash of {what}: {error}"))?;
+		let archive =
+			contenthash_cid(&contenthash).with_context(|| format!("the contenthash of {what}"))?;
+		Ok((resolver, archive))
 	}
 
 	/// Read `worker.<product>.<tld>`'s contenthash and manifest on dotNS.
@@ -108,26 +154,8 @@ impl PublishedWorkers {
 		let mut reader =
 			AssetHubReader::over(&self.chains, self.asset_hub, self.pop_controller).await?;
 		let node = worker_node(&self.tld, product_id.bare_label());
-		let resolver = read_view(
-			&mut reader,
-			&self.registry,
-			DotnsRegistry::resolverCall { node: node.into() },
-		)
-		.await
-		.map_err(|error| {
-			anyhow::anyhow!("reading the resolver of {product_id}'s worker: {error}")
-		})?;
-		ensure!(!resolver.is_zero(), "{product_id} publishes no worker on dotNS");
-		let resolver = resolver.into_array();
-		let contenthash = read_view(
-			&mut reader,
-			&resolver,
-			ContenthashResolver::contenthashCall { node: node.into() },
-		)
-		.await
-		.map_err(|error| {
-			anyhow::anyhow!("reading the contenthash of {product_id}'s worker: {error}")
-		})?;
+		let what = format!("{product_id}'s worker");
+		let (resolver, archive) = self.contenthash(&mut reader, node, &what).await?;
 		let manifest = read_view(
 			&mut reader,
 			&resolver,
@@ -138,8 +166,7 @@ impl PublishedWorkers {
 			anyhow::anyhow!("reading the manifest of {product_id}'s worker: {error}")
 		})?;
 		Ok(PublishedWorker {
-			archive: contenthash_cid(&contenthash)
-				.with_context(|| format!("the contenthash of {product_id}'s worker"))?,
+			archive,
 			entrypoint: manifest_entrypoint(&manifest)
 				.with_context(|| format!("the manifest of {product_id}'s worker"))?,
 		})
@@ -149,7 +176,7 @@ impl PublishedWorkers {
 	async fn fetch(&self, cid: &Cid) -> Result<Vec<u8>> {
 		let url = format!("{}/{}?format=car", self.gateway.trim_end_matches('/'), cid.to_base32());
 		let car = download(&self.http, &url, MAX_UNPACKED_BYTES).await?;
-		tracing::info!(%url, size = car.len(), "fetched a published worker");
+		tracing::info!(%url, size = car.len(), "fetched a published archive");
 		Ok(car)
 	}
 }
@@ -178,10 +205,15 @@ async fn download(http: &reqwest::Client, url: &str, limit: usize) -> Result<Vec
 	Ok(car)
 }
 
+/// The node of `<label>.<tld>`, which a product's App is published under.
+pub fn app_node(tld: &str, label: &str) -> [u8; 32] {
+	let tld = namehash_under(&[0; 32], tld.trim_start_matches('.'));
+	namehash_under(&tld, label)
+}
+
 /// The node of `worker.<label>.<tld>`.
 pub fn worker_node(tld: &str, label: &str) -> [u8; 32] {
-	let tld = namehash_under(&[0; 32], tld.trim_start_matches('.'));
-	namehash_under(&namehash_under(&tld, label), WORKER_SUBNAME)
+	namehash_under(&app_node(tld, label), WORKER_SUBNAME)
 }
 
 /// The CID an ENSIP-7 contenthash names in the `ipfs` namespace.

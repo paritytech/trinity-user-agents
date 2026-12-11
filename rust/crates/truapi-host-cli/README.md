@@ -969,12 +969,20 @@ the overlay and provider screens.
 
    Switching session with `/session` or importing a mnemonic kills the
    workers the previous session started; the new session starts its own.
-5. **Screens.** A provider's `presentFrame` prints a link: its App at the
-   route on the stack's `web-gateway`
-   (`https://fundtest-provider.paseo.li/kyc` on Paseo Next v2), or the page
-   URL. Under `--auto-accept`
-   the screen finishes at once (a page at its return URL). Otherwise it stays
-   open until the provider closes it or the user types `/funds close`.
+5. **Screens.** A provider's `presentFrame` prints a link to open in a
+   browser. For a screen of its App the host fetches the App the provider
+   publishes (the `<name>.<tld>` contenthash, checked and kept as the worker
+   bundle is) and serves it on a loopback port of its own, as the provider's
+   App on this host: `http://127.0.0.1:<port>/card?intent=fs_1`. The page
+   reads and writes the storage the provider's worker does, as in an app's
+   frame, so what the user does on it reaches the session. It needs the
+   browser sandbox (`make cli-runner` in a source checkout). When the App
+   cannot be served, the link is its address on the stack's `web-gateway`
+   (`https://fundtest-provider.paseo.li/card` on Paseo Next v2), which only
+   shows the screen: another host runs it. For a page the link is its URL.
+   Under `--auto-accept` the screen finishes at once (a page at its return
+   URL) and nothing is served. Otherwise it stays open until the provider
+   closes it or the user types `/funds close`.
    The user acts on a session with:
    - `/funds sessions`: list the sessions the core holds;
    - `/funds resume [<session>]`: say where a session stands, with a cancel
@@ -1034,6 +1042,10 @@ it can read and write what the user running the host can, and reach the
 network. The host runs one only for a provider named in
 `TRUAPI_FUNDING_PROVIDER_NAMES`, so list only providers you trust. A local
 script from `TRUAPI_FUNDING_WORKERS` runs with the host's environment.
+
+A provider's App is served on `127.0.0.1` only while the host runs, to
+loopback clients and origins only, like the `dev` bridge. Any page or process
+on the machine that finds the port can connect to it as that provider's App.
 
 ## Confirmations
 

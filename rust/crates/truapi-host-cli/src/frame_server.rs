@@ -8,7 +8,7 @@
 use core::sync::atomic::{AtomicU64, Ordering};
 use std::{
 	net::{IpAddr, SocketAddr},
-	path::Path,
+	path::{Path, PathBuf},
 	pin::Pin,
 	sync::{Arc, RwLock},
 	task::{Context as TaskContext, Poll},
@@ -283,6 +283,8 @@ pub struct BoundFrameServer {
 	endpoint: String,
 	#[cfg(unix)]
 	socket_directory: Option<tempfile::TempDir>,
+	/// Files a TCP endpoint also serves to a browser.
+	site: Option<PathBuf>,
 }
 
 enum FrameListener {
@@ -295,6 +297,15 @@ impl BoundFrameServer {
 	/// Endpoint passed to the bundled product runner and shown in the CLI.
 	pub fn endpoint(&self) -> &str {
 		&self.endpoint
+	}
+
+	/// Also serve the files under `site` over HTTP, as a product's App: a
+	/// directory answers with its `index.html`, and every page loads the
+	/// bridge script before its own, so it runs as the selected product on
+	/// this host. Only a TCP endpoint has a browser to serve.
+	pub fn serving(mut self, site: PathBuf) -> Self {
+		self.site = Some(site);
+		self
 	}
 }
 
@@ -311,6 +322,7 @@ pub async fn bind(addr: Option<SocketAddr>) -> Result<BoundFrameServer> {
 			endpoint,
 			#[cfg(unix)]
 			socket_directory: None,
+			site: None,
 		});
 	}
 	bind_unix()
@@ -332,6 +344,7 @@ fn bind_unix() -> Result<BoundFrameServer> {
 		listener: FrameListener::Unix(listener),
 		endpoint: format!("ws+unix:{socket_path_text}"),
 		socket_directory: Some(socket_directory),
+		site: None,
 	})
 }
 
@@ -359,7 +372,10 @@ pub async fn accept_loop(
 	#[cfg(unix)]
 	let _socket_directory = frame_server.socket_directory;
 	match frame_server.listener {
-		FrameListener::Tcp(listener) => accept_tcp_loop(runtime, product, listener, endpoint).await,
+		FrameListener::Tcp(listener) => {
+			let site = frame_server.site.map(Arc::new);
+			accept_tcp_loop(runtime, product, listener, endpoint, site).await
+		},
 		#[cfg(unix)]
 		FrameListener::Unix(listener) => accept_unix_loop(runtime, product, listener).await,
 	}
@@ -370,6 +386,7 @@ async fn accept_tcp_loop(
 	product: Arc<ProductSelection>,
 	listener: TcpListener,
 	endpoint: String,
+	site: Option<Arc<PathBuf>>,
 ) -> Result<()> {
 	let container = bootstrap::container_path();
 	loop {
@@ -389,9 +406,11 @@ async fn accept_tcp_loop(
 		let product = product.clone();
 		let endpoint = endpoint.clone();
 		let container = container.clone();
+		let site = site.clone();
 		tokio::spawn(async move {
+			let site = site.as_deref().map(PathBuf::as_path);
 			if let Err(err) =
-				serve_tcp_connection(runtime, product, stream, &endpoint, &container).await
+				serve_tcp_connection(runtime, product, stream, &endpoint, &container, site).await
 			{
 				debug!(%peer, %err, "frame connection ended");
 			}
@@ -400,13 +419,14 @@ async fn accept_tcp_loop(
 }
 
 /// Serve one TCP peer, which is either a product opening the frame socket or a
-/// browser fetching the bridge script.
+/// browser fetching the bridge script or a file of `site`.
 async fn serve_tcp_connection(
 	runtime: Arc<dyn ProductRuntimeFactory>,
 	product: Arc<ProductSelection>,
 	mut stream: TcpStream,
 	endpoint: &str,
 	container: &Path,
+	site: Option<&Path>,
 ) -> Result<()> {
 	let peer = ConnectionPeer::Tcp(stream.peer_addr().context("read TCP peer address")?);
 	let request = tokio::time::timeout(REQUEST_HEAD_TIMEOUT, read_request_head(&mut stream))
@@ -415,7 +435,7 @@ async fn serve_tcp_connection(
 	if is_websocket_upgrade(request.head()) {
 		return serve_connection(runtime, product, request.replay(stream), peer).await;
 	}
-	serve_bridge_script(&mut stream, request.head(), endpoint, container).await
+	serve_bridge_script(&mut stream, request.head(), endpoint, container, site).await
 }
 
 struct BufferedRequestHead {
@@ -530,10 +550,11 @@ fn header_value<'a>(head: &'a [u8], name: &str) -> Option<&'a str> {
 	})
 }
 
-/// Answer a plain HTTP request with the bridge script, or a 404.
+/// Answer a plain HTTP request with the bridge script, a file of `site`, or
+/// a 404.
 ///
-/// Products load this from a development-only `<script>` tag, which is a
-/// cross-origin request no CORS header can gate, so the script carries no
+/// Products load the script from a development-only `<script>` tag, which is
+/// a cross-origin request no CORS header can gate, so the script carries no
 /// secret. What keeps another page from using the endpoint it names is the
 /// origin check on the WebSocket handshake.
 async fn serve_bridge_script(
@@ -541,48 +562,138 @@ async fn serve_bridge_script(
 	head: &[u8],
 	endpoint: &str,
 	container: &Path,
+	site: Option<&Path>,
 ) -> Result<()> {
-	let response = match request_path(head).as_deref() {
-		Some(bootstrap::PATH) => match bootstrap::read_container(container) {
+	let target = request_target(head);
+	let response = match (target.map(target_path), site) {
+		(Some(bootstrap::PATH), _) => match bootstrap::read_container(container) {
 			Ok(container) => http_response(
 				"200 OK",
 				"application/javascript; charset=utf-8",
-				&bootstrap::script(endpoint, &container),
+				bootstrap::script(endpoint, &container).as_bytes(),
 			),
 			Err(error) => http_response(
 				"500 Internal Server Error",
 				"text/plain; charset=utf-8",
-				&format!("{error:#}\n"),
+				format!("{error:#}\n").as_bytes(),
 			),
 		},
+		(Some(_), Some(site)) => site_response(site, target.unwrap_or_default()),
 		_ => http_response(
 			"404 Not Found",
 			"text/plain; charset=utf-8",
-			&format!("not found; the bridge script is at {}\n", bootstrap::PATH),
+			format!("not found; the bridge script is at {}\n", bootstrap::PATH).as_bytes(),
 		),
 	};
-	stream.write_all(response.as_bytes()).await?;
+	stream.write_all(&response).await?;
 	stream.flush().await?;
 	Ok(())
 }
 
-fn http_response(status: &str, content_type: &str, body: &str) -> String {
-	format!(
+fn http_response(status: &str, content_type: &str, body: &[u8]) -> Vec<u8> {
+	let head = format!(
 		"HTTP/1.1 {status}\r\n\
          Content-Type: {content_type}\r\n\
          Content-Length: {length}\r\n\
          Cache-Control: no-store\r\n\
-         Connection: close\r\n\r\n\
-         {body}",
+         Connection: close\r\n\r\n",
 		length = body.len()
-	)
+	);
+	[head.as_bytes(), body].concat()
 }
 
-/// Request target from a raw request head, ignoring any query string.
-fn request_path(head: &[u8]) -> Option<String> {
+/// The tag that loads the bridge script into a page of a served site.
+const BRIDGE_TAG: &str = "<script src=\"/bootstrap.js\"></script>";
+
+/// The answer to `target` from the files under `site`. A directory answers
+/// with its `index.html`, after a redirect to its path with a trailing slash,
+/// which a page's relative links need. An HTML file loads the bridge script
+/// first.
+fn site_response(site: &Path, target: &str) -> Vec<u8> {
+	let not_found = || http_response("404 Not Found", "text/plain; charset=utf-8", b"not found\n");
+	let path = target_path(target);
+	let Some(relative) = site_path(path) else {
+		return not_found();
+	};
+	let mut file = site.join(relative);
+	if file.is_dir() {
+		if !path.ends_with('/') {
+			let query = target.split_once('?').map_or_default(|(_, query)| format!("?{query}"));
+			return format!(
+				"HTTP/1.1 301 Moved Permanently\r\n\
+                 Location: {path}/{query}\r\n\
+                 Content-Length: 0\r\n\
+                 Connection: close\r\n\r\n"
+			)
+			.into_bytes();
+		}
+		file.push("index.html");
+	}
+	let Ok(content) = std::fs::read(&file) else {
+		return not_found();
+	};
+	let content_type = content_type(&file);
+	if content_type.starts_with("text/html") {
+		return http_response("200 OK", content_type, &with_bridge(content));
+	}
+	http_response("200 OK", content_type, &content)
+}
+
+/// `path` as a path under a site's directory, or `None` when it would leave
+/// it.
+fn site_path(path: &str) -> Option<PathBuf> {
+	let mut relative = PathBuf::new();
+	for part in path.split('/').filter(|part| !part.is_empty()) {
+		if part == ".." || part == "." || part.contains('\\') {
+			return None;
+		}
+		relative.push(part);
+	}
+	Some(relative)
+}
+
+/// `html` with [`BRIDGE_TAG`] ahead of the page's own scripts: first in its
+/// `<head>`, or else before its first script, or else at its end.
+fn with_bridge(mut html: Vec<u8>) -> Vec<u8> {
+	let find = |needle: &[u8]| {
+		html.windows(needle.len())
+			.position(|window| window.eq_ignore_ascii_case(needle))
+	};
+	let at = find(b"<head>")
+		.map(|head| head + b"<head>".len())
+		.or_else(|| find(b"<script"))
+		.unwrap_or(html.len());
+	html.splice(at..at, BRIDGE_TAG.bytes());
+	html
+}
+
+/// The media type of `file`, by its extension.
+fn content_type(file: &Path) -> &'static str {
+	match file.extension().and_then(|extension| extension.to_str()).unwrap_or_default() {
+		"html" | "htm" => "text/html; charset=utf-8",
+		"js" | "mjs" => "application/javascript; charset=utf-8",
+		"css" => "text/css; charset=utf-8",
+		"json" | "map" => "application/json",
+		"svg" => "image/svg+xml",
+		"png" => "image/png",
+		"jpg" | "jpeg" => "image/jpeg",
+		"ico" => "image/x-icon",
+		"woff" => "font/woff",
+		"woff2" => "font/woff2",
+		"wasm" => "application/wasm",
+		_ => "application/octet-stream",
+	}
+}
+
+/// Request target from a raw request head, query string included.
+fn request_target(head: &[u8]) -> Option<&str> {
 	let head = str::from_utf8(head).ok()?;
-	let target = head.lines().next()?.split_whitespace().nth(1)?;
-	Some(target.split(['?', '#']).next()?.to_string())
+	head.lines().next()?.split_whitespace().nth(1)
+}
+
+/// A request target without its query string.
+fn target_path(target: &str) -> &str {
+	target.split(['?', '#']).next().unwrap_or(target)
 }
 
 #[derive(Clone, Debug, PartialEq, Copy)]

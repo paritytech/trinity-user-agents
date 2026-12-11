@@ -13,6 +13,7 @@ use std::{
 	time::Duration,
 };
 
+use anyhow::Context as _;
 use futures::{
 	channel::oneshot,
 	stream::{self, BoxStream, StreamExt},
@@ -34,14 +35,14 @@ use truapi::{
 		HostPaymentTopUpStatusSubscribeItem,
 	},
 	platform::{
-		FundingPlatform, FundingPresentOutcome, FundingPresentation, FundingQuoteList,
-		FundingQuoteRow, FundingQuoteState, PaymentPlatform, ProductContext, ProductId,
-		ProductStorage, ProductStorageKey, TopUpPlatform,
+		ExecutableKind, FundingPlatform, FundingPresentOutcome, FundingPresentation,
+		FundingQuoteList, FundingQuoteRow, FundingQuoteState, PaymentPlatform, ProductContext,
+		ProductId, ProductStorage, ProductStorageKey, TopUpPlatform,
 	},
 };
 
 use crate::{
-	contacts,
+	bootstrap, contacts, frame_server,
 	network::Stack,
 	platform::{ApprovalPolicy, CliPlatform},
 	published_worker::PublishedWorkers,
@@ -93,17 +94,17 @@ fn transcript() -> Arc<Transcript> {
 }
 
 /// Where each offered provider's worker comes from: the bundle it publishes,
-/// unless `TRUAPI_FUNDING_WORKERS` gives a local script in its place.
+/// read through `published` and kept under the state directory it comes
+/// with, unless `TRUAPI_FUNDING_WORKERS` gives a local script in its place.
 fn worker_sources(
-	network: &Stack,
-	user: &CliPlatform,
+	published: Option<&(Arc<PublishedWorkers>, PathBuf)>,
 	offered: &[ProductId],
 ) -> HashMap<ProductId, WorkerSource> {
 	let mut sources = HashMap::new();
-	match PublishedWorkers::new(network, user.chains()).zip(user.state_dir()) {
+	match published {
 		Some((workers, state_dir)) => {
 			let published = WorkerSource::Published {
-				workers: Arc::new(workers),
+				workers: workers.clone(),
 				cache: state_dir.join("published-workers"),
 			};
 			for provider in offered {
@@ -149,6 +150,56 @@ pub struct CliFundingHost {
 	/// Where each offered provider's App opens on the stack's `web-gateway`.
 	/// Empty when the stack names none.
 	app_urls: HashMap<ProductId, String>,
+	/// Serves the providers' Apps to the user's browser. `None` when the
+	/// stack has nowhere to read them from or the host keeps no state.
+	screens: Option<ProviderScreens>,
+}
+
+/// The offered providers' published Apps, each served on a loopback port of
+/// its own as the provider's App on this host, so a screen opened there
+/// shares the storage its worker reads.
+struct ProviderScreens {
+	apps: Arc<PublishedWorkers>,
+	/// Where fetched Apps are kept.
+	cache: PathBuf,
+	/// Stops the servers when the runtime they hold is replaced.
+	workers: Arc<CliWorkerHost>,
+	/// The address each provider's App is served at, once it is.
+	served: tokio::sync::Mutex<HashMap<ProductId, String>>,
+}
+
+impl ProviderScreens {
+	/// The address `provider`'s App is served at on `runtime`, fetching and
+	/// serving it first unless it already is.
+	async fn address(
+		&self,
+		runtime: Arc<HostRuntime<SigningHost>>,
+		provider: &ProductId,
+	) -> anyhow::Result<String> {
+		let mut served = self.served.lock().await;
+		if let Some(address) = served.get(provider) {
+			return Ok(address.clone());
+		}
+		// A page without the bridge script cannot reach the host.
+		bootstrap::read_container(&bootstrap::container_path())?;
+		let site = self.apps.unpack_app(provider, &self.cache).await?;
+		let product = frame_server::ProductSelection::new(
+			provider.clone(),
+			ExecutableKind::App,
+			runtime.stack(),
+		)?;
+		let frames = frame_server::bind(Some(([127, 0, 0, 1], 0).into())).await?.serving(site);
+		let address = frames.endpoint().replacen("ws://", "http://", 1);
+		let provider_id = provider.clone();
+		let server = tokio::spawn(async move {
+			if let Err(error) = frame_server::accept_loop(runtime, product, frames).await {
+				tracing::warn!(provider = %provider_id, %error, "serving a provider's screens stopped");
+			}
+		});
+		self.workers.hold(server.abort_handle());
+		served.insert(provider.clone(), address.clone());
+		Ok(address)
+	}
 }
 
 impl CliFundingHost {
@@ -163,7 +214,10 @@ impl CliFundingHost {
 	) -> anyhow::Result<Arc<CliWorkerHost>> {
 		let (offered, _invalid) = provider_config(&provider_names(), network.tld());
 		let offered: Vec<ProductId> = offered.into_iter().map(|entry| entry.product_id).collect();
-		let sources = worker_sources(network, &user, &offered);
+		let published = PublishedWorkers::new(network, user.chains())
+			.zip(user.state_dir())
+			.map(|(workers, state_dir)| (Arc::new(workers), state_dir));
+		let sources = worker_sources(published.as_ref(), &offered);
 		let app_urls = offered
 			.into_iter()
 			.filter_map(|provider| {
@@ -174,6 +228,12 @@ impl CliFundingHost {
 		let transcript = transcript();
 		let offers_providers = !sources.is_empty();
 		let workers = CliWorkerHost::install(runtime, sources, ui, transcript.clone())?;
+		let screens = published.map(|(apps, state_dir)| ProviderScreens {
+			apps,
+			cache: state_dir.join("published-apps"),
+			workers: workers.clone(),
+			served: tokio::sync::Mutex::default(),
+		});
 		let host = Arc::new(Self {
 			user,
 			transcript,
@@ -183,6 +243,7 @@ impl CliFundingHost {
 			options_changed: watch::Sender::new(0),
 			offers_providers,
 			app_urls,
+			screens,
 		});
 		runtime.set_funding_feed(host.clone());
 		runtime.set_funding_platform(host);
@@ -248,6 +309,15 @@ impl CliFundingHost {
 			self.options_changed.subscribe(),
 		)
 		.await
+	}
+
+	/// The loopback address `provider`'s App is served at by this host.
+	async fn served_screen(&self, provider: &ProductId) -> anyhow::Result<String> {
+		let screens = self.screens.as_ref().context(
+			"the stack names no dotNS registry or IPFS gateway, or the host keeps no state",
+		)?;
+		let runtime = self.runtime.upgrade().context("the signing host is gone")?;
+		screens.address(runtime, provider).await
 	}
 
 	/// Ask for session `intent`'s quotes of `amount`, and wait until every
@@ -390,6 +460,8 @@ fn quote_amount(
 struct OpenFrame {
 	/// What the user opens to see it.
 	link: String,
+	/// Why this host does not serve the screen, when it does not.
+	unserved: Option<String>,
 	answer: oneshot::Sender<FundingFrameOutcome>,
 }
 
@@ -415,9 +487,17 @@ fn app_link(app_url: Option<&String>, provider: &ProductId, route: &str) -> Stri
 }
 
 /// Where the user finds session `intent`'s provider screen, and how they say
-/// they are done with it.
-fn frame_prompt(link: &str, intent: &str) -> String {
-	format!("{link}\nWhen you are done, type /funds close {intent}")
+/// they are done with it. `unserved` is why the screen is not served by this
+/// host, when it is not: what the user does on it then never reaches the
+/// session.
+fn frame_prompt(link: &str, intent: &str, unserved: Option<&str>) -> String {
+	let unserved = unserved.map_or_default(|reason| {
+		format!(
+			"\nThis host could not serve the screen ({reason}), so the page cannot act on the \
+			 session. Use /funds write in its place."
+		)
+	});
+	format!("{link}{unserved}\nWhen you are done, type /funds close {intent}")
 }
 
 /// A CASH amount in units as dollars, with at least two decimals.
@@ -485,7 +565,9 @@ pub fn resume(runtime: &HostRuntime<SigningHost>, intent: &str) -> Result<String
 			cash(*refund),
 		));
 	}
-	let open = frames().get(intent).map(|frame| frame_prompt(&frame.link, intent));
+	let open = frames()
+		.get(intent)
+		.map(|frame| frame_prompt(&frame.link, intent, frame.unserved.as_deref()));
 	match open {
 		Some(prompt) => lines.push(prompt),
 		None => {
@@ -739,13 +821,25 @@ impl FundingPlatform for CliFundingHost {
 		intent: String,
 		target: FundingFrameTarget,
 	) -> Result<FundingFrameOutcome, GenericError> {
-		let (link, finished) = match target {
-			FundingFrameTarget::App { route } => (
-				app_link(self.app_urls.get(&provider.product_id), &provider.product_id, &route),
-				FundingFrameOutcome::Closed,
-			),
+		let auto_accept = self.user.approval_policy() == ApprovalPolicy::AutoAccept;
+		let (link, unserved, finished) = match target {
+			FundingFrameTarget::App { route } => {
+				let named =
+					app_link(self.app_urls.get(&provider.product_id), &provider.product_id, &route);
+				// A screen that finishes at once is opened by nobody.
+				let (link, unserved) = if auto_accept {
+					(named, None)
+				} else {
+					match self.served_screen(&provider.product_id).await {
+						Ok(address) => (format!("{address}{route}"), None),
+						Err(error) => (named, Some(format!("{error:#}"))),
+					}
+				};
+				(link, unserved, FundingFrameOutcome::Closed)
+			},
 			FundingFrameTarget::Page { url, return_url } => (
 				url,
+				None,
 				return_url.map_or(FundingFrameOutcome::Closed, |url| {
 					FundingFrameOutcome::Returned { url }
 				}),
@@ -753,7 +847,7 @@ impl FundingPlatform for CliFundingHost {
 		};
 		crate::terminal_ui::output_success(
 			format!("{} asks you to open a screen for {intent}", provider.product_id),
-			Some(frame_prompt(&link, &intent)),
+			Some(frame_prompt(&link, &intent, unserved.as_deref())),
 		);
 		self.transcript.record(serde_json::json!({
 			"kind": "frame",
@@ -761,11 +855,11 @@ impl FundingPlatform for CliFundingHost {
 			"provider": provider.product_id.as_str(),
 			"link": link,
 		}));
-		let outcome = if self.user.approval_policy() == ApprovalPolicy::AutoAccept {
+		let outcome = if auto_accept {
 			finished
 		} else {
 			let (answer, answered) = oneshot::channel();
-			frames().insert(intent.clone(), OpenFrame { link, answer });
+			frames().insert(intent.clone(), OpenFrame { link, unserved, answer });
 			answered.await.unwrap_or(FundingFrameOutcome::Dismissed)
 		};
 		self.transcript.record(serde_json::json!({

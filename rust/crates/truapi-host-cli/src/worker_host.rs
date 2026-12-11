@@ -64,6 +64,8 @@ struct Running {
 	live: HashMap<ProductId, (u64, AbortHandle)>,
 	/// Set once the host is shut down; it starts no worker after.
 	shut_down: bool,
+	/// Other tasks serving the runtime, stopped with the workers.
+	held: Vec<AbortHandle>,
 }
 
 impl CliWorkerHost {
@@ -101,12 +103,27 @@ impl CliWorkerHost {
 		})
 	}
 
+	/// Stop `task`, which holds the runtime the workers serve, when the host
+	/// is shut down: at once when it already is.
+	pub fn hold(&self, task: AbortHandle) {
+		let mut running = self.running();
+		if running.shut_down {
+			task.abort();
+		} else {
+			running.held.push(task);
+		}
+	}
+
 	/// Kill every live worker and start none again, as the runtime they
-	/// serve is being replaced. Each one's runtime handle goes with it.
+	/// serve is being replaced. Each one's runtime handle goes with it, and
+	/// so does every held task's.
 	pub fn shut_down(&self) {
 		let live = {
 			let mut running = self.running();
 			running.shut_down = true;
+			for task in running.held.drain(..) {
+				task.abort();
+			}
 			std::mem::take(&mut running.live)
 		};
 		for (product_id, (_, task)) in live {
