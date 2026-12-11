@@ -25,6 +25,22 @@ pub enum ExtrinsicVersion {
 	},
 }
 
+/// Whether the transactions a host builds for one purpose are signed.
+///
+/// A signed V5 transaction carries `VerifyMultiSignature`, and a V4 one has
+/// no origin but the signature in its preamble, so this decides which
+/// versions can carry them.
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+pub enum TransactionSigning {
+	/// Every transaction is signed.
+	Always,
+	/// No transaction is signed. Another extension, such as an authorizer,
+	/// gives each its origin.
+	Never,
+	/// Some transactions are signed and the others are not.
+	Sometimes,
+}
+
 impl ExtrinsicVersion {
 	/// The extension pipeline this version encodes with.
 	pub fn extension_version(self) -> u8 {
@@ -35,11 +51,16 @@ impl ExtrinsicVersion {
 	}
 
 	/// The version for a transaction a host builds itself on the runtime
-	/// `metadata` describes. `supplied` names the extensions the transaction
-	/// cannot go without, such as its origin's authorizer and, when it is
-	/// signed, `VerifyMultiSignature`. It is the version the core's own
-	/// builder picks for the same extensions, so it fits a builder that fills
-	/// every other extension the way the core's does.
+	/// `metadata` describes. `extensions` names the ones the transaction
+	/// cannot go without apart from its signature, such as its origin's
+	/// authorizer, and leaves `VerifyMultiSignature` to `signing`.
+	///
+	/// It is the version the core's own builder picks for `extensions` and,
+	/// unless `signing` is [`TransactionSigning::Never`],
+	/// `VerifyMultiSignature`, so it fits a builder that fills every other
+	/// extension the way the core's does. Only [`TransactionSigning::Always`]
+	/// takes V4, since an unsigned V4 transaction would reach the chain with no
+	/// origin.
 	///
 	/// `metadata` is what `Metadata_metadata_at_version` returns, or the
 	/// `RuntimeMetadataPrefixed` bytes `state_getMetadata` returns.
@@ -48,14 +69,24 @@ impl ExtrinsicVersion {
 	/// runtime metadata in neither form or do not list their pipelines, with
 	/// [`ExtrinsicVersionError::UnknownPipeline`] when they list one they do
 	/// not describe, and with [`ExtrinsicVersionError::NoFitVersion`] when no
-	/// version can carry the transaction. When only V4 can and `supplied` has
-	/// no `VerifyMultiSignature`, it fails with
-	/// [`ExtrinsicVersionError::UnsignedV4`], where the core's builder would
-	/// pick V4 and fail at encoding.
-	pub fn for_metadata(metadata: &[u8], supplied: &[&str]) -> Result<Self, ExtrinsicVersionError> {
+	/// version can carry the transaction. When only V4 can and the transaction
+	/// is not always signed, it fails with
+	/// [`ExtrinsicVersionError::UnsignedV4`].
+	pub fn for_metadata(
+		metadata: &[u8],
+		extensions: &[&str],
+		signing: TransactionSigning,
+	) -> Result<Self, ExtrinsicVersionError> {
 		let metadata = decode_runtime_metadata(metadata)?;
-		let version = choose_extrinsic_version(None, supplied, &metadata)?;
-		if version == Self::V4 && !supplied.contains(&VERIFY_MULTI_SIGNATURE) {
+		let mut supplied = extensions.to_vec();
+		match signing {
+			TransactionSigning::Always | TransactionSigning::Sometimes => {
+				supplied.push(VERIFY_MULTI_SIGNATURE)
+			},
+			TransactionSigning::Never => {},
+		}
+		let version = choose_extrinsic_version(None, &supplied, &metadata)?;
+		if version == Self::V4 && !matches!(signing, TransactionSigning::Always) {
 			return Err(ExtrinsicVersionError::UnsignedV4);
 		}
 		Ok(version)
@@ -72,7 +103,7 @@ impl ExtrinsicVersion {
 /// value, or the defaults of its value types. V4 carries the signature in its
 /// preamble, so its pipeline need not list `VerifyMultiSignature`. An
 /// unsigned build that only V4 can carry gets V4 here and fails when encoded,
-/// with [`ExtrinsicBuildError::UnsignedV4`](super::ExtrinsicBuildError::UnsignedV4).
+/// with [`ExtrinsicVersionError::UnsignedV4`].
 ///
 /// Fails with [`ExtrinsicVersionError::NoFitVersion`], naming why each
 /// version was passed over, when none can carry the build. Fails with

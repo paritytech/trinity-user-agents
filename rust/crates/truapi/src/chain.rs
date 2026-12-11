@@ -42,7 +42,7 @@ pub use extrinsic::{
 	DEFAULT_MORTALITY_PERIOD, ExtensionError, ExtrinsicBuildError, ExtrinsicBuilder,
 	ExtrinsicOrigin, ExtrinsicService, ExtrinsicServiceDeps, ExtrinsicVersion,
 	ExtrinsicVersionError, InheritedImplication, SubstrateSigner, TransactionExtension,
-	UnfitVersion,
+	TransactionSigning, UnfitVersion,
 };
 pub use heads::{ChainHeads, HeadEvent, Heads};
 pub use mortality::{MortalExtrinsic, Mortality, MortalityError};

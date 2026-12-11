@@ -33,7 +33,7 @@ use subxt::{
 use super::{
 	ExtensionError, ExtrinsicBuildError, ExtrinsicBuilder, ExtrinsicVersion, ExtrinsicVersionError,
 	InheritedImplication, TransactionExtension, UnfitVersion, builder::RuntimeAtBirth,
-	signature::VerifySignatureExtension, version::pipeline_names,
+	signature::VerifySignatureExtension, version::{TransactionSigning, pipeline_names},
 	well_known::default_value_for_type,
 };
 use crate::{
@@ -532,27 +532,30 @@ fn a_pinned_version_wins_over_the_newest_that_fits() {
 }
 
 /// A host names what its transaction cannot go without and gets the newest
-/// pipeline that lists it: its authorizer, or `VerifyMultiSignature` when it
-/// is signed. On the newest pipeline the host's builder would drop the
-/// authorizer or the signature, and the node rejects what is left.
+/// pipeline that lists it: its authorizer, and `VerifyMultiSignature` when
+/// any of its transactions is signed. On the newest pipeline the host's
+/// builder would drop the authorizer or the signature, and the node rejects
+/// what is left.
 #[test]
 fn a_host_transaction_takes_the_newest_pipeline_listing_what_it_carries() {
 	let (without_signature, with_signature) = asset_hub_pipelines();
 	let metadata = asset_hub_bytes_with_pipelines(&[with_signature, without_signature.clone()]);
 	let relay_like = asset_hub_bytes_with_pipelines(&[without_signature]);
-	let version_for = |metadata: &[u8], supplied: &[&str]| {
-		ExtrinsicVersion::for_metadata(metadata, supplied).unwrap()
+	let version_for = |metadata: &[u8], extensions: &[&str], signing| {
+		ExtrinsicVersion::for_metadata(metadata, extensions, signing).unwrap()
 	};
 
 	assert_eq!(
 		[
-			version_for(&metadata, &[]),
-			version_for(&metadata, &["AsPgas"]),
-			version_for(&metadata, &["VerifyMultiSignature"]),
-			version_for(&relay_like, &["VerifyMultiSignature"]),
+			version_for(&metadata, &[], TransactionSigning::Never),
+			version_for(&metadata, &["AsPgas"], TransactionSigning::Never),
+			version_for(&metadata, &[], TransactionSigning::Always),
+			version_for(&metadata, &[], TransactionSigning::Sometimes),
+			version_for(&relay_like, &[], TransactionSigning::Always),
 		],
 		[
 			ExtrinsicVersion::V5 { extension_version: 1 },
+			ExtrinsicVersion::V5 { extension_version: 0 },
 			ExtrinsicVersion::V5 { extension_version: 0 },
 			ExtrinsicVersion::V5 { extension_version: 0 },
 			ExtrinsicVersion::V4,
@@ -571,8 +574,8 @@ fn both_forms_of_stored_metadata_give_the_same_version() {
 
 	assert_eq!(
 		[
-			ExtrinsicVersion::for_metadata(&bare, &["AsPgas"]),
-			ExtrinsicVersion::for_metadata(&at_version, &["AsPgas"]),
+			ExtrinsicVersion::for_metadata(&bare, &["AsPgas"], TransactionSigning::Never),
+			ExtrinsicVersion::for_metadata(&at_version, &["AsPgas"], TransactionSigning::Never),
 		],
 		[
 			Ok(ExtrinsicVersion::V5 { extension_version: 0 }),
@@ -587,7 +590,7 @@ fn both_forms_of_stored_metadata_give_the_same_version() {
 fn bytes_that_are_not_metadata_are_refused() {
 	for bytes in [None::<Vec<u8>>.encode(), b"not metadata".to_vec()] {
 		std::assert_matches!(
-			ExtrinsicVersion::for_metadata(&bytes, &[]),
+			ExtrinsicVersion::for_metadata(&bytes, &[], TransactionSigning::Never),
 			Err(ExtrinsicVersionError::Metadata { .. })
 		);
 	}
@@ -608,7 +611,8 @@ fn a_host_transaction_no_version_can_carry_names_what_each_version_lacks() {
 		missing: names(missing),
 	};
 
-	let error = ExtrinsicVersion::for_metadata(&metadata, &["VerifyMultiSignature", "AsPerson"]);
+	let error =
+		ExtrinsicVersion::for_metadata(&metadata, &["AsPerson"], TransactionSigning::Always);
 
 	assert_eq!(
 		error,
@@ -621,7 +625,7 @@ fn a_host_transaction_no_version_can_carry_names_what_each_version_lacks() {
 				),
 				unfit(
 					ExtrinsicVersion::V5 { extension_version: 0 },
-					&["VerifyMultiSignature", "AsPerson"],
+					&["AsPerson", "VerifyMultiSignature"],
 					&[]
 				),
 				unfit(ExtrinsicVersion::V4, &["AsPerson"], &[]),
@@ -630,14 +634,26 @@ fn a_host_transaction_no_version_can_carry_names_what_each_version_lacks() {
 	);
 }
 
-/// A V4 transaction has no origin but its signature, so an unsigned one that
-/// only V4 can carry would reach the chain with no origin at all. It is
-/// refused.
+/// A V4 transaction has no origin but its signature, so on a runtime only V4
+/// can carry, a host gets V4 only when every one of its transactions is
+/// signed. An unsigned one would reach the chain with no origin at all.
 #[test]
-fn an_unsigned_host_transaction_on_a_v4_only_runtime_is_refused() {
-	let error = ExtrinsicVersion::for_metadata(BULLETIN_METADATA_BYTES, &[]);
+fn only_always_signed_host_transactions_take_v4() {
+	let version_for =
+		|signing| ExtrinsicVersion::for_metadata(BULLETIN_METADATA_BYTES, &[], signing);
 
-	assert_eq!(error, Err(ExtrinsicVersionError::UnsignedV4));
+	assert_eq!(
+		[
+			version_for(TransactionSigning::Always),
+			version_for(TransactionSigning::Sometimes),
+			version_for(TransactionSigning::Never),
+		],
+		[
+			Ok(ExtrinsicVersion::V4),
+			Err(ExtrinsicVersionError::UnsignedV4),
+			Err(ExtrinsicVersionError::UnsignedV4),
+		]
+	);
 }
 
 fn build_on(
@@ -666,7 +682,7 @@ fn a_v4_extrinsic_without_a_signer_is_refused() {
 	let error =
 		build_error(PEOPLE, None, |builder| builder.with_extrinsic_version(ExtrinsicVersion::V4));
 
-	std::assert_matches!(error, ExtrinsicBuildError::UnsignedV4);
+	std::assert_matches!(error, ExtrinsicBuildError::Version(ExtrinsicVersionError::UnsignedV4));
 }
 
 /// A runtime without V5 leaves an unsigned build only V4, so the error names
@@ -675,7 +691,7 @@ fn a_v4_extrinsic_without_a_signer_is_refused() {
 fn an_unsigned_build_on_a_v4_only_runtime_needs_a_signer() {
 	let error = build_error(BULLETIN_METADATA_BYTES, None, |builder| builder);
 
-	std::assert_matches!(error, ExtrinsicBuildError::UnsignedV4);
+	std::assert_matches!(error, ExtrinsicBuildError::Version(ExtrinsicVersionError::UnsignedV4));
 }
 
 /// The signature is an ordinary extension, so a pipeline that does not list it

@@ -26,7 +26,7 @@ use super::{AnyCall, BuildSource, ExtrinsicBuilder, RuntimeAtBirth};
 use crate::chain::{
 	EncodedExtrinsic, MortalExtrinsic, Mortality,
 	extrinsic::{
-		ExtrinsicBuildError, ExtrinsicVersion, InheritedImplication,
+		ExtrinsicBuildError, ExtrinsicVersion, ExtrinsicVersionError, InheritedImplication,
 		extension::{AnyExtension, ExtensionValueTypes, SuppliedExtension},
 		signature::SubstrateSigner,
 		version::{choose_extrinsic_version, extension_info, pipeline_names},
@@ -133,7 +133,7 @@ fn take_v4_signature(
 		.position(|extension| extension.name() == VERIFY_MULTI_SIGNATURE);
 	let signature = position.map(|index| extensions.remove(index));
 	if signature.as_ref().and_then(|signature| signature.signer()).is_none() {
-		return Err(ExtrinsicBuildError::UnsignedV4);
+		return Err(ExtrinsicVersionError::UnsignedV4.into());
 	}
 	Ok((extensions, signature))
 }

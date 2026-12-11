@@ -41,12 +41,9 @@ pub enum ExtrinsicBuildError {
 		/// The extrinsic format versions the runtime accepts.
 		supported: Vec<u8>,
 	},
-	/// No extrinsic version could be chosen for the build.
+	/// The build gets no extrinsic version that can carry it.
 	#[error(transparent)]
 	Version(#[from] ExtrinsicVersionError),
-	/// A V4 extrinsic was requested without a signer.
-	#[error("a V4 extrinsic needs a signer, expected with_origin or a V5 version")]
-	UnsignedV4,
 	/// The caller supplied an extension the chosen pipeline does not list.
 	#[error(
 		"extension pipeline {extension_version} does not list {extension}; it lists {declared:?}"
@@ -133,7 +130,7 @@ pub struct UnfitVersion {
 	pub missing: Vec<String>,
 }
 
-/// Why no extrinsic version was chosen for a transaction.
+/// Why a transaction gets no extrinsic version that can carry it.
 #[derive(Debug, PartialEq, thiserror::Error)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Error))]
 #[must_use]
@@ -161,8 +158,11 @@ pub enum ExtrinsicVersionError {
 		/// Why each version was passed over, newest first.
 		tried: Vec<UnfitVersion>,
 	},
-	/// Only V4 can carry the transaction, and it is not signed. A V4
-	/// transaction has no origin but its signature.
-	#[error("only V4 can carry this transaction, and V4 needs a signature")]
+	/// The transaction would be V4, pinned or as the only version that can
+	/// carry it, and may be unsigned. A V4 transaction has no origin but its
+	/// signature.
+	#[error(
+		"a V4 transaction needs a signature and this one may be unsigned, expected a signer or a V5 version that can carry it"
+	)]
 	UnsignedV4,
 }
