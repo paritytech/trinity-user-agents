@@ -63,7 +63,8 @@ private extension TrUAPIConfirmationPresenter {
         case .signPayload,
              .signRaw,
              .createTransaction,
-             .signVrf:
+             .signVrf,
+             .content:
             try await confirmSigning(for: review)
         case let .statementStoreProductSign(statementReview):
             await confirmStatementSign(
@@ -73,8 +74,8 @@ private extension TrUAPIConfirmationPresenter {
             await confirmAction(promptMapper.makeActionRequest(from: subtreeReview))
         case let .nftPurseDrain(drainReview):
             await confirmAction(promptMapper.makeActionRequest(from: drainReview))
-        case .honour:
-            false
+        case let .honour(honourReview):
+            await confirmAction(promptMapper.makeActionRequest(from: honourReview))
         case .identityDisclosure,
              .accountAccess,
              .accountAlias:
@@ -98,17 +99,29 @@ private extension TrUAPIConfirmationPresenter {
             throw TrUAPIReviewMappingError.notASigningReview
         }
 
-        let askingProductName = confirmationAskingProduct(review: review)?.rawValue
-            ?? String(localized: .Products.signingUnknownCaller)
-
-        return await presentSigning(input: input, requester: askingProductName)
+        return await presentSigning(input: input, requester: signingRequester(for: review))
     }
 
-    func presentSigning(input: ProductsSignConfirmInput, requester: String) async -> Bool {
+    /// The product asking. A review the core rendered names it with the brand its manifest gives it; any
+    /// other review is named by the asking product's id.
+    func signingRequester(for review: UserConfirmationReview) -> PolkadotSigningRequester {
+        if case let .content(content) = review {
+            let brand = content.requester.brand
+            return PolkadotSigningRequester(
+                name: brand?.displayName ?? content.requester.productId.rawValue,
+                icon: brand?.icon
+            )
+        }
+        let name = confirmationAskingProduct(review: review)?.rawValue
+            ?? String(localized: .Products.signingUnknownCaller)
+        return PolkadotSigningRequester(name: name, icon: nil)
+    }
+
+    func presentSigning(input: ProductsSignConfirmInput, requester: PolkadotSigningRequester) async -> Bool {
         await awaitDecision(cancelled: false) { [routerFacade] _ in
             await withCheckedContinuation { continuation in
                 let context = ProductsSignConfirmContext(
-                    requester: PolkadotSigningRequester(name: requester, iconUrl: nil),
+                    requester: requester,
                     input: input
                 )
                 context.setContinuation(continuation)

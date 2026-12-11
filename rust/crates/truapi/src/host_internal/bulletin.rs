@@ -1,6 +1,5 @@
 //! Bulletin store transactions, and reading stored blobs back by CID.
 
-mod cid;
 mod read;
 
 use subxt::{ext::scale_encode::EncodeAsType, utils::H256};
@@ -11,7 +10,6 @@ use crate::{
 	runtime::BulletinAllowanceKey,
 };
 
-pub use cid::{BulletinCid, BulletinCidError};
 pub use read::{BitswapError, bitswap_get};
 
 /// Pallet the store transaction targets.

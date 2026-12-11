@@ -12,6 +12,8 @@ interface ContentResolver {
 
     fun queryFileName(uri: Uri): String?
 
+    fun queryMimeType(uri: Uri): String?
+
     /** Size of the content behind [uri], or null when it can't be opened. */
     fun querySize(uri: Uri): InformationSize?
 
