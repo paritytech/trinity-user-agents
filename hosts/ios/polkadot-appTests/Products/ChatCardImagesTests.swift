@@ -3,7 +3,6 @@ import PolkadotUI
 import Products
 import Testing
 import TrUAPIHost
-import UIKitExt
 @testable import polkadot_app
 
 /// A chat card names its images the way a Pocket card does, so the bot the
@@ -42,9 +41,8 @@ struct ChatCardImagesTests {
         dotNsResolver: any DotNsResolverProtocol,
         gateway: URL
     ) throws -> WidgetImageResolver {
-        let workers = StubWorkerManager()
         let factory = makeFactory(
-            workers: { workers },
+            sessionIsActive: { true },
             images: ProductImageSources(dotNsResolver: dotNsResolver, ipfsGatewayBaseUrl: gateway)
         )
         let bot = try #require(factory.create(resolved: gameProduct()))
@@ -60,20 +58,21 @@ struct ChatCardImagesTests {
 struct ProductBotFactoryTests {
     @Test
     func buildsNoBotWithoutRunningWorkers() {
-        let factory = makeFactory(workers: { nil }, images: noImages())
+        let factory = makeFactory(sessionIsActive: { false }, images: noImages())
 
         #expect(factory.create(resolved: gameProduct()) == nil)
     }
 }
 
 private func makeFactory(
-    workers: @Sendable @escaping () -> (any TrUAPIWorkerManaging)?,
+    sessionIsActive: @Sendable @escaping () -> Bool,
     images: ProductImageSources
 ) -> ProductBotFactory {
     ProductBotFactory(
         productFileProvider: NoChatProductFiles(),
-        runtimeProvider: NoRuntime(),
-        workers: workers,
+        runtime: { throw Unavailable() },
+        contexts: ProductWorkerContexts(presentationFallback: { nil }),
+        sessionIsActive: sessionIsActive,
         productImages: images
     )
 }
@@ -86,13 +85,6 @@ private func noImages() -> ProductImageSources {
 }
 
 private struct Unavailable: Error {}
-
-private final class NoRuntime: TrUAPIHostRuntimeProviding {
-    func sharedRuntime() throws -> TrUAPIHostRuntime { throw Unavailable() }
-    @MainActor func setPresentationView(_: ControllerBackedProtocol) {}
-    @MainActor var presentationView: ControllerBackedProtocol? { nil }
-    func attach(workerManager _: any TrUAPIWorkerManaging) {}
-}
 
 private func gameProduct() -> ResolvedProduct {
     ResolvedProduct(

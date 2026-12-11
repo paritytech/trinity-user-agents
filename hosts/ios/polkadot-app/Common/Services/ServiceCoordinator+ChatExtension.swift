@@ -10,17 +10,19 @@ import ChainRegistry
 extension ServiceCoordinator {
     @MainActor
     static func createChatExtensionsRegistry(
-        truapiRuntimeProvider: TrUAPIHostRuntimeProviding,
         spaFlowState: SPAFlowState,
         productFileProvider: any ChatProductFileProviding,
+        runtime: @escaping ProductWorkerRuntimeProvider,
+        contexts: ProductWorkerContexts,
         pocket: ProductPocketService
     ) -> ChatExtensionsRegistering {
         let productRepositoryFactory = ProductRepositoryFactory()
 
         let botFactory = ProductBotFactory(
             productFileProvider: productFileProvider,
-            runtimeProvider: truapiRuntimeProvider,
-            workers: { pocket.workers },
+            runtime: runtime,
+            contexts: contexts,
+            sessionIsActive: { pocket.isStarted },
             productImages: spaFlowState.productImages
         )
 
