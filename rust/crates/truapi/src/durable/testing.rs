@@ -104,6 +104,7 @@ pub struct ScriptedScope {
 	pub completed_at_best: bool,
 	pub not_completed_at_finalized: bool,
 	pub not_completed_at_best: bool,
+	pub unincludable_after_finalized: bool,
 }
 
 impl PassScope for ScriptedScope {
@@ -118,6 +119,13 @@ impl PassScope for ScriptedScope {
 		match head {
 			HeadKind::Finalized => self.not_completed_at_finalized,
 			HeadKind::Best => self.not_completed_at_best,
+		}
+	}
+
+	fn proven_unincludable(&self, _tx: &DurableTxEntry, head: HeadKind) -> bool {
+		match head {
+			HeadKind::Finalized => self.unincludable_after_finalized,
+			HeadKind::Best => false,
 		}
 	}
 }

@@ -15,6 +15,7 @@ import io.paritytech.polkadotapp.common.utils.CoroutineDispatchers
 import io.paritytech.polkadotapp.common.utils.OneShotEventChannel
 import io.paritytech.polkadotapp.common.utils.collectionIndexOrNull
 import io.paritytech.polkadotapp.common.utils.combineToPair
+import io.paritytech.polkadotapp.common.utils.combineToTriple
 import io.paritytech.polkadotapp.common.utils.flowOf
 import io.paritytech.polkadotapp.common.utils.launchUnit
 import io.paritytech.polkadotapp.common.utils.logFailure
@@ -50,7 +51,9 @@ import io.paritytech.polkadotapp.feature_chats_impl.domain.error.asChatRequestEr
 import io.paritytech.polkadotapp.feature_chats_impl.domain.interactors.ChatFeedInteractor
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatUserInputState
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.InitiateCallResult
+import io.paritytech.polkadotapp.feature_chats_impl.domain.models.isPeerLeft
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.error.BusyInAnotherChatPresentationError
+import io.paritytech.polkadotapp.feature_chats_impl.presentation.error.PeerLeftChatPresentationError
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.error.toPresentationError
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.draft.ChatDraftController
 import io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.mappers.ChatMessageUiMapper
@@ -170,15 +173,16 @@ class ChatFeedViewModel @Inject constructor(
     private val reclaimRequestedMessageIds = MutableStateFlow<Set<ChatMessageId>>(emptySet())
 
     private val messages = combine(
-        combineToPair(
+        combineToTriple(
             gatedDomainMessages.map { it.visibleMessages },
-            callStateTracker.observeActiveCall().map { state -> state?.takeIf { it.chatId == chatId } }
+            callStateTracker.observeActiveCall().map { state -> state?.takeIf { it.chatId == chatId } },
+            chatInputStateType
         ),
         combineToPair(reactions, interactor.subscribePeerSeenOrder(chatId)),
         originDisplayResolver,
         combineToPair(revisions, reclaimRequestedMessageIds),
         customMessageRenderers
-    ) { (messages, activeCall), (reactions, peerSeenOrder), originDisplayResolver, (revisionsMap, reclaimRequestedIds), customMessageRenderers ->
+    ) { (messages, activeCall, userInputState), (reactions, peerSeenOrder), originDisplayResolver, (revisionsMap, reclaimRequestedIds), customMessageRenderers ->
         messageUiMapper.map(
             messages,
             originDisplayResolver,
@@ -187,7 +191,8 @@ class ChatFeedViewModel @Inject constructor(
             peerSeenOrder,
             reclaimRequestedIds,
             customMessageRenderers,
-            activeCall
+            activeCall,
+            userInputState
         )
     }.shareInBackground()
 
@@ -618,6 +623,11 @@ class ChatFeedViewModel @Inject constructor(
         attachmentExecutor.execute()
             .onSuccess { attachmentResult ->
                 if (attachmentResult == null) return@onSuccess
+
+                if (chatInputStateType.first().isPeerLeft()) {
+                    showPresentationError(PeerLeftChatPresentationError(chatDisplay.awaitLoaded().username))
+                    return@onSuccess
+                }
 
                 val inputState = messageInputState.value
                 val text = inputState.inputMessage.trim().takeIf { it.isNotEmpty() }

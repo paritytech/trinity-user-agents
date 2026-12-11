@@ -69,6 +69,7 @@ import io.paritytech.polkadotapp.common.utils.observeWhenCreated
 import io.paritytech.polkadotapp.design.components.docklet.DockletGestures
 import io.paritytech.polkadotapp.design.theme.PolkadotTheme
 import io.paritytech.polkadotapp.designsystem.themes.PolkadotAppTheme
+import io.paritytech.polkadotapp.feature_chats_impl.share.MediaShareReader
 import io.paritytech.polkadotapp.feature_connection_status_api.presentation.ChainHealthBarDefaults
 import io.paritytech.polkadotapp.feature_connection_status_api.presentation.ChainHealthIndicatorsWithTooltip
 import io.paritytech.polkadotapp.feature_products_api.domain.funding.HostFunding
@@ -99,6 +100,9 @@ class RootActivity : AppCompatActivity(R.layout.activity_root) {
 
     @Inject
     lateinit var paymentAssetBrandProvider: PaymentAssetBrandProvider
+
+    @Inject
+    lateinit var mediaShareReader: MediaShareReader
 
     @Inject
     lateinit var router: RootRouter
@@ -148,11 +152,16 @@ class RootActivity : AppCompatActivity(R.layout.activity_root) {
         contextManager.attachActivity(this)
         lifecycleScope.launch { repeatOnLifecycle(Lifecycle.State.STARTED) { hostFunding.presentScreens() } }
 
+        // Splash takes itself off the back stack, so a restored process never runs it again to report that it passed.
+        if (savedInstanceState != null && navController.currentDestination?.id != R.id.splashFragment) {
+            viewModel.onRestoredPastSplash()
+        }
+
         intent?.let {
             if (isFreshNotificationLaunch(isRestored = savedInstanceState != null, intentFlags = it.flags)) {
                 recordProductNotificationTap(it)
             }
-            processIntent(it)
+            processIntent(it, isRestored = savedInstanceState != null)
         }
 
         handleDeeplinkOutcome()
@@ -209,7 +218,7 @@ class RootActivity : AppCompatActivity(R.layout.activity_root) {
         super.onNewIntent(intent)
 
         recordProductNotificationTap(intent)
-        processIntent(intent)
+        processIntent(intent, isRestored = false)
     }
 
     override fun onDestroy() {
@@ -420,7 +429,13 @@ class RootActivity : AppCompatActivity(R.layout.activity_root) {
         }.logFailure("Failed to capture product notification tapped event")
     }
 
-    private fun processIntent(intent: Intent) {
+    private fun processIntent(intent: Intent, isRestored: Boolean) {
+        if (mediaShareReader.canRead(intent)) {
+            val isReplayed = isRestored || (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
+            if (!isReplayed) viewModel.handleMediaShare(mediaShareReader.read(intent))
+            return
+        }
+
         intent.data?.let {
             viewModel.handleDeepLink(it)
         }
