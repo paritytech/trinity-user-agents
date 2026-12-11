@@ -16,9 +16,11 @@ import io.paritytech.polkadotapp.feature_transactions.api.domain.durable.Durable
 import io.paritytech.polkadotapp.feature_transactions.api.domain.durable.DurableTxId
 import io.paritytech.polkadotapp.feature_transactions.api.domain.durable.DurableTxState
 import io.paritytech.polkadotapp.feature_transactions.api.domain.durable.DurableTxStatus
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -46,6 +48,15 @@ class RealNotificationStatementAccountAllocatorTest {
     fun setUp() {
         coEvery { contextResolver.resolve() } returns Result.success(context)
         coEvery { durableTransactionService.schedule(any(), any(), any(), any()) } returns Result.success(listOf(DurableTxId(1)))
+    }
+
+    @Test
+    fun `initiateAllocations propagates cancellation instead of returning a failure`() {
+        coEvery { contextResolver.resolve() } returns Result.failure(CancellationException("teardown"))
+
+        assertThrows(CancellationException::class.java) {
+            runBlocking { allocator.initiateAllocations(listOf(first)) }
+        }
     }
 
     @Test

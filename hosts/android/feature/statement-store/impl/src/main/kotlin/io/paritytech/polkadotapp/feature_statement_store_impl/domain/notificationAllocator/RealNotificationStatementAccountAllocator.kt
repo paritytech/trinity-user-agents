@@ -14,6 +14,7 @@ import io.paritytech.polkadotapp.feature_statement_store_impl.domain.slotAllocat
 import io.paritytech.polkadotapp.feature_statement_store_impl.domain.slotAllocator.CurrentPeriodProvider
 import io.paritytech.polkadotapp.feature_transactions.api.domain.durable.DurableTransactionService
 import io.paritytech.polkadotapp.feature_transactions.api.domain.durable.DurableTxState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import timber.log.Timber
@@ -43,6 +44,7 @@ class RealNotificationStatementAccountAllocator @Inject constructor(
 
         return contextResolver.resolve()
             .flatMap { context -> allocationLock.withLock { scheduleWithinCapacity(context, targets) } }
+            .onFailure { if (it is CancellationException) throw it }
             .onFailure { Timber.e(it, "Notification slot allocation failed for ${targets.size} targets") }
             .mapErrorNotInstance<_, NotificationAllocationError> { NotificationAllocationError.Unknown(targets, it) }
     }
