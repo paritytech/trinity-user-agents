@@ -301,6 +301,10 @@ class ClaimUsernameViewModel @Inject constructor(
         router.openPrivacyPolicy()
     }
 
+    override fun onDownloadsPageClicked() {
+        router.openDownloadsPage()
+    }
+
     override fun onWalletCreated() {
         if (meetsMinimumLength(state.value.username)) {
             claimUsername()

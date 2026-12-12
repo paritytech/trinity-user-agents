@@ -1,23 +1,33 @@
 package io.paritytech.polkadotapp.feature_coinage_impl.domain.service
 
 import io.paritytech.polkadotapp.bandersnatch_crypto.BandersnatchPublicKey
+import io.paritytech.polkadotapp.bandersnatch_crypto.aliasInContext
 import io.paritytech.polkadotapp.chains.multiNetwork.chain.model.ChainId
 import io.paritytech.polkadotapp.common.data.cache.CacheableDataConsistency
 import io.paritytech.polkadotapp.common.data.memory.ComputationalScope
 import io.paritytech.polkadotapp.common.data.time.TimeProvider
+import io.paritytech.polkadotapp.common.domain.model.toDataByteArray
 import io.paritytech.polkadotapp.common.utils.exponentialRetryDelay
 import io.paritytech.polkadotapp.common.utils.getOrEmpty
 import io.paritytech.polkadotapp.common.utils.logFailure
 import io.paritytech.polkadotapp.common.utils.mapToSet
 import io.paritytech.polkadotapp.common.utils.resubscribingOnFailure
+import io.paritytech.polkadotapp.common.utils.runCancellableCatching
 import io.paritytech.polkadotapp.feature_coinage_api.domain.model.CoinageInstanceId
+import io.paritytech.polkadotapp.feature_coinage_api.domain.model.RecyclerIndex
 import io.paritytech.polkadotapp.feature_coinage_api.domain.model.RecyclerKey
 import io.paritytech.polkadotapp.feature_coinage_api.domain.model.RecyclerVoucher
 import io.paritytech.polkadotapp.feature_coinage_api.domain.model.toRecyclerKey
 import io.paritytech.polkadotapp.feature_coinage_api.domain.model.toRingCollectionId
+import io.paritytech.polkadotapp.feature_coinage_api.domain.transaction.CoinageTransactionService
+import io.paritytech.polkadotapp.feature_coinage_api.domain.transaction.model.CoinageAssetStates
+import io.paritytech.polkadotapp.feature_coinage_api.domain.transaction.model.OwnAsset
 import io.paritytech.polkadotapp.feature_coinage_impl.data.config.CoinageInstanceIdProvider
+import io.paritytech.polkadotapp.feature_coinage_impl.data.derivation.VoucherRingDerivation
 import io.paritytech.polkadotapp.feature_coinage_impl.data.repository.VoucherRecyclerUpdate
 import io.paritytech.polkadotapp.feature_coinage_impl.data.repository.VoucherRepository
+import io.paritytech.polkadotapp.feature_coinage_impl.data.signer.context.CoinageSigningContextProvider
+import io.paritytech.polkadotapp.feature_coinage_impl.data.transaction.RecyclerAliasKey
 import io.paritytech.polkadotapp.feature_coinage_impl.domain.recycling.RecyclerFungibilityCalculator
 import io.paritytech.polkadotapp.feature_coinage_impl.domain.recycling.RingCapacityProvider
 import io.paritytech.polkadotapp.feature_members_api.data.model.RingCollectionId
@@ -30,15 +40,20 @@ import io.paritytech.polkadotapp.feature_members_api.data.repository.MembersRepo
 import io.paritytech.polkadotapp.feature_tokens_api.di.DigitalDollarChainAssetProvider
 import io.paritytech.polkadotapp.feature_tokens_api.domain.ChainAssetProvider
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.distinctUntilChangedBy
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.shareIn
 import javax.inject.Inject
 import kotlin.collections.component1
 import kotlin.collections.component2
@@ -59,12 +74,16 @@ class VoucherLocationService @Inject constructor(
     private val coinageInstanceIdProvider: CoinageInstanceIdProvider,
     private val ringCapacityProvider: RingCapacityProvider,
     private val timeProvider: TimeProvider,
+    private val transactionService: CoinageTransactionService,
+    private val voucherRingDerivation: VoucherRingDerivation,
+    private val coinageSigningContextProvider: CoinageSigningContextProvider,
 ) {
     context(scope: ComputationalScope)
     fun start() {
         val chainId = chainAssetProvider.chainId()
+        val locatedVouchers = subscribeLocatedVouchers(chainId).shareIn(scope, SharingStarted.Eagerly, replay = 1)
 
-        subscribeLocatedVouchers(chainId)
+        locatedVouchers
             .flatMapLatest { located ->
                 // Both reads are keyed by the same rings, so they are combined rather than nested: a change
                 // in how full a ring is must not tear down the unloaded-count subscription, or the other way
@@ -75,6 +94,11 @@ class VoucherLocationService @Inject constructor(
                 ) { statuses, unloadedCounts -> RingReadings(located, statuses, unloadedCounts) }
             }
             .onEach { readings -> voucherRepository.updateRecyclerState(readings.resolveRecyclerState(chainId)) }
+            .launchIn(scope)
+
+        locatedVouchers
+            .flatMapLatest { located -> subscribeAliasUnloadedFor(chainId, located) }
+            .onEach { aliasUnloaded -> voucherRepository.updateAliasUnloaded(aliasUnloaded) }
             .launchIn(scope)
     }
 
@@ -96,7 +120,11 @@ class VoucherLocationService @Inject constructor(
                     keys = keys,
                     consistency = CacheableDataConsistency.CONSISTENT_WITH_REMOTE,
                 )
-                    .map { result -> result.map { positions -> LocatedVouchers(instanceId, positions) } }
+                    .map { result ->
+                        result.map { positions ->
+                            LocatedVouchers(instanceId, positions, vouchers.associateBy { it.ringVrfPublicKey })
+                        }
+                    }
             }
             .map { it.logFailure("Can't fetch location for vouchers").getOrNull() }
             .filterNotNull()
@@ -131,6 +159,63 @@ class VoucherLocationService @Inject constructor(
         return voucherRepository.subscribeUnloadedCounts(chainId, located.instanceId, recyclerKeys)
             .resubscribingOnFailure(READ_RESUBSCRIBE_DELAY)
             .map { it.logFailure("Can't fetch unloaded counts for recyclers").getOrNull() }
+    }
+
+    private fun subscribeAliasUnloadedFor(
+        chainId: ChainId,
+        located: LocatedVouchers,
+    ): Flow<Map<BandersnatchPublicKey, Boolean>> {
+        return transactionService.subscribeAssetStates()
+            .map { states -> located.freeVouchersWithRecyclerIndex(states) }
+            .distinctUntilChanged()
+            .flatMapLatest { vouchers -> subscribeAliasUnloaded(chainId, located.instanceId, vouchers) }
+    }
+
+    private suspend fun subscribeAliasUnloaded(
+        chainId: ChainId,
+        instanceId: CoinageInstanceId,
+        vouchers: List<VoucherWithRecyclerIndex>,
+    ): Flow<Map<BandersnatchPublicKey, Boolean>> {
+        if (vouchers.isEmpty()) return flowOf(emptyMap())
+
+        val owners = aliasKeysOf(vouchers)
+            .logFailure("Can't derive aliases for vouchers")
+            .getOrElse { return emptyFlow() }
+
+        return voucherRepository.subscribeAliasUnloaded(chainId, instanceId, owners.keys.toList())
+            .resubscribingOnFailure(READ_RESUBSCRIBE_DELAY)
+            .mapNotNull { result ->
+                result.logFailure("Can't fetch alias states for vouchers").getOrNull()
+                    ?.mapKeys { (key, _) -> owners.getValue(key) }
+            }
+    }
+
+    private suspend fun aliasKeysOf(
+        vouchers: List<VoucherWithRecyclerIndex>,
+    ): Result<Map<RecyclerAliasKey, BandersnatchPublicKey>> = runCancellableCatching {
+        val context = coinageSigningContextProvider.recyclerVouchersContext()
+        val entropies = voucherRingDerivation.deriveBandersnatchBatch(vouchers.map { it.voucher.ringVrfKeyIndex })
+
+        vouchers.zip(entropies) { (voucher, recyclerIndex), entropy ->
+            val key = RecyclerAliasKey(
+                valueExponent = voucher.recyclerValue.value.toBigInteger(),
+                recyclerIndex = recyclerIndex.value,
+                alias = entropy.aliasInContext(context).value.toDataByteArray(),
+            )
+            key to voucher.ringVrfPublicKey
+        }.toMap()
+    }
+
+    private fun LocatedVouchers.freeVouchersWithRecyclerIndex(
+        states: CoinageAssetStates,
+    ): List<VoucherWithRecyclerIndex> {
+        return positions.mapNotNull { (voucherKey, position) ->
+            val included = position?.includedOrNull() ?: return@mapNotNull null
+            val voucher = vouchers[voucherKey.second] ?: return@mapNotNull null
+            val isFree = states.getAssetStateOf(OwnAsset.Voucher(voucher.ringVrfKeyIndex)).isFree
+
+            VoucherWithRecyclerIndex(voucher, included.ringIndex).takeIf { isFree }
+        }
     }
 
     private fun VoucherPositions.distinctRingStatusKeys(): List<RingCollectionIdWithIndex> {
@@ -215,6 +300,7 @@ class VoucherLocationService @Inject constructor(
     private class LocatedVouchers(
         val instanceId: CoinageInstanceId,
         val positions: VoucherPositions,
+        val vouchers: Map<BandersnatchPublicKey, RecyclerVoucher>,
     )
 
     private class RingReadings(
@@ -223,6 +309,11 @@ class VoucherLocationService @Inject constructor(
         val ringStatuses: RingStatuses?,
         /** Null when the unloaded-count read failed — see [subscribeUnloadedCountsFor]. */
         val unloadedCounts: UnloadedCounts?,
+    )
+
+    private data class VoucherWithRecyclerIndex(
+        val voucher: RecyclerVoucher,
+        val recyclerIndex: RecyclerIndex,
     )
 
     private class VoucherInRecycler(
