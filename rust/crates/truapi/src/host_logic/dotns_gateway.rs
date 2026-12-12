@@ -482,6 +482,12 @@ pub enum DotnsError {
 	/// The network's top-level domain could not be read.
 	#[error("ProtocolRegistry.tld()")]
 	Tld(#[source] DotnsCallError),
+	/// The network's top-level domain is invalid.
+	#[error("ProtocolRegistry.tld() returned {tld:?}, which is not a valid TLD")]
+	InvalidTld {
+		/// Value that `tld()` returned.
+		tld: String,
+	},
 	/// The dotNS release the deployment declares could not be read.
 	#[error("ProtocolRegistry.protocolVersion()")]
 	ProtocolVersion(#[source] DotnsCallError),
@@ -501,9 +507,6 @@ pub enum DotnsError {
 		/// Failure reading the owner.
 		source: DotnsCallError,
 	},
-	/// The fallback top-level domain could not be checked.
-	#[error("DotnsRegistry.recordExists")]
-	RecordExists(#[source] DotnsCallError),
 	/// A name's content resolver could not be located.
 	#[error("DotnsRegistry.resolver()")]
 	Resolver(#[source] DotnsCallError),
@@ -525,12 +528,6 @@ pub enum DotnsError {
 		/// Address that answered neither discovery call.
 		address: [u8; 20],
 	},
-	/// Neither the TLD view nor the fallback registry record identifies the network.
-	#[error(
-		"ProtocolRegistry has no tld() view and the registry holds no record for {:?}; the network TLD cannot be determined",
-		crate::dotns_views::TLD_WITHOUT_VIEW
-	)]
-	MissingTld,
 }
 
 impl DotnsError {
