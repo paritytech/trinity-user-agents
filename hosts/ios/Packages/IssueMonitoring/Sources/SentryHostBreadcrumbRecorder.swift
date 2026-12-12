@@ -17,7 +17,11 @@
     func hostBreadcrumb(marker: String, level: HostLogLevel, data: [String: Any]) -> Breadcrumb {
         let crumb = Breadcrumb(level: level.sentryLevel, category: HostBreadcrumb.category)
         crumb.message = marker
-        crumb.data = data
+
+        for (key, value) in data {
+            crumb.setData(value: value, key: key)
+        }
+
         return crumb
     }
 #endif
