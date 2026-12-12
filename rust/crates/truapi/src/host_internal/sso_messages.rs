@@ -24,10 +24,11 @@ use core::fmt;
 
 use parity_scale_codec::{Decode, Encode};
 use truapi::latest::{
-	AllocatableResource, HostAccountCreateProofResponse, HostAccountGetAliasResponse,
-	HostAccountSignVrfError, HostSignPayloadRequest, HostSignPayloadResponse, HostSignRawRequest,
-	LegacyAccountTxPayload, ProductAccountId, ProductAccountTxPayload, RawPayload,
-	RegisteredRingVrfKey, TxPayloadExtension, VrfSignature,
+	AllocatableResource, HonourAction, HonourSubject, HostAccountCreateProofResponse,
+	HostAccountGetAliasResponse, HostAccountSignVrfError, HostHonourStatusSubscribeItem,
+	HostSignPayloadRequest, HostSignPayloadResponse, HostSignRawRequest, LegacyAccountTxPayload,
+	ProductAccountId, ProductAccountTxPayload, RawPayload, RegisteredRingVrfKey,
+	TxPayloadExtension, VrfSignature,
 };
 
 #[cfg(test)]
@@ -200,6 +201,81 @@ pub type RingVrfSignResponse = Result<Vec<u8>, RingVrfError>;
 
 /// Response returned by the Account Holder for a ring-VRF proof request.
 pub type CreateAccountProofResponse = Result<HostAccountCreateProofResponse, RingVrfError>;
+
+/// An Honour vote or clear that a product submits through the Account Holder.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub struct HonourOperation {
+	/// The subject the vote or clear is on.
+	pub subject: HonourSubject,
+	/// What it does.
+	pub action: HonourAction,
+}
+
+/// Why the Account Holder did not submit an Honour vote or clear, or cannot
+/// report its status.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, derive_more::Display)]
+pub enum HonourError {
+	/// The subject breaks a rule of [`HonourSubject`].
+	InvalidSubject,
+	/// A vote or clear on the subject or on its point has no final status.
+	InProgress,
+	/// The user declined.
+	Declined,
+	/// The user has a vote on the subject in the requested direction.
+	AlreadyVoted,
+	/// The user's vote is in the other direction and its point is frozen.
+	#[display("ChangeTooSoon until {available_at}")]
+	ChangeTooSoon {
+		/// When the point can move, in seconds since the Unix epoch.
+		available_at: u64,
+	},
+	/// Every point is frozen or used by a vote in progress.
+	#[display("NoPointAvailable until {available_at}")]
+	NoPointAvailable {
+		/// When the first point is free, in seconds since the Unix epoch.
+		available_at: u64,
+	},
+	/// The user has no vote on the subject to clear.
+	NotVoted,
+	/// The point with the vote is frozen.
+	#[display("ClearTooSoon until {available_at}")]
+	ClearTooSoon {
+		/// When the point can be cleared, in seconds since the Unix epoch.
+		available_at: u64,
+	},
+	/// The user is not a full person.
+	NotEligible,
+	/// The Account Holder cannot read the People chain, or cannot register the
+	/// transaction within 2 minutes of the user's confirmation.
+	Unreachable,
+	/// The Account Holder cannot serve the request: its People chain has no
+	/// `Honour` pallet or, for a clear, no `clear` call; it runs without a
+	/// durable engine or as a wasm32 build; or its app lacks Honour support.
+	Unsupported,
+	/// The Account Holder failed unexpectedly.
+	#[display("HostFailure: {reason}")]
+	HostFailure {
+		/// Diagnostic failure description.
+		reason: String,
+	},
+}
+
+/// Response returned by the Account Holder for an Honour vote or clear.
+pub type HonourResponse = Result<(), HonourError>;
+
+/// Requests the status of the latest Honour vote or clear on a subject from
+/// the calling product. The Account Holder answers with the current status
+/// instead of waiting for a change, so a paired host sends the query again to
+/// follow it. A query made between a confirmation and its registration waits
+/// for the registration.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub struct HonourStatusQuery {
+	/// The subject the vote or clear is on.
+	pub subject: HonourSubject,
+}
+
+/// Response returned by the Account Holder for an Honour status query.
+pub type HonourStatusResponse = Result<HostHonourStatusSubscribeItem, HonourError>;
 
 /// Request sent when a product asks the signing host to allocate SSO-backed
 /// resources.

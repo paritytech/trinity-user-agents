@@ -20,7 +20,12 @@ use truapi::{
 use crate::host_logic::session::SessionInfo;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::platform::UserConfirmationReview;
-use crate::{host_internal::sso_messages::RingVrfError, platform::ProductId};
+use crate::{
+	host_internal::sso_messages::{
+		HonourError, HonourOperation, HonourStatusQuery, HonourStatusResponse, RingVrfError,
+	},
+	platform::ProductId,
+};
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::authority::AccountCaller;
@@ -33,6 +38,7 @@ use super::{
 	},
 	contacts::ContactHandleKey,
 	product_consent::ProductConsent,
+	review_content::ProductCallDescription,
 	served::Served,
 };
 
@@ -45,6 +51,12 @@ use super::{
 pub struct ProductAccounts<H: AccountHolder> {
 	accounts: Arc<HostAccounts<H>>,
 	connection: Arc<ProductConnection>,
+}
+
+impl<H: AccountHolder> Clone for ProductAccounts<H> {
+	fn clone(&self) -> Self {
+		Self { accounts: self.accounts.clone(), connection: self.connection.clone() }
+	}
 }
 
 impl<H: AccountHolder> ProductAccounts<H> {
@@ -169,6 +181,19 @@ impl<H: AccountHolder> ProductAccounts<H> {
 		self.accounts.create_transaction(session, cx, &self.connection, request).await
 	}
 
+	/// Confirm a call the product hands over for `origin`.
+	pub async fn confirm_product_call(
+		&self,
+		session: &AuthoritySession,
+		cx: &CallContext,
+		origin: &ProductAccountId,
+		call: &ProductCallDescription<'_>,
+	) -> Result<(), AuthorityError> {
+		self.accounts
+			.confirm_product_call(session, cx, &self.connection, origin, call)
+			.await
+	}
+
 	/// Derive a contextual alias for an explicit registered ring-VRF key.
 	pub async fn account_alias(
 		&self,
@@ -179,6 +204,26 @@ impl<H: AccountHolder> ProductAccounts<H> {
 		self.accounts
 			.account_alias(session, cx, &self.connection.product, request)
 			.await
+	}
+
+	/// Submit the user's Honour vote or clear for this product.
+	pub async fn honour(
+		&self,
+		session: &AuthoritySession,
+		cx: &CallContext,
+		operation: HonourOperation,
+	) -> Result<(), HonourError> {
+		self.accounts.honour(session, cx, &self.connection, operation).await
+	}
+
+	/// The status of this product's latest Honour vote or clear on a subject.
+	pub async fn honour_status(
+		&self,
+		session: &AuthoritySession,
+		cx: &CallContext,
+		query: HonourStatusQuery,
+	) -> HonourStatusResponse {
+		self.accounts.honour_status(session, cx, &self.connection, query).await
 	}
 
 	/// Create a ring-VRF proof bound to a context and message.

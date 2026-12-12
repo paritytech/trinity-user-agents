@@ -50,7 +50,6 @@ import io.paritytech.polkadotapp.app.root.presentation.root.compose.StackNoticeB
 import io.paritytech.polkadotapp.app.root.presentation.root.compose.StatusBarRow
 import io.paritytech.polkadotapp.app.root.presentation.root.compose.TopNotices
 import io.paritytech.polkadotapp.app.root.presentation.root.compose.chatoverlay.ChatExtensionOverlayHost
-import io.paritytech.polkadotapp.common.data.telemetry.isFreshNotificationLaunch
 import io.paritytech.polkadotapp.common.presentation.deeplink.DeeplinkProcessingOutcome
 import io.paritytech.polkadotapp.common.presentation.formatters.time.LocalTimeFormatter
 import io.paritytech.polkadotapp.common.presentation.formatters.time.TimeFormatter
@@ -65,22 +64,16 @@ import io.paritytech.polkadotapp.common.presentation.statusBar.StatusBarScrollHo
 import io.paritytech.polkadotapp.common.presentation.statusBar.StatusBarTitleHolder
 import io.paritytech.polkadotapp.common.utils.FeatureOption
 import io.paritytech.polkadotapp.common.utils.isEnabled
-import io.paritytech.polkadotapp.common.utils.logFailure
 import io.paritytech.polkadotapp.common.utils.observe
 import io.paritytech.polkadotapp.common.utils.observeWhenCreated
 import io.paritytech.polkadotapp.design.components.docklet.DockletGestures
 import io.paritytech.polkadotapp.design.theme.PolkadotTheme
 import io.paritytech.polkadotapp.designsystem.themes.PolkadotAppTheme
+import io.paritytech.polkadotapp.feature_chats_impl.share.MediaShareReader
 import io.paritytech.polkadotapp.feature_connection_status_api.presentation.ChainHealthBarDefaults
 import io.paritytech.polkadotapp.feature_connection_status_api.presentation.ChainHealthIndicatorsWithTooltip
 import io.paritytech.polkadotapp.feature_products_api.domain.funding.HostFunding
-import io.paritytech.polkadotapp.feature_products_impl.domain.notifications.NotificationId
-import io.paritytech.polkadotapp.feature_products_impl.domain.notifications.PRODUCT_NOTIFICATION_INTENT_MARKER
-import io.paritytech.polkadotapp.feature_products_impl.domain.notifications.PRODUCT_NOTIFICATION_INTENT_NOTIFICATION_ID
-import io.paritytech.polkadotapp.feature_products_impl.domain.notifications.PRODUCT_NOTIFICATION_INTENT_PRODUCT_ID
-import io.paritytech.polkadotapp.feature_products_impl.domain.notifications.ProductNotificationTelemetry
 import kotlinx.coroutines.launch
-import uniffi.truapi.ProductId
 import javax.inject.Inject
 import kotlin.math.roundToInt
 import io.paritytech.polkadotapp.common.R as RCommon
@@ -103,6 +96,9 @@ class RootActivity : AppCompatActivity(R.layout.activity_root) {
     lateinit var paymentAssetBrandProvider: PaymentAssetBrandProvider
 
     @Inject
+    lateinit var mediaShareReader: MediaShareReader
+
+    @Inject
     lateinit var router: RootRouter
 
     @Inject
@@ -110,9 +106,6 @@ class RootActivity : AppCompatActivity(R.layout.activity_root) {
 
     @Inject
     lateinit var statusBarTitleHolder: StatusBarTitleHolder
-
-    @Inject
-    lateinit var productNotificationTelemetry: ProductNotificationTelemetry
 
     @Inject
     lateinit var hostFunding: HostFunding
@@ -150,12 +143,12 @@ class RootActivity : AppCompatActivity(R.layout.activity_root) {
         contextManager.attachActivity(this)
         lifecycleScope.launch { repeatOnLifecycle(Lifecycle.State.STARTED) { hostFunding.presentScreens() } }
 
-        intent?.let {
-            if (isFreshNotificationLaunch(isRestored = savedInstanceState != null, intentFlags = it.flags)) {
-                recordProductNotificationTap(it)
-            }
-            processIntent(it)
+        // Splash takes itself off the back stack, so a restored process never runs it again to report that it passed.
+        if (savedInstanceState != null && navController.currentDestination?.id != R.id.splashFragment) {
+            viewModel.onRestoredPastSplash()
         }
+
+        intent?.let { processIntent(it, isRestored = savedInstanceState != null) }
 
         handleDeeplinkOutcome()
         syncSplashScreenTheme()
@@ -210,8 +203,7 @@ class RootActivity : AppCompatActivity(R.layout.activity_root) {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
 
-        recordProductNotificationTap(intent)
-        processIntent(intent)
+        processIntent(intent, isRestored = false)
     }
 
     override fun onDestroy() {
@@ -401,31 +393,13 @@ class RootActivity : AppCompatActivity(R.layout.activity_root) {
         addContentView(composeView, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
     }
 
-    private fun recordProductNotificationTap(intent: Intent) {
-        if (!FeatureOption.HOST_TELEMETRY.isEnabled) return
+    private fun processIntent(intent: Intent, isRestored: Boolean) {
+        if (mediaShareReader.canRead(intent)) {
+            val isReplayed = isRestored || (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
+            if (!isReplayed) viewModel.handleMediaShare(mediaShareReader.read(intent))
+            return
+        }
 
-        // Reading extras unparcels an intent any app can send this exported activity.
-        runCatching {
-            if (!intent.getBooleanExtra(PRODUCT_NOTIFICATION_INTENT_MARKER, false)) return@runCatching
-
-            // One tap is one event, whatever later hands this intent back to the activity.
-            intent.removeExtra(PRODUCT_NOTIFICATION_INTENT_MARKER)
-
-            // The extras are reachable from any app, so only a name the core accepts is reported.
-            val productId = intent.getStringExtra(PRODUCT_NOTIFICATION_INTENT_PRODUCT_ID)
-                ?.let { ProductId.parse(it).getOrNull() }
-                ?: return@runCatching
-            val notificationId = if (intent.hasExtra(PRODUCT_NOTIFICATION_INTENT_NOTIFICATION_ID)) {
-                NotificationId(intent.getIntExtra(PRODUCT_NOTIFICATION_INTENT_NOTIFICATION_ID, 0))
-            } else {
-                null
-            }
-
-            productNotificationTelemetry.tapped(productId, notificationId)
-        }.logFailure("Failed to capture product notification tapped event")
-    }
-
-    private fun processIntent(intent: Intent) {
         intent.data?.let {
             viewModel.handleDeepLink(it)
         }

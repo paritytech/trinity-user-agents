@@ -98,7 +98,7 @@ class HostApiInteractor @Inject constructor(
     ): Result<NotificationId> {
         return if (scheduledAt == null) {
             val id = NotificationId.generate(callingProductId)
-            productNotificationPublisher.publishNotification(id, callingProductId, title, text, deeplink, scheduledAt = null)
+            productNotificationPublisher.publishNotification(id, callingProductId, title, text, deeplink)
             Result.success(id)
         } else {
             productNotificationScheduler.schedule(callingProductId, title, text, deeplink, scheduledAt)

@@ -163,6 +163,11 @@ impl FromLatest for HostChatCreateRoomError {
 			v02::HostChatCreateRoomError::Unknown { reason } => {
 				v01::HostChatCreateRoomError::Unknown { reason }
 			},
+			// A v0.1 request carries the default configuration, which every
+			// host keeps. v0.1 has no variant for this refusal.
+			error @ v02::HostChatCreateRoomError::UnsupportedConfig => {
+				v01::HostChatCreateRoomError::Unknown { reason: error.to_string() }
+			},
 		})
 	}
 }

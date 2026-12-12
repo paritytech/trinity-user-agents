@@ -27,45 +27,23 @@ extension CoreDataMapperTests {
             )
         }
 
-        @Test("remoteState .unlocated round-trips")
-        func roundTripUnlocated() async throws {
-            let original = makeVoucher(remoteState: .unlocated)
+        @Test(
+            "remoteState round-trips",
+            arguments: [
+                Voucher.OnChainState.unlocated,
+                .onboarding,
+                .inRecycler(.init(index: 7, membersCount: 0)),
+                .unloaded
+            ]
+        )
+        func roundTripRemoteState(_ remoteState: Voucher.OnChainState) async throws {
+            let original = makeVoucher(remoteState: remoteState)
             try await repo.saveOperation({ [original] }, { [] }).asyncExecute()
 
             let result = try #require(
                 try await repo.fetchOperation(by: { original.identifier }, options: .init()).asyncExecute()
             )
-            #expect(result.exponent == original.exponent)
-            #expect(result.derivationIndex == original.derivationIndex)
-            #expect(result.allocatedAt == original.allocatedAt)
-            #expect(result.readyAt == original.readyAt)
-            #expect(result.remoteState == .unlocated)
-        }
-
-        @Test("remoteState .onboarding round-trips")
-        func roundTripOnboarding() async throws {
-            let original = makeVoucher(derivationIndex: 51, remoteState: .onboarding)
-            try await repo.saveOperation({ [original] }, { [] }).asyncExecute()
-
-            let result = try #require(
-                try await repo.fetchOperation(by: { original.identifier }, options: .init()).asyncExecute()
-            )
-            #expect(result.remoteState == .onboarding)
-        }
-
-        @Test("remoteState .inRecycler preserves recycler index")
-        func roundTripInRecycler() async throws {
-            let original = makeVoucher(derivationIndex: 52, remoteState: .inRecycler(.init(index: 7, membersCount: 0)))
-            try await repo.saveOperation({ [original] }, { [] }).asyncExecute()
-
-            let result = try #require(
-                try await repo.fetchOperation(by: { original.identifier }, options: .init()).asyncExecute()
-            )
-            guard case let .inRecycler(recycler) = result.remoteState else {
-                Issue.record("Expected .inRecycler, got \(result.remoteState)")
-                return
-            }
-            #expect(recycler.index == 7)
+            #expect(result == original)
         }
 
         // MARK: - recyclerFungibility

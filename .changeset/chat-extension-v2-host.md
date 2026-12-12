@@ -16,7 +16,7 @@ overrides it.
 A host that does not implement the new requests yet keeps serving products as before. The three-argument `createRoom`,
 `postMessage` and `setRoomFooter` keep their shapes. The four-argument `createRoom` creates a room with the default
 configuration through the three-argument one, and refuses any other configuration with
-`HostChatCreateRoomError.Unknown` (`HostChatCreateRoomException` in Kotlin) before it creates anything. It passes the
+`HostChatCreateRoomError.UnsupportedConfig` (`HostChatCreateRoomException` in Kotlin) before it creates anything. It passes the
 icon as text that `chatRoomIconText` makes: a `data:` URL with a Base64 payload for an inline image, the CID for a
 Bulletin image, and empty for no icon or an archive image. The three-argument `createRoom` has a default that refuses
 the room, so a host that implements the four-argument one need not implement it.

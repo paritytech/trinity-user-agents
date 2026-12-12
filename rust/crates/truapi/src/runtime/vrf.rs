@@ -72,6 +72,28 @@ impl Vrf {
 	) -> Result<(Vec<u8>, [u8; 32]), RingVrfError> {
 		answer(&module::prove(entropy, domain, member, &members.concat(), context, message))
 	}
+
+	/// Like [`Self::prove`], but one proof covers every context of
+	/// `contexts`. Returns the encoded proof and the member's alias in each
+	/// context, in their order.
+	pub fn prove_multi_context(
+		&self,
+		entropy: &[u8; 32],
+		domain: u32,
+		member: &[u8; 32],
+		members: &[[u8; 32]],
+		contexts: &[[u8; 32]],
+		message: &[u8],
+	) -> Result<(Vec<u8>, Vec<[u8; 32]>), RingVrfError> {
+		answer(&module::prove_multi_context(
+			entropy,
+			domain,
+			member,
+			&members.concat(),
+			&contexts.concat(),
+			message,
+		))
+	}
 }
 
 /// A `truapi-verifiable` answer: `Result<T, String>`, SCALE-encoded.
@@ -125,6 +147,7 @@ export const member = (...args) => module.member(...args);
 export const sign = (...args) => module.sign(...args);
 export const alias = (...args) => module.alias(...args);
 export const prove = (...args) => module.prove(...args);
+export const prove_multi_context = (...args) => module.prove_multi_context(...args);
 "#)]
 	unsafe extern "C" {
 		fn read() -> js_sys::Promise;
@@ -138,6 +161,14 @@ export const prove = (...args) => module.prove(...args);
 			member: &[u8],
 			members: &[u8],
 			context: &[u8],
+			message: &[u8],
+		) -> Vec<u8>;
+		pub fn prove_multi_context(
+			entropy: &[u8],
+			domain: u32,
+			member: &[u8],
+			members: &[u8],
+			contexts: &[u8],
 			message: &[u8],
 		) -> Vec<u8>;
 	}

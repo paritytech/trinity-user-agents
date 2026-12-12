@@ -1,8 +1,11 @@
 import DesignSystem
+import Products
 import UIKit
 import UIKitExt
 
-final class RootWindow: UIWindow {
+final class RootWindow: PresentationReportingWindow, ProductPresentationQueueProviding {
+    private(set) lazy var productPresentationQueue = ProductPresentationQueue(window: self)
+
     #if TESTNET_FEATURE
         private weak var issueReportController: UIViewController?
     #endif
