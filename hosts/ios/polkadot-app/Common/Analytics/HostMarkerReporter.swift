@@ -10,22 +10,55 @@ import TrUAPIHost
 /// nothing.
 struct HostMarkerReporter: Sendable {
     private let recorder: any HostEventRecording
+    private let breadcrumbs: any HostBreadcrumbRecording
     private let origin: HostEventOrigin
 
-    init(recorder: any HostEventRecording, origin: HostEventOrigin) {
+    init(
+        recorder: any HostEventRecording,
+        breadcrumbs: any HostBreadcrumbRecording,
+        origin: HostEventOrigin
+    ) {
         self.recorder = recorder
+        self.breadcrumbs = breadcrumbs
         self.origin = origin
     }
 
     /// Offers `attributes`, and this run of this app, to `marker`.
     ///
     /// The table is asked inside the recorder's autoclosure, so a build without
-    /// reporting support never crosses into the core at all.
+    /// reporting support never crosses into the core at all, and a trail is
+    /// written only where an event is.
     func report(_ marker: CoreMarker, attributes: [CoreAttribute]) {
         recorder.record(
-            exportHostEvent(marker: marker, attributes: origin.coreAttributes + attributes)
-                .map(HostEvent.init(record:))
+            trailed(exportHostEvent(marker: marker, attributes: origin.coreAttributes + attributes))
         )
+    }
+
+    /// The event `record` becomes, on the trail a later issue carries before it
+    /// leaves as its own event, since an issue is read by what came before it.
+    ///
+    /// The trail is written here rather than where an event is sent, so only a
+    /// record the table returned reaches it.
+    private func trailed(_ record: HostEventRecord?) -> HostEvent? {
+        guard let record else {
+            return nil
+        }
+
+        breadcrumbs.record(
+            marker: record.marker,
+            level: record.severity.hostLogLevel,
+            attributes: record.trailAttributes
+        )
+
+        return HostEvent(record: record)
+    }
+}
+
+private extension HostEventRecord {
+    /// The attributes the table declared, in the shape a trail holds them, by
+    /// the same conversion a core marker takes.
+    var trailAttributes: [String: HostLogAttribute] {
+        Dictionary(attributes.map { ($0.key, $0.value.hostLogAttribute) }) { _, last in last }
     }
 }
 

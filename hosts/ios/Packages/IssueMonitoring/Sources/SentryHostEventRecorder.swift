@@ -25,16 +25,6 @@
         }
     }
 
-    private extension HostLogLevel {
-        var sentryLevel: SentryLevel {
-            switch self {
-            case .info: .info
-            case .warning: .warning
-            case .error: .error
-            }
-        }
-    }
-
     private extension HostEventValue {
         var sentryValue: Any {
             switch self {

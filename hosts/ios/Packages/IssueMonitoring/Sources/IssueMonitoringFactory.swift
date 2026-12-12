@@ -60,6 +60,16 @@ public enum IssueMonitoringFactory {
         #endif
     }
 
+    /// Records exported markers on the trail an issue carries; builds without
+    /// reporting support receive a recorder that records none.
+    public static func createHostBreadcrumbRecorder() -> HostBreadcrumbRecording {
+        #if SENTRY_ENABLED
+            SentryHostBreadcrumbRecorder()
+        #else
+            NoopHostBreadcrumbRecorder()
+        #endif
+    }
+
     /// Writes a line of device readings to the given log once a minute in the foreground, and sends them
     /// as gauges. Builds without reporting support receive a monitor that takes no readings.
     ///

@@ -20,17 +20,4 @@
             send(message, fields)
         }
     }
-
-    private extension HostLogAttribute {
-        var sentryValue: Any {
-            switch self {
-            case let .text(value):
-                value
-            case let .count(value):
-                value
-            case let .flag(value):
-                value
-            }
-        }
-    }
 #endif
