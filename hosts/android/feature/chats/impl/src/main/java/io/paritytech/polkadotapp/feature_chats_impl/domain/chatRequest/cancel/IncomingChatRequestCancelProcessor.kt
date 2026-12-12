@@ -55,6 +55,7 @@ class IncomingChatRequestCancelProcessor @Inject constructor(
             direction = ChatRequest.Direction.INCOMING,
             status = ChatRequest.Status.CANCELLED,
             delivery = ChatRequest.Delivery.DeliveredUntracked,
+            encodedContent = null,
         )
         chatRequestRepository.save(request)
 

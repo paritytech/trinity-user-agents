@@ -10,8 +10,10 @@ import io.paritytech.polkadotapp.chains.storage.source.queryCatching
 import io.paritytech.polkadotapp.chains.storage.source.subscribeCatching
 import io.paritytech.polkadotapp.common.domain.model.toDataByteArray
 import io.paritytech.polkadotapp.common.utils.ensureKeysWithDefault
+import io.paritytech.polkadotapp.common.utils.ensureKeysWithNullDefault
 import io.paritytech.polkadotapp.common.utils.mapList
 import io.paritytech.polkadotapp.common.utils.mapValuesNotNull
+import io.paritytech.polkadotapp.database.dao.RecyclerVoucherAliasUpdate
 import io.paritytech.polkadotapp.database.dao.RecyclerVoucherDao
 import io.paritytech.polkadotapp.database.dao.RecyclerVoucherLocationUpdate
 import io.paritytech.polkadotapp.database.model.RecyclerVoucherLocal
@@ -32,6 +34,7 @@ import io.paritytech.polkadotapp.feature_coinage_impl.data.blockchain.recyclersU
 import io.paritytech.polkadotapp.feature_coinage_impl.data.installation.queryPerInstallation
 import io.paritytech.polkadotapp.feature_coinage_impl.data.installation.toCoinageKeyIndex
 import io.paritytech.polkadotapp.feature_coinage_impl.data.model.OnChainAliasState
+import io.paritytech.polkadotapp.feature_coinage_impl.data.transaction.RecyclerAliasKey
 import io.paritytech.polkadotapp.feature_coinage_impl.domain.common.getNextIndex
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
@@ -46,6 +49,8 @@ interface VoucherRepository {
     fun subscribeAllVouchers(): Flow<List<RecyclerVoucher>>
 
     suspend fun updateRecyclerState(updates: Map<BandersnatchPublicKey, VoucherRecyclerUpdate>)
+
+    suspend fun updateAliasUnloaded(states: Map<BandersnatchPublicKey, Boolean>)
 
     suspend fun getNextDerivationIndex(installation: CoinageInstallationId): Int
 
@@ -84,6 +89,12 @@ interface VoucherRepository {
         instanceId: CoinageInstanceId,
         keys: List<RecyclerKey>
     ): Flow<Result<Map<RecyclerKey, Int>>>
+
+    fun subscribeAliasUnloaded(
+        chainId: ChainId,
+        instanceId: CoinageInstanceId,
+        keys: List<RecyclerAliasKey>
+    ): Flow<Result<Map<RecyclerAliasKey, Boolean>>>
 }
 
 /** What one tick of the location service resolved about the ring a voucher sits in. */
@@ -137,6 +148,13 @@ class RealVoucherRepository @Inject constructor(
         recyclerVoucherDao.updateLocations(rows)
     }
 
+    override suspend fun updateAliasUnloaded(states: Map<BandersnatchPublicKey, Boolean>) {
+        val rows = states.map { (publicKey, aliasUnloaded) ->
+            RecyclerVoucherAliasUpdate(ringVrfPublicKey = publicKey.value, aliasUnloaded = aliasUnloaded)
+        }
+        recyclerVoucherDao.updateAliasUnloadedStates(rows)
+    }
+
     override fun subscribeUnloadedCounts(
         chainId: ChainId,
         instanceId: CoinageInstanceId,
@@ -161,6 +179,27 @@ class RealVoucherRepository @Inject constructor(
                 counts.mapValuesNotNull { (_, count) -> count?.toInt() }
                     .ensureKeysWithDefault(byStorageKey.keys, default = NOTHING_UNLOADED)
                     .mapKeys { (storageKey, _) -> byStorageKey.getValue(storageKey) }
+            }
+        }
+    }
+
+    override fun subscribeAliasUnloaded(
+        chainId: ChainId,
+        instanceId: CoinageInstanceId,
+        keys: List<RecyclerAliasKey>
+    ): Flow<Result<Map<RecyclerAliasKey, Boolean>>> {
+        if (keys.isEmpty()) return flowOf(Result.success(emptyMap()))
+
+        val instanceIdKey = instanceId.toLong().toBigInteger()
+        val storageKeys = keys.map { StorageKey4(instanceIdKey, it.valueExponent, it.recyclerIndex, it.alias.value) }
+
+        return remoteStorageSource.subscribeCatching(chainId) {
+            metadata.coinage.recyclerAliasStates.observe(storageKeys)
+        }.map { result ->
+            result.map { states ->
+                states.mapKeys { (key, _) -> RecyclerAliasKey(key.second, key.third, key.fourth.toDataByteArray()) }
+                    .ensureKeysWithNullDefault(keys)
+                    .mapValues { (_, state) -> state is OnChainAliasState.Unloaded }
             }
         }
     }
@@ -226,6 +265,7 @@ class RealVoucherRepository @Inject constructor(
     }
 
     private fun RecyclerVoucherLocal.toDomainLocation(): RecyclerVoucher.Location {
+        if (aliasUnloaded) return RecyclerVoucher.Location.Unloaded
         val index = locationRecyclerIndex ?: return RecyclerVoucher.Location.Unknown
 
         // Written together by the location service, so one without the other is a corrupt row rather than a
@@ -253,6 +293,7 @@ class RealVoucherRepository @Inject constructor(
             recyclerFungibility = recyclerFungibility.percent,
             maxRecyclerFungibility = maxRecyclerFungibility?.percent,
             recyclerUnloaded = inRecycler?.recyclerUnloaded,
+            aliasUnloaded = location is RecyclerVoucher.Location.Unloaded,
         )
     }
 }

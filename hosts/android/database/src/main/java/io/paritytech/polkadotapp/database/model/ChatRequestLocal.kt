@@ -15,6 +15,7 @@ class ChatRequestLocal(
     val lastDeliveredPeriod: Long?,
     val peerAccountId: ByteArray?,
     val statusChangedAt: Long?,
+    val encodedContent: ByteArray?,
 ) {
     enum class Direction {
         INCOMING,

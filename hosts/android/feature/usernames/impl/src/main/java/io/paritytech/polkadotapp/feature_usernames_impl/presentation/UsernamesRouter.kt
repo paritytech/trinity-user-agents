@@ -20,4 +20,6 @@ interface UsernamesRouter : ReturnableRouter {
     fun openTermsOfUse()
 
     fun openPrivacyPolicy()
+
+    fun openDownloadsPage()
 }

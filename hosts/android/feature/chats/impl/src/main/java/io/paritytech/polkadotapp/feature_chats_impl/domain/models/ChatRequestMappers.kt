@@ -12,6 +12,7 @@ fun ChatRequestLocal.toDomain(): ChatRequest {
         direction = direction.toDomain(),
         status = status.toDomain(),
         delivery = toDeliveryDomain(),
+        encodedContent = encodedContent?.toDataByteArray(),
     )
 }
 
@@ -26,6 +27,7 @@ fun ChatRequest.toLocal(statusChangedAt: Long?): ChatRequestLocal {
         lastDeliveredPeriod = delivery.toLocalPeriod(),
         peerAccountId = peer?.value,
         statusChangedAt = statusChangedAt,
+        encodedContent = encodedContent?.value,
     )
 }
 

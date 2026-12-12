@@ -9,7 +9,7 @@ interface ApplySyncedChatStateUseCase {
 
     suspend fun applyIncomingRequestUpdates(updates: List<ChatStateForSync.IncomingRequestUpdate>)
 
-    suspend fun applyPendingOutgoingRequests(requests: List<ChatStateForSync.OutgoingRequest>): Result<Unit>
+    suspend fun applyOutgoingRequests(requests: List<ChatStateForSync.OutgoingRequest>): Result<Unit>
 
     suspend fun applyOutgoingRequestUpdates(updates: List<ChatStateForSync.OutgoingRequestUpdate>, removedAt: Long)
 

@@ -1,12 +1,10 @@
 package io.paritytech.polkadotapp.feature_chats_impl.domain.interactors
 
 import io.novasama.substrate_sdk_android.extensions.toHexString
-import io.novasama.substrate_sdk_android.koltinx_serialization_scale.binary.BinaryScale
 import io.paritytech.polkadotapp.common.domain.model.AccountId
 import io.paritytech.polkadotapp.common.domain.model.CurrentTimeContext
 import io.paritytech.polkadotapp.common.domain.model.requireX25519PublicKey
 import io.paritytech.polkadotapp.common.utils.CoroutineDispatchers
-import io.paritytech.polkadotapp.common.utils.decodeFromByteArrayCatching
 import io.paritytech.polkadotapp.common.utils.flatMap
 import io.paritytech.polkadotapp.common.utils.mapToSet
 import io.paritytech.polkadotapp.common.utils.runCancellableCatching
@@ -26,10 +24,10 @@ import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ChatRequestR
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ChatRoomRepository
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ContactsRepository
 import io.paritytech.polkadotapp.feature_chats_impl.domain.ChatEngine
+import io.paritytech.polkadotapp.feature_chats_impl.domain.chatRequest.decodeRequestWelcome
 import io.paritytech.polkadotapp.feature_chats_impl.domain.chatRequest.newOutgoingChatRequest
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatPeerContactData
 import io.paritytech.polkadotapp.feature_chats_impl.domain.usecase.GetChatPeerContactDataUseCase
-import io.paritytech.polkadotapp.feature_chats_transport_protocol.scale.VersionedRequestContent
 import io.paritytech.polkadotapp.feature_usernames_api.domain.model.Username
 import io.paritytech.polkadotapp.tools_push_notifications_api.PushNotificationsHelper
 import kotlinx.coroutines.flow.Flow
@@ -169,24 +167,18 @@ class RealAddContactUseCase @Inject constructor(
             direction = ChatRequest.Direction.OUTGOING,
             status = ChatRequest.Status.PENDING,
             delivery = ChatRequest.Delivery.DeliveredUntracked,
+            encodedContent = null,
         )
     }
 
     private fun ChatStateForSync.OutgoingRequest.toWelcomeMessage(): ChatMessage? {
-        val content = BinaryScale.decodeFromByteArrayCatching<VersionedRequestContent>(encodedContent)
-            .onFailure { Timber.w(it, "Failed to decode the content of synced outgoing request $id") }
-            .getOrNull()
-        val welcome = when (content) {
-            is VersionedRequestContent.V1 -> content.content.welcomeMessage
-            is VersionedRequestContent.V2 -> content.content.welcomeMessage
-            is VersionedRequestContent.Cancel, null -> null
-        } ?: return null
+        val welcome = decodeRequestWelcome(id, encodedContent) ?: return null
 
         return ChatMessage(
             id = id,
             chatId = ChatId.fromContact(peer),
             timestamp = timestamp,
-            content = ChatMessage.Content.ChatRequest(ChatMessage.Content.RichText(text = welcome.text, attachments = emptyList())),
+            content = ChatMessage.Content.ChatRequest(welcome),
             origin = ChatMessageOrigin.User,
             status = ChatMessage.Status.IS_SENT,
             sortOrder = null,

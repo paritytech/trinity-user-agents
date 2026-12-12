@@ -138,6 +138,7 @@ class RealShareCoinageLogsUseCase @Inject constructor(
         val location = when (val location = location) {
             RecyclerVoucher.Location.Unknown -> "unknown"
             RecyclerVoucher.Location.Onboarding -> "onboarding"
+            RecyclerVoucher.Location.Unloaded -> "unloaded"
             is RecyclerVoucher.Location.InRecycler ->
                 "recycler=${location.recyclerIndex}, anonymitySet=${location.recyclerMembers}"
         }
