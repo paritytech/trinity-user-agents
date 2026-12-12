@@ -55,22 +55,10 @@ struct HostMarkerReporter: Sendable {
 }
 
 private extension HostEventRecord {
-    /// The attributes the table declared, in the shape a trail holds them.
+    /// The attributes the table declared, in the shape a trail holds them, by
+    /// the same conversion a core marker takes.
     var trailAttributes: [String: HostLogAttribute] {
-        var declared: [String: HostLogAttribute] = [:]
-
-        for attribute in attributes {
-            switch attribute.value {
-            case let .text(value):
-                declared[attribute.key] = .text(value)
-            case let .count(value):
-                declared[attribute.key] = .count(Int(clamping: value))
-            case let .flag(value):
-                declared[attribute.key] = .flag(value)
-            }
-        }
-
-        return declared
+        Dictionary(attributes.map { ($0.key, $0.value.hostLogAttribute) }) { _, last in last }
     }
 }
 
