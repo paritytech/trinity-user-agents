@@ -80,6 +80,8 @@ pub async fn within_on<T>(
 #[cfg(test)]
 mod manual;
 mod retry;
+#[cfg(test)]
+mod tests;
 
 #[cfg(test)]
 pub use manual::ManualTimer;
