@@ -152,7 +152,7 @@ pub fn restrict_origins(restrict: bool) -> ConstantExtension<(), bool> {
 
 /// How the builder fills `name` from the chain's values when the caller
 /// leaves it unset, or `None` when `name` has no well-known value.
-pub fn well_known_extension(name: &str) -> Option<fn(&ChainValues) -> SuppliedExtension<'static>> {
+fn well_known_extension(name: &str) -> Option<fn(&ChainValues) -> SuppliedExtension<'static>> {
 	let build: fn(&ChainValues) -> SuppliedExtension<'static> = match name {
 		"CheckSpecVersion" => |chain| Box::new(check_spec_version(chain.spec_version)),
 		"CheckTxVersion" => |chain| Box::new(check_tx_version(chain.transaction_version)),
@@ -172,13 +172,38 @@ pub fn well_known_extension(name: &str) -> Option<fn(&ChainValues) -> SuppliedEx
 /// The values an unset extension with no well-known value takes: the
 /// defaults of its explicit and implicit types, or `None` when either type
 /// has no default.
-pub fn default_values(
+fn default_values(
 	declared: &ExtrinsicExtensionInfoArg<'_, u32>,
 	types: &PortableRegistry,
 ) -> Option<EncodedExtensionValues> {
 	let explicit = default_value_for_type(declared.id, types)?;
 	let implicit = default_value_for_type(declared.implicit_id, types)?;
 	Some(EncodedExtensionValues { explicit, implicit })
+}
+
+/// How the builder fills an extension the caller leaves unset.
+pub enum UnsetExtension {
+	/// With its well-known value, built from the chain's values.
+	WellKnown(fn(&ChainValues) -> SuppliedExtension<'static>),
+	/// With the defaults of its value types.
+	Defaults(EncodedExtensionValues),
+}
+
+impl UnsetExtension {
+	/// How the builder fills `declared` when the caller leaves it unset.
+	///
+	/// Its well-known value comes first, then the defaults of its value
+	/// types. `None` when it has neither, so a build that leaves it unset
+	/// fails and no version whose pipeline lists it can carry that build.
+	pub fn try_new(
+		declared: &ExtrinsicExtensionInfoArg<'_, u32>,
+		types: &PortableRegistry,
+	) -> Option<Self> {
+		match well_known_extension(&declared.name) {
+			Some(build) => Some(Self::WellKnown(build)),
+			None => default_values(declared, types).map(Self::Defaults),
+		}
+	}
 }
 
 /// The value an unset extension value of type `type_id` takes: nothing for an

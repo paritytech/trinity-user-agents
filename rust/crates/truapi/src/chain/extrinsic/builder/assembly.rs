@@ -31,8 +31,8 @@ use crate::chain::{
 		signature::SubstrateSigner,
 		version::{choose_extrinsic_version, extension_info, pipeline_names},
 		well_known::{
-			CHECK_MORTALITY, ChainValues, EncodedExtensionValues, VERIFY_MULTI_SIGNATURE,
-			default_values, well_known_extension,
+			CHECK_MORTALITY, ChainValues, EncodedExtensionValues, UnsetExtension,
+			VERIFY_MULTI_SIGNATURE,
 		},
 	},
 };
@@ -236,20 +236,25 @@ impl PipelineFold<'_> {
 		InheritedImplication::new(encoded, self.version)
 	}
 
-	/// An extension's values: the supplied extension's, else its well-known
-	/// default, else the type's unset default.
+	/// An extension's values: the supplied extension's, else the ones
+	/// [`UnsetExtension::try_new`] fills it with.
 	fn extension_values(
 		&self,
 		declared: &ExtrinsicExtensionInfoArg<'_, u32>,
 		supplied: Option<SuppliedExtension<'_>>,
 		implication: &InheritedImplication,
 	) -> Result<EncodedExtensionValues, ExtrinsicBuildError> {
-		let Some(extension) = supplied
-			.or_else(|| well_known_extension(&declared.name).map(|build| build(&self.chain)))
-		else {
-			return default_values(declared, self.types).ok_or_else(|| {
-				ExtrinsicBuildError::MissingExtension { extension: declared.name.to_string() }
-			});
+		let extension = match supplied {
+			Some(extension) => extension,
+			None => match UnsetExtension::try_new(declared, self.types) {
+				Some(UnsetExtension::WellKnown(build)) => build(&self.chain),
+				Some(UnsetExtension::Defaults(values)) => return Ok(values),
+				None => {
+					return Err(ExtrinsicBuildError::MissingExtension {
+						extension: declared.name.to_string(),
+					});
+				},
+			},
 		};
 		let types = ExtensionValueTypes { explicit: declared.id, implicit: declared.implicit_id };
 		extension.encode(implication, types, self.types)

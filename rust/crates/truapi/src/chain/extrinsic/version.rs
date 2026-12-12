@@ -2,14 +2,12 @@
 
 use subxt::{
 	Metadata,
-	ext::frame_decode::extrinsics::{
-		ExtrinsicExtensionInfo, ExtrinsicExtensionInfoArg, ExtrinsicTypeInfo,
-	},
+	ext::frame_decode::extrinsics::{ExtrinsicExtensionInfo, ExtrinsicTypeInfo},
 };
 
 use super::{
 	error::{ExtrinsicVersionError, UnfitVersion},
-	well_known::{VERIFY_MULTI_SIGNATURE, default_values, well_known_extension},
+	well_known::{UnsetExtension, VERIFY_MULTI_SIGNATURE},
 };
 
 /// The extrinsic format and, for V5, the extension pipeline it uses.
@@ -205,20 +203,13 @@ fn unfit(
 		.extension_ids
 		.iter()
 		.filter(|declared| !carried.contains(&&*declared.name))
-		.filter(|declared| !has_unset_value(declared, metadata))
+		.filter(|declared| UnsetExtension::try_new(declared, metadata.types()).is_none())
 		.map(|declared| declared.name.to_string())
 		.collect();
 	if undeclared.is_empty() && missing.is_empty() {
 		return Ok(None);
 	}
 	Ok(Some(UnfitVersion { version, undeclared, missing }))
-}
-
-/// Whether the builder fills `declared` when the caller leaves it unset: with
-/// its well-known value, or else with the defaults of its value types.
-fn has_unset_value(declared: &ExtrinsicExtensionInfoArg<'_, u32>, metadata: &Metadata) -> bool {
-	well_known_extension(&declared.name).is_some() ||
-		default_values(declared, metadata.types()).is_some()
 }
 
 /// Pipeline `extension_version`, with each extension's name and value types.
