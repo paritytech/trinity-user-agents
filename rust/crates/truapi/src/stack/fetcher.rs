@@ -3,11 +3,10 @@
 
 use core::time::Duration;
 
-use futures::future::{Either, select};
 use truapi::latest::GenericError;
 
 use super::{StackFetchRequest, StackFetchResponse};
-use crate::time::Timer;
+use crate::time::{self, Timer};
 
 /// How long the host has to answer a fetch before it counts as unreachable.
 pub const FETCH_TIMEOUT: Duration = Duration::from_secs(30);
@@ -32,10 +31,10 @@ pub async fn ask(
 	timer: &dyn Timer,
 ) -> Result<StackFetchResponse, String> {
 	let (url, max_bytes) = (request.url.clone(), request.max_bytes);
-	let answer = select(fetcher.fetch_stack_descriptor(request), timer.sleep(FETCH_TIMEOUT));
-	let response = match answer.await {
-		Either::Left((response, _)) => response.map_err(|error| error.reason),
-		Either::Right(_) => Err(format!("no answer within {}s", FETCH_TIMEOUT.as_secs())),
+	let fetch = fetcher.fetch_stack_descriptor(request);
+	let response = match time::within_on(timer, FETCH_TIMEOUT, fetch).await {
+		Some(response) => response.map_err(|error| error.reason),
+		None => Err(format!("no answer within {}s", FETCH_TIMEOUT.as_secs())),
 	};
 	let response = response.and_then(|response| match &response {
 		StackFetchResponse::Document { bytes, .. }

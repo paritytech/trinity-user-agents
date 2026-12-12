@@ -2677,7 +2677,7 @@ impl NativeDubCheckCallbacks for ClaimHost {
 		request: StackFetchRequest,
 	) -> Result<StackFetchResponse, HostRejection> {
 		let bytes = if request.url == format!("{CLAIM_DUB}api/v1/attester") {
-			format!(r#"{{"attester":"0x{}"}}"#, hex::encode(CLAIM_ATTESTER)).into_bytes()
+			crate::test_support::dub_attester_answer(&CLAIM_ATTESTER)
 		} else {
 			crate::test_support::sign_test_descriptor(&self.served).1
 		};
@@ -2685,24 +2685,10 @@ impl NativeDubCheckCallbacks for ClaimHost {
 	}
 
 	async fn people_storage(&self, key: Vec<u8>) -> Result<Option<Vec<u8>>, HostRejection> {
-		let block = 0u32.to_le_bytes();
-		let genesis_key = [
-			sp_crypto_hashing::twox_128(b"System").as_slice(),
-			&sp_crypto_hashing::twox_128(b"BlockHash"),
-			&sp_crypto_hashing::twox_64(&block),
-			&block,
-		]
-		.concat();
-		let allowance_key = [
-			sp_crypto_hashing::twox_128(b"PeopleLite").as_slice(),
-			&sp_crypto_hashing::twox_128(b"AttestationAllowance"),
-			&sp_crypto_hashing::blake2_128(&CLAIM_ATTESTER),
-			&CLAIM_ATTESTER,
-		]
-		.concat();
-		if key == genesis_key {
+		if key == crate::test_support::block_zero_hash_key() {
 			return Ok(Some(CLAIM_PEOPLE.to_vec()));
 		}
+		let allowance_key = crate::test_support::attestation_allowance_key(&CLAIM_ATTESTER);
 		Ok(self
 			.attestations_left
 			.filter(|_| key == allowance_key)

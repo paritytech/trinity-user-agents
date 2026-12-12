@@ -2,7 +2,6 @@ use std::sync::Arc;
 
 use parity_scale_codec::Encode;
 use serde_json::Value;
-use sp_crypto_hashing::{blake2_128, twox_64, twox_128};
 use trinity_stack::Pointer;
 use truapi::latest::GenericError;
 
@@ -11,7 +10,8 @@ use crate::{
 	stack::{ReservedValuesPolicy, StackFetchRequest, StackFetchResponse},
 	store::{Db, open_memory_core_db},
 	test_support::{
-		ANSWER_WAIT, TEST_STACK_DUB, TEST_STACK_PEOPLE, TEST_STACK_WIPED_PEOPLE, finish,
+		ANSWER_WAIT, TEST_STACK_DUB, TEST_STACK_PEOPLE, TEST_STACK_WIPED_PEOPLE,
+		attestation_allowance_key, block_zero_hash_key, dub_attester_answer, finish,
 		published_test_descriptor, sign_test_descriptor, with_host_services,
 	},
 	time::{ManualTimer, SystemClock},
@@ -90,8 +90,8 @@ impl StackFetcher for Claim {
 			if !self.dub_up {
 				return Err(GenericError::from("the DUB is down".to_owned()));
 			}
-			let answer = format!(r#"{{"attester":"0x{}"}}"#, hex::encode(ATTESTER));
-			return Ok(StackFetchResponse::Document { bytes: answer.into_bytes(), etag: None });
+			let bytes = dub_attester_answer(&ATTESTER);
+			return Ok(StackFetchResponse::Document { bytes, etag: None });
 		}
 		match &self.server {
 			Server::Serves(copy) => {
@@ -106,21 +106,10 @@ impl StackFetcher for Claim {
 #[async_trait::async_trait]
 impl PeopleStorage for Claim {
 	async fn storage(&self, key: Vec<u8>) -> Result<Option<Vec<u8>>, GenericError> {
-		let block = 0u32.to_le_bytes();
-		let genesis_key =
-			[twox_128(b"System").as_slice(), &twox_128(b"BlockHash"), &twox_64(&block), &block]
-				.concat();
-		let allowance_key = [
-			twox_128(b"PeopleLite").as_slice(),
-			&twox_128(b"AttestationAllowance"),
-			&blake2_128(&ATTESTER),
-			&ATTESTER,
-		]
-		.concat();
-		if key == genesis_key {
+		if key == block_zero_hash_key() {
 			return Ok(self.people.map(Vec::from));
 		}
-		if key == allowance_key {
+		if key == attestation_allowance_key(&ATTESTER) {
 			return self.attestations.clone().map_err(GenericError::from);
 		}
 		Ok(None)

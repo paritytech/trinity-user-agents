@@ -256,11 +256,11 @@ export interface StackStatus {
    * listed only once this runtime has read them, so one that is not listed
    * may not have been read yet. While a chain or the DUB is listed, a host
    * with `fetchStackDescriptor` is asked for the descriptor every five minutes
-   * instead of every hour, until a newer copy that names another genesis hash
-   * for that chain, or another DUB, waits for the next start, or the published
-   * copy changes a pinned field, which only a new build takes. A light
-   * client answers from its own chain spec, so it never lists a chain that
-   * restarted.
+   * instead of every hour. That stops once a newer copy that names another
+   * genesis hash for each chain listed, and another DUB when the DUB is
+   * listed, waits for the next start, or once the published copy changes a
+   * pinned field, which only a new build takes. A light client answers from
+   * its own chain spec, so it never lists a chain that restarted.
    */
   mismatches: StackMismatch[];
 }

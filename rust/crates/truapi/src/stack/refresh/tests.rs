@@ -8,7 +8,7 @@ use std::{
 };
 
 use parity_scale_codec::Encode;
-use sp_crypto_hashing::{blake2_128, twox_128};
+use sp_crypto_hashing::twox_128;
 use truapi::{CallContext, latest::GenericError};
 
 use super::*;
@@ -22,11 +22,12 @@ use crate::{
 	},
 	stack::{ReplaceCheck, StackMismatch, StackRefreshOutcome},
 	test_support::{
-		StubPlatform, TEST_STACK_DUB, TEST_STACK_PEOPLE, TEST_STACK_WIPED_PEOPLE, finish,
-		on_testnet, published_test_descriptor, published_test_descriptor_at,
-		recorded_rpc_method_count, redeployed_reserved_test_descriptor, refused_for_its_tld,
-		reserved_test_descriptor, sign_test_descriptor, stack_status, stored_test_record,
-		wait_until, with_dub, without_bulletin,
+		StubPlatform, TEST_STACK_DUB, TEST_STACK_PEOPLE, TEST_STACK_WIPED_PEOPLE,
+		attestation_allowance_key, dub_attester_answer, finish, on_testnet,
+		published_test_descriptor, published_test_descriptor_at, recorded_rpc_method_count,
+		redeployed_reserved_test_descriptor, refused_for_its_tld, reserved_test_descriptor,
+		sign_test_descriptor, stack_status, stored_test_record, wait_until, with_dub,
+		without_bulletin,
 	},
 	time::ManualTimer,
 };
@@ -1685,8 +1686,7 @@ impl StackFetcher for Arc<DubHost> {
 		if self.dub_down.load(Ordering::SeqCst) {
 			return unreachable();
 		}
-		let answer = format!(r#"{{"attester":"0x{}"}}"#, hex::encode(ATTESTER));
-		Ok(StackFetchResponse::Document { bytes: answer.into_bytes(), etag: None })
+		Ok(StackFetchResponse::Document { bytes: dub_attester_answer(&ATTESTER), etag: None })
 	}
 }
 
@@ -1716,19 +1716,8 @@ impl PeopleStorage for Arc<People> {
 			return core::future::pending().await;
 		}
 		let attestations_left = self.attestations_left.load(Ordering::SeqCst);
-		Ok((key == allowance_key(&ATTESTER)).then(|| attestations_left.encode()))
+		Ok((key == attestation_allowance_key(&ATTESTER)).then(|| attestations_left.encode()))
 	}
-}
-
-/// The key of `attester`'s entry in People's `PeopleLite.AttestationAllowance`.
-fn allowance_key(attester: &[u8; 32]) -> Vec<u8> {
-	[
-		twox_128(b"PeopleLite").as_slice(),
-		&twox_128(b"AttestationAllowance"),
-		&blake2_128(attester),
-		attester,
-	]
-	.concat()
 }
 
 /// A refresh of [`bundled_with_a_dub`] that checks its DUB through `host`
@@ -1896,14 +1885,14 @@ fn a_refresh_the_host_asks_for_checks_the_dub_again() {
 #[test]
 fn the_runtime_reads_the_attesters_allowance_on_people() {
 	let refresh = load(Arc::default(), Arc::default(), manual_clock());
-	let stored = vec![(allowance_key(&ATTESTER), 7u32.encode())];
+	let stored = vec![(attestation_allowance_key(&ATTESTER), 7u32.encode())];
 	let (services, _node) = runtime_storing(&refresh, TEST_STACK_PEOPLE, stored);
 	let people = services.people_storage();
 
 	let read = finish(ANSWER_WAIT, async {
 		(
-			people.storage(allowance_key(&ATTESTER)).await,
-			people.storage(allowance_key(&[0x01; 32])).await,
+			people.storage(attestation_allowance_key(&ATTESTER)).await,
+			people.storage(attestation_allowance_key(&[0x01; 32])).await,
 		)
 	});
 

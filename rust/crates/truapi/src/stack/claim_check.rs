@@ -3,14 +3,12 @@
 
 use core::time::Duration;
 
-use futures::future::{self, Either};
-
 use super::{
 	StackRefresh, StackServices,
 	dub_attester::{self, PeopleStorage},
 	fetcher::StackFetcher,
 };
-use crate::time::Timer;
+use crate::time::{self, Timer};
 
 /// How long the check of a claim may take, from asking the DUB to the
 /// answer.
@@ -84,10 +82,12 @@ pub async fn check_dub_for_claim(
 ) -> Result<[u8; 32], DubCheckError> {
 	let ends = timer.now() + CLAIM_CHECK_TIMEOUT;
 	let asks_end = ends - FETCH_SHARE;
+	let left = |end: Duration| end.saturating_sub(timer.now());
 	let out_of_time =
 		|| format!("no answer within {}s", (CLAIM_CHECK_TIMEOUT - FETCH_SHARE).as_secs());
 
-	let asked = within(asks_end, timer, ask_attester(&services.dub, fetcher, timer)).await;
+	let asked =
+		time::within_on(timer, left(asks_end), ask_attester(&services.dub, fetcher, timer)).await;
 	let attester = match asked.unwrap_or_else(|| Err(out_of_time())) {
 		Ok(attester) => attester,
 		Err(reason) => {
@@ -99,7 +99,7 @@ pub async fn check_dub_for_claim(
 		},
 	};
 
-	let read = within(asks_end, timer, read_people(attester, people, timer)).await;
+	let read = time::within_on(timer, left(asks_end), people_answer(attester, people, timer)).await;
 	let (host_people, attestations_left) = match read.unwrap_or_else(|| Err(out_of_time())) {
 		Ok(read) => read,
 		Err(reason) => {
@@ -143,7 +143,7 @@ async fn ask_attester(
 
 /// The genesis hash of the chain `people` reads, and the attestations
 /// `attester` has left there. Fails with why either could not be read.
-async fn read_people(
+async fn people_answer(
 	attester: [u8; 32],
 	people: &dyn PeopleStorage,
 	timer: &dyn Timer,
@@ -166,7 +166,8 @@ async fn fetch_next_start(
 	timer: &dyn Timer,
 ) -> Option<StackServices> {
 	let stack = stack?;
-	if within(ends, timer, stack.fetch_now(fetcher)).await.is_none() {
+	let left = ends.saturating_sub(timer.now());
+	if time::within_on(timer, left, stack.fetch_now(fetcher)).await.is_none() {
 		tracing::debug!("the stack was not fetched before the claim's check ran out of time");
 	}
 	stack
@@ -175,16 +176,6 @@ async fn fetch_next_start(
 			tracing::debug!("the copy the next start reads cannot run the host: {error}");
 		})
 		.ok()
-}
-
-/// `step`'s outcome, or `None` once `timer` reaches `ends`. A step that
-/// starts after `ends` is never polled.
-async fn within<T>(ends: Duration, timer: &dyn Timer, step: impl Future<Output = T>) -> Option<T> {
-	let left = ends.saturating_sub(timer.now());
-	match future::select(timer.sleep(left), core::pin::pin!(step)).await {
-		Either::Left(((), _)) => None,
-		Either::Right((outcome, _)) => Some(outcome),
-	}
 }
 
 #[cfg(test)]

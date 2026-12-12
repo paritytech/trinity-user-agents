@@ -628,6 +628,35 @@ pub fn with_host_services(descriptor: serde_json::Value, dub: &str) -> serde_jso
 	descriptor
 }
 
+/// What a DUB's attester endpoint answers when `attester` is its attester.
+pub fn dub_attester_answer(attester: &[u8; 32]) -> Vec<u8> {
+	format!(r#"{{"attester":"0x{}"}}"#, hex::encode(attester)).into_bytes()
+}
+
+/// The key of `attester`'s entry in People's `PeopleLite.AttestationAllowance`.
+pub fn attestation_allowance_key(attester: &[u8; 32]) -> Vec<u8> {
+	[
+		sp_crypto_hashing::twox_128(b"PeopleLite").as_slice(),
+		&sp_crypto_hashing::twox_128(b"AttestationAllowance"),
+		&sp_crypto_hashing::blake2_128(attester),
+		attester,
+	]
+	.concat()
+}
+
+/// The key of block 0's entry in a chain's `System.BlockHash`, which holds
+/// the chain's genesis hash.
+pub fn block_zero_hash_key() -> Vec<u8> {
+	let block = 0u32.to_le_bytes();
+	[
+		sp_crypto_hashing::twox_128(b"System").as_slice(),
+		&sp_crypto_hashing::twox_128(b"BlockHash"),
+		&sp_crypto_hashing::twox_64(&block),
+		&block,
+	]
+	.concat()
+}
+
 /// `descriptor` moved to the `testnet` TLD.
 pub fn on_testnet(mut descriptor: serde_json::Value) -> serde_json::Value {
 	descriptor["tld"] = "testnet".into();

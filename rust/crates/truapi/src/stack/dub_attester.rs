@@ -6,7 +6,6 @@
 
 use core::time::Duration;
 
-use futures::future::{Either, select};
 use serde::Deserialize;
 use truapi::latest::GenericError;
 use url::Url;
@@ -15,7 +14,10 @@ use super::{
 	StackFetchRequest, StackFetchResponse,
 	fetcher::{self, StackFetcher},
 };
-use crate::{runtime::statement_allowance, time::Timer};
+use crate::{
+	runtime::statement_allowance,
+	time::{self, Timer},
+};
 
 /// The attester endpoint's path under the DUB's base URL.
 const ATTESTER_PATH: &str = "api/v1/attester";
@@ -99,11 +101,9 @@ async fn read_people(
 	key: Vec<u8>,
 	timer: &dyn Timer,
 ) -> Result<Option<Vec<u8>>, String> {
-	match select(people.storage(key), timer.sleep(PEOPLE_READ_TIMEOUT)).await {
-		Either::Left((stored, _)) => stored.map_err(|error| error.reason),
-		Either::Right(_) => {
-			Err(format!("People gave no answer within {}s", PEOPLE_READ_TIMEOUT.as_secs()))
-		},
+	match time::within_on(timer, PEOPLE_READ_TIMEOUT, people.storage(key)).await {
+		Some(stored) => stored.map_err(|error| error.reason),
+		None => Err(format!("People gave no answer within {}s", PEOPLE_READ_TIMEOUT.as_secs())),
 	}
 }
 

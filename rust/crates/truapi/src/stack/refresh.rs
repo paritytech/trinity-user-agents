@@ -79,7 +79,7 @@ struct Shared {
 	records: Box<dyn StackRecords>,
 	timer: Arc<dyn Timer>,
 	clock: Box<dyn Clock>,
-	/// Wakes the loop when what a chain answered changed the status.
+	/// Wakes the loop when what a chain or the DUB answered changed the status.
 	chain_answers: WakeSignal,
 }
 
