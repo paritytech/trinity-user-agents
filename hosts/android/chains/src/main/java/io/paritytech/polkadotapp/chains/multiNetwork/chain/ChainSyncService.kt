@@ -7,6 +7,7 @@ import io.paritytech.polkadotapp.chains.multiNetwork.chain.mappers.mapRemoteChai
 import io.paritytech.polkadotapp.chains.multiNetwork.chain.mappers.mapRemoteExplorersToLocal
 import io.paritytech.polkadotapp.chains.multiNetwork.chain.mappers.mapRemoteNodesToLocal
 import io.paritytech.polkadotapp.chains.multiNetwork.chain.remote.ChainFetcher
+import io.paritytech.polkadotapp.common.data.stack.StackServicesProvider
 import io.paritytech.polkadotapp.common.utils.CollectionDiffer
 import io.paritytech.polkadotapp.common.utils.retryUntilDone
 import io.paritytech.polkadotapp.database.dao.ChainDao
@@ -22,6 +23,8 @@ import javax.inject.Singleton
 class ChainSyncService @Inject constructor(
     private val chainDao: ChainDao,
     private val chainFetcher: ChainFetcher,
+    private val stackServices: StackServicesProvider,
+    private val stackChainCaches: StackChainCaches,
     private val gson: Gson,
 ) {
     suspend fun syncUp() =
@@ -37,6 +40,7 @@ class ChainSyncService @Inject constructor(
             val associatedOldAssets = oldAssets.associateBy { it.fullId() }
 
             val remoteChains = retryUntilDone { chainFetcher.getChains() }
+            val stackChains = stackServices.services().getOrNull()?.chains.orEmpty()
 
             val newChains = remoteChains.map { mapRemoteChainToLocal(it, oldChainsById[it.chainId], gson) }
             val newAssets =
@@ -57,6 +61,8 @@ class ChainSyncService @Inject constructor(
             val explorersDiff = CollectionDiffer.findDiff(newExplorers, oldExplorers, forceUseNewItems = false)
             val externalApisDiff = CollectionDiffer.findDiff(newExternalApis, oldExternalApis, forceUseNewItems = false)
 
+            // A sync that fails to write the chains records no key, so the next one drops their caches again.
+            stackChainCaches.dropMoved(stackChains)
             chainDao.applyDiff(
                 chainDiff = chainsDiff,
                 assetsDiff = assetDiff,
@@ -64,5 +70,6 @@ class ChainSyncService @Inject constructor(
                 explorersDiff = explorersDiff,
                 externalApisDiff = externalApisDiff
             )
+            stackChainCaches.record(stackChains)
         }
 }

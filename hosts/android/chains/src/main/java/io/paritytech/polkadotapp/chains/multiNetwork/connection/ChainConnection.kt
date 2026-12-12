@@ -166,6 +166,14 @@ class ChainConnection internal constructor(
         availableNodes.value = nodes
     }
 
+    /**
+     * Reconnects to the node in use, which sends every subscription again, so each one delivers its current value.
+     * A paused connection sends them when it resumes.
+     */
+    suspend fun reconnect() {
+        actualUrl()?.let(socketService::switchUrl)
+    }
+
     fun finish() {
         cancel()
 

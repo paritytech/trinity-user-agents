@@ -23,6 +23,8 @@ import java.io.File
 import java.util.concurrent.Executors
 
 private val SERVICES = StackServices(
+    chains = emptyList(),
+    hopNodes = emptyList(),
     dub = "https://dub.example/",
     turn = "https://turn.example/",
     ipfsGateway = "https://ipfs.example/ipfs/",

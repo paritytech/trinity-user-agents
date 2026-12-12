@@ -252,6 +252,24 @@ registry and the AccountDataStore contract are optional. The splash reads the
 services before it opens the first screen, and a launch without them stays on
 the splash with the services failure message.
 
+The wallet's chains come from the same services. `RemoteConfigChainFetcher`
+passes the Remote Config chain list through `StackServices.chainConfig`, so the
+stack's relay, Asset Hub, People and Bulletin entries take their genesis hash,
+nodes, parent and HOP nodes from the stack and keep their name, icon and assets
+from Remote Config. Once the list parses, `ChainSyncService` has
+`StackChainCaches` compare each stack chain's `cacheKey` with the one it
+stored. For a chain whose key moved or was never stored, it drops the chain's
+`chain_runtimes` row and its rows in the storage cache, then reconnects the
+chain's socket to the node it is on. The update systems may already be running,
+and an updater writes its key again only when the value changes, so until the
+reconnect sends every subscription again, a reader waiting for a dropped key
+(`DbStorageCache.getEntry`, `observeEntries`) blocks. The runtime version
+subscription is sent again too, which recreates the row and has the runtime
+sync fetch the metadata again. The sync then writes the chains, and only then
+records the new keys: a sync that fails to write them leaves the old keys, so
+the next one drops again. A failed read leaves the chains the database holds,
+and the chain sync tries again.
+
 ### Chain agreement
 
 `featureSupported(Chain)` and `chainConnect` both answer from one
@@ -259,7 +277,13 @@ the splash with the services failure message.
 for the runtime — through `TrUAPIChains.canDial`. Never answer either from the
 registry directly: the registry holds chains with no `wss` endpoints, so the
 host would promise a chain `chainConnect` then refuses.
-`TrUAPIChainAgreementTest` pins the invariant.
+`TrUAPIChainAgreementTest` pins the invariant. The snapshot also lists the
+stack's chains at their `wss` nodes, which replace the registry's for the same
+genesis. After the stack moves, the registry lists the chains the database kept
+from the last launch until the chain sync writes the stack's, which can land
+after the snapshot; it also leaves out a stack chain Remote Config has no entry
+for. On a fresh install the snapshot waits for the chain sync, because the
+registry lists no chain before it. `TrUAPIChainDirectoryTest` covers it.
 
 ### Storage
 

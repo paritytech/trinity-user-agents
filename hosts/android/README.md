@@ -123,8 +123,9 @@ The full variable reference, including the optional overrides, is in
 Open the project in Android Studio, select the **gp** flavor with a debug build type and an Android 10+ device or emulator, then build and run.
 
 The app talks to Polkadot system chains (People Chain, Asset Hub, Bulletin Chain). Which chains
-and RPC nodes it uses is not hard-coded: the `chains` / `chains_v2` Remote Config keys of your
-Firebase project define the set, so a fork can point the same build at Polkadot, at the
+it lists is not hard-coded: the `chains` / `chains_v2` Remote Config keys of your Firebase
+project define the set, and the chains of the Trinity stack the build runs take their genesis
+hash and RPC nodes from the stack. A fork can point the same build at Polkadot, at the
 [Paseo](https://github.com/paseo-network) testnet, or at its own network.
 
 ### Build and test from the command line

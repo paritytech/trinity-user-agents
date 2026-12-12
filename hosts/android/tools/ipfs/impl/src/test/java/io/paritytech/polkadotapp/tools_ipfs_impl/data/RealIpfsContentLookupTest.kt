@@ -14,6 +14,8 @@ class RealIpfsContentLookupTest {
     @Test
     fun `links a CID under the gateway the stack names`() = runTest {
         val launched = StackServices(
+            chains = emptyList(),
+            hopNodes = emptyList(),
             dub = "https://dub.example/",
             turn = "https://turn.example/",
             ipfsGateway = "https://ipfs.example/ipfs/",

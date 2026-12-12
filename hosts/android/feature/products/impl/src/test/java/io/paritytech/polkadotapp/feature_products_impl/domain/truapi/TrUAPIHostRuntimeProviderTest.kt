@@ -122,6 +122,8 @@ class TrUAPIHostRuntimeProviderTest {
     @Test
     fun `hands the core the services the app's features run with`() = runTest {
         val launched = StackServices(
+            chains = emptyList(),
+            hopNodes = emptyList(),
             dub = "https://dub.example/",
             turn = "https://turn.example/",
             ipfsGateway = "https://ipfs.example/ipfs/",

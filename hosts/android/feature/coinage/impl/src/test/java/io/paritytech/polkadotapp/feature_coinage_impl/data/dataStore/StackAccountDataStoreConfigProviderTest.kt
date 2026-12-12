@@ -29,6 +29,8 @@ class StackAccountDataStoreConfigProviderTest {
 
     private fun providerFor(accountDataStore: ByteArray?): StackAccountDataStoreConfigProvider {
         val launched = StackServices(
+            chains = emptyList(),
+            hopNodes = emptyList(),
             dub = "https://dub.example/",
             turn = "https://turn.example/",
             ipfsGateway = "https://ipfs.example/ipfs/",

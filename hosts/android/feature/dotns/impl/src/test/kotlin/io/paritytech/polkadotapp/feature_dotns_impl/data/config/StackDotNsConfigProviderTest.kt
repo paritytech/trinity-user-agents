@@ -37,6 +37,8 @@ class StackDotNsConfigProviderTest {
 
     private suspend fun configFor(registry: ByteArray?): DotNsConfig {
         val launched = StackServices(
+            chains = emptyList(),
+            hopNodes = emptyList(),
             dub = "https://dub.example/",
             turn = "https://turn.example/",
             ipfsGateway = "https://ipfs.example/ipfs/",

@@ -1,9 +1,15 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.truapi
 
 import io.paritytech.polkadotapp.chains.multiNetwork.ChainRegistry
+import io.paritytech.polkadotapp.chains.multiNetwork.chain.model.Chain
 import io.paritytech.polkadotapp.chains.multiNetwork.chain.model.GenesisHash
+import io.paritytech.polkadotapp.chains.multiNetwork.connection.ConnectionSecrets
+import io.paritytech.polkadotapp.chains.multiNetwork.connection.saturateNodeUrls
+import io.paritytech.polkadotapp.chains.util.isWs
+import io.paritytech.polkadotapp.common.data.stack.StackServicesProvider
 import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.HostApiInteractor
 import kotlinx.coroutines.flow.first
+import uniffi.truapi.HostChain
 import javax.inject.Inject
 
 /**
@@ -13,6 +19,8 @@ import javax.inject.Inject
 class TrUAPIChainDirectory @Inject constructor(
     private val chainRegistry: ChainRegistry,
     private val hostApiInteractor: HostApiInteractor,
+    private val stackServices: StackServicesProvider,
+    private val connectionSecrets: ConnectionSecrets,
 ) {
     suspend fun resolve(): TrUAPIChains {
         val chains = runCatching { chainRegistry.currentChains.first() }.getOrDefault(emptyList())
@@ -23,9 +31,22 @@ class TrUAPIChainDirectory @Inject constructor(
             chain.genesisHash.hexKey() to
                 hostApiInteractor.chainNodes(chain.genesisHash).getOrDefault(emptyList())
         }
+        // After the stack moves, the registry lists the chains the database kept from the last
+        // launch until the chain sync writes the stack's, which can land after this snapshot.
+        // It also leaves out a stack chain Remote Config has no entry for.
+        val stackEndpoints = stackServices.services().getOrNull()?.chains.orEmpty()
+            .associate { chain -> chain.genesisHash.hexKey() to dialUrls(chain) }
+            .filterValues { it.isNotEmpty() }
 
-        return TrUAPIChains(endpoints = endpoints)
+        return TrUAPIChains(endpoints = endpoints + stackEndpoints)
     }
+
+    // As `chainNodes` treats a registered chain's nodes, so `canDial` promises no chain a socket cannot reach.
+    private fun dialUrls(chain: HostChain): List<String> =
+        chain.rpc.mapIndexed { order, url -> Chain.Node(chain.chainId, url, name = url, orderId = order) }
+            .filter { it.isWs }
+            .saturateNodeUrls(connectionSecrets)
+            .map { it.saturatedUrl }
 }
 
 class TrUAPIChains(

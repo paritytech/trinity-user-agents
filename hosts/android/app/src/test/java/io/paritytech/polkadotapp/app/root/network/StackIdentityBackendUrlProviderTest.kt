@@ -13,6 +13,8 @@ class StackIdentityBackendUrlProviderTest {
     @Test
     fun `serves the DUB and the TURN issuer the stack names`() = runTest {
         val launched = StackServices(
+            chains = emptyList(),
+            hopNodes = emptyList(),
             dub = "https://dub.example/",
             turn = "https://turn.example/",
             ipfsGateway = "https://ipfs.example/ipfs/",

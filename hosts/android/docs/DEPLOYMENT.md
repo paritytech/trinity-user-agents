@@ -221,6 +221,19 @@ A chain descriptor in `chains` / `chains_v2` is a JSON object deserialised into
 (`chainId`, `genesisHash`, `name`, `addressPrefix`, `nodes[{url,name}]`, `assets[]`,
 `explorers[]`, `options[]`, `types`, `parentId`, `additional`); the nested models sit next to it.
 
+The relay, Asset Hub, People and Bulletin chains of the Trinity stack the core runs (§6) keep
+fixed ids in this list: `preview-relay`, `preview-ah`, `preview-people` and `preview-bulletin`
+for previewnet (debug), the same with `nightly-` for paseo-next-v2 (nightly, safetynet), and with
+`release-` for Polkadot (release). For an entry under one of those ids the app takes
+`genesisHash`, `nodes`, `parentId` and, on Bulletin only, the `hop` external API from the stack,
+and everything else, such as `name`, `assets` and `options`, from the entry. `parentId` names
+the stack's relay, so list the relay as well when a feature such as cross-chain transfers needs
+it. The app drops an entry that names a stack chain's genesis hash under another `chainId`, and
+does not list a stack chain that has no entry, although the core still runs it. A chain of any
+other stack gets its stack id and role joined by `/`, such as `0x4d43…e239/People`. The app's
+chain registry removes a leading `0x` from the ids it looks up, so it cannot find those chains,
+and a fork that ships its own stack cannot name them in `KnownChains` until that changes.
+
 ### 4.2 Passkey domain (`gp`)
 
 New `gp` wallets are derived from a passkey in Google Password Manager. The passkey is

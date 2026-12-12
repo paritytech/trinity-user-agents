@@ -118,6 +118,9 @@ abstract class ChainDao {
     @Query("SELECT * FROM chain_runtimes")
     abstract suspend fun allRuntimeInfos(): List<ChainRuntimeInfoLocal>
 
+    @Query("DELETE FROM chain_runtimes WHERE chainId IN (:chainIds)")
+    abstract suspend fun deleteRuntimeInfos(chainIds: List<String>)
+
     @Query(
         """
         UPDATE chain_runtimes
