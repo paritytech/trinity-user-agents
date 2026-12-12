@@ -34,8 +34,8 @@ struct ChatAccountFundingTests {
         #expect(funding.signerKeyIds == [expectedKeyId])
     }
 
-    @Test func fallsBackToIdentityWhenNoSlotCanBeEvicted() async throws {
-        funding.fail(times: 1, with: StatementStoreAllowanceError.noEvictableSlots)
+    @Test func fallsBackToIdentityWhenPeriodHasNoFreeSlot() async throws {
+        funding.fail(times: 1, with: StatementStoreAllowanceError.noSlotsAvailable)
 
         let signer = try await makeGate().signer(for: sessionRequest())
 
@@ -43,8 +43,8 @@ struct ChatAccountFundingTests {
         #expect(fallback.contacts == [peerAccountId])
     }
 
-    @Test func skipsAllocationForRestOfPeriodOnceNoSlotCanBeEvicted() async throws {
-        funding.fail(times: 1, with: StatementStoreAllowanceError.noEvictableSlots)
+    @Test func skipsAllocationForRestOfPeriodOnceItHasNoFreeSlot() async throws {
+        funding.fail(times: 1, with: StatementStoreAllowanceError.noSlotsAvailable)
         let gate = makeGate()
 
         _ = try await gate.signer(for: sessionRequest())
@@ -52,17 +52,6 @@ struct ChatAccountFundingTests {
 
         #expect(funding.calls.count == 1)
         #expect(fallback.contacts.count == 2)
-    }
-
-    @Test func cooldownKeepsBackoffWithoutFallback() async throws {
-        try await funding.recordOnFund(period: currentPeriod())
-        funding.fail(times: 2, with: StatementStoreAllowanceError.noSlotsAvailable)
-
-        let signer = try await makeGate(clock: ImmediateClock()).signer(for: sessionRequest())
-
-        #expect(try signer.accountId == signerManager.makeSigner(with: peerAccountId).accountId)
-        #expect(funding.calls.count == 3)
-        #expect(fallback.contacts.isEmpty)
     }
 
     @Test func skipsFundingWhileRecordCoversCurrentPeriod() async throws {

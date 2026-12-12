@@ -10,30 +10,23 @@ import io.paritytech.polkadotapp.common.domain.model.CurrentTimeContext
 import io.paritytech.polkadotapp.common.utils.coerceToUnit
 import io.paritytech.polkadotapp.common.utils.flatMap
 import io.paritytech.polkadotapp.common.utils.mapErrorNotInstance
-import io.paritytech.polkadotapp.common.utils.mapToSet
 import io.paritytech.polkadotapp.common.utils.progressStallReport.StalenessReportCollector
 import io.paritytech.polkadotapp.common.utils.progressStallReport.markRegion
-import io.paritytech.polkadotapp.common.utils.runCancellableCatching
 import io.paritytech.polkadotapp.feature_chain_resources_api.data.api.resourcesCalls
 import io.paritytech.polkadotapp.feature_chain_resources_api.data.api.setStatementStoreAccount
 import io.paritytech.polkadotapp.feature_people_api.domain.PeopleCollection
-import io.paritytech.polkadotapp.feature_statement_store_api.domain.slotAllocator.CollectionSlot
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.slotAllocator.OnExistingAllocationStrategy
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.slotAllocator.SlotPriority
-import io.paritytech.polkadotapp.feature_statement_store_api.domain.slotAllocator.StatementStoreSlot
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.slotAllocator.StatementStoreSlotAllocationError
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.slotAllocator.StatementStoreSlotAllocator
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.slotAllocator.StatementStoreSlotHolder
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.slotAllocator.StatementStoreSlotTag
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.slotAllocator.StatementStoreSlots
-import io.paritytech.polkadotapp.feature_statement_store_api.domain.slotAllocator.canBeEvictedBy
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.slotAllocator.findFreeSlot
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.slotAllocator.hasSlotFor
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.slotAllocator.takenCount
-import io.paritytech.polkadotapp.feature_statement_store_api.domain.slotAllocator.takenSlots
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.slotAllocator.totalCount
 import io.paritytech.polkadotapp.feature_statement_store_impl.data.repository.StatementStoreSlotAllocationRepository
-import io.paritytech.polkadotapp.feature_statement_store_impl.data.repository.StatementStoreSlotRepository
 import io.paritytech.polkadotapp.feature_statement_store_impl.data.signer.origins.StatementStoreOrigins
 import io.paritytech.polkadotapp.feature_transactions.api.data.ExtrinsicService
 import io.paritytech.polkadotapp.feature_transactions.api.data.flattenExecutionFailure
@@ -46,7 +39,6 @@ class RealStatementStoreSlotAllocator @Inject constructor(
     @param:ApplicationContext private val appContext: Context,
     private val extrinsicService: ExtrinsicService,
     private val statementStoreOrigins: StatementStoreOrigins,
-    private val statementStoreSlotRepository: StatementStoreSlotRepository,
     private val slotLoader: StatementStoreSlotLoader,
     private val contextResolver: AllocateContextResolver,
     private val knownChains: KnownChains,
@@ -55,7 +47,6 @@ class RealStatementStoreSlotAllocator @Inject constructor(
     private val renewalLock: StatementStoreSlotRenewalLock,
     private val currentTimeContext: CurrentTimeContext,
     private val currentPeriodProvider: CurrentPeriodProvider,
-    private val slotReplacer: StatementStoreSlotReplacer,
 ) : StatementStoreSlotAllocator {
     context(diagnostics: StalenessReportCollector)
     override suspend fun allocate(
@@ -147,66 +138,23 @@ class RealStatementStoreSlotAllocator @Inject constructor(
                 Timber.i("allocate: target already has an active slot; strategy=IGNORE — skipping")
                 Result.success(Unit)
             } else {
-                claimSlot(context, slots, holder.accountId, priority)
+                claimFreeSlot(context, slots, holder.accountId)
                     .mapCatching { pick -> recordAllocation(context, pick, holder, priority, tag) }
             }
         }
     }
 
     context(diagnostics: StalenessReportCollector)
-    private suspend fun claimSlot(
+    private suspend fun claimFreeSlot(
         context: AllocateContext,
         slots: StatementStoreSlots,
         target: AccountId,
-        callerPriority: SlotPriority,
     ): Result<SlotPick> {
-        slots.findFreeSlot()?.let { free ->
-            val pick = SlotPick(seq = free.slot.seq, collection = free.collection, evictedAccount = null)
-            return submitWithProof(context, pick, target).map { pick }
-        }
+        val free = slots.findFreeSlot()
+            ?: return Result.failure(StatementStoreSlotAllocationError.NoAllocationAvailable(IllegalStateException("No free slot in period ${context.period}")))
 
-        return evictionCandidates(context, slots, target, callerPriority)
-            .flatMap { candidates -> evict(context, candidates, target) }
-            .map { evicted -> SlotPick(seq = evicted.slot.seq, collection = evicted.collection, evictedAccount = evicted.slot.accountId) }
-    }
-
-    context(diagnostics: StalenessReportCollector)
-    private suspend fun evict(
-        context: AllocateContext,
-        candidates: List<CollectionSlot<StatementStoreSlot.Taken>>,
-        target: AccountId,
-    ): Result<CollectionSlot<StatementStoreSlot.Taken>> {
-        if (candidates.isEmpty()) {
-            return Result.failure(StatementStoreSlotAllocationError.NoAllocationAvailable(IllegalStateException("No free slot and no evictable slot")))
-        }
-
-        return statementStoreSlotRepository.supportsSlotReplacement().flatMap { supportsReplacement ->
-            Timber.i("allocate: no free seq; ${candidates.size} eviction candidates, supportsReplacement=$supportsReplacement")
-            if (supportsReplacement) {
-                slotReplacer.replaceFirstAvailable(context, candidates, target)
-            } else {
-                evictWithProof(context, candidates, target)
-            }
-        }
-    }
-
-    context(diagnostics: StalenessReportCollector)
-    private suspend fun evictWithProof(
-        context: AllocateContext,
-        candidates: List<CollectionSlot<StatementStoreSlot.Taken>>,
-        target: AccountId,
-    ): Result<CollectionSlot<StatementStoreSlot.Taken>> {
-        return statementStoreSlotRepository.replacementCooldown().flatMap { cooldown ->
-            val now = currentTimeContext.currentTime()
-            val victim = candidates.firstOrNull { now - it.slot.since >= cooldown }
-
-            if (victim == null) {
-                Result.failure(EvictionNotYetAllowedException("No evictable slot is past the replacement cooldown $cooldown"))
-            } else {
-                val pick = SlotPick(seq = victim.slot.seq, collection = victim.collection, evictedAccount = victim.slot.accountId)
-                submitWithProof(context, pick, target).map { victim }
-            }
-        }
+        val pick = SlotPick(seq = free.slot.seq, collection = free.collection)
+        return submitWithProof(context, pick, target).map { pick }
     }
 
     context(diagnostics: StalenessReportCollector)
@@ -215,7 +163,7 @@ class RealStatementStoreSlotAllocator @Inject constructor(
         pick: SlotPick,
         target: AccountId,
     ): Result<Unit> = diagnostics.markRegion(RCommon.string.stall_submitting_transaction) {
-        Timber.i("allocate: picked seq=${pick.seq} in ${pick.collection}, evictedAccount=${pick.evictedAccount}; submitting")
+        Timber.i("allocate: picked seq=${pick.seq} in ${pick.collection}; submitting")
         statementStoreOrigins.asResourcesStatementStoreSlot(context.period, pick.seq, pick.collection)
             .flatMap { origin ->
                 extrinsicService.submitExtrinsicAndAwaitExecution(context.chain, origin) {
@@ -233,9 +181,6 @@ class RealStatementStoreSlotAllocator @Inject constructor(
         priority: SlotPriority,
         tag: StatementStoreSlotTag?,
     ) {
-        pick.evictedAccount?.let { evicted ->
-            allocationRepository.deleteSlot(context.chain.id, pick.collection, evicted, pick.seq)
-        }
         allocationRepository.insert(
             chainId = context.chain.id,
             collection = pick.collection,
@@ -248,41 +193,6 @@ class RealStatementStoreSlotAllocator @Inject constructor(
         )
         Timber.i("allocate: extrinsic executed for seq=${pick.seq} in ${pick.collection}; DB delta applied")
     }
-
-    private suspend fun evictionCandidates(
-        context: AllocateContext,
-        slots: StatementStoreSlots,
-        target: AccountId,
-        callerPriority: SlotPriority,
-    ): Result<List<CollectionSlot<StatementStoreSlot.Taken>>> = runCancellableCatching {
-        val takenByOthers = slots.takenSlots().filter { it.slot.accountId != target }
-
-        val priorityByAccount = allocationRepository.maxPriorityLevelsFor(
-            context.chain.id,
-            takenByOthers.mapToSet { it.slot.accountId },
-        )
-
-        takenByOthers
-            .map { it to priorityByAccount.getPriorityOrNormal(it.slot.accountId) }
-            .filter { (_, effective) -> effective.canBeEvictedBy(callerPriority) }
-            .sortedWith(evictionComparator())
-            .map { (candidate, _) -> candidate }
-    }
-
-    private fun Map<AccountId, SlotPriority>.getPriorityOrNormal(accountId: AccountId): SlotPriority {
-        return get(accountId) ?: SlotPriority.Normal
-    }
 }
 
-private class SlotPick(val seq: UInt, val collection: PeopleCollection, val evictedAccount: AccountId?)
-
-/**
- * Picks the cheapest victim when no free seq exists: lowest effective priority first,
- * then oldest on-chain `since` within that tier — so a `High` caller doesn't burn a
- * `High` slot when a `Normal` one is available, and within a tier we evict LRU. Candidates
- * are pooled across all available collections.
- */
-private fun evictionComparator(): Comparator<Pair<CollectionSlot<StatementStoreSlot.Taken>, SlotPriority>> {
-    return compareBy<Pair<CollectionSlot<StatementStoreSlot.Taken>, SlotPriority>> { it.second.level }
-        .thenBy { it.first.slot.since }
-}
+private class SlotPick(val seq: UInt, val collection: PeopleCollection)

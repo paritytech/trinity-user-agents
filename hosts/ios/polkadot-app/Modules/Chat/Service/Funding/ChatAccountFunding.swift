@@ -53,7 +53,7 @@ extension ChatAccountFunding: PeerSessionSignerResolving {
         do {
             try await awaitFunded(accountId: signer.accountId, signerKeyId: signerKeyId)
             return signer
-        } catch StatementStoreAllowanceError.noEvictableSlots {
+        } catch StatementStoreAllowanceError.noSlotsAvailable {
             return try await identityFallback.identitySigner(
                 for: request.peer.accountId,
                 ownSignKeyId: request.own.signKeyId
@@ -68,14 +68,14 @@ extension ChatAccountFunding {
             let period = await currentPeriod()
 
             guard state.withLock({ $0.exhaustedPeriods[accountId] != period }) else {
-                throw StatementStoreAllowanceError.noEvictableSlots
+                throw StatementStoreAllowanceError.noSlotsAvailable
             }
 
             do {
                 try await fundingTask(for: accountId, signerKeyId: signerKeyId).value
                 return
-            } catch StatementStoreAllowanceError.noEvictableSlots {
-                throw StatementStoreAllowanceError.noEvictableSlots
+            } catch StatementStoreAllowanceError.noSlotsAvailable {
+                throw StatementStoreAllowanceError.noSlotsAvailable
             } catch {
                 try await clock.sleep(for: retryDelay(for: accountId))
             }
@@ -122,7 +122,7 @@ private extension ChatAccountFunding {
             }
 
             issueDiagnostics.fundingFailing.recordRecovery(for: accountId.toHex())
-        } catch StatementStoreAllowanceError.noEvictableSlots {
+        } catch StatementStoreAllowanceError.noSlotsAvailable {
             let period = await currentPeriod()
 
             state.withLock { state in
@@ -130,7 +130,7 @@ private extension ChatAccountFunding {
                 state.inFlight[accountId] = nil
             }
 
-            throw StatementStoreAllowanceError.noEvictableSlots
+            throw StatementStoreAllowanceError.noSlotsAvailable
         } catch {
             state.withLock { state in
                 state.consecutiveFailures[accountId, default: 0] += 1

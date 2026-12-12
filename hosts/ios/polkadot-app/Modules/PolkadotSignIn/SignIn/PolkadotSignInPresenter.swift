@@ -89,17 +89,11 @@ private extension PolkadotSignInPresenter {
             return String(localized: .polkadotSignInNoSlots)
         }
 
-        guard let allowanceError = error as? StatementStoreAllowanceError else {
-            return nil
+        if case StatementStoreAllowanceError.noSlotsAvailable = error {
+            return String(localized: .polkadotSignInNoSlots)
         }
 
-        switch allowanceError {
-        case .noEvictableSlots,
-             .noSlotsAvailable:
-            return String(localized: .polkadotSignInNoSlots)
-        case .replacementRejected:
-            return nil
-        }
+        return nil
     }
 
     func provideViewModel() {
