@@ -1,15 +1,19 @@
 import Foundation
+import EventCenter
 import SubstrateSdk
 import TrUAPIHost
 
-/// Writes each status of the stack the core runs to the app's log and passes it to the stack notice presenter.
+/// Writes each status of the stack the core runs to the app's log and passes it to the stack notice presenter, and
+/// tells the chain sync when the stack's chain config changes.
 final class AppStackHostBridge: StackHostBridge, @unchecked Sendable {
     private let logger: LoggerProtocol
     private let notices: StackNoticePresenting
+    private let eventCenter: EventCenterProtocol
 
-    init(logger: LoggerProtocol, notices: StackNoticePresenting) {
+    init(logger: LoggerProtocol, notices: StackNoticePresenting, eventCenter: EventCenterProtocol) {
         self.logger = logger
         self.notices = notices
+        self.eventCenter = eventCenter
     }
 
     func stackChanged(status: StackStatus) {
@@ -27,5 +31,10 @@ final class AppStackHostBridge: StackHostBridge, @unchecked Sendable {
                 notices.update(to: status)
             }
         }
+    }
+
+    func chainConfigChanged() {
+        logger.info("[truapi] the stack's chain config changed")
+        eventCenter.notify(with: StackChainConfigChanged())
     }
 }

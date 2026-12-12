@@ -362,15 +362,18 @@ A native host's own features, such as a wallet's chains, sign-in through the
 DUB and dotNS resolution, take their chains, services and contracts from
 `BundledStack::launch_services` before the host builds the runtime, and the host
 keeps them until it restarts. That is why a copy that changes one of them waits
-for the next start. A copy that only moves a chain's endpoints, or adds, drops
-or restarts a chain other than the relay, Asset Hub, People and Bulletin, still
-runs at once, and once it is stored a native host that passed its launch
-services is told to restart. The host passes them to each runtime it builds as
+for the next start. A copy that only moves a chain's endpoints, adds, drops or
+restarts a chain other than the relay, Asset Hub, People and Bulletin, or
+changes the payment asset still runs at once, and once it is stored a native
+host that passed its launch services is told to restart. The host passes them to each runtime it builds as
 `HostRuntimeConfig::launch_services`. [`src/native/config.rs`](src/native/config.rs)
 documents both, and [`StackServices`](src/stack/services.rs) says which copy each
 one comes from. `StackServices::chain_config` writes the stack's chains into the
-app's own chain config, as [`src/stack/chain_config.rs`](src/stack/chain_config.rs)
-describes.
+app's own chain config, with the payment asset as the core last read it from the
+stack's chains, as [`src/stack/chain_config.rs`](src/stack/chain_config.rs)
+describes. The core reads the asset once per launch, after the host installs its
+stack callbacks, and calls `NativeStackCallbacks::chain_config_changed` when a
+read changes that config.
 
 #### After a wipe
 

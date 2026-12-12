@@ -11,7 +11,7 @@ use crate::{
 	markers,
 	platform::{
 		CoreAdmin, ExecutableKind, PermissionAuthorizationRequest, PermissionAuthorizationStatus,
-		ProductContext, ProductId, SigningHostConfig, StackRefresh, StackStatus,
+		ProductContext, ProductId, SigningHostConfig, StackRefresh, StackServices, StackStatus,
 	},
 };
 use futures::StreamExt;
@@ -27,7 +27,7 @@ use super::{
 	ws_bridge::{BridgeLogger, SharedWsBridge, WsBridgeEndpoint, WsBridgeStartError},
 };
 use crate::{
-	HostRuntime, ImageError, ImageReference, LoadedImage, PairedSsoPeer,
+	BackgroundTask, HostRuntime, ImageError, ImageReference, LoadedImage, PairedSsoPeer,
 	PublicProfileResolutionOptions, ResponderExit, SigningHost, Spawner,
 	durable::RecoveryError,
 	host_internal::{
@@ -120,6 +120,12 @@ pub struct NativeTrUApiHostRuntime {
 	pocket: PocketCards,
 	/// The stack the runtime runs and the refresh of its descriptor.
 	stack_refresh: StackRefresh,
+	/// The services the host's own features launched with, whose payment
+	/// asset the runtime reads from its chains.
+	launch_services: Option<StackServices>,
+	/// The read of the payment asset's facts, once the stack callbacks are
+	/// installed.
+	payment_asset_read: OnceLock<BackgroundTask>,
 	/// The core database directory, which holds the funding resume marker.
 	database_directory: std::path::PathBuf,
 	/// Forwards core warnings to the host of this runtime until the runtime drops.
@@ -163,8 +169,8 @@ impl NativeTrUApiHostRuntime {
 		let directory = &runtime_config.database_directory;
 		let core_db = open_core_db(directory)?;
 		let stack_refresh = runtime_config.stack.load(core_db.clone())?;
-		if let Some(launch_services) = runtime_config.launch_services {
-			stack_refresh.hold_host_to(launch_services)?;
+		if let Some(launch_services) = &runtime_config.launch_services {
+			stack_refresh.hold_host_to(launch_services.clone())?;
 		}
 		let stack = stack_refresh.stack();
 		let pinned = PinnedPocketCard::privileged(stack.tld())
@@ -237,6 +243,8 @@ impl NativeTrUApiHostRuntime {
 			balance: OnceLock::new(),
 			pocket,
 			stack_refresh,
+			launch_services: runtime_config.launch_services,
+			payment_asset_read: OnceLock::new(),
 			database_directory: runtime_config.database_directory.clone(),
 			_host_sink: host_sink,
 		}))
@@ -677,15 +685,35 @@ impl NativeTrUApiHostRuntime {
 	/// stack status observer, and start refreshing the descriptor in the
 	/// background. Reports the current status to `callbacks` first.
 	///
-	/// Set-once: answers whether this call installed them. A runtime without
-	/// them stays on the copy it started from.
+	/// Also starts reading the payment asset of the
+	/// [`HostRuntimeConfig::launch_services`] from its chains, which tells
+	/// `callbacks` through [`NativeStackCallbacks::chain_config_changed`]
+	/// when the chain config [`StackServices::chain_config`] writes changes.
 	///
-	/// The refresh holds `callbacks` until this runtime drops. Hold the
-	/// runtime weakly from them: a strong reference keeps it, and its
-	/// refresh, running after the host builds a new one.
+	/// Set-once: answers whether this call installed them. A runtime without
+	/// them stays on the copy it started from, and reads no payment asset.
+	///
+	/// The refresh and the read hold `callbacks` until this runtime drops.
+	/// Hold the runtime weakly from them: a strong reference keeps it, and
+	/// its refresh, running after the host builds a new one.
+	///
+	/// [`HostRuntimeConfig::launch_services`]: super::HostRuntimeConfig::launch_services
 	pub fn set_stack_callbacks(&self, callbacks: Arc<dyn NativeStackCallbacks>) -> bool {
-		self.stack_refresh
-			.start(Box::new(StackCallbackHost { stack: callbacks }), &self.spawner)
+		let host = Box::new(StackCallbackHost { stack: callbacks.clone() });
+		if !self.stack_refresh.start(host, &self.spawner) {
+			return false;
+		}
+		let read = self.launch_services.as_ref().and_then(|services| {
+			self.runtime
+				.read_payment_asset(services, move || callbacks.chain_config_changed())
+		});
+		if let Some(read) = read {
+			assert!(
+				self.payment_asset_read.set(read).is_ok(),
+				"only the call that starts the refresh starts the read"
+			);
+		}
+		true
 	}
 
 	/// The stack the runtime runs: its verified descriptor, whether it is

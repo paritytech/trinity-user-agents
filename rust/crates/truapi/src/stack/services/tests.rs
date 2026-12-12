@@ -2,7 +2,7 @@ use serde_json::json;
 
 use super::*;
 use crate::{
-	stack::{ReservedValuesPolicy, Stack, StackError},
+	stack::{KeptAsset, ReservedValuesPolicy, Stack, StackError},
 	test_support::{TEST_STACK_ID, TEST_STACK_PEOPLE, published_test_descriptor},
 };
 
@@ -89,6 +89,7 @@ fn each_service_comes_from_its_own_entry() {
 			dotns_registry: Some([0xd1; 20]),
 			account_data_store: Some([0xa5; 20]),
 			coinage_instance: 7,
+			payment_asset: None,
 		})
 	);
 }
@@ -123,6 +124,7 @@ fn what_the_stored_copy_lacks_comes_from_the_bundled_copy_in_pairs() {
 			dotns_registry: Some([0xb1; 20]),
 			account_data_store: None,
 			coinage_instance: 3,
+			payment_asset: None,
 		})
 	);
 }
@@ -143,5 +145,32 @@ fn a_service_neither_copy_names_fails_naming_it() {
 	assert_eq!(
 		StackServices::try_from(&held(without_ipfs, &named(without_ipfs))),
 		Err(StackError::MissingService { service: "ipfs-gateway service" })
+	);
+}
+
+/// A host's own features pay in the asset named by the copy they start from,
+/// on the chain that runs Coinage. A stored copy that names no Coinage takes
+/// that chain from the bundled copy, as it does the Coinage instance.
+#[test]
+fn the_payment_asset_is_paid_in_on_the_chain_that_runs_coinage() {
+	let stored = held(
+		|descriptor| {
+			descriptor["assets"] = json!([
+				{ "role": "payment", "chain": "AssetHub", "pallet": "Assets", "id": 7 },
+			]);
+		},
+		&bundled(),
+	);
+
+	let services = StackServices::try_from(&stored).expect("the bundled copy fills the rest");
+	assert_eq!(
+		services.payment_asset,
+		Some(PaymentAsset {
+			paid: KeptAsset { chain_id: format!("{TEST_STACK_ID}/People"), asset_id: 1 },
+			issued: KeptAsset { chain_id: format!("{TEST_STACK_ID}/AssetHub"), asset_id: 3 },
+			pallet: "Assets".to_owned(),
+			id: 7,
+			issuer_para_id: 1000,
+		})
 	);
 }

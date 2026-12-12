@@ -1168,6 +1168,53 @@ fn the_suffix_is_listed_after_the_chains_and_as_text() {
 	);
 }
 
+/// `descriptor` naming every service and contract a native host's own
+/// features take at launch.
+fn with_services(mut descriptor: serde_json::Value) -> serde_json::Value {
+	descriptor["services"] = serde_json::json!([
+		{ "kind": "dub", "urls": ["https://dub.test.invalid/"] },
+		{ "kind": "turn", "urls": ["https://turn.test.invalid/"] },
+		{ "kind": "ipfs-gateway", "urls": ["https://ipfs.test.invalid/ipfs/"] },
+	]);
+	descriptor["dotns"] =
+		serde_json::json!({ "contentResolver": format!("0x{}", hex::encode([0xd2; 20])) });
+	descriptor["coinage"] = serde_json::json!({ "chain": "People", "instance": 3 });
+	descriptor
+}
+
+/// A copy that only changes the payment asset runs at once, like one that
+/// only moves a chain's endpoints, because the core reads the asset only for
+/// a native host's own features, from the services they took at launch. That
+/// host is told to restart to take the new asset, and a host that took none
+/// is not.
+#[test]
+fn a_changed_payment_asset_asks_only_a_host_held_to_its_launch_services_to_restart() {
+	let paying_in = |sequence, asset_id: u32| {
+		let mut descriptor =
+			with_services(published_test_descriptor(sequence, "first", TEST_STACK_PEOPLE));
+		descriptor["assets"] = serde_json::json!([
+			{ "role": "payment", "chain": "AssetHub", "pallet": "Assets", "id": asset_id },
+		]);
+		descriptor
+	};
+	let bundled = paying_in(1, 7);
+	let changed = paying_in(2, 8);
+	let mut took_none = load(&bundled, None);
+	serve_stored(&mut took_none, &changed, START);
+	let mut held = load(&bundled, None);
+	let launched = held.launch_services().expect("the bundled copy names every service");
+	held.hold_host_to(launched).expect("the bundled copy names every service");
+	serve_stored(&mut held, &changed, START);
+
+	assert_eq!(
+		(
+			(took_none.descriptor().sequence, took_none.status().restart_required),
+			(held.descriptor().sequence, held.status().restart_required),
+		),
+		((2, false), (2, true))
+	);
+}
+
 /// A copy that only moves a chain's endpoints runs at once, so a host that
 /// reads its chains from the status follows the move. A native host's own
 /// features took their chains at launch and keep them until it restarts, so
@@ -1176,17 +1223,6 @@ fn the_suffix_is_listed_after_the_chains_and_as_text() {
 /// is stored: a restart before that would start from the old copy again.
 #[test]
 fn a_moved_endpoint_asks_only_a_host_held_to_its_launch_chains_to_restart() {
-	let with_services = |mut descriptor: serde_json::Value| {
-		descriptor["services"] = serde_json::json!([
-			{ "kind": "dub", "urls": ["https://dub.test.invalid/"] },
-			{ "kind": "turn", "urls": ["https://turn.test.invalid/"] },
-			{ "kind": "ipfs-gateway", "urls": ["https://ipfs.test.invalid/ipfs/"] },
-		]);
-		descriptor["dotns"] =
-			serde_json::json!({ "contentResolver": format!("0x{}", hex::encode([0xd2; 20])) });
-		descriptor["coinage"] = serde_json::json!({ "chain": "People", "instance": 3 });
-		descriptor
-	};
 	let bundled = with_services(published_test_descriptor(1, "first", TEST_STACK_PEOPLE));
 	let mut moved = with_services(published_test_descriptor(2, "first", TEST_STACK_PEOPLE));
 	test_chain(&mut moved, "People")["rpc"] = serde_json::json!(["wss://moved.test.invalid"]);

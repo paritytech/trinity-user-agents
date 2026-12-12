@@ -175,10 +175,11 @@ pub struct StackStatus {
 	/// native host also gets it when the `launch_services` it passes differ
 	/// from those of the copy the core runs: from the first status when the
 	/// runtime starts from such a copy, or once the core stores a newer copy
-	/// that changes their chains. The core runs such a copy at once when it
-	/// only moves a chain's endpoints, or adds, drops or restarts a chain
-	/// other than those four. A copy that changes a field the first copy pins,
-	/// such as the TLD, never sets it: the core refuses that copy.
+	/// that changes their chains or payment asset. The core runs such a copy
+	/// at once when it only moves a chain's endpoints, adds, drops or restarts
+	/// a chain other than those four, or changes the payment asset. A copy
+	/// that changes a field the first copy pins, such as the TLD, never sets
+	/// it: the core refuses that copy.
 	pub restart_required: bool,
 	/// The last finished fetch, or `None` before the first one. A fetch that
 	/// changed the stored record finishes once that record is stored or its
@@ -402,8 +403,8 @@ impl StackSource {
 
 	/// The [`StackServices`] of the copy the core runs. A newer copy that
 	/// changes their services or contracts waits for the next start, while
-	/// their chains follow a copy the core switches to at once, as
-	/// [`HeldCopy::runs_as`] says.
+	/// their chains and payment asset follow a copy the core switches to at
+	/// once, as [`HeldCopy::runs_as`] says.
 	///
 	/// Fails with [`StackError::MissingService`] when a service or contract the
 	/// host needs is still missing.
@@ -416,7 +417,7 @@ impl StackSource {
 	/// restarts. From then on [`StackStatus::restart_required`] is set while
 	/// the copy the next start reads gives them others: at once when the
 	/// running copy already does, or once the core stores a newer copy that
-	/// changes their chains.
+	/// changes their chains or payment asset.
 	///
 	/// Fails as [`Self::launch_services`] does.
 	#[cfg(not(target_arch = "wasm32"))]

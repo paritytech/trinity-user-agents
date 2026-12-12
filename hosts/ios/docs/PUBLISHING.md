@@ -177,7 +177,7 @@ Required for the app to start:
 
 | Parameter | Type | Value |
 |-----------|------|-------|
-| `chains_v2` | JSON array | The chain set. Decoded as `[RemoteChainModel]` (`Packages/ChainRegistry/Sources/ChainRegistry/Model/RemoteChain/`): each entry carries `chainId`, `name`, `addressPrefix`, `assets` (`assetId`, `symbol`, `precision`, …), `nodes` (`url`, `name`) and optional `genesisHash`, `options`, `explorers`, `types`, `additional`. The `chainId` values and asset indices are fixed by the build configuration — see below. For a chain of the Trinity stack the app launched on, `genesisHash`, `nodes`, `parentId` and `externalApi.hop` come from the stack, and only the Bulletin entry gets HOP nodes. Everything else, such as `name`, `icon`, `assets` and `options`, comes from the entry. The app drops an entry that names a stack chain's genesis hash under another `chainId` when the stack chain also has an entry under its own `chainId`. Otherwise that entry stays as it is, nodes included. A stack chain with no entry is not listed. |
+| `chains_v2` | JSON array | The chain set. Decoded as `[RemoteChainModel]` (`Packages/ChainRegistry/Sources/ChainRegistry/Model/RemoteChain/`): each entry carries `chainId`, `name`, `addressPrefix`, `assets` (`assetId`, `symbol`, `precision`, …), `nodes` (`url`, `name`) and optional `genesisHash`, `options`, `explorers`, `types`, `additional`. The `chainId` values and asset indices are fixed by the build configuration — see below. For a chain of the Trinity stack the app launched on, `genesisHash`, `nodes`, `parentId` and `externalApi.hop` come from the stack, and only the Bulletin entry gets HOP nodes. Everything else, such as `name`, `icon`, `assets` and `options`, comes from the entry, apart from the payment asset, which "Chain ids per environment" below describes. The app drops an entry that names a stack chain's genesis hash under another `chainId` when the stack chain also has an entry under its own `chainId`. Otherwise that entry stays as it is, nodes included. A stack chain with no entry is not listed. |
 
 Optional — an absent key disables or degrades the feature it drives:
 
@@ -214,7 +214,13 @@ own stack changes `KnownChainId` to match.
 Asset Hub entries must expose the native asset at index `0`, USDT at `1`, USDC at
 `2`, the funded stable asset at `3` (not used in `UNSTABLE`) and PGAS at `4`; the
 People chain exposes the native asset at `0` and the app's main asset at `1`
-(`65` in `UNSTABLE`).
+(`65` in `UNSTABLE`). Asset Hub's `3` and People's `1` are the stack's payment
+asset, issued on Asset Hub and paid in on People. Once the core has read the asset
+from those chains, both entries take its symbol, precision and sufficiency from the
+chains, and `type` `statemine`. On Asset Hub the pallet name and id are the ones
+the stack names; on People they are the `Assets` pallet and the asset's location.
+Both entries keep the rest, such as the icon and name. An entry without the asset
+gets it.
 
 ---
 

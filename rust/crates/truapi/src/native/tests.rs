@@ -25,6 +25,7 @@ use crate::{
 		self, CHAIN_FOLLOW_BUDGET_REACHED, MARKERS, MarkerClass, NATIVE_PUSH_NOTIFICATION,
 		Severity, WIRE_UNKNOWN_DISCRIMINANT,
 	},
+	test_support::{AssetMetadata, asset_details, assets_key},
 };
 
 use super::{
@@ -135,7 +136,12 @@ pub struct EventCallbacks {
 	pub preimage_rejection: Mutex<Option<String>>,
 	pub auth_states: Mutex<Vec<AuthState>>,
 	pub chain_id: Mutex<Option<u32>>,
+	/// The connection `chain_connect` opens for a genesis hash, in place of
+	/// `chain_id`.
+	pub chain_ids: Mutex<HashMap<Vec<u8>, u32>>,
 	pub on_chain_connect: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+	/// Gets each request `chain_send` accepts, with its connection.
+	pub on_chain_send: Mutex<Option<mpsc::Sender<(u32, String)>>>,
 	pub chain_connects: Mutex<Vec<Vec<u8>>>,
 	pub chain_sends: Mutex<Vec<(u32, String)>>,
 	pub chain_send_rejection: Mutex<Option<String>>,
@@ -211,7 +217,9 @@ impl EventCallbacks {
 			preimage_rejection: Mutex::new(None),
 			auth_states: Mutex::new(Vec::new()),
 			chain_id: Mutex::new(None),
+			chain_ids: Mutex::new(HashMap::new()),
 			on_chain_connect: Mutex::new(None),
+			on_chain_send: Mutex::new(None),
 			chain_connects: Mutex::new(Vec::new()),
 			chain_sends: Mutex::new(Vec::new()),
 			chain_send_rejection: Mutex::new(None),
@@ -363,6 +371,7 @@ impl HostCallbacks for EventCallbacks {
 		Ok(())
 	}
 	fn chain_connect(&self, genesis_hash: Vec<u8>) -> Result<Option<u32>, HostRejection> {
+		let connection_id = self.chain_ids.lock().unwrap().get(&genesis_hash).copied();
 		self.chain_connects
 			.lock()
 			.expect("chain connects mutex poisoned")
@@ -371,11 +380,14 @@ impl HostCallbacks for EventCallbacks {
 		if let Some(on_connect) = on_connect {
 			on_connect();
 		}
-		Ok(*self.chain_id.lock().expect("chain id mutex poisoned"))
+		Ok(connection_id.or(*self.chain_id.lock().expect("chain id mutex poisoned")))
 	}
 	fn chain_send(&self, connection_id: u32, request: String) -> Result<(), HostRejection> {
 		if let Some(reason) = self.chain_send_rejection.lock().unwrap().clone() {
 			return Err(HostRejection::Rejected { reason });
+		}
+		if let Some(sent) = self.on_chain_send.lock().unwrap().as_ref() {
+			drop(sent.send((connection_id, request.clone())));
 		}
 		self.chain_sends
 			.lock()
@@ -2459,6 +2471,8 @@ impl NativeStackCallbacks for PublishedStack {
 	fn stack_changed(&self, status: StackStatus) {
 		let _ = self.statuses.send(status);
 	}
+
+	fn chain_config_changed(&self) {}
 }
 
 /// A wiped stack has to reach an installed app without a release: the
@@ -2615,6 +2629,7 @@ fn a_host_takes_its_services_from_the_copy_its_next_runtime_starts_from() {
 		dotns_registry: None,
 		account_data_store: None,
 		coinage_instance: 3,
+		payment_asset: None,
 	};
 	assert_eq!(
 		(
@@ -2691,6 +2706,177 @@ fn a_record_the_database_refuses_asks_for_no_restart() {
 		(false, true),
 		"{:?}",
 		after_fetch.last_refresh
+	);
+}
+
+/// Metadata of Paseo Asset Hub Next, whose `Assets` pallet has index 50.
+const ASSET_HUB_METADATA: &[u8] =
+	include_bytes!("../../tests/fixtures/paseo-next-asset-hub-3004000-metadata.scale");
+
+/// Stack callbacks that pass on each request to take the chain config again.
+struct ChainConfigWatcher {
+	chain_configs: mpsc::Sender<()>,
+}
+
+#[async_trait::async_trait]
+impl NativeStackCallbacks for ChainConfigWatcher {
+	async fn fetch_stack_descriptor(
+		&self,
+		_request: StackFetchRequest,
+	) -> Result<StackFetchResponse, HostRejection> {
+		Err(HostRejection::Rejected { reason: "offline".to_owned() })
+	}
+
+	fn stack_changed(&self, _status: StackStatus) {}
+
+	fn chain_config_changed(&self) {
+		let _ = self.chain_configs.send(());
+	}
+}
+
+/// Serves `nodes` to `runtime` over `callbacks`, each under the genesis hash
+/// it is paired with. The node answers what the core sends, and the paired
+/// hash answers `chainSpec_v1_genesisHash`, since every node's own genesis
+/// hash is the same. Ends once `callbacks` passes on no more requests.
+fn serve_chains(
+	callbacks: &EventCallbacks,
+	runtime: &Arc<NativeTrUApiHostRuntime>,
+	nodes: Vec<([u8; 32], crate::chain::Node)>,
+) -> std::thread::JoinHandle<()> {
+	let mut nodes: HashMap<u32, ([u8; 32], crate::chain::Node)> = (1..).zip(nodes).collect();
+	*callbacks.chain_ids.lock().unwrap() = nodes
+		.iter()
+		.map(|(connection_id, (genesis, _))| (genesis.to_vec(), *connection_id))
+		.collect();
+	let (sent, requests) = mpsc::channel();
+	*callbacks.on_chain_send.lock().unwrap() = Some(sent);
+	let answering = Arc::downgrade(runtime);
+	std::thread::spawn(move || {
+		for (connection_id, request) in requests {
+			let (genesis, node) =
+				nodes.get_mut(&connection_id).expect("a connection the test opened");
+			let call: serde_json::Value =
+				serde_json::from_str(&request).expect("the core sends JSON-RPC");
+			let frames = if call["method"] == "chainSpec_v1_genesisHash" {
+				let genesis = format!("0x{}", hex::encode(*genesis));
+				let answer =
+					serde_json::json!({ "jsonrpc": "2.0", "id": call["id"], "result": genesis });
+				vec![answer.to_string()]
+			} else {
+				node.respond(&request)
+			};
+			let Some(runtime) = answering.upgrade() else { break };
+			for frame in frames {
+				runtime.notify_chain_response(connection_id, frame);
+			}
+		}
+	})
+}
+
+/// The app lists the payment asset as its chains describe it only after the
+/// core has read it. Installing the stack callbacks starts that read for the
+/// services the app launched with. Once the core keeps what it read, it tells
+/// the app to take its chain config again, and that config lists the asset
+/// as the chains do.
+#[test]
+fn installing_the_stack_callbacks_reads_the_payment_asset_and_tells_the_host() {
+	let address = |byte: u8| format!("0x{}", hex::encode([byte; 20]));
+	let mut bundled =
+		crate::test_support::test_descriptor("paseo", [0xa2; 32], [0xbb; 32], [0xcc; 32]);
+	bundled["services"] = serde_json::json!([
+		{ "kind": "dub", "urls": ["https://dub.test.invalid/"] },
+		{ "kind": "turn", "urls": ["https://turn.test.invalid/"] },
+		{ "kind": "ipfs-gateway", "urls": ["https://ipfs.test.invalid/ipfs/"] },
+	]);
+	bundled["dotns"] = serde_json::json!({ "contentResolver": address(0xb2) });
+	bundled["coinage"] = serde_json::json!({ "chain": "People", "instance": 3 });
+	bundled["assets"] = serde_json::json!([
+		{ "role": "payment", "chain": "AssetHub", "pallet": "Assets", "id": 7 },
+	]);
+	let config = HostRuntimeConfig {
+		stack: native_bundled_stack(&bundled, serde_json::json!({ "allowed": false })),
+		local_session_secret: None,
+		local_session_lite_username: None,
+		..native_host_runtime_config()
+	};
+	let services = config
+		.stack
+		.launch_services(config.database_directory.clone())
+		.expect("the bundled stack opens");
+	let asset = services.payment_asset.clone().expect("the stack pays in an asset");
+	let chain = |chain_id: &str| {
+		services
+			.chains
+			.iter()
+			.find(|chain| chain.chain_id == chain_id)
+			.expect("a stack chain")
+	};
+	let location = asset.location(50);
+	let callbacks = Arc::new(EventCallbacks::new());
+	let mut asset_hub = crate::chain::Node::new(3, 5);
+	asset_hub.metadata = ASSET_HUB_METADATA;
+	asset_hub.store_at_every_block(
+		assets_key("Metadata", &asset.id.encode()),
+		AssetMetadata {
+			deposit: 0,
+			name: b"Digital Dollar".to_vec(),
+			symbol: b"pUSD".to_vec(),
+			decimals: 6,
+			is_frozen: false,
+		}
+		.encode(),
+	);
+	asset_hub.store_at_every_block(assets_key("Asset", &asset.id.encode()), asset_details(true));
+	let mut people = crate::chain::Node::new(3, 5);
+	people.metadata = ASSET_HUB_METADATA;
+	people.store_at_every_block(assets_key("Asset", &location.encode()), asset_details(false));
+	let runtime = NativeTrUApiHostRuntime::with_runtime_config(
+		callbacks.clone(),
+		HostRuntimeConfig { launch_services: Some(services.clone()), ..config.clone() },
+	)
+	.expect("host runtime config should be valid");
+	let chains = serve_chains(
+		&callbacks,
+		&runtime,
+		vec![
+			(chain(&asset.issued.chain_id).genesis_hash, asset_hub),
+			(chain(&asset.paid.chain_id).genesis_hash, people),
+		],
+	);
+	let (told, chain_configs) = mpsc::channel();
+
+	assert!(
+		runtime.set_stack_callbacks(Arc::new(ChainConfigWatcher { chain_configs: told })),
+		"a fresh runtime has no stack callbacks yet, so this install is the first"
+	);
+	chain_configs
+		.recv_timeout(std::time::Duration::from_secs(10))
+		.expect("the host is told to take its chain config again");
+	let listed = serde_json::json!([{
+		"chainId": asset.paid.chain_id,
+		"assets": [{ "assetId": asset.paid.asset_id, "symbol": "SEEDED", "precision": 2 }],
+	}]);
+	let written = services
+		.chain_config(&listed.to_string(), config.database_directory.clone())
+		.expect("the config is a chain list");
+	*callbacks.on_chain_send.lock().unwrap() = None;
+	drop(runtime);
+	chains.join().expect("the scripted chains answer without panicking");
+
+	let written: serde_json::Value = serde_json::from_str(&written).expect("the core writes JSON");
+	assert_eq!(
+		written[0]["assets"],
+		serde_json::json!([{
+			"assetId": asset.paid.asset_id,
+			"symbol": "pUSD",
+			"precision": 6,
+			"type": "statemine",
+			"typeExtras": {
+				"assetId": location.to_string(),
+				"palletName": "Assets",
+				"isSufficient": false,
+			},
+		}])
 	);
 }
 

@@ -132,6 +132,7 @@ private extension StackChainsSourceTests {
         return StackChainsSource(
             remoteConfig: remoteConfig,
             stackServices: StubStackServices(services),
+            databaseDirectory: { FileManager.default.temporaryDirectory.path },
             chainCaches: chainCaches,
             operationQueue: OperationManagerFacade.sharedDefaultQueue
         )
