@@ -4,13 +4,14 @@ use std::{
 	sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
-use futures::executor::block_on;
+use futures::{channel::mpsc, executor::block_on};
 
 use super::*;
 use crate::{
 	chain::{HeadEvent, Heads},
 	chain_runtime::RuntimeFailure,
 	durable::{
+		engine::pass::HEADS_READ_TIMEOUT,
 		model::{DomainId, DurableTxEntry, DurableTxFailureKind, DurableTxStatus, HeadKind},
 		oracle::{CompletionOracle, DurableRegistry, PassScope},
 		policy::Preparation,
@@ -210,21 +211,110 @@ fn a_lost_chain_does_not_stop_recovery_on_another_chain() {
 	);
 }
 
-/// A chain whose node connection closed has nothing waiting on it, so
-/// recovery has nothing to retry there.
+/// A registry with the `test` domain on [`GENESIS`], decided by `oracle`,
+/// and the `other` domain on [`OTHER_GENESIS`], which no pass decides.
+fn two_chain_registry(oracle: Arc<CountingOracle>) -> DurableRegistry {
+	DurableRegistry::new().serving(test_domain(), oracle).serving_on(
+		DomainId::new("other"),
+		OTHER_GENESIS,
+		CountingOracle::new(usize::MAX),
+	)
+}
+
+/// A registered chain with nothing live, such as People with no Honour vote
+/// pending, costs no head subscription while another chain's rows recover.
+#[test]
+fn a_chain_with_nothing_live_is_not_followed() {
+	let chain = FakeChain::new(130, 140);
+	let heads = chain.script_heads();
+	let _unfollowed_heads = chain.script_heads();
+	let oracle = CountingOracle::new(2);
+	let (_dir, engine, _timer) = engine_with(&chain, two_chain_registry(oracle.clone()));
+	insert(&engine.db, &test_domain(), extrinsic(1, 100, 64));
+	let running = run_in_background(&engine);
+	wait_until(|| oracle.opened.load(Ordering::SeqCst) == 1, "the first pass runs at once");
+
+	heads.unbounded_send(Ok(HeadEvent::Finalized(block(131)))).unwrap();
+
+	wait_until(|| running.is_finished(), "recovery returns");
+	assert_eq!((running.join().unwrap(), chain.state().head_streams.len()), (Ok(()), 1));
+}
+
+/// Once a chain's rows are decided, its new blocks run no pass while
+/// another chain's rows are still live.
+#[test]
+fn blocks_of_a_settled_chain_run_no_pass() {
+	let chain = FakeChain::new(130, 140);
+	let other_heads = chain.script_heads();
+	let _heads = chain.script_heads();
+	let oracle = CountingOracle::new(usize::MAX);
+	let registry = DurableRegistry::new().serving(test_domain(), oracle.clone()).serving_on(
+		DomainId::new("other"),
+		OTHER_GENESIS,
+		CountingOracle::new(2),
+	);
+	let (_dir, engine, _timer) = engine_with(&chain, registry);
+	insert(&engine.db, &test_domain(), extrinsic(1, 100, 64));
+	let other = insert(&engine.db, &DomainId::new("other"), extrinsic(2, 100, 64));
+	let _running = run_in_background(&engine);
+	wait_until(|| oracle.opened.load(Ordering::SeqCst) == 1, "the first pass runs at once");
+	other_heads.unbounded_send(Ok(HeadEvent::Finalized(block(131)))).unwrap();
+	let finalized = Some(DurableTxStatus::FinalizedSuccess { at: None });
+	wait_until(|| block_on(engine.status(other)).unwrap() == finalized, "the row completes");
+
+	other_heads.unbounded_send(Ok(HeadEvent::Finalized(block(132)))).unwrap();
+	// Long enough for a wrongly started pass to open.
+	std::thread::sleep(Duration::from_millis(200));
+
+	assert_eq!(oracle.opened.load(Ordering::SeqCst), 2);
+}
+
+/// A node that stops answering while a row on its chain is live doesn't
+/// stall the passes of another chain: a pass stops waiting for its heads.
+#[test]
+fn live_row_beside_unresponsive_chain() {
+	let chain = FakeChain::new(130, 140);
+	chain.state().unresponsive.insert(OTHER_GENESIS);
+	let heads = chain.script_heads();
+	let oracle = CountingOracle::new(2);
+	let (_dir, engine, timer) = engine_with(&chain, two_chain_registry(oracle.clone()));
+	let id = insert(&engine.db, &test_domain(), extrinsic(1, 100, 64));
+	insert(&engine.db, &DomainId::new("other"), extrinsic(2, 100, 64));
+	let _running = run_in_background(&engine);
+	wait_until(
+		|| chain.state().heads_reads == 2 && oracle.opened.load(Ordering::SeqCst) == 1,
+		"the first pass reads the heads of both chains",
+	);
+
+	timer.advance(HEADS_READ_TIMEOUT);
+	heads.unbounded_send(Ok(HeadEvent::Finalized(block(131)))).unwrap();
+
+	let finalized = Some(DurableTxStatus::FinalizedSuccess { at: None });
+	wait_until(
+		|| block_on(engine.status(id)).unwrap() == finalized,
+		"the row on the answering chain completes",
+	);
+}
+
+/// A chain whose node connection closed once its rows were decided has
+/// nothing waiting on it, so recovery has nothing to retry there.
 #[test]
 fn a_lost_chain_with_nothing_live_does_not_fail_recovery() {
 	let chain = FakeChain::new(130, 140);
 	let _other_heads = chain.script_heads();
 	let lost_heads = chain.script_heads();
-	let other_oracle = CountingOracle::new(2);
+	let other_oracle = CountingOracle::new(3);
 	let registry = DurableRegistry::new()
-		.serving(DomainId::new("lost"), CountingOracle::new(usize::MAX))
+		.serving(DomainId::new("lost"), CountingOracle::new(2))
 		.serving_on(DomainId::new("other"), OTHER_GENESIS, other_oracle.clone());
 	let (_dir, engine, _timer) = engine_with(&chain, registry);
+	let decided = insert(&engine.db, &DomainId::new("lost"), extrinsic(1, 100, 64));
 	insert(&engine.db, &DomainId::new("other"), extrinsic(2, 100, 64));
 	let running = run_in_background(&engine);
 	wait_until(|| other_oracle.opened.load(Ordering::SeqCst) == 1, "the first pass runs at once");
+	lost_heads.unbounded_send(Ok(HeadEvent::Finalized(block(131)))).unwrap();
+	let finalized = Some(DurableTxStatus::FinalizedSuccess { at: None });
+	wait_until(|| block_on(engine.status(decided)).unwrap() == finalized, "the row completes");
 
 	drop(lost_heads);
 
@@ -253,7 +343,7 @@ fn an_unreadable_ledger_counts_as_live() {
 
 	assert_eq!(
 		block_on(fixture.engine.after_pass(&LostChains::default())),
-		ControlFlow::Continue(())
+		ControlFlow::Continue(None)
 	);
 }
 

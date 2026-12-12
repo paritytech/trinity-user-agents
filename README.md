@@ -296,12 +296,13 @@ registered from the catalog, so one for remote nodes never starts the light clie
 for a chain its host did not name. Built with `keep_chains_running()`, a provider keeps each light-client chain
 running after its last connection closes. A light-client connection holds its requests until the chain first
 syncs and then forwards them in order; chain-spec queries, statement-store and
-Bitswap calls, and the `lifecycle_unstable_*` subscription that reports the sync are forwarded at
-once.
+Bitswap calls, the `lifecycle_unstable_*` subscription that reports the sync, and the
+`sudo_unstable_*` calls answered from the client's own state are forwarded at once.
 On native targets every `wss` connection, to a remote node or a light-client bootnode, checks the
 certificate against the webpki roots compiled into the crate, not the operating system's store.
-Every artifact exposes the sync progress of a running chain (phase, peer count,
-stall verdict) as a watch.
+Every artifact exposes the sync progress of a running chain (its phase, its peers on
+each protocol and a stall verdict) as a watch, and the counters and gauges smoldot keeps
+for it as a read.
 The crate
 compiles to one binary artifact per platform, each exposing the same
 `ChainProvider` contract, so a consumer needs neither a Rust toolchain nor a
@@ -359,6 +360,17 @@ runtime's type by name.
 let transaction = contracts.dry_run(&signer, &contract, &input).await?;
 transaction.execute_until_finalized().await?;
 ```
+
+### Calls products hand over
+
+`truapi.signing.createAndSubmitTransaction` takes a SCALE-encoded call for one
+of the caller's accounts. The core decodes it with
+`chain::DecodedCall` against the chain's metadata and asks the user through a
+`Content` review, which carries everything the prompt shows: the asking product
+with the name and icon its manifest gives it, the account that signs, the call's
+pallet and function, and the whole call as text. Hosts show it as given. A call
+with the caller's own account needs no prompt. The core does not register or
+broadcast the call yet. Only native signing hosts serve it.
 
 ### Durable transactions
 
@@ -742,37 +754,63 @@ and on earlier iOS, and `calendar access is turned off` on both. Android fails
 with `the app is not open to ask for alarms` when it cannot show the exact
 alarm prompt. The `truapi` runtime tests cover the product gate, the start-time check, a call
 withdrawn before it reaches the host, the absence of any permission prompt, the
-reply in each version, and host failures. Android and iOS hosts with Sentry enabled report the reminder
-lifecycle through `host.reminder.*` Sentry events without changing reminder
-delivery or cleanup.
+reply in each version, and host failures. Both hosts keep their reminder steps
+on the device, since a step that records normal progress carries no severity
+and so can never be named in the core's marker table.
 
-iOS hosts with Sentry enabled report the steps of each product notification
-through `host.product_notification.*` events, tagged with
-`product_notification.product_id`. An event of a booking that has an id
-carries it as the extra `product_notification.id`. A booking that failed on
-the store or the system leaves through the core's marker table instead, as
+On iOS a product notification leaves the device only through the core's marker
+table. A booking that failed on the store or the system is
 `truapi.product_notification.not_scheduled` at error, and one refused at the
-slot limit as `truapi.product_notification.limit_reached` at warning. Each
+slot limit is `truapi.product_notification.limit_reached` at warning. Each
 carries only the keys the table declares for it, which is where their names,
-their levels and their grouping are settled.
+their levels and their grouping are settled. The steps of a booking that went
+normally stay on the device, as do the iOS host's own chain and session lines,
+so nothing a provider or an operating system wrote leaves with them.
 
-Android hosts with Sentry enabled report the steps of each product
-notification through `host.product_notification.*` events, tagged with
-`product_notification.product_id`. An event of a booking that has an id
-carries it as the extra `product_notification.id`. A booking that broke
-leaves through the core's marker table instead, as
+iOS hosts report a product's payments through the table as well. A payment
+that ended in a failed status is `truapi.product_payment.failed` at warning,
+carrying the product alone: the engine's reason is a sentence it built, and
+some of its sites pass a system error's own description, so nothing names it.
+A payment or a top up the host has no case for is
+`truapi.product_payment.request_failed` at error, carrying the product, which
+of the two was asked for, and the type behind the failure. A refusal the host
+does have a case for reaches the product as that case and reports nothing. A
+stream a product reads payment state from is
+`truapi.product_payment.stream_failed` at warning, carrying which stream it
+was, the type behind the failure, and the product where the stream was scoped
+to one, which the balance stream is not.
+
+On Android a product notification leaves the device only through the core's
+marker table. A booking that broke is
 `truapi.product_notification.not_scheduled` at error, and one refused at the
-slot limit as `truapi.product_notification.limit_reached` at warning. A
+slot limit is `truapi.product_notification.limit_reached` at warning. A
 booking breaks when its new id is already taken, when the system refuses its
 alarm, or when the store fails to read the bookings or to save this one. Each
 marker carries only the keys the table declares for it, which is where their
-names, their levels and their grouping are settled.
+names, their levels and their grouping are settled. The steps of a booking
+that went normally stay on the device, as do the Android host's own chain and
+session lines, so nothing a provider or an operating system wrote leaves with
+them.
+
+Android hosts report a product's payments through the table as well. A payment
+that ended in a failed status is `truapi.product_payment.failed` at warning,
+carrying the product and which of the host's own failure constants it stopped
+on. A payment or a top up the host has no case for is
+`truapi.product_payment.request_failed` at error, carrying the product, which
+of the two was asked for, and what the host named the failure. A refusal the
+host does have a case for reaches the product as that case and reports
+nothing. A stream a product reads payment state from is
+`truapi.product_payment.stream_failed` at warning, carrying which stream it
+was, what the host named the failure, and the product where the stream was
+scoped to one, which the balance stream is not.
 
 `Scanner` (`scan`) opens the host's own QR and barcode viewfinder (RFC
 "Host-drawn scanner"). The Android app draws it. Both CLI host roles answer
 it from `TRUAPI_SCAN_TEXT`, or with a dismissal when it is unset, so the
 battery runs it. The playground's
 Diagnosis skips it, since dot.li has no viewfinder and answers `Unsupported`.
+
+`Honour` (`vote`, `clear`, `statusSubscribe`) casts or clears the user's Honour vote on a subject with the personhood key (RFC "Honour vote"). The device with the key shows the sheet, built from the user's points on the People chain, then submits the transaction through the durable engine. `statusSubscribe` reports each status of the product's latest vote or clear on a subject and ends after `None`, `Done` or `Failed`. The host queries the status again every second until the vote or clear is in a block, then every 6 seconds until it is finalized. `InBlock` carries the block's hash and number, so a product can read the subject's score at that block. In TypeScript the number is a `bigint`, which `JSON.stringify` rejects. A paired host forwards all three calls to the device with the key. The battery and the playground's Diagnosis skip the service, since a vote is a real vote on chain.
 
 To run the playground locally in a plain browser tab, against a signing host on
 your own machine:

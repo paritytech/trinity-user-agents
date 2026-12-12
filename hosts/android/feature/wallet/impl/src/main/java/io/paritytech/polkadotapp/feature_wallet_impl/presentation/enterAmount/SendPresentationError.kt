@@ -14,6 +14,8 @@ fun SendError.toPresentationError(): PresentationThrowable = when (this) {
 
     SendError.BalanceUnavailable -> BalanceUnavailablePresentationError(this)
 
+    SendError.RecipientLeftChat -> RecipientLeftChatPresentationError(this)
+
     is SendError.Unknown -> UnexpectedPresentationError(this)
 }
 
@@ -28,3 +30,7 @@ class NotEnoughFundsPresentationError(cause: Throwable) :
 class BalanceUnavailablePresentationError(cause: Throwable) :
     PresentationThrowable(cause),
     PresentationError by StringResPresentationError(RCommon.string.send_error_balance_unavailable)
+
+class RecipientLeftChatPresentationError(cause: Throwable) :
+    PresentationThrowable(cause),
+    PresentationError by StringResPresentationError(RCommon.string.send_error_recipient_left_chat)

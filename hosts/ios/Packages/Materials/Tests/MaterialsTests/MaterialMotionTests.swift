@@ -1,5 +1,6 @@
 import CoreMotion
 import Foundation
+import simd
 import Testing
 
 @testable import Materials
@@ -25,7 +26,12 @@ struct MaterialMotionTests {
         let rows: [Float] = [1, 0, 0, 0, 0.70710677, -0.70710677, 0, 0.70710677, 0.70710677]
         let motion = MaterialMotion(deviceToWorld: rows)
         #expect((motion.tilt * 100).rounded(.toNearestOrAwayFromZero) == [0, 50])
-        #expect(motion.rotation == [1, 0, 0, 0, 0.70710677, 0.70710677, 0, -0.70710677, 0.70710677])
+        let columns = simd_float3x3(
+            SIMD3(1, 0, 0),
+            SIMD3(0, 0.70710677, 0.70710677),
+            SIMD3(0, -0.70710677, 0.70710677)
+        )
+        #expect(motion.rotation == columns)
     }
 
     @Test func coreMotionMatrixIsTransposedIntoDeviceToWorldRows() {

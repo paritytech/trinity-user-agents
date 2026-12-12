@@ -13,6 +13,7 @@ public final class MaterialsFace {
     private static let logLimit = 20
 
     let gpuContext: GPUContextProtocol
+    let baseScheduler: MaterialsBaseScheduler
     /// Bumped for every new tree, so a node's Base is snapshotted again even when its layers are unchanged.
     private(set) var treeRevision = 0
     public private(set) var materials: ResolvedMaterials?
@@ -26,6 +27,7 @@ public final class MaterialsFace {
     private let logger: SDKLoggerProtocol
     private let recorder: any HostEventRecording
     @ObservationIgnored private var resolution: (any MaterialsResolutionProtocol)?
+    @ObservationIgnored private var shownTree: RendererNode?
     @ObservationIgnored private var resolutionTask: Task<Void, Never>?
     private var prepared: [Int: PreparedNode] = [:]
     @ObservationIgnored private var reportedNodes: Set<Int> = []
@@ -37,7 +39,8 @@ public final class MaterialsFace {
         imageLoader: MaterialImageLoaderProtocol,
         noiseCache: MaterialNoiseCache,
         logger: SDKLoggerProtocol,
-        recorder: any HostEventRecording = NoopHostEventRecorder()
+        recorder: any HostEventRecording = NoopHostEventRecorder(),
+        baseScheduler: MaterialsBaseScheduler
     ) {
         self.context = context
         self.resolver = resolver
@@ -46,6 +49,7 @@ public final class MaterialsFace {
         self.noiseCache = noiseCache
         self.logger = logger
         self.recorder = recorder
+        self.baseScheduler = baseScheduler
     }
 
     isolated deinit {
@@ -54,8 +58,9 @@ public final class MaterialsFace {
         prepared.values.forEach { $0.task?.cancel() }
     }
 
-    /// Follows `tree` in place of the tree followed so far.
+    /// Follows `tree` in place of the tree followed so far. A repeat of the tree it follows changes nothing.
     public func show(_ tree: RendererNode) {
+        guard tree != shownTree || resolution == nil else { return }
         let replaced = resolution
         do {
             let resolution = try resolver.resolveMaterials(
@@ -64,6 +69,7 @@ public final class MaterialsFace {
                 floatFilterable: gpuContext.device.supports32BitFloatFiltering
             )
             follow(resolution)
+            shownTree = tree
         } catch {
             appendLog("resolve: \(error)")
             stopFollowing()
@@ -77,7 +83,6 @@ public final class MaterialsFace {
         let nodes = materials?.nodes ?? []
         return MaterialsNodeModel(
             node: nodes.indices.contains(index) ? nodes[index] : nil,
-            context: context,
             compile: prepared[index]?.compile ?? .notStarted,
             childrenSettled: childrenSettled
         )
@@ -132,6 +137,7 @@ private extension MaterialsFace {
         resolutionTask?.cancel()
         resolutionTask = nil
         resolution = nil
+        shownTree = nil
         apply(nil)
     }
 
@@ -149,7 +155,7 @@ private extension MaterialsFace {
 
     /// Compiles a ready node's layers once. The same layers again keep their renderer.
     func prepareIfNeeded(_ node: NodeMaterials, at index: Int, noiseSeed: UInt32) {
-        guard context.drawsMaterials, case let .ready(layers) = node, !layers.isEmpty else {
+        guard case let .ready(layers) = node, !layers.isEmpty else {
             drop(at: index)
             return
         }
@@ -183,6 +189,7 @@ private extension MaterialsFace {
             appendLog("node \(index) compile: \(error)")
             compile = MaterialsCompileState(failure: error)
         }
+        guard !Task.isCancelled else { return }
         guard prepared[index]?.layers == layers, prepared[index]?.noiseSeed == noiseSeed else { return }
         prepared[index]?.compile = compile
         prepared[index]?.renderer = renderer
@@ -223,8 +230,10 @@ private extension MaterialsCompileState {
     init(failure error: Error) {
         if let image = error as? MaterialImageFailure {
             self = .imageFailed(layer: image.layer, reason: image.reason)
+        } else if let layer = error as? MaterialLayerFailure {
+            self = .failed(layer: layer.layer)
         } else {
-            self = .failed(layer: (error as? MaterialLayerFailure)?.layer ?? 0)
+            self = .gpuFailed
         }
     }
 }

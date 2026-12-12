@@ -46,5 +46,6 @@ public final class AllowancePromptContext {
 
 @MainActor
 public protocol AllowancePromptRouting: ProductsRouting {
-    func showAllowancePrompt(context: AllowancePromptContext)
+    @discardableResult
+    func showAllowancePrompt(context: AllowancePromptContext) -> ProductPresentationCancellation
 }

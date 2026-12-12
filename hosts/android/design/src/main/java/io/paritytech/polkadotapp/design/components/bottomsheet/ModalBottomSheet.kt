@@ -115,7 +115,7 @@ fun NovaBottomSheetSurface(
             .fillMaxWidth()
             .padding(PolkadotTheme.spacings.small)
             .navigationBarsPadding(),
-        shape = PolkadotTheme.shapes.extraLarge,
+        shape = NovaBottomSheetDefaults.shape,
         color = color,
         content = content
     )

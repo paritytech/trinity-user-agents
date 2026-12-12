@@ -17,9 +17,13 @@ import TrUAPIHost
 final class ProductPocketService: @unchecked Sendable {
     /// The cards the host holds, which every surface reads and writes.
     let collection: any PocketCardStore
+    /// Nil where the device cannot draw Materials, which leaves every Materials node Plain.
+    let materialsFaceFactory: MaterialsFaceFactory?
     /// The product held behind the card that was opened last. On the main
     /// actor because what it holds is a web view.
     @MainActor let cardHosts = PocketCardHosts()
+    /// The Materials face of each card on display, shared by the card's Pocket row and its opened screen.
+    @MainActor let materialsFaces = PocketMaterialsFaceCache()
 
     private let logger: CoreEventLoggerProtocol
     private let running = OSAllocatedUnfairLock(initialState: Running())
@@ -43,9 +47,14 @@ final class ProductPocketService: @unchecked Sendable {
         let productImages: ProductImageSources
     }
 
-    init(collection: any PocketCardStore, logger: CoreEventLoggerProtocol = Logger.shared) {
+    init(
+        collection: any PocketCardStore,
+        logger: CoreEventLoggerProtocol = Logger.shared,
+        materialsFaceFactory: MaterialsFaceFactory? = nil
+    ) {
         self.collection = collection
         self.logger = logger
+        self.materialsFaceFactory = materialsFaceFactory
     }
 
     static func make(
@@ -54,7 +63,8 @@ final class ProductPocketService: @unchecked Sendable {
     ) -> ProductPocketService {
         ProductPocketService(
             collection: CorePocketCardStore(runtimeProvider: runtimeProvider, pinned: AssetPinnedPocketCards()),
-            logger: logger
+            logger: logger,
+            materialsFaceFactory: MaterialsFaceFactory.make(runtimeProvider: runtimeProvider)
         )
     }
 
