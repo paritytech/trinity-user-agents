@@ -8,10 +8,11 @@ import Testing
 @Suite("Product payment diagnostics")
 struct ProductPaymentDiagnosticsTests {
     private let recorder = RecordingHostEventRecorder()
+    private let breadcrumbs = RecordingHostBreadcrumbRecorder()
     private let productId = try! ProductId("example.dot")
 
     private var diagnostics: ProductPaymentDiagnostics {
-        ProductPaymentDiagnostics(recorder: recorder, origin: testHostEventOrigin)
+        ProductPaymentDiagnostics(recorder: recorder, breadcrumbs: breadcrumbs, origin: testHostEventOrigin)
     }
 
     @Test func aFailedPaymentNamesTheProductAndNotTheEnginesWords() {
@@ -67,6 +68,27 @@ struct ProductPaymentDiagnosticsTests {
         _ = RustPaymentsBridge.codedTopUpError(error, productId: productId, diagnostics: diagnostics)
 
         #expect(recorder.events.isEmpty)
+        #expect(breadcrumbs.crumbs.isEmpty)
+    }
+
+    @Test func aMarkerTheTableExportsGoesOnTheTrailWithTheAttributesItDeclared() {
+        diagnostics.failed(productId: productId)
+
+        #expect(
+            breadcrumbs.crumbs == [
+                expectedHostMarkerCrumb(
+                    "truapi.product_payment.failed",
+                    level: .warning,
+                    attributes: ["product": .text("example.dot")]
+                )
+            ]
+        )
+    }
+
+    @Test func aMarkerTheTableExportsAtErrorGoesOnTheTrailAtError() {
+        diagnostics.requestFailed(productId: productId, request: .payment, error: SampleFailure.boom)
+
+        #expect(breadcrumbs.crumbs.map(\.level) == [.error])
     }
 
     @Test func aTopUpFailureTheHostCouldNotNameReportsTheMarker() {

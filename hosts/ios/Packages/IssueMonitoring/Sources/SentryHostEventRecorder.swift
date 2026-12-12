@@ -21,16 +21,6 @@
                 sentryEvent.context = ["counters": event.counters]
             }
 
-            // The trail a later crash carries. A host marker is on it as well as
-            // in its own group, since a crash is read by what came before it.
-            SentrySDK.addBreadcrumb(
-                hostBreadcrumb(
-                    marker: event.name,
-                    level: event.level,
-                    data: event.tags.merging(event.extras.mapValues(\.sentryValue)) { _, extra in extra }
-                )
-            )
-
             SentrySDK.capture(event: sentryEvent)
         }
     }

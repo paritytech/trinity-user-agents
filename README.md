@@ -804,15 +804,19 @@ nothing. A stream a product reads payment state from is
 was, what the host named the failure, and the product where the stream was
 scoped to one, which the balance stream is not.
 
-On iOS a crash carries a trail of the exported markers raised before it, which
-is the only thing the reporting backend attaches to an event. A marker is on
-the trail under the name the table gave it, at the level it declared, with the
-attributes that entry declares and nothing else, so the trail says what the
-core and the host were doing without carrying anything a provider, a product,
-a peer or an operating system wrote. The automatic sources stay off and a gate
-admits that one shape, which is what holds if a source is turned back on. The
-trail keeps the newest hundred markers, and a core line carrying free text
-goes on no trail, since no table entry declared what it holds.
+On iOS every issue carries a trail of the exported markers raised before it,
+which is the only thing the reporting backend attaches to an event, so a crash
+that arrives with a stack trace and nothing else is read by what came before
+it. A marker is on the trail under the name the table gave it, at the level it
+declared, with the attributes that entry declares and nothing else, so the
+trail says what the core and the host were doing without carrying anything a
+provider, a product, a peer or an operating system wrote. The automatic
+sources stay off where the SDK has a switch for them, and a gate admits that
+one shape, which is what holds for the rest and for any source turned back on.
+The trail keeps the newest hundred markers, and a core line carrying free text
+goes on no trail, since no table entry declared what it holds. A core marker
+reaches the trail on the logger's own queue, so the last marker before an
+abort can lose that race.
 
 `Scanner` (`scan`) opens the host's own QR and barcode viewfinder (RFC
 "Host-drawn scanner"). The Android app draws it. Both CLI host roles answer

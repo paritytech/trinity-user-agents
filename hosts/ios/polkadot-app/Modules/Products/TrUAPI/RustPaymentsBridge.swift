@@ -25,7 +25,8 @@ final class RustPaymentsBridge: TopUpHostBridge, PaymentHostBridge, BalanceHostB
         payments: ProductPayments,
         logger: LoggerProtocol,
         diagnostics: ProductPaymentDiagnostics = ProductPaymentDiagnostics(
-            recorder: IssueMonitoringFactory.createHostEventRecorder()
+            recorder: IssueMonitoringFactory.createHostEventRecorder(),
+            breadcrumbs: IssueMonitoringFactory.createHostBreadcrumbRecorder()
         )
     ) {
         self.payments = payments
