@@ -815,9 +815,10 @@ automatic sources stay off where the SDK has a switch for them, and a gate
 admits that one shape, which is what holds for the rest and for any source
 turned back on. The trail keeps the newest hundred markers, and a core line
 carrying free text goes on no trail, since no table entry declared what it
-holds. The last marker before an abort can be missing either way, since a core
-marker reaches the trail on the logger's own queue and the copy a crash in the
-core is read from is written on the SDK's.
+holds. The last marker before an abort can be missing on either host, for a
+different reason on each: on iOS a core marker reaches the trail on the
+logger's own queue, and on Android the copy a crash in the core is read from
+is written on the SDK's own executor.
 
 `Scanner` (`scan`) opens the host's own QR and barcode viewfinder (RFC
 "Host-drawn scanner"). The Android app draws it. Both CLI host roles answer
