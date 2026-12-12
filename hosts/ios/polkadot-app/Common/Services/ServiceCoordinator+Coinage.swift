@@ -166,7 +166,7 @@ private extension ServiceCoordinator {
         )
         guard let monitorFactory = try? extrinsicMonitorFacade.createMonitorFactory(
             chain: chain,
-            requiring: RequiredTransactionExtensions.coinage
+            building: .coinage
         ) else {
             logger.error("Failed to create extrinsic monitor factory")
             return nil

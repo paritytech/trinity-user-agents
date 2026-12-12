@@ -27,9 +27,9 @@ extension ServiceCoordinator {
             chainTools: DurableChainToolsProvider(
                 chainRegistry: chainRegistry,
                 extrinsicFacade: extrinsicFacade,
-                requiredExtensions: [
-                    AppConfig.Chains.assethubChain: RequiredTransactionExtensions.installationRegistration,
-                    AppConfig.Chains.peopleChain: RequiredTransactionExtensions.peopleDurable
+                transactions: [
+                    AppConfig.Chains.assethubChain: .installationRegistration,
+                    AppConfig.Chains.peopleChain: .peopleDurable
                 ]
             ),
             backgroundExecutor: ConnectionRetainingExecutor(provider: chainRegistry),

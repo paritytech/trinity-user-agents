@@ -85,7 +85,7 @@ use truapi::latest;
 
 use crate::{
 	PairingProposal, PrivilegedProduct, ProductId, ProductIdError,
-	chain::{ExtrinsicVersion, ExtrinsicVersionError, TransactionSigning},
+	chain::{ExtrinsicVersion, ExtrinsicVersionError, HostTransaction},
 	host_logic::dotns,
 	platform::UserConfirmationReview,
 	stack::{BuildConfig, Stack},
@@ -274,17 +274,16 @@ pub fn parse_dev_server(input: String) -> Result<DevServerProduct, DevServerErro
 	input.parse()
 }
 
-/// The extrinsic version for a transaction a host builds itself on the
-/// runtime `metadata` describes, carrying `extensions` and signed as
-/// `signing` says. See [`ExtrinsicVersion::for_metadata`].
+/// The extrinsic version a host builds `transaction` as on the runtime
+/// `metadata` describes.
+///
+/// Fails as [`HostTransaction::extrinsic_version`] does.
 #[uniffi::export]
-pub fn extrinsic_version_for_metadata(
+pub fn extrinsic_version_for_host_transaction(
+	transaction: HostTransaction,
 	metadata: Vec<u8>,
-	extensions: Vec<String>,
-	signing: TransactionSigning,
 ) -> Result<ExtrinsicVersion, ExtrinsicVersionError> {
-	let extensions: Vec<&str> = extensions.iter().map(String::as_str).collect();
-	ExtrinsicVersion::for_metadata(&metadata, &extensions, signing)
+	transaction.extrinsic_version(&metadata)
 }
 
 /// The bridge script a host injects into a product's web view, for the `port`

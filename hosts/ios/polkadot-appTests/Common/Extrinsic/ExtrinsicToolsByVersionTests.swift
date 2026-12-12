@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import SubstrateSdk
+import TrUAPIHost
 @testable import polkadot_app
 
 @Suite("ExtrinsicToolsByVersion")
@@ -17,13 +18,13 @@ struct ExtrinsicToolsByVersionTests {
         #expect([beforeUpgrade, afterUpgrade] == [.V5(extensionVersion: 0), .V5(extensionVersion: 1)])
     }
 
-    @Test("tools are built once per version, and what the flow needs decides the version")
+    @Test("tools are built once per version, and the kind of transaction decides the version")
     func toolsBuiltOncePerVersion() async throws {
         let versions = StubVersionProvider(version: .V4)
         var built: [Extrinsic.Version] = []
         let tools = ExtrinsicToolsByVersion(
             chainId: AppConfig.Chains.peopleChain,
-            required: .resources,
+            transaction: .resources,
             versionProvider: versions
         ) { version in
             built.append(version)
@@ -40,7 +41,7 @@ struct ExtrinsicToolsByVersionTests {
     private func makeTools(versionProvider: ExtrinsicVersionProviding) -> ExtrinsicToolsByVersion<Extrinsic.Version> {
         ExtrinsicToolsByVersion(
             chainId: AppConfig.Chains.peopleChain,
-            required: .installationRegistration,
+            transaction: .installationRegistration,
             versionProvider: versionProvider
         ) { $0 }
     }
@@ -48,7 +49,7 @@ struct ExtrinsicToolsByVersionTests {
 
 private final class StubVersionProvider: ExtrinsicVersionProviding, @unchecked Sendable {
     var version: Extrinsic.Version
-    private(set) var asked: [RequiredTransactionExtensions] = []
+    private(set) var asked: [HostTransaction] = []
 
     init(version: Extrinsic.Version) {
         self.version = version
@@ -56,9 +57,9 @@ private final class StubVersionProvider: ExtrinsicVersionProviding, @unchecked S
 
     func getExtrinsicVersion(
         for _: ChainId,
-        carrying required: RequiredTransactionExtensions
+        building transaction: HostTransaction
     ) async throws -> Extrinsic.Version {
-        asked.append(required)
+        asked.append(transaction)
         return version
     }
 }

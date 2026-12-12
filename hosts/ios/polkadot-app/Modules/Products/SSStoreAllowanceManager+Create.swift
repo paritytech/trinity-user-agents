@@ -141,7 +141,7 @@ private extension SSStoreAllowanceManager {
         chain: ChainModel,
         extrinsicFacade: ExtrinsicSubmissionMonitorFacade
     ) throws -> SlotAssignmentSubmitter {
-        let monitorFactory = try extrinsicFacade.createMonitorFactory(chain: chain, requiring: .statementStore)
+        let monitorFactory = try extrinsicFacade.createMonitorFactory(chain: chain, building: .statementStore)
         return SlotAssignmentSubmitter(monitorFactory: monitorFactory)
     }
 
@@ -152,7 +152,7 @@ private extension SSStoreAllowanceManager {
         operationQueue: OperationQueue,
         logger: LoggerProtocol
     ) throws -> SlotReplacementValidator {
-        let operationFactory = try extrinsicFacade.createOperationFactory(chain: chain, requiring: .statementStore)
+        let operationFactory = try extrinsicFacade.createOperationFactory(chain: chain, building: .statementStore)
         return SlotReplacementValidator(
             operationFactory: operationFactory,
             validationApi: TaggedTransactionQueueApi(chainRegistry: chainRegistry, operationQueue: operationQueue),

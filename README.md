@@ -344,10 +344,12 @@ The core reads the extrinsic version from the runtime's metadata at the birth
 block. It uses the newest V5 pipeline that can carry the build, and V4 for a signed
 build that no V5 pipeline can carry. `choose_extrinsic_version` in
 `rust/crates/truapi/src/chain/extrinsic/version.rs` states the rule. A native
-host that builds its own transactions gets their version from
-`ExtrinsicVersion::for_metadata` (`extrinsicVersionForMetadata` in the
-bindings), which applies the same rule to the metadata the host stored and
-refuses V4 unless every transaction of that kind is signed. Each
+host that builds its own transactions names their kind, a `HostTransaction`,
+and gets their version from `HostTransaction::extrinsic_version`
+(`extrinsicVersionForHostTransaction` in the bindings). The core keeps the
+extensions each kind carries and whether it is signed. It applies the same rule
+to the metadata the host stored and refuses V4 unless every transaction of that
+kind is signed. Each
 authorizer is a typed transaction extension (`AsResourcesExtension`,
 `AsPgasExtension`, `AsDotnsGatewayExtension`) whose value encodes against the
 runtime's type by name.

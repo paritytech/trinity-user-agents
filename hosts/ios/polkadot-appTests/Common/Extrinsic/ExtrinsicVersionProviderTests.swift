@@ -21,7 +21,7 @@ struct ExtrinsicVersionProviderTests {
         )
 
         await #expect(throws: BaseOperationError.self) {
-            try await provider.getExtrinsicVersion(for: chainId, carrying: .resources)
+            try await provider.getExtrinsicVersion(for: chainId, building: .resources)
         }
         #expect(items.fetches == 0)
     }
@@ -34,7 +34,7 @@ struct ExtrinsicVersionProviderTests {
         )
 
         await #expect(throws: ExtrinsicVersionProviderError.self) {
-            try await provider.getExtrinsicVersion(for: chainId, carrying: .resources)
+            try await provider.getExtrinsicVersion(for: chainId, building: .resources)
         }
     }
 
@@ -50,7 +50,7 @@ struct ExtrinsicVersionProviderTests {
 
         let expected = ExtrinsicVersionError.Metadata(reason: "the runtime has no metadata at that version")
         await #expect(throws: expected) {
-            try await provider.getExtrinsicVersion(for: chainId, carrying: .resources)
+            try await provider.getExtrinsicVersion(for: chainId, building: .resources)
         }
     }
 
@@ -65,38 +65,34 @@ struct ExtrinsicVersionProviderTests {
             metadataItemProvider: items,
             versionForMetadata: core.answer
         )
-        let signed = RequiredTransactionExtensions.installationRegistration
+        let signed = HostTransaction.installationRegistration
 
         let beforeUpgrade = [
-            try await provider.getExtrinsicVersion(for: chainId, carrying: signed),
-            try await provider.getExtrinsicVersion(for: chainId, carrying: signed)
+            try await provider.getExtrinsicVersion(for: chainId, building: signed),
+            try await provider.getExtrinsicVersion(for: chainId, building: signed)
         ]
         runtime.specVersion = 2
         items.item = StubMetadataItem(version: 2, metadata: Data([0x02]))
-        let afterUpgrade = try await provider.getExtrinsicVersion(for: chainId, carrying: signed)
+        let afterUpgrade = try await provider.getExtrinsicVersion(for: chainId, building: signed)
 
         #expect(beforeUpgrade == [.V5(extensionVersion: 1), .V5(extensionVersion: 1)])
         #expect(afterUpgrade == .V4)
         #expect(core.asked.map(\.metadata) == [Data([0x01]), Data([0x02])])
     }
 
-    @Test("flows that differ only in signing each get the core's own answer")
-    func signingReachesTheCore() async throws {
+    @Test("each kind of transaction on the same runtime gets the core's own answer")
+    func eachKindAsksTheCore() async throws {
         let core = StubCore(answers: [Data([0x01]): .v4])
         let provider = ExtrinsicVersionProvider(
             chainRegistry: registry(runtime: MockCoderFactory()),
             metadataItemProvider: StubMetadataItemProvider(item: StubMetadataItem(version: 1, metadata: Data([0x01]))),
             versionForMetadata: core.answer
         )
-        let alwaysSigned = RequiredTransactionExtensions(
-            extensions: RequiredTransactionExtensions.coinage.extensions,
-            signing: .always
-        )
 
-        _ = try await provider.getExtrinsicVersion(for: chainId, carrying: alwaysSigned)
-        _ = try await provider.getExtrinsicVersion(for: chainId, carrying: .coinage)
+        _ = try await provider.getExtrinsicVersion(for: chainId, building: .resources)
+        _ = try await provider.getExtrinsicVersion(for: chainId, building: .statementStore)
 
-        #expect(core.asked.map(\.required) == [alwaysSigned, .coinage])
+        #expect(core.asked.map(\.transaction) == [.resources, .statementStore])
     }
 }
 
@@ -133,7 +129,7 @@ private final class StubMetadataItemProvider: RuntimeMetadataItemProviding, @unc
 private final class StubCore: @unchecked Sendable {
     struct Question: Equatable {
         let metadata: Data
-        let required: RequiredTransactionExtensions
+        let transaction: HostTransaction
     }
 
     struct UnknownMetadata: Error {}
@@ -145,8 +141,8 @@ private final class StubCore: @unchecked Sendable {
         self.answers = answers
     }
 
-    func answer(metadata: Data, required: RequiredTransactionExtensions) throws -> ExtrinsicVersion {
-        asked.append(Question(metadata: metadata, required: required))
+    func answer(metadata: Data, transaction: HostTransaction) throws -> ExtrinsicVersion {
+        asked.append(Question(metadata: metadata, transaction: transaction))
         guard let answer = answers[metadata] else { throw UnknownMetadata() }
         return answer
     }

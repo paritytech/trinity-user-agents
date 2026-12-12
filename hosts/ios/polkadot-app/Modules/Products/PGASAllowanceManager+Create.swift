@@ -58,7 +58,7 @@ extension PGASAllowanceManager {
         do {
             monitorFactory = try extrinsicFacade.createMonitorFactory(
                 chain: ahChain,
-                requiring: RequiredTransactionExtensions.pgasClaim
+                building: .pgasClaim
             )
         } catch {
             logger.error("PGAS disabled: monitor factory failed: \(error)")

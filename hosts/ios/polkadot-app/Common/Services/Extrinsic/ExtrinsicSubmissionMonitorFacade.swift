@@ -4,6 +4,7 @@ import SubstrateSdk
 import SubstrateStorageQuery
 import Operation_iOS
 import ChainRegistry
+import TrUAPIHost
 
 final class ExtrinsicSubmissionMonitorFacade {
     let chainRegistry: ChainRegistryProtocol
@@ -53,16 +54,16 @@ final class ExtrinsicSubmissionMonitorFacade {
 }
 
 extension ExtrinsicSubmissionMonitorFacade {
-    /// Submits and watches transactions on `chain` that need `required`.
+    /// Submits and watches `transaction`s on `chain`.
     func createMonitorFactory(
         chain: ChainProtocol,
-        requiring required: RequiredTransactionExtensions
+        building transaction: HostTransaction
     ) throws -> ExtrinsicSubmitMonitorFactoryProtocol {
         let statusService = try createStatusService(chain: chain)
 
         let factories = ExtrinsicToolsByVersion<ExtrinsicSubmitMonitorFactoryProtocol>(
             chainId: chain.chainId,
-            required: required,
+            transaction: transaction,
             versionProvider: versionProvider
         ) { [extrinsicServiceFactory, operationQueue, logger] extrinsicVersion in
             try ExtrinsicSubmissionMonitorFactory(
@@ -80,15 +81,15 @@ extension ExtrinsicSubmissionMonitorFacade {
         return VersionResolvingMonitorFactory(factories: factories, operationQueue: operationQueue)
     }
 
-    /// Builds transactions on `chain` that need `required` up front, for a caller that needs the built
-    /// model before submission.
+    /// Builds `transaction`s on `chain` up front, for a caller that needs the built model before
+    /// submission.
     func createOperationFactory(
         chain: ChainProtocol,
-        requiring required: RequiredTransactionExtensions
+        building transaction: HostTransaction
     ) throws -> ExtrinsicOperationFactoryProtocol {
         let factories = ExtrinsicToolsByVersion<ExtrinsicOperationFactoryProtocol>(
             chainId: chain.chainId,
-            required: required,
+            transaction: transaction,
             versionProvider: versionProvider
         ) { [extrinsicServiceFactory] extrinsicVersion in
             try extrinsicServiceFactory.createOperationFactory(chain: chain, extrinsicVersion: extrinsicVersion)

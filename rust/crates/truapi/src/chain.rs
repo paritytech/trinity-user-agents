@@ -41,8 +41,8 @@ pub use block_backend::{BlockBackend, DispatchOutcome};
 pub use extrinsic::{
 	CallDecodeError, DEFAULT_MORTALITY_PERIOD, DecodedCall, ExtensionError, ExtrinsicBuildError,
 	ExtrinsicBuilder, ExtrinsicOrigin, ExtrinsicService, ExtrinsicServiceDeps, ExtrinsicVersion,
-	ExtrinsicVersionError, InheritedImplication, SubstrateSigner, TransactionExtension,
-	TransactionSigning, UnfitVersion, runtime_metadata_bytes,
+	ExtrinsicVersionError, HostTransaction, InheritedImplication, SubstrateSigner,
+	TransactionExtension, UnfitVersion, runtime_metadata_bytes,
 };
 pub use heads::{ChainHeads, HeadEvent, Heads};
 pub use mortality::{MortalExtrinsic, Mortality, MortalityError};

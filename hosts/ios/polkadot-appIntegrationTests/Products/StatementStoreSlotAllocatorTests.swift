@@ -69,7 +69,7 @@ final class StatementStoreSlotAllocatorTests: XCTestCase {
         let chain = try chainRegistry.getChainOrError(for: KnownChainId.previewNetPeople)
         let monitorFactory = try facade.createMonitorFactory(
             chain: chain,
-            requiring: RequiredTransactionExtensions.statementStore
+            building: .statementStore
         )
 
         let timeProvider = ChainTimeProvider(
@@ -114,7 +114,7 @@ final class StatementStoreSlotAllocatorTests: XCTestCase {
         let replacementValidator = try SlotReplacementValidator(
             operationFactory: facade.createOperationFactory(
                 chain: chain,
-                requiring: RequiredTransactionExtensions.statementStore
+                building: .statementStore
             ),
             validationApi: TaggedTransactionQueueApi(chainRegistry: chainRegistry, operationQueue: operationQueue),
             blockInfoProvider: BlockInfoProvider(

@@ -7,6 +7,7 @@ import Foundation
 import os
 import SubstrateSdk
 import SubstrateSdkExt
+import TrUAPIHost
 
 /// The app's chain-bound extrinsic tools for the durability engine, resolved from the chain registry.
 ///
@@ -15,9 +16,8 @@ import SubstrateSdkExt
 /// of reusing a version the chain no longer takes (a signed V5 on a pipeline without
 /// `VerifyMultiSignature` would go out unsigned). The fee estimator resolves its version the same way, so
 /// the estimate and the submission agree. The engine's requests do not say what they carry, so
-/// `requiredExtensions` describes every durable transaction on each chain, and the version is one whose
-/// pipeline lists everything those transactions carry. A chain `requiredExtensions` does not name has no
-/// durable transactions.
+/// `transactions` names the kind that covers every durable transaction on each chain, and the version is
+/// the one for that kind. A chain `transactions` does not name has no durable transactions.
 final class DurableChainToolsProvider: DurableChainToolsProviding, @unchecked Sendable {
     struct Tools {
         let operationFactory: any ExtrinsicOperationFactoryProtocol
@@ -26,17 +26,17 @@ final class DurableChainToolsProvider: DurableChainToolsProviding, @unchecked Se
 
     private let chainRegistry: ChainRegistryProtocol
     private let extrinsicFacade: ExtrinsicSubmissionMonitorFacade
-    private let requiredExtensions: [ChainId: RequiredTransactionExtensions]
+    private let transactions: [ChainId: HostTransaction]
     private let toolsByChain = OSAllocatedUnfairLock<[ChainId: ExtrinsicToolsByVersion<Tools>]>(initialState: [:])
 
     init(
         chainRegistry: ChainRegistryProtocol,
         extrinsicFacade: ExtrinsicSubmissionMonitorFacade,
-        requiredExtensions: [ChainId: RequiredTransactionExtensions]
+        transactions: [ChainId: HostTransaction]
     ) {
         self.chainRegistry = chainRegistry
         self.extrinsicFacade = extrinsicFacade
-        self.requiredExtensions = requiredExtensions
+        self.transactions = transactions
     }
 
     func extrinsicOperationFactory(for chainId: ChainId) async throws -> any ExtrinsicOperationFactoryProtocol {
@@ -49,13 +49,13 @@ final class DurableChainToolsProvider: DurableChainToolsProviding, @unchecked Se
 }
 
 enum DurableChainToolsError: Error {
-    /// No durable transaction lives on the chain, so nothing names the extensions one would carry.
+    /// No durable transaction lives on the chain, so no kind of transaction is named for it.
     case unexpectedChain(ChainId)
 }
 
 private extension DurableChainToolsProvider {
     func toolsByVersion(for chainId: ChainId) throws -> ExtrinsicToolsByVersion<Tools> {
-        guard let required = requiredExtensions[chainId] else {
+        guard let transaction = transactions[chainId] else {
             throw DurableChainToolsError.unexpectedChain(chainId)
         }
 
@@ -64,7 +64,7 @@ private extension DurableChainToolsProvider {
 
             let made = ExtrinsicToolsByVersion<Tools>(
                 chainId: chainId,
-                required: required,
+                transaction: transaction,
                 versionProvider: extrinsicFacade.versionProvider
             ) { [chainRegistry, extrinsicFacade] extrinsicVersion in
                 guard let chain = chainRegistry.getChain(for: chainId) else {

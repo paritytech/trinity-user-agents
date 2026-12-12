@@ -11,8 +11,9 @@ On the networks the hosts ship today this matches what iOS, Android and the `tru
 Asset Hub on pipeline 1, Bulletin as V4. Web and Node hosts configured V4 for every chain, so their core builds on
 People and Asset Hub now use pipeline 1.
 
-A native host that builds its own transactions gets their version from `extrinsicVersionForMetadata`, which follows the
-same rule.
+A native host that builds its own transactions names their kind, a `HostTransaction` such as `PgasClaim` or `Coinage`,
+and gets their version from `extrinsicVersionForHostTransaction`. The core keeps the extensions each kind carries and
+whether it is signed, so a native host does not keep that list itself.
 
 Breaking for hosts: the core no longer asks for extension versions, so a web or Node host drops `extrinsicVersion` from
 its callbacks, and a Swift or Kotlin `HostBridge` drops `transactionExtensionVersions()`.

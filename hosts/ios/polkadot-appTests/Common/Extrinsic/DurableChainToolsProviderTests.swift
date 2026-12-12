@@ -14,7 +14,7 @@ struct DurableChainToolsProviderTests {
                 substrateStorageFacade: SubstrateStorageTestFacade(),
                 operationQueue: OperationQueue()
             ),
-            requiredExtensions: [AppConfig.Chains.peopleChain: RequiredTransactionExtensions.peopleDurable]
+            transactions: [AppConfig.Chains.peopleChain: .peopleDurable]
         )
 
         await #expect(throws: DurableChainToolsError.self) {

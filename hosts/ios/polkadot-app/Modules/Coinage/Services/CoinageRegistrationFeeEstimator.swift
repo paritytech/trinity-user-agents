@@ -6,7 +6,7 @@ import SubstrateSdk
 
 /// Estimates the fee of the installation registration extrinsic on the contract's chain, at the version the
 /// durable engine submits it in: both resolve the version for
-/// ``RequiredTransactionExtensions/installationRegistration`` when they build.
+/// `HostTransaction.installationRegistration` when they build.
 final class CoinageRegistrationFeeEstimator: RegistrationFeeEstimating, @unchecked Sendable {
     private let chain: ChainProtocol
     private let extrinsicFacade: ExtrinsicSubmissionMonitorFacade
@@ -21,7 +21,7 @@ final class CoinageRegistrationFeeEstimator: RegistrationFeeEstimating, @uncheck
         origin: any ExtrinsicOriginDefining
     ) async throws -> BigUInt {
         try await extrinsicFacade
-            .createOperationFactory(chain: chain, requiring: RequiredTransactionExtensions.installationRegistration)
+            .createOperationFactory(chain: chain, building: .installationRegistration)
             .estimateFeeOperation(builder, origin: origin, payingIn: nil)
             .asyncExecute()
             .amount

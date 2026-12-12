@@ -32,19 +32,19 @@ use subxt::{
 
 use super::{
 	ExtensionError, ExtrinsicBuildError, ExtrinsicBuilder, ExtrinsicVersion, ExtrinsicVersionError,
-	InheritedImplication, TransactionExtension, UnfitVersion,
+	HostTransaction, InheritedImplication, TransactionExtension, UnfitVersion,
 	builder::RuntimeAtBirth,
 	signature::VerifySignatureExtension,
-	version::{TransactionSigning, pipeline_names},
+	version::{self, TransactionSigning, pipeline_names},
 	well_known::default_value_for_type,
 };
 use crate::{
 	chain::{HashAndNumber, MortalExtrinsic, extrinsic::tests::offline_source::OfflineSource},
-	host_logic::dotns_gateway::AsDotnsGatewayExtension,
 	host_internal::extrinsic::{
 		Sr25519Signer,
 		tests::{BULLETIN_METADATA_BYTES, bulletin_chain_state, split_v4},
 	},
+	host_logic::dotns_gateway::AsDotnsGatewayExtension,
 };
 
 const PEOPLE: &[u8] = include_bytes!(concat!(
@@ -397,9 +397,15 @@ fn asset_hub_with_pipelines(pipelines: &[Vec<String>]) -> Metadata {
 
 /// The `RuntimeMetadataPrefixed` bytes of [`asset_hub_with_pipelines`].
 fn asset_hub_bytes_with_pipelines(pipelines: &[Vec<String>]) -> Vec<u8> {
-	let mut prefixed = RuntimeMetadataPrefixed::decode(&mut &ASSET_HUB[..]).unwrap();
+	bytes_with_pipelines(ASSET_HUB, pipelines)
+}
+
+/// The fixture runtime `base` with its pipelines replaced, as
+/// [`asset_hub_with_pipelines`] describes.
+fn bytes_with_pipelines(base: &[u8], pipelines: &[Vec<String>]) -> Vec<u8> {
+	let mut prefixed = RuntimeMetadataPrefixed::decode(&mut &base[..]).unwrap();
 	let RuntimeMetadata::V16(runtime) = &mut prefixed.1 else {
-		panic!("the Asset Hub fixture is metadata v16");
+		panic!("the fixture is metadata v16");
 	};
 	let extensions = &mut runtime.extrinsic.transaction_extensions;
 	let restrict_origins = extensions
@@ -553,7 +559,7 @@ fn a_host_transaction_takes_the_newest_pipeline_listing_what_it_carries() {
 	let metadata = asset_hub_bytes_with_pipelines(&[with_signature, without_signature.clone()]);
 	let relay_like = asset_hub_bytes_with_pipelines(&[without_signature]);
 	let version_for = |metadata: &[u8], extensions: &[&str], signing| {
-		ExtrinsicVersion::for_metadata(metadata, extensions, signing).unwrap()
+		version::for_metadata(metadata, extensions, signing).unwrap()
 	};
 
 	assert_eq!(
@@ -585,8 +591,8 @@ fn both_forms_of_stored_metadata_give_the_same_version() {
 
 	assert_eq!(
 		[
-			ExtrinsicVersion::for_metadata(&bare, &["AsPgas"], TransactionSigning::Never),
-			ExtrinsicVersion::for_metadata(&at_version, &["AsPgas"], TransactionSigning::Never),
+			version::for_metadata(&bare, &["AsPgas"], TransactionSigning::Never),
+			version::for_metadata(&at_version, &["AsPgas"], TransactionSigning::Never),
 		],
 		[
 			Ok(ExtrinsicVersion::V5 { extension_version: 0 }),
@@ -601,7 +607,7 @@ fn both_forms_of_stored_metadata_give_the_same_version() {
 fn bytes_that_are_not_metadata_are_refused() {
 	for bytes in [None::<Vec<u8>>.encode(), b"not metadata".to_vec()] {
 		std::assert_matches!(
-			ExtrinsicVersion::for_metadata(&bytes, &[], TransactionSigning::Never),
+			version::for_metadata(&bytes, &[], TransactionSigning::Never),
 			Err(ExtrinsicVersionError::Metadata { .. })
 		);
 	}
@@ -612,8 +618,7 @@ fn bytes_that_are_not_metadata_are_refused() {
 /// signed. An unsigned one would reach the chain with no origin at all.
 #[test]
 fn only_always_signed_host_transactions_take_v4() {
-	let version_for =
-		|signing| ExtrinsicVersion::for_metadata(BULLETIN_METADATA_BYTES, &[], signing);
+	let version_for = |signing| version::for_metadata(BULLETIN_METADATA_BYTES, &[], signing);
 
 	assert_eq!(
 		[
@@ -626,6 +631,74 @@ fn only_always_signed_host_transactions_take_v4() {
 			Err(ExtrinsicVersionError::UnsignedV4),
 			Err(ExtrinsicVersionError::UnsignedV4),
 		]
+	);
+}
+
+/// A kind of host transaction can only go on a pipeline that lists every
+/// extension it names. On a pipeline without `VerifyMultiSignature`, a kind
+/// that is never signed still goes, one that is always signed falls back to
+/// V4, and one that is signed only sometimes is refused. A table row that
+/// dropped an extension or misstated the signing would send the host's
+/// transactions out without their origin or their signature.
+#[test]
+fn each_host_transaction_needs_what_it_names() {
+	let people = pipeline_names(&Metadata::decode_from(PEOPLE).unwrap(), 0).unwrap();
+	let (_, asset_hub) = asset_hub_pipelines();
+	let kinds = [
+		HostTransaction::Coinage,
+		HostTransaction::InstallationRegistration,
+		HostTransaction::PgasClaim,
+		HostTransaction::Resources,
+		HostTransaction::StatementStore,
+		HostTransaction::PeopleDurable,
+		HostTransaction::PeopleLite,
+	];
+	let mut without_signature = Vec::new();
+	let mut carried_without = Vec::new();
+	for kind in kinds {
+		let (base, pipeline, names): (_, _, &[&str]) = match kind {
+			HostTransaction::Coinage => (PEOPLE, &people, &["AsCoinage"]),
+			HostTransaction::InstallationRegistration => (ASSET_HUB, &asset_hub, &[]),
+			HostTransaction::PgasClaim => (ASSET_HUB, &asset_hub, &["AsPgas"]),
+			HostTransaction::Resources => (PEOPLE, &people, &["AsResources"]),
+			HostTransaction::StatementStore => {
+				(PEOPLE, &people, &["AsResources", "RestrictOrigins"])
+			},
+			HostTransaction::PeopleDurable => (PEOPLE, &people, &["AsCoinage", "AsResources"]),
+			HostTransaction::PeopleLite => {
+				(PEOPLE, &people, &["PeopleLiteAuth", "RestrictOrigins"])
+			},
+		};
+		let only_pipeline_without = |dropped: &str| {
+			let kept: Vec<String> =
+				pipeline.iter().filter(|name| *name != dropped).cloned().collect();
+			bytes_with_pipelines(base, &[kept])
+		};
+		without_signature
+			.push(kind.extrinsic_version(&only_pipeline_without("VerifyMultiSignature")));
+		for name in names {
+			let version = kind.extrinsic_version(&only_pipeline_without(name));
+			if !matches!(version, Err(ExtrinsicVersionError::NoFitVersion { .. })) {
+				carried_without.push(*name);
+			}
+		}
+	}
+
+	let general = ExtrinsicVersion::V5 { extension_version: 0 };
+	assert_eq!(
+		(without_signature, carried_without),
+		(
+			vec![
+				Err(ExtrinsicVersionError::UnsignedV4),
+				Ok(ExtrinsicVersion::V4),
+				Ok(general),
+				Ok(general),
+				Ok(general),
+				Err(ExtrinsicVersionError::UnsignedV4),
+				Ok(ExtrinsicVersion::V4),
+			],
+			vec![],
+		)
 	);
 }
 

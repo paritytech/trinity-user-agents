@@ -13,6 +13,7 @@ import KeyDerivation
 import Individuality
 import AssetsManagement
 import ChainRegistry
+import TrUAPIHost
 
 final class LightPersonTests: XCTestCase {
     let mnemonic = "admit bounce found rally person winner script thing supreme honey credit goddess"
@@ -100,13 +101,7 @@ final class LightPersonTests: XCTestCase {
                 operationQueue: operationQueue
             ).createMonitorFactory(
                 chain: chain,
-                requiring: RequiredTransactionExtensions(
-                    extensions: [
-                        Extrinsic.TransactionExtensionId.peopleLiteAuth,
-                        Extrinsic.TransactionExtensionId.restrictOrigins
-                    ],
-                    signing: .always
-                )
+                building: .peopleLite
             )
 
             let origin = try PersonLiteOriginFactory(
