@@ -6,6 +6,7 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.middleware.bot.ChatOve
 import io.paritytech.polkadotapp.feature_connection_status_api.presentation.mixin.ChainHealthIndicatorsModel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
+import uniffi.truapi.StackNotice
 
 interface RootContract {
     val showDevResetPrompt: StateFlow<Boolean>
@@ -16,6 +17,7 @@ interface RootContract {
     val chainsHealth: StateFlow<ChainHealthIndicatorsModel>
     val isNetworkStatusTooltipVisible: StateFlow<Boolean>
     val isPaymentsSetupNoticeVisible: StateFlow<Boolean>
+    val stackNotice: StateFlow<StackNotice?>
     val currentTab: StateFlow<BottomTab>
 
     fun onDevResetStartOverClick()
@@ -25,4 +27,6 @@ interface RootContract {
     fun dismissNetworkStatusTooltip()
 
     fun dismissPaymentsSetupNotice()
+
+    fun closeStackNotice(notice: StackNotice)
 }

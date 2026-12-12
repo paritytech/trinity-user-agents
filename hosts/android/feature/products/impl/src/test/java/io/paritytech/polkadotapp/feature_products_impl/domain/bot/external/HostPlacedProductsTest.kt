@@ -21,8 +21,7 @@ class HostPlacedProductsTest {
     private val jollity = Product(ReservedProductIds.game(tld), "Jollity", icon = null)
 
     // The Jollity leg of #562: a build has to carry the game's chat with no add, install or
-    // discover step. A TLD persisted by a previous process costs no chain read, so the game's
-    // extension starts with the first list rather than a few seconds later.
+    // discover step. With the TLD known, the game's extension starts with the first list.
     @Test
     fun `the host places Jollity alone, at once when the TLD is already known`() = runTest {
         every { tldProvider.currentTldOrNull() } returns tld
@@ -30,8 +29,8 @@ class HostPlacedProductsTest {
         assertEquals(listOf(listOf(jollity)), hostPlacedProducts.observe().toList())
     }
 
-    // Every other product's extension is combined with this list, so a device that has never read
-    // the TLD must not keep the chats it already has off the screen.
+    // Every other product's extension is combined with this list, so a TLD that is not known yet
+    // must not keep the chats a device already has off the screen.
     @Test
     fun `nothing is placed until the TLD is read, so other products do not wait`() = runTest {
         every { tldProvider.currentTldOrNull() } returns null

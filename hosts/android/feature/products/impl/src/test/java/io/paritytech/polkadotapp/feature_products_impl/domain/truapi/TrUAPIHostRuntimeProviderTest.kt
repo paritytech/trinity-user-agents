@@ -10,12 +10,15 @@ import io.mockk.slot
 import io.mockk.unmockkObject
 import io.mockk.verify
 import io.paritytech.polkadotapp.common.BuildConfig
+import io.paritytech.polkadotapp.common.data.app.AppLifecycleState
 import io.paritytech.polkadotapp.common.data.network.TestnetEnvironment
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker.WorkerCrashes
 import io.paritytech.polkadotapp.test_shared.testDispatchers
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -68,6 +71,33 @@ class TrUAPIHostRuntimeProviderTest {
         verify(exactly = 1) { nativeRuntime.setFundingCallbacks(any()) }
     }
 
+    // Without the stack callbacks the core never fetches a newer descriptor, so after a chain wipe it refuses the new
+    // chains until a new build ships.
+    @Test
+    fun `follows the descriptor the stack's operator publishes`() = runTest {
+        provider().runtime().getOrThrow()
+
+        verify(exactly = 1) { nativeRuntime.setStackCallbacks(any()) }
+    }
+
+    // The published descriptor may have moved while the app was away, as after a chain wipe. The core fetches on its
+    // own schedule from the start, so the state the app starts in asks for nothing.
+    @Test
+    fun `fetches the stack's descriptor each time the app returns to the foreground`() = runTest {
+        val lifecycle = MutableStateFlow(AppLifecycleState.FOREGROUND)
+        provider(lifecycle = lifecycle).runtime().getOrThrow()
+        runCurrent()
+
+        lifecycle.value = AppLifecycleState.BACKGROUND
+        runCurrent()
+        lifecycle.value = AppLifecycleState.FOREGROUND
+        runCurrent()
+        lifecycle.value = AppLifecycleState.BACKGROUND
+        runCurrent()
+
+        verify(exactly = 1) { nativeRuntime.refreshStack() }
+    }
+
     // The core derives the wallet's identities under the stack's TLD, while the app's own chains follow the build's
     // chain environment, so a build config that names another network's stack mints keys for that network. The core
     // opening the stack is what proves the config allows the reserved values a Polkadot stack names.
@@ -106,6 +136,7 @@ class TrUAPIHostRuntimeProviderTest {
 
     private fun TestScope.provider(
         confirmationLauncher: TrUAPIConfirmationLauncher = mockk(relaxed = true),
+        lifecycle: Flow<AppLifecycleState> = emptyFlow(),
     ) = TrUAPIHostRuntimeProvider(
         context = context(),
         chainDirectory = mockk(relaxed = true),
@@ -113,13 +144,14 @@ class TrUAPIHostRuntimeProviderTest {
         accountRepository = mockk { every { walletAccountFlow() } returns emptyFlow() },
         encryptedPreferences = mockk(relaxed = true),
         confirmationLauncher = confirmationLauncher,
-        appLifecycleObserver = mockk { every { subscribe() } returns emptyFlow() },
+        appLifecycleObserver = mockk { every { subscribe() } returns lifecycle },
         networkStateService = mockk { every { defaultNetwork } returns MutableStateFlow(null) },
         contactsBridge = mockk { every { observeContacts() } returns emptyFlow() },
         fundingBridge = mockk(relaxed = true),
         fundingProviders = mockk(relaxed = true),
         paymentPlatforms = mockk(relaxed = true),
         scannerBridge = mockk(),
+        stackBridge = mockk(relaxed = true),
         installations = mockk(),
         extensionVersions = mockk(),
         coreEventLogger = CoreEventLogger { _, _, _, _ -> },
