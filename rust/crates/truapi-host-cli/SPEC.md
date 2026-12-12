@@ -1785,6 +1785,20 @@ There is no session-wide process lock. Account and paired-host mutations use
 separate lock files, but simultaneous processes can still race on session,
 core, product, and current selection files.
 
+### 13.9 Durable transaction recovery
+
+The signing host follows the transactions it submits through the core's
+durable engine in the core database. When a submission watch ends without a
+verdict, for example after 30 seconds without an event, the engine reports
+pending work, and the signing host runs the core's durable recovery, which
+settles each live transaction from the chain. The report the engine makes at
+startup does the same for work left from an earlier run.
+
+One recovery runs at a time, and a report that arrives during a run queues one
+more. A run that stops early, for example because a chain's block subscription
+was lost, is retried after a pause that grows by 5 seconds per failed run in a
+row, up to 60 seconds.
+
 ## 14. Network and transport
 
 ### 14.1 Networks and stacks

@@ -353,6 +353,29 @@ async fn a_responder_without_a_local_session_stops_instead_of_restarting() {
 	std::assert_matches!(served, Err(ResumePairingError::CannotServe { .. }), "{served:?}");
 }
 
+/// The durable recovery task must hold the runtime weakly. The runtime holds
+/// the task's reports, so a strong hold would keep every runtime the CLI
+/// builds, with its keys and its core database, alive until the process exits.
+#[tokio::test]
+async fn the_durable_recovery_task_lets_the_signing_runtime_go() {
+	let profile = tempfile::tempdir().unwrap();
+	let (runtime, platform) = build_signing_runtime(
+		&crate::network::Network::PaseoNextV2.bundled_stack(ChainBackend::Rpc),
+		&session_profile_at(profile.path()),
+		ApprovalPolicy::AutoAccept,
+		None,
+		None,
+		None,
+	)
+	.unwrap();
+	let dropped = Arc::downgrade(&runtime);
+
+	drop((runtime, platform));
+	tokio::time::sleep(Duration::from_millis(100)).await;
+
+	assert!(dropped.upgrade().is_none(), "something still holds the signing runtime");
+}
+
 #[tokio::test]
 async fn the_signing_runtime_keeps_its_core_database_in_the_profile_directory() {
 	// Each profile keeps its own durable state, so switching users never
