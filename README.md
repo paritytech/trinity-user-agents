@@ -805,20 +805,19 @@ was, what the host named the failure, and the product where the stream was
 scoped to one, which the balance stream is not.
 
 On both hosts every issue carries a trail of the exported markers raised
-before it, which is the only thing the reporting backend attaches to an event,
-so a crash that arrives with a stack trace and nothing else is read by what
-came before it. A marker is on the trail under the name the table gave it, at
-the level it declared, with the attributes that entry declares and nothing
-else, so the trail says what the core and the host were doing without carrying
-anything a provider, a product, a peer or an operating system wrote. The
-automatic sources stay off where the SDK has a switch for them, and a gate
-admits that one shape, which is what holds for the rest and for any source
-turned back on. The trail keeps the newest hundred markers, and a core line
-carrying free text goes on no trail, since no table entry declared what it
-holds. The last marker before an abort can be missing on either host, for a
-different reason on each: on iOS a core marker reaches the trail on the
-logger's own queue, and on Android the copy a crash in the core is read from
-is written on the SDK's own executor.
+before it, which is the only thing the reporting backend attaches to an
+event, so a crash that arrives with a stack trace and nothing else is read
+by what came before it. A marker is on the trail under the name the table
+gave it, at the level it declared, with the attributes that entry declares
+and nothing else, so the trail says what the core and the host were doing
+without carrying anything a provider, a product, a peer or an operating
+system wrote. The automatic sources stay off where the SDK has a switch for
+them, and a gate admits that one shape, which is what holds for the rest and
+for any source turned back on. The trail keeps the newest hundred markers,
+and a core line carrying free text goes on no trail, since no table entry
+declared what it holds. On Android the copy a crash in the core is read from
+is written on the SDK's own executor, so the last marker before an abort can
+lose that race.
 
 `Scanner` (`scan`) opens the host's own QR and barcode viewfinder (RFC
 "Host-drawn scanner"). The Android app draws it. Both CLI host roles answer
