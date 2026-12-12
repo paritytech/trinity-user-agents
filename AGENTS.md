@@ -14,8 +14,10 @@ rust/crates/
                          (Humanity, Jollity, Collectibles),
                          its `stack` module resolves the Trinity stack the host runs, the
                          core's only chain configuration, from the descriptor its build
-                         bundles or from one it imports by link, and reads the host build
-                         configs (`*.build.json`) that name a bundled one, its `chain` module
+                         bundles or from one it imports by link, reads the host build
+                         configs (`*.build.json`) that name a bundled one, and gives a native
+                         host's own features the stack's chains under the ids the apps
+                         keep, written into their chain config, its `chain` module
                          builds the core's own extrinsics through
                          `ExtrinsicService`, decodes the calls products hand over
                          with `DecodedCall` for the `Content` confirmation review,

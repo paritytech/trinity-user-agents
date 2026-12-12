@@ -1,0 +1,183 @@
+use super::*;
+
+fn chain(role: &str, chain_id: &str, genesis: u8) -> HostChain {
+	HostChain {
+		role: role.to_owned(),
+		chain_id: chain_id.to_owned(),
+		genesis_hash: [genesis; 32],
+		rpc: vec![format!("wss://{chain_id}.test.invalid")],
+		cache_key: format!("first:{genesis}"),
+	}
+}
+
+/// The services of a stack with these chains and HOP nodes.
+fn services(chains: Vec<HostChain>, hop_nodes: Vec<&str>) -> StackServices {
+	StackServices {
+		chains,
+		hop_nodes: hop_nodes.into_iter().map(str::to_owned).collect(),
+		dub: "https://dub.test.invalid/".to_owned(),
+		turn: "https://turn.test.invalid/".to_owned(),
+		ipfs_gateway: "https://ipfs.test.invalid/ipfs/".to_owned(),
+		dotns_content_resolver: [0xd2; 20],
+		dotns_registry: None,
+		account_data_store: None,
+		coinage_instance: 3,
+	}
+}
+
+/// The nightly stack's chains, with HOP nodes.
+fn nightly() -> StackServices {
+	services(
+		vec![
+			chain("Relay", "nightly-relay", 0x01),
+			chain("AssetHub", "nightly-ah", 0xcc),
+			chain("People", "nightly-people", 0xa1),
+			chain("Bulletin", "nightly-bulletin", 0xbb),
+		],
+		vec!["wss://hop.test.invalid"],
+	)
+}
+
+fn chain_config(services: &StackServices, config: Value) -> Value {
+	let written = services.chain_config(&config.to_string()).expect("the config is a chain list");
+	serde_json::from_str(&written).expect("the core writes JSON")
+}
+
+/// After a wipe the operator publishes new genesis hashes and endpoints in
+/// the descriptor, and the app's config still names the old ones. The app
+/// has to reach the chains its core runs, so everything that says which
+/// chain an entry is and how to reach it comes from the stack. What
+/// describes the app, such as names, assets and options, stays the config's.
+#[test]
+fn a_stack_chain_takes_where_it_is_from_the_stack_and_how_it_looks_from_the_config() {
+	let config = json!([
+		{
+			"chainId": "nightly-people",
+			"name": "People",
+			"parentId": "an-old-relay",
+			"genesisHash": "a9a9",
+			"nodes": [{ "url": "wss://old.test.invalid", "name": "Old" }],
+			"addressPrefix": 0,
+			"assets": [{ "assetId": 1, "symbol": "pUSD" }],
+			"options": ["testnet"],
+			"externalApi": { "hop": ["wss://old-hop.test.invalid"], "transactionHistory": [] },
+		},
+		{ "chainId": "nightly-bulletin", "name": "Bulletin", "addressPrefix": 0, "assets": [] },
+		{ "chainId": "nightly-relay", "name": "Relay", "parentId": "x", "addressPrefix": 0, "assets": [] },
+	]);
+
+	assert_eq!(
+		chain_config(&nightly(), config),
+		json!([
+			{
+				"chainId": "nightly-people",
+				"name": "People",
+				"parentId": "nightly-relay",
+				"genesisHash": hex::encode([0xa1; 32]),
+				"nodes": [{
+					"url": "wss://nightly-people.test.invalid",
+					"name": "wss://nightly-people.test.invalid",
+				}],
+				"addressPrefix": 0,
+				"assets": [{ "assetId": 1, "symbol": "pUSD" }],
+				"options": ["testnet"],
+				"externalApi": { "transactionHistory": [] },
+			},
+			{
+				"chainId": "nightly-bulletin",
+				"name": "Bulletin",
+				"parentId": "nightly-relay",
+				"genesisHash": hex::encode([0xbb; 32]),
+				"nodes": [{
+					"url": "wss://nightly-bulletin.test.invalid",
+					"name": "wss://nightly-bulletin.test.invalid",
+				}],
+				"addressPrefix": 0,
+				"assets": [],
+				"externalApi": { "hop": ["wss://hop.test.invalid"] },
+			},
+			{
+				"chainId": "nightly-relay",
+				"name": "Relay",
+				"genesisHash": hex::encode([0x01; 32]),
+				"nodes": [{
+					"url": "wss://nightly-relay.test.invalid",
+					"name": "wss://nightly-relay.test.invalid",
+				}],
+				"addressPrefix": 0,
+				"assets": [],
+			},
+		])
+	);
+}
+
+/// A config can list a stack chain a second time under an id of its own,
+/// such as its genesis hash, and the app would then show the chain twice.
+/// A stack chain the config lists only by genesis hash keeps that entry,
+/// since the app has no other entry for it. Chains outside the stack stay,
+/// in their order, among them another stack's chains under the ids that
+/// stack keeps, such as Polkadot's in a testnet build.
+#[test]
+fn a_stack_chain_is_listed_once_and_other_chains_stay() {
+	let config = json!([
+		{ "chainId": "hydration", "name": "Hydration" },
+		{ "chainId": "release-people", "name": "Polkadot People" },
+		{ "chainId": hex::encode([0xcc; 32]), "name": "Asset Hub by genesis" },
+		{ "chainId": "asset-hub-copy", "genesisHash": format!("0x{}", hex::encode([0xcc; 32])) },
+		{ "chainId": "people-by-genesis", "genesisHash": hex::encode([0xa1; 32]) },
+		{ "chainId": "nightly-ah", "name": "Asset Hub" },
+		{ "chainId": "polkadot", "genesisHash": "91b171bb" },
+	]);
+
+	let names: Vec<Value> = chain_config(&nightly(), config)
+		.as_array()
+		.expect("the core writes a list")
+		.iter()
+		.map(|entry| entry["chainId"].clone())
+		.collect();
+	assert_eq!(
+		names,
+		vec![
+			json!("hydration"),
+			json!("release-people"),
+			json!("people-by-genesis"),
+			json!("nightly-ah"),
+			json!("polkadot"),
+		]
+	);
+}
+
+/// A build can run a stack outside the known ones, such as a fork that keeps
+/// Polkadot's genesis hashes, and its chains then take ids of their own. The
+/// build's config still lists those chains under the ids it always had, so
+/// the wallet has to keep reaching them.
+#[test]
+fn a_stack_without_kept_ids_keeps_the_chains_its_config_lists_by_genesis_hash() {
+	let fork = services(
+		vec![chain("AssetHub", "fork/AssetHub", 0xcc), chain("People", "fork/People", 0xa1)],
+		Vec::new(),
+	);
+	let config = json!([
+		{ "chainId": "release-ah", "genesisHash": format!("0x{}", hex::encode([0xcc; 32])) },
+		{ "chainId": "release-people", "genesisHash": format!("0x{}", hex::encode([0xa1; 32])) },
+	]);
+
+	assert_eq!(chain_config(&fork, config.clone()), config);
+}
+
+/// The host decodes what the core writes as it decoded its config, so the
+/// core refuses a config that is not a list of chains.
+#[test]
+fn a_config_that_is_not_a_list_of_chains_is_refused() {
+	let refused = |config: &str| nightly().chain_config(config).is_err();
+
+	assert_eq!(
+		(
+			refused(r#"{ "chainId": "nightly-ah" }"#),
+			refused(r#"[{ "name": "no id" }]"#),
+			refused(r#"[{ "chainId": 7 }]"#),
+			refused("[]"),
+		),
+		(true, true, true, false)
+	);
+}
