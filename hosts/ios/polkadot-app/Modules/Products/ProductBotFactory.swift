@@ -6,25 +6,27 @@ import Products
 
 /// Creates ``ProductBot`` instances for a given product.
 ///
-/// A bot is a chat seam onto the product's one worker, which
-/// ``TrUAPIWorkerManager`` runs. Without running workers there is no bot.
+/// A bot binds Chat to the product's worker for the active dashboard session.
 final class ProductBotFactory {
     private let productFileProvider: ChatProductFileProviding
-    private let runtimeProvider: TrUAPIHostRuntimeProviding
-    private let workers: @Sendable () -> (any TrUAPIWorkerManaging)?
+    private let runtime: ProductWorkerRuntimeProvider
+    private let contexts: ProductWorkerContexts
+    private let sessionIsActive: @Sendable () -> Bool
     private let productImages: ProductImageSources
     private let logger: LoggerProtocol
 
     init(
         productFileProvider: ChatProductFileProviding,
-        runtimeProvider: TrUAPIHostRuntimeProviding,
-        workers: @Sendable @escaping () -> (any TrUAPIWorkerManaging)?,
+        runtime: @escaping ProductWorkerRuntimeProvider,
+        contexts: ProductWorkerContexts,
+        sessionIsActive: @Sendable @escaping () -> Bool,
         productImages: ProductImageSources,
         logger: LoggerProtocol = Logger.shared
     ) {
         self.productFileProvider = productFileProvider
-        self.runtimeProvider = runtimeProvider
-        self.workers = workers
+        self.runtime = runtime
+        self.contexts = contexts
+        self.sessionIsActive = sessionIsActive
         self.productImages = productImages
         self.logger = logger
     }
@@ -37,20 +39,21 @@ final class ProductBotFactory {
         let images = productImages.resolver(contentId: { source.contentId })
         let resolveImage = WidgetImageResolver.cached { await images.resolve($0) }
 
-        guard let workers = workers() else {
+        guard sessionIsActive() else {
             logger.debug("No running workers, so no bot for \(product.id)")
             return nil
         }
 
-        let runtime = TrUAPIChatHandler(
+        let handler = TrUAPIChatHandler(
             productId: product.id,
-            workers: workers,
+            runtime: runtime,
+            context: contexts.context(for: product.id),
             logger: logger
         )
         return ProductBot(
             product: product,
             description: description,
-            runtime: runtime,
+            runtime: handler,
             resolveImage: resolveImage,
             logger: logger
         )

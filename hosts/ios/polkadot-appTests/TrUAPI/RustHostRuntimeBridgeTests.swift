@@ -140,6 +140,24 @@ private func makeDatabaseDirectory() throws -> String {
 }
 
 struct TrUAPIHostRuntimeProviderConfigTests {
+    @Test func aWorkerUpdateLeavesAnUnopenedSessionRuntimeUnopened() throws {
+        let provider = TrUAPIHostRuntimeProvider(
+            chainRegistry: MockChainRegistry(),
+            entropyManager: FixedRootEntropyManager {
+                Issue.record("A worker update requested the session's root entropy")
+                throw CancellationError()
+            },
+            settingsManager: InMemorySettingsManager(),
+            coreStorage: TrUAPILocalStorage.createCoreLocalStorage(defaults: makeHostDefaults()),
+            confirmationRouterFacade: ProductRoutersFacade.worker(),
+            workerEngine: NoWorkerEngine(),
+            fundingHandler: FundingService(logger: MockLogger()),
+            logger: Logger.shared
+        )
+
+        try provider.reloadWorker(of: ProductId("shop.dot"))
+    }
+
     /// The core reads the build config and verifies the bundled descriptor
     /// under its link before it starts, so a stack the core refuses leaves the
     /// app with no runtime and no product can open.
@@ -152,6 +170,6 @@ struct TrUAPIHostRuntimeProviderConfigTests {
             materialsEnabled: true
         )
 
-        _ = try TrUAPIHostRuntime(bridge: makeHostBridge(), runtimeConfig: config)
+        _ = try TrUAPIHostRuntime(bridge: makeHostBridge(), runtimeConfig: config, workerEngine: NoWorkerEngine())
     }
 }
