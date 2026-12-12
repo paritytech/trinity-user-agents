@@ -193,13 +193,6 @@ pub struct RuntimeServices {
 }
 
 impl RuntimeServices {
-	/// The host reports that `product_id`'s worker stopped without being
-	/// asked to. While something holds it, it is started again once the
-	/// manager's backoff for its run of crashes has passed.
-	pub fn worker_exited(&self, product_id: &crate::platform::ProductId) {
-		self.workers.exited(product_id, crate::current_unix_millis());
-	}
-
 	/// Build role-neutral runtime services from the platform, the host
 	/// identity reported to products, and the stack whose People chain backs
 	/// the statement store, whose Bulletin chain takes in-core preimage

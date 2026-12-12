@@ -988,6 +988,129 @@ fn worker_connection_renders_and_receives_actions_without_a_session() {
 }
 
 #[test]
+fn worker_handshakes_route_calls_only_after_attachment_and_to_the_live_socket() {
+	struct Engine {
+		starts: std::sync::mpsc::Sender<Arc<crate::WorkerAttempt>>,
+		first_start: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+	}
+	impl crate::WorkerEngine for Engine {
+		fn start(&self, attempt: Arc<crate::WorkerAttempt>) -> Arc<dyn crate::WorkerLaunch> {
+			self.starts.send(attempt).unwrap();
+			let gate = self.first_start.lock().unwrap().take();
+			if let Some(gate) = gate {
+				gate.recv().unwrap();
+			}
+			Arc::new(|| {})
+		}
+	}
+
+	struct Transport;
+	impl crate::WorkerTransport for Transport {
+		fn close(&self) {}
+	}
+
+	let (config, _) = runtime_config("worker.dot");
+	let host = Arc::new(HostRuntime::<PairingHost>::new(
+		Arc::new(StubPlatform::default()),
+		config,
+		Spawner::for_test(),
+	));
+	let (send, starts) = std::sync::mpsc::channel();
+	let (resume, gate) = std::sync::mpsc::channel();
+	assert!(
+		host.workers()
+			.install_engine(Arc::new(Engine { starts: send, first_start: Mutex::new(Some(gate)) })),
+		"a manager accepts its first engine"
+	);
+	let product = ProductId::for_test("worker.dot");
+	let start = std::thread::spawn({
+		let host = host.clone();
+		let product = product.clone();
+		move || host.hold_worker(&product).unwrap()
+	});
+	let attempt = starts.recv().unwrap();
+	let connect = |execution: &Arc<crate::WorkerExecution>| {
+		let sink = Arc::new(RecordingSink::default());
+		let runtime = host.worker_product_runtime(execution, sink.clone());
+		futures::executor::block_on(truapi::api::System::handshake(
+			runtime.admin.product_runtime().as_ref(),
+			&CallContext::default(),
+			latest::HostHandshakeRequest { codec_version: truapi::WIRE_CODEC_VERSION }.into(),
+		))
+		.unwrap();
+		(runtime, sink)
+	};
+	let (execution, (first, first_sink)) = host
+		.workers()
+		.open_execution::<_, crate::WorkerOpenError>(&attempt, |execution| {
+			let socket = connect(execution);
+			assert!(attempt.module_started(), "a current attempt accepts its module start");
+			assert_eq!(host.workers().state(&product), crate::WorkerState::Pending);
+			Ok(((execution.clone(), socket), Arc::new(Transport)))
+		})
+		.unwrap();
+	assert_eq!(
+		host.workers().state(&product),
+		crate::WorkerState::Running { execution: execution.clone() }
+	);
+	let (second, second_sink) = connect(&execution);
+	let render = || {
+		execution.render_stream(latest::ProductRendererRenderRequest {
+			context: latest::RenderContext::PocketCard { card_id: "weather".into() },
+			payload: vec![],
+		})
+	};
+	let _newest = render().unwrap();
+	assert!(
+		first_sink.frames.lock().unwrap().is_empty(),
+		"a render goes only to the newest attached socket"
+	);
+	assert_eq!(second_sink.frames.lock().unwrap().len(), 1);
+	drop(second);
+	let _remaining = render().unwrap();
+	assert_eq!(first_sink.frames.lock().unwrap().len(), 1);
+	first.dispose();
+	assert_eq!(host.workers().state(&product), crate::WorkerState::Pending);
+	std::assert_matches!(render().map(drop), Err(ProductRuntimeError::NotConnected));
+	let pending = host.worker_product_runtime(&execution, Arc::new(RecordingSink::default()));
+	let tap = Arc::new(RecordingDebugSink::default());
+	pending.set_debug_sink(ChannelId("pending".into()), tap.clone());
+	let send_frame = || {
+		deliver_render_frame(
+			&pending,
+			"old",
+			crate::frame::MESSAGE_TYPE_INTERRUPT,
+			crate::frame::encode_clean_interrupt(),
+		)
+	};
+	let received = || {
+		tap.events
+			.lock()
+			.unwrap()
+			.iter()
+			.filter(|(_, dir, _)| *dir == FrameDirection::In)
+			.count()
+	};
+	send_frame();
+	assert_eq!(received(), 1);
+	host.workers().reload(&product);
+	send_frame();
+	assert_eq!(
+		received(),
+		1,
+		"the retired socket stops serving frames while start is still returning"
+	);
+	resume.send(()).unwrap();
+	let claim = start.join().unwrap();
+	assert!(
+		pending.disposed.load(Ordering::Acquire),
+		"even a socket that never handshook was disposed"
+	);
+	drop(claim);
+	std::assert_matches!(render().map(drop), Err(ProductRuntimeError::Closed));
+}
+
+#[test]
 fn render_lifetime_is_independent_of_the_features_worker_claim() {
 	let (runtime, sink) = render_runtime();
 	let services = runtime.admin.product_runtime().connection().services();

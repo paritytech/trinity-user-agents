@@ -1,44 +1,60 @@
 use std::sync::Weak;
 
 use super::*;
+use crate::test_support::WorkerTransition;
 
 /// Observer recording every transition in delivery order.
 #[derive(Default)]
 struct Recorder {
-	seen: Mutex<Vec<(String, WorkerTransition)>>,
-	crashing: Mutex<Vec<(String, u32)>>,
+	seen: Arc<Mutex<Vec<(String, WorkerTransition)>>>,
+	latest: Mutex<Option<Arc<WorkerAttempt>>>,
 }
 
 impl Recorder {
+	fn latest(&self) -> Arc<WorkerAttempt> {
+		self.latest.lock().unwrap().clone().expect("engine received a start")
+	}
+
 	fn seen(&self) -> Vec<(String, WorkerTransition)> {
 		self.seen.lock().expect("recorder mutex poisoned").clone()
 	}
 }
 
-impl WorkerController for Recorder {
-	fn request_worker_transition(&self, product_id: &ProductId, transition: WorkerTransition) {
-		self.seen
-			.lock()
-			.expect("recorder mutex poisoned")
-			.push((product_id.to_string(), transition));
+impl WorkerEngine for Recorder {
+	fn start(&self, attempt: Arc<WorkerAttempt>) -> Arc<dyn WorkerLaunch> {
+		let product = attempt.product().to_string();
+		*self.latest.lock().unwrap() = Some(attempt);
+		let seen = self.seen.clone();
+		seen.lock().unwrap().push((product.clone(), WorkerTransition::Start));
+		Arc::new(move || seen.lock().unwrap().push((product.clone(), WorkerTransition::Stop)))
 	}
+}
 
-	fn worker_crashing(&self, product_id: &ProductId, crashes: u32) {
-		self.crashing
-			.lock()
-			.expect("recorder mutex poisoned")
-			.push((product_id.to_string(), crashes));
-	}
+/// The attempt serving `product`, or one the manager never issued when nothing holds it.
+fn current(manager: &WorkerManager, product: &ProductId) -> u64 {
+	manager.ledger().references.get(product).map_or(0, |demand| demand.attempt_id)
 }
 
 fn manager() -> Arc<WorkerManager> {
 	WorkerManager::new(Spawner::with_test_scheduler(|_| {}))
 }
 
+fn exited(
+	manager: &Arc<WorkerManager>,
+	product: &ProductId,
+	attempt: u64,
+	now: u64,
+) -> Option<u64> {
+	match manager.fail(product, attempt, WorkerFailure::Engine("test crash"), None, now) {
+		Some(Retry::After(wait)) => Some(wait.as_millis() as u64),
+		Some(Retry::Now) | None => None,
+	}
+}
+
 fn observed() -> (Arc<WorkerManager>, Arc<Recorder>) {
 	let manager = manager();
 	let recorder = Arc::new(Recorder::default());
-	assert!(manager.install_worker_controller(recorder.clone()));
+	assert!(manager.install_engine(recorder.clone()), "a manager accepts its first engine");
 	(manager, recorder)
 }
 
@@ -81,18 +97,24 @@ fn releasing_without_a_reference_is_a_no_op() {
 #[test]
 fn a_worker_that_exits_while_needed_is_started_again() {
 	let (manager, recorder) = observed();
-	assert_eq!(manager.exited(&ProductId::for_test("a.dot"), 0), None);
+	let product = ProductId::for_test("a.dot");
+	assert_eq!(exited(&manager, &product, current(&manager, &product), 0), None);
 	assert!(recorder.seen().is_empty(), "a worker nothing needs stays stopped");
-	manager.acquire(&ProductId::for_test("a.dot"));
-	manager.acquire(&ProductId::for_test("a.dot"));
-	assert_eq!(manager.exited(&ProductId::for_test("a.dot"), 0), None, "restarted at once");
-	assert_eq!(manager.count(&ProductId::for_test("a.dot")), 2, "the references stand");
-	manager.release(&ProductId::for_test("a.dot"));
-	manager.release(&ProductId::for_test("a.dot"));
+	manager.acquire(&product);
+	manager.acquire(&product);
+	assert_eq!(
+		exited(&manager, &product, current(&manager, &product), 0),
+		None,
+		"restarted at once"
+	);
+	assert_eq!(manager.count(&product), 2, "the references stand");
+	manager.release(&product);
+	manager.release(&product);
 	assert_eq!(
 		recorder.seen(),
 		vec![
 			("a.dot".to_string(), WorkerTransition::Start),
+			("a.dot".to_string(), WorkerTransition::Stop),
 			("a.dot".to_string(), WorkerTransition::Start),
 			("a.dot".to_string(), WorkerTransition::Stop),
 		]
@@ -101,24 +123,68 @@ fn a_worker_that_exits_while_needed_is_started_again() {
 
 // A worker that keeps crashing waits longer before each restart, and the
 // host hears it is not working on the run's third crash; a quiet minute
-// starts a new run.
+// starts a new run, but only after a worker that ran.
 #[test]
 fn a_worker_that_keeps_crashing_backs_off_and_the_host_is_told() {
-	let (manager, recorder) = observed();
+	struct Host {
+		manager: Weak<WorkerManager>,
+		notices: Mutex<Vec<(ProductId, u32)>>,
+	}
+	impl WorkerCrashObserver for Host {
+		fn worker_crashing(&self, product: &ProductId, crashes: u32) {
+			assert!(
+				self.manager.upgrade().unwrap().is_unlocked(),
+				"a crash observer can call back into the manager"
+			);
+			self.notices.lock().unwrap().push((product.clone(), crashes));
+		}
+	}
+
+	let manager = manager();
 	let product = ProductId::for_test("a.dot");
 	manager.acquire(&product);
-	let waits: Vec<_> = (0..12).map(|n| manager.exited(&product, n * 10)).collect();
-	let restarts_before = recorder.seen().len();
-	manager.restart(&product);
-	manager.restart(&product);
-	let after_quiet = manager.exited(&product, 11 * 10 + CRASH_RUN_WINDOW_MS + 1);
+	let host = Arc::new(Host { manager: Arc::downgrade(&manager), notices: Mutex::default() });
+	assert!(manager.set_crash_observer(host.clone()), "a manager accepts its first crash observer");
+	let recorder = Arc::new(Recorder::default());
+	assert!(manager.install_engine(recorder.clone()), "a manager accepts its first engine");
+	let crash = |now_ms| {
+		let attempt = recorder.latest();
+		let execution = open(&manager, &attempt).expect("fresh attempt");
+		attempt.module_started();
+		execution.connected();
+		exited(&manager, &product, attempt.id(), now_ms)
+	};
+	let waits: Vec<_> = (0..12)
+		.map(|n| {
+			let attempt = current(&manager, &product);
+			manager.restart(&product, attempt);
+			crash(n * 10)
+		})
+		.collect();
+	let old = recorder.latest();
+	let waiting = old.id();
+	let starts = || {
+		recorder
+			.seen()
+			.iter()
+			.filter(|(_, event)| *event == WorkerTransition::Start)
+			.count()
+	};
+	let restarts_before = starts();
+	manager.restart(&product, waiting);
+	manager.restart(&product, waiting);
+	let quiet = CRASH_RUN_WINDOW_MS + 1;
+	let after_quiet = crash(11 * 10 + quiet);
+	assert!(!old.module_started(), "a replaced attempt cannot report a start for its successor");
+	let never_ran = exited(&manager, &product, current(&manager, &product), 11 * 10 + 2 * quiet);
 
 	assert_eq!(
 		(
 			waits,
-			recorder.seen().len() - restarts_before,
+			starts() - restarts_before,
 			after_quiet,
-			recorder.crashing.lock().expect("recorder mutex poisoned").clone()
+			never_ran,
+			host.notices.lock().unwrap().clone()
 		),
 		(
 			vec![
@@ -138,60 +204,58 @@ fn a_worker_that_keeps_crashing_backs_off_and_the_host_is_told() {
 			// The restart once, not twice, then the new run's at once.
 			2,
 			None,
-			vec![("a.dot".to_string(), CRASH_NOTICE_AFTER)]
+			// A start that fails slowly is still the worker failing, whatever
+			// an attempt it replaced reports.
+			Some(1_000),
+			vec![(product, CRASH_NOTICE_AFTER)]
 		)
 	);
 }
 
-// A restart waiting out its backoff does nothing once nothing holds the
-// worker, or once it was started again meanwhile.
+// A reload starts the product afresh, so the crashes of the version it replaces
+// do not count against the one that follows.
 #[test]
-fn a_pending_restart_is_dropped_when_it_is_no_longer_needed() {
-	let (manager, recorder) = observed();
+fn a_reload_ends_the_run_of_crashes() {
+	let (manager, _recorder) = observed();
 	let product = ProductId::for_test("a.dot");
 	manager.acquire(&product);
-	manager.exited(&product, 0);
-	assert!(manager.exited(&product, 1).is_some());
-	manager.release(&product);
-	manager.restart(&product);
-	manager.acquire(&product);
-	assert!(manager.exited(&product, 2).is_some());
-	manager.release(&product);
-	manager.acquire(&product);
-	manager.restart(&product);
-
-	assert_eq!(
-		recorder.seen(),
-		vec![
-			("a.dot".to_string(), WorkerTransition::Start),
-			("a.dot".to_string(), WorkerTransition::Start),
-			("a.dot".to_string(), WorkerTransition::Stop),
-			("a.dot".to_string(), WorkerTransition::Start),
-			("a.dot".to_string(), WorkerTransition::Stop),
-			("a.dot".to_string(), WorkerTransition::Start),
-		]
-	);
+	let crash = |now_ms| exited(&manager, &product, current(&manager, &product), now_ms);
+	assert_eq!((crash(0), crash(1)), (None, Some(1_000)), "the second crash of a run waits");
+	manager.restart(&product, current(&manager, &product));
+	assert_eq!(crash(2), Some(2_000), "retry also backs off when the host omits crash notices");
+	manager.reload(&product);
+	assert_eq!(crash(3), None, "the reloaded worker's first crash restarts at once");
 }
 
 #[test]
 fn a_pending_retry_does_not_keep_its_manager_alive() {
 	let (schedule, tasks) = std::sync::mpsc::channel();
 	let manager = WorkerManager::new(Spawner::with_test_scheduler(move |task| {
-		schedule.send(task).expect("the test executor must receive the retry");
+		schedule.send(task).expect("the test executor must receive worker tasks");
 	}));
 	let recorder = Arc::new(Recorder::default());
-	assert!(manager.install_worker_controller(recorder.clone()), "the controller receives starts");
+	assert!(manager.install_engine(recorder.clone()), "the engine receives starts");
 	let product = ProductId::for_test("a.dot");
 	manager.acquire(&product);
-	manager.exited(&product, 0);
-	manager.exited(&product, 1);
+	assert!(recorder.latest().failed("first crash"), "the first crash restarts immediately");
+	tasks.try_iter().for_each(drop);
+	assert!(recorder.latest().failed("second crash"), "another crash schedules a retry");
 	let retry = tasks.try_recv().expect("the second crash must schedule a delayed retry");
 	let owner = Arc::downgrade(&manager);
 	drop(manager);
 
 	assert!(owner.upgrade().is_none(), "a pending retry must not keep the host's manager alive");
 	futures::executor::block_on(retry);
-	assert_eq!(recorder.seen(), vec![(product.to_string(), WorkerTransition::Start); 2]);
+	assert_eq!(
+		recorder.seen(),
+		vec![
+			(product.to_string(), WorkerTransition::Start),
+			(product.to_string(), WorkerTransition::Stop),
+			(product.to_string(), WorkerTransition::Start),
+			(product.to_string(), WorkerTransition::Stop),
+		],
+		"the queued retry cannot start a third worker after the manager is dropped"
+	);
 }
 
 #[test]
@@ -217,37 +281,38 @@ fn products_are_counted_separately() {
 /// holder that still held a reference.
 struct Reentrant {
 	manager: Weak<WorkerManager>,
-	seen: Mutex<Vec<WorkerTransition>>,
+	seen: Arc<Mutex<Vec<WorkerTransition>>>,
 	/// Cleared after the one re-entrant pair, so the pair it produces does
 	/// not produce another.
-	reenter_on: Mutex<Option<WorkerTransition>>,
+	reenter_on_stop: Arc<Mutex<bool>>,
 }
 
-impl WorkerController for Reentrant {
-	fn request_worker_transition(&self, product_id: &ProductId, transition: WorkerTransition) {
-		self.seen.lock().expect("recorder mutex poisoned").push(transition);
-		{
-			let mut reenter_on = self.reenter_on.lock().expect("gate mutex poisoned");
-			if *reenter_on != Some(transition) {
-				return;
+impl WorkerEngine for Reentrant {
+	fn start(&self, attempt: Arc<WorkerAttempt>) -> Arc<dyn WorkerLaunch> {
+		self.seen.lock().unwrap().push(WorkerTransition::Start);
+		let seen = self.seen.clone();
+		let reenter = self.reenter_on_stop.clone();
+		let manager = self.manager.clone();
+		Arc::new(move || {
+			seen.lock().unwrap().push(WorkerTransition::Stop);
+			if core::mem::take(&mut *reenter.lock().unwrap()) {
+				let manager = manager.upgrade().expect("manager outlives its engine");
+				manager.acquire(attempt.product());
+				manager.release(attempt.product());
 			}
-			*reenter_on = None;
-		}
-		let manager = self.manager.upgrade().expect("manager outlives its controller");
-		manager.acquire(product_id);
-		manager.release(product_id);
+		})
 	}
 }
 
 #[test]
-fn a_reentrant_call_from_the_controller_does_not_deadlock() {
+fn a_reentrant_call_from_the_engine_does_not_deadlock() {
 	let manager = manager();
-	let controller = Arc::new(Reentrant {
+	let engine = Arc::new(Reentrant {
 		manager: Arc::downgrade(&manager),
-		seen: Mutex::new(Vec::new()),
-		reenter_on: Mutex::new(Some(WorkerTransition::Stop)),
+		seen: Arc::default(),
+		reenter_on_stop: Arc::new(Mutex::new(true)),
 	});
-	assert!(manager.install_worker_controller(controller.clone()));
+	assert!(manager.install_engine(engine.clone()), "a manager accepts its first engine");
 
 	manager.acquire(&ProductId::for_test("a.dot"));
 	manager.release(&ProductId::for_test("a.dot"));
@@ -255,7 +320,7 @@ fn a_reentrant_call_from_the_controller_does_not_deadlock() {
 	// The nested pair runs while the outer `Stop` is still on the stack, so
 	// its own `Start`/`Stop` are delivered after it, by the outer drain.
 	assert_eq!(
-		*controller.seen.lock().expect("recorder mutex poisoned"),
+		*engine.seen.lock().expect("recorder mutex poisoned"),
 		vec![
 			WorkerTransition::Start,
 			WorkerTransition::Stop,
@@ -269,20 +334,34 @@ fn a_reentrant_call_from_the_controller_does_not_deadlock() {
 /// Observer that reports what it was given and then blocks in its first
 /// callback until released, so another thread can cross zero meanwhile.
 struct Gated {
-	seen: Mutex<Vec<WorkerTransition>>,
+	manager: Weak<WorkerManager>,
+	seen: Arc<Mutex<Vec<WorkerTransition>>>,
 	entered: std::sync::mpsc::SyncSender<()>,
 	gate: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
 }
 
-impl WorkerController for Gated {
-	fn request_worker_transition(&self, _product_id: &ProductId, transition: WorkerTransition) {
-		self.seen.lock().expect("recorder mutex poisoned").push(transition);
+impl WorkerEngine for Gated {
+	fn start(&self, attempt: Arc<WorkerAttempt>) -> Arc<dyn WorkerLaunch> {
+		self.seen.lock().expect("recorder mutex poisoned").push(WorkerTransition::Start);
+		let seen = self.seen.clone();
+		let launch = Arc::new(move || seen.lock().unwrap().push(WorkerTransition::Stop));
 		let gate = self.gate.lock().expect("gate mutex poisoned").take();
 		let Some(gate) = gate else {
-			return;
+			return launch;
 		};
-		self.entered.send(()).expect("test thread gone");
-		gate.recv().expect("test thread gone");
+		let manager = self.manager.upgrade().unwrap();
+		let (closed, received) = std::sync::mpsc::channel();
+		let result = manager.open_execution::<(), WorkerOpenError>(&attempt, |execution| {
+			let execution = execution.clone();
+			self.entered.send(()).expect("test thread gone");
+			gate.recv().expect("test thread gone");
+			let transport =
+				TestTransport(Box::new(move || closed.send(execution.is_current()).unwrap()));
+			Ok(((), Arc::new(transport)))
+		});
+		assert_eq!(result, Err(WorkerOpenError::Closed));
+		assert_eq!(received.try_recv(), Ok(false), "a late resource closes before start returns");
+		launch
 	}
 }
 
@@ -291,21 +370,22 @@ fn a_transition_still_being_reported_holds_back_the_next_one() {
 	let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(1);
 	let (gate_tx, gate_rx) = std::sync::mpsc::sync_channel(1);
 	let manager = manager();
-	let controller = Arc::new(Gated {
-		seen: Mutex::new(Vec::new()),
+	let engine = Arc::new(Gated {
+		manager: Arc::downgrade(&manager),
+		seen: Arc::default(),
 		entered: entered_tx,
 		gate: Mutex::new(Some(gate_rx)),
 	});
-	assert!(manager.install_worker_controller(controller.clone()));
-	let seen = || controller.seen.lock().expect("recorder mutex poisoned").clone();
+	assert!(manager.install_engine(engine.clone()), "a manager accepts its first engine");
+	let seen = || engine.seen.lock().expect("recorder mutex poisoned").clone();
 
 	let starting = std::thread::spawn({
 		let manager = manager.clone();
 		move || manager.acquire(&ProductId::for_test("a.dot"))
 	});
-	entered_rx.recv().expect("controller never ran");
+	entered_rx.recv().expect("engine never ran");
 
-	// The reference is gone and the manager knows it, but the controller is
+	// The reference is gone and the manager knows it, but the engine is
 	// still inside the `Start` it was handed, so the `Stop` waits its turn
 	// instead of overtaking on this thread.
 	std::thread::spawn({
@@ -320,7 +400,7 @@ fn a_transition_still_being_reported_holds_back_the_next_one() {
 	manager.acquire(&ProductId::for_test("a.dot"));
 	assert_eq!(seen(), vec![WorkerTransition::Start]);
 
-	gate_tx.send(()).expect("controller gone");
+	gate_tx.send(()).expect("engine gone");
 	starting.join().expect("start thread panicked");
 	assert_eq!(
 		seen(),
@@ -331,7 +411,7 @@ fn a_transition_still_being_reported_holds_back_the_next_one() {
 /// Counts every transition it is handed, from any thread.
 #[derive(Default)]
 struct Counter {
-	delivered: Mutex<usize>,
+	delivered: Arc<Mutex<usize>>,
 }
 
 impl Counter {
@@ -340,14 +420,16 @@ impl Counter {
 	}
 }
 
-impl WorkerController for Counter {
-	fn request_worker_transition(&self, _product_id: &ProductId, _transition: WorkerTransition) {
-		*self.delivered.lock().expect("counter mutex poisoned") += 1;
+impl WorkerEngine for Counter {
+	fn start(&self, _: Arc<WorkerAttempt>) -> Arc<dyn WorkerLaunch> {
+		*self.delivered.lock().unwrap() += 1;
+		let delivered = self.delivered.clone();
+		Arc::new(move || *delivered.lock().unwrap() += 1)
 	}
 }
 
 #[test]
-fn a_reference_taken_before_the_controller_is_reported_once_it_arrives() {
+fn a_reference_taken_before_the_engine_is_reported_once_it_arrives() {
 	let manager = manager();
 	// A host that counts before it listens still owns the reference, so
 	// the transition has to survive the wait rather than be dropped: the
@@ -355,7 +437,7 @@ fn a_reference_taken_before_the_controller_is_reported_once_it_arrives() {
 	manager.acquire(&ProductId::for_test("a.dot"));
 
 	let recorder = Arc::new(Recorder::default());
-	assert!(manager.install_worker_controller(recorder.clone()));
+	assert!(manager.install_engine(recorder.clone()), "a manager accepts its first engine");
 	assert_eq!(recorder.seen(), vec![("a.dot".to_string(), WorkerTransition::Start)]);
 
 	manager.release(&ProductId::for_test("a.dot"));
@@ -385,7 +467,7 @@ fn nothing_stays_queued_once_the_manager_falls_quiet() {
 
 	let manager = manager();
 	let counter = Arc::new(Counter::default());
-	assert!(manager.install_worker_controller(counter.clone()));
+	assert!(manager.install_engine(counter.clone()), "a manager accepts its first engine");
 
 	// Both threads run each round together and the round is checked only
 	// after both are done, so a transition left queued is not drained by
@@ -425,44 +507,279 @@ fn nothing_stays_queued_once_the_manager_falls_quiet() {
 	}
 }
 
-/// Observer that panics on its first call and records every call after.
-struct PanicsOnFirstCall {
-	seen: Mutex<Vec<WorkerTransition>>,
-	called_before: Mutex<bool>,
-}
-
-impl WorkerController for PanicsOnFirstCall {
-	fn request_worker_transition(&self, _product_id: &ProductId, transition: WorkerTransition) {
-		let mut called_before = self.called_before.lock().expect("gate mutex poisoned");
-		if !*called_before {
-			*called_before = true;
-			drop(called_before);
-			panic!("controller panics on its first call");
-		}
-		self.seen.lock().expect("recorder mutex poisoned").push(transition);
+#[test]
+fn a_panicking_start_releases_its_scoped_claim() {
+	#[derive(Default)]
+	struct Engine {
+		started: Mutex<bool>,
+		stops: Arc<Mutex<Vec<u64>>>,
 	}
+	impl WorkerEngine for Engine {
+		fn start(&self, attempt: Arc<WorkerAttempt>) -> Arc<dyn WorkerLaunch> {
+			if !core::mem::replace(&mut *self.started.lock().unwrap(), true) {
+				panic!("engine panics on its first call");
+			}
+			let stops = self.stops.clone();
+			Arc::new(move || stops.lock().unwrap().push(attempt.id()))
+		}
+	}
+
+	let product = ProductId::for_test("a.dot");
+	let (config, _) = crate::test_support::runtime_config(product.as_str());
+	let services = crate::runtime::RuntimeServices::new(
+		crate::test_support::stub_platform(),
+		config.host.host_info,
+		config.stack,
+		Spawner::for_test(),
+	);
+	let engine = Arc::new(Engine::default());
+	assert!(
+		services.workers().install_engine(engine.clone()),
+		"a manager accepts its first engine"
+	);
+
+	let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+		let _hold = crate::WorkerHold::acquire(&services, &product);
+	}));
+	assert!(unwound.is_err(), "the start panic reaches the caller");
+	assert_eq!(services.workers().count(&product), 0);
+	let hold = crate::WorkerHold::acquire(&services, &product).unwrap();
+	let replacement = current(services.workers(), &product);
+	drop(hold);
+	assert_eq!(engine.stops.lock().unwrap().as_slice(), [replacement]);
 }
 
 #[test]
-fn a_panicking_delivery_still_lets_a_later_transition_through() {
-	let manager = manager();
-	let controller = Arc::new(PanicsOnFirstCall {
-		seen: Mutex::new(Vec::new()),
-		called_before: Mutex::new(false),
-	});
-	assert!(manager.install_worker_controller(controller.clone()));
+fn an_older_crash_or_backoff_cannot_restart_a_replacement() {
+	let (manager, recorder) = observed();
+	let product = ProductId::for_test("retry.dot");
+	let attempt = || current(&manager, &product);
+	manager.acquire(&product);
+	let first = attempt();
+	exited(&manager, &product, first, 0);
+	let waiting = attempt();
+	assert_eq!(exited(&manager, &product, waiting, 1), Some(1_000));
+	manager.release(&product);
+	let stopped = recorder.seen();
+	manager.restart(&product, waiting);
+	assert_eq!(recorder.seen(), stopped);
 
-	let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-		manager.acquire(&ProductId::for_test("a.dot"));
-	}));
-	assert!(unwound.is_err(), "the panic should propagate to acquire");
-
-	// A later transition still reaches the controller: the drain flag was
-	// reset despite the earlier delivery unwinding.
-	manager.release(&ProductId::for_test("a.dot"));
+	manager.acquire(&product);
 	assert_eq!(
-		*controller.seen.lock().expect("recorder mutex poisoned"),
-		vec![WorkerTransition::Stop]
+		exited(&manager, &product, attempt(), 2),
+		None,
+		"the last release ends the crash run"
 	);
-	assert_eq!(manager.count(&ProductId::for_test("a.dot")), 0);
+	let replacement = attempt();
+	assert_eq!(exited(&manager, &product, replacement, 3), Some(1_000));
+	let before = recorder.seen();
+	manager.restart(&product, waiting);
+	assert_eq!(exited(&manager, &product, first, 4), None);
+	assert_eq!(recorder.seen(), before);
+	manager.restart(&product, replacement);
+	manager.restart(&product, replacement);
+	assert_ne!(attempt(), replacement);
+	assert_eq!(recorder.seen().len(), before.len() + 1);
+}
+
+struct TestTransport(Box<dyn Fn() + Send + Sync>);
+
+impl WorkerTransport for TestTransport {
+	fn close(&self) {
+		(self.0)();
+	}
+}
+
+fn open(
+	manager: &WorkerManager,
+	attempt: &WorkerAttempt,
+) -> Result<Arc<WorkerExecution>, WorkerOpenError> {
+	manager.open_execution(attempt, |execution| {
+		Ok((execution.clone(), Arc::new(TestTransport(Box::new(|| {})))))
+	})
+}
+
+#[test]
+fn an_attempt_and_its_execution_can_outlive_the_manager() {
+	let (manager, engine) = observed();
+	let owner = Arc::downgrade(&manager);
+	manager.acquire(&ProductId::for_test("card.dot"));
+	let attempt = engine.latest();
+	let execution = open(&manager, &attempt).expect("the current attempt can open an execution");
+
+	drop(manager);
+
+	assert!(owner.upgrade().is_none(), "retaining worker handles must not keep the manager alive");
+	assert!(!execution.is_current(), "dropping the manager revokes its executions");
+	assert!(!attempt.module_started(), "late startup cannot publish a running worker");
+	assert!(!attempt.failed("late failure"), "late failure cannot schedule a retry");
+}
+
+#[test]
+fn readiness_and_late_reports_follow_the_same_attempt_through_reload() {
+	use WorkerState::{Idle, Pending, Running};
+
+	let (manager, engine) = observed();
+	let product = ProductId::for_test("card.dot");
+	let mut states = manager.observe(&product);
+	manager.acquire(&product);
+	let first = engine.latest();
+	let other = WorkerManager::new(crate::Spawner::for_test());
+	assert_eq!(open(&other, &first), Err(WorkerOpenError::WrongHost));
+	let closes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+	let on_close = closes.clone();
+	let manager_during_close = manager.clone();
+	let old = manager
+		.open_execution::<_, WorkerOpenError>(&first.as_ref().clone(), |execution| {
+			let resource = TestTransport(Box::new(move || {
+				assert!(
+					manager_during_close.is_unlocked(),
+					"closing a transport can call back into the host"
+				);
+				on_close.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+			}));
+			Ok((execution.clone(), Arc::new(resource)))
+		})
+		.unwrap();
+	assert_eq!(open(&manager, &first), Err(WorkerOpenError::AlreadyOpened));
+	assert!(old.connected(), "a current execution accepts its connection");
+	assert!(first.module_started(), "a current attempt accepts its module start");
+	manager.reload(&product);
+	assert_eq!(closes.load(std::sync::atomic::Ordering::Relaxed), 1);
+	let second = engine.latest();
+	let current = open(&manager, &second).expect("replacement opens its own execution");
+	assert!(!old.is_current(), "a retained execution is revoked as soon as its attempt retires");
+	assert_eq!(open(&manager, &first), Err(WorkerOpenError::Closed));
+	assert!(!old.connected(), "a retired execution cannot report a connection");
+	assert!(!first.failed("late failure"), "a retired attempt cannot fail its replacement");
+	assert!(second.module_started(), "the replacement accepts its own module start");
+	assert!(current.connected(), "the replacement execution accepts its connection");
+	assert!(current.disconnected(), "a running execution can lose its connection");
+	assert!(current.connected(), "an execution that lost its connection can reconnect");
+	manager.release(&product);
+	assert!(!current.is_current(), "the last release revokes the execution");
+	manager.shutdown();
+	let seen = futures::executor::block_on(futures::StreamExt::collect::<Vec<_>>(&mut states));
+	assert_eq!(
+		seen,
+		[
+			Idle,
+			Pending,
+			Running { execution: old },
+			Pending,
+			Running { execution: current.clone() },
+			Pending,
+			Running { execution: current },
+			Idle
+		]
+	);
+}
+
+#[test]
+fn an_open_that_fails_retires_its_reservation_and_retries_the_claim() {
+	let (manager, engine) = observed();
+	let product = ProductId::for_test("card.dot");
+	manager.acquire(&product);
+	let failed = engine.latest();
+	let result =
+		manager.open_execution::<(), WorkerOpenError>(&failed, |_| Err(WorkerOpenError::Closed));
+	assert_eq!(result, Err(WorkerOpenError::Closed));
+	assert_eq!(open(&manager, &failed), Err(WorkerOpenError::Closed));
+	let retry = engine.latest();
+	assert_ne!(failed.id(), retry.id());
+	assert_eq!(open(&manager, &retry).unwrap().product(), &product);
+}
+
+#[test]
+fn an_expired_deadline_can_only_fail_its_own_wait_for_a_connection() {
+	let (manager, engine) = observed();
+	let product = ProductId::for_test("card.dot");
+	manager.acquire(&product);
+	let first = engine.latest();
+	let execution = open(&manager, &first).unwrap();
+	first.module_started();
+	execution.connected();
+	execution.disconnected();
+	assert!(
+		manager.fail(&product, first.id(), WorkerFailure::Timeout, Some(0), 0).is_none(),
+		"the deadline of a wait that already ended cannot fail the attempt"
+	);
+	assert!(execution.is_current(), "a deadline from an earlier wait leaves the execution serving");
+	assert!(
+		manager.fail(&product, first.id(), WorkerFailure::Timeout, Some(1), 0).is_some(),
+		"the deadline of the wait in progress fails its attempt"
+	);
+	assert!(!execution.is_current(), "a timed out attempt revokes its execution");
+	let replacement = open(&manager, &engine.latest()).unwrap();
+	assert!(
+		manager.fail(&product, first.id(), WorkerFailure::Timeout, Some(1), 1).is_none(),
+		"a retired attempt's deadline cannot fail its replacement"
+	);
+	assert!(
+		replacement.is_current(),
+		"the replacement keeps serving after the retired attempt's deadline"
+	);
+}
+
+#[test]
+fn observing_an_idle_product_releases_previous_cancelled_observations() {
+	let (manager, _) = observed();
+	let product = ProductId::for_test("card.dot");
+	let observation = manager.observe(&product);
+	drop(observation);
+	let _next = manager.observe(&ProductId::for_test("other.dot"));
+	assert!(
+		!manager.ledger().observers.contains(&product),
+		"the next observation forgets a dropped observer of an idle product"
+	);
+}
+
+#[test]
+fn shutdown_finishes_observations_after_disposing_the_worker() {
+	struct Engine(Arc<Mutex<mpsc::UnboundedReceiver<WorkerState>>>);
+	impl WorkerEngine for Engine {
+		fn start(&self, _: Arc<WorkerAttempt>) -> Arc<dyn WorkerLaunch> {
+			let states = self.0.clone();
+			Arc::new(move || {
+				let mut states = states.lock().unwrap();
+				assert_eq!(
+					[states.try_recv(), states.try_recv(), states.try_recv(), states.try_recv()],
+					[
+						Ok(WorkerState::Idle),
+						Ok(WorkerState::Pending),
+						Ok(WorkerState::Idle),
+						Err(mpsc::TryRecvError::Empty)
+					]
+				);
+			})
+		}
+	}
+	let manager = manager();
+	let product = ProductId::for_test("card.dot");
+	let engine = Arc::new(Engine(Arc::new(Mutex::new(manager.observe(&product)))));
+	assert!(manager.install_engine(engine.clone()), "a manager accepts its first engine");
+	manager.acquire(&product);
+	manager.shutdown();
+	assert_eq!(engine.0.lock().unwrap().try_recv(), Err(mpsc::TryRecvError::Closed));
+}
+
+#[test]
+fn a_start_that_takes_too_long_is_stopped_and_retried() {
+	let manager =
+		WorkerManager::new_with_startup_deadline(Spawner::for_test(), Duration::from_millis(50));
+	let recorder = Arc::new(Recorder::default());
+	assert!(manager.install_engine(recorder.clone()), "a manager accepts its first engine");
+	manager.acquire(&ProductId::for_test("a.dot"));
+	crate::test_support::wait_until(
+		|| recorder.seen().len() >= 3,
+		"the attempt that never ran was replaced once its deadline passed",
+	);
+	assert_eq!(
+		recorder.seen()[..3],
+		[
+			("a.dot".to_string(), WorkerTransition::Start),
+			("a.dot".to_string(), WorkerTransition::Stop),
+			("a.dot".to_string(), WorkerTransition::Start),
+		]
+	);
 }
