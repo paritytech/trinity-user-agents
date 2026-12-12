@@ -24,7 +24,7 @@ struct ProductPaymentDiagnostics: Sendable {
 
     init(
         recorder: any HostEventRecording = NoopHostEventRecorder(),
-        breadcrumbs: any HostBreadcrumbRecording = NoopHostBreadcrumbRecorder(),
+        breadcrumbs: any HostBreadcrumbRecording,
         origin: HostEventOrigin = .current
     ) {
         markers = HostMarkerReporter(recorder: recorder, breadcrumbs: breadcrumbs, origin: origin)

@@ -15,7 +15,7 @@ struct HostMarkerReporter: Sendable {
 
     init(
         recorder: any HostEventRecording,
-        breadcrumbs: any HostBreadcrumbRecording = NoopHostBreadcrumbRecorder(),
+        breadcrumbs: any HostBreadcrumbRecording,
         origin: HostEventOrigin
     ) {
         self.recorder = recorder
