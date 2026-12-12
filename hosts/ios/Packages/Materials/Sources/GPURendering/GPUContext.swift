@@ -1,4 +1,3 @@
-import Accelerate
 import CoreGraphics
 import Foundation
 import FoundationExt
@@ -15,6 +14,20 @@ public enum GPURendererFamily: CaseIterable, Sendable {
 public enum GPUVertexLayout: Hashable, Sendable {
     /// One `float2` position, attribute 0, read from vertex buffer 0.
     case float2Position
+}
+
+extension GPUVertexLayout {
+    var vertexDescriptor: MTLVertexDescriptor {
+        let descriptor = MTLVertexDescriptor()
+        switch self {
+        case .float2Position:
+            descriptor.attributes[0].format = .float2
+            descriptor.attributes[0].bufferIndex = 0
+            descriptor.attributes[0].offset = 0
+            descriptor.layouts[0].stride = MemoryLayout<SIMD2<Float>>.stride
+        }
+        return descriptor
+    }
 }
 
 /// How a colour attachment combines what a pipeline writes with what the target already holds.
@@ -78,7 +91,7 @@ public enum GPUContextError: Error, Equatable {
     case functionMissing(String)
     case pipelineFailed(reason: String)
     case bitmapUnavailable
-    case unpremultiplyFailed(code: vImage_Error)
+    case textureSizeUnsupported(width: Int, height: Int)
     case byteCountMismatch(expected: Int, actual: Int)
 }
 
@@ -100,11 +113,12 @@ public protocol GPUContextProtocol: AnyObject, Sendable {
     /// Compiles off the main thread, once per description for the session.
     func pipeline(_ description: GPUPipelineDescription) async throws -> MTLRenderPipelineState
 
-    /// An 8-bit BGRA texture holding straight (unpremultiplied) alpha, drawn through an 8-bit sRGB bitmap first.
-    func texture(from image: CGImage) throws -> MTLTexture
+    /// Compiles the Base colour conversion, so the first Base does not compile it on the caller's thread.
+    func prepareBaseConversion() async throws
 
-    /// An 8-bit BGRA texture holding straight (unpremultiplied) alpha, of what `draw` paints into an 8-bit sRGB
-    /// bitmap of that size.
+    /// An 8-bit BGRA texture holding straight (unpremultiplied) alpha. `draw` paints into a Display P3 8-bit bitmap of
+    /// that size, which the GPU reads and converts to sRGB. The conversion is committed on the `.materials` queue and
+    /// not waited for, so only work on that queue is ordered after it.
     func texture(width: Int, height: Int, draw: (CGContext) -> Void) throws -> MTLTexture
 
     /// A single-channel 8-bit texture holding `bytes`, row after row.
@@ -135,6 +149,7 @@ public final class GPUContext: GPUContextProtocol, @unchecked Sendable {
     private let sourceLibraries = OSAllocatedUnfairLock(initialState: [String: Task<CompiledLibrary, Error>]())
     private let libraries = OSAllocatedUnfairLock(uncheckedState: [Bundle: MTLLibrary]())
     private let scratch = OSAllocatedUnfairLock(uncheckedState: [ScratchKey: [WeakBox<MTLTexture>]]())
+    let displayP3ToSRGBPipeline = OSAllocatedUnfairLock<MTLRenderPipelineState?>(uncheckedState: nil)
 
     init() throws {
         guard let device = MTLCreateSystemDefaultDevice() else { throw GPUContextError.noDevice }
@@ -177,24 +192,19 @@ public final class GPUContext: GPUContextProtocol, @unchecked Sendable {
         return try await compile.value.state
     }
 
-    public func texture(from image: CGImage) throws -> MTLTexture {
-        try texture(width: image.width, height: image.height) { bitmap in
-            bitmap.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
-        }
-    }
-
     public func texture(width: Int, height: Int, draw: (CGContext) -> Void) throws -> MTLTexture {
-        let bytes = try Self.straightBGRA(width: width, height: height, draw: draw)
-        let texture = try makeTexture(pixelFormat: .bgra8Unorm, width: width, height: height)
-        bytes.withUnsafeBytes { buffer in
-            guard let base = buffer.baseAddress else { return }
-            texture.replace(
-                region: MTLRegionMake2D(0, 0, width, height),
-                mipmapLevel: 0,
-                withBytes: base,
-                bytesPerRow: width * 4
-            )
+        let sides = 1 ... Self.maximumTextureSide
+        guard sides.contains(width), sides.contains(height) else {
+            throw GPUContextError.textureSizeUnsupported(width: width, height: height)
         }
+        let source = try premultipliedTexture(width: width, height: height, draw: draw)
+        let texture = try makeTexture(
+            pixelFormat: .bgra8Unorm,
+            width: width,
+            height: height,
+            usage: [.shaderRead, .renderTarget]
+        )
+        try convertToSRGB(source, into: texture)
         return texture
     }
 
@@ -217,7 +227,7 @@ public final class GPUContext: GPUContextProtocol, @unchecked Sendable {
 
     public func texture(floatChannels channels: Int, from image: CGImage) throws -> MTLTexture {
         let (pixelFormat, kept) = Self.floatFormat(channels: channels)
-        let values = try Self.floatChannels(kept, from: image)
+        let values = try image.floatChannels(kept)
         let texture = try makeTexture(pixelFormat: pixelFormat, width: image.width, height: image.height)
         values.withUnsafeBytes { buffer in
             guard let base = buffer.baseAddress else { return }
@@ -251,40 +261,6 @@ public final class GPUContext: GPUContextProtocol, @unchecked Sendable {
     }
 }
 
-extension GPUContext {
-    /// Straight-alpha BGRA bytes of what `draw` paints into an 8-bit sRGB bitmap of that size.
-    static func straightBGRA(width: Int, height: Int, draw: (CGContext) -> Void) throws -> [UInt8] {
-        let bytesPerRow = width * 4
-        guard
-            let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
-            let bitmap = CGContext(
-                data: nil,
-                width: width,
-                height: height,
-                bitsPerComponent: 8,
-                bytesPerRow: bytesPerRow,
-                space: colorSpace,
-                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
-            ),
-            let pixels = bitmap.data
-        else { throw GPUContextError.bitmapUnavailable }
-        bitmap.clear(CGRect(x: 0, y: 0, width: width, height: height))
-        draw(bitmap)
-
-        return try withExtendedLifetime(bitmap) {
-            try Self.unpremultiply(pixels, width: width, height: height, bytesPerRow: bytesPerRow)
-            return Array(UnsafeRawBufferPointer(start: pixels, count: width * height * 4))
-        }
-    }
-
-    /// The first `kept` channels of every pixel of `image`, as floats from 0 to 1.
-    static func floatChannels(_ kept: Int, from image: CGImage) throws -> [Float] {
-        try image.withFloatRGBA { rgba in
-            Self.keptFloats(of: rgba, width: image.width, height: image.height, kept: kept)
-        }
-    }
-}
-
 /// Carries a compiled pipeline out of the task that built it. Pipeline states are immutable.
 private struct Pipeline: @unchecked Sendable {
     let state: MTLRenderPipelineState
@@ -302,6 +278,87 @@ private struct ScratchKey: Hashable {
 }
 
 private extension GPUContext {
+    /// The widest and tallest 2D texture every GPU that runs iOS 17 allows. Apple's Metal feature set tables list
+    /// 16,384 px for the Apple3 family (A9) and every later one up to Apple9, and more above that:
+    /// https://developer.apple.com/metal/Metal-Feature-Set-Tables.pdf
+    static let maximumTextureSide = 16_384
+
+    /// What `draw` paints into an 8-bit premultiplied BGRA Display P3 bitmap over `data`, cleared first.
+    static func baseBitmap(
+        width: Int,
+        height: Int,
+        data: UnsafeMutableRawPointer?,
+        bytesPerRow: Int,
+        draw: (CGContext) -> Void
+    ) throws -> CGContext {
+        guard
+            let displayP3 = CGColorSpace(name: CGColorSpace.displayP3),
+            let bitmap = CGContext(
+                data: data,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: bytesPerRow,
+                space: displayP3,
+                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+            )
+        else { throw GPUContextError.bitmapUnavailable }
+        bitmap.clear(CGRect(x: 0, y: 0, width: width, height: height))
+        draw(bitmap)
+        return bitmap
+    }
+
+    /// On a device, the GPU reads the bitmap's own buffer with no copy, and rows are padded to the device's
+    /// linear texture alignment. On the simulator, the bitmap is copied in once.
+    func premultipliedTexture(width: Int, height: Int, draw: (CGContext) -> Void) throws -> MTLTexture {
+        // Simulator textures can share storage only with private buffers, which the CPU cannot draw into.
+        #if targetEnvironment(simulator)
+            let bitmap = try Self.baseBitmap(
+                width: width,
+                height: height,
+                data: nil,
+                bytesPerRow: width * 4,
+                draw: draw
+            )
+            guard let pixels = bitmap.data else { throw GPUContextError.bitmapUnavailable }
+            let texture = try makeTexture(pixelFormat: .bgra8Unorm, width: width, height: height)
+            withExtendedLifetime(bitmap) {
+                texture.replace(
+                    region: MTLRegionMake2D(0, 0, width, height),
+                    mipmapLevel: 0,
+                    withBytes: pixels,
+                    bytesPerRow: bitmap.bytesPerRow
+                )
+            }
+            return texture
+        #else
+            let alignment = device.minimumLinearTextureAlignment(for: .bgra8Unorm)
+            let bytesPerRow = (width * 4 + alignment - 1) / alignment * alignment
+            guard let buffer = device.makeBuffer(length: bytesPerRow * height, options: .storageModeShared) else {
+                throw GPUContextError.resourceUnavailable("base buffer")
+            }
+            _ = try Self.baseBitmap(
+                width: width,
+                height: height,
+                data: buffer.contents(),
+                bytesPerRow: bytesPerRow,
+                draw: draw
+            )
+            let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+                pixelFormat: .bgra8Unorm,
+                width: width,
+                height: height,
+                mipmapped: false
+            )
+            descriptor.storageMode = .shared
+            descriptor.usage = .shaderRead
+            guard let view = buffer.makeTexture(descriptor: descriptor, offset: 0, bytesPerRow: bytesPerRow) else {
+                throw GPUContextError.resourceUnavailable("base texture")
+            }
+            return view
+        #endif
+    }
+
     func compile(_ description: GPUPipelineDescription) async throws -> Pipeline {
         let pipeline = MTLRenderPipelineDescriptor()
         pipeline.vertexFunction = try await function(description.vertexFunction, source: description.vertexSource)
@@ -309,7 +366,7 @@ private extension GPUContext {
             description.fragmentFunction,
             source: description.fragmentSource
         )
-        pipeline.vertexDescriptor = Self.vertexDescriptor(description.vertexLayout)
+        pipeline.vertexDescriptor = description.vertexLayout.vertexDescriptor
         pipeline.colorAttachments[0].pixelFormat = description.pixelFormat
         description.blending.configure(pipeline.colorAttachments[0])
         do {
@@ -343,18 +400,6 @@ private extension GPUContext {
         return function
     }
 
-    static func vertexDescriptor(_ layout: GPUVertexLayout) -> MTLVertexDescriptor {
-        let descriptor = MTLVertexDescriptor()
-        switch layout {
-        case .float2Position:
-            descriptor.attributes[0].format = .float2
-            descriptor.attributes[0].bufferIndex = 0
-            descriptor.attributes[0].offset = 0
-            descriptor.layouts[0].stride = MemoryLayout<SIMD2<Float>>.stride
-        }
-        return descriptor
-    }
-
     static func makeQueue(device: MTLDevice) throws -> MTLCommandQueue {
         guard let queue = device.makeCommandQueue() else {
             throw GPUContextError.resourceUnavailable("command queue")
@@ -378,60 +423,21 @@ private extension GPUContext {
         return sampler
     }
 
-    /// The format and the channels it keeps of each RGBA pixel.
-    static func floatFormat(channels: Int) -> (MTLPixelFormat, Int) {
-        switch channels {
-        case ...1:
-            (.r32Float, 1)
-        case 2:
-            (.rg32Float, 2)
-        default:
-            (.rgba32Float, 4)
-        }
-    }
-
-    /// The first `kept` floats of every RGBA pixel, row after row with no padding.
-    static func keptFloats(of rgba: vImage_Buffer, width: Int, height: Int, kept: Int) -> [Float] {
-        var values = [Float](repeating: 0, count: width * height * kept)
-        values.withUnsafeMutableBufferPointer { output in
-            for row in 0 ..< height {
-                let input = rgba.data.advanced(by: row * rgba.rowBytes).assumingMemoryBound(to: Float.self)
-                for column in 0 ..< width {
-                    for channel in 0 ..< kept {
-                        output[(row * width + column) * kept + channel] = input[column * 4 + channel]
-                    }
-                }
-            }
-        }
-        return values
-    }
-
-    /// The BGRA variant is a C macro that Swift cannot call; the RGBA variant also reads alpha from byte 3,
-    /// so it unpremultiplies BGRA the same way.
-    static func unpremultiply(
-        _ pixels: UnsafeMutableRawPointer,
+    func makeTexture(
+        pixelFormat: MTLPixelFormat,
         width: Int,
         height: Int,
-        bytesPerRow: Int
-    ) throws {
-        var buffer = vImage_Buffer(
-            data: pixels,
-            height: vImagePixelCount(height),
-            width: vImagePixelCount(width),
-            rowBytes: bytesPerRow
-        )
-        let status = vImageUnpremultiplyData_RGBA8888(&buffer, &buffer, vImage_Flags(kvImageNoFlags))
-        guard status == kvImageNoError else { throw GPUContextError.unpremultiplyFailed(code: status) }
-    }
-
-    func makeTexture(pixelFormat: MTLPixelFormat, width: Int, height: Int) throws -> MTLTexture {
+        usage: MTLTextureUsage = .shaderRead,
+        storageMode: MTLStorageMode = .shared
+    ) throws -> MTLTexture {
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(
             pixelFormat: pixelFormat,
             width: width,
             height: height,
             mipmapped: false
         )
-        descriptor.usage = .shaderRead
+        descriptor.usage = usage
+        descriptor.storageMode = storageMode
         guard let texture = device.makeTexture(descriptor: descriptor) else {
             throw GPUContextError.resourceUnavailable("texture")
         }
@@ -439,40 +445,12 @@ private extension GPUContext {
     }
 
     func makeScratchTexture(width: Int, height: Int) throws -> MTLTexture {
-        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+        try makeTexture(
             pixelFormat: .rgba32Float,
             width: width,
             height: height,
-            mipmapped: false
+            usage: [.renderTarget, .shaderRead],
+            storageMode: .private
         )
-        descriptor.usage = [.renderTarget, .shaderRead]
-        descriptor.storageMode = .private
-        guard let texture = device.makeTexture(descriptor: descriptor) else {
-            throw GPUContextError.resourceUnavailable("texture")
-        }
-        return texture
-    }
-}
-
-private extension CGImage {
-    /// Calls `body` with the image as 32-bit float RGBA, four floats a pixel. The buffer is freed when `body` returns.
-    func withFloatRGBA<Output>(_ body: (vImage_Buffer) throws -> Output) throws -> Output {
-        let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue)
-            .union(.floatComponents)
-            .union(.byteOrder32Little)
-        guard
-            let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
-            var format = vImage_CGImageFormat(
-                bitsPerComponent: 32,
-                bitsPerPixel: 128,
-                colorSpace: colorSpace,
-                bitmapInfo: bitmapInfo
-            )
-        else { throw GPUContextError.bitmapUnavailable }
-        var buffer = vImage_Buffer()
-        guard vImageBuffer_InitWithCGImage(&buffer, &format, nil, self, vImage_Flags(kvImageNoFlags)) == kvImageNoError
-        else { throw GPUContextError.bitmapUnavailable }
-        defer { free(buffer.data) }
-        return try body(buffer)
     }
 }
