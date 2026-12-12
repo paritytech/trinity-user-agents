@@ -491,18 +491,26 @@ fn a_newer_pipeline_the_build_cannot_fill_is_passed_over() {
 }
 
 /// When no version can carry a build, the error says what each version
-/// lacks, newest first, so the caller sees which extension to fix.
+/// lacks, newest first, so the caller sees which extension to fix: the
+/// supplied extensions its pipeline does not list, and the ones it lists that
+/// nothing fills.
 #[test]
 fn a_build_no_version_can_carry_names_what_each_version_lacks() {
+	let (without_signature, mut requires_new_authorizer) = asset_hub_pipelines();
+	requires_new_authorizer.push("NewAuthorizer".to_string());
+	let metadata = asset_hub_with_pipelines(&[without_signature, requires_new_authorizer]);
 	let signer = test_signer();
-	let error = build_error(ASSET_HUB, Some(&signer), |builder| {
-		builder.with_extension(FixedBytesExtension::explicit_only("AsPerson", vec![0x00]))
-	});
-	let unfit = |version, undeclared: &[&str]| UnfitVersion {
+	let names = |names: &[&str]| names.iter().map(|name| name.to_string()).collect();
+	let unfit = |version, undeclared: &[&str], missing: &[&str]| UnfitVersion {
 		version,
-		undeclared: undeclared.iter().map(|name| name.to_string()).collect(),
-		missing: Vec::new(),
+		undeclared: names(undeclared),
+		missing: names(missing),
 	};
+
+	let error = build_on(runtime_running(metadata), Some(&signer), |builder| {
+		builder.with_extension(FixedBytesExtension::explicit_only("AsPerson", vec![0x00]))
+	})
+	.unwrap_err();
 
 	let ExtrinsicBuildError::Version(ExtrinsicVersionError::NoFitVersion { tried }) = error else {
 		panic!("expected NoFitVersion, got {error:?}");
@@ -510,12 +518,13 @@ fn a_build_no_version_can_carry_names_what_each_version_lacks() {
 	assert_eq!(
 		tried,
 		[
-			unfit(ExtrinsicVersion::V5 { extension_version: 1 }, &["AsPerson"]),
+			unfit(ExtrinsicVersion::V5 { extension_version: 1 }, &["AsPerson"], &["NewAuthorizer"]),
 			unfit(
 				ExtrinsicVersion::V5 { extension_version: 0 },
-				&["VerifyMultiSignature", "AsPerson"]
+				&["VerifyMultiSignature", "AsPerson"],
+				&[]
 			),
-			unfit(ExtrinsicVersion::V4, &["AsPerson"]),
+			unfit(ExtrinsicVersion::V4, &["AsPerson"], &[]),
 		]
 	);
 }
@@ -596,44 +605,6 @@ fn bytes_that_are_not_metadata_are_refused() {
 			Err(ExtrinsicVersionError::Metadata { .. })
 		);
 	}
-}
-
-/// A host learns what each version lacks, as the core's own builds do: the
-/// extensions it carries that a pipeline does not list, and the ones a
-/// pipeline lists that nothing fills.
-#[test]
-fn a_host_transaction_no_version_can_carry_names_what_each_version_lacks() {
-	let (without_signature, mut requires_new_authorizer) = asset_hub_pipelines();
-	requires_new_authorizer.push("NewAuthorizer".to_string());
-	let metadata = asset_hub_bytes_with_pipelines(&[without_signature, requires_new_authorizer]);
-	let names = |names: &[&str]| names.iter().map(|name| name.to_string()).collect();
-	let unfit = |version, undeclared: &[&str], missing: &[&str]| UnfitVersion {
-		version,
-		undeclared: names(undeclared),
-		missing: names(missing),
-	};
-
-	let error =
-		ExtrinsicVersion::for_metadata(&metadata, &["AsPerson"], TransactionSigning::Always);
-
-	assert_eq!(
-		error,
-		Err(ExtrinsicVersionError::NoFitVersion {
-			tried: vec![
-				unfit(
-					ExtrinsicVersion::V5 { extension_version: 1 },
-					&["AsPerson"],
-					&["NewAuthorizer"]
-				),
-				unfit(
-					ExtrinsicVersion::V5 { extension_version: 0 },
-					&["AsPerson", "VerifyMultiSignature"],
-					&[]
-				),
-				unfit(ExtrinsicVersion::V4, &["AsPerson"], &[]),
-			]
-		})
-	);
 }
 
 /// A V4 transaction has no origin but its signature, so on a runtime only V4
