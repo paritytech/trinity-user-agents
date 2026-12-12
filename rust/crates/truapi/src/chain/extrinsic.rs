@@ -27,4 +27,4 @@ pub use extension::{ExtensionError, InheritedImplication, TransactionExtension};
 pub use origin::ExtrinsicOrigin;
 pub use service::{ExtrinsicService, ExtrinsicServiceDeps};
 pub use signature::SubstrateSigner;
-pub use version::{ExtrinsicVersion, TransactionSigning};
+pub use version::{ExtrinsicVersion, TransactionSigning, runtime_metadata_bytes};

@@ -54,7 +54,7 @@ use tracing::{debug, warn};
 use collection::PersonhoodCollection;
 use subxt::utils::H256;
 
-use crate::chain::ExtrinsicService;
+use crate::chain::{self, ExtrinsicService};
 use extension::{Metadata, MetadataError};
 use ring::RingParams;
 use rpc::RpcClient;
@@ -196,12 +196,12 @@ async fn fetch_metadata_at_version(
 	let hex_str = value.as_str().ok_or(MetadataError::MetadataResultNotString)?;
 	let bytes = hex::decode(hex_str.strip_prefix("0x").unwrap_or(hex_str))
 		.map_err(MetadataError::MetadataHex)?;
-	let Some(opaque) =
-		Option::<Vec<u8>>::decode(&mut &bytes[..]).map_err(MetadataError::OpaqueMetadata)?
+	let Some(prefixed) =
+		chain::runtime_metadata_bytes(&bytes).map_err(MetadataError::OpaqueMetadata)?
 	else {
 		return Ok(None);
 	};
-	Metadata::decode(&opaque).map(Some)
+	Metadata::decode(&prefixed).map(Some)
 }
 
 /// Fetch and decode the runtime metadata through the legacy `state_getMetadata`.

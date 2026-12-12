@@ -129,19 +129,31 @@ pub fn choose_extrinsic_version(
 }
 
 /// Runtime metadata from either form [`ExtrinsicVersion::for_metadata`]
-/// takes. `RuntimeMetadataPrefixed` starts with the `meta` magic, which the
-/// `Option` around opaque metadata never does.
+/// takes.
 fn decode_runtime_metadata(bytes: &[u8]) -> Result<Metadata, ExtrinsicVersionError> {
-	use parity_scale_codec::Decode;
-
 	let unreadable = |reason: String| ExtrinsicVersionError::Metadata { reason };
-	if bytes.starts_with(METADATA_MAGIC) {
-		return Metadata::decode_from(bytes).map_err(|error| unreadable(error.to_string()));
-	}
-	let opaque: Vec<u8> = Option::decode(&mut &bytes[..])
+	let prefixed = runtime_metadata_bytes(bytes)
 		.map_err(|error| unreadable(error.to_string()))?
 		.ok_or_else(|| unreadable("the runtime has no metadata at that version".to_string()))?;
-	Metadata::decode_from(&opaque[..]).map_err(|error| unreadable(error.to_string()))
+	Metadata::decode_from(&prefixed[..]).map_err(|error| unreadable(error.to_string()))
+}
+
+/// The `RuntimeMetadataPrefixed` bytes inside runtime metadata in either form.
+///
+/// `metadata` is either those bytes, which start with the `meta` magic, or
+/// the `Option<OpaqueMetadata>` that `Metadata_metadata_at_version` returns,
+/// which never starts with it. Returns `None` when the runtime has no
+/// metadata at the version asked for, and fails when the bytes are in
+/// neither form.
+pub fn runtime_metadata_bytes(
+	metadata: &[u8],
+) -> Result<Option<Vec<u8>>, parity_scale_codec::Error> {
+	use parity_scale_codec::Decode;
+
+	if metadata.starts_with(METADATA_MAGIC) {
+		return Ok(Some(metadata.to_vec()));
+	}
+	Option::decode(&mut &metadata[..])
 }
 
 /// The first bytes of `RuntimeMetadataPrefixed`: `meta` in ASCII.
