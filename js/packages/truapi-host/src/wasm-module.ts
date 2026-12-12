@@ -17,6 +17,12 @@ export interface WorkerProductRuntime {
   receiveFrame(frame: Uint8Array): Promise<void>;
   dispose(): void;
   free(): void;
+}
+
+/** A callable execution published by the worker manager. */
+export interface WasmWorkerExecution {
+  readonly id: bigint;
+  free(): void;
   /** Throws when the connection may not reach Chat. */
   publishChatAction(action: Uint8Array): void;
   /**
@@ -28,10 +34,9 @@ export interface WorkerProductRuntime {
   /**
    * Start the host-initiated render subscription for one body. `request` is a
    * SCALE-encoded `ProductRendererRenderRequest`. `onUpdate` receives each
-   * SCALE-encoded `RendererNode`, then exactly one of `onComplete` (last tree
-   * stands) or `onError` (the product could not serve the render; the last
-   * tree is partial). Terminals never arrive during the call itself; a request
-   * the core refuses outright throws instead.
+   * SCALE-encoded `RendererNode`. A clean end calls `onComplete`; an error
+   * calls `onError`. Freeing the handle stops delivery. A request the core
+   * refuses outright throws.
    */
   render(
     request: Uint8Array,
@@ -41,11 +46,18 @@ export interface WorkerProductRuntime {
   ): WorkerRendererSubscription;
 }
 
-/** What the host does with a product's worker after demand on it changed. */
-export type WorkerTransition = "Start" | "Stop";
+export interface WorkerAttempt {
+  readonly id: bigint;
+  readonly productId: ProductId;
+  openExecution(callbacks: unknown): WorkerProductRuntime;
+  moduleStarted(): boolean;
+  failed(reason: string): boolean;
+  free(): void;
+}
 
 /** The long-lived runtime product cores are created from, in either role. */
 export interface WorkerHostRuntime extends PermissionAuthorizationRuntime {
+  free(): void;
   productRuntime(
     product: unknown,
     coreCallbacks: unknown,
@@ -59,13 +71,23 @@ export interface WorkerHostRuntime extends PermissionAuthorizationRuntime {
    */
   parseProductId(name: string): ProductId;
   /** Free the returned handle to release this consumer's reference. */
-  claimWorker(productId: ProductId): { free(): void } | undefined;
+  claimWorker(
+    productId: ProductId,
+  ): { release(): void; free(): void } | undefined;
+  reloadWorker(productId: ProductId): void;
+  observeWorker(
+    productId: ProductId,
+    listener: (
+      ...args:
+        | ["idle" | "pending" | "finished"]
+        | ["running", WasmWorkerExecution]
+    ) => void,
+  ): { free(): void };
   /**
    * Forget one product: its grants, Allow once answers and keys, and the
    * values it wrote to product storage.
    */
   clearProductState(productId: ProductId): Promise<void>;
-  free(): void;
 }
 
 /** The pairing-host runtime: the user's keys live in a paired wallet. */

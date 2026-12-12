@@ -330,15 +330,35 @@ export interface RenderSink {
   onError?(error: Error): void;
 }
 
-/**
- * Demand on one product's worker crossed zero. `wanted: true` when the first
- * reference formed, so the host runs the worker; `wanted: false` when the last
- * one left, so the host may stop it.
- */
-export interface WorkerDemandChange {
-  productId: ProductId;
-  wanted: boolean;
+/** Starts one product worker and returns its launch immediately. */
+export interface WorkerEngine {
+  start(attempt: WorkerAttempt): WorkerLaunch;
 }
+
+/** Owns the platform resources for one start, including startup work still in progress. */
+export interface WorkerLaunch {
+  stop(): void;
+}
+
+/** The product and connection for one start. */
+export interface WorkerAttempt {
+  readonly productId: ProductId;
+  /** Open this attempt’s product channel once, while the attempt is current. */
+  openExecution(): Promise<TrUApiProductProvider>;
+  moduleStarted(): void;
+  failed(reason: string): void;
+}
+
+export interface WorkerClaim {
+  /** Returns the next ready execution, or undefined when the claim or host closes. */
+  waitForExecution(): Promise<WorkerExecution | undefined>;
+  release(): void;
+}
+
+/** Availability reported by the shared Rust manager. */
+export type WorkerExecutionState =
+  | { state: "idle" | "pending" }
+  | { state: "running"; execution: WorkerExecution };
 
 export interface TrUApiProductProvider extends WireProvider, CoreAdmin {
   /**
@@ -347,33 +367,30 @@ export interface TrUApiProductProvider extends WireProvider, CoreAdmin {
    * one-shot constructions that only accept `logLevel` up front.
    */
   setLogLevel?(level: LogLevel): void;
+}
 
+/** Operations on the worker execution published by the manager. */
+export interface WorkerExecution {
   /**
    * Publish one host-authored Chat action into the product's action stream —
    * the path a posted message, a command, or a host-drawn `Actions` button
    * takes back to the product. Buffered until the product subscribes. Rejects
    * when this connection may not reach Chat.
-   *
-   * Present only on runtimes that keep a live channel to the core.
    */
-  publishChatAction?(action: HostChatActionSubscribeItem): Promise<void>;
+  publishChatAction(action: HostChatActionSubscribeItem): Promise<void>;
 
   /**
    * Publish one action triggered inside a product-rendered body. Buffered
    * until the product subscribes. Rejects when this connection may not reach
    * the product's renderer.
-   *
-   * Present only on runtimes that keep a live channel to the core.
    */
-  publishRendererAction?(item: HostRendererActionSubscribeItem): Promise<void>;
+  publishRendererAction(item: HostRendererActionSubscribeItem): Promise<void>;
 
   /**
    * Ask the product to draw one body, streaming replacement trees until the
    * returned disposer is called. Reports failure through `sink.onError` rather
    * than throwing, so a dead render never takes the host's surrounding surface
    * with it.
-   *
-   * Present only on runtimes that keep a live channel to the core.
    */
-  render?(request: ProductRendererRenderRequest, sink: RenderSink): () => void;
+  render(request: ProductRendererRenderRequest, sink: RenderSink): () => void;
 }

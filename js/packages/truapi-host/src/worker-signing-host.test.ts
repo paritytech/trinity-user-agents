@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 
 import { asProductId, createClient, createTransport } from "@parity/truapi";
 
+import type { WorkerAttempt } from "./runtime.js";
 import { createMockHost, mockRuntimeConfig } from "./web/create-mock-host.js";
 import { createWebWorkerPairingHostRuntime } from "./web/index.js";
 import { DEV_ACCOUNTS } from "./testing/dev-accounts.js";
@@ -68,6 +69,7 @@ suite("worker serving a signing host", () => {
     const host = createMockHost();
     const coreStorageReads: string[] = [];
     const { coreStorage } = host.callbacks;
+    let workerStart = Promise.withResolvers<WorkerAttempt>();
     const runtime = await createWebWorkerPairingHostRuntime(
       worker as unknown as Worker,
       {
@@ -82,11 +84,38 @@ suite("worker serving a signing host", () => {
         // The browser has blocked every device capability for this origin.
         permissionStatus: { devicePermissionStatus: async () => "Denied" },
       },
-      { hostConfig: hostConfig as never, role: "signing" },
+      {
+        hostConfig: hostConfig as never,
+        role: "signing",
+        workerEngine: {
+          start(attempt) {
+            workerStart.resolve(attempt);
+            return { stop() {} };
+          },
+        },
+      },
     );
     const readsBeforeReady = [...coreStorageReads];
     await runtime.activateLocalSession(DEV_ACCOUNTS.alice);
-    return { runtime, host, productId, readsBeforeReady };
+    // The suite shares one runtime, so each test waits for its own start.
+    const nextWorkerStart = () =>
+      (workerStart = Promise.withResolvers<WorkerAttempt>()).promise;
+    return { runtime, host, productId, readsBeforeReady, nextWorkerStart };
+  }
+
+  /** A client on the connection the core opens for the product's worker. */
+  async function workerClient({
+    runtime,
+    productId,
+    nextWorkerStart,
+  }: Awaited<ReturnType<typeof signingHost>>) {
+    const started = nextWorkerStart();
+    const claim = await runtime.claimWorker(productId);
+    if (!claim) throw new Error("expected a worker claim");
+    const attempt = await started;
+    const provider = await attempt.openExecution();
+    attempt.moduleStarted();
+    return { client: createClient(createTransport(provider)), claim };
   }
 
   it("answers the stack record read before the worker is ready", async () => {
@@ -120,14 +149,12 @@ suite("worker serving a signing host", () => {
     ).toEqual(["Authorized", "Denied"]);
   });
 
-  it("hands a Worker product's chat calls to the host", async () => {
-    const { runtime, host, productId } = await signingHost();
-    const provider = await runtime.createProvider({
-      productId,
-      executionKind: "Worker",
-    });
+  it("connects the worker to host Chat and buffers actions until the worker subscribes", async () => {
+    const signing = await signingHost();
+    const { host } = signing;
+    const { client, claim } = await workerClient(signing);
     try {
-      const client = createClient(createTransport(provider));
+      (await client.system.handshake())._unsafeUnwrap();
       const created = await client.chat.createRoom({
         roomIdSource: "lobby",
         name: "Lobby",
@@ -143,8 +170,29 @@ suite("worker serving a signing host", () => {
       expect(host.getChatRooms()).toEqual([
         { roomId, participatingAs: "RoomHost" },
       ]);
+      const action = {
+        roomId,
+        peer: "alice",
+        payload: {
+          tag: "ActionTriggered",
+          value: { messageId: "message", actionId: "confirm" },
+        },
+      } as const;
+      const execution = await claim.waitForExecution();
+      if (!execution) throw new Error("Chat lost its worker claim");
+      await execution.publishChatAction(action);
+      const received = Promise.withResolvers<unknown>();
+      const subscription = client.chat.actionSubscribe().subscribe({
+        next: received.resolve,
+        error: received.reject,
+      });
+      try {
+        expect(await received.promise).toEqual(action);
+      } finally {
+        subscription.unsubscribe();
+      }
     } finally {
-      provider.dispose();
+      claim.release();
     }
   });
 
@@ -152,13 +200,10 @@ suite("worker serving a signing host", () => {
     // The core reads the configuration of the room and tells the host, across
     // the wasm bridge, whether to store each update: a room whose messages the
     // product keeps only shows it.
-    const { runtime, host, productId } = await signingHost();
-    const provider = await runtime.createProvider({
-      productId,
-      executionKind: "Worker",
-    });
+    const signing = await signingHost();
+    const { host } = signing;
+    const { client, claim } = await workerClient(signing);
     try {
-      const client = createClient(createTransport(provider));
       const update = { tag: "Deleted", value: { messageId: "m1" } } as const;
       for (const productSource of [false, true]) {
         const created = await client.chat.createRoom({
@@ -185,7 +230,7 @@ suite("worker serving a signing host", () => {
         });
       }
     } finally {
-      provider.dispose();
+      claim.release();
     }
   });
 
@@ -193,13 +238,10 @@ suite("worker serving a signing host", () => {
     // A product that keeps the messages may show the user in the preview. Once
     // the host stores the messages, it shows the user from its own store, so
     // the preview must not stay, and the product cannot set it again.
-    const { runtime, host, productId } = await signingHost();
-    const provider = await runtime.createProvider({
-      productId,
-      executionKind: "Worker",
-    });
+    const signing = await signingHost();
+    const { host } = signing;
+    const { client, claim } = await workerClient(signing);
     try {
-      const client = createClient(createTransport(provider));
       const create = (productSource: boolean) =>
         client.chat.createRoom({
           roomIdSource: "preview",
@@ -235,7 +277,7 @@ suite("worker serving a signing host", () => {
         )._unsafeUnwrapErr(),
       ).toEqual({ tag: "Domain", value: { tag: "V2", value: "NotOwner" } });
     } finally {
-      provider.dispose();
+      claim.release();
     }
   });
 

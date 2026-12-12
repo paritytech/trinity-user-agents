@@ -129,53 +129,109 @@ test(
 );
 
 test(
-  "the last owner can stop a worker while its render stream is open",
-  { skip: !wasmIsBuilt("web/truapi_server_bg.wasm") && "WASM not built" },
+  "one claim follows a callable worker through reload and failure while old handles close",
+  {
+    skip: !wasmIsBuilt("web/truapi_server_bg.wasm") && "WASM not built",
+    timeout: 20_000,
+  },
   async () => {
     const { createMockHost } = await import("@parity/truapi-host/testing");
+    const starts = [];
+    const stops = [];
+    let nextStart = Promise.withResolvers();
     const runtime = await createNodePairingHostRuntime(
       createMockHost().callbacks,
       {
         hostConfig,
+        workerEngine: {
+          start(attempt) {
+            starts.push(attempt);
+            nextStart.resolve(attempt);
+            return { stop: () => stops.push(attempt) };
+          },
+        },
       },
     );
+    async function connectWorker() {
+      const attempt = await nextStart.promise;
+      nextStart = Promise.withResolvers();
+      const provider = await attempt.openExecution();
+      const client = createClient(createTransport(provider));
+      attempt.moduleStarted();
+      (await client.system.handshake())._unsafeUnwrap();
+      return provider;
+    }
     try {
-      // The stack is on `paseo`, where the name `shared-worker.dot` is the
-      // product `shared-worker.paseo`. The host asks for that id once, so the
-      // demand it hears names the product as the host does.
       const productId = await runtime.parseProductId("shared-worker.dot");
-      assert.equal(productId, "shared-worker.paseo");
-      const changes = [];
-      runtime.subscribeWorkerDemand((change) => changes.push(change));
-      const chat = runtime.claimWorker(productId);
-      const pocket = runtime.claimWorker(productId);
-      const provider = await runtime.createProvider({
-        productId,
-        executionKind: "Worker",
-      });
-      const opened = Promise.withResolvers();
-      const unsubscribe = provider.subscribe(opened.resolve);
-      const closeRender = provider.render(
-        {
-          context: { tag: "PocketCard", value: { cardId: "loyalty" } },
-          payload: "0x",
-        },
-        { onUpdate() {}, onError: opened.reject },
+      assert.equal(await runtime.claimWorker("outside.unserved"), undefined);
+      const stream = runtime.workerExecutionState(productId);
+      const states = stream[Symbol.asyncIterator]();
+      const phase = async () => (await states.next()).value?.state;
+      assert.equal(await phase(), "idle");
+      for await (const state of stream) {
+        assert.equal(state.state, "idle");
+        break;
+      }
+      const action = {
+        context: { tag: "PocketCard", value: { cardId: "loyalty" } },
+        actionId: "open",
+        payload: "0x",
+      };
+      const chat = await runtime.claimWorker(productId);
+      const pocket = await runtime.claimWorker(productId);
+      assert.equal(await phase(), "pending");
+      const cancelled = [pocket.waitForExecution(), pocket.waitForExecution()];
+      const waiting = [chat.waitForExecution(), chat.waitForExecution()];
+      pocket.release();
+      pocket.release();
+      assert.deepEqual(await Promise.all(cancelled), [undefined, undefined]);
+      assert.equal(await pocket.waitForExecution(), undefined);
+      await connectWorker();
+      const [first, concurrent] = await Promise.all(waiting);
+      assert.equal(await phase(), "running");
+      await first.publishRendererAction(action);
+      await concurrent.publishRendererAction(action);
+      runtime.reloadWorker(productId);
+      const replacing = chat.waitForExecution();
+      assert.equal(await phase(), "pending");
+      await connectWorker();
+      const second = await replacing;
+      assert.equal(await phase(), "running");
+      await assert.rejects(
+        () => first.publishRendererAction(action),
+        /closed/i,
       );
-      await opened.promise;
-      unsubscribe();
-
-      pocket.release();
-      pocket.release();
-      await runtime.parseProductId(productId);
-      assert.deepEqual(changes, [{ productId, wanted: true }]);
+      await second.publishRendererAction(action);
+      starts[1].failed("lost worker");
+      const recovering = chat.waitForExecution();
+      assert.equal(await phase(), "pending");
+      const productProvider = await connectWorker();
+      const third = await recovering;
+      assert.equal(await phase(), "running");
+      starts[0].failed("late failure");
+      await assert.rejects(
+        () => second.publishRendererAction(action),
+        /closed/i,
+      );
+      await third.publishRendererAction(action);
+      const renderOpened = Promise.withResolvers();
+      const unsubscribeFrames = productProvider.subscribe(renderOpened.resolve);
+      const closeRender = third.render(
+        { context: action.context, payload: "0x" },
+        { onUpdate() {}, onError: renderOpened.reject },
+      );
+      await renderOpened.promise;
+      unsubscribeFrames();
       chat.release();
-      await runtime.parseProductId(productId);
-      assert.deepEqual(changes, [
-        { productId, wanted: true },
-        { productId, wanted: false },
-      ]);
+      assert.equal(await phase(), "idle");
       closeRender();
+      await assert.rejects(
+        () => third.publishRendererAction(action),
+        /closed/i,
+      );
+      assert.equal(starts.length, 3);
+      assert.deepEqual(stops, starts);
+      await states.return();
     } finally {
       runtime.dispose();
     }

@@ -28,7 +28,7 @@ import type {
 import type {
   ProductRuntimeConfig,
   TrUApiProductProvider,
-  WorkerDemandChange,
+  WorkerAttempt,
 } from "../runtime.js";
 import { makeHostCallbacks, settle } from "../test-support.js";
 import {
@@ -114,6 +114,25 @@ async function readyProvider(worker: FakeWorker, options: ReadyOptions = {}) {
   worker.emit({ kind: "loaded" });
   worker.emit({ kind: "ready" });
   return finishProviderReady(worker, providerPromise);
+}
+
+async function observedExecution(worker: FakeWorker) {
+  const runtime = await readyRuntime(worker);
+  const states = runtime
+    .workerExecutionState(asProductId("a.dot"))
+    [Symbol.asyncIterator]();
+  const next = states.next();
+  const { observationId } = lastMessageOfKind(worker, "observeWorker");
+  worker.emit({
+    kind: "workerState",
+    observationId,
+    state: { state: "running", executionId: 1n },
+  });
+  const result = await next;
+  if (result.value?.state !== "running")
+    throw new Error("expected a running worker");
+  await states.return?.();
+  return { runtime, execution: result.value.execution };
 }
 
 /** Typed view of the dev console the worker runtime publishes on `globalThis`. */
@@ -1233,11 +1252,11 @@ describe("createWebWorkerPairingHostRuntime", () => {
   });
   it("ends a render whose tree cannot be decoded instead of stranding it", async () => {
     const worker = new FakeWorker();
-    const provider = await readyProvider(worker);
+    const { execution } = await observedExecution(worker);
 
     const errors: Error[] = [];
     let completed = 0;
-    provider.render!(renderRequest(), {
+    execution.render(renderRequest(), {
       onUpdate: () => {},
       onComplete: () => completed++,
       onError: (error) => errors.push(error),
@@ -1261,10 +1280,10 @@ describe("createWebWorkerPairingHostRuntime", () => {
 
   it("fails a render the codec rejects without registering it", async () => {
     const worker = new FakeWorker();
-    const provider = await readyProvider(worker);
+    const { execution } = await observedExecution(worker);
 
     const errors: Error[] = [];
-    const stop = provider.render!(
+    const stop = execution.render(
       // Odd-length hex: a `HexString` the codec cannot turn into bytes.
       {
         context: { tag: "PocketCard", value: { cardId: "card" } },
@@ -1282,7 +1301,7 @@ describe("createWebWorkerPairingHostRuntime", () => {
 
   it("settles a render exactly once when postMessage throws for renderStart", async () => {
     const worker = new FakeWorker();
-    const provider = await readyProvider(worker);
+    const { runtime, execution } = await observedExecution(worker);
 
     const post = worker.postMessage.bind(worker);
     worker.postMessage = (message: WorkerMessage) => {
@@ -1293,7 +1312,7 @@ describe("createWebWorkerPairingHostRuntime", () => {
     };
 
     const errors: Error[] = [];
-    const stop = provider.render!(renderRequest(), {
+    const stop = execution.render(renderRequest(), {
       onUpdate: () => {},
       onError: (error) => errors.push(error),
     });
@@ -1309,38 +1328,34 @@ describe("createWebWorkerPairingHostRuntime", () => {
     expect(indexOfKind(worker, "renderStop")).toBe(-1);
     expect(errors).toHaveLength(1);
 
-    // A later core disposal must not settle the already-settled sink again.
-    provider.dispose();
+    // A later host disposal must not settle the already-settled sink again.
+    runtime.dispose();
     expect(errors).toHaveLength(1);
   });
 
-  it("fails every open render of a core the worker reported a frame error for", async () => {
+  it("fails an open render when its execution stops", async () => {
     const worker = new FakeWorker();
-    const provider = await readyProvider(worker);
+    const { runtime, execution } = await observedExecution(worker);
 
     const errors: Error[] = [];
-    provider.render!(renderRequest(), {
+    execution.render(renderRequest(), {
       onUpdate: () => {},
       onError: (error) => errors.push(error),
     });
-    const { coreId } = lastMessageOfKind(worker, "renderStart");
-
-    worker.emit({ kind: "frameError", coreId, error: "bad frame" });
-
-    // The worker cancels the subscription with the core, so the sink's only
-    // terminal is this one.
+    const { executionId } = lastMessageOfKind(worker, "renderStart");
+    worker.emit({ kind: "stopWorker", attemptId: executionId });
     expect(errors).toHaveLength(1);
-    expect(errors[0].message).toMatch(/worker frame error: bad frame/);
+    expect(errors[0].message).toMatch(/worker execution is closed/);
 
-    provider.dispose();
+    runtime.dispose();
     expect(errors).toHaveLength(1);
   });
 
   it("keeps a throwing render sink from breaking the worker listener", async () => {
     const worker = new FakeWorker();
-    const provider = await readyProvider(worker);
+    const { execution } = await observedExecution(worker);
 
-    provider.render!(renderRequest(), {
+    execution.render(renderRequest(), {
       onUpdate: () => {
         throw new Error("renderer exploded");
       },
@@ -1358,16 +1373,21 @@ describe("createWebWorkerPairingHostRuntime", () => {
       }),
     ).not.toThrow();
 
-    // Still live: a later frame must still reach the provider.
-    expect(() =>
-      worker.emit({ kind: "frame", coreId: 0, bytes: new Uint8Array([1]) }),
-    ).not.toThrow();
+    const nodes: unknown[] = [];
+    execution.render(renderRequest(), { onUpdate: (node) => nodes.push(node) });
+    const next = lastMessageOfKind(worker, "renderStart");
+    worker.emit({
+      kind: "renderItem",
+      renderId: next.renderId,
+      node: RendererNode.enc({ tag: "Nil", value: undefined }),
+    });
+    expect(nodes).toEqual([{ tag: "Nil", value: undefined }]);
   });
 
   it("opening and closing a render sends no worker demand messages", async () => {
     const worker = new FakeWorker();
-    const provider = await readyProvider(worker);
-    const stop = provider.render!(renderRequest(), { onUpdate: () => {} });
+    const { runtime, execution } = await observedExecution(worker);
+    const stop = execution.render(renderRequest(), { onUpdate: () => {} });
     stop();
     expect(
       worker.messages
@@ -1381,12 +1401,12 @@ describe("createWebWorkerPairingHostRuntime", () => {
         )
         .map(({ kind }) => kind),
     ).toEqual(["renderStart", "renderStop"]);
-    provider.dispose();
+    runtime.dispose();
   });
 
   it("binds a method-valued onUpdate to its own receiver", async () => {
     const worker = new FakeWorker();
-    const provider = await readyProvider(worker);
+    const { execution } = await observedExecution(worker);
 
     class RecordingSink {
       nodes: RendererNode[] = [];
@@ -1396,7 +1416,7 @@ describe("createWebWorkerPairingHostRuntime", () => {
     }
     const sink = new RecordingSink();
 
-    provider.render!(renderRequest(), sink);
+    execution.render(renderRequest(), sink);
     const { renderId } = lastMessageOfKind(worker, "renderStart");
 
     expect(() =>
@@ -1413,9 +1433,9 @@ describe("createWebWorkerPairingHostRuntime", () => {
 
   it("publishes a renderer action and settles on the worker's response", async () => {
     const worker = new FakeWorker();
-    const provider = await readyProvider(worker);
+    const { execution } = await observedExecution(worker);
 
-    const published = provider.publishRendererAction!({
+    const published = execution.publishRendererAction({
       context: { tag: "PocketCard", value: { cardId: "card" } },
       actionId: "confirm",
       payload: "0x",
@@ -1428,9 +1448,9 @@ describe("createWebWorkerPairingHostRuntime", () => {
 
   it("publishes a chat action and settles on the worker's response", async () => {
     const worker = new FakeWorker();
-    const provider = await readyProvider(worker);
+    const { execution } = await observedExecution(worker);
 
-    const published = provider.publishChatAction!({
+    const published = execution.publishChatAction({
       roomId: "room",
       peer: "peer",
       payload: {
@@ -1446,9 +1466,9 @@ describe("createWebWorkerPairingHostRuntime", () => {
 
   it("rejects a chat action the worker could not publish", async () => {
     const worker = new FakeWorker();
-    const provider = await readyProvider(worker);
+    const { execution } = await observedExecution(worker);
 
-    const published = provider.publishChatAction!({
+    const published = execution.publishChatAction({
       roomId: "room",
       peer: "peer",
       payload: {
@@ -1468,160 +1488,263 @@ describe("createWebWorkerPairingHostRuntime", () => {
   });
 });
 
-describe("worker demand", () => {
-  it("forwards references and fans the wanted level out", async () => {
+describe("worker engine", () => {
+  it("delivers crash notices to the host independently of its engine", async () => {
     const worker = new FakeWorker();
-    const runtime = await readyRuntime(worker);
-    const seen: WorkerDemandChange[] = [];
-
-    const first = runtime.claimWorker(asProductId("a.dot"));
-    expect(worker.messages.at(-1)).toEqual({
-      kind: "claimWorker",
-      claimId: 1,
-      productId: asProductId("a.dot"),
-    });
-    worker.emit({
-      kind: "workerDemandChanged",
-      productId: asProductId("a.dot"),
-      wanted: true,
-    });
-
-    // A late subscriber first learns what is wanted right now.
-    const unsubscribe = runtime.subscribeWorkerDemand((change) =>
-      seen.push(change),
+    const notices: [ProductId, number][] = [];
+    const runtime = createWebWorkerPairingHostRuntime(
+      asWorker(worker),
+      {
+        ...makeHostCallbacks(),
+        workerCrashing: (product, crashes) => {
+          notices.push([product, crashes]);
+        },
+      },
+      { hostConfig: hostConfigFromRuntimeConfig(runtimeConfig()) },
     );
-    expect(seen).toEqual([{ productId: asProductId("a.dot"), wanted: true }]);
-
-    const second = runtime.claimWorker(asProductId("b.dot"));
-    worker.emit({
-      kind: "workerDemandChanged",
-      productId: asProductId("b.dot"),
-      wanted: true,
-    });
-
-    first.release();
-    expect(worker.messages.at(-1)).toEqual({
-      kind: "releaseWorker",
-      claimId: 1,
-    });
-    worker.emit({
-      kind: "workerDemandChanged",
-      productId: asProductId("a.dot"),
-      wanted: false,
-    });
-    expect(seen).toEqual([
-      { productId: asProductId("a.dot"), wanted: true },
-      { productId: asProductId("b.dot"), wanted: true },
-      { productId: asProductId("a.dot"), wanted: false },
-    ]);
-
-    second.release();
-    unsubscribe();
-    worker.emit({
-      kind: "workerDemandChanged",
-      productId: asProductId("b.dot"),
-      wanted: false,
-    });
-    expect(seen).toHaveLength(3);
-    runtime.dispose();
+    worker.emit({ kind: "loaded" });
+    worker.emit({ kind: "ready" });
+    const productId = asProductId("a.dot");
+    const notice = { kind: "workerCrashing", productId, crashes: 3 };
+    worker.emit(notice);
+    (await runtime).dispose();
+    worker.emit(notice);
+    expect(notices).toEqual([[productId, 3]]);
   });
 
-  it("reports every wanted worker as unwanted when the runtime goes away", async () => {
+  it("stops the returned launch when the host closes during start", async () => {
     const worker = new FakeWorker();
-    const runtime = await readyRuntime(worker);
-    const seen: WorkerDemandChange[] = [];
-    runtime.subscribeWorkerDemand((change) => seen.push(change));
-    worker.emit({
-      kind: "workerDemandChanged",
-      productId: asProductId("a.dot"),
-      wanted: true,
+    const stopped: ProductId[] = [];
+    const runtime = await readyRuntime(worker, {
+      workerEngine: {
+        start(attempt) {
+          runtime.dispose();
+          return { stop: () => stopped.push(attempt.productId) };
+        },
+      },
     });
-
-    runtime.dispose();
-    expect(seen).toEqual([
-      { productId: asProductId("a.dot"), wanted: true },
-      { productId: asProductId("a.dot"), wanted: false },
-    ]);
-
-    // Nothing is posted to a disposed worker, and a late subscriber sees nothing.
-    const before = worker.messages.length;
-    runtime.claimWorker(asProductId("a.dot")).release();
-    expect(worker.messages.length).toBe(before);
-    const late: WorkerDemandChange[] = [];
-    runtime.subscribeWorkerDemand((change) => late.push(change));
-    expect(late).toEqual([]);
+    const productId = asProductId("a.dot");
+    worker.emit({ kind: "startWorker", productId, attemptId: 1n });
+    expect(stopped).toEqual([productId]);
   });
 
-  it("ignores a level that was already in flight when the runtime went away", async () => {
+  it("opens from the start callback while the host is being constructed", async () => {
     const worker = new FakeWorker();
-    const runtime = await readyRuntime(worker);
-    runtime.dispose();
-
-    // The worker posted this before it saw the dispose, so it lands afterwards.
+    const opened = Promise.withResolvers<TrUApiProductProvider>();
+    const creating = createWebWorkerPairingHostRuntime(
+      asWorker(worker),
+      makeHostCallbacks(),
+      {
+        hostConfig: hostConfigFromRuntimeConfig(runtimeConfig()),
+        workerEngine: {
+          start(attempt) {
+            opened.resolve(attempt.openExecution());
+            return { stop() {} };
+          },
+        },
+      },
+    );
+    worker.emit({ kind: "loaded" });
     worker.emit({
-      kind: "workerDemandChanged",
+      kind: "startWorker",
       productId: asProductId("a.dot"),
-      wanted: true,
+      attemptId: 1n,
     });
-
-    const seen: WorkerDemandChange[] = [];
-    runtime.subscribeWorkerDemand((change) => seen.push(change));
-    expect(seen).toEqual([]);
+    const { coreId } = lastMessageOfKind(worker, "openWorkerExecution");
+    worker.emit({ kind: "coreReady", coreId });
+    await opened.promise;
+    worker.emit({ kind: "ready" });
+    (await creating).dispose();
   });
 
-  it("delivers one change once to a listener that subscribes from a listener", async () => {
-    const worker = new FakeWorker();
-    const runtime = await readyRuntime(worker);
-    const nested: WorkerDemandChange[] = [];
-    runtime.subscribeWorkerDemand(() => {
-      if (nested.length === 0) {
-        runtime.subscribeWorkerDemand((change) => nested.push(change));
-      }
-    });
-
-    worker.emit({
-      kind: "workerDemandChanged",
-      productId: asProductId("a.dot"),
-      wanted: true,
-    });
-
-    // The replay tells it the product is wanted; the delivery still running
-    // must not tell it again.
-    expect(nested).toEqual([{ productId: asProductId("a.dot"), wanted: true }]);
-    runtime.dispose();
-  });
-
-  it("keeps delivering after a listener throws, in replay and in updates", async () => {
-    const worker = new FakeWorker();
-    const runtime = await readyRuntime(worker);
-    worker.emit({
-      kind: "workerDemandChanged",
-      productId: asProductId("a.dot"),
-      wanted: true,
-    });
-
-    // A throw during the initial replay must still return the unsubscribe,
-    // otherwise the listener is registered with no way to remove it.
-    const thrower = (): never => {
-      throw new Error("listener exploded");
+  it("opens each attempt on its issuing host when two hosts share a routing ID", async () => {
+    const setup = async () => {
+      const worker = new FakeWorker();
+      const issued = Promise.withResolvers<WorkerAttempt>();
+      const runtime = await readyRuntime(worker, {
+        workerEngine: {
+          start(attempt) {
+            issued.resolve(attempt);
+            return { stop() {} };
+          },
+        },
+      });
+      worker.emit({
+        kind: "startWorker",
+        productId: asProductId("a.dot"),
+        attemptId: 1n,
+      });
+      return { attempt: await issued.promise, worker, runtime };
     };
-    const unsubscribe = runtime.subscribeWorkerDemand(thrower);
-    expect(typeof unsubscribe).toBe("function");
+    const first = await setup();
+    const second = await setup();
+    try {
+      const opened = first.attempt.openExecution();
+      expect(indexOfKind(second.worker, "openWorkerExecution")).toBe(-1);
+      first.worker.emit({
+        kind: "coreReady",
+        coreId: lastMessageOfKind(first.worker, "openWorkerExecution").coreId,
+      });
+      await opened;
+      await expect(first.attempt.openExecution()).rejects.toThrow(
+        "already opened",
+      );
+      first.runtime.dispose();
+      const other = second.attempt.openExecution();
+      second.worker.emit({
+        kind: "coreReady",
+        coreId: lastMessageOfKind(second.worker, "openWorkerExecution").coreId,
+      });
+      await other;
+    } finally {
+      first.runtime.dispose();
+      second.runtime.dispose();
+    }
+  });
 
-    const seen: WorkerDemandChange[] = [];
-    runtime.subscribeWorkerDemand((change) => seen.push(change));
+  it("releases a state observation when a consumer leaves the loop", async () => {
+    const worker = new FakeWorker();
+    const runtime = await readyRuntime(worker);
+    const productId = asProductId("a.dot");
+    const firstState = (async () => {
+      for await (const state of runtime.workerExecutionState(productId)) {
+        return state;
+      }
+    })();
+    const { observationId } = lastMessageOfKind(worker, "observeWorker");
     worker.emit({
-      kind: "workerDemandChanged",
-      productId: asProductId("b.dot"),
-      wanted: true,
+      kind: "workerState",
+      observationId,
+      state: { state: "idle" },
     });
-    expect(seen).toEqual([
-      { productId: asProductId("a.dot"), wanted: true },
-      { productId: asProductId("b.dot"), wanted: true },
-    ]);
-
-    unsubscribe();
+    expect(await firstState).toEqual({ state: "idle" });
+    expect(lastMessageOfKind(worker, "unobserveWorker").observationId).toBe(
+      observationId,
+    );
+    expect(indexOfKind(worker, "claimWorker")).toBe(-1);
     runtime.dispose();
+  });
+
+  it("drains published states and finishes the iterator when Rust ends observation", async () => {
+    const worker = new FakeWorker();
+    const runtime = await readyRuntime(worker);
+    const states = runtime
+      .workerExecutionState(asProductId("a.dot"))
+      [Symbol.asyncIterator]();
+    const { observationId } = lastMessageOfKind(worker, "observeWorker");
+    worker.emit({
+      kind: "workerState",
+      observationId,
+      state: { state: "pending" },
+    });
+    worker.emit({ kind: "workerObservationFinished", observationId });
+    expect(await states.next()).toEqual({
+      value: { state: "pending" },
+      done: false,
+    });
+    expect((await states.next()).done).toBe(true);
+    runtime.dispose();
+  });
+
+  it("closes a pending state read and claim wait when the runtime is disposed", async () => {
+    const worker = new FakeWorker();
+    const runtime = await readyRuntime(worker, {
+      workerEngine: { start: () => ({ stop() {} }) },
+    });
+    const productId = asProductId("a.dot");
+    const states = runtime
+      .workerExecutionState(productId)
+      [Symbol.asyncIterator]();
+    const next = states.next();
+    const pendingClaim = runtime.claimWorker(productId);
+    const { claimId } = lastMessageOfKind(worker, "claimWorker");
+    worker.emit({ kind: "workerClaimed", claimId, accepted: true });
+    const claim = await pendingClaim;
+    if (!claim) throw new Error("expected a worker claim");
+    const running = claim.waitForExecution();
+    expect(
+      worker.messages.filter(({ kind }) => kind === "claimWorker"),
+    ).toHaveLength(1);
+    const unacknowledged = runtime.claimWorker(productId);
+    runtime.dispose();
+    await expect(unacknowledged).rejects.toThrow("disposed");
+    expect((await next).done).toBe(true);
+    expect((await states.next()).done).toBe(true);
+    expect(await running).toBeUndefined();
+    expect(await claim.waitForExecution()).toBeUndefined();
+    claim.release();
+  });
+
+  it("keeps a late open and stop scoped to the replaced attempt", async () => {
+    const worker = new FakeWorker();
+    const attempts: WorkerAttempt[] = [];
+    const stops: WorkerAttempt[] = [];
+    const runtime = await readyRuntime(worker, {
+      workerEngine: {
+        start(attempt) {
+          attempts.push(attempt);
+          return { stop: () => stops.push(attempt) };
+        },
+      },
+    });
+    const productId = asProductId("a.dot");
+    const first = 9007199254740993n;
+    const next = first + 1n;
+    const pendingClaim = runtime.claimWorker(productId);
+    const { claimId } = lastMessageOfKind(worker, "claimWorker");
+    worker.emit({ kind: "workerClaimed", claimId, accepted: true });
+    const claim = await pendingClaim;
+    if (!claim) throw new Error("expected a worker claim");
+    const states = runtime
+      .workerExecutionState(productId)
+      [Symbol.asyncIterator]();
+    const running = states.next();
+    const { observationId } = lastMessageOfKind(worker, "observeWorker");
+    worker.emit({ kind: "startWorker", productId, attemptId: first });
+    const lateOpen = attempts[0]!.openExecution();
+    const openError = lateOpen.catch((error: unknown) => error);
+    const oldCore = lastMessageOfKind(worker, "openWorkerExecution").coreId;
+    worker.emit({ kind: "stopWorker", attemptId: first });
+    worker.emit({ kind: "startWorker", productId, attemptId: next });
+    const opened = attempts[1]!.openExecution();
+    const newCore = lastMessageOfKind(worker, "openWorkerExecution").coreId;
+    worker.emit({ kind: "coreReady", coreId: newCore });
+    await opened;
+    attempts[1]!.moduleStarted();
+    worker.emit({
+      kind: "workerState",
+      observationId,
+      state: { state: "running", executionId: next },
+    });
+    worker.emit({ kind: "coreReady", coreId: oldCore });
+    expect(await openError).toBeInstanceOf(Error);
+    await expect(attempts[0]!.openExecution()).rejects.toThrow("closed");
+    const snapshot = (await running).value;
+    if (snapshot?.state !== "running")
+      throw new Error("Missing replacement worker");
+    const published = snapshot.execution.publishRendererAction({
+      context: { tag: "PocketCard", value: { cardId: "card" } },
+      actionId: "confirm",
+      payload: "0x",
+    });
+    const request = lastMessageOfKind(worker, "publishRendererAction");
+    expect(request.executionId).toBe(next);
+    worker.emit({
+      kind: "publishRendererActionResponse",
+      requestId: request.requestId,
+      ok: true,
+    });
+    await published;
+    claim.release();
+    const post = worker.postMessage.bind(worker);
+    worker.postMessage = (message) => {
+      if (message.kind === "disposeCore") throw new Error("worker gone");
+      post(message);
+    };
+    worker.emit({ kind: "stopWorker", attemptId: next });
+    await states.return?.();
+    runtime.dispose();
+    expect(stops).toEqual(attempts);
   });
 });
 
