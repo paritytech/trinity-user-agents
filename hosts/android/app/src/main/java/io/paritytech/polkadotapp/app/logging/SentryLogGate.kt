@@ -9,7 +9,7 @@ import io.sentry.SentryOptions
 import io.sentry.android.core.SentryAndroid
 
 /**
- * Starts Sentry with a [HostLogFilter] at its log gate and the trail a crash carries at its
+ * Starts Sentry with a [HostLogFilter] at its log gate and the trail an issue carries at its
  * breadcrumb gate.
  *
  * The SDK calls its log callback on every log whatever route reached the logger, so a log carrying
@@ -21,7 +21,7 @@ import io.sentry.android.core.SentryAndroid
  * A build whose manifest carries no DSN starts nothing, which is what keeps a release build dark.
  */
 object SentryLogGate {
-    /** How many of the newest exported markers a crash's trail keeps. */
+    /** How many of the newest exported markers a trail keeps. */
     internal const val MAX_BREADCRUMBS = 100
 
     /** Start the SDK for this build, with both gates in place before the first log. */
@@ -31,10 +31,10 @@ object SentryLogGate {
         val filter = HostLogFilter()
         SentryAndroid.init(application) { options ->
             options.logs.setBeforeSend(beforeSendLog(filter))
-            // A crash carries a trail of the exported markers raised before it, which is the only
+            // An issue carries a trail of the exported markers raised before it, which is the only
             // thing the SDK attaches to an event. The automatic sources carry request URLs and what
-            // the person touched, so they stay off and the gate below admits their shape no more
-            // than their names.
+            // the person touched, so the six this call covers stay off and the gate below is what
+            // holds for fragments, navigation and requests, which this call does not reach.
             options.maxBreadcrumbs = MAX_BREADCRUMBS
             options.enableAllAutoBreadcrumbs(false)
             options.beforeBreadcrumb = beforeBreadcrumb()
