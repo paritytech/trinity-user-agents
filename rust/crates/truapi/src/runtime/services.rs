@@ -20,12 +20,13 @@ use crate::{
 	chain_runtime::{ChainRuntime, HostChainProvider},
 	platform::{
 		BalancePlatform, ChatPlatform, ContactsPlatform, GamePlatform, HostInfo, PaymentPlatform,
-		PermissionStatusHost, Platform, PocketPlatform, ProductId, ScannerPlatform, Stack,
-		TopUpPlatform,
+		PeopleStorage, PermissionStatusHost, Platform, PocketPlatform, ProductId, ScannerPlatform,
+		Stack, TopUpPlatform,
 	},
 	runtime::{
 		bulletin_rpc::BulletinRpc,
 		identity::{LookupOutcome, SessionAccounts},
+		people_chain_storage::PeopleChainStorage,
 		single_flight::SingleFlight,
 		sso_responder_service::DevicePairingObserver,
 		statement_allowance,
@@ -344,6 +345,12 @@ impl RuntimeServices {
 	/// The stack the host runs.
 	pub fn stack(&self) -> &Stack {
 		&self.stack
+	}
+
+	/// Reads of the stack's People chain, for the stack refresh's check of
+	/// the DUB.
+	pub fn people_storage(&self) -> Box<dyn PeopleStorage> {
+		Box::new(PeopleChainStorage::new(self.statement_store.clone()))
 	}
 
 	/// Whether `product_id` gets every `RemotePermission` without a prompt:

@@ -3,6 +3,8 @@
 
 use trinity_stack::{Coinage, Descriptor};
 use truapi::Bytes20;
+#[cfg(not(target_arch = "wasm32"))]
+use truapi::latest::ChainIdentifier;
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::{StackError, held::HeldCopy};
@@ -72,6 +74,11 @@ pub struct NamedServices {
 }
 
 impl NamedServices {
+	/// The DUB's base URL, or `None` when the copy names none.
+	pub fn dub(&self) -> Option<&str> {
+		self.dub.as_deref()
+	}
+
 	/// These, with what they lack taken from `bundled` as [`StackServices`]
 	/// says.
 	pub fn filled_from(&self, bundled: &Self) -> Self {
@@ -85,6 +92,19 @@ impl NamedServices {
 			dotns_content_resolver: dotns.dotns_content_resolver,
 			coinage: self.coinage.clone().or_else(|| bundled.coinage.clone()),
 		}
+	}
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl StackServices {
+	/// The genesis hash of the stack's People chain, or `None` when the stack
+	/// names none.
+	pub fn people_genesis(&self) -> Option<[u8; 32]> {
+		let people: &str = ChainIdentifier::People.into();
+		self.chains
+			.iter()
+			.find(|chain| chain.role == people)
+			.map(|chain| chain.genesis_hash)
 	}
 }
 

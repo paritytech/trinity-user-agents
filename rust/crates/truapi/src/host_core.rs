@@ -21,9 +21,9 @@ use std::{
 use crate::platform::{
 	BalancePlatform, ChatPlatform, ContactsPlatform, CoreAdmin, ExecutableKind, ExpandedCardHost,
 	FundingPlatform, GamePlatform, PairingHostAdmin, PairingHostConfig, PaymentPlatform,
-	PermissionAuthorizationRequest, PermissionAuthorizationStatus, PermissionStatusHost, Platform,
-	PocketPlatform, ProductContext, ProductId, ScannerPlatform, SigningHostConfig, Stack,
-	TopUpPlatform,
+	PeopleStorage, PermissionAuthorizationRequest, PermissionAuthorizationStatus,
+	PermissionStatusHost, Platform, PocketPlatform, ProductContext, ProductId, ScannerPlatform,
+	SigningHostConfig, Stack, TopUpPlatform,
 };
 use futures::{
 	StreamExt,
@@ -308,6 +308,14 @@ impl<Role> HostRuntime<Role> {
 	/// The stack this host runs.
 	pub fn stack(&self) -> &Stack {
 		self.services.stack()
+	}
+
+	/// Reads of the stack's People chain, which [`StackRefresh::start`] takes
+	/// to check the stack's DUB.
+	///
+	/// [`StackRefresh::start`]: crate::platform::StackRefresh::start
+	pub fn people_storage(&self) -> Box<dyn PeopleStorage> {
+		self.services.people_storage()
 	}
 
 	/// Whether `product_id` gets every `RemotePermission` without a prompt:

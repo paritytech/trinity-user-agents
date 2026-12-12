@@ -575,10 +575,11 @@ pub trait NativeScannerCallbacks: Send + Sync {
 #[uniffi::export(rust, foreign)]
 #[async_trait::async_trait]
 pub trait NativeStackCallbacks: Send + Sync {
-	/// Fetch the stack's descriptor over HTTP, as `request` describes, with
-	/// the host's HTTP client. Fail when the server gave no usable answer:
-	/// the status reports the failure's reason. The core awaits this on a
-	/// background thread, and counts a fetch that takes too long as failed.
+	/// Fetch the stack's descriptor, or the attester of the stack's DUB, over
+	/// HTTP, as `request` describes, with the host's HTTP client. Fail when
+	/// the server gave no usable answer. The status reports why a descriptor
+	/// fetch failed, and the core asks the DUB again later. It awaits this on
+	/// a background thread, and counts a fetch that takes too long as failed.
 	async fn fetch_stack_descriptor(
 		&self,
 		request: StackFetchRequest,
@@ -598,6 +599,27 @@ pub trait NativeStackCallbacks: Send + Sync {
 	///
 	/// [`StackServices::chain_config`]: crate::platform::StackServices::chain_config
 	fn chain_config_changed(&self);
+}
+
+/// What the check of the stack's DUB before a username claim needs from the
+/// host, which runs it through `check_stack_dub_for_claim` before a runtime
+/// exists.
+#[uniffi::export(rust, foreign)]
+#[async_trait::async_trait]
+pub trait NativeDubCheckCallbacks: Send + Sync {
+	/// Fetch over HTTP what `request` names, the attester of the stack's DUB
+	/// or the stack's descriptor, the way
+	/// [`NativeStackCallbacks::fetch_stack_descriptor`] fetches. The core
+	/// counts a fetch that takes too long as failed.
+	async fn fetch_stack_descriptor(
+		&self,
+		request: StackFetchRequest,
+	) -> Result<StackFetchResponse, HostRejection>;
+
+	/// The raw SCALE value stored under `key` on the chain the host reads as
+	/// People, or `None` when there is none. Fail when People cannot be read.
+	/// The core counts a read that takes too long as failed.
+	async fn people_storage(&self, key: Vec<u8>) -> Result<Option<Vec<u8>>, HostRejection>;
 }
 
 /// Native funding overlay. A host with a funding modality passes an

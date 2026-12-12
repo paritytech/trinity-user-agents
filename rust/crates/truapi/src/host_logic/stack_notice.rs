@@ -120,6 +120,11 @@ pub enum StackNotice {
 		/// for a chain of any other role.
 		chains: Vec<String>,
 	},
+	/// The DUB's attester holds no attestations on People, as
+	/// [`StackMismatch::DubAttester`] says, so the host shows the DUB as out of
+	/// service. People refuses the usernames it attests until its operator
+	/// attests it again.
+	DubOutOfService,
 	/// People's `NetworkSuffix` is not the stack's TLD, as
 	/// [`StackMismatch::NetworkSuffix`] says. Only the stack's operator can fix
 	/// that.
@@ -152,6 +157,7 @@ impl StackNoticeAudience {
 				Self::Users,
 				StackNotice::Expired |
 				StackNotice::ChainsOutOfService { .. } |
+				StackNotice::DubOutOfService |
 				StackNotice::Misconfigured,
 			) => false,
 		}
@@ -160,25 +166,27 @@ impl StackNoticeAudience {
 
 /// The states of `status` that `audience` sees, the most serious first: a
 /// stack that has shut down, then a copy that waits for the next start, chains
-/// out of service, a fault in the stack and a stale copy. A failed or refused
-/// fetch shows only once the copy the core keeps goes stale.
+/// out of service, the DUB out of service, a fault in the stack and a stale
+/// copy. A failed or refused fetch shows only once the copy the core keeps goes
+/// stale.
 fn notices(status: &StackStatus, audience: StackNoticeAudience) -> Vec<StackNotice> {
 	let chains: Vec<String> = status
 		.mismatches
 		.iter()
 		.filter_map(|mismatch| match mismatch {
 			StackMismatch::GenesisHash { role, .. } => Some(chain_name(role).to_owned()),
-			StackMismatch::NetworkSuffix { .. } => None,
+			StackMismatch::NetworkSuffix { .. } | StackMismatch::DubAttester { .. } => None,
 		})
 		.collect();
-	let misconfigured = status
-		.mismatches
-		.iter()
-		.any(|mismatch| matches!(mismatch, StackMismatch::NetworkSuffix { .. }));
+	let lists = |kind: fn(&StackMismatch) -> bool| status.mismatches.iter().any(kind);
+	let dub_out_of_service =
+		lists(|mismatch| matches!(mismatch, StackMismatch::DubAttester { .. }));
+	let misconfigured = lists(|mismatch| matches!(mismatch, StackMismatch::NetworkSuffix { .. }));
 	[
 		status.expired.then_some(StackNotice::Expired),
 		status.restart_required.then_some(StackNotice::RestartRequired),
 		(!chains.is_empty()).then_some(StackNotice::ChainsOutOfService { chains }),
+		dub_out_of_service.then_some(StackNotice::DubOutOfService),
 		misconfigured.then_some(StackNotice::Misconfigured),
 		status.stale.then_some(StackNotice::Stale),
 	]

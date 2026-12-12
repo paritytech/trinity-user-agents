@@ -136,6 +136,18 @@ Pass the directory the runtime keeps its database in. When a read of the core
 changes that config, the bridge's `chainConfigChanged()` asks the app to write it
 again.
 
+Before a username claim, call
+`checkDubForClaim(databaseDirectory:services:people:)` on the same
+`BundledStack`, with the core database directory, those services and a
+`DubCheckHostBridge` that reads People's storage by key. It returns the
+attester to claim with, or throws a `DubCheckError` that says why the app
+stops before it signs a claim: `OutOfService` when People would refuse it,
+`RestartRequired` when the app's next launch takes another DUB, or another
+People chain than the one that answered, and `Unreachable` when the DUB
+cannot be reached or names no attester and the next launch keeps it.
+[claim_check.rs](../../rust/crates/truapi/src/stack/claim_check.rs) describes
+the check.
+
 Run the package tests in their UIKit host on an iOS simulator (the xcframework has no macOS slice). The helper installs pinned XcodeGen under `.agent/tools`, generates the project, and selects an available simulator:
 
 ```bash

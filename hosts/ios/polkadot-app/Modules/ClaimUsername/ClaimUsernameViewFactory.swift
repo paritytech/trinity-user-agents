@@ -65,6 +65,15 @@ enum ClaimUsernameViewFactory {
             peopleChainId: AppConfig.Chains.chatChain,
             chainRegistry: ChainRegistryFacade.sharedRegistry
         )
+        let attesterProvider = StackDubAttesterProvider(
+            stack: { try TrUAPIBundledStack.load() },
+            databaseDirectory: { try TrUAPIHostRuntimeProvider.coreDatabaseDirectory() },
+            services: StackServicesStore.shared,
+            people: AppDubCheckHostBridge(
+                chainId: AppConfig.Chains.chatChain,
+                chainRegistry: ChainRegistryFacade.sharedRegistry
+            )
+        )
         let dependencies = ClaimLiteUsernameDependency(
             walletSetupManagerFactory: { createWalletManager() },
             registrationParamsFactory: { mainWallet, liteVrfManager in
@@ -78,6 +87,7 @@ enum ClaimUsernameViewFactory {
             signingContextProvider: { signingContextProvider },
             consumerRegistrationFormatProvider: { consumerRegistrationFormatProvider },
             usernameOperationFactory: { UsernameOperationFactory(tokenProvider: JWTTokenManager.shared) },
+            attesterProvider: { attesterProvider },
             usernameStorage: { UsernameStorage() },
             walletRepo: .shared,
             vrfRepo: .shared

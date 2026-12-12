@@ -58,7 +58,20 @@ impl Clock for SystemClock {
 
 /// `future`'s output, or `None` once `limit` passed first.
 pub(crate) async fn within<T>(limit: Duration, future: impl Future<Output = T>) -> Option<T> {
-	match futures::future::select(core::pin::pin!(future), futures_timer::Delay::new(limit)).await {
+	within_on(&RealTimer, limit, future).await
+}
+
+/// `future`'s output, or `None` once `limit` passed on `timer` first. With a
+/// zero `limit`, `future` is never polled.
+pub async fn within_on<T>(
+	timer: &dyn Timer,
+	limit: Duration,
+	future: impl Future<Output = T>,
+) -> Option<T> {
+	if limit.is_zero() {
+		return None;
+	}
+	match futures::future::select(core::pin::pin!(future), timer.sleep(limit)).await {
 		Either::Left((output, _)) => Some(output),
 		Either::Right(_) => None,
 	}
@@ -67,6 +80,8 @@ pub(crate) async fn within<T>(limit: Duration, future: impl Future<Output = T>) 
 #[cfg(test)]
 mod manual;
 mod retry;
+#[cfg(test)]
+mod tests;
 
 #[cfg(test)]
 pub use manual::ManualTimer;

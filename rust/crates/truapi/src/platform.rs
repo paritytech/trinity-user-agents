@@ -36,17 +36,17 @@ pub mod mock;
 
 use crate::runtime::NamesProducts;
 #[cfg(not(target_arch = "wasm32"))]
-pub use crate::stack::ChainConfigError;
+pub use crate::stack::{ChainConfigError, DubCheckError};
 pub use crate::{
 	dotns_name::{MAX_DNS_LABEL_LEN, is_dns_label},
 	privileged_product::PrivilegedProduct,
 	product_id::{ExecutableKind, PRODUCT_ID_MAX_BYTES, ProductId, ProductIdError},
 	stack::{
 		BuildConfig, BuildConfigError, CoreStorageRecords, HostChain, KeptAsset, PaymentAsset,
-		Pinned, ReplaceCheck, ReservedValuesPolicy, Stack, StackChains, StackError,
-		StackFetchRequest, StackFetchResponse, StackHost, StackIdentity, StackMismatch,
-		StackRecords, StackRefresh, StackRefreshOutcome, StackRun, StackServices, StackStatus,
-		UnservedProduct,
+		PeopleStorage, Pinned, ReplaceCheck, ReservedValuesPolicy, Stack, StackChains, StackError,
+		StackFetchRequest, StackFetchResponse, StackFetcher, StackHost, StackIdentity,
+		StackMismatch, StackRecords, StackRefresh, StackRefreshOutcome, StackRun, StackServices,
+		StackStatus, UnservedProduct,
 	},
 };
 

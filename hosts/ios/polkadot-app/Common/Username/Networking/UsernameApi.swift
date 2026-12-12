@@ -5,7 +5,6 @@ import UniqueDevice
 enum UsernameApi {
     // swiftlint:disable:next type_name
     enum V1 {
-        case attester
         case available(String)
         case register(RegisterUsernameParameters)
         case search(UsernameRequestModel)
@@ -26,8 +25,7 @@ extension UsernameApi.V1: URLConvertible {
 
     var httpMethod: String {
         switch self {
-        case .attester,
-             .search:
+        case .search:
             HttpMethod.get.rawValue
         case .available,
              .register,
@@ -38,8 +36,6 @@ extension UsernameApi.V1: URLConvertible {
 
     private var urlString: String {
         switch self {
-        case .attester:
-            "api/v1/attester"
         case .available:
             "api/v1/usernames/available"
         case .register:
@@ -64,8 +60,6 @@ extension UsernameApi.V1: URLConvertible {
 
     var params: Encodable? {
         switch self {
-        case .attester:
-            nil
         case let .available(username):
             ["usernames": [username]]
         case let .register(params):

@@ -9,12 +9,18 @@
 //! a field the first copy pins: the TLD on every stack, and more on a stack
 //! the policy allows reserved values. A runtime built on the resulting
 //! [`Stack`] checks the genesis hash of each chain it connects to and, on a
-//! signing host, People's `NetworkSuffix`, and the refresh reports what
-//! differs from the descriptor.
+//! signing host, People's `NetworkSuffix`. A refresh started with the
+//! runtime's People reads checks that the DUB's attester holds attestations
+//! on People, and a native host runs the same check before a username claim.
+//! The refresh reports what differs from the descriptor.
 
 mod build_config;
 #[cfg(not(target_arch = "wasm32"))]
 mod chain_config;
+#[cfg(not(target_arch = "wasm32"))]
+mod claim_check;
+mod dub_attester;
+mod fetcher;
 mod held;
 mod host_chain;
 mod payment_asset;
@@ -37,6 +43,10 @@ use crate::{CallError, ProductId, dotns_name::is_dns_label, product_id::PRODUCT_
 pub use build_config::{BuildConfig, BuildConfigError};
 #[cfg(not(target_arch = "wasm32"))]
 pub use chain_config::ChainConfigError;
+#[cfg(not(target_arch = "wasm32"))]
+pub use claim_check::{DubCheckError, check_dub_for_claim};
+pub use dub_attester::PeopleStorage;
+pub use fetcher::StackFetcher;
 pub use host_chain::HostChain;
 pub use payment_asset::{KeptAsset, PaymentAsset};
 #[cfg(not(target_arch = "wasm32"))]

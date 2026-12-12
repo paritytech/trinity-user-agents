@@ -3,12 +3,14 @@ use std::{
 	sync::Arc,
 };
 
+use super::{callbacks::NativeDubCheckCallbacks, platform::DubCheckCallbackHost};
 use crate::{
 	platform::{
-		BuildConfig, BuildConfigError, ExecutableKind, HostIdentity, HostInfo, PlatformInfo,
-		ProductContext, ProductId, RuntimeConfigValidationError, StackError, StackRefresh,
-		StackServices,
+		BuildConfig, BuildConfigError, DubCheckError, ExecutableKind, HostIdentity, HostInfo,
+		PlatformInfo, ProductContext, ProductId, RuntimeConfigValidationError, StackError,
+		StackRefresh, StackServices,
 	},
+	stack,
 	store::{Db, DbError, core_db_config},
 	time::{RealTimer, SystemClock},
 };
@@ -121,6 +123,53 @@ impl BundledStack {
 	}
 }
 
+/// Checks the DUB of `services`, which the host's own features took at
+/// launch, before a username claim, and returns the attester the claim names.
+/// A host claims usernames before it builds a runtime, so it runs the check
+/// itself, through `callbacks`, on `stack` as the core database in
+/// `database_directory` holds it.
+///
+/// When People cannot be read, or holds attestations for the DUB's attester,
+/// the claim goes ahead and People decides. When it holds none, the core
+/// fetches the descriptor of `stack`, and stores a newer copy, before it
+/// refuses. People's answer counts only when the chain `callbacks` reads is
+/// the People chain of `services` or of the copy the next start reads. Fails
+/// with [`DubCheckError::RestartRequired`] when that copy names another DUB
+/// than `services`, or another People chain than the one that answered, and
+/// with [`DubCheckError::OutOfService`] otherwise.
+///
+/// When the DUB cannot be asked or names no attester, the core fetches the
+/// descriptor too. It then fails with [`DubCheckError::RestartRequired`] when
+/// the copy the next start reads names another DUB, and with
+/// [`DubCheckError::Unreachable`] otherwise.
+///
+/// Answers within 30 seconds of asking the DUB. The DUB and People have the
+/// first 20 of them, and the descriptor fetch keeps the last 10. When the
+/// database does not open, or the stack does not load from it, nothing is
+/// fetched and only the People chain of `services` counts.
+// Not a `BundledStack` method: a record method that takes a foreign trait
+// drops the record's `Equatable` and `Hashable` conformance in Swift.
+#[uniffi::export]
+pub async fn check_stack_dub_for_claim(
+	stack: BundledStack,
+	database_directory: String,
+	services: StackServices,
+	callbacks: Arc<dyn NativeDubCheckCallbacks>,
+) -> Result<Bytes32, DubCheckError> {
+	let host = DubCheckCallbackHost { callbacks };
+	let directory = Path::new(&database_directory);
+	let refresh = match Db::open(core_db_config(directory)).await {
+		Ok(core_db) => stack.start_on(core_db).await,
+		Err(error) => Err(NativeRuntimeConfigError::database_unavailable(directory, error)),
+	};
+	let refresh = refresh
+		.inspect_err(|error| {
+			tracing::warn!("checking the DUB without a fetch of the stack: {error}")
+		})
+		.ok();
+	stack::check_dub_for_claim(&services, refresh.as_ref(), &host, &host, &RealTimer).await
+}
+
 impl BundledStack {
 	/// Starts this stack from the newer copy `core_db` holds, or else from the
 	/// bundled one.
@@ -128,15 +177,21 @@ impl BundledStack {
 	/// Blocks the calling thread while it reads `core_db`. Fails with
 	/// `Invalid` when the build config or the bundled copy is refused.
 	pub fn load(&self, core_db: Db) -> Result<StackRefresh, NativeRuntimeConfigError> {
+		futures::executor::block_on(self.start_on(core_db))
+	}
+
+	/// [`Self::load`] without blocking.
+	async fn start_on(&self, core_db: Db) -> Result<StackRefresh, NativeRuntimeConfigError> {
 		let config = BuildConfig::parse(&self.config)?;
-		let stack_refresh = futures::executor::block_on(StackRefresh::load(
+		let stack_refresh = StackRefresh::load(
 			config.pointer().clone(),
 			&self.descriptor,
 			config.reserved_values().clone(),
 			Box::new(core_db),
 			Arc::new(RealTimer),
 			Box::new(SystemClock),
-		))?;
+		)
+		.await?;
 		Ok(stack_refresh)
 	}
 }

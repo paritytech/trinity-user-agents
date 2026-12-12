@@ -2,9 +2,10 @@
 //!
 //! [`StackRefresh::load`] resolves the stack the core starts on without
 //! touching the network. [`StackRefresh::start`] then fetches the descriptor
-//! through the host, in the background, whenever the copy is old enough. A
-//! host that does not fetch it is still told the stack's status, through
-//! [`StackRefresh::start_reporting`].
+//! through the host, in the background, whenever the copy is old enough. Given
+//! the runtime's reads of People, it also checks the DUB's attester against
+//! People. A host that does not fetch it is still told the stack's status,
+//! through [`StackRefresh::start_reporting`].
 
 use core::time::Duration;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -22,6 +23,8 @@ use super::StackServices;
 use super::{
 	ReservedValuesPolicy, Stack, StackError, StackFetchRequest, StackFetchResponse, StackRecords,
 	StackStatus,
+	dub_attester::{self, PeopleStorage},
+	fetcher::{self, StackFetcher},
 	source::{Listing, StackSource},
 };
 use crate::{
@@ -34,8 +37,13 @@ use crate::{
 /// The largest descriptor the core reads.
 const MAX_DESCRIPTOR_BYTES: u32 = 1024 * 1024;
 
-/// How long the host has to answer a fetch before it counts as unreachable.
-const FETCH_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long the DUB check waits before it asks again, while the DUB or People
+/// cannot be reached or the DUB's attester holds no attestations.
+const DUB_CHECK_INTERVAL: Duration = Duration::from_mins(5);
+
+/// How long the DUB check waits before it asks again once the DUB passed. The
+/// attester's attestations can run out while the core runs.
+const DUB_RECHECK_INTERVAL: Duration = Duration::from_hours(1);
 
 /// How long a record's store has to finish before it counts as failed. A
 /// store that never finished would hold the loop, and no later fetch could
@@ -47,18 +55,10 @@ const STORE_TIMEOUT: Duration = Duration::from_secs(30);
 /// past this the core starts as if it stored none.
 const RECORD_READ_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// What a host does for the stack the core runs: fetch its descriptor, and
-/// show what the core reports about it.
-#[async_trait::async_trait]
-pub trait StackHost: Send + Sync {
-	/// Fetches the stack's descriptor over HTTP, as [`StackFetchRequest`]
-	/// describes. Fails when the server gave no usable answer. The core then
-	/// keeps the copy it holds and tries again later.
-	async fn fetch_stack_descriptor(
-		&self,
-		request: StackFetchRequest,
-	) -> Result<StackFetchResponse, GenericError>;
-
+/// What a host does for the stack the core runs: fetch its descriptor and
+/// its DUB's attester, and show what the core reports about it. After a failed fetch the core keeps
+/// what it holds and tries again later.
+pub trait StackHost: StackFetcher {
 	/// The stack's status when the refresh starts, and again whenever it
 	/// changes. Return promptly: the refresh waits on it.
 	fn stack_changed(&self, status: StackStatus);
@@ -69,7 +69,8 @@ pub struct StackRefresh {
 	shared: Arc<Shared>,
 	/// The refresh loop, or the loop that only reports, once started.
 	task: OnceLock<BackgroundTask>,
-	/// Asks the refresh loop for a fetch now. That loop ends once this drops.
+	/// Asks the refresh loop for a fetch now, and the DUB check to ask again.
+	/// Both end once this drops.
 	refresh_requests: WakeSignal,
 }
 
@@ -78,7 +79,7 @@ struct Shared {
 	records: Box<dyn StackRecords>,
 	timer: Arc<dyn Timer>,
 	clock: Box<dyn Clock>,
-	/// Wakes the loop when what a chain answered changed the status.
+	/// Wakes the loop when what a chain or the DUB answered changed the status.
 	chain_answers: WakeSignal,
 }
 
@@ -217,7 +218,8 @@ impl StackRefresh {
 			Some(source) => source,
 			None => {
 				let request = FetchRequest { url: pointer.url().to_string(), if_none_match: None };
-				let response = ask(host, request, timer.as_ref()).await;
+				let response =
+					fetcher::ask(host, descriptor_request(request), timer.as_ref()).await;
 				let now = unix_now(clock.as_ref());
 				let (mut source, record) =
 					StackSource::first_fetched(pointer, reserved_values, served(&response), now)?;
@@ -282,8 +284,8 @@ impl StackRefresh {
 		self.shared.source().next_fetch_in(self.shared.now()) == Some(Duration::ZERO)
 	}
 
-	/// Fetches the descriptor through `host` now, whatever the copy's age, and
-	/// returns the status once any newer copy is stored.
+	/// Fetches the descriptor through `fetcher` now, whatever the copy's age,
+	/// and returns the status once any newer copy is stored.
 	///
 	/// A newer copy that changes the stack sets
 	/// [`StackStatus::restart_required`]. Does nothing while another fetch is
@@ -293,12 +295,22 @@ impl StackRefresh {
 	/// fetch is out waits for the next chain answer or [`Self::refresh_now`]
 	/// before it fetches again. Once the refresh runs, ask
 	/// [`Self::refresh_now`] instead.
-	pub async fn fetch_now(&self, host: &dyn StackHost) -> StackStatus {
+	pub async fn fetch_now(&self, fetcher: &dyn StackFetcher) -> StackStatus {
 		let request = self.shared.source().forced_fetch(self.shared.now());
 		if let Some(request) = request {
-			self.shared.fetch(host, request).await;
+			self.shared.fetch(fetcher, request).await;
 		}
 		self.status()
+	}
+
+	/// The [`StackServices`] the host's next start takes: those of a newer
+	/// copy the core stored for that start, or else of the copy it runs.
+	///
+	/// Fails with [`StackError::MissingService`] when that copy lacks a
+	/// service or contract the host needs.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub fn next_start_services(&self) -> Result<StackServices, StackError> {
+		self.shared.source().next_start_services()
 	}
 
 	/// The stack the core runs, with the checks of its chains.
@@ -318,15 +330,29 @@ impl StackRefresh {
 	/// Starts refreshing through `host`, on `spawner`, until this value
 	/// drops. Reports the current status to `host` first.
 	///
+	/// With `people`, the runtime's reads of People, it also checks the DUB of
+	/// the copy it runs. It fetches the DUB's attester through `host`
+	/// and lists the DUB in [`StackStatus::mismatches`] while People holds no
+	/// attestations for that attester. It asks again every five minutes while
+	/// the DUB or People cannot be reached or the DUB is listed, an hour after
+	/// the DUB passes, and whenever [`Self::refresh_now`] asks.
+	///
 	/// Set-once, together with [`Self::start_reporting`]: answers whether this
 	/// call started the refresh.
-	#[must_use = "`false` means it had been started already and `host` was dropped"]
-	pub fn start(&self, host: Box<dyn StackHost>, spawner: &Spawner) -> bool {
+	#[must_use = "`false` means it had been started already and `host` and `people` were dropped"]
+	pub fn start(
+		&self,
+		host: Box<dyn StackHost>,
+		people: Option<Box<dyn PeopleStorage>>,
+		spawner: &Spawner,
+	) -> bool {
 		let mut started = false;
 		self.task.get_or_init(|| {
 			started = true;
 			let requests = self.refresh_requests.subscribe();
-			spawner.create_task(self.shared.clone().run(host, requests))
+			let dub_requests = self.refresh_requests.subscribe();
+			let run = self.shared.clone().run(host, people, requests, dub_requests);
+			spawner.create_task(run)
 		});
 		started
 	}
@@ -358,12 +384,13 @@ impl StackRefresh {
 		started
 	}
 
-	/// Fetches the descriptor now instead of when the copy is old enough.
+	/// Fetches the descriptor now instead of when the copy is old enough. A
+	/// refresh that checks the DUB asks it again too.
 	///
 	/// A host asks when its app returns to the foreground, because a sleeping
 	/// device can stretch the wait for the next fetch. Returns at once.
-	/// Requests made while a fetch is out lead to one more fetch, not one
-	/// each. Does nothing unless [`Self::start`] started the refresh.
+	/// Requests made while a fetch or a DUB check is out lead to one more,
+	/// not one each. Does nothing unless [`Self::start`] started the refresh.
 	pub fn refresh_now(&self) {
 		self.refresh_requests.wake();
 	}
@@ -391,7 +418,30 @@ impl Shared {
 		self.chain_answers.wake();
 	}
 
-	async fn run(self: Arc<Self>, host: Box<dyn StackHost>, mut forced: mpsc::Receiver<()>) {
+	/// Runs the refresh through `host` until `forced` closes. Given People's
+	/// reads in `people`, it also checks the DUB, and checks it again
+	/// whenever `dub_forced` asks.
+	async fn run(
+		self: Arc<Self>,
+		host: Box<dyn StackHost>,
+		people: Option<Box<dyn PeopleStorage>>,
+		forced: mpsc::Receiver<()>,
+		dub_forced: mpsc::Receiver<()>,
+	) {
+		let refresh = core::pin::pin!(self.refresh(host.as_ref(), forced));
+		let Some(people) = people else { return refresh.await };
+		let check = self.check_dub(host.as_ref(), people.as_ref(), dub_forced);
+		let check = core::pin::pin!(check);
+		// The check returns at once when the copy names no DUB, and the
+		// refresh goes on alone.
+		if let Either::Right(((), refresh)) = select(refresh, check).await {
+			refresh.await;
+		}
+	}
+
+	/// Fetches the descriptor whenever it is due or `forced` asks, and tells
+	/// `host` each change of status, until `forced` closes.
+	async fn refresh(&self, host: &dyn StackHost, mut forced: mpsc::Receiver<()>) {
 		let mut chain_answers = self.chain_answers.subscribe();
 		let mut reported = self.source().status();
 		let tell = |status: &StackStatus| host.stack_changed(status.clone());
@@ -408,7 +458,7 @@ impl Shared {
 				self.source().due_fetch(self.now())
 			};
 			if let Some(request) = request {
-				let mut fetch = core::pin::pin!(self.fetch(host.as_ref(), request));
+				let mut fetch = core::pin::pin!(self.fetch(host, request));
 				while let Either::Right(_) = select(fetch.as_mut(), chain_answers.next()).await {
 					self.report_change(&tell, &mut reported);
 				}
@@ -428,6 +478,53 @@ impl Shared {
 				_ = chain_answers.next() => false,
 			};
 		}
+	}
+
+	/// Checks the DUB of the copy the core runs: asks it for its attester
+	/// through `host`, then People, through `people`, for the attester's
+	/// attestations. Asks again every [`DUB_CHECK_INTERVAL`] while the DUB or
+	/// People cannot be reached, or People holds none, [`DUB_RECHECK_INTERVAL`]
+	/// after the DUB passes, and at once when `forced` asks. Returns once
+	/// `forced` closes, or at once when the copy names no DUB.
+	async fn check_dub(
+		&self,
+		host: &dyn StackHost,
+		people: &dyn PeopleStorage,
+		mut forced: mpsc::Receiver<()>,
+	) {
+		let Some(url) = self.source().dub().and_then(dub_attester::attester_url) else { return };
+		loop {
+			let passed = match self.ask_dub(host, people, &url).await {
+				Ok((attester, attestations_left)) => {
+					let listing = self.source().dub_attester_answered(attester, attestations_left);
+					self.answer_recorded(listing);
+					attestations_left > 0
+				},
+				Err(reason) => {
+					tracing::debug!("the DUB's attester could not be checked: {reason}");
+					false
+				},
+			};
+			let wait = if passed { DUB_RECHECK_INTERVAL } else { DUB_CHECK_INTERVAL };
+			futures::select_biased! {
+				() = self.timer.sleep(wait).fuse() => {},
+				request = forced.next() => if request.is_none() { return },
+			}
+		}
+	}
+
+	/// The attester the DUB's endpoint at `url` gives, and the attestations
+	/// People holds for it. Fails with why either could not be read.
+	async fn ask_dub(
+		&self,
+		host: &dyn StackHost,
+		people: &dyn PeopleStorage,
+		url: &str,
+	) -> Result<([u8; 32], u32), String> {
+		let timer = self.timer.as_ref();
+		let attester = dub_attester::ask_attester(url, host, timer).await?;
+		let attestations_left = dub_attester::read_attestations(attester, people, timer).await?;
+		Ok((attester, attestations_left))
 	}
 
 	/// Tells `changed` the status after each chain answer that makes it differ
@@ -452,9 +549,10 @@ impl Shared {
 		}
 	}
 
-	/// Makes one fetch through the host and stores the record it changed.
-	async fn fetch(&self, host: &dyn StackHost, request: FetchRequest) {
-		let response = ask(host, request, self.timer.as_ref()).await;
+	/// Makes one fetch through `fetcher` and stores the record it changed.
+	async fn fetch(&self, fetcher: &dyn StackFetcher, request: FetchRequest) {
+		let response =
+			fetcher::ask(fetcher, descriptor_request(request), self.timer.as_ref()).await;
 		let (stack_id, write) = {
 			let mut source = self.source();
 			let write = source.fetched(served(&response), self.now()).map(|record| {
@@ -516,32 +614,10 @@ async fn stored_record(
 	None
 }
 
-/// Asks `host` for the descriptor `request` names, within [`FETCH_TIMEOUT`].
-/// Fails with the host's reason, or the limit of the core's the answer broke.
-async fn ask(
-	host: &dyn StackHost,
-	request: FetchRequest,
-	timer: &dyn Timer,
-) -> Result<StackFetchResponse, String> {
+/// The host's fetch for the descriptor `request` names.
+fn descriptor_request(request: FetchRequest) -> StackFetchRequest {
 	let FetchRequest { url, if_none_match } = request;
-	let request = StackFetchRequest { url, if_none_match, max_bytes: MAX_DESCRIPTOR_BYTES };
-	let answer = select(host.fetch_stack_descriptor(request), timer.sleep(FETCH_TIMEOUT));
-	let response = match answer.await {
-		Either::Left((response, _)) => response.map_err(|error| error.reason),
-		Either::Right(_) => Err(format!("no answer within {}s", FETCH_TIMEOUT.as_secs())),
-	};
-	let response = response.and_then(|response| match &response {
-		StackFetchResponse::Document { bytes, .. }
-			if u32::try_from(bytes.len()).map_or(true, |length| length > MAX_DESCRIPTOR_BYTES) =>
-		{
-			Err(format!("{} bytes is larger than {MAX_DESCRIPTOR_BYTES}", bytes.len()))
-		},
-		_ => Ok(response),
-	});
-	if let Err(reason) = &response {
-		tracing::debug!("stack descriptor fetch failed: {reason}");
-	}
-	response
+	StackFetchRequest { url, if_none_match, max_bytes: MAX_DESCRIPTOR_BYTES }
 }
 
 /// What `response` served, for the reader.
