@@ -17,3 +17,7 @@ writes the asset into both chains' entries: symbol, precision and sufficiency fr
 in `typeExtras` the pallet name and the asset's id, which on the Coinage chain is its location as hex. Other fields,
 such as the icon and name, stay as the config has them. Without facts, the whole asset stays as the config has it. When
 the stored facts change, the stack callbacks get `chainConfigChanged()`, which `StackHostBridge` gives an empty default.
+
+A copy that only changes the payment asset runs at once, as one that only moves a chain's endpoints does. Once it is
+stored, a native host that passed `launchServices` gets `restartRequired`, because the core reads and writes the asset
+its own features launched with.
