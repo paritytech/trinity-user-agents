@@ -100,6 +100,14 @@ impl Node {
 		}
 	}
 
+	/// Makes `state_queryStorageAt` answer `value` for `key` at every block.
+	pub fn store_at_every_block(&mut self, key: Vec<u8>, value: Vec<u8>) {
+		for number in 0..=self.best {
+			let at = self.block(number).hash;
+			self.storage.entry(at).or_default().insert(key.clone(), value.clone());
+		}
+	}
+
 	fn block(&self, number: u64) -> HashAndNumber {
 		HashAndNumber {
 			hash: header_hash(
