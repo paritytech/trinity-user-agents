@@ -25,7 +25,8 @@ use super::{
 	pocket::{NativePocketObserver, observe_pocket_cards},
 	public_profile::NativePublicProfileObserver,
 	reject_undecodable_deeplink,
-	renderer::{NativeRendererObserver, NativeSubscription, observe_renderer},
+	renderer::{NativeRendererObserver, observe_renderer},
+	subscription::NativeSubscription,
 	ws_bridge::{BridgeLogger, SharedWsBridge, WsBridgeEndpoint, WsBridgeStartError},
 };
 use crate::{
@@ -200,7 +201,7 @@ impl NativeTrUApiHostRuntime {
 		let runtime =
 			Arc::new(HostRuntime::<SigningHost>::new(platform.clone(), signing, spawner.clone()));
 		assert!(
-			runtime.worker_ledger().install_worker_controller(platform.clone()),
+			runtime.workers().install_worker_controller(platform.clone()),
 			"a freshly built runtime installs its worker controller once"
 		);
 		assert!(
@@ -285,27 +286,32 @@ impl NativeTrUApiHostRuntime {
 			game_callbacks.map(|game| -> Arc<dyn crate::platform::GamePlatform> {
 				Arc::new(GameCallbackPlatform { game })
 			});
+		let adapters = crate::host_core::ConnectionAdapters {
+			platform,
+			chat_platform: chat,
+			permission_status: Some(permission_status),
+			permission_grants: Arc::new(TemporaryPermissions::default()),
+			actions: Default::default(),
+			pocket_platform: Some(Arc::new(self.pocket.clone())),
+			expanded_card: Some(expanded_card),
+			game_platform: game,
+		};
+		let transport = Arc::new(NativeExecutionTransport {
+			runtime: Arc::downgrade(&self.runtime),
+			product: product.clone(),
+			adapters,
+			closed: AtomicBool::new(false),
+			ws_bridge: self.ws_bridge.clone(),
+			bridge_token: Mutex::new(None),
+			product_controls: Mutex::new(Vec::new()),
+		});
 		let execution = Arc::new(NativeProductExecution {
 			runtime: self.runtime.clone(),
-			product: product.clone(),
-			platform,
-			chat,
-			pocket: self.pocket.clone(),
-			game,
-			permission_status,
-			expanded_card,
-			permission_grants: Arc::new(TemporaryPermissions::default()),
+			transport,
 			events,
 			shared_events: self.events.clone(),
 			spawner: self.spawner.clone(),
 			callbacks,
-			closed: AtomicBool::new(false),
-			chat_connection: Arc::new(crate::runtime::ActionChannel::chat()),
-			renderer_connection: Arc::new(crate::runtime::ActionChannel::renderer()),
-			renderer_failures: Arc::new(crate::runtime::ActionChannel::renderer_failures()),
-			ws_bridge: self.ws_bridge.clone(),
-			bridge_token: Mutex::new(None),
-			product_controls: Arc::new(Mutex::new(Vec::new())),
 		});
 
 		if product.execution_kind == ExecutableKind::Worker {
@@ -1065,14 +1071,13 @@ impl NativeTrUApiHostRuntime {
 		float_filterable: bool,
 		observer: Box<dyn NativeMaterialsObserver>,
 	) -> Arc<NativeMaterialsResolution> {
-		let failures = Box::new(|_| {});
 		resolve_materials(
 			&self.runtime,
 			tree,
 			context,
 			float_filterable,
 			observer.into(),
-			failures,
+			|_| {},
 			&self.spawner,
 		)
 	}
@@ -1166,18 +1171,7 @@ impl NativeTrUApiHostRuntime {
 #[derive(uniffi::Object)]
 pub struct NativeProductExecution {
 	runtime: Arc<HostRuntime<SigningHost>>,
-	product: ProductContext,
-	platform: Arc<dyn crate::platform::Platform>,
-	chat: Option<Arc<dyn crate::platform::ChatPlatform>>,
-	pocket: PocketCards,
-	game: Option<Arc<dyn crate::platform::GamePlatform>>,
-	/// The same `CallbackPlatform` as `platform`, kept separately because
-	/// `Arc<dyn Platform>` cannot be downcast to the optional capability.
-	permission_status: Arc<dyn crate::platform::PermissionStatusHost>,
-	/// The same `CallbackPlatform`, so a Widget's call reaches this execution's callbacks.
-	expanded_card: Arc<dyn crate::platform::ExpandedCardHost>,
-	/// One-use grants follow this execution across its product and admin connections.
-	permission_grants: Arc<TemporaryPermissions>,
+	transport: Arc<NativeExecutionTransport>,
 	events: Arc<NativeEventBus>,
 	/// Host-runtime events back the process-wide services shared by every
 	/// product execution (chain, Statement Store, and Bulletin). Native
@@ -1185,64 +1179,24 @@ pub struct NativeProductExecution {
 	shared_events: Arc<NativeEventBus>,
 	spawner: Spawner,
 	callbacks: Arc<dyn HostCallbacks>,
-	/// Single Chat action buffer shared with every product connection this
-	/// execution opens; survives bridge restarts until [`Self::shutdown`].
-	chat_connection:
-		Arc<crate::runtime::ActionChannel<truapi::latest::HostChatActionSubscribeItem>>,
-	/// Single renderer action buffer shared with every product connection this
-	/// execution opens; survives bridge restarts until [`Self::shutdown`].
-	renderer_connection:
-		Arc<crate::runtime::ActionChannel<truapi::latest::HostRendererActionSubscribeItem>>,
-	/// The `Materials` nodes that fell back in this execution's bodies, shared
-	/// with every product connection it opens.
-	renderer_failures:
-		Arc<crate::runtime::ActionChannel<truapi::latest::HostRendererFailureSubscribeItem>>,
+}
+
+struct NativeExecutionTransport {
+	runtime: Weak<HostRuntime<SigningHost>>,
+	product: ProductContext,
+	adapters: crate::host_core::ConnectionAdapters,
 	closed: AtomicBool,
 	ws_bridge: Arc<SharedWsBridge>,
 	bridge_token: Mutex<Option<String>>,
 	/// The controls of the product connections the bridge accepted, oldest first.
 	///
 	/// Ended ones are dropped at the next accept.
-	product_controls: Arc<Mutex<Vec<crate::ProductRuntimeControl>>>,
+	product_controls: Mutex<Vec<crate::ProductRuntimeControl>>,
 }
 
-impl NativeProductExecution {
-	fn adapters(&self) -> crate::host_core::ConnectionAdapters {
-		crate::host_core::ConnectionAdapters {
-			platform: self.platform.clone(),
-			chat_platform: self.chat.clone(),
-			permission_status: Some(self.permission_status.clone()),
-			permission_grants: self.permission_grants.clone(),
-			chat: self.chat_connection.clone(),
-			renderer: self.renderer_connection.clone(),
-			renderer_failures: self.renderer_failures.clone(),
-			pocket_platform: Some(Arc::new(self.pocket.clone())),
-			expanded_card: Some(self.expanded_card.clone()),
-			game_platform: self.game.clone(),
-		}
-	}
-
-	fn admin(&self) -> crate::HostAdmin {
-		self.runtime.product_admin_with(self.product.clone(), self.adapters())
-	}
-
-	fn require_chat(&self) -> Result<(), crate::ProductRuntimeError> {
-		if self.closed.load(Ordering::Acquire) {
-			return Err(crate::ProductRuntimeError::Closed);
-		}
-		crate::runtime::chat_platform_for(
-			self.product.execution_kind,
-			self.runtime.has_active_session(),
-			self.chat.as_ref(),
-		)
-		.map(drop)
-	}
-
-	fn require_renderer(&self) -> Result<(), crate::ProductRuntimeError> {
-		if self.closed.load(Ordering::Acquire) {
-			return Err(crate::ProductRuntimeError::Closed);
-		}
-		crate::runtime::renderer_access_for(self.product.execution_kind)
+impl NativeExecutionTransport {
+	fn is_closed(&self) -> bool {
+		self.closed.load(Ordering::Acquire)
 	}
 
 	fn stop_bridge(&self) {
@@ -1266,6 +1220,41 @@ impl NativeProductExecution {
 			.find(|control| !control.is_disposed())
 			.cloned()
 	}
+
+	fn close(&self) {
+		if self.closed.swap(true, Ordering::AcqRel) {
+			return;
+		}
+		self.stop_bridge();
+		self.adapters.permission_grants.clear();
+		self.adapters.actions.close();
+	}
+}
+
+impl NativeProductExecution {
+	fn admin(&self) -> crate::HostAdmin {
+		self.runtime
+			.product_admin_with(self.transport.product.clone(), self.transport.adapters.clone())
+	}
+
+	fn require_chat(&self) -> Result<(), crate::ProductRuntimeError> {
+		if self.transport.is_closed() {
+			return Err(crate::ProductRuntimeError::Closed);
+		}
+		crate::runtime::chat_access_for(
+			self.transport.product.execution_kind,
+			self.runtime.has_active_session(),
+			self.transport.adapters.chat_platform.as_ref(),
+		)
+		.map(drop)
+	}
+
+	fn require_renderer(&self) -> Result<(), crate::ProductRuntimeError> {
+		if self.transport.is_closed() {
+			return Err(crate::ProductRuntimeError::Closed);
+		}
+		crate::runtime::renderer_access_for(self.transport.product.execution_kind)
+	}
 }
 
 #[uniffi::export]
@@ -1275,7 +1264,7 @@ impl NativeProductExecution {
 		&self,
 		request: truapi::latest::RemotePermissionRequest,
 	) -> Result<bool, HostRejection> {
-		if self.closed.load(Ordering::Acquire) {
+		if self.transport.is_closed() {
 			return Err(HostRejection::Rejected {
 				reason: "product execution is closed".to_string(),
 			});
@@ -1286,7 +1275,7 @@ impl NativeProductExecution {
 			.authorize_remote_permission(&truapi::CallContext::default(), request.into())
 			.await
 			.map_err(|error| HostRejection::Rejected { reason: format!("{error:?}") })?;
-		if self.closed.load(Ordering::Acquire) {
+		if self.transport.is_closed() {
 			return Err(HostRejection::Rejected {
 				reason: "product execution is closed".to_string(),
 			});
@@ -1301,7 +1290,7 @@ impl NativeProductExecution {
 		&self,
 		request: truapi::latest::HostDevicePermissionRequest,
 	) -> Result<bool, HostRejection> {
-		if self.closed.load(Ordering::Acquire) {
+		if self.transport.is_closed() {
 			return Err(HostRejection::Rejected {
 				reason: "product execution is closed".to_string(),
 			});
@@ -1312,7 +1301,7 @@ impl NativeProductExecution {
 			.authorize_device_permission(&truapi::CallContext::default(), request.into())
 			.await
 			.map_err(|error| HostRejection::Rejected { reason: format!("{error:?}") })?;
-		if self.closed.load(Ordering::Acquire) {
+		if self.transport.is_closed() {
 			return Err(HostRejection::Rejected {
 				reason: "product execution is closed".to_string(),
 			});
@@ -1423,7 +1412,7 @@ impl NativeProductExecution {
 		action: v01::HostChatActionSubscribeItem,
 	) -> Result<(), crate::ProductRuntimeError> {
 		self.require_chat()?;
-		self.chat_connection.publish(action)
+		self.transport.adapters.actions.chat.publish(action)
 	}
 
 	/// Ask the product to draw one body, delivering each replacement tree to
@@ -1439,9 +1428,10 @@ impl NativeProductExecution {
 		observer: Arc<dyn NativeRendererObserver>,
 	) -> Result<Arc<NativeSubscription>, crate::ProductRuntimeError> {
 		self.require_renderer()?;
-		let control = self.live_control().ok_or(crate::ProductRuntimeError::NotConnected)?;
+		let control =
+			self.transport.live_control().ok_or(crate::ProductRuntimeError::NotConnected)?;
 		let stream = control.render(request).map_err(|error| match error {
-			crate::ProductRuntimeError::Closed if !self.closed.load(Ordering::Acquire) =>
+			crate::ProductRuntimeError::Closed if !self.transport.is_closed() =>
 				crate::ProductRuntimeError::NotConnected,
 			other => other,
 		})?;
@@ -1460,21 +1450,18 @@ impl NativeProductExecution {
 		float_filterable: bool,
 		observer: Box<dyn NativeMaterialsObserver>,
 	) -> Arc<NativeMaterialsResolution> {
-		let channel = self.renderer_failures.clone();
-		let reported = context.clone();
-		let failures = Box::new(move |failure: crate::NodeFallback| {
-			let item = failure.report(reported.clone());
-			// A product that never subscribes fills the buffer, and later
-			// reports are dropped: the device log still has them.
-			let _ = channel.publish(item);
-		});
+		let channel = self.transport.adapters.actions.renderer_failures.clone();
 		resolve_materials(
 			&self.runtime,
 			tree,
 			context,
 			float_filterable,
 			observer.into(),
-			failures,
+			move |failure| {
+				// A product that never subscribes fills the buffer, and later
+				// reports are dropped: the device log still has them.
+				let _ = channel.publish(failure);
+			},
 			&self.spawner,
 		)
 	}
@@ -1486,7 +1473,7 @@ impl NativeProductExecution {
 		item: truapi::latest::HostRendererActionSubscribeItem,
 	) -> Result<(), crate::ProductRuntimeError> {
 		self.require_renderer()?;
-		self.renderer_connection.publish(item)
+		self.transport.adapters.actions.renderer.publish(item)
 	}
 
 	/// Permanently shut down this executable and all of its connection state.
@@ -1495,14 +1482,7 @@ impl NativeProductExecution {
 	/// objects already implement `AutoCloseable.close()` for releasing the
 	/// foreign object handle.
 	pub fn shutdown(&self) {
-		if self.closed.swap(true, Ordering::AcqRel) {
-			return;
-		}
-		self.stop_bridge();
-		self.permission_grants.clear();
-		self.chat_connection.close();
-		self.renderer_connection.close();
-		self.renderer_failures.close();
+		self.transport.close();
 	}
 }
 
@@ -1522,15 +1502,41 @@ pub(crate) fn forward_bridge_event(callbacks: &dyn HostCallbacks, event: CoreEve
 	callbacks.on_core_event(marker.target.to_string(), event.attributes().to_vec());
 }
 
+impl super::ws_bridge::WsProductRuntimeFactory for Weak<NativeExecutionTransport> {
+	fn product_runtime(&self, sink: Arc<dyn crate::FrameSink>) -> Option<crate::ProductRuntime> {
+		let transport = self.upgrade()?;
+		if transport.is_closed() {
+			return None;
+		}
+		let runtime = transport.runtime.upgrade()?;
+		let product_runtime = runtime.product_runtime_with(
+			transport.product.clone(),
+			transport.adapters.clone(),
+			sink,
+		);
+		let mut controls = transport
+			.product_controls
+			.lock()
+			.expect("native product control mutex poisoned");
+		controls.retain(|control| !control.is_disposed());
+		controls.push(product_runtime.control());
+		Some(product_runtime)
+	}
+}
+
 #[uniffi::export]
 impl NativeProductExecution {
 	/// Register this execution with its own token on the host's shared listener.
 	/// `bind_port` applies only when the listener first starts.
 	pub fn start_ws_bridge(&self, bind_port: u16) -> Result<WsBridgeEndpoint, WsBridgeStartError> {
-		if self.closed.load(Ordering::Acquire) {
+		let mut guard = self
+			.transport
+			.bridge_token
+			.lock()
+			.expect("native product bridge mutex poisoned");
+		if self.transport.is_closed() {
 			return Err(WsBridgeStartError::Io("product execution is closed".to_string()));
 		}
-		let mut guard = self.bridge_token.lock().expect("native product bridge mutex poisoned");
 		if guard.is_some() {
 			return Err(WsBridgeStartError::AlreadyRunning);
 		}
@@ -1540,27 +1546,18 @@ impl NativeProductExecution {
 				forward_bridge_event(callbacks.as_ref(), event);
 			})
 		};
-		let runtime = self.runtime.clone();
-		let product = self.product.clone();
-		let adapters = self.adapters();
-		let product_controls = self.product_controls.clone();
-		let runtime_factory = Arc::new(move |sink| {
-			let product_runtime =
-				runtime.product_runtime_with(product.clone(), adapters.clone(), sink);
-			let mut controls =
-				product_controls.lock().expect("native product control mutex poisoned");
-			controls.retain(|control| !control.is_disposed());
-			controls.push(product_runtime.control());
-			product_runtime
-		});
-		let endpoint = self.ws_bridge.register(bind_port, runtime_factory, logger)?;
+		let endpoint = self.transport.ws_bridge.register(
+			bind_port,
+			Arc::new(Arc::downgrade(&self.transport)),
+			logger,
+		)?;
 		*guard = Some(endpoint.token.clone());
 		Ok(endpoint)
 	}
 
 	/// Revoke this execution's bridge registration while leaving it reusable.
 	pub fn stop_ws_bridge(&self) {
-		self.stop_bridge();
+		self.transport.stop_bridge();
 	}
 }
 

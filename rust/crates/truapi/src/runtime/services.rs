@@ -30,7 +30,7 @@ use crate::{
 		sso_responder_service::DevicePairingObserver,
 		statement_allowance,
 		statement_store_rpc::StatementStoreRpc,
-		worker_manager::WorkerLedger,
+		worker_manager::WorkerManager,
 	},
 };
 #[cfg(not(target_arch = "wasm32"))]
@@ -164,8 +164,7 @@ pub struct RuntimeServices {
 	durable_work_observer: OnceLock<Arc<dyn DurableWorkObserver>>,
 	/// The stack the host runs, fixed for the life of the runtime.
 	stack: Stack,
-	/// Reference counts per product worker.
-	pub worker_ledger: WorkerLedger,
+	workers: Arc<WorkerManager>,
 	/// Shared chainHead-v1 runtime behind the Chain surface.
 	pub chain: ChainRuntime,
 	/// Builds the core's own extrinsics over `chain`.
@@ -196,20 +195,9 @@ pub struct RuntimeServices {
 impl RuntimeServices {
 	/// The host reports that `product_id`'s worker stopped without being
 	/// asked to. While something holds it, it is started again once the
-	/// ledger's backoff for its run of crashes has passed.
-	pub fn worker_exited(self: &Arc<Self>, product_id: &crate::platform::ProductId) {
-		let Some(wait_ms) = self.worker_ledger.exited(product_id, crate::current_unix_millis())
-		else {
-			return;
-		};
-		let services = Arc::downgrade(self);
-		let product_id = product_id.clone();
-		self.spawner.spawn(async move {
-			futures_timer::Delay::new(core::time::Duration::from_millis(wait_ms)).await;
-			if let Some(services) = services.upgrade() {
-				services.worker_ledger.restart(&product_id);
-			}
-		});
+	/// manager's backoff for its run of crashes has passed.
+	pub fn worker_exited(&self, product_id: &crate::platform::ProductId) {
+		self.workers.exited(product_id, crate::current_unix_millis());
 	}
 
 	/// Build role-neutral runtime services from the platform, the host
@@ -297,7 +285,7 @@ impl RuntimeServices {
 			#[cfg(not(target_arch = "wasm32"))]
 			durable_work_observer: OnceLock::new(),
 			stack,
-			worker_ledger: WorkerLedger::default(),
+			workers: WorkerManager::new(spawner.clone()),
 			chain,
 			extrinsics,
 			statement_store,
@@ -341,6 +329,11 @@ impl RuntimeServices {
 			checks.people_suffix_answered(&suffix);
 		}
 		Ok(suffix)
+	}
+
+	/// The worker manager shared by host claims and core operations.
+	pub fn workers(&self) -> &Arc<WorkerManager> {
+		&self.workers
 	}
 
 	/// The stack the host runs.

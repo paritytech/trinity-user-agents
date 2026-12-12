@@ -2,12 +2,14 @@
 
 use std::sync::{Arc, Weak};
 
+use super::WorkerManager;
+
 use crate::{ProductId, runtime::RuntimeServices, stack::UnservedProduct};
 
 /// One reference held on a product's worker. Acquiring and dropping it may call
 /// into the host, so neither operation should run under a lock.
 pub struct WorkerHold {
-	services: Weak<RuntimeServices>,
+	manager: Weak<WorkerManager>,
 	product: ProductId,
 }
 
@@ -21,8 +23,9 @@ impl WorkerHold {
 		product: &ProductId,
 	) -> Result<Self, UnservedProduct> {
 		services.stack().require_served(product)?;
-		services.worker_ledger.acquire(product);
-		Ok(Self { services: Arc::downgrade(services), product: product.clone() })
+		let manager = services.workers();
+		manager.acquire(product);
+		Ok(Self { manager: Arc::downgrade(manager), product: product.clone() })
 	}
 
 	/// The product whose worker this holds.
@@ -33,9 +36,9 @@ impl WorkerHold {
 
 impl Drop for WorkerHold {
 	fn drop(&mut self) {
-		// Services that are gone took their ledger with them.
-		if let Some(services) = self.services.upgrade() {
-			services.worker_ledger.release(&self.product);
+		// A manager that is gone took its counts with it.
+		if let Some(manager) = self.manager.upgrade() {
+			manager.release(&self.product);
 		}
 	}
 }
