@@ -13,8 +13,7 @@
 
         <!-- The options match the iOS host. Sentry logs come only from SentryHostLogSink. -->
         <meta-data android:name="io.sentry.logs.enabled" android:value="true" />
-        <!-- Breadcrumbs can carry log lines and URLs, so events carry none. -->
-        <meta-data android:name="io.sentry.max-breadcrumbs" android:value="0" />
+        <!-- The trail a crash carries is settled in SentryLogGate, beside the gate that holds it. -->
 
         <!-- enable screenshot for crashes (could contain sensitive/PII data) -->
         <meta-data android:name="io.sentry.attach-screenshot" android:value="false" />

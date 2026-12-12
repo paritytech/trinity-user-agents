@@ -6,6 +6,9 @@ import android.content.pm.PackageManager
 import android.os.Bundle
 import io.mockk.every
 import io.mockk.mockk
+import io.paritytech.polkadotapp.app.telemetry.HostBreadcrumb
+import io.sentry.Breadcrumb
+import io.sentry.Hint
 import io.sentry.SentryLogEvent
 import io.sentry.SentryLogEventAttributeValue
 import io.sentry.SentryLogLevel
@@ -63,6 +66,19 @@ class SentryLogGateTest {
 
         assertFalse(SentryLogGate.startsSentry(application))
     }
+
+    @Test
+    fun `the gate trails only the markers this host writes`() {
+        val callback = SentryLogGate.beforeBreadcrumb()
+        val ours = breadcrumb(HostBreadcrumb.CATEGORY)
+
+        assertEquals(ours, callback.execute(ours, Hint()))
+        assertNull(callback.execute(breadcrumb("http"), Hint()))
+        assertNull(callback.execute(breadcrumb("ui.lifecycle"), Hint()))
+        assertNull(callback.execute(breadcrumb(null), Hint()))
+    }
+
+    private fun breadcrumb(category: String?) = Breadcrumb().also { it.category = category }
 
     private fun logEvent(body: String, tag: String?): SentryLogEvent {
         val event = SentryLogEvent(SentryId.EMPTY_ID, 0.0, body, SentryLogLevel.WARN)

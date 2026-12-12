@@ -804,6 +804,18 @@ nothing. A stream a product reads payment state from is
 was, what the host named the failure, and the product where the stream was
 scoped to one, which the balance stream is not.
 
+Both hosts carry a trail of the exported markers raised before a crash, which
+is the only thing the reporting backend attaches to an event. A marker is on
+the trail under the name the table gave it, at the level it declared, with the
+attributes that entry declares and nothing else, so the trail says what the
+core and the host were doing without carrying anything a provider, a product,
+a peer or an operating system wrote. The automatic sources stay off and a gate
+admits that one shape, which is what holds if a source is turned back on. The
+trail keeps the newest hundred markers, and a core line carrying free text
+goes on no trail, since no table entry declared what it holds. On Android the
+trail a crash in the core is read from is written on the SDK's own executor,
+so the last marker before an abort can lose that race.
+
 `Scanner` (`scan`) opens the host's own QR and barcode viewfinder (RFC
 "Host-drawn scanner"). The Android app draws it. Both CLI host roles answer
 it from `TRUAPI_SCAN_TEXT`, or with a dismissal when it is unset, so the
