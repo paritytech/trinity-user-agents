@@ -170,7 +170,9 @@ impl DurableTxStatus {
 /// Why a transaction failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DurableTxFailureKind {
-	/// Its era ended without it being included.
+	/// No block included it, and no block can include it any more. Either its
+	/// era ended, or its domain proved that no block after the finalized head
+	/// can include it.
 	Expired,
 	/// It was included and its dispatch failed.
 	DispatchFailed,
@@ -217,7 +219,9 @@ pub enum VerdictStatus {
 /// decides whether to build the transaction again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VerdictFailureKind {
-	/// Its era ended without it being included.
+	/// No block included it, and no block can include it any more. Either its
+	/// era ended, or its domain proved that no block after the finalized head
+	/// can include it.
 	Expired,
 	/// It was included and its dispatch failed.
 	DispatchFailed,

@@ -23,15 +23,6 @@ internal val originTags = mapOf(
     "host.os_version" to "35",
 )
 
-/** What [testOrigin] becomes in a step event, which names the product instead of the OS. */
-internal val productTags = mapOf(
-    "host.platform" to "android",
-    "host.app_variant" to "nightly",
-    "host.app_flavor" to "gp",
-    "host.native_app_version" to "1.2.3",
-    "product_notification.product_id" to "acme.dot",
-)
-
 internal val baseExtras = mapOf<String, Any>("host.app_build" to 42L)
 
 /**

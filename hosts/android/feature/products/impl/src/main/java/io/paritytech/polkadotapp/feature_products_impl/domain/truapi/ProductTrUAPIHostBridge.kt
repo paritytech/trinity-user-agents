@@ -38,7 +38,6 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import timber.log.Timber
-import uniffi.truapi.AuthState
 import uniffi.truapi.CoreAttribute
 import uniffi.truapi.ExecutableKind
 import uniffi.truapi.ExpandedCardCoverOutcome
@@ -108,7 +107,6 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
         // this inline on its dispatcher thread, where blocking on the registry
         // would stall unrelated TrUAPI traffic.
         resolver = { genesisHash -> cachedChains.get().endpoints[genesisHash.hexKey()].orEmpty() },
-        onLog = { Timber.tag("truapi.chain").i("%s", it) },
     )
 
     private var execution: TrUAPIProductExecution? = null
@@ -189,14 +187,6 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
         override suspend fun lookupPreimage(key: ByteArray): ByteArray? =
             hostApiInteractor.lookupPreimage(key).getOrNull()
 
-        /**
-         * Session state belongs to the shared runtime and is observed there
-         * ([TrUAPIHostRuntimeProvider.sessionState]); an execution only logs it.
-         */
-        override fun authStateChanged(state: AuthState) {
-            Timber.tag("truapi.auth").i("%s: %s", callingProductId.value, state.marker())
-        }
-
         override suspend fun confirmUserAction(review: UserConfirmationReview): Boolean =
             confirmationLauncher.decide(review)
 
@@ -262,7 +252,7 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
             productGameReminder.schedule(callingProductId, startsAt.toLong())
                 .getOrElse { throw HostRejection.Rejected(it.message.orEmpty()) }
 
-        override suspend fun cancelReminder() = productGameReminder.cancelByProduct(callingProductId)
+        override suspend fun cancelReminder() = productGameReminder.cancel(callingProductId)
     }
 
     /**
@@ -446,12 +436,4 @@ internal val CORE_MARKER_PRIORITIES: Map<String, Int> by lazy {
             MarkerClass.Local -> null
         }
     }.toMap()
-}
-
-internal fun AuthState.marker(): String = when (this) {
-    is AuthState.Disconnected -> "disconnected"
-    is AuthState.Pairing -> "pairing"
-    is AuthState.Connected -> "connected"
-    is AuthState.LoginFailed -> "login_failed: $reason"
-    is AuthState.Authenticating -> "authenticating"
 }

@@ -19,7 +19,8 @@ use crate::{
 		authorization_status, cross_product_signature_key, set_authorization_status,
 	},
 	platform::{
-		AccountAccessReview, CoreStorageKey, CreateTransactionReview, LegacySigningAccount,
+		AccountAccessReview, ConfirmationOrigin, CoreStorageKey, CreateTransactionReview,
+		LegacySigningAccount,
 		CrossProductSignatureKind,
 		PermissionAuthorizationStatus, PermissionDecision, Platform, ProductId, SignPayloadReview,
 		SignRawReview, UserConfirmationReview,
@@ -241,6 +242,9 @@ fn signing_account(review: &UserConfirmationReview) -> Option<&ProductAccountId>
 		}) => Some(account),
 		UserConfirmationReview::SignVrf(review) => Some(&review.request.account),
 		UserConfirmationReview::StatementStoreProductSign(review) => Some(&review.account),
+		UserConfirmationReview::Content(review) => match &review.origin {
+			ConfirmationOrigin::ProductAccount(account) => Some(account),
+		},
 		_ => None,
 	}
 }
@@ -253,6 +257,7 @@ fn first_party_skips(review: &UserConfirmationReview) -> bool {
 			UserConfirmationReview::SignRaw(SignRawReview::Product { .. }) |
 			UserConfirmationReview::SignVrf(_) |
 			UserConfirmationReview::CreateTransaction(CreateTransactionReview::Product { .. }) |
+			UserConfirmationReview::Content(_) |
 			UserConfirmationReview::ResourceAllocation(_) |
 			UserConfirmationReview::ProductSubtree(_) |
 			UserConfirmationReview::NftPurseDrain(_) |

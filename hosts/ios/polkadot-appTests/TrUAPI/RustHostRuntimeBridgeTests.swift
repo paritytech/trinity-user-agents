@@ -21,8 +21,7 @@ private func makeHostBridge(
     let chainConnections = TrUAPIV2SpecConnectionPool(
         chainRegistry: chainRegistry,
         applicationHandler: MockApplicationHandler(),
-        dateProvider: MockDateProvider(),
-        logger: Logger.shared
+        dateProvider: MockDateProvider()
     )
     return RustHostRuntimeBridge(
         chainRegistry: chainRegistry,

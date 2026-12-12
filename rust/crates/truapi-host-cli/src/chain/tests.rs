@@ -1,5 +1,6 @@
 use futures_util::{SinkExt, StreamExt};
 use tokio_tungstenite::tungstenite::Message;
+use truapi_provider::ChainPeers;
 
 use super::*;
 use crate::network::Network;
@@ -71,7 +72,11 @@ async fn an_unrouted_catalog_chain_stays_on_rpc() {
 const PARACHAIN: [u8; 32] = [0x11; 32];
 
 fn lifecycle(phase: ChainPhase, health: ChainHealth) -> ChainLifecycle {
-	ChainLifecycle { phase, peers: 1, health }
+	ChainLifecycle {
+		phase,
+		peers: ChainPeers { block_announces: 1, transactions: 1, grandpa: 1, statement: 0 },
+		health,
+	}
 }
 
 /// `updates`, then nothing more while the chain keeps running.
