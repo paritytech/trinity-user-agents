@@ -2,6 +2,7 @@ package io.paritytech.polkadotapp.app.telemetry
 
 import android.os.Build
 import io.paritytech.polkadotapp.app.BuildConfig
+import io.paritytech.polkadotapp.common.data.telemetry.HostBreadcrumbRecorder
 import io.paritytech.polkadotapp.common.data.telemetry.HostEvent
 import io.paritytech.polkadotapp.common.data.telemetry.HostEventCapture
 import io.paritytech.polkadotapp.common.data.telemetry.HostEventLevel
@@ -36,10 +37,14 @@ internal class RealSentryEventCapture @Inject constructor() : SentryEventCapture
 internal class RealHostEventCapture @Inject constructor(
     private val enabledProvider: HostTelemetryEnabledProvider,
     private val sentryCapture: SentryEventCapture,
+    private val breadcrumbs: HostBreadcrumbRecorder,
 ) : HostEventCapture {
     override fun capture(event: () -> HostEvent?) {
         if (enabledProvider.isEnabled()) {
             val hostEvent = event() ?: return
+            // The trail a later crash carries. A host marker is on it as well as in its
+            // own group, since a crash is read by what came before it.
+            breadcrumbs.record(hostEvent.name, hostEvent.level, hostEvent.tags + hostEvent.extras)
             // One group per event name. Sentry would otherwise group these by the stack
             // trace it attaches, which splits one name across several groups.
             sentryCapture.capture(hostEvent.toSentryEvent(fingerprint = listOf(hostEvent.name)))
@@ -67,7 +72,8 @@ private fun HostEvent.toSentryEvent(fingerprint: List<String>) = SentryEvent().a
     this@toSentryEvent.extras.forEach(::setExtra)
 }
 
-private fun HostEventLevel.toSentryLevel() = when (this) {
+/** The level a captured event and a breadcrumb both carry. */
+internal fun HostEventLevel.toSentryLevel() = when (this) {
     HostEventLevel.WARNING -> SentryLevel.WARNING
     HostEventLevel.ERROR -> SentryLevel.ERROR
 }

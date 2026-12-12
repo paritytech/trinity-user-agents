@@ -21,7 +21,9 @@ import io.paritytech.polkadotapp.app.telemetry.RealHostEventOriginProvider
 import io.paritytech.polkadotapp.app.telemetry.RealHostTelemetryEnabledProvider
 import io.paritytech.polkadotapp.app.telemetry.RealSentryEventCapture
 import io.paritytech.polkadotapp.app.telemetry.SentryEventCapture
+import io.paritytech.polkadotapp.app.telemetry.SentryHostBreadcrumbRecorder
 import io.paritytech.polkadotapp.common.data.network.IdentityBackendUrlProvider
+import io.paritytech.polkadotapp.common.data.telemetry.HostBreadcrumbRecorder
 import io.paritytech.polkadotapp.common.data.telemetry.HostEventCapture
 import io.paritytech.polkadotapp.common.data.telemetry.HostEventOriginProvider
 import io.paritytech.polkadotapp.common.data.telemetry.HostLogSink
@@ -63,6 +65,9 @@ internal interface AppModule {
 
     @Binds
     fun bindHostLogSink(impl: SentryHostLogSink): HostLogSink
+
+    @Binds
+    fun bindHostBreadcrumbRecorder(impl: SentryHostBreadcrumbRecorder): HostBreadcrumbRecorder
 
     @Binds
     fun bindSentryEventCapture(impl: RealSentryEventCapture): SentryEventCapture
