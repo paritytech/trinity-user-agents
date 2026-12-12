@@ -1,6 +1,8 @@
 package io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.compose.components.messages.components
 
-import android.util.Patterns
+import android.text.SpannableString
+import android.text.style.URLSpan
+import android.text.util.Linkify
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -27,6 +29,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.core.text.util.LinkifyCompat
 import io.paritytech.polkadotapp.common.utils.SYSTEM_EMAIL_ACTION_PREFIX
 import io.paritytech.polkadotapp.design.components.text.NovaText
 import io.paritytech.polkadotapp.design.theme.PolkadotTheme
@@ -200,21 +203,31 @@ private fun rememberTextWithLinks(
     direction: ChatMessageUiModel.Direction
 ): AnnotatedString {
     return remember(text, direction) {
+        val spannable = SpannableString(text)
+        LinkifyCompat.addLinks(spannable, Linkify.WEB_URLS or Linkify.EMAIL_ADDRESSES)
+
         buildAnnotatedString {
             append(text)
 
-            findChatTextLinks(text, Patterns.WEB_URL.toRegex()).forEach { link ->
+            spannable.getSpans(0, spannable.length, URLSpan::class.java).forEach { span ->
+                val start = spannable.getSpanStart(span)
+                val end = spannable.getSpanEnd(span)
+
                 addLink(
                     url = LinkAnnotation.Url(
-                        url = if (link.isEmail) SYSTEM_EMAIL_ACTION_PREFIX + link.value else normalize(link.value),
+                        url = if (span.url.startsWith(SYSTEM_EMAIL_ACTION_PREFIX)) {
+                            span.url
+                        } else {
+                            normalize(text.substring(start, end))
+                        },
                         styles = TextLinkStyles(
                             style = SpanStyle(
                                 textDecoration = TextDecoration.Underline
                             )
                         )
                     ),
-                    start = link.start,
-                    end = link.end
+                    start = start,
+                    end = end
                 )
             }
         }
