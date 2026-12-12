@@ -15,8 +15,6 @@ struct ChainSyncServiceTests {
         let service: ChainSyncService
         let repository: AnyDataProviderRepository<ChainModel>
         let eventCenter: MockEventCenter
-        // remoteConfig is unowned inside ChainSyncService, must be retained here
-        let remoteConfig: MockRemoteConfigManager
 
         func fetchAll() async throws -> [ChainModel] {
             try await repository.fetchAllOperation(with: .init()).asyncExecute()
@@ -58,7 +56,7 @@ struct ChainSyncServiceTests {
         }
 
         let service = ChainSyncService(
-            remoteConfigManager: remoteConfig,
+            chainsSource: remoteConfig,
             chainConverter: ChainModelConverter(),
             repository: repository,
             eventCenter: eventCenter,
@@ -69,8 +67,7 @@ struct ChainSyncServiceTests {
         return SUTModel(
             service: service,
             repository: repository,
-            eventCenter: eventCenter,
-            remoteConfig: remoteConfig
+            eventCenter: eventCenter
         )
     }
 
