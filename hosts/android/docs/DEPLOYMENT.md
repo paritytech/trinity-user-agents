@@ -229,10 +229,12 @@ for previewnet (debug), the same with `nightly-` for paseo-next-v2 (nightly, saf
 and everything else, such as `name`, `assets` and `options`, from the entry. `parentId` names
 the stack's relay, so list the relay as well when a feature such as cross-chain transfers needs
 it. The app drops an entry that names a stack chain's genesis hash under another `chainId`, and
-does not list a stack chain that has no entry, although the core still runs it. A chain of any
-other stack gets its stack id and role joined by `/`, such as `0x4d43…e239/People`. The app's
-chain registry removes a leading `0x` from the ids it looks up, so it cannot find those chains,
-and a fork that ships its own stack cannot name them in `KnownChains` until that changes.
+does not list a stack chain that has no entry, although the core still runs it. Any other chain
+gets its stack's id and its role joined by `/`: the key in hex for a signed stack, such as
+`0x1fbc…0ed3/People` for pcf-devnet, or the URL for an unsigned one. The app's chain registry
+removes a leading `0x` from the ids it looks up, so it cannot find a chain whose stack is signed,
+and a fork that ships its own signed stack cannot name its chains in `KnownChains` until that
+changes.
 
 ### 4.2 Passkey domain (`gp`)
 
