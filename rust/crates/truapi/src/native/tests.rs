@@ -25,6 +25,7 @@ use crate::{
 		self, CHAIN_FOLLOW_BUDGET_REACHED, MARKERS, MarkerClass, NATIVE_PUSH_NOTIFICATION,
 		Severity, WIRE_UNKNOWN_DISCRIMINANT,
 	},
+	test_support::{AssetMetadata, asset_details, assets_key},
 };
 
 use super::{
@@ -101,9 +102,6 @@ pub fn text_chat_action(text: &str) -> v01::HostChatActionSubscribeItem {
 	}
 }
 
-/// A test's view of each request a connection sends to a chain.
-type ChainSendHook = Box<dyn Fn(u32, String) + Send>;
-
 pub struct EventCallbacks {
 	pub logs: Mutex<Vec<(String, String)>>,
 	pub events: Mutex<Vec<(String, Vec<crate::logging::CoreAttribute>)>>,
@@ -142,8 +140,8 @@ pub struct EventCallbacks {
 	/// `chain_id`.
 	pub chain_ids: Mutex<HashMap<Vec<u8>, u32>>,
 	pub on_chain_connect: Mutex<Option<Box<dyn FnOnce() + Send>>>,
-	/// Called with each request `chain_send` accepts.
-	pub on_chain_send: Mutex<Option<ChainSendHook>>,
+	/// Gets each request `chain_send` accepts, with its connection.
+	pub on_chain_send: Mutex<Option<mpsc::Sender<(u32, String)>>>,
 	pub chain_connects: Mutex<Vec<Vec<u8>>>,
 	pub chain_sends: Mutex<Vec<(u32, String)>>,
 	pub chain_send_rejection: Mutex<Option<String>>,
@@ -388,8 +386,8 @@ impl HostCallbacks for EventCallbacks {
 		if let Some(reason) = self.chain_send_rejection.lock().unwrap().clone() {
 			return Err(HostRejection::Rejected { reason });
 		}
-		if let Some(on_send) = self.on_chain_send.lock().unwrap().as_ref() {
-			on_send(connection_id, request.clone());
+		if let Some(sent) = self.on_chain_send.lock().unwrap().as_ref() {
+			drop(sent.send((connection_id, request.clone())));
 		}
 		self.chain_sends
 			.lock()
@@ -2711,28 +2709,9 @@ fn a_record_the_database_refuses_asks_for_no_restart() {
 	);
 }
 
-/// A runtime the app builds from `config`, or why it was refused. No local
-/// session, so building it touches only the stack and the database.
 /// Metadata of Paseo Asset Hub Next, whose `Assets` pallet has index 50.
 const ASSET_HUB_METADATA: &[u8] =
 	include_bytes!("../../tests/fixtures/paseo-next-asset-hub-3004000-metadata.scale");
-
-/// A key of `Assets.{entry}` under `Blake2_128Concat`, as the pallet hashes
-/// its keys.
-fn assets_key(entry: &str, key: &[u8]) -> Vec<u8> {
-	use sp_crypto_hashing::{blake2_128, twox_128};
-	[twox_128(b"Assets").as_slice(), &twox_128(entry.as_bytes()), &blake2_128(key), key].concat()
-}
-
-/// `AssetDetails` as the pallet encodes it, with a live status.
-fn asset_details(is_sufficient: bool) -> Vec<u8> {
-	let account = [0x11_u8; 32];
-	(account, account, account, account, 1_000_000_u128, 0_u128, 1_u128)
-		.encode()
-		.into_iter()
-		.chain((is_sufficient, 3_u32, 2_u32, 0_u32, 0_u8).encode())
-		.collect()
-}
 
 /// Stack callbacks that pass on each request to take the chain config again.
 struct ChainConfigWatcher {
@@ -2770,8 +2749,7 @@ fn serve_chains(
 		.map(|(connection_id, (genesis, _))| (genesis.to_vec(), *connection_id))
 		.collect();
 	let (sent, requests) = mpsc::channel();
-	*callbacks.on_chain_send.lock().unwrap() =
-		Some(Box::new(move |connection_id, request| drop(sent.send((connection_id, request)))));
+	*callbacks.on_chain_send.lock().unwrap() = Some(sent);
 	let answering = Arc::downgrade(runtime);
 	std::thread::spawn(move || {
 		for (connection_id, request) in requests {
@@ -2839,7 +2817,14 @@ fn installing_the_stack_callbacks_reads_the_payment_asset_and_tells_the_host() {
 	asset_hub.metadata = ASSET_HUB_METADATA;
 	asset_hub.store_at_every_block(
 		assets_key("Metadata", &asset.id.encode()),
-		(0_u128, b"Digital Dollar".to_vec(), b"pUSD".to_vec(), 6_u8, false).encode(),
+		AssetMetadata {
+			deposit: 0,
+			name: b"Digital Dollar".to_vec(),
+			symbol: b"pUSD".to_vec(),
+			decimals: 6,
+			is_frozen: false,
+		}
+		.encode(),
 	);
 	asset_hub.store_at_every_block(assets_key("Asset", &asset.id.encode()), asset_details(true));
 	let mut people = crate::chain::Node::new(3, 5);
@@ -2895,6 +2880,8 @@ fn installing_the_stack_callbacks_reads_the_payment_asset_and_tells_the_host() {
 	);
 }
 
+/// A runtime the app builds from `config`, or why it was refused. No local
+/// session, so building it touches only the stack and the database.
 fn build_runtime(
 	config: HostRuntimeConfig,
 ) -> Result<Arc<NativeTrUApiHostRuntime>, NativeRuntimeConfigError> {

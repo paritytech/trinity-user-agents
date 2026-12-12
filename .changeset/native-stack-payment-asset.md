@@ -18,6 +18,7 @@ in `typeExtras` the pallet name and the asset's id, which on the Coinage chain i
 such as the icon and name, stay as the config has them. Without facts, the whole asset stays as the config has it. When
 the stored facts change, the stack callbacks get `chainConfigChanged()`, which `StackHostBridge` gives an empty default.
 
-A copy that only changes the payment asset runs at once, as one that only moves a chain's endpoints does. Once it is
-stored, a native host that passed `launchServices` gets `restartRequired`, because the core reads and writes the asset
-its own features launched with.
+On a stack not allowed reserved values, a copy that only changes the payment asset runs at once, as one that only
+moves a chain's endpoints does. Once it is stored, a native host that passed `launchServices` gets `restartRequired`,
+because the core reads and writes the asset its own features launched with. A stack allowed reserved values pins its
+assets, so the core refuses such a copy.

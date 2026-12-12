@@ -51,12 +51,14 @@ use truapi::{
 };
 use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret as X25519SecretKey};
 
+mod assets_pallet;
 mod dotns_usernames;
 mod legacy_asset_hub;
 mod memory_core_storage;
 mod scripted_chain;
 mod tests;
 
+pub use assets_pallet::{AssetMetadata, asset_details, assets_key};
 pub use dotns_usernames::{
 	DOTNS_NAMED_ACCOUNT, DOTNS_SQUATTER, dotns_usernames_frames, dotns_usernames_responder,
 };
