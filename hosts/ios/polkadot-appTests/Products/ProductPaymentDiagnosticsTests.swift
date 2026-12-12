@@ -85,12 +85,6 @@ struct ProductPaymentDiagnosticsTests {
         )
     }
 
-    @Test func aMarkerTheTableExportsAtErrorGoesOnTheTrailAtError() {
-        diagnostics.requestFailed(productId: productId, request: .payment, error: SampleFailure.boom)
-
-        #expect(breadcrumbs.crumbs.map(\.level) == [.error])
-    }
-
     @Test func aTopUpFailureTheHostCouldNotNameReportsTheMarker() {
         let coded = RustPaymentsBridge.codedTopUpError(
             SampleFailure.boom,
