@@ -43,7 +43,6 @@ pub struct JsBridge {
     pub read_core_storage: Function,
     pub write_core_storage: Function,
     pub clear_core_storage: Function,
-    pub transaction_extension_versions: Function,
     pub feature_supported: Function,
     pub schedule_game_reminder: Function,
     pub cancel_game_reminder: Function,
@@ -106,10 +105,6 @@ impl JsBridge {
             read_core_storage: get_function(callbacks, "readCoreStorage")?,
             write_core_storage: get_function(callbacks, "writeCoreStorage")?,
             clear_core_storage: get_function(callbacks, "clearCoreStorage")?,
-            transaction_extension_versions: get_function(
-                callbacks,
-                "transactionExtensionVersions",
-            )?,
             feature_supported: get_function(callbacks, "featureSupported")?,
             schedule_game_reminder: get_optional_function(callbacks, "scheduleGameReminder")?
                 .unwrap_or_else(|| missing_callback("scheduleGameReminder")),
@@ -461,20 +456,6 @@ impl crate::platform::CoreStorage for WasmPlatform {
         )
         .await?;
         Ok(())
-    }
-}
-
-#[async_trait::async_trait]
-impl crate::platform::ExtrinsicVersionHost for WasmPlatform {
-    async fn transaction_extension_versions(
-        &self,
-    ) -> Result<crate::platform::ExtensionVersionMap, latest::GenericError> {
-        let bytes =
-            invoke_bytes_return(&self.bridge.transaction_extension_versions, Vec::new()).await?;
-        Ok(decode_bytes::<crate::platform::ExtensionVersionMap>(
-            bytes,
-            "transactionExtensionVersions response did not decode",
-        )?)
     }
 }
 

@@ -79,10 +79,6 @@ extension FirebaseFacade: RemoteConfigManaging, ChainRegistryConfiguring {
         firebaseService.syncedCollectiblesEnabled()
     }
 
-    func syncedTxExtensionVersions() -> [ChainModel.Id: UInt8] {
-        firebaseService.syncedTxExtensionVersions()
-    }
-
     func asyncWaitRemoteConfig() async throws -> RemoteAppConfig {
         for await outcome in remoteConfigSubject.compacted() {
             switch outcome {

@@ -7,18 +7,17 @@ import Foundation
 import os
 import SubstrateSdk
 import SubstrateSdkExt
+import TrUAPIHost
 
-/// The app's chain-bound extrinsic tools for the durability engine, resolved from the chain registry and
-/// built once per chain and extrinsic format.
+/// The app's chain-bound extrinsic tools for the durability engine, resolved from the chain registry.
 ///
-/// The format is decided by ``ExtrinsicVersionProviding`` on every request, from the runtime as it is
-/// now, so a runtime upgrade mid-process switches to freshly built tools instead of reusing a format the
-/// chain no longer takes (a signed V5 on a pipeline without `VerifyMultiSignature` would go out unsigned).
-/// This is what the fee estimator does too, so the estimate and the submission agree. Durable
-/// transactions on a chain in `signedChains` are signed by an account (installation registration on
-/// Asset Hub); everywhere else they are general transactions carrying their own origin (coinage on
-/// People). A chain hosting both kinds would need the format per request, which the engine does not
-/// model yet.
+/// Each request takes the tools for the version the chain's runtime takes durable transactions in (see
+/// ``ExtrinsicToolsByVersion``), so a runtime upgrade while the app runs switches to freshly built tools instead
+/// of reusing a version the chain no longer takes (a signed V5 on a pipeline without
+/// `VerifyMultiSignature` would go out unsigned). The fee estimator resolves its version the same way, so
+/// the estimate and the submission agree. The engine's requests do not say what they carry, so
+/// `transactions` names the kind that covers every durable transaction on each chain, and the version is
+/// the one for that kind. A chain `transactions` does not name has no durable transactions.
 final class DurableChainToolsProvider: DurableChainToolsProviding, @unchecked Sendable {
     struct Tools {
         let operationFactory: any ExtrinsicOperationFactoryProtocol
@@ -27,67 +26,67 @@ final class DurableChainToolsProvider: DurableChainToolsProviding, @unchecked Se
 
     private let chainRegistry: ChainRegistryProtocol
     private let extrinsicFacade: ExtrinsicSubmissionMonitorFacade
-    private let versionProvider: ExtrinsicVersionProviding
-    private let signedChains: Set<ChainId>
-    private let tools = OSAllocatedUnfairLock<[ToolsKey: Tools]>(initialState: [:])
+    private let transactions: [ChainId: HostTransaction]
+    private let toolsByChain = OSAllocatedUnfairLock<[ChainId: ExtrinsicToolsByVersion<Tools>]>(initialState: [:])
 
     init(
         chainRegistry: ChainRegistryProtocol,
         extrinsicFacade: ExtrinsicSubmissionMonitorFacade,
-        versionProvider: ExtrinsicVersionProviding,
-        signedChains: Set<ChainId>
+        transactions: [ChainId: HostTransaction]
     ) {
         self.chainRegistry = chainRegistry
         self.extrinsicFacade = extrinsicFacade
-        self.versionProvider = versionProvider
-        self.signedChains = signedChains
+        self.transactions = transactions
     }
 
     func extrinsicOperationFactory(for chainId: ChainId) async throws -> any ExtrinsicOperationFactoryProtocol {
-        try await tools(for: chainId).operationFactory
+        try await toolsByVersion(for: chainId).current().operationFactory
     }
 
     func extrinsicSubmitter(for chainId: ChainId) async throws -> any ExtrinsicSubmitting {
-        try await tools(for: chainId).submitter
+        try await toolsByVersion(for: chainId).current().submitter
     }
 }
 
+enum DurableChainToolsError: Error {
+    /// No durable transaction lives on the chain, so no kind of transaction is named for it.
+    case unexpectedChain(ChainId)
+}
+
 private extension DurableChainToolsProvider {
-    struct ToolsKey: Hashable {
-        let chainId: ChainId
-        let version: Extrinsic.Version
-    }
-
-    func tools(for chainId: ChainId) async throws -> Tools {
-        guard let chain = chainRegistry.getChain(for: chainId) else {
-            throw DurableTxError.chainViewUnavailable
+    func toolsByVersion(for chainId: ChainId) throws -> ExtrinsicToolsByVersion<Tools> {
+        guard let transaction = transactions[chainId] else {
+            throw DurableChainToolsError.unexpectedChain(chainId)
         }
 
-        let extrinsicVersion = try await versionProvider.getExtrinsicVersion(
-            for: chainId,
-            isSigned: signedChains.contains(chainId)
-        )
-        let key = ToolsKey(chainId: chainId, version: extrinsicVersion)
+        return toolsByChain.withLock { current in
+            if let existing = current[chainId] { return existing }
 
-        if let cached = tools.withLock({ $0[key] }) {
-            return cached
-        }
+            let made = ExtrinsicToolsByVersion<Tools>(
+                chainId: chainId,
+                transaction: transaction,
+                versionProvider: extrinsicFacade.versionProvider
+            ) { [chainRegistry, extrinsicFacade] extrinsicVersion in
+                guard let chain = chainRegistry.getChain(for: chainId) else {
+                    throw DurableTxError.chainViewUnavailable
+                }
 
-        // Durability must observe the finalized outcome, not just inclusion, so the watch follows each
-        // extrinsic until its block is finalized.
-        let built = try Tools(
-            operationFactory: extrinsicFacade.createOperationFactory(chain: chain, extrinsicVersion: extrinsicVersion),
-            submitter: extrinsicFacade.makeForkProtectedSubmitter(
-                chain: chain,
-                trackingTill: .finalized,
-                extrinsicVersion: extrinsicVersion
-            )
-        )
-
-        return tools.withLock { current in
-            if let existing = current[key] { return existing }
-            current[key] = built
-            return built
+                // Durability must observe the finalized outcome, not just inclusion, so the watch follows each
+                // extrinsic until its block is finalized.
+                return try Tools(
+                    operationFactory: extrinsicFacade.createOperationFactory(
+                        chain: chain,
+                        extrinsicVersion: extrinsicVersion
+                    ),
+                    submitter: extrinsicFacade.makeForkProtectedSubmitter(
+                        chain: chain,
+                        trackingTill: .finalized,
+                        extrinsicVersion: extrinsicVersion
+                    )
+                )
+            }
+            current[chainId] = made
+            return made
         }
     }
 }

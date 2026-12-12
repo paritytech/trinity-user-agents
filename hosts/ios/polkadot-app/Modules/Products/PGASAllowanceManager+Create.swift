@@ -56,7 +56,10 @@ extension PGASAllowanceManager {
         let monitorFactory: ExtrinsicSubmitMonitorFactoryProtocol
 
         do {
-            monitorFactory = try extrinsicFacade.createMonitorFactory(chain: ahChain)
+            monitorFactory = try extrinsicFacade.createMonitorFactory(
+                chain: ahChain,
+                building: .pgasClaim
+            )
         } catch {
             logger.error("PGAS disabled: monitor factory failed: \(error)")
             return nil

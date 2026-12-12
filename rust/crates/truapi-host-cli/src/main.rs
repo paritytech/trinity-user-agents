@@ -1172,26 +1172,18 @@ fn approval_policy(auto_accept: bool) -> ApprovalPolicy {
 	if auto_accept { ApprovalPolicy::AutoAccept } else { ApprovalPolicy::Prompt }
 }
 
-/// Builds the CLI's own extrinsics over `network`'s chains, with the
-/// network's V5 pipelines as the default extrinsic versions.
+/// Builds the CLI's own extrinsics over `network`'s chains.
 fn extrinsic_service(network: &Stack) -> ExtrinsicService {
 	let provider = Arc::new(chain::CliChainProvider::new(network));
-	let versions = Arc::new(chain::PresetExtensionVersions(network.extension_versions()));
-	ExtrinsicService::from_provider(
-		provider,
-		Spawner::new(tokio::runtime::Handle::current()),
-		versions,
-	)
+	ExtrinsicService::from_provider(provider, Spawner::new(tokio::runtime::Handle::current()))
 }
 
 /// Reads and writes contracts on `network`'s Asset Hub over the CLI's chains.
 fn asset_hub_contracts(network: &Stack) -> EvmContractCaller {
 	let provider = Arc::new(chain::CliChainProvider::new(network));
-	let versions = Arc::new(chain::PresetExtensionVersions(network.extension_versions()));
 	EvmContractCaller::from_provider(
 		provider,
 		Spawner::new(tokio::runtime::Handle::current()),
-		versions,
 		H256(network.genesis().asset_hub),
 	)
 }

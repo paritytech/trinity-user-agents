@@ -250,7 +250,7 @@ impl RuntimeServices {
 			stack.chains().people,
 			spawner.clone(),
 		);
-		let extrinsics = Arc::new(ExtrinsicService::over_chain(chain.clone(), platform.clone()));
+		let extrinsics = Arc::new(ExtrinsicService::over_chain(chain.clone()));
 		let bulletin = BulletinRpc::new(chain.clone(), extrinsics.clone(), stack.chains().bulletin);
 		// The funding registry follows sessions through the services it
 		// belongs to, so it is built holding them.

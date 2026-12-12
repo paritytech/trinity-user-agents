@@ -205,10 +205,6 @@ class RustProductExecutionBridge: HostBridge, @unchecked Sendable {
             return false
         }
     }
-
-    func transactionExtensionVersions() async throws -> ExtensionVersionMap {
-        try TrUAPIExtensionVersions.make(chainRegistry: dependencies.chainRegistry)
-    }
 }
 
 // MARK: - Theme

@@ -9,9 +9,6 @@ pub enum ExtrinsicBuildError {
 	/// The chain could not be read.
 	#[error(transparent)]
 	Chain(#[from] RuntimeFailure),
-	/// The host could not say which chains it builds as V5.
-	#[error("the host could not list its V5 chains: {0}")]
-	HostVersions(String),
 	/// The builder was given no call.
 	#[error("no call was given, expected one call through with_call or with_call_args")]
 	NoCall,
@@ -36,14 +33,6 @@ pub enum ExtrinsicBuildError {
 		/// The extension name.
 		extension: String,
 	},
-	/// The chosen pipeline is not in metadata.
-	#[error("extension pipeline {extension_version} is not declared: {reason}")]
-	UnknownPipeline {
-		/// The pipeline number.
-		extension_version: u8,
-		/// The metadata's message.
-		reason: String,
-	},
 	/// The runtime does not accept the chosen extrinsic format.
 	#[error("the runtime accepts extrinsic versions {supported:?}, not {version:?}")]
 	UnsupportedVersion {
@@ -52,9 +41,9 @@ pub enum ExtrinsicBuildError {
 		/// The extrinsic format versions the runtime accepts.
 		supported: Vec<u8>,
 	},
-	/// A V4 extrinsic was requested without a signer.
-	#[error("a V4 extrinsic needs a signer, expected with_origin or a V5 version")]
-	UnsignedV4,
+	/// The build gets no extrinsic version that can carry it.
+	#[error(transparent)]
+	Version(#[from] ExtrinsicVersionError),
 	/// The caller supplied an extension the chosen pipeline does not list.
 	#[error(
 		"extension pipeline {extension_version} does not list {extension}; it lists {declared:?}"
@@ -126,4 +115,54 @@ pub enum ExtrinsicBuildError {
 	/// frame-decode could not encode the assembled parts.
 	#[error("encoding the extrinsic failed: {0}")]
 	Encode(String),
+}
+
+/// Why a version cannot carry a build.
+#[derive(Debug, PartialEq)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct UnfitVersion {
+	/// The version tried.
+	pub version: ExtrinsicVersion,
+	/// Supplied extensions its pipeline does not list.
+	pub undeclared: Vec<String>,
+	/// Extensions its pipeline lists that nothing fills: none was supplied,
+	/// none has a well-known value, and one of its value types has no default.
+	pub missing: Vec<String>,
+}
+
+/// Why a transaction gets no extrinsic version that can carry it.
+#[derive(Debug, PartialEq, thiserror::Error)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Error))]
+#[must_use]
+pub enum ExtrinsicVersionError {
+	/// The bytes do not decode as runtime metadata, or the metadata does
+	/// not list its extension pipelines.
+	#[error("unreadable runtime metadata: {reason}")]
+	Metadata {
+		/// What failed to decode.
+		reason: String,
+	},
+	/// The chosen pipeline is not in metadata.
+	#[error("extension pipeline {extension_version} is not declared: {reason}")]
+	UnknownPipeline {
+		/// The pipeline number.
+		extension_version: u8,
+		/// The metadata's message.
+		reason: String,
+	},
+	/// No version the runtime accepts can carry the transaction.
+	#[error(
+		"no extrinsic version the runtime accepts can carry this transaction, expected a pipeline that lists every supplied extension and has a value for the rest; tried {tried:?}"
+	)]
+	NoFitVersion {
+		/// Why each version was passed over, newest first.
+		tried: Vec<UnfitVersion>,
+	},
+	/// The transaction would be V4, pinned or as the only version that can
+	/// carry it, and is not always signed. A V4 transaction has no origin but
+	/// its signature.
+	#[error(
+		"a V4 transaction needs a signature and this one is not always signed, expected it signed or a V5 version that can carry it"
+	)]
+	UnsignedV4,
 }

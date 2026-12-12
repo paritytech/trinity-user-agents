@@ -6,7 +6,6 @@ import io.paritytech.polkadotapp.chains.multiNetwork.ChainRegistry
 import io.paritytech.polkadotapp.chains.multiNetwork.KnownChains
 import io.paritytech.polkadotapp.chains.multiNetwork.chain.model.ChainId
 import io.paritytech.polkadotapp.chains.multiNetwork.getRuntime
-import io.paritytech.polkadotapp.feature_transactions.api.data.TransactionExtensionVersions
 import io.paritytech.polkadotapp.tools_remoteconfig_api.RemoteConfigService
 import io.paritytech.polkadotapp.tools_remoteconfig_api.getSyncedJsonObject
 import javax.inject.Inject
@@ -19,7 +18,7 @@ class RealDefaultExtrinsicVersionProvider @Inject constructor(
     private val knownChains: KnownChains,
     private val remoteConfigService: RemoteConfigService,
     private val chainRegistry: ChainRegistry,
-) : DefaultExtrinsicVersionProvider, TransactionExtensionVersions {
+) : DefaultExtrinsicVersionProvider {
     private companion object {
         const val TX_EXTENSION_VERSIONS_KEY = "transaction_extension_versions"
         const val TX_EXTENSION_VERSION_DEFAULT = 0
@@ -44,12 +43,6 @@ class RealDefaultExtrinsicVersionProvider @Inject constructor(
         return chainRegistry.getRuntime(chainId).metadata.extrinsic
             .transactionExtensions(extensionVersion.toInt())
             .any { it.id == VerifySignature.ID }
-    }
-
-    override suspend fun forGeneralTransactionChains(): Result<Map<ChainId, Byte>> {
-        return getTransactionExtensionVersions().map { versions ->
-            generalTransactionChains().associateWith { chainId -> versions.versionOf(chainId) }
-        }
     }
 
     private fun generalTransactionChains(): List<ChainId> = listOf(knownChains.people, knownChains.assetHub)

@@ -51,7 +51,10 @@ extension BulletInAllowanceManager {
 
         guard
             let chatChain = chainRegistry.getChain(for: AppConfig.Chains.chatChain),
-            let monitorFactory = try? extrinsicFacade.createMonitorFactory(chain: chatChain)
+            let monitorFactory = try? extrinsicFacade.createMonitorFactory(
+                chain: chatChain,
+                building: .resources
+            )
         else {
             return nil
         }

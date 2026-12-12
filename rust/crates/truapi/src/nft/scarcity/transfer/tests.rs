@@ -5,7 +5,7 @@ use subxt::ext::frame_decode::extrinsics::decode_extrinsic;
 use super::*;
 use crate::{
 	chain::{DEFAULT_MORTALITY_PERIOD, Node, extrinsic_service_over_node},
-	nft::scarcity::testing::{ASSET_HUB_METADATA_BYTES, ASSET_HUB_PIPELINE, asset_hub_metadata},
+	nft::scarcity::testing::{ASSET_HUB_METADATA_BYTES, asset_hub_metadata},
 };
 
 const DESTINATION: ItemKey = ItemKey([0x08; 32]);
@@ -30,7 +30,7 @@ fn signed_test_transfer() -> MortalExtrinsic {
 	let mut node = Node::new(4, 6);
 	node.metadata = ASSET_HUB_METADATA_BYTES;
 	node.account_next_index = 5;
-	let extrinsics = extrinsic_service_over_node(node, ASSET_HUB_PIPELINE);
+	let extrinsics = extrinsic_service_over_node(node);
 	block_on(extrinsics.sign_nft_transfer(GENESIS, &test_signer(), &test_transfer())).unwrap()
 }
 
@@ -107,14 +107,11 @@ const NO_NFT: u8 = 2;
 async fn the_live_node_refuses_a_transfer_from_an_empty_key_as_holding_no_nft() {
 	use subxt::tx::{TransactionInvalid, ValidationResult};
 
-	use crate::chain::{
-		FixedExtensionVersions, TxValidator, live_asset_hub, live_asset_hub_genesis,
-	};
+	use crate::chain::{TxValidator, live_asset_hub, live_asset_hub_genesis};
 
 	let genesis = live_asset_hub_genesis();
 	let chain = live_asset_hub(genesis);
-	let host = FixedExtensionVersions::one_chain(genesis, ASSET_HUB_PIPELINE);
-	let extrinsics = ExtrinsicService::over_chain(chain.clone(), std::sync::Arc::new(host));
+	let extrinsics = ExtrinsicService::over_chain(chain.clone());
 
 	let signed = extrinsics
 		.sign_nft_transfer(genesis, &test_signer(), &test_transfer())

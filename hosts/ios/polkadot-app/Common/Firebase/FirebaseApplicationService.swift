@@ -79,17 +79,6 @@ final class FirebaseApplicationService: RemoteConfigManaging {
         remoteConfig[.collectiblesEnabled].boolValue
     }
 
-    func syncedTxExtensionVersions() -> [ChainModel.Id: UInt8] {
-        guard let json = remoteConfig[.txExtensionVersions].jsonValue as? [String: Any] else {
-            return [:]
-        }
-
-        return json.reduce(into: [:]) { result, entry in
-            guard let number = entry.value as? NSNumber else { return }
-            result[entry.key] = number.uint8Value
-        }
-    }
-
     func syncedAppConfig() -> RemoteAppConfig {
         RemoteAppConfig(
             identityBackendUrl: url(for: .identityBackendUrl),
@@ -279,7 +268,6 @@ private extension String {
     static let chains = "chains_v2"
     static let w3sMerchants = "w3s_merchants"
     static let collectiblesEnabled = "collectibles_enabled"
-    static let txExtensionVersions = "transaction_extension_versions"
     static let identityBackendUrl = "identity_backend_url"
     static let ipfsGatewayUrl = "ipfs_gateway_url"
     static let dotNsResolver = "dot_ns_config"

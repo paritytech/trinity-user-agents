@@ -104,8 +104,6 @@ impl Permissions for WireShapePlatform {
 	}
 }
 
-impl truapi::platform::ExtrinsicVersionHost for WireShapePlatform {}
-
 #[async_trait::async_trait]
 impl Features for WireShapePlatform {
 	async fn feature_supported(

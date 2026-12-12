@@ -41,7 +41,8 @@ pub use block_backend::{BlockBackend, DispatchOutcome};
 pub use extrinsic::{
 	CallDecodeError, DEFAULT_MORTALITY_PERIOD, DecodedCall, ExtensionError, ExtrinsicBuildError,
 	ExtrinsicBuilder, ExtrinsicOrigin, ExtrinsicService, ExtrinsicServiceDeps, ExtrinsicVersion,
-	InheritedImplication, SubstrateSigner, TransactionExtension,
+	ExtrinsicVersionError, HostTransaction, InheritedImplication, SubstrateSigner,
+	TransactionExtension, UnfitVersion, runtime_metadata_bytes,
 };
 pub use heads::{ChainHeads, HeadEvent, Heads};
 pub use mortality::{MortalExtrinsic, Mortality, MortalityError};
@@ -62,9 +63,9 @@ pub use crate::evm_contract::{
 mod tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub use tests::{
-	FixedExtensionVersions, Node, V4OnlyHost, bundled_paseo_next_v2, extrinsic_service_over_node,
-	extrinsic_service_serving, live_asset_hub, live_asset_hub_genesis, live_chain, live_chains,
-	method_count, serve, tokio_spawner,
+	Node, bundled_paseo_next_v2, extrinsic_service_over_node, extrinsic_service_serving,
+	live_asset_hub, live_asset_hub_genesis, live_chain, live_chains, method_count, serve,
+	tokio_spawner,
 };
 
 /// An encoded extrinsic, ready to submit.

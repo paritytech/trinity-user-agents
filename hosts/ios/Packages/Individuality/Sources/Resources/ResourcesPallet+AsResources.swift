@@ -195,8 +195,12 @@ public extension ResourcesPallet.AsResourcesTxExtension {
 
 // MARK: - TransactionExtending
 
+public extension Extrinsic.TransactionExtensionId {
+    static let asResources = "AsResources"
+}
+
 extension ResourcesPallet.AsResourcesTxExtension: TransactionExtending {
-    public var txExtensionId: String { "AsResources" }
+    public var txExtensionId: String { Extrinsic.TransactionExtensionId.asResources }
 
     public func implicit(
         using _: DynamicScaleEncodingFactoryProtocol,

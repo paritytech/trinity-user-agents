@@ -4,6 +4,7 @@
 use scale_info::{PortableRegistry, TypeDef};
 use subxt::{
 	ext::{
+		frame_decode::extrinsics::ExtrinsicExtensionInfoArg,
 		scale_decode::visitor::{IgnoreVisitor, decode_with_visitor},
 		scale_encode::EncodeAsType,
 	},
@@ -149,23 +150,60 @@ pub fn restrict_origins(restrict: bool) -> ConstantExtension<(), bool> {
 	ConstantExtension { name: "RestrictOrigins", implicit: (), explicit: restrict }
 }
 
-/// The extension the builder adds for `name` when the caller leaves it
-/// unset, or `None` when `name` has no well-known default.
-pub fn well_known_extension(name: &str, chain: &ChainValues) -> Option<SuppliedExtension<'static>> {
-	let extension: SuppliedExtension<'static> = match name {
-		"CheckSpecVersion" => Box::new(check_spec_version(chain.spec_version)),
-		"CheckTxVersion" => Box::new(check_tx_version(chain.transaction_version)),
-		"CheckGenesis" => Box::new(check_genesis(chain.genesis)),
-		CHECK_MORTALITY => Box::new(check_mortality(chain.mortality)),
-		"CheckNonce" => Box::new(check_nonce(chain.nonce)),
-		"ChargeAssetTxPayment" => Box::new(charge_asset_tx_payment()),
-		"ChargeTransactionPayment" => Box::new(charge_transaction_payment()),
-		"CheckMetadataHash" => Box::new(check_metadata_hash_disabled()),
-		"RestrictOrigins" => Box::new(restrict_origins(false)),
-		VERIFY_MULTI_SIGNATURE => Box::new(VerifySignatureExtension::disabled()),
+/// How the builder fills `name` from the chain's values when the caller
+/// leaves it unset, or `None` when `name` has no well-known value.
+fn well_known_extension(name: &str) -> Option<fn(&ChainValues) -> SuppliedExtension<'static>> {
+	let build: fn(&ChainValues) -> SuppliedExtension<'static> = match name {
+		"CheckSpecVersion" => |chain| Box::new(check_spec_version(chain.spec_version)),
+		"CheckTxVersion" => |chain| Box::new(check_tx_version(chain.transaction_version)),
+		"CheckGenesis" => |chain| Box::new(check_genesis(chain.genesis)),
+		CHECK_MORTALITY => |chain| Box::new(check_mortality(chain.mortality)),
+		"CheckNonce" => |chain| Box::new(check_nonce(chain.nonce)),
+		"ChargeAssetTxPayment" => |_| Box::new(charge_asset_tx_payment()),
+		"ChargeTransactionPayment" => |_| Box::new(charge_transaction_payment()),
+		"CheckMetadataHash" => |_| Box::new(check_metadata_hash_disabled()),
+		"RestrictOrigins" => |_| Box::new(restrict_origins(false)),
+		VERIFY_MULTI_SIGNATURE => |_| Box::new(VerifySignatureExtension::disabled()),
 		_ => return None,
 	};
-	Some(extension)
+	Some(build)
+}
+
+/// The values an unset extension with no well-known value takes: the
+/// defaults of its explicit and implicit types, or `None` when either type
+/// has no default.
+fn default_values(
+	declared: &ExtrinsicExtensionInfoArg<'_, u32>,
+	types: &PortableRegistry,
+) -> Option<EncodedExtensionValues> {
+	let explicit = default_value_for_type(declared.id, types)?;
+	let implicit = default_value_for_type(declared.implicit_id, types)?;
+	Some(EncodedExtensionValues { explicit, implicit })
+}
+
+/// How the builder fills an extension the caller leaves unset.
+pub enum UnsetExtension {
+	/// With its well-known value, built from the chain's values.
+	WellKnown(fn(&ChainValues) -> SuppliedExtension<'static>),
+	/// With the defaults of its value types.
+	Defaults(EncodedExtensionValues),
+}
+
+impl UnsetExtension {
+	/// How the builder fills `declared` when the caller leaves it unset.
+	///
+	/// Its well-known value comes first, then the defaults of its value
+	/// types. `None` when it has neither, so a build that leaves it unset
+	/// fails and no version whose pipeline lists it can carry that build.
+	pub fn try_new(
+		declared: &ExtrinsicExtensionInfoArg<'_, u32>,
+		types: &PortableRegistry,
+	) -> Option<Self> {
+		match well_known_extension(&declared.name) {
+			Some(build) => Some(Self::WellKnown(build)),
+			None => default_values(declared, types).map(Self::Defaults),
+		}
+	}
 }
 
 /// The value an unset extension value of type `type_id` takes: nothing for an
