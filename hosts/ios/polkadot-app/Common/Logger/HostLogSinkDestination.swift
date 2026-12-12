@@ -18,6 +18,11 @@ final class HostLogSinkDestination: BaseDestination {
         self.breadcrumbs = breadcrumbs
         super.init()
         minLevel = .info
+        // The trail is read at the moment a crash is written, so a marker goes on
+        // it on the thread that raised it rather than whenever this destination's
+        // queue next runs. Nothing reached from `send` logs back through here, so
+        // the sync this costs cannot re-enter.
+        asynchronously = false
     }
 
     override func send(
