@@ -31,6 +31,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -134,12 +135,13 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
         runtime.setFunding(fundingBridge)
         fundingProviders.install(runtime, scope)
         runtime.setScanner(scannerBridge)
+        runtime.setStack(AppStackHostBridge)
         observeContacts()
         chainProvider.attach(
             onResponse = runtime::notifyChainResponse,
             onClosed = runtime::notifyChainClosed,
         )
-        observeAppLifecycle()
+        observeAppLifecycle(runtime)
         scope.closeChainSocketsOnNetworkSwitch(networkStateService, chainProvider)
         observeWalletAccount(runtime)
     }
@@ -193,7 +195,7 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
         }
     }
 
-    private fun observeAppLifecycle() {
+    private fun observeAppLifecycle(runtime: TrUAPIHostRuntime) {
         scope.launch {
             appLifecycleObserver.subscribe().collect { state ->
                 // closeAll reports each connection back to the core, so it
@@ -201,6 +203,14 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
                 // not idle in background and recover on foreground.
                 if (state == AppLifecycleState.BACKGROUND) chainProvider.closeAll()
             }
+        }
+        // The core fetches the stack's descriptor on its own schedule from the
+        // start, so only a return to the foreground asks it to fetch sooner.
+        scope.launch {
+            appLifecycleObserver.subscribe()
+                .drop(1)
+                .filter { it == AppLifecycleState.FOREGROUND }
+                .collect { runtime.refreshStack() }
         }
     }
 
