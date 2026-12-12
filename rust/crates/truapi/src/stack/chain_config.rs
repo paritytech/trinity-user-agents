@@ -36,12 +36,16 @@ impl StackServices {
 	/// relay as its parent. Only the Bulletin chain's entry keeps
 	/// `externalApi.hop`, set to the stack's HOP nodes, and only when the
 	/// stack names some. An entry that names one of these chains by genesis
-	/// hash under another id is left out, since the app would list the chain
-	/// twice. Every other entry, such as a chain outside the stack, stays as
-	/// it is. The entries keep their order.
+	/// hash under another id is left out when the config also lists the
+	/// chain under its own id, since the app would otherwise list it twice.
+	/// Every other entry, such as a chain outside the stack, stays as it is,
+	/// and the entries keep their order.
 	///
-	/// A stack chain the config has no entry for is left out and logged: the
-	/// core still runs it, but the host's own features have no config for it.
+	/// A stack chain the config does not list under its own id is logged, and
+	/// the core still runs it. The host's own features reach it only through
+	/// an entry that names it by genesis hash, which then stays as the config
+	/// has it. A build that runs a stack without the ids Parity's apps keep
+	/// reaches its chains this way.
 	///
 	/// The entries of the chain that issues the payment asset and of the
 	/// chain that runs Coinage take the asset as [`PaymentAsset::write_into`]
@@ -81,8 +85,17 @@ impl StackServices {
 		let malformed = |reason: String| ChainConfigError::Malformed { reason };
 		let entries: Vec<Map<String, Value>> =
 			serde_json::from_str(config).map_err(|error| malformed(error.to_string()))?;
+		let listed: Vec<&HostChain> = self
+			.chains
+			.iter()
+			.filter(|chain| {
+				let chain_id = Some(chain.chain_id.as_str());
+				entries
+					.iter()
+					.any(|entry| entry.get("chainId").and_then(Value::as_str) == chain_id)
+			})
+			.collect();
 		let mut taken = Vec::with_capacity(entries.len());
-		let mut configured = Vec::new();
 		for mut entry in entries {
 			let chain_id = entry
 				.get("chainId")
@@ -90,19 +103,14 @@ impl StackServices {
 				.ok_or_else(|| malformed("an entry has no string chainId".to_owned()))?;
 			match self.chains.iter().find(|chain| chain.chain_id == chain_id) {
 				Some(chain) => {
-					configured.push(chain.chain_id.as_str());
 					self.write_stack_fields(chain, &mut entry);
 					taken.push(entry);
 				},
-				None if self.describes_a_stack_chain(chain_id, &entry) => {},
+				None if describes_one_of(&listed, chain_id, &entry) => {},
 				None => taken.push(entry),
 			}
 		}
-		let unconfigured = self
-			.chains
-			.iter()
-			.filter(|chain| !configured.contains(&chain.chain_id.as_str()));
-		for chain in unconfigured {
+		for chain in self.chains.iter().filter(|chain| !listed.contains(chain)) {
 			tracing::warn!(
 				"the host's chain config has no entry {} for the stack's {} chain",
 				chain.chain_id,
@@ -131,19 +139,20 @@ impl StackServices {
 			.ok()
 			.flatten()
 	}
+}
 
-	/// Whether the entry under `chain_id`, which is none of this stack's ids,
-	/// has the genesis hash of a chain of this stack. A config writes the
-	/// genesis hash as `genesisHash`, or as the `chainId` of an entry without
-	/// one.
-	fn describes_a_stack_chain(&self, chain_id: &str, entry: &Map<String, Value>) -> bool {
-		let genesis_hash = entry.get("genesisHash").and_then(Value::as_str).unwrap_or(chain_id);
-		let genesis_hash = genesis_hash.strip_prefix("0x").unwrap_or(genesis_hash);
-		self.chains
-			.iter()
-			.any(|chain| hex::encode(chain.genesis_hash).eq_ignore_ascii_case(genesis_hash))
-	}
+/// Whether the entry under `chain_id`, which is none of the stack's ids, has
+/// the genesis hash of one of `chains`. A config writes the genesis hash as
+/// `genesisHash`, or as the `chainId` of an entry without one.
+fn describes_one_of(chains: &[&HostChain], chain_id: &str, entry: &Map<String, Value>) -> bool {
+	let genesis_hash = entry.get("genesisHash").and_then(Value::as_str).unwrap_or(chain_id);
+	let genesis_hash = genesis_hash.strip_prefix("0x").unwrap_or(genesis_hash);
+	chains
+		.iter()
+		.any(|chain| hex::encode(chain.genesis_hash).eq_ignore_ascii_case(genesis_hash))
+}
 
+impl StackServices {
 	/// Writes into `entry` what the stack says of `chain`.
 	fn write_stack_fields(&self, chain: &HostChain, entry: &mut Map<String, Value>) {
 		entry.insert("genesisHash".to_owned(), hex::encode(chain.genesis_hash).into());

@@ -117,16 +117,18 @@ fn a_stack_chain_takes_where_it_is_from_the_stack_and_how_it_looks_from_the_conf
 
 /// A config can list a stack chain a second time under an id of its own,
 /// such as its genesis hash, and the app would then show the chain twice.
-/// Chains outside the stack stay, in their order, among them another stack's
-/// chains under the ids that stack keeps, such as Polkadot's in a testnet
-/// build.
+/// A stack chain the config lists only by genesis hash keeps that entry,
+/// since the app has no other entry for it. Chains outside the stack stay,
+/// in their order, among them another stack's chains under the ids that
+/// stack keeps, such as Polkadot's in a testnet build.
 #[test]
-fn only_the_stack_supplies_its_chains_and_other_chains_stay() {
+fn a_stack_chain_is_listed_once_and_other_chains_stay() {
 	let config = json!([
 		{ "chainId": "hydration", "name": "Hydration" },
 		{ "chainId": "release-people", "name": "Polkadot People" },
 		{ "chainId": hex::encode([0xcc; 32]), "name": "Asset Hub by genesis" },
 		{ "chainId": "asset-hub-copy", "genesisHash": format!("0x{}", hex::encode([0xcc; 32])) },
+		{ "chainId": "people-by-genesis", "genesisHash": hex::encode([0xa1; 32]) },
 		{ "chainId": "nightly-ah", "name": "Asset Hub" },
 		{ "chainId": "polkadot", "genesisHash": "91b171bb" },
 	]);
@@ -139,8 +141,32 @@ fn only_the_stack_supplies_its_chains_and_other_chains_stay() {
 		.collect();
 	assert_eq!(
 		names,
-		vec![json!("hydration"), json!("release-people"), json!("nightly-ah"), json!("polkadot")]
+		vec![
+			json!("hydration"),
+			json!("release-people"),
+			json!("people-by-genesis"),
+			json!("nightly-ah"),
+			json!("polkadot"),
+		]
 	);
+}
+
+/// A build can run a stack outside the known ones, such as a fork that keeps
+/// Polkadot's genesis hashes, and its chains then take ids of their own. The
+/// build's config still lists those chains under the ids it always had, so
+/// the wallet has to keep reaching them.
+#[test]
+fn a_stack_without_kept_ids_keeps_the_chains_its_config_lists_by_genesis_hash() {
+	let fork = services(
+		vec![chain("AssetHub", "fork/AssetHub", 0xcc), chain("People", "fork/People", 0xa1)],
+		Vec::new(),
+	);
+	let config = json!([
+		{ "chainId": "release-ah", "genesisHash": format!("0x{}", hex::encode([0xcc; 32])) },
+		{ "chainId": "release-people", "genesisHash": format!("0x{}", hex::encode([0xa1; 32])) },
+	]);
+
+	assert_eq!(chain_config(&fork, config.clone()), config);
 }
 
 /// The host decodes what the core writes as it decoded its config, so the
