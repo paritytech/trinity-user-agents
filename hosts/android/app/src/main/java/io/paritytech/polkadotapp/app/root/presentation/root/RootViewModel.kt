@@ -34,6 +34,7 @@ import io.paritytech.polkadotapp.feature_coinage_api.domain.externalPayment.Exte
 import io.paritytech.polkadotapp.feature_coinage_api.domain.service.CoinageServiceStarter
 import io.paritytech.polkadotapp.feature_connection_status_api.presentation.mixin.ChainHealthMixin
 import io.paritytech.polkadotapp.feature_products_impl.domain.exploreProducts.ExploreProductsService
+import io.paritytech.polkadotapp.feature_products_impl.presentation.stackNotice.StackNotices
 import io.paritytech.polkadotapp.feature_products_impl.presentation.workerCrash.WorkerCrashNotifier
 import io.paritytech.polkadotapp.feature_settings_impl.domain.interactors.SyncPriceCurrencyChange
 import io.paritytech.polkadotapp.feature_splash_api.presentation.SplashPassedObserver
@@ -52,6 +53,7 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.plus
 import timber.log.Timber
+import uniffi.truapi.StackNotice
 import javax.inject.Inject
 
 @HiltViewModel
@@ -71,6 +73,7 @@ class RootViewModel @Inject constructor(
     private val jwtAuthWarmUpService: JwtAuthWarmUpService,
     private val mediaShareHandler: MediaShareHandler,
     private val workerCrashNotifier: WorkerCrashNotifier,
+    private val stackNotices: StackNotices,
     navigationHolder: NavigationHolder,
     appThemeSelector: AppThemeSelector,
     chatBotStateController: ChatBotStateController,
@@ -110,6 +113,8 @@ class RootViewModel @Inject constructor(
     ) { pending, onboarded, dismissed ->
         pending && onboarded && !dismissed
     }.stateInBackground(initialValue = false)
+
+    override val stackNotice = stackNotices.shown
 
     private val servicesScope = ComputationalScope(viewModelScope + coroutineDispatchers.computation)
 
@@ -171,6 +176,10 @@ class RootViewModel @Inject constructor(
 
     override fun dismissPaymentsSetupNotice() {
         paymentsSetupNoticeDismissed.value = true
+    }
+
+    override fun closeStackNotice(notice: StackNotice) {
+        stackNotices.close(notice)
     }
 
     private suspend fun checkDevReset() {

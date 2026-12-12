@@ -17,6 +17,7 @@ import io.paritytech.polkadotapp.feature_transactions.api.domain.durable.Durable
 import io.paritytech.polkadotapp.feature_usernames_api.domain.usecase.ObserveAccountOnboardingStatusUseCase
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharedFlow
@@ -53,21 +54,18 @@ class CoinageInstallationRegistrar @Inject constructor(
 ) : CoroutineScope by CoroutineScope(dispatchers.io + SupervisorJob()) {
     private val registration: SharedFlow<CoinageAccountBackupStatus> = flow {
         val installation = installationRepository.getOrCreateCurrent()
-        val finalizedBefore = finalizedRegistrationOf(installation)
-        val completedBefore = finalizedBefore != null
+        val target = targetOf(installation)
+        val completedBefore = target != null && isFinalized(target)
 
         emit(if (completedBefore) CoinageAccountBackupStatus.Completed else CoinageAccountBackupStatus.Registering)
 
         observeAccountOnboardingStatusUseCase().first { it.isOnboarded }
 
-        // Overdue counts from here, so a contract address that never arrives is reported like any other delay.
+        // Overdue counts from here, so a launch without a contract is reported like any other delay.
         val completed = flow {
             emit(completedBefore)
 
-            val target = awaitTarget(installation)
-            if (target != finalizedBefore) emit(false)
-
-            registerUntilFinalized(target)
+            registerUntilFinalized(target ?: awaitCancellation())
             emit(true)
         }
         emitAll(combine(completed, overdueAfter(EXPECTED_REGISTRATION_TIME), ::statusOf))
@@ -119,28 +117,24 @@ class CoinageInstallationRegistrar @Inject constructor(
             .first { states -> states.none { it.status.isLive } }
     }
 
-    // Read before remote config syncs, so a registration that already finalized does not hold allocations until then.
-    private suspend fun finalizedRegistrationOf(installation: CoinageInstallationId): InstallationRegistrationTarget? {
-        val contract = configProvider.lastKnownContractAddress().getOrNull() ?: return null
-        val target = InstallationRegistrationTarget(contract, installation)
-
-        return durableTransactionService.getGroupStates(COINAGE_INSTALLATION_DOMAIN, target.registrationGroup()).fold(
-            onSuccess = { states -> target.takeIf { states.any { it.status == DurableTxStatus.FINALIZED_SUCCESS } } },
-            onFailure = {
-                coinageLogW("Installation registration: could not read the earlier registration, checking it again")
-                null
-            },
-        )
+    // The contract is read once per launch, so a launch without one has nothing to wait for: it registers at a later
+    // launch.
+    private suspend fun targetOf(installation: CoinageInstallationId): InstallationRegistrationTarget? {
+        return configProvider.contractAddress()
+            .onFailure { coinageLogW("Installation registration: no data store contract in this launch: ${it.message}") }
+            .getOrNull()
+            ?.let { contract -> InstallationRegistrationTarget(contract, installation) }
     }
 
-    private suspend fun awaitTarget(installation: CoinageInstallationId): InstallationRegistrationTarget {
-        while (true) {
-            configProvider.contractAddress()
-                .onFailure { coinageLogW("Installation registration: data store contract address is not available yet") }
-                .onSuccess { contract -> return InstallationRegistrationTarget(contract, installation) }
-
-            delay(INITIAL_BACKOFF)
-        }
+    // Read before onboarding, so a registration that already finalized does not hold allocations until then.
+    private suspend fun isFinalized(target: InstallationRegistrationTarget): Boolean {
+        return durableTransactionService.getGroupStates(COINAGE_INSTALLATION_DOMAIN, target.registrationGroup()).fold(
+            onSuccess = { states -> states.any { it.status == DurableTxStatus.FINALIZED_SUCCESS } },
+            onFailure = {
+                coinageLogW("Installation registration: could not read the earlier registration, checking it again")
+                false
+            },
+        )
     }
 
     private fun overdueAfter(duration: Duration): Flow<Boolean> = flow {

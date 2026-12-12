@@ -9,6 +9,7 @@ import io.parity.truapi.HostStorage
 import io.parity.truapi.RpcChainProvider
 import io.parity.truapi.TrUAPIHostRuntime
 import io.paritytech.polkadotapp.common.data.app.AppLifecycleState
+import io.paritytech.polkadotapp.common.data.stack.StackServicesProvider
 import io.paritytech.polkadotapp.common.data.storage.preferences.encrypted.EncryptedPreferences
 import io.paritytech.polkadotapp.common.presentation.AppLifecycleObserver
 import io.paritytech.polkadotapp.common.utils.CoroutineDispatchers
@@ -31,6 +32,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -75,6 +77,8 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
     private val fundingProviders: TrUAPIFundingProviders,
     private val paymentPlatforms: TrUAPIPaymentPlatforms,
     private val scannerBridge: TrUAPIProductScans,
+    private val stackBridge: AppStackHostBridge,
+    private val stackServices: StackServicesProvider,
     private val installations: CurrentInstallationProvider,
     private val extensionVersions: TrUAPIExtensionVersions,
     private val coreEventLogger: CoreEventLogger,
@@ -134,12 +138,13 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
         runtime.setFunding(fundingBridge)
         fundingProviders.install(runtime, scope)
         runtime.setScanner(scannerBridge)
+        runtime.setStack(stackBridge)
         observeContacts()
         chainProvider.attach(
             onResponse = runtime::notifyChainResponse,
             onClosed = runtime::notifyChainClosed,
         )
-        observeAppLifecycle()
+        observeAppLifecycle(runtime)
         scope.closeChainSocketsOnNetworkSwitch(networkStateService, chainProvider)
         observeWalletAccount(runtime)
     }
@@ -161,6 +166,7 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
             databaseDirectory = truapiDatabaseDirectory(context).apply { mkdirs() }.absolutePath,
             deviceEncryptionKey = deviceEncryptionKey,
             materialsEnabled = materialsSwitch.isOn(),
+            launchServices = stackServices.services().getOrNull(),
         )
     }
 
@@ -193,7 +199,7 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
         }
     }
 
-    private fun observeAppLifecycle() {
+    private fun observeAppLifecycle(runtime: TrUAPIHostRuntime) {
         scope.launch {
             appLifecycleObserver.subscribe().collect { state ->
                 // closeAll reports each connection back to the core, so it
@@ -201,6 +207,14 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
                 // not idle in background and recover on foreground.
                 if (state == AppLifecycleState.BACKGROUND) chainProvider.closeAll()
             }
+        }
+        // The core fetches the stack's descriptor on its own schedule from the
+        // start, so only a return to the foreground asks it to fetch sooner.
+        scope.launch {
+            appLifecycleObserver.subscribe()
+                .drop(1)
+                .filter { it == AppLifecycleState.FOREGROUND }
+                .collect { runtime.refreshStack() }
         }
     }
 

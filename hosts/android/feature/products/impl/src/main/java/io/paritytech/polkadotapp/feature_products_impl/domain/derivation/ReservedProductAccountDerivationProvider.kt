@@ -10,7 +10,7 @@ import uniffi.truapi.ProductId
 
 /**
  * RFC-0022: a built-in account is the first account of the product that owns the feature.
- * Reserved ids live in the network's namespace, so the path awaits the settled TLD —
+ * Reserved ids live in the network's namespace, so the path awaits the bundled stack's TLD —
  * a path derived from a guessed TLD would mint keys that belong to no network.
  */
 class ReservedProductAccountDerivationProvider(
