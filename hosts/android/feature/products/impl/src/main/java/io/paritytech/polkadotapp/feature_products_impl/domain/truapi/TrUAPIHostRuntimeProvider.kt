@@ -131,6 +131,11 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
     }
 
     private fun wire(runtime: TrUAPIHostRuntime) {
+        // The core dials its chains as it boots, and the provider drops any frame that arrives before this.
+        chainProvider.attach(
+            onResponse = runtime::notifyChainResponse,
+            onClosed = runtime::notifyChainClosed,
+        )
         // Before any product execution opens, so a product never sees the
         // window where the host lists no contacts or answers payments or funding unsupported.
         runtime.setContacts(contactsBridge)
@@ -140,10 +145,6 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
         runtime.setScanner(scannerBridge)
         runtime.setStack(stackBridge)
         observeContacts()
-        chainProvider.attach(
-            onResponse = runtime::notifyChainResponse,
-            onClosed = runtime::notifyChainClosed,
-        )
         observeAppLifecycle(runtime)
         scope.closeChainSocketsOnNetworkSwitch(networkStateService, chainProvider)
         observeWalletAccount(runtime)
