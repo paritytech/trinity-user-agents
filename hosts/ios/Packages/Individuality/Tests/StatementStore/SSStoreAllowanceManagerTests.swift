@@ -303,10 +303,7 @@ final class CustomFakeSlotInfoProvider: StatementStoreSlotInfoProviding {
         existingSlot
     }
 
-    func slotPlan(
-        excluding _: AccountId,
-        callerPriority _: AllowanceRecord.Priority
-    ) async throws -> SSSSlotPlan {
+    func freeSlot() async throws -> SSSFreeSlotInfo? {
         fatalError("Should not be called")
     }
 

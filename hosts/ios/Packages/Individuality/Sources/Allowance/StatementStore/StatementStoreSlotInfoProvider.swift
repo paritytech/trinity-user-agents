@@ -23,23 +23,6 @@ public struct SSSFreeSlotInfo {
     }
 }
 
-/// `nowSeconds` is the chain time the candidates were read at.
-public struct SSSEvictSlotInfo {
-    public let period: UInt32
-    public let nowSeconds: UInt64
-    public let candidates: [SSSEvictionCandidate]
-
-    public init(
-        period: UInt32,
-        nowSeconds: UInt64,
-        candidates: [SSSEvictionCandidate]
-    ) {
-        self.period = period
-        self.nowSeconds = nowSeconds
-        self.candidates = candidates
-    }
-}
-
 public struct SSSRenewalSlot {
     public let personOrigin: PersonOrigin
     public let seq: UInt32
@@ -50,17 +33,10 @@ public struct SSSRenewalSlot {
     }
 }
 
-public enum SSSSlotPlan {
-    case free(SSSFreeSlotInfo)
-    case evict(SSSEvictSlotInfo)
-}
-
 public protocol StatementStoreSlotInfoProviding {
     func hasExistingSlot(for accountId: AccountId) async throws -> Bool
-    func slotPlan(
-        excluding accountId: AccountId,
-        callerPriority: AllowanceRecord.Priority
-    ) async throws -> SSSSlotPlan
+    /// The first free slot of the current period, or `nil` when every slot is taken.
+    func freeSlot() async throws -> SSSFreeSlotInfo?
     func renewalSlots(period: UInt32) async throws -> [SSSRenewalSlot]
 }
 
@@ -73,7 +49,6 @@ public final class StatementStoreSlotInfoProvider: StatementStoreSlotInfoProvidi
     private let chainTimeProvider: ChainTimeProviding
     private let originPersonProvider: OriginPersonProviding
     private let logger: SDKLoggerProtocol
-    private let evictionPicker: StatementStoreSlotEvictionPicking
 
     public init(
         chainId: ChainId,
@@ -83,7 +58,6 @@ public final class StatementStoreSlotInfoProvider: StatementStoreSlotInfoProvidi
         resourcesParameters: ResourcesParametersProviding,
         chainTimeProvider: ChainTimeProviding,
         originPersonProvider: OriginPersonProviding,
-        accounting: StatementStoreSlotAccounting,
         logger: SDKLoggerProtocol
     ) {
         self.chainId = chainId
@@ -94,7 +68,6 @@ public final class StatementStoreSlotInfoProvider: StatementStoreSlotInfoProvidi
         self.chainTimeProvider = chainTimeProvider
         self.originPersonProvider = originPersonProvider
         self.logger = logger
-        evictionPicker = StatementStoreSlotEvictionPicker(accounting: accounting)
     }
 
     public func hasExistingSlot(for accountId: AccountId) async throws -> Bool {
@@ -115,10 +88,7 @@ public final class StatementStoreSlotInfoProvider: StatementStoreSlotInfoProvidi
         }
     }
 
-    public func slotPlan(
-        excluding accountId: AccountId,
-        callerPriority: AllowanceRecord.Priority
-    ) async throws -> SSSSlotPlan {
+    public func freeSlot() async throws -> SSSFreeSlotInfo? {
         let state = try await fetchState()
 
         for originEntry in state.originEntries {
@@ -127,23 +97,15 @@ public final class StatementStoreSlotInfoProvider: StatementStoreSlotInfoProvidi
             }
             logger.debug("Found free slot: \(originEntry.personOrigin.label) idx: \(freeIndex)")
 
-            return .free(
-                SSSFreeSlotInfo(
-                    period: state.period,
-                    seq: UInt32(freeIndex),
-                    personOrigin: originEntry.personOrigin
-                )
+            return SSSFreeSlotInfo(
+                period: state.period,
+                seq: UInt32(freeIndex),
+                personOrigin: originEntry.personOrigin
             )
         }
 
-        let candidates = try await evictionPicker.rankCandidates(
-            from: occupiedSlots(from: state),
-            excluding: accountId,
-            callerPriority: callerPriority
-        )
-        logger.debug("Found \(candidates.count) slots to evict for period \(state.period)")
-
-        return .evict(SSSEvictSlotInfo(period: state.period, nowSeconds: state.nowSeconds, candidates: candidates))
+        logger.debug("No free slot for period \(state.period)")
+        return nil
     }
 }
 
@@ -151,7 +113,6 @@ private extension StatementStoreSlotInfoProvider {
     typealias AllowanceEntries = [StorageResponse<ResourcesPallet.StmtStoreAllowanceEntry>]
 
     struct OriginSlots {
-        let aliases: [Data]
         let entries: AllowanceEntries
     }
 
@@ -163,7 +124,6 @@ private extension StatementStoreSlotInfoProvider {
     struct SlotState {
         let originEntries: [OriginEntries]
         let period: UInt32
-        let nowSeconds: UInt64
     }
 
     func fetchState() async throws -> SlotState {
@@ -172,7 +132,7 @@ private extension StatementStoreSlotInfoProvider {
 
         let originEntries = try await fetchAllowanceEntries(period: period)
 
-        return SlotState(originEntries: originEntries, period: period, nowSeconds: nowSeconds)
+        return SlotState(originEntries: originEntries, period: period)
     }
 
     func fetchAllowanceEntries(
@@ -219,7 +179,7 @@ private extension StatementStoreSlotInfoProvider {
     ) async throws -> OriginSlots {
         let connection = try chainRegistry.getRpcConnectionOrError(for: chainId)
         let maxSlots = try await fetchMaxSlots(origin: personOrigin)
-        guard maxSlots > 0 else { return OriginSlots(aliases: [], entries: []) }
+        guard maxSlots > 0 else { return OriginSlots(entries: []) }
 
         let networkSuffix = try await networkSuffixProvider.networkSuffix()
 
@@ -241,26 +201,11 @@ private extension StatementStoreSlotInfoProvider {
         )
         .asyncExecute()
 
-        return OriginSlots(aliases: aliases, entries: entries)
+        return OriginSlots(entries: entries)
     }
 
     func fetchMaxSlots(origin: PersonOrigin) async throws -> UInt32 {
         try await resourcesParameters.stmtStoreSlotsPerPeriod(chainId: chainId, origin: origin)
-    }
-
-    func occupiedSlots(from state: SlotState) -> [SSSOccupiedSlot] {
-        state.originEntries.flatMap { originEntry in
-            originEntry.slots.entries.enumerated().compactMap { index, response in
-                guard let entry = response.value else { return nil }
-                return SSSOccupiedSlot(
-                    personOrigin: originEntry.personOrigin,
-                    seq: UInt32(index),
-                    alias: originEntry.slots.aliases[index],
-                    accountId: entry.accountId,
-                    since: entry.since
-                )
-            }
-        }
     }
 }
 

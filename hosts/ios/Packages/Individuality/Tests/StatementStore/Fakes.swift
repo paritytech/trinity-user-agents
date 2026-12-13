@@ -83,7 +83,7 @@ final class FakeBandersnatchKeyManaging: BandersnatchKeyManaging {
 
 struct FakeSlotInfoProviderConfig {
     var renewalSlots: Result<[SSSRenewalSlot], Error> = .success([])
-    var slotPlan: Result<SSSSlotPlan, Error> = .failure(AllowanceSlotAssignmentError.noSlotsAvailable)
+    var freeSlot: Result<SSSFreeSlotInfo?, Error> = .failure(AllowanceSlotAssignmentError.noSlotsAvailable)
 }
 
 final class FakeSlotInfoProvider: StatementStoreSlotInfoProviding {
@@ -97,24 +97,16 @@ final class FakeSlotInfoProvider: StatementStoreSlotInfoProviding {
         config.renewalSlots = result
     }
 
-    func updateSlotPlan(_ result: Result<SSSSlotPlan, Error>) {
-        config.slotPlan = result
+    func updateFreeSlot(_ result: Result<SSSFreeSlotInfo?, Error>) {
+        config.freeSlot = result
     }
 
     func hasExistingSlot(for _: AccountId) async throws -> Bool {
         false
     }
 
-    func slotPlan(
-        excluding _: AccountId,
-        callerPriority _: AllowanceRecord.Priority
-    ) async throws -> SSSSlotPlan {
-        switch config.slotPlan {
-        case let .success(plan):
-            return plan
-        case let .failure(error):
-            throw error
-        }
+    func freeSlot() async throws -> SSSFreeSlotInfo? {
+        try config.freeSlot.get()
     }
 
     func renewalSlots(period _: UInt32) async throws -> [SSSRenewalSlot] {
@@ -288,63 +280,4 @@ struct InlineBackgroundExecutor: BackgroundExecuting {
     ) async throws -> T {
         try await operation()
     }
-}
-
-// MARK: - FakeReplacementValidator
-
-/// Answers one scripted validity per call; the last answer repeats once the script runs out.
-final class FakeReplacementValidator: SlotReplacementValidating {
-    private var script: [SlotReplacementValidity]
-    private(set) var validatedCalls: [any RuntimeCallable] = []
-
-    init(script: [SlotReplacementValidity]) {
-        self.script = script
-    }
-
-    func validate(
-        call: any RuntimeCallable,
-        origin _: ExtrinsicOriginDefining,
-        chainId _: ChainId
-    ) async throws -> SlotReplacementValidity {
-        validatedCalls.append(call)
-        guard let next = script.first else { throw FakeReplacementValidatorError.scriptExhausted }
-        if script.count > 1 { script.removeFirst() }
-        return next
-    }
-}
-
-enum FakeReplacementValidatorError: Error {
-    case scriptExhausted
-}
-
-// MARK: - FakeStatementStoreRuntimeCapabilities
-
-struct FakeStatementStoreRuntimeCapabilities: StatementStoreRuntimeCapabilitiesProviding {
-    let supportsReplacement: Bool
-
-    func supportsSlotReplacement() async throws -> Bool {
-        supportsReplacement
-    }
-}
-
-// MARK: - FakeResourcesParameters
-
-final class FakeResourcesParameters: ResourcesParametersProviding, @unchecked Sendable {
-    let cooldown: UInt32
-    private(set) var cooldownReads = 0
-
-    init(cooldown: UInt32) {
-        self.cooldown = cooldown
-    }
-
-    func stmtStoreSlotsPerPeriod(chainId _: ChainId, origin _: PersonOrigin) async throws -> UInt32 { 0 }
-
-    func stmtStoreReplacementCooldown(chainId _: ChainId) async throws -> UInt32 {
-        cooldownReads += 1
-        return cooldown
-    }
-
-    func longTermStorageClaimsPerPeriod(chainId _: ChainId) async throws -> UInt8 { 0 }
-
-    func notificationHighestSeq(chainId _: ChainId, origin _: PersonOrigin) async throws -> UInt8 { 0 }
 }

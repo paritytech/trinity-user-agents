@@ -1,7 +1,6 @@
 import Foundation
 import SubstrateSdk
 
-/// Only `.local` slots are ever evicted: the replacement must be signed by the holder.
 public enum StatementStoreAllowanceHolder: Equatable, Sendable {
     case local(accountId: AccountId, signerKeyId: String)
     case remote(accountId: AccountId)

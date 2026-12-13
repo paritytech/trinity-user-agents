@@ -1,21 +1,17 @@
 package io.paritytech.polkadotapp.feature_statement_store_api.domain.slotAllocator
 
 /**
- * Priority of a slot allocation. All comparisons go through [level] and [isEvictable]; never
- * branch on enum identity or name.
+ * Priority of a slot allocation. It orders renewal when a new period has fewer free slots than
+ * rows to renew: higher [level] first. A taken slot is never replaced, whatever the priority.
+ * All comparisons go through [level]; never branch on enum identity or name.
  *
  * Call-site mapping:
- * - [Critical] — per-chat anonymous signers. Never evicted, not even by another [Critical]
- *   caller, so a private chat cannot be silently downgraded; may evict [High] and [Normal].
- * - [High] — SSO / auth flows that must not be silently squeezed out.
- * - [Normal] — products and host-API allocations; best-effort, willing to yield to higher tiers.
+ * - [Critical] — per-chat anonymous signers.
+ * - [High] — SSO / auth flows.
+ * - [Normal] — products and host-API allocations.
  */
-enum class SlotPriority(val level: Int, val isEvictable: Boolean) {
-    Normal(0, isEvictable = true),
-    High(1, isEvictable = true),
-    Critical(2, isEvictable = false),
-}
-
-fun SlotPriority.canBeEvictedBy(caller: SlotPriority): Boolean {
-    return isEvictable && level <= caller.level
+enum class SlotPriority(val level: Int) {
+    Normal(0),
+    High(1),
+    Critical(2),
 }

@@ -107,9 +107,9 @@ Three prefixes; each carries a different intent:
 
 | Prefix | Purpose | Examples |
 |---|---|---|
-| `with*` | State declaration / stub setup. Reads as "given the world is in this state." | `withChainContext()`, `withSlotTakenBy(target)`, `withNoStaleAllocations()`, `withZeroCooldown()`, `withSuccessfulSubmission()` |
+| `with*` | State declaration / stub setup. Reads as "given the world is in this state." | `withChainContext()`, `withSlotTakenBy(target)`, `withNoStaleAllocations()`, `withFreeSlot()`, `withSuccessfulSubmission()` |
 | `assert*` | Domain-level assertion on a value the test holds. | `assertSuccess(result)`, `assertNoAllocationAvailable(result)` |
-| `verify*` | Mockito invocation check. | `verifyAllocationInsertedFor(target, priority)`, `verifyNoEvictionPerformed()`, `verifyNoExtrinsicSubmitted()` |
+| `verify*` | Mockito invocation check. | `verifyAllocationInsertedFor(target, priority)`, `verifyNoAllocationInsertions()`, `verifyNoExtrinsicSubmitted()` |
 
 `assertRenewerInvokedWith(...)` and `assertRenewerNotInvoked()` straddle the line (they're verify-based but read as assertions about the SUT's behavior). Either prefix is fine when the helper exists for the test's narrative; pick the one that reads better in context.
 
@@ -172,18 +172,15 @@ class RealStatementStoreSlotAllocatorTest {
     }
 
     @Test
-    fun `Normal caller evicts Normal slot - delete oldest + insert target row`() = runBlocking<Unit> {
+    fun `free seq path - insert target row with caller priority`() = runBlocking<Unit> {
         withNoStaleAllocations()
-        withZeroCooldown()
-        withSlotTakenBy(accountNormal)
-        withAccountPriority(accountNormal, SlotPriority.Normal)
+        withFreeSlot()
         withSuccessfulSubmission()
 
-        val result = allocator.allocate(target, OnExistingAllocationStrategy.INCREASE, SlotPriority.Normal)
+        val result = allocator.allocate(target, OnExistingAllocationStrategy.INCREASE, SlotPriority.High)
 
         assertSuccess(result)
-        verifyEvictedRowDeletedFor(accountNormal)
-        verifyAllocationInsertedFor(target, SlotPriority.Normal)
+        verifyAllocationInsertedFor(target, SlotPriority.High)
     }
 
     // … helpers at the bottom of the class, grouped by purpose:
