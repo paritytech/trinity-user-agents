@@ -78,8 +78,7 @@ private extension CardEffectMotionEngine {
             delayedTilt = .zero
             return
         }
-        guard subscription == nil else { return }
-        startUpdates()
+        if subscription == nil { startUpdates() }
     }
 
     func startUpdates() {
@@ -102,7 +101,7 @@ private extension CardEffectMotionEngine {
     func receive(_ gravity: CMAcceleration) {
         unappliedInterval += source.updateInterval
         guard unappliedInterval >= frameInterval else { return }
-        unappliedInterval = 0
+        unappliedInterval -= frameInterval
         apply(gravity)
     }
 

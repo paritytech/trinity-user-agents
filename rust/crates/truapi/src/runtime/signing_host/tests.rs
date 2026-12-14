@@ -7,6 +7,7 @@ mod cross_product_account;
 mod honour_vote;
 #[cfg(feature = "test-host")]
 mod local_preimages;
+mod product_call;
 mod raw_signing;
 mod remote_consent;
 #[cfg(feature = "test-host")]

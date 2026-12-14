@@ -555,6 +555,17 @@ extension MainTabBarViewController {
     func refreshStatusBarTitle(showing screen: UIViewController? = nil) {
         statusBarTitleButton.bind(viewModel: makeStatusBarTitleViewModel(showing: screen))
     }
+
+    /// Crossfades the title to `screen`'s over `duration`, so it changes with the transition rather than after it.
+    func crossfadeStatusBarTitle(showing screen: UIViewController, duration: TimeInterval) {
+        UIView.transition(
+            with: statusBarTitleButton,
+            duration: duration,
+            options: [.transitionCrossDissolve, .allowUserInteraction]
+        ) {
+            self.refreshStatusBarTitle(showing: screen)
+        }
+    }
 }
 
 // MARK: - Navigation Stack

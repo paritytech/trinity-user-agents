@@ -37,6 +37,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.conflate
+import uniffi.truapi.ChatFeedOutcome
 import uniffi.truapi.ChatFeedUpdate
 import uniffi.truapi.ChatMessageContent
 import uniffi.truapi.RenderContext
@@ -545,10 +546,11 @@ interface ChatHostBridge {
      * icon of a product built against the earlier client is an inline PNG,
      * JPEG or WebP image or `null`.
      *
-     * Throw [HostChatCreateRoomException.Unknown] for a configuration the
-     * host cannot keep, before it creates or changes anything. The default
-     * keeps only [HOST_DEFAULT_CHAT_ROOM_CONFIG]. A host that keeps other
-     * configurations also overrides [room] to answer them.
+     * Throw [HostChatCreateRoomException.UnsupportedConfig] for a
+     * configuration the host cannot keep, before it creates or changes
+     * anything. The default keeps only [HOST_DEFAULT_CHAT_ROOM_CONFIG]. A
+     * host that keeps other configurations also overrides [room] to answer
+     * them.
      */
     @Throws(HostChatCreateRoomException::class)
     suspend fun createRoom(
@@ -557,9 +559,7 @@ interface ChatHostBridge {
         icon: ImageSource?,
         config: ChatRoomConfig,
     ): ChatRoomRegistrationStatus {
-        if (config != HOST_DEFAULT_CHAT_ROOM_CONFIG) {
-            throw HostChatCreateRoomException.Unknown("this host keeps only the default room configuration")
-        }
+        if (config != HOST_DEFAULT_CHAT_ROOM_CONFIG) throw HostChatCreateRoomException.UnsupportedConfig()
         return createRoom(roomId, name, chatRoomIconText(icon))
     }
 
@@ -665,16 +665,19 @@ interface ChatHostBridge {
     suspend fun deleteRoom(roomId: String): ChatRoomChangeOutcome = ChatRoomChangeOutcome.UNSUPPORTED
 
     /**
-     * Apply one change to the messages of a room, and answer
-     * [ChatRoomChangeOutcome.APPLIED]. With [persist] the host stores the
-     * change. Without it the host applies the change only to an open room
-     * screen and to the chat list preview. An exception that it throws
-     * reaches the product as `HostFailure`. The default answers
-     * [ChatRoomChangeOutcome.UNSUPPORTED].
+     * Apply one change to the messages of a room. With [persist] the host
+     * stores the change. Without it the host applies the change only to an
+     * open room screen and to the chat list preview.
+     *
+     * Return [ChatFeedOutcome.Applied], or [ChatFeedOutcome.Refused] with the
+     * error that names why the host did not apply the change. The product
+     * receives that error as its own. Throw only for a failure of the host,
+     * which the product receives as `HostFailure`. The default answers
+     * [ChatFeedOutcome.Unsupported].
      */
     @Throws(HostRejection::class)
-    suspend fun updateFeed(roomId: String, update: ChatFeedUpdate, persist: Boolean): ChatRoomChangeOutcome =
-        ChatRoomChangeOutcome.UNSUPPORTED
+    suspend fun updateFeed(roomId: String, update: ChatFeedUpdate, persist: Boolean): ChatFeedOutcome =
+        ChatFeedOutcome.Unsupported
 }
 
 /**
@@ -967,7 +970,7 @@ private class ChatCallbackAdapter(private val bridge: ChatHostBridge) : NativeCh
 
     override suspend fun deleteRoom(roomId: String) = withHostRejection { bridge.deleteRoom(roomId) }
 
-    override suspend fun updateFeed(roomId: String, update: ChatFeedUpdate, persist: Boolean) =
+    override suspend fun updateFeed(roomId: String, update: ChatFeedUpdate, persist: Boolean): ChatFeedOutcome =
         withHostRejection { bridge.updateFeed(roomId, update, persist) }
 }
 
