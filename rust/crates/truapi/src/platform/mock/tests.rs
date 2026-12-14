@@ -619,6 +619,20 @@ fn empty_preview() -> latest::ChatRoomPreview {
 	}
 }
 
+fn new_message(message_id: &str) -> latest::ChatFeedUpdate {
+	latest::ChatFeedUpdate::New(latest::ChatMessage {
+		message_id: message_id.to_string(),
+		origin: latest::ChatMessageOrigin { participant_id: "product".to_string() },
+		timestamp: 1,
+		body: latest::ChatMessageBody::Text { text: "hi".to_string() },
+		status: latest::ChatMessageStatus::Sent,
+		reply: None,
+		edited_at: None,
+		reactions: Vec::new(),
+		request: false,
+	})
+}
+
 fn read_status(message_id: &str) -> latest::ChatFeedUpdate {
 	latest::ChatFeedUpdate::StatusChanged {
 		message_id: message_id.to_string(),
@@ -1051,10 +1065,7 @@ fn chat_room_declarations_are_recorded_until_the_room_is_deleted() {
 		pinned: false,
 		activity: None,
 	};
-	let update = latest::ChatFeedUpdate::StatusChanged {
-		message_id: "m1".to_string(),
-		status: latest::ChatMessageStatus::Read,
-	};
+	let update = new_message("m1");
 
 	assert_eq!(
 		block_on(p.set_chat_room_metadata(
@@ -1088,6 +1099,10 @@ fn chat_room_declarations_are_recorded_until_the_room_is_deleted() {
 			metadata: Some(metadata),
 			preview: Some(preview),
 			feed: vec![ChatFeedRecord { update, persist: true }],
+			messages: vec![ChatStoredMessage {
+				stored_id: "lobby/m1".to_string(),
+				author: ChatMessageAuthor::Product,
+			}],
 		})
 	);
 
@@ -1121,11 +1136,11 @@ fn a_change_of_product_source_drops_what_the_room_holds() {
 			&product,
 			latest::HostChatUpdateFeedRequest {
 				room_id: room_id.to_string(),
-				update: read_status("m1"),
+				update: new_message("m1"),
 			},
 			true,
 		))
-		.expect("the mock applies the update")
+		.expect("the mock answers the update")
 	};
 	let preview = |room_id: &str| {
 		block_on(p.set_chat_room_preview(
@@ -1209,4 +1224,81 @@ fn a_deleted_room_keeps_no_declarations() {
 	.expect("the mock accepts a late update");
 
 	assert_eq!(p.chat_room_declarations("lobby"), None);
+}
+
+// The mock decides feed updates with the core's chat room rules, so a test
+// against it sees the answers a native host gives.
+#[test]
+fn the_mock_answers_feed_updates_as_a_host_does() {
+	let p = MockPlatform::new();
+	let product = mock_product();
+	create_room(&p, "lobby");
+	p.store_user_chat_message("lobby", "u1");
+	let update = |update: latest::ChatFeedUpdate| {
+		block_on(p.update_chat_feed(
+			&product,
+			latest::HostChatUpdateFeedRequest { room_id: "lobby".to_string(), update },
+			true,
+		))
+		.expect("the mock answers the update")
+	};
+	let refused = |error| ChatFeedOutcome::Refused { error };
+
+	assert_eq!(update(new_message("m1")), ChatFeedOutcome::Applied);
+	assert_eq!(
+		update(new_message("m1")),
+		refused(latest::HostChatUpdateFeedError::DuplicateMessage)
+	);
+	assert_eq!(
+		update(read_status("gone")),
+		refused(latest::HostChatUpdateFeedError::UnknownMessage)
+	);
+	assert_eq!(update(read_status("u1")), ChatFeedOutcome::Applied);
+	assert_eq!(
+		update(latest::ChatFeedUpdate::Deleted { message_id: "u1".to_string() }),
+		refused(latest::HostChatUpdateFeedError::NotOwner)
+	);
+	assert_eq!(
+		update(latest::ChatFeedUpdate::Deleted { message_id: "m1".to_string() }),
+		ChatFeedOutcome::Applied
+	);
+	assert_eq!(
+		update(latest::ChatFeedUpdate::Deleted { message_id: "m1".to_string() }),
+		refused(latest::HostChatUpdateFeedError::UnknownMessage)
+	);
+	assert_eq!(
+		p.chat_room_declarations("lobby").map(|room| (room.feed.len(), room.messages)),
+		Some((
+			3,
+			vec![ChatStoredMessage {
+				stored_id: "u1".to_string(),
+				author: ChatMessageAuthor::User
+			}]
+		)),
+		"only the applied updates are recorded, and the delete removed the message"
+	);
+}
+
+#[test]
+fn a_feed_update_to_a_deleted_room_is_an_unknown_room() {
+	let p = MockPlatform::new();
+	let product = mock_product();
+	create_room(&p, "lobby");
+	block_on(p.delete_chat_room(
+		&product,
+		latest::HostChatDeleteRoomRequest { room_id: "lobby".to_string() },
+	))
+	.expect("the mock deletes the room");
+
+	assert_eq!(
+		block_on(p.update_chat_feed(
+			&product,
+			latest::HostChatUpdateFeedRequest {
+				room_id: "lobby".to_string(),
+				update: new_message("m1"),
+			},
+			true,
+		)),
+		Ok(ChatFeedOutcome::Refused { error: latest::HostChatUpdateFeedError::UnknownRoom })
+	);
 }
