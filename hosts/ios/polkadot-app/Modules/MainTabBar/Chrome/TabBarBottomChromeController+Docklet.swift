@@ -2,6 +2,26 @@ import UIKit
 import SwiftUI
 
 extension TabBarBottomChromeController {
+    /// Opens `kind`, first restoring a tucked Docklet so the panel opens on a shown bar.
+    func openPanelShowingDocklet(_ kind: TabBarPanelKind) {
+        if foldController.isTucked {
+            foldController.setUserOverride(.shown)
+        }
+        setPanel(kind)
+    }
+
+    /// Resolves the visibility state a context would settle on, without committing it, used to
+    /// drive the offset alongside a navigation transition.
+    func resolvedState(for context: TabBarChromeContext) -> TabBarVisibilityState {
+        foldController.resolvedState(for: context)
+    }
+
+    /// Moves the chrome toward `state` in sync with a navigation transition. Unlike `apply(state:)`
+    /// it runs no animator of its own, so the caller's transition coordinator owns the timing.
+    func setInteractiveTarget(_ state: TabBarVisibilityState) {
+        foldController.setInteractiveTarget(state)
+    }
+
     /// Starts the content fade toward `target` with the animation of the transition that set it. A target with
     /// instant timing lands at once.
     func applyContentFade(_ target: DockletContentFadeTarget) {
