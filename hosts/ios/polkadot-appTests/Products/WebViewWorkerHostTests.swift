@@ -32,14 +32,14 @@ struct WebViewWorkerHostTests {
         let secondLaunch = host.start(attempt: second)
         #expect(try await second.nextEvent() == .started)
         gate.continuation.finish()
-        try await withTimeout(.hangGuard) { await slow.execution.awaitClose() }
+        try await withTimeout(.hangGuard) { await slow.chainConnections.awaitClose() }
 
         first.events.continuation.finish()
         #expect(try await first.nextEvent() == nil)
         #expect(slow.engine.evaluatedScripts.isEmpty)
-        #expect(replacement.execution.closeCallCount == 0)
+        #expect(replacement.chainConnections.closeAllCallCount == 0)
         secondLaunch.stop()
-        try await withTimeout(.hangGuard) { await replacement.execution.awaitClose() }
+        try await withTimeout(.hangGuard) { await replacement.chainConnections.awaitClose() }
         #expect(replacement.engine.destroyCallCount == 1)
     }
 
@@ -54,7 +54,8 @@ struct WebViewWorkerHostTests {
         view.engine.terminate()
         #expect(try await attempt.nextEvent() == .failed("WebView process terminated"))
         launch.stop()
-        try await withTimeout(.hangGuard) { await view.execution.awaitClose() }
+        try await withTimeout(.hangGuard) { await view.chainConnections.awaitClose() }
+        #expect(view.engine.destroyCallCount == 1)
     }
 
     @Test
@@ -67,7 +68,8 @@ struct WebViewWorkerHostTests {
 
         #expect(try await attempt.nextEvent() == .failed(String(describing: JSEngineError.moduleLoadFailed)))
         launch.stop()
-        try await withTimeout(.hangGuard) { await view.execution.awaitClose() }
+        try await withTimeout(.hangGuard) { await view.chainConnections.awaitClose() }
+        #expect(view.engine.destroyCallCount == 1)
     }
 
     @Test
@@ -136,15 +138,15 @@ private final class Attempt: WorkerAttempt, @unchecked Sendable {
 }
 
 private struct WebViewFixture: Sendable {
-    let execution = MockProductExecution()
+    let chainConnections = MockChainConnections()
     let engine = MockJSEngine()
 
     func runtime() -> TrUAPIWorkerRuntime {
         TrUAPIWorkerRuntime(
             productUrl: URL(string: "https://product.invalid/worker.js")!,
             executionModel: .init(
-                execution: execution,
-                chainConnections: MockChainConnections(),
+                execution: MockProductExecution(),
+                chainConnections: chainConnections,
                 osPermissionAsker: OSPermissionAsker()
             ),
             engineFactory: { engine }
