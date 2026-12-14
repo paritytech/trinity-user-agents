@@ -187,7 +187,7 @@ impl WorkerManager {
 			(false, Some(execution)) => {
 				let execution = execution.clone();
 				demand.running_since_ms.get_or_insert((self.now_ms)());
-				demand.deadline.take();
+				demand.timer.take();
 				ledger.observers.send(&attempt.product, WorkerState::Running { execution });
 			},
 			(true, None) => {

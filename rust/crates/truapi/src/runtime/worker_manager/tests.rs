@@ -262,6 +262,8 @@ fn a_reload_ends_the_run_of_crashes() {
 
 #[test]
 fn a_pending_retry_does_not_keep_its_manager_alive() {
+	use futures::FutureExt;
+
 	let (schedule, tasks) = std::sync::mpsc::channel();
 	let manager = WorkerManager::new(Spawner::with_test_scheduler(move |task| {
 		schedule.send(task).expect("the test executor must receive worker tasks");
@@ -278,7 +280,7 @@ fn a_pending_retry_does_not_keep_its_manager_alive() {
 	drop(manager);
 
 	assert!(owner.upgrade().is_none(), "a pending retry must not keep the host's manager alive");
-	futures::executor::block_on(retry);
+	assert_eq!(retry.now_or_never(), Some(()), "the timer must end with the claim");
 	assert_eq!(
 		recorder.seen(),
 		vec![
@@ -678,6 +680,15 @@ fn readiness_and_late_reports_follow_the_same_attempt_through_reload() {
 	assert!(old.connected(), "a current execution accepts its connection");
 	assert!(first.module_started(), "a current attempt accepts its module start");
 	manager.reload(&product);
+	assert_eq!(
+		engine.seen(),
+		[
+			(product.to_string(), WorkerTransition::Start),
+			(product.to_string(), WorkerTransition::Stop),
+			(product.to_string(), WorkerTransition::Start),
+		],
+		"reload must stop the previous launch before starting the replacement"
+	);
 	assert_eq!(closes.load(std::sync::atomic::Ordering::Relaxed), 1);
 	let second = engine.latest();
 	let current = open(&manager, &second).expect("replacement opens its own execution");
