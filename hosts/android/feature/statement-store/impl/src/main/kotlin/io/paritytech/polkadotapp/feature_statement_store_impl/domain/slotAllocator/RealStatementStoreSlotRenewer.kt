@@ -7,6 +7,7 @@ import io.paritytech.polkadotapp.common.domain.model.AccountId
 import io.paritytech.polkadotapp.common.domain.model.CurrentTimeContext
 import io.paritytech.polkadotapp.common.utils.coerceToUnit
 import io.paritytech.polkadotapp.common.utils.flatMap
+import io.paritytech.polkadotapp.common.utils.mapCancellableCatching
 import io.paritytech.polkadotapp.feature_chain_resources_api.data.api.resourcesCalls
 import io.paritytech.polkadotapp.feature_chain_resources_api.data.api.setStatementStoreAccount
 import io.paritytech.polkadotapp.feature_people_api.domain.PeopleCollection
@@ -15,7 +16,6 @@ import io.paritytech.polkadotapp.feature_statement_store_impl.data.repository.St
 import io.paritytech.polkadotapp.feature_statement_store_impl.data.repository.StatementStoreSlotAllocationRepository
 import io.paritytech.polkadotapp.feature_statement_store_impl.data.signer.origins.StatementStoreOrigins
 import io.paritytech.polkadotapp.feature_transactions.api.data.ExtrinsicService
-import kotlinx.coroutines.CancellationException
 import timber.log.Timber
 import javax.inject.Inject
 import kotlin.time.ExperimentalTime
@@ -30,13 +30,12 @@ class RealStatementStoreSlotRenewer @Inject constructor(
     override suspend fun renew(context: AllocateContext, priorityAccount: AccountId?): Result<Unit> {
         return planRenewal(context, priorityAccount)
             .flatMap { plan ->
-                submitBatch(context, plan.pairings).mapCatching { perExtrinsicResults ->
+                submitBatch(context, plan.pairings).mapCancellableCatching { perExtrinsicResults ->
                     reconcilePairings(context, plan.pairings, perExtrinsicResults)
                     plan.overflow.forEach { allocationRepository.deleteById(it.id) }
                 }
             }
             .coerceToUnit()
-            .onFailure { if (it is CancellationException) throw it }
             .onFailure { Timber.e(it, "renewer failed (period=${context.period})") }
     }
 
@@ -47,7 +46,7 @@ class RealStatementStoreSlotRenewer @Inject constructor(
             return Result.success(RenewalPlan(emptyList(), emptyList()))
         }
 
-        return slotLoader.loadSlots(context).mapCatching { slots ->
+        return slotLoader.loadSlots(context).mapCancellableCatching { slots ->
             val sorted = stale.sortedWith(renewalComparator(priorityAccount))
 
             // Free seqs pooled across all available collections; a row may migrate into any of

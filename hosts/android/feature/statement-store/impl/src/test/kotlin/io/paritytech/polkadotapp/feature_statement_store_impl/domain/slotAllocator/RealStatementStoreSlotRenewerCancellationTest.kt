@@ -10,7 +10,9 @@ import io.paritytech.polkadotapp.common.domain.model.CurrentTimeContext
 import io.paritytech.polkadotapp.common.domain.model.toDataByteArray
 import io.paritytech.polkadotapp.feature_people_api.domain.PeopleCollection
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.slotAllocator.SlotPriority
+import io.paritytech.polkadotapp.feature_statement_store_api.domain.slotAllocator.StatementStoreSlots
 import io.paritytech.polkadotapp.feature_statement_store_impl.data.repository.StatementStoreSlotAllocationRecord
+import io.paritytech.polkadotapp.feature_statement_store_impl.data.repository.StatementStoreSlotAllocationRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertThrows
@@ -22,12 +24,15 @@ class RealStatementStoreSlotRenewerCancellationTest {
     private val period = 100u
     private val chain: Chain = mockk { every { id } returns "people" }
     private val context = AllocateContext(chain, listOf(PeopleCollection.People), period)
-    private val slotLoader: StatementStoreSlotLoader = mockk()
+    private val slotLoader: StatementStoreSlotLoader = mockk {
+        coEvery { loadSlots(context) } returns Result.success(StatementStoreSlots(emptyList()))
+    }
+    private val allocationRepository: StatementStoreSlotAllocationRepository = mockk {
+        coEvery { staleRows(any(), any()) } returns listOf(staleRow())
+    }
 
     private val renewer = RealStatementStoreSlotRenewer(
-        allocationRepository = mockk {
-            coEvery { staleRows(any(), any()) } returns listOf(staleRow())
-        },
+        allocationRepository = allocationRepository,
         slotLoader = slotLoader,
         statementStoreOrigins = mockk(),
         extrinsicService = mockk(),
@@ -35,8 +40,8 @@ class RealStatementStoreSlotRenewerCancellationTest {
     )
 
     @Test
-    fun `propagates cancellation instead of returning a failure`() {
-        coEvery { slotLoader.loadSlots(context) } returns Result.failure(CancellationException("teardown"))
+    fun `propagates cancellation while dropping overflow rows instead of returning a failure`() {
+        coEvery { allocationRepository.deleteById(any()) } throws CancellationException("teardown")
 
         assertThrows(CancellationException::class.java) {
             runBlocking { renewer.renew(context, priorityAccount = null) }

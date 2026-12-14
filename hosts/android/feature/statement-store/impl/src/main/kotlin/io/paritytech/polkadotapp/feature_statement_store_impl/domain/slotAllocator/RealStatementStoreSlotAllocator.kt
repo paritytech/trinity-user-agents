@@ -9,6 +9,7 @@ import io.paritytech.polkadotapp.common.domain.model.AccountId
 import io.paritytech.polkadotapp.common.domain.model.CurrentTimeContext
 import io.paritytech.polkadotapp.common.utils.coerceToUnit
 import io.paritytech.polkadotapp.common.utils.flatMap
+import io.paritytech.polkadotapp.common.utils.mapCancellableCatching
 import io.paritytech.polkadotapp.common.utils.mapErrorNotInstance
 import io.paritytech.polkadotapp.common.utils.mapToSet
 import io.paritytech.polkadotapp.common.utils.progressStallReport.StalenessReportCollector
@@ -37,7 +38,6 @@ import io.paritytech.polkadotapp.feature_statement_store_impl.data.repository.St
 import io.paritytech.polkadotapp.feature_statement_store_impl.data.signer.origins.StatementStoreOrigins
 import io.paritytech.polkadotapp.feature_transactions.api.data.ExtrinsicService
 import io.paritytech.polkadotapp.feature_transactions.api.data.flattenExecutionFailure
-import kotlinx.coroutines.CancellationException
 import timber.log.Timber
 import javax.inject.Inject
 import kotlin.time.ExperimentalTime
@@ -77,7 +77,6 @@ class RealStatementStoreSlotAllocator @Inject constructor(
                     }
                 }
             }
-            .onFailure { if (it is CancellationException) throw it }
             .onFailure { Timber.e(it, "allocate failed") }
             .mapErrorNotInstance<_, StatementStoreSlotAllocationError> { StatementStoreSlotAllocationError.Unknown(it) }
     }
@@ -150,7 +149,7 @@ class RealStatementStoreSlotAllocator @Inject constructor(
                 Result.success(Unit)
             } else {
                 claimSlot(context, slots, holder.accountId, priority)
-                    .mapCatching { pick -> recordAllocation(context, pick, holder, priority, tag) }
+                    .mapCancellableCatching { pick -> recordAllocation(context, pick, holder, priority, tag) }
             }
         }
     }

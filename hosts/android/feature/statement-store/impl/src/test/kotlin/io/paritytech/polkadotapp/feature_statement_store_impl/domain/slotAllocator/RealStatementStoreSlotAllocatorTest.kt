@@ -103,11 +103,17 @@ class RealStatementStoreSlotAllocatorTest {
     }
 
     @Test
-    fun `propagates cancellation instead of returning a failure`() {
-        runBlocking { whenever(contextResolver.resolve()).thenReturn(Result.failure(CancellationException("teardown"))) }
+    fun `propagates cancellation while recording the allocation instead of returning a failure`() {
+        runBlocking {
+            withNoStaleAllocations()
+            withFreeSlot()
+            withSuccessfulSubmission()
+            whenever(allocationRepository.insert(any(), any(), any(), anyUInt(), anyUInt(), any(), any(), any()))
+                .thenThrow(CancellationException("teardown"))
+        }
 
         assertThrows(CancellationException::class.java) {
-            runBlocking { allocate(OnExistingAllocationStrategy.IGNORE, SlotPriority.Normal) }
+            runBlocking { allocate(OnExistingAllocationStrategy.INCREASE, SlotPriority.Normal) }
         }
     }
 
