@@ -45,15 +45,13 @@ internal fun productSafeArea(sources: ProductSafeAreaSources): ProductSafeArea {
 
 internal fun tabBarSettled(hiddenFraction: Float): Boolean = hiddenFraction == 0f || hiddenFraction == 1f
 
+// A popped screen still reads as resumed while its window insets already read zero; only `top` always carries the strip.
 internal fun heldProductSafeArea(
     held: ProductSafeArea?,
     candidate: ProductSafeArea,
     settled: Boolean,
     resumed: Boolean,
-): ProductSafeArea = if (held == null || (settled && resumed && candidate != noProductSafeArea)) candidate else held
-
-// A popped screen still reads as resumed while its window insets already read all zero.
-private val noProductSafeArea = ProductSafeArea(left = 0, top = 0, right = 0, bottom = 0)
+): ProductSafeArea = if (held == null || held.top == 0 || (settled && resumed && candidate.top != 0)) candidate else held
 
 // The WebView derives `env(safe-area-inset-*)` from these window insets.
 internal fun webViewInsets(incoming: WebViewWindowInsets, safeArea: ProductSafeArea): WebViewWindowInsets {

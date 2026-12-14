@@ -110,17 +110,18 @@ class ProductSafeAreaInsetsTest {
     }
 
     @Test
-    fun unresumedBackPreviewKeepsLastNonZero() {
+    fun backPreviewKeepsLastValueWithTopInset() {
         val held = productSafeArea(browser.copy(tabBarShown = true))
-        val preview = productSafeArea(browser.copy(systemBars = noEdges, cutout = noEdges, tabBarRestingHeight = 0))
+        val preview = productSafeArea(browser.copy(tabBarShown = true, systemBars = noEdges, cutout = noEdges))
 
         val kept = listOf(
             heldProductSafeArea(held = held, candidate = preview, settled = true, resumed = false),
             heldProductSafeArea(held = null, candidate = preview, settled = true, resumed = false),
             heldProductSafeArea(held = held, candidate = preview, settled = true, resumed = true),
+            heldProductSafeArea(held = preview, candidate = held, settled = false, resumed = false),
         )
 
-        assertEquals(listOf(held, preview, held), kept)
+        assertEquals(listOf(held, preview, held, held), kept)
     }
 
     @Test
