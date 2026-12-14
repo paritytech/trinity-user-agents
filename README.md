@@ -813,8 +813,10 @@ so the trail says what the core and the host were doing without carrying
 anything a provider, a product, a peer or an operating system wrote. The
 automatic sources stay off and a gate admits that one shape, which is what
 holds if a source is turned back on. The trail keeps the newest hundred
-markers, and a core line carrying free text goes on no trail, since no table
-entry declared what it holds.
+markers, and a marker raised again with the same attributes takes no new
+place, so one raised in a loop cannot stand in for everything before it. A
+core line carrying free text goes on no trail, since no table entry declared
+what it holds.
 
 `Scanner` (`scan`) opens the host's own QR and barcode viewfinder (RFC
 "Host-drawn scanner"). The Android app draws it. Both CLI host roles answer
