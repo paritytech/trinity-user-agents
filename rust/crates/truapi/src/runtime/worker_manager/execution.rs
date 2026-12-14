@@ -290,13 +290,13 @@ impl WorkerExecution {
 	/// Simulate a live connection in the manager timing tests.
 	#[cfg(test)]
 	pub fn connected(&self) -> bool {
-		self.attempt.connection_changed(true, || Some(true))
+		self.attempt.connection_changed(|| Some(true))
 	}
 
 	/// Simulate the last connection closing in the manager timing tests.
 	#[cfg(test)]
 	pub fn disconnected(&self) -> bool {
-		self.attempt.connection_changed(false, || Some(false))
+		self.attempt.connection_changed(|| Some(false))
 	}
 }
 
@@ -352,7 +352,7 @@ impl WorkerConnection {
 
 	fn update(self: &Arc<Self>, connected: bool) {
 		let Some(execution) = self.execution.upgrade() else { return };
-		execution.attempt.connection_changed(connected, || {
+		execution.attempt.connection_changed(|| {
 			let mut endpoint = execution.endpoint.lock().expect("worker endpoint mutex poisoned");
 			if endpoint.closed {
 				return None;

@@ -906,7 +906,13 @@ function closeCoreState(core: CoreState, error: Error): void {
   if (core.disposed) return;
   core.disposed = true;
   core.closedError = error;
-  for (const listener of [...core.closeListeners]) listener(error);
+  for (const listener of [...core.closeListeners]) {
+    try {
+      listener(error);
+    } catch (err) {
+      console.warn("[truapi worker] provider close listener threw:", err);
+    }
+  }
   core.listeners.clear();
   core.closeListeners.clear();
 }
@@ -1220,13 +1226,9 @@ export function createWebWorkerPairingHostRuntime(
       }
     };
 
-    // A worker that never loads still installed its dial, and nothing will stream
-    // on its account, so the badge comes off with it. Its own exit rather than
-    // part of `cleanupInit`, which the `ready` path also calls.
     const failInit = (error: Error): void => {
       cleanupInit();
-      releaseDebuggerDial(state);
-      worker.terminate();
+      notifyFault(error);
       reject(error);
     };
 

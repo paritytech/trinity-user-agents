@@ -27,12 +27,12 @@ pub enum WorkerState {
 	},
 }
 
-/// Receives the current state at registration and each subsequent change in order.
+/// Receives worker states in order, or one ready execution for a claim waiting to use it.
 #[cfg_attr(not(target_arch = "wasm32"), uniffi::export(rust, foreign))]
 pub trait WorkerObserver: Send + Sync + 'static {
-	/// A new live connection can publish `Running` again for the same attempt.
+	/// A reconnect publishes `Running` again after the worker went pending.
 	fn changed(&self, state: WorkerState);
-	/// The session has delivered its last state.
+	/// The observation has ended.
 	fn finished(&self);
 }
 
@@ -67,12 +67,10 @@ impl From<WorkerOpenError> for wasm_bindgen::JsValue {
 	}
 }
 
-#[derive(PartialEq)]
 enum Signal {
 	Attached,
 	ModuleStarted,
-	Connected,
-	Disconnected,
+	Connected(bool),
 }
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
@@ -90,7 +88,7 @@ impl WorkerAttempt {
 	/// Report that the engine started this attempt's module.
 	#[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = moduleStarted))]
 	pub fn module_started(&self) -> bool {
-		self.report(Signal::ModuleStarted, Some)
+		self.report(|| Some(Signal::ModuleStarted))
 	}
 
 	/// Retire this attempt and retry it while demand remains.
@@ -109,11 +107,8 @@ impl WorkerAttempt {
 	///
 	/// Returns false for a retired attempt or a host that has shut down.
 	pub fn report_failure(&self, reason: WorkerFailure<'_>) -> bool {
-		self.manager().is_some_and(|manager| {
-			manager
-				.fail(&self.product, self.id, reason, None, crate::current_unix_millis())
-				.is_some()
-		})
+		self.manager()
+			.is_some_and(|manager| manager.fail(&self.product, self.id, reason, None).is_some())
 	}
 
 	/// Upgrade the issuing host for this attempt's platform open operation.
@@ -146,20 +141,15 @@ impl WorkerAttempt {
 	///
 	/// Returns false for a retired attempt, or when `install` refuses.
 	pub fn attach(&self, install: impl FnOnce() -> bool) -> bool {
-		self.report(Signal::Attached, |connected| install().then_some(connected))
+		self.report(|| install().then_some(Signal::Attached))
 	}
 
 	/// Record a connection opening or closing.
 	///
 	/// `update` answers whether any connection is live afterwards, or `None` to leave readiness
 	/// as it was. Returns false for a retired attempt or an ignored report.
-	pub fn connection_changed(
-		&self,
-		connected: bool,
-		update: impl FnOnce() -> Option<bool>,
-	) -> bool {
-		let signal = if connected { Signal::Connected } else { Signal::Disconnected };
-		self.report(signal, |_| update())
+	pub fn connection_changed(&self, update: impl FnOnce() -> Option<bool>) -> bool {
+		self.report(|| update().map(Signal::Connected))
 	}
 
 	/// The product the engine was asked to start.
@@ -172,9 +162,8 @@ impl WorkerAttempt {
 		self.manager.upgrade()
 	}
 
-	fn report(&self, signal: Signal, connection: impl FnOnce(bool) -> Option<bool>) -> bool {
-		self.manager()
-			.is_some_and(|manager| manager.report_readiness(self, signal, connection))
+	fn report(&self, update: impl FnOnce() -> Option<Signal>) -> bool {
+		self.manager().is_some_and(|manager| manager.report_readiness(self, update))
 	}
 }
 
@@ -182,38 +171,33 @@ impl WorkerManager {
 	fn report_readiness(
 		self: &Arc<Self>,
 		attempt: &WorkerAttempt,
-		signal: Signal,
-		connection: impl FnOnce(bool) -> Option<bool>,
+		update: impl FnOnce() -> Option<Signal>,
 	) -> bool {
 		let mut ledger = self.ledger();
 		let Some(demand) = ledger.current(&attempt.product, attempt.id) else { return false };
 		let readiness = demand.readiness.as_mut().expect("current worker is active");
 		let was_running = readiness.running().is_some();
-		if was_running && signal == Signal::ModuleStarted {
-			return false;
+		match update() {
+			Some(Signal::Attached) => readiness.attached = true,
+			Some(Signal::ModuleStarted) if !was_running => readiness.module_started = true,
+			Some(Signal::Connected(connected)) => readiness.connected = connected,
+			Some(Signal::ModuleStarted) | None => return false,
 		}
-		let expected = match signal {
-			Signal::Attached | Signal::ModuleStarted => readiness.connected,
-			Signal::Connected => true,
-			Signal::Disconnected => false,
-		};
-		let Some(connected) = connection(expected) else { return false };
-		readiness.attached |= signal == Signal::Attached;
-		readiness.connected = connected;
-		readiness.module_started |= signal == Signal::ModuleStarted;
-		if let Some(execution) = readiness.running() {
-			if !was_running || signal == Signal::Connected {
+		match (was_running, readiness.running()) {
+			(false, Some(execution)) => {
 				let execution = execution.clone();
-				demand.ran = true;
+				demand.running_since_ms.get_or_insert((self.now_ms)());
 				demand.deadline.take();
 				ledger.observers.send(&attempt.product, WorkerState::Running { execution });
-			}
-		} else if was_running {
-			readiness.generation += 1;
-			let generation = readiness.generation;
-			ledger.observers.send(&attempt.product, WorkerState::Pending);
-			drop(ledger);
-			self.arm_deadline(&attempt.product, attempt.id, generation);
+			},
+			(true, None) => {
+				readiness.generation += 1;
+				let generation = readiness.generation;
+				ledger.observers.send(&attempt.product, WorkerState::Pending);
+				drop(ledger);
+				self.arm_deadline(&attempt.product, attempt.id, generation);
+			},
+			_ => {},
 		}
 		true
 	}
