@@ -11,6 +11,18 @@ use super::WorkerManager;
 
 use crate::{ProductId, runtime::RuntimeServices, stack::UnservedProduct};
 
+/// Why a product's worker cannot be held.
+#[derive(Debug, PartialEq, thiserror::Error)]
+#[must_use]
+pub enum WorkerHoldError {
+	/// The stack serves no product under this id, so its worker can never open.
+	#[error(transparent)]
+	Unserved(#[from] UnservedProduct),
+	/// The host session ended and shut its workers down.
+	#[error("the session's workers are shut down")]
+	ShutDown,
+}
+
 /// One reference held on a product's worker. Acquiring and dropping it may call
 /// into the host, so neither operation should run under a lock.
 #[must_use = "the worker stays claimed until the hold is dropped"]
@@ -25,12 +37,12 @@ pub struct WorkerHold {
 impl WorkerHold {
 	/// Acquire one reference on the product's worker.
 	///
-	/// Fails for a product the stack does not serve, without asking the host
-	/// to start its worker: that worker can never open.
+	/// Fails for a product the stack does not serve and after the session's
+	/// workers shut down, without asking the host to start a worker.
 	pub fn acquire(
 		services: &Arc<RuntimeServices>,
 		product: &ProductId,
-	) -> Result<Self, UnservedProduct> {
+	) -> Result<Self, WorkerHoldError> {
 		services.stack().require_served(product)?;
 		let manager = services.workers();
 		let hold = Self {
@@ -38,8 +50,7 @@ impl WorkerHold {
 			released: AtomicBool::new(false),
 			product: product.clone(),
 		};
-		manager.acquire(product);
-		Ok(hold)
+		if manager.acquire(product) { Ok(hold) } else { Err(WorkerHoldError::ShutDown) }
 	}
 
 	/// The product whose worker this holds.

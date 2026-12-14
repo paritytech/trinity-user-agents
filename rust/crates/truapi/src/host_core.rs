@@ -347,11 +347,11 @@ impl<Role> HostRuntime<Role> {
 	/// Hold the product's worker until this reference is dropped.
 	///
 	/// The first reference requests startup and the last release requests a stop.
-	/// A product the stack does not serve is logged and gets no hold, since its
-	/// worker can never open.
+	/// A product the stack does not serve, or any product once the workers
+	/// shut down, is logged and gets no hold.
 	pub fn hold_worker(&self, product_id: &ProductId) -> Option<crate::WorkerHold> {
 		crate::WorkerHold::acquire(&self.services, product_id)
-			.inspect_err(|error| tracing::warn!(%error, "worker reference for an unserved product"))
+			.inspect_err(|error| tracing::warn!(%product_id, %error, "no worker to hold"))
 			.ok()
 	}
 }

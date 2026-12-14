@@ -335,21 +335,24 @@ impl WorkerManager {
 	}
 
 	/// Hold the product's worker. Its first consumer starts an attempt.
-	fn acquire(self: &Arc<Self>, product: &ProductId) {
+	///
+	/// Returns false after shutdown, when the worker is not held.
+	fn acquire(self: &Arc<Self>, product: &ProductId) -> bool {
 		{
 			let mut ledger = self.ledger();
 			if ledger.closed {
-				return;
+				return false;
 			}
 			let demand = ledger.references.entry(product.clone()).or_default();
 			demand.count += 1;
 			if demand.count > 1 {
-				return;
+				return true;
 			}
 			ledger.start(product);
 			ledger.observers.send(product, WorkerState::Pending);
 		}
 		self.drain();
+		true
 	}
 
 	/// Release one consumer's hold. The last release disposes the worker.
