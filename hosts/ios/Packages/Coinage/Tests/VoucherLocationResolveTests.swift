@@ -99,6 +99,54 @@ struct VoucherLocationResolveTests {
         #expect(resolved[2] == .onboarding)
         #expect(resolved.count == 3)
     }
+
+    struct PositionCase: Sendable {
+        let position: UncertainStorage<MembersPallet.RingPosition?>
+        let name: String
+    }
+
+    @Test(
+        "An alias delivered unloaded makes the voucher unloaded whatever its position says",
+        arguments: [
+            PositionCase(
+                position: .defined(.included(.init(ringIndex: 5, ringPage: 0, ringPosition: 1))),
+                name: "included"
+            ),
+            PositionCase(position: .defined(nil), name: "retracted"),
+            PositionCase(position: .undefined, name: "undelivered")
+        ]
+    )
+    func unloadedAliasOutranksPosition(_ testCase: PositionCase) {
+        let resolved = resolve(
+            [0: testCase.position],
+            [0: .defined(status(total: 10, included: 3))],
+            aliases: [0: .defined(.unloaded)]
+        )
+        #expect(resolved[0] == .unloaded, "\(testCase.name)")
+    }
+
+    struct AliasCase: Sendable {
+        let alias: UncertainStorage<CoinagePallet.AliasState?>?
+        let name: String
+    }
+
+    @Test(
+        "Any alias reading other than unloaded leaves the position to decide",
+        arguments: [
+            AliasCase(alias: .defined(.locked), name: "locked"),
+            AliasCase(alias: .defined(nil), name: "absent on chain"),
+            AliasCase(alias: .undefined, name: "undelivered"),
+            AliasCase(alias: nil, name: "not subscribed")
+        ]
+    )
+    func otherAliasReadingsDeferToPosition(_ testCase: AliasCase) {
+        let resolved = resolve(
+            [0: .defined(included(ring: 5, position: 1))],
+            [0: .defined(status(total: 10, included: 3))],
+            aliases: testCase.alias.map { [0: $0] } ?? [:]
+        )
+        #expect(resolved[0] == .inRecycler(.init(index: 5, membersCount: 3, enteredAt: observedAt)), "\(testCase.name)")
+    }
 }
 
 // MARK: - Helpers
@@ -106,11 +154,13 @@ struct VoucherLocationResolveTests {
 private extension VoucherLocationResolveTests {
     func resolve(
         _ positions: [CoinageKeyIndex: UncertainStorage<MembersPallet.RingPosition?>],
-        _ statuses: [CoinageKeyIndex: UncertainStorage<MembersPallet.RingKeysStatus?>] = [:]
+        _ statuses: [CoinageKeyIndex: UncertainStorage<MembersPallet.RingKeysStatus?>] = [:],
+        aliases: [CoinageKeyIndex: UncertainStorage<CoinagePallet.AliasState?>] = [:]
     ) -> [CoinageKeyIndex: Voucher.OnChainState] {
         VoucherLocationService.resolveLocations(
             positions: positions,
             statuses: statuses,
+            aliasStates: aliases,
             keysPerPage: keysPerPage,
             observedAt: observedAt
         )

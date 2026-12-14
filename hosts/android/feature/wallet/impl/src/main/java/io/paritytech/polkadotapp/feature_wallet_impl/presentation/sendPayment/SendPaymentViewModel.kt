@@ -78,8 +78,9 @@ class SendPaymentViewModel @Inject constructor(
 
     private val searchResults = combine(addressInputMixin.addressCandidates, contacts) { candidates, contacts ->
         val blockedAccountIds = contacts.filter { it.isBlocked }.map { it.accountId }.toSet()
+        val leftChatAccountIds = contacts.filter { it.isPeerLeft }.map { it.accountId }.toSet()
 
-        candidates.toSearchResults(hiddenAccountIds = blockedAccountIds)
+        candidates.toSearchResults(hiddenAccountIds = blockedAccountIds, leftChatAccountIds = leftChatAccountIds)
     }
 
     override val state: StateFlow<SendPaymentUiState> = combine(
@@ -116,6 +117,8 @@ class SendPaymentViewModel @Inject constructor(
     }
 
     override fun onRecipientSelect(recipient: PaymentSearchResultUiModel) = launchUnit {
+        if (recipient.hasLeftChat) return@launchUnit
+
         val accountId = recipient.extractedAddress.accountId
         val contact = contacts.first().find { it.accountId == accountId }
 

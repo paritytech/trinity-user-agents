@@ -902,10 +902,34 @@ fn watching_a_chain_nothing_is_connected_to_fails() {
 		.watch_lifecycle(catalog_relay(), Arc::new(LifecycleCollector { states, ended }))
 		.err()
 		.expect("an unconnected chain has no lifecycle");
-	let ChainProviderError::Lifecycle { reason } = error else {
-		panic!("expected a Lifecycle error");
-	};
-	assert!(reason.contains("connect to it first"), "unexpected: {reason}");
+	std::assert_matches!(
+		error,
+		ChainProviderError::NotRunning { genesis_hash } if genesis_hash == catalog_relay()
+	);
+}
+
+/// A host reads metrics on a timer of its own while the chain runs.
+#[test]
+fn metrics_are_read_from_a_connected_chain() {
+	let provider = ChainProvider::new();
+	let (listener, _messages, _closed) = Collector::new();
+	let _connection = provider
+		.connect(catalog_relay(), listener)
+		.expect("the catalog resolves its own relay genesis");
+
+	let reading =
+		block_on(provider.read_metrics(catalog_relay())).expect("a connected chain has metrics");
+	assert!(!reading.metrics.is_empty(), "smoldot reports its metrics");
+}
+
+#[test]
+fn reading_the_metrics_of_a_chain_nothing_is_connected_to_fails() {
+	let error = block_on(ChainProvider::new().read_metrics(catalog_relay()))
+		.expect_err("an unconnected chain has no metrics");
+	std::assert_matches!(
+		error,
+		ChainProviderError::NotRunning { genesis_hash } if genesis_hash == catalog_relay()
+	);
 }
 
 #[test]

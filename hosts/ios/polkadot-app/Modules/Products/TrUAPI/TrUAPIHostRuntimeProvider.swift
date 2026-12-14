@@ -164,8 +164,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         let chainConnections = TrUAPIV2SpecConnectionPool(
             chainRegistry: chainRegistry,
             applicationHandler: ApplicationHandler(),
-            dateProvider: NowDateProvider(),
-            logger: logger
+            dateProvider: NowDateProvider()
         )
 
         let bridge = RustHostRuntimeBridge(
@@ -221,7 +220,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
 
 extension TrUAPIHostRuntimeProvider {
     /// Assemble the immutable host-wide config. Every chain fact the core uses
-    /// comes from the stack this build bundles, ``TrUAPIBundledStack/current``.
+    /// comes from the stack this build bundles, ``TrUAPIBundledStack``.
     /// `materialsEnabled` holds for the whole launch: with false the core draws
     /// every Materials node Plain.
     static func makeRuntimeConfig(
@@ -241,7 +240,7 @@ extension TrUAPIHostRuntimeProvider {
             hostVersion: version,
             platformType: "ios",
             platformVersion: UIDevice.current.systemVersion,
-            stack: TrUAPIBundledStack.current.load(),
+            stack: TrUAPIBundledStack.load(),
             databaseDirectory: databaseDirectory,
             materialsEnabled: materialsEnabled,
             localSessionSecret: secret,

@@ -8,10 +8,10 @@ struct MaterialMotion: Equatable {
     let tilt: SIMD2<Float>
     /// `(alpha, beta, gamma)`.
     let orientation: SIMD3<Float>
-    /// Column after column.
-    let rotation: [Float]
+    /// The device-to-world rotation.
+    let rotation: simd_float3x3
 
-    static let still = MaterialMotion(tilt: .zero, orientation: .zero, rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1])
+    static let still = MaterialMotion(tilt: .zero, orientation: .zero, rotation: matrix_identity_float3x3)
 }
 
 extension MaterialMotion {
@@ -29,7 +29,11 @@ extension MaterialMotion {
         self.init(
             tilt: SIMD2(gamma / 90, beta / 90),
             orientation: SIMD3(alpha, beta, gamma),
-            rotation: (0 ..< 9).map { rows[($0 % 3) * 3 + $0 / 3] }
+            rotation: simd_float3x3(
+                SIMD3(rows[0], rows[3], rows[6]),
+                SIMD3(rows[1], rows[4], rows[7]),
+                SIMD3(rows[2], rows[5], rows[8])
+            )
         )
     }
 }

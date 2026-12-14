@@ -6,6 +6,8 @@ mod allowance_renewal;
 #[cfg(not(target_arch = "wasm32"))]
 mod data_store;
 #[cfg(not(target_arch = "wasm32"))]
+mod honour;
+#[cfg(not(target_arch = "wasm32"))]
 mod item_key_range;
 mod pairing;
 #[cfg(not(target_arch = "wasm32"))]
@@ -15,9 +17,9 @@ mod tests;
 mod undelivered_grants;
 
 pub use allowance_renewal::StatementRenewalTarget;
-pub use undelivered_grants::{UndeliveredGrant, UndeliveredGrantKind};
 #[cfg(not(target_arch = "wasm32"))]
 pub use allowance_renewal::{StatementRenewalError, TrackedStatementRenewalTarget};
+pub use undelivered_grants::{UndeliveredGrant, UndeliveredGrantKind};
 
 use std::sync::{Arc, Mutex, Weak};
 use truapi::latest::ProductAccountId;
@@ -81,6 +83,21 @@ pub struct WalletAccountHolder {
 	/// otherwise each generate a secret and persist it, leaving peers
 	/// addressing an overwritten key.
 	device_encryption_secret: futures::lock::Mutex<Option<[u8; 32]>>,
+	/// Locked by each Honour vote or clear from reading the votes in progress
+	/// until its transaction is registered, so two of them never pick the
+	/// same point.
+	#[cfg(not(target_arch = "wasm32"))]
+	honour_submissions: futures::lock::Mutex<()>,
+	/// Locked by each Honour vote or clear from the user's confirmation until
+	/// its transaction is registered, so a status read reports the confirmed
+	/// one rather than the one before it.
+	#[cfg(not(target_arch = "wasm32"))]
+	honour_registrations: futures::lock::Mutex<()>,
+	/// How long an Honour vote or clear may take from the user's
+	/// confirmation until its transaction is built, before it fails with
+	/// `Unreachable`.
+	#[cfg(not(target_arch = "wasm32"))]
+	honour_registration_timeout: Mutex<core::time::Duration>,
 }
 
 #[derive(Default)]
@@ -157,19 +174,45 @@ impl PersonhoodSigner for WalletPersonhoodSigner<'_> {
 		context: &[u8],
 		message: &[u8],
 	) -> Result<Vec<u8>, StatementAllowanceError> {
+		self.prove_with_entropy(ring, |domain, entropy| {
+			proof::ring_vrf_proof(&self.vrf, domain, entropy, &ring.members, context, message)
+		})
+	}
+
+	fn prove_multi_context(
+		&self,
+		ring: &RingParams,
+		contexts: &[[u8; 32]],
+		message: &[u8],
+	) -> Result<Vec<u8>, StatementAllowanceError> {
+		self.prove_with_entropy(ring, |domain, entropy| {
+			proof::ring_vrf_multi_context_proof(
+				&self.vrf,
+				domain,
+				entropy,
+				&ring.members,
+				contexts,
+				message,
+			)
+		})
+	}
+}
+
+impl WalletPersonhoodSigner<'_> {
+	/// The proof `prove` builds from the personhood entropy of `ring`'s
+	/// collection and the ring's domain. Fails when the session ends during
+	/// the proof.
+	fn prove_with_entropy(
+		&self,
+		ring: &RingParams,
+		prove: impl FnOnce(u32, &[u8; 32]) -> Result<Vec<u8>, StatementAllowanceError>,
+	) -> Result<Vec<u8>, StatementAllowanceError> {
 		// The proof takes long enough that holding the wallet lock through it
 		// would stall every signing call, lock and wallet switch.
 		let entropy = self.wallet.with_keys::<_, AuthorityError>(self.session, |keys| {
 			Ok(keys.personhood_entropy(ring.collection))
 		})?;
-		let proof = proof::ring_vrf_proof(
-			&self.vrf,
-			proof::domain_for_ring_exponent(ring.exponent)?,
-			&entropy,
-			&ring.members,
-			context,
-			message,
-		)?;
+		let proof = prove(proof::domain_for_ring_exponent(ring.exponent)?, &entropy)?;
 		self.wallet.require_current_session(self.session)?;
 		Ok(proof)
 	}
@@ -203,6 +246,12 @@ impl WalletAccountHolder {
 			lifecycle: Mutex::new(WalletState::default()),
 			session_state: SessionState::new(),
 			device_encryption_secret: futures::lock::Mutex::new(None),
+			#[cfg(not(target_arch = "wasm32"))]
+			honour_submissions: futures::lock::Mutex::new(()),
+			#[cfg(not(target_arch = "wasm32"))]
+			honour_registrations: futures::lock::Mutex::new(()),
+			#[cfg(not(target_arch = "wasm32"))]
+			honour_registration_timeout: Mutex::new(honour::HONOUR_REGISTRATION_TIMEOUT),
 		})
 	}
 

@@ -11,6 +11,8 @@ use super::{
 	},
 	host_grants::{HostGrantGuard, HostGrantStore},
 	product_consent::ProductConsent,
+	product_manifest::product_brand,
+	review_content::{ProductCallDescription, content_review},
 	ring_vrf_registry::{RingVrfRegistryStore, apply_ring_vrf_disclosure},
 	served::Served,
 	services::RuntimeServices,
@@ -20,7 +22,10 @@ use super::{
 use crate::{
 	host_internal::{
 		extrinsic::{Sr25519Signer, build_signed_transaction, local_transaction_metadata},
-		sso_messages::{OnExistingAllowancePolicy, RingVrfError},
+		sso_messages::{
+			HonourError, HonourOperation, HonourStatusQuery, HonourStatusResponse,
+			OnExistingAllowancePolicy, RingVrfError,
+		},
 		transaction::sign_extrinsic_payload,
 	},
 	host_logic::{
@@ -33,15 +38,16 @@ use crate::{
 		session::SessionInfo,
 	},
 	platform::{
-		CrossProductSignatureKind, PermissionAuthorizationStatus, ProductContext, ProductId,
-		ProductSubtreeReview, ResourceAllocationReview, SignVrfReview,
-		StatementStoreProductSignReview, UserConfirmationReview,
+		ConfirmationOrigin, ConfirmationRequester, CrossProductSignatureKind,
+		PermissionAuthorizationStatus, ProductContext, ProductId, ProductSubtreeReview,
+		ResourceAllocationReview, SignVrfReview, StatementStoreProductSignReview,
+		UserConfirmationReview,
 	},
 };
 use core::time::Duration;
-use futures::{FutureExt, StreamExt, pin_mut};
+use futures::{FutureExt, StreamExt, channel::oneshot, future::BoxFuture, pin_mut};
 use std::sync::Arc;
-use truapi::{CallContext, CancellationReason, latest as api};
+use truapi::{CallContext, CancellationReason, CancellationToken, latest as api};
 use zeroize::Zeroizing;
 
 /// Receives, retains and uses product grants from one selected account holder.
@@ -696,6 +702,45 @@ impl<H: AccountHolder> HostAccounts<H> {
 		self.consent.review_signature(cx, connection, kind, owner, review).await
 	}
 
+	/// Confirm a call `connection`'s product hands over for `origin`, as a
+	/// transaction signed with that account. The product's own account needs
+	/// no prompt. The user confirms another product's account once per
+	/// execution.
+	pub async fn confirm_product_call(
+		&self,
+		session: &AuthoritySession,
+		cx: &CallContext,
+		connection: &ProductConnection,
+		origin: &api::ProductAccountId,
+		call: &ProductCallDescription<'_>,
+	) -> Result<(), AuthorityError> {
+		let requester = self.confirmation_requester(cx, &connection.product.product_id).await?;
+		let confirmation_origin = ConfirmationOrigin::ProductAccount(origin.clone());
+		let review = content_review(requester, confirmation_origin, call);
+		let owner = &origin.dot_ns_identifier;
+		let kind = CrossProductSignatureKind::Transaction;
+		self.confirm_signature(cx, session, connection, kind, owner, review).await
+	}
+
+	/// `product_id` with the brand its root manifest gives it. A manifest
+	/// that cannot be read leaves the brand out, and the host shows the id.
+	/// Fails only when the caller withdraws the request during the read.
+	async fn confirmation_requester(
+		&self,
+		cx: &CallContext,
+		product_id: &ProductId,
+	) -> Result<ConfirmationRequester, AuthorityError> {
+		let read = product_brand(&self.services, self.services.platform.as_ref(), product_id);
+		let brand = super::until_cancelled(cx, read)
+			.await?
+			.inspect_err(
+				|reason| tracing::warn!(%product_id, %reason, "the asking product's brand is unknown"),
+			)
+			.ok()
+			.flatten();
+		Ok(ConfirmationRequester { product_id: product_id.clone(), brand })
+	}
+
 	/// The kept AutoSigning key that serves `account` for `product`.
 	///
 	/// Only the product's own accounts are served: a kept key covers its
@@ -1119,6 +1164,77 @@ impl<H: AccountHolder> HostAccounts<H> {
 		.await
 	}
 
+	/// Submit the user's Honour vote or clear through the holder. A local
+	/// holder shows the sheet here; a paired one shows it on the device with
+	/// the key. Once the user confirms, the host still submits the vote or
+	/// clear when the product cancels the call or its deadline passes.
+	pub async fn honour(
+		self: &Arc<Self>,
+		session: &AuthoritySession,
+		cx: &CallContext,
+		connection: &Arc<ProductConnection>,
+		operation: HonourOperation,
+	) -> Result<(), HonourError> {
+		// The call cancels at its own deadline instead of timing out: a paired
+		// host withdraws a request from the phone only on a cancel, and a vote
+		// the product saw fail must not be cast from a sheet left open.
+		let timeout = cx.timeout().unwrap_or(super::HONOUR_REMOTE_AUTHORITY_RESPONSE_TIMEOUT);
+		let cx = CallContext::with_parts(cx.request_id().to_owned(), cx.cancel().clone());
+		if let Some(reason) = cx.cancel().reason() {
+			return Err(super::authority_cancellation_error(&cx, reason).into());
+		}
+		let (accounts, connection, session, task_cx) =
+			(self.clone(), connection.clone(), session.clone(), cx.clone());
+		let (sender, outcome) = oneshot::channel();
+		// A cancel ends only this call's wait for the task. The prompt shares
+		// the cancel token, so a cancel before the user confirms still ends it.
+		self.services.spawner.spawn(async move {
+			let prompt = |review| -> BoxFuture<'_, Result<(), AuthorityError>> {
+				Box::pin(accounts.confirm(&task_cx, &session, &connection, review))
+			};
+			let invocation = local_invocation(&task_cx, &session, &connection.product);
+			let result = accounts.holder.honour(invocation, operation, &prompt).await;
+			if let Err(Err(error)) = sender.send(result) {
+				tracing::warn!(%error, "Honour vote or clear failed after its product stopped waiting");
+			}
+		});
+		let outcome = outcome.map(|outcome| {
+			outcome.unwrap_or_else(|_| {
+				Err(HonourError::HostFailure { reason: "the Honour task stopped".to_owned() })
+			})
+		});
+		// A closing product drops this call without a cancel, which would leave
+		// its sheet open and every later vote waiting behind it.
+		let mut cancellation_guard = CancellationGuard(Some(cx.cancel().clone()));
+		let call = super::remote_authority_call(&cx, outcome).fuse();
+		let deadline = futures_timer::Delay::new(timeout).fuse();
+		pin_mut!(call, deadline);
+		let result = futures::select! {
+			result = call => result,
+			() = deadline => {
+				cx.cancel().cancel();
+				let reason = CancellationReason::TimedOut { timeout };
+				Err(super::authority_cancellation_error(&cx, reason).into())
+			}
+		};
+		cancellation_guard.0 = None;
+		result
+	}
+
+	/// The status of the product's latest Honour vote or clear on a subject.
+	/// A paired holder starts its deadline for the phone's answer only once
+	/// no vote or clear of its own waits on the phone.
+	pub async fn honour_status(
+		&self,
+		session: &AuthoritySession,
+		cx: &CallContext,
+		connection: &ProductConnection,
+		query: HonourStatusQuery,
+	) -> HonourStatusResponse {
+		let invocation = local_invocation(cx, session, &connection.product);
+		self.holder.honour_status(invocation, query).await
+	}
+
 	/// Create a ring proof with a kept key, or ask the holder.
 	///
 	/// The manifest check runs before the account-holder deadline, so a lookup
@@ -1300,6 +1416,17 @@ fn local_invocation<'a>(
 	product: &'a ProductContext,
 ) -> AccountInvocation<'a> {
 	AccountInvocation { call: cx, session, caller: AccountCaller::Local { product } }
+}
+
+/// Cancels its token when dropped while it still contains one.
+struct CancellationGuard(Option<CancellationToken>);
+
+impl Drop for CancellationGuard {
+	fn drop(&mut self) {
+		if let Some(token) = self.0.take() {
+			token.cancel();
+		}
+	}
 }
 
 #[cfg(test)]

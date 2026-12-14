@@ -184,6 +184,7 @@
 				"Modules/Chat/Model/CoreData/ChatMessageEntityMapper+ContactUpdate.swift",
 				"Modules/Chat/Model/CoreData/ChatMessageEntityMapper+Grouping.swift",
 				"Modules/Chat/Model/CoreData/ChatMessageEntityMapper+Invariant.swift",
+				"Modules/Chat/Model/CoreData/ChatMessageEntityMapper+Reactions.swift",
 				"Modules/Chat/Model/CoreData/ChatMessageEntityMapper+TransferState.swift",
 				Modules/Chat/Model/CoreData/ChatMessageOrderAllocator.swift,
 				Modules/Chat/Model/CoreData/ChatMessageStatusUpdateMapper.swift,
@@ -554,6 +555,7 @@
 				A5EDAADF2E93ECB0005DDA62 /* Sources */,
 				A5EDAAE02E93ECB0005DDA62 /* Frameworks */,
 				A5EDAAE12E93ECB0005DDA62 /* Resources */,
+				B57AC5000000000000000002 /* Bundle Trinity test stacks */,
 			);
 			buildRules = (
 			);
@@ -742,33 +744,46 @@
 		};
 		B57AC5000000000000000001 /* Bundle Trinity stacks */ = {
 			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
 			buildActionMask = 2147483647;
 			files = (
 			);
 			inputFileListPaths = (
 			);
 			inputPaths = (
-				"$(SRCROOT)/../../stacks/previewnet.link",
-				"$(SRCROOT)/../../stacks/previewnet.json",
-				"$(SRCROOT)/../../stacks/paseo-next-v2.link",
-				"$(SRCROOT)/../../stacks/paseo-next-v2.json",
-				"$(SRCROOT)/../../stacks/polkadot.link",
-				"$(SRCROOT)/../../stacks/polkadot.json",
 			);
 			name = "Bundle Trinity stacks";
 			outputFileListPaths = (
 			);
 			outputPaths = (
-				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/trinity-stack-previewnet.link",
-				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/trinity-stack-previewnet.json",
-				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/trinity-stack-paseo-next-v2.link",
-				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/trinity-stack-paseo-next-v2.json",
-				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/trinity-stack-polkadot.link",
-				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/trinity-stack-polkadot.json",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/stack.build.json",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/stack.json",
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "set -eu\n\nstacks=\"${SRCROOT}/../../stacks\"\nresources=\"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}\"\n\nfor name in previewnet paseo-next-v2 polkadot; do\n    for extension in link json; do\n        cp \"${stacks}/${name}.${extension}\" \"${resources}/trinity-stack-${name}.${extension}\"\n    done\ndone\n";
+			shellScript = "set -eu\n\nconfig=\"${TRINITY_STACK_BUILD_CONFIG:-}\"\nif [ -z \"${config}\" ]; then\n    echo \"error: TRINITY_STACK_BUILD_CONFIG is empty. Pass the path of the build config this build ships, such as stacks/release.build.json.\" >&2\n    exit 1\nfi\ncase \"${config}\" in\n    /*) ;;\n    *) config=\"${SRCROOT}/../../${config}\" ;;\nesac\n\nname=\"$(plutil -extract name raw -o - \"${config}\")\"\nresources=\"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}\"\n\ncp \"${config}\" \"${resources}/stack.build.json\"\ncp \"$(dirname \"${config}\")/${name}.json\" \"${resources}/stack.json\"\n";
+		};
+		B57AC5000000000000000002 /* Bundle Trinity test stacks */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+				"$(SRCROOT)/../../stacks/nightly.build.json",
+				"$(SRCROOT)/../../stacks/paseo-next-v2.json",
+			);
+			name = "Bundle Trinity test stacks";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/nightly.build.json",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/paseo-next-v2.json",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "set -eu\n\nstacks=\"${SRCROOT}/../../stacks\"\nresources=\"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}\"\n\ncp \"${stacks}/nightly.build.json\" \"${resources}/nightly.build.json\"\ncp \"${stacks}/paseo-next-v2.json\" \"${resources}/paseo-next-v2.json\"\n";
 		};
 		F06E600066544128849BC813 /* Upload Debug Symbols to Sentry */ = {
 			isa = PBXShellScriptBuildPhase;

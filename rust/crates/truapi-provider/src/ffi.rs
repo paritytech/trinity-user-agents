@@ -37,7 +37,7 @@ use futures::{
 };
 
 use crate::{
-	ChainLifecycle, EmbeddedChainProvider, LightSpecSource, LightStack,
+	ChainLifecycle, ChainMetrics, EmbeddedChainProvider, LightSpecSource, LightStack,
 	storage::{StorageClient, StorageClientError},
 };
 
@@ -70,10 +70,33 @@ pub enum ChainProviderError {
 		/// Human-readable failure reason.
 		reason: String,
 	},
-	/// The lifecycle of a chain could not be watched: nothing is connected to
-	/// it, or no thread could be started to deliver it.
+	/// The light client is not running the chain to watch or read, so connect
+	/// to it first.
+	#[error(
+		"the light client is not running chain 0x{}; connect to it first",
+		hex::encode(genesis_hash)
+	)]
+	NotRunning {
+		/// Genesis hash of the chain asked for.
+		genesis_hash: Vec<u8>,
+	},
+	/// Every connection slot of the light client is taken. A connection hands
+	/// its slot back when it is disconnected.
+	#[error("the light client already holds {limit} connections")]
+	TooManyConnections {
+		/// How many slots there are.
+		limit: u32,
+	},
+	/// A watch could not start for a reason the variants above do not name,
+	/// such as no thread being available to deliver it.
 	#[error("{reason}")]
-	Lifecycle {
+	Watch {
+		/// Human-readable failure reason.
+		reason: String,
+	},
+	/// A metrics read failed for a reason the variants above do not name.
+	#[error("{reason}")]
+	Metrics {
 		/// Human-readable failure reason.
 		reason: String,
 	},
@@ -290,8 +313,8 @@ pub trait ChainMessageListener: Send + Sync {
 pub trait ChainLifecycleListener: Send + Sync {
 	/// Called with the current state, then once per change.
 	fn on_lifecycle(&self, state: ChainLifecycle) -> Result<(), ChainProviderError>;
-	/// Called once the watch has ended: stopped, the chain no longer running,
-	/// or `on_lifecycle` having failed.
+	/// Called once the watch has ended, for any reason. A watch ends when it is
+	/// stopped or the chain stops running, and when `on_lifecycle` fails.
 	fn on_ended(&self) -> Result<(), ChainProviderError>;
 }
 
@@ -535,8 +558,10 @@ impl ChainProvider {
 	) -> Result<Arc<ChainConnection>, ChainProviderError> {
 		refuse_inside_listener("connect")?;
 		let genesis = genesis_from(genesis_hash)?;
-		let connect_error =
-			|error: crate::ProviderError| ChainProviderError::Connect { reason: error.to_string() };
+		let connect_error = |error: crate::ProviderError| match error {
+			crate::ProviderError::TooManyConnections { limit } => too_many_connections(limit),
+			other => ChainProviderError::Connect { reason: other.to_string() },
+		};
 		let connection = match self.routes {
 			Routes::LightClient => block_on(async {
 				self.inner.load_database_for_connect(genesis).await?;
@@ -558,23 +583,57 @@ impl ChainProvider {
 	/// `genesis_hash` (32 bytes). `listener` receives the current state, then
 	/// every change, until the watch is stopped or the chain stops running.
 	///
-	/// Fails when nothing is connected to the chain, so connect first.
+	/// Fails with `NotRunning` when nothing is connected to the chain, so
+	/// connect first.
 	pub fn watch_lifecycle(
 		&self,
 		genesis_hash: Vec<u8>,
 		listener: Arc<dyn ChainLifecycleListener>,
 	) -> Result<Arc<LifecycleWatch>, ChainProviderError> {
-		let states = self
-			.inner
-			.lifecycle(genesis_from(genesis_hash)?)
-			.map_err(|error| ChainProviderError::Lifecycle { reason: error.to_string() })?;
+		let states =
+			self.inner.lifecycle(genesis_from(genesis_hash)?).map_err(|error| match error {
+				crate::ProviderError::NotRunning { genesis } => not_running(genesis),
+				other => ChainProviderError::Watch { reason: other.to_string() },
+			})?;
 		let (states, stop) = futures::stream::abortable(states);
 		spawn_pump("truapi-lifecycle", pump_lifecycle(states, listener)).map_err(|error| {
-			ChainProviderError::Lifecycle {
+			ChainProviderError::Watch {
 				reason: format!("could not start the lifecycle pump: {error}"),
 			}
 		})?;
 		Ok(Arc::new(LifecycleWatch { stop }))
+	}
+
+	/// Read the counters and gauges the light client keeps for the chain
+	/// identified by `genesis_hash` (32 bytes). A host that follows them reads
+	/// on a timer of its own.
+	///
+	/// Reading does not keep the chain running. Each read is a JSON-RPC
+	/// request on the chain, so reads count in `jsonrpcRequestsTotal`.
+	///
+	/// Fails with `NotRunning` when nothing is connected to the chain, so
+	/// connect first.
+	pub async fn read_metrics(
+		&self,
+		genesis_hash: Vec<u8>,
+	) -> Result<ChainMetrics, ChainProviderError> {
+		self.inner
+			.read_metrics(genesis_from(genesis_hash)?)
+			.await
+			.map_err(|error| match error {
+				crate::ProviderError::NotRunning { genesis } => not_running(genesis),
+				other => ChainProviderError::Metrics { reason: other.to_string() },
+			})
+	}
+}
+
+fn not_running(genesis: [u8; 32]) -> ChainProviderError {
+	ChainProviderError::NotRunning { genesis_hash: genesis.to_vec() }
+}
+
+fn too_many_connections(limit: usize) -> ChainProviderError {
+	ChainProviderError::TooManyConnections {
+		limit: u32::try_from(limit).expect("the connection ceiling is a small constant"),
 	}
 }
 
