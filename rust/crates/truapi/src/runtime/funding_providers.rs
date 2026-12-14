@@ -23,7 +23,6 @@ use super::{
 	services::RuntimeServices,
 };
 use crate::{
-	host_internal::product_manifest::ProductBrand,
 	host_logic::{
 		funding_providers::{
 			FundingAmountLimits, FundingCandidate, FundingCountry, FundingNetworkLimits,
@@ -34,7 +33,7 @@ use crate::{
 		funding_view,
 		worker_manifest::WorkerManifest,
 	},
-	platform::{CoreStorageKey, ProductId},
+	platform::{CoreStorageKey, ProductBrand, ProductId},
 	unix_time::current_unix_millis,
 	wake::WakeSignal,
 };

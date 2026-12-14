@@ -11,11 +11,7 @@ interface ProductGameOsAccess {
     suspend fun requestCalendar(): Result<Unit>
 }
 
-// The message is the reason the product receives, and skipReason is what telemetry reports.
-class ReminderPermissionRefused(
-    val skipReason: GameReminderSkipReason,
-    message: String,
-) : IllegalStateException(message)
+/** The message is the reason the product receives for a precondition the OS turned down. */
+class ReminderPermissionRefused(message: String) : IllegalStateException(message)
 
-fun reminderPermissionRefused(skipReason: GameReminderSkipReason, message: String): Result<Unit> =
-    Result.failure(ReminderPermissionRefused(skipReason, message))
+fun reminderPermissionRefused(message: String): Result<Unit> = Result.failure(ReminderPermissionRefused(message))

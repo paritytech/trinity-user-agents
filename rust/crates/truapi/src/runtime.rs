@@ -24,6 +24,8 @@ mod funding;
 mod funding_providers;
 mod funding_quotes;
 mod funding_telemetry;
+#[cfg(not(target_arch = "wasm32"))]
+mod honour;
 mod host_accounts;
 mod host_grants;
 mod host_session;
@@ -37,6 +39,7 @@ pub mod product_manifest;
 mod product_subtree;
 mod remote_account_holder;
 mod renderer;
+mod review_content;
 mod ring_vrf_registry;
 mod served;
 /// Role-neutral runtime services shared by product-facing runtimes.
@@ -83,6 +86,8 @@ pub use remote_account_holder::RemoteAccountHolder;
 type ContactsPicker =
 	(Arc<dyn crate::platform::ContactsPlatform>, crate::runtime::contacts::ContactHandleKey);
 use futures::{FutureExt, StreamExt, pin_mut};
+#[cfg(not(target_arch = "wasm32"))]
+pub use honour::with_honour;
 pub use host_accounts::HostAccounts;
 pub use pairing_host::PairingHost;
 use product_accounts::ProductAccounts;
@@ -181,6 +186,10 @@ const AUTHORITY_CANCEL_UNWIND_GRACE: Duration = Duration::from_secs(2);
 /// Keep this above the signing host's 240-second propagation ceiling while
 /// still bounding an unanswered request.
 const RESOURCE_ALLOCATION_REMOTE_AUTHORITY_RESPONSE_TIMEOUT: Duration = Duration::from_mins(5);
+/// An Honour vote or clear waits on the user's sheet, then for its proof and
+/// registration.
+const HONOUR_REMOTE_AUTHORITY_RESPONSE_TIMEOUT: Duration = Duration::from_mins(5);
+
 /// End-to-end timeout for an in-core Bulletin preimage submit, starting after
 /// the permission check. It covers allowance allocation, chain submission, and
 /// one optional allowance refresh and retry. A first live allocation may need
@@ -771,6 +780,20 @@ impl ProductConnection {
 		}))
 	}
 
+	/// Record one side of this product's card when the host keeps faces for offline display.
+	pub fn record_pocket_face(
+		&self,
+		card_id: &str,
+		side: latest::PocketCardSide,
+	) -> Option<crate::PocketFaceRecorder> {
+		Some(self.services.pocket_face_store()?.open_recorder(
+			self.product_id(),
+			card_id,
+			side,
+			&self.services.spawner,
+		))
+	}
+
 	/// Records that this connection's product drew the back of `card_id`, so
 	/// presses on that back may reach it.
 	pub fn mark_back_drawn(&self, card_id: String) {
@@ -961,14 +984,15 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 			.accounts
 			.current_session()
 			.ok_or(CallError::Domain(latest::HostContactsPickError::NotConnected))?;
-		let handle_key = self.accounts.contact_handle_key(&session).map_err(|error| match error {
-			AuthorityError::Disconnected => {
-				CallError::Domain(latest::HostContactsPickError::NotConnected)
-			},
-			other => CallError::Domain(latest::HostContactsPickError::Unknown {
-				reason: other.to_string(),
-			}),
-		})?;
+		let handle_key =
+			self.accounts.contact_handle_key(&session).map_err(|error| match error {
+				AuthorityError::Disconnected => {
+					CallError::Domain(latest::HostContactsPickError::NotConnected)
+				},
+				other => CallError::Domain(latest::HostContactsPickError::Unknown {
+					reason: other.to_string(),
+				}),
+			})?;
 		Ok((platform, handle_key))
 	}
 }
@@ -1384,7 +1408,9 @@ impl<H: AccountHolder> Contacts for ProductRuntimeHost<H> {
 					until_cancelled(cx, platform.contact_usernames(&self.connection.product))
 						.await
 						.map_err(|cancelled| {
-							CallError::Domain(latest::GenericError { reason: cancelled.to_string() })
+							CallError::Domain(latest::GenericError {
+								reason: cancelled.to_string(),
+							})
 						})?
 						.map_err(CallError::Domain)?;
 				match listing {

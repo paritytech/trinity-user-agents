@@ -41,9 +41,9 @@ needs one.
 
 ## Proposal
 
-A build config is a small JSON file that names one stack by its link, which holds the descriptor's URL and the
-publisher's key. A build has one config for each stack it offers. Every mobile build offers one stack, and some dotli
-deployments offer several.
+A build config is a small JSON file that names one stack by its link, which holds the descriptor's URL and, for a signed
+stack, the publisher's key. A build has one config for each stack it offers. Every mobile build offers one stack, and
+some dotli deployments offer several.
 
 ```mermaid
 flowchart LR
@@ -217,13 +217,15 @@ A test in `truapi-host-cli` runs the same checks, except the one on `expiresAt`,
 pull request. It also checks each config's stack and link against `known-stacks.json`.
 
 After it bundles a stack, `scripts/update-stacks.sh` runs `stack verify --config` on each config in `stacks/` that names
-that stack. If the new copy fails one, the script puts back the previous copy and its `stacks/light-specs/` file, and
-reports the stack as not refreshed, as it does for a stack it cannot fetch. The pull request then carries the other
-stacks, and the run goes red. The first scheduled run after that pull request is merged or closed tries the stack again,
-so the stack comes in once its publisher fixes it.
+that stack, if the config passed the same check with the committed copy before the refresh. If the new copy fails one,
+the script puts back the previous copy and its `stacks/light-specs/` file, and reports the stack as not refreshed, as it
+does for a stack it cannot fetch. The pull request then carries the other stacks, and the run goes red. The first
+scheduled run after that pull request is merged or closed tries the stack again, so the stack comes in once its
+publisher fixes it.
 
 The refresh and the iOS Release pipeline run the released `truapi-host`. While that release has no `--config`, both skip
-the check.
+the check. The test in `truapi-host-cli` still checks a config the refresh skips, such as one whose committed copy is
+past `expiresAt`, and fails on the refresh's pull request when the refreshed copy breaks it.
 
 ## Alternatives we rejected
 

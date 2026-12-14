@@ -1,14 +1,11 @@
 use trinity_stack::{FetchRequest, Served};
 
 use super::*;
-use crate::{
-	stack::signed_pointer,
-	test_support::{
-		TEST_STACK_PEOPLE, TEST_STACK_WIPED_PEOPLE, on_testnet, published_test_descriptor,
-		redeployed_reserved_test_descriptor, refused_for_pinned, reserved_test_descriptor,
-		sign_test_descriptor, stack_status, stored_test_record, test_chain, test_light_spec,
-		without_bulletin,
-	},
+use crate::test_support::{
+	TEST_STACK_PEOPLE, TEST_STACK_WIPED_PEOPLE, on_testnet, published_test_descriptor,
+	redeployed_reserved_test_descriptor, refused_for_pinned, reserved_test_descriptor,
+	sign_test_descriptor, stack_status, stored_test_record, test_chain, test_light_spec,
+	without_bulletin,
 };
 
 const START: i64 = 1_800_000_000;
@@ -32,7 +29,7 @@ fn load_reserving(
 	reserved_values: ReservedValuesPolicy,
 ) -> StackSource {
 	let (link, bytes) = sign_test_descriptor(bundled);
-	let pointer = signed_pointer(&link).expect("test link carries a key");
+	let pointer = Pointer::from_link(&link).expect("test link reads");
 	StackSource::load(pointer, &bytes, stored, reserved_values, START)
 		.expect("bundled copy is valid")
 }
@@ -298,7 +295,7 @@ fn a_refreshed_copy_that_names_an_extra_reserved_value_is_refused() {
 fn a_stored_copy_that_names_an_extra_reserved_value_is_ignored() {
 	let bundled = published_test_descriptor(1, "first", TEST_STACK_PEOPLE);
 	let (link, _) = sign_test_descriptor(&bundled);
-	let pointer = signed_pointer(&link).expect("test link carries a key");
+	let pointer = Pointer::from_link(&link).expect("test link reads");
 	let on_extra_genesis = published_test_descriptor(2, "first", EXTRA_RESERVED_GENESIS);
 	let mut reader = StackReader::new(Refresh::Never);
 	let record = reader
@@ -334,7 +331,7 @@ fn a_stored_copy_that_names_an_extra_reserved_value_is_ignored() {
 fn a_bundled_copy_the_policy_refuses_fails_the_start_with_or_without_a_stored_copy() {
 	let bundled = published_test_descriptor(1, "first", EXTRA_RESERVED_GENESIS);
 	let (link, bytes) = sign_test_descriptor(&bundled);
-	let pointer = signed_pointer(&link).expect("test link carries a key");
+	let pointer = Pointer::from_link(&link).expect("test link reads");
 	let newer = stored_test_record(&published_test_descriptor(2, "first", TEST_STACK_PEOPLE), 0);
 
 	let start = |stored, reserved_values| {

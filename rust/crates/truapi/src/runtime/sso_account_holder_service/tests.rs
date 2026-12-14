@@ -62,3 +62,81 @@ fn allocation_transcript_includes_single_line_item_failures() {
 		Some("Requested resource is not available: rpc failed; provider down")
 	);
 }
+
+mod honour {
+	use truapi::latest::{HonourAction, HonourDirection, HonourSubject};
+
+	use super::*;
+	use crate::{
+		host_internal::sso_messages::{HonourError, RemoteMessageData, v1},
+		host_logic::root_entropy::RootEntropy,
+		platform::{HonourNotice, HonourSheet},
+		runtime::{
+			LocalActivation,
+			sso_service::Dispatch,
+			tests::{ENTROPY, signing_runtime_on_asset_hub},
+		},
+		test_support::{StubPlatform, UNSERVED_GENESIS, people_chain_with_empty_ring},
+	};
+
+	/// The phone casts a paired host's vote, so the user must see the sheet
+	/// for the product on that host, and the host gets the reason only after
+	/// the user saw it.
+	#[test]
+	fn paired_product_vote_notice() {
+		let platform = Arc::new(StubPlatform {
+			rpc_method_responses: people_chain_with_empty_ring(),
+			..Default::default()
+		});
+		let (services, authority) =
+			signing_runtime_on_asset_hub(platform.clone(), UNSERVED_GENESIS);
+		let (_dir, db) = crate::store::open_temporary_core_db();
+		let engine = crate::durable::engine_on(db, crate::durable::DurableRegistry::new());
+		assert!(services.install_durable_engine(engine));
+		futures::executor::block_on(authority.activate_local_session(RootEntropy::new(ENTROPY)))
+			.unwrap();
+		let entropy = RootEntropy::new(ENTROPY);
+		let statement = entropy.derive_identity_keypair(services.stack().tld()).unwrap();
+		let (_, encryption) = entropy.derive_x25519_keypair(b"sso");
+		let service = authority
+			.sso_responder()
+			.open_service(statement.public.to_bytes(), encryption)
+			.unwrap();
+		let request = RemoteMessage::request(
+			"honour".to_string(),
+			ProductRequest {
+				calling_product_id: ProductId::for_test("myapp.dot"),
+				payload: HonourOperation {
+					subject: HonourSubject::DotNs(ProductId::for_test("chess.dot")),
+					action: HonourAction::Vote(HonourDirection::Up),
+				},
+			},
+		);
+
+		let Ok(Dispatch::Response(answer)) = futures::executor::block_on(service.answer(request))
+		else {
+			panic!("expected an Honour response")
+		};
+
+		let RemoteMessageData::V1(v1::RemoteMessage::HonourResponse(response)) =
+			answer.message.data
+		else {
+			panic!("expected an Honour response")
+		};
+		assert_eq!(response.payload, Err(HonourError::NotEligible));
+		let sheets = platform
+			.honour_reviews
+			.lock()
+			.unwrap()
+			.iter()
+			.map(|review| (review.calling_product_id.clone(), review.sheet.clone()))
+			.collect::<Vec<_>>();
+		assert_eq!(
+			sheets,
+			[(
+				ProductId::for_test("myapp.dot"),
+				HonourSheet::Notice { reason: HonourNotice::NotEligible },
+			)]
+		);
+	}
+}

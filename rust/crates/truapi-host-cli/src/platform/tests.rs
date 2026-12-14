@@ -160,6 +160,77 @@ async fn approval_policy_changes_apply_to_future_confirmations() {
 	assert_eq!(platform.approval_policy(), ApprovalPolicy::Prompt);
 }
 
+fn honour_vote_review() -> UserConfirmationReview {
+	UserConfirmationReview::Honour(HonourReview {
+		calling_product_id: ProductId::for_test("browse.dot"),
+		subject: api::HonourSubject::DotNs(ProductId::for_test("chess.dot")),
+		action: api::HonourAction::Vote(api::HonourDirection::Up),
+		sheet: HonourSheet::Confirm { removal: None },
+	})
+}
+
+/// A platform under `--auto-accept` whose terminal UI is closed, so a prompt
+/// is declined at once.
+fn auto_accept_platform_with_closed_ui() -> Arc<CliPlatform> {
+	let (ui, handle) = crate::terminal_ui::TerminalUi::new(
+		"test",
+		ChainBackend::Rpc,
+		ProductId::for_test("browse.dot"),
+		"session",
+		Vec::new(),
+		String::new(),
+	);
+	drop(ui);
+	CliPlatform::new(&test_network(), None, ApprovalPolicy::AutoAccept, Some(handle))
+}
+
+/// A vote, a clear and a notice are the user's own decision, so
+/// `--auto-accept` leaves an Honour sheet to a prompt, here declined by the
+/// closed terminal, while it still approves every other confirmation.
+#[tokio::test]
+async fn honour_sheet_prompt_under_auto_accept() {
+	let platform = auto_accept_platform_with_closed_ui();
+	let disclosure =
+		UserConfirmationReview::IdentityDisclosure(truapi::platform::IdentityDisclosureReview {
+			product_id: ProductId::for_test("browse.dot"),
+		});
+
+	assert_eq!(
+		(
+			platform.confirm_user_action(honour_vote_review()).await,
+			platform.confirm_user_action(disclosure).await,
+		),
+		(Ok(false), Ok(true))
+	);
+}
+
+/// An end-to-end suite answers an Honour sheet through the scripted
+/// decisions, which apply before the prompt.
+#[cfg(feature = "test-host")]
+#[tokio::test]
+async fn scripted_honour_approval() {
+	let mut platform = auto_accept_platform_with_closed_ui();
+	Arc::get_mut(&mut platform).expect("the platform is shared").action_decisions =
+		parse_action_decisions("cast Honour vote", "");
+
+	assert_eq!(platform.confirm_user_action(honour_vote_review()).await, Ok(true));
+}
+
+#[cfg(feature = "test-host")]
+#[test]
+fn action_decisions_by_label() {
+	let decisions =
+		parse_action_decisions("cast Honour vote, clear Honour vote,", "clear Honour vote");
+
+	assert_eq!(
+		decisions,
+		HashMap::from([
+			("cast Honour vote".to_string(), PermissionDecision::AllowOnce),
+			("clear Honour vote".to_string(), PermissionDecision::Deny),
+		])
+	);
+}
+
 /// A pairing user's directory is named by its account, so a username that
 /// changes, as after a stack wipe, keeps the user's storage, and another
 /// account that gets the username starts from its own. The CLI switches on
@@ -592,6 +663,35 @@ fn vrf_approval_names_both_products_without_dumping_transcript_values() {
 		"Product caller.dot requested a VRF signature for the target.dot account over 1 transcript items."
 	);
 	assert!(!detail.contains("[66"));
+}
+
+/// The CLI approves what the core rendered, so it prints the call and the
+/// account that signs it.
+#[test]
+fn content_approval_shows_the_call_the_account_and_the_details() {
+	let review = UserConfirmationReview::Content(truapi::platform::ContentReview {
+		requester: truapi::platform::ConfirmationRequester {
+			product_id: ProductId::for_test("caller.dot"),
+			brand: None,
+		},
+		origin: truapi::platform::ConfirmationOrigin::ProductAccount(api::ProductAccountId {
+			dot_ns_identifier: ProductId::for_test("target.dot"),
+			derivation_index: api::DerivationIndex::Index(0),
+		}),
+		title: truapi::platform::ConfirmationTitle::Call {
+			pallet_name: "System".to_string(),
+			call_name: "remark".to_string(),
+		},
+		blocks: vec![truapi::platform::ConfirmationBlock::Text("{}".to_string())],
+	});
+
+	let (action, detail) = approval_summary(&review);
+
+	assert_eq!(action, "confirm call");
+	assert_eq!(
+		detail,
+		"Product caller.dot requested System.remark from the target.dot account.\n\n{}"
+	);
 }
 
 #[test]

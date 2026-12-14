@@ -213,7 +213,7 @@ pub struct FundingCandidate {
 	/// serve any rail, whatever its answers confirmed so far.
 	pub declares_routes: bool,
 	/// The name and icon its root manifest gives it, once the core has one.
-	pub brand: Option<crate::host_internal::product_manifest::ProductBrand>,
+	pub brand: Option<crate::platform::ProductBrand>,
 }
 
 impl FundingCandidate {

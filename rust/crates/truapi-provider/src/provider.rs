@@ -432,6 +432,27 @@ impl EmbeddedChainProvider {
 		.boxed())
 	}
 
+	/// Read the counters and gauges the embedded light client keeps for
+	/// `genesis_hash`. A host that follows them reads on a timer of its own.
+	///
+	/// Reading does not keep the chain running. Each read is a JSON-RPC
+	/// request on the chain, so reads count in `jsonrpcRequestsTotal`.
+	///
+	/// Fails with [`ProviderError::NotRunning`] when the client is not running
+	/// the chain, so connect first, or stops running it before it answers.
+	pub async fn read_metrics(
+		&self,
+		genesis_hash: [u8; 32],
+	) -> Result<crate::ChainMetrics, ProviderError> {
+		// A chain the provider cannot resolve was never connected, so the client
+		// is not running it.
+		let resolved = self
+			.resolve(genesis_hash)
+			.map_err(|_| ProviderError::NotRunning { genesis: genesis_hash })?;
+		let relay = resolved.relay.map(|(relay, _)| relay);
+		self.light.read_metrics(genesis_hash, &resolved.source, relay).await
+	}
+
 	/// The relay a connect to `genesis_hash` brings up, from where the chain
 	/// resolves: the registry, then the stack, then the catalog. A chain that
 	/// is not a parachain has none.

@@ -106,12 +106,11 @@ dependencies {
 
 apply(from = rootProject.file("gradle/truapi-unit-tests.gradle.kts"))
 
-// The stack assets the app ships, which :bindings:truapi-host syncs from the core checkout.
-val stackAssetsDir = project(":bindings:truapi-host").layout.buildDirectory.dir("truapi-stacks")
+// The core checkout's `stacks/`, where each build config sits beside the descriptor copy it names.
+val coreStacksDir: File = rootProject.file("../../stacks")
 
 tasks.withType<Test>().configureEach {
-    // The deeplink tests read those stacks' share hosts, so a refreshed stack reruns them.
-    dependsOn(":bindings:truapi-host:syncStacks")
-    inputs.dir(stackAssetsDir).withPropertyName("stackAssets").withPathSensitivity(PathSensitivity.RELATIVE)
-    systemProperty("truapi.stackAssets", stackAssetsDir.get().asFile.relativeTo(projectDir).path)
+    // The deeplink tests read the share hosts of every config's stack, so a refreshed stack reruns them.
+    inputs.dir(coreStacksDir).withPropertyName("stacks").withPathSensitivity(PathSensitivity.RELATIVE)
+    systemProperty("truapi.stacks", coreStacksDir.relativeTo(projectDir).path)
 }

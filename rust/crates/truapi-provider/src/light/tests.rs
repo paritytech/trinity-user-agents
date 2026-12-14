@@ -10,7 +10,7 @@ use futures::{
 
 use super::LightState;
 use crate::{
-	ChainSource, ConnectionTypes, EmbeddedChainProvider,
+	ChainSource, ConnectionTypes, EmbeddedChainProvider, ProviderError,
 	platform::ChainProvider,
 	test_specs::{PARACHAIN_GENESIS, PARACHAIN_SPEC, RELAY_GENESIS, RELAY_SPEC},
 };
@@ -114,10 +114,7 @@ fn connections_are_capped_and_closing_one_frees_a_slot() {
 	let error = block_on(provider.connect(RELAY_GENESIS))
 		.err()
 		.expect("a connect over the cap must fail");
-	assert_eq!(
-		error.to_string(),
-		format!("the light client already holds {} connections", super::MAX_CONNECTIONS)
-	);
+	assert_eq!(error, ProviderError::TooManyConnections { limit: super::MAX_CONNECTIONS });
 
 	held.pop().expect("one to close").close();
 	block_on(provider.connect(RELAY_GENESIS)).expect("the closed connection freed its slot");
@@ -163,10 +160,7 @@ fn a_parachain_connection_spends_one_slot() {
 	let error = block_on(provider.connect(PARACHAIN_GENESIS))
 		.err()
 		.expect("a connect over the cap must fail");
-	assert_eq!(
-		error.to_string(),
-		format!("the light client already holds {} connections", super::MAX_CONNECTIONS)
-	);
+	assert_eq!(error, ProviderError::TooManyConnections { limit: super::MAX_CONNECTIONS });
 }
 
 /// A chain that was never connected is not running, so there is nothing to
@@ -357,6 +351,23 @@ fn statement_requests_are_not_held() {
 	assert_eq!(frame_id(&frame), 2, "the statement subscription is not held");
 }
 
+/// smoldot answers the `sudo_unstable_` calls from the client's own state, so a
+/// metrics reading taken to follow a warp sync must not wait it out. It is
+/// answered while the `rpc_methods` sent ahead of it is still held.
+#[test]
+fn sudo_unstable_requests_are_not_held() {
+	let provider = offline_provider();
+	let connection = block_on(provider.connect(RELAY_GENESIS)).expect("offline add_chain succeeds");
+	let mut responses = connection.responses();
+	connection.send(r#"{"jsonrpc":"2.0","id":1,"method":"rpc_methods","params":[]}"#.to_owned());
+	connection.send(
+		r#"{"jsonrpc":"2.0","id":2,"method":"sudo_unstable_metrics","params":[]}"#.to_owned(),
+	);
+
+	let frame = block_on(responses.next()).expect("the connection stays alive");
+	assert_eq!(frame_id(&frame), 2, "the metrics request is not held");
+}
+
 /// A chain that has not synced must not hold requests without limit: the
 /// ones past the budget are refused, and the ones within it are answered
 /// once the chain syncs.
@@ -462,6 +473,125 @@ fn an_unconnected_chain_has_no_lifecycle() {
 	let provider = offline_provider();
 	let error = provider.lifecycle(RELAY_GENESIS).err().expect("nothing runs the chain");
 	assert!(error.to_string().contains("connect to it first"), "unexpected: {error}");
+}
+
+/// Whether `reading` carries smoldot's finalized height, the metric every
+/// chain reports from its first reading on.
+fn reports_finalized_height(reading: &crate::ChainMetrics) -> bool {
+	reading.metrics.iter().any(|metric| metric.name == "syncFinalizedBlockHeight")
+}
+
+/// A host reads on a timer of its own, so every read while the chain runs
+/// answers, and a read once it has stopped says so rather than keeping the
+/// chain running.
+#[test]
+fn metrics_are_read_while_the_chain_runs_and_not_after() {
+	let provider = offline_provider();
+	let connection = block_on(provider.connect(RELAY_GENESIS)).expect("offline add_chain succeeds");
+	let first =
+		block_on(provider.read_metrics(RELAY_GENESIS)).expect("a connected chain has metrics");
+	assert!(reports_finalized_height(&first), "unexpected reading: {first:?}");
+	block_on(provider.read_metrics(RELAY_GENESIS)).expect("a later read answers too");
+
+	connection.close();
+	assert!(!provider.is_connected(RELAY_GENESIS), "reading does not hold the chain");
+	assert_eq!(
+		block_on(provider.read_metrics(RELAY_GENESIS)),
+		Err(ProviderError::NotRunning { genesis: RELAY_GENESIS })
+	);
+}
+
+/// A parachain's reader names its relay, which it has to find among the
+/// chains the client runs.
+#[test]
+fn a_parachain_has_metrics_while_it_runs() {
+	let provider = EmbeddedChainProvider::builder()
+		.chain(RELAY_GENESIS, ChainSource::light_client(RELAY_SPEC).build())
+		.parachain(
+			PARACHAIN_GENESIS,
+			ChainSource::light_client(PARACHAIN_SPEC).build(),
+			RELAY_GENESIS,
+		)
+		.build();
+	let connection = block_on(provider.connect(PARACHAIN_GENESIS)).expect("parachain connects");
+	let reading = block_on(provider.read_metrics(PARACHAIN_GENESIS))
+		.expect("the parachain reports a reading");
+	assert!(reports_finalized_height(&reading), "unexpected reading: {reading:?}");
+
+	connection.close();
+	assert_eq!(
+		block_on(provider.read_metrics(PARACHAIN_GENESIS)),
+		Err(ProviderError::NotRunning { genesis: PARACHAIN_GENESIS })
+	);
+}
+
+/// The reader of a run that stopped names an add smoldot has removed, so a
+/// later run of the same chain has to read through a reader of its own.
+#[test]
+fn a_later_run_of_a_chain_reads_through_its_own_reader() {
+	let provider = offline_provider();
+	let first_run = block_on(provider.connect(RELAY_GENESIS)).expect("first run");
+	block_on(provider.read_metrics(RELAY_GENESIS)).expect("the first run has metrics");
+	first_run.close();
+
+	let _second_run = block_on(provider.connect(RELAY_GENESIS)).expect("second run");
+	block_on(provider.read_metrics(RELAY_GENESIS)).expect("the second run has metrics");
+}
+
+/// A host at the connection cap can still read: a chain has one reader at
+/// most, so readers cannot leak the way connections can.
+#[test]
+fn reading_takes_no_connection_slot() {
+	let provider = offline_provider();
+	let _held: Vec<_> = (0..super::MAX_CONNECTIONS)
+		.map(|_| block_on(provider.connect(RELAY_GENESIS)).expect("connect under the cap"))
+		.collect();
+	block_on(provider.read_metrics(RELAY_GENESIS)).expect("a read at the cap answers");
+}
+
+/// Reads of one chain share its reader, so each has to get its own answer
+/// rather than one taking both and the other waiting forever.
+#[test]
+fn concurrent_reads_each_get_an_answer() {
+	let provider = offline_provider();
+	let _connection =
+		block_on(provider.connect(RELAY_GENESIS)).expect("offline add_chain succeeds");
+	let reads =
+		future::join(provider.read_metrics(RELAY_GENESIS), provider.read_metrics(RELAY_GENESIS));
+	let deadline = futures_timer::Delay::new(Duration::from_secs(10));
+	let Either::Left(((first, second), _)) = block_on(future::select(Box::pin(reads), deadline))
+	else {
+		panic!("a read never got its answer");
+	};
+	first.expect("the first read answers");
+	second.expect("the second read answers");
+}
+
+#[test]
+fn an_unconnected_chain_has_no_metrics() {
+	let provider = offline_provider();
+	assert_eq!(
+		block_on(provider.read_metrics(RELAY_GENESIS)),
+		Err(ProviderError::NotRunning { genesis: RELAY_GENESIS })
+	);
+}
+
+/// A parachain's read also needs its relay, but the error names the chain
+/// the host asked about, which is the one it has to connect.
+#[test]
+fn an_unconnected_parachain_is_the_chain_named_as_not_running() {
+	let provider = EmbeddedChainProvider::builder()
+		.chain(RELAY_GENESIS, ChainSource::light_client(RELAY_SPEC).build())
+		.parachain(
+			PARACHAIN_GENESIS,
+			ChainSource::light_client(PARACHAIN_SPEC).build(),
+			RELAY_GENESIS,
+		)
+		.build();
+	assert_eq!(
+		block_on(provider.read_metrics(PARACHAIN_GENESIS)),
+		Err(ProviderError::NotRunning { genesis: PARACHAIN_GENESIS })
+	);
 }
 
 #[test]

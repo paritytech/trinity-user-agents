@@ -23,8 +23,7 @@ private func makeRegistryPool(chainRegistry: ChainRegistryProtocol) -> TrUAPIV2S
     TrUAPIV2SpecConnectionPool(
         chainRegistry: chainRegistry,
         applicationHandler: MockApplicationHandler(),
-        dateProvider: MockDateProvider(),
-        logger: Logger.shared
+        dateProvider: MockDateProvider()
     )
 }
 
@@ -291,8 +290,7 @@ struct RustRuntimeBridgeTests {
         #expect(reason == "calendar access is turned off")
         #expect(asker.asked == [.alarm, .calendar])
         #expect(gameReminders.scheduled.isEmpty)
-        #expect(try gameReminders.refused == [gameReminderRefusal(.calendarRefused)])
-        #expect(gameReminders.cancelled.isEmpty)
+        #expect(try gameReminders.cancelled == [ProductId("game.dot")])
     }
 
     /// From iOS 26.1 the alarm is required: notifications are not a fallback.
@@ -312,8 +310,7 @@ struct RustRuntimeBridgeTests {
         #expect(reason == "alarms are turned off")
         #expect(asker.asked == [.alarm])
         #expect(gameReminders.scheduled.isEmpty)
-        #expect(try gameReminders.refused == [gameReminderRefusal(.alarmsRefused)])
-        #expect(gameReminders.cancelled.isEmpty)
+        #expect(try gameReminders.cancelled == [ProductId("game.dot")])
     }
 
     @Test func scheduleReminderWithoutAnAlarmRejectsRefusedNotificationsWithoutAskingTheCalendar() async throws {
@@ -332,8 +329,7 @@ struct RustRuntimeBridgeTests {
         #expect(reason == "notifications are not allowed")
         #expect(asker.asked == [.notifications])
         #expect(gameReminders.scheduled.isEmpty)
-        #expect(try gameReminders.refused == [gameReminderRefusal(.notificationsRefused)])
-        #expect(gameReminders.cancelled.isEmpty)
+        #expect(try gameReminders.cancelled == [ProductId("game.dot")])
     }
 
     // MARK: remotePermission
@@ -809,12 +805,6 @@ private func gameReminderCall(ringAlarm: Bool) throws -> MockGameReminderSchedul
         ringAlarm: ringAlarm,
         addCalendarEvent: true
     )
-}
-
-private func gameReminderRefusal(
-    _ reason: GameReminderEvent.SkipReason
-) throws -> MockGameReminderScheduler.Refusal {
-    try .init(productId: ProductId("game.dot"), startsAt: Date(timeIntervalSince1970: 2_000_000_000), reason: reason)
 }
 
 /// The reason of the host rejection `body` threw, nil when it returned, or the

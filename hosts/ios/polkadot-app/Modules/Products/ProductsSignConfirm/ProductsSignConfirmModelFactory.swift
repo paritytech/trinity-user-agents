@@ -66,7 +66,18 @@ private extension ProductsSignConfirmModelFactory {
             return try makeRawContent(payload: payload, watermarked: watermarked)
         case let .signVrf(review):
             return makeVrfContent(request: review.request)
+        case let .content(review):
+            return makeRenderedContent(review)
         }
+    }
+
+    /// The core rendered this review in full, so the sheet shows it as given and decodes nothing.
+    func makeRenderedContent(_ review: ContentReview) -> SigningContent {
+        SigningContent(
+            descriptionText: review.title.callName,
+            detailsText: review.blocks.map(\.body).joined(separator: "\n"),
+            isTransaction: true
+        )
     }
 
     func makeTransactionContent(callBytes: Data, genesisHash: Data) async throws -> SigningContent {
@@ -140,6 +151,13 @@ private extension ProductsSignConfirmModelFactory {
         case let .createTransaction(.product(_, payload)): productAccountText(payload.signer)
         case let .createTransaction(.legacyAccount(account, _)): legacyAccountText(account)
         case let .signVrf(review): productAccountText(review.request.account)
+        case let .content(review): originAccountText(review.origin)
+        }
+    }
+
+    func originAccountText(_ origin: ConfirmationOrigin) -> String {
+        switch origin {
+        case let .productAccount(account): productAccountText(account)
         }
     }
 
@@ -180,6 +198,23 @@ private extension ProductsSignConfirmModelFactory {
         switch review {
         case let .product(_, request, watermarked): (request.payload, watermarked)
         case let .legacyAccount(_, request, watermarked): (request.payload, watermarked)
+        }
+    }
+}
+
+private extension ConfirmationTitle {
+    /// The call's pallet and function, as `Balances.transfer_keep_alive`.
+    var callName: String {
+        switch self {
+        case let .call(palletName, callName): "\(palletName).\(callName)"
+        }
+    }
+}
+
+private extension ConfirmationBlock {
+    var body: String {
+        switch self {
+        case let .text(text): text
         }
     }
 }
