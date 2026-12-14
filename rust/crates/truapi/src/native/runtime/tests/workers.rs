@@ -1,9 +1,26 @@
-use super::*;
 use crate::{
-	RendererObserver, WorkerAttempt, WorkerEngine, WorkerExecution, WorkerLaunch, WorkerObserver,
-	WorkerState,
+	HostRuntime, NativeMaterialsObserver, NativeSubscription, ProductId, RendererObserver, Spawner,
+	WorkerAttempt, WorkerEngine, WorkerExecution, WorkerLaunch, WorkerObserver, WorkerState,
+	WsBridgeStartError,
+	native::{
+		ExecutionCallbacks, HostRejection, HostRuntimeConfig, NativeProductExecution,
+		NativeTrUApiHostRuntime,
+		tests::{
+			EventCallbacks, bridge_closed_leaving, handshake_frame, native_host_runtime_config,
+			text_chat_action,
+		},
+	},
 };
-use std::{sync::mpsc, time::Duration};
+use futures::StreamExt;
+use std::{
+	sync::{
+		Arc, Mutex, OnceLock,
+		atomic::{AtomicBool, Ordering},
+		mpsc,
+	},
+	time::Duration,
+};
+use truapi::latest;
 
 #[derive(Default)]
 struct RecordingEngine {
@@ -219,7 +236,9 @@ async fn a_chat_claim_can_only_release_its_own_share_of_the_pocket_worker() {
 
 #[tokio::test]
 async fn material_failures_follow_the_worker_that_drew_the_tree_across_reload() {
-	use truapi::versioned::{FromLatest, Versioned, renderer::HostRendererFailureSubscribeRequest};
+	use truapi::versioned::{
+		FromLatest, IntoLatest, Versioned, renderer::HostRendererFailureSubscribeRequest,
+	};
 
 	let (host, engine, product) =
 		setup_with(HostRuntimeConfig { materials_enabled: true, ..native_host_runtime_config() });
