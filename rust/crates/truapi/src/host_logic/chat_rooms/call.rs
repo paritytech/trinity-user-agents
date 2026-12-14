@@ -158,7 +158,7 @@ pub enum ChatRoomRuleAnswer {
 	/// For `EncodeRoomPreview`.
 	EncodeRoomPreview(Vec<u8>),
 	/// For `DecodeRoomPreview`.
-	DecodeRoomPreview(Option<ChatRoomPreview>),
+	DecodeRoomPreview(Option<Box<ChatRoomPreview>>),
 	/// For `RoomPolicy`.
 	RoomPolicy(ChatRoomPolicy),
 	/// For `RoomFooterKind`.
@@ -168,7 +168,7 @@ pub enum ChatRoomRuleAnswer {
 	/// For `RoomShowsPlaceholder`.
 	RoomShowsPlaceholder(bool),
 	/// For `ListRow`.
-	ListRow(ChatListRow),
+	ListRow(Box<ChatListRow>),
 	/// For `ListOrder`.
 	ListOrder(Vec<u32>),
 }
@@ -215,7 +215,7 @@ impl ChatRoomRuleCall {
 				Answer::EncodeRoomPreview(encode_chat_room_preview(preview, layout))
 			},
 			Self::DecodeRoomPreview { bytes, layout } => {
-				Answer::DecodeRoomPreview(decode_chat_room_preview(bytes, layout))
+				Answer::DecodeRoomPreview(decode_chat_room_preview(bytes, layout).map(Box::new))
 			},
 			Self::RoomPolicy { stored_config, footer } => {
 				Answer::RoomPolicy(chat_room_policy(stored_config, footer))
@@ -230,7 +230,7 @@ impl ChatRoomRuleCall {
 					holds_messages,
 				))
 			},
-			Self::ListRow { facts } => Answer::ListRow(chat_list_row(facts)),
+			Self::ListRow { facts } => Answer::ListRow(Box::new(chat_list_row(facts))),
 			Self::ListOrder { keys } => Answer::ListOrder(chat_list_order(keys)),
 		}
 	}
