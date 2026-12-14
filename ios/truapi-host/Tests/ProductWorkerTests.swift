@@ -25,7 +25,14 @@ struct ProductWorkerTests {
             Issue.record("An incompatible handshake must leave the worker pending")
             return
         }
+        let cancelled = Task { await pocket.waitForExecution() }
+        cancelled.cancel()
+        #expect(await cancelled.value == nil)
+        async let waitingChat = chat.waitForExecution()
+        chat.release()
         try await handshake(socket, codecVersion: 3)
+        #expect(await waitingChat == nil)
+        #expect(await chat.waitForExecution() == nil)
         let execution = try #require(await pocket.waitForExecution())
         let materials = try runtime.resolveMaterials(
             for: execution, tree: .spacer(modifiers: []), context: .pocketCard(cardId: "live"), floatFilterable: false
