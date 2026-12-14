@@ -20,7 +20,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Message from blocked contact"
+            "value" : "Message from a blocked contact"
           }
         }
       }
@@ -100,7 +100,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Incoming audio call"
+            "value" : "Incoming voice call"
           }
         }
       }
@@ -122,7 +122,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Sent you media file"
+            "value" : "Sent you a media file"
           }
         }
       }
@@ -166,7 +166,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "removed reaction"
+            "value" : "removed a reaction"
           }
         }
       }

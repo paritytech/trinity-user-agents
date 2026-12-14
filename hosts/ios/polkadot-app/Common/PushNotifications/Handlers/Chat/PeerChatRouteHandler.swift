@@ -35,17 +35,30 @@ final class PeerChatPushRouteHandler: ChatPushRouteHandler {
 private extension PeerChatPushRouteHandler {
     func resolveContact(_ userInfo: [AnyHashable: Any]) {
         if let accountId = userInfo[PushNotificationKeys.accountId] as? AccountId {
-            Task { @MainActor [weak self] in
-                self?.handle(chatId: .person(accountId))
+            openChat(missingContactMessage: "No contact found for tapped chat notification") { [weak self] in
+                try await self?.contactsStorage.getContact(by: accountId).asyncExecute()
             }
         } else if let pushId = userInfo[PushNotificationKeys.pushId] as? String {
-            Task { [weak self] in
-                guard let contact = try await self?.contactsStorage.getContact(byPushId: pushId).asyncExecute() else {
-                    self?.logger.warning("No contact found for push id \(pushId)")
+            openChat(missingContactMessage: "No contact found for push id \(pushId)") { [weak self] in
+                try await self?.contactsStorage.getContact(byPushId: pushId).asyncExecute()
+            }
+        }
+    }
+
+    func openChat(
+        missingContactMessage: String,
+        fetchContact: @escaping () async throws -> Chat.Contact?
+    ) {
+        Task { [weak self] in
+            do {
+                guard let contact = try await fetchContact() else {
+                    self?.logger.warning(missingContactMessage)
                     return
                 }
 
                 await self?.handle(chatId: .person(contact.accountId))
+            } catch {
+                self?.logger.error("Contact lookup for tapped chat notification failed: \(error)")
             }
         }
     }

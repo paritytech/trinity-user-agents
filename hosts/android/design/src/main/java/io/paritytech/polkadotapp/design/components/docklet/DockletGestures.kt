@@ -25,6 +25,8 @@ sealed interface DockletRelease {
 object DockletGestures {
     val DragSlop = 10.dp
     val TapSlop = 14.dp
+    val StripPullSlop = 8.dp
+    val StripTapTimeout = 600.milliseconds
 
     private val MinSwipeTravel = 120.dp
     private const val RubberBand = 1f / 3f

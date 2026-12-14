@@ -45,10 +45,6 @@ extension FundingActivityPresenter: FundingActivityPresenterProtocol {
         guard case let .pending(direction) = mode else { return }
         wireframe.startNew(direction: direction)
     }
-
-    func back() {
-        wireframe.back()
-    }
 }
 
 extension FundingActivityPresenter: FundingActivityInteractorOutputProtocol {

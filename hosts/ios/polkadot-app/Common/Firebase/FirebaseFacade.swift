@@ -71,14 +71,6 @@ extension FirebaseFacade: RemoteConfigManaging, ChainRegistryConfiguring {
         firebaseService.asyncWaitChainsForRemoteConfigValues()
     }
 
-    func asyncWaitXcmTransfers<T: Decodable>() -> CompoundOperationWrapper<T> {
-        firebaseService.asyncWaitXcmTransfers()
-    }
-
-    func asyncWaitXcmGeneralConfig<T: Decodable>() -> CompoundOperationWrapper<T> {
-        firebaseService.asyncWaitXcmGeneralConfig()
-    }
-
     func asyncWaitW3sMerchants<T: Decodable>() -> CompoundOperationWrapper<T> {
         firebaseService.asyncWaitW3sMerchants()
     }

@@ -1,41 +1,36 @@
 package io.paritytech.polkadotapp.common.presentation.deeplink
 
+import com.google.gson.JsonParser
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.truapi.BundledStack
-import uniffi.truapi.ReservedValuesPolicy
 import uniffi.truapi.Stack
 import uniffi.truapi.appDeeplinkScheme
 import java.io.File
 
-// A stack from the assets the app ships, as the core opens it.
-private fun bundledStack(name: String, allowsReservedValues: Boolean): Stack {
-    val stacks = File(System.getProperty("truapi.stackAssets"), "stacks")
-    return Stack.openBundled(
-        BundledStack(
-            pointer = File(stacks, "$name.link").readText().trim(),
-            descriptor = File(stacks, "$name.json").readBytes(),
-            reservedValues = ReservedValuesPolicy(allowed = allowsReservedValues),
-        ),
-    )
+// The core checkout's `stacks/`, where each build config sits beside the descriptor copy it names.
+private val STACKS = File(System.getProperty("truapi.stacks"))
+
+// The stack a build config selects, as the core opens it in a build that ships that config.
+private fun configuredStack(config: File): Stack {
+    val name = JsonParser.parseString(config.readText()).asJsonObject["name"].asString
+    val descriptor = File(STACKS, "$name.json").readBytes()
+    return Stack.openBundled(BundledStack(config = config.readBytes(), descriptor = descriptor))
 }
 
-private val PASEO = bundledStack("paseo-next-v2", allowsReservedValues = false)
+private val PASEO = configuredStack(File(STACKS, "nightly.build.json"))
 
-// The stacks the app bundles: previewnet, paseo-next-v2 and Polkadot.
-private val BUNDLED_STACKS = listOf(
-    bundledStack("previewnet", allowsReservedValues = false),
-    PASEO,
-    bundledStack("polkadot", allowsReservedValues = true),
-)
+// The stack of every build config in `stacks/`: each network a build of the app can run.
+private val CONFIGURED_STACKS = STACKS.listFiles { file -> file.name.endsWith(".build.json") }.orEmpty()
+    .map(::configuredStack)
 
 class DeeplinkWebHostNormalizerTest {
     @Test
     fun `every network's share domains and the app scheme reach the app through its intent filters`() {
         val manifest = File("../app/src/main/AndroidManifest.xml").readText()
-        val hosts = BUNDLED_STACKS.flatMap { it.productShareHosts() }.flatMap { listOf(it, "*.$it") }
+        val hosts = CONFIGURED_STACKS.flatMap { it.productShareHosts() }.flatMap { listOf(it, "*.$it") }
         val schemes = Regex("""android:scheme="([^"]+)"""").findAll(manifest).map { it.groupValues[1] }.toSet()
 
         hosts.forEach { host -> assertTrue(host, manifest.contains("android:host=\"$host\"")) }

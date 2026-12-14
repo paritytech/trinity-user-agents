@@ -35,14 +35,16 @@ core storage, which answers asynchronously.
 
 `ProductRuntimeConfig` configures both host roles. `stack` is the Trinity stack the host build runs:
 
-- `pointer`: the stack's link, `polkadotapp://stack?key=0x…&url=…`.
-- `descriptor`: the bytes of the signed copy the build bundles. The core checks it against the pointer's key.
-- `reservedValues`: the build's `ReservedValuesPolicy`. Its doc in [`src/runtime.ts`](src/runtime.ts) says what the core
-  reserves and which policies it refuses.
+- `config`: the bytes of the build config, a `*.build.json` file. The core reads the stack's link and the build's policy
+  on reserved values from it. The [truapi-host CLI README](../../../rust/crates/truapi-host-cli/README.md#trinity-stacks)
+  describes the format.
+- `descriptor`: the bytes of the descriptor copy the config names, as served. When the config's link carries a key, the
+  core checks the copy against it.
 
 The core takes every chain it uses, the network `getChainInfo` reports and the signing host's TLD from the descriptor.
-It refuses a pointer without a key, a descriptor without an Asset Hub, People or Bulletin chain, a field `stack` does
-not have, and the TLDs `li`, which share hosts end in, and `localhost`, whose names all resolve to the local machine.
+It refuses a config it cannot read, a link without a key in a config that allows reserved values, a descriptor without
+an Asset Hub, People or Bulletin chain, a field `stack` does not have, and the TLDs `li`, which share hosts end in, and
+`localhost`, whose names all resolve to the local machine.
 
 The core runs products under the stack's TLD. A product can also be named under `dot`: on a stack with another TLD that
 name is the stack's own product, so on `paseo` `chat-bot.dot` is `chat-bot.paseo`. `runtime.parseProductId(name)`
@@ -87,10 +89,12 @@ because it answers from its own chain spec. A `WasmProductRuntime` built on its 
 different hash, but has no status to report it in.
 
 The core keeps the last copy it verified in core storage, under the `StackRecord` key. It starts from that copy when it
-is newer than the bundled one and passes the checks a fetched copy has to pass. A stored copy the core would refuse,
-such as one that names a value `reservedValues` reserves or changes a field the bundled descriptor pins, the TLD among
-them, is ignored, and the core starts from the bundled copy. `create` waits a few seconds at most for that read, then
-starts from the bundled copy.
+passes the checks a fetched copy has to pass and is newer than the bundled one. For an unsigned stack, whose server may
+serve a lower `sequence`, it also starts from that copy when the server served it after a build on the same storage had
+the same bundled copy or one with a higher `sequence`. A stored copy the core would refuse, such as one that names a
+value the build config reserves or changes a field the bundled descriptor pins, the TLD among them, is ignored, and the
+core starts from the bundled copy. `create` waits a few seconds at most for that read, then starts from the bundled
+copy.
 
 Without `fetchStackDescriptor` the core stays on the copy it started from. The `/web` and `/node` hosts run the core in
 a worker, `worker-runtime`, that does not pass these callbacks yet and exposes no `stackStatus()` to the host, so a host
@@ -98,12 +102,14 @@ on them sees a refused chain only as failing calls.
 
 Apart from `StackRecord`, the keys the storage callbacks receive do not name the stack. A host that can run more than
 one stack keeps `coreStorage` and `productStorage` apart per stack, for example under a prefix made from
-`stackId(decodeLink(pointer))` of `@parity/trinity-stack`, so a session, a permission or a product's data stored on one
+`stackId(decodeLink(link))` of `@parity/trinity-stack`, where `link` is the build config's, so a session, a permission
+or a product's data stored on one
 stack is not read on another.
 
 The test host has no descriptor, so it passes `testStack` instead: an `id` and a `generation`, the network, the TLD and
-each chain's genesis hash. Only the `wasm/testing` bundle reads it, and refuses a field it does not have. A runtime
-built from it does not refresh: it calls neither stack callback, and `stackStatus()` returns `undefined`.
+each chain's genesis hash, and optionally `hopNodes`, the HOP node URLs that chat media may name. Without `hopNodes` the
+core refuses every HOP media item. Only the `wasm/testing` bundle reads it, and refuses a field it does not have. A
+runtime built from it does not refresh: it calls neither stack callback, and `stackStatus()` returns `undefined`.
 `mockRuntimeConfig` fills it with the `MOCK_GENESIS` chains, and the Playwright fixture builds it from `networks`.
 
 A wipe restarts a stack's chains from new genesis blocks and keeps the stack's id, so the host hands the core the same
@@ -438,6 +444,11 @@ from the original pairing and its allowance and automatic-signing grants, and re
 fetched again. A signing host that refuses the change, or cannot decode the request, leaves the session on its keys
 until the next restore asks again. A signing host that served another change of the same keys first ends the session,
 unless within a minute the store holds the session on other keys, as it does when another instance made that change.
+
+A signing host records every allowance registration that reaches the chain in the `UndeliveredGrants` slot, and clears
+the record once a request that was granted the resource ends with its answer on the way to the product, so a request
+withdrawn or failed after its registration landed is served from that registration next time. Back it with the same
+store as `AuthSession`, shared the same way, so every instance serves the same debt.
 
 | Runtime method                  | Use it to                                                                    |
 | ------------------------------- | ---------------------------------------------------------------------------- |

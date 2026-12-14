@@ -23,8 +23,7 @@ private func makeRegistryPool(chainRegistry: ChainRegistryProtocol) -> TrUAPIV2S
     TrUAPIV2SpecConnectionPool(
         chainRegistry: chainRegistry,
         applicationHandler: MockApplicationHandler(),
-        dateProvider: MockDateProvider(),
-        logger: Logger.shared
+        dateProvider: MockDateProvider()
     )
 }
 
@@ -291,8 +290,7 @@ struct RustRuntimeBridgeTests {
         #expect(reason == "calendar access is turned off")
         #expect(asker.asked == [.alarm, .calendar])
         #expect(gameReminders.scheduled.isEmpty)
-        #expect(try gameReminders.refused == [gameReminderRefusal(.calendarRefused)])
-        #expect(gameReminders.cancelled.isEmpty)
+        #expect(try gameReminders.cancelled == [ProductId("game.dot")])
     }
 
     /// From iOS 26.1 the alarm is required: notifications are not a fallback.
@@ -312,8 +310,7 @@ struct RustRuntimeBridgeTests {
         #expect(reason == "alarms are turned off")
         #expect(asker.asked == [.alarm])
         #expect(gameReminders.scheduled.isEmpty)
-        #expect(try gameReminders.refused == [gameReminderRefusal(.alarmsRefused)])
-        #expect(gameReminders.cancelled.isEmpty)
+        #expect(try gameReminders.cancelled == [ProductId("game.dot")])
     }
 
     @Test func scheduleReminderWithoutAnAlarmRejectsRefusedNotificationsWithoutAskingTheCalendar() async throws {
@@ -332,8 +329,7 @@ struct RustRuntimeBridgeTests {
         #expect(reason == "notifications are not allowed")
         #expect(asker.asked == [.notifications])
         #expect(gameReminders.scheduled.isEmpty)
-        #expect(try gameReminders.refused == [gameReminderRefusal(.notificationsRefused)])
-        #expect(gameReminders.cancelled.isEmpty)
+        #expect(try gameReminders.cancelled == [ProductId("game.dot")])
     }
 
     // MARK: remotePermission
@@ -481,7 +477,7 @@ struct RustRuntimeBridgeTests {
     @Test func confirmUserActionReturnsTrueWhenConfirmed() async throws {
         let presenter = MockConfirmationPresenter()
         presenter.verdictToReturn = true
-        let bridge = makeBridge(productId: try! ProductId("confirm.product.dot"), confirmationPresenter: presenter)
+        let bridge = makeBridge(confirmationPresenter: presenter)
 
         let review = UserConfirmationReview.signRaw(
             .legacyAccount(
@@ -494,7 +490,6 @@ struct RustRuntimeBridgeTests {
 
         #expect(result)
         #expect(presenter.receivedReview == review)
-        #expect(presenter.receivedRequesterName == "confirm.product.dot")
     }
 
     @Test func confirmUserActionReturnsFalseWhenDenied() async throws {
@@ -539,7 +534,7 @@ struct RustRuntimeBridgeTests {
     func confirmPermissionPreservesLifetime(decision: TrUAPIPermissionDecision) async throws {
         let presenter = MockConfirmationPresenter()
         presenter.permissionDecisionToReturn = decision
-        let bridge = makeBridge(productId: try! ProductId("caller.dot"), confirmationPresenter: presenter)
+        let bridge = makeBridge(confirmationPresenter: presenter)
         let review = UserConfirmationReview.accountAccess(
             AccountAccessReview(
                 requestingProductId: try! ProductId("caller.dot"),
@@ -551,7 +546,6 @@ struct RustRuntimeBridgeTests {
 
         #expect(result == decision)
         #expect(presenter.receivedReview == review)
-        #expect(presenter.receivedRequesterName == "caller.dot")
     }
 
     // MARK: lookupPreimage
@@ -636,7 +630,7 @@ struct RustRuntimeBridgeTests {
             )
         )
         let task = Task {
-            await presenter.confirm(review: review, from: "test.product.dot")
+            await presenter.confirm(review: review)
         }
         task.cancel()
         let verdict = await task.value
@@ -650,7 +644,7 @@ struct RustRuntimeBridgeTests {
 
         let review = UserConfirmationReview
             .productSubtree(ProductSubtreeReview(productId: try! ProductId("test.product.dot")))
-        #expect(await presenter.confirm(review: review, from: "test.product.dot") == false)
+        #expect(await presenter.confirm(review: review) == false)
     }
 
     // MARK: setExpandedCardCovered
@@ -811,12 +805,6 @@ private func gameReminderCall(ringAlarm: Bool) throws -> MockGameReminderSchedul
         ringAlarm: ringAlarm,
         addCalendarEvent: true
     )
-}
-
-private func gameReminderRefusal(
-    _ reason: GameReminderEvent.SkipReason
-) throws -> MockGameReminderScheduler.Refusal {
-    try .init(productId: ProductId("game.dot"), startsAt: Date(timeIntervalSince1970: 2_000_000_000), reason: reason)
 }
 
 /// The reason of the host rejection `body` threw, nil when it returned, or the

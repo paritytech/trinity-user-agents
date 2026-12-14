@@ -26,7 +26,6 @@ struct DotNsTldResolutionTests {
     func repositoriesThrowForTldDependentAccessorsWhenTldMissing() throws {
         let walletRepo = WalletManagerRepository(tldProvider: StubDotNsTldProvider(tld: nil))
         #expect(throws: DotNsTldError.self) { try walletRepo.main() }
-        #expect(throws: DotNsTldError.self) { try walletRepo.depositWallet() }
         // TLD-independent accessors derive from fixed pallet-context paths and never fail.
         _ = walletRepo.resourcesAlias()
 

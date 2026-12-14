@@ -33,6 +33,14 @@ use truapi::{
 	versioned::chat as versioned,
 };
 
+/// A one-pixel PNG, as the bytes of an inline image: a room icon and an image
+/// badge are an image source, never a URL to fetch.
+const INLINE_ICON_PNG: &str = "89504e470d0a1a0a0000000d4948445200000001000000010804000000b51c0c020000000b4944415478da6364600000000600023081d02f0000000049454e44ae426082";
+
+fn inline_icon() -> v01::ImageSource {
+	v01::ImageSource::Inline(hex::decode(INLINE_ICON_PNG).expect("the icon is hex"))
+}
+
 /// One line of the snapshot: a name, then the hex of the whole frame. The
 /// value is the type of its leg, and the frame must decode back to it.
 fn line<T: Encode + Decode + PartialEq + Debug>(
@@ -137,7 +145,7 @@ fn custom() -> v02::ChatMessage {
 }
 
 fn config() -> v02::ChatRoomConfig {
-	v02::ChatRoomConfig { product_source: true, reaction_details: true, report_seen: true }
+	v02::ChatRoomConfig { product_source: true, reaction_details: true }
 }
 
 /// Every leg of the methods, at the versions a v2 client encodes.
@@ -147,7 +155,7 @@ fn frames() -> Vec<String> {
 	let metadata = v02::ChatRoomMetadata {
 		name: "Room".into(),
 		description: Some("About".into()),
-		icon: Some("https://icons.example/renamed.png".into()),
+		icon: v02::ChatIconChange::Set(inline_icon()),
 		placeholder: Some("No games yet".into()),
 	};
 	let preview = v02::ChatRoomPreview {
@@ -181,7 +189,7 @@ fn frames() -> Vec<String> {
 			HostChatCreateRoomRequest::V2(v02::HostChatCreateRoomRequest {
 				room_id_source: "support".into(),
 				name: "Room".into(),
-				icon: "https://icons.example/room.png".into(),
+				icon: Some(inline_icon()),
 				config: config(),
 			}),
 		),
@@ -373,9 +381,7 @@ fn frames() -> Vec<String> {
 			HostChatSetRoomPreviewRequest::V2(v02::HostChatSetRoomPreviewRequest {
 				room_id: room(),
 				preview: v02::ChatRoomPreview {
-					badge: Some(v02::ChatRoomBadge::Image {
-						icon: "https://icons.example/live.png".into(),
-					}),
+					badge: Some(v02::ChatRoomBadge::Image { icon: inline_icon() }),
 					pinned: false,
 					activity: None,
 					..preview

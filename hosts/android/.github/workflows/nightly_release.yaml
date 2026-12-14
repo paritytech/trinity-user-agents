@@ -106,8 +106,7 @@ jobs:
           CI_KEYSTORE_KEY_ALIAS: ${{ secrets.CI_KEYSTORE_KEY_ALIAS }}
           CI_KEYSTORE_KEY_PASS: ${{ secrets.CI_KEYSTORE_KEY_PASS }}
           CI_KEYSTORE_PASS: ${{ secrets.CI_KEYSTORE_PASS }}
-          FIRESTORE_DATABASE_ID: ${{ secrets.FIRESTORE_DATABASE_ID }}
-          GOOGLE_OAUTH_ID: ${{ secrets.GOOGLE_OAUTH_ID }}
+          PASSKEY_RP_ID: ${{ vars.PASSKEY_RP_ID }}
           GOOGLE_PROJECT_ID: ${{ secrets.GOOGLE_PROJECT_ID }}
           NIGHTLY_FUNDING_MNEMONIC: ${{ secrets.NIGHTLY_FUNDING_MNEMONIC }}
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
@@ -122,25 +121,23 @@ jobs:
           CI_KEYSTORE_KEY_ALIAS: ${{ secrets.CI_KEYSTORE_KEY_ALIAS }}
           CI_KEYSTORE_KEY_PASS: ${{ secrets.CI_KEYSTORE_KEY_PASS }}
           CI_KEYSTORE_PASS: ${{ secrets.CI_KEYSTORE_PASS }}
-          FIRESTORE_DATABASE_ID: ${{ secrets.FIRESTORE_DATABASE_ID }}
-          GOOGLE_OAUTH_ID: ${{ secrets.GOOGLE_OAUTH_ID }}
+          PASSKEY_RP_ID: ${{ vars.PASSKEY_RP_ID }}
           GOOGLE_PROJECT_ID: ${{ secrets.GOOGLE_PROJECT_ID }}
           NIGHTLY_FUNDING_MNEMONIC: ${{ secrets.NIGHTLY_FUNDING_MNEMONIC }}
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
         run: ./gradlew assembleVanillaNightly --no-daemon --stacktrace
 
-      - name: Build safetynet APK
+      - name: Build safetynet APKs
         if: steps.collect_prs.outputs.should_build == 'true'
         env:
           CI_KEYSTORE_KEY_ALIAS: ${{ secrets.CI_KEYSTORE_KEY_ALIAS }}
           CI_KEYSTORE_KEY_PASS: ${{ secrets.CI_KEYSTORE_KEY_PASS }}
           CI_KEYSTORE_PASS: ${{ secrets.CI_KEYSTORE_PASS }}
-          FIRESTORE_DATABASE_ID: ${{ secrets.FIRESTORE_DATABASE_ID }}
-          GOOGLE_OAUTH_ID: ${{ secrets.GOOGLE_OAUTH_ID }}
+          PASSKEY_RP_ID: ${{ vars.PASSKEY_RP_ID }}
           GOOGLE_PROJECT_ID: ${{ secrets.GOOGLE_PROJECT_ID }}
           NIGHTLY_FUNDING_MNEMONIC: ${{ secrets.NIGHTLY_FUNDING_MNEMONIC }}
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
-        run: ./gradlew assembleGpSafetynet --no-daemon --stacktrace
+        run: ./gradlew assembleGpSafetynet assembleVanillaSafetynet --no-daemon --stacktrace
 
       - name: Build debug APK
         # Held: this configuration ships from trinity-user-agents.
@@ -151,8 +148,7 @@ jobs:
           CI_KEYSTORE_KEY_ALIAS: ${{ secrets.CI_KEYSTORE_KEY_ALIAS }}
           CI_KEYSTORE_KEY_PASS: ${{ secrets.CI_KEYSTORE_KEY_PASS }}
           CI_KEYSTORE_PASS: ${{ secrets.CI_KEYSTORE_PASS }}
-          FIRESTORE_DATABASE_ID: ${{ secrets.FIRESTORE_DATABASE_ID }}
-          GOOGLE_OAUTH_ID: ${{ secrets.GOOGLE_OAUTH_ID }}
+          PASSKEY_RP_ID: ${{ vars.PASSKEY_RP_ID }}
           GOOGLE_PROJECT_ID: ${{ secrets.GOOGLE_PROJECT_ID }}
           NIGHTLY_FUNDING_MNEMONIC: ${{ secrets.NIGHTLY_FUNDING_MNEMONIC }}
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
@@ -287,9 +283,10 @@ jobs:
         run: |
           TAG="v${{ env.APP_VERSION_NAME }}-${{ env.APP_VERSION_CODE }}"
           RELEASE_NAME="Nightly ${{ env.RELEASE_DATE }}"
-          # Safetynet only. The nightly, vanilla and preview builds are held
+          # Safetynet only. The nightly, vanilla nightly and preview builds are held
           # above, so attaching them would fail on a file that was never built.
           SAFETYNET_APK_PATH="app/build/outputs/apk/gp/safetynet/app-gp-safetynet.apk"
+          VANILLA_SAFETYNET_APK_PATH="app/build/outputs/apk/vanilla/safetynet/app-vanilla-safetynet.apk"
           RELEASE_NOTES="Nightly ${RELEASE_DATE} (version ${APP_VERSION_NAME} code ${APP_VERSION_CODE})
 
           Merged pull requests:
@@ -307,7 +304,8 @@ jobs:
             --title "$RELEASE_NAME" \
             --notes "$RELEASE_NOTES" \
             --target "${{ github.sha }}" \
-            "$SAFETYNET_APK_PATH"
+            "$SAFETYNET_APK_PATH" \
+            "$VANILLA_SAFETYNET_APK_PATH"
 
       - name: Send release notification
         # Held: it reports on the nightly build, which is no longer

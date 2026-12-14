@@ -125,10 +125,10 @@ class RealExtrinsicService @Inject constructor(
         options: ExtrinsicService.SubmissionOptions,
         submissionFailureRecovery: ExtrinsicSubmissionFailureRecoveryStrategy,
         formExtrinsic: FormMultiExtrinsic
-    ): Result<List<Result<ExtrinsicStatus.InBlock>>> {
+    ): Result<List<Result<ExtrinsicStatus.InBlock>>> = withContext(coroutineDispatchers.io) {
         // submissionFailureRecovery is not applied to multi-extrinsic batches: resubmitting one
         // nonce-sequenced extrinsic mid-batch needs dedicated handling and is out of scope here.
-        return runCatching { buildSubmittableExtrinsicMulti(chain, options, formExtrinsic) }
+        runCatching { buildSubmittableExtrinsicMulti(chain, options, formExtrinsic) }
             .mapCatching { submissions ->
                 val allWork = coroutineScope {
                     submissions.mapIndexed { index, submission ->

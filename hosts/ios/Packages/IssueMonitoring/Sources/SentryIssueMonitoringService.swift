@@ -29,8 +29,7 @@
                 // host did not write is turned away here and the rest are limited per marker.
                 options.beforeSendLog = { log in
                     let tag = log.attributes[HostLogFilter.tagAttribute]?.value as? String
-                    let eventName = log.attributes[HostLogFilter.eventNameAttribute]?.value as? String
-                    switch logFilter.verdict(tag: tag, body: log.body, eventName: eventName) {
+                    switch logFilter.verdict(tag: tag, body: log.body) {
                     case .drop:
                         return nil
                     case let .send(dropped):

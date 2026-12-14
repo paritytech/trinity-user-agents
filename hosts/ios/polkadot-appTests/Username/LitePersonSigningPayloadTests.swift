@@ -23,25 +23,21 @@ struct LitePersonSigningPayloadTests {
 
     @Test(arguments: contexts)
     func accountSignaturesCoverContextThenMessage(contexts: AccountSigningContexts) throws {
-        let entropyManager = try FixedRootEntropyManager(entropy: Data.randomOrError(of: 32))
-        let factory = try LitePersonParamsFactory(
-            mainWallet: DynamicDerivedWallet(derivationPath: "//wallet", entropyManager: entropyManager),
-            liteVrfManager: MockBandersnatchKeyManager(),
-            chatEncryptorManager: ChatEncryptionManager(entropyManager: entropyManager)
-        )
+        let factory = try makeFactory()
 
         let params = try factory.deriveRegistrationParams(
             for: usernameBase,
             attester: attester,
             signedAt: signedAt,
             reservedUsername: usernameBase,
-            signingContexts: contexts
+            signingRuntime: LitePersonSigningRuntime(contexts: contexts, consumerRegistrationFormat: .accountOnly)
         )
         let messages = try factory.signingMessages(
             for: usernameBase,
             attester: attester,
             signedAt: signedAt,
-            reservedUsername: usernameBase
+            reservedUsername: usernameBase,
+            consumerRegistrationFormat: .accountOnly
         )
 
         let verifier = AccountSignatureVerifier(accountId: params.litePerson.accountId)
@@ -60,6 +56,41 @@ struct LitePersonSigningPayloadTests {
             params.reservation.signature,
             over: dotnsGateway + messages.reservation
         ))
+    }
+
+    @Test(arguments: [
+        (ConsumerRegistrationFormat.withUsername, true),
+        (ConsumerRegistrationFormat.accountOnly, false)
+    ])
+    func consumerRegistrationCoversUsernameOnlyInLegacyFormat(
+        format: ConsumerRegistrationFormat,
+        coversUsername: Bool
+    ) throws {
+        let factory = try makeFactory()
+
+        let messages = try ["alice", "bobby"].map { username in
+            try factory.signingMessages(
+                for: username,
+                attester: attester,
+                signedAt: signedAt,
+                reservedUsername: username,
+                consumerRegistrationFormat: format
+            ).consumerRegistration
+        }
+
+        #expect((messages[0] != messages[1]) == coversUsername)
+    }
+}
+
+private extension LitePersonSigningPayloadTests {
+    func makeFactory() throws -> LitePersonParamsFactory {
+        let entropyManager = try FixedRootEntropyManager(entropy: Data.randomOrError(of: 32))
+
+        return try LitePersonParamsFactory(
+            mainWallet: DynamicDerivedWallet(derivationPath: "//wallet", entropyManager: entropyManager),
+            liteVrfManager: MockBandersnatchKeyManager(),
+            chatEncryptorManager: ChatEncryptionManager(entropyManager: entropyManager)
+        )
     }
 }
 

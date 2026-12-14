@@ -86,6 +86,9 @@ fn username_view(dest: &[u8; 20], input: &[u8]) -> Vec<u8> {
 			RegistryCall::tld(_) => {
 				ProtocolRegistry::tldCall::abi_encode_returns(&".paseo".to_string())
 			},
+			RegistryCall::protocolVersion(_) => {
+				ProtocolRegistry::protocolVersionCall::abi_encode_returns(&"1.1.0".to_string())
+			},
 		},
 		FACTORY => {
 			let asked = StoreFactory::getLabelStoreCall::abi_decode(input).expect("getLabelStore");

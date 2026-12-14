@@ -20,6 +20,7 @@ final class MockFundingRuntime: FundingRuntime, Sendable {
         var selectedProviders: [ProductId] = []
         var acknowledged: [String] = []
         var holdsSelection = false
+        var refusesSelection = false
         var heldSelection: CheckedContinuation<Void, Never>?
         var quoteList: FundingQuoteList?
         var waitingFrames: Set<String> = []
@@ -93,6 +94,12 @@ final class MockFundingRuntime: FundingRuntime, Sendable {
     /// Answers every amount with `issue`.
     func answerAmounts(with issue: FundingAmountIssue?) {
         state.withLock { $0.amountIssue = issue }
+    }
+
+    /// Whether the core refuses the provider selections that follow.
+    var refusesSelection: Bool {
+        get { state.withLock { $0.refusesSelection } }
+        set { state.withLock { $0.refusesSelection = newValue } }
     }
 
     /// Keeps the next provider selection waiting until ``releaseSelection()``.
@@ -183,7 +190,7 @@ final class MockFundingRuntime: FundingRuntime, Sendable {
             }
             if !holds { continuation.resume() }
         }
-        return true
+        return !refusesSelection
     }
 
     func cancelFunding(intent: String) async throws -> CancelOutcome {

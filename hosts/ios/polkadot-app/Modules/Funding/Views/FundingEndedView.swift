@@ -19,8 +19,6 @@ struct FundingEndedView: View {
 
     var body: some View {
         VStack(spacing: DSSpacings.mediumIncreased) {
-            FundingScreenHeader(title: "", onBack: onClose)
-
             ScrollView {
                 VStack(spacing: DSSpacings.medium) {
                     headline
@@ -47,7 +45,7 @@ private extension FundingEndedView {
                 DSAmount(
                     amount: figure,
                     symbol: viewModel.symbol,
-                    typography: .fundingFigure(digits: figure.filter(\.isNumber).count)
+                    typography: .amountFigure(digits: figure.filter(\.isNumber).count)
                 )
                 .foregroundStyle(amountColor)
                 .lineLimit(1)
@@ -106,13 +104,13 @@ private extension FundingEndedView {
     var rows: some View {
         VStack(spacing: DSSpacings.extraSmall) {
             if let paid = viewModel.quoted {
-                FundingValueRow(title: amountCaption, action: ended.quote == nil ? nil : onFees) {
+                ValueRow(title: amountCaption, action: ended.quote == nil ? nil : onFees) {
                     value(paid)
                 }
             }
 
             if let settled = viewModel.settled {
-                FundingValueRow(title: settledCaption) {
+                ValueRow(title: settledCaption) {
                     VStack(alignment: .trailing, spacing: DSSpacings.extraSmall) {
                         value(settled)
                         if let requested = viewModel.requested {
@@ -126,51 +124,51 @@ private extension FundingEndedView {
             }
 
             if let method {
-                FundingValueRow(title: String(localized: .Funding.endedMethod)) {
+                ValueRow(title: String(localized: .Funding.endedMethod)) {
                     value(method)
                 }
             }
 
             if let providerName {
-                FundingValueRow(title: String(localized: .Funding.summaryProvider)) {
+                ValueRow(title: String(localized: .Funding.summaryProvider)) {
                     value(providerName)
                 }
             }
 
             if let payout = payoutText {
-                FundingValueRow(title: String(localized: .Funding.endedPayout)) {
+                ValueRow(title: String(localized: .Funding.endedPayout)) {
                     value(payout)
                 }
             }
 
             if ended.payoutState == .pending, let eta = viewModel.eta {
-                FundingValueRow(title: String(localized: .Funding.summaryArrives)) {
+                ValueRow(title: String(localized: .Funding.summaryArrives)) {
                     value(eta)
                 }
             }
 
             if let transactionId = nonEmpty(ended.summary.transactionId) {
-                FundingCopyRow(
+                CopyValueRow(
                     title: String(localized: .Funding.endedTransactionId),
                     text: transactionId,
-                    onCopy: onCopy,
-                    truncatesMiddle: true
+                    truncatesMiddle: true,
+                    onCopy: onCopy
                 )
             }
 
             if let reference = nonEmpty(ended.summary.reference) {
-                FundingCopyRow(
+                CopyValueRow(
                     title: String(localized: .Funding.depositReference),
                     text: reference,
                     onCopy: onCopy
                 )
             }
 
-            FundingValueRow(title: String(localized: .Funding.progressStepStarted)) {
+            ValueRow(title: String(localized: .Funding.progressStepStarted)) {
                 value(dateTime(ended.openedAt))
             }
 
-            FundingValueRow(title: endedCaption) {
+            ValueRow(title: endedCaption) {
                 value(dateTime(ended.endedAt))
             }
         }
@@ -374,5 +372,36 @@ private extension FundingEndedView {
     func loadProviderName() async {
         guard let providerId = ended.providerId else { return }
         providerName = await branding.brand(for: providerId).name
+    }
+}
+
+/// An ended session on a sheet of its own, drawn from its history record.
+struct FundingEndedSheetView: View {
+    let ended: FundingEndedSession
+    let viewModel: FundingEndedViewModel
+    let branding: FundingProviderBranding
+    var onClose: () -> Void = {}
+    var onStartOver: () -> Void = {}
+    var onCopy: () -> Void = {}
+    /// Runs once, when the sheet first appears.
+    var onShown: () -> Void = {}
+
+    @State private var hasAppeared = false
+
+    var body: some View {
+        FundingEndedView(
+            ended: ended,
+            viewModel: viewModel,
+            branding: branding,
+            onCopy: onCopy,
+            onClose: onClose,
+            onStartOver: onStartOver
+        )
+        .fundingScreen()
+        .onAppear {
+            guard !hasAppeared else { return }
+            hasAppeared = true
+            onShown()
+        }
     }
 }

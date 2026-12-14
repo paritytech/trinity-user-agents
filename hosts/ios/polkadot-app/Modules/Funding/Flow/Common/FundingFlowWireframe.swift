@@ -2,7 +2,6 @@ import Foundation
 import SubstrateSdk
 import TrUAPIHost
 import UIKit
-import UIKit_iOS
 
 /// What a funding flow needs from the app around it.
 @MainActor
@@ -31,7 +30,7 @@ final class FundingFlowWireframe {
     let service: FundingServiceProtocol
     let environment: FundingFlowEnvironment
     let viewModelFactory: FundingViewModelFactoryProtocol
-    private(set) weak var navigation: FundingFlowNavigationController?
+    private(set) weak var navigation: AppNavigationController?
 
     init(
         flowState: FundingFlowState,
@@ -45,10 +44,15 @@ final class FundingFlowWireframe {
         self.viewModelFactory = viewModelFactory
     }
 
-    /// The sheet with `screens` on it, the last one showing.
-    func makeSheet(_ screens: [FundingFlowScreen]) -> FundingFlowNavigationController {
-        let sheet = FundingFlowNavigationController(screens: screens.map(makeScreen))
-        sheet.onUserDismiss = { [weak self] in self?.didLeave() }
+    /// The sheet with `root` at the bottom and `pushed` over it, the last
+    /// one showing. Every way back goes through a screen's presenter, so the
+    /// edge swipe is off.
+    func makeSheet(_ root: FundingFlowScreen, pushing pushed: [FundingFlowScreen] = []) -> UIViewController {
+        let rootScreen = makeScreen(root)
+        let sheet = AppNavigationController.pageSheet(root: rootScreen, background: .bgSurfaceContainer)
+        sheet.setViewControllers([rootScreen] + pushed.map(makeScreen), animated: false)
+        sheet.interactivePopGestureRecognizer?.isEnabled = false
+        sheet.onDismiss = { [weak self] in self?.didLeave() }
         navigation = sheet
         return sheet
     }
@@ -162,58 +166,5 @@ private extension FundingFlowWireframe {
         case .progress: FundingProgressViewFactory.createView(wireframe: self)
         case .cancelConfirm: FundingCancelConfirmViewFactory.createView(wireframe: self)
         }
-    }
-}
-
-/// The sheet a funding flow is shown in: presented like the app's other
-/// bottom sheets, a rounded card between the safe area insets, with the
-/// flow's screens pushed on it.
-final class FundingFlowNavigationController: UINavigationController, ModalSheetPresenterDelegate {
-    /// The sheet went away without the flow closing it: the user dragged it
-    /// away or tapped outside it, or something under it was dismissed.
-    var onUserDismiss: (() -> Void)?
-
-    init(screens: [UIViewController]) {
-        super.init(nibName: nil, bundle: nil)
-        setViewControllers(screens, animated: false)
-        setNavigationBarHidden(true, animated: false)
-        BottomSheetViewFacade.setupFullHeightSheet(from: self)
-    }
-
-    @available(*, unavailable)
-    @MainActor dynamic required init?(coder _: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        view.backgroundColor = .bgSurfaceContainer
-    }
-
-    override func viewDidDisappear(_ animated: Bool) {
-        super.viewDidDisappear(animated)
-        if isBeingDismissed || presentingViewController == nil {
-            onUserDismiss?()
-        }
-    }
-
-    /// Dismisses the sheet, or completes at once when it is not on screen.
-    /// A provider's screen still over the sheet goes with it.
-    func dismissIfPresented(completion: @escaping () -> Void) {
-        guard let presenter = presentingViewController, !isBeingDismissed else {
-            completion()
-            return
-        }
-        presenter.dismiss(animated: true, completion: completion)
-    }
-
-    /// A drag moves the sheet only while the screen's list is scrolled to the
-    /// top, so scrolling a list does not pull the sheet down.
-    func presenterCanDrag(_: ModalPresenterProtocol) -> Bool {
-        topViewController?.view.scrollViewsAtTop ?? true
-    }
-
-    func presenterDidHide(_: ModalPresenterProtocol) {
-        onUserDismiss?()
     }
 }

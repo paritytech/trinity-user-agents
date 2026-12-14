@@ -36,6 +36,10 @@ class AppNavigationController: UINavigationController {
 
     var closeButtonImage: UIImage = .buttonClose
 
+    /// Called once a presented stack leaves the screen for good: dismissed
+    /// by the user, by code, or along with the controller that presented it.
+    var onDismiss: (() -> Void)?
+
     var barSettings: NavigationBarSettings = .defaultSettings {
         didSet {
             applyBarStyle()
@@ -78,6 +82,15 @@ class AppNavigationController: UINavigationController {
         insertCloseButtonToRootIfNeeded()
     }
 
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+
+        guard isBeingDismissed || presentingViewController == nil else { return }
+
+        onDismiss?()
+        onDismiss = nil
+    }
+
     override func setViewControllers(_ viewControllers: [UIViewController], animated: Bool) {
         viewControllers.forEach { setupBackButtonItem(for: $0) }
         super.setViewControllers(viewControllers, animated: animated)
@@ -111,6 +124,16 @@ class AppNavigationController: UINavigationController {
 
     /// Called as the stack is about to show `viewController`, so a subclass can follow the stack.
     func navigationWillShow(_: UIViewController) {}
+
+    /// Dismisses the stack, or completes at once when it is not on screen.
+    /// Anything presented over the stack goes with it.
+    func dismissIfPresented(completion: @escaping () -> Void) {
+        guard let presentingViewController, !isBeingDismissed else {
+            completion()
+            return
+        }
+        presentingViewController.dismiss(animated: true, completion: completion)
+    }
 }
 
 // MARK: - Private
@@ -264,3 +287,15 @@ private extension NavigationBarSettings {
 }
 
 extension AppNavigationController: ControllerBackedProtocol {}
+
+extension AppNavigationController {
+    /// `root` in a stack shown as a native page sheet, the bar drawn over
+    /// the sheet's own `background`.
+    static func pageSheet(root: UIViewController, background: UIColor) -> AppNavigationController {
+        let sheet = AppNavigationController(rootViewController: root)
+        sheet.barSettings = .transparentSettings
+        sheet.view.backgroundColor = background
+        sheet.modalPresentationStyle = .pageSheet
+        return sheet
+    }
+}

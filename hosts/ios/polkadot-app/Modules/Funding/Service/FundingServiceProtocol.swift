@@ -47,9 +47,10 @@ protocol FundingServiceProtocol: AnyObject, Sendable {
     /// session stays open.
     func stopStarting(_ entryId: String)
 
-    /// The user closed the session's screens, which is not a cancel. One
-    /// that never started is dropped; one in flight runs on. The core also
-    /// stops starting it on its best quote, so this needs no `stopStarting`.
+    /// The user closed the session's screens, which is not a cancel. One the
+    /// user asked to start runs on: started, or still starting on the chosen
+    /// provider or the core's best quote. Only one never asked to start is
+    /// dropped.
     func leave(_ entryId: String)
 
     /// The user's cancel, in any state: the core decides what it does. One

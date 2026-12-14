@@ -6,13 +6,18 @@ import TrUAPIHost
 /// Top-ups and withdrawals on one screen: those in flight under In progress,
 /// the ended ones under Completed, newest first. A row opens its session.
 struct FundingHistoryView: View {
+    /// What a session list's rows and buttons do, the pending list's too.
+    struct Actions {
+        let open: (FundingActivityItem) -> Void
+        let showHistory: () -> Void
+        let startNew: () -> Void
+    }
+
     let model: FundingActivityViewModel
-    let presenter: FundingActivityPresenterProtocol
+    let actions: Actions
 
     var body: some View {
         VStack(spacing: DSSpacings.mediumIncreased) {
-            FundingScreenHeader(title: String(localized: .Funding.historyTitle), onBack: presenter.back)
-
             if model.state.inFlight.isEmpty, model.state.history.isEmpty {
                 Text(.Funding.historyEmpty)
                     .typography(.bodyMedium)
@@ -30,6 +35,7 @@ struct FundingHistoryView: View {
                 }
             }
         }
+        .navigationTitle(String(localized: .Funding.historyTitle))
     }
 
     @ViewBuilder
@@ -43,7 +49,7 @@ struct FundingHistoryView: View {
                     if let content = model.state.rows[item.id] {
                         FundingActivityRow(content: content, arrives: model.state.arriving.contains(item.id))
                             .contentShape(Rectangle())
-                            .onTapGesture { presenter.open(item) }
+                            .onTapGesture { actions.open(item) }
                     }
                 }
             }
@@ -57,36 +63,32 @@ struct FundingHistoryView: View {
 struct FundingPendingView: View {
     let direction: FundingDirection
     let model: FundingActivityViewModel
-    let presenter: FundingActivityPresenterProtocol
+    let actions: FundingHistoryView.Actions
 
     var body: some View {
         VStack(spacing: DSSpacings.mediumIncreased) {
-            HStack {
-                Text(verbatim: title)
-                    .typography(.bodyLargeEmphasized)
-                    .foregroundStyle(.fgPrimary)
-                Spacer()
-                Button(action: presenter.showHistory) {
-                    Image(systemName: "clock.arrow.circlepath")
-                        .font(.system(size: 16, weight: .semibold))
-                }
-                .buttonStyle(.dsIcon(style: .secondary, shape: .pill, size: .small))
-                .accessibilityLabel(Text(.Funding.historyTitle))
-            }
-
             ScrollView {
                 VStack(spacing: DSSpacings.small) {
                     ForEach(items) { item in
                         if let content = model.state.rows[item.id] {
                             FundingActivityRow(content: content)
                                 .contentShape(Rectangle())
-                                .onTapGesture { presenter.open(item) }
+                                .onTapGesture { actions.open(item) }
                         }
                     }
                 }
             }
 
-            DSButton(buttonTitle, expands: true, action: presenter.startNew)
+            DSButton(buttonTitle, expands: true, action: actions.startNew)
+        }
+        .navigationTitle(title)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button(action: actions.showHistory) {
+                    Image(systemName: "clock.arrow.circlepath")
+                }
+                .accessibilityLabel(Text(.Funding.historyTitle))
+            }
         }
     }
 

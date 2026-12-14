@@ -72,7 +72,7 @@ actor TrUAPIChatHandler: ChatRuntimeProtocol {
         assert(!started || disposed, "TrUAPIChatHandler dropped without dispose()")
     }
 
-    func start(messagingSupport: ProductsNativeApi.MessagingSupport) async throws {
+    func start(messagingSupport: ProductChatBinding) async throws {
         guard !started, !disposed else { throw CancellationError() }
         started = true
 
@@ -202,7 +202,7 @@ actor TrUAPIChatHandler: ChatRuntimeProtocol {
 
 private extension TrUAPIChatHandler {
     func startRuntime(
-        messagingSupport: ProductsNativeApi.MessagingSupport
+        messagingSupport: ProductChatBinding
     ) async throws {
         // Bound before the worker is asked for, so the core can never reach a
         // surface with no binding.

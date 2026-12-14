@@ -49,6 +49,7 @@ class ProductWebChromeClientTest {
         devicePermissionHandler = mockk(),
         contextManager = mockk(),
         fileProvider = mockk(),
+        coroutineDispatchers = mockk(),
         logPrefix = logPrefix,
         callingProductIdProvider = mockk(),
         scope = mockk(),

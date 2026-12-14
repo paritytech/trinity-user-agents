@@ -144,6 +144,26 @@ constructor, so `TrUAPIHostRuntimeProvider` builds it off the main thread. A
 wallet with no readable passphrase logs and boots without a session — products
 still load, signing still fails.
 
+### Paired hosts
+
+`feature/sso` keeps the transport to paired hosts: pairing, session records,
+the statement store, encryption and dropping redelivered messages. The core
+answers what arrives. `SsoCommunicationSession` opens one
+`SsoAccountHolderService` per paired host through `PairedHostCore`
+(`feature/products/api`), with the statement account id and encryption public
+key the transport uses; the core refuses keys that are not the active wallet's
+own. `SsoService` gives every message to `handleSsoControl` first, so a
+`Cancel` reaches a request that still waits on the user, and answers the rest
+one at a time with `handleSsoRequest`. Do not decode SSO requests on the Kotlin
+side.
+
+The confirmations those requests raise arrive at the runtime-level bridge and
+name the product asking, not the paired host. The signing sheet takes it from
+the core's `confirmationAskingProduct`: the caller, or else the product whose
+account signs. A signature with the wallet's identity account names no product
+and is titled "A connected app". A confirmation the core withdraws cancels the
+launcher's coroutine, which closes the sheet.
+
 ### Typed FFI payloads
 
 Structured payloads cross the FFI **typed** (UniFFI records/enums:
@@ -159,21 +179,27 @@ it cannot describe. Every variant is covered by
 ### Threading contract
 
 - **Prompt-driven callbacks** (`confirmUserAction`, `devicePermission`, `remotePermission`, `navigateTo`, `featureSupported`) are `suspend` and awaited by the core — they may stay pending until the user decides.
-- **Dispatcher-thread callbacks** (chain, theme, storage, core log) run inline and **must return promptly** — no blocking work. Chain I/O goes through the non-blocking `WebSocketChainProvider`, one per bridge so each notifies the runtime or execution it dials for; theme is served from a cached value.
+- **Dispatcher-thread callbacks** (chain, theme, storage, core log) run inline and **must return promptly** — no blocking work. Chain I/O goes through `RpcChainProvider`, which dials each node through a truapi-provider `ChainProvider.withRpcNodes` off the dispatcher thread, one per bridge so each notifies the runtime or execution it dials for; theme is served from a cached value.
 - `devicePermissionStatus` and `currentLocale` are left on the shell defaults (not applicable / system locale) — wire them when a product needs them.
 
 ### Stack
 
 The core takes every chain it uses, and the chain info it reports to products,
-from the Trinity stack descriptor in `HostRuntimeConfig.stack`. `TrUAPIStack`
-maps the build's `TestnetEnvironment` to a stack: `TESTNET` runs previewnet,
-`NIGHTLY` paseo-next-v2 and `PRODUCTION` Polkadot, the only one allowed
-Polkadot's reserved genesis hashes and `dot` TLD. Each stack ships as its link
-and its signed descriptor under the `stacks/` assets, which
-`:bindings:truapi-host` syncs at build time from `stacks/` in the core
-checkout, so the app holds no copy. `scripts/update-stacks.sh` refreshes the
-descriptors there. The core checks each descriptor against its link's key, so
-a copy it refuses fails the runtime boot.
+from the Trinity stack descriptor in `HostRuntimeConfig.stack`. Each build
+type runs the one stack its build config names, and the
+`truapi.stackBuildConfig.<buildType>` Gradle property gives the config's path:
+debug takes previewnet's config, nightly and safetynet take paseo-next-v2's.
+Release has none, so a release build fails until one is passed. Parity's is
+`stacks/release.build.json`, which names Polkadot and is the only config in
+`stacks/` allowed Polkadot's reserved genesis hashes and `dot` TLD.
+`:bindings:truapi-host` copies the config and the descriptor copy it
+names, which sits beside it, into the `stacks/` assets at build time, so the
+app's source tree holds no copy. Parity's configs and copies are in `stacks/` in the core
+checkout, where `scripts/update-stacks.sh` refreshes the descriptors.
+`TrUAPIStack` reads both files into the `BundledStack` the
+core starts from. The core reads the stack's link from the config and checks
+the descriptor against the link's key if the link carries one. A copy it
+refuses fails the runtime boot.
 
 ### Chain agreement
 

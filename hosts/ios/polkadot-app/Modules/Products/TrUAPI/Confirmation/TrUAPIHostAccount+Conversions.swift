@@ -10,15 +10,6 @@ enum TrUAPIReviewMappingError: Error, Equatable {
 
 // MARK: - TrUAPIHost account conversions
 
-extension TrUAPIHostProductAccountId {
-    func toAppAccount() throws -> Products.ProductAccountId {
-        try Products.ProductAccountId(
-            productId: dotNsIdentifier,
-            derivationIndex: derivationIndex.toSelector()
-        )
-    }
-}
-
 extension TrUAPIHostDerivationIndex {
     func toSelector() throws -> ProductAccountSelector {
         switch self {
