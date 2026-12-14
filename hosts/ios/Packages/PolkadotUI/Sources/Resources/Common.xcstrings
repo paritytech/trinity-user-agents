@@ -67,17 +67,6 @@
         }
       }
     },
-    "email.support": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Email Support"
-          }
-        }
-      }
-    },
     "hide": {
       "extractionState": "manual",
       "localizations": {

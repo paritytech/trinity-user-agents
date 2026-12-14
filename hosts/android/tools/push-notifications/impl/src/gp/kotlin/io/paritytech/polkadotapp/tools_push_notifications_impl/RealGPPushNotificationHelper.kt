@@ -9,21 +9,19 @@ import io.paritytech.polkadotapp.tools_push_notifications_api.PushNotificationsH
 import io.paritytech.polkadotapp.tools_push_notifications_api.PushRule
 import io.paritytech.polkadotapp.tools_push_notifications_api.SubscriptionSnapshot
 import io.paritytech.polkadotapp.tools_push_notifications_impl.data.LocalPushTokenStorage
-import io.paritytech.polkadotapp.tools_push_notifications_impl.data.network.api.NotifyApi
+import io.paritytech.polkadotapp.tools_push_notifications_impl.data.PushNotificationSender
 import io.paritytech.polkadotapp.tools_push_notifications_impl.data.network.api.PushSubscriptionApi
-import io.paritytech.polkadotapp.tools_push_notifications_impl.data.network.models.NotifyRequest
 import io.paritytech.polkadotapp.tools_push_notifications_impl.data.network.models.NotifyTypeDto
 import io.paritytech.polkadotapp.tools_push_notifications_impl.data.network.models.RuleDto
 import io.paritytech.polkadotapp.tools_push_notifications_impl.data.network.models.RulesRequest
 import io.paritytech.polkadotapp.tools_push_notifications_impl.data.network.models.SubscriptionRequest
 import io.paritytech.polkadotapp.tools_push_notifications_impl.data.network.models.SubscriptionResponse
 import kotlinx.coroutines.flow.Flow
-import timber.log.Timber
 import javax.inject.Inject
 
 class RealGPPushNotificationHelper @Inject constructor(
     private val pushTokenStorage: LocalPushTokenStorage,
-    private val notifyApi: NotifyApi,
+    private val pushNotificationSender: PushNotificationSender,
     private val subscriptionApi: PushSubscriptionApi
 ) : PushNotificationsHelper {
     override fun subscribeTokenChanges(): Flow<String?> {
@@ -40,23 +38,13 @@ class RealGPPushNotificationHelper @Inject constructor(
         pushId: ByteArray,
         encryptedMessage: ByteArray,
         isVoIP: Boolean
-    ): Result<Unit> = runCatching {
-        val request = NotifyRequest(
-            deviceToken = platformToken,
-            pushId = pushId.toHexString(withPrefix = false),
-            bundlerId = BuildConfig.IOS_BUNDLE_ID,
-            platform = operatingSystem.toPlatformDto(),
-            message = encryptedMessage.toHexString(withPrefix = false),
-            voip = isVoIP
-        )
-
-        val response = notifyApi.notify(request)
-
-        if (!response.success) {
-            Timber.e("sendNotify: API returned unsuccessful, response=$response")
-            error("Notify API returned unsuccessful response")
-        }
-    }
+    ): Result<Unit> = pushNotificationSender.send(
+        platformToken = platformToken,
+        operatingSystem = operatingSystem,
+        pushId = pushId,
+        encryptedMessage = encryptedMessage,
+        isVoIP = isVoIP
+    )
 
     override suspend fun registerSubscription(token: String): Result<SubscriptionSnapshot> = runCatching {
         subscriptionApi.register(SubscriptionRequest(token = token)).toSnapshot()
@@ -91,12 +79,6 @@ class RealGPPushNotificationHelper @Inject constructor(
         topic = topic.value.toHexString(withPrefix = false),
         notifyType = notifyType.toDto()
     )
-
-    private fun OperatingSystem.toPlatformDto(): String = when (this) {
-        OperatingSystem.ANDROID -> "android"
-        OperatingSystem.IOS -> "ios"
-        OperatingSystem.UNKNOWN -> error("Operating system should be known to send a push notification")
-    }
 
     private fun NotifyType.toDto(): NotifyTypeDto = when (this) {
         NotifyType.ALERT -> NotifyTypeDto.ALERT

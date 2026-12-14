@@ -12,14 +12,12 @@ import io.mockk.mockk
 import io.mockk.mockkConstructor
 import io.mockk.mockkStatic
 import io.mockk.unmockkAll
-import io.paritytech.polkadotapp.common.data.telemetry.CriticalIssue
-import io.paritytech.polkadotapp.common.data.telemetry.CriticalIssueCapture
+import io.mockk.verify
 import io.paritytech.polkadotapp.common.data.telemetry.HostEvent
 import io.paritytech.polkadotapp.common.data.telemetry.HostEventCapture
 import io.paritytech.polkadotapp.common.data.telemetry.HostEventLevel
-import io.paritytech.polkadotapp.common.data.telemetry.HostEventOrigin
 import io.paritytech.polkadotapp.common.data.telemetry.HostEventOriginProvider
-import io.paritytech.polkadotapp.common.data.time.TimeProvider
+import io.paritytech.polkadotapp.common.data.telemetry.HostMarkerReporter
 import io.paritytech.polkadotapp.feature_products_impl.data.scheduledNotification.ScheduledProductNotification
 import io.paritytech.polkadotapp.feature_products_impl.data.scheduledNotification.ScheduledProductNotificationRepository
 import kotlinx.coroutines.CancellationException
@@ -40,28 +38,14 @@ class RealProductNotificationSchedulerTelemetryTest {
         every { getSystemService(AlarmManager::class.java) } returns alarmManager
     }
     private val repository = mockk<ScheduledProductNotificationRepository>(relaxUnitFun = true)
-    private val timeProvider = mockk<TimeProvider>()
-    private val originProvider = HostEventOriginProvider {
-        HostEventOrigin(
-            appVariant = "nightly",
-            appFlavor = "gp",
-            nativeAppVersion = "1.2.3",
-            platform = "android",
-            osVersion = "35",
-            appBuild = 42,
-        )
-    }
+    private val originProvider = HostEventOriginProvider { testOrigin }
     private val captured = mutableListOf<HostEvent>()
-    private val issues = mutableListOf<CriticalIssue>()
+    private val capture = HostEventCapture { build -> build()?.let { captured += it } }
+    private val requestCodes = mutableListOf<Int>()
     private val scheduler = RealProductNotificationScheduler(
         context,
         repository,
-        ProductNotificationTelemetry(
-            timeProvider,
-            originProvider,
-            HostEventCapture { captured += it() },
-            CriticalIssueCapture { issues += it },
-        ),
+        ProductNotificationTelemetry(HostMarkerReporter(originProvider, capture)),
     )
 
     private val productId = ProductId.parse("acme.dot").getOrThrow()
@@ -75,7 +59,7 @@ class RealProductNotificationSchedulerTelemetryTest {
         every { anyConstructed<Intent>().putExtra(any<String>(), any<String>()) } returns mockk()
         every { anyConstructed<Intent>().putExtra(any<String>(), any<Int>()) } returns mockk()
         mockkStatic(PendingIntent::class)
-        every { PendingIntent.getBroadcast(any(), any(), any(), any()) } returns mockk()
+        every { PendingIntent.getBroadcast(any(), capture(requestCodes), any(), any()) } returns mockk()
         coEvery { repository.countAll() } returns 0
         coEvery { repository.exists(any(), any()) } returns false
     }
@@ -86,20 +70,32 @@ class RealProductNotificationSchedulerTelemetryTest {
     }
 
     @Test
-    fun `an accepted booking records scheduled with its id and due time`() = runBlocking {
+    fun `an accepted booking records nothing`() = runBlocking {
         // When
-        val id = scheduler.schedule(productId, title = null, "hello", deeplink = "polkadot://secret", scheduledAt).getOrThrow()
+        val result = scheduler.schedule(productId, title = null, "hello", deeplink = "polkadot://secret", scheduledAt)
 
         // Then
+        assertTrue(result.isSuccess)
+        assertEquals(emptyList<HostEvent>(), captured)
+    }
+
+    @Test
+    fun `a full store records the refusal and how many it held`() = runBlocking {
+        // Given a store past the cap, so the count cannot be the cap by coincidence
+        coEvery { repository.countAll() } returns 70
+
+        // When
+        val result = scheduler.schedule(productId, title = null, "hello", deeplink = null, scheduledAt)
+
+        // Then
+        assertScheduleLimitReached(result)
         assertEquals(
             listOf(
-                event(
-                    ProductNotificationStep.SCHEDULED,
-                    tags = productTags,
-                    extras = baseExtras + mapOf(
-                        "product_notification.id" to id.value.toUInt().toLong(),
-                        "product_notification.scheduled_at_unix_ms" to DUE,
-                    ),
+                productNotificationMarker(
+                    "limit_reached",
+                    HostEventLevel.WARNING,
+                    tags = mapOf("product" to "acme.dot"),
+                    extras = mapOf("booked" to 70L),
                 ),
             ),
             captured,
@@ -107,36 +103,29 @@ class RealProductNotificationSchedulerTelemetryTest {
     }
 
     @Test
-    fun `a full table records not_scheduled limit_reached without an id`() = runBlocking {
-        // Given
-        coEvery { repository.countAll() } returns 64
-
-        // When
-        val result = scheduler.schedule(productId, title = null, "hello", deeplink = null, scheduledAt)
-
-        // Then
-        assertSame(ProductPushNotificationException.ScheduleLimitReached, result.exceptionOrNull())
-        assertEquals(listOf(notScheduled(id = null, reason = "limit_reached", HostEventLevel.INFO)), captured)
-        assertEquals(emptyList<CriticalIssue>(), issues)
-    }
-
-    @Test
-    fun `an id collision records not_scheduled id_collision with the id and reports it`() = runBlocking {
+    fun `an id collision records the failure with its step and its id`() = runBlocking {
         // Given
         val ids = mutableListOf<NotificationId>()
         coEvery { repository.exists(productId, capture(ids)) } returns true
 
         // When
-        val result = scheduler.schedule(productId, title = null, "hello", deeplink = null, scheduledAt)
+        scheduler.schedule(productId, title = null, "hello", deeplink = null, scheduledAt)
 
         // Then
-        val collision = checkNotNull(result.exceptionOrNull())
-        assertEquals(listOf(notScheduled(ids.single().value, "id_collision", HostEventLevel.ERROR)), captured)
-        assertEquals(listOf(issue("id-collision", collision)), issues)
+        assertEquals(
+            listOf(
+                notScheduled(
+                    "id_collision",
+                    ProductPushNotificationException.IdCollision::class.java.name,
+                    id = ids.single().value,
+                ),
+            ),
+            captured,
+        )
     }
 
     @Test
-    fun `a refused alarm records add_failed, reports it and returns it as the cause`() = runBlocking {
+    fun `a refused alarm records add_failed with the refusal and returns it as the cause`() = runBlocking {
         // Given
         val refusal = SecurityException("exact alarms are off")
         every { alarmManager.setAndAllowWhileIdle(any(), any(), any()) } throws refusal
@@ -148,12 +137,14 @@ class RealProductNotificationSchedulerTelemetryTest {
 
         // Then
         assertSame(refusal, result.exceptionOrNull()?.cause)
-        assertEquals(listOf(notScheduled(ids.single().value, "add_failed", HostEventLevel.ERROR)), captured)
-        assertEquals(listOf(issue("add-failed", refusal)), issues)
+        assertEquals(
+            listOf(notScheduled("add_failed", "java.lang.SecurityException", id = ids.single().value)),
+            captured,
+        )
     }
 
     @Test
-    fun `a failed insert records store_failed, reports it and returns it as the cause`() = runBlocking {
+    fun `a failed insert records store_failed with the error and returns it as the cause`() = runBlocking {
         // Given
         val storeError = IllegalStateException("disk full")
         coEvery { repository.insert(any()) } throws storeError
@@ -166,41 +157,28 @@ class RealProductNotificationSchedulerTelemetryTest {
         // Then
         assertSame(storeError, result.exceptionOrNull()?.cause)
         assertEquals("disk full", result.exceptionOrNull()?.message)
-        assertEquals(listOf(notScheduled(ids.single().value, "store_failed", HostEventLevel.ERROR)), captured)
-        assertEquals(listOf(issue("store-failed", storeError)), issues)
+        assertEquals(
+            listOf(notScheduled("store_failed", "java.lang.IllegalStateException", id = ids.single().value)),
+            captured,
+        )
     }
 
     @Test
-    fun `a failed count records not_scheduled read_failed without an id, reports it and returns it as the cause`() =
-        runBlocking {
-            // Given
-            val readError = IllegalStateException("database closed")
-            coEvery { repository.countAll() } throws readError
+    fun `a failed count records read_failed without an id and returns the error as the cause`() = runBlocking {
+        // Given
+        val readError = IllegalStateException("database closed")
+        coEvery { repository.countAll() } throws readError
 
-            // When
-            val result = scheduler.schedule(productId, title = null, "hello", deeplink = null, scheduledAt)
+        // When
+        val result = scheduler.schedule(productId, title = null, "hello", deeplink = null, scheduledAt)
 
-            // Then
-            assertSame(readError, result.exceptionOrNull()?.cause)
-            assertEquals(
-                listOf(
-                    HostEvent(
-                        name = "host.product_notification.not_scheduled",
-                        tags = productTags + ("product_notification.reason" to "read_failed"),
-                        extras = baseExtras,
-                        level = HostEventLevel.ERROR,
-                    ),
-                ),
-                captured,
-            )
-            assertEquals(
-                listOf(CriticalIssue(flow = "product-notification", kind = "read-failed", error = readError)),
-                issues,
-            )
-        }
+        // Then
+        assertSame(readError, result.exceptionOrNull()?.cause)
+        assertEquals(listOf(notScheduled("read_failed", "java.lang.IllegalStateException", id = null)), captured)
+    }
 
     @Test
-    fun `a failed id lookup records not_scheduled read_failed without an id and reports it`() = runBlocking {
+    fun `a failed id lookup records read_failed without an id`() = runBlocking {
         // Given
         val readError = IllegalStateException("database closed")
         coEvery { repository.exists(any(), any()) } throws readError
@@ -210,8 +188,7 @@ class RealProductNotificationSchedulerTelemetryTest {
 
         // Then
         assertSame(readError, result.exceptionOrNull()?.cause)
-        assertEquals(listOf(notScheduled(id = null, reason = "read_failed", HostEventLevel.ERROR)), captured)
-        assertEquals(listOf(issue("read-failed", readError)), issues)
+        assertEquals(listOf(notScheduled("read_failed", "java.lang.IllegalStateException", id = null)), captured)
     }
 
     @Test
@@ -226,7 +203,6 @@ class RealProductNotificationSchedulerTelemetryTest {
         // Then
         assertSame(cancellation, thrown.exceptionOrNull())
         assertEquals(emptyList<HostEvent>(), captured)
-        assertEquals(emptyList<CriticalIssue>(), issues)
     }
 
     @Test
@@ -241,7 +217,6 @@ class RealProductNotificationSchedulerTelemetryTest {
         // Then
         assertSame(cancellation, thrown.exceptionOrNull())
         assertEquals(emptyList<HostEvent>(), captured)
-        assertEquals(emptyList<CriticalIssue>(), issues)
     }
 
     @Test
@@ -274,10 +249,9 @@ class RealProductNotificationSchedulerTelemetryTest {
     }
 
     @Test
-    fun `an alarm refused on restore records not_scheduled add_failed with its id and reports it`() = runBlocking {
+    fun `an alarm refused on restore records add_failed with its id`() = runBlocking {
         // Given
-        val refusal = SecurityException("exact alarms are off")
-        every { alarmManager.setAndAllowWhileIdle(any(), any(), any()) } throws refusal
+        every { alarmManager.setAndAllowWhileIdle(any(), any(), any()) } throws SecurityException("exact alarms are off")
         coEvery { repository.getAll() } returns listOf(stored(productId, 7))
 
         // When
@@ -285,8 +259,7 @@ class RealProductNotificationSchedulerTelemetryTest {
 
         // Then
         assertTrue(result.isSuccess)
-        assertEquals(listOf(notScheduled(7, "add_failed", HostEventLevel.ERROR)), captured)
-        assertEquals(listOf(issue("add-failed", refusal)), issues)
+        assertEquals(listOf(notScheduled("add_failed", "java.lang.SecurityException", id = 7)), captured)
     }
 
     @Test
@@ -300,31 +273,6 @@ class RealProductNotificationSchedulerTelemetryTest {
 
         // Then
         assertSame(cancellation, thrown.exceptionOrNull())
-        assertEquals(emptyList<HostEvent>(), captured)
-        assertEquals(emptyList<CriticalIssue>(), issues)
-    }
-
-    @Test
-    fun `cancel of a stored booking records cancelled`() = runBlocking {
-        // Given
-        coEvery { repository.delete(productId, any()) } returns true
-
-        // When
-        scheduler.cancel(productId, NotificationId(7))
-
-        // Then
-        assertEquals(listOf(cancelled(productTags, id = 7)), captured)
-    }
-
-    @Test
-    fun `cancel of an unknown id records nothing`() = runBlocking {
-        // Given
-        coEvery { repository.delete(productId, any()) } returns false
-
-        // When
-        scheduler.cancel(productId, NotificationId(7))
-
-        // Then
         assertEquals(emptyList<HostEvent>(), captured)
     }
 
@@ -342,7 +290,7 @@ class RealProductNotificationSchedulerTelemetryTest {
     }
 
     @Test
-    fun `uninstall records one cancelled per stored row of that product`() = runBlocking {
+    fun `uninstall cancels the alarm of each stored row of that product and records nothing`() = runBlocking {
         // Given
         coEvery { repository.getAll() } returns listOf(
             stored(productId, 7),
@@ -354,7 +302,8 @@ class RealProductNotificationSchedulerTelemetryTest {
         scheduler.cancelAllForProduct(productId)
 
         // Then
-        assertEquals(listOf(cancelled(productTags, id = 7), cancelled(productTags, id = 9)), captured)
+        assertEquals(listOf(7, 9), requestCodes)
+        verify(exactly = 2) { alarmManager.cancel(any<PendingIntent>()) }
     }
 
     private fun stored(product: ProductId, id: Int) = ScheduledProductNotification(
@@ -366,35 +315,21 @@ class RealProductNotificationSchedulerTelemetryTest {
         scheduledAt = scheduledAt,
     )
 
-    private fun notScheduled(id: Int?, reason: String, level: HostEventLevel) = HostEvent(
-        name = ProductNotificationStep.NOT_SCHEDULED.eventName,
-        tags = productTags + ("product_notification.reason" to reason),
-        extras = baseExtras + listOfNotNull(id?.let { "product_notification.id" to it.toUInt().toLong() }),
-        level = level,
+    private fun assertScheduleLimitReached(result: Result<*>) {
+        assertTrue(
+            "expected ScheduleLimitReached but was ${result.exceptionOrNull()}",
+            result.exceptionOrNull() is ProductPushNotificationException.ScheduleLimitReached,
+        )
+    }
+
+    private fun notScheduled(reason: String, errorType: String, id: Int?) = productNotificationMarker(
+        "not_scheduled",
+        HostEventLevel.ERROR,
+        tags = mapOf("product" to "acme.dot", "reason" to reason, "error_type" to errorType),
+        extras = buildMap { id?.let { put("notification_id", it.toUInt().toLong()) } },
     )
-
-    private fun issue(kind: String, error: Throwable) =
-        CriticalIssue(flow = "product-notification", kind = kind, error = error)
-
-    private fun cancelled(tags: Map<String, String>, id: Int) = event(
-        ProductNotificationStep.CANCELLED,
-        tags,
-        baseExtras + ("product_notification.id" to id.toUInt().toLong()),
-    )
-
-    private fun event(step: ProductNotificationStep, tags: Map<String, String>, extras: Map<String, Any>) =
-        HostEvent(name = step.eventName, tags = tags, extras = extras, level = HostEventLevel.INFO)
 
     private companion object {
         const val DUE = 2_000_000_000_000L
-
-        val productTags = mapOf(
-            "host.platform" to "android",
-            "host.app_variant" to "nightly",
-            "host.app_flavor" to "gp",
-            "host.native_app_version" to "1.2.3",
-            "product_notification.product_id" to "acme.dot",
-        )
-        val baseExtras = mapOf<String, Any>("host.app_build" to 42L)
     }
 }

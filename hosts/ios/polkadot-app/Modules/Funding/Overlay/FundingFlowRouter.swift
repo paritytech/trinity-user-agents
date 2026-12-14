@@ -6,8 +6,9 @@ import UIKit
 /// What the funding flows need from the app around them.
 @MainActor
 protocol FundingOverlayEnvironment: FundingFlowEnvironment {
-    /// Presents over whatever is on screen; false when nothing is.
-    func present(_ controller: UIViewController) -> Bool
+    /// Presents over whatever is on screen once it has settled; `onDrop`
+    /// runs instead when it cannot be shown.
+    func present(_ controller: UIViewController, onDrop: @escaping @MainActor () -> Void)
     /// The provider product's page at `route`, as the app shows products.
     func providerPage(providerId: ProductId, route: String, title: String) -> UIViewController?
     /// A passing error notice over whatever is on screen.
@@ -119,11 +120,8 @@ private extension FundingFlowRouter {
         )
         flows[entry.id] = flow
 
-        guard environment.present(flow.makeSheet(root, pushing: pushed)) else {
-            flow.close()
-            return
-        }
         tracker.flowOpened(entryId: entry.id)
+        environment.present(flow.makeSheet(root, pushing: pushed)) { flow.close() }
     }
 
     /// What a session left running shows over its progress: the crypto
@@ -148,9 +146,10 @@ private extension FundingFlowRouter {
             sheet?.dismissIfPresented { self?.startOver(direction: entry.direction) }
         }
         screen.rootView.onCopy = { [weak self] in self?.showCopied() }
-        if environment.present(sheet) {
-            Task { [service] in await service.acknowledge(entry.id) }
+        screen.rootView.onShown = { [service] in
+            Task { await service.acknowledge(entry.id) }
         }
+        environment.present(sheet) {}
     }
 
     func showList(_ mode: FundingActivityMode) {
@@ -160,7 +159,7 @@ private extension FundingFlowRouter {
             service: service,
             router: self
         )
-        _ = environment.present(sheet)
+        environment.present(sheet) {}
     }
 
     func makeViewModelFactory() -> FundingViewModelFactoryProtocol {

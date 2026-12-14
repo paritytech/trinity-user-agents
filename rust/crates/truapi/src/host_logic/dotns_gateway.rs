@@ -28,7 +28,7 @@ use crate::{
 		EvmContractError, ExtensionError, ExtrinsicBuilder, ExtrinsicOrigin, InheritedImplication,
 		SubstrateSigner, TransactionExtension,
 	},
-	dotns_views::{network_tld, protocol_component, tld_node},
+	dotns_views::{declares_release_at_least, network_tld, protocol_component, tld_node},
 	platform::{MAX_DNS_LABEL_LEN, is_dns_label},
 };
 
@@ -231,11 +231,18 @@ impl DotnsIdentity {
 /// username. Anything that is not one of those shapes — oversized, non-ASCII,
 /// control characters, markup, other dotted strings — is skipped before the
 /// provenance read, so no unscreened contract string is even asked about.
+///
+/// From dotNS 2.0.1 an issued label also needs `account` to own its registry
+/// node: governance can revoke an issued name and the gateway can issue it
+/// again to another account, while the first holder's append-only
+/// `LabelStore` still lists it.
+///
 /// First hit per slot wins. Labels are expected bare: [`resolve_labels`]
 /// strips the network TLD. Returns `None` when no label becomes a username.
 pub async fn classify_labels<T, I>(
 	transport: &mut T,
 	controller: &[u8; 20],
+	account: &[u8; 32],
 	labels: I,
 ) -> Result<Option<DotnsIdentity>, DotnsError>
 where
@@ -243,24 +250,75 @@ where
 	I: IntoIterator,
 	I::Item: AsRef<str>,
 {
-	let (mut lite_username, mut full_username) = (None, None);
+	let mut issued = Vec::new();
 	for label in labels {
 		let label = label.as_ref();
 		let shape_ok = is_dotted_lite_username(label) || is_dns_label(label);
-		if !shape_ok {
-			continue;
+		if shape_ok && is_pop_issued(transport, controller, label).await? {
+			issued.push(label.to_string());
 		}
-		if !is_pop_issued(transport, controller, label).await? {
-			continue;
-		}
-		if is_dotted_lite_username(label) {
-			lite_username.get_or_insert_with(|| label.to_string());
+	}
+	if !issued.is_empty() {
+		issued = retain_owned(transport, controller, account, issued).await?;
+	}
+
+	let (mut lite_username, mut full_username) = (None, None);
+	for label in issued {
+		if is_dotted_lite_username(&label) {
+			lite_username.get_or_insert(label);
 		} else {
-			full_username.get_or_insert_with(|| label.to_string());
+			full_username.get_or_insert(label);
 		}
 	}
 	let has_username = lite_username.is_some() || full_username.is_some();
 	Ok(has_username.then_some(DotnsIdentity { lite_username, full_username }))
+}
+
+/// Keeps the issued `labels` whose registry node `account` owns, on a
+/// deployment that declares dotNS 2.0.1 or later. Before that release an
+/// issued name never changes hands, so every label is kept without a read.
+async fn retain_owned<T: DotnsTransport + ?Sized>(
+	transport: &mut T,
+	controller: &[u8; 20],
+	account: &[u8; 32],
+	labels: Vec<String>,
+) -> Result<Vec<String>, DotnsError> {
+	let protocol_registry =
+		read_view(transport, controller, DotnsPopController::protocolRegistryCall {})
+			.await
+			.map_err(DotnsError::ProtocolRegistry)?
+			.into_array();
+	if !declares_release_at_least(transport, &protocol_registry, GOVERNED_NAMES_FROM).await? {
+		return Ok(labels);
+	}
+	let tld = tld_node(&network_tld(transport, &protocol_registry).await?);
+	let registry = protocol_component(transport, &protocol_registry, "registry").await?;
+	let holder = Address::from(account_to_h160(account));
+
+	let mut owned = Vec::new();
+	for label in labels {
+		let owner = read_view(
+			transport,
+			&registry,
+			DotnsRegistry::ownerCall { node: issued_node(&tld, &label).into() },
+		)
+		.await
+		.map_err(|source| DotnsError::Owner { label: label.clone(), source })?;
+		if owner == holder {
+			owned.push(label);
+		}
+	}
+	Ok(owned)
+}
+
+/// The registry node of an issued label under the TLD node `tld`. A lite label
+/// `stem.digits` is the subname `stem` of the container `digits`; any other
+/// label is a second-level name.
+fn issued_node(tld: &[u8; 32], label: &str) -> [u8; 32] {
+	match label.split_once('.') {
+		Some((stem, container)) => namehash_under(&namehash_under(tld, container), stem),
+		None => namehash_under(tld, label),
+	}
 }
 
 /// Whether the PoP controller issued `label`, per
@@ -307,6 +365,10 @@ pub fn is_full_person_label(label: &str) -> bool {
 		label.len() <= MAX_BASE_LABEL_LEN &&
 		label.chars().all(|c| c.is_ascii_lowercase())
 }
+
+/// First dotNS release whose gateway refuses granted names and whose
+/// governance can revoke an issued name (`DotnsPopController.revokeName`).
+const GOVERNED_NAMES_FROM: [u64; 3] = [2, 0, 1];
 
 /// Shortest base a person can register or reserve: `PopRules` classifies bases
 /// of five characters or fewer as reserved for governance.
@@ -420,6 +482,25 @@ pub enum DotnsError {
 	/// The network's top-level domain could not be read.
 	#[error("ProtocolRegistry.tld()")]
 	Tld(#[source] DotnsCallError),
+	/// The dotNS release the deployment declares could not be read.
+	#[error("ProtocolRegistry.protocolVersion()")]
+	ProtocolVersion(#[source] DotnsCallError),
+	/// A name's whitelist grant could not be read.
+	#[error("NameWhitelist.granteeOfNode({label})")]
+	GranteeOf {
+		/// Label whose grant is being checked.
+		label: String,
+		/// Failure reading the grant.
+		source: DotnsCallError,
+	},
+	/// A name's registry owner could not be read.
+	#[error("DotnsRegistry.owner({label})")]
+	Owner {
+		/// Label whose owner is being checked.
+		label: String,
+		/// Failure reading the owner.
+		source: DotnsCallError,
+	},
 	/// The fallback top-level domain could not be checked.
 	#[error("DotnsRegistry.recordExists")]
 	RecordExists(#[source] DotnsCallError),
@@ -559,8 +640,8 @@ pub async fn discover_pop_controller<T: DotnsTransport + ?Sized>(
 /// A store alone is not proof that pending claims are settled: a public
 /// registration or an incoming transfer deploys the store while gateway names
 /// stay pending, so both sources are always read. The store is append-only,
-/// so a name transferred away is still listed; ownership is not re-checked
-/// here.
+/// so a name transferred away is still listed; [`classify_labels`] decides
+/// which labels are the account's usernames.
 pub async fn resolve_labels<T: DotnsTransport + ?Sized>(
 	transport: &mut T,
 	controller: &[u8; 20],
@@ -644,6 +725,10 @@ pub fn namehash_under(parent: &[u8; 32], label: &str) -> [u8; 32] {
 /// name is taken whoever holds it, the name escrow included: the gateway's
 /// registration path only mints fresh ids.
 ///
+/// From dotNS 2.0.1 the gateway also refuses a name under a live
+/// grant on the name whitelist, for every account, so such a name is not
+/// available either. A network without a whitelist has no grants.
+///
 /// A lite-name reservation carrying a `reserved_base_label` that is already
 /// registered can never be claimed, yet it holds the reservation queue for
 /// that stem for the whole reservation window. The gateway pallet does not
@@ -663,14 +748,25 @@ pub async fn label_available<T: DotnsTransport + ?Sized>(
 	let registrar = protocol_component(transport, &registry, "registrar").await?;
 
 	let node = namehash_under(&tld_node(&tld), label);
-	read_view(
+	let minted = read_view(
 		transport,
 		&registrar,
 		DotnsRegistrar::existsCall { tokenId: U256::from_be_bytes(node) },
 	)
 	.await
-	.map(|exists| !exists)
-	.map_err(|source| DotnsError::RegistrarExists { label: label.to_string(), source })
+	.map_err(|source| DotnsError::RegistrarExists { label: label.to_string(), source })?;
+	if minted || !declares_release_at_least(transport, &registry, GOVERNED_NAMES_FROM).await? {
+		return Ok(!minted);
+	}
+
+	let whitelist = protocol_component(transport, &registry, "nameWhitelist").await?;
+	if whitelist == [0u8; 20] {
+		return Ok(true);
+	}
+	read_view(transport, &whitelist, NameWhitelist::granteeOfNodeCall { node: node.into() })
+		.await
+		.map(|grantee| grantee.is_zero())
+		.map_err(|source| DotnsError::GranteeOf { label: label.to_string(), source })
 }
 
 /// Why a gateway claim of a personhood name would revert on the name's

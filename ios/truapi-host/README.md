@@ -95,18 +95,18 @@ manifest PR to keep `main` current. SPM pins the resolved revision in the app's
 `xcodebuild -resolvePackageDependencies` after the tag is published.
 
 `HostRuntimeConfig.stack` is required. It is the Trinity stack the build runs,
-as a `BundledStack`:
+as a `BundledStack` of two byte arrays, each a file the build ships as is:
 
-- `pointer` is the stack's link, `polkadotapp://stack?key=0x…&url=…`. It must
-  carry a key.
-- `descriptor` is the signed descriptor the build bundles, byte for byte as
-  served. The core verifies it under the pointer's key.
-- `reservedValues` is the build's `ReservedValuesPolicy`. Its
-  [doc](../../rust/crates/truapi/src/stack.rs) says what the core reserves and
-  which policies it refuses. Each `extraGenesisHashes` entry must be 32 bytes:
-  the bindings reject any other length before the core sees the config, so the
-  initializer throws the bindings' internal error, which is `fileprivate` and
-  can only be caught as a plain `Error`, without naming the field.
+- `config` is the build config, a `*.build.json` file. It names the stack's
+  link and the build's policy on reserved values, and the core reads both from
+  it. `BuildConfig` in
+  [build_config.rs](../../rust/crates/truapi/src/stack/build_config.rs) has the
+  format, and `truapi-host stack verify --config` checks a config against its
+  descriptor before a build ships them.
+- `descriptor` is the descriptor copy the config names, byte for byte as
+  served. When the config's link carries a key, the core verifies the copy
+  under it. Only a config that does not allow reserved values may name an
+  unsigned stack.
 
 The core takes every chain it uses from the descriptor, and answers products'
 chain info queries from its `chains` and `network`. The descriptor's TLD is the
@@ -136,19 +136,20 @@ defaults for a host that does not serve them yet:
 `ChatRoomConfig.hostDefault`, through `createRoom(roomId:name:icon:)`, and
 refuses any other configuration before it creates anything, `room(roomId:)`
 finds the room in `listRooms()` and pairs a room that the product hosts with
-`ChatRoomConfig.hostDefault`, and every other request answers
-`ChatRoomChangeOutcome.unsupported`, which the product receives as
-`Unsupported`. A host that serves one of them answers
-`.applied`. A room the product declares nothing for is a room the host stores,
-with the name and icon of `createRoom` and the text input.
+`ChatRoomConfig.hostDefault`, `setRoomMetadata`, `setRoomPreview` and
+`deleteRoom` answer `ChatRoomChangeOutcome.unsupported`, and `updateFeed`
+answers `ChatFeedOutcome.unsupported`, which the product receives as
+`Unsupported`. A host that serves one of them answers `.applied`. A room the
+product declares nothing for is a room the host stores, with the name and icon
+of `createRoom` and the text input.
 
 | Request | What the host does |
 | --- | --- |
-| `createRoom(roomId:name:icon:config:)` | Creates or resolves the room and keeps its configuration in the same step, across restarts. A room id is unique only among the rooms of one product, so the host keeps each room under the product and the id, and never changes a room that the product does not host: a room of another product with the same id, or a room that the product takes part in as a bot. The icon is an `ImageSource` the core accepted (inline PNG, JPEG or WebP bytes of at most 64 KiB, a Bulletin CID, or a path in the product archive), or nil for no icon. For a request of the earlier client, an icon that the earlier rules refuse still fails the request. Of the icons they accept, an inline PNG, JPEG or WebP image sent as a `data:` URL with a Base64 payload arrives as its bytes, and any other, such as an `https` URL, an inline GIF or AVIF image, or an image `data:` URL without a Base64 payload, creates the room without a custom icon. The default passes the icon to the three-argument `createRoom` as text, made by `chatRoomIconText`. Throw `HostChatCreateRoomError.Unknown` for a configuration the host cannot keep, before it creates anything |
+| `createRoom(roomId:name:icon:config:)` | Creates or resolves the room and keeps its configuration in the same step, across restarts. A room id is unique only among the rooms of one product, so the host keeps each room under the product and the id, and never changes a room that the product does not host: a room of another product with the same id, or a room that the product takes part in as a bot. The icon is an `ImageSource` the core accepted (inline PNG, JPEG or WebP bytes of at most 64 KiB, a Bulletin CID, or a path in the product archive), or nil for no icon. For a request of the earlier client, an icon that the earlier rules refuse still fails the request. Of the icons they accept, an inline PNG, JPEG or WebP image sent as a `data:` URL with a Base64 payload arrives as its bytes, and any other, such as an `https` URL, an inline GIF or AVIF image, or an image `data:` URL without a Base64 payload, creates the room without a custom icon. The default passes the icon to the three-argument `createRoom` as text, made by `chatRoomIconText`. Throw `HostChatCreateRoomError.UnsupportedConfig` for a configuration the host cannot keep, before it creates anything |
 | `room(roomId:)` | Answers how the product takes part in the room: `.unknown` for a room the product never created, `.bot` for a room it takes part in as a bot, or `.hosted(config:)` with the configuration of the last `createRoom` of a room it hosts. The host looks the room up among the rooms of the product only, and throws when it cannot read its rooms. The core reads it once before each change to a room |
 | `setRoomMetadata`, `setRoomPreview` | Replace the name, description and empty-room text, and keep, remove or replace the icon (`ChatIconChange`); and how the room shows in the chat list (sort time, pinning, badge, which can be an image, the newest message and reaction the preview line is made from, or an activity line that replaces it) |
 | `deleteRoom` | Deletes the room with its messages, cache and declarations, and closes its screen. The core has not checked that the product created the room, so the host deletes only a room that the product hosts, and does nothing for any other id |
-| `updateFeed` | Applies one change to the messages, a deletion included; `persist` is `true` for a room the host stores |
+| `updateFeed` | Applies one change to the messages, a deletion included; `persist` is `true` for a room the host stores. Answers `ChatFeedOutcome.applied`, or `.refused(error:)` with the `HostChatUpdateFeedError` that names why it did not apply the change |
 | `setRoomFooter` | Shows the text input, nothing, or a card that the product draws |
 
 The core checks that the product created the room before it calls any of
@@ -197,9 +198,8 @@ final class MyChatBridge: ChatHostBridge, @unchecked Sendable {
     // read: `.unknown`, `.bot` or `.hosted(config:)`.
     func room(roomId: String) throws -> ChatRoomState { store.room(roomId) }
 
-    func updateFeed(roomId: String, update: ChatFeedUpdate, persist: Bool) throws -> ChatRoomChangeOutcome {
-        store.apply(update, to: roomId, persist: persist)
-        return .applied
+    func updateFeed(roomId: String, update: ChatFeedUpdate, persist: Bool) throws -> ChatFeedOutcome {
+        store.apply(update, to: roomId, persist: persist) ? .applied : .refused(error: .unknownMessage)
     }
 }
 
@@ -740,15 +740,14 @@ final class MyBridge: HostBridge, @unchecked Sendable {
 }
 
 let bridge = MyBridge()
-let descriptorURL = Bundle.main.url(forResource: "trinity-stack", withExtension: "json")!
+let configURL = Bundle.main.url(forResource: "stack.build", withExtension: "json")!
+let descriptorURL = Bundle.main.url(forResource: "stack", withExtension: "json")!
 let runtimeConfig = HostRuntimeConfig(
     hostName: "My Host",
     hostIcon: "https://host.example/icon.png",
     stack: BundledStack(
-        // The link the bundled descriptor was published under.
-        pointer: "polkadotapp://stack?key=0x…&url=…",
-        descriptor: try Data(contentsOf: descriptorURL),
-        reservedValues: ReservedValuesPolicy(allowed: false)
+        config: try Data(contentsOf: configURL),
+        descriptor: try Data(contentsOf: descriptorURL)
     )
 )
 let runtime = try TrUAPIHostRuntime(bridge: bridge, runtimeConfig: runtimeConfig)
@@ -799,7 +798,7 @@ execution.close()
 runtime.disconnect()
 ```
 
-The updated `@parity/truapi` SDK keeps the same client across connection loss. The container replaces the socket. Operations the host may have started fail with `ConnectionResetError`. A call not yet sent goes out on the replacement once its handshake completes, or fails the same way when the container stops redialing. Recreate read/watch subscriptions in the provider that owns them. SDKs that predate the injected transport encode their frames over the minimal `__HOST_API_PORT__` adapter. It survives connection loss too, and ends what the lost connection carried with a `HostFailure` error.
+The `@parity/truapi` SDK keeps the same client across connection loss. The container replaces the socket. Operations the host may have started fail with `ConnectionResetError`. A call not yet sent goes out on the replacement once its handshake completes, or fails the same way when the container stops redialing. Recreate read/watch subscriptions in the provider that owns them.
 
 The shared container uses the same WebSocket as SDK calls and asks Rust to authorize each fetch or XHR before sending it, and each remote WebSocket before connecting. It parses the URL with captured browser primitives and sends its hostname to `authorize_remote_permission`; Rust normalizes and checks the domain. Swift supplies the endpoint and handles native permission prompts; it does not relay individual network permission messages. An upfront permission request and a network operation are separate, so an Allow once decision is consumed by the next permitted operation rather than persisted.
 

@@ -3203,6 +3203,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "lru"
+version = "0.19.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d4e2a1b977b42ee8b53a2a4adbd1183431c493f1d1960b7ccd893e2f0b9407ba"
+dependencies = [
+ "hashbrown 0.17.1",
+]
+
+[[package]]
 name = "lru-slab"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5111,9 +5120,9 @@ dependencies = [
 
 [[package]]
 name = "smoldot"
-version = "7.0.0"
+version = "8.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5132f7a54063e1ca8b5fa64c17f01e7add28c1c2b127dcd07c0abfe6eb9c531c"
+checksum = "09e5589162ebe8eacebdd236a6aa506c53c7f8208c466ee975c08188ce87086a"
 dependencies = [
  "ark-bls12-381 0.6.0",
  "ark-ec 0.6.0",
@@ -5201,9 +5210,9 @@ dependencies = [
 
 [[package]]
 name = "smoldot-light"
-version = "5.0.0"
+version = "6.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "318a7945d3557ed282195da6ffdff004d6d6bc0cf99ea541f9544210efebdd8c"
+checksum = "c17df77ce5ed9190560d8b2e9e6dc059d3ffa735cac4ffe188b2ecaef6cb8c92"
 dependencies = [
  "async-channel",
  "async-lock",
@@ -5221,7 +5230,7 @@ dependencies = [
  "hex",
  "itertools 0.14.0",
  "log",
- "lru 0.18.4",
+ "lru 0.19.2",
  "parking_lot",
  "pin-project",
  "rand 0.8.7",
@@ -5231,7 +5240,7 @@ dependencies = [
  "siphasher",
  "slab",
  "smol",
- "smoldot 7.0.0",
+ "smoldot 8.0.0",
  "strum 0.27.2",
  "zeroize",
 ]
@@ -6048,6 +6057,7 @@ dependencies = [
  "binary-merkle-tree",
  "bip39",
  "blake2b_simd",
+ "bs58",
  "chacha20poly1305",
  "console_error_panic_hook",
  "const_format",
@@ -6202,8 +6212,8 @@ dependencies = [
  "send_wrapper",
  "serde_json",
  "sha2 0.10.9",
- "smoldot 7.0.0",
- "smoldot-light 5.0.0",
+ "smoldot 8.0.0",
+ "smoldot-light 6.0.0",
  "thiserror 1.0.69",
  "tokio",
  "tokio-rustls",

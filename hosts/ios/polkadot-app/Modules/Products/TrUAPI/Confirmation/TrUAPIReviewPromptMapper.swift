@@ -24,6 +24,7 @@ protocol TrUAPIReviewPromptMapping: Sendable {
     func makeActionRequest(from review: ProductSubtreeReview) -> TrUAPIActionConfirmationRequest
     func makeActionRequest(from review: NftPurseDrainReview) -> TrUAPIActionConfirmationRequest
     func makeActionRequest(from review: StatementSlotReplacementReview) -> TrUAPIActionConfirmationRequest
+    func makeActionRequest(from review: HonourReview) -> TrUAPIActionConfirmationRequest
     func makePermissionRequest(from review: AccountAliasReview) -> TrUAPIPermissionRequest
     func makeCreateProofRequest(from review: CreateProofReview) throws -> CreateProofConfirmationRequest
     func makeAllowanceRequest(from review: ResourceAllocationReview) throws -> TrUAPIAllowanceRequest
@@ -82,6 +83,16 @@ struct TrUAPIReviewPromptMapper: TrUAPIReviewPromptMapping {
             case .unknown: .unknown
             }
         return .statementSlotReplacement(productId: review.callingProductId, holder: holder)
+    }
+
+    func makeActionRequest(from review: HonourReview) -> TrUAPIActionConfirmationRequest {
+        let subject =
+            switch review.subject {
+            case let .dotNs(name): name.rawValue
+            case let .tag(tag): "#\(tag)"
+            case let .item(scope, id): "\(scope.rawValue)/\(id)"
+            }
+        return .honour(productId: review.callingProductId, subject: subject, action: review.action, sheet: review.sheet)
     }
 
     /// An alias is derived within the context product's ring, so it is presented

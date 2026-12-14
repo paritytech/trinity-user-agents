@@ -9,7 +9,6 @@ import uniffi.truapi.HostRuntimeConfig
 import uniffi.truapi.PermissionDecision
 import uniffi.truapi.ProductExecutionConfig
 import uniffi.truapi.RemotePermission
-import uniffi.truapi.ReservedValuesPolicy
 
 /** A bridge that refuses everything a product could ask for, for runtime-level tests. */
 class InertHostBridge(
@@ -43,17 +42,16 @@ class InertHostBridge(
 /** A runtime config whose core database lives in [databaseDirectory]. */
 fun instrumentedRuntimeConfig(databaseDirectory: String) = HostRuntimeConfig(
     hostName = "Instrumented test host",
-    stack = previewnetStack(),
+    stack = bundledStack(),
     databaseDirectory = databaseDirectory,
 )
 
-/** Previewnet's signed descriptor and link, from the stack assets this module syncs from the core checkout. */
-fun previewnetStack(): BundledStack {
+/**
+ * The stack the debug build ships, from the stack assets this module syncs from the core checkout: its build config
+ * selects previewnet, whose `testnet` TLD the tests' products are under.
+ */
+fun bundledStack(): BundledStack {
     val assets = InstrumentationRegistry.getInstrumentation().context.assets
-    fun asset(name: String) = assets.open(name).use { it.readBytes() }
-    return BundledStack(
-        pointer = asset("stacks/previewnet.link").decodeToString().trim(),
-        descriptor = asset("stacks/previewnet.json"),
-        reservedValues = ReservedValuesPolicy(allowed = false),
-    )
+    fun asset(name: String) = assets.open("stacks/$name").use { it.readBytes() }
+    return BundledStack(config = asset("stack.build.json"), descriptor = asset("stack.json"))
 }

@@ -1,3 +1,5 @@
+import enum TrUAPIHost.HonourAction
+import enum TrUAPIHost.HonourSheet
 import struct TrUAPIHost.ProductId
 import Foundation
 import Products
@@ -16,6 +18,9 @@ enum TrUAPIActionConfirmationRequest: Equatable, Sendable {
     /// Take a Statement Store slot another account holds, with no free slot
     /// left this period.
     case statementSlotReplacement(productId: ProductId, holder: StatementSlotOccupant)
+    /// Cast or clear the user's Honour vote, or state why it is not
+    /// submitted.
+    case honour(productId: ProductId, subject: String, action: HonourAction, sheet: HonourSheet)
 }
 
 enum StatementSlotOccupant: Equatable, Sendable {

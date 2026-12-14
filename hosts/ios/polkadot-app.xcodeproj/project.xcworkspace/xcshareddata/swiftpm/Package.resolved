@@ -164,15 +164,6 @@
       }
     },
     {
-      "identity" : "hydra-math-swift",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/novasamatech/hydra-math-swift",
-      "state" : {
-        "revision" : "52c6a9882721751254b0615892c289e08f0ce663",
-        "version" : "0.4.1"
-      }
-    },
-    {
       "identity" : "interop-ios-for-google-sdks",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/google/interop-ios-for-google-sdks.git",

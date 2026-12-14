@@ -4,6 +4,8 @@ import android.app.AlarmManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.BitmapFactory
+import android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_WEAK
+import android.hardware.biometrics.BiometricManager.Authenticators.DEVICE_CREDENTIAL
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -34,6 +36,14 @@ fun Context.openAppNotificationSettings() {
     }
 
     runCatching { startActivity(intent) }.onFailure { openAppSettings() }
+}
+
+fun screenLockSettingsIntent(): Intent {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return Intent(Settings.ACTION_SECURITY_SETTINGS)
+
+    return Intent(Settings.ACTION_BIOMETRIC_ENROLL).apply {
+        putExtra(Settings.EXTRA_BIOMETRIC_AUTHENTICATORS_ALLOWED, BIOMETRIC_WEAK or DEVICE_CREDENTIAL)
+    }
 }
 
 fun Context.openAppLanguageSettings() {

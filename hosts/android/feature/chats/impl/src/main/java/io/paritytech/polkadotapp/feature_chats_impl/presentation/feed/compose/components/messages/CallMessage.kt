@@ -1,5 +1,6 @@
 package io.paritytech.polkadotapp.feature_chats_impl.presentation.feed.compose.components.messages
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.Composable
@@ -12,6 +13,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import io.paritytech.polkadotapp.common.presentation.calls.ringingCallTitleRes
 import io.paritytech.polkadotapp.common.presentation.formatters.time.LocalTimeFormatter
 import io.paritytech.polkadotapp.common.presentation.formatters.time.TimeFormatter
 import io.paritytech.polkadotapp.design.components.icon.NovaIcon
@@ -58,6 +60,7 @@ fun CallMessage(
         Row(
             modifier = Modifier
                 .clickable(
+                    enabled = message.canCall,
                     onClick = { onMessageAction(MessageAction.Press(message)) }
                 )
                 .padding(PolkadotTheme.spacings.extraMedium),
@@ -85,13 +88,16 @@ fun CallMessage(
                         tint = message.state.stateColor()
                     )
 
-                    HorizontalSpacer { extraTiny }
+                    val subtitle = message.subtitle()
+                    if (subtitle != null) {
+                        HorizontalSpacer { extraTiny }
 
-                    NovaText(
-                        text = message.subtitle(),
-                        style = PolkadotTheme.typography.body.smallEmphasized,
-                        color = message.direction.subtitleTextColor
-                    )
+                        NovaText(
+                            text = subtitle,
+                            style = PolkadotTheme.typography.body.smallEmphasized,
+                            color = message.direction.subtitleTextColor
+                        )
+                    }
                 }
             }
 
@@ -170,12 +176,7 @@ private fun ChatMessageUiModel.Call.titleRes(): Int {
     val isOutgoing = direction == ChatMessageUiModel.Direction.OUTGOING
 
     return when (state) {
-        is ChatMessageUiModel.Call.State.Ringing -> when {
-            isOutgoing && isVideo -> RCommon.string.chat_message_call_outgoing_video
-            isOutgoing -> RCommon.string.chat_message_call_outgoing_voice
-            isVideo -> RCommon.string.chat_message_call_incoming_video
-            else -> RCommon.string.chat_message_call_incoming_voice
-        }
+        is ChatMessageUiModel.Call.State.Ringing -> ringingCallTitleRes(isOutgoing = isOutgoing, isVideo = isVideo)
         is ChatMessageUiModel.Call.State.Ongoing -> {
             if (isVideo) RCommon.string.chat_message_call_ongoing_video else RCommon.string.chat_message_call_ongoing_voice
         }
@@ -191,18 +192,23 @@ private fun ChatMessageUiModel.Call.titleRes(): Int {
 }
 
 @Composable
-private fun ChatMessageUiModel.Call.subtitle(): String {
+private fun ChatMessageUiModel.Call.subtitle(): String? {
     return when (val state = state) {
         is ChatMessageUiModel.Call.State.Ringing -> stringResource(RCommon.string.chat_message_call_subtitle_calling)
-        is ChatMessageUiModel.Call.State.Ongoing -> stringResource(RCommon.string.chat_message_call_subtitle_tap_to_return)
-        is ChatMessageUiModel.Call.State.Missed -> stringResource(RCommon.string.chat_message_call_subtitle_tap_to_call_back)
+        is ChatMessageUiModel.Call.State.Ongoing -> tapHint(RCommon.string.chat_message_call_subtitle_tap_to_return)
+        is ChatMessageUiModel.Call.State.Missed -> tapHint(RCommon.string.chat_message_call_subtitle_tap_to_call_back)
         is ChatMessageUiModel.Call.State.Ended -> formatCallDuration(state.duration)
-        is ChatMessageUiModel.Call.State.Canceled -> stringResource(RCommon.string.chat_message_call_subtitle_tap_to_call_again)
+        is ChatMessageUiModel.Call.State.Canceled -> tapHint(RCommon.string.chat_message_call_subtitle_tap_to_call_again)
         is ChatMessageUiModel.Call.State.Declined -> when (direction) {
-            ChatMessageUiModel.Direction.INCOMING -> stringResource(RCommon.string.chat_message_call_subtitle_tap_to_call_back)
-            ChatMessageUiModel.Direction.OUTGOING -> stringResource(RCommon.string.chat_message_call_subtitle_tap_to_call_again)
+            ChatMessageUiModel.Direction.INCOMING -> tapHint(RCommon.string.chat_message_call_subtitle_tap_to_call_back)
+            ChatMessageUiModel.Direction.OUTGOING -> tapHint(RCommon.string.chat_message_call_subtitle_tap_to_call_again)
         }
     }
+}
+
+@Composable
+private fun ChatMessageUiModel.Call.tapHint(@StringRes hintRes: Int): String? {
+    return if (canCall) stringResource(hintRes) else null
 }
 
 @Preview(showBackground = true, backgroundColor = 0xFF000000, device = "spec:width=1080px,height=3000px,dpi=440")
@@ -234,7 +240,8 @@ private fun CallMessagePreview() {
                             status = ChatMessageUiModel.Status.SEEN,
                             origin = ChatMessageOrigin.User,
                             purpose = ChatMessageUiModel.Call.Purpose.VIDEO_CALL,
-                            state = state
+                            state = state,
+                            canCall = true
                         ),
                         grouping = ChatMessageGrouping.Standalone,
                         isHighlighted = false,
@@ -250,7 +257,8 @@ private fun CallMessagePreview() {
                             status = ChatMessageUiModel.Status.SEEN,
                             origin = ChatMessageOrigin.User,
                             purpose = ChatMessageUiModel.Call.Purpose.AUDIO_CALL,
-                            state = state
+                            state = state,
+                            canCall = false
                         ),
                         grouping = ChatMessageGrouping.Standalone,
                         isHighlighted = false,

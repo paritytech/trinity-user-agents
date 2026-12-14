@@ -27,7 +27,9 @@ interface ProductsRouter : ReturnableRouter, TabRouter {
     fun openChat(chatId: ChatId)
     suspend fun openPermissionPrompt(requestId: String)
     suspend fun closePermissionPrompt(requestId: String?)
-    suspend fun openPaymentRequestPrompt()
+
+    /** False when the sheet could not be shown, for example after the activity saved its state. */
+    suspend fun openPaymentRequestPrompt(): Boolean
     suspend fun openTopUpRequestPrompt()
 
     /**
@@ -38,6 +40,15 @@ interface ProductsRouter : ReturnableRouter, TabRouter {
 
     /** For the sheet to close itself, as [closeSignTransaction] is. */
     fun closeTrUAPIConfirmation()
+
+    /**
+     * The signing sheet for a confirmation the TrUAPI Rust core rendered in full. Returns whether the sheet is
+     * showing, as [openSignTransaction] does.
+     */
+    suspend fun openContentConfirmation(): Boolean
+
+    /** For the sheet to close itself, as [closeSignTransaction] is. */
+    fun closeContentConfirmation()
 
     /** Picker for the one contact a product asked the user to name. */
     suspend fun openTrUAPIContactPick()

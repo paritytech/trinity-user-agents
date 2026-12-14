@@ -149,6 +149,14 @@ extension ChatMessageEntityMapper {
             context: context
         )
 
+        try updateReactions(
+            message: model,
+            messageState: messageState,
+            messageEntity: entity,
+            chatEntity: chat,
+            context: context
+        )
+
         entity.touchParent()
     }
 }

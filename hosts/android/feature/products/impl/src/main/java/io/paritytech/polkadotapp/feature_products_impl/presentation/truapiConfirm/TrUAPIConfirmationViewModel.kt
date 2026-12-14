@@ -7,6 +7,7 @@ import io.paritytech.polkadotapp.common.utils.flowOf
 import io.paritytech.polkadotapp.common.utils.inBackground
 import io.paritytech.polkadotapp.common.utils.launchUnit
 import io.paritytech.polkadotapp.common.utils.withLoading
+import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIConfirmation
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIConfirmationContext
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIConfirmationContextHolder
 import io.paritytech.polkadotapp.feature_products_impl.presentation.productBotManagement.ProductsRouter
@@ -20,7 +21,7 @@ import javax.inject.Inject
 @HiltViewModel
 class TrUAPIConfirmationViewModel @Inject constructor(
     private val router: ProductsRouter,
-    private val context: TrUAPIConfirmationContext,
+    private val context: TrUAPIConfirmationContext<TrUAPIConfirmation.Prompt>,
     private val holder: TrUAPIConfirmationContextHolder,
 ) : BaseViewModel(), TrUAPIConfirmationContract {
     private val deciding = MutableStateFlow(false)
