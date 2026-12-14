@@ -27,15 +27,18 @@ import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsTldProvider
 import io.paritytech.polkadotapp.feature_dotns_api.domain.getTldRetrying
 import io.paritytech.polkadotapp.feature_dotns_api.presentation.DotNsContentLoader
 import io.paritytech.polkadotapp.feature_dotns_api.presentation.DotNsServingHostResolver
+import io.paritytech.polkadotapp.feature_products_api.model.productIdFromUrl
 import io.paritytech.polkadotapp.feature_products_impl.domain.browser.firstPartyOrigin
 import io.paritytech.polkadotapp.feature_products_impl.domain.browser.fixedProductId
 import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.CallingProductIdProvider
 import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.FixedProductId
 import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.UrlDerivedProductId
 import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.navigation.NavigationPolicy
+import io.paritytech.polkadotapp.feature_products_impl.domain.product.update.ProductsInUse
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.map
 import uniffi.truapi.ExecutableKind
 import uniffi.truapi.ProductId
 import uniffi.truapi.ProductSource
@@ -57,6 +60,7 @@ class BrowserWebViewProvider @AssistedInject constructor(
     private val dotNsResolver: DotNsResolver,
     private val dotNsTldProvider: DotNsTldProvider,
     private val servingHostResolver: ProductServingHostResolver,
+    productsInUse: ProductsInUse,
     dispatchers: CoroutineDispatchers,
     @Assisted("initialUrl") private val initialUrl: String,
     @Assisted private val navigationPolicy: NavigationPolicy,
@@ -101,6 +105,16 @@ class BrowserWebViewProvider @AssistedInject constructor(
         if (fixedProductId != null) servedPageProgress else contentLoader.loadProgress
 
     val isPageRevealed = MutableStateFlow(!waitForInitialTheme)
+
+    private val pageUrl = MutableStateFlow<String?>(null)
+
+    init {
+        if (fixedProductId != null) {
+            productsInUse.hold(fixedProductId, scope)
+        } else {
+            productsInUse.trackPage(pageUrl.map { url -> url?.let { pageProductId(it) } }, scope)
+        }
+    }
 
     private val permissionClient = webViewPermissionClientFactory.create(callingProductIdProvider, firstPartyOrigin)
     private val chromeClient = productWebChromeClientFactory.create(
@@ -161,6 +175,7 @@ class BrowserWebViewProvider @AssistedInject constructor(
     }
 
     override suspend fun loadInitialContent() {
+        pageUrl.value = initialUrl
         downloadPageContent()
         accessWebView { it.loadUrl(initialUrl) }
     }
@@ -173,6 +188,10 @@ class BrowserWebViewProvider @AssistedInject constructor(
         servingHostResolver.servingHostFor(productHost, servedExecutable, NetworkRetryPolicy.UntilCancelled)
             .flatMap { servingHost -> contentLoader.resolveToLocalUri(servingHost, NetworkRetryPolicy.UntilCancelled) }
             .logFailure("Failed to download the page content for $initialUrl")
+    }
+
+    private suspend fun pageProductId(url: String): ProductId? {
+        return productIdFromUrl(url.toUri(), dotNsTldProvider.getTldRetrying()).getOrNull()
     }
 
     override fun onInitialThemeDelivered() {
@@ -215,6 +234,7 @@ class BrowserWebViewProvider @AssistedInject constructor(
         override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
             permissionClient.onPageStarted(view, url, favicon)
             innerClient.onPageStarted(view, url, favicon)
+            pageUrl.value = url
             notifyOnPageStarted(url)
         }
 
