@@ -30,7 +30,10 @@ pub enum ChatDeclarationsLayout {
 	Wire,
 	/// The layout of the `chat_room_declarations` table of the Android host:
 	/// a configuration with five more fields written empty, and a preview
-	/// with its own badge and no version byte.
+	/// with its own badge. A preview without a message has no version byte,
+	/// as the first Android builds stored it. A preview with a message starts
+	/// with a version byte, because those builds stored its body in the
+	/// native form of the host, which this layout does not read.
 	AndroidRoom,
 }
 
@@ -55,9 +58,9 @@ pub fn decode_chat_room_config(bytes: Vec<u8>) -> Option<ChatRoomConfig> {
 /// The bytes to store for the preview of a room.
 ///
 /// In the [`ChatDeclarationsLayout::AndroidRoom`] layout an image badge keeps
-/// the text form of its icon, as [`chat_room_icon_text`] gives it. An archive
-/// icon has no text form, so the stored badge has no image and reads back as
-/// no badge.
+/// the text form of its icon, as [`chat_room_icon_text`] gives it, when that
+/// text reads back as the same icon. Any other icon, such as an archive icon,
+/// keeps the icon itself.
 #[cfg_attr(not(target_arch = "wasm32"), uniffi::export)]
 pub fn encode_chat_room_preview(
 	preview: ChatRoomPreview,
@@ -69,7 +72,16 @@ pub fn encode_chat_room_preview(
 			preview.encode_to(&mut bytes);
 			bytes
 		},
-		ChatDeclarationsLayout::AndroidRoom => AndroidRoomPreview::from(preview).encode(),
+		ChatDeclarationsLayout::AndroidRoom => {
+			let preview = AndroidRoomPreview::from(preview);
+			if preview.holds_a_message() {
+				let mut bytes = vec![WIRE_PREVIEW_VERSION];
+				preview.encode_to(&mut bytes);
+				bytes
+			} else {
+				preview.encode()
+			}
+		},
 	}
 }
 
@@ -78,7 +90,9 @@ pub fn encode_chat_room_preview(
 ///
 /// The [`ChatDeclarationsLayout::AndroidRoom`] layout also reads its first
 /// form, which has no `pinned` and no `activity`: such a preview is not
-/// pinned and has no activity.
+/// pinned and has no activity. A preview without a version byte that holds a
+/// message is `None`: its body is in the native form of the host, which the
+/// host reads itself.
 #[cfg_attr(not(target_arch = "wasm32"), uniffi::export)]
 pub fn decode_chat_room_preview(
 	bytes: Vec<u8>,
@@ -91,13 +105,18 @@ pub fn decode_chat_room_preview(
 			},
 			_ => None,
 		},
-		ChatDeclarationsLayout::AndroidRoom => {
-			AndroidRoomPreview::decode_all(&mut bytes.as_slice())
+		ChatDeclarationsLayout::AndroidRoom => match bytes.split_first() {
+			Some((&WIRE_PREVIEW_VERSION, mut value)) => AndroidRoomPreview::decode_all(&mut value)
+				.ok()
+				.filter(AndroidRoomPreview::holds_a_message)
+				.map(Into::into),
+			_ => AndroidRoomPreview::decode_all(&mut bytes.as_slice())
 				.or_else(|_| {
 					AndroidRoomFirstPreview::decode_all(&mut bytes.as_slice()).map(Into::into)
 				})
 				.ok()
-				.map(Into::into)
+				.filter(|preview| !preview.holds_a_message())
+				.map(Into::into),
 		},
 	}
 }
@@ -158,12 +177,21 @@ struct AndroidRoomFirstPreview {
 }
 
 /// A badge on Android. `Hidden` is never written; a stored one shows no
-/// badge.
+/// badge. `Image` keeps the text form of an icon, and `ImageSource` an icon
+/// whose text form does not read back as the same icon.
 #[derive(Encode, Decode)]
 enum AndroidRoomBadge {
 	Hidden,
 	UnreadCount(u32),
 	Image(String),
+	ImageSource(ImageSource),
+}
+
+impl AndroidRoomPreview {
+	fn holds_a_message(&self) -> bool {
+		self.last_message.is_some() ||
+			self.last_reaction.as_ref().is_some_and(|reaction| reaction.message.is_some())
+	}
 }
 
 impl From<AndroidRoomFirstPreview> for AndroidRoomPreview {
@@ -187,7 +215,12 @@ impl From<ChatRoomPreview> for AndroidRoomPreview {
 			badge: preview.badge.map(|badge| match badge {
 				ChatRoomBadge::UnreadCount { count } => AndroidRoomBadge::UnreadCount(count),
 				ChatRoomBadge::Image { icon } => {
-					AndroidRoomBadge::Image(chat_room_icon_text(Some(&icon)))
+					let text = chat_room_icon_text(Some(&icon));
+					if image_source_from_text(&text).as_ref() == Some(&icon) {
+						AndroidRoomBadge::Image(text)
+					} else {
+						AndroidRoomBadge::ImageSource(icon)
+					}
 				},
 			}),
 			last_message: preview.last_message,
@@ -209,6 +242,7 @@ impl From<AndroidRoomPreview> for ChatRoomPreview {
 				AndroidRoomBadge::Image(icon) => {
 					image_source_from_text(&icon).map(|icon| ChatRoomBadge::Image { icon })
 				},
+				AndroidRoomBadge::ImageSource(icon) => Some(ChatRoomBadge::Image { icon }),
 			}),
 			last_message: preview.last_message,
 			last_reaction: preview.last_reaction,

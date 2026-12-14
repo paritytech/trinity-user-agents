@@ -172,3 +172,67 @@ fn a_wire_preview_needs_its_version_byte() {
 	assert_eq!(decode_chat_room_preview(bytes, ChatDeclarationsLayout::Wire), None);
 	assert_eq!(decode_chat_room_preview(Vec::new(), ChatDeclarationsLayout::Wire), None);
 }
+
+#[test]
+fn every_badge_icon_reads_back_as_itself_in_the_android_layout() {
+	let icons = [
+		ImageSource::Archive("icons/badge.png".into()),
+		ImageSource::Bulletin("bafkreicid".into()),
+		ImageSource::Inline(b"\x89PNG\r\n\x1a\nrest".to_vec()),
+		ImageSource::Inline(b"not an image".to_vec()),
+	];
+
+	for icon in icons {
+		let preview =
+			ChatRoomPreview { badge: Some(ChatRoomBadge::Image { icon }), ..empty_preview() };
+		let bytes = encode_chat_room_preview(preview.clone(), ChatDeclarationsLayout::AndroidRoom);
+		assert_eq!(
+			decode_chat_room_preview(bytes, ChatDeclarationsLayout::AndroidRoom),
+			Some(preview)
+		);
+	}
+}
+
+fn preview_with_a_message() -> ChatRoomPreview {
+	ChatRoomPreview {
+		last_message: Some(ChatPreviewMessage {
+			message_id: "m1".into(),
+			origin: ChatMessageOrigin { participant_id: "product".into() },
+			timestamp: 5,
+			body: ChatMessageBody::Text { text: "hi".into() },
+			status: ChatMessageStatus::Sent,
+			reply_to: None,
+			edited_at: None,
+			request: false,
+		}),
+		..empty_preview()
+	}
+}
+
+// The first Android builds stored the body of a preview message in the native
+// form of the host. A preview with a message now starts with a version byte,
+// which no stored preview of those builds starts with, so the host can tell
+// the two apart and read the old one itself.
+#[test]
+fn an_android_preview_with_a_message_starts_with_a_version_byte() {
+	let bytes =
+		encode_chat_room_preview(preview_with_a_message(), ChatDeclarationsLayout::AndroidRoom);
+
+	assert_eq!(bytes[0], 3);
+	assert_eq!(
+		decode_chat_room_preview(bytes[1..].to_vec(), ChatDeclarationsLayout::AndroidRoom),
+		None
+	);
+	assert_eq!(
+		hex(&encode_chat_room_preview(empty_preview(), ChatDeclarationsLayout::AndroidRoom))[..2],
+		*"00"
+	);
+}
+
+#[test]
+fn a_versioned_android_preview_without_a_message_is_not_a_preview() {
+	let mut bytes = vec![3];
+	bytes.extend(encode_chat_room_preview(empty_preview(), ChatDeclarationsLayout::AndroidRoom));
+
+	assert_eq!(decode_chat_room_preview(bytes, ChatDeclarationsLayout::AndroidRoom), None);
+}

@@ -32,3 +32,6 @@ pub use feed::*;
 pub use list::*;
 pub use message_id::*;
 pub use room::*;
+
+#[cfg(test)]
+mod tests;
