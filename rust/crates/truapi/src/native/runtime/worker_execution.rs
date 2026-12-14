@@ -6,7 +6,7 @@ use super::{
 	NativeMaterialsObserver, NativeMaterialsResolution, NativeSubscription,
 	NativeTrUApiHostRuntime, ProductId, resolve_materials,
 };
-use crate::{ProductRuntimeError, RendererObserver, WorkerExecution, WorkerObserver};
+use crate::{ProductRuntimeError, RendererObserver, WorkerExecution, WorkerObserver, WorkerState};
 use truapi::latest;
 
 #[uniffi::export]
@@ -18,6 +18,22 @@ impl NativeTrUApiHostRuntime {
 		observer: Arc<dyn WorkerObserver>,
 	) -> Arc<NativeSubscription> {
 		Arc::new(self.workers().observe_with(&product_id, observer).into())
+	}
+
+	/// Deliver an action from a rendered body to the product's running worker.
+	///
+	/// The action is buffered until the worker subscribes. Fails with `NotConnected` while
+	/// the worker is not running, `Closed` when it is retired during the call, and
+	/// `BufferFull` when the worker has not subscribed and the buffer is full.
+	pub fn publish_worker_renderer_action(
+		&self,
+		product_id: ProductId,
+		action: latest::HostRendererActionSubscribeItem,
+	) -> Result<(), ProductRuntimeError> {
+		match self.workers().state(&product_id) {
+			WorkerState::Running { execution } => execution.publish_renderer_action(action),
+			WorkerState::Idle | WorkerState::Pending => Err(ProductRuntimeError::NotConnected),
+		}
 	}
 
 	/// Resolve a tree's materials and report any fallback to the worker that drew it.
