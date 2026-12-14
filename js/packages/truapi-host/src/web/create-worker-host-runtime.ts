@@ -7,7 +7,6 @@ import type {
   LogLevel,
   PermissionAuthorizationRequest,
   PermissionAuthorizationStatus,
-  ExecutableKind,
   RequiredHostCallbacks,
   TrUApiProductProvider,
   WorkerClaim,
@@ -60,10 +59,9 @@ export interface WorkerPairingHostRuntime {
    * should. Undefined for a core built before the export existed.
    */
   readonly coreWireSchemaHash: string | undefined;
-  createProvider(product: {
-    productId: ProductId;
-    executionKind?: Exclude<ExecutableKind, "Worker">;
-  }): Promise<TrUApiProductProvider>;
+  createProvider(
+    product: Pick<ProductRuntimeConfig, "productId" | "executionKind">,
+  ): Promise<TrUApiProductProvider>;
   disconnectSession(): Promise<void>;
   cancelPairing(): void;
   notifySessionStoreChanged(): void;

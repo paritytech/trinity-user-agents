@@ -328,7 +328,7 @@ describe("createWebWorkerPairingHostRuntime", () => {
 
   it("binds a host-selected execution kind to the product core", async () => {
     const worker = new FakeWorker();
-    const config = runtimeConfig({ executionKind: "Worker" });
+    const config = runtimeConfig({ executionKind: "Widget" });
     const providerPromise = createProviderFromRuntime(
       asWorker(worker),
       makeHostCallbacks(),
@@ -343,7 +343,7 @@ describe("createWebWorkerPairingHostRuntime", () => {
     expect(createCore).toEqual({
       kind: "createCore",
       coreId: 1,
-      product: { productId: asProductId("dotli.dot"), executionKind: "Worker" },
+      product: { productId: asProductId("dotli.dot"), executionKind: "Widget" },
     });
     worker.emit({ kind: "coreReady", coreId: 1 });
     (await providerPromise).dispose();
