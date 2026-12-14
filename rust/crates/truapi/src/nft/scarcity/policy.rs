@@ -409,9 +409,9 @@ fn can_never_land(transfer: &PlannedTransfer, view: &TransferView) -> bool {
 }
 
 /// Whether `held` is the instance `transfer` moves: the one its last
-/// attempt was built at, or any before its first attempt. A revision recorded at
-/// handoff does not narrow the first attempt, since a refund can bring
-/// another instance back to the key.
+/// attempt was built at, or any before its first attempt. The first build
+/// moves whatever the source holds. A revision recorded at handoff only lets
+/// the transfer give up once that instance moves on without it.
 fn is_expected_instance(transfer: &PlannedTransfer, held: &ScarcityNft) -> bool {
 	let attempted = transfer.params.source_revision.filter(|_| transfer.attempts > 0);
 	attempted.is_none_or(|revision| held.instance == revision.instance)
@@ -421,9 +421,9 @@ fn is_expected_instance(transfer: &PlannedTransfer, held: &ScarcityNft) -> bool 
 /// moves. It gives up once the instance has moved past the revision the
 /// source held it at. None of this transfer's attempts can have moved it,
 /// since each one has a final verdict before the engine builds the transfer
-/// again, so someone else took it. Otherwise it waits for what the source holds to
-/// change. A reorg can undo the move this sees at the best head, and then
-/// the transfer has given up early. Starting the operation again moves it.
+/// again, so someone else took it. Otherwise it waits for what the source
+/// holds to change. A reorg can undo the move this sees at the best head, and
+/// then the transfer has given up early. Starting the operation again moves it.
 fn decide_without_instance(transfer: &PlannedTransfer, view: &TransferView) -> TransferDecision {
 	if has_moved_on(transfer, view) {
 		return TransferDecision::GiveUp;

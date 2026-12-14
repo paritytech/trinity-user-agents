@@ -383,14 +383,14 @@ fn a_handed_off_key_waits_while_its_nft_has_not_reached_it() {
 	assert_eq!(prepare_one(&registered, not_arrived), waiting_for_source(&registered));
 }
 
-/// A refund can put another instance back at a cheque key, and revoking
-/// again must still bring it home.
+/// Anyone can send another instance to a cheque key. The key is the
+/// sender's, so a revoke still brings home whatever it holds.
 #[test]
 fn a_first_attempt_moves_another_instance_its_handed_off_key_holds() {
 	let registered = handed_off_transfer();
-	let refunded = ScarcityNft { instance: INSTANCE + 1, ..held_nft() };
+	let other_instance = ScarcityNft { instance: INSTANCE + 1, ..held_nft() };
 
-	let prepared = prepare_one(&registered, holding(&registered, refunded));
+	let prepared = prepare_one(&registered, holding(&registered, other_instance));
 
 	std::assert_matches!(prepared, Some(Preparation::Ready { .. }));
 }
