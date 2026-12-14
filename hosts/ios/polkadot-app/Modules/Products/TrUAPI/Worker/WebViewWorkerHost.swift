@@ -1,5 +1,4 @@
 import Foundation
-import os
 import TrUAPIHost
 
 final class WebViewWorkerHost: WorkerEngine, Sendable {
@@ -16,24 +15,16 @@ final class WebViewWorkerHost: WorkerEngine, Sendable {
     }
 
     private final class Launch: WorkerLaunch, Sendable {
-        private let runtime: OSAllocatedUnfairLock<TrUAPIWorkerRuntime?>
+        private let building: Task<TrUAPIWorkerRuntime, Error>
         private let startup: Task<Void, Never>
 
         init(attempt: WorkerAttempt, build: @escaping Builder) {
-            let runtime = OSAllocatedUnfairLock<TrUAPIWorkerRuntime?>(initialState: nil)
-            self.runtime = runtime
+            let building = Task { try await build(attempt) }
+            self.building = building
             startup = Task {
                 do {
-                    let view = try await build(attempt)
-                    let accepted = runtime.withLock { runtime in
-                        guard !Task.isCancelled else { return false }
-                        runtime = view
-                        return true
-                    }
-                    guard accepted else {
-                        await view.dispose()
-                        return
-                    }
+                    let view = try await building.value
+                    try Task.checkCancellation()
                     try await view.start { _ = attempt.failed(reason: "WebView process terminated") }
                     _ = attempt.moduleStarted()
                 } catch {
@@ -45,11 +36,8 @@ final class WebViewWorkerHost: WorkerEngine, Sendable {
 
         func stop() {
             startup.cancel()
-            let view = runtime.withLock { runtime in
-                defer { runtime = nil }
-                return runtime
-            }
-            if let view { Task { await view.dispose() } }
+            building.cancel()
+            Task { [building] in try? await building.value.dispose() }
         }
     }
 }
