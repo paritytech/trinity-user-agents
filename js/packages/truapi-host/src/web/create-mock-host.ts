@@ -27,6 +27,8 @@ import { err, ok } from "neverthrow";
 import { scale } from "@parity/truapi";
 
 import type {
+  ChatMessage,
+  ChatMessageBody,
   ChatMessageContent,
   ChatFeedUpdate,
   ChatRoom,
@@ -54,6 +56,12 @@ import type {
   UserConfirmationReview,
 } from "../generated/host-callbacks.js";
 import type { ProductRuntimeConfig, ReservedValuesPolicy } from "../runtime.js";
+import {
+  chatRoomRules,
+  type ChatFeedWrite,
+  type ChatRoomRule,
+  type ChatRoomRules,
+} from "../chat-room-rules.js";
 
 /** How the mock answers a permission prompt for one capability. */
 export type PermissionPolicy = "allow-all" | "deny-all";
@@ -397,6 +405,22 @@ export interface ChatRoomDeclarations {
   feed: ChatFeedRecord[];
 }
 
+/** One message that the mock stores for a room. */
+export interface ChatStoredMessageRecord {
+  /** The id the mock stores the message under. */
+  storedId: string;
+  /** The host's user wrote it, or the product of the room did. */
+  author: "User" | "Product";
+  /** The message as the mock keeps it: current body, status and edit time. */
+  message: ChatMessage;
+  /** The stored id of the message it replies to, if the room holds it. */
+  replyTo?: string;
+  /** The body before the last edit. */
+  previousBody?: ChatMessageBody;
+  /** One reaction per participant and emoji, in the order placed. */
+  reactions: { participantId: string; emoji: string }[];
+}
+
 /** State of the mock's chain connection, as the host sees it. */
 export type ChainStatus = "Idle" | "Connected" | "Disconnected";
 
@@ -495,6 +519,14 @@ export interface MockHostConfig {
    * names. `getChainInfo` answers from that stack, not from this list.
    */
   servedChains?: string[];
+  /**
+   * Gives the core's `chatRoomRule` export. With it, the mock keeps the
+   * messages of the rooms it stores and decides `createChatRoom`,
+   * `deleteChatRoom` and `updateChatFeed` through the same Rust rules as the
+   * native hosts. Without it, the mock records feed updates, applies none of
+   * them, and answers each one `Applied`.
+   */
+  chatRoomRule?: () => ChatRoomRule | Promise<ChatRoomRule>;
 }
 
 /** A mock host: the callbacks to wire into a provider, plus assertion oracles. */
@@ -635,6 +667,18 @@ export interface MockHost {
    */
   chatRoomDeclarations(roomId: string): ChatRoomDeclarations | undefined;
   /**
+   * The messages the mock stores for `roomId`, oldest first, or undefined for
+   * a room the product does not host. Feed updates reach them only when the
+   * mock has `chatRoomRule`.
+   */
+  chatRoomMessages(roomId: string): ChatStoredMessageRecord[] | undefined;
+  /**
+   * Store `message` as one the host's user sent in `roomId`, under its
+   * `messageId`. Throws for a room the product does not host and for an id
+   * the room holds already.
+   */
+  storeUserChatMessage(roomId: string, message: ChatMessage): void;
+  /**
    * Product-scoped storage the core has written, keyed without the internal
    * namespace prefix.
    *
@@ -677,7 +721,10 @@ export interface MockHost {
   clearPreimages(): void;
   /** Drop the product and core storage contents. */
   clearStorage(): void;
-  /** Drop the registered rooms and bots and the posted-message log. */
+  /**
+   * Drop the registered rooms and bots, the posted-message log and the
+   * stored messages.
+   */
   clearChatState(): void;
   /**
    * Return the mock to its freshly-constructed state, keeping its config.
@@ -937,6 +984,7 @@ export function createMockHost(config: MockHostConfig = {}): MockHost {
     faults = {},
     scanner,
     servedChains = Object.values(MOCK_GENESIS),
+    chatRoomRule,
   } = config;
 
   const scan = scanner === undefined ? undefined : { answer: scanner };
@@ -982,6 +1030,103 @@ export function createMockHost(config: MockHostConfig = {}): MockHost {
   const dropChatMessages = (roomId: string): void => {
     const kept = chatMessages.filter((message) => message.roomId !== roomId);
     chatMessages.splice(0, chatMessages.length, ...kept);
+  };
+  // The messages each room stores, by stored id, and the configuration bytes
+  // the rules returned for it.
+  const chatStores = new Map<string, Map<string, ChatStoredMessageRecord>>();
+  const chatConfigBytes = new Map<string, Uint8Array>();
+  const hostsChatRoom = (roomId: string): boolean =>
+    chatRooms.get(roomId)?.participatingAs === "RoomHost";
+  let loadedChatRules: Promise<ChatRoomRules> | undefined;
+  // Every chat call awaits this before it reads its facts. In the direct
+  // topology the core calls the mock from inside WASM, and the await moves
+  // the rule call out of that stack.
+  const chatRules = async (): Promise<ChatRoomRules | undefined> => {
+    if (!chatRoomRule) return undefined;
+    loadedChatRules ??= Promise.resolve()
+      .then(chatRoomRule)
+      .then(chatRoomRules);
+    return loadedChatRules;
+  };
+  const applyChatFeedWrite = (
+    roomId: string,
+    update: ChatFeedUpdate,
+    write: ChatFeedWrite,
+  ): void => {
+    const store = chatStores.get(roomId) ?? new Map();
+    chatStores.set(roomId, store);
+    const target = (storedId: string): ChatStoredMessageRecord => {
+      const message = store.get(storedId);
+      if (!message) throw new Error(`chatRoomRule named ${storedId}, not held`);
+      return message;
+    };
+    const pushed = (): ChatMessage => {
+      if (update.tag !== "New" && update.tag !== "Replaced") {
+        throw new Error(`chatRoomRule answered ${write.tag} to ${update.tag}`);
+      }
+      return structuredClone(update.value);
+    };
+    switch (write.tag) {
+      case "Insert": {
+        const { storedId, replyTo } = write.value;
+        store.set(storedId, {
+          storedId,
+          author: "Product",
+          message: pushed(),
+          replyTo,
+          reactions: [],
+        });
+        return;
+      }
+      case "Edit": {
+        if (update.tag !== "Edited") {
+          throw new Error(`chatRoomRule answered Edit to ${update.tag}`);
+        }
+        const message = target(write.value.storedId);
+        message.previousBody = message.message.body;
+        message.message.body = structuredClone(update.value.body);
+        message.message.editedAt = write.value.editedAt;
+        return;
+      }
+      case "Replace": {
+        const message = target(write.value.storedId);
+        const { body, reply } = pushed();
+        message.message.body = body;
+        message.message.reply = reply;
+        message.replyTo = write.value.replyTo;
+        return;
+      }
+      case "PlaceReaction": {
+        const { storedId, participantId, emoji } = write.value;
+        const { reactions } = target(storedId);
+        const held = reactions.some(
+          (reaction) =>
+            reaction.participantId === participantId &&
+            reaction.emoji === emoji,
+        );
+        if (!held) reactions.push({ participantId, emoji });
+        return;
+      }
+      case "RemoveReaction": {
+        const { storedId, participantId, emoji } = write.value;
+        const message = target(storedId);
+        message.reactions = message.reactions.filter(
+          (reaction) =>
+            reaction.participantId !== participantId ||
+            reaction.emoji !== emoji,
+        );
+        return;
+      }
+      case "SetStatus":
+        target(write.value.storedId).message.status = write.value.status;
+        return;
+      case "Delete":
+        store.delete(write.value.storedId);
+        return;
+      case "Nothing":
+      case "ShowOnly":
+        return;
+    }
   };
   // Ids start at 1, not 0: the id is what the product cancels by, and a
   // product that treats 0 as "no id" cannot cancel the first notification it
@@ -1414,7 +1559,34 @@ export function createMockHost(config: MockHostConfig = {}): MockHost {
 
     chat: {
       async createChatRoom(_product, roomId, request) {
+        const rules = await chatRules();
         if (faults.chatError) throw new Error(faults.chatError);
+        const room = chatDeclarations.get(roomId) ?? { feed: [] };
+        let discardHistory: boolean;
+        if (rules) {
+          const decision = rules.decideRoomConfig(
+            chatConfigBytes.get(roomId),
+            request.config,
+            { productSource: true, reactionDetails: true },
+            "Wire",
+          );
+          // The mock keeps every configuration, so the rules never refuse one.
+          if (decision.tag === "Unsupported") {
+            throw new Error(
+              "chatRoomRule refused a configuration the mock keeps",
+            );
+          }
+          if (decision.tag === "Store") {
+            chatConfigBytes.set(roomId, decision.value.config);
+          }
+          discardHistory =
+            decision.tag === "Store" && decision.value.discardHistory;
+        } else {
+          // A change of `productSource` drops what the room holds, as on the
+          // Rust mock.
+          const productSource = room.config?.productSource ?? false;
+          discardHistory = productSource !== request.config.productSource;
+        }
         const status = chatRooms.has(roomId) ? "Exists" : "New";
         if (status === "New") {
           chatRooms.set(roomId, {
@@ -1424,15 +1596,13 @@ export function createMockHost(config: MockHostConfig = {}): MockHost {
             participatingAs: "RoomHost",
           });
         }
-        // The mock keeps every configuration, in the same call that creates
-        // the room, for a new room and for a room that exists. A change of
-        // `productSource` drops what the room holds, as on the Rust mock.
-        const room = chatDeclarations.get(roomId) ?? { feed: [] };
-        const productSource = room.config?.productSource ?? false;
-        if (productSource !== request.config.productSource) {
+        // The mock records every configuration, in the same call that creates
+        // the room, for a new room and for a room that exists.
+        if (discardHistory) {
           room.feed = [];
           delete room.preview;
           dropChatMessages(roomId);
+          chatStores.delete(roomId);
         }
         room.config = structuredClone(request.config);
         chatDeclarations.set(roomId, room);
@@ -1479,16 +1649,56 @@ export function createMockHost(config: MockHostConfig = {}): MockHost {
         return "Applied";
       },
       async deleteChatRoom(_product, request) {
+        const rules = await chatRules();
         if (faults.chatError) throw new Error(faults.chatError);
-        chatDeclarations.delete(request.roomId);
-        dropChatMessages(request.roomId);
-        if (chatRooms.delete(request.roomId)) publishChatRooms();
+        const { roomId } = request;
+        if (
+          rules?.decideRoomDelete(hostsChatRoom(roomId)) === "NothingToDelete"
+        ) {
+          return "Applied";
+        }
+        chatDeclarations.delete(roomId);
+        chatStores.delete(roomId);
+        chatConfigBytes.delete(roomId);
+        dropChatMessages(roomId);
+        if (chatRooms.delete(roomId)) publishChatRooms();
         return "Applied";
       },
       async updateChatFeed(_product, request, persist) {
-        declareChatRoom(request.roomId, (room) => {
-          room.feed.push({ update: structuredClone(request.update), persist });
+        const rules = await chatRules();
+        if (!rules) {
+          declareChatRoom(request.roomId, (room) => {
+            room.feed.push({
+              update: structuredClone(request.update),
+              persist,
+            });
+          });
+          return { tag: "Applied" };
+        }
+        if (faults.chatError) throw new Error(faults.chatError);
+        const { roomId, update } = request;
+        const store = chatStores.get(roomId);
+        const find = (candidates: string[]) => {
+          for (const candidate of candidates) {
+            const message = store?.get(candidate);
+            if (message) return { storedId: candidate, author: message.author };
+          }
+          return undefined;
+        };
+        const lookup = rules.feedLookup(roomId, update);
+        const decision = rules.decideFeedUpdate(lookup, {
+          persist,
+          roomExists: hostsChatRoom(roomId),
+          target: find(lookup.targetCandidates),
+          replyTarget: find(lookup.replyCandidates),
         });
+        declareChatRoom(roomId, (room) => {
+          room.feed.push({ update: structuredClone(update), persist });
+        });
+        if (decision.tag === "Refuse") {
+          return { tag: "Refused", value: { error: decision.value.error } };
+        }
+        applyChatFeedWrite(roomId, update, decision.value.write);
         return { tag: "Applied" };
       },
       subscribeChatRooms() {
@@ -1711,6 +1921,26 @@ export function createMockHost(config: MockHostConfig = {}): MockHost {
     // later calls, and cannot change the mock through it.
     chatRoomDeclarations: (roomId) =>
       structuredClone(chatDeclarations.get(roomId)),
+    chatRoomMessages: (roomId) =>
+      hostsChatRoom(roomId)
+        ? structuredClone([...(chatStores.get(roomId)?.values() ?? [])])
+        : undefined,
+    storeUserChatMessage(roomId, message) {
+      if (!hostsChatRoom(roomId)) {
+        throw new Error(`the product hosts no chat room ${roomId}`);
+      }
+      const store = chatStores.get(roomId) ?? new Map();
+      if (store.has(message.messageId)) {
+        throw new Error(`chat room ${roomId} holds ${message.messageId}`);
+      }
+      store.set(message.messageId, {
+        storedId: message.messageId,
+        author: "User",
+        message: structuredClone(message),
+        reactions: [],
+      });
+      chatStores.set(roomId, store);
+    },
     seedPreimage(value) {
       const key = preimageKey(value);
       const id = hex(key);
@@ -1779,6 +2009,8 @@ export function createMockHost(config: MockHostConfig = {}): MockHost {
     clearChatState: () => {
       chatRooms.clear();
       chatDeclarations.clear();
+      chatStores.clear();
+      chatConfigBytes.clear();
       chatBots.clear();
       chatMessages.length = 0;
       // Live subscriptions stay open and see the emptied list, as on Rust.
