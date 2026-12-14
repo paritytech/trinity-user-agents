@@ -387,6 +387,28 @@ async fn a_stale_attempt_cannot_open_publish_or_stop_a_replacement() {
 	assert_eq!(*views.stops.lock().unwrap(), vec![old.id()]);
 }
 
+/// A host addresses a press by product, so it needs no execution of its own to
+/// follow across restarts.
+#[tokio::test]
+async fn a_press_reaches_the_products_worker_only_while_it_runs() {
+	let (runtime, views, product) = setup();
+	let press = || latest::HostRendererActionSubscribeItem {
+		context: latest::RenderContext::PocketCard { card_id: "card".to_string() },
+		action_id: "open".to_string(),
+		payload: Vec::new(),
+	};
+	let _claim = runtime.claim_worker(product.clone());
+	std::assert_matches!(
+		runtime.publish_worker_renderer_action(product.clone(), press()),
+		Err(crate::ProductRuntimeError::NotConnected)
+	);
+	let boot = views.latest();
+	let owner = open(&boot).unwrap();
+	let _socket = connect(&owner).await;
+	assert!(boot.module_started(), "a current attempt accepts its module start");
+	runtime.publish_worker_renderer_action(product, press()).unwrap();
+}
+
 #[tokio::test]
 async fn signing_out_revokes_open_workers_and_cancels_pending_starts() {
 	let (runtime, views, first) = setup();
