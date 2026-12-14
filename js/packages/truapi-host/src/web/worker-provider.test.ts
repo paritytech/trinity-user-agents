@@ -1528,9 +1528,10 @@ describe("worker engine", () => {
     expect(stopped).toEqual([productId]);
   });
 
-  it("opens from the start callback while the host is being constructed", async () => {
+  function startBeforeReady() {
     const worker = new FakeWorker();
     const opened = Promise.withResolvers<TrUApiProductProvider>();
+    const stopped: ProductId[] = [];
     const creating = createWebWorkerPairingHostRuntime(
       asWorker(worker),
       makeHostCallbacks(),
@@ -1539,20 +1540,42 @@ describe("worker engine", () => {
         workerEngine: {
           start(attempt) {
             opened.resolve(attempt.openExecution());
-            return { stop() {} };
+            return { stop: () => stopped.push(attempt.productId) };
           },
         },
       },
     );
+    const productId = asProductId("a.dot");
     worker.emit({ kind: "loaded" });
-    worker.emit({
-      kind: "startWorker",
-      productId: asProductId("a.dot"),
-      attemptId: 1n,
-    });
+    worker.emit({ kind: "startWorker", productId, attemptId: 1n });
+    return { worker, creating, opened: opened.promise, stopped, productId };
+  }
+
+  it("cancels a worker opening its execution when host initialization fails", async () => {
+    const { worker, creating, opened, stopped, productId } = startBeforeReady();
+    worker.emit({ kind: "fatalError", error: "startup failed" });
+    await expect(creating).rejects.toThrow("startup failed");
+    expect(stopped).toEqual([productId]);
+    await expect(opened).rejects.toThrow("startup failed");
+  });
+
+  it("stops a worker even when a provider close listener throws", async () => {
+    const { worker, creating, opened, stopped, productId } = startBeforeReady();
     const { coreId } = lastMessageOfKind(worker, "openWorkerExecution");
     worker.emit({ kind: "coreReady", coreId });
-    await opened.promise;
+    (await opened).subscribeClose!(() => {
+      throw new Error("close failed");
+    });
+    worker.emit({ kind: "ready" });
+    (await creating).dispose();
+    expect(stopped).toEqual([productId]);
+  });
+
+  it("opens from the start callback while the host is being constructed", async () => {
+    const { worker, creating, opened } = startBeforeReady();
+    const { coreId } = lastMessageOfKind(worker, "openWorkerExecution");
+    worker.emit({ kind: "coreReady", coreId });
+    await opened;
     worker.emit({ kind: "ready" });
     (await creating).dispose();
   });
