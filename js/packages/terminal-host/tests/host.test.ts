@@ -24,7 +24,7 @@ import type {
   StackStatus,
 } from "@parity/truapi-host";
 
-import { createCliHost, type CliHost } from "../src/host.js";
+import { createTerminalHost, type TerminalHost } from "../src/host.js";
 import type { ConfirmRequest } from "../src/reviews.js";
 import type { HostPresenter } from "../src/presenter.js";
 
@@ -63,16 +63,16 @@ function createScriptedPresenter(decide: (request: ConfirmRequest) => boolean) {
   return { presenter, states, confirms, notifications };
 }
 
-describe("createCliHost against the real wasm core", () => {
+describe("createTerminalHost against the real wasm core", () => {
   let dir: string;
-  let host: CliHost;
+  let host: TerminalHost;
   let scripted: ReturnType<typeof createScriptedPresenter>;
 
   beforeAll(async () => {
-    dir = await mkdtemp(join(tmpdir(), "host-cli-int-"));
+    dir = await mkdtemp(join(tmpdir(), "terminal-host-int-"));
     scripted = createScriptedPresenter(() => false);
-    host = await createCliHost({
-      host: { name: "host-cli tests", version: "0.0.0-test" },
+    host = await createTerminalHost({
+      host: { name: "terminal-host tests", version: "0.0.0-test" },
       pairing: { deeplinkScheme: "polkadotapp" },
       stack: await bundledStack(),
       // No endpoints: the test must stay offline. featureSupported and
@@ -92,7 +92,7 @@ describe("createCliHost against the real wasm core", () => {
 
   it("As a product, I write and read localStorage and the value round-trips through the Rust core", async () => {
     // Given
-    const product = host.createProduct({ productId: "host-cli-test.dot" });
+    const product = host.createProduct({ productId: "terminal-host-test.dot" });
     const client = createClient(createTransport(product.provider));
 
     // When
@@ -132,26 +132,26 @@ describe("createCliHost against the real wasm core", () => {
     // Given
     // Product accounts, storage and permissions key on the id the core
     // serves, so the host must report that id rather than the one it was given.
-    const product = host.createProduct({ productId: "host-cli-test.dot" });
+    const product = host.createProduct({ productId: "terminal-host-test.dot" });
 
     // Then
-    expect(String(product.productId)).toBe("host-cli-test.paseo");
+    expect(String(product.productId)).toBe("terminal-host-test.paseo");
     expect(() =>
-      host.createProduct({ productId: "host-cli-test.testnet" }),
+      host.createProduct({ productId: "terminal-host-test.testnet" }),
     ).toThrow();
     product.dispose();
   });
 
   it("As a host embedder, I request a login offline and receive a Pairing deeplink to render headless", async () => {
     // Given
-    const product = host.createProduct({ productId: "host-cli-test.dot" });
+    const product = host.createProduct({ productId: "terminal-host-test.dot" });
     const client = createClient(createTransport(product.provider));
 
     // When
     // Do NOT await: requestLogin resolves only at a terminal state. The
     // pairing presentation is the host's job and arrives via AuthState.
     const login = client.account
-      .requestLogin({ reason: "host-cli integration test" })
+      .requestLogin({ reason: "terminal-host integration test" })
       .then(
         () => undefined,
         () => undefined,
@@ -182,7 +182,7 @@ describe("createCliHost against the real wasm core", () => {
 
   it("As a product, I subscribe to a storage key and see its current value and then each change", async () => {
     // Given
-    const product = host.createProduct({ productId: "host-cli-test.dot" });
+    const product = host.createProduct({ productId: "terminal-host-test.dot" });
     const client = createClient(createTransport(product.provider));
     const seen: (string | undefined)[] = [];
     const waitFor = async (count: number): Promise<void> => {
@@ -215,7 +215,7 @@ describe("createCliHost against the real wasm core", () => {
 
   it("As a CLI user, I log out and the host clears product storage", async () => {
     // Given
-    const product = host.createProduct({ productId: "host-cli-test.dot" });
+    const product = host.createProduct({ productId: "terminal-host-test.dot" });
     const client = createClient(createTransport(product.provider));
     await client.localStorage.write({ key: "leftover", value: "0x01" });
     expect(existsSync(host.storagePaths.product)).toBe(true);
@@ -231,17 +231,17 @@ describe("createCliHost against the real wasm core", () => {
   });
 });
 
-describe("createCliHost stack refresh", () => {
+describe("createTerminalHost stack refresh", () => {
   it("As a host embedder, the core fetches the stack's descriptor through my fetcher and tells me how it went", async () => {
     // Given
     // Without a fetcher the core never leaves its bundled copy, so a chain
     // that restarts from genesis stays unreachable until a new build ships.
-    const dir = await mkdtemp(join(tmpdir(), "host-cli-stack-"));
+    const dir = await mkdtemp(join(tmpdir(), "terminal-host-stack-"));
     const stack = await bundledStack();
     const requests: StackFetchRequest[] = [];
     const statuses: StackStatus[] = [];
-    const host = await createCliHost({
-      host: { name: "host-cli tests", version: "0.0.0-test" },
+    const host = await createTerminalHost({
+      host: { name: "terminal-host tests", version: "0.0.0-test" },
       pairing: { deeplinkScheme: "polkadotapp" },
       stack,
       chains: {},

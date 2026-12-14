@@ -15,7 +15,7 @@
 //   1. No prompt per signature. `@parity/truapi`'s AccountClient.signVrf doc
 //      comment states the contract -- "local when `AutoSigning` covers the
 //      account, otherwise a per-call user confirmation" -- and `AutoSigning`
-//      is a first-class `AllocatableResource`. But host-cli's
+//      is a first-class `AllocatableResource`. But terminal-host's
 //      `confirmUserAction` (src/callbacks.ts) routes EVERY review to
 //      `presenter.confirm` with no suppression, so whether the core stops
 //      invoking the callback is unverified from this side.
@@ -60,7 +60,7 @@
 //                               BulletinAllowance. REAL testnet chain writes.
 //
 // SAFETY: prompts are auto-approved by default, which is exactly the
-// anti-pattern host-cli's security model warns about -- so keep it confined to
+// anti-pattern terminal-host's security model warns about -- so keep it confined to
 // what this probe signs. Both ops are inert: `signRaw` over a fixed 8-byte
 // string, and `createTransaction` over a `system.remark`, which CONSTRUCTS a
 // signed extrinsic and never broadcasts it (broadcast is a separate
@@ -80,7 +80,7 @@ import type {
   ProductAccountId,
 } from "@parity/truapi";
 import {
-  createCliHost,
+  createTerminalHost,
   createTerminalPresenter,
   explainProductError,
   isProbableSsoTimeout,
@@ -265,7 +265,7 @@ function median(values: number[]): number {
 // prompts and fake a "SUPPRESSED" pass.
 const presenter = probePresenter(createTerminalPresenter());
 
-const host = await createCliHost({
+const host = await createTerminalHost({
   host: { name: "AutoSigning probe", version: "0.1.0" },
   pairing: { deeplinkScheme: "polkadotapp" },
   // The stack this repository bundles. An embedding app bundles its own.
@@ -314,7 +314,7 @@ const client = createClient(createTransport(product.provider));
 /**
  * Nothing in the core's request surface carries its own deadline, and a read
  * that never settles is a REAL failure mode here -- `getAccount` hangs on a
- * People-chain read for an unregistered product id, and host-cli's README
+ * People-chain read for an unregistered product id, and terminal-host's README
  * documents the same class of hang for chain-head operations. Without this the
  * probe stalls before it measures anything.
  */
@@ -812,7 +812,7 @@ if (GRANT_ONLY) {
     process.stderr.write(
       "The wallet did not answer the allocation request.\n" +
         "=> BLOCKED UPSTREAM. AutoSigning cannot be evaluated on this mobile\n" +
-        "   build, so the host-cli signing path has no route forward yet.\n",
+        "   build, so the terminal-host signing path has no route forward yet.\n",
     );
   } else {
     process.stderr.write(

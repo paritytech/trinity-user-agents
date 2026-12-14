@@ -7,14 +7,14 @@
 //   npx tsx examples/pair.ts
 //
 // Needs network egress to the Paseo Next V2 endpoints below, and a phone with
-// the Polkadot app to scan the QR. State lands in ~/.dotli-host-cli-example
+// the Polkadot app to scan the QR. State lands in ~/.terminal-host-example
 // (0600). Delete the directory to force a re-pair.
 
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { createClient, createTransport } from "@parity/truapi";
-import { createCliHost, explainProductError } from "../src/index.js";
+import { createTerminalHost, explainProductError } from "../src/index.js";
 
 // Paseo Next V2, the stack this repository bundles. An embedding app bundles
 // its own stack and chain map: the host is parameterized, not opinionated.
@@ -26,8 +26,8 @@ const BULLETIN_GENESIS =
 const ASSET_HUB_GENESIS =
   "0x4349b00e54897e21196fd331015fc5be0f14e118beb0375ed2bb1793737bb57a";
 
-const host = await createCliHost({
-  host: { name: "host-cli example", version: "0.1.0" },
+const host = await createTerminalHost({
+  host: { name: "terminal-host example", version: "0.1.0" },
   pairing: { deeplinkScheme: "polkadotapp" },
   stack: {
     pointer: (
@@ -56,17 +56,17 @@ const host = await createCliHost({
       { genesisHash: ASSET_HUB_GENESIS, extensionVersion: 1 },
     ],
   },
-  storageDir: join(homedir(), ".dotli-host-cli-example"),
+  storageDir: join(homedir(), ".terminal-host-example"),
 });
 
-const product = host.createProduct({ productId: "host-cli-example.dot" });
+const product = host.createProduct({ productId: "terminal-host-example.dot" });
 const client = createClient(createTransport(product.provider));
 
 // Drive login from the product side. The host renders the QR and progress.
 // On an already-paired store this resolves in milliseconds with no phone.
 try {
   const outcome = await client.account.requestLogin({
-    reason: "host-cli pairing example",
+    reason: "terminal-host pairing example",
   });
   console.log(`requestLogin -> ${JSON.stringify(outcome)}`);
 } catch (error) {

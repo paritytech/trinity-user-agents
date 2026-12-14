@@ -3,7 +3,7 @@ Copyright 2026 Parity Technologies (UK) Ltd.
 SPDX-License-Identifier: MIT
 -->
 
-# @parity/truapi-host-cli
+# @parity/terminal-host
 
 Terminal host for the TrUAPI Rust/WASM core
 ([`@parity/truapi-host`](https://www.npmjs.com/package/@parity/truapi-host)).
@@ -20,7 +20,7 @@ depends on the other. Both depend directly on `@parity/truapi-host`.
                 @parity/truapi-host   (Rust -> WASM host engine)
                     ▲                            ▲
      browser impls  │                            │  terminal impls
-   dotli web host (packages/ui)         @parity/truapi-host-cli (this package)
+   dotli web host (packages/ui)         @parity/terminal-host (this package)
    modals, localStorage, Worker         QR, prompts, files, in-process
 ```
 
@@ -34,10 +34,10 @@ transactions. Nothing here is dotli- or network-specific.
 ```ts
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { createCliHost } from "@parity/truapi-host-cli";
+import { createTerminalHost } from "@parity/terminal-host";
 import { createClient, createTransport } from "@parity/truapi";
 
-const host = await createCliHost({
+const host = await createTerminalHost({
   host: { name: "my-cli", version: "1.0.0" },
   pairing: { deeplinkScheme: "polkadotapp" },
   // The stack's link and the signed descriptor the app bundles.
@@ -67,7 +67,7 @@ await client.account.requestLogin({ reason: "sign in to my-cli" });
 ### Keeping the stack current
 
 The core starts from the bundled descriptor and takes a newer one only
-through `fetchStackDescriptor`, which `CliHostConfig` passes to it along with
+through `fetchStackDescriptor`, which `TerminalHostConfig` passes to it along with
 `stackChanged`. Without a fetcher, a chain of the stack that restarts from
 genesis stays unreachable until the app ships a build with the new
 descriptor. `StackCallbacks` in `@parity/truapi-host` documents both.
@@ -94,7 +94,7 @@ If the product side drives chains through polkadot-api over the core's
 host-mediated provider, wrap it:
 
 ```ts
-import { serializeOperationStarts } from "@parity/truapi-host-cli";
+import { serializeOperationStarts } from "@parity/terminal-host";
 const provider = serializeOperationStarts(rawProviderOverTheCore);
 ```
 

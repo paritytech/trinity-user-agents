@@ -1,7 +1,7 @@
 // Copyright 2026 Parity Technologies (UK) Ltd.
 // SPDX-License-Identifier: MIT
 
-// @parity/truapi-host-cli, the terminal host for the TrUAPI Rust/WASM core.
+// @parity/terminal-host, the terminal host for the TrUAPI Rust/WASM core.
 //
 // A peer of dotli's web host, not a layer on top of it: both depend directly
 // on `@parity/truapi-host` (the host engine) and implement its platform
@@ -10,10 +10,10 @@
 // sockets.
 
 export {
-  createCliHost,
-  type CliHost,
-  type CliHostConfig,
-  type CliHostProduct,
+  createTerminalHost,
+  type TerminalHost,
+  type TerminalHostConfig,
+  type TerminalHostProduct,
 } from "./host.js";
 export {
   createTerminalPresenter,

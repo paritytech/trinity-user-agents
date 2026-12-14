@@ -47,7 +47,7 @@ function findHostPackageDir(): string {
       const parent = dirname(dir);
       if (parent === dir) {
         throw new Error(
-          "Could not locate @parity/truapi-host. Pass `wasmDir` (its dist/ directory) to createCliHost.",
+          "Could not locate @parity/truapi-host. Pass `wasmDir` (its dist/ directory) to createTerminalHost.",
         );
       }
       dir = parent;

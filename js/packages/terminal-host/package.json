@@ -1,5 +1,5 @@
 {
-  "name": "@parity/truapi-host-cli",
+  "name": "@parity/terminal-host",
   "version": "0.1.0",
   "description": "Terminal host for the TrUAPI Rust/WASM core: pairing QR, confirm prompts, owner-only file storage, and pooled chain connections for CLI products.",
   "license": "MIT",
@@ -7,7 +7,7 @@
   "repository": {
     "type": "git",
     "url": "git+https://github.com/paritytech/trinity-user-agents.git",
-    "directory": "js/packages/truapi-host-cli"
+    "directory": "js/packages/terminal-host"
   },
   "homepage": "https://github.com/paritytech/trinity-user-agents#readme",
   "bugs": {

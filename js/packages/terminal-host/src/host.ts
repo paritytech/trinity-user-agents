@@ -1,7 +1,7 @@
 // Copyright 2026 Parity Technologies (UK) Ltd.
 // SPDX-License-Identifier: MIT
 
-// The CLI host: boots the Rust core in-process and owns everything the core
+// The terminal host: boots the Rust core in-process and owns everything the core
 // leaves to a host. That means rendering (via the presenter), owner-only
 // persistence, pooled chain connections, and clearing product storage across
 // identities.
@@ -27,7 +27,7 @@ import { createLoopbackProvider } from "./loopback.js";
 import { createTerminalPresenter, type HostPresenter } from "./presenter.js";
 import { loadWasmCore } from "./wasm.js";
 
-export interface CliHostConfig {
+export interface TerminalHostConfig {
   /** Metadata describing the embedding app, shown by the wallet on pairing. */
   host: { name: string; icon?: string; version?: string };
   /** Wallet pairing deeplink scheme (the wallet's URI scheme, not yours). */
@@ -91,7 +91,7 @@ export interface CliHostConfig {
   log?: (line: string) => void;
 }
 
-export interface CliHostProduct {
+export interface TerminalHostProduct {
   /** The id the stack serves the product under. */
   productId: ProductId;
   /**
@@ -104,12 +104,12 @@ export interface CliHostProduct {
   dispose(): void;
 }
 
-export interface CliHost {
+export interface TerminalHost {
   /**
    * Instantiate one product core over an in-process loopback wire. Throws for
    * a product id the stack does not serve.
    */
-  createProduct(options: { productId: string }): CliHostProduct;
+  createProduct(options: { productId: string }): TerminalHostProduct;
   /** Cancel an in-flight pairing (the user gave up on the QR). */
   cancelPairing(): void;
   /** Core-owned logout, then clears product storage (keys carry no account). */
@@ -153,7 +153,9 @@ function defaultPlatformType(): string {
 
 const LAST_IDENTITY_KEY = "lastConnectedIdentity";
 
-export async function createCliHost(config: CliHostConfig): Promise<CliHost> {
+export async function createTerminalHost(
+  config: TerminalHostConfig,
+): Promise<TerminalHost> {
   const core = await loadWasmCore({ wasmDir: config.wasmDir });
   core.bindings.setLogLevel(config.logLevel ?? "warn");
 
@@ -256,7 +258,7 @@ export async function createCliHost(config: CliHostConfig): Promise<CliHost> {
     },
   );
 
-  const products = new Set<CliHostProduct>();
+  const products = new Set<TerminalHostProduct>();
   let disposed = false;
 
   const clearProductStorage = async (): Promise<void> => {
@@ -275,7 +277,7 @@ export async function createCliHost(config: CliHostConfig): Promise<CliHost> {
           },
         },
       );
-      const product: CliHostProduct = {
+      const product: TerminalHostProduct = {
         productId,
         provider,
         async disconnectSession() {

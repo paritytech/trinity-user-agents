@@ -5,7 +5,7 @@ SPDX-License-Identifier: MIT
 
 # Changelog
 
-All notable changes to `@parity/truapi-host-cli` (see README, "Versioning
+All notable changes to `@parity/terminal-host` (see README, "Versioning
 and releases").
 
 ## 0.1.0 (unreleased)

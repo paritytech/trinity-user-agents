@@ -32,7 +32,7 @@ export interface HostCallbackDeps {
   pool: ChainPool;
   presenter: HostPresenter;
   endpoints: ChainEndpoints;
-  /** The chains built as V5 general transactions; see `CliHostConfig`. */
+  /** The chains built as V5 general transactions; see `TerminalHostConfig`. */
   extensionVersions: ExtensionVersionMap;
   /**
    * Awaited before every product-storage operation. The host uses it to hold
@@ -201,7 +201,7 @@ export function createHostCallbacks(
       // The core namespaces these keys itself
       // (`truapi:product-storage:v1:<len>:<productId>:<key>`). The key carries
       // NO account component, which is why the host clears this store on
-      // logout (see CliHost).
+      // logout (see TerminalHost).
       async read(key) {
         await productStorageGate?.();
         const hit = await productStore.get(key);

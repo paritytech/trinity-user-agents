@@ -24,7 +24,7 @@ import { FileKeyValueStore } from "../src/kv.js";
 const dirs: string[] = [];
 
 async function storeIn(...segments: string[]) {
-  const dir = await mkdtemp(join(tmpdir(), "host-cli-kv-"));
+  const dir = await mkdtemp(join(tmpdir(), "terminal-host-kv-"));
   dirs.push(dir);
   const path = join(dir, ...segments);
   return { path, store: new FileKeyValueStore(path) };

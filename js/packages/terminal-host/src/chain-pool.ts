@@ -200,9 +200,9 @@ export function createChainPool(options: ChainPoolOptions): ChainPool {
     try {
       const message = JSON.parse(request) as Record<string, unknown>;
       if (message.id !== undefined && message.id !== null) {
-        // "hcp" is the host-cli pool namespace. The prefix guarantees a
+        // "thp" is the terminal host's pool namespace. The prefix guarantees a
         // rewritten id can never collide with an id some lease chose itself.
-        const poolId = `hcp:${String(nextRequestId++)}`;
+        const poolId = `thp:${String(nextRequestId++)}`;
         entry.pending.set(poolId, { lease, originalId: message.id });
         rewritten = JSON.stringify({ ...message, id: poolId });
       }
