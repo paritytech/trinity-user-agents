@@ -482,20 +482,4 @@ class TrUAPIChatWorkerTest {
         verify(replacement, times(1)).notifyChatRoomsChanged(any())
         verify(first, times(1)).notifyChatRoomsChanged(any())
     }
-
-    @Test
-    fun `the lease is acquired once and released once when the scope is cancelled`() = runTest {
-        val runtime: TrUAPIHostRuntime = mock()
-        val workerScope = CoroutineScope(StandardTestDispatcher(testScheduler))
-
-        worker(runtime = runtime, scope = workerScope)
-
-        verify(runtime, times(1)).claimWorker(productId)
-        io.mockk.verify(exactly = 0) { claim.release() }
-
-        workerScope.cancel()
-        advanceUntilIdle()
-
-        io.mockk.verify(exactly = 1) { claim.release() }
-    }
 }

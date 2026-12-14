@@ -31,6 +31,7 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.worker.RecordingWo
 import io.paritytech.polkadotapp.feature_products_impl.presentation.bot.footer.ProductRoomFooterCardRenderer
 import io.paritytech.polkadotapp.feature_products_impl.presentation.bot.menu.ProductChatMenuRenderer
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
@@ -53,6 +54,7 @@ import uniffi.truapi.ProductId
 
 private const val ROOM = "truapi-playground"
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class ProductChatExtensionTest {
     private val product = Product(ProductId.parse("truapi-playground.dot").getOrThrow(), "TrUAPI Playground", icon = null)
     private val extensionId = product.id.toChatExtensionId()
@@ -72,9 +74,9 @@ class ProductChatExtensionTest {
 
         override fun chatMessaging(productId: ProductId) = botApi
 
-        override suspend fun boot(productId: ProductId, scope: CoroutineScope): ProductWorker {
+        override suspend fun claim(productId: ProductId, scope: CoroutineScope): Result<ProductWorker> {
             chatSurface = botApi.chatSlot.tryUse().getOrNull()
-            return booted ?: throw requireNotNull(bootFailure)
+            return booted?.let { Result.success(it) } ?: Result.failure(requireNotNull(bootFailure))
         }
     }
 
@@ -132,7 +134,7 @@ class ProductChatExtensionTest {
             with(chatExtensionContext(hostScope, emptyFlow(), emptyFlow())) { extension.startGlobalWork() }
             advanceUntilIdle()
 
-            assertTrue("the throw must not cancel the chat host", hostScope.isActive)
+            assertTrue("a failed claim must not cancel the chat host", hostScope.isActive)
         } finally {
             hostScope.cancel()
         }
@@ -142,7 +144,8 @@ class ProductChatExtensionTest {
     fun `disposing stops the inbound collector instead of leaking it`() = runTest {
         val worker = RecordingWorker()
         val incoming = MutableSharedFlow<ChatMessage>(extraBufferCapacity = 4)
-        val extension = ProductChatExtension(mockk<Context>(relaxed = true), product, FakeChatWorkers(worker), mockk(), mockk(), footerStorage)
+        val chatWorkers = FakeChatWorkers(worker)
+        val extension = ProductChatExtension(mockk<Context>(relaxed = true), product, chatWorkers, mockk(), mockk(), footerStorage)
         val hostScope = CoroutineScope(StandardTestDispatcher(testScheduler))
 
         try {
@@ -155,6 +158,7 @@ class ProductChatExtensionTest {
             extension.dispose()
             advanceUntilIdle()
 
+            assertTrue(chatWorkers.chatMessaging(product.id).chatSlot.tryUse().isFailure)
             assertEquals("the collector must not outlive the extension", 0, incoming.subscriptionCount.value)
             assertEquals(listOf("before"), worker.delivered.map { it.second })
         } finally {

@@ -2,6 +2,8 @@ package io.paritytech.polkadotapp.feature_products_impl.domain.bot
 
 import android.content.Context
 import io.paritytech.polkadotapp.common.utils.childScope
+import io.paritytech.polkadotapp.common.utils.invokeOnCompletion
+import io.paritytech.polkadotapp.common.utils.logFailure
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.ChatExtensionContext
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.ChatExtensionInputSlot
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.CreateRoomRequest
@@ -35,9 +37,7 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.usecase.ResolvePro
 import io.paritytech.polkadotapp.feature_products_impl.domain.worker.ProductChatWorkers
 import io.paritytech.polkadotapp.feature_products_impl.presentation.bot.footer.ProductRoomFooterCardRenderer
 import io.paritytech.polkadotapp.feature_products_impl.presentation.bot.menu.ProductChatMenuRenderer
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -87,9 +87,6 @@ class ProductChatExtension(
 
     private var botScope: CoroutineScope? = null
 
-    // Strong ref to the messaging target bound weakly onto the shared worker; held for our lifetime.
-    private var chatMessaging: ProductChatMessaging? = null
-
     // Absent means the text input, the default.
     private val roomFooters = MutableStateFlow(roomFooterStorage.read(product.id))
     private val roomFootersLock = Mutex()
@@ -123,8 +120,14 @@ class ProductChatExtension(
         val scope = chatExtensionContext.scope.childScope(supervised = true)
         botScope = scope
 
+        // The worker can send a welcome message as soon as the claim starts it.
         val messaging = ChatMessagingBinding(chatExtensionContext)
-        chatMessaging = messaging
+        val chatSlot = chatWorkers.chatMessaging(product.id).chatSlot
+        chatSlot.set(messaging)
+        scope.invokeOnCompletion {
+            chatSlot.clear(messaging)
+            runningWorker.fail(Disposed())
+        }
 
         scope.launch {
             Timber.d("Starting a bot ${product.name}...")
@@ -134,25 +137,9 @@ class ProductChatExtension(
                 .onEach { message -> routeMessage(message) }
                 .launchIn(scope)
 
-            // Bound before the worker is claimed, so an initial/welcome message routes.
-            val chatSlot = chatWorkers.chatMessaging(product.id).chatSlot
-            chatSlot.set(messaging)
-            try {
-                // A boot failure must surface as failed calls, not as a chat that waits forever.
-                runCatching { chatWorkers.boot(product.id, scope) }.fold(
-                    onSuccess = runningWorker::attach,
-                    onFailure = { error ->
-                        if (error is CancellationException) throw error
-                        Timber.e(error, "No worker to drive the chat of ${product.id.value}")
-                        runningWorker.fail(error)
-                    },
-                )
-                awaitCancellation()
-            } finally {
-                chatSlot.clear(messaging)
-                // A cell still held by a surviving view model must fail, not wait.
-                runningWorker.fail(Disposed())
-            }
+            chatWorkers.claim(product.id, scope)
+                .logFailure("No worker to drive the chat of ${product.id.value}")
+                .fold(runningWorker::attach, runningWorker::fail)
         }
     }
 
@@ -165,10 +152,8 @@ class ProductChatExtension(
     override fun hashCode(): Int = product.hashCode()
 
     override suspend fun dispose() {
-        // Cancelling the scope ends the worker claim it holds.
         botScope?.cancel()
         botScope = null
-        chatMessaging = null
         Timber.d("Disposed product bot: ${product.name}")
     }
 
