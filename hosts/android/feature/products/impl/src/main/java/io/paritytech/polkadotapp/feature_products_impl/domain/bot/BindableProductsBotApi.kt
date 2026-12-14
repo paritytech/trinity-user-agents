@@ -1,6 +1,12 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.bot
 
+import io.paritytech.polkadotapp.feature_chats_api.domain.extension.RoomIconChange
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageId
+import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomConfigModel
+import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomDeclarations
+import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomMetadataModel
+import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomPreviewModel
+import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.ProductFeedUpdateModel
 import io.paritytech.polkadotapp.feature_products_api.model.ProductChatIdParameter
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.model.CreateProductRoomRequest
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.model.CreateProductRoomResult
@@ -37,12 +43,39 @@ class BindableProductsBotApi : ProductChatMessaging {
         )
     }
 
-    override suspend fun setRoomFooter(chatIdParameter: ProductChatIdParameter, footer: ProductRoomFooter): Result<Unit> {
-        return chatSlot.tryUse().fold(
-            onSuccess = { it.setRoomFooter(chatIdParameter, footer) },
+    override suspend fun roomDeclarations(chatIdParameter: ProductChatIdParameter): Result<ChatRoomDeclarations?> =
+        withChat { it.roomDeclarations(chatIdParameter) }
+
+    override suspend fun setRoomConfig(chatIdParameter: ProductChatIdParameter, config: ChatRoomConfigModel): Result<Unit> =
+        withChat { it.setRoomConfig(chatIdParameter, config) }
+
+    override suspend fun setRoomMetadata(
+        chatIdParameter: ProductChatIdParameter,
+        name: String,
+        iconChange: RoomIconChange?,
+        metadata: ChatRoomMetadataModel,
+    ): Result<Unit> = withChat { it.setRoomMetadata(chatIdParameter, name, iconChange, metadata) }
+
+    override suspend fun setRoomPreview(chatIdParameter: ProductChatIdParameter, preview: ChatRoomPreviewModel): Result<Unit> =
+        withChat { it.setRoomPreview(chatIdParameter, preview) }
+
+    override suspend fun deleteRoom(chatIdParameter: ProductChatIdParameter): Result<Unit> =
+        withChat { it.deleteRoom(chatIdParameter) }
+
+    override suspend fun setRoomFooter(chatIdParameter: ProductChatIdParameter, footer: ProductRoomFooter): Result<Unit> =
+        withChat { it.setRoomFooter(chatIdParameter, footer) }
+
+    override suspend fun applyFeedUpdate(chatIdParameter: ProductChatIdParameter, update: ProductFeedUpdateModel): Result<Unit> =
+        withChat { it.applyFeedUpdate(chatIdParameter, update) }
+
+    override suspend fun deliverLiveFeedUpdate(chatIdParameter: ProductChatIdParameter, update: ProductFeedUpdateModel): Boolean =
+        chatSlot.tryUse().getOrNull()?.deliverLiveFeedUpdate(chatIdParameter, update) ?: false
+
+    private suspend fun <T> withChat(call: suspend (ProductChatMessaging) -> Result<T>): Result<T> =
+        chatSlot.tryUse().fold(
+            onSuccess = { call(it) },
             onFailure = { messagingNotSupported() },
         )
-    }
 
     @OptIn(ExperimentalCoroutinesApi::class)
     override fun subscribeChatRooms(): Flow<List<ProductChatRoom>> {
