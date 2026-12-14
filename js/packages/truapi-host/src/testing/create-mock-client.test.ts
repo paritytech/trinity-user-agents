@@ -187,6 +187,12 @@ suite("createMockClient", () => {
     );
   });
 
+  it("allows fixture cleanup after a test disposes its own worker", async () => {
+    const { dispose } = await createMockClient({ executionKind: "Worker" });
+    dispose();
+    expect(dispose).not.toThrow();
+  });
+
   it("keeps a worker's host alive while the client is in use", async () => {
     // The core stops a host's workers when the host is freed. A client that
     // dropped its host would lose the worker at the next garbage collection,

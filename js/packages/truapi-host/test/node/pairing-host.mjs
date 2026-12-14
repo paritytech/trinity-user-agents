@@ -191,6 +191,10 @@ test(
       assert.equal(await phase(), "running");
       await first.publishRendererAction(action);
       await concurrent.publishRendererAction(action);
+      const reopenedPocket = await runtime.claimWorker(productId);
+      const ready = reopenedPocket.waitForExecution();
+      reopenedPocket.release();
+      assert.equal(await ready, undefined);
       runtime.reloadWorker(productId);
       const replacing = chat.waitForExecution();
       assert.equal(await phase(), "pending");

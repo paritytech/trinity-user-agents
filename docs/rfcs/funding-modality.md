@@ -376,7 +376,7 @@ The host app can be closed or crash at any point; a session carries on from its 
 - **When only the worker crashes.** The host reports the failed worker to the core. While a session or an open overlay still
   holds that worker, the core asks the host to start it again, and assigns it every session it serves once it connects,
   each with its `last_update`. Crashes form a run while the worker is held: the first restart is immediate, then each
-  waits 1 s, doubling up to 5 min. A worker that ran and then went a minute without a crash starts a new run. On the
+  waits 1 s, doubling up to 5 min. A crash after more than a minute of running starts a new run. On the
   run's third crash the host hears `worker_crashing` and tells the user the provider is not working, while the core
   keeps retrying.
 - **What the provider does.** It writes its own state for the session to its storage before every external action: a
