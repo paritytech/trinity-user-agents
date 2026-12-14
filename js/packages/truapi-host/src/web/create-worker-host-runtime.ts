@@ -1765,7 +1765,7 @@ function buildExecutionCalls(
     },
     render(request, sink) {
       if (state.disposed) {
-        sink.onError?.(new Error("worker execution is closed"));
+        reportRenderFailure(sink, new Error("worker execution is closed"));
         return () => {};
       }
       // Encode before registering, so a request the codec rejects leaves no

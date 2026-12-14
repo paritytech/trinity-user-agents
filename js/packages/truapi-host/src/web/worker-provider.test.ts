@@ -129,7 +129,7 @@ async function observedExecution(worker: FakeWorker) {
     state: { state: "running", executionId: 1n },
   });
   const result = await next;
-  if (result.value?.state !== "running")
+  if (result.done || result.value.state !== "running")
     throw new Error("expected a running worker");
   await states.return?.();
   return { runtime, execution: result.value.execution };
@@ -1351,6 +1351,20 @@ describe("createWebWorkerPairingHostRuntime", () => {
     expect(errors).toHaveLength(1);
   });
 
+  it("reports a render after shutdown without letting the sink's failure escape", async () => {
+    const { runtime, execution } = await observedExecution(new FakeWorker());
+    runtime.dispose();
+    const errors: string[] = [];
+    execution.render(renderRequest(), {
+      onUpdate() {},
+      onError(error) {
+        errors.push(error.message);
+        throw new Error("sink failed");
+      },
+    });
+    expect(errors).toEqual(["worker execution is closed"]);
+  });
+
   it("keeps a throwing render sink from breaking the worker listener", async () => {
     const worker = new FakeWorker();
     const { execution } = await observedExecution(worker);
@@ -1387,20 +1401,12 @@ describe("createWebWorkerPairingHostRuntime", () => {
   it("opening and closing a render sends no worker demand messages", async () => {
     const worker = new FakeWorker();
     const { runtime, execution } = await observedExecution(worker);
+    const beforeRender = worker.messages.length;
     const stop = execution.render(renderRequest(), { onUpdate: () => {} });
     stop();
-    expect(
-      worker.messages
-        .filter(({ kind }) =>
-          [
-            "renderStart",
-            "renderStop",
-            "claimWorker",
-            "releaseWorker",
-          ].includes(kind),
-        )
-        .map(({ kind }) => kind),
-    ).toEqual(["renderStart", "renderStop"]);
+    expect(worker.messages.slice(beforeRender).map(({ kind }) => kind)).toEqual(
+      ["renderStart", "renderStop"],
+    );
     runtime.dispose();
   });
 
@@ -1743,10 +1749,10 @@ describe("worker engine", () => {
     worker.emit({ kind: "coreReady", coreId: oldCore });
     expect(await openError).toBeInstanceOf(Error);
     await expect(attempts[0]!.openExecution()).rejects.toThrow("closed");
-    const snapshot = (await running).value;
-    if (snapshot?.state !== "running")
+    const snapshot = await running;
+    if (snapshot.done || snapshot.value.state !== "running")
       throw new Error("Missing replacement worker");
-    const published = snapshot.execution.publishRendererAction({
+    const published = snapshot.value.execution.publishRendererAction({
       context: { tag: "PocketCard", value: { cardId: "card" } },
       actionId: "confirm",
       payload: "0x",
