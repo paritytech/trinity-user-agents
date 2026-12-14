@@ -23,7 +23,7 @@
 // has no UI to keep responsive, and one less moving part is one less thing to
 // debug when a suite fails.
 
-import type { ProductId } from "@parity/truapi";
+import type { ExecutableKind, ProductId } from "@parity/truapi";
 import { DerivationIndex } from "@parity/truapi";
 import {
   createLoginRequests,
@@ -127,6 +127,11 @@ export interface TestHostPageOptions {
    * before it starts.
    */
   productStorage?: Record<string, string>;
+  /**
+   * How the product runs. Defaults to `"App"`. The core serves Chat only to a
+   * `"Worker"`.
+   */
+  executionKind?: ExecutableKind;
 }
 
 /** How the test host answers login at boot. */
@@ -453,6 +458,7 @@ export async function startTestHost(
         if (workerRuntime) {
           const provider = await workerRuntime.createProvider({
             productId: hostProduct,
+            executionKind: options.executionKind,
           });
           if (retired) {
             provider.dispose();
@@ -482,7 +488,7 @@ export async function startTestHost(
           };
         } else {
           const core = directRuntime!.productRuntime(
-            { productId: hostProduct },
+            { productId: hostProduct, executionKind: options.executionKind },
             {
               emitFrame(frame: Uint8Array) {
                 port.postMessage(frame);
@@ -649,7 +655,7 @@ interface DirectSigningRuntime {
   ): Promise<void>;
   disconnectSession(): Promise<void>;
   productRuntime(
-    product: { productId: ProductId },
+    product: { productId: ProductId; executionKind?: ExecutableKind },
     sink: { emitFrame(frame: Uint8Array): void },
   ): ProductCore;
 }
@@ -669,7 +675,10 @@ interface WorkerSigningRuntime {
     timeoutMs?: number,
   ): Promise<Uint8Array | undefined>;
   setWithheldResources?(tags: string[]): Promise<void>;
-  createProvider(product: { productId: ProductId }): Promise<{
+  createProvider(product: {
+    productId: ProductId;
+    executionKind?: ExecutableKind;
+  }): Promise<{
     postMessage(frame: Uint8Array): void;
     subscribe(listener: (frame: Uint8Array) => void): () => void;
     dispose(): void;

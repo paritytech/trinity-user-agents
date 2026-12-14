@@ -189,6 +189,7 @@ export async function createTestHostServer(
       ["allowances", (options.allowances ?? "granted") !== "granted"],
       ["withheldResources", Boolean(options.withheldResources?.length)],
       ["logLevel", Boolean(options.logLevel)],
+      ["executionKind", (options.executionKind ?? "App") !== "App"],
     ];
     const refused = asked.filter(([, asks]) => asks).map(([name]) => name);
     if (refused.length) {

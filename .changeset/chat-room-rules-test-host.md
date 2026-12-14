@@ -10,3 +10,6 @@ mock stores the messages of a room it keeps, readable through `chatRoomMessages(
 keeps the history, and a delete changes only a room the product hosts.
 
 Without `chatRoomRule`, `createMockHost` records feed updates and answers each one `Applied`.
+
+The host page and `createTestHostServer` take an `executionKind`, `"App"` by default. The core serves Chat only to a
+`"Worker"`, so a product in the host page reaches its rooms with `executionKind: "Worker"`.
