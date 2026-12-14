@@ -9,6 +9,7 @@ import io.paritytech.polkadotapp.common.utils.network.NetworkStateService
 import io.paritytech.polkadotapp.common.utils.network.retrying
 import io.paritytech.polkadotapp.common.utils.requireNotNull
 import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsName
+import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsNameNotRegisteredException
 import io.paritytech.polkadotapp.feature_dotns_impl.data.contract.DotNsContractApi
 import io.paritytech.polkadotapp.feature_dotns_impl.data.storage.ContentHash
 import io.paritytech.polkadotapp.feature_dotns_impl.data.storage.ContentHashOverrides
@@ -33,7 +34,7 @@ internal class DotNsChainReader @Inject constructor(
         return read(retryPolicy) { contractApi.resolveContentHash(dotNsName) }
             .mapNotNull { it.toHexString() }
             .logFailure("failed to resolve content hash for $dotNsName")
-            .requireNotNull { IllegalStateException("Domain $dotNsName is not registered or has no content") }
+            .requireNotNull { DotNsNameNotRegisteredException(dotNsName) }
     }
 
     suspend fun readRecord(dotNsName: DotNsName, key: String, retryPolicy: NetworkRetryPolicy): Result<String?> {

@@ -32,6 +32,8 @@ class SharedPrefsDotNsNameStorage @Inject constructor(
         storedNames.update { it + names }
     }
 
+    override fun all(): Map<DotNsName, StoredDotNsName> = storedNames.value
+
     override fun clear() {
         prefs.edit { clear() }
         storedNames.value = emptyMap()
