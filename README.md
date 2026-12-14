@@ -590,6 +590,18 @@ avatar metadata with `/profile [username]`. `/profile upload <image>` publishes 
 avatar as the identity's Humanity product, calling the core's TrUAPI resource
 allocation and preimage methods directly.
 
+### Chat rooms a host stores
+
+The rules of the Chat Extension v2 product rooms that a host stores live in
+`truapi::host_logic::chat_rooms`. The host keeps the rows in its own database.
+In its write transaction it reads the facts, calls the rule, and writes the
+answer, so iOS, Android and the web host apply one set of rules. The rules cover
+feed updates and the room-scoped ids of pushed messages, the configuration of
+`createRoom`, `deleteRoom`, the stored declaration bytes in each host's layout,
+the room policy and footer, and the chat list row and order. They are pure and
+synchronous. Swift and Kotlin call them as free functions; the web host calls
+`chatRoomRule` with a SCALE `ChatRoomRuleCall`.
+
 ### Trinity stack descriptors
 
 A stack descriptor describes one deployment of chains and services, as

@@ -73,6 +73,8 @@ const JS_ONLY: Record<string, string> = {
   clearStatements: "loopback statement store, refused on both sides",
   payment: "unimplemented by every host; the mock refuses and explains",
   coinPayment: "unimplemented by every host; the mock refuses and explains",
+  chatRoomMessages:
+    "the stored messages of a room; the Rust mock returns them in `chat_room_declarations(..).messages`",
 };
 
 /** snake_case -> camelCase, unless the name is an explicit alias. */
