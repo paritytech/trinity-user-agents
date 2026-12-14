@@ -42,64 +42,56 @@ extension VoucherLocationMapper: CoreDataMapperProtocol {
         // whether this is the same ring the entity already held.
         let previousRecyclerIndex = entity.recyclerIndex
 
-        entity.enteredAt =
-            switch model.remoteState {
-            case let .inRecycler(recycler):
-                previousRecyclerIndex == Int64(recycler.index)
-                    ? entity.enteredAt ?? recycler.enteredAt
-                    : recycler.enteredAt
-            case .unlocated,
-                 .onboarding: nil
-            }
+        entity.onChainState = Self.rawState(of: model.remoteState)
 
-        entity.recyclerIndex =
-            switch model.remoteState {
-            case let .inRecycler(recycler): Int64(recycler.index)
-            case .unlocated,
-                 .onboarding: -1
-            }
+        switch model.remoteState {
+        case let .inRecycler(recycler):
+            populateRing(entity: entity, recycler: recycler, previousRecyclerIndex: previousRecyclerIndex)
+        case .unlocated,
+             .onboarding:
+            clearRing(entity: entity)
+        case .unloaded:
+            // Reversible, so the ring columns stay for the retraction to find.
+            break
+        }
 
-        entity.recyclerMembers =
-            switch model.remoteState {
-            case let .inRecycler(recycler): Int64(recycler.membersCount)
-            case .unlocated,
-                 .onboarding: 0
-            }
-
-        populateUnloaded(entity: entity, from: model, previousRecyclerIndex: previousRecyclerIndex)
-
-        entity.onChainState =
-            switch model.remoteState {
-            case .unlocated: 0
-            case .onboarding: 1
-            case .inRecycler: 2
-            }
-
-        let enteredNewRing = entity.recyclerIndex != previousRecyclerIndex
-
-        populateFungibility(entity: entity, from: model, enteredNewRing: enteredNewRing)
+        populateFungibility(
+            entity: entity,
+            from: model,
+            enteredNewRing: entity.recyclerIndex != previousRecyclerIndex
+        )
     }
 }
 
 private extension VoucherLocationMapper {
-    func populateUnloaded(
-        entity: CoreDataEntity,
-        from model: DataProviderModel,
-        previousRecyclerIndex: Int64
-    ) {
-        entity.recyclerUnloaded =
-            switch model.remoteState {
-            case let .inRecycler(recycler):
-                if let unloadedCount = recycler.unloadedCount {
-                    NSNumber(value: Int64(unloadedCount))
-                } else if previousRecyclerIndex == Int64(recycler.index) {
-                    entity.recyclerUnloaded
-                } else {
-                    nil
-                }
-            case .unlocated,
-                 .onboarding: nil
-            }
+    static func rawState(of state: Voucher.OnChainState) -> Int16 {
+        switch state {
+        case .unlocated: 0
+        case .onboarding: 1
+        case .inRecycler: 2
+        case .unloaded: 3
+        }
+    }
+
+    func populateRing(entity: CoreDataEntity, recycler: Voucher.Recycler, previousRecyclerIndex: Int64) {
+        let sameRing = previousRecyclerIndex == Int64(recycler.index)
+
+        entity.enteredAt = sameRing ? entity.enteredAt ?? recycler.enteredAt : recycler.enteredAt
+        entity.recyclerIndex = Int64(recycler.index)
+        entity.recyclerMembers = Int64(recycler.membersCount)
+
+        if let unloadedCount = recycler.unloadedCount {
+            entity.recyclerUnloaded = NSNumber(value: Int64(unloadedCount))
+        } else if !sameRing {
+            entity.recyclerUnloaded = nil
+        }
+    }
+
+    func clearRing(entity: CoreDataEntity) {
+        entity.enteredAt = nil
+        entity.recyclerIndex = -1
+        entity.recyclerMembers = 0
+        entity.recyclerUnloaded = nil
     }
 
     /// The current score tracks every reading; the ceiling is captured once per ring membership —

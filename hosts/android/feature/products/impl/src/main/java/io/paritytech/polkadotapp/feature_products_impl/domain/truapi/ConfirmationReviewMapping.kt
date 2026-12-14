@@ -15,8 +15,13 @@ import io.paritytech.polkadotapp.feature_products_impl.model.signing.SigningRequ
 import io.paritytech.polkadotapp.feature_products_impl.model.signing.createTransaction.TxPayload
 import io.paritytech.polkadotapp.feature_transactions.api.data.extensions.EncodedTransactionExtensionValue
 import uniffi.truapi.AllocatableResource
+import uniffi.truapi.ConfirmationBlock
+import uniffi.truapi.ConfirmationOrigin
+import uniffi.truapi.ConfirmationTitle
+import uniffi.truapi.ContentReview
 import uniffi.truapi.CreateTransactionReview
 import uniffi.truapi.DerivationIndex
+import uniffi.truapi.HonourSubject
 import uniffi.truapi.HostSignPayloadData
 import uniffi.truapi.LegacySigningAccount
 import uniffi.truapi.NftPurseDrainDestination
@@ -99,6 +104,40 @@ fun UserConfirmationReview.toConfirmation(): TrUAPIConfirmation = when (this) {
             itemCount = v1.itemCount,
             destination = v1.destination.toDomain(),
         )
+
+    is UserConfirmationReview.Content -> v1.toConfirmation()
+    is UserConfirmationReview.Honour ->
+        TrUAPIConfirmation.Honour(
+            requesterProductId = v1.callingProductId,
+            subject = when (val subject = v1.subject) {
+                is HonourSubject.DotNs -> subject.v1.value
+                is HonourSubject.Tag -> "#${subject.v1}"
+                is HonourSubject.Item -> "${subject.scope.value}/${subject.id}"
+            },
+            action = v1.action,
+            sheet = v1.sheet,
+        )
+}
+
+private fun ContentReview.toConfirmation() = TrUAPIConfirmation.Content(
+    requesterProductId = requester.productId,
+    requesterName = requester.brand?.displayName ?: requester.productId.value,
+    requesterIcon = requester.brand?.icon,
+    callName = title.callName(),
+    details = blocks.joinToString(separator = "\n") { it.text() },
+    account = SigningAccount.Product(origin.productAccount().toDomain()),
+)
+
+private fun ConfirmationTitle.callName(): String = when (this) {
+    is ConfirmationTitle.Call -> "$palletName.$callName"
+}
+
+private fun ConfirmationBlock.text(): String = when (this) {
+    is ConfirmationBlock.Text -> v1
+}
+
+private fun ConfirmationOrigin.productAccount(): NativeProductAccountId = when (this) {
+    is ConfirmationOrigin.ProductAccount -> v1
 }
 
 @OptIn(ExperimentalStdlibApi::class)

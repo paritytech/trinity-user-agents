@@ -184,6 +184,7 @@
 				"Modules/Chat/Model/CoreData/ChatMessageEntityMapper+ContactUpdate.swift",
 				"Modules/Chat/Model/CoreData/ChatMessageEntityMapper+Grouping.swift",
 				"Modules/Chat/Model/CoreData/ChatMessageEntityMapper+Invariant.swift",
+				"Modules/Chat/Model/CoreData/ChatMessageEntityMapper+Reactions.swift",
 				"Modules/Chat/Model/CoreData/ChatMessageEntityMapper+TransferState.swift",
 				Modules/Chat/Model/CoreData/ChatMessageOrderAllocator.swift,
 				Modules/Chat/Model/CoreData/ChatMessageStatusUpdateMapper.swift,

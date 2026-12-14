@@ -17,7 +17,9 @@ rust/crates/
                          bundles or from one it imports by link, and reads the host build
                          configs (`*.build.json`) that name a bundled one, its `chain` module
                          builds the core's own extrinsics through
-                         `ExtrinsicService` and reads and writes contracts through
+                         `ExtrinsicService`, decodes the calls products hand over
+                         with `DecodedCall` for the `Content` confirmation review,
+                         and reads and writes contracts through
                          `EvmContractCaller` with signer-bound prepared transactions;
                          on native targets, its `durable` module follows presigned
                          transactions to a verdict over the core database and builds
@@ -219,8 +221,8 @@ rust-toolchain.toml        pins every other cargo command in the repo to stable
   reproduces one archive locally, and `make e2e-cli-update` installs and
   self-updates it against a loopback release server.
 - The browser core does not link `verifiable`, whose ring prover compiles in
-  4.5 MiB of powers of tau. `truapi-verifiable` holds the four ring-VRF
-  operations truapi uses (member, sign, alias, prove). Native builds link
+  4.5 MiB of powers of tau. `truapi-verifiable` contains the five ring-VRF
+  operations truapi uses (member, sign, alias, prove, prove_multi_context). Native builds link
   it; the browser core loads it as a separate WASM module,
   `truapi_verifiable.js` and `truapi_verifiable_bg.wasm` beside the core's own
   files in each bundle (`dist/wasm/web/` or `dist/wasm/testing/`), in the

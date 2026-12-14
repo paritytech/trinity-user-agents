@@ -66,7 +66,6 @@ private let humanity = PocketCardViewModel(
     key: PocketCardKey(productId: try! ProductId("peopl.testnet"), cardId: PocketCardId(value: "humanity")),
     title: "Humanity",
     privileged: true,
-    face: nil,
     tree: nil
 )
 
@@ -74,7 +73,6 @@ private let loyalty = PocketCardViewModel(
     key: PocketCardKey(productId: try! ProductId("game.testnet"), cardId: PocketCardId(value: "loyalty")),
     title: "Loyalty",
     privileged: false,
-    face: nil,
     tree: nil
 )
 

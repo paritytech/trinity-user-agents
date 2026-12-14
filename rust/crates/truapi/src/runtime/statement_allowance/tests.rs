@@ -1,6 +1,7 @@
 use subxt_rpcs::RpcClient as HostRpcClient;
 
 use super::{rpc::testing::ScriptedRpc, slot::testing::lite_people, *};
+use crate::test_support::LIVE_COLLECTION;
 
 /// Fixture metadata captured from paseo-next-v2 (raw `RuntimeMetadataPrefixed`).
 const FIXTURE: &[u8] = include_bytes!("../../../tests/fixtures/paseo-next-v2-metadata.scale");
@@ -838,11 +839,6 @@ fn a_pooled_takeover_does_not_evict_a_second_slot_on_retry() {
 	);
 }
 
-/// A real `Members.Collections[LitePeople]` value from the live People chain.
-/// Hand-encoding one means encoding `CollectionOwner` and `RingMode` too, and
-/// a wrong guess would make the test pass for the wrong reason.
-const LIVE_LITE_COLLECTION: &str = r#""0x000001043e000900""#;
-
 /// The regression this guards: a device that can only prove light personhood
 /// must still get its allowance when the full-personhood storage is broken.
 /// Resolving every collection in one fallible pass made any People-side
@@ -862,7 +858,7 @@ fn a_broken_people_collection_does_not_discard_a_lite_people_membership() {
 		r#""0x00""#.to_string(),
 		// LitePeople: resolves normally.
 		r#""0xfinal""#.to_string(),
-		LIVE_LITE_COLLECTION.to_string(),
+		LIVE_COLLECTION.to_string(),
 		r#""0x00000000""#.to_string(),
 		page,
 		"null".to_string(),

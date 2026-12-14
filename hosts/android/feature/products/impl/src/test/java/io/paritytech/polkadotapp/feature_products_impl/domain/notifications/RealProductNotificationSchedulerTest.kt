@@ -41,13 +41,7 @@ class RealProductNotificationSchedulerTest {
     private val productId = ProductId.parse("acme.dot").getOrThrow()
     private val scheduledAt = Instant.fromEpochMilliseconds(2_000_000_000_000L)
 
-    private val capture = HostEventCapture { }
-    private val telemetry = ProductNotificationTelemetry(
-        mock(),
-        mock(),
-        capture,
-        HostMarkerReporter(mock(), capture),
-    )
+    private val telemetry = ProductNotificationTelemetry(HostMarkerReporter(mock(), HostEventCapture { }))
     private lateinit var scheduler: RealProductNotificationScheduler
 
     @Before

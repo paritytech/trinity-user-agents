@@ -84,6 +84,8 @@ tracing-subscriber = { workspace = true, features = ["registry", "std"], optiona
 url = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Reads the `sudo_unstable_metrics` answer as the type smoldot writes it with; see `metrics`.
+smoldot = { workspace = true, optional = true }
 # smoldot's native output goes through `log`, and this staticlib owns its own
 # copy of that global, so the sink lives here (see logging_native). Only that
 # module uses it, and only off wasm, so it arrives with the light client.
