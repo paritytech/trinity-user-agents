@@ -322,6 +322,9 @@
     <string name="debug_menu_clear_jwt_token">Clear JWT token (none)</string>
     <string name="debug_menu_clear_jwt_token_stored">Clear JWT token (stored)</string>
     <string name="debug_menu_coinage_debug_widgets">Coinage debug overlays</string>
+    <string name="debug_menu_dotns_cache_restart_title">Restart required</string>
+    <string name="debug_menu_dotns_cache_restart_message">Clearing the DotNs cache restarts the app. Open products load their pages from the cached content and would break without a restart.</string>
+    <string name="debug_menu_dotns_cache_restart_confirm">Restart</string>
     <string name="debug_spa_browser_title">Open SPA URL</string>
     <string name="debug_spa_browser_url_hint">Enter SPA URL</string>
     <string name="debug_spa_browser_open">Open</string>

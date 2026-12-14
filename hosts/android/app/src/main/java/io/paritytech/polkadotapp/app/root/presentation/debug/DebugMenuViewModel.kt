@@ -4,6 +4,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import io.paritytech.polkadotapp.app.root.domain.debug.CollectLogsUseCase
 import io.paritytech.polkadotapp.app.root.domain.debug.GetAddressUseCase
 import io.paritytech.polkadotapp.app.root.domain.debug.GetWalletMnemonicUseCase
+import io.paritytech.polkadotapp.app.root.domain.debug.RestartAppUseCase
 import io.paritytech.polkadotapp.app.root.presentation.root.RootRouter
 import io.paritytech.polkadotapp.common.presentation.clipboard.ClipboardService
 import io.paritytech.polkadotapp.common.presentation.screens.BaseViewModel
@@ -31,6 +32,7 @@ class DebugMenuViewModel @Inject constructor(
     private val jwtTokenStore: JWTTokenStore,
     private val coinageDebugSettings: CoinageDebugSettings,
     private val devServerAddresses: DevServerAddresses,
+    private val restartAppUseCase: RestartAppUseCase,
 ) : BaseViewModel(), DebugMenuContract {
     override val state = MutableStateFlow(
         DebugMenuState(
@@ -103,7 +105,7 @@ class DebugMenuViewModel @Inject constructor(
 
     override fun onClearDotNsCacheClick() = launchUnit {
         dotNsResolver.clearCache()
-        showMessage("DotNs cache cleared")
+        restartAppUseCase()
     }
 
     override fun onClearJWTTokenClick() {

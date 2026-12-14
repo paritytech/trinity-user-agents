@@ -27,6 +27,7 @@ import io.paritytech.polkadotapp.app.root.presentation.debug.DebugMenuContract
 import io.paritytech.polkadotapp.app.root.presentation.debug.DebugMenuState
 import io.paritytech.polkadotapp.design.components.button.default.PolkadotTextButton
 import io.paritytech.polkadotapp.design.components.compound.NovaSwitch
+import io.paritytech.polkadotapp.design.components.dialog.NovaAlertDialog
 import io.paritytech.polkadotapp.design.components.icon.NovaIcons
 import io.paritytech.polkadotapp.design.components.icon.vectors.Close
 import io.paritytech.polkadotapp.design.components.spacer.VerticalSpacer
@@ -42,6 +43,7 @@ import io.paritytech.polkadotapp.common.R as RCommon
 @Composable
 fun DebugMenuScreen(contract: DebugMenuContract) {
     val state by contract.state.collectAsStateWithLifecycle()
+    var isDotNsCacheClearDialogVisible by remember { mutableStateOf(false) }
 
     DebugMenuScreenInternal(
         state = state,
@@ -57,10 +59,22 @@ fun DebugMenuScreen(contract: DebugMenuContract) {
         onOpenDevServerClick = contract::onOpenDevServerClick,
         onDevServerAddressEntered = contract::onDevServerAddressEntered,
         onDevServerDialogDismissed = contract::onDevServerDialogDismissed,
-        onClearDotNsCacheClick = contract::onClearDotNsCacheClick,
+        onClearDotNsCacheClick = { isDotNsCacheClearDialogVisible = true },
         onClearJWTTokenClick = contract::onClearJWTTokenClick,
         onCoinageDebugWidgetsToggled = contract::onCoinageDebugWidgetsToggled,
     )
+
+    if (isDotNsCacheClearDialogVisible) {
+        NovaAlertDialog(
+            title = stringResource(RCommon.string.debug_menu_dotns_cache_restart_title),
+            text = stringResource(RCommon.string.debug_menu_dotns_cache_restart_message),
+            positiveButtonTitle = stringResource(RCommon.string.debug_menu_dotns_cache_restart_confirm),
+            onPositiveButtonClick = contract::onClearDotNsCacheClick,
+            negativeButtonTitle = stringResource(RCommon.string.common_cancel),
+            onNegativeButtonClick = { isDotNsCacheClearDialogVisible = false },
+            onDismissRequest = { isDotNsCacheClearDialogVisible = false },
+        )
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

@@ -18,10 +18,12 @@ import io.paritytech.polkadotapp.feature_dotns_impl.data.repository.NetworkSuffi
 import io.paritytech.polkadotapp.feature_dotns_impl.data.repository.RealNetworkSuffixRepository
 import io.paritytech.polkadotapp.feature_dotns_impl.data.storage.ContentHashOverrides
 import io.paritytech.polkadotapp.feature_dotns_impl.data.storage.DotNsContentStorage
+import io.paritytech.polkadotapp.feature_dotns_impl.data.storage.DotNsNameStorage
 import io.paritytech.polkadotapp.feature_dotns_impl.data.storage.DotNsTldStorage
 import io.paritytech.polkadotapp.feature_dotns_impl.data.storage.RealDotNsContentStorage
 import io.paritytech.polkadotapp.feature_dotns_impl.data.storage.RealDotNsTldStorage
 import io.paritytech.polkadotapp.feature_dotns_impl.data.storage.SharedPrefsContentHashOverrides
+import io.paritytech.polkadotapp.feature_dotns_impl.data.storage.SharedPrefsDotNsNameStorage
 import io.paritytech.polkadotapp.feature_dotns_impl.domain.dotNs.RealDotNsResolver
 import io.paritytech.polkadotapp.feature_dotns_impl.domain.tld.RealDotNsTldProvider
 import io.paritytech.polkadotapp.feature_dotns_impl.presentation.DotNsTldInitializer
@@ -49,6 +51,10 @@ internal interface DotNsModule {
     @Binds
     @Singleton
     fun bindContentHashCache(impl: SharedPrefsContentHashOverrides): ContentHashOverrides
+
+    @Binds
+    @Singleton
+    fun bindDotNsNameStorage(impl: SharedPrefsDotNsNameStorage): DotNsNameStorage
 
     @Binds
     @Singleton
