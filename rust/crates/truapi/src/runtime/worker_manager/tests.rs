@@ -763,6 +763,25 @@ fn shutdown_finishes_observations_after_disposing_the_worker() {
 	assert_eq!(engine.0.lock().unwrap().try_recv(), Err(mpsc::TryRecvError::Closed));
 }
 
+/// A consumer that outlives the session learns its claim is dead instead of
+/// waiting on a worker that never starts.
+#[test]
+fn a_hold_is_refused_after_shutdown() {
+	let product = ProductId::for_test("a.dot");
+	let (config, _) = crate::test_support::runtime_config(product.as_str());
+	let services = crate::runtime::RuntimeServices::new(
+		crate::test_support::stub_platform(),
+		config.host.host_info,
+		config.stack,
+		Spawner::for_test(),
+	);
+	services.workers().shutdown();
+	assert_eq!(
+		crate::WorkerHold::acquire(&services, &product).err(),
+		Some(worker_hold::WorkerHoldError::ShutDown)
+	);
+}
+
 #[test]
 fn a_start_that_takes_too_long_is_stopped_and_retried() {
 	let manager =

@@ -1179,8 +1179,8 @@ impl WasmPairingHostRuntime {
 
 	/// Claim one reference until the returned handle is freed.
 	///
-	/// An invalid product id, or one the stack does not serve, is logged and
-	/// returns no handle.
+	/// An invalid product id, one the stack does not serve, or a claim after
+	/// the host shut its workers down is logged and returns no handle.
 	#[wasm_bindgen(js_name = claimWorker)]
 	pub fn claim_worker(&self, raw_product_id: String) -> Option<crate::WorkerHold> {
 		claim_worker(&self.runtime, &raw_product_id)
@@ -1473,8 +1473,8 @@ impl WasmSigningHostRuntime {
 
 	/// Claim one reference until the returned handle is freed.
 	///
-	/// An invalid product id, or one the stack does not serve, is logged and
-	/// returns no handle.
+	/// An invalid product id, one the stack does not serve, or a claim after
+	/// the host shut its workers down is logged and returns no handle.
 	#[wasm_bindgen(js_name = claimWorker)]
 	pub fn claim_worker(&self, raw_product_id: String) -> Option<crate::WorkerHold> {
 		claim_worker(&self.runtime, &raw_product_id)
