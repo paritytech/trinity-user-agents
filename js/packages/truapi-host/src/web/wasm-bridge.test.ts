@@ -171,6 +171,12 @@ suite("real WASM core ↔ createMockHost bridge", () => {
           },
         );
         const claim = host.claimWorker(productId);
+        const released = host.claimWorker(productId);
+        const waiting = Promise.withResolvers<string>();
+        const wait = released.waitForExecution(waiting.resolve);
+        released.free();
+        expect(await waiting.promise).toBe("finished");
+        wait.free();
         const first = starts[0]!;
         function connect(attempt: Attempt) {
           const channel = new MessageChannel();

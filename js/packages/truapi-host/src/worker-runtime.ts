@@ -38,6 +38,7 @@ import type {
   WorkerAttempt,
   WasmWorkerExecution,
   WasmWorkerListener,
+  WasmWorkerHold,
 } from "./wasm-module.js";
 import { errorMessage } from "./error.js";
 import {
@@ -257,7 +258,7 @@ interface WorkerInstance {
   execution?: WasmWorkerExecution;
 }
 const workerAttempts = new Map<bigint, WorkerInstance>();
-const workerClaims = new Map<number, { free(): void }>();
+const workerClaims = new Map<number, WasmWorkerHold>();
 const workerObservations = new Map<number, { free(): void }>();
 // Outstanding receiveFrame calls per core. wasm-bindgen holds a borrow of the
 // core for the whole duration of an async method, so `free()` throws while one
@@ -397,12 +398,16 @@ ctx.addEventListener("message", (ev: MessageEvent<MainToWorker>) => {
     case "reloadWorker":
       withWorkerProduct(() => host?.runtime.reloadWorker(msg.productId));
       break;
+    case "waitForExecution":
     case "observeWorker": {
-      const { productId, observationId } = msg;
+      const { observationId } = msg;
       const listen = workerListener(observationId);
-      const observation = withWorkerProduct(() =>
-        host?.runtime.observeWorker(productId, listen),
-      );
+      const observation =
+        msg.kind === "waitForExecution"
+          ? workerClaims.get(msg.claimId)?.waitForExecution(listen)
+          : withWorkerProduct(() =>
+              host?.runtime.observeWorker(msg.productId, listen),
+            );
       if (observation) workerObservations.set(observationId, observation);
       else listen("finished");
       break;

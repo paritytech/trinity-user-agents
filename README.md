@@ -238,6 +238,8 @@ Rust hosts access their shared `WorkerManager` through `host.workers()`. The fir
 claim starts a worker and the last release stops it. On native and web, Rust
 publishes an attempt as running once its module has started and its transport has
 a live connection. A reload keeps consumers pending until the replacement runs.
+Releasing a claim ends its pending `waitForExecution()` calls, even if another
+consumer keeps the worker running.
 Native and web engines receive a `WorkerAttempt` for each start. The engine opens
 its execution through the attempt and returns a `WorkerLaunch` whose `stop()`
 cancels startup or stops the running worker.

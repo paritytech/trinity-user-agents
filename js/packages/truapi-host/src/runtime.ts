@@ -274,8 +274,8 @@ export interface ProductRuntimeConfig {
    * a stack with another TLD.
    */
   productId: ProductId;
-  /** Trusted executable kind selected by the host; defaults to `App`. */
-  executionKind?: ExecutableKind;
+  /** Defaults to `App`. Workers open their connection through a `WorkerAttempt`. */
+  executionKind?: Exclude<ExecutableKind, "Worker">;
   /** Metadata describing the host application. */
   host: {
     /** Human-readable host name. */

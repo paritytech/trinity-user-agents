@@ -23,7 +23,7 @@ struct TrUAPIWorkerBuilderTests {
             productFileProvider: NoChatProductFiles()
         )
 
-        let (source, _) = try await builder.workerSource(for: id)
+        let source = try await builder.workerSource(for: id)
 
         #expect(loader.openedWorkerIds == [id])
         #expect(resolver.resolvedNames == [archive.rawValue])

@@ -59,6 +59,10 @@ export type CallbackArgs = readonly unknown[];
 /** Which host role a worker runtime plays. */
 export type HostRole = "pairing" | "signing";
 
+export type WorkerObservationRequest =
+  | { kind: "observeWorker"; productId: ProductId }
+  | { kind: "waitForExecution"; claimId: number };
+
 export type MainToWorker =
   | {
       kind: "init";
@@ -96,7 +100,7 @@ export type MainToWorker =
   | { kind: "moduleStarted"; attemptId: bigint }
   | { kind: "workerFailed"; attemptId: bigint; reason: string }
   | { kind: "reloadWorker"; productId: ProductId }
-  | { kind: "observeWorker"; productId: ProductId; observationId: number }
+  | (WorkerObservationRequest & { observationId: number })
   | { kind: "unobserveWorker"; observationId: number }
   | { kind: "activateStoredSession"; requestId: number }
   | { kind: "activateExternalSession"; requestId: number; blob: Uint8Array }

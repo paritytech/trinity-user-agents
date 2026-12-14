@@ -24,7 +24,7 @@ struct ProductWorkerRuntimeTests {
         workers.publish([gameProductId: execution])
         let clock = ManualClock()
         let request = ProductRendererRenderRequest(context: .pocketCard(cardId: "loyalty"), payload: Data())
-        let faces = workers.renderFollowingWorker(gameProductId, request, logger: MockLogger(), clock: clock) { $0 }
+        let faces = workers.renderFollowingWorker(gameProductId, request, logger: MockLogger(), clock: clock)
         let drawing = Task { for try await _ in faces {} }
         defer { drawing.cancel() }
 

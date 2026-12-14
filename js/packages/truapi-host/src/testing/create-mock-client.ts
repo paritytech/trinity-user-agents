@@ -15,13 +15,19 @@
 // rather than a direct function call. What it does NOT exercise is the iframe
 // boundary and the browser's origin checks; the fixture covers those.
 
-import type { ExecutableKind, ProductId } from "@parity/truapi";
+import type { ExecutableKind } from "@parity/truapi";
 import {
   createClient,
   createMessagePortProvider,
   createTransport,
 } from "@parity/truapi";
 import type { TrUApiClient } from "@parity/truapi";
+import type {
+  WasmModuleShape,
+  WasmWorkerHold,
+  WorkerAttempt,
+  WorkerProductRuntime,
+} from "../wasm-module.js";
 
 import {
   createMockHost,
@@ -86,12 +92,9 @@ export async function createMockClient(
   const wasmUrl =
     options.wasmUrl ??
     new URL("../../dist/wasm/testing/truapi_server.js", import.meta.url).href;
-  const glue = (await import(/* @vite-ignore */ wasmUrl)) as {
-    default: () => Promise<unknown>;
-    WasmSigningHostRuntime: {
-      create(callbacks: unknown, config: unknown): Promise<SigningRuntime>;
-    };
-  };
+  const glue = (await import(/* @vite-ignore */ wasmUrl)) as WasmModuleShape;
+  if (!glue.WasmSigningHostRuntime)
+    throw new Error("createMockClient requires the testing Wasm bundle");
   await glue.default();
 
   const { createWasmRawCallbacks } =
@@ -132,8 +135,8 @@ export async function createMockClient(
       channel.port1.postMessage(frame);
     },
   };
-  let claim: WorkerClaim | undefined;
-  let core: ProductCore;
+  let claim: WasmWorkerHold | undefined;
+  let core: WorkerProductRuntime;
   if (options.executionKind === "Worker") {
     // The core opens a worker's connection only for a start it asked for.
     claim = runtime.claimWorker(productId);
@@ -156,13 +159,16 @@ export async function createMockClient(
   const provider = createMessagePortProvider(channel.port2);
   const transport = createTransport(provider);
   const client = createClient(transport);
+  let disposed = false;
 
   return {
     client,
     host,
     dispose() {
+      if (disposed) return;
+      disposed = true;
       provider.dispose();
-      claim?.release();
+      claim?.free();
       core.dispose();
       // The core stops a host's workers when the host is freed, so the client
       // holds the host until here.
@@ -171,37 +177,4 @@ export async function createMockClient(
       channel.port2.close();
     },
   };
-}
-
-/** The subset of the generated signing runtime this module drives. */
-interface SigningRuntime {
-  activateLocalSession(secret: Uint8Array): Promise<void>;
-  parseProductId(name: string): ProductId;
-  productRuntime(
-    product: { productId: ProductId; executionKind?: ExecutableKind },
-    sink: FrameSink,
-  ): ProductCore;
-  claimWorker(productId: ProductId): WorkerClaim | undefined;
-  free(): void;
-}
-
-interface FrameSink {
-  emitFrame(frame: Uint8Array): void;
-}
-
-/** What keeps a product's worker running until it is released. */
-interface WorkerClaim {
-  release(): void;
-}
-
-/** The subset of one worker start this module drives. */
-interface WorkerAttempt {
-  openExecution(sink: FrameSink): ProductCore;
-  moduleStarted(): void;
-}
-
-/** The subset of a per-product core this module drives. */
-interface ProductCore {
-  receiveFrame(frame: Uint8Array): Promise<void>;
-  dispose(): void;
 }

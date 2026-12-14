@@ -1555,19 +1555,14 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
     /// Returns nil for a product this stack cannot serve, and for any product
     /// after ``shutdownProductWorkers()``.
     public func claimWorker(productId: ProductId) -> (any WorkerClaim)? {
-        guard let hold = inner.claimWorker(productId: productId) else { return nil }
-        return ProductWorkerClaim(hold) { [self] in
-            workerExecutionState(productId: productId)
-        }
+        inner.claimWorker(productId: productId)
     }
 
     /// Observe the current startup and its replacements without holding the worker open.
     public func workerExecutionState(productId: ProductId) -> AsyncStream<WorkerState> {
-        let (stream, continuation) = AsyncStream<WorkerState>.makeStream()
-        let observer = WorkerStateObserver(continuation)
-        let subscription = inner.observeWorkerExecution(productId: productId, observer: observer)
-        continuation.onTermination = { @Sendable _ in subscription.cancel() }
-        return stream
+        WorkerStateObserver.stream { observer in
+            inner.observeWorkerExecution(productId: productId, observer: observer)
+        }
     }
 
     /// Deliver a press inside a body the product's worker drew. Throws
@@ -2014,20 +2009,6 @@ extension WorkerExecution {
         try observedStream(RendererStreamObserver.init(continuation:)) { observer in
             try render(request: request, observer: observer)
         }
-    }
-}
-
-private final class WorkerStateObserver: WorkerObserver {
-    private let continuation: AsyncStream<WorkerState>.Continuation
-
-    init(_ continuation: AsyncStream<WorkerState>.Continuation) {
-        self.continuation = continuation
-    }
-
-    func finished() { continuation.finish() }
-
-    func changed(state: WorkerState) {
-        continuation.yield(state)
     }
 }
 

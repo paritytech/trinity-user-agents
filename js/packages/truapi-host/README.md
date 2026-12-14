@@ -537,7 +537,10 @@ while the product is claimed. On the third consecutive failure in a streak it ca
 host’s optional `callbacks.workerCrashing(productId, crashes)`.
 
 Direct Wasm integrations return the launch handle from `startWorker(attempt)` and open
-the frame channel with `attempt.openExecution(callbacks)`.
+the frame channel with `attempt.openExecution(callbacks)`. A direct Wasm claim's
+`waitForExecution(listener)` delivers at most one `"running"` execution, then
+`"finished"`. Free the returned observation to cancel the wait. An already released
+claim returns no observation.
 
 Take a claim with `await runtime.claimWorker(productId)`. An unserved product returns
 `undefined`. Call `claim.release()` when the consumer is finished.

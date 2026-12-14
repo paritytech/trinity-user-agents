@@ -11,12 +11,14 @@ final class StubWorkerRuntime: ProductWorkerRuntime, @unchecked Sendable {
     private let delivered = AsyncStream<Void>.makeStream()
 
     let references = StubWorkerReferences()
+    var duringClaim: @Sendable () -> Void = {}
 
     var readinessObservations: (started: Int, cancelled: Int) { observations.withLock { $0 } }
     var executionsDelivered: AsyncStream<Void> { delivered.stream }
 
     func claimWorker(productId: ProductId) -> (any WorkerClaim)? {
-        references.claim(productId) { [self] in
+        defer { duringClaim() }
+        return references.claim(productId) { [self] in
             await workerExecutionState(productId: productId).first { $0.execution != nil }?.execution
         }
     }

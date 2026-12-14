@@ -74,7 +74,7 @@ flowchart LR
 | Host ↔ core (native names)  | Methods                                                                                                                                                                                                                                                                                                                                   |
 | --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Callbacks (core → host)     | `present_funding` · `provider_frame_requested` · `present_provider_frame` · `close_provider_frame` · `detected_country` · `funding_changed(intent, kind)` · `worker_crashing(product_id, crashes)`                                                                                                                                        |
-| Actions (host → core)       | `set_funding_callbacks` · `set_funding_provider_config` · `open_funding` · `open_provider_frame` · `select_funding_options` · `get_funding_quote` · `start_funding_when_quoted` · `cancel_funding_auto_start` · `select_funding_provider` · `cancel_funding` · `confirm_funding_cancel` · `acknowledge_funding_session` · `NativeWorkerAttempt::failed` |
+| Actions (host → core)       | `set_funding_callbacks` · `set_funding_provider_config` · `open_funding` · `open_provider_frame` · `select_funding_options` · `get_funding_quote` · `start_funding_when_quoted` · `cancel_funding_auto_start` · `select_funding_provider` · `cancel_funding` · `confirm_funding_cancel` · `acknowledge_funding_session` · `WorkerAttempt::failed` |
 | Reads (host → core)         | `funding_session` · `funding_session_open` · `funding_progress` · `funding_options` · `funding_quotes` · `funding_amount_issue` · `funding_frame_waiting` · `funding_entries` · `funding_summary` · `funding_history` · `funding_available`                                                                                               |
 | Free functions (no runtime) | `funding_resume_pending(database_directory)` · `funding_status_in_flight(status)` · `funding_page_origin` · `funding_page_allows_navigation` · `funding_page_allows_media` · `funding_page_matches_return`                                                                                                                                |
 
@@ -299,7 +299,7 @@ sequenceDiagram
   H->>C: set_funding_callbacks → open core.sqlite3
   C->>C: load sessions + summaries, expire overdue
   C->>H: funding_changed(Session) per session in flight · 200 newest unacknowledged
-  C->>H: engine.start(product_id, attempt) for each held provider
+  C->>H: engine.start(attempt) for each held provider
   W->>C: handshake
   C->>W: assign(last update) per session, then unanswered cancels
   W->>W: resume from its saved state

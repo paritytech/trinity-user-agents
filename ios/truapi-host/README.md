@@ -125,7 +125,7 @@ Run the package tests in their UIKit host on an iOS simulator (the xcframework h
 
 Pass the worker engine when constructing the runtime. For each start, the Swift engine returns a `WorkerLaunch` while its task opens the execution through the attempt, loads the module in its WKWebView and calls `attempt.moduleStarted()`. Rust discards late acknowledgements if demand ended or a replacement has started.
 
-`claimWorker(productId:)` returns a claim for a product the stack serves, or `nil` for an unserved product and for any product after `shutdownProductWorkers()`. Call `await claim.waitForExecution()` to get that product’s ready execution and use it to send Chat actions or render. Each consumer calls `release()` on its own claim. Rust calls `stop()` on that launch after the final reference ends.
+`claimWorker(productId:)` returns a claim for a product the stack serves, or `nil` for an unserved product and for any product after `shutdownProductWorkers()`. Call `await claim.waitForExecution()` to get that product’s ready execution and use it to send Chat actions or render. Each consumer calls `release()` on its own claim. Pending and future waits on a released claim return `nil`, even when another consumer keeps the worker running. Rust calls `stop()` on that launch after the final reference ends.
 
 ## Chat
 

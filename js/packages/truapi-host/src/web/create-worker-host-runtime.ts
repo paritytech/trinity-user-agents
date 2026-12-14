@@ -7,7 +7,6 @@ import type {
   LogLevel,
   PermissionAuthorizationRequest,
   PermissionAuthorizationStatus,
-  ExecutableKind,
   RequiredHostCallbacks,
   TrUApiProductProvider,
   WorkerClaim,
@@ -37,6 +36,7 @@ import type {
   HostRole,
   MainToWorker,
   SubscriptionName,
+  WorkerObservationRequest,
   WorkerToMain,
 } from "../worker-protocol.js";
 import { bytesToHex } from "@parity/truapi/scale";
@@ -59,10 +59,9 @@ export interface WorkerPairingHostRuntime {
    * should. Undefined for a core built before the export existed.
    */
   readonly coreWireSchemaHash: string | undefined;
-  createProvider(product: {
-    productId: ProductId;
-    executionKind?: Exclude<ExecutableKind, "Worker">;
-  }): Promise<TrUApiProductProvider>;
+  createProvider(
+    product: Pick<ProductRuntimeConfig, "productId" | "executionKind">,
+  ): Promise<TrUApiProductProvider>;
   disconnectSession(): Promise<void>;
   cancelPairing(): void;
   notifySessionStoreChanged(): void;
@@ -1393,7 +1392,9 @@ function buildRuntime(state: RuntimeState): WorkerPairingHostRuntime {
   let nextClaimId = 0;
   let nextObservationId = 0;
 
-  function subscribeWorkerState(productId: ProductId): WorkerObservation {
+  function subscribeWorkerState(
+    request: WorkerObservationRequest,
+  ): WorkerObservation {
     const observationId = ++nextObservationId;
     const observation = new WorkerObservation(() => {
       if (state.workerObservers.delete(observationId)) {
@@ -1406,9 +1407,8 @@ function buildRuntime(state: RuntimeState): WorkerPairingHostRuntime {
       state.workerObservers.set(observationId, observation);
       try {
         state.worker.postMessage({
-          kind: "observeWorker",
+          ...request,
           observationId,
-          productId,
         } satisfies MainToWorker);
       } catch (error) {
         state.workerObservers.delete(observationId);
@@ -1526,28 +1526,20 @@ function buildRuntime(state: RuntimeState): WorkerPairingHostRuntime {
         () => ({ kind: "claimWorker", claimId, productId }),
       );
       if (!accepted || state.disposed) return;
-      const waits = new Set<WorkerObservation>();
       let released = false;
       return {
         async waitForExecution() {
           if (released || state.disposed) return;
-          const observation = subscribeWorkerState(productId);
-          waits.add(observation);
-          try {
-            for (;;) {
-              const step = await observation.next();
-              if (step.done || released || state.disposed) return;
-              if (step.value.state === "running") return step.value.execution;
-            }
-          } finally {
-            waits.delete(observation);
-            observation.close();
-          }
+          const step = await subscribeWorkerState({
+            kind: "waitForExecution",
+            claimId,
+          }).next();
+          if (step.done || released || state.disposed) return;
+          if (step.value.state === "running") return step.value.execution;
         },
         release() {
           if (released) return;
           released = true;
-          for (const observation of waits) observation.close();
           postUnlessDisposed(state, { kind: "releaseWorker", claimId });
         },
       };
@@ -1557,7 +1549,8 @@ function buildRuntime(state: RuntimeState): WorkerPairingHostRuntime {
     },
     workerExecutionState(productId) {
       return {
-        [Symbol.asyncIterator]: () => subscribeWorkerState(productId),
+        [Symbol.asyncIterator]: () =>
+          subscribeWorkerState({ kind: "observeWorker", productId }),
       };
     },
     activateStoredSession(): Promise<void> {
@@ -1770,7 +1763,7 @@ function buildExecutionCalls(
     },
     render(request, sink) {
       if (state.disposed) {
-        sink.onError?.(new Error("worker execution is closed"));
+        reportRenderFailure(sink, new Error("worker execution is closed"));
         return () => {};
       }
       // Encode before registering, so a request the codec rejects leaves no
