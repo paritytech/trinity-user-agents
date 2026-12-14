@@ -275,7 +275,8 @@ impl NativeTrUApiHostRuntime {
 			});
 		let actions = worker_execution.as_ref().map_or_else(Default::default, |execution| {
 			let rooms: Arc<dyn worker_manager::WorkerChatRooms> = events.clone();
-			self.runtime.prepare_worker_actions(
+			crate::host_core::ConnectionActions::for_worker(
+				&self.runtime,
 				execution,
 				chat.is_some(),
 				Some(Arc::downgrade(&rooms)),
@@ -1409,7 +1410,7 @@ impl NativeProductExecution {
 	/// foreign object handle.
 	pub fn shutdown(&self) {
 		if let Some(worker) = &self.worker {
-			worker.report_transport_closed();
+			worker_manager::report_transport_closed(worker);
 		} else {
 			crate::WorkerTransport::close(&*self.transport);
 		}
@@ -1444,12 +1445,7 @@ impl super::ws_bridge::WsProductRuntimeFactory for Weak<NativeExecutionTransport
 			return Some(runtime.product_runtime_with(transport.product.clone(), adapters, sink));
 		};
 		let execution = shared.upgrade()?;
-		let connection = runtime.connect_worker(&execution, adapters, sink);
-		if !execution.is_current() {
-			connection.dispose();
-			return None;
-		}
-		Some(connection)
+		runtime.connect_worker(&execution, adapters, sink).ok()
 	}
 }
 

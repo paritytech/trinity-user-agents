@@ -1746,7 +1746,7 @@ impl WasmProductRuntime {
 		if let CoreOwner::Worker(execution) = &self.inner.owner &&
 			let Some(execution) = execution.upgrade()
 		{
-			execution.report_transport_closed();
+			crate::runtime::worker_manager::report_transport_closed(&execution);
 		}
 		self.inner.close()
 	}

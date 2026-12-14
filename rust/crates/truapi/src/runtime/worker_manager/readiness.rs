@@ -9,7 +9,7 @@ use futures::channel::mpsc;
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::wasm_bindgen;
 
-use super::{BoundWorkerOpener, WorkerExecution, WorkerFailure, WorkerManager};
+use super::{BoundWorkerOpener, WorkerExecution, WorkerFailure, WorkerManager, execution};
 use crate::ProductId;
 
 /// The availability of a product's worker to its consumers.
@@ -48,6 +48,7 @@ pub struct WorkerAttempt {
 
 /// Why the core refused to open a worker transport.
 #[derive(Debug, PartialEq, thiserror::Error)]
+#[must_use]
 pub enum WorkerOpenError {
 	/// The engine tried to use a start with a different host.
 	#[error("worker attempt belongs to a different host")]
@@ -67,9 +68,13 @@ impl From<WorkerOpenError> for wasm_bindgen::JsValue {
 	}
 }
 
-enum Signal {
+/// A readiness change from the engine or one of its connections.
+pub enum Signal {
+	/// The transport is installed.
 	Attached,
+	/// The engine loaded the module.
 	ModuleStarted,
+	/// Whether a live socket remains.
 	Connected(bool),
 }
 
@@ -88,7 +93,7 @@ impl WorkerAttempt {
 	/// Report that the engine started this attempt's module.
 	#[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = moduleStarted))]
 	pub fn module_started(&self) -> bool {
-		self.report(|| Some(Signal::ModuleStarted))
+		report(self, || Some(Signal::ModuleStarted))
 	}
 
 	/// Retire this attempt and retry it while demand remains.
@@ -97,12 +102,12 @@ impl WorkerAttempt {
 	}
 }
 
-impl WorkerAttempt {
-	/// Bind the start callback to the identity allocated by this manager.
-	pub fn new(product: ProductId, id: u64, manager: Weak<WorkerManager>) -> Arc<Self> {
-		Arc::new(Self { product, id, manager })
-	}
+/// Bind the start callback to the identity allocated by this manager.
+pub fn issue(product: ProductId, id: u64, manager: Weak<WorkerManager>) -> Arc<WorkerAttempt> {
+	Arc::new(WorkerAttempt { product, id, manager })
+}
 
+impl WorkerAttempt {
 	/// Retire the issuing manager's current attempt and apply its retry policy.
 	///
 	/// Returns false for a retired attempt or a host that has shut down.
@@ -121,6 +126,7 @@ impl WorkerAttempt {
 	}
 
 	/// The execution this attempt reserved, while the attempt is current.
+	#[cfg(test)]
 	pub fn reserved_execution(&self) -> Option<Arc<WorkerExecution>> {
 		let manager = self.manager()?;
 		manager
@@ -137,21 +143,6 @@ impl WorkerAttempt {
 		core::ptr::eq(self.manager.as_ptr(), manager)
 	}
 
-	/// Count the transport as attached once `install` has stored it.
-	///
-	/// Returns false for a retired attempt, or when `install` refuses.
-	pub fn attach(&self, install: impl FnOnce() -> bool) -> bool {
-		self.report(|| install().then_some(Signal::Attached))
-	}
-
-	/// Record a connection opening or closing.
-	///
-	/// `update` answers whether any connection is live afterwards, or `None` to leave readiness
-	/// as it was. Returns false for a retired attempt or an ignored report.
-	pub fn connection_changed(&self, update: impl FnOnce() -> Option<bool>) -> bool {
-		self.report(|| update().map(Signal::Connected))
-	}
-
 	/// The product the engine was asked to start.
 	pub fn product(&self) -> &ProductId {
 		&self.product
@@ -161,10 +152,13 @@ impl WorkerAttempt {
 	pub fn manager(&self) -> Option<Arc<WorkerManager>> {
 		self.manager.upgrade()
 	}
+}
 
-	fn report(&self, update: impl FnOnce() -> Option<Signal>) -> bool {
-		self.manager().is_some_and(|manager| manager.report_readiness(self, update))
-	}
+/// Apply a readiness change only while its attempt is current.
+pub fn report(attempt: &WorkerAttempt, update: impl FnOnce() -> Option<Signal>) -> bool {
+	attempt
+		.manager()
+		.is_some_and(|manager| manager.report_readiness(attempt, update))
 }
 
 impl WorkerManager {
@@ -183,21 +177,25 @@ impl WorkerManager {
 			Some(Signal::Connected(connected)) => readiness.connected = connected,
 			Some(Signal::ModuleStarted) | None => return false,
 		}
-		match (was_running, readiness.running()) {
-			(false, Some(execution)) => {
+		if let Some(execution) = readiness.running() {
+			let funding =
+				execution::live_socket(execution).and_then(|socket| socket.select_funding());
+			if !was_running {
 				let execution = execution.clone();
 				demand.running_since_ms.get_or_insert((self.now_ms)());
 				demand.timer.take();
 				ledger.observers.send(&attempt.product, WorkerState::Running { execution });
-			},
-			(true, None) => {
-				readiness.generation += 1;
-				let generation = readiness.generation;
-				ledger.observers.send(&attempt.product, WorkerState::Pending);
-				drop(ledger);
-				self.arm_deadline(&attempt.product, attempt.id, generation);
-			},
-			_ => {},
+			}
+			drop(ledger);
+			if let Some(connection) = funding {
+				connection.resume_funding();
+			}
+		} else if was_running {
+			readiness.generation += 1;
+			let generation = readiness.generation;
+			ledger.observers.send(&attempt.product, WorkerState::Pending);
+			drop(ledger);
+			self.arm_deadline(&attempt.product, attempt.id, generation);
 		}
 		true
 	}
@@ -216,7 +214,7 @@ pub struct Readiness {
 impl Drop for Readiness {
 	fn drop(&mut self) {
 		if let Some(execution) = &self.execution {
-			execution.revoke();
+			execution::revoke(execution);
 		}
 	}
 }
@@ -232,7 +230,7 @@ impl Readiness {
 		if self.execution.is_some() {
 			return Err(WorkerOpenError::AlreadyOpened);
 		}
-		let execution = WorkerExecution::new(attempt.clone());
+		let execution = execution::new(attempt.clone());
 		self.execution = Some(execution.clone());
 		Ok(execution)
 	}
