@@ -84,7 +84,7 @@ use serde::Deserialize;
 use truapi::latest;
 
 use crate::{
-	PairingProposal, PrivilegedProduct, ProductId, ProductIdError,
+	PairingProposal, PrivilegedProduct, PrivilegedProductEntry, ProductId, ProductIdError,
 	host_logic::dotns,
 	platform::UserConfirmationReview,
 	stack::{BuildConfig, Stack},
@@ -193,9 +193,36 @@ pub fn product_id_from_name(
 	ProductId::from_name(&name, &network_suffix)
 }
 
+/// Every privileged product on the network with `network_suffix`, with what
+/// a host uses it for: the chat it places, the Pocket card it pins and the
+/// Collectibles slot it fills.
+///
+/// Fails when `network_suffix` is not a dotNS TLD.
+#[uniffi::export]
+pub fn privileged_products(
+	network_suffix: String,
+) -> Result<Vec<PrivilegedProductEntry>, ProductIdError> {
+	PrivilegedProductEntry::all(&network_suffix)
+}
+
+/// The personhood product's id on the network with `network_suffix`:
+/// `peopl.dot` on Polkadot.
+///
+/// Its ring-VRF domain holds the person keys and its account 0 is the
+/// RFC-0028 identity account, so a host that derives either itself derives
+/// under this id. Fails when `network_suffix` is not a dotNS TLD.
+#[uniffi::export]
+pub fn personhood_product_id(network_suffix: String) -> Result<ProductId, ProductIdError> {
+	PrivilegedProduct::Personhood.product_id(&network_suffix)
+}
+
 /// The id of `product` on the network with `network_suffix`.
 ///
 /// Fails when `network_suffix` is not a dotNS TLD.
+///
+/// Deprecated: read the product from [`privileged_products`] by its usage,
+/// name the personhood product with [`personhood_product_id`], or tell the
+/// game product with [`product_id_is_game`].
 #[uniffi::export]
 pub fn privileged_product_id(
 	product: PrivilegedProduct,
@@ -205,6 +232,8 @@ pub fn privileged_product_id(
 }
 
 /// The dotNS label reserved for `product` on every network, without a TLD.
+///
+/// Deprecated: read the product id from [`privileged_products`].
 #[uniffi::export]
 pub fn privileged_product_label(product: PrivilegedProduct) -> String {
 	product.label().to_owned()
@@ -215,6 +244,8 @@ pub fn privileged_product_label(product: PrivilegedProduct) -> String {
 /// a pinned card before the runtime lists it.
 ///
 /// Fails when `network_suffix` is not a dotNS TLD.
+///
+/// Deprecated: read the `Pocket` usages of [`privileged_products`].
 #[uniffi::export]
 pub fn pinned_pocket_cards(network_suffix: String) -> Result<Vec<PinnedPocketCard>, ProductIdError> {
 	PinnedPocketCard::privileged(&network_suffix)
@@ -230,6 +261,14 @@ pub fn product_id_name(product_id: ProductId) -> Option<String> {
 #[uniffi::export]
 pub fn product_id_matches_network(product_id: ProductId, network_suffix: String) -> bool {
 	product_id.matches_network(&network_suffix)
+}
+
+/// Whether `product_id` is the game product, Jollity, on any network.
+///
+/// `app.dim2.dot` is not.
+#[uniffi::export]
+pub fn product_id_is_game(product_id: ProductId) -> bool {
+	product_id.is_game_product()
 }
 
 /// Name an executable under its product's full dotNS namespace.

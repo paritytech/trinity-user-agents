@@ -11,7 +11,8 @@ rust/crates/
                          feature); ships as WASM (browser/node); its `platform` module
                          holds the host syscall traits (storage, navigation, consent, ...),
                          its `privileged_product` module names the products every host trusts
-                         (Humanity, Jollity, Collectibles),
+                         (Humanity, Jollity, Collectibles) and what a host uses each for
+                         (placed chat, pinned Pocket card, Collectibles slot),
                          its `stack` module resolves the Trinity stack the host runs, the
                          core's only chain configuration, from the descriptor its build
                          bundles or from one it imports by link, and reads the host build
