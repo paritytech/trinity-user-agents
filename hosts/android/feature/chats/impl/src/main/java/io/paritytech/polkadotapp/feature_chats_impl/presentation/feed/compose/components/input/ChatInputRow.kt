@@ -245,8 +245,7 @@ private fun SendMessageInput(
             modifier = Modifier
                 .weight(1f)
                 .heightIn(min = ChatInputMinHeight)
-                // The message list scrolls behind the input. Keeping touches on the bubble away from it
-                // lets the small close and send buttons take a full-size touch target.
+                // The message list scrolls behind the input, so a tap on the bubble must not reach it.
                 .pointerInput(Unit) {},
             color = PolkadotTheme.colors.bg.action.secondary,
             shape = bubbleShape
