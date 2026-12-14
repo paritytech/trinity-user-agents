@@ -23,8 +23,7 @@ func makeChatBridgeDependencies(
         chainConnections: TrUAPIV2SpecConnectionPool(
             chainRegistry: MockChainRegistry(),
             applicationHandler: MockApplicationHandler(),
-            dateProvider: MockDateProvider(),
-            logger: Logger.shared
+            dateProvider: MockDateProvider()
         ),
         productStorage: TrUAPILocalStorage.createProductLocalStorage(
             productId: productId,

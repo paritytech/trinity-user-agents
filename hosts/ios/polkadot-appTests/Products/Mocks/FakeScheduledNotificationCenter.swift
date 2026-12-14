@@ -49,10 +49,6 @@ final class FakeScheduledNotificationCenter: ScheduledNotificationCentering, @un
         lock.withLock { pending }
     }
 
-    func deliveredNotifications() async -> [UNNotification] {
-        lock.withLock { delivered }
-    }
-
     func removePendingNotificationRequests(withIdentifiers identifiers: [String]) {
         lock.withLock {
             pending.removeAll { identifiers.contains($0.identifier) }

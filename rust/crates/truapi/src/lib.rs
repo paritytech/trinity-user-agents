@@ -460,7 +460,6 @@ cfg_select! {
 		pub mod store;
 
 		#[cfg(not(target_arch = "wasm32"))]
-		#[macro_use]
 		pub mod durable;
 
 		#[cfg(not(target_arch = "wasm32"))]
@@ -504,7 +503,8 @@ cfg_select! {
 
 		pub use host_core::{
 			ChannelId, DebugEvent, DebugSink, FrameDirection, FrameSink, HostAdmin, HostRuntime,
-			ProductRuntime, ProductRuntimeControl, ProductRuntimeError,
+			PocketFaceRecorder, PocketFaceStore, ProductRuntime, ProductRuntimeControl,
+			ProductRuntimeError,
 		};
 		pub use host_internal::{
 			bulletin::{BitswapError, bitswap_get, preimage_key},
