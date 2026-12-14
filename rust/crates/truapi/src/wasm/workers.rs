@@ -183,7 +183,7 @@ impl<Role: HostRole + Send + Sync> WorkerExecutionOpener for HostRuntime<Role> {
 		let debug_emit = get_optional_function(&callbacks, "debugEmit")?;
 		self.workers().open_execution(attempt, |execution| {
 			let sink = Arc::new(WasmFrameSink { emit_frame: SendWrapper::new(channel.emit_frame) });
-			let product = self.worker_product_runtime(execution, sink);
+			let product = self.worker_product_runtime(execution, sink)?;
 			if let Some(debug_emit) = debug_emit {
 				product.set_debug_sink(
 					ChannelId(attempt.product().to_string()),

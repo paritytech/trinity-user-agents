@@ -541,7 +541,10 @@ keeps the returned `WorkerLaunch`. The engine reads the product from the attempt
 opens its execution, and reports module startup or failure through that same
 attempt. Swift, Kotlin and JavaScript use `attempt.openExecution(callbacks)`.
 UniFFI and wasm-bindgen export the same Rust attempt. Its issuing host checks
-that the attempt is current and accepts one open. The execution owns the
+that the attempt is current and accepts one open. An in-core engine calls
+`host.workers().open_execution` and creates each connection with
+`host.worker_product_runtime`. Only the issuing host accepts the execution,
+and only until the manager retires it. The execution owns the
 attached transport. Native supplies an authenticated WebSocket bridge and web a
 frame channel. On both, the product's handshake marks its connection live. On
 retirement the manager closes the execution and calls

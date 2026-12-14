@@ -1009,12 +1009,15 @@ fn worker_handshakes_route_calls_only_after_attachment_and_to_the_live_socket() 
 		fn close(&self) {}
 	}
 
-	let (config, _) = runtime_config("worker.dot");
-	let host = Arc::new(HostRuntime::<PairingHost>::new(
-		Arc::new(StubPlatform::default()),
-		config,
-		Spawner::for_test(),
-	));
+	let new_host = || {
+		let (config, _) = runtime_config("worker.dot");
+		HostRuntime::<PairingHost>::new(
+			Arc::new(StubPlatform::default()),
+			config,
+			Spawner::for_test(),
+		)
+	};
+	let host = Arc::new(new_host());
 	let (send, starts) = std::sync::mpsc::channel();
 	let (resume, gate) = std::sync::mpsc::channel();
 	assert!(
@@ -1029,9 +1032,11 @@ fn worker_handshakes_route_calls_only_after_attachment_and_to_the_live_socket() 
 		move || host.hold_worker(&product).unwrap()
 	});
 	let attempt = starts.recv().unwrap();
+	let other = new_host();
+	let new_sink = || Arc::new(RecordingSink::default());
 	let connect = |execution: &Arc<crate::WorkerExecution>| {
-		let sink = Arc::new(RecordingSink::default());
-		let runtime = host.worker_product_runtime(execution, sink.clone());
+		let sink = new_sink();
+		let runtime = host.worker_product_runtime(execution, sink.clone()).unwrap();
 		futures::executor::block_on(truapi::api::System::handshake(
 			runtime.admin.product_runtime().as_ref(),
 			&CallContext::default(),
@@ -1043,6 +1048,10 @@ fn worker_handshakes_route_calls_only_after_attachment_and_to_the_live_socket() 
 	let (execution, (first, first_sink)) = host
 		.workers()
 		.open_execution::<_, crate::WorkerOpenError>(&attempt, |execution| {
+			assert_eq!(
+				other.worker_product_runtime(execution, new_sink()).map(drop),
+				Err(crate::WorkerOpenError::WrongHost)
+			);
 			let socket = connect(execution);
 			assert!(attempt.module_started(), "a current attempt accepts its module start");
 			assert_eq!(host.workers().state(&product), crate::WorkerState::Pending);
@@ -1072,7 +1081,7 @@ fn worker_handshakes_route_calls_only_after_attachment_and_to_the_live_socket() 
 	first.dispose();
 	assert_eq!(host.workers().state(&product), crate::WorkerState::Pending);
 	std::assert_matches!(render().map(drop), Err(ProductRuntimeError::NotConnected));
-	let pending = host.worker_product_runtime(&execution, Arc::new(RecordingSink::default()));
+	let pending = host.worker_product_runtime(&execution, new_sink()).unwrap();
 	let tap = Arc::new(RecordingDebugSink::default());
 	pending.set_debug_sink(ChannelId("pending".into()), tap.clone());
 	let send_frame = || {
@@ -1094,6 +1103,10 @@ fn worker_handshakes_route_calls_only_after_attachment_and_to_the_live_socket() 
 	send_frame();
 	assert_eq!(received(), 1);
 	host.workers().reload(&product);
+	assert_eq!(
+		host.worker_product_runtime(&execution, new_sink()).map(drop),
+		Err(crate::WorkerOpenError::Closed)
+	);
 	send_frame();
 	assert_eq!(
 		received(),

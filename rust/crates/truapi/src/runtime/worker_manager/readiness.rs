@@ -48,6 +48,7 @@ pub struct WorkerAttempt {
 
 /// Why the core refused to open a worker transport.
 #[derive(Debug, PartialEq, thiserror::Error)]
+#[must_use]
 pub enum WorkerOpenError {
 	/// The engine tried to use a start with a different host.
 	#[error("worker attempt belongs to a different host")]

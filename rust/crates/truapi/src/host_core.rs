@@ -47,7 +47,7 @@ use crate::{
 		LocalActivation, PairedSsoPeer, PairingHost, ProductConnection, ProductRuntimeAdmin,
 		ProductRuntimeHost, ResponderExit, ResumePairingError, RuntimeServices, SigningHost,
 		SsoAccountHolderService,
-		worker_manager::{WorkerChatRooms, WorkerManager},
+		worker_manager::{WorkerChatRooms, WorkerManager, WorkerOpenError},
 	},
 	subscription::HostInitiatedSubscriptionManager,
 	transport::Transport,
@@ -2039,17 +2039,23 @@ impl<Role: HostRole> HostRuntime<Role> {
 	/// Build a transport connection for a worker on this host, with the host's default adapters.
 	///
 	/// A successful product handshake makes the connection available to callers. Disposing it
-	/// removes only that connection.
+	/// removes only that connection. A different host or a retired execution cannot open one.
 	pub fn worker_product_runtime(
 		&self,
 		execution: &Arc<WorkerExecution>,
 		sink: Arc<dyn FrameSink>,
-	) -> ProductRuntime {
+	) -> Result<ProductRuntime, WorkerOpenError> {
+		if !execution.issued_by(self.workers()) {
+			return Err(WorkerOpenError::WrongHost);
+		}
+		if !execution.is_current() {
+			return Err(WorkerOpenError::Closed);
+		}
 		let actions =
 			self.prepare_worker_actions(execution, self.services.chat_platform.is_some(), None);
 		let adapters =
 			ConnectionAdapters { actions, ..ConnectionAdapters::from_services(&self.services) };
-		self.connect_worker(execution, adapters, sink)
+		Ok(self.connect_worker(execution, adapters, sink))
 	}
 }
 
