@@ -19,6 +19,7 @@ from the enclosing `trinity-user-agents` tree. Build it there first:
 ( cd ../../../../../.. && ./scripts/codegen.sh )
 ( cd ../../../../../../js/packages/truapi && npm install && npm run build )
 npm install
+npm run typecheck
 npm run build        # dist/worker.js
 ```
 

@@ -2,17 +2,17 @@ package io.paritytech.polkadotapp.feature_products_impl.presentation
 
 import io.mockk.every
 import io.mockk.mockk
-import io.parity.truapi.MaterialsResolution
 import io.paritytech.polkadotapp.common.domain.model.toDataByteArray
+import io.paritytech.polkadotapp.common.presentation.loading.LoadingState
 import io.paritytech.polkadotapp.feature_products_api.model.JsWidget
 import io.paritytech.polkadotapp.feature_products_api.model.Product
 import io.paritytech.polkadotapp.feature_products_api.model.ProductChatIdParameter
 import io.paritytech.polkadotapp.feature_products_api.presentation.widget.JsImageResolver
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.message.ProductsMessageContent
 import io.paritytech.polkadotapp.feature_products_impl.domain.worker.ProductWorker
+import io.paritytech.polkadotapp.feature_products_impl.domain.worker.RenderedMessage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
@@ -34,30 +34,23 @@ class ProductsMessageViewModelMaterialsTest {
     @After
     fun tearDown() = Dispatchers.resetMain()
 
-    // A card drawing the materials of a tree the product replaced would number its nodes against the wrong tree.
+    // Nodes are numbered by their place in the tree, so materials of another tree would draw on the wrong nodes.
     @Test
-    fun `the card follows the materials the worker publishes for its message`() = runTest(testDispatcher) {
-        val first: MaterialsResolution = mockk()
-        val second: MaterialsResolution = mockk()
-        val published = MutableStateFlow<MaterialsResolution?>(first)
+    fun `the card shows each tree with the materials the worker drew it with`() = runTest(testDispatcher) {
+        val first = RenderedMessage(JsWidget.Materials(node = 0, children = emptyList()), materials = mockk())
+        val second = RenderedMessage(JsWidget.Materials(node = 0, children = listOf(JsWidget.Spacer())), materials = mockk())
+        val drawn = MutableStateFlow(Result.success(first))
         val worker: ProductWorker = mockk {
-            every { renderMessage(any(), any(), any(), any()) } returns flowOf(Result.success(JsWidget.Materials(node = 0, children = emptyList())))
-            every { messageMaterials(ProductChatIdParameter("room"), "m1", "card") } returns published
+            every { renderMessage(ProductChatIdParameter("room"), "m1", "card", any()) } returns drawn
         }
         val viewModel = viewModelFor(worker)
 
-        val shown = buildList {
-            advanceUntilIdle()
-            add(viewModel.resolution.value)
-            published.value = second
-            advanceUntilIdle()
-            add(viewModel.resolution.value)
-            published.value = null
-            advanceUntilIdle()
-            add(viewModel.resolution.value)
-        }
+        advanceUntilIdle()
+        val shownFirst = viewModel.state.value
+        drawn.value = Result.success(second)
+        advanceUntilIdle()
 
-        assertEquals(listOf(first, second, null), shown)
+        assertEquals(listOf(LoadingState.Loaded(first), LoadingState.Loaded(second)), listOf(shownFirst, viewModel.state.value))
     }
 
     private fun viewModelFor(worker: ProductWorker) = ProductsMessageViewModel(

@@ -92,6 +92,7 @@ class ProductPocketCardMaterialsTest {
                     gl = MaterialsGl(LocalContext.current),
                     loadImage = { Result.failure(UnsupportedOperationException()) },
                     scope = rememberCoroutineScope(),
+                    keepsPixelsWhenHidden = true,
                 ),
             ),
             onOpen = null,

@@ -109,7 +109,6 @@ class ProductsMessageRenderer(
         )
 
         val state by viewModel.state.collectAsState()
-        val resolution by viewModel.resolution.collectAsState()
 
         when (val currentState = state) {
             is LoadingState.Loading -> {
@@ -122,8 +121,8 @@ class ProductsMessageRenderer(
             is LoadingState.Loaded -> {
                 CompositionLocalProvider(LocalJsImageResolver provides imageResolver) {
                     MaterialsFace(
-                        face = currentState.data,
-                        resolution = resolution,
+                        face = currentState.data.widget,
+                        resolution = currentState.data.materials,
                         materials = viewModel.materials,
                         jsEventHandler = viewModel::handleUiEvent,
                     )

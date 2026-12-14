@@ -3,7 +3,7 @@
 import { getClientSync } from "@parity/truapi/sandbox";
 import type { HostChatActionSubscribeItem, ProductRendererRenderRequest, RendererNode } from "@parity/truapi";
 
-const ROOM_ID = "materials-demo";
+const ROOM_ID_SOURCE = "materials-demo";
 const ROOM_NAME = "Materials demo";
 const MESSAGE_TYPE = "materials-card";
 
@@ -50,11 +50,21 @@ client.renderer.onRender((request: ProductRendererRenderRequest, send: (node: Re
   return () => {};
 });
 
+const room = await client.chat.createRoom({
+  roomIdSource: ROOM_ID_SOURCE,
+  name: ROOM_NAME,
+  config: { productSource: false, reactionDetails: false },
+});
+if (room.isErr()) {
+  throw new Error(`Materials demo: create_room failed: ${JSON.stringify(room.error)}`);
+}
+const { roomId } = room.value;
+
 client.chat.actionSubscribe().subscribe({
   next(action: HostChatActionSubscribeItem) {
-    if (action.roomId !== ROOM_ID || action.payload.tag !== "MessagePosted" || action.payload.value.tag !== "Text") return;
+    if (action.roomId !== roomId || action.payload.tag !== "MessagePosted" || action.payload.value.tag !== "Text") return;
     void client.chat
-      .postMessage({ roomId: ROOM_ID, payload: { tag: "Custom", value: { messageType: MESSAGE_TYPE, payload: "0x" } } })
+      .postMessage({ roomId, payload: { tag: "Custom", value: { messageType: MESSAGE_TYPE, payload: "0x" } } })
       .then((result) => {
         if (result.isErr()) console.error("Materials demo: post_message failed", JSON.stringify(result.error));
       });
@@ -63,8 +73,3 @@ client.chat.actionSubscribe().subscribe({
     console.error("Materials demo: chat action stream failed", reason);
   },
 });
-
-const room = await client.chat.createRoom({ roomId: ROOM_ID, name: ROOM_NAME, icon: "" });
-if (room.isErr()) {
-  console.error("Materials demo: create_room failed", JSON.stringify(room.error));
-}

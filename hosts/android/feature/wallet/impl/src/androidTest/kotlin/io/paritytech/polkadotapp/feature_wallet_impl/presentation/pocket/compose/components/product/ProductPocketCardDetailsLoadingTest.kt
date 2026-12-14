@@ -75,6 +75,7 @@ class ProductPocketCardDetailsLoadingTest {
                         gl = MaterialsGl(LocalContext.current),
                         loadImage = { Result.failure(UnsupportedOperationException()) },
                         scope = rememberCoroutineScope(),
+                        keepsPixelsWhenHidden = true,
                     ),
                 ),
                 shownProduct = session?.let { ShownProduct(card.key.launchUrl(), it) },

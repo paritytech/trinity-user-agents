@@ -84,11 +84,11 @@ fun ProductPocketCard(
                 currentFace?.let { face ->
                     CompositionLocalProvider(LocalJsImageResolver provides bindings.imageResolver) {
                         MaterialsFace(
+                            modifier = Modifier.fillMaxSize(),
                             face = face.widget,
                             resolution = face.materials,
                             materials = bindings.materials,
                             jsEventHandler = bindings.onFaceAction,
-                            modifier = Modifier.fillMaxSize(),
                         ) {
                             Box(Modifier.matchParentSize().background(PocketCardColors.DigitalDollarCardBackground))
                             CardGrain()
@@ -130,6 +130,7 @@ private fun ProductPocketCardPreview() {
                     gl = MaterialsGl(LocalContext.current),
                     loadImage = { Result.failure(UnsupportedOperationException()) },
                     scope = rememberCoroutineScope(),
+                    keepsPixelsWhenHidden = true,
                 ),
             ),
             onOpen = {},

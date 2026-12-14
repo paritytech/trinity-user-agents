@@ -15,6 +15,7 @@ import io.paritytech.polkadotapp.feature_products_api.model.RoomParticipation
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.FakeChatMessaging
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.ProductChatMessaging
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.model.ProductChatRoom
+import io.paritytech.polkadotapp.feature_products_impl.domain.worker.RenderedMessage
 import io.paritytech.polkadotapp.test_shared.any
 import io.paritytech.polkadotapp.test_shared.argThat
 import io.paritytech.polkadotapp.test_shared.testDispatchers
@@ -68,6 +69,7 @@ class TrUAPIChatWorkerTest {
     private val messageId: ChatMessageId = "msg-1"
     private val messageType = "custom.widget"
     private val messageData = DataByteArray.empty()
+    private val drawnSpacer = Result.success(RenderedMessage(JsWidget.Spacer(), materials = null))
 
     private fun TestScope.worker(
         runtime: TrUAPIHostRuntime = mockk(relaxed = true),
@@ -91,7 +93,7 @@ class TrUAPIChatWorkerTest {
 
         val results = worker.renderMessage(roomId, messageId, messageType, messageData).toList()
 
-        assertEquals(listOf(Result.success(JsWidget.Spacer())), results)
+        assertEquals(listOf(drawnSpacer), results)
         var captured: ProductRendererRenderRequest? = null
         verify(execution, times(1)).render(argThat { captured = it; true })
         assertEquals(
@@ -128,7 +130,7 @@ class TrUAPIChatWorkerTest {
 
         val results = worker.renderMessage(roomId, messageId, messageType, messageData).toList()
 
-        assertEquals(listOf(Result.success(JsWidget.Spacer())), results)
+        assertEquals(listOf(drawnSpacer), results)
         verify(execution, times(2)).render(any())
     }
 
@@ -140,7 +142,7 @@ class TrUAPIChatWorkerTest {
 
         val results = worker.renderMessage(roomId, messageId, messageType, messageData).toList()
 
-        assertEquals(listOf(Result.success(JsWidget.Spacer())), results)
+        assertEquals(listOf(drawnSpacer), results)
         verify(execution, times(2)).render(any())
     }
 
@@ -156,7 +158,7 @@ class TrUAPIChatWorkerTest {
 
         val results = worker.renderMessage(roomId, messageId, messageType, messageData).toList()
 
-        assertEquals(listOf(Result.success(JsWidget.Spacer()), Result.success(JsWidget.Spacer())), results)
+        assertEquals(listOf(drawnSpacer, drawnSpacer), results)
         verify(execution, times(2)).render(any())
     }
 
@@ -173,7 +175,7 @@ class TrUAPIChatWorkerTest {
         )
         val worker = worker(workers = runningWorkers(execution), scope = CoroutineScope(StandardTestDispatcher(testScheduler)))
 
-        val results = mutableListOf<Result<JsWidget>>()
+        val results = mutableListOf<Result<RenderedMessage>>()
         val collector = launch {
             worker.renderMessage(roomId, messageId, messageType, messageData).collect { results += it }
         }
@@ -199,7 +201,7 @@ class TrUAPIChatWorkerTest {
 
         val results = worker.renderMessage(roomId, messageId, messageType, messageData).toList()
 
-        assertEquals(listOf(Result.success(JsWidget.Spacer())), results)
+        assertEquals(listOf(drawnSpacer), results)
         assertEquals(2, collected)
         verify(execution, times(1)).render(any())
     }
@@ -215,7 +217,7 @@ class TrUAPIChatWorkerTest {
         whenever(workers.executionState(productId)).thenReturn(states)
         val worker = worker(workers = workers, scope = CoroutineScope(StandardTestDispatcher(testScheduler)))
 
-        val results = mutableListOf<Result<JsWidget>>()
+        val results = mutableListOf<Result<RenderedMessage>>()
         val collector = launch {
             worker.renderMessage(roomId, messageId, messageType, messageData).collect { results += it }
         }
@@ -225,7 +227,7 @@ class TrUAPIChatWorkerTest {
         states.value = WorkerExecutionState.Running(replacement)
         advanceUntilIdle()
 
-        assertEquals(Result.success(JsWidget.Spacer()), results.last())
+        assertEquals(drawnSpacer, results.last())
         collector.cancel()
     }
 
@@ -247,7 +249,7 @@ class TrUAPIChatWorkerTest {
         whenever(workers.executionState(productId)).thenReturn(states)
         val worker = worker(workers = workers, scope = CoroutineScope(StandardTestDispatcher(testScheduler)))
 
-        val results = mutableListOf<Result<JsWidget>>()
+        val results = mutableListOf<Result<RenderedMessage>>()
         val collector = launch {
             worker.renderMessage(roomId, messageId, messageType, messageData).collect { results += it }
         }
@@ -276,7 +278,7 @@ class TrUAPIChatWorkerTest {
 
         val results = worker.renderMessage(roomId, messageId, messageType, messageData).toList()
 
-        assertEquals(listOf(Result.success(JsWidget.Spacer())), results)
+        assertEquals(listOf(drawnSpacer), results)
         verify(execution, times(1)).render(any())
     }
 
@@ -291,7 +293,7 @@ class TrUAPIChatWorkerTest {
         whenever(workers.executionState(productId)).thenReturn(states)
         val worker = worker(workers = workers, scope = CoroutineScope(StandardTestDispatcher(testScheduler)))
 
-        val results = mutableListOf<Result<JsWidget>>()
+        val results = mutableListOf<Result<RenderedMessage>>()
         val collector = launch {
             worker.renderMessage(roomId, messageId, messageType, messageData).collect { results += it }
         }
@@ -303,7 +305,7 @@ class TrUAPIChatWorkerTest {
         advanceUntilIdle()
 
         // The whole list, not lastOrNull(): a failure emitted here is a visible flash in the cell.
-        assertEquals(listOf(Result.success(JsWidget.Spacer())), results)
+        assertEquals(listOf(drawnSpacer), results)
         verify(replacement, times(1)).render(any())
         verify(dying, times(1)).render(any())
 

@@ -10,14 +10,14 @@ import io.paritytech.polkadotapp.common.domain.model.DataByteArray
 import io.paritytech.polkadotapp.feature_products_api.model.JsWidget
 import io.paritytech.polkadotapp.feature_products_api.model.ProductChatIdParameter
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.FakeChatMessaging
+import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.renderer.toJsWidget
+import io.paritytech.polkadotapp.feature_products_impl.domain.worker.RenderedMessage
 import io.paritytech.polkadotapp.test_shared.testDispatchers
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
@@ -27,8 +27,6 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
-import org.junit.Assert.assertSame
 import org.junit.Test
 import uniffi.truapi.ColumnProps
 import uniffi.truapi.MaterialFailure
@@ -40,7 +38,7 @@ import uniffi.truapi.RendererNode
 import uniffi.truapi.ResolvedMaterials
 import uniffi.truapi.TextProps
 
-// A chat message publishes the materials of the tree it shows for its card to draw. The footer card draws them plain,
+// A chat message carries the materials of its tree for its card to draw. The footer card draws them plain,
 // and the RFC asks that the product hear they are unsupported: the core reports them when a resolution first answers.
 class TrUAPIChatWorkerMaterialsTest {
     private val productId = ProductId.parse("chat.dot").getOrThrow()
@@ -75,36 +73,99 @@ class TrUAPIChatWorkerMaterialsTest {
 
     private fun TrUAPIChatWorker.renderCard() = renderMessage(roomId, "msg-1", "custom", DataByteArray.empty())
 
-    private fun TrUAPIChatWorker.cardMaterials() = messageMaterials(roomId, "msg-1", "custom")
+    private fun materialsFace(text: String) = RendererNode.Materials(MaterialsProps(emptyList()), listOf(RendererNode.String(text)))
+
+    private fun shown(tree: RendererNode, materials: MaterialsResolution?) = Result.success(RenderedMessage(tree.toJsWidget(), materials))
 
     @Test
     fun `a new tree opens its materials before the last one closes, and the end of the card closes them`() = runTest {
         val first = resolution()
         val second = resolution()
         val trees = MutableSharedFlow<RendererNode>()
-        val secondTree = RendererNode.Materials(MaterialsProps(emptyList()), emptyList())
         val execution = executionDrawing(trees, first, second)
-        val worker = worker(execution)
-        val published = mutableListOf<MaterialsResolution?>()
-        val materials = launch { worker.cardMaterials().toList(published) }
-        val render = launch { worker.renderCard().collect { } }
+        val drawn = mutableListOf<Result<RenderedMessage>>()
+        val card = launch { worker(execution).renderCard().toList(drawn) }
         runCurrent()
 
-        trees.emit(withMaterials)
+        trees.emit(materialsFace("1"))
         runCurrent()
-        trees.emit(secondTree)
+        trees.emit(materialsFace("2"))
         runCurrent()
-        render.cancel()
+        card.cancel()
         runCurrent()
-        materials.cancel()
 
-        assertEquals(listOf(null, first, second, null), published)
+        assertEquals(listOf(shown(materialsFace("1"), first), shown(materialsFace("2"), second)), drawn)
         verifyOrder {
-            execution.resolveMaterials(withMaterials, messageContext, false)
-            execution.resolveMaterials(secondTree, messageContext, false)
+            execution.resolveMaterials(materialsFace("1"), messageContext, false)
+            execution.resolveMaterials(materialsFace("2"), messageContext, false)
             first.close()
             second.close()
         }
+        verify(exactly = 1) { first.close() }
+        verify(exactly = 1) { second.close() }
+    }
+
+    // The card keeps its layers after the render ends, because a closed resolution still holds what it last settled.
+    @Test
+    fun `a render that completes leaves its last card with its materials, closed once`() = runTest {
+        val resolution = resolution()
+        val execution = executionDrawing(flowOf(withMaterials), resolution)
+
+        val drawn = worker(execution).renderCard().toList()
+
+        assertEquals(listOf(shown(withMaterials, resolution)), drawn)
+        verify(exactly = 1) { resolution.close() }
+    }
+
+    // The card takes only the newest tree, so nobody but the worker can close the materials of one it skipped.
+    @Test
+    fun `a tree the card skips still closes its materials once`() = runTest {
+        val resolutions = List(3) { resolution() }
+        val trees = MutableSharedFlow<RendererNode>()
+        val execution = executionDrawing(trees, *resolutions.toTypedArray())
+        val busy = CompletableDeferred<Unit>()
+        val drawn = mutableListOf<MaterialsResolution?>()
+        val card = launch {
+            worker(execution).renderCard().collect { message ->
+                drawn += message.getOrThrow().materials
+                busy.await()
+            }
+        }
+        runCurrent()
+
+        listOf("1", "2", "3").forEach { text ->
+            trees.emit(materialsFace(text))
+            runCurrent()
+        }
+        busy.complete(Unit)
+        runCurrent()
+        card.cancel()
+        runCurrent()
+
+        assertEquals(listOf(resolutions.first(), resolutions.last()), drawn)
+        resolutions.forEach { resolution -> verify(exactly = 1) { resolution.close() } }
+    }
+
+    @Test
+    fun `a card that goes while its next tree resolves closes the materials of both`() = runTest {
+        val first = resolution()
+        val second = resolution()
+        val trees = MutableSharedFlow<RendererNode>()
+        val execution = executionDrawing(trees, first)
+        val card = launch { worker(execution).renderCard().collect { } }
+        runCurrent()
+        trees.emit(materialsFace("1"))
+        runCurrent()
+        every { execution.resolveMaterials(materialsFace("2"), any(), any()) } answers {
+            card.cancel()
+            second
+        }
+
+        trees.emit(materialsFace("2"))
+        runCurrent()
+
+        verify(exactly = 1) { first.close() }
+        verify(exactly = 1) { second.close() }
     }
 
     @Test
@@ -127,49 +188,21 @@ class TrUAPIChatWorkerMaterialsTest {
     }
 
     @Test
-    fun `a tree that drops its materials unpublishes them while the card stays open`() = runTest {
-        val execution = executionDrawing(
-            flow {
-                emit(withMaterials)
-                emit(withoutMaterials)
-                awaitCancellation()
-            },
-            resolution(),
-        )
-        val worker = worker(execution)
-        val render = launch { worker.renderCard().collect { } }
+    fun `a tree that drops its materials closes them while the card stays open`() = runTest {
+        val resolution = resolution()
+        val trees = MutableSharedFlow<RendererNode>()
+        val drawn = mutableListOf<Result<RenderedMessage>>()
+        val card = launch { worker(executionDrawing(trees, resolution)).renderCard().toList(drawn) }
         runCurrent()
 
-        val published = worker.cardMaterials().first()
-        render.cancel()
-
-        assertNull(published)
-    }
-
-    @Test
-    fun `a collector that ends leaves the materials another collector of the message published`() = runTest {
-        val first = resolution()
-        val second = resolution()
-        val execution = executionDrawing(
-            flow {
-                emit(withMaterials)
-                awaitCancellation()
-            },
-            first,
-            second,
-        )
-        val worker = worker(execution)
-        val earlier = launch { worker.renderCard().collect { } }
+        trees.emit(withMaterials)
         runCurrent()
-        val later = launch { worker.renderCard().collect { } }
+        trees.emit(withoutMaterials)
         runCurrent()
 
-        earlier.cancel()
-        runCurrent()
-        val published = worker.cardMaterials().first()
-        later.cancel()
-
-        assertSame(second, published)
+        assertEquals(listOf(shown(withMaterials, resolution), shown(withoutMaterials, materials = null)), drawn)
+        verify(exactly = 1) { resolution.close() }
+        card.cancel()
     }
 
     @Test

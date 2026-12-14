@@ -1,12 +1,12 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.bot
 
-import io.parity.truapi.MaterialsResolution
 import io.paritytech.polkadotapp.common.domain.model.DataByteArray
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageId
 import io.paritytech.polkadotapp.feature_products_api.model.JsUiEvent
 import io.paritytech.polkadotapp.feature_products_api.model.JsWidget
 import io.paritytech.polkadotapp.feature_products_api.model.ProductChatIdParameter
 import io.paritytech.polkadotapp.feature_products_impl.domain.worker.ProductWorker
+import io.paritytech.polkadotapp.feature_products_impl.domain.worker.RenderedMessage
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emitAll
@@ -43,7 +43,7 @@ class DeferredProductWorker : ProductWorker {
         messageId: ChatMessageId,
         messageType: String,
         messageData: DataByteArray,
-    ): Flow<Result<JsWidget>> = flow {
+    ): Flow<Result<RenderedMessage>> = flow {
         awaitWorker().fold(
             onSuccess = { emitAll(it.renderMessage(roomId, messageId, messageType, messageData)) },
             onFailure = { emit(Result.failure(it)) },
@@ -57,17 +57,6 @@ class DeferredProductWorker : ProductWorker {
                 onFailure = { emit(Result.failure(it)) },
             )
         }
-
-    override fun messageMaterials(
-        roomId: ProductChatIdParameter?,
-        messageId: ChatMessageId,
-        messageType: String,
-    ): Flow<MaterialsResolution?> = flow {
-        awaitWorker().fold(
-            onSuccess = { emitAll(it.messageMaterials(roomId, messageId, messageType)) },
-            onFailure = { emit(null) },
-        )
-    }
 
     override fun dispatchRoomFooterEvent(roomId: ProductChatIdParameter, messageType: String, actionId: String, eventType: JsUiEvent.Type) {
         delegate.value?.getOrNull()?.dispatchRoomFooterEvent(roomId, messageType, actionId, eventType)

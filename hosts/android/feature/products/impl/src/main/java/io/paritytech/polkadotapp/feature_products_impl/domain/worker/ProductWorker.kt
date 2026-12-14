@@ -9,6 +9,9 @@ import io.paritytech.polkadotapp.feature_products_api.model.ProductChatIdParamet
 import io.paritytech.polkadotapp.feature_products_impl.domain.scriptExecutor.JsEventDispatcher
 import kotlinx.coroutines.flow.Flow
 
+// The worker that drew the message owns the materials and closes them. A consumer only reads and reports.
+data class RenderedMessage(val widget: JsWidget, val materials: MaterialsResolution?)
+
 /**
  * A booted product worker that the chat surface drives: it delivers user messages, renders custom
  * messages, and dispatches UI events. Keep-alive consumers never touch this; they only hold a
@@ -22,14 +25,10 @@ interface ProductWorker : JsEventDispatcher {
         messageId: ChatMessageId,
         messageType: String,
         messageData: DataByteArray,
-    ): Flow<Result<JsWidget>>
+    ): Flow<Result<RenderedMessage>>
 
     /** Draws the card the product docked in the footer of [roomId]. */
     fun renderRoomFooter(roomId: ProductChatIdParameter, messageType: String, payload: DataByteArray): Flow<Result<JsWidget>>
-
-    /** The materials of the tree [renderMessage] last drew for the message, open while it shows, or null when it has none. */
-    fun messageMaterials(roomId: ProductChatIdParameter?, messageId: ChatMessageId, messageType: String): Flow<MaterialsResolution?> =
-        flowOf(null)
 
     /** A press inside the card the product docked in the footer of [roomId]. */
     fun dispatchRoomFooterEvent(roomId: ProductChatIdParameter, messageType: String, actionId: String, eventType: JsUiEvent.Type)

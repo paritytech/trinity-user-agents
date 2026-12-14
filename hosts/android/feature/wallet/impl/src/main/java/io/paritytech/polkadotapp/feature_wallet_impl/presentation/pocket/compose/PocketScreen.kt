@@ -406,7 +406,7 @@ private fun PocketScreenPreview() {
                         face = MutableStateFlow(PocketFace(JsWidget.Text(text = card.title), materials = null)),
                         onFaceAction = { _, _ -> },
                         imageResolver = JsImageResolver { null },
-                        materials = CardMaterialsSlot(gl, { Result.failure(UnsupportedOperationException()) }, scope),
+                        materials = CardMaterialsSlot(gl, { Result.failure(UnsupportedOperationException()) }, scope, keepsPixelsWhenHidden = true),
                     )
                 },
                 onExpandedCardSettled = {},

@@ -2,11 +2,12 @@ package io.paritytech.polkadotapp.feature_products_impl.domain.bot
 
 import io.mockk.every
 import io.mockk.mockk
-import io.parity.truapi.MaterialsResolution
 import io.paritytech.polkadotapp.common.domain.model.DataByteArray
+import io.paritytech.polkadotapp.feature_products_api.model.JsWidget
 import io.paritytech.polkadotapp.feature_products_api.model.ProductChatIdParameter
 import io.paritytech.polkadotapp.feature_products_impl.domain.worker.ProductWorker
 import io.paritytech.polkadotapp.feature_products_impl.domain.worker.RecordingWorker
+import io.paritytech.polkadotapp.feature_products_impl.domain.worker.RenderedMessage
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
@@ -54,14 +55,16 @@ class DeferredProductWorkerTest {
     }
 
     @Test
-    fun `an attached worker hands over the materials of its messages`() = runTest {
-        val resolution: MaterialsResolution = mockk()
+    fun `an attached worker hands over its messages with their materials`() = runTest {
+        val message = RenderedMessage(JsWidget.Spacer(), materials = mockk())
         val attached: ProductWorker = mockk()
-        every { attached.messageMaterials(room, "m1", "type") } returns flowOf(resolution)
+        every { attached.renderMessage(room, "m1", "type", any()) } returns flowOf(Result.success(message))
         val worker = DeferredProductWorker()
         worker.attach(attached)
 
-        assertSame(resolution, worker.messageMaterials(room, "m1", "type").first())
+        val result = worker.renderMessage(room, "m1", "type", DataByteArray.empty()).first()
+
+        assertSame(message, result.getOrNull())
     }
 
     @Test

@@ -333,12 +333,17 @@ and the product registers its rooms through its own `createRoom`. A host-placed 
 
 ### Materials in chat cards
 
-A chat message card draws its `Materials` nodes with the renderer Pocket cards use. `TrUAPIChatWorker` resolves the
-materials of each tree it draws for `RenderContext.ChatMessage` and publishes them through `messageMaterials`, open
-while the card shows that tree. `ProductsMessageViewModel` holds a `CardMaterialsSlot` for the card, and
-`ProductsMessageRenderer` draws the tree through `MaterialsFace`, the same composable `ProductPocketCard` uses. The
-footer card draws a `Materials` node as its children, and its resolution only reports the nodes unsupported. Demo:
-`feature/products/product-sample/chat-materials-worker`.
+A chat message card draws its `Materials` nodes with the renderer Pocket cards use. The core settles every
+`RenderContext.ChatMessage` node `Unsupported` until its resolver draws that context, so a chat card draws its children
+plain. `TrUAPIChatWorker` resolves the materials of each tree it draws for that context and emits both together as a
+`RenderedMessage`. It closes a resolution when the next tree replaces it or the render ends, and the card keeps the
+layers a closed resolution last settled. A failure found after that is not reported to the product.
+`ProductsMessageViewModel` holds a `CardMaterialsSlot` for the card, and `ProductsMessageRenderer` draws the tree
+through `MaterialsFace`, the same composable `ProductPocketCard` uses. A chat card with no copy on screen holds no
+images or noise, and loads them again when it scrolls back, while a Pocket card keeps them. A node whose image cannot
+be loaded then draws plain until its layers change. A face with more pixels than the largest material image is not
+captured and draws plain. The footer card draws a `Materials` node as its children, and its resolution only reports
+the nodes unsupported. Demo: `feature/products/product-sample/chat-materials-worker`.
 
 ---
 

@@ -195,7 +195,12 @@ class PocketViewModel @Inject constructor(
                     .stateIn(scope, SharingStarted.WhileSubscribed(WORKER_KEEP_ALIVE_MILLIS), initialValue = null),
                 onFaceAction = { actionId, type -> onFaceAction(card, actionId, type) },
                 imageResolver = imageResolver,
-                materials = CardMaterialsSlot(materialsGl, { source -> materialImages.load(imageResolver, source) }, scope),
+                materials = CardMaterialsSlot(
+                    materialsGl,
+                    { source -> materialImages.load(imageResolver, source) },
+                    scope,
+                    keepsPixelsWhenHidden = true,
+                ),
             ),
         )
     }

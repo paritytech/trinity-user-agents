@@ -15,12 +15,12 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.bot.ProductChatMes
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.renderer.hasMaterials
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.renderer.toJsWidget
 import io.paritytech.polkadotapp.feature_products_impl.domain.worker.ProductWorker
+import io.paritytech.polkadotapp.feature_products_impl.domain.worker.RenderedMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.conflate
@@ -33,7 +33,6 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -56,8 +55,6 @@ class TrUAPIChatWorker(
     private val scope: CoroutineScope,
     private val dispatchers: CoroutineDispatchers,
 ) : ProductWorker {
-    private val materialsByMessage = MutableStateFlow<Map<RenderContext.ChatMessage, MaterialsResolution>>(emptyMap())
-
     init {
         val workerJob = scope.coroutineContext.job
         val claim = runtime.claimWorker(productId)
@@ -97,7 +94,7 @@ class TrUAPIChatWorker(
         messageId: ChatMessageId,
         messageType: String,
         messageData: DataByteArray,
-    ): Flow<Result<JsWidget>> {
+    ): Flow<Result<RenderedMessage>> {
         if (roomId == null) return flowOf(roomlessFailure("render"))
         return render(
             RenderContext.ChatMessage(roomId = roomId.value, messageId = messageId, messageType = messageType),
@@ -106,26 +103,16 @@ class TrUAPIChatWorker(
         )
     }
 
-    override fun messageMaterials(
-        roomId: ProductChatIdParameter?,
-        messageId: ChatMessageId,
-        messageType: String,
-    ): Flow<MaterialsResolution?> {
-        if (roomId == null) return flowOf(null)
-        val context = RenderContext.ChatMessage(roomId = roomId.value, messageId = messageId, messageType = messageType)
-        return materialsByMessage.map { it[context] }.distinctUntilChanged()
-    }
-
     /** Draws the card the product docked in the footer of [roomId]. */
     override fun renderRoomFooter(roomId: ProductChatIdParameter, messageType: String, payload: DataByteArray): Flow<Result<JsWidget>> =
         render(
             RenderContext.ChatRoomFooter(roomId = roomId.value, messageType = messageType),
             payload.value,
             "${productId.value} footer of ${roomId.value}",
-        )
+        ).map { drawn -> drawn.map { it.widget } }
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    private fun render(context: RenderContext, payload: ByteArray, label: String): Flow<Result<JsWidget>> =
+    private fun render(context: RenderContext, payload: ByteArray, label: String): Flow<Result<RenderedMessage>> =
         workers.executionState(productId)
             .distinctUntilChanged()
             .flatMapLatest { state ->
@@ -192,7 +179,7 @@ class TrUAPIChatWorker(
     // Reopened under flatMapLatest, not above it: a stop or a replacement execution then cancels
     // the backoff wait, and a failure cannot overtake the node drawn just before it by cancelling
     // the scope that drains flatMapLatest's channel.
-    private fun TrUAPIProductExecution.chatRender(context: RenderContext, payload: ByteArray, label: String): Flow<Result<JsWidget>> =
+    private fun TrUAPIProductExecution.chatRender(context: RenderContext, payload: ByteArray, label: String): Flow<Result<RenderedMessage>> =
         flow {
             var drew = false
             var shown: MaterialsResolution? = null
@@ -201,19 +188,24 @@ class TrUAPIChatWorker(
                     .retryWhileConnecting()
                     .collect { node ->
                         drew = true
-                        if (context is RenderContext.ChatMessage) {
-                            // Resolved before the shown ones close, so materials both trees share keep their fetch.
-                            val replaced = shown
-                            shown = if (node.hasMaterials()) resolveMessageMaterials(node, context, label) else null
-                            publishMaterials(context, replaced, shown)
-                            replaced?.close()
-                        } else if (node.hasMaterials()) {
-                            scope.launch { reportMaterialsUnsupported(node, context, label) }
+                        // Resolved before the shown ones close, so materials both trees share keep their fetch.
+                        val materials = when {
+                            !node.hasMaterials() -> null
+                            context is RenderContext.ChatMessage -> resolveMessageMaterials(node, context, label)
+                            else -> {
+                                scope.launch { reportMaterialsUnsupported(node, context, label) }
+                                null
+                            }
                         }
-                        emit(Result.success(node.toJsWidget()))
+                        val replaced = shown
+                        shown = materials
+                        try {
+                            emit(Result.success(RenderedMessage(node.toJsWidget(), materials)))
+                        } finally {
+                            replaced?.close()
+                        }
                     }
             } finally {
-                if (context is RenderContext.ChatMessage) publishMaterials(context, shown, null)
                 shown?.close()
             }
             // A stream closed before its first tree would otherwise leave the cell loading for the
@@ -232,17 +224,6 @@ class TrUAPIChatWorker(
         runCatching { resolveMaterials(tree, context, floatFilterable = false) }
             .logFailure("TrUAPI chat materials for $label")
             .getOrNull()
-
-    // Another collector of the same message may have published since, and its entry stays.
-    private fun publishMaterials(context: RenderContext.ChatMessage, replaced: MaterialsResolution?, resolution: MaterialsResolution?) {
-        materialsByMessage.update { current ->
-            when {
-                resolution != null -> current + (context to resolution)
-                current[context] === replaced -> current - context
-                else -> current
-            }
-        }
-    }
 
     // The footer card draws its `Materials` nodes plain, and a resolution of it reports each before its first value.
     private suspend fun TrUAPIProductExecution.reportMaterialsUnsupported(tree: RendererNode, context: RenderContext, label: String) {

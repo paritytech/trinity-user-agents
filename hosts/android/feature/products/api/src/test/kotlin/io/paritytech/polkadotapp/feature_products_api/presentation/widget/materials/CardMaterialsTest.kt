@@ -1,15 +1,23 @@
 package io.paritytech.polkadotapp.feature_products_api.presentation.widget.materials
 
+import android.graphics.Bitmap
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
 import io.parity.truapi.MaterialsResolution
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotSame
 import org.junit.Test
 import uniffi.truapi.ImageRef
 import uniffi.truapi.ImageSource
@@ -31,7 +39,7 @@ class CardMaterialsTest {
         every { guard } returns this@CardMaterialsTest.guard
         every { allPlain } returns this@CardMaterialsTest.allPlain
     }
-    private val materials = CardMaterials(resolution, gl, { Result.failure(UnsupportedOperationException()) }, CoroutineScope(Job()))
+    private val materials = CardMaterials(resolution, gl, { Result.failure(UnsupportedOperationException()) }, keepsPixelsWhenHidden = false, CoroutineScope(Job()))
 
     private fun nodes(vararg nodes: NodeMaterials) {
         resolved.value = ResolvedMaterials(nodes.toList(), noiseSeed = 7u)
@@ -93,8 +101,8 @@ class CardMaterialsTest {
     // Images load in the card's ViewModel scope, once for every copy of the card, and a refused one is told to the product.
     @Test
     fun `a node whose image is refused is reported once and drawn plain`() = runTest {
-        val withImage = ReadyLayer(tint, shader(), listOf(Parameter.SamplerFloat(ImageRef.Source(ImageSource.Inline(byteArrayOf(1))))))
-        val refusing = CardMaterials(resolution, gl, { Result.failure(MaterialImageRefused(MaterialFailure.UNSUPPORTED)) }, this)
+        val withImage = withImage()
+        val refusing = CardMaterials(resolution, gl, { Result.failure(MaterialImageRefused(MaterialFailure.UNSUPPORTED)) }, keepsPixelsWhenHidden = false, this)
         nodes(NodeMaterials.Ready(listOf(withImage)))
         val draw = NodeDraw.Layers(listOf(withImage))
 
@@ -105,6 +113,127 @@ class CardMaterialsTest {
         assertEquals(listOf(null, null, NodeDraw.Plain), listOf(forList.value, forOpened.value, refusing.draw(0)))
         verify(exactly = 1) { resolution.report(0u, tint, MaterialFailure.UNSUPPORTED) }
     }
+
+    // A chat keeps the materials of every card it scrolled past, so one with no copy on screen must hold no pixels.
+    @Test
+    fun `a card frees its images and noise once its last copy left, and a dropped node stays dropped`() = runTest {
+        var loads = 0
+        val card = CardMaterials(resolution, gl, { Result.success(mockk<Bitmap>()).also { loads++ } }, keepsPixelsWhenHidden = false, this)
+        val draw = NodeDraw.Layers(listOf(withImage()))
+        nodes(NodeMaterials.Ready(draw.layers), NodeMaterials.Ready(draw.layers))
+
+        card.retain()
+        card.tooSlow(1)
+        val beforeScroll = card.prepared(0, draw, noiseSeed = 7u).filterNotNull().first()
+        card.release()
+        card.retain()
+        val afterScroll = card.prepared(0, draw, noiseSeed = 7u).filterNotNull().first()
+
+        assertEquals(2, loads)
+        assertNotSame(beforeScroll.noise, afterScroll.noise)
+        assertEquals(listOf(draw, NodeDraw.Plain), listOf(card.draw(0), card.draw(1)))
+    }
+
+    @Test
+    fun `a card that keeps its pixels loads its images once across a scroll`() = runTest {
+        var loads = 0
+        val card = CardMaterials(resolution, gl, { Result.success(mockk<Bitmap>()).also { loads++ } }, keepsPixelsWhenHidden = true, this)
+        val draw = NodeDraw.Layers(listOf(withImage()))
+        nodes(NodeMaterials.Ready(draw.layers))
+
+        card.retain()
+        val beforeScroll = card.prepared(0, draw, noiseSeed = 7u).filterNotNull().first()
+        card.release()
+        card.retain()
+        val afterScroll = card.prepared(0, draw, noiseSeed = 7u).filterNotNull().first()
+
+        assertEquals(1 to beforeScroll, loads to afterScroll)
+    }
+
+    @Test
+    fun `a slot built to keep its pixels loads its images once across a scroll`() = runTest {
+        assertEquals(1, loadsAcrossScroll(keepsPixelsWhenHidden = true))
+    }
+
+    @Test
+    fun `a slot built to free its pixels loads its images again after a scroll`() = runTest {
+        assertEquals(2, loadsAcrossScroll(keepsPixelsWhenHidden = false))
+    }
+
+    @Test
+    fun `a copy that leaves keeps the load another copy waits on, also across a new resolution`() = runTest {
+        val image = CompletableDeferred<Result<Bitmap>>()
+        val card = CardMaterials(resolution, gl, { image.await() }, keepsPixelsWhenHidden = false, this)
+        val draw = NodeDraw.Layers(listOf(withImage()))
+        nodes(NodeMaterials.Ready(draw.layers))
+
+        card.retain()
+        card.prepared(0, draw, noiseSeed = 7u)
+        card.retain()
+        val forOpened = card.prepared(0, draw, noiseSeed = 7u)
+        runCurrent()
+        card.show(mockk(relaxed = true) { every { resolved } returns this@CardMaterialsTest.resolved })
+        card.release()
+        image.complete(Result.success(mockk()))
+
+        assertEquals(draw.layers, forOpened.filterNotNull().first().layers)
+    }
+
+    // Image resolvers on the way to the network turn their cancellation into a failure.
+    @Test
+    fun `a load cut short by the last release neither drops the node nor reaches the product`() = runTest {
+        val draw = NodeDraw.Layers(listOf(withImage()))
+        val card = CardMaterials(resolution, gl, { runCatching { awaitCancellation() } }, keepsPixelsWhenHidden = false, this)
+        nodes(NodeMaterials.Ready(draw.layers))
+
+        card.retain()
+        card.prepared(0, draw, noiseSeed = 7u)
+        runCurrent()
+        card.release()
+        runCurrent()
+
+        assertEquals(draw, card.draw(0))
+        verify(exactly = 0) { resolution.report(any(), any(), any()) }
+    }
+
+    @Test
+    fun `an image loaded after the last release is not kept`() = runTest {
+        var loads = 0
+        val image = CompletableDeferred<Bitmap>()
+        val card = CardMaterials(resolution, gl, { loads++; runCatching { image.await() }.recover { mockk() } }, keepsPixelsWhenHidden = false, this)
+        val draw = NodeDraw.Layers(listOf(withImage()))
+        nodes(NodeMaterials.Ready(draw.layers))
+
+        card.retain()
+        card.prepared(0, draw, noiseSeed = 7u)
+        runCurrent()
+        card.release()
+        runCurrent()
+        image.complete(mockk())
+        card.retain()
+        card.prepared(0, draw, noiseSeed = 7u).filterNotNull().first()
+
+        assertEquals(2, loads)
+    }
+
+    private suspend fun TestScope.loadsAcrossScroll(keepsPixelsWhenHidden: Boolean): Int {
+        var loads = 0
+        val slot = CardMaterialsSlot(gl, { Result.success(mockk<Bitmap>()).also { loads++ } }, this, keepsPixelsWhenHidden = keepsPixelsWhenHidden)
+        val card = slot.of(resolution)
+        val draw = NodeDraw.Layers(listOf(withImage()))
+        nodes(NodeMaterials.Ready(draw.layers))
+
+        card.retain()
+        card.prepared(0, draw, noiseSeed = 7u).filterNotNull().first()
+        card.release()
+        card.retain()
+        card.prepared(0, draw, noiseSeed = 7u).filterNotNull().first()
+
+        return loads
+    }
+
+    private fun withImage() =
+        ReadyLayer(tint, shader(), listOf(Parameter.SamplerFloat(ImageRef.Source(ImageSource.Inline(byteArrayOf(1))))))
 
     private fun shader() = MaterialShader(
         vertex = "",
