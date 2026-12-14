@@ -9,6 +9,7 @@ import dagger.multibindings.IntoMap
 import io.paritytech.polkadotapp.chains.network.updaters.system.UpdateSystemFactory
 import io.paritytech.polkadotapp.common.data.storage.SingleValueStorageFactory
 import io.paritytech.polkadotapp.common.data.time.TimeProvider
+import io.paritytech.polkadotapp.feature_coinage_api.data.installation.CoinageCurrentInstallationRepository
 import io.paritytech.polkadotapp.feature_coinage_api.data.updaters.CoinageUpdateSystem
 import io.paritytech.polkadotapp.feature_coinage_api.domain.CoinsInteractor
 import io.paritytech.polkadotapp.feature_coinage_api.domain.RecyclerVouchersInteractor
@@ -33,7 +34,9 @@ import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.CoinageHoldi
 import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.CoinagePaymentStatusUseCase
 import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.CoinageRecyclingUseCase
 import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.OnboardingUseCase
+import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.PaymentAuthenticationUseCase
 import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.PrepareCoinageTransferUseCase
+import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.ReclaimHandedOffCoinsUseCase
 import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.ShareCoinageLogsUseCase
 import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.TotalBalanceUseCase
 import io.paritytech.polkadotapp.feature_coinage_impl.data.config.CoinagePrivacyConfigProvider
@@ -103,11 +106,13 @@ import io.paritytech.polkadotapp.feature_coinage_impl.domain.transaction.COINAGE
 import io.paritytech.polkadotapp.feature_coinage_impl.domain.transaction.RealCoinageTransactionService
 import io.paritytech.polkadotapp.feature_coinage_impl.domain.transaction.recovery.CoinageResourceOracle
 import io.paritytech.polkadotapp.feature_coinage_impl.domain.transaction.submission.COINAGE_CLAIM_POLICY_ID
+import io.paritytech.polkadotapp.feature_coinage_impl.domain.transaction.submission.COINAGE_RECLAIM_POLICY_ID
 import io.paritytech.polkadotapp.feature_coinage_impl.domain.transaction.submission.COINAGE_SPLIT_POLICY_ID
 import io.paritytech.polkadotapp.feature_coinage_impl.domain.transaction.submission.COINAGE_UNLOAD_POLICY_ID
 import io.paritytech.polkadotapp.feature_coinage_impl.domain.transaction.submission.ClaimRebuild
 import io.paritytech.polkadotapp.feature_coinage_impl.domain.transaction.submission.CoinageSubmissionParams
 import io.paritytech.polkadotapp.feature_coinage_impl.domain.transaction.submission.InputGatedSubmissionPolicy
+import io.paritytech.polkadotapp.feature_coinage_impl.domain.transaction.submission.ReclaimRebuild
 import io.paritytech.polkadotapp.feature_coinage_impl.domain.transaction.submission.SplitRebuild
 import io.paritytech.polkadotapp.feature_coinage_impl.domain.transaction.submission.UnloadRebuild
 import io.paritytech.polkadotapp.feature_coinage_impl.domain.usecase.CoinageOnboardingSubmissionUseCase
@@ -123,7 +128,9 @@ import io.paritytech.polkadotapp.feature_coinage_impl.domain.usecase.RealCoinage
 import io.paritytech.polkadotapp.feature_coinage_impl.domain.usecase.RealCoinageRecyclingUseCase
 import io.paritytech.polkadotapp.feature_coinage_impl.domain.usecase.RealCoinageTransferSubmissionUseCase
 import io.paritytech.polkadotapp.feature_coinage_impl.domain.usecase.RealOnboardingUseCase
+import io.paritytech.polkadotapp.feature_coinage_impl.domain.usecase.RealPaymentAuthenticationUseCase
 import io.paritytech.polkadotapp.feature_coinage_impl.domain.usecase.RealPrepareCoinageTransferUseCase
+import io.paritytech.polkadotapp.feature_coinage_impl.domain.usecase.RealReclaimHandedOffCoinsUseCase
 import io.paritytech.polkadotapp.feature_coinage_impl.domain.usecase.RealShareCoinageLogsUseCase
 import io.paritytech.polkadotapp.feature_coinage_impl.domain.usecase.RealTotalBalanceUseCase
 import io.paritytech.polkadotapp.feature_tokens_api.di.DigitalDollarChainAssetProvider
@@ -183,6 +190,18 @@ object CoinageSubmissionPolicyModule {
     ): AsyncDurableSubmissionPolicy = InputGatedSubmissionPolicy(
         CoinageSubmissionParams.CLAIM_POLICY_ID, rebuild, chainAssetProvider, assetLedger, timeProvider
     )
+
+    @Provides
+    @IntoMap
+    @SubmissionPolicyKey(COINAGE_RECLAIM_POLICY_ID)
+    fun provideReclaimSubmissionPolicy(
+        rebuild: ReclaimRebuild,
+        @DigitalDollarChainAssetProvider chainAssetProvider: ChainAssetProvider,
+        assetLedger: CoinageAssetLedger,
+        timeProvider: TimeProvider,
+    ): AsyncDurableSubmissionPolicy = InputGatedSubmissionPolicy(
+        CoinageSubmissionParams.RECLAIM_POLICY_ID, rebuild, chainAssetProvider, assetLedger, timeProvider
+    )
 }
 
 @Module
@@ -221,6 +240,11 @@ interface CoinageFeatureModule {
 
     @Binds
     fun bindCoinageInstallationRepository(impl: RealCoinageInstallationRepository): CoinageInstallationRepository
+
+    @Binds
+    fun bindCoinageCurrentInstallationRepository(
+        impl: RealCoinageInstallationRepository
+    ): CoinageCurrentInstallationRepository
 
     @Binds
     @Singleton
@@ -275,6 +299,9 @@ interface CoinageFeatureModule {
 
     @Binds
     fun bindTotalBalanceUseCase(impl: RealTotalBalanceUseCase): TotalBalanceUseCase
+
+    @Binds
+    fun bindPaymentAuthenticationUseCase(impl: RealPaymentAuthenticationUseCase): PaymentAuthenticationUseCase
 
     @Binds
     fun bindCoinageHoldingsUseCase(impl: RealCoinageHoldingsUseCase): CoinageHoldingsUseCase
@@ -333,6 +360,9 @@ interface CoinageFeatureModule {
 
     @Binds
     fun bindClaimReceivedCoinsUseCase(impl: RealClaimReceivedCoinsUseCase): ClaimReceivedCoinsUseCase
+
+    @Binds
+    fun bindReclaimHandedOffCoinsUseCase(impl: RealReclaimHandedOffCoinsUseCase): ReclaimHandedOffCoinsUseCase
 
     @Binds
     fun bindCoinageRecyclingUseCase(impl: RealCoinageRecyclingUseCase): CoinageRecyclingUseCase

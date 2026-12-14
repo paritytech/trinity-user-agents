@@ -712,6 +712,7 @@ fn string_from_js(value: JsValue, path: &str) -> Result<String, JsValue> {
 		.ok_or_else(|| JsValue::from_str(&format!("{path} must be a string")))
 }
 
+#[cfg(feature = "test-host")]
 fn get_optional_bool_at(value: &JsValue, name: &str, path: &str) -> Result<Option<bool>, JsValue> {
 	get_optional_property(value, name)?
 		.map(|property| {
@@ -724,6 +725,7 @@ fn get_optional_bool_at(value: &JsValue, name: &str, path: &str) -> Result<Optio
 
 /// Each entry of an optional array property, read with `entry` at the entry's
 /// own path. Empty when the property is absent.
+#[cfg(feature = "test-host")]
 fn get_optional_array_at<T>(
 	value: &JsValue,
 	name: &str,
@@ -760,6 +762,7 @@ fn get_optional_bytes32_at(
 }
 
 /// A 32-byte value given as a hex string or a `Uint8Array`.
+#[cfg(feature = "test-host")]
 fn bytes32_from_js(value: JsValue, path: &str) -> Result<[u8; 32], JsValue> {
 	if let Some(hex) = value.as_string() {
 		return parse_hex32(&hex).map_err(|reason| JsValue::from_str(&format!("{path}: {reason}")));
@@ -779,6 +782,7 @@ fn get_required_bytes32_at(value: &JsValue, name: &str, path: &str) -> Result<[u
 		.ok_or_else(|| JsValue::from_str(&format!("{path} is required")))
 }
 
+#[cfg(feature = "test-host")]
 fn parse_hex32(value: &str) -> Result<[u8; 32], String> {
 	let raw = value.strip_prefix("0x").unwrap_or(value);
 	if raw.len() != 64 {
@@ -1145,13 +1149,6 @@ impl WasmPairingHostRuntime {
 		self.runtime.notify_session_store_changed();
 	}
 
-	/// Notify the runtime that the host's contacts changed, so cached contact
-	/// handles are dropped and the next resolution reads the list.
-	#[wasm_bindgen(js_name = notifyContactsChanged)]
-	pub fn notify_contacts_changed(&self) {
-		self.runtime.notify_contacts_changed();
-	}
-
 	/// Read a permission authorization status for a product.
 	///
 	/// A device capability resolves the host application's OS gate as well as
@@ -1435,13 +1432,6 @@ impl WasmSigningHostRuntime {
 		Ok(())
 	}
 
-	/// Notify the runtime that the host's contacts changed, so cached contact
-	/// handles are dropped and the next resolution reads the list.
-	#[wasm_bindgen(js_name = notifyContactsChanged)]
-	pub fn notify_contacts_changed(&self) {
-		self.runtime.notify_contacts_changed();
-	}
-
 	/// Revoke one product's grants from the current local activation and
 	/// clear the values it wrote to product storage.
 	#[wasm_bindgen(js_name = clearProductState)]
@@ -1692,13 +1682,6 @@ impl WasmProductRuntime {
 		platform.install_on(&pairing, &callbacks)?;
 		let core = pairing.product_runtime(product, frame_sink);
 		Ok(Self::from_parts(core, channel.dispose))
-	}
-
-	/// Notify the runtime that the host's contacts changed, so cached contact
-	/// handles are dropped and the next resolution asks the host.
-	#[wasm_bindgen(js_name = notifyContactsChanged)]
-	pub fn notify_contacts_changed(&self) {
-		self.inner.core.notify_contacts_changed();
 	}
 
 	/// Push a SCALE-encoded protocol frame into the dispatcher. Responses

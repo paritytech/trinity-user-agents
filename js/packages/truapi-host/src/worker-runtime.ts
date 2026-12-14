@@ -338,9 +338,6 @@ ctx.addEventListener("message", (ev: MessageEvent<MainToWorker>) => {
       // Only a pairing host restores its session from the store.
       if (host?.role === "pairing") host.runtime.notifySessionStoreChanged();
       break;
-    case "notifyContactsChanged":
-      host?.runtime.notifyContactsChanged();
-      break;
     case "claimWorker": {
       const claim = host?.runtime.claimWorker(msg.productId);
       if (claim) workerClaims.set(msg.claimId, claim);

@@ -180,6 +180,11 @@ labels:
     target: prs
     addedBy: humans
     previously: [ios-device-build]
+  - name: "ci:ios-xcode27"
+    color: "c5def5"
+    description: "Run the iOS app's tests and attach a signed build, both with Xcode 27"
+    target: prs
+    addedBy: humans
   - name: "ci:android-device"
     color: "c5def5"
     description: "Attach an Android APK that installs on any phone"

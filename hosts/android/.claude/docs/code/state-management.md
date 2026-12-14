@@ -130,6 +130,25 @@ private fun setApproving(b: Boolean) { state.value = state.value.copy(approving 
 
 Reviewer flags **only when granular states cause inconsistency** — one updates, the others stay stale, the UI shows a contradictory mix. If you can produce a consistent UI by composing the granular states at render time, fine.
 
+### Exception: state machines that launch system sheets
+
+A screen whose actions open a system sheet (passkey, Credential Manager, biometrics) may hold **one `MutableStateFlow` of a nested `sealed interface` state machine** and map it to the UI state with a pure `toUiState()`. Every action is a top-level guard from `feature/backup/impl/.../presentation/common/EnsureState.kt`:
+
+- `ensureIdleStateOnce<_, Expected>(loading = InProgress) { ... }` runs only in the expected state and moves to the in-progress state before anything suspends, so a double tap can't open two sheets. The action then sets the state it ends in. The `CoroutineScope` comes from the ViewModel as a context parameter.
+- `ensureState<_, Expected> { ... }` runs a synchronous action (navigation) only in the expected state.
+
+```kotlin
+fun onCreatePasskey() = walletState.ensureIdleStateOnce<_, CanCreatePasskey>(loading = CreatingPasskey) {
+    interactor.createPasskeyWallet()
+        .onSuccess { finish() }
+        .onFailure { walletState.value = it.toPasskeyFailed() }
+}
+
+fun onUsePhrase() = walletState.ensureState<_, PasskeyFailed> { router.openWriteDownPhrase() }
+```
+
+Each state is a whole value (`data object` / `data class`), never `.copy(...)`-patched field by field. Reference: `CreateWalletViewModel`, `RecoverOptionsViewModel`.
+
 ### When `combine` arity gets ugly
 
 If you find yourself combining 6+ flows in one shot, **combine earlier**. Group related upstream flows into intermediate combined flows first; cramming everything into a single combine makes the code harder to read and leads to array-by-index reads.

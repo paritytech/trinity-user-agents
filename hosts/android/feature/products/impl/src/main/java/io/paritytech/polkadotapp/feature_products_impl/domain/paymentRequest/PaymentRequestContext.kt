@@ -17,7 +17,7 @@ sealed interface PaymentRequestStep {
 class PaymentRequestContext(
     val productId: ProductId,
     val amount: Balance,
-    val steps: List<PaymentRequestStep>,
+    val step: PaymentRequestStep,
 ) : HostPrompt<PaymentRequestContext.Decision>(dismissed = Decision.Rejected) {
     sealed interface Decision {
         data object Approved : Decision

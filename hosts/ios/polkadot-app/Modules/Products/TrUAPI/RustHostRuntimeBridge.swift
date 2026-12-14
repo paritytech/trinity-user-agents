@@ -112,12 +112,11 @@ final class RustHostRuntimeBridge: HostBridge, @unchecked Sendable {
     }
 
     func confirmUserAction(review: UserConfirmationReview) async throws -> Bool {
-        // TODO: pass the real SSO host identity once it is available at host level.
-        await confirmationPresenter.confirm(review: review, from: "host")
+        await confirmationPresenter.confirm(review: review)
     }
 
     func confirmPermission(review: UserConfirmationReview) async throws -> TrUAPIPermissionDecision {
-        await confirmationPresenter.confirmPermission(review: review, from: "host")
+        await confirmationPresenter.confirmPermission(review: review)
     }
 
     func featureSupported(request: HostFeatureSupportedRequest) async throws -> Bool {
@@ -162,10 +161,6 @@ final class RustHostRuntimeBridge: HostBridge, @unchecked Sendable {
 
     func transactionExtensionVersions() async throws -> ExtensionVersionMap {
         try TrUAPIExtensionVersions.make(chainRegistry: chainRegistry)
-    }
-
-    func authStateChanged(state: AuthState) {
-        logger.info("[truapi.auth] \(state.logMarker)")
     }
 }
 

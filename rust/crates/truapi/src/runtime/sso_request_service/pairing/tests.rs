@@ -1,17 +1,19 @@
 use super::*;
 use crate::{
+	host_logic::session_times::{SessionTimes, StoredSessionTimes},
 	host_rpc_client::HostRpcClient,
-	platform::{AuthState, ChainProvider, CoreStorageKey},
+	platform::{AuthState, ChainProvider, CoreStorage, CoreStorageKey},
 	runtime::{HostRole, ProductRuntimeHost, sso_request_service::SsoRequestService},
 	test_support::{
-		StubPlatform, core_storage_test_key, pairing_device_from_deeplink, peer_statement_keypair,
-		runtime_config, session_info, signed_test_statement, stub_platform, subscribe_ack_frame,
-		wallet_device_encryption_public_key, wallet_handshake_statement,
+		MemoryCoreStorage, StubPlatform, core_storage_test_key, pairing_device_from_deeplink,
+		peer_statement_keypair, runtime_config, session_info, signed_test_statement, stub_platform,
+		subscribe_ack_frame, wallet_device_encryption_public_key, wallet_handshake_statement,
 	},
 };
 use truapi::{
 	CallContext,
 	api::Account,
+	latest::GenericError,
 	versioned::account::{HostAccountConnectionStatusSubscribeItem, HostRequestLoginRequest},
 };
 use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret as X25519SecretKey};
@@ -459,6 +461,93 @@ fn request_login_surfaces_wallet_failure_status() {
 		),
 		"wallet failure should be surfaced to the modal: {auth_states:?}"
 	);
+}
+
+/// Core storage held in memory whose reads, when `yields` is set, first yield
+/// to the executor, as a host whose storage sits behind a worker does.
+#[derive(Default)]
+struct YieldingStorage {
+	values: MemoryCoreStorage,
+	yields: bool,
+}
+
+#[async_trait::async_trait]
+impl CoreStorage for YieldingStorage {
+	async fn read_core_storage(
+		&self,
+		key: CoreStorageKey,
+	) -> Result<Option<Vec<u8>>, GenericError> {
+		if self.yields {
+			use std::task::Poll;
+			let mut yielded = false;
+			futures::future::poll_fn(|cx| {
+				if yielded {
+					return Poll::Ready(());
+				}
+				yielded = true;
+				cx.waker().wake_by_ref();
+				Poll::Pending
+			})
+			.await;
+		}
+		self.values.read_core_storage(key).await
+	}
+
+	async fn write_core_storage(
+		&self,
+		key: CoreStorageKey,
+		value: Vec<u8>,
+	) -> Result<(), GenericError> {
+		self.values.write_core_storage(key, value).await
+	}
+
+	async fn clear_core_storage(
+		&self,
+		key: CoreStorageKey,
+	) -> Result<(), GenericError> {
+		self.values.clear_core_storage(key).await
+	}
+}
+
+#[test]
+fn successful_pairing_deletes_the_pairing_device_identity_and_records_its_times() {
+	for yields in [false, true] {
+		let storage = Arc::new(YieldingStorage { yields, ..Default::default() });
+		let platform = Arc::new(StubPlatform {
+			pairing_success_response: true,
+			core_storage_override: Some(storage.clone()),
+			..Default::default()
+		});
+		let host = ProductRuntimeHost::new(
+			platform.clone(),
+			runtime_config("myapp.dot"),
+			Spawner::for_test(),
+		);
+		let cx = CallContext::default();
+		let request = HostRequestLoginRequest::V1(api::HostRequestLoginRequest { reason: None });
+
+		let response = futures::executor::block_on(host.request_login(&cx, request)).unwrap();
+
+		let session = host.test_session_state().current().expect("paired session should be active");
+		let read = |key| futures::executor::block_on(storage.read_core_storage(key)).unwrap();
+		let times_recorded = matches!(
+			SessionTimes::from_stored(
+				read(CoreStorageKey::SessionTimes).as_deref(),
+				session.sso.as_ref().unwrap(),
+			),
+			StoredSessionTimes::Current(_)
+		);
+		assert_eq!(
+			(
+				response,
+				read(CoreStorageKey::PairingDeviceIdentity).is_some(),
+				times_recorded,
+			),
+			(HostRequestLoginResponse::V1(api::HostRequestLoginResponse::Success), false, true),
+			"pairing must succeed, leave no second copy of the session keys and record when it \
+			 paired, also when storage reads yield after the session is installed"
+		);
+	}
 }
 
 #[test]

@@ -7,7 +7,7 @@ import UIKitExt
 /// Rust SPA runtime: opens the product content its strategy names, publishes the scheme
 /// handler, injects the bootstrap + container scripts into the engine, and
 /// returns the page URL. The TrUAPI core serves product requests over its
-/// localhost ws-bridge; no ContainerBridge is installed in rust mode. Camera/mic
+/// localhost ws-bridge. Camera/mic
 /// media capture (getUserMedia) and WebKit's motion request are answered by a
 /// `JSDeviceCapabilityHandler` registered on the engine.
 ///

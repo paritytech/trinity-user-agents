@@ -39,18 +39,4 @@ final class AssetDetailsWireframe: AssetDetailsWireframeProtocol {
             animated: true
         )
     }
-
-    func showAddTokens(from view: (any ControllerBackedProtocol)?) {
-        guard
-            let destination = SelectTokenViewFactory.createView(
-                supportedTokens: AppConfig.Assets.fundingAssets,
-                context: context
-            ) else {
-            return
-        }
-        view?.controller.navigationController?.pushViewController(
-            destination.controller,
-            animated: true
-        )
-    }
 }

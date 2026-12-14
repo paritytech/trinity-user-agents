@@ -63,7 +63,7 @@ class ContainerHttpAuthorizationTest {
         val authorizedLoads = AtomicInteger()
         val config = HostRuntimeConfig(
             hostName = "HTTP authorization test",
-            stack = previewnetStack(),
+            stack = bundledStack(),
             databaseDirectory = createTempDirectory("truapi").toString(),
         )
 

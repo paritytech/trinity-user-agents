@@ -10,33 +10,17 @@ import ChainRegistry
 extension ServiceCoordinator {
     @MainActor
     static func createChatExtensionsRegistry(
-        accountManager: ProductsAccountManaging,
         truapiRuntimeProvider: TrUAPIHostRuntimeProviding,
         spaFlowState: SPAFlowState,
         productFileProvider: any ChatProductFileProviding,
         pocket: ProductPocketService
-    ) -> (registry: ChatExtensionsRegistering, workerFacade: ProductWorkerFacade) {
+    ) -> ChatExtensionsRegistering {
         let productRepositoryFactory = ProductRepositoryFactory()
-
-        // The builder gets the operations service (the worker's own JS uses it),
-        // which lets the facade wire the factory into the manager in `init`.
-        let workerFacade = ProductWorkerFacade { workerOperations in
-            DefaultProductWorkerFactory(
-                contentLoader: spaFlowState.contentLoader,
-                productFileProvider: productFileProvider,
-                chainRegistry: ChainRegistryFacade.sharedRegistry,
-                usernameStorage: UsernameStorage(),
-                hostProvider: spaFlowState.hostProvider,
-                accountManager: accountManager,
-                workerOperations: workerOperations
-            )
-        }
 
         let botFactory = ProductBotFactory(
             productFileProvider: productFileProvider,
             runtimeProvider: truapiRuntimeProvider,
             workers: { pocket.workers },
-            workerManager: workerFacade.manager,
             productImages: spaFlowState.productImages
         )
 
@@ -56,6 +40,6 @@ extension ServiceCoordinator {
         // It gives up rather than waiting forever, so a second assembly leaves no task behind.
         Task { await HostPlacedRoomPlacer().placeRooms() }
 
-        return (registry, workerFacade)
+        return registry
     }
 }

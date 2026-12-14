@@ -906,26 +906,6 @@ describe("createWebWorkerPairingHostRuntime", () => {
     runtime.dispose();
   });
 
-  it("posts notifyContactsChanged to the worker", async () => {
-    const worker = new FakeWorker();
-    const config = runtimeConfig();
-    const runtimePromise = createWebWorkerPairingHostRuntime(
-      asWorker(worker),
-      makeHostCallbacks(),
-      {
-        hostConfig: hostConfigFromRuntimeConfig(config),
-      },
-    );
-    worker.emit({ kind: "loaded" });
-    worker.emit({ kind: "ready" });
-    const runtime = await runtimePromise;
-
-    runtime.notifyContactsChanged();
-
-    expect(worker.messages.at(-1)).toEqual({ kind: "notifyContactsChanged" });
-    runtime.dispose();
-  });
-
   it("worker fault terminates the worker and runs the full teardown", async () => {
     const worker = new FakeWorker();
     let subscriptionDisposes = 0;

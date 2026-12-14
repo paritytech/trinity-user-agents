@@ -3,14 +3,22 @@ package io.paritytech.polkadotapp.feature_products_impl.presentation.productBotM
 import io.paritytech.polkadotapp.common.presentation.navigation.ReturnableRouter
 import io.paritytech.polkadotapp.common.presentation.navigation.TabRouter
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatId
-import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningRouter
 import io.paritytech.polkadotapp.feature_products_api.presentation.PocketAddCardPayload
 import io.paritytech.polkadotapp.feature_products_api.presentation.SpaBrowserPayload
 import io.paritytech.polkadotapp.feature_products_impl.domain.funding.FundingFrameRequest
 import io.paritytech.polkadotapp.feature_products_impl.domain.funding.FundingIntentId
 import uniffi.truapi.ProductId
 
-interface ProductsRouter : ReturnableRouter, SigningRouter, TabRouter {
+interface ProductsRouter : ReturnableRouter, TabRouter {
+    /** Returns whether the sheet is showing. Navigation is ignored while the app is not on screen. */
+    suspend fun openSignTransaction(): Boolean
+
+    /**
+     * For the sheet to close itself, on the main thread. Does nothing unless the sheet is on top, so a pop
+     * that came late cannot take another screen down.
+     */
+    fun closeSignTransaction()
+
     fun openSpaBrowser(payload: SpaBrowserPayload)
 
     /** Leave the browser for the main screen, which resumes on its last selected bottom tab. */
@@ -23,11 +31,24 @@ interface ProductsRouter : ReturnableRouter, SigningRouter, TabRouter {
     suspend fun closePermissionPrompt(requestId: String?)
     suspend fun openPaymentRequestPrompt(): Boolean
     suspend fun openTopUpRequestPrompt(): Boolean
-    suspend fun openResourceAllocationRequestPrompt(): Boolean
-    suspend fun openCrossProductProofPrompt(): Boolean
 
-    /** Confirmation prompt for an action the TrUAPI Rust core is about to take. */
+    /**
+     * Confirmation prompt for an action the TrUAPI Rust core is about to take. Returns whether the sheet is
+     * showing, as [openSignTransaction] does.
+     */
     suspend fun openTrUAPIConfirmation(): Boolean
+
+    /** For the sheet to close itself, as [closeSignTransaction] is. */
+    fun closeTrUAPIConfirmation()
+
+    /**
+     * The signing sheet for a confirmation the TrUAPI Rust core rendered in full. Returns whether the sheet is
+     * showing, as [openSignTransaction] does.
+     */
+    suspend fun openContentConfirmation(): Boolean
+
+    /** For the sheet to close itself, as [closeSignTransaction] is. */
+    fun closeContentConfirmation()
 
     /** Picker for the one contact a product asked the user to name. */
     suspend fun openTrUAPIContactPick(): Boolean

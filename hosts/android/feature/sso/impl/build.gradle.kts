@@ -21,7 +21,6 @@ dependencies {
     implementation(project(":feature:sso:api"))
     implementation(project(":feature:scan:api"))
     implementation(project(":feature:account:api"))
-    implementation(project(":feature:usernames:api"))
     implementation(project(":feature:statement-store:api"))
     implementation(project(":feature:products:api"))
     implementation(project(":feature:chats:api"))

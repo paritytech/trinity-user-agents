@@ -18,6 +18,7 @@ data class PaymentSearchSectionUiModel(
 data class PaymentSearchResultUiModel(
     val extractedAddress: ExtractedAddress,
     val avatarModel: AvatarUiModel,
+    val hasLeftChat: Boolean,
 )
 
 @Immutable

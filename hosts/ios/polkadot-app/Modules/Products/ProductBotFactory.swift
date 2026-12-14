@@ -6,14 +6,12 @@ import Products
 
 /// Creates ``ProductBot`` instances for a given product.
 ///
-/// A bot is a chat seam onto the product's one worker, which ``TrUAPIWorkerManager``
-/// runs. Until those workers are running, it falls back to a thin adapter over the
-/// shared ``ProductWorkerManager``, whose worker ``DefaultProductWorkerFactory`` assembles.
+/// A bot is a chat seam onto the product's one worker, which
+/// ``TrUAPIWorkerManager`` runs. Without running workers there is no bot.
 final class ProductBotFactory {
     private let productFileProvider: ChatProductFileProviding
     private let runtimeProvider: TrUAPIHostRuntimeProviding
     private let workers: @Sendable () -> (any TrUAPIWorkerManaging)?
-    private let workerManager: ProductWorkerManaging
     private let productImages: ProductImageSources
     private let logger: LoggerProtocol
 
@@ -21,14 +19,12 @@ final class ProductBotFactory {
         productFileProvider: ChatProductFileProviding,
         runtimeProvider: TrUAPIHostRuntimeProviding,
         workers: @Sendable @escaping () -> (any TrUAPIWorkerManaging)?,
-        workerManager: ProductWorkerManaging,
         productImages: ProductImageSources,
         logger: LoggerProtocol = Logger.shared
     ) {
         self.productFileProvider = productFileProvider
         self.runtimeProvider = runtimeProvider
         self.workers = workers
-        self.workerManager = workerManager
         self.productImages = productImages
         self.logger = logger
     }
@@ -41,22 +37,16 @@ final class ProductBotFactory {
         let images = productImages.resolver(contentId: { source.contentId })
         let resolveImage = WidgetImageResolver.cached { await images.resolve($0) }
 
-        if let workers = workers() {
-            let runtime = TrUAPIChatHandler(
-                productId: product.id,
-                workers: workers,
-                logger: logger
-            )
-            return ProductBot(
-                product: product,
-                description: description,
-                runtime: runtime,
-                resolveImage: resolveImage,
-                logger: logger
-            )
+        guard let workers = workers() else {
+            logger.debug("No running workers, so no bot for \(product.id)")
+            return nil
         }
 
-        let runtime = ManagedChatRuntime(productId: product.id, manager: workerManager)
+        let runtime = TrUAPIChatHandler(
+            productId: product.id,
+            workers: workers,
+            logger: logger
+        )
         return ProductBot(
             product: product,
             description: description,

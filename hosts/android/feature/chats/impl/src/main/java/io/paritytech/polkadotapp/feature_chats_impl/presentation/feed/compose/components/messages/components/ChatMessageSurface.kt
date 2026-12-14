@@ -4,10 +4,13 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -15,6 +18,8 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import io.paritytech.polkadotapp.common.utils.longPressIgnoreChildren
 import io.paritytech.polkadotapp.design.components.surface.PolkadotSurface
 import io.paritytech.polkadotapp.design.theme.PolkadotTheme
@@ -30,13 +35,14 @@ fun ChatMessageSurface(
     direction: ChatMessageUiModel.Direction,
     grouping: ChatMessageGrouping = ChatMessageGrouping.Standalone,
     style: ChatMessageSurfaceStyle = ChatMessageSurfaceStyle.default(direction),
+    showBackground: Boolean = true,
     onLongPress: ((MessageLayoutInfo) -> Unit)? = null,
     content: @Composable BoxScope.() -> Unit
 ) {
     val shape = when {
         style == ChatMessageSurfaceStyle.Transparent -> PolkadotTheme.shapes.zero
         !grouping.isTopAttached && !grouping.isBottomAttached -> PolkadotTheme.shapes.mediumIncreased
-        else -> bubbleGroupedShape(direction = direction, grouping = grouping)
+        else -> chatBubbleCorners(direction = direction, grouping = grouping, style = style).toShape()
     }
 
     val coordinatesRef = rememberCoordinatesHolder()
@@ -60,37 +66,56 @@ fun ChatMessageSurface(
     }
 
     PolkadotSurface(
-        modifier = modifier.then(clickModifier),
+        modifier = modifier
+            .then(clickModifier)
+            .alpha(style.alpha),
         shape = shape,
-        color = style.backgroundColor,
+        color = if (showBackground) style.backgroundColor else Color.Transparent,
         border = style.border,
         content = content
     )
 }
 
+@Immutable
+internal data class ChatBubbleCorners(
+    val topStart: Dp,
+    val topEnd: Dp,
+    val bottomEnd: Dp,
+    val bottomStart: Dp
+) {
+    fun toShape(scale: Float = 1f): Shape = RoundedCornerShape(
+        topStart = topStart * scale,
+        topEnd = topEnd * scale,
+        bottomEnd = bottomEnd * scale,
+        bottomStart = bottomStart * scale
+    )
+}
+
 @Composable
-private fun bubbleGroupedShape(
+internal fun chatBubbleCorners(
     direction: ChatMessageUiModel.Direction,
-    grouping: ChatMessageGrouping
-): Shape {
+    grouping: ChatMessageGrouping,
+    style: ChatMessageSurfaceStyle
+): ChatBubbleCorners {
     val full = PolkadotTheme.radii.mediumIncreased
     val tail = PolkadotTheme.radii.small
 
     val topInside = if (grouping.isTopAttached) tail else full
     val bottomInside = if (grouping.isBottomAttached) tail else full
 
-    return when (direction) {
-        ChatMessageUiModel.Direction.INCOMING -> RoundedCornerShape(
+    return when {
+        style == ChatMessageSurfaceStyle.Transparent -> ChatBubbleCorners(0.dp, 0.dp, 0.dp, 0.dp)
+        direction == ChatMessageUiModel.Direction.INCOMING -> ChatBubbleCorners(
             topStart = topInside,
             topEnd = full,
-            bottomStart = bottomInside,
-            bottomEnd = full
+            bottomEnd = full,
+            bottomStart = bottomInside
         )
-        ChatMessageUiModel.Direction.OUTGOING -> RoundedCornerShape(
+        else -> ChatBubbleCorners(
             topStart = full,
             topEnd = topInside,
-            bottomStart = full,
-            bottomEnd = bottomInside
+            bottomEnd = bottomInside,
+            bottomStart = full
         )
     }
 }

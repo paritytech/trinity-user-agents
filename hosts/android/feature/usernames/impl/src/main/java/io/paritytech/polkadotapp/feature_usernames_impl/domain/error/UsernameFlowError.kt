@@ -1,6 +1,5 @@
 package io.paritytech.polkadotapp.feature_usernames_impl.domain.error
 
-import io.paritytech.polkadotapp.feature_backup_api.domain.error.ImportFromBackupError
 import io.paritytech.polkadotapp.tools_integrity_api.domain.error.IntegrityError
 import io.paritytech.polkadotapp.tools_jwt_auth_api.domain.error.AuthError
 import io.paritytech.polkadotapp.tools_jwt_auth_api.domain.error.BackendRequestError
@@ -12,7 +11,7 @@ import timber.log.Timber
  * `when`. Variants are payload-free because this reaches Compose state.
  */
 sealed class UsernameFlowError(message: String) : Throwable(message) {
-    /** The user backed out — for example by dismissing the Google sign-in sheet. Shows nothing. */
+    /** The user backed out. Shows nothing. */
     data object Cancelled : UsernameFlowError("cancelled by user")
 
     data object NoConnection : UsernameFlowError("no connection")
@@ -37,7 +36,6 @@ sealed class UsernameFlowError(message: String) : Throwable(message) {
 fun Throwable.toUsernameFlowError(): Throwable = when (this) {
     is CancellationException -> this
     is UsernameFlowError -> this
-    ImportFromBackupError.Cancelled -> UsernameFlowError.Cancelled
 
     is BackendRequestError -> when (this) {
         is BackendRequestError.Auth -> error.toUsernameFlowError()

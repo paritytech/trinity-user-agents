@@ -18,7 +18,7 @@ pub fn unlocked_wallet(
 	platform: StubPlatform,
 	network_suffix: &str,
 	entropy: u8,
-) -> WalletAccountHolder {
+) -> Arc<WalletAccountHolder> {
 	let services = RuntimeServices::new(
 		Arc::new(platform),
 		HostInfo {
@@ -39,7 +39,7 @@ pub fn unlocked_wallet(
 	wallet
 }
 
-fn wallet(network_suffix: &str) -> WalletAccountHolder {
+fn wallet(network_suffix: &str) -> Arc<WalletAccountHolder> {
 	unlocked_wallet(StubPlatform::default(), network_suffix, 7)
 }
 

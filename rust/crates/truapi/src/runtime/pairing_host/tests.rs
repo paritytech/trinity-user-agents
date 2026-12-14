@@ -16,7 +16,7 @@ use crate::{
 };
 use std::sync::Mutex;
 use truapi::{
-	api::Signing,
+	api::Signing, v01,
 	versioned::{account::HostAccountConnectionStatusSubscribeItem, signing::HostSignRawRequest},
 };
 

@@ -4,6 +4,7 @@ import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.android.components.ViewModelComponent
+import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIConfirmation
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIConfirmationContext
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIConfirmationPrompts
 
@@ -13,7 +14,7 @@ class TrUAPIConfirmationModule {
     @Provides
     fun provideTrUAPIConfirmationContext(
         prompts: TrUAPIConfirmationPrompts,
-    ): TrUAPIConfirmationContext {
+    ): TrUAPIConfirmationContext<TrUAPIConfirmation.Prompt> {
         return requireNotNull(prompts.current) {
             "TrUAPIConfirmationContext is not set."
         }

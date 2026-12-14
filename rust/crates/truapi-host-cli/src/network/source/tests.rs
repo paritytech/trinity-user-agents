@@ -226,10 +226,12 @@ async fn a_built_in_network_runs_the_stack_an_app_bundling_it_runs() {
 		let source =
 			NetworkSource::new(ChainAccess::Rpc, Some(*network), None, None, state.path().into())
 				.expect("a built-in network is a source");
-		let link = network.pointer().to_link(DEFAULT_LINK_BASE);
-		let app =
-			truapi::platform::Stack::bundled(&link, network.bundle(), &network.reserved_values())
-				.expect("the bundled copy starts an app");
+		let app = truapi::platform::Stack::bundled(
+			&network.pointer(),
+			network.bundle(),
+			&network.reserved_values(),
+		)
+		.expect("the bundled copy starts an app");
 
 		let stack = source.resolve().await.expect("the bundled copy runs");
 

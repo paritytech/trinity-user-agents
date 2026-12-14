@@ -12,7 +12,7 @@
 use core::{future::Future, time::Duration};
 
 use crate::platform::{
-	CoreStorageKey, PermissionAuthorizationStatus, Platform, ProductId, StackRun,
+	CoreStorageKey, PermissionAuthorizationStatus, Platform, ProductBrand, ProductId, StackRun,
 };
 use parity_scale_codec::{Decode, Encode};
 use tracing::{info, instrument, warn};
@@ -23,8 +23,8 @@ use crate::{
 	chain_runtime::ChainRuntime,
 	dotns_views::{network_tld, protocol_component, protocol_registry, read_view, tld_node},
 	host_internal::{
-		permissions::authorization_status,
-		product_manifest::{Granted, ProductBrand, RootManifest},
+		permissions::account_access_status,
+		product_manifest::{Granted, RootManifest},
 		sso_messages::RingVrfError,
 	},
 	host_logic::{
@@ -412,36 +412,22 @@ async fn stored_account_decision(
 	caller_id: &ProductId,
 	target: &ProductId,
 ) -> StoredDecision {
-	// Checked under both the product-scoped key this release writes and the
-	// full-id key earlier releases wrote.
-	//
-	// Reading only the new shape would silently discard a decision a user has
-	// already made: on the ungranted path they are asked again, but on the
-	// granted path the lookup reads `NotDetermined`, admits the publisher's
-	// grant and never prompts. A stored "no" would become a "yes" on upgrade,
-	// which is the one case this override exists for.
+	// Read through the same rule as host settings, so a refusal stored only for
+	// one executable still overrides the grant.
 	//
 	// The product-scoped key uses the bare label on BOTH sides. The grant it
 	// overrides is resolved by `ProductId::bare_label` for the target as well as
 	// the caller, so filing the refusal against the full target would let
 	// `app.peopl.dot` carry a grant the user refused for `peopl.dot`.
-	let candidates = [
-		CoreStorageKey::product_account_access_authorization(caller_id, target),
-		CoreStorageKey::account_access_authorization(caller_id, target),
-	];
-	for key in candidates {
-		match authorization_status(platform, key).await {
-			Ok(PermissionAuthorizationStatus::Denied) => return StoredDecision::Denied,
-			Ok(
-				PermissionAuthorizationStatus::NotDetermined |
-				PermissionAuthorizationStatus::Authorized,
-			) => {},
-			// Fails closed: a storage fault must not let a publisher's manifest
-			// turn the user's "no" into a "yes".
-			Err(_) => return StoredDecision::Unreadable,
-		}
+	match account_access_status(platform, caller_id, target).await {
+		Ok(PermissionAuthorizationStatus::Denied) => StoredDecision::Denied,
+		Ok(PermissionAuthorizationStatus::NotDetermined | PermissionAuthorizationStatus::Authorized) => {
+			StoredDecision::Absent
+		},
+		// Fails closed: a storage fault must not let a publisher's manifest
+		// turn the user's "no" into a "yes".
+		Err(_) => StoredDecision::Unreadable,
 	}
-	StoredDecision::Absent
 }
 
 /// Longest one grant lookup may spend resolving a manifest.
@@ -774,14 +760,16 @@ pub fn app_manifest_cache_key(product_id: &ProductId) -> CoreStorageKey {
 }
 
 /// The name and icon `product_id`'s root manifest gives it, read through the
-/// root manifest cache. `Ok(None)` when it publishes no root manifest or
-/// one that gives no brand; `Err` when the chain could not be read.
+/// root manifest cache. `Ok(None)` when it publishes no root manifest or one
+/// that gives no brand. `Err` when the chain could not be read within the
+/// manifest resolution ceiling.
 pub async fn product_brand(
 	services: &RuntimeServices,
 	platform: &dyn Platform,
 	product_id: &ProductId,
 ) -> Result<Option<ProductBrand>, String> {
-	let (json, source) = root_manifest(services, platform, product_id).await;
+	let (json, source) =
+		root_manifest_within(MANIFEST_RESOLUTION_CEILING, services, platform, product_id).await;
 	if !matches!(source, ManifestSource::Cached { .. } | ManifestSource::Fetched) {
 		return Err(source.to_string());
 	}

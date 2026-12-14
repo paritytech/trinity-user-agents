@@ -13,4 +13,5 @@ dependencies {
     api(project(":common"))
     api(project(":design"))
     api(project(":feature:account:api"))
+    api(project(":feature:dotns-gateway:api"))
 }

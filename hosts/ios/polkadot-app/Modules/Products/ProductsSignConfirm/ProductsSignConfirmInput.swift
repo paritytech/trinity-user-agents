@@ -7,6 +7,8 @@ enum ProductsSignConfirmInput {
     case signPayload(SignPayloadReview)
     case signRaw(SignRawReview)
     case createTransaction(CreateTransactionReview)
+    case signVrf(SignVrfReview)
+    case content(ContentReview)
 
     /// Wraps the signing cases of a `UserConfirmationReview`; `nil` for any
     /// non-signing review.
@@ -18,6 +20,10 @@ enum ProductsSignConfirmInput {
             self = .signRaw(review)
         case let .createTransaction(review):
             self = .createTransaction(review)
+        case let .signVrf(review):
+            self = .signVrf(review)
+        case let .content(review):
+            self = .content(review)
         default:
             return nil
         }

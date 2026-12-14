@@ -27,8 +27,6 @@ protocol ScheduledNotificationCentering: Sendable {
 
     func pendingNotificationRequests() async -> [UNNotificationRequest]
 
-    func deliveredNotifications() async -> [UNNotification]
-
     func removePendingNotificationRequests(withIdentifiers identifiers: [String])
 }
 
@@ -46,7 +44,7 @@ actor ProductNotificationScheduler: ProductNotificationScheduling {
     private let applicationStateStreams: ApplicationStateStreamFactory
     private let logger: LoggerProtocol
 
-    // Actor methods interleave at each await, so a sweep could report a booking twice or call a cancelled one gone.
+    // Actor methods interleave at each await, so a sweep could read the slot count a booking is about to change.
     private let operations = SerialOperationQueue()
     private var becameActive: Task<Void, Never>?
 
@@ -54,8 +52,7 @@ actor ProductNotificationScheduler: ProductNotificationScheduling {
         storageFacade: StorageFacadeProtocol = UserDataStorageFacade.shared,
         notificationCenter: any ScheduledNotificationCentering = UNUserNotificationCenter.current(),
         diagnostics: ProductNotificationDiagnostics = ProductNotificationDiagnostics(
-            recorder: IssueMonitoringFactory.createHostEventRecorder(),
-            issues: IssueReportingFacade.shared
+            recorder: IssueMonitoringFactory.createHostEventRecorder()
         ),
         applicationStateStreams: ApplicationStateStreamFactory = ApplicationStateStreamFactory(),
         logger: LoggerProtocol = Logger.shared
@@ -153,7 +150,7 @@ private extension ProductNotificationScheduler {
         }
 
         guard currentCount < Self.globalSlotLimit else {
-            diagnostics.notScheduled(productId: productId, notificationId: nil, reason: .limitReached)
+            diagnostics.refused(productId: productId, booked: UInt64(currentCount))
             throw ProductNativeApiError.scheduleLimitReached
         }
 
@@ -169,14 +166,13 @@ private extension ProductNotificationScheduler {
             try await store(entry, in: repository)
         }
 
-        diagnostics.scheduled(entry: entry, scheduledAtMs: request.scheduledAtMs)
         logger.debug("Scheduled push notification for \(productId)")
 
         return notificationId
     }
 
     func reporting<T>(
-        _ reason: ProductNotificationEvent.Reason,
+        _ reason: ProductNotificationDiagnostics.Reason,
         productId: ProductId,
         notificationId: UInt32? = nil,
         _ step: () async throws -> T
@@ -231,7 +227,6 @@ private extension ProductNotificationScheduler {
         guard storedEntry != nil else { return }
 
         try await repository.saveOperation({ [] }, { [entry.identifier] }).asyncExecute()
-        diagnostics.cancelled(entry: entry)
 
         logger.debug("Cancelled notification \(notificationId) \(productId)")
     }
@@ -248,7 +243,6 @@ private extension ProductNotificationScheduler {
         notificationCenter.removePendingNotificationRequests(withIdentifiers: unIdentifiers)
 
         try await repository.deleteAllOperation().asyncExecute()
-        entries.forEach(diagnostics.cancelled(entry:))
 
         logger.debug("Cancelled notifications \(productId)")
     }
@@ -307,22 +301,7 @@ private extension ProductNotificationScheduler {
 
         guard !staleEntries.isEmpty else { return }
 
-        let deliveredNotifications = await notificationCenter.deliveredNotifications()
-        let deliveredDates = Dictionary(
-            deliveredNotifications.map { ($0.request.identifier, $0.date) },
-            uniquingKeysWith: { first, _ in first }
-        )
-
-        // Pruning first means a failed prune retries without reporting an entry twice.
         try await repository.saveOperation({ [] }, { staleEntries.map(\.identifier) }).asyncExecute()
-
-        for entry in staleEntries {
-            if let deliveredAt = deliveredDates[entry.unIdentifier] {
-                diagnostics.delivered(entry: entry, deliveredAt: deliveredAt)
-            } else {
-                diagnostics.gone(entry: entry)
-            }
-        }
 
         logger.debug("Pruned \(staleEntries.count) stale scheduled notification entries")
     }

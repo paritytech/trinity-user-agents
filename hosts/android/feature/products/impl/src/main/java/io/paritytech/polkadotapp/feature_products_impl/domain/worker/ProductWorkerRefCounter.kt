@@ -5,8 +5,6 @@ import io.paritytech.polkadotapp.common.utils.CoroutineDispatchers
 import io.paritytech.polkadotapp.common.utils.childScope
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.BindableProductsBotApi
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.ProductChatMessaging
-import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.FixedProductId
-import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.HostApiInteractor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -49,7 +47,6 @@ interface ProductWorkerReference {
 
 @Singleton
 class RealProductWorkerRefCounter @Inject constructor(
-    private val hostApiInteractor: HostApiInteractor,
     // Lazy breaks the Dagger cycle: the boot factory builds a worker whose host calls reach back into
     // this ref counter (via the operation service), so it must not be constructed eagerly here.
     private val bootFactory: Lazy<WorkerBootFactory>,
@@ -78,7 +75,7 @@ class RealProductWorkerRefCounter @Inject constructor(
         private val refCount = MutableStateFlow(0)
         private val demand = MutableStateFlow(0L)
         private val workerState = MutableStateFlow<WorkerState>(WorkerState.NotBooted)
-        val botApi = BindableProductsBotApi(hostApiInteractor, FixedProductId(productId))
+        val botApi = BindableProductsBotApi()
 
         private var bootScope: CoroutineScope? = null
 

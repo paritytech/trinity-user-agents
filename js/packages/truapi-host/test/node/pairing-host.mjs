@@ -17,7 +17,7 @@ import { openPorts, portsBackTo } from "./support/threads.mjs";
 
 const hostConfig = {
   host: { name: "node entry test", platform: "Cli" },
-  stack: bundledStack("paseo-next-v2"),
+  stack: bundledStack("nightly"),
   pairing: { deeplinkScheme: "polkadotapp" },
 };
 

@@ -144,7 +144,7 @@ Reviewer severity:
 ## Canonical examples to imitate
 
 - Clean feature split: `feature/transfers/` (clear api/impl, mappers, interactor, mixin via `PreviousPaymentsAddressConverterFactory`).
-- Tool example: `tools/auth/` (api binds `AuthService`, impl wraps OAuth provider).
+- Tool example: `tools/biometrics/` (api declares `BiometricsService`, impl binds it over `BiometricPrompt`).
 
 ---
 

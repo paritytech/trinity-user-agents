@@ -42,14 +42,19 @@ open class HostPrompt<A>(private val dismissed: A, private val notShown: A = dis
         shown.complete(Unit)
     }
 
-    fun answer(value: A) {
-        answer.complete(value)
+    /** False if the prompt was already answered, so [value] was not taken. */
+    fun answer(value: A): Boolean {
         shown.complete(Unit)
+        return answer.complete(value)
     }
 
-    override fun dismiss() = answer(dismissed)
+    override fun dismiss() {
+        answer(dismissed)
+    }
 
-    override fun dismissUnshown() = answer(notShown)
+    override fun dismissUnshown() {
+        answer(notShown)
+    }
 
     override suspend fun awaitShown(timeout: Duration) = withTimeoutOrNull(timeout) { shown.await() } != null
 

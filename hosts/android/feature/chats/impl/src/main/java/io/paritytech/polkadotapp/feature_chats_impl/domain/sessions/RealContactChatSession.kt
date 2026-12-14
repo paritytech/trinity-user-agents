@@ -1,6 +1,7 @@
 package io.paritytech.polkadotapp.feature_chats_impl.domain.sessions
 
 import io.paritytech.polkadotapp.common.data.os.OperatingSystem
+import io.paritytech.polkadotapp.common.domain.model.AccountId
 import io.paritytech.polkadotapp.common.domain.model.toDataByteArray
 import io.paritytech.polkadotapp.common.utils.InformationSize.Companion.bytes
 import io.paritytech.polkadotapp.common.utils.diffed
@@ -23,7 +24,6 @@ import io.paritytech.polkadotapp.feature_chats_impl.domain.ChatMessageSaveConfli
 import io.paritytech.polkadotapp.feature_chats_impl.domain.seen.SeenMessageProvider
 import io.paritytech.polkadotapp.feature_chats_impl.domain.usecase.SyncContactUsernameUseCase
 import io.paritytech.polkadotapp.feature_chats_impl.utils.ChatPushTokenUtils
-import io.paritytech.polkadotapp.feature_statement_store_api.domain.CommunicationSession
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.models.CommunicationSessionEvent
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.models.EncodedMessage
 import io.paritytech.polkadotapp.tools_push_notifications_api.NotifyType
@@ -50,6 +50,7 @@ private val ONE_SHOT_CONTENT_TYPES = listOf<KClass<out ChatMessage.Content>>(
 class RealContactChatSession(
     scope: CoroutineScope,
     private val contact: Contact,
+    private val localAccountId: AccountId,
     private val communicationSessions: CommunicationSessions,
     private val chatMessageRepository: ChatMessageRepository,
     private val callbacks: ChatSessionCallbacks,
@@ -64,7 +65,7 @@ class RealContactChatSession(
 
     private val pushNotificationSession get() = communicationSessions.identity
 
-    private val chatId = ChatId.fromContact(mainCommunicationSession.remoteAccount.accountId)
+    private val chatId = ChatId.fromContact(contact.accountId)
 
     override val incomingPushId: ChatPushId = pushNotificationSession
         .generateSharedIncomingSessionValue(PUSH_ID_PREFIX)
@@ -76,7 +77,7 @@ class RealContactChatSession(
 
     val pushRules: List<PushRule> = listOf(
         PushRule(
-            senderPubKey = pushNotificationSession.remoteAccount.accountId,
+            senderPubKey = contact.accountId,
             topic = pushNotificationSession.incomingSessionId.toDataByteArray(),
             notifyType = NotifyType.ALERT
         )
@@ -162,7 +163,7 @@ class RealContactChatSession(
 
                     is CommunicationSessionEvent.NewMessagesReceived -> {
                         notifyIfDeviceRoute(roledSession.role)
-                        handleNewMessagesReceived(session, event.messages)
+                        handleNewMessagesReceived(event.messages)
                     }
 
                     is CommunicationSessionEvent.ResponseReceived -> {
@@ -201,10 +202,10 @@ class RealContactChatSession(
         callbacks.onContactSeenOnDeviceRoute(contact.accountId)
     }
 
-    private suspend fun handleNewMessagesReceived(source: CommunicationSession, messages: List<EncodedMessage>) {
+    private suspend fun handleNewMessagesReceived(messages: List<EncodedMessage>) {
         Timber.d("handleNewMessagesReceived: ${messages.size} messages from ${contact.username}")
 
-        incomingChatMessageProcessor.processRaw(source.remoteAccount.accountId, messages, ChatMessagePlacement.Latest)
+        incomingChatMessageProcessor.processRaw(contact.accountId, messages, ChatMessagePlacement.Latest)
     }
 
     private suspend fun tryReparseUnsupportedMessages() {
@@ -216,8 +217,8 @@ class RealContactChatSession(
             if (rawContent.isTransient()) continue
 
             val parsedMessage = rawContent.toChatMessage(
-                authorAccountId = mainCommunicationSession.remoteAccount.accountId,
-                contactAccountId = mainCommunicationSession.remoteAccount.accountId,
+                authorAccountId = contact.accountId,
+                contactAccountId = contact.accountId,
                 messageStatus = unsupportedMessage.status
             ).getOrNull() ?: continue
 
@@ -269,8 +270,8 @@ class RealContactChatSession(
 
     private suspend fun handleMessagesCompacted(compacted: EncodedMessage, originals: List<EncodedMessage>) {
         val commitMessage = compacted.toChatMessage(
-            authorAccountId = mainCommunicationSession.localAccount.accountId,
-            contactAccountId = mainCommunicationSession.remoteAccount.accountId,
+            authorAccountId = localAccountId,
+            contactAccountId = contact.accountId,
             messageStatus = ChatMessage.Status.NEW
         ).logFailure("Failed to decode compaction commit").getOrNull() ?: return
 
@@ -306,7 +307,7 @@ class RealContactChatSession(
             .map { encrypted ->
                 callbacks.onShouldNotifyNewMessageSent(
                     messageId = message.id,
-                    accountId = pushNotificationSession.remoteAccount.accountId,
+                    accountId = contact.accountId,
                     pushId = outgoingPushId,
                     encryptedMessage = encrypted,
                     isVoIP = isVoIP

@@ -1458,6 +1458,200 @@ fn account_access_authorization_is_scoped_by_requester_and_target() {
 	);
 }
 
+fn account_access(target: &str) -> PermissionAuthorizationRequest {
+	PermissionAuthorizationRequest::AccountAccess { target_product_id: ProductId::for_test(target) }
+}
+
+/// The entry the account prompt reads and writes for `PRODUCT` and `target`.
+fn product_decision_key(target: &str) -> CoreStorageKey {
+	CoreStorageKey::product_account_access_authorization(
+		&PRODUCT.product_id,
+		&ProductId::for_test(target),
+	)
+}
+
+/// The entry filed for `PRODUCT`'s executable alone, which the manifest grant
+/// override still honours when it holds a refusal.
+fn executable_decision_key(target: &str) -> CoreStorageKey {
+	CoreStorageKey::account_access_authorization(&PRODUCT.product_id, &ProductId::for_test(target))
+}
+
+fn store(storage: &dyn CoreStorage, key: CoreStorageKey, status: PermissionAuthorizationStatus) {
+	futures::executor::block_on(set_authorization_status(storage, key, status)).unwrap();
+}
+
+fn stored(storage: &dyn CoreStorage, key: CoreStorageKey) -> PermissionAuthorizationStatus {
+	futures::executor::block_on(authorization_status(storage, key)).unwrap()
+}
+
+#[test]
+fn settings_show_the_account_decision_made_at_the_prompt() {
+	let storage = MemStorage::default();
+	let prompt = ScriptedPrompt::new(vec![], vec![]);
+	let service = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK);
+	store(&storage, product_decision_key("target.dot"), PermissionAuthorizationStatus::Authorized);
+
+	assert_eq!(
+		futures::executor::block_on(service.authorization_status(&account_access("target.dot")))
+			.unwrap(),
+		PermissionAuthorizationStatus::Authorized
+	);
+}
+
+// The issue's case: "Allow always" answered at the prompt has to be revocable
+// from settings, so the change lands in the entry the prompt reads.
+#[test]
+fn settings_change_the_account_decision_the_prompt_reads() {
+	let storage = MemStorage::default();
+	let prompt = ScriptedPrompt::new(vec![], vec![]);
+	let service = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK);
+	store(&storage, product_decision_key("target.dot"), PermissionAuthorizationStatus::Authorized);
+
+	futures::executor::block_on(
+		service.set_authorization_status(
+			&account_access("target.dot"),
+			PermissionAuthorizationStatus::Denied,
+		),
+	)
+	.unwrap();
+
+	assert_eq!(
+		stored(&storage, product_decision_key("target.dot")),
+		PermissionAuthorizationStatus::Denied
+	);
+}
+
+#[test]
+fn account_decision_covers_every_executable_of_both_products() {
+	let storage = MemStorage::default();
+	let prompt = ScriptedPrompt::new(vec![], vec![]);
+	let app = ProductContext::new(ProductId::for_test("app.product.dot"));
+	let app_service = PermissionsService::new(&storage, &prompt, &app, &STACK);
+	let service = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK);
+
+	futures::executor::block_on(app_service.set_authorization_status(
+		&account_access("app.target.dot"),
+		PermissionAuthorizationStatus::Denied,
+	))
+	.unwrap();
+
+	assert_eq!(
+		futures::executor::block_on(service.authorization_status(&account_access("target.dot")))
+			.unwrap(),
+		PermissionAuthorizationStatus::Denied
+	);
+}
+
+// Settings show what the core enforces: a refusal filed per executable still
+// blocks the publisher's manifest grant, while an approval filed that way is
+// ignored by the prompt, which asks again.
+#[test]
+fn an_executable_refusal_reads_as_denied_and_an_executable_approval_does_not() {
+	let storage = MemStorage::default();
+	let prompt = ScriptedPrompt::new(vec![], vec![]);
+	let service = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK);
+	store(&storage, executable_decision_key("refused.dot"), PermissionAuthorizationStatus::Denied);
+	store(
+		&storage,
+		executable_decision_key("approved.dot"),
+		PermissionAuthorizationStatus::Authorized,
+	);
+
+	let statuses = futures::executor::block_on(
+		service.authorization_statuses(&[account_access("refused.dot"), account_access("approved.dot")]),
+	)
+	.unwrap();
+
+	assert_eq!(
+		statuses,
+		vec![PermissionAuthorizationStatus::Denied, PermissionAuthorizationStatus::NotDetermined]
+	);
+}
+
+// The manifest grant override refuses when either entry holds a refusal, so
+// settings must not report the product-wide approval over it.
+#[test]
+fn a_product_approval_does_not_hide_an_executable_refusal() {
+	let storage = MemStorage::default();
+	let prompt = ScriptedPrompt::new(vec![], vec![]);
+	let service = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK);
+	store(&storage, product_decision_key("target.dot"), PermissionAuthorizationStatus::Authorized);
+	store(&storage, executable_decision_key("target.dot"), PermissionAuthorizationStatus::Denied);
+
+	assert_eq!(
+		futures::executor::block_on(service.authorization_status(&account_access("target.dot")))
+			.unwrap(),
+		PermissionAuthorizationStatus::Denied
+	);
+}
+
+#[test]
+fn a_settings_change_clears_the_executable_refusal() {
+	let storage = MemStorage::default();
+	let prompt = ScriptedPrompt::new(vec![], vec![]);
+	let service = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK);
+	store(&storage, executable_decision_key("target.dot"), PermissionAuthorizationStatus::Denied);
+
+	futures::executor::block_on(service.set_authorization_status(
+		&account_access("target.dot"),
+		PermissionAuthorizationStatus::Authorized,
+	))
+	.unwrap();
+
+	assert_eq!(
+		(
+			stored(&storage, product_decision_key("target.dot")),
+			stored(&storage, executable_decision_key("target.dot")),
+		),
+		(PermissionAuthorizationStatus::Authorized, PermissionAuthorizationStatus::NotDetermined)
+	);
+}
+
+/// Storage whose writes fail while reads and clears work.
+#[derive(Default)]
+struct RefusingWrites(MemStorage);
+
+#[async_trait::async_trait]
+impl CoreStorage for RefusingWrites {
+	async fn read_core_storage(
+		&self,
+		key: CoreStorageKey,
+	) -> Result<Option<Vec<u8>>, truapi::latest::GenericError> {
+		self.0.read_core_storage(key).await
+	}
+	async fn write_core_storage(
+		&self,
+		_key: CoreStorageKey,
+		_value: Vec<u8>,
+	) -> Result<(), truapi::latest::GenericError> {
+		Err(truapi::latest::GenericError { reason: "write failed".into() })
+	}
+	async fn clear_core_storage(&self, key: CoreStorageKey) -> Result<(), truapi::latest::GenericError> {
+		self.0.clear_core_storage(key).await
+	}
+}
+
+// Clearing the refusal before the new decision is stored would let a failed
+// write turn the user's "no" into the publisher's "yes".
+#[test]
+fn a_failed_settings_write_keeps_the_executable_refusal() {
+	let storage = RefusingWrites::default();
+	store(&storage.0, executable_decision_key("target.dot"), PermissionAuthorizationStatus::Denied);
+	let prompt = ScriptedPrompt::new(vec![], vec![]);
+	let service = PermissionsService::new(&storage, &prompt, &PRODUCT, &STACK);
+
+	let result = futures::executor::block_on(service.set_authorization_status(
+		&account_access("target.dot"),
+		PermissionAuthorizationStatus::Authorized,
+	));
+
+	assert!(result.is_err(), "the write was refused, so the change must report failure");
+	assert_eq!(
+		stored(&storage, executable_decision_key("target.dot")),
+		PermissionAuthorizationStatus::Denied
+	);
+}
+
 /// Prompt callback that always errors, to exercise the transient-failure
 /// path (fail closed for the current call, but do not persist the error).
 struct FailingPrompt;

@@ -55,7 +55,10 @@ final class LightPersonTests: XCTestCase {
                 attester: verifierAddress,
                 signedAt: 0,
                 reservedUsername: nil,
-                signingContexts: AccountSigningContexts(peopleLite: nil, dotnsGateway: nil)
+                signingRuntime: LitePersonSigningRuntime(
+                    contexts: AccountSigningContexts(peopleLite: nil, dotnsGateway: nil),
+                    consumerRegistrationFormat: .accountOnly
+                )
             ).litePerson
 
             let mainAddress = try params.accountId.toAddress(using: .substrate(42))

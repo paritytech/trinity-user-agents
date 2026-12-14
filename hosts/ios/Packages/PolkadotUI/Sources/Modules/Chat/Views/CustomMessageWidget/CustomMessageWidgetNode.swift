@@ -24,6 +24,9 @@ public extension CustomMessageWidgetNode {
         case button(ButtonProps)
         case textField(TextFieldProps)
         case image(ImageProps)
+        /// A Materials node, numbered as the core numbers it in its face. Drawn by the host's
+        /// `WidgetMaterialsDrawer`, or as its children alone when there is none.
+        case materials(index: Int, children: [CustomMessageWidgetNode])
     }
 }
 

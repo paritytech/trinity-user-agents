@@ -45,6 +45,7 @@ extension DeviceSyncExchangeTests {
                     storageFacade: storageFacade,
                     logger: MockLogger()
                 ),
+                notificationsCleaner: StubPushNotificationsCleaner(),
                 storageFacade: storageFacade,
                 updateIdProvider: MockDeviceSyncUpdateIdProvider()
             ),
