@@ -202,7 +202,7 @@ class WebViewWorkerHostTest {
             override fun create(config: ChatWebViewConfig, scope: CoroutineScope) = provider().also { workerScopes += scope }
         },
         bootstrapInstaller = bootstrapInstaller,
-        refCounter = { mockk(relaxed = true) },
+        chatWorkers = mockk(relaxed = true),
         navigation = mockk { every { policy(PRODUCT, capture(policyScopes)) } returns workerPolicy },
         dispatchers = testDispatchers(),
     )

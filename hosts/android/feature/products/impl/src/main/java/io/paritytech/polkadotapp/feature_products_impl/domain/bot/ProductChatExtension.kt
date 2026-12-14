@@ -32,13 +32,11 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.bot.model.ProductC
 import io.paritytech.polkadotapp.feature_products_impl.domain.product.ProductImageResolver
 import io.paritytech.polkadotapp.feature_products_impl.domain.product.productIconUri
 import io.paritytech.polkadotapp.feature_products_impl.domain.usecase.ResolveProductUseCase
-import io.paritytech.polkadotapp.feature_products_impl.domain.worker.ProductWorkerRefCounter
-import io.paritytech.polkadotapp.feature_products_impl.domain.worker.WorkerModalityApi
+import io.paritytech.polkadotapp.feature_products_impl.domain.worker.ProductChatWorkers
 import io.paritytech.polkadotapp.feature_products_impl.presentation.bot.footer.ProductRoomFooterCardRenderer
 import io.paritytech.polkadotapp.feature_products_impl.presentation.bot.menu.ProductChatMenuRenderer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
@@ -53,16 +51,14 @@ import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
 import timber.log.Timber
 
 /**
  * Products extension that drives a product's shared worker. Supports multiple rooms — JS scripts can
  * create rooms via [ProductChatMessaging.createRoom].
  *
- * The worker itself is owned by [ProductWorkerRefCounter]; this extension is the only consumer that
- * drives it. It binds its [ProductChatMessaging] onto the shared worker while attached and releases
- * the driving lease on dispose.
+ * The core runs the worker while this extension claims it. The extension binds its
+ * [ProductChatMessaging] as the worker's chat surface while attached, and its claim ends on dispose.
  *
  * Each instance is created by [ProductBotFactory] for a specific [Product].
  *
@@ -72,7 +68,7 @@ import timber.log.Timber
 class ProductChatExtension(
     appContext: Context,
     val product: Product,
-    private val workerRefCounter: ProductWorkerRefCounter,
+    private val chatWorkers: ProductChatWorkers,
     imageResolver: ProductImageResolver,
     resolveProduct: ResolveProductUseCase,
     private val roomFooterStorage: ProductRoomFooterStorage,
@@ -138,14 +134,12 @@ class ProductChatExtension(
                 .onEach { message -> routeMessage(message) }
                 .launchIn(scope)
 
-            // Enable chat messaging before the worker's started hook so an initial/welcome message
-            // routes. The reference is released from the finally so a dispose that races boot never
-            // leaks the acquisition.
-            val reference = workerRefCounter.acquire(product.id, "chat:${product.id.value}")
+            // Bound before the worker is claimed, so an initial/welcome message routes.
+            val chatSlot = chatWorkers.chatMessaging(product.id).chatSlot
+            chatSlot.set(messaging)
             try {
-                reference.enableModalityApi(WorkerModalityApi.Chat(messaging))
                 // A boot failure must surface as failed calls, not as a chat that waits forever.
-                runCatching { reference.worker() }.fold(
+                runCatching { chatWorkers.boot(product.id, scope) }.fold(
                     onSuccess = runningWorker::attach,
                     onFailure = { error ->
                         if (error is CancellationException) throw error
@@ -155,7 +149,7 @@ class ProductChatExtension(
                 )
                 awaitCancellation()
             } finally {
-                withContext(NonCancellable) { reference.release() }
+                chatSlot.clear(messaging)
                 // A cell still held by a surviving view model must fail, not wait.
                 runningWorker.fail(Disposed())
             }
@@ -171,7 +165,7 @@ class ProductChatExtension(
     override fun hashCode(): Int = product.hashCode()
 
     override suspend fun dispose() {
-        // Cancelling the scope runs the finally in startGlobalWork, which releases the worker lease.
+        // Cancelling the scope ends the worker claim it holds.
         botScope?.cancel()
         botScope = null
         chatMessaging = null

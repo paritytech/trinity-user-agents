@@ -72,7 +72,7 @@ class ProductChatCardImagesTest {
     private fun chatImages(): JsImageResolver {
         val factory = ProductBotFactory(
             appContext = mockk<Context>(relaxed = true),
-            workerRefCounter = mockk(),
+            chatWorkers = mockk(),
             imageResolver = RealProductImageResolver(archive, ipfsContentLookup, FakePinnedPocketCards(emptyList())),
             resolveProduct = mockk(),
             roomFooterStorage = mockk<ProductRoomFooterStorage> { every { read(any()) } returns emptyMap() },

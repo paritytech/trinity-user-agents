@@ -25,11 +25,9 @@ import io.paritytech.polkadotapp.feature_products_impl.data.storage.ProductRoomF
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.model.CreateProductRoomRequest
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.model.ProductChatIcon
 import io.paritytech.polkadotapp.feature_products_impl.domain.product.productIconUri
+import io.paritytech.polkadotapp.feature_products_impl.domain.worker.ProductChatWorkers
 import io.paritytech.polkadotapp.feature_products_impl.domain.worker.ProductWorker
-import io.paritytech.polkadotapp.feature_products_impl.domain.worker.ProductWorkerRefCounter
-import io.paritytech.polkadotapp.feature_products_impl.domain.worker.ProductWorkerReference
 import io.paritytech.polkadotapp.feature_products_impl.domain.worker.RecordingWorker
-import io.paritytech.polkadotapp.feature_products_impl.domain.worker.WorkerModalityApi
 import io.paritytech.polkadotapp.feature_products_impl.presentation.bot.footer.ProductRoomFooterCardRenderer
 import io.paritytech.polkadotapp.feature_products_impl.presentation.bot.menu.ProductChatMenuRenderer
 import kotlinx.coroutines.CoroutineScope
@@ -60,27 +58,24 @@ class ProductChatExtensionTest {
     private val extensionId = product.id.toChatExtensionId()
     private val footerStorage = InMemoryRoomFooterStorage()
 
-    private fun placedByHost(refCounter: ProductWorkerRefCounter) =
-        ProductChatExtension(mockk<Context>(relaxed = true), product, refCounter, mockk(), mockk(), footerStorage, ProductChatExtensionOrigin.PlacedByHost)
+    private fun placedByHost(chatWorkers: ProductChatWorkers) =
+        ProductChatExtension(mockk<Context>(relaxed = true), product, chatWorkers, mockk(), mockk(), footerStorage, ProductChatExtensionOrigin.PlacedByHost)
 
-    private class FakeRefCounter(
+    private class FakeChatWorkers(
         private val booted: ProductWorker? = null,
         private val bootFailure: Throwable? = null,
-    ) : ProductWorkerRefCounter {
+    ) : ProductChatWorkers {
+        private val botApi = BindableProductsBotApi()
+
+        // What the extension had bound when it asked for the worker, which a welcome message needs.
         var chatSurface: ProductChatMessaging? = null
 
-        override suspend fun acquire(productId: ProductId, label: String): ProductWorkerReference {
-            return object : ProductWorkerReference {
-                override suspend fun worker(): ProductWorker = booted ?: throw requireNotNull(bootFailure)
-                override suspend fun enableModalityApi(api: WorkerModalityApi) {
-                    chatSurface = (api as WorkerModalityApi.Chat).messaging
-                }
+        override fun chatMessaging(productId: ProductId) = botApi
 
-                override fun release() = Unit
-            }
+        override suspend fun boot(productId: ProductId, scope: CoroutineScope): ProductWorker {
+            chatSurface = botApi.chatSlot.tryUse().getOrNull()
+            return booted ?: throw requireNotNull(bootFailure)
         }
-
-        override fun chatMessaging(productId: ProductId): ProductChatMessaging = FakeChatMessaging()
     }
 
     private fun chatExtensionContext(
@@ -121,7 +116,7 @@ class ProductChatExtensionTest {
         )
 
         withChatHost(incoming = flowOf(message)) {
-            ProductChatExtension(mockk<Context>(relaxed = true), product, FakeRefCounter(worker), mockk(), mockk(), footerStorage).startGlobalWork()
+            ProductChatExtension(mockk<Context>(relaxed = true), product, FakeChatWorkers(worker), mockk(), mockk(), footerStorage).startGlobalWork()
         }
 
         assertEquals(listOf<Pair<ProductChatIdParameter?, String>>(ProductChatIdParameter(ROOM) to "hello"), worker.delivered)
@@ -129,8 +124,8 @@ class ProductChatExtensionTest {
 
     @Test
     fun `a boot failure does not take the chat host down with it`() = runTest {
-        val refCounter = FakeRefCounter(bootFailure = IllegalStateException("core runtime unavailable"))
-        val extension = ProductChatExtension(mockk<Context>(relaxed = true), product, refCounter, mockk(), mockk(), footerStorage)
+        val chatWorkers = FakeChatWorkers(bootFailure = IllegalStateException("core runtime unavailable"))
+        val extension = ProductChatExtension(mockk<Context>(relaxed = true), product, chatWorkers, mockk(), mockk(), footerStorage)
         val hostScope = CoroutineScope(StandardTestDispatcher(testScheduler))
 
         try {
@@ -147,7 +142,7 @@ class ProductChatExtensionTest {
     fun `disposing stops the inbound collector instead of leaking it`() = runTest {
         val worker = RecordingWorker()
         val incoming = MutableSharedFlow<ChatMessage>(extraBufferCapacity = 4)
-        val extension = ProductChatExtension(mockk<Context>(relaxed = true), product, FakeRefCounter(worker), mockk(), mockk(), footerStorage)
+        val extension = ProductChatExtension(mockk<Context>(relaxed = true), product, FakeChatWorkers(worker), mockk(), mockk(), footerStorage)
         val hostScope = CoroutineScope(StandardTestDispatcher(testScheduler))
 
         try {
@@ -175,11 +170,11 @@ class ProductChatExtensionTest {
 
     @Test
     fun `an empty footer hides the input of that room alone`() = runTest {
-        val refCounter = FakeRefCounter(RecordingWorker())
-        val extension = ProductChatExtension(mockk<Context>(relaxed = true), product, refCounter, mockk(), mockk(), footerStorage)
+        val chatWorkers = FakeChatWorkers(RecordingWorker())
+        val extension = ProductChatExtension(mockk<Context>(relaxed = true), product, chatWorkers, mockk(), mockk(), footerStorage)
 
         withChatHost { extension.startGlobalWork() }
-        val messaging = requireNotNull(refCounter.chatSurface)
+        val messaging = requireNotNull(chatWorkers.chatSurface)
 
         assertEquals(ChatExtensionInputSlot.TextInput, extension.observeInputSlot(ChatId.forExtensionRoom(extensionId, ROOM)).first())
 
@@ -191,10 +186,10 @@ class ProductChatExtensionTest {
 
     @Test
     fun `a docked card takes the place of the input until the text input is asked back`() = runTest {
-        val refCounter = FakeRefCounter(RecordingWorker())
-        val extension = ProductChatExtension(mockk<Context>(relaxed = true), product, refCounter, mockk(), mockk(), footerStorage)
+        val chatWorkers = FakeChatWorkers(RecordingWorker())
+        val extension = ProductChatExtension(mockk<Context>(relaxed = true), product, chatWorkers, mockk(), mockk(), footerStorage)
         withChatHost { extension.startGlobalWork() }
-        val messaging = requireNotNull(refCounter.chatSurface)
+        val messaging = requireNotNull(chatWorkers.chatSurface)
         val room = ChatId.forExtensionRoom(extensionId, ROOM)
 
         val card = ProductRoomFooter.Card("register", byteArrayOf(1).toDataByteArray())
@@ -211,10 +206,10 @@ class ProductChatExtensionTest {
     @Test
     fun `a docked card reaches the input slot of its room and leaves it on an empty footer`() = runTest {
         // Given
-        val refCounter = FakeRefCounter(RecordingWorker())
-        val extension = ProductChatExtension(mockk<Context>(relaxed = true), product, refCounter, mockk(), mockk(), footerStorage)
+        val chatWorkers = FakeChatWorkers(RecordingWorker())
+        val extension = ProductChatExtension(mockk<Context>(relaxed = true), product, chatWorkers, mockk(), mockk(), footerStorage)
         withChatHost { extension.startGlobalWork() }
-        val messaging = requireNotNull(refCounter.chatSurface)
+        val messaging = requireNotNull(chatWorkers.chatSurface)
         val room = ChatId.forExtensionRoom(extensionId, ROOM)
         val card = ProductRoomFooter.Card("register", byteArrayOf(1).toDataByteArray())
 
@@ -234,10 +229,10 @@ class ProductChatExtensionTest {
     @Test
     fun `a card replaced in the same room reaches the input slot as a new renderer`() = runTest {
         // Given
-        val refCounter = FakeRefCounter(RecordingWorker())
-        val extension = ProductChatExtension(mockk<Context>(relaxed = true), product, refCounter, mockk(), mockk(), footerStorage)
+        val chatWorkers = FakeChatWorkers(RecordingWorker())
+        val extension = ProductChatExtension(mockk<Context>(relaxed = true), product, chatWorkers, mockk(), mockk(), footerStorage)
         withChatHost { extension.startGlobalWork() }
-        val messaging = requireNotNull(refCounter.chatSurface)
+        val messaging = requireNotNull(chatWorkers.chatSurface)
         val room = ChatId.forExtensionRoom(extensionId, ROOM)
         val first = ProductRoomFooter.Card("register", byteArrayOf(1).toDataByteArray())
         val second = ProductRoomFooter.Card("confirm", byteArrayOf(2).toDataByteArray())
@@ -260,14 +255,14 @@ class ProductChatExtensionTest {
     @Test
     fun `a docked card outlives the extension that docked it`() = runTest {
         // Given
-        val refCounter = FakeRefCounter(RecordingWorker())
-        val extension = ProductChatExtension(mockk<Context>(relaxed = true), product, refCounter, mockk(), mockk(), footerStorage)
+        val chatWorkers = FakeChatWorkers(RecordingWorker())
+        val extension = ProductChatExtension(mockk<Context>(relaxed = true), product, chatWorkers, mockk(), mockk(), footerStorage)
         withChatHost { extension.startGlobalWork() }
         val card = ProductRoomFooter.Card("register", byteArrayOf(1).toDataByteArray())
-        requireNotNull(refCounter.chatSurface).setRoomFooter(ProductChatIdParameter(ROOM), card)
+        requireNotNull(chatWorkers.chatSurface).setRoomFooter(ProductChatIdParameter(ROOM), card)
 
         // When
-        val restarted = ProductChatExtension(mockk<Context>(relaxed = true), product, FakeRefCounter(RecordingWorker()), mockk(), mockk(), footerStorage)
+        val restarted = ProductChatExtension(mockk<Context>(relaxed = true), product, FakeChatWorkers(RecordingWorker()), mockk(), mockk(), footerStorage)
 
         // Then
         assertEquals(card, restarted.observeInputSlot(ChatId.forExtensionRoom(extensionId, ROOM)).first().dockedCard())
@@ -275,14 +270,14 @@ class ProductChatExtensionTest {
 
     @Test
     fun `the roomless default chat is not a product room`() = runTest {
-        val refCounter = FakeRefCounter(RecordingWorker())
+        val chatWorkers = FakeChatWorkers(RecordingWorker())
         val ownRooms = flowOf(listOf(ChatId.forExtension(extensionId), ChatId.forExtensionRoom(extensionId, ROOM)))
 
         withChatHost(ownRooms) {
-            ProductChatExtension(mockk<Context>(relaxed = true), product, refCounter, mockk(), mockk(), footerStorage).startGlobalWork()
+            ProductChatExtension(mockk<Context>(relaxed = true), product, chatWorkers, mockk(), mockk(), footerStorage).startGlobalWork()
         }
 
-        val rooms = requireNotNull(refCounter.chatSurface).subscribeChatRooms().first()
+        val rooms = requireNotNull(chatWorkers.chatSurface).subscribeChatRooms().first()
         assertEquals(listOf(ROOM to RoomParticipation.ROOM_HOST), rooms.map { it.roomId to it.participatingAs })
     }
 
@@ -297,7 +292,7 @@ class ProductChatExtensionTest {
     // its worker kept running.
     @Test
     fun `a host-placed chat is pinned above the rest and offers no removal`() = runTest {
-        val extension = placedByHost(FakeRefCounter(RecordingWorker()))
+        val extension = placedByHost(FakeChatWorkers(RecordingWorker()))
 
         assertEquals(
             ChatPreview.Custom(Order.PinToTop, CustomPreviewData.FromMessage, ChatPreview.Custom.BadgeStyle.UNREAD) to false,
@@ -307,23 +302,23 @@ class ProductChatExtensionTest {
 
     @Test
     fun `an ordinary product's chat competes on recency and can be removed`() = runTest {
-        val extension = ProductChatExtension(mockk<Context>(relaxed = true), product, FakeRefCounter(RecordingWorker()), mockk(), mockk(), footerStorage)
+        val extension = ProductChatExtension(mockk<Context>(relaxed = true), product, FakeChatWorkers(RecordingWorker()), mockk(), mockk(), footerStorage)
 
         assertEquals(null to true, extension.pinnedAndRemovable(ChatId.forExtensionRoom(extensionId, ROOM)))
     }
 
     private suspend fun TestScope.registerRoom(status: CreateRoomStatus, icon: String): ChatExtensionContext {
-        val refCounter = FakeRefCounter(RecordingWorker())
+        val chatWorkers = FakeChatWorkers(RecordingWorker())
         val hostScope = CoroutineScope(StandardTestDispatcher(testScheduler))
         val context = chatExtensionContext(hostScope, emptyFlow())
         val chatId = ChatId.forExtensionRoom(extensionId, ROOM)
         coEvery { context.createRoom(any()) } returns CreateRoomResult(chatId, status)
 
         try {
-            with(context) { ProductChatExtension(mockk<Context>(relaxed = true), product, refCounter, mockk(), mockk(), footerStorage).startGlobalWork() }
+            with(context) { ProductChatExtension(mockk<Context>(relaxed = true), product, chatWorkers, mockk(), mockk(), footerStorage).startGlobalWork() }
             advanceUntilIdle()
             val roomIcon = ProductChatIcon.fromString(icon).getOrThrow()
-            requireNotNull(refCounter.chatSurface).createRoom(CreateProductRoomRequest(ProductChatIdParameter(ROOM), "Polkadot", roomIcon))
+            requireNotNull(chatWorkers.chatSurface).createRoom(CreateProductRoomRequest(ProductChatIdParameter(ROOM), "Polkadot", roomIcon))
         } finally {
             hostScope.cancel()
         }
@@ -357,7 +352,7 @@ class ProductChatExtensionTest {
     // Until the worker registers an icon for its room, the chat shows the one the manifest declares.
     @Test
     fun `a product's chat defaults to its manifest icon`() {
-        val extension = ProductChatExtension(mockk<Context>(relaxed = true), product, FakeRefCounter(RecordingWorker()), mockk(), mockk(), footerStorage)
+        val extension = ProductChatExtension(mockk<Context>(relaxed = true), product, FakeChatWorkers(RecordingWorker()), mockk(), mockk(), footerStorage)
 
         assertEquals(product.id.productIconUri(), extension.defaultRoomMetadata.icon)
     }

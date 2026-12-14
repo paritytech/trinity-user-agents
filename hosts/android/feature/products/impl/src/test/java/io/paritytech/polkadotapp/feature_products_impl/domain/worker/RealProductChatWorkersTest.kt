@@ -3,7 +3,6 @@ package io.paritytech.polkadotapp.feature_products_impl.domain.worker
 import dagger.Lazy
 import io.parity.truapi.TrUAPIHostRuntime
 import io.parity.truapi.WorkerClaim
-import io.paritytech.polkadotapp.feature_products_impl.domain.bot.BindableProductsBotApi
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIHostRuntimeProvider
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker.TrUAPIChatWorker
 import io.paritytech.polkadotapp.test_shared.testDispatchers
@@ -21,13 +20,12 @@ import org.mockito.Mockito.mock
 import uniffi.truapi.ProductId
 
 @OptIn(ExperimentalCoroutinesApi::class)
-class RealWorkerBootFactoryTest {
+class RealProductChatWorkersTest {
     private val productId = ProductId.parse("chat.dot").getOrThrow()
-    private val botApi = BindableProductsBotApi()
 
     private fun TestScope.factory(
         runtimeProvider: TrUAPIHostRuntimeProvider,
-    ): RealWorkerBootFactory = RealWorkerBootFactory(
+    ): RealProductChatWorkers = RealProductChatWorkers(
         runtimeProvider = Lazy { runtimeProvider },
         dispatchers = testDispatchers(),
     )
@@ -43,7 +41,7 @@ class RealWorkerBootFactoryTest {
         val factory = factory(runtimeProvider)
         val scope = CoroutineScope(StandardTestDispatcher(testScheduler))
 
-        val worker = factory.boot(productId, botApi, scope)
+        val worker = factory.boot(productId, scope)
         advanceUntilIdle()
 
         assertTrue("must boot the core worker", worker is TrUAPIChatWorker)
@@ -57,7 +55,7 @@ class RealWorkerBootFactoryTest {
         whenever(runtime.claimWorker(productId)).thenThrow(IllegalStateException("claimWorker boom"))
         val factory = factory(runtimeProvider)
 
-        val failure = runCatching { factory.boot(productId, botApi, this) }.exceptionOrNull()
+        val failure = runCatching { factory.boot(productId, this) }.exceptionOrNull()
 
         assertTrue("a core boot failure must surface", failure is IllegalStateException)
     }
