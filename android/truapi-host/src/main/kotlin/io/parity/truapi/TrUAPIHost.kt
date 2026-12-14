@@ -54,6 +54,7 @@ import uniffi.truapi.ChatRoomParticipation
 import uniffi.truapi.ChatRoomPreview
 import uniffi.truapi.ChatRoomState
 import uniffi.truapi.HostRemindNextGameResponse
+import uniffi.truapi.HostRendererActionSubscribeItem
 import uniffi.truapi.HostChatCreateRoomException
 import uniffi.truapi.HostDevicePermissionRequest
 import uniffi.truapi.HostFeatureSupportedRequest
@@ -1557,6 +1558,13 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
     ): MaterialsResolution = MaterialsResolution { observer ->
         inner.resolveWorkerMaterials(execution, tree, context, floatFilterable, observer)
     }
+
+    /**
+     * Deliver a press inside a body the product's worker drew. Throws
+     * [ProductRuntimeException.NotConnected] while the worker is not running.
+     */
+    fun publishWorkerRendererAction(productId: ProductId, action: HostRendererActionSubscribeItem) =
+        inner.publishWorkerRendererAction(productId, action)
 
     /** Replace a claimed worker while keeping its claims active. */
     fun reloadWorker(productId: ProductId) = inner.reloadWorker(productId)

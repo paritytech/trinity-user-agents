@@ -85,6 +85,7 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + dispatchers.computation)
     private val bootMutex = Mutex()
+
     @Volatile private var boot: Deferred<Result<TrUAPIHostRuntime>>? = null
 
     private val authState = MutableStateFlow<AuthState>(AuthState.Disconnected)
@@ -115,6 +116,7 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
         }
     }
 
+    /** The runtime if it has booted, for a caller that cannot wait for the boot. */
     @OptIn(ExperimentalCoroutinesApi::class)
     fun currentRuntime(): TrUAPIHostRuntime? =
         boot?.takeIf { it.isCompleted && !it.isCancelled }?.getCompleted()?.getOrNull()

@@ -44,6 +44,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import uniffi.truapi.HostRendererActionSubscribeItem
 import uniffi.truapi.MaterialsProps
 import uniffi.truapi.ProductId
 import uniffi.truapi.RenderContext
@@ -136,6 +137,23 @@ class TrUAPIPocketFaceStreamsTest {
 
         assertEquals(2, resolver.calls)
         coVerify(exactly = 1) { runtimeProvider.runtime() }
+    }
+
+    // The core finds the worker that runs now, so a press needs no execution kept from the render stream.
+    @Test
+    fun `a press goes to the runtime under the card's product and context`() {
+        val runtime = mockk<TrUAPIHostRuntime>(relaxed = true)
+        every { runtimeProvider.currentRuntime() } returns runtime
+        val payload = byteArrayOf(1)
+
+        streams(ScriptedResolver(emptyList())).sendAction(key, "open", payload)
+
+        verify {
+            runtime.publishWorkerRendererAction(
+                key.productId,
+                HostRendererActionSubscribeItem(RenderContext.PocketCard(key.cardId.value), "open", payload),
+            )
+        }
     }
 
     // A malformed manifest reads the same bytes on every retry, and taking the worker reference

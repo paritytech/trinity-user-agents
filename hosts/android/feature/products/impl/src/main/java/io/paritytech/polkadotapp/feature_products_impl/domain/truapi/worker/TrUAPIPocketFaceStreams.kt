@@ -21,12 +21,10 @@ import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.onEach
 import uniffi.truapi.HostRendererActionSubscribeItem
 import uniffi.truapi.ProductRendererRenderRequest
 import uniffi.truapi.RenderContext
 import uniffi.truapi.RendererNode
-import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 
 /**
@@ -38,9 +36,6 @@ class TrUAPIPocketFaceStreams @Inject constructor(
     private val runtimeProvider: TrUAPIHostRuntimeProvider,
     private val publishedCards: PublishedPocketCards,
 ) : PocketFaceStreams {
-    // The execution each card on screen draws from, which its presses go to.
-    private val executions = ConcurrentHashMap<PocketCardKey, WorkerExecution>()
-
     @OptIn(ExperimentalCoroutinesApi::class)
     override fun renderFaces(key: PocketCardKey): Flow<RenderedFace> = flow {
         // A card whose product publishes no Pocket worker has nothing to stream, and the reference
@@ -57,12 +52,10 @@ class TrUAPIPocketFaceStreams @Inject constructor(
             emitAll(
                 runtime.workerExecutionState(key.productId)
                     .map { state -> (state as? WorkerState.Running)?.execution }
-                    .onEach { execution -> if (execution == null) executions.remove(key) else executions[key] = execution }
                     .flatMapLatest { execution -> execution?.faces(key, runtime) ?: emptyFlow() }
                     .reopenAfterFailure("Pocket face stream for ${key.cardId.value}"),
             )
         } finally {
-            executions.remove(key)
             claim.release()
         }
     }
@@ -80,8 +73,8 @@ class TrUAPIPocketFaceStreams @Inject constructor(
     }
 
     override fun sendAction(key: PocketCardKey, actionId: String, payload: ByteArray) {
-        val execution = executions[key] ?: return
-        runCatching { execution.publishRendererAction(HostRendererActionSubscribeItem(key.renderContext(), actionId, payload)) }
+        val runtime = runtimeProvider.currentRuntime() ?: return
+        runCatching { runtime.publishWorkerRendererAction(key.productId, HostRendererActionSubscribeItem(key.renderContext(), actionId, payload)) }
             .logFailure("truapi.renderer.action '$actionId' for ${key.cardId.value}")
     }
 

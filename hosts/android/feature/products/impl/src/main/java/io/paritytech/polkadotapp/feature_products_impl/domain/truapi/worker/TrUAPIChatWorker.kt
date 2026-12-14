@@ -21,8 +21,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.conflate
@@ -33,8 +31,6 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -56,9 +52,6 @@ class TrUAPIChatWorker(
     private val scope: CoroutineScope,
     private val dispatchers: CoroutineDispatchers,
 ) : ProductWorker {
-    // The execution of the worker while it runs, which presses and the room list go to.
-    private val execution: StateFlow<WorkerExecution?>
-
     private val claim = checkNotNull(runtime.claimWorker(productId)) { "The active stack does not serve ${productId.value}" }
 
     init {
@@ -67,13 +60,10 @@ class TrUAPIChatWorker(
             runCatching { claim.release() }
                 .onFailure { Timber.w(it, "TrUAPI worker claim release failed for %s", productId.value) }
         }
-        execution = runtime.workerExecutionState(productId)
-            .map { (it as? WorkerState.Running)?.execution }
-            .stateIn(scope, SharingStarted.Eagerly, null)
         scope.launch {
-            execution.collectLatest { execution ->
-                if (execution == null) return@collectLatest
-                coroutineScope { TrUAPIChatRoomForwarding(productId, execution, chatMessaging).start(this) }
+            runtime.workerExecutionState(productId).distinctUntilChanged().collectLatest { state ->
+                if (state !is WorkerState.Running) return@collectLatest
+                coroutineScope { TrUAPIChatRoomForwarding(productId, state.execution, chatMessaging).start(this) }
             }
         }
     }
@@ -81,7 +71,7 @@ class TrUAPIChatWorker(
     override suspend fun onUserMessage(roomId: ProductChatIdParameter?, text: String): Result<Unit> {
         if (roomId == null) return roomlessFailure("message")
         val outcome = runCatching {
-            val execution = awaitRunningExecution()
+            val execution = checkNotNull(claim.waitForExecution()) { "TrUAPI worker for ${productId.value} stopped before it ran" }
             execution.publishChatAction(
                 HostChatActionSubscribeItem(
                     roomId = roomId.value,
@@ -135,28 +125,18 @@ class TrUAPIChatWorker(
             Timber.w("TrUAPI chat dispatchEvent for %s/%s dropped: no room id", productId.value, event.messageId)
             return
         }
-        val execution = execution.value
-        if (execution == null) {
-            Timber.w("TrUAPI chat dispatchEvent for %s/%s dropped: no running execution", productId.value, event.messageId)
-            return
-        }
         val context = RenderContext.ChatMessage(roomId = roomId.value, messageId = event.messageId, messageType = event.messageType)
-        execution.publishRendererAction(context, event.actionId, event.eventType)
+        publishRendererAction(context, event.actionId, event.eventType)
     }
 
     /** A press inside the card the product docked in the footer of [roomId]. */
     override fun dispatchRoomFooterEvent(roomId: ProductChatIdParameter, messageType: String, actionId: String, eventType: JsUiEvent.Type) {
-        val execution = execution.value
-        if (execution == null) {
-            Timber.w("TrUAPI chat footer event for %s/%s dropped: no running execution", productId.value, roomId.value)
-            return
-        }
-        execution.publishRendererAction(RenderContext.ChatRoomFooter(roomId = roomId.value, messageType = messageType), actionId, eventType)
+        publishRendererAction(RenderContext.ChatRoomFooter(roomId = roomId.value, messageType = messageType), actionId, eventType)
     }
 
-    private fun WorkerExecution.publishRendererAction(context: RenderContext, actionId: String, eventType: JsUiEvent.Type) {
+    private fun publishRendererAction(context: RenderContext, actionId: String, eventType: JsUiEvent.Type) {
         runCatching {
-            publishRendererAction(HostRendererActionSubscribeItem(context, actionId, eventType.toActionPayload()))
+            runtime.publishWorkerRendererAction(productId, HostRendererActionSubscribeItem(context, actionId, eventType.toActionPayload()))
         }.logFailure("truapi.renderer.action '$actionId' for ${productId.value}")
     }
 
@@ -165,12 +145,6 @@ class TrUAPIChatWorker(
         Timber.w(reason)
         return Result.failure(IllegalArgumentException(reason))
     }
-
-    private suspend fun awaitRunningExecution(): WorkerExecution =
-        withTimeoutOrNull(EXECUTION_WAIT_TIMEOUT) { claim.waitForExecution() }
-            ?: throw IllegalStateException(
-                "TrUAPI worker for ${productId.value} did not report a running execution in time",
-            )
 
     // Reopened under flatMapLatest, not above it: a stop or a replacement execution then cancels
     // the backoff wait, and a failure cannot overtake the node drawn just before it by cancelling
@@ -210,10 +184,6 @@ class TrUAPIChatWorker(
 
     private companion object {
         const val NATIVE_PEER = "native"
-
-        // How long a message waits for a worker that is starting. The claim stays meanwhile, and
-        // the core keeps starting the worker: its own startup deadline is as long.
-        val EXECUTION_WAIT_TIMEOUT = 90.seconds
         val MATERIALS_REPORT_TIMEOUT = 1.seconds
     }
 }

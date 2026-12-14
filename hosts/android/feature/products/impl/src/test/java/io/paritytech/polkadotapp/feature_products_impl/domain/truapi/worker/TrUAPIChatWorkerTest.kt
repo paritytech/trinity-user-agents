@@ -1,9 +1,7 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker
 
-import io.mockk.Runs
 import io.mockk.coEvery
 import io.mockk.every
-import io.mockk.just
 import io.mockk.mockk
 import io.parity.truapi.TrUAPIHostRuntime
 import uniffi.truapi.WorkerExecution
@@ -20,6 +18,7 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.bot.ProductChatMes
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.model.ProductChatRoom
 import io.paritytech.polkadotapp.test_shared.any
 import io.paritytech.polkadotapp.test_shared.argThat
+import io.paritytech.polkadotapp.test_shared.eq
 import io.paritytech.polkadotapp.test_shared.testDispatchers
 import io.paritytech.polkadotapp.test_shared.whenever
 import kotlinx.coroutines.CancellationException
@@ -322,7 +321,7 @@ class TrUAPIChatWorkerTest {
         )
 
         val captured = mutableListOf<HostRendererActionSubscribeItem>()
-        verify(execution, times(2)).publishRendererAction(argThat { captured += it; true })
+        verify(runtime, times(2)).publishWorkerRendererAction(any(), argThat { captured += it; true })
         assertEquals(RenderContext.ChatMessage(roomId.value, messageId, messageType), captured[0].context)
         assertEquals("onTap", captured[0].actionId)
         assertTrue(captured[0].payload.isEmpty())
@@ -351,17 +350,15 @@ class TrUAPIChatWorkerTest {
     // message would reach no card the product drew.
     @Test
     fun `a footer press publishes a renderer action addressed by RenderContext ChatRoomFooter`() = runTest {
-        val actions = mutableListOf<HostRendererActionSubscribeItem>()
-        val execution = mockk<WorkerExecution>(relaxed = true) {
-            every { publishRendererAction(capture(actions)) } just Runs
-        }
-        val runtime = runningRuntime(execution)
+        val runtime = runningRuntime(mock())
         val worker = worker(runtime = runtime)
-        advanceUntilIdle()
 
         worker.dispatchRoomFooterEvent(roomId, "register", "join", JsUiEvent.Type.ButtonClick)
 
-        assertEquals(listOf(RenderContext.ChatRoomFooter(roomId.value, "register") to "join"), actions.map { it.context to it.actionId })
+        verify(runtime).publishWorkerRendererAction(
+            eq(productId),
+            argThat { it.context == RenderContext.ChatRoomFooter(roomId.value, "register") && it.actionId == "join" },
+        )
     }
 
     @Test
@@ -381,9 +378,9 @@ class TrUAPIChatWorkerTest {
     }
 
     @Test
-    fun `onUserMessage gives up when no execution is ever reported`() = runTest {
+    fun `onUserMessage fails when the claim ends before the worker runs`() = runTest {
         val runtime: TrUAPIHostRuntime = mock()
-        coEvery { claim.waitForExecution() } coAnswers { awaitCancellation() }
+        coEvery { claim.waitForExecution() } returns null
         whenever(runtime.workerExecutionState(productId)).thenReturn(MutableStateFlow(WorkerState.Pending))
         val worker = worker(runtime = runtime)
 
@@ -428,12 +425,12 @@ class TrUAPIChatWorkerTest {
 
     @Test
     fun `an event with no room id is dropped instead of reaching the core`() = runTest {
-        val execution: WorkerExecution = mock()
-        val worker = worker(runtime = runningRuntime(execution))
+        val runtime = runningRuntime(mock())
+        val worker = worker(runtime = runtime)
 
         worker.dispatchEvent(JsUiEvent(messageId, messageType, "action", JsUiEvent.Type.ButtonClick, roomId = null))
 
-        verify(execution, never()).publishRendererAction(any())
+        verify(runtime, never()).publishWorkerRendererAction(any(), any())
     }
 
     @Test
