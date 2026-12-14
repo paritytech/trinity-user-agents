@@ -69,6 +69,8 @@ extension SPARustRuntime: SPARuntimeProtocol {
         guard !started, !disposed else { throw CancellationError() }
         started = true
 
+        logger.info("Memory at product launch \(configuration.page.host.name): \(ProcessMemoryReader().read().logLine)")
+
         let initialURL: URL =
             switch configuration.contentSource {
             case .dotNs:
