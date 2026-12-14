@@ -36,8 +36,15 @@ class ProductNotificationReminderBroadcastReceiver : BroadcastReceiver() {
         val notificationId = NotificationId(notificationIdValue)
 
         launchAsyncJob {
-            val row = repository.find(productId, notificationId) ?: return@launchAsyncJob
-            notificationPublisher.publishNotification(notificationId.value, productId, row.title, row.text, row.deeplink)
+            val row = repository.find(productId, notificationId)
+            if (row == null) return@launchAsyncJob
+            notificationPublisher.publishNotification(
+                notificationId,
+                productId,
+                row.title,
+                row.text,
+                row.deeplink,
+            )
             repository.delete(productId, notificationId)
         }
     }

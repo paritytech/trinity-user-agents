@@ -19,7 +19,7 @@ use truapi_provider::{EmbeddedChainProvider, LightSpecSource, LightStack};
 use crate::{
 	file_access::{self, FileAccess, WriteError},
 	network::{ChainEndpoint, bundled_light_spec},
-	stack_descriptor::{FETCH_TIMEOUT, FetchError, Roles, fetch},
+	stack_descriptor::{FETCH_TIMEOUT, FetchError, MAX_FETCH_BYTES, Roles, fetch},
 };
 
 /// How long a kept spec outlives its last use. A relay's spec is replaced
@@ -29,7 +29,7 @@ const KEPT_SPEC_LIFETIME: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 /// How long a spec that could not be fetched is reported unreachable without
 /// fetching it again, so the chains waiting on it, as every parachain waits on
 /// its relay's, do not each wait out another fetch.
-const UNREACHABLE_SPEC_RETRY: Duration = Duration::from_secs(60);
+const UNREACHABLE_SPEC_RETRY: Duration = Duration::from_mins(1);
 
 /// One stack's chains on the embedded light client, kept running between
 /// uses. It stores no database, so every process syncs from the specs'
@@ -78,7 +78,7 @@ pub enum MissingSpec {
 	},
 	/// The spec is larger than the CLI reads, so fetching it again gets
 	/// nowhere. A connect reports it as a refusal, not a transport failure.
-	#[display("the light spec of {role} at {url} is {}", FetchError::TooLarge)]
+	#[display("the light spec of {role} at {url} is {}", FetchError::TooLarge(MAX_FETCH_BYTES))]
 	TooLarge {
 		/// The chain's role in the descriptor.
 		role: String,
@@ -209,7 +209,7 @@ impl StackLightClient {
 
 		let bytes = match fetch(url, FETCH_TIMEOUT).await {
 			Ok(bytes) => bytes,
-			Err(FetchError::TooLarge) => {
+			Err(FetchError::TooLarge(_)) => {
 				*last_failure = Some(FailedFetch::TooLarge);
 				return Err(MissingSpec::TooLarge { role: role.clone(), url: url.clone() });
 			},

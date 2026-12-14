@@ -90,9 +90,6 @@ impl<H: AccountHolder> ExpandedCard for ProductRuntimeHost<H> {
 impl<H: AccountHolder> ProductRuntimeHost<H> {
 	// Admin connections call the trait without the dispatcher's kind filter.
 	fn require_widget<E>(&self) -> Result<(), CallError<E>> {
-		if self.connection.product.execution_kind != ExecutableKind::Widget {
-			return Err(CallError::Denied);
-		}
-		Ok(())
+		(self.connection.product.execution_kind == ExecutableKind::Widget).ok_or(CallError::Denied)
 	}
 }

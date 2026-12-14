@@ -102,7 +102,6 @@ private extension TabFactory {
     private func createWalletTab() -> UIViewController? {
         let spaFlowState = flowStateProvider.flowState()
         let context = WalletFlowContext(
-            depositService: serviceCoordinator.depositService,
             coinageService: serviceCoordinator.coinageService,
             coinageBackupSyncService: serviceCoordinator.coinageBackupSyncService,
             fundingService: serviceCoordinator.fundingService,

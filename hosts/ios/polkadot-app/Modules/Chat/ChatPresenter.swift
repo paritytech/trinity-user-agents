@@ -14,7 +14,7 @@ final class ChatPresenter {
     let paymentAssetViewModelFactory: PaymentAssetViewModelMaking
 
     private(set) var listModel: MessageListModel?
-    private var metadata: MessageListMetadata?
+    private(set) var metadata: MessageListMetadata?
     private var footer: (any HashableContentConfiguration)?
     private var paymentAssetViewModel: PaymentAssetViewModelProtocol?
 
@@ -118,6 +118,7 @@ extension ChatPresenter: ChatPresenterProtocol {
 
 extension ChatPresenter: ChatInteractorOutputProtocol {
     func didReceive(metadata: MessageListMetadata) {
+        closeScreensIfPeerLeaves(transitioningTo: metadata)
         self.metadata = metadata
 
         provideViewModel()

@@ -5,8 +5,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import io.paritytech.polkadotapp.design.components.icon.NovaIcons
+import io.paritytech.polkadotapp.design.components.icon.vectors.ArrowLeft
+import io.paritytech.polkadotapp.design.components.icon.vectors.Search
 import io.paritytech.polkadotapp.design.components.topbar.PolkadotSearchFieldButton
 import io.paritytech.polkadotapp.design.theme.PolkadotTheme
+import io.paritytech.polkadotapp.feature_chats_impl.presentation.util.BlurSwapIcon
 import io.paritytech.polkadotapp.common.R as RCommon
 
 /**
@@ -15,12 +19,18 @@ import io.paritytech.polkadotapp.common.R as RCommon
  * than accepting typed input itself.
  */
 @Composable
-internal fun IdleSearchEntry(onClick: () -> Unit) {
+internal fun IdleSearchEntry(
+    isOpening: Boolean,
+    onClick: () -> Unit,
+) {
     PolkadotSearchFieldButton(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = PolkadotTheme.spacings.mediumIncreased, vertical = PolkadotTheme.spacings.small),
-        placeholder = stringResource(RCommon.string.common_search),
+        placeholder = stringResource(RCommon.string.chat_search_placeholder),
         onClick = onClick,
+        leadingIconContent = {
+            BlurSwapIcon(from = NovaIcons.Search, to = NovaIcons.ArrowLeft, isSwapped = isOpening)
+        },
     )
 }

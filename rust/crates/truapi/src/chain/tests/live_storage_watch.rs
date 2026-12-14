@@ -23,7 +23,7 @@ const ASSET_HUB_GENESIS: &str = "4349b00e54897e21196fd331015fc5be0f14e118beb0375
 
 /// Longest wait for one head's report: a finalized head can take several
 /// block times to arrive.
-const REPORT_TIMEOUT: core::time::Duration = core::time::Duration::from_secs(120);
+const REPORT_TIMEOUT: core::time::Duration = core::time::Duration::from_mins(2);
 
 /// Accounts watched in the batch test, which is more than any watch the core
 /// starts today.
@@ -63,7 +63,13 @@ fn live_chain_runtime(genesis: H256) -> Arc<dyn WatchedStorage> {
 /// `LIVE_ASSET_HUB_WS` names, its tasks on the test's runtime.
 pub fn live_asset_hub(genesis: H256) -> ChainRuntime {
 	let url = std::env::var("LIVE_ASSET_HUB_WS").unwrap_or_else(|_| ASSET_HUB_WS.into());
-	let source = ChainSource::rpc_node(url.parse().expect("LIVE_ASSET_HUB_WS is a URL"));
+	live_chain(&url, genesis)
+}
+
+/// The chain runtime over the node at `url` serving the chain with
+/// `genesis`, its tasks on the test's runtime.
+pub fn live_chain(url: &str, genesis: H256) -> ChainRuntime {
+	let source = ChainSource::rpc_node(url.parse().expect("invalid live node URL"));
 	let provider = EmbeddedChainProvider::builder().chain(genesis.0, source).build();
 	ChainRuntime::new(Arc::new(SingleNodeChainProvider(provider)), tokio_spawner())
 }
@@ -116,7 +122,7 @@ async fn first_three_timestamps_at(head: WatchedHead) -> Vec<(u64, u64)> {
 /// Each report is a later block with a later timestamp, so the watch follows
 /// the chain and reports each new value.
 fn assert_increasing(timestamps: &[(u64, u64)]) {
-	for pair in timestamps.windows(2) {
+	for pair in timestamps.array_windows::<2>() {
 		assert!(pair[1].0 > pair[0].0 && pair[1].1 > pair[0].1, "{timestamps:?}");
 	}
 }

@@ -1,19 +1,24 @@
 package io.paritytech.polkadotapp.feature_backup_impl.recover.domain
 
-import io.paritytech.polkadotapp.feature_backup_api.domain.usecase.ImportAccountFromBackupUseCase
-import io.paritytech.polkadotapp.tools_backup_api.domain.BackupService
+import io.paritytech.polkadotapp.common.utils.flatMap
+import io.paritytech.polkadotapp.feature_backup_impl.domain.InitWalletUseCase
+import io.paritytech.polkadotapp.feature_backup_impl.domain.NewWallet
+import io.paritytech.polkadotapp.feature_backup_impl.domain.ScreenLockNotSetError
+import io.paritytech.polkadotapp.tools_authentication_api.domain.DeviceLockStatus
+import io.paritytech.polkadotapp.tools_backup_api.domain.WalletPasskeysService
 import javax.inject.Inject
 
-interface RecoverOptionsInteractor {
-    suspend fun importAccountFromBackup(): Result<Unit>
-}
+class RecoverOptionsInteractor @Inject constructor(
+    private val walletPasskeysService: WalletPasskeysService,
+    private val initWallet: InitWalletUseCase,
+    private val deviceLockStatus: DeviceLockStatus,
+) {
+    fun isPasskeyRestoreAvailable(): Boolean = walletPasskeysService.isAvailable()
 
-class RealRecoverOptionsInteractor @Inject constructor(
-    private val backupService: BackupService,
-    private val importAccountFromBackupUseCase: ImportAccountFromBackupUseCase,
-) : RecoverOptionsInteractor {
-    override suspend fun importAccountFromBackup(): Result<Unit> {
-        backupService.resetUserAuthentication()
-        return importAccountFromBackupUseCase()
+    suspend fun restoreFromPasskey(): Result<Unit> {
+        if (!deviceLockStatus.isDeviceSecure()) return Result.failure(ScreenLockNotSetError)
+
+        return walletPasskeysService.recoverWalletFromPasskey()
+            .flatMap { initWallet(NewWallet.FromPasskey(it)) }
     }
 }

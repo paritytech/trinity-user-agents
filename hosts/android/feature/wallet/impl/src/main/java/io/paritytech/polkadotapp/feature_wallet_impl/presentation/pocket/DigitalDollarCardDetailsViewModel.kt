@@ -7,12 +7,12 @@ import io.paritytech.polkadotapp.common.BuildConfig
 import io.paritytech.polkadotapp.common.presentation.loading.LoadingState
 import io.paritytech.polkadotapp.common.presentation.screens.BaseViewModel
 import io.paritytech.polkadotapp.common.utils.FeatureOption
-import io.paritytech.polkadotapp.common.utils.disable
-import io.paritytech.polkadotapp.common.utils.enable
 import io.paritytech.polkadotapp.common.utils.isEnabled
 import io.paritytech.polkadotapp.common.utils.launchUnit
+import io.paritytech.polkadotapp.common.utils.stateInBackground
 import io.paritytech.polkadotapp.common.utils.withLoading
 import io.paritytech.polkadotapp.feature_coinage_api.domain.model.BackupProgress
+import io.paritytech.polkadotapp.feature_products_api.domain.funding.FundingDirection
 import io.paritytech.polkadotapp.feature_tokens_api.presentation.mapper.TokenAmountMapper
 import io.paritytech.polkadotapp.feature_wallet_impl.PocketRouter
 import io.paritytech.polkadotapp.feature_wallet_impl.domain.interactor.DigitalDollarCardDetailsInteractor
@@ -21,10 +21,13 @@ import io.paritytech.polkadotapp.feature_wallet_impl.presentation.pocket.coins.C
 import io.paritytech.polkadotapp.feature_wallet_impl.presentation.pocket.coins.CoinageScene
 import io.paritytech.polkadotapp.feature_wallet_impl.presentation.pocket.coins.clearing
 import io.paritytech.polkadotapp.feature_wallet_impl.presentation.pocket.coins.debug.CoinageTestDataMode
+import io.paritytech.polkadotapp.feature_wallet_impl.presentation.pocket.funding.FundingEntriesMixin
 import io.paritytech.polkadotapp.feature_wallet_impl.presentation.pocket.models.BalanceRestoreUiState
 import io.paritytech.polkadotapp.feature_wallet_impl.presentation.pocket.models.CoinageBalanceBreakdownUiModel
 import io.paritytech.polkadotapp.feature_wallet_impl.presentation.pocket.models.CoinageUiState
 import io.paritytech.polkadotapp.feature_wallet_impl.presentation.pocket.models.DigitalDollarCardDetailsUiState
+import io.paritytech.polkadotapp.feature_wallet_impl.presentation.pocket.models.FundingEntriesUiState
+import io.paritytech.polkadotapp.feature_wallet_impl.presentation.pocket.models.FundingSheet
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.collections.immutable.toImmutableMap
 import kotlinx.coroutines.flow.Flow
@@ -40,11 +43,9 @@ import javax.inject.Inject
 class DigitalDollarCardDetailsViewModel @Inject constructor(
     private val interactor: DigitalDollarCardDetailsInteractor,
     private val router: PocketRouter,
-    private val tokenAmountMapper: TokenAmountMapper
+    private val tokenAmountMapper: TokenAmountMapper,
+    fundingEntriesMixinFactory: FundingEntriesMixin.Factory,
 ) : BaseViewModel() {
-    private val fundInProgress = MutableStateFlow(false)
-    private val fundingSheetInProgress = MutableStateFlow(false)
-
     /**
      * Owned here rather than remembered in the card, so the spread grid outlives the holdings updating
      * underneath it.
@@ -77,18 +78,13 @@ class DigitalDollarCardDetailsViewModel @Inject constructor(
 
     val coinageState: StateFlow<LoadingState<CoinageUiState>> = combine(
         holdingsFlow,
-        fundInProgress,
-        interactor.observeActionsEnabled(),
         presentation
-    ) { holdingsResult, inProgress, actionsEnabled, shown ->
+    ) { holdingsResult, shown ->
         val asset = interactor.asset()
 
         holdingsResult.map { holdings ->
             CoinageUiState(
                 tokensState = shown.debug.testData.applied(holdings.toTokensState(asset)),
-                autoFundAvailable = interactor.autoFundAvailable(),
-                fundInProgress = inProgress,
-                actionsEnabled = actionsEnabled,
                 shareLogsEnabled = BuildConfig.TESTNET_FUND_ENABLED,
                 detailsVisible = shown.expanded,
                 focusedCoin = shown.focused,
@@ -98,11 +94,7 @@ class DigitalDollarCardDetailsViewModel @Inject constructor(
         }
     }
         .withLoading("CoinageCard")
-        .stateIn(
-            scope = this,
-            started = SharingStarted.Eagerly,
-            initialValue = LoadingState.Loading
-        )
+        .stateInBackground(initialValue = LoadingState.Loading)
 
     val state: StateFlow<DigitalDollarCardDetailsUiState> = interactor.observeBackupProgress()
         .map { DigitalDollarCardDetailsUiState(balanceRestore = it.toBalanceRestoreUiState()) }
@@ -114,26 +106,27 @@ class DigitalDollarCardDetailsViewModel @Inject constructor(
             )
         )
 
-    fun onGetCashClick() = launchUnit {
-        if (fundingSheetInProgress.value) return@launchUnit
-        fundingSheetInProgress.enable()
-        interactor.getFundingConfig()
-            .onSuccess { router.openSpaSheet(it.onrampUrl) }
-            .onFailure { showPresentationError(GetCashUnavailablePresentationError(it)) }
-        fundingSheetInProgress.disable()
-    }
+    private val funding = fundingEntriesMixinFactory.create(this) { showPresentationError(it) }
+
+    val fundingActivity: StateFlow<FundingEntriesUiState> = funding.activity
+
+    val fundingSheet: StateFlow<FundingSheet?> = funding.sheet
+
+    fun onGetCashClick() = funding.onStart(FundingDirection.IN)
+
+    fun onNewTopUpClick() = funding.onStartNew(FundingDirection.IN)
+
+    fun onHistoryClick() = funding.onHistory()
+
+    fun onSheetBack() = funding.onSheetBack()
+
+    fun onSheetDismiss() = funding.onSheetDismiss()
 
     fun onSendClick() {
         router.openSendPayment()
     }
 
-    fun onAutoFundClick() = launchUnit {
-        if (fundInProgress.value) return@launchUnit
-        fundInProgress.enable()
-        interactor.testnetFund()
-            .onFailure { showPresentationError(AutoFundFailedPresentationError(it)) }
-        fundInProgress.disable()
-    }
+    fun onFundingRowClick(id: String) = funding.onRowClick(id)
 
     fun onBackupUpdateClick() {
         interactor.startDeepSearch()

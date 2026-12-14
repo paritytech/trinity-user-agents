@@ -1,15 +1,12 @@
 package io.paritytech.polkadotapp.feature_device_sync_impl.domain.engine
 
-import io.novasama.substrate_sdk_android.koltinx_serialization_scale.binary.BinaryScale
-import io.novasama.substrate_sdk_android.koltinx_serialization_scale.binary.encodeToByteArray
 import io.paritytech.polkadotapp.common.domain.model.AccountId
 import io.paritytech.polkadotapp.common.utils.InformationSize.Companion.kilobytes
-import io.paritytech.polkadotapp.common.utils.decodeFromByteArrayCatching
-import io.paritytech.polkadotapp.feature_device_sync_impl.data.model.scale.SyncEntityScale
-import io.paritytech.polkadotapp.feature_device_sync_impl.data.model.scale.SyncMessageScale
-import io.paritytech.polkadotapp.feature_device_sync_impl.data.model.scale.SyncUpdateAckScale
-import io.paritytech.polkadotapp.feature_device_sync_impl.data.model.scale.SyncUpdateScale
+import io.paritytech.polkadotapp.feature_chats_api.domain.interactors.ApplyRemoteChatMessageUseCase.Placement
 import io.paritytech.polkadotapp.feature_device_sync_impl.data.storage.SyncUpdateIdProvider
+import io.paritytech.polkadotapp.feature_device_sync_impl.data.sync.SyncEntityChunker
+import io.paritytech.polkadotapp.feature_device_sync_impl.data.sync.sendSyncMessage
+import io.paritytech.polkadotapp.feature_device_sync_impl.data.sync.subscribeSyncMessages
 import io.paritytech.polkadotapp.feature_sso_api.domain.OwnDevicesJournal
 import io.paritytech.polkadotapp.tools_media_connection_api.domain.PeerChannel
 import io.paritytech.polkadotapp.tools_media_connection_api.domain.models.isTerminal
@@ -39,12 +36,11 @@ class DeviceSyncRunner(
     private val peerLogId: String,
     private val ownDevicesJournal: OwnDevicesJournal,
     private val updateIdProvider: SyncUpdateIdProvider,
-    private val collector: SyncEntityCollector,
+    private val collectors: List<SyncEntityCollector>,
     private val applier: SyncEntityApplier,
     private val localSyncTrigger: LocalSyncTrigger,
 ) {
     private companion object {
-        private const val SYNC_USE_CASE = "device-sync"
         private val ACK_TIMEOUT = 30.seconds
 
         private val UPDATE_ENTITY_BUDGET = 60.kilobytes
@@ -55,13 +51,13 @@ class DeviceSyncRunner(
     private val chunker = SyncEntityChunker(UPDATE_ENTITY_BUDGET)
 
     @Volatile
-    private var pendingAcks: Map<UInt, CompletableDeferred<Unit>> = emptyMap()
+    private var pendingAcks: Map<SyncUpdateId, CompletableDeferred<Unit>> = emptyMap()
 
     /** Runs until [channel] goes terminal, then returns so the engine can rebuild. */
     suspend fun run(channel: PeerChannel) = coroutineScope {
         try {
             val syncJob = launch {
-                channel.dataTransport.subscribeMessages(SYNC_USE_CASE)
+                channel.dataTransport.subscribeSyncMessages()
                     .onEach { channel.handleIncoming(it) }
                     .launchIn(this)
                 channel.runActiveSync()
@@ -85,7 +81,7 @@ class DeviceSyncRunner(
         val checkpoint = ownDevicesJournal.getOutgoingUpdateTime(peerStatementAccountId) ?: 0L
         // Captured after the read so the new checkpoint covers exactly what we just collected.
         val timePoint = System.currentTimeMillis()
-        val entities = collector.collect(Instant.fromEpochMilliseconds(checkpoint))
+        val entities = collectors.collectAll(Instant.fromEpochMilliseconds(checkpoint))
 
         if (entities.isEmpty()) {
             Timber.i("DeviceSyncRunner: nothing to push to $peerLogId (checkpoint=$checkpoint)")
@@ -96,17 +92,15 @@ class DeviceSyncRunner(
 
         // Every update of the round carries the same timePoint: the checkpoint advances only once all are acked.
         val updates = chunker.chunk(entities).map { batch ->
-            SyncUpdateScale(id = updateIdProvider.nextId(), entities = batch, timePoint = timePoint.toULong())
+            SyncUpdate(id = updateIdProvider.nextId(), entities = batch, timePoint = Instant.fromEpochMilliseconds(timePoint))
         }
         val acks = updates.associate { it.id to CompletableDeferred<Unit>() }
         pendingAcks = acks
 
         updates.forEachIndexed { index, update ->
-            val payload = BinaryScale.encodeToByteArray<SyncMessageScale>(SyncMessageScale.Update(update))
-            dataTransport.send(SYNC_USE_CASE, payload)
+            dataTransport.sendSyncMessage(SyncMessage.Update(update))
             Timber.i(
-                "DeviceSyncRunner: pushed update id=${update.id} (${index + 1}/${updates.size}) to $peerLogId — " +
-                    "payload=${payload.size} bytes, ${update.entities.summary()}"
+                "DeviceSyncRunner: pushed update id=${update.id} (${index + 1}/${updates.size}) to $peerLogId — ${update.entities.summary()}"
             )
         }
 
@@ -124,42 +118,33 @@ class DeviceSyncRunner(
         }
     }
 
-    private suspend fun PeerChannel.handleIncoming(payload: ByteArray) {
-        val message = BinaryScale.decodeFromByteArrayCatching<SyncMessageScale>(payload)
-            .onFailure { Timber.w(it, "DeviceSyncRunner: failed to decode incoming sync message") }
-            .getOrNull() ?: return
-
+    private suspend fun PeerChannel.handleIncoming(message: SyncMessage) {
         when (message) {
-            is SyncMessageScale.Update -> {
+            is SyncMessage.Update -> {
                 Timber.i("DeviceSyncRunner: applying update id=${message.update.id} from $peerLogId — ${message.update.entities.summary()}")
-                applier.apply(message.update)
-                send(SyncMessageScale.Ack(SyncUpdateAckScale(message.update.id)))
+                applier.apply(message.update, messagePlacement = Placement.BY_TIMESTAMP)
+                dataTransport.sendSyncMessage(SyncMessage.Ack(message.update.id))
                 Timber.i("DeviceSyncRunner: applied update id=${message.update.id} from $peerLogId, sent ack")
             }
 
-            is SyncMessageScale.Ack -> applyAck(message.ack)
+            is SyncMessage.Ack -> applyAck(message.updateId)
         }
     }
 
-    private fun applyAck(ack: SyncUpdateAckScale) {
-        val pending = pendingAcks[ack.id]
+    private fun applyAck(updateId: SyncUpdateId) {
+        val pending = pendingAcks[updateId]
         if (pending != null) {
             pending.complete(Unit)
         } else {
-            Timber.w("DeviceSyncRunner: received ack for unknown/stale update id=${ack.id} from $peerLogId")
+            Timber.w("DeviceSyncRunner: received ack for unknown/stale update id=$updateId from $peerLogId")
         }
-    }
-
-    private suspend fun PeerChannel.send(message: SyncMessageScale) {
-        val bytes = BinaryScale.encodeToByteArray<SyncMessageScale>(message)
-        dataTransport.send(SYNC_USE_CASE, bytes)
     }
 }
 
-internal fun List<SyncEntityScale>.summary(): String {
-    val devices = filterIsInstance<SyncEntityScale.Devices>().sumOf { it.devices.size }
-    val added = filterIsInstance<SyncEntityScale.ChatsAdded>().sumOf { it.chats.size }
-    val removed = filterIsInstance<SyncEntityScale.ChatsRemoved>().sumOf { it.chats.size }
-    val messages = filterIsInstance<SyncEntityScale.Messages>().sumOf { it.messages.size }
+internal fun List<SyncEntity>.summary(): String {
+    val devices = filterIsInstance<SyncEntity.Devices>().sumOf { it.devices.size }
+    val added = filterIsInstance<SyncEntity.ChatsAdded>().sumOf { it.contacts.size }
+    val removed = filterIsInstance<SyncEntity.ChatsRemoved>().sumOf { it.contacts.size }
+    val messages = filterIsInstance<SyncEntity.Messages>().sumOf { it.messages.size }
     return "Devices=$devices, ChatsAdded=$added, ChatsRemoved=$removed, Messages=$messages"
 }

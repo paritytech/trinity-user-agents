@@ -24,6 +24,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.LineBreak
@@ -53,6 +54,7 @@ import io.paritytech.polkadotapp.feature_tokens_api.presentation.formatter.Local
 import io.paritytech.polkadotapp.feature_tokens_api.presentation.formatter.TokenAmountFormatter
 import io.paritytech.polkadotapp.feature_tokens_api.presentation.model.TokenAmountModel
 import io.paritytech.polkadotapp.feature_wallet_impl.presentation.pocket.DigitalDollarCardDetailsViewModel
+import io.paritytech.polkadotapp.feature_wallet_impl.presentation.pocket.PocketTestTags
 import io.paritytech.polkadotapp.feature_wallet_impl.presentation.pocket.coins.CoinageScene
 import io.paritytech.polkadotapp.feature_wallet_impl.presentation.pocket.coins.debug.CoinageTestDataMode
 import io.paritytech.polkadotapp.feature_wallet_impl.presentation.pocket.compose.LocalPocketScreenTransition
@@ -85,6 +87,8 @@ fun DigitalDollarCardDetails(
     val viewModel = hiltViewModel<DigitalDollarCardDetailsViewModel>()
     val loadingState by viewModel.coinageState.collectAsStateWithLifecycle()
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val fundingActivity by viewModel.fundingActivity.collectAsStateWithLifecycle()
+    val fundingSheet by viewModel.fundingSheet.collectAsStateWithLifecycle()
 
     BackHandler { onBack() }
 
@@ -96,7 +100,6 @@ fun DigitalDollarCardDetails(
         state = state,
         onSendClick = viewModel::onSendClick,
         onGetCashClick = viewModel::onGetCashClick,
-        onAutoFundClick = viewModel::onAutoFundClick,
         onCoinTapped = viewModel::onCoinTapped,
         onCoinsFlickedDown = viewModel::onCoinsFlickedDown,
         onHeadingClicked = viewModel::onHeadingClicked,
@@ -105,6 +108,16 @@ fun DigitalDollarCardDetails(
         onShareLogsClick = viewModel::onShareLogsClick,
         onBackupUpdateClick = viewModel::onBackupUpdateClick,
         onBackupCloseClick = viewModel::onBackupCloseClick
+    )
+
+    FundingEntriesSheet(
+        sheet = fundingSheet,
+        state = fundingActivity,
+        onHistory = viewModel::onHistoryClick,
+        onBack = viewModel::onSheetBack,
+        onStartNew = viewModel::onNewTopUpClick,
+        onRowClick = viewModel::onFundingRowClick,
+        onDismiss = viewModel::onSheetDismiss,
     )
 }
 
@@ -117,7 +130,6 @@ private fun DigitalDollarCardDetailsContent(
     state: DigitalDollarCardDetailsUiState,
     onSendClick: () -> Unit,
     onGetCashClick: () -> Unit,
-    onAutoFundClick: () -> Unit,
     onCoinTapped: (String?) -> Unit,
     onCoinsFlickedDown: () -> Unit,
     onHeadingClicked: () -> Unit,
@@ -214,7 +226,6 @@ private fun DigitalDollarCardDetailsContent(
 
                 CoinageCardContent(
                     state = coinageState,
-                    onAutoFundClick = onAutoFundClick,
                     onCoinTapped = onCoinTapped,
                     onCoinsFlickedDown = onCoinsFlickedDown,
                     onHeadingClicked = onHeadingClicked,
@@ -253,7 +264,8 @@ private fun SendCashActions(
         CashActionButton(
             modifier = Modifier
                 .weight(1f)
-                .fillMaxHeight(),
+                .fillMaxHeight()
+                .testTag(PocketTestTags.SEND_BUTTON),
             icon = NovaIcons.ArrowDownwards,
             title = stringResource(RCommon.string.common_send),
             description = stringResource(RCommon.string.pocket_action_send_description, assetSymbol)
@@ -334,9 +346,6 @@ private fun DigitalDollarCardDetailsPreview() {
                                 canSpendGainingPrivacy = true
                             )
                         ),
-                        autoFundAvailable = true,
-                        fundInProgress = false,
-                        actionsEnabled = true,
                         shareLogsEnabled = true,
                         detailsVisible = false,
                         focusedCoin = null,
@@ -349,7 +358,6 @@ private fun DigitalDollarCardDetailsPreview() {
                 ),
                 onSendClick = {},
                 onGetCashClick = {},
-                onAutoFundClick = {},
                 onCoinTapped = {},
                 onCoinsFlickedDown = {},
                 onHeadingClicked = {},

@@ -1,0 +1,96 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="724" viewBox="0 0 960 724" font-family="Noto Sans, sans-serif" role="img" aria-labelledby="title description">
+  <title id="title">Worker management in the host</title>
+  <desc id="description">Chat and Pocket claim a worker in the host app. The host updater requests a reload after applying new worker code. The Rust core owns the WorkerManager, which counts claims, tracks readiness and retries failed workers. Mobile hosts implement the engine with WebViews today. The web host runs the product in a dedicated Web Worker. Future native engines can run in the Rust core.</desc>
+  <style>
+    .card {fill:#f4f7f8;stroke:#aabdc5}
+    .ink {fill:#172f40}
+    .detail {fill:#365568}
+    .rule {stroke:#b7c8cd}
+    .edge {fill:none;stroke:#587585;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+    .core {fill:#153c51;stroke:#285a6c}
+    .core-ink {fill:#f5fbfc}
+    .core-detail {fill:#daedf0}
+    .core-rule {stroke:#638797}
+    .code {font-family:Noto Sans Mono,monospace}
+    @media (prefers-color-scheme: dark) {
+      .card {fill:#233540;stroke:#5a737f}
+      .ink {fill:#e2edf2}
+      .detail {fill:#c0d2dc}
+      .rule {stroke:#526c7a}
+      .edge {stroke:#9bb4c2}
+      .core {fill:#254c5c;stroke:#7297a5}
+      .core-ink {fill:#f3fbfc}
+      .core-detail {fill:#d7ecef}
+      .core-rule {stroke:#73919f}
+    }
+  </style>
+
+  <g role="group" aria-label="Host app">
+    <rect class="card" x="12" y="12" width="936" height="224" rx="9"/>
+    <text class="ink" x="32" y="45" font-size="21" font-weight="650">Host app</text>
+    <text class="detail" x="928" y="44" text-anchor="end" font-size="16">Swift example. Kotlin and JavaScript expose the same operations.</text>
+    <path class="rule" d="M13 60 H947 M32 183 H928"/>
+    <g class="ink code" font-size="16">
+      <text x="32" y="87">let claim = host.claimWorker(productId: productId)</text>
+      <text x="32" y="114">await claim.waitForExecution()</text>
+      <text x="32" y="141">claim.release()</text>
+      <text x="32" y="168">host.workerExecutionState(productId: productId)</text>
+    </g>
+    <g class="detail" font-size="16">
+      <text x="544" y="87">Chat or Pocket claims the worker it needs.</text>
+      <text x="544" y="114">Get a callable execution.</text>
+      <text x="544" y="141">Release this claim.</text>
+      <text x="544" y="168">Subscribe to this product's worker state.</text>
+    </g>
+    <text class="ink" x="32" y="215" font-size="16" font-weight="650">Host updater</text>
+    <text class="ink code" x="163" y="215" font-size="16">host.reloadWorker(productId: productId)</text>
+    <text class="detail" x="576" y="215" font-size="16">After applying new worker code.</text>
+  </g>
+
+  <path class="edge" d="M52 237 V273 M47 267 L52 273 L57 267"/>
+  <text class="detail" x="70" y="261" font-size="15">All three SDKs call the same manager.</text>
+
+  <g role="group" aria-label="Rust core">
+    <rect class="core" x="12" y="274" width="936" height="233" rx="9"/>
+    <text class="core-ink" x="32" y="308" font-size="21" font-weight="650">Rust core</text>
+    <text class="core-detail" x="928" y="307" text-anchor="end" font-size="16">One WorkerManager per host starts, stops and retries workers.</text>
+    <path class="core-rule" d="M13 322 H947 M466 337 V414 M32 426 H928"/>
+    <g class="core-ink" font-size="18" font-weight="650">
+      <text x="32" y="353">WorkerLedger</text>
+      <text x="486" y="353">WorkerAttempt</text>
+    </g>
+    <g class="core-detail" font-size="16">
+      <text x="32" y="378">Counts each product's claims and tracks whether</text>
+      <text x="32" y="401">its worker is ready to receive calls.</text>
+      <text x="486" y="378">Lets the engine open one execution for this start</text>
+      <text x="486" y="401">and report when the module starts or the worker fails.</text>
+    </g>
+    <g class="core-ink code" font-size="16">
+      <text x="32" y="457">WorkerEngine::start(attempt)</text>
+      <text x="32" y="485">WorkerLaunch::stop()</text>
+    </g>
+    <g class="core-detail" font-size="16">
+      <text x="343" y="457">Starts the worker and returns its launch handle.</text>
+      <text x="343" y="485">Stops that worker, including a start still in progress.</text>
+    </g>
+  </g>
+
+  <path class="edge" d="M52 508 V544 M47 538 L52 544 L57 538"/>
+  <text class="detail" x="70" y="532" font-size="15">The manager starts and stops workers through the engine.</text>
+
+  <g role="group" aria-label="WorkerEngine implementations">
+    <rect class="card" x="12" y="545" width="936" height="167" rx="9"/>
+    <text class="ink" x="32" y="578" font-size="21" font-weight="650">WorkerEngine implementations</text>
+    <path class="rule" d="M13 593 H947 M32 665 H928"/>
+    <g class="ink" font-size="16" font-weight="650">
+      <text x="32" y="620">iOS and Android hosts today</text>
+      <text x="32" y="648">Web host today</text>
+      <text x="32" y="693">Rust core on native hosts (planned)</text>
+    </g>
+    <g class="detail" font-size="16">
+      <text x="345" y="620">The product runs in a WKWebView on iOS or a WebView on Android.</text>
+      <text x="345" y="648">dotli runs QuickJS in a dedicated Web Worker.</text>
+      <text x="345" y="693">QuickJS for JavaScript workers or Wasmi for WebAssembly workers.</text>
+    </g>
+  </g>
+</svg>

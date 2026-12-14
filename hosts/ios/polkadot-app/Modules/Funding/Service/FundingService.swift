@@ -107,6 +107,14 @@ final class FundingService: FundingServiceProtocol, @unchecked Sendable {
             throw FundingStartError.noQuote
         }
 
+        state.withLock { $0.quotes[entryId, default: FundingSessionQuotes()].selectsProvider = true }
+        defer {
+            let screensClosed = state.withLock { state in
+                state.quotes[entryId]?.selectsProvider = false
+                return state.quotes[entryId]?.screensClosed == true
+            }
+            if screensClosed { resolvePresentation(entryId, with: .dismissed) }
+        }
         let selected = try await runtimeSlot.built()
             .selectFundingProvider(intent: entryId, providerId: provider, quoteId: quoteId)
         guard isPresenting(entryId) else { throw FundingStartError.left }
@@ -128,11 +136,12 @@ final class FundingService: FundingServiceProtocol, @unchecked Sendable {
     func leave(_ entryId: String) {
         guard isPresenting(entryId) else { return }
 
-        // The core forgets the session's start on its best quote when the
-        // overlay closes, so only the host's own flag is cleared.
-        disarm(entryId)
-        resolvePresentation(entryId, with: .dismissed)
-        finishFollowers(of: entryId)
+        defer { finishFollowers(of: entryId) }
+        let isStarting = state.withLock { state in
+            state.quotes[entryId]?.screensClosed = true
+            return state.quotes[entryId]?.isStarting == true
+        }
+        if !isStarting { resolvePresentation(entryId, with: .dismissed) }
     }
 
     func cancel(_ entryId: String) async throws -> CancelOutcome {
@@ -378,13 +387,17 @@ private extension FundingService {
         runtime?.startFundingWhenQuoted(intent: entryId, requestId: requestId)
     }
 
-    /// A session the core handed to its best quote is reported started.
+    /// A session the core handed to its best quote is reported started. One
+    /// whose screens were closed and that ended before starting is dropped.
     func startedWhenQuoted(_ entryId: String) {
         let armed = state.withLock { $0.quotes[entryId]?.startsWhenQuoted == true }
-        guard armed, isPresenting(entryId), runtime?.fundingSession(intent: entryId)?.providerId != nil else { return }
+        guard armed, isPresenting(entryId) else { return }
 
-        state.withLock { $0.quotes[entryId]?.startsWhenQuoted = false }
-        resolvePresentation(entryId, with: .started)
+        let started = runtime?.fundingSession(intent: entryId)?.providerId != nil
+        if started { state.withLock { $0.quotes[entryId]?.startsWhenQuoted = false } }
+        if started || state.withLock({ $0.quotes[entryId]?.screensClosed == true }) && entry(entryId).hasEnded {
+            resolvePresentation(entryId, with: started ? .started : .dismissed)
+        }
     }
 
     func takeQuotes(for entryId: String) {

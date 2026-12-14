@@ -20,10 +20,8 @@ struct CoinageBalanceBreakdownViewModel {
 protocol AssetDetailsViewModelProtocol: Observation.Observable {
     var balanceCardModel: AssetDetailsBalanceCard.ViewModel? { get set }
     var showsRestoredBalanceHint: Bool { get set }
-    /// This installation's on-chain registration has not landed in the expected time (D4).
     var isUpdating: Bool { get set }
 
-    var onAddMoney: (() -> Void)? { get set }
     var onSendMoney: (() -> Void)? { get set }
     var onOpenBackupSettings: (() -> Void)? { get set }
 
@@ -31,10 +29,6 @@ protocol AssetDetailsViewModelProtocol: Observation.Observable {
     var onTopUp: (() -> Void)? { get set }
 
     var coinageBreakdown: CoinageBalanceBreakdownViewModel? { get set }
-    #if TESTNET_FEATURE
-        var isTestnetTopUpInProgress: Bool { get set }
-        var onTestnetTopUp: (() -> Void)? { get set }
-    #endif
 }
 
 @Observable
@@ -43,7 +37,6 @@ class AssetDetailsViewModel: AssetDetailsViewModelProtocol {
     var showsRestoredBalanceHint: Bool = false
     var isUpdating: Bool = false
 
-    var onAddMoney: (() -> Void)?
     var onSendMoney: (() -> Void)?
     var onOpenBackupSettings: (() -> Void)?
 
@@ -51,8 +44,4 @@ class AssetDetailsViewModel: AssetDetailsViewModelProtocol {
     var onTopUp: (() -> Void)?
 
     var coinageBreakdown: CoinageBalanceBreakdownViewModel?
-    #if TESTNET_FEATURE
-        var isTestnetTopUpInProgress: Bool = false
-        var onTestnetTopUp: (() -> Void)?
-    #endif
 }

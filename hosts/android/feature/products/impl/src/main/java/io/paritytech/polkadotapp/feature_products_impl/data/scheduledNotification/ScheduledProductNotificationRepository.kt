@@ -22,7 +22,7 @@ interface ScheduledProductNotificationRepository {
 
     suspend fun exists(productId: ProductId, notificationId: NotificationId): Boolean
 
-    suspend fun delete(productId: ProductId, notificationId: NotificationId)
+    suspend fun delete(productId: ProductId, notificationId: NotificationId): Boolean
 
     suspend fun deleteAllByProduct(productId: ProductId)
 }
@@ -54,8 +54,8 @@ class RealScheduledProductNotificationRepository @Inject constructor(
         return dao.exists(productId, notificationId.value)
     }
 
-    override suspend fun delete(productId: ProductId, notificationId: NotificationId) {
-        dao.delete(productId, notificationId.value)
+    override suspend fun delete(productId: ProductId, notificationId: NotificationId): Boolean {
+        return dao.delete(productId, notificationId.value) > 0
     }
 
     override suspend fun deleteAllByProduct(productId: ProductId) {

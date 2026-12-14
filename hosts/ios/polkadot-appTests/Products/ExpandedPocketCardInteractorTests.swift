@@ -1,5 +1,4 @@
 import Foundation
-import IssueMonitoring
 import Products
 import Testing
 import TrUAPIHost
@@ -78,8 +77,7 @@ private final class RecordingRuntimeFactory: ExpandedPocketCardRuntimeMaking {
                 resolver: StubProductResolver()
             ),
             schemeHandlerProxy: SchemeHandlerProxy(),
-            logger: Logger.shared,
-            hostEventRecorder: NoopHostEventRecorder()
+            logger: Logger.shared
         )
     }
 }

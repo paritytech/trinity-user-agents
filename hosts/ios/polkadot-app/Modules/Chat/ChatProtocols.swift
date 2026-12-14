@@ -77,6 +77,8 @@ protocol ChatInteractorOutputProtocol: AnyObject {
     func didFailReclaim(messageId: Chat.MessageId, error: Error)
 
     func didRemoveChat()
+
+    func didFailSendToLeftChat()
 }
 
 @MainActor
@@ -107,6 +109,8 @@ protocol ChatWireframeProtocol: AnyObject, AlertPresentable, ErrorPresentable {
     )
 
     func dismissChat(from view: ControllerBackedProtocol?)
+
+    func dismissPresentedScreens(from view: ControllerBackedProtocol?)
 
     func showChatRequestConfirmation(
         from view: ControllerBackedProtocol?,

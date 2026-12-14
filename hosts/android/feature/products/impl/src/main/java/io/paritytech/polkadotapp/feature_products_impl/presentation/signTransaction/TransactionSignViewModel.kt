@@ -10,12 +10,10 @@ import io.paritytech.polkadotapp.common.utils.flowOf
 import io.paritytech.polkadotapp.common.utils.inBackground
 import io.paritytech.polkadotapp.common.utils.launchUnit
 import io.paritytech.polkadotapp.common.utils.withLoading
-import io.paritytech.polkadotapp.feature_account_api.domain.derivation.asDisplayString
-import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningAccount
-import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningContext
-import io.paritytech.polkadotapp.feature_products_api.model.signing.SigningContextHolder
 import io.paritytech.polkadotapp.feature_products_impl.domain.signTransaction.ParsedSigningContent
 import io.paritytech.polkadotapp.feature_products_impl.domain.signTransaction.TransactionSignInteractor
+import io.paritytech.polkadotapp.feature_products_impl.model.signing.SigningContext
+import io.paritytech.polkadotapp.feature_products_impl.model.signing.SigningContextHolder
 import io.paritytech.polkadotapp.feature_products_impl.presentation.productBotManagement.ProductsRouter
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -53,7 +51,7 @@ class TransactionSignViewModel @Inject constructor(
         combineResults(parsedResult, humanReadableResult) { parsed, humanReadable ->
             TransactionSignUiState(
                 requesterName = signingContext.requesterName,
-                requesterIconUrl = signingContext.requesterIconUrl,
+                requesterIcon = RequesterIcon.Url(signingContext.requesterIconUrl),
                 content = parsed.toSigningContent(humanReadable),
                 signingAccount = interactor.account.toUi(),
                 signing = isSigning,
@@ -65,6 +63,9 @@ class TransactionSignViewModel @Inject constructor(
         .inBackground()
         .stateIn(this, SharingStarted.Eagerly, LoadingState.Loading)
 
+    /** The request's answer. The core gives it too, by withdrawing the request, so the sheet closes on it. */
+    val answered = flowOf { signingContext.await() }
+
     override fun onApproveClicked() = launchUnit {
         if (signing.value) return@launchUnit
 
@@ -72,11 +73,11 @@ class TransactionSignViewModel @Inject constructor(
 
         Timber.d("Approve clicked for ${signingContext.requesterName}")
 
-        signingContext.approve { interactor.sign() }
+        signingContext.approve()
             .onSuccess {
                 showMessage(RCommon.string.sign_transaction_signed)
 
-                router.back()
+                close()
             }
             .onFailure { showPresentationError(SigningFailedPresentationError(it)) }
 
@@ -91,10 +92,12 @@ class TransactionSignViewModel @Inject constructor(
         signingContext.deliverRejection()
             .onFailure { showPresentationError(UnexpectedPresentationError(it)) }
 
-        router.back()
+        close()
 
         signing.value = false
     }
+
+    fun close() = router.closeSignTransaction()
 
     override fun onDetailsClicked() {
         showingDetails.value = true
@@ -109,17 +112,6 @@ class TransactionSignViewModel @Inject constructor(
 
         signingContext.onAbandoned()
         signingContextHolder.clear(signingContext)
-    }
-
-    private fun SigningAccount.toUi(): SigningAccountUi {
-        return when (this) {
-            is SigningAccount.Product -> SigningAccountUi.Product(
-                productId = accountId.productId,
-                derivationIndex = accountId.index.asDisplayString(),
-            )
-
-            SigningAccount.IdentityAccount -> SigningAccountUi.IdentityAccount
-        }
     }
 
     private fun ParsedSigningContent.toSigningContent(humanReadable: String): SigningContent {

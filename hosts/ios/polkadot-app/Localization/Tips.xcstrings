@@ -44,7 +44,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Network status"
+            "value": "Network Status"
           }
         }
       }
@@ -68,7 +68,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Scan a QR code"
+            "value": "Scan a QR Code"
           }
         }
       }

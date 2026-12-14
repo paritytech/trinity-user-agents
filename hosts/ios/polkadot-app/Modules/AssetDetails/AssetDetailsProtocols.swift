@@ -16,32 +16,20 @@ protocol AssetDetailsViewProtocol: ControllerBackedProtocol {
     func didReceive(topUpLoading: Bool)
 
     func didReceive(coinageBreakdown: CoinageBalanceBreakdownViewModel)
-    #if TESTNET_FEATURE
-        func didReceive(testnetTopUpLoading: Bool)
-    #endif
 }
 
 @MainActor
 protocol AssetDetailsPresenterProtocol: AnyObject {
     func setup()
     func onSendMoney()
-    func onAddMoney()
     func onOpenBackupSettings()
     func onTopUp()
-
-    #if TESTNET_FEATURE
-        func onTestnetTopUp()
-    #endif
 }
 
 protocol AssetDetailsInteractorInputProtocol: AnyObject {
     func setup()
 
     func openTopUp()
-
-    #if TESTNET_FEATURE
-        func topUp()
-    #endif
 }
 
 @MainActor
@@ -63,16 +51,11 @@ protocol AssetDetailsInteractorOutputProtocol: AnyObject {
         holdings: CoinageHoldings,
         denominations: DenominationBreakdownContext
     )
-    #if TESTNET_FEATURE
-        func didCompleteTopUp(_ result: Result<Void, Error>)
-    #endif
 }
 
 @MainActor
 protocol AssetDetailsWireframeProtocol: AlertPresentable, ErrorPresentable {
     func showTransfer(from view: ControllerBackedProtocol?, chainAsset: ChainAsset)
-
-    func showAddTokens(from view: ControllerBackedProtocol?)
 
     func showBackupSettings()
 }

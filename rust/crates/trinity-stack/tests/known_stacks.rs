@@ -5,12 +5,14 @@
 use std::{collections::BTreeMap, fs, path::PathBuf};
 use trinity_stack::{known_stack, known_stack_links, open};
 
-/// Each file in `stacks/` with `extension`, by stack name.
+/// Each file in `stacks/` with `extension`, by stack name, leaving out the host build configs
+/// (`*.build.json`) kept beside the copies.
 fn find_stack_files(extension: &str) -> BTreeMap<String, PathBuf> {
 	fs::read_dir(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../stacks"))
 		.expect("stacks/ is unreadable")
 		.map(|entry| entry.expect("stacks/ is unreadable").path())
 		.filter(|path| path.extension().is_some_and(|found| found == extension))
+		.filter(|path| !path.to_string_lossy().ends_with(".build.json"))
 		.map(|path| {
 			let name = path.file_stem().expect("no file name").to_string_lossy().into_owned();
 			(name, path)

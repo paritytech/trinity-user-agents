@@ -52,14 +52,6 @@ final class MockRemoteConfigManager: RemoteConfigManaging {
         return CompoundOperationWrapper.createWithResult(chainsToReturn)
     }
 
-    func asyncWaitXcmTransfers<T: Decodable>() -> CompoundOperationWrapper<T> {
-        CompoundOperationWrapper.createWithError(NSError(domain: "mock", code: 0))
-    }
-
-    func asyncWaitXcmGeneralConfig<T: Decodable>() -> CompoundOperationWrapper<T> {
-        CompoundOperationWrapper.createWithError(NSError(domain: "mock", code: 0))
-    }
-
     func asyncWaitW3sMerchants<T: Decodable>() -> CompoundOperationWrapper<T> {
         CompoundOperationWrapper.createWithError(NSError(domain: "mock", code: 0))
     }

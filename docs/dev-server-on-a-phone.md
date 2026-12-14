@@ -43,11 +43,11 @@ page runs as that product: its accounts, and the storage and permissions that
 product has on the TrUAPI runtime on this device. The name is the product's id
 on the build's network, so it ends in the network's TLD: `.testnet` on
 previewnet, `.paseo` on Paseo, `.dot` on Polkadot. A name under another TLD
-does not open. A product the native runtime runs, the default in the
-iOS DevCI build, keeps storage the page does not see. A product that signs
-without asking, such as `peopl.testnet` on previewnet, does so from the
-development server too. The name must be one the app accepts as a product id,
-a dotNS name such as `humanity.testnet` or `localhost[:port]`.
+does not open. On Android, a product the native runtime runs keeps storage the
+page does not see. A product that signs without asking, such as `peopl.testnet`
+on previewnet, does so from the development server too. The name must be one
+the app accepts as a product id, a dotNS name such as `humanity.testnet` or
+`localhost[:port]`.
 
 On Android a tab keeps the address it was opened with, so it runs as the same
 product when it wakes from sleep or the app restores it after a restart, even
@@ -59,8 +59,8 @@ when the page's own navigation drops the query.
   gives a local product, whichever address the phone reached the server by.
   Storage, permissions and account derivation key off that identifier, so two
   servers on the same port are the same product to the app.
-- It always runs on the TrUAPI runtime, whichever runtime the debug toggle
-  selects for dotNS products.
+- It always runs on the TrUAPI runtime, whichever runtime the Android debug
+  toggle selects for dotNS products.
 - A `localhost` product can sign as any other product's account without asking.
   That is why only development builds open one.
 

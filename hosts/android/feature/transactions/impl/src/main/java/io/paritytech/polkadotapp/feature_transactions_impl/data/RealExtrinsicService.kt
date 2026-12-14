@@ -21,6 +21,7 @@ import io.paritytech.polkadotapp.chains.util.tip
 import io.paritytech.polkadotapp.chains.util.utilityAsset
 import io.paritytech.polkadotapp.common.domain.model.toDataByteArray
 import io.paritytech.polkadotapp.common.utils.CoroutineDispatchers
+import io.paritytech.polkadotapp.common.utils.mapCancellableCatching
 import io.paritytech.polkadotapp.common.utils.orZero
 import io.paritytech.polkadotapp.common.utils.runCancellableCatching
 import io.paritytech.polkadotapp.common.utils.takeWhileInclusive
@@ -125,11 +126,11 @@ class RealExtrinsicService @Inject constructor(
         options: ExtrinsicService.SubmissionOptions,
         submissionFailureRecovery: ExtrinsicSubmissionFailureRecoveryStrategy,
         formExtrinsic: FormMultiExtrinsic
-    ): Result<List<Result<ExtrinsicStatus.InBlock>>> {
+    ): Result<List<Result<ExtrinsicStatus.InBlock>>> = withContext(coroutineDispatchers.io) {
         // submissionFailureRecovery is not applied to multi-extrinsic batches: resubmitting one
         // nonce-sequenced extrinsic mid-batch needs dedicated handling and is out of scope here.
-        return runCatching { buildSubmittableExtrinsicMulti(chain, options, formExtrinsic) }
-            .mapCatching { submissions ->
+        runCancellableCatching { buildSubmittableExtrinsicMulti(chain, options, formExtrinsic) }
+            .mapCancellableCatching { submissions ->
                 val allWork = coroutineScope {
                     submissions.mapIndexed { index, submission ->
                         Timber.d("Submitting tx ${index / submissions.size}")

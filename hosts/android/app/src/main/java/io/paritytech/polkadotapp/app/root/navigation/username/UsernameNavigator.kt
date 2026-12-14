@@ -5,8 +5,6 @@ import io.paritytech.polkadotapp.app.root.navigation.BaseNavigator
 import io.paritytech.polkadotapp.app.root.navigation.LegalUrls
 import io.paritytech.polkadotapp.app.root.navigation.NavigationHolder
 import io.paritytech.polkadotapp.common.presentation.BrowserNavigator
-import io.paritytech.polkadotapp.common.utils.toPayloadBundle
-import io.paritytech.polkadotapp.feature_backup_api.presentation.BackupFoundPayload
 import io.paritytech.polkadotapp.feature_usernames_impl.presentation.UsernamesRouter
 import javax.inject.Inject
 
@@ -18,19 +16,16 @@ class UsernameNavigator @Inject constructor(
         performNavigation(R.id.action_global_to_main_graph)
     }
 
-    override fun openBackupFound(payload: BackupFoundPayload) {
-        performNavigation(
-            actionId = R.id.action_claim_username_to_backupFoundBottomSheet,
-            args = payload.toPayloadBundle()
-        )
+    override fun openCreateWallet() {
+        performNavigation(R.id.action_claim_username_to_createWalletFragment)
+    }
+
+    override fun openWriteDownPhrase() {
+        performNavigation(R.id.action_claim_username_to_writeDownPhraseFragment)
     }
 
     override fun openRecoverOptions() {
         performNavigation(R.id.action_claim_username_to_recoverOptionsBottomSheet)
-    }
-
-    override fun openRecoverOptionsFromClaimUnavailable() {
-        performNavigation(R.id.action_claim_unavailable_to_recoverOptionsBottomSheet)
     }
 
     override fun openRegistrationQueue() {

@@ -311,8 +311,9 @@ pub async fn attest(config: &AttestConfig<'_>) -> Result<String> {
 
 	// A reserved base name that is already registered can never be claimed,
 	// yet the reservation would hold that stem's queue for the whole
-	// reservation window; neither the backend nor the gateway checks it. Ask
-	// the registrar first.
+	// reservation window; neither the backend nor the gateway checks it. From
+	// dotNS 2.0.1 the gateway refuses a granted name, failing the whole
+	// attestation. Ask dotNS first.
 	if let Some(reserved) = config.reserved_username.as_deref() {
 		if !is_registrable_full_label(reserved) {
 			bail!(
@@ -323,8 +324,8 @@ pub async fn attest(config: &AttestConfig<'_>) -> Result<String> {
 		}
 		if !reader.label_available(reserved).await? {
 			bail!(
-				"reserved username {reserved:?} is already registered on dotNS; a reservation \
-                 for it could never be claimed and would lock the stem's reservation queue"
+				"reserved username {reserved:?} is already registered on dotNS or held by a \
+                 governance grant, so a reservation for it cannot be claimed"
 			);
 		}
 	}

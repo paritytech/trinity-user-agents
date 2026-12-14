@@ -63,6 +63,21 @@ pub trait FrameSink: Send + Sync {
 	fn emit_frame(&self, frame: Vec<u8>);
 }
 
+/// Receives each tree delivered by one Pocket render. Dropping it flushes the last face.
+pub type PocketFaceRecorder = Box<dyn FnMut(&latest::RendererNode) + Send>;
+
+/// Storage for the latest rendered faces that Pocket displays offline.
+pub trait PocketFaceStore: Send + Sync {
+	/// Start recording one side of a card until its render ends.
+	fn open_recorder(
+		&self,
+		product_id: &ProductId,
+		card_id: &str,
+		side: latest::PocketCardSide,
+		spawner: &Spawner,
+	) -> PocketFaceRecorder;
+}
+
 /// Dev-only sink that observes host debug events at the core's two frame choke
 /// points. A host that does not enable the debugger leaves it unset and the tap
 /// is inert. Fire-and-forget by construction: [`DebugSink::emit`] must not block
@@ -232,6 +247,12 @@ impl<Role> HostRuntime<Role> {
 		self.services.install_pocket_platform(platform)
 	}
 
+	/// Install storage for Pocket renders started after this call. Returns whether this
+	/// call installed the store. A host keeps the same store for its lifetime.
+	pub fn set_pocket_face_store(&self, store: Arc<dyn PocketFaceStore>) -> bool {
+		self.services.install_pocket_face_store(store)
+	}
+
 	/// Install the host's [`FundingPlatform`], the native funding overlay.
 	///
 	/// Set-once. Returns whether this call installed it. Call it before
@@ -303,14 +324,6 @@ impl<Role> HostRuntime<Role> {
 	#[instrument(skip_all, fields(runtime.method = "host_runtime.set_contacts_platform"))]
 	pub fn set_contacts_platform(&self, platform: Arc<dyn ContactsPlatform>) -> bool {
 		self.services.install_contacts_platform(platform)
-	}
-
-	/// Tell the core the host's contacts changed, so no handle resolves from
-	/// what it cached before. Call it whenever a contact is removed or blocked;
-	/// the next transaction naming a contact reads the list again.
-	#[instrument(skip_all, fields(runtime.method = "host_runtime.notify_contacts_changed"))]
-	pub fn notify_contacts_changed(&self) {
-		self.services.contact_handle_cache.clear();
 	}
 
 	/// The stack this host runs.
@@ -654,8 +667,9 @@ impl HostRuntime<PairingHost> {
 	/// Activate a canonical session blob supplied by an external encrypted
 	/// session owner without writing the blob to core storage.
 	///
-	/// Success means decoding, username resolution, replacement fencing, and
-	/// connected-session installation have completed.
+	/// Success means decoding, replacement fencing, and connected-session
+	/// installation have completed. The session's usernames are looked up
+	/// afterwards.
 	#[instrument(skip_all, fields(runtime.method = "pairing_host_runtime.activate_external_session"))]
 	pub async fn activate_external_session(&self, blob: &[u8]) -> Result<(), v01::GenericError> {
 		self.role.session().activate_external_session(blob).await.map_err(Into::into)
@@ -663,9 +677,10 @@ impl HostRuntime<PairingHost> {
 
 	/// Await restoration of the persisted auth-session blob.
 	///
-	/// Success means decoding, username resolution, stale-read fencing, and
-	/// connected-session installation have completed, so product frames may
-	/// immediately use the restored authority session.
+	/// Success means decoding, stale-read fencing, and connected-session
+	/// installation have completed, so product frames may immediately use the
+	/// restored authority session. The session's usernames are looked up
+	/// afterwards.
 	#[instrument(skip_all, fields(runtime.method = "pairing_host_runtime.activate_stored_session"))]
 	pub async fn activate_stored_session(&self) -> Result<(), v01::GenericError> {
 		self.role.session().activate_stored_session().await.map_err(Into::into)
@@ -1185,6 +1200,8 @@ impl HostRuntime<SigningHost> {
 		let keys = Arc::new(signing_host.clone());
 		let secrets = Arc::new(signing_host);
 		let imported = crate::nft::ImportedSecretStore::new(encrypted);
+		let budget = scarcity_move_budget(&self.services);
+		let claims = crate::pgas_claims::PgasClaims::new(durable.clone());
 		let deps = crate::nft::NftLedgerDeps {
 			db,
 			installation,
@@ -1193,6 +1210,8 @@ impl HostRuntime<SigningHost> {
 			secrets,
 			imported,
 			recovery,
+			budget,
+			claims,
 		};
 		Some(crate::nft::NftLedger::new(deps))
 	}
@@ -1479,8 +1498,8 @@ fn start_durable_engine(
 }
 
 /// The durable transaction engine over `db`, reading and submitting through
-/// the runtime's chain connections. It serves PGAS claims, and NFT transfers
-/// when an Asset Hub genesis is configured.
+/// the runtime's chain connections. It serves the domains
+/// [`durable_registry`] registers.
 #[cfg(not(target_arch = "wasm32"))]
 fn durable_engine(
 	services: &RuntimeServices,
@@ -1507,10 +1526,10 @@ fn durable_engine(
 	})
 }
 
-/// The domains the durable engine serves, on Asset Hub: PGAS claims that
-/// `claim_builder` builds, and NFT transfers on the Scarcity pallet. NFT
-/// transfers need encrypted storage, which keeps the secrets of imported item
-/// keys.
+/// The domains the durable engine serves: on Asset Hub, PGAS claims that
+/// `claim_builder` builds and NFT transfers on the Scarcity pallet, and on
+/// People, Honour votes and clears. NFT transfers need encrypted storage,
+/// which stores the secrets of imported item keys.
 #[cfg(not(target_arch = "wasm32"))]
 fn durable_registry(
 	services: &RuntimeServices,
@@ -1520,10 +1539,12 @@ fn durable_registry(
 	use crate::{
 		nft::{ImportedSecretStore, ScarcityTransfersDeps, with_scarcity_transfers},
 		pgas_claims::with_pgas_claims,
+		runtime::with_honour,
 	};
 
 	let genesis = services.asset_hub_chain_genesis_hash().into();
 	let registry = with_pgas_claims(crate::durable::DurableRegistry::new(), genesis, claim_builder);
+	let registry = with_honour(registry, services.stack().chains().people.into());
 	let Some(encrypted) = services.encrypted_storage() else {
 		tracing::warn!("no encrypted storage set, NFT transfers are off");
 		return registry;
@@ -1532,12 +1553,21 @@ fn durable_registry(
 	let deps = ScarcityTransfersDeps {
 		storage: chain.clone(),
 		heads: chain,
-		genesis: services.asset_hub_chain_genesis_hash().into(),
+		genesis,
 		signer,
 		imported: ImportedSecretStore::new(encrypted),
 		extrinsics: services.extrinsics.clone(),
+		budget: scarcity_move_budget(services),
 	};
 	with_scarcity_transfers(registry, deps)
+}
+
+/// Reads the fee-less move budget of the Scarcity pallet on Asset Hub.
+#[cfg(not(target_arch = "wasm32"))]
+fn scarcity_move_budget(services: &RuntimeServices) -> Arc<crate::nft::ScarcityMoveBudget> {
+	let chain = Arc::new(services.chain.clone());
+	let genesis = services.asset_hub_chain_genesis_hash().into();
+	Arc::new(crate::nft::ScarcityMoveBudget::new(chain.clone(), chain, genesis))
 }
 
 /// Starts tracking what NFT item keys hold on Asset Hub, which runs the
@@ -1652,7 +1682,7 @@ impl HostRuntime<SigningHost> {
 		std::time::SystemTime::now()
 			.duration_since(std::time::UNIX_EPOCH)
 			.map(|now| crate::statement_allowance::renewal::next_tick_delay(now.as_secs()))
-			.unwrap_or(std::time::Duration::from_secs(3_600))
+			.unwrap_or(std::time::Duration::from_hours(1))
 	}
 	/// The most recent pass the in-process renewal loop ran.
 	///
@@ -1683,10 +1713,9 @@ pub struct ConnectionAdapters {
 	pub permission_status: Option<Arc<dyn PermissionStatusHost>>,
 	/// SDK and internal network connections must share an execution's one-use grants.
 	pub permission_grants: Arc<crate::host_internal::permissions::TemporaryPermissions>,
-	pub chat: Arc<ActionChannel<truapi::versioned::chat::HostChatActionSubscribeItem>>,
-	pub renderer: Arc<ActionChannel<truapi::versioned::renderer::HostRendererActionSubscribeItem>>,
-	pub renderer_failures:
-		Arc<ActionChannel<truapi::versioned::renderer::HostRendererFailureSubscribeItem>>,
+	pub chat: Arc<ActionChannel<truapi::latest::HostChatActionSubscribeItem>>,
+	pub renderer: Arc<ActionChannel<truapi::latest::HostRendererActionSubscribeItem>>,
+	pub renderer_failures: Arc<ActionChannel<truapi::latest::HostRendererFailureSubscribeItem>>,
 	pub pocket_platform: Option<Arc<dyn PocketPlatform>>,
 	pub game_platform: Option<Arc<dyn GamePlatform>>,
 	/// Control of the card face under this connection's Widget, when the host draws one.
@@ -1978,31 +2007,48 @@ impl ProductRuntimeControl {
 		truapi::Subscription<v01::RendererNode, truapi::CallError<v01::GenericError>>,
 		ProductRuntimeError,
 	> {
-		self.connection()?.renderer_access()?;
-		let mut back = match &request.context {
-			truapi::latest::RenderContext::PocketCardBack { card_id } => {
-				Some((self.connection.clone(), card_id.clone()))
+		use core::task::{Poll, ready};
+		use latest::{PocketCardSide, RenderContext};
+		let connection = self.connection()?;
+		connection.renderer_access()?;
+		let (mut record, mut back) = match &request.context {
+			RenderContext::PocketCard { card_id } => {
+				(connection.record_pocket_face(card_id, PocketCardSide::Front), None)
 			},
-			_ => None,
+			RenderContext::PocketCardBack { card_id } => (
+				connection.record_pocket_face(card_id, PocketCardSide::Back),
+				Some((self.connection.clone(), card_id.clone())),
+			),
+			_ => (None, None),
 		};
 		let request = truapi::versioned::renderer::ProductRendererRenderRequest::from_latest(
 			request,
 			RENDER_REQUEST_VERSION_EVERY_PRODUCT_DECODES,
 		);
 		let transport: Arc<dyn Transport> = self.transport.clone();
-		let stream = crate::generated::dispatcher::renderer_render(
+		let mut stream = crate::generated::dispatcher::renderer_render(
 			&self.host_subscriptions,
 			transport,
 			request,
 		);
-		let stream = stream.map(move |item| {
-			let first_back = back.take();
-			let mut node = item.map_err(crate::interrupt::interrupt_into_latest)?.into_latest();
-			node.clear_refused_inline_images();
-			if let Some((connection, card_id)) = first_back {
-				connection.mark_back_drawn(card_id);
-			}
-			Ok(node)
+		let stream = futures::stream::poll_fn(move |cx| {
+			let end = match ready!(stream.poll_next_unpin(cx)) {
+				Some(Ok(item)) => {
+					let mut node = item.into_latest();
+					node.clear_refused_inline_images();
+					if let Some((connection, card_id)) = back.take() {
+						connection.mark_back_drawn(card_id);
+					}
+					if let Some(record) = &mut record {
+						record(&node);
+					}
+					return Poll::Ready(Some(Ok(node)));
+				},
+				Some(Err(error)) => Some(Err(crate::interrupt::interrupt_into_latest(error))),
+				None => None,
+			};
+			record.take();
+			Poll::Ready(end)
 		});
 		Ok(truapi::Subscription::new(stream))
 	}
@@ -2102,13 +2148,6 @@ impl FundingProviderLink for WorkerFundingLink {
 }
 
 impl ProductRuntime {
-	/// Tell the core the host's contacts changed, so no handle resolves from
-	/// what it cached before. For an embedder that holds only this runtime;
-	/// one holding the host runtime calls it there.
-	pub fn notify_contacts_changed(&self) {
-		self.admin.product_runtime.connection().services().contact_handle_cache.clear();
-	}
-
 	/// Build a product-facing host core around a platform implementation and
 	/// outgoing frame sink.
 	#[instrument(skip_all, fields(runtime.method = "product_runtime.from_platform_with_config"))]

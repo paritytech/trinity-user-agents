@@ -1,5 +1,5 @@
-//! An AutoSigning grant or a blessed caller waives the per-call confirmation on
-//! the signing role.
+//! What signs without a per-call confirmation on the signing role: a product's
+//! own account, a kept AutoSigning key, and a blessed caller.
 
 use super::*;
 use crate::{
@@ -70,70 +70,32 @@ fn a_granted_product_signs_raw_without_a_prompt() {
 	);
 }
 
+/// The deprecated API's signatures are not domain-separated from transaction
+/// signatures, but a product signs transactions with its own account without a
+/// prompt anyway, so the deprecated API does not ask either.
 #[test]
-fn an_ungranted_product_still_prompts_for_raw_signing() {
+fn the_unwatermarked_raw_signing_api_signs_with_the_products_own_account_without_a_prompt() {
 	let platform = granting_platform();
 	let (services, activation) = signing_runtime_with_platform(platform.clone());
 	futures::executor::block_on(activation.activate_local_session(RootEntropy::new(ENTROPY)))
 		.expect("activation succeeds");
 	let runtime = product_runtime(services, activation);
-
-	let error = futures::executor::block_on(
-		runtime.sign_raw(&CallContext::default(), raw_request("myapp.dot")),
-	)
-	.expect_err("the stub declines the confirmation");
-
-	assert!(matches!(
-		error,
-		CallError::Domain(HostSignRawError::V1(v01::HostSignPayloadError::Rejected))
-	));
-	assert_eq!(
-		platform
-			.sign_raw_reviews
-			.lock()
-			.expect("raw signing review list mutex poisoned")
-			.len(),
-		1,
-		"without a grant the user is asked exactly once",
-	);
-}
-
-#[test]
-fn a_grant_does_not_cover_the_unwatermarked_raw_signing_api() {
-	// The deprecated API's signatures are not domain-separated from
-	// transaction signatures, so a standing grant must not waive its prompt.
-	let platform = granting_platform();
-	let (services, activation) = signing_runtime_with_platform(platform.clone());
-	futures::executor::block_on(activation.activate_local_session(RootEntropy::new(ENTROPY)))
-		.expect("activation succeeds");
-	let runtime = product_runtime(services, activation);
-	grant_auto_signing(&runtime);
 
 	#[allow(deprecated)]
-	let error = futures::executor::block_on(
+	let signed = futures::executor::block_on(
 		runtime
 			.sign_raw_unwatermarked_deprecated(&CallContext::default(), raw_request("myapp.dot")),
-	)
-	.expect_err("the stub declines the confirmation");
-
-	assert!(matches!(
-		error,
-		CallError::Domain(HostSignRawError::V1(v01::HostSignPayloadError::Rejected))
-	));
-	assert_eq!(
-		platform
-			.sign_raw_reviews
-			.lock()
-			.expect("raw signing review list mutex poisoned")
-			.len(),
-		1,
-		"the unwatermarked API prompts whatever the grant says",
 	);
+
+	signed.expect("the product signs with its own account");
+	assert_eq!(platform.sign_raw_reviews.lock().unwrap().len(), 0);
 }
 
+/// Every product signs raw bytes with its own account without a grant or a
+/// prompt, whether the stack trusts it or not.
 #[test]
-fn a_blessed_product_signs_its_own_account_without_a_grant() {
-	for (product_id, blessed) in [("dim2.dot", true), ("app.dim2.dot", false)] {
+fn any_product_signs_raw_with_its_own_account_without_a_prompt() {
+	for product_id in ["dim2.dot", "app.dim2.dot"] {
 		let platform = granting_platform();
 		let (services, activation) = signing_runtime_with_platform(platform.clone());
 		futures::executor::block_on(activation.activate_local_session(RootEntropy::new(ENTROPY)))
@@ -142,14 +104,10 @@ fn a_blessed_product_signs_its_own_account_without_a_grant() {
 
 		let signed = futures::executor::block_on(
 			runtime.sign_raw(&CallContext::default(), raw_request(product_id)),
-		)
-		.is_ok();
-
-		assert_eq!(
-			(signed, platform.sign_raw_reviews.lock().unwrap().len()),
-			(blessed, usize::from(!blessed)),
-			"{product_id}",
 		);
+
+		signed.unwrap_or_else(|error| panic!("{product_id} signs without a prompt: {error:?}"));
+		assert_eq!(platform.sign_raw_reviews.lock().unwrap().len(), 0, "{product_id}");
 	}
 }
 

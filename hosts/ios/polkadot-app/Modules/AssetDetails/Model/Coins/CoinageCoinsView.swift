@@ -1,3 +1,4 @@
+import GPURendering
 import MetalKit
 import PolkadotUI
 import SwiftUI
@@ -56,11 +57,12 @@ struct CoinageCoinsView: UIViewRepresentable {
     /// The coin under a tap, or `nil` for a tap on empty ground.
     var onTap: (String?) -> Void = { _ in }
     var onSwipe: (Swipe) -> Void = { _ in }
-    /// Both default to the one instance each of these is meant to have, because the view model
-    /// this view is built from is state and callbacks and threading a renderer and a sensor
+    /// Each defaults to the one instance it is meant to have, because the view model
+    /// this view is built from is state and callbacks and threading a renderer, a sensor and the system state
     /// through it would put more in the wrong place than it took out. A test passes its own.
     var loader: CoinageRendererLoading = CoinageRendererLoader.shared
-    var motion: DeviceMotionObservable = DeviceMotionSource.shared
+    var motion: MotionInputProtocol = MotionInput.shared
+    var systemState: GPUSystemState = .shared
 
     func makeCoordinator() -> Coordinator {
         Coordinator(
@@ -69,7 +71,8 @@ struct CoinageCoinsView: UIViewRepresentable {
             focus: focus,
             stripHeight: stripHeight,
             loader: loader,
-            motion: motion
+            motion: motion,
+            systemState: systemState
         ) { measured in
             metrics = measured
         }
@@ -112,6 +115,12 @@ struct CoinageCoinsView: UIViewRepresentable {
             coordinator?.clear = (clearTop, clearHeight)
             coordinator?.window = window
         }
+        field.onVisibility = { [weak coordinator = context.coordinator] visible in
+            coordinator?.visibilityChanged(visible)
+        }
+        field.onWindowPresence = { [weak coordinator = context.coordinator] inWindow in
+            coordinator?.windowPresenceChanged(inWindow)
+        }
 
         return field
     }
@@ -136,10 +145,11 @@ extension CoinageCoinsView {
     /// Owns the renderer, which owns the meshes and the studio, and the field, which owns where
     /// every coin has got to. It outlives both arrangements, which is what lets coins fly between
     /// them instead of being made afresh.
+    @MainActor
     final class Coordinator: NSObject, MTKViewDelegate {
         /// The device and its sample count are needed the moment the view is made; the renderer is
         /// not, because a view with nothing to draw simply draws nothing.
-        let device = MTLCreateSystemDefaultDevice()
+        let device = GPUContext.shared?.device
         let sampleCount: Int
 
         var onTap: (String?) -> Void = { _ in }
@@ -172,9 +182,9 @@ extension CoinageCoinsView {
         /// How tall the coins alone are as last laid out, for placing the band under or over them.
         private var coinsHeight: CGFloat = 0
 
-        private var renderer: CoinageMetalRenderer?
+        var renderer: CoinageMetalRenderer?
         private let field = CoinageCoinField()
-        private let tilt: CoinageTilt
+        let tilt: CoinageTilt
         private let report: (Metrics) -> Void
         private let stripHeight: CGFloat
         private var coins: [CoinageScene.Coin]
@@ -183,7 +193,15 @@ extension CoinageCoinsView {
         private var laidOut: CGSize = .zero
         private var lastFrame: CFTimeInterval?
         private var reported = Metrics()
-        private weak var view: MTKView?
+        weak var view: MTKView?
+        var isVisible = false
+        var isAppActive = false
+        var decision = GPUFramePolicyInputs(isVisible: false).decision
+        let systemState: GPUSystemState
+        private let loader: CoinageRendererLoading
+        /// Off out of a window and once detached, so a renderer that arrives then is dropped.
+        var wantsRenderer = true
+        private var systemStateToken: ObservationToken?
 
         init(
             coins: [CoinageScene.Coin],
@@ -191,7 +209,8 @@ extension CoinageCoinsView {
             focus: CoinageArrangement.Focus?,
             stripHeight: CGFloat,
             loader: CoinageRendererLoading,
-            motion: DeviceMotionObservable,
+            motion: MotionInputProtocol,
+            systemState: GPUSystemState,
             report: @escaping (Metrics) -> Void
         ) {
             self.coins = coins
@@ -199,18 +218,13 @@ extension CoinageCoinsView {
             self.focus = focus
             self.stripHeight = stripHeight
             self.report = report
+            self.systemState = systemState
+            self.loader = loader
             tilt = CoinageTilt(motion: motion)
             sampleCount = loader.sampleCount(for: device)
             super.init()
 
-            loader.load { [weak self] renderer in
-                guard let self else { return }
-
-                self.renderer = renderer
-                // Whatever the field was told while there was nothing to draw it with.
-                laidOut = .zero
-                run()
-            }
+            loadRenderer()
         }
 
         func attach(to view: CoinageMetalView) {
@@ -218,16 +232,16 @@ extension CoinageCoinsView {
             view.listensForSwipes = !isExpanded
             view.onTap = { [weak self] point in self?.tapped(at: point) }
             view.onSwipe = { [weak self] swipe in self?.onSwipe(swipe) }
-            // The studio turns with the phone even when nothing else is moving, and the view sleeps
-            // whenever nothing is moving, so motion has to wake it rather than be waited for.
-            tilt.onMove = { [weak self] in self?.run() }
-            tilt.start()
-            run()
+            systemStateToken = systemState.observe { [weak self] in self?.applyPolicy() }
+            applyPolicy()
         }
 
         func detach() {
             tilt.stop()
+            systemStateToken = nil
             view = nil
+            wantsRenderer = false
+            renderer = nil
         }
 
         func update(coins: [CoinageScene.Coin], isExpanded: Bool, focus: CoinageArrangement.Focus?) {
@@ -251,6 +265,8 @@ extension CoinageCoinsView {
         }
 
         func draw(in view: MTKView) {
+            // iOS refuses GPU work in the background, and layout can draw synchronously then.
+            guard isAppActive else { return }
             // Nothing to draw with yet. The loader wakes the view when there is.
             guard let renderer else {
                 view.isPaused = true
@@ -280,15 +296,14 @@ extension CoinageCoinsView {
                 in: view,
                 viewport: Self.viewport(of: view),
                 dpr: view.contentScaleFactor,
-                light: fixedLight ?? tilt.turn,
+                light: fixedLight ?? (decision.motionEnabled ? tilt.turn : .zero),
                 lean: fixedLean ?? .zero,
                 coinSet: coinSet,
                 withinTransaction: (view as? CoinageMetalView)?.isDrawingWithinTransaction == true
             )
 
-            if !field.isMoving, reported.isMoving {
-                reported.isMoving = false
-                report(reported)
+            if !field.isMoving {
+                endMovementReport()
             }
 
             if !field.isMoving, !moved {
@@ -313,13 +328,37 @@ extension CoinageCoinsView {
 
 // MARK: - Driving
 
-private extension CoinageCoinsView.Coordinator {
-    /// Wakes the view. Everything else is the springs' business.
-    func run() {
-        lastFrame = nil
-        view?.isPaused = false
+extension CoinageCoinsView.Coordinator {
+    func loadRenderer() {
+        loader.load { [weak self] renderer in
+            // Callers queued during one build are all delivered together, so the first holds it.
+            guard let self, wantsRenderer, self.renderer == nil else { return }
+
+            self.renderer = renderer
+            // Whatever the field was told while there was nothing to draw it with.
+            laidOut = .zero
+            run()
+        }
     }
 
+    /// The card holds the surface still while coins move, so it is told once when they stop or stop being drawn.
+    func endMovementReport() {
+        guard reported.isMoving else { return }
+
+        reported.isMoving = false
+        report(reported)
+    }
+
+    /// Wakes the view unless the frame policy has it paused. Everything else is the springs' business.
+    func run() {
+        lastFrame = nil
+        guard decision.isRunning else { return }
+
+        view?.isPaused = false
+    }
+}
+
+private extension CoinageCoinsView.Coordinator {
     /// Keeps the picked coin and its band at the bottom of the screen as the page scrolls: the
     /// coin is re-aimed, springs and all, and the card is told where the band now is.
     func follow() {

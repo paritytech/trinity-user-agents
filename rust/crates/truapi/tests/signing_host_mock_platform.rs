@@ -48,6 +48,8 @@ use spawner::test_spawner;
 
 /// BIP-39 entropy the local session is activated from.
 const ENTROPY: [u8; 32] = [0xab; 32];
+/// Network suffix of the mock stack, which names the identity account.
+const NETWORK_SUFFIX: &str = "paseo";
 /// dotNS identifier of the product doing the signing.
 const PRODUCT_ID: &str = "myapp.paseo";
 /// Message the product asks to have signed.
@@ -195,8 +197,9 @@ fn a_signing_host_on_the_mock_platform_returns_a_verifiable_signature() {
 	// have built one.
 	assert_eq!(payload.signed_transaction, None);
 
-	// The user was asked, through the mock, before the key was used.
-	assert_eq!(platform.confirmations(), vec![ConfirmKind::SignRaw]);
+	// A product signing with its own account approves nothing the user has not
+	// already granted, so the mock was not asked.
+	assert_eq!(platform.confirmations(), vec![]);
 }
 
 #[test]
@@ -215,11 +218,9 @@ fn the_mock_platform_never_reaches_the_chain_to_sign_raw() {
 	// that is sent the lookup waits out its step budget, seconds longer than
 	// signing takes.
 	let sent_by_activation = first_sent_rpc(&platform, Duration::from_secs(5));
-	assert!(
-		matches!(
-			sent_by_activation.as_slice(),
-			[head] if head.contains(r#""method":"chain_getBlockHash""#)
-		),
+	std::assert_matches!(
+		sent_by_activation.as_slice(),
+		[head] if head.contains(r#""method":"chain_getBlockHash""#),
 		"the username lookup must send one best block request and then wait, or what it sends next can \
 		 land while signing and be counted against it; it sent {sent_by_activation:?}",
 	);
@@ -251,10 +252,10 @@ fn the_mock_platform_never_reaches_the_chain_to_sign_raw() {
 
 #[test]
 fn a_declined_confirmation_withholds_the_signature() {
-	// The mock auto-confirms by default, which is the only reason the signing
-	// test above gets a signature at all. Unless declining actually withholds
-	// one, that default is indistinguishable from a review that is never
-	// consulted, and the passing test above would prove nothing about consent.
+	// The mock auto-confirms by default. Unless declining actually withholds a
+	// signature, that default is indistinguishable from a review that is never
+	// consulted. A product's own account signs without a review, so this signs
+	// with the wallet's identity account, which is always reviewed.
 	let platform = Arc::new(MockPlatform::with_config(MockConfig {
 		confirm_user_actions: false,
 		..MockConfig::default()
@@ -268,11 +269,16 @@ fn a_declined_confirmation_withholds_the_signature() {
 	let sink = Arc::new(RecordingSink::default());
 	let product_runtime = runtime.product_runtime(product, sink.clone());
 
-	let ids = request_ids("signing_sign_raw").expect("known request method");
-	let value = truapi::versioned::signing::HostSignRawRequest::V1(v01::HostSignRawRequest {
-		account: account(),
-		payload: v01::RawPayload::Bytes { bytes: MESSAGE.to_vec() },
-	})
+	let identity = RootEntropy::new(ENTROPY)
+		.derive_identity_keypair(NETWORK_SUFFIX)
+		.expect("identity keypair derives");
+	let ids = request_ids("signing_sign_raw_with_legacy_account").expect("known request method");
+	let value = truapi::versioned::signing::HostSignRawWithLegacyAccountRequest::V1(
+		v01::HostSignRawWithLegacyAccountRequest {
+			signer: subxt::utils::AccountId32(identity.public.to_bytes()).to_string(),
+			payload: v01::RawPayload::Bytes { bytes: MESSAGE.to_vec() },
+		},
+	)
 	.encode();
 	let frame = ProtocolMessage {
 		request_id: "sign:1".to_string(),
@@ -284,7 +290,7 @@ fn a_declined_confirmation_withholds_the_signature() {
 		},
 	};
 	futures::executor::block_on(product_runtime.receive_frame(frame.encode()))
-		.expect("dispatcher accepted the sign_raw frame");
+		.expect("dispatcher accepted the sign_raw_with_legacy_account frame");
 
 	let frames = sink.frames.lock().unwrap().clone();
 	let response = frames
@@ -293,20 +299,20 @@ fn a_declined_confirmation_withholds_the_signature() {
 		.find(|message| {
 			message.payload.trait_id == ids.trait_id && message.payload.method_id == ids.method_id
 		})
-		.expect("dispatcher emitted a sign_raw response");
+		.expect("dispatcher emitted a sign_raw_with_legacy_account response");
 
 	let decoded: Result<
-		truapi::versioned::signing::HostSignRawResponse,
-		truapi::CallError<truapi::versioned::signing::HostSignRawError>,
+		truapi::versioned::signing::HostSignRawWithLegacyAccountResponse,
+		truapi::CallError<truapi::versioned::signing::HostSignRawWithLegacyAccountError>,
 	> = Decode::decode(&mut &response.payload.value[..])
-		.expect("sign_raw response decodes at the wire shape");
-	assert!(
-		matches!(
-			decoded,
-			Err(truapi::CallError::Domain(truapi::versioned::signing::HostSignRawError::V1(
+		.expect("sign_raw_with_legacy_account response decodes at the wire shape");
+	std::assert_matches!(
+		decoded,
+		Err(truapi::CallError::Domain(
+			truapi::versioned::signing::HostSignRawWithLegacyAccountError::V1(
 				v01::HostSignPayloadError::Rejected
-			)))
-		),
+			)
+		)),
 		"a declined review still produced {decoded:?}",
 	);
 	assert_eq!(platform.confirmations(), vec![ConfirmKind::SignRaw]);

@@ -434,7 +434,7 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 					next,
 					Some(Err(latest::HostPaymentBalanceSubscribeError::PermissionDenied))
 				);
-				futures::future::ready(next)
+				core::future::ready(next)
 			})
 			.boxed()
 	}

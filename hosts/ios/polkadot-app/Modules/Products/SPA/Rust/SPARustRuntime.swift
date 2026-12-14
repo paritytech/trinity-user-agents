@@ -7,7 +7,7 @@ import UIKitExt
 /// Rust SPA runtime: opens the product content its strategy names, publishes the scheme
 /// handler, injects the bootstrap + container scripts into the engine, and
 /// returns the page URL. The TrUAPI core serves product requests over its
-/// localhost ws-bridge; no ContainerBridge is installed in rust mode. Camera/mic
+/// localhost ws-bridge. Camera/mic
 /// media capture (getUserMedia) and WebKit's motion request are answered by a
 /// `JSDeviceCapabilityHandler` registered on the engine.
 ///
@@ -27,7 +27,6 @@ actor SPARustRuntime {
     private let productOpening: ProductOpening
     private let schemeHandlerProxy: SchemeHandlerProxy
     private let logger: LoggerProtocol
-    private let hostEventRecorder: HostEventRecording
     private let hostSessionId = UUID()
 
     private var engine: JSEngineProtocol?
@@ -41,15 +40,13 @@ actor SPARustRuntime {
         configuration: SPAConfiguration,
         productOpening: ProductOpening,
         schemeHandlerProxy: SchemeHandlerProxy,
-        logger: LoggerProtocol,
-        hostEventRecorder: HostEventRecording
+        logger: LoggerProtocol
     ) {
         self.executionModel = executionModel
         self.configuration = configuration
         self.productOpening = productOpening
         self.schemeHandlerProxy = schemeHandlerProxy
         self.logger = logger
-        self.hostEventRecorder = hostEventRecorder
     }
 
     deinit {
@@ -103,13 +100,6 @@ extension SPARustRuntime: SPARuntimeProtocol {
         )
 
         try await engine.initialize(with: scriptsFactory.makeScripts() + [.disableZoom])
-
-        hostEventRecorder.record(.webViewCreated(
-            hostSessionID: hostSessionId,
-            origin: .current,
-            truapiHostVersion: truapiHostVersion(),
-            monotonicMilliseconds: HostEventClock.monotonicMilliseconds()
-        ))
 
         // Disposed while initializing: dispose captured nil for the engine,
         // so this start is the only owner left — destroy before bailing.

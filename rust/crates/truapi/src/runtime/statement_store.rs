@@ -175,11 +175,9 @@ impl futures::Stream for StatementStoreSubscriptionStream {
 					return Poll::Ready(None);
 				},
 			};
-			let page =
-				match parse_new_statements_result(state.remote_subscription_id.clone(), &value) {
-					Ok(page) => page,
-					Err(_) => continue,
-				};
+			let Ok(page) = parse_new_statements_result(state.remote_subscription_id.clone(), &value) else {
+				continue;
+			};
 
 			let was_complete = state.is_complete;
 			let is_complete = was_complete || page.remaining == Some(0);
@@ -257,7 +255,7 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 			});
 			pending_local.retain(|statement| !visible_local.contains(statement));
 			services.mark_statements_visible(&visible_local);
-			futures::future::ready(
+			core::future::ready(
 				(!page.statements.is_empty() || page.is_complete).then_some(page),
 			)
 		});

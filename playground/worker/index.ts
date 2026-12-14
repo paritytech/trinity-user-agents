@@ -7,6 +7,7 @@ import type {
   HostChatActionSubscribeItem,
   HostChatListSubscribeItem,
   HostRendererActionSubscribeItem,
+  ImageSource,
   ObservableLike,
   ProductRendererRenderRequest,
   RendererNode,
@@ -19,7 +20,11 @@ import {
   ChatDiagnosis,
   type WorkerDiagnosisMethod,
 } from "./diagnosis";
+import { HOST_STORE_FOOTER_TYPE, HostStoreTest } from "./host-store-test";
 import { servePocket } from "./pocket";
+
+// Set by the worker bundle build to the commit it was built from.
+declare const __PLAYGROUND_REVISION__: string | undefined;
 
 const ROOM_ID_SOURCE = "truapi-playground";
 const ROOM_NAME = "TrUAPI Playground";
@@ -31,11 +36,13 @@ const BOT_ID = "truapi-diagnosis-bot";
 const HOST_STORED_ROOM: ChatRoomConfig = {
   productSource: false,
   reactionDetails: false,
-  reportSeen: false,
 };
-// A one-pixel PNG: the icon rules of `createRoom` accept an inline image.
-const DIAGNOSIS_ROOM_ICON =
-  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+// A one-pixel PNG: a room icon can be the bytes of an inline image.
+const DIAGNOSIS_ROOM_ICON: ImageSource = {
+  tag: "Inline",
+  value:
+    "0x89504e470d0a1a0a0000000d4948445200000001000000010804000000b51c0c020000000b4944415478da6364600000000600023081d02f0000000049454e44ae426082",
+};
 const runId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 const diagnosticRoomSource = `${ROOM_ID_SOURCE}-diagnosis-${runId}`;
 const renderPayload = bytesToHex(
@@ -62,6 +69,15 @@ type RenderInstance = {
 };
 const activeRenderInstances = new Set<RenderInstance>();
 const pendingRenderInstances = new Set<RenderInstance>();
+// Writes only when a tester sends its command from the Playground room.
+const hostStoreTest = new HostStoreTest({
+  chat,
+  storage: client.localStorage,
+  revision:
+    typeof __PLAYGROUND_REVISION__ === "string"
+      ? __PLAYGROUND_REVISION__
+      : "unknown",
+});
 
 const diagnosis = new ChatDiagnosis(() => {
   if (diagnosis.isComplete()) {
@@ -134,7 +150,6 @@ async function runStartupDiagnosis(): Promise<void> {
   const first = await chat.createRoom({
     roomIdSource: diagnosticRoomSource,
     name: `TrUAPI Diagnosis ${runId}`,
-    icon: "",
     config: HOST_STORED_ROOM,
   });
   if (first.isErr()) {
@@ -151,7 +166,6 @@ async function runStartupDiagnosis(): Promise<void> {
   const second = await chat.createRoom({
     roomIdSource: diagnosticRoomSource,
     name: `TrUAPI Diagnosis ${runId}`,
-    icon: "",
     config: HOST_STORED_ROOM,
   });
   if (second.isErr()) {
@@ -240,12 +254,11 @@ async function runRoomDeclarationProbe(): Promise<void> {
   // Set while the room exists, so a failed run can remove it.
   let roomId: string | undefined;
   try {
-    // These values are not the defaults, so a host that ignores the
-    // declaration keeps other values. No call reads the config back.
+    // The default configuration, which every host keeps, so a host that
+    // refuses other configurations still runs the calls of the probe.
     roomId = await ensureRoom(
       `${diagnosticRoomSource}-v2`,
       `TrUAPI Diagnosis v2 ${runId}`,
-      { productSource: false, reactionDetails: true, reportSeen: true },
     );
 
     const metadata = await chat.setRoomMetadata({
@@ -253,7 +266,7 @@ async function runRoomDeclarationProbe(): Promise<void> {
       metadata: {
         name: `TrUAPI Diagnosis v2 ${runId}`,
         description: "Chat Extension v2",
-        icon: DIAGNOSIS_ROOM_ICON,
+        icon: { tag: "Set", value: DIAGNOSIS_ROOM_ICON },
         placeholder: "The diagnosis writes here",
       },
     });
@@ -356,7 +369,8 @@ async function runRoomDeclarationProbe(): Promise<void> {
       diagnosis.fail(id, error);
     }
   } finally {
-    // A failed run removes its room, so no diagnosis room stays in the chat list.
+    // On a host that serves `deleteRoom`, a failed run removes its room, so no
+    // diagnosis room stays in the chat list.
     if (roomId) await chat.deleteRoom({ roomId });
   }
 }
@@ -393,12 +407,12 @@ async function runBotRegistrationProbe(): Promise<void> {
   }
 }
 
-async function ensureRoom(
-  roomIdSource: string,
-  name: string,
-  config: ChatRoomConfig = HOST_STORED_ROOM,
-): Promise<string> {
-  const result = await chat.createRoom({ roomIdSource, name, icon: "", config });
+async function ensureRoom(roomIdSource: string, name: string): Promise<string> {
+  const result = await chat.createRoom({
+    roomIdSource,
+    name,
+    config: HOST_STORED_ROOM,
+  });
   if (result.isErr()) {
     throw new Error(
       `Unable to create the room ${roomIdSource}: ${JSON.stringify(result.error)}`,
@@ -414,6 +428,16 @@ function handleRenderRequest(
     reason?: CallErrorValue<VersionedProductRendererRenderError>,
   ) => void,
 ): () => void {
+  // The host keeps the footer card, so it asks for it again after a worker
+  // restart; the card needs nothing from this process.
+  if (request.context.tag === "ChatRoomFooter") {
+    const { roomId, messageType } = request.context.value;
+    if (messageType !== HOST_STORE_FOOTER_TYPE) {
+      throw new Error(`unsupported footer type: ${messageType}`);
+    }
+    send(hostStoreTest.renderFooter(roomId));
+    return () => {};
+  }
   if (request.context.tag !== "ChatMessage") {
     throw new Error(`unsupported renderer context: ${request.context.tag}`);
   }
@@ -501,6 +525,22 @@ async function handleAction(
       "Chat/action_subscribe",
       "received MessagePosted with the originating room",
     );
+    return;
+  }
+  if (HostStoreTest.isCommand(text)) {
+    // Commands from any other room are ignored, so the test rooms stay empty.
+    if (action.roomId !== (await playgroundRoom)) return;
+    const reply = await hostStoreTest.handle(text);
+    const posted = await chat.postMessage({
+      roomId: action.roomId,
+      payload: { tag: "Text", value: { text: reply } },
+    });
+    if (posted.isErr()) {
+      console.error(
+        "Unable to post the host store test reply",
+        JSON.stringify(posted.error),
+      );
+    }
     return;
   }
   if (!text.startsWith(ECHO_COMMAND)) return;

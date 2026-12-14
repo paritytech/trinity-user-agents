@@ -38,7 +38,7 @@ use crate::chain::MortalExtrinsic;
 
 /// How long to wait for Asset Hub to import the ring revision a proof is built
 /// against before giving up.
-const RING_REVISION_WAIT: Duration = Duration::from_secs(60);
+const RING_REVISION_WAIT: Duration = Duration::from_mins(1);
 
 /// Longest a single poll sleeps while waiting for a revision to land.
 const RING_REVISION_POLL: Duration = Duration::from_secs(1);
@@ -288,11 +288,12 @@ pub async fn build_pgas_claim_extrinsic(
 	let context = slot::derive_pgas_context(network_suffix, day, slot_index);
 	let proof = super::RingProof { signer, ring, context, revision };
 	let call = extrinsic::ClaimPgasCallArgs { slot_index, target: *target };
+	let authorizer = super::AsPgasExtension::new(proof, day);
 	Ok(asset_hub_target
 		.extrinsics
 		.build_mortal_extrinsic(asset_hub_target.genesis)
 		.with_call_args("Pgas", "claim_pgas", call)
-		.with_extension(super::AsPgasExtension::new(proof, day))
+		.with_origin(&authorizer)
 		.build()
 		.await?)
 }

@@ -47,6 +47,8 @@ final class TabBarBottomChromeController: UIViewController {
                     self?.edgeGlowView.setProgress(progress)
                 case .fadeOut:
                     self?.edgeGlowView.fadeOut()
+                case let .fadeIn(duration):
+                    self?.edgeGlowView.fadeIn(duration: duration)
                 }
             },
             grabZone: { [weak self] zone in

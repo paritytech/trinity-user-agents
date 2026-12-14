@@ -130,7 +130,7 @@ pub fn write_atomically(path: &Path, bytes: &[u8], access: FileAccess) -> Result
 	let Some(name) = path.file_name() else {
 		return Err(WriteError::NoFileName { path: path.to_path_buf() });
 	};
-	let directory = path.parent().filter(|parent| !parent.as_os_str().is_empty());
+	let directory = path.parent().filter(|parent| !parent.is_empty());
 	let directory = directory.unwrap_or(Path::new("."));
 	create_dir_all(directory, access)
 		.map_err(|source| WriteError::CreateDirectory { path: directory.to_path_buf(), source })?;

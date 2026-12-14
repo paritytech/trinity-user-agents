@@ -37,7 +37,7 @@ extension ModuleNavigator: ModuleNavigating {
         else { return }
 
         let wasOnScreen = view.container.selectedController === wallet
-        PresentedPageDismissal.dismissingPresented(on: view, unless: Self.isPinnedPresentation) { [weak view] in
+        view.dismissPresented(unless: Self.isPinnedPresentation) { [weak view] in
             view?.select(tab: .wallet)
             show(wallet, wasOnScreen)
         }
@@ -48,7 +48,7 @@ extension ModuleNavigator: ModuleNavigating {
             return
         }
 
-        PresentedPageDismissal.dismissingPresented(on: view, unless: Self.isPinnedPresentation) { [weak view] in
+        view.dismissPresented(unless: Self.isPinnedPresentation) { [weak view] in
             guard let view else {
                 return
             }

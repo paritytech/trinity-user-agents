@@ -7,11 +7,12 @@ use std::{
 };
 
 use crate::{
-	logging::{HOST_SINK_DETAIL_MAX_CHARS, truncate_to_chars},
+	logging::CoreEvent,
 	markers,
 	platform::{
-		CoreAdmin, ExecutableKind, PermissionAuthorizationRequest, PermissionAuthorizationStatus,
-		ProductContext, ProductId, SigningHostConfig, StackRefresh, StackStatus,
+		BuildConfig, CoreAdmin, ExecutableKind, PermissionAuthorizationRequest,
+		PermissionAuthorizationStatus, ProductContext, ProductId, SigningHostConfig, StackRefresh,
+		StackStatus,
 	},
 	time::{RealTimer, SystemClock},
 };
@@ -21,7 +22,7 @@ use truapi::{Bytes32, latest, v01, versioned::IntoLatest};
 
 use super::{
 	materials::{NativeMaterialsObserver, NativeMaterialsResolution, resolve_materials},
-	pocket::{NativePocketObserver, card_side, keeping_faces, observe_pocket_cards},
+	pocket::{NativePocketObserver, observe_pocket_cards},
 	public_profile::NativePublicProfileObserver,
 	reject_undecodable_deeplink,
 	renderer::{NativeRendererObserver, NativeSubscription, observe_renderer},
@@ -53,7 +54,7 @@ use super::{
 		BundledStack, HostRuntimeConfig, NativeResolvedHostRuntimeConfig, NativeRuntimeConfigError,
 		ProductExecutionConfig,
 	},
-	errors::{HostRejection, NativeCoreDatabaseError},
+	errors::{HostRejection, NativeCoreDatabaseError, NativeKeepMaterialError},
 	events::NativeEventBus,
 	executor::shared_native_executor,
 	platform::{
@@ -169,11 +170,12 @@ impl NativeTrUApiHostRuntime {
 			};
 		let core_db = futures::executor::block_on(Db::open(core_db_config(directory)))
 			.map_err(unavailable)?;
-		let BundledStack { pointer, descriptor, reserved_values } = runtime_config.stack;
+		let BundledStack { config, descriptor } = runtime_config.stack;
+		let config = BuildConfig::parse(&config)?;
 		let stack_refresh = futures::executor::block_on(StackRefresh::load(
-			&pointer,
+			config.pointer().clone(),
 			&descriptor,
-			reserved_values,
+			config.reserved_values().clone(),
 			Box::new(core_db.clone()),
 			Arc::new(RealTimer),
 			Box::new(SystemClock),
@@ -200,6 +202,10 @@ impl NativeTrUApiHostRuntime {
 		assert!(
 			runtime.worker_ledger().install_worker_controller(platform.clone()),
 			"a freshly built runtime installs its worker controller once"
+		);
+		assert!(
+			runtime.set_pocket_face_store(Arc::new(pocket.clone())),
+			"a freshly built runtime installs its Pocket face store once"
 		);
 		assert!(
 			runtime.set_durable_work_observer(platform.clone()),
@@ -240,8 +246,8 @@ impl NativeTrUApiHostRuntime {
 			runtime,
 			events,
 			spawner,
-			ws_bridge: Arc::new(SharedWsBridge::new(Arc::new(move |marker, detail| {
-				forward_bridge_line(callbacks.as_ref(), marker, detail);
+			ws_bridge: Arc::new(SharedWsBridge::new(Arc::new(move |event| {
+				forward_bridge_event(callbacks.as_ref(), event);
 			}))),
 			worker_executions: Mutex::new(HashMap::new()),
 			top_up: OnceLock::new(),
@@ -716,12 +722,6 @@ impl NativeTrUApiHostRuntime {
 		self.stack_refresh.refresh_now();
 	}
 
-	/// Tell the core the host's contacts changed. Call it whenever a contact
-	/// is removed or blocked, so a handle the core cached stops resolving.
-	pub fn notify_contacts_changed(&self) {
-		self.runtime.notify_contacts_changed();
-	}
-
 	/// Open a connection-scoped execution with immutable trusted context.
 	/// `chat_callbacks` installs the host's Chat adapter; hosts without the
 	/// Chat modality pass `None`. `game_callbacks` does the same for game
@@ -1043,6 +1043,17 @@ impl NativeTrUApiHostRuntime {
 		self.runtime.load_image(reference).await
 	}
 
+	/// Keeps `text` on the device as a material and returns its ID, for
+	/// resolutions started afterwards to draw without Bulletin. Keep before
+	/// anything resolves the material: a resolution that is already waiting on
+	/// Bulletin for it keeps waiting, and does not get the kept text. Refused
+	/// with its reason when the core cannot read it, and as unsupported when the
+	/// host draws no materials or before the core services start over a core
+	/// database.
+	pub async fn keep_material(&self, text: Vec<u8>) -> Result<Bytes32, NativeKeepMaterialError> {
+		Ok(self.runtime.keep_material(text).await?)
+	}
+
 	/// Follow the resolved materials of `tree` in `context`, a saved face or a preview:
 	/// `observer` gets it now and after each change, until cancelled. A node
 	/// that falls back is logged. Unless `float_filterable`, the shaders filter
@@ -1177,19 +1188,15 @@ pub struct NativeProductExecution {
 	/// Single Chat action buffer shared with every product connection this
 	/// execution opens; survives bridge restarts until [`Self::shutdown`].
 	chat_connection:
-		Arc<crate::runtime::ActionChannel<truapi::versioned::chat::HostChatActionSubscribeItem>>,
+		Arc<crate::runtime::ActionChannel<truapi::latest::HostChatActionSubscribeItem>>,
 	/// Single renderer action buffer shared with every product connection this
 	/// execution opens; survives bridge restarts until [`Self::shutdown`].
-	renderer_connection: Arc<
-		crate::runtime::ActionChannel<truapi::versioned::renderer::HostRendererActionSubscribeItem>,
-	>,
+	renderer_connection:
+		Arc<crate::runtime::ActionChannel<truapi::latest::HostRendererActionSubscribeItem>>,
 	/// The `Materials` nodes that fell back in this execution's bodies, shared
 	/// with every product connection it opens.
-	renderer_failures: Arc<
-		crate::runtime::ActionChannel<
-			truapi::versioned::renderer::HostRendererFailureSubscribeItem,
-		>,
-	>,
+	renderer_failures:
+		Arc<crate::runtime::ActionChannel<truapi::latest::HostRendererFailureSubscribeItem>>,
 	closed: AtomicBool,
 	ws_bridge: Arc<SharedWsBridge>,
 	bridge_token: Mutex<Option<String>>,
@@ -1416,7 +1423,7 @@ impl NativeProductExecution {
 		action: v01::HostChatActionSubscribeItem,
 	) -> Result<(), crate::ProductRuntimeError> {
 		self.require_chat()?;
-		self.chat_connection.publish(action.into())
+		self.chat_connection.publish(action)
 	}
 
 	/// Ask the product to draw one body, delivering each replacement tree to
@@ -1433,23 +1440,11 @@ impl NativeProductExecution {
 	) -> Result<Arc<NativeSubscription>, crate::ProductRuntimeError> {
 		self.require_renderer()?;
 		let control = self.live_control().ok_or(crate::ProductRuntimeError::NotConnected)?;
-		let card = card_side(&request.context);
 		let stream = control.render(request).map_err(|error| match error {
 			crate::ProductRuntimeError::Closed if !self.closed.load(Ordering::Acquire) =>
 				crate::ProductRuntimeError::NotConnected,
 			other => other,
 		})?;
-		let observer = match card {
-			Some((card_id, side)) => keeping_faces(
-				self.pocket.clone(),
-				self.product.product_id.clone(),
-				card_id,
-				side,
-				observer,
-				&self.spawner,
-			),
-			None => observer,
-		};
 		Ok(observe_renderer(stream, observer, self.spawner.clone()))
 	}
 
@@ -1471,7 +1466,7 @@ impl NativeProductExecution {
 			let item = failure.report(reported.clone());
 			// A product that never subscribes fills the buffer, and later
 			// reports are dropped: the device log still has them.
-			let _ = channel.publish(item.into());
+			let _ = channel.publish(item);
 		});
 		resolve_materials(
 			&self.runtime,
@@ -1491,7 +1486,7 @@ impl NativeProductExecution {
 		item: truapi::latest::HostRendererActionSubscribeItem,
 	) -> Result<(), crate::ProductRuntimeError> {
 		self.require_renderer()?;
-		self.renderer_connection.publish(item.into())
+		self.renderer_connection.publish(item)
 	}
 
 	/// Permanently shut down this executable and all of its connection state.
@@ -1514,18 +1509,17 @@ impl NativeProductExecution {
 /// Hands one bridge line to `callbacks`, if the table lists its marker.
 ///
 /// The bridge raises its markers straight at the host rather than through the
-/// tracing layer, so the table check and the detail cap the layer applies are
-/// applied here instead. Both bridge loggers route through this, the listener's
-/// and each execution's. An unlisted marker is dropped, because nothing
-/// downstream knows what its detail carries.
-pub(crate) fn forward_bridge_line(callbacks: &dyn HostCallbacks, marker: &str, detail: &str) {
-	if markers::class_of(marker).is_none() {
+/// global sink, so the table check the sink applies is applied here instead.
+/// Both bridge loggers route through this, the listener's and each
+/// execution's, which is what keeps a connection's events going to the
+/// execution that opened it. An unlisted marker is dropped, because nothing
+/// downstream knows what it carries.
+pub(crate) fn forward_bridge_event(callbacks: &dyn HostCallbacks, event: CoreEvent) {
+	let marker = event.marker();
+	if markers::class_of(marker.target).is_none() {
 		return;
 	}
-	callbacks.on_core_log(
-		marker.to_string(),
-		truncate_to_chars(detail, HOST_SINK_DETAIL_MAX_CHARS).to_string(),
-	);
+	callbacks.on_core_event(marker.target.to_string(), event.attributes().to_vec());
 }
 
 #[uniffi::export]
@@ -1542,8 +1536,8 @@ impl NativeProductExecution {
 		}
 		let logger: BridgeLogger = {
 			let callbacks = self.callbacks.clone();
-			Arc::new(move |marker: &str, detail: &str| {
-				forward_bridge_line(callbacks.as_ref(), marker, detail);
+			Arc::new(move |event: CoreEvent| {
+				forward_bridge_event(callbacks.as_ref(), event);
 			})
 		};
 		let runtime = self.runtime.clone();

@@ -66,9 +66,8 @@ impl RuntimeChainProvider for UnavailableChainProvider {
 fn unavailable_provider_surfaces_failure() {
 	let provider = Arc::new(UnavailableChainProvider);
 	let result = futures::executor::block_on(provider.connect(vec![0u8; 32]));
-	let err = match result {
-		Ok(_) => panic!("expected failure"),
-		Err(err) => err,
+	let Err(err) = result else {
+		panic!("expected failure");
 	};
 	assert_eq!(err.kind(), RuntimeFailureKind::Unavailable);
 	assert_eq!(err.method(), "remote_chain_connect");
@@ -177,8 +176,8 @@ fn header_waits_for_a_just_created_follow() {
 		*released.lock() = true;
 		ready.notify_all();
 	}
-	assert!(
-		matches!(early, Err(std::sync::mpsc::RecvTimeoutError::Timeout)),
+	std::assert_matches!(
+		early, Err(std::sync::mpsc::RecvTimeoutError::Timeout),
 		"the follow-bound request overtook setup: {early:?}",
 	);
 
@@ -1022,7 +1021,7 @@ fn releasing_a_product_sweeps_only_its_own_follow_starts() {
 	let second = core.for_product(2);
 	for (runtime, follow_id) in [(&first, "c1:request"), (&second, "c2:request")] {
 		runtime.register_follow_intent(&genesis, follow_id);
-		let started: LocalFollowStart = futures::future::ready(Ok(())).boxed().shared();
+		let started: LocalFollowStart = core::future::ready(Ok(())).boxed().shared();
 		core.follow_starts
 			.lock()
 			.insert((genesis.clone(), follow_id.to_owned()), started);
@@ -1143,10 +1142,8 @@ fn closed_products_do_not_accumulate_in_the_connection_registry() {
 fn unknown_genesis_chain_spec_propagates_failure() {
 	let provider = Arc::new(UnavailableChainProvider);
 	let runtime = ChainRuntime::new(provider, Spawner::for_test());
-	let err = match futures::executor::block_on(runtime.remote_chain_spec_chain_name(vec![0u8; 32]))
-	{
-		Ok(_) => panic!("expected failure"),
-		Err(err) => err,
+	let Err(err) = futures::executor::block_on(runtime.remote_chain_spec_chain_name(vec![0u8; 32])) else {
+		panic!("expected failure");
 	};
 	assert_eq!(err.kind(), RuntimeFailureKind::Unavailable);
 	assert_eq!(err.method(), "remote_chain_spec_chain_name");
@@ -1160,11 +1157,9 @@ fn dropped_connection_keeps_the_transport_reason() {
 	let provider = Arc::new(ScriptedProvider::new(|_| None));
 	provider.sender.lock().unwrap().take();
 	let runtime = ChainRuntime::new(provider, Spawner::for_test());
-	let err =
-		match futures::executor::block_on(runtime.remote_chain_spec_genesis_hash(vec![0u8; 32])) {
-			Ok(_) => panic!("expected failure"),
-			Err(err) => err,
-		};
+	let Err(err) = futures::executor::block_on(runtime.remote_chain_spec_genesis_hash(vec![0u8; 32])) else {
+		panic!("expected failure");
+	};
 	assert_eq!(err.kind(), RuntimeFailureKind::Unavailable);
 	assert!(
 		err.reason()
@@ -1196,10 +1191,8 @@ fn json_rpc_error_becomes_host_failure() {
 		))
 	}));
 	let runtime = ChainRuntime::new(provider, Spawner::for_test());
-	let err = match futures::executor::block_on(runtime.remote_chain_spec_chain_name(vec![0u8; 32]))
-	{
-		Ok(_) => panic!("expected failure"),
-		Err(err) => err,
+	let Err(err) = futures::executor::block_on(runtime.remote_chain_spec_chain_name(vec![0u8; 32])) else {
+		panic!("expected failure");
 	};
 	assert_eq!(err.kind(), RuntimeFailureKind::HostFailure);
 	assert!(err.reason().contains("method not found"), "unexpected reason: {}", err.reason());
@@ -1226,10 +1219,10 @@ fn a_closed_transport_names_its_cause_on_the_call_and_the_follow() {
 				.to_string(),
 		)
 		.unwrap();
-	assert!(matches!(
+	std::assert_matches!(
 		futures::executor::block_on(follow.next()),
 		Some(Ok(RemoteChainHeadFollowItem::Initialized { .. }))
-	));
+	);
 	let storage_runtime = runtime.clone();
 	let storage = std::thread::spawn(move || {
 		futures::executor::block_on(storage_runtime.remote_chain_head_storage(
@@ -1323,7 +1316,7 @@ fn follow_event_initialized_translates_to_v01_item() {
 		},
 		other => panic!("expected Initialized, got {other:?}"),
 	}
-	assert!(matches!(items[1], Ok(RemoteChainHeadFollowItem::Stop)));
+	std::assert_matches!(items[1], Ok(RemoteChainHeadFollowItem::Stop));
 }
 
 /// A follow whose setup never reaches the chain must end with that
@@ -1379,10 +1372,10 @@ fn an_unreadable_follow_event_interrupts_the_stream_after_earlier_items() {
             .to_string(),
     ).unwrap();
 
-	assert!(matches!(
+	std::assert_matches!(
 		futures::executor::block_on(stream.next()),
 		Some(Ok(RemoteChainHeadFollowItem::Initialized { .. }))
-	));
+	);
 	let failure = match futures::executor::block_on(stream.next()) {
 		Some(Err(failure)) => failure,
 		other => panic!("expected the follow to be interrupted, got {other:?}"),
@@ -1526,10 +1519,10 @@ fn open_initialized_follow(
 		sent.iter().any(|request| request.contains("chainHead_v1_follow"))
 	});
 	send_follow_event(provider, r#"{"event":"initialized","finalizedBlockHashes":[]}"#);
-	assert!(matches!(
+	std::assert_matches!(
 		futures::executor::block_on(follow.next()),
 		Some(Ok(RemoteChainHeadFollowItem::Initialized { .. }))
-	));
+	);
 	follow
 }
 
@@ -1613,10 +1606,10 @@ fn a_node_stop_names_itself_on_the_next_call() {
 	assert!(read_storage(&runtime, "host:1").is_ok(), "the read before the stop should succeed");
 
 	send_follow_event(&provider, r#"{"event":"stop"}"#);
-	assert!(matches!(
+	std::assert_matches!(
 		futures::executor::block_on(follow.next()),
 		Some(Ok(RemoteChainHeadFollowItem::Stop))
-	));
+	);
 	drop(follow);
 
 	let failure = read_storage(&runtime, "host:1")
@@ -2634,7 +2627,7 @@ fn a_budget_line_names_four_dropped_product_follows_inside_the_detail_a_host_rec
 		&encode_hex(&[0xab; 32]),
 		&holding,
 		&follows,
-		opened + Duration::from_secs(600),
+		opened + Duration::from_mins(10),
 	);
 
 	assert_eq!(holding.len(), FOLLOWS_A_NODE_BUDGETS);
@@ -2729,7 +2722,7 @@ fn a_budget_line_of_day_old_follows_keeps_every_activity() {
 		&encode_hex(&[0xab; 32]),
 		&holding,
 		&follows,
-		opened + Duration::from_secs(86_400),
+		opened + Duration::from_hours(24),
 	);
 
 	let activity = "open 86400s, event 86388s, calls 123456, call 86370s, dropped";

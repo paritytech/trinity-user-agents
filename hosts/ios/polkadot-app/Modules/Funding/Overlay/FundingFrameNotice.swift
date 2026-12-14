@@ -60,7 +60,7 @@ struct FundingFrameNoticeView: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: DSSpacings.small) {
-            FundingProviderLogo(brand: brand, size: .s28)
+            DSAvatar(viewModel: brand.avatar, size: .s28)
             Text(.Funding.providerFrameRequested(provider: brand.name))
                 .typography(.bodySmall)
                 .foregroundStyle(Color.fgPrimary)

@@ -88,7 +88,7 @@ fn project(script: &Path) -> Result<Option<(PathBuf, Metadata)>> {
 			return Ok(None);
 		};
 		anyhow::ensure!(
-			!metadata.script.as_os_str().is_empty() &&
+			!metadata.script.is_empty() &&
 				metadata.script.components().all(|part| matches!(part, Component::Normal(_))),
 			"truapiHost.script in {} must be a path inside the project",
 			path.display()

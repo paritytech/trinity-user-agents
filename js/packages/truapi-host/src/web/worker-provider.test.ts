@@ -223,10 +223,7 @@ describe("createWebWorkerPairingHostRuntime", () => {
     void createWebWorkerPairingHostRuntime(
       asWorker(worker),
       makeHostCallbacks({
-        game: {
-          scheduleGameReminder: async () => {},
-          cancelGameReminder: async () => {},
-        },
+        game: { cancelGameReminder: async () => {} },
       }),
       { hostConfig: hostConfigFromRuntimeConfig(runtimeConfig()) },
     );
@@ -906,26 +903,6 @@ describe("createWebWorkerPairingHostRuntime", () => {
     expect(worker.messages.at(-1)).toEqual({
       kind: "notifySessionStoreChanged",
     });
-    runtime.dispose();
-  });
-
-  it("posts notifyContactsChanged to the worker", async () => {
-    const worker = new FakeWorker();
-    const config = runtimeConfig();
-    const runtimePromise = createWebWorkerPairingHostRuntime(
-      asWorker(worker),
-      makeHostCallbacks(),
-      {
-        hostConfig: hostConfigFromRuntimeConfig(config),
-      },
-    );
-    worker.emit({ kind: "loaded" });
-    worker.emit({ kind: "ready" });
-    const runtime = await runtimePromise;
-
-    runtime.notifyContactsChanged();
-
-    expect(worker.messages.at(-1)).toEqual({ kind: "notifyContactsChanged" });
     runtime.dispose();
   });
 

@@ -45,6 +45,8 @@ fun PolkadotSearchField(
     enabled: Boolean = true,
     placeholder: String? = null,
     leadingIcon: ImageVector = NovaIcons.Search,
+    // Draws the leading icon in place of [leadingIcon], for example to animate it.
+    leadingIconContent: (@Composable () -> Unit)? = null,
     onLeadingClick: (() -> Unit)? = null,
     imeAction: ImeAction = ImeAction.Search,
     focusRequester: FocusRequester? = null,
@@ -80,7 +82,15 @@ fun PolkadotSearchField(
         ) {
             // Figma renders the leading slot as an icon button: clickable (e.g. a back arrow in the
             // app-bar search) when [onLeadingClick] is set, otherwise a decorative search glyph.
-            if (onLeadingClick != null) {
+            if (onLeadingClick != null && leadingIconContent != null) {
+                PolkadotIconButton(
+                    onClick = onLeadingClick,
+                    style = PolkadotButtonStyle.ghost(),
+                    size = PolkadotIconButtonSize.mediumIncreased(),
+                    shape = PolkadotButtonShape.pill,
+                    content = leadingIconContent,
+                )
+            } else if (onLeadingClick != null) {
                 PolkadotIconButton(
                     icon = leadingIcon,
                     onClick = onLeadingClick,
@@ -93,10 +103,14 @@ fun PolkadotSearchField(
                     modifier = Modifier.size(SearchSlotSize),
                     contentAlignment = Alignment.Center,
                 ) {
-                    NovaIcon(
-                        imageVector = leadingIcon,
-                        tint = PolkadotTheme.colors.fg.tertiary,
-                    )
+                    if (leadingIconContent != null) {
+                        leadingIconContent()
+                    } else {
+                        NovaIcon(
+                            imageVector = leadingIcon,
+                            tint = PolkadotTheme.colors.fg.tertiary,
+                        )
+                    }
                 }
             }
 

@@ -159,7 +159,7 @@ fn a_failing_hook_rolls_back_every_row_and_broadcasts_nothing() {
 		)?)
 	}))
 	.unwrap();
-	assert!(matches!(result, Err(RegistrationError::Hook(DomainRefusal::ItemSpent))));
+	std::assert_matches!(result, Err(RegistrationError::Hook(DomainRefusal::ItemSpent)));
 	assert_eq!(block_on(engine.group(&domain(), &GroupId::new("op"))).unwrap(), vec![]);
 	assert_eq!(tables, 0);
 	assert_eq!(chain.state().submitted.len(), 0);
@@ -194,10 +194,10 @@ fn an_unregistered_domain_cannot_register() {
 	)
 	.unwrap();
 
-	assert!(matches!(
+	std::assert_matches!(
 		block_on(engine.execute(orphan)),
 		Err(RegistrationError::UnknownDomain(domain)) if domain == DomainId::new("orphan")
-	));
+	);
 }
 
 /// Defers `submissions` in the `op` group of the test domain.
@@ -267,7 +267,7 @@ fn a_deferral_rolls_back_when_locking_what_it_spends_fails() {
 	let result =
 		block_on(engine.execute_with(request, |_, _| Err::<(), _>(DomainRefusal::ItemSpent)));
 
-	assert!(matches!(result, Err(RegistrationError::Hook(DomainRefusal::ItemSpent))));
+	std::assert_matches!(result, Err(RegistrationError::Hook(DomainRefusal::ItemSpent)));
 	assert_eq!(op_group(engine), vec![]);
 }
 
@@ -315,7 +315,7 @@ fn a_plan_that_refuses_records_nothing() {
 		panic!("the hook runs only after the rows are recorded")
 	}));
 
-	assert!(matches!(result, Err(RegistrationError::Hook(DomainRefusal::ItemSpent))));
+	std::assert_matches!(result, Err(RegistrationError::Hook(DomainRefusal::ItemSpent)));
 	assert_eq!(op_group(engine), vec![]);
 }
 
@@ -336,7 +336,7 @@ fn a_dependency_on_an_unknown_transaction_refuses_the_registration() {
 	let result =
 		block_on(harness.engine().execute(dependent_request(TransactionDependency::new(unknown))));
 
-	assert!(matches!(result, Err(RegistrationError::UnknownDependency(id)) if id == unknown));
+	std::assert_matches!(result, Err(RegistrationError::UnknownDependency(id)) if id == unknown);
 	assert_eq!(op_group(harness.engine()), vec![]);
 }
 
@@ -356,8 +356,8 @@ fn a_dependency_on_another_chain_refuses_the_registration() {
 
 	let result = block_on(engine.execute(dependent_request(TransactionDependency::new(foreign))));
 
-	assert!(
-		matches!(result, Err(RegistrationError::DependencyOnOtherChain { dependency, .. }) if dependency == foreign)
+	std::assert_matches!(
+		result, Err(RegistrationError::DependencyOnOtherChain { dependency, .. }) if dependency == foreign
 	);
 	assert_eq!(op_group(&engine), vec![]);
 }
@@ -375,8 +375,8 @@ fn a_dependency_in_an_unserved_domain_refuses_the_registration() {
 			.execute(dependent_request(TransactionDependency::new(unserved))),
 	);
 
-	assert!(
-		matches!(result, Err(RegistrationError::DependencyInUnservedDomain { dependency, .. }) if dependency == unserved)
+	std::assert_matches!(
+		result, Err(RegistrationError::DependencyInUnservedDomain { dependency, .. }) if dependency == unserved
 	);
 	assert_eq!(op_group(harness.engine()), vec![]);
 }
