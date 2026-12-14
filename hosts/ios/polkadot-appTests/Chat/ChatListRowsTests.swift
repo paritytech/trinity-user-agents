@@ -135,6 +135,41 @@ struct ChatListRowsTests {
         #expect(rows.first?.unreadDisplayMessageCount == 5)
         #expect(rows.first?.roomListDecoration == nil)
     }
+
+    /// Chats without a message, such as chat requests, keep the order in which the store fetches them, whatever
+    /// their ids are. The ids here sort the other way round as bytes.
+    @Test func chatsWithoutAMessageKeepTheOrderOfTheStore() {
+        let chats = [person(0x03), person(0x01), person(0x02)]
+
+        #expect(ChatListRows.apply(to: chats).map(\.chatId) == chats.map(\.chatId))
+    }
+
+    /// Two chats whose newest messages are equal keep the native tie-break, `localizedCompare` of the id, which
+    /// puts "a" before "B". Bytes would put "B" first.
+    @Test func equalMessagesKeepTheNativeTieBreak() {
+        let chats = [
+            room("B", preview: preview(), message: message(timestamp: 100, order: 1)),
+            room("a", declarations: nil, message: message(timestamp: 100, order: 1))
+        ]
+
+        #expect(ChatListRows.apply(to: chats).map(\.chatId.roomId) == ["a", "B"])
+    }
+
+    /// In a mixed list, the declarations move only the product rooms: the person chats keep their native relative
+    /// order, the chats without a message included.
+    @Test func productRoomsMoveAndPersonChatsKeepTheirNativeOrder() {
+        let newest = person(0x09, message: message(timestamp: 900, order: 9))
+        let older = person(0x01, message: message(timestamp: 300, order: 3))
+        let requestB = person(0x05)
+        let requestA = person(0x04)
+        let pinned = room("pinned", preview: preview(timestamp: 10, pinned: true))
+        let declared = room("declared", preview: preview(timestamp: 500))
+
+        let chats = [requestB, older, declared, newest, requestA, pinned]
+        let ordered = ChatListRows.apply(to: chats).map(\.chatId)
+
+        #expect(ordered == [pinned, newest, declared, older, requestB, requestA].map(\.chatId))
+    }
 }
 
 private extension ChatListRowsTests {
@@ -167,6 +202,36 @@ private extension ChatListRowsTests {
             compactionId: nil,
             relatedMessages: [],
             order: order
+        )
+    }
+
+    func person(_ accountByte: UInt8, message: Chat.LocalMessage? = nil) -> Chat.LocalModel {
+        let contact = Chat.Contact(
+            accountId: Data(repeating: accountByte, count: 32),
+            username: "peer",
+            publicKey: Data(repeating: 0x02, count: 32),
+            pin: nil,
+            pushId: nil,
+            pushToken: nil,
+            voipPushToken: nil,
+            peerPlatform: nil,
+            lastOwnToken: nil,
+            voipLastOwnToken: nil,
+            chatRequest: nil,
+            ownKeyId: .init(signKeyId: "//wallet//main", encryptionKeyId: "main"),
+            imageData: nil,
+            isBlocked: false,
+            devices: [],
+            pendingDevicesFanOut: false
+        )
+
+        return Chat.LocalModel(
+            peer: .person(contact),
+            message: message,
+            unreadDisplayMessageCount: 0,
+            hasIncomingReaction: false,
+            createdAt: nil,
+            roomMetadata: nil
         )
     }
 

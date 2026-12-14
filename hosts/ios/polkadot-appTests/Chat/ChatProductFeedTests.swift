@@ -542,6 +542,44 @@ struct ChatProductFeedTests {
         ) == .refused(error: .unknownMessage))
     }
 
+    // MARK: - Transactions
+
+    /// ADAPT-TXN-001: the decision and the writes share one Core Data transaction. An edit that fails after it
+    /// replaced the body leaves no partial state: the outcome is a host failure, the message keeps its body, and a
+    /// later update does not save the half-written edit.
+    @Test func aFailedUpdateRollsBackEveryWriteOfItsTransaction() async throws {
+        let bridge = try await openRoom()
+        _ = try await bridge.updateFeed(
+            roomId: "lobby",
+            update: .new(message("m1", body: .text(text: "draft"))),
+            persist: true
+        )
+        // A row of another room holds the id of the edit row of m1, so the edit fails at its last write.
+        _ = try await fixture.context.createRoom(for: fixture.bot, roomId: "other", name: "Other", icon: nil)
+        let stored = Chat.ProductMessageId.stored("m1", in: fixture.chatId("lobby"))
+        try await fixture.save(fixture.userMessage(
+            .text("elsewhere"),
+            roomId: "other",
+            id: Chat.ProductMessageId.editRecord(of: stored)
+        ))
+
+        await #expect(throws: ChatProductFeedStoreError.self) {
+            _ = try await bridge.updateFeed(
+                roomId: "lobby",
+                update: .edited(messageId: "m1", body: .text(text: "final"), editedAt: 1_700_000_000_500),
+                persist: true
+            )
+        }
+        _ = try await bridge.updateFeed(
+            roomId: "lobby",
+            update: .new(message("m2", body: .text(text: "next"))),
+            persist: true
+        )
+
+        #expect(try await fixture.messages("lobby").map(\.content) == [.text("draft"), .text("next")])
+        #expect(try await fixture.messages("other").map(\.content) == [.text("elsewhere")])
+    }
+
     // MARK: - Rooms
 
     /// FEED-ROOM-003: a room that is gone by the time the store writes answers `UnknownRoom`, also when the core

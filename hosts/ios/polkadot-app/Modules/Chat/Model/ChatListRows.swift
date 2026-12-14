@@ -4,9 +4,15 @@ import TrUAPIHost
 /// The chat list with the rules of the core: what each product room shows (`chatListRow`) and the order of all
 /// rows (`chatListOrder`). The store gives the host facts of each chat; this applies the declarations of the
 /// products to them.
+///
+/// The tie-break of each row is its place in the native order: the fetch order of the store, sorted by
+/// `ChatsComparator.lastMessageComparator`. So the rows that sort by a stored message, person chats among them, keep
+/// their native relative order, also the rows without a message, such as chat requests, and equal messages
+/// still go by `localizedCompare`. Only the declarations of the products move a row.
 enum ChatListRows {
     static func apply(to chats: [Chat.LocalModel]) -> [Chat.LocalModel] {
-        let rows = chats.map(resolve)
+        let ranks = nativeRanks(of: chats)
+        let rows = chats.enumerated().map { index, chat in resolve(chat, rank: ranks[index]) }
         let order = chatListOrder(keys: rows.map(\.key))
         return order.map { rows[Int($0)].chat }
     }
@@ -19,9 +25,31 @@ private struct ResolvedRow {
 }
 
 private extension ChatListRows {
-    static func resolve(_ chat: Chat.LocalModel) -> ResolvedRow {
+    /// The place of each chat in the native order, by index into `chats`. Rows that the comparator holds equal
+    /// keep the order of the store.
+    static func nativeRanks(of chats: [Chat.LocalModel]) -> [Int] {
+        let nativeOrder = chats.indices.sorted { left, right in
+            if ChatsComparator.lastMessageComparator(chat1: chats[left], chat2: chats[right]) {
+                return true
+            }
+            if ChatsComparator.lastMessageComparator(chat1: chats[right], chat2: chats[left]) {
+                return false
+            }
+            return left < right
+        }
+
+        var ranks = [Int](repeating: 0, count: chats.count)
+        for (rank, index) in nativeOrder.enumerated() {
+            ranks[index] = rank
+        }
+        return ranks
+    }
+
+    static func resolve(_ chat: Chat.LocalModel, rank: Int) -> ResolvedRow {
+        let tieBreak = rankText(rank)
+
         guard case .chatExtension = chat.peer, let declarations = chat.roomDeclarations else {
-            return ResolvedRow(chat: chat, key: orderKey(of: chat, pinned: false, productTime: nil))
+            return ResolvedRow(chat: chat, key: orderKey(of: chat, pinned: false, productTime: nil, tieBreak: tieBreak))
         }
 
         let row = chatListRow(facts: ChatListRowFacts(
@@ -34,18 +62,29 @@ private extension ChatListRows {
 
         return ResolvedRow(
             chat: chat.showing(row, legacyMessage: declarations.legacyPreviewMessage),
-            key: orderKey(of: chat, pinned: row.pinned, productTime: row.productTime)
+            key: orderKey(of: chat, pinned: row.pinned, productTime: row.productTime, tieBreak: tieBreak)
         )
     }
 
+    /// A rank as text whose byte order is the order of the numbers.
+    static func rankText(_ rank: Int) -> String {
+        let digits = String(rank)
+        return String(repeating: "0", count: max(0, 19 - digits.count)) + digits
+    }
+
     /// The order uses the newest message that the host stores, not the line that a product declares.
-    static func orderKey(of chat: Chat.LocalModel, pinned: Bool, productTime: UInt64?) -> ChatListOrderKey {
+    static func orderKey(
+        of chat: Chat.LocalModel,
+        pinned: Bool,
+        productTime: UInt64?,
+        tieBreak: String
+    ) -> ChatListOrderKey {
         ChatListOrderKey(
             pinned: pinned,
             productTime: productTime,
             messageOrder: chat.message.map { Int64(clamping: $0.order) },
             messageTime: chat.message?.timestamp,
-            tieBreak: chat.identifier
+            tieBreak: tieBreak
         )
     }
 }
