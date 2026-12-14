@@ -21,16 +21,17 @@ struct TrUAPIWorkerBuilder {
     let productFileProvider: any ChatProductFileProviding
 
     func makeRuntime(
-        productId: ProductId,
-        context: ProductWorkerContext,
         attempt: WorkerAttempt,
+        contexts: ProductWorkerContexts,
         services: ProductExecutionServices
     ) async throws -> TrUAPIWorkerRuntime {
-        let (source, files) = try await workerSource(for: productId)
+        let productId = attempt.productId()
+        let source = try await workerSource(for: productId)
+        let context = contexts.context(for: productId)
 
         let engine = try ChatProductEngineFactory.makeContext(
             source: source,
-            productFileProvider: files,
+            productFileProvider: productFileProvider,
             logger: services.logger
         )
 
@@ -46,25 +47,10 @@ struct TrUAPIWorkerBuilder {
         )
     }
 
-    /// The product's worker, resolved through dotNS, and the files it is
-    /// served from.
-    func workerSource(
-        for productId: ProductId
-    ) async throws -> (ProductWorkerSource, any ProductFileProviding) {
+    /// The published worker or a script installed through debug settings.
+    func workerSource(for productId: ProductId) async throws -> ProductWorkerSource {
         // Its 1 s and 2 s backoffs fit inside the core's startup deadline.
         let resolved = try await contentLoader.openWorker(productId, policy: .attempts(3))
-        return try await (workerSource(for: resolved, productId: productId), productFileProvider)
-    }
-
-    /// The product's published worker, or the script installed by hand through
-    /// debug settings, which is what makes a product drivable before it
-    /// publishes anything. Which modalities that worker serves is the caller's
-    /// to check: a holder must not take a reference on a modality the worker
-    /// never declared.
-    private func workerSource(
-        for resolved: ResolvedProduct,
-        productId: ProductId
-    ) async throws -> ProductWorkerSource {
         if let published = ProductWorkerSource.published(for: resolved) {
             // Fetched before the engine boots: the scheme handler reads the
             // archive off disk, and a page loaded before it is there fails as a

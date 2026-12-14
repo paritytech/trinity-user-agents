@@ -1,5 +1,4 @@
 import Foundation
-import class TrUAPIHost.TrUAPIHostRuntime
 import BackgroundExecution
 import Keystore_iOS
 import Operation_iOS
@@ -228,13 +227,7 @@ extension ServiceCoordinator {
             productFileProvider: productFileProvider
         )
         let webViewHost = WebViewWorkerHost { attempt in
-            let productId = attempt.productId()
-            return try await workerBuilder.makeRuntime(
-                productId: productId,
-                context: contexts.context(for: productId),
-                attempt: attempt,
-                services: workerServices
-            )
+            try await workerBuilder.makeRuntime(attempt: attempt, contexts: contexts, services: workerServices)
         }
         let fundingService = FundingService(logger: logger)
         // The root locator lets the SPA factory and product updates reach
@@ -253,7 +246,7 @@ extension ServiceCoordinator {
             remoteConfig: FirebaseFacade.shared,
             logger: logger
         )
-        let runtime: @Sendable () throws -> TrUAPIHostRuntime = { [weak truapiRuntimeProvider] in
+        let runtime: ProductWorkerRuntimeProvider = { [weak truapiRuntimeProvider] in
             guard let truapiRuntimeProvider else { throw CancellationError() }
             return try truapiRuntimeProvider.sharedRuntime()
         }
