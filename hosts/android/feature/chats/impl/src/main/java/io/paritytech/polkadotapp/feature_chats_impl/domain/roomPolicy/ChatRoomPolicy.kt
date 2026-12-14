@@ -1,69 +1,45 @@
 package io.paritytech.polkadotapp.feature_chats_impl.domain.roomPolicy
 
-import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatPreviewReactionModel
-import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomActivityModel
-import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomBadgeModel
+import io.paritytech.polkadotapp.common.domain.model.DataByteArray
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomDeclarations
-import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.ProductRoomMessage
+import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomPreviewModel
+import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.ProductRoomRules
+import uniffi.truapi.ChatListRow
+import uniffi.truapi.ChatListRowFacts
+import uniffi.truapi.chatListRow
 
 /**
- * What a product room offers. Each aspect comes from the declarations of the product or, when the product
- * declares nothing for it, from the host defaults.
+ * What a product room offers. The core's chat room rules derive it from the declarations of the product and the
+ * host defaults.
  */
 data class ChatRoomPolicy(
-    val messageStore: MessageStore,
-    /** The newest message and reaction that the product gave for the chat list, or null to show the host's last message. */
-    val listPreview: ListPreview?,
-    val listBadge: ListBadge,
-    /** Milliseconds since the Unix epoch. Null uses the last message. */
-    val listTimestamp: Long?,
-    /** The chat list shows the room with the pinned rooms. */
-    val pinned: Boolean,
-    /** The line that the row shows in place of its preview line. */
-    val listActivity: ChatRoomActivityModel?,
+    val storedConfig: DataByteArray?,
+    val storedPreview: DataByteArray?,
+    /** A preview whose messages the core cannot read. The row takes its messages from here. */
+    val legacyPreview: ChatRoomPreviewModel?,
     val description: String?,
     /** The text that the room screen shows while the room has no messages. */
     val placeholder: String?,
-    /** Changes at each configuration that the product sets. */
+    /** Changes at each configuration change that the product makes. */
     val configGeneration: Long,
 ) {
-    /** A room whose product keeps the messages tells the product which messages the user saw. */
-    val reportsSeen: Boolean
-        get() = messageStore == MessageStore.PRODUCT
-
-    enum class MessageStore {
-        /** The host database keeps the messages. */
-        HOST,
-
-        /** The product keeps the messages, and the host keeps a page cache. */
-        PRODUCT,
-    }
-
-    data class ListPreview(
-        val lastMessage: ProductRoomMessage?,
-        val lastReaction: ChatPreviewReactionModel?,
-        /** The reactions that the user did not see yet. The row shows the heart. */
-        val unseenReactions: Int,
+    /** The chat list row of the room, from the declarations and what the host counts in the room. */
+    fun listRow(hostUnreadCount: Int, hostUnseenReaction: Boolean): ChatListRow = chatListRow(
+        ChatListRowFacts(
+            storedConfig = storedConfig?.value,
+            storedPreview = storedPreview?.value,
+            layout = ProductRoomRules.layout,
+            hostUnreadCount = hostUnreadCount.coerceAtLeast(0).toUInt(),
+            hostUnseenReaction = hostUnseenReaction,
+        ),
     )
-
-    sealed interface ListBadge {
-        data object HostUnreadCount : ListBadge
-
-        /** Zero shows no badge. */
-        data class Count(val count: Int) : ListBadge
-
-        data class Image(val icon: String) : ListBadge
-    }
 
     companion object {
         /** The policy of a product room that declares nothing. */
         val Defaults = ChatRoomPolicy(
-            messageStore = MessageStore.HOST,
-            listPreview = null,
-            listBadge = ListBadge.HostUnreadCount,
-            listTimestamp = null,
-            pinned = false,
-            listActivity = null,
+            storedConfig = null,
+            storedPreview = null,
+            legacyPreview = null,
             description = null,
             placeholder = null,
             configGeneration = 0,
@@ -72,28 +48,14 @@ data class ChatRoomPolicy(
         fun from(declarations: ChatRoomDeclarations?): ChatRoomPolicy {
             if (declarations == null) return Defaults
 
-            val config = declarations.effectiveConfig
-            val preview = declarations.preview
-
             return ChatRoomPolicy(
-                messageStore = if (config.productSource) MessageStore.PRODUCT else MessageStore.HOST,
-                listPreview = preview?.let { ListPreview(it.lastMessage, it.lastReaction, it.unseenReactions) },
-                listBadge = preview?.badge.toListBadge(),
-                listTimestamp = preview?.timestamp?.takeIf { it > 0 },
-                pinned = preview?.pinned == true,
-                listActivity = preview?.activity,
+                storedConfig = declarations.storedConfig,
+                storedPreview = declarations.storedPreview,
+                legacyPreview = declarations.legacyPreview,
                 description = declarations.metadata.description,
                 placeholder = declarations.metadata.placeholder,
                 configGeneration = declarations.configGeneration,
             )
         }
-    }
-}
-
-private fun ChatRoomBadgeModel?.toListBadge(): ChatRoomPolicy.ListBadge {
-    return when (this) {
-        null -> ChatRoomPolicy.ListBadge.HostUnreadCount
-        is ChatRoomBadgeModel.Count -> ChatRoomPolicy.ListBadge.Count(count.coerceAtLeast(0))
-        is ChatRoomBadgeModel.Image -> ChatRoomPolicy.ListBadge.Image(icon)
     }
 }

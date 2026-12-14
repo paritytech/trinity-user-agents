@@ -4,25 +4,9 @@ import io.novasama.substrate_sdk_android.koltinx_serialization_scale.binary.anno
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.scale.ChatMessageContentLocal
 import kotlinx.serialization.Serializable
 
-// The SCALE values that `chat_room_declarations` keeps. They keep the field order of the Chat Extension v2
-// wire types, except that a preview message keeps the stored content of a message. The stored bytes have no
-// version prefix: a value that does not decode reads as "not declared", and the product declares it again.
-
-/**
- * The configuration keeps its first stored layout, so the rooms keep their configuration. Chat Extension v2 does not
- * have [participants], [messageActions], [allowedReactions], [placeholder] and [reportSeen]: they are written empty and
- * not read.
- */
-@Serializable
-class ChatRoomConfigLocal(
-    val productSource: Boolean,
-    val reactionDetails: Boolean,
-    val participants: Boolean,
-    val messageActions: Boolean,
-    val allowedReactions: List<String>?,
-    val placeholder: String?,
-    val reportSeen: Boolean,
-)
+// The preview layout of `chat_room_declarations` as an earlier build wrote it, with the stored content of a message in
+// a preview message. The core's chat room rules write and read this table now; the host reads these classes only for a
+// stored preview that holds such a message, which the core cannot read.
 
 @Serializable
 class ChatRoomPreviewLocal(

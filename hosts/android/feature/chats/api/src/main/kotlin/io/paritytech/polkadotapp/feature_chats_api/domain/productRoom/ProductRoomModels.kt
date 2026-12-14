@@ -1,6 +1,8 @@
 package io.paritytech.polkadotapp.feature_chats_api.domain.productRoom
 
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessage
+import uniffi.truapi.ChatDeclarationsLayout
+import uniffi.truapi.ChatHostRoomSupport
 
 /** The reserved participant ids of Chat Extension v2. */
 object ProductParticipant {
@@ -59,15 +61,15 @@ sealed interface ProductFeedUpdateModel {
     data class Deleted(val messageId: String) : ProductFeedUpdateModel
 }
 
-/** Why the host refuses a feed update for a room that it stores (`ChatFeedOutcome`). */
-sealed class ProductFeedRejection(message: String) : Exception(message) {
-    class UnknownRoom : ProductFeedRejection("the room does not exist")
+/** What this host keeps of a product room, for the core's chat room rules. */
+object ProductRoomRules {
+    /** The layout of the `chat_room_declarations` table. */
+    val layout = ChatDeclarationsLayout.ANDROID_ROOM
 
-    class UnknownMessage : ProductFeedRejection("the room has no such message")
-
-    /** A `New` whose id the room has already. */
-    class DuplicateMessage : ProductFeedRejection("the room has a message with this id already")
-
-    /** The product tried to write as the user, or to change a message that it did not write. */
-    class NotOwner : ProductFeedRejection("the product does not own this message")
+    /**
+     * The room screen reads the messages of a room from the host store only, so this host refuses a room whose
+     * product keeps them. It keeps `reaction_details` as the product declares it, and does not show who reacted.
+     */
+    val support: ChatHostRoomSupport
+        get() = ChatHostRoomSupport(productSource = false, reactionDetails = true)
 }

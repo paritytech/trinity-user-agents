@@ -5,7 +5,7 @@ import io.parity.truapi.HOST_DEFAULT_CHAT_ROOM_CONFIG
 import io.paritytech.polkadotapp.common.domain.model.toDataByteArray
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.CreateRoomStatus
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.RoomIconChange
-import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.ProductFeedRejection
+import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.ProductRoomRules
 import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.UnknownChatRoomException
 import io.paritytech.polkadotapp.feature_products_api.model.ProductChatIdParameter
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.ProductBotMessage
@@ -23,6 +23,7 @@ import uniffi.truapi.ChatRoom
 import uniffi.truapi.ChatIconChange
 import uniffi.truapi.ChatRoomChangeOutcome
 import uniffi.truapi.ChatRoomConfig
+import uniffi.truapi.ChatRoomConfigDecision
 import uniffi.truapi.ChatRoomFooter
 import uniffi.truapi.ChatRoomMetadata
 import uniffi.truapi.ChatRoomParticipation
@@ -30,10 +31,10 @@ import uniffi.truapi.ChatRoomPreview
 import uniffi.truapi.ChatRoomRegistrationStatus
 import uniffi.truapi.ChatRoomState
 import uniffi.truapi.HostChatCreateRoomException
-import uniffi.truapi.HostChatUpdateFeedError
 import uniffi.truapi.HostRejection
 import uniffi.truapi.ImageSource
 import uniffi.truapi.ProductId
+import uniffi.truapi.decideChatRoomConfig
 
 /**
  * Answers the core's chat callbacks for one product against its chat binding. The core has checked
@@ -44,8 +45,8 @@ class ProductChatHostBridge(
     private val productId: ProductId,
     private val chatMessaging: ProductChatMessaging,
 ) : ChatHostBridge {
-    // The room screen reads the messages of a room from the host store only, so this host refuses a room whose product
-    // keeps the messages, before it creates anything.
+    // The core's rules check what this host supports before they read the stored configuration, so the check runs
+    // before the room exists and a refused room is never created.
     override suspend fun createRoom(
         roomId: String,
         name: String,
@@ -53,11 +54,11 @@ class ProductChatHostBridge(
         config: ChatRoomConfig,
     ): ChatRoomRegistrationStatus {
         if (roomId.isEmpty()) throw HostRejection.Rejected("a chat room needs an id")
-        if (config.productSource) throw HostChatCreateRoomException.UnsupportedConfig()
+        if (config.isUnsupported()) throw HostChatCreateRoomException.UnsupportedConfig()
         val roomIcon = ProductChatIcon.fromCoreImage(icon)
         val room = ProductChatIdParameter(roomId)
         val status = chatMessaging.createRoom(CreateProductRoomRequest(room, name, roomIcon)).orReject().status
-        chatMessaging.setRoomConfig(room, config.toModel()).orReject()
+        chatMessaging.setRoomConfig(room, config).orReject()
         return status.toCoreStatus()
     }
 
@@ -93,7 +94,7 @@ class ProductChatHostBridge(
         if (room.participatingAs == ChatRoomParticipation.BOT) return ChatRoomState.Bot
         val declarations = chatMessaging.roomDeclarations(ProductChatIdParameter(roomId))
         if (declarations.exceptionOrNull() is UnknownChatRoomException) return ChatRoomState.Unknown
-        val config = declarations.orReject()?.config?.toCore() ?: HOST_DEFAULT_CHAT_ROOM_CONFIG
+        val config = declarations.orReject()?.config ?: HOST_DEFAULT_CHAT_ROOM_CONFIG
         return ChatRoomState.Hosted(config)
     }
 
@@ -109,7 +110,7 @@ class ProductChatHostBridge(
     }
 
     override suspend fun setRoomPreview(roomId: String, preview: ChatRoomPreview): ChatRoomChangeOutcome {
-        chatMessaging.setRoomPreview(requireRoom(roomId), preview.toModel(productId)).orReject()
+        chatMessaging.setRoomPreview(requireRoom(roomId), preview).orReject()
         return ChatRoomChangeOutcome.APPLIED
     }
 
@@ -118,44 +119,23 @@ class ProductChatHostBridge(
         return ChatRoomChangeOutcome.APPLIED
     }
 
-    /**
-     * The core sets [persist] for a room that the host stores. For a room that the product keeps, only the
-     * screens that show the room take the update.
-     */
-    override suspend fun updateFeed(roomId: String, update: ChatFeedUpdate, persist: Boolean): ChatFeedOutcome {
-        val room = requireRoom(roomId)
-        val model = update.toModel(productId)
-
-        if (!persist) {
-            if (!chatMessaging.deliverLiveFeedUpdate(room, model)) Timber.d("truapi.chat.updateFeed for %s: no open room", roomId)
-            return ChatFeedOutcome.Applied
-        }
-
-        return chatMessaging.applyFeedUpdate(room, model)
-            .map { ChatFeedOutcome.Applied }
-            .recoverCatching { failure -> failure.toFeedOutcome() ?: throw failure }
-            .orReject()
-    }
+    /** The core's chat room rules decide the update; a refusal is an answer, not an error. */
+    override suspend fun updateFeed(roomId: String, update: ChatFeedUpdate, persist: Boolean): ChatFeedOutcome =
+        chatMessaging.applyFeedUpdate(requireRoom(roomId), update, persist).orReject()
 
     private fun requireRoom(roomId: String): ProductChatIdParameter {
         if (roomId.isEmpty()) throw HostRejection.Rejected("a chat room needs an id")
         return ProductChatIdParameter(roomId)
     }
 
-    private fun Throwable.toFeedOutcome(): ChatFeedOutcome? = when (this) {
-        is ProductFeedRejection.UnknownMessage -> ChatFeedOutcome.Refused(HostChatUpdateFeedError.UNKNOWN_MESSAGE)
-        is ProductFeedRejection.DuplicateMessage -> ChatFeedOutcome.Refused(HostChatUpdateFeedError.DUPLICATE_MESSAGE)
-        is ProductFeedRejection.NotOwner -> ChatFeedOutcome.Refused(HostChatUpdateFeedError.NOT_OWNER)
-        else -> null
-    }
+    private fun ChatRoomConfig.isUnsupported(): Boolean =
+        decideChatRoomConfig(stored = null, requested = this, support = ProductRoomRules.support, layout = ProductRoomRules.layout) ==
+            ChatRoomConfigDecision.Unsupported
 
     private fun <T> Result<T>.orReject(): T = getOrElse { failure ->
         when (failure) {
             is HostRejection -> throw failure
-            is UnknownChatRoomException,
-            is ProductFeedRejection.UnknownRoom,
-            -> throw HostRejection.Rejected("no such chat room")
-            is ProductFeedRejection -> throw HostRejection.Rejected(failure.message ?: failure.toString())
+            is UnknownChatRoomException -> throw HostRejection.Rejected("no such chat room")
         }
         Timber.w(failure, "truapi.chat refused for %s", productId.value)
         throw HostRejection.Rejected(failure.message ?: failure.toString())

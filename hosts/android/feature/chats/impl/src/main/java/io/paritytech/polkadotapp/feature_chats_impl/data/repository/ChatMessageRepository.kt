@@ -56,6 +56,8 @@ interface ChatMessageRepository {
         customContentDecoder: CustomContentDecoder,
     )
 
+    suspend fun updateReplyTo(messageId: ChatMessageId, replyToMessageId: ChatMessageId?)
+
     suspend fun updateMessagesContents(
         modifications: List<Pair<ChatMessageId, ChatMessage.Content>>,
         customContentDecoder: CustomContentDecoder
@@ -272,6 +274,10 @@ class RealChatMessageRepository @Inject constructor(
 
     override suspend fun removeMessage(messageId: ChatMessageId) {
         chatMessageDao.remove(messageId)
+    }
+
+    override suspend fun updateReplyTo(messageId: ChatMessageId, replyToMessageId: ChatMessageId?) {
+        chatMessageDao.updateReplyTo(messageId, replyToMessageId)
     }
 
     override suspend fun markMessagesAsReadUpToTimestamp(chatId: ChatId, timestamp: Timestamp) {

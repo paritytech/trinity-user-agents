@@ -35,6 +35,15 @@ abstract class ChatRoomDeclarationsDao {
         updatePreview(chatId, preview)
     }
 
+    @Query("UPDATE chat_room_declarations SET preview = NULL WHERE chatId = :chatId")
+    abstract suspend fun clearPreview(chatId: ByteArray)
+
+    /** Runs [action] in one transaction of the database, so a product room change commits whole or not at all. */
+    @Transaction
+    open suspend fun withTransaction(action: suspend () -> Unit) {
+        action()
+    }
+
     @Query("INSERT OR IGNORE INTO chat_room_declarations (chatId, configGeneration) VALUES (:chatId, 0)")
     protected abstract suspend fun insertEmpty(chatId: ByteArray)
 

@@ -2,17 +2,19 @@ package io.paritytech.polkadotapp.feature_products_impl.domain.bot
 
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.RoomIconChange
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageId
-import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomConfigModel
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomDeclarations
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomMetadataModel
-import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomPreviewModel
-import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.ProductFeedUpdateModel
 import io.paritytech.polkadotapp.feature_products_api.model.ProductChatIdParameter
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.model.CreateProductRoomRequest
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.model.CreateProductRoomResult
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.model.ProductChatRoom
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
+import uniffi.truapi.ChatFeedOutcome
+import uniffi.truapi.ChatFeedUpdate
+import uniffi.truapi.ChatRoomConfig
+import uniffi.truapi.ChatRoomConfigDecision
+import uniffi.truapi.ChatRoomPreview
 
 class FakeChatMessaging(
     private val rooms: Flow<List<ProductChatRoom>> = emptyFlow(),
@@ -24,7 +26,7 @@ class FakeChatMessaging(
     val footers = mutableListOf<Pair<ProductChatIdParameter, ProductRoomFooter>>()
 
     /** The configuration that each `createRoom` keeps, in order. */
-    val configs = mutableListOf<Pair<ProductChatIdParameter, ChatRoomConfigModel>>()
+    val configs = mutableListOf<Pair<ProductChatIdParameter, ChatRoomConfig>>()
 
     override suspend fun createRoom(request: CreateProductRoomRequest): Result<CreateProductRoomResult> =
         onCreateRoom(request)
@@ -47,9 +49,9 @@ class FakeChatMessaging(
     override suspend fun roomDeclarations(chatIdParameter: ProductChatIdParameter): Result<ChatRoomDeclarations?> =
         Result.success(null)
 
-    override suspend fun setRoomConfig(chatIdParameter: ProductChatIdParameter, config: ChatRoomConfigModel): Result<Unit> {
+    override suspend fun setRoomConfig(chatIdParameter: ProductChatIdParameter, config: ChatRoomConfig): Result<ChatRoomConfigDecision> {
         configs += chatIdParameter to config
-        return Result.success(Unit)
+        return Result.success(ChatRoomConfigDecision.Unchanged)
     }
 
     override suspend fun setRoomMetadata(
@@ -59,15 +61,13 @@ class FakeChatMessaging(
         metadata: ChatRoomMetadataModel,
     ) = notStubbed<Result<Unit>>()
 
-    override suspend fun setRoomPreview(chatIdParameter: ProductChatIdParameter, preview: ChatRoomPreviewModel) =
+    override suspend fun setRoomPreview(chatIdParameter: ProductChatIdParameter, preview: ChatRoomPreview) =
         notStubbed<Result<Unit>>()
 
     override suspend fun deleteRoom(chatIdParameter: ProductChatIdParameter) = notStubbed<Result<Unit>>()
 
-    override suspend fun applyFeedUpdate(chatIdParameter: ProductChatIdParameter, update: ProductFeedUpdateModel) =
-        notStubbed<Result<Unit>>()
-
-    override suspend fun deliverLiveFeedUpdate(chatIdParameter: ProductChatIdParameter, update: ProductFeedUpdateModel): Boolean = false
+    override suspend fun applyFeedUpdate(chatIdParameter: ProductChatIdParameter, update: ChatFeedUpdate, persist: Boolean) =
+        notStubbed<Result<ChatFeedOutcome>>()
 }
 
 private fun <T> notStubbed(): T = error("not stubbed by this test")

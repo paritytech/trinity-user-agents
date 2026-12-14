@@ -2,11 +2,8 @@ package io.paritytech.polkadotapp.feature_products_impl.domain.bot
 
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.RoomIconChange
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageId
-import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomConfigModel
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomDeclarations
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomMetadataModel
-import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomPreviewModel
-import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.ProductFeedUpdateModel
 import io.paritytech.polkadotapp.feature_products_api.model.ProductChatIdParameter
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.model.CreateProductRoomRequest
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.model.CreateProductRoomResult
@@ -18,6 +15,11 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import uniffi.truapi.ChatFeedOutcome
+import uniffi.truapi.ChatFeedUpdate
+import uniffi.truapi.ChatRoomConfig
+import uniffi.truapi.ChatRoomConfigDecision
+import uniffi.truapi.ChatRoomPreview
 
 private const val MESSAGING_NOT_SUPPORTED_CODE = "messaging_not_supported"
 
@@ -46,7 +48,7 @@ class BindableProductsBotApi : ProductChatMessaging {
     override suspend fun roomDeclarations(chatIdParameter: ProductChatIdParameter): Result<ChatRoomDeclarations?> =
         withChat { it.roomDeclarations(chatIdParameter) }
 
-    override suspend fun setRoomConfig(chatIdParameter: ProductChatIdParameter, config: ChatRoomConfigModel): Result<Unit> =
+    override suspend fun setRoomConfig(chatIdParameter: ProductChatIdParameter, config: ChatRoomConfig): Result<ChatRoomConfigDecision> =
         withChat { it.setRoomConfig(chatIdParameter, config) }
 
     override suspend fun setRoomMetadata(
@@ -56,7 +58,7 @@ class BindableProductsBotApi : ProductChatMessaging {
         metadata: ChatRoomMetadataModel,
     ): Result<Unit> = withChat { it.setRoomMetadata(chatIdParameter, name, iconChange, metadata) }
 
-    override suspend fun setRoomPreview(chatIdParameter: ProductChatIdParameter, preview: ChatRoomPreviewModel): Result<Unit> =
+    override suspend fun setRoomPreview(chatIdParameter: ProductChatIdParameter, preview: ChatRoomPreview): Result<Unit> =
         withChat { it.setRoomPreview(chatIdParameter, preview) }
 
     override suspend fun deleteRoom(chatIdParameter: ProductChatIdParameter): Result<Unit> =
@@ -65,11 +67,11 @@ class BindableProductsBotApi : ProductChatMessaging {
     override suspend fun setRoomFooter(chatIdParameter: ProductChatIdParameter, footer: ProductRoomFooter): Result<Unit> =
         withChat { it.setRoomFooter(chatIdParameter, footer) }
 
-    override suspend fun applyFeedUpdate(chatIdParameter: ProductChatIdParameter, update: ProductFeedUpdateModel): Result<Unit> =
-        withChat { it.applyFeedUpdate(chatIdParameter, update) }
-
-    override suspend fun deliverLiveFeedUpdate(chatIdParameter: ProductChatIdParameter, update: ProductFeedUpdateModel): Boolean =
-        chatSlot.tryUse().getOrNull()?.deliverLiveFeedUpdate(chatIdParameter, update) ?: false
+    override suspend fun applyFeedUpdate(
+        chatIdParameter: ProductChatIdParameter,
+        update: ChatFeedUpdate,
+        persist: Boolean,
+    ): Result<ChatFeedOutcome> = withChat { it.applyFeedUpdate(chatIdParameter, update, persist) }
 
     private suspend fun <T> withChat(call: suspend (ProductChatMessaging) -> Result<T>): Result<T> =
         chatSlot.tryUse().fold(

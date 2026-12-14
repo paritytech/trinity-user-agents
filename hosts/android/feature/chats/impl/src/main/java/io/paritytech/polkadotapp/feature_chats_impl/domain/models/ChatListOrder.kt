@@ -2,45 +2,27 @@ package io.paritytech.polkadotapp.feature_chats_impl.domain.models
 
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatId
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.Order
-
-private val recencyOrder: Comparator<ChatSummary> = compareByDescending<ChatSummary> { it.lastMessageSortOrder }
-    .thenByDescending { it.timestamp }
+import uniffi.truapi.ChatListOrderKey
+import uniffi.truapi.ChatListRow
+import uniffi.truapi.chatListOrder as coreChatListOrder
 
 /**
- * The order of the chat list: the pinned rooms first, then the others, each part by recency.
+ * The order of the chat list, as the core's chat list rules give it: the pinned rows first, then the others, each part
+ * newest first. A product room with a product time sorts by it; any other row by its newest stored message.
  *
- * The last messages have a local sort order, and a product sets a timestamp in milliseconds for a room whose messages
- * it keeps. One comparator cannot sort the two together, so this is a merge of two sorted lists. The chats that sort by
- * their last message keep [recencyOrder]. The merge puts a room with a product timestamp before the first of those
- * chats whose last message is older than the timestamp.
+ * [summaries] are the rows before their product room rows apply, so the message time of a room is its own. Equal rows
+ * go by the hex form of the chat id, which keeps the order of the id bytes.
  */
-internal fun chatListOrder(summaries: List<ChatSummary>, productTimestamps: Map<ChatId, Long>): List<ChatSummary> {
-    val (pinned, others) = summaries.partition { it.order == Order.PinToTop }
-
-    return byRecency(pinned, productTimestamps) + byRecency(others, productTimestamps)
-}
-
-private fun byRecency(summaries: List<ChatSummary>, productTimestamps: Map<ChatId, Long>): List<ChatSummary> {
-    val byMessage = summaries.filter { it.chatId !in productTimestamps }.sortedWith(recencyOrder)
-    val byProduct = summaries
-        .mapNotNull { summary -> productTimestamps[summary.chatId]?.let { summary to it } }
-        .sortedByDescending { (_, timestamp) -> timestamp }
-
-    val result = ArrayList<ChatSummary>(summaries.size)
-    var messageIndex = 0
-
-    for ((summary, timestamp) in byProduct) {
-        while (messageIndex < byMessage.size && byMessage[messageIndex].hasMessageNewerThan(timestamp)) {
-            result += byMessage[messageIndex]
-            messageIndex++
-        }
-        result += summary
+internal fun chatListOrder(summaries: List<ChatSummary>, rows: Map<ChatId, ChatListRow>): List<ChatSummary> {
+    val keys = summaries.map { summary ->
+        val row = rows[summary.chatId]
+        ChatListOrderKey(
+            pinned = summary.order == Order.PinToTop || row?.pinned == true,
+            productTime = row?.productTime,
+            messageOrder = summary.lastMessageSortOrder,
+            messageTime = summary.timestamp.coerceAtLeast(0).toULong(),
+            tieBreak = summary.chatId.value.toString(),
+        )
     }
-
-    result += byMessage.subList(messageIndex, byMessage.size)
-    return result
-}
-
-private fun ChatSummary.hasMessageNewerThan(timestamp: Long): Boolean {
-    return lastMessageSortOrder != null && this.timestamp > timestamp
+    return coreChatListOrder(keys).map { summaries[it.toInt()] }
 }

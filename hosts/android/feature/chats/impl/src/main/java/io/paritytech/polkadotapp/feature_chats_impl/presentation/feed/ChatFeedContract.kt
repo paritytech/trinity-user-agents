@@ -37,7 +37,7 @@ interface ChatFeedContract {
     val menuRenderer: StateFlow<CustomChatMenuRenderer?>
     val customAppearance: StateFlow<CustomChatAppearance?>
 
-    /** The text that the screen shows while the room has no messages. */
+    /** The text that the screen shows now: the placeholder of a product room while the room holds no message. */
     val emptyRoomText: StateFlow<String?>
     val revealingMessageId: StateFlow<ChatMessageId?>
     val scrollToPosition: SharedFlow<Int>

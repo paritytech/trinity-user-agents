@@ -7,152 +7,175 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessage
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageOrigin
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageReaction
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageReactionContent
-import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.ProductFeedRejection
+import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.ProductFeedListeners
 import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.ProductFeedUpdateModel
-import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.ProductMessageIds
-import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.ProductMessageStatusModel
-import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.ProductParticipant
-import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.ProductRoomMessage
+import io.paritytech.polkadotapp.feature_chats_impl.data.declarations.ChatRoomDeclarationsWriter
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ChatMessageRepository
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ChatRoomRepository
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.CustomContentDecoder
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.MessageRevisionRepository
+import timber.log.Timber
+import uniffi.truapi.ChatFeedDecision
+import uniffi.truapi.ChatFeedFacts
+import uniffi.truapi.ChatFeedLookup
+import uniffi.truapi.ChatFeedOutcome
+import uniffi.truapi.ChatFeedWrite
+import uniffi.truapi.ChatMessageAuthor
+import uniffi.truapi.ChatMessageStatus
+import uniffi.truapi.ChatStoredMessage
+import uniffi.truapi.decideChatFeedUpdate
 import javax.inject.Inject
 
 /**
- * Stores the feed updates that an extension pushes to a room whose messages the host keeps (Chat Extension
- * v2, `update_feed` with `persist`). The extension writes as its participants, never as the user.
+ * Applies the feed updates that an extension pushes to one of its rooms (Chat Extension v2, `update_feed`). The core's
+ * chat room rules decide each update from the facts that this class reads; the read, the decision and the write run in
+ * one database transaction, so a refused or failed update leaves the room as it was.
  *
- * The status of a message of the product means nothing to the user. The status of a message of the user is the
- * status that the user sees, as on iOS: the product tells when it sent the message on, when the other side has it,
- * and when the send failed.
+ * Two limits of this store stay as they are: every participant of the product writes as the extension, and the
+ * reaction table keeps one row an emoji for all of them, so the removal by one participant removes the reaction of all.
  */
 class ProductFeedApplier @Inject constructor(
     private val chatMessageRepository: ChatMessageRepository,
     private val messageRevisionRepository: MessageRevisionRepository,
     private val chatRoomRepository: ChatRoomRepository,
+    private val declarationsWriter: ChatRoomDeclarationsWriter,
+    private val feedListeners: ProductFeedListeners,
 ) {
-    /** [save] stores a new message the way the chat engine stores every message. */
+    /** [save] stores a new message the way the chat engine stores every message; it runs in the transaction. */
+    @Suppress("LongParameterList")
     suspend fun apply(
+        extensionId: ChatExtensionId,
+        chatId: ChatId,
+        lookup: ChatFeedLookup,
+        persist: Boolean,
+        update: ProductFeedUpdateModel,
+        decoder: CustomContentDecoder,
+        save: suspend (ChatMessage) -> Unit,
+    ): Result<ChatFeedOutcome> = runCancellableCatching {
+        val decision = declarationsWriter.withTransaction {
+            val facts = readFacts(extensionId, chatId, lookup, persist, decoder)
+            decideChatFeedUpdate(lookup, facts).also { decision ->
+                if (decision is ChatFeedDecision.Apply) write(decision.write, extensionId, chatId, update, decoder, save)
+            }
+        }
+
+        when (decision) {
+            is ChatFeedDecision.Refuse -> ChatFeedOutcome.Refused(decision.error)
+            is ChatFeedDecision.Apply -> {
+                if (decision.write is ChatFeedWrite.ShowOnly && !feedListeners.deliver(chatId, update)) {
+                    Timber.d("truapi.chat.updateFeed: no open room shows the update")
+                }
+                ChatFeedOutcome.Applied
+            }
+        }
+    }
+
+    private suspend fun readFacts(
+        extensionId: ChatExtensionId,
+        chatId: ChatId,
+        lookup: ChatFeedLookup,
+        persist: Boolean,
+        decoder: CustomContentDecoder,
+    ): ChatFeedFacts {
+        val roomExists = chatId.isExtensionChat(extensionId) && chatRoomRepository.roomExists(chatId)
+        if (!roomExists || !persist) return ChatFeedFacts(persist = persist, roomExists = roomExists, target = null, replyTarget = null)
+
+        return ChatFeedFacts(
+            persist = true,
+            roomExists = true,
+            target = find(chatId, extensionId, lookup.targetCandidates, decoder),
+            replyTarget = find(chatId, extensionId, lookup.replyCandidates, decoder),
+        )
+    }
+
+    // A product id names a message of this room only, whatever the store holds under the same id elsewhere.
+    private suspend fun find(
+        chatId: ChatId,
+        extensionId: ChatExtensionId,
+        candidates: List<String>,
+        decoder: CustomContentDecoder,
+    ): ChatStoredMessage? = candidates
+        .firstNotNullOfOrNull { candidate -> chatMessageRepository.getMessageById(chatId, candidate, decoder)?.takeIf { it.chatId == chatId } }
+        ?.let { ChatStoredMessage(storedId = it.id, author = it.origin.author(extensionId)) }
+
+    @Suppress("LongParameterList", "CyclomaticComplexMethod")
+    private suspend fun write(
+        write: ChatFeedWrite,
         extensionId: ChatExtensionId,
         chatId: ChatId,
         update: ProductFeedUpdateModel,
         decoder: CustomContentDecoder,
         save: suspend (ChatMessage) -> Unit,
-    ): Result<Unit> = runCancellableCatching {
-        if (!chatId.isExtensionChat(extensionId) || !chatRoomRepository.roomExists(chatId)) throw ProductFeedRejection.UnknownRoom()
-
-        when (update) {
-            is ProductFeedUpdateModel.New -> addNew(extensionId, chatId, update.message, decoder, save)
-            is ProductFeedUpdateModel.Edited -> edit(chatId, update, decoder)
-            is ProductFeedUpdateModel.Replaced -> replace(chatId, update.message, decoder)
-            is ProductFeedUpdateModel.ReactionPlaced -> react(extensionId, chatId, update.messageId, update.participantId, update.emoji, decoder, placed = true)
-            is ProductFeedUpdateModel.ReactionRemoved ->
-                react(extensionId, chatId, update.messageId, update.participantId, update.emoji, decoder, placed = false)
-            // The status of a message of the product means nothing to the user of a room that the host keeps.
-            is ProductFeedUpdateModel.StatusChanged -> {
-                val message = requireLive(chatId, update.messageId, decoder)
-                if (message.origin is ChatMessageOrigin.User) {
-                    chatMessageRepository.updateMessageStatus(message.id, update.status.toUserMessageStatus())
-                }
+    ) {
+        when (write) {
+            is ChatFeedWrite.Insert -> {
+                val message = update.requireAs<ProductFeedUpdateModel.New>().message
+                save(
+                    ChatMessage(
+                        id = write.storedId,
+                        chatId = chatId,
+                        timestamp = message.timestamp,
+                        origin = ChatMessageOrigin.Extension(extensionId),
+                        content = message.content,
+                        status = ChatMessage.Status.NEW,
+                        sortOrder = null,
+                        replyToMessageId = write.replyTo,
+                    ),
+                )
             }
-            is ProductFeedUpdateModel.Deleted -> delete(chatId, update.messageId, decoder)
+
+            // One revision row carries the "edited" mark, so a product that streams an answer through many edits does
+            // not pile up rows.
+            is ChatFeedWrite.Edit -> {
+                val content = update.requireAs<ProductFeedUpdateModel.Edited>().content
+                chatMessageRepository.updateMessageContent(write.storedId, content, decoder)
+                messageRevisionRepository.deleteRevisions(write.storedId)
+                messageRevisionRepository.saveRevision(write.storedId, content, chatId, write.editedAt.toLong(), decoder)
+            }
+
+            is ChatFeedWrite.Replace -> {
+                val message = update.requireAs<ProductFeedUpdateModel.Replaced>().message
+                chatMessageRepository.updateMessageContent(write.storedId, message.content, decoder)
+                chatMessageRepository.updateReplyTo(write.storedId, write.replyTo)
+            }
+
+            is ChatFeedWrite.PlaceReaction -> chatMessageRepository.addReaction(reaction(write.storedId, write.emoji, extensionId), chatId)
+
+            is ChatFeedWrite.RemoveReaction ->
+                chatMessageRepository.removeMessageReaction(reaction(write.storedId, write.emoji, extensionId), chatId)
+
+            is ChatFeedWrite.SetStatus -> chatMessageRepository.updateMessageStatus(write.storedId, write.status.toUserMessageStatus())
+
+            // The database removes the reactions and the revisions of the message with it.
+            is ChatFeedWrite.Delete -> chatMessageRepository.removeMessage(write.storedId)
+
+            ChatFeedWrite.Nothing,
+            ChatFeedWrite.ShowOnly -> Unit
         }
     }
 
-    private suspend fun addNew(
-        extensionId: ChatExtensionId,
-        chatId: ChatId,
-        message: ProductRoomMessage,
-        decoder: CustomContentDecoder,
-        save: suspend (ChatMessage) -> Unit,
-    ) {
-        if (message.participantId == ProductParticipant.USER) throw ProductFeedRejection.NotOwner()
-        if (find(chatId, message.messageId, decoder) != null) throw ProductFeedRejection.DuplicateMessage()
+    private fun reaction(storedId: String, emoji: String, extensionId: ChatExtensionId) = ChatMessageReaction(
+        messageId = storedId,
+        content = ChatMessageReactionContent(emoji),
+        origin = ChatMessageOrigin.Extension(extensionId),
+        timestamp = System.currentTimeMillis(),
+    )
+}
 
-        save(
-            ChatMessage(
-                id = ProductMessageIds.stored(message.messageId, chatId),
-                chatId = chatId,
-                timestamp = message.timestamp,
-                origin = ChatMessageOrigin.Extension(extensionId),
-                content = message.content,
-                status = ChatMessage.Status.NEW,
-                sortOrder = null,
-                replyToMessageId = message.replyTo?.let { find(chatId, it, decoder)?.id },
-            ),
-        )
-    }
+private inline fun <reified T : ProductFeedUpdateModel> ProductFeedUpdateModel.requireAs(): T =
+    this as? T ?: error("the decision for ${this::class.simpleName} does not match the update")
 
-    // The new body replaces the old one in place. One revision row carries the "edited" mark, so a product that
-    // streams an answer through many edits does not pile up rows.
-    private suspend fun edit(chatId: ChatId, update: ProductFeedUpdateModel.Edited, decoder: CustomContentDecoder) {
-        val message = requireLive(chatId, update.messageId, decoder)
-        if (message.origin !is ChatMessageOrigin.Extension) throw ProductFeedRejection.NotOwner()
-
-        chatMessageRepository.updateMessageContent(message.id, update.content, decoder)
-        messageRevisionRepository.deleteRevisions(message.id)
-        messageRevisionRepository.saveRevision(message.id, update.content, chatId, update.editedAt, decoder)
-    }
-
-    // A message that changed for another reason than an edit takes the new body in place and is not marked edited.
-    private suspend fun replace(chatId: ChatId, replacement: ProductRoomMessage, decoder: CustomContentDecoder) {
-        val message = requireLive(chatId, replacement.messageId, decoder)
-        if (message.origin !is ChatMessageOrigin.Extension) throw ProductFeedRejection.NotOwner()
-
-        chatMessageRepository.updateMessageContent(message.id, replacement.content, decoder)
-    }
-
-    // The database removes the reactions and the revisions of the message with it.
-    private suspend fun delete(chatId: ChatId, messageId: String, decoder: CustomContentDecoder) {
-        val message = requireLive(chatId, messageId, decoder)
-        if (message.origin !is ChatMessageOrigin.Extension) throw ProductFeedRejection.NotOwner()
-
-        chatMessageRepository.removeMessage(message.id)
-    }
-
-    // The reaction table keeps one row for each origin kind, so the participants of the product share one row an emoji.
-    @Suppress("LongParameterList")
-    private suspend fun react(
-        extensionId: ChatExtensionId,
-        chatId: ChatId,
-        messageId: String,
-        participantId: String,
-        emoji: String,
-        decoder: CustomContentDecoder,
-        placed: Boolean,
-    ) {
-        if (participantId == ProductParticipant.USER) throw ProductFeedRejection.NotOwner()
-        val message = requireLive(chatId, messageId, decoder)
-        val reaction = ChatMessageReaction(
-            messageId = message.id,
-            content = ChatMessageReactionContent(emoji),
-            origin = ChatMessageOrigin.Extension(extensionId),
-            timestamp = System.currentTimeMillis(),
-        )
-        if (placed) {
-            chatMessageRepository.addReaction(reaction, chatId)
-        } else {
-            chatMessageRepository.removeMessageReaction(reaction, chatId)
-        }
-    }
-
-    private suspend fun requireLive(chatId: ChatId, messageId: String, decoder: CustomContentDecoder): ChatMessage {
-        return find(chatId, messageId, decoder) ?: throw ProductFeedRejection.UnknownMessage()
-    }
-
-    // A product id names a message of this room only, whatever the store holds under the same id elsewhere.
-    private suspend fun find(chatId: ChatId, messageId: String, decoder: CustomContentDecoder): ChatMessage? =
-        ProductMessageIds.candidates(messageId, chatId).firstNotNullOfOrNull { candidate ->
-            chatMessageRepository.getMessageById(chatId, candidate, decoder)?.takeIf { it.chatId == chatId }
-        }
+private fun ChatMessageOrigin.author(extensionId: ChatExtensionId): ChatMessageAuthor = when (this) {
+    ChatMessageOrigin.User -> ChatMessageAuthor.USER
+    is ChatMessageOrigin.Extension -> if (this.extensionId == extensionId) ChatMessageAuthor.PRODUCT else ChatMessageAuthor.OTHER
+    is ChatMessageOrigin.Contact -> ChatMessageAuthor.OTHER
 }
 
 // Delivered is the double tick of a message that the other side has, as in a chat with a contact.
-private fun ProductMessageStatusModel.toUserMessageStatus(): ChatMessage.Status = when (this) {
-    ProductMessageStatusModel.PREPARING -> ChatMessage.Status.NEW
-    ProductMessageStatusModel.SENT -> ChatMessage.Status.IS_SENT
-    ProductMessageStatusModel.DELIVERED,
-    ProductMessageStatusModel.READ -> ChatMessage.Status.IS_READ
-    ProductMessageStatusModel.FAILED -> ChatMessage.Status.DELIVERY_FAILED
+private fun ChatMessageStatus.toUserMessageStatus(): ChatMessage.Status = when (this) {
+    ChatMessageStatus.PREPARING -> ChatMessage.Status.NEW
+    ChatMessageStatus.SENT -> ChatMessage.Status.IS_SENT
+    ChatMessageStatus.DELIVERED,
+    ChatMessageStatus.READ -> ChatMessage.Status.IS_READ
+    ChatMessageStatus.FAILED -> ChatMessage.Status.DELIVERY_FAILED
 }

@@ -34,7 +34,6 @@ class ProductExternalExtensionProviderTest {
             mockk(),
             mockk(),
             mockk(),
-            mockk(),
         ),
         hostPlacedProducts,
     )
@@ -64,7 +63,6 @@ class ProductExternalExtensionProviderTest {
             integrationRepository,
             ProductBotFactory(
                 context,
-                mockk(),
                 mockk(),
                 mockk(),
                 mockk(),

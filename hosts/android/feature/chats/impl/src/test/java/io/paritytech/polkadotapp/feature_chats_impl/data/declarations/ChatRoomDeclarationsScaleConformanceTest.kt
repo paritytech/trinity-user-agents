@@ -3,172 +3,188 @@ package io.paritytech.polkadotapp.feature_chats_impl.data.declarations
 import io.novasama.substrate_sdk_android.extensions.fromHex
 import io.novasama.substrate_sdk_android.extensions.toHexString
 import io.novasama.substrate_sdk_android.koltinx_serialization_scale.binary.BinaryScale
-import io.novasama.substrate_sdk_android.koltinx_serialization_scale.binary.decodeFromByteArray
+import io.paritytech.polkadotapp.common.domain.model.toDataByteArray
 import io.paritytech.polkadotapp.database.model.ChatRoomDeclarationsLocal
 import io.paritytech.polkadotapp.feature_chats_api.domain.middleware.bot.CustomChatMessageRendererId
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessage
-import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatPreviewReactionModel
-import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomActivityModel
-import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomBadgeModel
-import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomConfigModel
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomDeclarations
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomMetadataModel
-import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomPreviewModel
-import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.ProductMessageStatusModel
-import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.ProductRoomMessage
+import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.ProductRoomRules
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.AlwaysFailCustomContentDecoder
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.CustomContentDecoder
+import io.paritytech.polkadotapp.feature_chats_impl.domain.models.scale.toData
 import kotlinx.serialization.encodeToByteArray
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import uniffi.truapi.ChatPreviewReaction
+import uniffi.truapi.ChatRoomActivity
+import uniffi.truapi.ChatRoomBadge
+import uniffi.truapi.ChatRoomConfig
+import uniffi.truapi.ChatRoomPreview
+import uniffi.truapi.ImageSource
+import uniffi.truapi.decodeChatRoomConfig
+import uniffi.truapi.decodeChatRoomPreview
+import uniffi.truapi.encodeChatRoomConfig
+import uniffi.truapi.encodeChatRoomPreview
 
 /**
- * Backward compatibility of the SCALE values in `chat_room_declarations`. The config keeps its first stored layout, and
- * a preview in its first layout still decodes.
+ * Backward compatibility of the bytes in `chat_room_declarations` (ROOM-BYTES-001). The core's chat room rules read and
+ * write them in the Android layout: the config keeps its first stored layout, and a preview in its first layout still
+ * decodes. A preview that an earlier build stored with the message content of the app still shows its messages.
  *
  * DO NOT modify the encoded hex values below: they are the frozen format that must always decode.
  */
 class ChatRoomDeclarationsScaleConformanceTest {
     private val noCustomContent = AlwaysFailCustomContentDecoder()
+    private val layout = ProductRoomRules.layout
 
     @Test
-    fun `decode a declared config from encoded bytes`() {
-        assertEquals(
-            ChatRoomConfigModel(productSource = true, reactionDetails = false),
-            decode<ChatRoomConfigLocal>(CONFIG).toDomain(),
-        )
-        assertEquals(ChatRoomConfigModel.HOST_DEFAULT, decode<ChatRoomConfigLocal>(CONFIG_DEFAULT).toDomain())
+    fun `the frozen configs decode and the default config encodes to its frozen bytes`() {
+        assertEquals(ChatRoomConfig(productSource = true, reactionDetails = false), decodeChatRoomConfig(CONFIG.fromHex()))
+        assertEquals(DEFAULT_CONFIG, decodeChatRoomConfig(CONFIG_DEFAULT.fromHex()))
+        assertEquals(CONFIG_DEFAULT, encodeChatRoomConfig(DEFAULT_CONFIG, layout).toHexString())
     }
 
     // A preview stored before the pinning and the activity keeps its row, unpinned and without an activity.
     @Test
-    fun `decode previews in the first layout with each badge from encoded bytes`() {
+    fun `previews in the first layout decode with each badge`() {
         assertEquals(
-            ChatRoomPreviewModel(
-                timestamp = 1_700_000_000_000,
-                badge = ChatRoomBadgeModel.Count(3),
+            ChatRoomPreview(
+                timestamp = 1_700_000_000_000uL,
+                badge = ChatRoomBadge.UnreadCount(3u),
                 lastMessage = null,
-                lastReaction = ChatPreviewReactionModel(emoji = "👍", byUser = false, message = null, removed = false),
-                unseenReactions = 2,
+                lastReaction = ChatPreviewReaction(emoji = "👍", byUser = false, message = null, removed = false),
+                unseenReactions = 2u,
                 pinned = false,
                 activity = null,
             ),
-            storedPreview(PREVIEW),
+            corePreview(PREVIEW),
         )
-        assertEquals(ChatRoomBadgeModel.Count(0), storedPreview(PREVIEW_HIDDEN)?.badge)
+        assertEquals(ChatRoomBadge.UnreadCount(0u), corePreview(PREVIEW_HIDDEN)?.badge)
     }
 
     @Test
     fun `a pinned preview with an image badge and an activity encodes to the frozen bytes and decodes back`() {
-        val preview = ChatRoomPreviewModel(
+        val preview = ChatRoomPreview(
             timestamp = null,
-            badge = ChatRoomBadgeModel.Image("https://example.invalid/badge.png"),
+            badge = ChatRoomBadge.Image(ImageSource.Bulletin("https://example.invalid/badge.png")),
             lastMessage = null,
+            lastReaction = null,
+            unseenReactions = 0u,
+            pinned = true,
+            activity = ChatRoomActivity("Ben is typing", ongoing = true),
+        )
+
+        assertEquals(PREVIEW_PINNED, encodeChatRoomPreview(preview, layout).toHexString())
+        assertEquals(preview, corePreview(PREVIEW_PINNED))
+    }
+
+    @Test
+    fun `a stored row reads back as its bytes, with no legacy preview`() {
+        val row = row(config = CONFIG.fromHex(), preview = PREVIEW_PINNED.fromHex())
+
+        val declarations = row.toDomain(noCustomContent)
+
+        assertEquals(
+            ChatRoomDeclarations(
+                storedConfig = row.config!!.toDataByteArray(),
+                configGeneration = 4,
+                metadata = ChatRoomMetadataModel("About", placeholder = "Nothing here yet"),
+                storedPreview = row.preview!!.toDataByteArray(),
+                legacyPreview = null,
+            ),
+            declarations,
+        )
+        assertEquals(ChatRoomConfig(productSource = true, reactionDetails = false), declarations.config)
+    }
+
+    // An earlier build stored the message of a preview with the content of the app. The core cannot read it, so the
+    // host reads the messages itself and gives the core the same preview without them.
+    @Test
+    fun `a legacy preview with a message keeps its message and its row`() {
+        val legacy = ChatRoomPreviewLocal(
+            timestamp = 9,
+            badge = ChatRoomBadgeLocal.UnreadCount(1),
+            lastMessage = previewMessage(ChatMessage.Content.Text("hi"), noCustomContent),
             lastReaction = null,
             unseenReactions = 0,
             pinned = true,
-            activity = ChatRoomActivityModel("Ben is typing", ongoing = true),
+            activity = null,
         )
 
-        assertEquals(PREVIEW_PINNED, preview.encode(noCustomContent).toHexString())
-        assertEquals(preview, storedPreview(PREVIEW_PINNED))
-    }
+        val declarations = row(preview = BinaryScale.encodeToByteArray(legacy)).toDomain(noCustomContent)
 
-    @Test
-    fun `a stored row reads back the declarations that were encoded into it`() {
-        val lastMessage = ProductRoomMessage(
-            messageId = "m1",
-            participantId = "product",
-            timestamp = 5,
-            // A content with equality, so the whole declarations compare.
-            content = ChatMessage.Content.ContactAdded,
-            status = ProductMessageStatusModel.READ,
-            replyTo = null,
-            editedAt = 6,
-            reactions = emptyList(),
-            request = true,
-        )
-        val declarations = ChatRoomDeclarations(
-            config = ChatRoomConfigModel.HOST_DEFAULT.copy(reactionDetails = true),
-            configGeneration = 4,
-            metadata = ChatRoomMetadataModel("About", placeholder = "Nothing here yet"),
-            preview = ChatRoomPreviewModel(
-                timestamp = 9,
-                badge = ChatRoomBadgeModel.Count(1),
-                lastMessage = lastMessage,
-                lastReaction = ChatPreviewReactionModel("🔥", byUser = true, message = lastMessage, removed = true),
-                unseenReactions = 0,
+        assertEquals("hi", (declarations.legacyPreview!!.lastMessage!!.content as ChatMessage.Content.Text).text)
+        assertEquals(
+            ChatRoomPreview(
+                timestamp = 9uL,
+                badge = ChatRoomBadge.UnreadCount(1u),
+                lastMessage = null,
+                lastReaction = null,
+                unseenReactions = 0u,
                 pinned = true,
-                activity = ChatRoomActivityModel("Ben is typing", ongoing = false),
+                activity = null,
             ),
+            decodeChatRoomPreview(declarations.storedPreview!!.value, layout),
         )
-
-        val row = ChatRoomDeclarationsLocal(
-            chatId = byteArrayOf(1),
-            config = declarations.config!!.encode(),
-            configGeneration = 4,
-            description = "About",
-            placeholder = "Nothing here yet",
-            preview = declarations.preview!!.encode(noCustomContent),
-            features = null,
-            contact = null,
-        )
-
-        assertEquals(declarations, row.toDomain(noCustomContent))
-    }
-
-    @Test
-    fun `a preview message keeps its text`() {
-        val message = ProductRoomMessage("m1", "product", 5, ChatMessage.Content.Text("hi"), ProductMessageStatusModel.SENT, null, null, emptyList(), false)
-        val preview = previewOf(message)
-
-        val decoded = decode<ChatRoomPreviewLocal>(preview.encode(noCustomContent).toHexString()).toDomain(noCustomContent)
-
-        assertEquals("hi", (decoded.lastMessage!!.content as ChatMessage.Content.Text).text)
     }
 
     // The renderer of the product encodes and decodes a custom message, so the chat list keeps the content that the
     // room screen draws.
     @Test
-    fun `a custom preview message keeps the content of its renderer`() {
+    fun `a legacy custom preview message keeps the content of its renderer`() {
         val content = ChatMessage.Content.Custom(rendererId = "game.dot", content = Result.success("poll"))
-        val message = ProductRoomMessage("m1", "product", 5, content, ProductMessageStatusModel.SENT, null, null, emptyList(), false)
-        val preview = previewOf(message)
+        val legacy = ChatRoomPreviewLocal(
+            timestamp = null,
+            badge = null,
+            lastMessage = previewMessage(content, TextContent),
+            lastReaction = null,
+            unseenReactions = 0,
+            pinned = false,
+            activity = null,
+        )
 
-        val decoded = decode<ChatRoomPreviewLocal>(preview.encode(TextContent).toHexString()).toDomain(TextContent)
+        val declarations = row(preview = BinaryScale.encodeToByteArray(legacy)).toDomain(TextContent)
 
-        assertEquals(content, decoded.lastMessage!!.content)
+        assertEquals(content, declarations.legacyPreview!!.lastMessage!!.content)
     }
 
     @Test
     fun `a part that does not decode reads as not declared`() {
-        val row = ChatRoomDeclarationsLocal(byteArrayOf(1), byteArrayOf(9), 1, null, null, byteArrayOf(1, 9), null, null)
-
-        val declarations = row.toDomain(noCustomContent)
+        val declarations = row(config = byteArrayOf(9), preview = byteArrayOf(1, 9)).toDomain(noCustomContent)
 
         assertNull(declarations.config)
-        assertNull(declarations.preview)
+        assertNull(declarations.legacyPreview)
+        assertNull(decodeChatRoomPreview(declarations.storedPreview!!.value, layout))
     }
 
-    @Test
-    fun `the config keeps writing its first layout`() {
-        assertEquals(CONFIG_DEFAULT, BinaryScale.encodeToByteArray(ChatRoomConfigModel.HOST_DEFAULT.toLocal()).toHexString())
+    private fun corePreview(hex: String): ChatRoomPreview? {
+        val declarations = row(preview = hex.fromHex()).toDomain(noCustomContent)
+        assertNull(declarations.legacyPreview)
+        return decodeChatRoomPreview(declarations.storedPreview!!.value, layout)
     }
 
-    private inline fun <reified T> decode(hex: String): T = BinaryScale.decodeFromByteArray<T>(hex.fromHex())
+    private fun row(config: ByteArray? = null, preview: ByteArray?) = ChatRoomDeclarationsLocal(
+        chatId = byteArrayOf(1),
+        config = config,
+        configGeneration = 4,
+        description = "About",
+        placeholder = "Nothing here yet",
+        preview = preview,
+        features = null,
+        contact = null,
+    )
 
-    private fun storedPreview(hex: String): ChatRoomPreviewModel? =
-        ChatRoomDeclarationsLocal(byteArrayOf(1), null, 0, null, null, hex.fromHex(), null, null).toDomain(noCustomContent).preview
-
-    private fun previewOf(message: ProductRoomMessage) = ChatRoomPreviewModel(
-        timestamp = null,
-        badge = null,
-        lastMessage = message,
-        lastReaction = null,
-        unseenReactions = 0,
-        pinned = false,
-        activity = null,
+    private fun previewMessage(content: ChatMessage.Content, decoder: CustomContentDecoder) = PreviewMessageLocal(
+        messageId = "m1",
+        participantId = "product",
+        timestamp = 5,
+        content = content.toData(decoder),
+        status = PreviewMessageStatusLocal.SENT,
+        replyTo = null,
+        editedAt = null,
+        request = false,
     )
 
     private object TextContent : CustomContentDecoder {
@@ -180,6 +196,8 @@ class ChatRoomDeclarationsScaleConformanceTest {
     }
 
     private companion object {
+        val DEFAULT_CONFIG = ChatRoomConfig(productSource = false, reactionDetails = false)
+
         const val CONFIG = "01000100010810f09f918d10f09f94a5011841736b206d6501"
         const val CONFIG_DEFAULT = "00000000000000"
         const val PREVIEW = "010068e5cf8b010000010103000000000110f09f918d00000002000000"

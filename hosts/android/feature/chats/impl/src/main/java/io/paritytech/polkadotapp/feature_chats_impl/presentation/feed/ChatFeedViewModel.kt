@@ -297,7 +297,7 @@ class ChatFeedViewModel @Inject constructor(
         interactor.getCustomAppearanceForChat(chatId)
     }.stateInBackground(initialValue = null)
 
-    override val emptyRoomText = interactor.observeEmptyRoomText(chatId)
+    override val emptyRoomText = interactor.observeEmptyRoomText(chatId, gatedDomainMessages.map { it.visibleMessages.isNotEmpty() })
         .distinctUntilChanged()
         .stateInBackground(initialValue = null)
 
