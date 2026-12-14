@@ -7,12 +7,14 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.bot.model.ProductC
 import io.paritytech.polkadotapp.test_shared.any
 import io.paritytech.polkadotapp.test_shared.whenever
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -35,6 +37,7 @@ import java.util.concurrent.atomic.AtomicInteger
 private const val ROOM_1 = "room-1"
 private const val ROOM_2 = "room-2"
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class TrUAPIChatRoomForwardingTest {
     private val productId = ProductId.parse("chat.dot").getOrThrow()
     private val execution: WorkerExecution = mock()
@@ -43,7 +46,7 @@ class TrUAPIChatRoomForwardingTest {
 
     private fun TestScope.forwarding(chatMessaging: FakeChatMessaging): Forwarding {
         val scope = CoroutineScope(StandardTestDispatcher(testScheduler))
-        val job = TrUAPIChatRoomForwarding(productId, execution, chatMessaging).start(scope)
+        val job = scope.launch { TrUAPIChatRoomForwarding(productId, execution, chatMessaging).forward() }
         return Forwarding(scope, job)
     }
 

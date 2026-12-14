@@ -1,11 +1,30 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker
 
+import io.parity.truapi.TrUAPIHostRuntime
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.retryWhen
 import timber.log.Timber
+import uniffi.truapi.ProductId
+import uniffi.truapi.WorkerExecution
+import uniffi.truapi.WorkerState
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
+
+@OptIn(ExperimentalCoroutinesApi::class)
+internal fun <T> TrUAPIHostRuntime.renderFollowingWorker(
+    productId: ProductId,
+    label: String,
+    draw: WorkerExecution.() -> Flow<T>,
+): Flow<T> = workerExecutionState(productId).flatMapLatest { state ->
+    when (state) {
+        WorkerState.Idle, WorkerState.Pending -> emptyFlow()
+        is WorkerState.Running -> state.execution.draw().reopenAfterFailure(label)
+    }
+}
 
 /**
  * A stream that fails is opened again, for as long as it is collected. Ending instead would leave

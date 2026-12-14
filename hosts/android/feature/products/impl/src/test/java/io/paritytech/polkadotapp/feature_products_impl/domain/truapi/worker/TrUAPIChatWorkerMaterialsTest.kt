@@ -14,6 +14,7 @@ import io.paritytech.polkadotapp.feature_products_api.model.ProductChatIdParamet
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.FakeChatMessaging
 import io.paritytech.polkadotapp.test_shared.testDispatchers
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.toList
@@ -34,6 +35,7 @@ import uniffi.truapi.ResolvedMaterials
 
 // Chat draws Materials nodes plain, and the RFC asks that the product hear they are unsupported:
 // the core reports a chat body's nodes when a resolution of it first answers.
+@OptIn(ExperimentalCoroutinesApi::class)
 class TrUAPIChatWorkerMaterialsTest {
     private val productId = ProductId.parse("chat.dot").getOrThrow()
     private val roomId = ProductChatIdParameter("room-1")

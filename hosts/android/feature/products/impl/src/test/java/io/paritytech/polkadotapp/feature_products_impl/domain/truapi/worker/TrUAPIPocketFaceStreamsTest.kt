@@ -127,6 +127,33 @@ class TrUAPIPocketFaceStreamsTest {
         verify(exactly = 1) { claim.release() }
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a replacement draws immediately while the failed render is backing off`() = runTest {
+        val old = mockk<WorkerExecution> {
+            every { render(any(), any()) } answers {
+                secondArg<RendererObserver>().onError("disconnected")
+                mockk(relaxUnitFun = true)
+            }
+        }
+        val replacement = mockk<WorkerExecution>()
+        val faces = drawnBy(replacement)
+        val states = MutableStateFlow<WorkerState>(WorkerState.Running(old))
+        every { runtime.workerExecutionState(gameProduct) } returns states
+        every { runtime.claimWorker(gameProduct) } returns mockk(relaxUnitFun = true)
+
+        val drawn = mutableListOf<RendererNode>()
+        val collector = launch { faces.renderFaces(key).map { it.tree }.toList(drawn) }
+        runCurrent()
+        states.value = WorkerState.Pending
+        runCurrent()
+        states.value = WorkerState.Running(replacement)
+        runCurrent()
+        collector.cancelAndJoin()
+
+        assertEquals(listOf(tree), drawn)
+    }
+
     // A read that did not land, typically a device briefly offline, says nothing about the card.
     // Giving up on it leaves the card static for as long as it stays on screen.
     @Test

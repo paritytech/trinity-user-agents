@@ -18,16 +18,11 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.renderer.to
 import io.paritytech.polkadotapp.feature_products_impl.domain.worker.ProductWorker
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.conflate
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
@@ -61,16 +56,17 @@ class TrUAPIChatWorker(
                 .onFailure { Timber.w(it, "TrUAPI worker claim release failed for %s", productId.value) }
         }
         scope.launch {
-            runtime.workerExecutionState(productId).distinctUntilChanged().collectLatest { state ->
-                if (state !is WorkerState.Running) return@collectLatest
-                coroutineScope { TrUAPIChatRoomForwarding(productId, state.execution, chatMessaging).start(this) }
+            runtime.workerExecutionState(productId).collectLatest { state ->
+                if (state is WorkerState.Running) {
+                    TrUAPIChatRoomForwarding(productId, state.execution, chatMessaging).forward()
+                }
             }
         }
     }
 
     override suspend fun onUserMessage(roomId: ProductChatIdParameter?, text: String): Result<Unit> {
         if (roomId == null) return roomlessFailure("message")
-        val outcome = runCatching {
+        return runCancellableCatching {
             val execution = checkNotNull(claim.waitForExecution()) { "TrUAPI worker for ${productId.value} stopped before it ran" }
             execution.publishChatAction(
                 HostChatActionSubscribeItem(
@@ -79,9 +75,7 @@ class TrUAPIChatWorker(
                     payload = ChatActionPayload.MessagePosted(ChatMessageContent.Text(text)),
                 ),
             )
-        }
-        outcome.exceptionOrNull()?.let { if (it is CancellationException) throw it }
-        return outcome.logFailure("truapi.chat.action for ${productId.value}")
+        }.logFailure("truapi.chat.action for ${productId.value}")
     }
 
     override fun renderMessage(
@@ -106,16 +100,10 @@ class TrUAPIChatWorker(
             "${productId.value} footer of ${roomId.value}",
         )
 
-    @OptIn(ExperimentalCoroutinesApi::class)
     private fun render(context: RenderContext, payload: ByteArray, label: String): Flow<Result<JsWidget>> =
-        runtime.workerExecutionState(productId)
-            .distinctUntilChanged()
-            .flatMapLatest { state ->
-                when (state) {
-                    WorkerState.Idle, WorkerState.Pending -> emptyFlow()
-                    is WorkerState.Running -> state.execution.chatRender(context, payload, label)
-                }
-            }
+        runtime.renderFollowingWorker(productId, "TrUAPI chat render for $label") {
+            chatRender(context, payload, label)
+        }
             .conflate()
             .flowOn(dispatchers.computation)
 
@@ -146,9 +134,6 @@ class TrUAPIChatWorker(
         return Result.failure(IllegalArgumentException(reason))
     }
 
-    // Reopened under flatMapLatest, not above it: a stop or a replacement execution then cancels
-    // the backoff wait, and a failure cannot overtake the node drawn just before it by cancelling
-    // the scope that drains flatMapLatest's channel.
     private fun WorkerExecution.chatRender(context: RenderContext, payload: ByteArray, label: String): Flow<Result<JsWidget>> =
         flow {
             var drew = false
@@ -164,7 +149,6 @@ class TrUAPIChatWorker(
         }
             // The execution went away, not the render: end quietly and let the replacement draw.
             .catch { cause -> if (cause !is CancellationException) throw cause }
-            .reopenAfterFailure("TrUAPI chat render for $label")
 
     // A chat-context resolution settles every node `Unsupported` and reports it before its first value.
     private suspend fun WorkerExecution.reportMaterialsUnsupported(tree: RendererNode, context: RenderContext, label: String) {
