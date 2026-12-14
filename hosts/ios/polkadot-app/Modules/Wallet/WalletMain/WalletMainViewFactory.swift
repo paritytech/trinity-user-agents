@@ -26,10 +26,6 @@ enum WalletMainViewFactory {
         )
 
         let interactor = WalletMainInteractor(
-            pocketPrewarmer: PocketPrewarmer(
-                products: context.flowState.productResolver,
-                dotNsResolver: context.flowState.dotNsResolver
-            ),
             pocket: .current,
             tldProvider: DotNsTldProviderFacade.shared,
             hostProvider: context.flowState.hostProvider,

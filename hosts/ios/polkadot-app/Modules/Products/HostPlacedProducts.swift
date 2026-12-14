@@ -1,6 +1,4 @@
 import Foundation
-import Keystore_iOS
-import Products
 import TrUAPIHost
 
 /// The products the host itself puts in chat: present on first run, with no add, install or discover
@@ -9,7 +7,7 @@ import TrUAPIHost
 enum HostPlacedProducts {
     /// Whether the host places these is ``SettingsManagerProtocol/isHostPlacementEnabled``.
     static func all(tld: String) throws -> [HostPlacedChat] {
-        try hostPlacedChats(networkSuffix: tld)
+        try PrivilegedProducts.chats(tld: tld)
     }
 
     /// Read against the candidate's own TLD, so it answers without the chain read that listing
@@ -22,28 +20,5 @@ enum HostPlacedProducts {
         }
 
         return (try? all(tld: String(tld)))?.contains { $0.productId == productId } ?? false
-    }
-}
-
-protocol HostPlacedProductsProviding: Sendable {
-    func placedProductIds() async -> [ProductId]
-}
-
-final class HostPlacedProductsProvider: HostPlacedProductsProviding, @unchecked Sendable {
-    private let settingsManager: SettingsManagerProtocol
-    private let tldProvider: DotNsTldProviding
-
-    init(settingsManager: SettingsManagerProtocol, tldProvider: DotNsTldProviding) {
-        self.settingsManager = settingsManager
-        self.tldProvider = tldProvider
-    }
-
-    func placedProductIds() async -> [ProductId] {
-        guard settingsManager.isHostPlacementEnabled,
-              let tld = try? await tldProvider.currentTldElseResolve() else {
-            return []
-        }
-
-        return (try? HostPlacedProducts.all(tld: tld))?.map(\.productId) ?? []
     }
 }

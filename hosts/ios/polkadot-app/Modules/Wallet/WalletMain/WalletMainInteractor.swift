@@ -4,23 +4,19 @@ import Products
 final class WalletMainInteractor {
     weak var presenter: WalletMainInteractorOutputProtocol?
 
-    private let pocketPrewarmer: PocketPrewarmer
     private let pocket: ProductPocketService?
     private let tldProvider: DotNsTldProviding
     private let hostProvider: ProductHostProviding
     private let remoteConfig: RemoteConfigManaging
     private var resolutionTask: Task<Void, Never>?
     private var pocketTask: Task<Void, Never>?
-    private var warming: Task<Void, Never>?
 
     init(
-        pocketPrewarmer: PocketPrewarmer,
         pocket: ProductPocketService?,
         tldProvider: DotNsTldProviding,
         hostProvider: ProductHostProviding,
         remoteConfig: RemoteConfigManaging
     ) {
-        self.pocketPrewarmer = pocketPrewarmer
         self.pocket = pocket
         self.tldProvider = tldProvider
         self.hostProvider = hostProvider
@@ -30,7 +26,6 @@ final class WalletMainInteractor {
     deinit {
         resolutionTask?.cancel()
         pocketTask?.cancel()
-        warming?.cancel()
     }
 }
 
@@ -61,8 +56,9 @@ private extension WalletMainInteractor {
 
         resolutionTask = Task { [weak presenter, tldProvider, hostProvider] in
             guard
-                await tldProvider.tldRetrying() != nil,
-                let host = hostProvider.host(label: AppConfig.DotNs.dotNsCollectibles),
+                let tld = await tldProvider.tldRetrying(),
+                let productId = try? PrivilegedProducts.collectibles(tld: tld),
+                let host = hostProvider.host(rawString: productId.rawValue),
                 let presenter
             else { return }
 
@@ -95,18 +91,6 @@ private extension WalletMainInteractor {
     func show(_ cards: [PocketCardViewModel]) async {
         await MainActor.run {
             presenter?.didReceive(pocketCards: cards)
-        }
-
-        prewarm(cards)
-    }
-
-    /// Warming fetches an archive, so it runs beside the collection rather than
-    /// in front of the next change: held here, every change that landed while
-    /// it ran would arrive late, and the tab would sit on a stale collection.
-    func prewarm(_ cards: [PocketCardViewModel]) {
-        warming?.cancel()
-        warming = Task { [pocketPrewarmer] in
-            await pocketPrewarmer.warm(cards)
         }
     }
 }

@@ -1,5 +1,6 @@
 import Foundation
 import FoundationExt
+import IssueMonitoring
 import Products
 import TrUAPIHost
 
@@ -29,11 +30,7 @@ protocol ProductPresenceRegistering: AnyObject {
 
 @MainActor
 final class ProductUpdateCoordinator {
-    /// When products are refreshed, and which ones besides those on screen.
-    struct RefreshSources {
-        let applicationStateStreams: ApplicationStateStreamFactory
-        let hostPlacedProducts: HostPlacedProductsProviding
-    }
+    private static let privilegedProductsKey = "privilegedProducts"
 
     private struct Presence {
         let productId: ProductId
@@ -45,7 +42,9 @@ final class ProductUpdateCoordinator {
     private let contentLoader: ProductContentLoading
     private let workerReloader: ProductWorkerReloading
     private let noticePresenter: ProductUpdateNoticePresenting
-    private let refreshSources: RefreshSources
+    private let activity: ApplicationActivityProviding
+    private let privilegedProducts: PrivilegedProductsProviding
+    private let privilegedProductsDiagnostic: IssueDiagnostic
     private let logger: LoggerProtocol
 
     private var presences: [UUID: Presence] = [:]
@@ -59,13 +58,17 @@ final class ProductUpdateCoordinator {
         contentLoader: ProductContentLoading,
         workerReloader: ProductWorkerReloading,
         noticePresenter: ProductUpdateNoticePresenting,
-        refreshSources: RefreshSources,
-        logger: LoggerProtocol
+        activity: ApplicationActivityProviding,
+        privilegedProducts: PrivilegedProductsProviding,
+        logger: LoggerProtocol,
+        privilegedProductsDiagnostic: IssueDiagnostic = NoopIssueDiagnostic()
     ) {
         self.contentLoader = contentLoader
         self.workerReloader = workerReloader
         self.noticePresenter = noticePresenter
-        self.refreshSources = refreshSources
+        self.activity = activity
+        self.privilegedProducts = privilegedProducts
+        self.privilegedProductsDiagnostic = privilegedProductsDiagnostic
         self.logger = logger
     }
 
@@ -90,8 +93,14 @@ final class ProductUpdateCoordinator {
             }
         }
 
-        let foregroundEvents = refreshSources.applicationStateStreams.stream(for: .willEnterForeground)
+        let foregroundEvents = activity.stream(for: .willEnterForeground)
+        let isLaunchedInBackground = activity.isInBackground
         foregroundTask = Task { [weak self] in
+            // A background launch (BG task, VoIP) must not download product archives.
+            if !isLaunchedInBackground {
+                await self?.refreshProducts()
+            }
+
             for await _ in foregroundEvents {
                 await self?.refreshProducts()
             }
@@ -242,9 +251,31 @@ private extension ProductUpdateCoordinator {
     }
 
     func refreshProducts() async {
+        let privileged = await readPrivilegedTargets()
         let presented = Set(presences.values.map(\.productId))
-        let hostPlaced = await refreshSources.hostPlacedProducts.placedProductIds()
 
-        presented.union(hostPlaced).forEach(requestRefresh(of:))
+        for target in privileged {
+            Task { [contentLoader] in
+                await contentLoader.refresh(target.productId, including: target.kinds)
+            }
+        }
+
+        presented.subtracting(privileged.map(\.productId)).forEach(requestRefresh(of:))
+    }
+
+    /// Without the list no privileged product is downloaded ahead of its first open, and nothing
+    /// else shows that it was skipped.
+    func readPrivilegedTargets() async -> [PrivilegedProducts.RefreshTarget] {
+        do {
+            let targets = try await privilegedProducts.refreshTargets()
+            privilegedProductsDiagnostic.recordRecovery(for: Self.privilegedProductsKey)
+
+            return targets
+        } catch {
+            logger.error("Privileged products are unavailable for refresh: \(error)")
+            privilegedProductsDiagnostic.recordFailure(for: Self.privilegedProductsKey, error: error, counters: [:])
+
+            return []
+        }
     }
 }

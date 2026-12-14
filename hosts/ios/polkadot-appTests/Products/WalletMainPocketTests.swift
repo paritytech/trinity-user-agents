@@ -15,30 +15,6 @@ import UIKit
 /// including the core removing one through a product's own bridge.
 @MainActor
 struct WalletMainPocketTests {
-    /// Warming fetches an archive per host-placed product. A change that landed
-    /// while the tab was still busy warming the last one must still reach it,
-    /// or the tab sits on a collection that has already moved.
-    @Test
-    func showsAChangeThatLandedWhileItWasStillWarmingTheLastOne() async throws {
-        let collection = InMemoryPocketCardStore()
-        let presenter = RecordingPresenter()
-        let interactor = makeInteractor(
-            collection: collection,
-            presenter: presenter,
-            warmDelay: .milliseconds(400)
-        )
-
-        interactor.setup()
-        try await presenter.waitForCards { _ in true }
-        let beforeTheChange = presenter.pocketCards.count
-
-        try await collection.add(loyalty, face: .nil)
-        try await presenter.waitForCards { $0.contains(loyalty.key) }
-
-        #expect(presenter.pocketCards.count > beforeTheChange)
-        #expect(presenter.pocketCards.last?.contains { $0.key == loyalty.key } == true)
-    }
-
     /// A removal the core made through a product's bridge writes to the same
     /// storage and nothing announces it, so the tab has to see it by following.
     @Test
@@ -122,7 +98,6 @@ private let loyalty = PocketCardEntry(
 private func makeInteractor(
     collection: InMemoryPocketCardStore = InMemoryPocketCardStore(),
     presenter: RecordingPresenter? = nil,
-    warmDelay: Duration = .zero,
     tld: DotNsTldProviding = StubDotNsTldProvider(tld: nil),
     collectiblesEnabled: Bool = false
 ) -> WalletMainInteractor {
@@ -130,10 +105,6 @@ private func makeInteractor(
     remoteConfig.collectiblesEnabled = collectiblesEnabled
 
     let interactor = WalletMainInteractor(
-        pocketPrewarmer: PocketPrewarmer(
-            products: StubProductResolver(),
-            dotNsResolver: SlowArchives(delay: warmDelay)
-        ),
         pocket: ProductPocketService(collection: collection),
         tldProvider: tld,
         hostProvider: ProductHostFactory(tldProvider: tld),
@@ -275,22 +246,4 @@ private final class LateTld: DotNsTldProviding {
 
         return try await resolveTld()
     }
-}
-
-/// Stands in for the archive fetch a warm performs, which is the slow part the
-/// collection must not be read behind.
-private final class SlowArchives: DotNsResolverProtocol, @unchecked Sendable {
-    let delay: Duration
-
-    init(delay: Duration) {
-        self.delay = delay
-    }
-
-    func resolveToLocalURL(dotNsName: String) async throws -> URL {
-        if delay > .zero { try await Task.sleep(for: delay) }
-
-        return URL(fileURLWithPath: "/tmp/\(dotNsName)")
-    }
-
-    func clearCache() throws {}
 }

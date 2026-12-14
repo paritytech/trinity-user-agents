@@ -9,7 +9,7 @@ struct AssetPinnedPocketCards: PinnedPocketCards {
     /// knowing the app's network.
     func pinned(_ key: PocketCardKey) -> PocketCardEntry? {
         guard let tld = key.productId.rawValue.split(separator: ".").last,
-              let cards = try? pinnedPocketCards(networkSuffix: String(tld))
+              let cards = try? PrivilegedProducts.pinnedCards(tld: String(tld))
         else {
             return nil
         }

@@ -1,6 +1,6 @@
 import Foundation
 import FoundationExt
-import Keystore_iOS
+import IssueMonitoring
 import Products
 
 extension ServiceCoordinator {
@@ -19,14 +19,14 @@ extension ServiceCoordinator {
                 contentLoader: contentLoader,
                 workerReloader: workerReloader,
                 noticePresenter: ProductUpdateNoticePresenter(application: .shared, iconFactory: iconFactory),
-                refreshSources: ProductUpdateCoordinator.RefreshSources(
-                    applicationStateStreams: ApplicationStateStreamFactory(),
-                    hostPlacedProducts: HostPlacedProductsProvider(
-                        settingsManager: SettingsManager.shared,
-                        tldProvider: DotNsTldProviderFacade.shared
-                    )
-                ),
-                logger: logger
+                activity: ApplicationActivity(),
+                privilegedProducts: PrivilegedProductsProvider(tldProvider: DotNsTldProviderFacade.shared),
+                logger: logger,
+                privilegedProductsDiagnostic: ThresholdIssueDiagnostic(
+                    flow: "productUpdate",
+                    kind: "privilegedProductsUnavailable",
+                    reporter: IssueReportingFacade.shared
+                )
             )
 
             RootDependencyLocator.setDependency(coordinator as ProductPresenceRegistering)

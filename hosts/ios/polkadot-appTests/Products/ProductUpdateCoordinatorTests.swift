@@ -1,9 +1,9 @@
+import enum TrUAPIHost.ExecutableKind
 import struct TrUAPIHost.ProductId
 import Foundation
 import FoundationExt
 import Products
 import Testing
-import UIKit
 @testable import polkadot_app
 
 @MainActor
@@ -12,13 +12,14 @@ struct ProductUpdateCoordinatorTests {
     private nonisolated static let appId = try! ProductId("app.shop.dot")
     private static let workerId = try! ProductId("worker.shop.dot")
     private static let otherAppId = try! ProductId("app.other.dot")
-    private static let hostPlacedId = try! ProductId("dim2.dot")
+    private static let privilegedId = try! ProductId("dim2.dot")
 
     private let loader = StubProductContentLoader()
     private let workerReloader = StubProductWorkerReloader()
     private let notice = StubProductUpdateNoticePresenter()
-    private let hostPlaced = StubHostPlacedProducts()
-    private let notificationCenter = NotificationCenter()
+    private let privileged = StubPrivilegedProducts()
+    private let privilegedDiagnostic = RecordingIssueDiagnostic()
+    private let activity = ApplicationActivityStub(isInBackground: true)
     private let coordinator: ProductUpdateCoordinator
     private let first = StubSPAProductReloader()
     private let second = StubSPAProductReloader()
@@ -28,11 +29,10 @@ struct ProductUpdateCoordinatorTests {
             contentLoader: loader,
             workerReloader: workerReloader,
             noticePresenter: notice,
-            refreshSources: ProductUpdateCoordinator.RefreshSources(
-                applicationStateStreams: ApplicationStateStreamFactory(notificationCenter: notificationCenter),
-                hostPlacedProducts: hostPlaced
-            ),
-            logger: Logger.shared
+            activity: activity,
+            privilegedProducts: privileged,
+            logger: Logger.shared,
+            privilegedProductsDiagnostic: privilegedDiagnostic
         )
     }
 
@@ -165,20 +165,73 @@ struct ProductUpdateCoordinatorTests {
         register(first)
         coordinator.start()
 
-        notificationCenter.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+        activity.enterForeground()
         await loader.waitForRefreshes(1)
 
         #expect(loader.refreshedIds == [Self.productId])
     }
 
-    @Test func returningToTheForegroundRefreshesHostPlacedProductsWithNothingOpen() async {
-        hostPlaced.productIds = [Self.hostPlacedId]
+    @Test func returningToTheForegroundRefreshesPrivilegedProductsWithNothingOpen() async {
+        privileged.targets = [Self.makeTarget(kinds: [.app, .worker])]
         coordinator.start()
 
-        notificationCenter.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+        activity.enterForeground()
         await loader.waitForRefreshes(1)
 
-        #expect(loader.refreshedIds == [Self.hostPlacedId])
+        #expect(loader.refreshedIds == [Self.privilegedId])
+        #expect(loader.refreshedKinds == [[.app, .worker]])
+    }
+
+    /// A privileged product may never have been opened, so only the refresh that names its kinds
+    /// downloads it: a second one without them would add nothing and could answer first.
+    @Test func privilegedProductWithAnOpenSPAIsRefreshedOnlyWithItsKinds() async {
+        privileged.targets = [PrivilegedProducts.RefreshTarget(productId: Self.productId, kinds: [.app])]
+        register(first)
+        coordinator.start()
+
+        activity.enterForeground()
+        await loader.waitForRefreshes(1)
+        activity.enterForeground()
+        await loader.waitForRefreshes(2)
+
+        #expect(loader.refreshedKinds == [[.app], [.app]])
+    }
+
+    @Test func launchInTheForegroundRefreshesPrivilegedProducts() async {
+        privileged.targets = [Self.makeTarget(kinds: [.app, .widget, .worker])]
+        activity.enterForeground()
+
+        coordinator.start()
+        await loader.waitForRefreshes(1)
+
+        #expect(loader.refreshedIds == [Self.privilegedId])
+        #expect(loader.refreshedKinds == [[.app, .widget, .worker]])
+    }
+
+    /// A launch in the background downloads nothing, so the first return to the foreground is the
+    /// one refresh the product gets, not a second on top of a launch refresh.
+    @Test func launchInTheBackgroundLeavesTheRefreshToTheFirstReturnToTheForeground() async {
+        privileged.targets = [Self.makeTarget(kinds: [.app])]
+        coordinator.start()
+
+        activity.enterForeground()
+        await loader.waitForRefreshes(1)
+
+        #expect(privileged.readCount == 1)
+    }
+
+    /// An unreadable list skips every privileged download with nothing on screen to show it, so it
+    /// is reported, and an open product is still refreshed.
+    @Test func unreadablePrivilegedProductsAreReportedAndOpenProductsStillRefresh() async {
+        privileged.failure = URLError(.notConnectedToInternet)
+        register(first)
+        coordinator.start()
+
+        activity.enterForeground()
+        await loader.waitForRefreshes(1)
+
+        #expect(loader.refreshedIds == [Self.productId])
+        #expect(privilegedDiagnostic.failureCount == 1)
     }
 }
 
@@ -197,6 +250,10 @@ private extension ProductUpdateCoordinatorTests {
         await loader.waitForApplies(applied + 1)
     }
 
+    static func makeTarget(kinds: Set<ExecutableKind>) -> PrivilegedProducts.RefreshTarget {
+        PrivilegedProducts.RefreshTarget(productId: privilegedId, kinds: kinds)
+    }
+
     static func makeUpdate(contentId: ProductId = appId) -> ExecutableRelease {
         ExecutableRelease(
             contentId: contentId,
@@ -205,10 +262,19 @@ private extension ProductUpdateCoordinatorTests {
     }
 }
 
-private final class StubHostPlacedProducts: HostPlacedProductsProviding, @unchecked Sendable {
-    var productIds: [ProductId] = []
+@MainActor
+private final class StubPrivilegedProducts: PrivilegedProductsProviding {
+    var targets: [PrivilegedProducts.RefreshTarget] = []
+    var failure: Error?
+    private(set) var readCount = 0
 
-    func placedProductIds() async -> [ProductId] {
-        productIds
+    func refreshTargets() async throws -> [PrivilegedProducts.RefreshTarget] {
+        readCount += 1
+
+        if let failure {
+            throw failure
+        }
+
+        return targets
     }
 }
