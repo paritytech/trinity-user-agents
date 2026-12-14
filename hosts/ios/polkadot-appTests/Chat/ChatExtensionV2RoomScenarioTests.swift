@@ -203,6 +203,17 @@ struct ChatExtensionV2RoomScenarioTests {
         #expect(try await bridge.room(roomId: "lobby") == .hosted(config: .hostDefault))
     }
 
+    /// The same configuration again writes nothing, so an open screen gets no new generation and does not reload.
+    @Test func theSameConfigurationAgainKeepsTheGenerationOfAnOpenScreen() async throws {
+        let bridge = await fixture.bridge()
+        try await create(bridge, metadata: metadata, config: config, preview: nil)
+        let generation = try #require(try await fixture.storedChat("lobby")?.roomPolicy?.configGeneration)
+
+        _ = try await bridge.createRoom(roomId: "lobby", name: metadata.name, icon: nil, config: config)
+
+        #expect(try await fixture.storedChat("lobby")?.roomPolicy?.configGeneration == generation)
+    }
+
     /// The chat list draws a product room from what the store holds, and the bot of the product asks for
     /// no worker to do so.
     @Test func theListDrawsARoomWithoutTheWorker() async throws {
@@ -237,7 +248,8 @@ struct ChatExtensionV2RoomScenarioTests {
     /// A `create_room` with another configuration while the room screen is open reaches the screen with a new
     /// configuration generation, so the screen reloads its policy without a reopen. The screen reads its policy from the chat
     /// stream that `ChatEngine.chatMetadataStream()` follows.
-    @Test func aConfigurationChangeReachesAnOpenScreen() async throws {
+    @Test(.timeLimit(.minutes(1)))
+    func aConfigurationChangeReachesAnOpenScreen() async throws {
         let bridge = await fixture.bridge()
         try await create(bridge, metadata: metadata, config: config, preview: nil)
 

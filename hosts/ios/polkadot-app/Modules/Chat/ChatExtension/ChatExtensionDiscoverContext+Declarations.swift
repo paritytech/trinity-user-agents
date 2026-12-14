@@ -88,6 +88,7 @@ extension ChatExtensionDiscoverContext {
                 let room = try chat.roomMetadata.mapOrThrow(ChatRoomError.unknownRoom(request.roomId))
                 room.config = config
                 room.configGeneration += 1
+                chat.markRoomChanged()
             }
 
             return status
@@ -188,6 +189,15 @@ private extension ChatExtensionDiscoverContext {
         if let room = chat.roomMetadata {
             Chat.RoomPreviewUpdate.cleared(chatId: chatId).apply(to: room)
         }
+    }
+}
+
+private extension CDChat {
+    /// An open room observes its chat, not the row of its room, so a change of the room marks the chat changed.
+    func markRoomChanged() {
+        let key = #keyPath(CDChat.roomMetadata)
+        willChangeValue(forKey: key)
+        didChangeValue(forKey: key)
     }
 }
 

@@ -125,16 +125,16 @@ private extension ChatRoomDeletionTests {
         )))
         try await messages.saveOperation({ [media, message] }, { [] }).asyncExecute()
 
-        let reaction = Chat.MessageReaction(
-            messageId: message.messageId,
-            emoji: "👍",
-            origin: .user,
-            chatId: message.chatId,
-            timestamp: 1
-        )
-        try await facade.createRepository(mapper: AnyCoreDataMapper(ChatMessageReactionMapper()))
-            .saveOperation({ [reaction] }, { [] })
-            .asyncExecute()
+        let messageId = message.messageId
+        try await facade.databaseService.performWrite { context in
+            let target: CDChatMessage? = try context.first(for: .chatMessage(with: messageId))
+            let reaction = try context.insertNew(CDChatMessageReaction.self)
+            reaction.identifier = "\(messageId)_👍_user"
+            reaction.emoji = "👍"
+            reaction.originType = Chat.LocalMessage.Origin.user.rawType
+            reaction.timestamp = 1
+            reaction.message = target
+        }
 
         let history = ChatExtension.ProcessingHistory(
             messageId: message.messageId,
