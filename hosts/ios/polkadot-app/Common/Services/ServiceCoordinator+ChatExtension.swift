@@ -13,8 +13,7 @@ extension ServiceCoordinator {
         spaFlowState: SPAFlowState,
         productFileProvider: any ChatProductFileProviding,
         runtime: @escaping ProductWorkerRuntimeProvider,
-        contexts: ProductWorkerContexts,
-        pocket: ProductPocketService
+        contexts: ProductWorkerContexts
     ) -> ChatExtensionsRegistering {
         let productRepositoryFactory = ProductRepositoryFactory()
 
@@ -22,7 +21,6 @@ extension ServiceCoordinator {
             productFileProvider: productFileProvider,
             runtime: runtime,
             contexts: contexts,
-            sessionIsActive: { pocket.isStarted },
             productImages: spaFlowState.productImages
         )
 

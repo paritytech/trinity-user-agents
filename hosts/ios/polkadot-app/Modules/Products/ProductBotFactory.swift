@@ -11,7 +11,6 @@ final class ProductBotFactory {
     private let productFileProvider: ChatProductFileProviding
     private let runtime: ProductWorkerRuntimeProvider
     private let contexts: ProductWorkerContexts
-    private let sessionIsActive: @Sendable () -> Bool
     private let productImages: ProductImageSources
     private let logger: LoggerProtocol
 
@@ -19,14 +18,12 @@ final class ProductBotFactory {
         productFileProvider: ChatProductFileProviding,
         runtime: @escaping ProductWorkerRuntimeProvider,
         contexts: ProductWorkerContexts,
-        sessionIsActive: @Sendable @escaping () -> Bool,
         productImages: ProductImageSources,
         logger: LoggerProtocol = Logger.shared
     ) {
         self.productFileProvider = productFileProvider
         self.runtime = runtime
         self.contexts = contexts
-        self.sessionIsActive = sessionIsActive
         self.productImages = productImages
         self.logger = logger
     }
@@ -38,11 +35,6 @@ final class ProductBotFactory {
         let description = resolved.description?.nilIfEmpty
         let images = productImages.resolver(contentId: { source.contentId })
         let resolveImage = WidgetImageResolver.cached { await images.resolve($0) }
-
-        guard sessionIsActive() else {
-            logger.debug("No running workers, so no bot for \(product.id)")
-            return nil
-        }
 
         let handler = TrUAPIChatHandler(
             productId: product.id,
