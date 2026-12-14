@@ -82,3 +82,97 @@ pub enum HostCreateTransactionError {
 	/// call fails with this.
 	UnknownContact,
 }
+
+/// What authorizes every attempt of a durable call, and so which extensions
+/// the host sets on it.
+///
+/// New origins are appended as variants under a new request version, and a
+/// host that does not know a variant refuses it.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub enum TransactionOrigin {
+	/// Signed by a product account of the caller.
+	ProductAccount(ProductAccountId),
+}
+
+/// The caller's name for a durable transaction.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub struct DurableTransactionName {
+	/// The caller's name for transactions it reads together. At most 64 bytes
+	/// of UTF-8, without "/".
+	pub group: String,
+	/// The caller's name for this transaction within `group`. Unique per
+	/// product across chains. At most 64 bytes of UTF-8, without "/".
+	pub key: String,
+}
+
+/// When the host builds another attempt of a call.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub struct RetryRules {
+	/// Attempts after the first one, from 1 to 4.
+	pub max_retries: u8,
+	/// Unix time in milliseconds. The host builds no attempt after it.
+	pub deadline: Option<u64>,
+	/// The failures that start another attempt.
+	pub retry_on: RetryableFailures,
+}
+
+/// The failures a call is retried after. A call that dispatched and failed is
+/// never retried.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub struct RetryableFailures {
+	/// The era ended and no block included the attempt. Nothing took effect
+	/// and nobody paid a fee.
+	pub expired: bool,
+	/// The node refused the attempt. The next attempt takes a fresh nonce.
+	pub rejected: bool,
+}
+
+/// A call for the host to build, sign, broadcast and retry.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub struct HostCreateAndSubmitTransactionRequest {
+	/// The caller's name for the transaction.
+	pub name: DurableTransactionName,
+	/// What authorizes every attempt.
+	pub origin: TransactionOrigin,
+	/// Chain the transaction executes on.
+	pub genesis_hash: [u8; 32],
+	/// SCALE-encoded call of the chain.
+	pub call_data: Vec<u8>,
+	/// When the host builds another attempt.
+	pub retry_rules: RetryRules,
+}
+
+/// Why a call was not taken.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub enum HostCreateAndSubmitTransactionError {
+	/// No user is signed in, or the caller may not use the origin.
+	PermissionDenied,
+	/// The user declined the call.
+	Rejected,
+	/// The host does not take calls on this chain.
+	UnsupportedChain,
+	/// The chain stayed unreachable, so the host could not decode the call.
+	ChainUnavailable {
+		/// Why the chain could not be read.
+		reason: String,
+	},
+	/// The call does not decode against the chain's metadata.
+	FailedToDecode,
+	/// The caller already used this key in this group.
+	AlreadySubmitted,
+	/// A field is out of range.
+	InvalidRequest {
+		/// The field and the shape it should have.
+		reason: String,
+	},
+	/// The product has as many live transactions as the host allows.
+	TooManyLiveTransactions {
+		/// How many live transactions a product may have.
+		limit: u32,
+	},
+	/// Catch-all.
+	Unknown {
+		/// Human-readable failure reason.
+		reason: String,
+	},
+}

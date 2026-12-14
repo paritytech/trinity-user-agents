@@ -5,7 +5,7 @@ import TrUAPIHost
 @testable import polkadot_app
 
 struct ProductsSignConfirmModelFactoryTests {
-    private let requester = PolkadotSigningRequester(name: "test.product.dot", iconUrl: nil)
+    private let requester = PolkadotSigningRequester(name: "test.product.dot", icon: nil)
 
     private func makeFactory() -> ProductsSignConfirmModelFactory {
         ProductsSignConfirmModelFactory(chainRegistry: MockChainRegistry())
@@ -226,6 +226,26 @@ struct ProductsSignConfirmModelFactoryTests {
                 == ("Product account p.dot #0", "lottery", "label: lottery\nround: 0x0102")
         )
         #expect(!model.isTransaction)
+    }
+
+    /// The core rendered the review in full, so the sheet shows it as given, with nothing decoded.
+    @Test func contentShowsTheCallTheCoreRenderedOnTheSigningSheet() async throws {
+        let input = ProductsSignConfirmInput.content(ContentReview(
+            requester: ConfirmationRequester(productId: try! ProductId("caller.dot"), brand: nil),
+            origin: .productAccount(TrUAPIHostProductAccountId(
+                dotNsIdentifier: try! ProductId("p.dot"),
+                derivationIndex: .index(0)
+            )),
+            title: .call(palletName: "System", callName: "remark"),
+            blocks: [.text("{}")]
+        ))
+
+        let model = try await makeFactory().makeModel(from: input, requester: requester)
+
+        #expect(model.signingAccountText == "Product account p.dot #0")
+        #expect(model.descriptionText == "System.remark")
+        #expect(model.detailsText == "{}")
+        #expect(model.isTransaction)
     }
 }
 

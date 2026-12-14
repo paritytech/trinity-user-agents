@@ -11,9 +11,9 @@
 
 use truapi::latest::{
 	HonourSubject, HostAccountCreateProofRequest, HostAccountGetAliasRequest,
-	HostAccountListRingVrfKeysRequest, HostAccountRingVrfSignRequest, HostAccountSignVrfRequest,
+	HostAccountListRingVrfKeysRequest, HostAccountRingVrfSignRequest, HostAccountSignVrfRequest, HostCreateAndSubmitTransactionRequest,
 	HostSignPayloadRequest, HostSignRawRequest, NftPurseOwner, ProductAccountId,
-	ProductAccountTxPayload, RemotePermission, RemotePermissionRequest,
+	ProductAccountTxPayload, RemotePermission, RemotePermissionRequest, TransactionOrigin,
 };
 
 use crate::{
@@ -100,6 +100,14 @@ impl NamesProducts for RemotePermissionRequest {
 impl NamesProducts for HostSignPayloadRequest {
 	fn products(&mut self) -> Vec<&mut ProductId> {
 		self.account.products()
+	}
+}
+
+impl NamesProducts for HostCreateAndSubmitTransactionRequest {
+	fn products(&mut self) -> Vec<&mut ProductId> {
+		match &mut self.origin {
+			TransactionOrigin::ProductAccount(account) => account.products(),
+		}
 	}
 }
 

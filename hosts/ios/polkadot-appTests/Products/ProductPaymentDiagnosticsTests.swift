@@ -11,7 +11,7 @@ struct ProductPaymentDiagnosticsTests {
     private let productId = try! ProductId("example.dot")
 
     private var diagnostics: ProductPaymentDiagnostics {
-        ProductPaymentDiagnostics(recorder: recorder, origin: GameReminderDiagnostics.testOrigin)
+        ProductPaymentDiagnostics(recorder: recorder, origin: testHostEventOrigin)
     }
 
     @Test func aFailedPaymentNamesTheProductAndNotTheEnginesWords() {

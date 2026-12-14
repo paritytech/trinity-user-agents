@@ -2558,7 +2558,7 @@ where
         });
     }
     {
-        let host = host;
+        let host = host.clone();
         dispatcher.on_request(wire_table::SIGNING_SIGN_RAW_UNWATERMARKED_DEPRECATED_WITH_LEGACY_ACCOUNT, move |request_id: String, request: versioned::signing::HostSignRawWithLegacyAccountRequest, cancel: truapi::CancellationToken| {
             let host = host.clone();
             Box::pin(async move {
@@ -2568,6 +2568,25 @@ where
                     match host.sign_raw_unwatermarked_deprecated_with_legacy_account(&cx, request).await {
                         Ok(response) => Ok(<versioned::signing::HostSignRawWithLegacyAccountResponse as truapi::versioned::FromLatest>::from_latest(
                             truapi::versioned::IntoLatest::into_latest(response),
+                            target_version,
+                        )),
+                        Err(err) => Err(downgrade_call_error(err, target_version)),
+                    };
+                result.encode()
+            })
+        });
+    }
+    {
+        let host = host;
+        dispatcher.on_request(wire_table::SIGNING_CREATE_AND_SUBMIT_TRANSACTION, move |request_id: String, request: versioned::signing::HostCreateAndSubmitTransactionRequest, cancel: truapi::CancellationToken| {
+            let host = host.clone();
+            Box::pin(async move {
+                let target_version = request.version();
+                let cx = CallContext::with_parts(request_id, cancel);
+                let result: Result<versioned::signing::HostCreateAndSubmitTransactionResponse, truapi::CallError<versioned::signing::HostCreateAndSubmitTransactionError>> =
+                    match host.create_and_submit_transaction(&cx, request).await {
+                        Ok(_) => Ok(<versioned::signing::HostCreateAndSubmitTransactionResponse as truapi::versioned::FromLatest>::from_latest(
+                            (),
                             target_version,
                         )),
                         Err(err) => Err(downgrade_call_error(err, target_version)),

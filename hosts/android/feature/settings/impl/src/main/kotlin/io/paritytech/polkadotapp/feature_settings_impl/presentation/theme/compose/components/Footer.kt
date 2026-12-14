@@ -42,7 +42,7 @@ internal fun Footer(
                 modifier = Modifier.padding(horizontal = PolkadotTheme.spacings.large)
             ) {
                 NovaText(
-                    text = stringResource(RCommon.string.settings_theme_claim_title),
+                    text = stringResource(RCommon.string.settings_theme_footer_title),
                     style = PolkadotTheme.typography.headline.large,
                     color = PolkadotTheme.colors.fg.primary
                 )
@@ -50,7 +50,7 @@ internal fun Footer(
                 VerticalSpacer { small }
 
                 NovaText(
-                    text = stringResource(RCommon.string.settings_theme_claim_subtitle),
+                    text = stringResource(RCommon.string.settings_theme_footer_subtitle),
                     style = PolkadotTheme.typography.paragraph.large,
                     color = PolkadotTheme.colors.fg.secondary
                 )

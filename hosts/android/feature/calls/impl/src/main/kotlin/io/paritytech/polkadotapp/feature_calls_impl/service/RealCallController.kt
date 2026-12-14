@@ -5,8 +5,10 @@ import android.content.Context
 import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
 import dagger.hilt.android.qualifiers.ApplicationContext
+import io.paritytech.polkadotapp.common.utils.runCancellableCatching
 import io.paritytech.polkadotapp.feature_calls_api.domain.CallController
 import io.paritytech.polkadotapp.feature_calls_api.domain.CallStateTracker
+import io.paritytech.polkadotapp.feature_calls_api.domain.ExternalCallSignaling
 import io.paritytech.polkadotapp.feature_calls_api.domain.IncomingCallGate
 import io.paritytech.polkadotapp.feature_calls_api.domain.OfferId
 import io.paritytech.polkadotapp.feature_calls_api.domain.models.CallDirection
@@ -21,6 +23,7 @@ class RealCallController @Inject constructor(
     @param:ApplicationContext private val context: Context,
     private val callStateTracker: CallStateTracker,
     private val incomingCallGate: IncomingCallGate,
+    private val externalCallSignaling: ExternalCallSignaling,
 ) : CallController {
     override fun initiateCall(chatId: ChatId, callerName: String, withVideo: Boolean) {
         if (!hasRecordAudioPermission()) {
@@ -80,6 +83,19 @@ class RealCallController @Inject constructor(
 
     override fun endCall() {
         context.startService(CallService.endCallIntent(context))
+    }
+
+    override suspend fun endCall(chatId: ChatId): Result<Unit> {
+        val activeCall = callStateTracker.getActiveCall()?.takeIf { it.chatId == chatId } ?: return Result.success(Unit)
+
+        return runCancellableCatching { externalCallSignaling.sendCloseSignal(activeCall.offerId, chatId) }
+            .onSuccess { context.startService(CallService.endCallLocallyIntent(context)) }
+    }
+
+    override fun endCallLocally(chatId: ChatId) {
+        if (callStateTracker.getActiveCall()?.chatId != chatId) return
+
+        context.startService(CallService.endCallLocallyIntent(context))
     }
 
     override fun setCameraEnabled(enabled: Boolean) {
