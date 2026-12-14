@@ -40,6 +40,7 @@ import {
   type MockRuntimeConfig,
 } from "../web/create-mock-host.js";
 import { stackGenesisHashes } from "./networks.js";
+import { requireChatRoomRule, type ChatRoomRule } from "../chat-room-rules.js";
 import {
   checkDerivationIndex,
   resolveAccount,
@@ -261,8 +262,25 @@ export async function startTestHost(
   const { productId: requestedProduct, ...hostConfig } = mockRuntimeConfig(
     options.runtimeConfig ?? {},
   );
+  // The derivation, storage-key and chat room helpers are pure: they need
+  // `default()` and no session. So the worker topology, which keeps the core
+  // off this thread, loads the glue here just to call them, and the mock
+  // decides chat changes without a round trip to the worker.
+  const wasmUrl = options.wasmUrl ?? "./wasm/testing/truapi_server.js";
+  let derivation: Promise<ProductAccountDerivation> | undefined;
+  const deriveHelpers = (): Promise<ProductAccountDerivation> => {
+    derivation ??= (async () => {
+      const glue = (await import(/* @vite-ignore */ wasmUrl)) as {
+        default: () => Promise<unknown>;
+      } & ProductAccountDerivation;
+      await glue.default();
+      return glue;
+    })();
+    return derivation;
+  };
   const host = createMockHost({
     servedChains: stackGenesisHashes(hostConfig.testStack),
+    chatRoomRule: async () => requireChatRoomRule(await deriveHelpers()),
     ...options.mock,
   });
 
@@ -280,21 +298,6 @@ export async function startTestHost(
       liteUsername?: string,
     ): Promise<void>;
     disconnectSession(): Promise<void>;
-  };
-  // The derivation and storage-key helpers are pure: they need `default()` and
-  // no session. So the worker topology, which keeps the core off this thread,
-  // loads the glue here just to call them.
-  const wasmUrl = options.wasmUrl ?? "./wasm/testing/truapi_server.js";
-  let derivation: Promise<ProductAccountDerivation> | undefined;
-  const deriveHelpers = (): Promise<ProductAccountDerivation> => {
-    derivation ??= (async () => {
-      const glue = (await import(/* @vite-ignore */ wasmUrl)) as {
-        default: () => Promise<unknown>;
-      } & ProductAccountDerivation;
-      await glue.default();
-      return glue;
-    })();
-    return derivation;
   };
 
   if ((options.topology ?? "worker") === "worker") {
@@ -627,6 +630,7 @@ interface ProductAccountDerivation {
   ): Uint8Array;
   productAccountAddress(publicKey: Uint8Array): string;
   productStorageKey(productId: string, key: string): string;
+  chatRoomRule?: ChatRoomRule;
 }
 
 /** The main-thread signing runtime: hands back a product core directly. */
