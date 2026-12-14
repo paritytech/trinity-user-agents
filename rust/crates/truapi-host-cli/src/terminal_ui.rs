@@ -597,6 +597,15 @@ impl UiHandle {
 		});
 	}
 
+	/// Add a human-facing warning to the transcript.
+	pub fn warning(&self, title: impl Into<String>, detail: Option<String>) {
+		let _ = self.sender.send(UiEvent::Notice {
+			tone: NoticeTone::Warning,
+			title: title.into(),
+			detail,
+		});
+	}
+
 	/// Add a typed lifecycle event to the transcript.
 	pub fn event(&self, event: SystemEvent) {
 		let _ = self.sender.send(UiEvent::System(event));

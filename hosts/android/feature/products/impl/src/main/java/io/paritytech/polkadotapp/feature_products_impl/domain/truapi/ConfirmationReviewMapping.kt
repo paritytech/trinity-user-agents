@@ -26,6 +26,7 @@ import uniffi.truapi.RingLocation
 import uniffi.truapi.SignPayloadReview
 import uniffi.truapi.SignRawReview
 import uniffi.truapi.SignVrfReview
+import uniffi.truapi.StatementSlotHolder
 import uniffi.truapi.TxPayloadExtension
 import uniffi.truapi.UserConfirmationReview
 import uniffi.truapi.confirmationAskingProduct
@@ -99,6 +100,19 @@ fun UserConfirmationReview.toConfirmation(): TrUAPIConfirmation = when (this) {
             itemCount = v1.itemCount,
             destination = v1.destination.toDomain(),
         )
+
+    is UserConfirmationReview.StatementSlotReplacement ->
+        TrUAPIConfirmation.StatementSlotReplacement(
+            requesterProductId = v1.callingProductId,
+            holder = v1.currentHolder.toDomain(),
+        )
+}
+
+private fun StatementSlotHolder.toDomain(): TrUAPIConfirmation.StatementSlotReplacement.Holder = when (this) {
+    is StatementSlotHolder.Product -> TrUAPIConfirmation.StatementSlotReplacement.Holder.Product(productId)
+    StatementSlotHolder.Wallet -> TrUAPIConfirmation.StatementSlotReplacement.Holder.Wallet
+    is StatementSlotHolder.TrackedAccount -> TrUAPIConfirmation.StatementSlotReplacement.Holder.TrackedAccount(label)
+    StatementSlotHolder.Unknown -> TrUAPIConfirmation.StatementSlotReplacement.Holder.Unknown
 }
 
 @OptIn(ExperimentalStdlibApi::class)

@@ -301,6 +301,8 @@ The ledger persists across launches, and an entry is dropped when the identity t
 
 `untrackStatementRenewalAccount(accountId)` drops one fixed account and reports whether the ledger held it. It is scoped to the active identity and so needs a session, and it never removes an entry another identity promised. A stale entry is renewed every period and keeps holding a slot, and renewal never replaces a slot another account holds, so a full period reports the remaining targets as exhausted. Untracking it frees that slot, from the next period on, for the targets you still need.
 
+A product that asks for a statement-store allowance in a full period is the one case that replaces a slot, and only with the user's agreement: `confirmUserAction` receives a `UserConfirmationReview.StatementSlotReplacement` naming the calling product and the `StatementSlotHolder` that loses its slot. Tell the user that the holder cannot post until the next period and that the replacement shows on chain that both accounts are theirs. Returning `false` rejects the allocation. The review is raised for trusted products too.
+
 Only `Account` can be untracked. `WalletSso` and `ProductStatementAllowance` are recipes with no removal path, so a product you no longer run keeps being resolved and renewed until the promising identity changes.
 
 A pass renews wallet and device targets first, then the products that have gone longest without a slot, so a full period does not keep skipping the same ones. Its report lists outcomes in ledger order, one per target that resolved under the active identity.

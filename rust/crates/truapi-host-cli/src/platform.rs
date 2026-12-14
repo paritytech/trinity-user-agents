@@ -32,8 +32,8 @@ use truapi::{
 		DevicePermissionStatus, Features, JsonRpcConnection, LocaleHost, Navigation,
 		NftPurseDrainDestination, Notifications, PermissionDecision, PermissionStatusHost,
 		Permissions, PreimageHost, ProductContext, ProductId, ProductStorage, ProductStorageKey,
-		ProviderError, SessionUiInfo, SignPayloadReview, SignRawReview, ThemeHost,
-		UserConfirmation, UserConfirmationReview,
+		ProviderError, SessionUiInfo, SignPayloadReview, SignRawReview, StatementSlotHolder,
+		ThemeHost, UserConfirmation, UserConfirmationReview,
 	},
 	v01,
 };
@@ -413,6 +413,24 @@ impl CliPlatform {
 
 	pub async fn decide(&self, action: &str, detail: String) -> bool {
 		self.decide_with(action, detail, ApprovalKind::Action).await != PermissionDecision::Deny
+	}
+
+	/// Refuse `action` when approvals are automatic, for a choice only a
+	/// person can make. Whether it was refused.
+	fn refused_without_a_person(&self, action: &str, detail: &str) -> bool {
+		if !matches!(self.approval_policy(), ApprovalPolicy::AutoAccept) {
+			return false;
+		}
+		let title = format!("Declined {action}: approvals are automatic");
+		if let Some(ui) = &self.ui {
+			ui.warning(title, Some(detail.to_owned()));
+		} else {
+			crate::terminal_ui::output_warning(title, Some(detail.to_owned()));
+		}
+		if let Some(path) = &self.approvals_log {
+			record_approval(path, false, action);
+		}
+		true
 	}
 
 	async fn decide_with(
@@ -867,6 +885,13 @@ impl UserConfirmation for CliPlatform {
 		review: UserConfirmationReview,
 	) -> Result<bool, api::GenericError> {
 		let (action, detail) = approval_summary(&review);
+		// Replacing a slot links two of the person's accounts on chain, so an
+		// automatic approval never agrees to it.
+		if matches!(review, UserConfirmationReview::StatementSlotReplacement(_)) &&
+			self.refused_without_a_person(action, &detail)
+		{
+			return Ok(false);
+		}
 		Ok(self.decide(action, detail).await)
 	}
 }
@@ -1000,7 +1025,24 @@ fn approval_summary(review: &UserConfirmationReview) -> (&'static str, String) {
                 drain_destination(&review.destination),
             ),
         ),
+        UserConfirmationReview::StatementSlotReplacement(review) => (
+            "replace a Statement Store slot",
+            format!(
+                "Product {} has no free Statement Store slot today. Replacing the slot of {} lets it post now, stops that account posting until tomorrow, and shows on chain that both accounts belong to you.",
+                review.calling_product_id,
+                slot_holder(&review.current_holder),
+            ),
+        ),
     }
+}
+
+fn slot_holder(holder: &StatementSlotHolder) -> String {
+	match holder {
+		StatementSlotHolder::Product { product_id } => format!("product {product_id}"),
+		StatementSlotHolder::Wallet => "this wallet's sign-in account".to_owned(),
+		StatementSlotHolder::TrackedAccount { label } => format!("the account {label}"),
+		StatementSlotHolder::Unknown => "another of your accounts".to_owned(),
+	}
 }
 
 fn drain_destination(destination: &NftPurseDrainDestination) -> String {

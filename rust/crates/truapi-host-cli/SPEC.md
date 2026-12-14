@@ -2533,7 +2533,9 @@ Submission uses the shared metadata-driven `set_statement_store_account`
 implementation, pooled across every collection whose membership the signer can
 prove. An allocation already held in any collection is reused. When every
 collection is full it replaces the globally oldest replaceable slot across all of
-them; on-demand allocation for a product reports exhaustion instead.
+them. On-demand allocation for a product replaces that slot only after the
+person agrees to the `StatementSlotReplacement` prompt, which automatic approval
+always declines; otherwise it reports exhaustion.
 
 A registration prints
 

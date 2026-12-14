@@ -261,8 +261,9 @@ Otherwise it auto-selects or creates a stored account under `<base-path>/v2`
 (default `$XDG_STATE_HOME/truapi-host/v2` or `~/.local/state/truapi-host/v2`),
 attests it through the identity backend, waits for ring readiness, and rotates
 when the current account exhausts Statement Store slots and no saved pairing
-depends on its identity. A full period is exhaustion: the signing host never
-replaces a slot another account holds.
+depends on its identity. A full period is exhaustion: the signing host replaces
+a slot another account holds only for a product's allocation the person agreed
+a replacement for.
 
 ### Interactive terminal UI
 
@@ -927,8 +928,8 @@ long-term storage before returning the product-scoped Bulletin allowance key.
 It needs the playground's deps (`cd playground && yarn install --frozen-lockfile`;
 bun does not resolve the `link:` dependency on `@parity/truapi`). Repeated live
 runs can exhaust the signer's per-period Statement Store or Bulletin allocation
-slots. Statement Store registration takes only free slots, so a full period is
-exhaustion; the signing host rotates auto-managed signer accounts if that
+slots. Under `--auto-accept` Statement Store registration takes only free
+slots, so a full period is exhaustion; the signing host rotates auto-managed signer accounts if that
 happens.
 
 ## Confirmations
@@ -1098,11 +1099,14 @@ than pooling across both, so it is bounded by that collection's budget alone.
 
 Registration pools across every collection the signer can prove, and a free slot
 anywhere is taken before any live slot is replaced. Whether a live slot may be
-replaced at all depends on the caller. Only `alloc-check --submit` may replace,
-and then takes the globally oldest replaceable slot across all collections.
-Allocation on behalf of a connecting product and the renewal pass may not: they
-report the period as exhausted, because a slot held by another account is that
-account's allowance. `alloc-check` prints both collections' member keys, ring
+replaced at all depends on the caller. `alloc-check --submit` replaces the
+globally oldest replaceable slot across all collections. Allocation on behalf of
+a connecting product replaces that same slot only after the person agrees to the
+`StatementSlotReplacement` prompt, which names the account that loses its slot;
+a refusal rejects the allocation, and `--auto-accept` never agrees to it. The renewal
+pass and the registration before pairing never replace: they report the period
+as exhausted, because a slot held by another account is that account's
+allowance. `alloc-check` prints both collections' member keys, ring
 indices and slot tables. Auto-managed accounts are stored in each session's `accounts.json`
 under its stack's directory in `<base-path>/v2`, the default session's in
 `<network>/signing-host`; mnemonics are plaintext local test secrets and the

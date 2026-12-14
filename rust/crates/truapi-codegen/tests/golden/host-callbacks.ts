@@ -949,6 +949,47 @@ export interface SignVrfReview {
 }
 
 /**
+ * What holds a Statement Store slot a product asks to take.
+ */
+export type StatementSlotHolder =
+  /**
+   * Another product's allowance account.
+   */
+  | { tag: "Product"; value: { productId: ProductId } }
+  /**
+   * The wallet's own sign-in account.
+   */
+  | { tag: "Wallet"; value?: undefined }
+  /**
+   * A fixed account the wallet keeps renewed, such as a paired device's.
+   */
+  | { tag: "TrackedAccount"; value: { label: string } }
+  /**
+   * An account this host keeps no record of.
+   */
+  | { tag: "Unknown"; value?: undefined };
+
+/**
+ * Review shown before a product's Statement Store allowance takes a slot
+ * another account holds, when the person has no free slot left this period.
+ *
+ * The slot is keyed on chain by the person's alias, so replacing its account
+ * shows anyone reading the chain that the two accounts belong to one person,
+ * and the current holder can no longer submit statements this period.
+ */
+export interface StatementSlotReplacementReview {
+  /**
+   * Product the slot is requested for.
+   */
+  callingProductId: ProductId;
+
+  /**
+   * What holds the slot now.
+   */
+  currentHolder: StatementSlotHolder;
+}
+
+/**
  * Review shown before a product account signs a Statement Store proof
  * payload. Distinct from raw-message signing: the payload is the exact
  * unsigned statement, signed as-is (no `<Bytes>` envelope), so the host must
@@ -1051,7 +1092,11 @@ export type UserConfirmationReview =
   /**
    * Move items out of an NFT purse the product does not own.
    */
-  | { tag: "NftPurseDrain"; value: NftPurseDrainReview };
+  | { tag: "NftPurseDrain"; value: NftPurseDrainReview }
+  /**
+   * Take a Statement Store slot another account holds.
+   */
+  | { tag: "StatementSlotReplacement"; value: StatementSlotReplacementReview };
 
 /**
  * Review shown before a product asks to access another product account.
@@ -1654,6 +1699,38 @@ export const SignVrfReview: S.Codec<SignVrfReview> = S.lazy(
 );
 
 /**
+ * What holds a Statement Store slot a product asks to take.
+ */
+export const StatementSlotHolder: S.Codec<StatementSlotHolder> = S.lazy(
+  (): S.Codec<StatementSlotHolder> =>
+    S.TaggedUnion({
+      Product: S.Struct({ productId: ProductId }) as S.Codec<{
+        productId: ProductId;
+      }>,
+      Wallet: S._void,
+      TrackedAccount: S.Struct({ label: S.str }) as S.Codec<{ label: string }>,
+      Unknown: S._void,
+    }),
+);
+
+/**
+ * Review shown before a product's Statement Store allowance takes a slot
+ * another account holds, when the person has no free slot left this period.
+ *
+ * The slot is keyed on chain by the person's alias, so replacing its account
+ * shows anyone reading the chain that the two accounts belong to one person,
+ * and the current holder can no longer submit statements this period.
+ */
+export const StatementSlotReplacementReview: S.Codec<StatementSlotReplacementReview> =
+  S.lazy(
+    (): S.Codec<StatementSlotReplacementReview> =>
+      S.Struct({
+        callingProductId: ProductId,
+        currentHolder: StatementSlotHolder,
+      }) as S.Codec<StatementSlotReplacementReview>,
+  );
+
+/**
  * Review shown before a product account signs a Statement Store proof
  * payload. Distinct from raw-message signing: the payload is the exact
  * unsigned statement, signed as-is (no `<Bytes>` envelope), so the host must
@@ -1704,6 +1781,7 @@ export const UserConfirmationReview: S.Codec<UserConfirmationReview> = S.lazy(
       SignVrf: [10, SignVrfReview] as const,
       ProductSubtree: [11, ProductSubtreeReview] as const,
       NftPurseDrain: [12, NftPurseDrainReview] as const,
+      StatementSlotReplacement: [13, StatementSlotReplacementReview] as const,
     }),
 );
 

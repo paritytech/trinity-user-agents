@@ -96,4 +96,23 @@ sealed interface TrUAPIConfirmation {
             data object Refund : Destination
         }
     }
+
+    /** Take a Statement Store slot another account holds, with no free slot left this period. */
+    data class StatementSlotReplacement(
+        override val requesterProductId: ProductId,
+        val holder: Holder,
+    ) : TrUAPIConfirmation.Prompt {
+        /** What loses the slot. */
+        sealed interface Holder {
+            data class Product(val productId: ProductId) : Holder
+
+            /** The wallet's own sign-in account. */
+            data object Wallet : Holder
+
+            /** A fixed account the wallet keeps renewed, such as a paired device's. */
+            data class TrackedAccount(val label: String) : Holder
+
+            data object Unknown : Holder
+        }
+    }
 }

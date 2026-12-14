@@ -46,6 +46,26 @@ struct TrUAPIReviewPromptMapperTests {
     }
 
     @Test
+    func mapsStatementSlotReplacementToTheProductThatLosesItsSlot() {
+        let request = mapper.makeActionRequest(from: StatementSlotReplacementReview(
+            callingProductId: callerId,
+            currentHolder: .product(productId: otherId)
+        ))
+
+        #expect(request == .statementSlotReplacement(productId: callerId, holder: .product(otherId)))
+    }
+
+    @Test
+    func mapsStatementSlotReplacementOfAHolderTheWalletCannotName() {
+        let request = mapper.makeActionRequest(from: StatementSlotReplacementReview(
+            callingProductId: callerId,
+            currentHolder: .unknown
+        ))
+
+        #expect(request == .statementSlotReplacement(productId: callerId, holder: .unknown))
+    }
+
+    @Test
     func mapsNftPurseDrainOfARootPurseToAnExternalKey() {
         let request = mapper.makeActionRequest(from: NftPurseDrainReview(
             callingProductId: callerId,

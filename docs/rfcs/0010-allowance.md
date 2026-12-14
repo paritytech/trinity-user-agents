@@ -119,7 +119,7 @@ fn host_request_resource_allocation(
 
 **Renewal is not a product concern.** Bulletin slots expire after 2 weeks (+ 2-week grace). Keeping an existing allowance alive across expiry is handled automatically by the Account Holder — it reassigns the same allowance account to a fresh slot before the old one expires, without product or Host involvement. Products do not need to call `host_request_resource_allocation` periodically to stay funded.
 
-**Slot-table saturation.** Each user has a fixed number of Bulletin and SSS slots. Renewal never evicts an occupied slot. When a new allocation finds all of the user's slots occupied, the resource cannot be granted for that period and the product receives `NotAvailable`. Evicting the lowest-priority, oldest slot past the replacement cooldown for an on-demand allocation is proposed in [trinity-user-agents#1159](https://github.com/paritytech/trinity-user-agents/issues/1159) and is not part of this RFC.
+**Slot-table saturation.** Each user has a fixed number of Bulletin and SSS slots. Renewal never evicts an occupied slot. When a new SSS allocation finds all of the user's slots occupied, the Account Holder may replace the oldest slot past the runtime's replacement cooldown, and only after the user agrees to it in a prompt that names the account losing the slot. Replacing a slot keeps its alias and swaps the account, so it shows on chain that the two accounts belong to one person, and the previous holder cannot submit statements for the rest of the period. If the user refuses, the product receives `Rejected`; if no slot is past the cooldown, it receives `NotAvailable`. Choosing the slot by product priority is proposed in [trinity-user-agents#1159](https://github.com/paritytech/trinity-user-agents/issues/1159) and is not part of this RFC.
 
 ### Accounts Protocol companion
 
@@ -347,7 +347,7 @@ sequenceDiagram
 
 **Slot reassignment over key rotation.** Whether scaling allowance (repeated `host_request_resource_allocation` calls) or renewing an expiring slot (automatic, Account-Holder-driven), the same allowance account is assigned to an additional / fresh slot rather than rotated to a new account. This keeps the Host's cached key valid across the account's full lifetime and avoids invalidating in-flight submissions.
 
-**Statement-store renewal takes only free slots.** Automatic statement-store renewal never replaces a slot held by another account. When a period has no free slot left, the Account Holder reports the remaining renewal targets as exhausted for that period instead.
+**Statement-store renewal takes only free slots.** Automatic statement-store renewal never replaces a slot held by another account. When a period has no free slot left, the Account Holder reports the remaining renewal targets as exhausted for that period instead. Renewal runs with nobody to ask, and a replacement links two accounts on chain, so it is left to an on-demand allocation the user agrees to.
 
 **No product or Host control over which slot.** Slot selection is entirely the Account Holder's concern — it owns the slot table and performs the ring-VRF assignment. Neither products nor Hosts address individual slots or can cause a specific slot to be released.
 

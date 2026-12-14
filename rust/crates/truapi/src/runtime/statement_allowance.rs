@@ -58,7 +58,7 @@ use crate::chain::ExtrinsicService;
 use extension::{Metadata, MetadataError};
 use ring::RingParams;
 use rpc::RpcClient;
-use slot::{SlotError, SlotSelection};
+use slot::{OccupiedSlot, SlotError, SlotSelection};
 
 /// The pallet that grants statement-store and long-term-storage allowances.
 const RESOURCES_PALLET: &str = "Resources";
@@ -844,11 +844,11 @@ pub struct PooledRegistrationParams<'a> {
 	pub reuse_existing: bool,
 	/// Whether a live slot may be replaced once every collection is full.
 	///
-	/// Off for on-demand allocation and for the renewal pass: neither may revoke
-	/// another account's allowance, and with the runtime's short replacement
-	/// cooldown nearly every occupied slot would qualify. A full period is
-	/// reported as exhaustion instead. Holds for the duplicate-submit retry as
-	/// well.
+	/// Off for the renewal pass and for an on-demand allocation the user has
+	/// not agreed a replacement for: neither may revoke another account's
+	/// allowance, and with the runtime's short replacement cooldown nearly
+	/// every occupied slot would qualify. A full period is reported as
+	/// exhaustion instead. Holds for the duplicate-submit retry as well.
 	pub allow_eviction: bool,
 }
 
@@ -919,33 +919,9 @@ pub async fn register_statement_account_pooled(
 	let (index, choice) = match free.first() {
 		Some(&(index, seq)) => (index, Preselected::Free(seq)),
 		None if !params.allow_eviction => return Err(exhausted().into()),
-		None => {
-			let cooldown = slot::replacement_cooldown(rpc, metadata).await?;
-			let chain_now = slot::read_chain_now_seconds(rpc).await?;
-			let mut oldest: Option<(usize, u32, u64)> = None;
-			for (index, occupied) in &full {
-				let Some(seq) =
-					slot::replaceable_slot(occupied, params.target, chain_now, cooldown)
-				else {
-					continue;
-				};
-				let since = occupied
-					.iter()
-					.find(|slot| slot.seq == seq)
-					.map(|slot| slot.since)
-					.unwrap_or(u64::MAX);
-				let better = match oldest {
-					Some((_, _, best)) => since < best,
-					None => true,
-				};
-				if better {
-					oldest = Some((*index, seq, since));
-				}
-			}
-			match oldest {
-				Some((index, seq, _)) => (index, Preselected::Takeover(seq)),
-				None => return Err(exhausted().into()),
-			}
+		None => match oldest_replaceable(rpc, metadata, &full, params.target).await? {
+			Some((index, slot)) => (index, Preselected::Takeover(slot.seq)),
+			None => return Err(exhausted().into()),
 		},
 	};
 
@@ -989,6 +965,59 @@ pub async fn register_statement_account_pooled(
 		},
 		other => other,
 	})
+}
+
+/// The oldest slot the runtime lets `target` replace across the full
+/// collections in `full`, with the index of the membership that proves it.
+async fn oldest_replaceable(
+	rpc: &RpcClient,
+	metadata: &Metadata,
+	full: &[(usize, &Vec<OccupiedSlot>)],
+	target: &[u8; 32],
+) -> Result<Option<(usize, OccupiedSlot)>, StatementAllowanceError> {
+	let cooldown = slot::replacement_cooldown(rpc, metadata).await?;
+	let chain_now = slot::read_chain_now_seconds(rpc).await?;
+	let mut oldest: Option<(usize, &OccupiedSlot)> = None;
+	for (index, occupied) in full {
+		let Some(slot) = slot::replaceable_slot(occupied, target, chain_now, cooldown)
+			.and_then(|seq| occupied.iter().find(|slot| slot.seq == seq))
+		else {
+			continue;
+		};
+		if oldest.is_none_or(|(_, best)| slot.since < best.since) {
+			oldest = Some((*index, slot));
+		}
+	}
+	Ok(oldest.map(|(index, slot)| (index, slot.clone())))
+}
+
+/// The account whose slot a registration for `target` would replace, read
+/// from the slot tables in `scans`.
+///
+/// `None` when a collection in `memberships` still has a free slot, or when no
+/// occupied slot is past the runtime's replacement cooldown. A registration
+/// with [`PooledRegistrationParams::allow_eviction`] set picks the same slot
+/// while the tables stay as scanned.
+pub async fn replacement_holder(
+	rpc: &RpcClient,
+	metadata: &Metadata,
+	scans: &[CollectionScan],
+	memberships: &[RingParams],
+	target: &[u8; 32],
+) -> Result<Option<[u8; 32]>, StatementAllowanceError> {
+	let mut full = Vec::new();
+	for (index, membership) in memberships.iter().enumerate() {
+		match scans
+			.iter()
+			.find(|scan| scan.collection == membership.collection)
+			.map(|scan| &scan.selection)
+		{
+			Some(SlotSelection::Full { occupied, .. }) => full.push((index, occupied)),
+			Some(_) => return Ok(None),
+			None => {},
+		}
+	}
+	Ok(oldest_replaceable(rpc, metadata, &full, target).await?.map(|(_, slot)| slot.account_id))
 }
 
 /// Returns the hash of the first best block of `rpc`'s node at which `target`

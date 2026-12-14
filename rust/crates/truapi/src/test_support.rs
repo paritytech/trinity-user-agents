@@ -29,6 +29,7 @@ use crate::platform::{
 	CoreStorage as PlatformCoreStorage, CoreStorageKey, CreateTransactionReview,
 	Features as PlatformFeatures, HostInfo, JsonRpcConnection, LocaleHost,
 	Navigation as PlatformNavigation, NftPurseDrainReview, Notifications as PlatformNotifications,
+	StatementSlotReplacementReview,
 	PairingHostConfig, Permissions as PlatformPermissions, PlatformInfo, PreimageHost,
 	ProductContext, ProductId, ProductStorage as PlatformProductStorage, ProductStorageKey,
 	ProductSubtreeReview, ProviderError, ResourceAllocationReview, SignPayloadReview,
@@ -160,6 +161,8 @@ pub struct StubPlatform {
 	pub product_subtree_reviews: Arc<Mutex<Vec<ProductSubtreeReview>>>,
 	pub nft_purse_drain_confirmed: bool,
 	pub nft_purse_drain_reviews: Arc<Mutex<Vec<NftPurseDrainReview>>>,
+	pub statement_slot_replacement_confirmed: bool,
+	pub statement_slot_replacement_reviews: Arc<Mutex<Vec<StatementSlotReplacementReview>>>,
 	pub identity_disclosure_confirmed: bool,
 	pub identity_disclosure_error: Option<&'static str>,
 	pub identity_disclosure_calls: Arc<AtomicUsize>,
@@ -2347,6 +2350,13 @@ impl UserConfirmation for StubPlatform {
 					.expect("NFT purse drain review list mutex poisoned")
 					.push(review);
 				(None, self.nft_purse_drain_confirmed)
+			},
+			UserConfirmationReview::StatementSlotReplacement(review) => {
+				self.statement_slot_replacement_reviews
+					.lock()
+					.expect("statement slot replacement review list mutex poisoned")
+					.push(review);
+				(None, self.statement_slot_replacement_confirmed)
 			},
 		};
 		if let Some(reason) = error {

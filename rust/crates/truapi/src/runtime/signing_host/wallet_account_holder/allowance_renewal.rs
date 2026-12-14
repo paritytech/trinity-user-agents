@@ -7,7 +7,7 @@
 
 use crate::{
 	host_logic::product_account::ProductAccountError,
-	platform::{CoreStorage, CoreStorageKey, ProductId},
+	platform::{CoreStorage, CoreStorageKey, ProductId, StatementSlotHolder},
 	runtime::{
 		authority::{AccountHolder, AuthorityError, AuthoritySession},
 		statement_allowance::StatementAllowanceError,
@@ -20,9 +20,9 @@ use tracing::warn;
 #[cfg(not(target_arch = "wasm32"))]
 use tracing::{debug, info};
 
-use super::WalletAccountHolder;
 #[cfg(not(target_arch = "wasm32"))]
-use super::{PersonhoodCollection, WalletKeys};
+use super::PersonhoodCollection;
+use super::{WalletAccountHolder, WalletKeys};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::runtime::{
 	allowances::current_unix_secs,
@@ -293,6 +293,57 @@ impl WalletAccountHolder {
 			self.require_current_session(session)?;
 		}
 		Ok(())
+	}
+
+	/// What `account_id` is to `session`'s wallet, according to the ledger.
+	///
+	/// An account the ledger does not resolve to, or a ledger that cannot be
+	/// read, is [`StatementSlotHolder::Unknown`].
+	pub(super) async fn statement_slot_holder(
+		&self,
+		session: &AuthoritySession,
+		account_id: &[u8; 32],
+	) -> StatementSlotHolder {
+		let entries = {
+			let _guard = self.renewal.ledger_lock().lock().await;
+			match read_ledger(self.services.platform.as_ref()).await {
+				Ok(ledger) => ledger.entries,
+				Err(reason) => {
+					warn!(%reason, "could not read the renewal ledger to name a slot's holder");
+					return StatementSlotHolder::Unknown;
+				},
+			}
+		};
+		self.with_keys::<_, AuthorityError>(session, |keys| {
+			Ok(entries
+				.iter()
+				.filter(|entry| entry.owner.is_none_or(|owner| owner == session.public_key))
+				.find_map(|entry| holder_tracked_as(keys, &entry.target, account_id)))
+		})
+		.ok()
+		.flatten()
+		.unwrap_or(StatementSlotHolder::Unknown)
+	}
+}
+
+/// The holder `target` describes, when it resolves to `account_id` under `keys`.
+fn holder_tracked_as(
+	keys: &WalletKeys,
+	target: &StatementRenewalTarget,
+	account_id: &[u8; 32],
+) -> Option<StatementSlotHolder> {
+	match target {
+		StatementRenewalTarget::ProductStatementAllowance { product_id } => {
+			let account = keys.statement_allowance_key(product_id).ok()?.public.to_bytes();
+			(keys.stack.serves(product_id) && account == *account_id)
+				.then(|| StatementSlotHolder::Product { product_id: product_id.clone() })
+		},
+		StatementRenewalTarget::WalletSso => {
+			let account = keys.identity_keypair().ok()?.public.to_bytes();
+			(account == *account_id).then_some(StatementSlotHolder::Wallet)
+		},
+		StatementRenewalTarget::Account { account_id: tracked, label } => (tracked == account_id)
+			.then(|| StatementSlotHolder::TrackedAccount { label: label.clone() }),
 	}
 }
 
