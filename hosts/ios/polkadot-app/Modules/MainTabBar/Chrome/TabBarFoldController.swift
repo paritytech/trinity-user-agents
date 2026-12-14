@@ -237,6 +237,10 @@ private extension TabBarFoldController {
         TabBarVisibilityState(derived: foldDerived, override: userOverride)
     }
 
+    var isRestingTucked: Bool {
+        state == .tucked && !isDragging && !motion.isSettling
+    }
+
     var geometry: DockletGeometry {
         let bounds = chromeBounds()
         let rowWidth = DSTabBarStyle.rowWidth(inAvailableWidth: bounds.width)
@@ -431,9 +435,11 @@ private extension TabBarFoldController {
     }
 
     /// The only writer of the chrome's transform. The Edge glow and Grab zone follow the same progress. While the
-    /// keyboard is up, neither is shown.
+    /// keyboard is up, neither is shown. A tucked bar at rest takes no touches, so a tap on its end, which shows
+    /// during the peek, reaches the content under it.
     func writeTransform(_ transform: CGAffineTransform) {
         foldSurface.transform = transform
+        foldSurface.isUserInteractionEnabled = !isRestingTucked
         outputs.glow(motion.edgeGlowRect(geometry: geometry), isKeyboardUp ? .fadeOut : glowOpacity)
         let showsGrabZone = motion.destination == .tucked && !isKeyboardUp
         outputs.grabZone(showsGrabZone ? motion.grabZoneRect(geometry: geometry) : .zero)
