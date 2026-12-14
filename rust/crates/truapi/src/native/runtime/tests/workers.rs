@@ -654,8 +654,9 @@ async fn a_worker_renders_on_the_surviving_socket_until_the_last_one_closes() {
 		assert!(attempt.module_started(), "a current attempt accepts its module start");
 		let first = dial(&url).await;
 		std::assert_matches!(updates.next(), Some(WorkerState::Running { .. }));
-		let second = dial(&url).await;
-		std::assert_matches!(updates.next(), Some(WorkerState::Running { .. }));
+		let mut second = dial(&url).await;
+		let execution = running(&runtime, &product).unwrap();
+		let _newest = render_over(&execution, &mut second).await;
 		let (mut closing, mut survivor) =
 			if close_newest { (second, first) } else { (first, second) };
 		closing.close(None).await.unwrap();
@@ -663,11 +664,13 @@ async fn a_worker_renders_on_the_surviving_socket_until_the_last_one_closes() {
 			|| bridge_closed_leaving(&callbacks, 1),
 			"the bridge has closed one of the two sockets",
 		);
-		let execution = running(&runtime, &product).expect("one socket is still live");
 		let _render = render_over(&execution, &mut survivor).await;
 		survivor.close(None).await.unwrap();
-		let unavailable = updates.find(|state| !matches!(state, WorkerState::Running { .. }));
-		std::assert_matches!(unavailable, Some(WorkerState::Pending));
+		assert_eq!(
+			updates.next(),
+			Some(WorkerState::Pending),
+			"an overlapping socket must not restart consumers of the same execution"
+		);
 		let _restored = dial(&url).await;
 		std::assert_matches!(updates.next(), Some(WorkerState::Running { .. }));
 		assert_eq!(views.starts.lock().unwrap().len(), 1);
