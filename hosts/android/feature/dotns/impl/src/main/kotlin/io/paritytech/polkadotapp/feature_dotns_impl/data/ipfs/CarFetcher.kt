@@ -3,7 +3,15 @@ package io.paritytech.polkadotapp.feature_dotns_impl.data.ipfs
 import java.io.File
 import java.io.IOException
 
-class CarFetchHttpException(val statusCode: Int, url: String) : IOException("IPFS fetch failed: HTTP $statusCode for $url")
+class CarFetchHttpException(val statusCode: Int, url: String) : IOException("IPFS fetch failed: HTTP $statusCode for $url") {
+    val isTransient: Boolean
+        get() = statusCode in TRANSIENT_CLIENT_ERROR_STATUSES || statusCode in SERVER_ERROR_STATUSES
+
+    private companion object {
+        val TRANSIENT_CLIENT_ERROR_STATUSES = setOf(408, 425, 429)
+        val SERVER_ERROR_STATUSES = 500..599
+    }
+}
 
 interface CarFetcher {
     suspend fun fetchCar(contentHash: ByteArray): Result<ByteArray>
