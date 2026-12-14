@@ -8,6 +8,7 @@ import io.paritytech.polkadotapp.database.dao.ContactDao
 import io.paritytech.polkadotapp.feature_chats_api.domain.BlockedContactsRepository
 import io.paritytech.polkadotapp.feature_chats_api.domain.ChatPushId
 import io.paritytech.polkadotapp.feature_chats_api.domain.ChatPushToken
+import io.paritytech.polkadotapp.feature_chats_api.domain.PeerLeftChatRepository
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatId
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.Contact
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ContactWithChatRequest
@@ -16,6 +17,7 @@ import io.paritytech.polkadotapp.feature_chats_impl.data.model.toDomain
 import io.paritytech.polkadotapp.feature_chats_impl.data.model.toLocal
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ContactWithDevicePresence
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import javax.inject.Inject
 import kotlin.time.Instant
@@ -98,7 +100,7 @@ fun ContactsRepository.subscribeContactsWithChatRequestsByContactId(): Flow<Map<
 class RealContactsRepository @Inject constructor(
     private val dao: ContactDao,
     private val chatSearchRecentsRepository: ChatSearchRecentsRepository,
-) : ContactsRepository, BlockedContactsRepository {
+) : ContactsRepository, BlockedContactsRepository, PeerLeftChatRepository {
     override suspend fun getContacts(): List<Contact> {
         return dao.getAll().map { it.toDomain() }
     }
@@ -205,6 +207,12 @@ class RealContactsRepository @Inject constructor(
     override fun subscribeContact(accountId: AccountId): Flow<Contact?> {
         return dao.subscribeByAccountId(accountId.value)
             .map { it?.toDomain() }
+    }
+
+    override fun subscribeIsPeerLeft(contactAccountId: AccountId): Flow<Boolean> {
+        return subscribeContact(contactAccountId)
+            .map { it?.isPeerLeft == true }
+            .distinctUntilChanged()
     }
 
     override suspend fun updateChatRequestId(accountId: AccountId, chatRequestId: String?) {

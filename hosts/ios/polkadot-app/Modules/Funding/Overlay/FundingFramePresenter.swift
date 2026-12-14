@@ -56,9 +56,7 @@ private extension FundingFramePresenter {
             self?.finished(frame, with: outcome)
         }
         frames[frame.entryId] = controller
-        if !environment.present(controller) {
-            controller.finish(.dismissed)
-        }
+        environment.present(controller) { controller.finish(.dismissed) }
     }
 
     func presentPage(_ frame: FundingFrame, url: String, returnUrl: String?) {
@@ -75,9 +73,7 @@ private extension FundingFramePresenter {
             self?.finished(frame, with: outcome)
         }
         pages[frame.entryId] = controller
-        if !environment.present(controller) {
-            controller.finish(.dismissed)
-        }
+        environment.present(controller) { controller.finish(.dismissed) }
     }
 
     func finished(_ frame: FundingFrame, with outcome: FundingFrameOutcome) {

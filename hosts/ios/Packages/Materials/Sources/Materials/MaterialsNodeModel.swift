@@ -11,6 +11,8 @@ enum MaterialsCompileState: Equatable {
     case imageFailed(layer: Int, reason: MaterialFailure)
     /// Its layers drew, but stayed over the GPU budget at the cheapest step.
     case overBudget
+    /// The GPU could not prepare the node for a reason no material caused.
+    case gpuFailed
 }
 
 /// What one Materials node draws, and what the app reports to the core about it.
@@ -28,17 +30,18 @@ struct MaterialsNodeModel: Equatable {
     let draw: Draw
     let report: Report?
 
-    /// `node` is the core's state for this node, nil while the core has not named it. Only Pocket card faces
-    /// draw layers; every other render context draws the node Plain. Layers wait for every image among the node's
+    /// `node` is the core's state for this node, nil while the core has not named it. The core decides which
+    /// surfaces draw Materials and answers Plain elsewhere. Layers wait for every image among the node's
     /// children, `childrenSettled`, so they never draw over blank art.
-    init(node: NodeMaterials?, context: RenderContext, compile: MaterialsCompileState, childrenSettled: Bool) {
-        guard context.drawsMaterials, case let .ready(layers)? = node, !layers.isEmpty else {
+    init(node: NodeMaterials?, compile: MaterialsCompileState, childrenSettled: Bool) {
+        guard case let .ready(layers)? = node, !layers.isEmpty else {
             self.init(draw: .plain, report: nil)
             return
         }
 
         switch compile {
-        case .notStarted:
+        case .notStarted,
+             .gpuFailed:
             self.init(draw: .plain, report: nil)
         case .ready:
             self.init(draw: childrenSettled ? .layers(layers) : .plain, report: nil)
@@ -60,12 +63,5 @@ struct MaterialsNodeModel: Equatable {
 private extension MaterialsNodeModel.Report {
     init(layers: [ReadyLayer], failedLayer: Int, reason: MaterialFailure) {
         self.init(material: layers.indices.contains(failedLayer) ? layers[failedLayer].material : nil, reason: reason)
-    }
-}
-
-extension RenderContext {
-    var drawsMaterials: Bool {
-        if case .pocketCard = self { return true }
-        return false
     }
 }
