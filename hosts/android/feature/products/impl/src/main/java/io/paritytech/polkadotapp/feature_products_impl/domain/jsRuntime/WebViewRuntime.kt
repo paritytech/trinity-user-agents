@@ -3,6 +3,7 @@ package io.paritytech.polkadotapp.feature_products_impl.domain.jsRuntime
 import android.os.Handler
 import android.os.Looper
 import io.paritytech.polkadotapp.common.utils.evaluateJavascript
+import io.paritytech.polkadotapp.common.utils.runCancellableCatching
 import io.paritytech.polkadotapp.feature_products_impl.domain.jsEngine.webView.WebViewJsBridge
 import io.paritytech.polkadotapp.feature_products_impl.domain.webView.WebViewProvider
 import kotlinx.coroutines.CompletableDeferred
@@ -67,49 +68,38 @@ class WebViewRuntime(
         }
     }
 
-    override suspend fun loadEntryModule(srcPath: String): Result<Unit> = injectEntryModule(srcPath, "")
-
-    private suspend fun injectEntryModule(srcPath: String, observe: String): Result<Unit> {
+    override suspend fun loadEntryModule(srcPath: String): Result<Unit> {
         if (!initialized) return Result.failure(IllegalStateException("Runtime not initialized"))
 
-        return runCatching {
-            // The path crosses the dotNS trust boundary, so it is encoded rather than interpolated.
-            val srcLiteral = srcPath.toJsStringLiteral()
-            val injector = """
-                (function() {
-                    var script = document.createElement('script');
-                    script.type = 'module';
-                    script.src = $srcLiteral;
-                    $observe
-                    document.head.appendChild(script);
-                })();
-            """.trimIndent()
-            webViewProvider.accessWebView { it.evaluateJavascript(injector) }
-        }
-    }
-
-    /** Wait for module loading and initial execution. Top-level await may need a host call. */
-    suspend fun startWorkerModule(srcPath: String) {
         val loaded = CompletableDeferred<Unit>()
         val callback = "worker-module-${UUID.randomUUID()}"
         jsBridge.registerFunction(callback) { error ->
             if (error.isEmpty()) loaded.complete(Unit) else loaded.completeExceptionally(IllegalStateException(error))
             ""
         }
-        try {
-            val observe = """
-                const finish = error => {
-                    script.onload = script.onerror = null;
-                    window.removeEventListener("error", failed);
-                    Android.call("$callback", error);
-                };
-                const failed = event => finish(event.message || "Worker module failed");
-                window.addEventListener("error", failed);
-                script.onerror = () => finish("Could not load worker module");
-                script.onload = () => finish("");
-            """.trimIndent()
-            injectEntryModule(srcPath, observe).getOrThrow()
-            loaded.await()
+
+        return try {
+            runCancellableCatching {
+                val injector = """
+                    (function() {
+                        const script = document.createElement('script');
+                        script.type = 'module';
+                        script.src = ${srcPath.toJsStringLiteral()};
+                        const finish = error => {
+                            script.onload = script.onerror = null;
+                            window.removeEventListener("error", failed);
+                            Android.call("$callback", error);
+                        };
+                        const failed = event => finish(event.message || "Worker module failed");
+                        window.addEventListener("error", failed);
+                        script.onerror = () => finish("Could not load worker module");
+                        script.onload = () => finish("");
+                        document.head.appendChild(script);
+                    })();
+                """.trimIndent()
+                webViewProvider.accessWebView { it.evaluateJavascript(injector) }
+                loaded.await()
+            }
         } finally {
             jsBridge.unregisterFunction(callback)
         }

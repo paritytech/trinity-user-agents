@@ -22,7 +22,7 @@ import org.junit.runner.RunWith
 class WebViewWorkerModuleTest {
     @Test
     fun aWorkerWaitingForTheHostCanReceiveItsFirstCall() = withWorkerPage { runtime ->
-        runtime.startWorkerModule("data:text/javascript,window.reply = await new Promise(resolve => window.respond = resolve)")
+        runtime.loadEntryModule("data:text/javascript,window.reply = await new Promise(resolve => window.respond = resolve)").getOrThrow()
         runtime.evaluate("window.respond('echo')").getOrThrow()
 
         assertEquals("echo", runtime.evaluate("window.reply").getOrThrow())
@@ -34,8 +34,8 @@ class WebViewWorkerModuleTest {
             (() => { const url = URL.createObjectURL(new Blob()); URL.revokeObjectURL(url); return url })()
         """.trimIndent()).getOrThrow()
 
-        for (url in listOf(missing, "data:text/javascript,invalid syntax")) {
-            val failure = runCatching { runtime.startWorkerModule(url) }.exceptionOrNull()
+        for (url in listOf(missing, "data:text/javascript,invalid syntax", "data:text/javascript,throw new Error('failed')")) {
+            val failure = runtime.loadEntryModule(url).exceptionOrNull()
             assertTrue("expected a module error for $url, got $failure", failure is IllegalStateException)
         }
     }

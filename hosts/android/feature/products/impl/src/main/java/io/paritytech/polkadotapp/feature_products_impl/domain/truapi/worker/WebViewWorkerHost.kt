@@ -2,6 +2,8 @@ package io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker
 
 import io.paritytech.polkadotapp.common.utils.CoroutineDispatchers
 import io.paritytech.polkadotapp.common.utils.childScope
+import io.paritytech.polkadotapp.common.utils.flatten
+import io.paritytech.polkadotapp.common.utils.runCancellableCatching
 import io.paritytech.polkadotapp.feature_products_impl.domain.jsRuntime.WebViewRuntime
 import io.paritytech.polkadotapp.feature_products_impl.domain.product.ProductScriptResolver
 import io.paritytech.polkadotapp.feature_products_impl.domain.scriptExecutor.WorkerScript
@@ -56,11 +58,9 @@ class WebViewWorkerHost @Inject constructor(
         val worker = Launch(main)
         worker.scope.launch {
             val productId = attempt.productId()
-            try {
-                boot(productId, attempt, worker)
-                attempt.moduleStarted()
-            } catch (cause: Exception) {
-                ensureActive()
+            val result = runCancellableCatching { boot(productId, attempt, worker) }.flatten()
+            ensureActive()
+            result.onSuccess { attempt.moduleStarted() }.onFailure { cause ->
                 Timber.w(cause, "TrUAPI worker for %s failed to start", productId.value)
                 attempt.failed(cause.message ?: cause.toString())
             }
@@ -72,8 +72,8 @@ class WebViewWorkerHost @Inject constructor(
         productId: ProductId,
         attempt: WorkerAttempt,
         worker: Launch,
-    ) {
-        val script = scriptResolver.resolveWorker(productId).getOrThrow()
+    ): Result<Unit> {
+        val script = scriptResolver.resolveWorker(productId).getOrElse { return Result.failure(it) }
         worker.scope.ensureActive()
         val workerScript = WorkerScript.of(script.scriptUrl)
         val provider = webViewProviderFactory.create(ChatWebViewConfig(productId, workerScript), worker.scope)
@@ -91,10 +91,11 @@ class WebViewWorkerHost @Inject constructor(
             chainDirectory.resolve(),
             navigation.policy(productId, worker.scope),
             chat,
-        ) { bootstrap -> provider.addWebViewSetup(installBootstrap(bootstrap)) }.getOrThrow()
+        ) { bootstrap -> provider.addWebViewSetup(installBootstrap(bootstrap)) }
+            .getOrElse { return Result.failure(it) }
         provider.useTrUAPIPermissions(execution)
         webViewRuntime.loadInitialPage()
         webViewRuntime.waitForReady()
-        webViewRuntime.startWorkerModule(workerScript.entrypoint)
+        return webViewRuntime.loadEntryModule(workerScript.entrypoint)
     }
 }
