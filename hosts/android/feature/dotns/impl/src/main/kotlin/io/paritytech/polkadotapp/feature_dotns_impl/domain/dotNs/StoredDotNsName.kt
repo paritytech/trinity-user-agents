@@ -12,4 +12,6 @@ data class DotNsNameChange(val contentHash: ContentHash?, val records: Map<Strin
     }
 }
 
-data class StoredDotNsName(val served: DotNsNameVersion, val update: DotNsNameChange?)
+data class StoredDotNsName(val served: DotNsNameVersion, val update: DotNsNameChange?) {
+    fun applied(): StoredDotNsName = StoredDotNsName(served = update?.let(served::with) ?: served, update = null)
+}

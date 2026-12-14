@@ -4,8 +4,12 @@ import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsName
 import io.paritytech.polkadotapp.feature_dotns_impl.data.storage.ContentHash
 import io.paritytech.polkadotapp.feature_dotns_impl.data.storage.DotNsContentStorage
 import io.paritytech.polkadotapp.feature_dotns_impl.data.storage.DotNsNameStorage
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import timber.log.Timber
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
@@ -31,6 +35,12 @@ internal class DotNsBuilds @Inject constructor(
         return served(dotNsName)?.contentHash?.let(contentStorage::getContentDirectory)
     }
 
+    fun observePending(): Flow<Set<DotNsName>> {
+        return nameStorage.observeAll()
+            .map { storedNames -> storedNames.filterValues { it.update != null }.keys }
+            .distinctUntilChanged()
+    }
+
     fun wasReadFromChainRecently(dotNsName: DotNsName): Boolean {
         return lastChainReads[dotNsName]?.let { it.elapsedNow() < MIN_TIME_BETWEEN_CHAIN_READS } == true
     }
@@ -52,6 +62,23 @@ internal class DotNsBuilds @Inject constructor(
 
         nameStorage.putAll(storedNames)
         (replacedUpdates + latest.values.mapNotNull { it.contentHash }).forEach { deleteUnlessReferenced(it) }
+    }
+
+    suspend fun applyUpdates(dotNsNames: Collection<DotNsName>): Set<DotNsName> = lock.withLock {
+        val pending = dotNsNames.mapNotNull { name ->
+            nameStorage.get(name)?.takeIf { it.update != null }?.let { name to it }
+        }.toMap()
+        if (pending.isEmpty()) return@withLock emptySet()
+
+        nameStorage.putAll(pending.mapValues { (_, storedName) -> storedName.applied() })
+        Timber.d("${pending.keys} now serve their updates")
+
+        pending.values
+            .filter { it.update?.contentHash != null }
+            .mapNotNull { it.served.contentHash }
+            .forEach { deleteUnlessReferenced(it) }
+
+        pending.keys
     }
 
     suspend fun deleteUnreferenced(contentHashes: Collection<ContentHash>) = lock.withLock {
