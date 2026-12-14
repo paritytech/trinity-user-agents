@@ -13,6 +13,16 @@ final class TabBarBottomChromeController: UIViewController {
     let edgeGlowView = TabBarEdgeGlowView(frame: .zero)
     let centerButtonAnchorGuide = UILayoutGuide()
     let dockletTouchObserver = DockletTouchObserver(target: nil, action: nil)
+    let grabPanRecognizer = UIPanGestureRecognizer()
+    /// The tucked bar's Grab zone in the chrome view's coordinates, or `.zero` when there is none.
+    private(set) var grabZone: CGRect = .zero {
+        didSet { syncTipGrabZone() }
+    }
+
+    private var isTipShown = false {
+        didSet { syncTipGrabZone() }
+    }
+
     let barModel = TabBarBarViewModel()
     lazy var barHost = UIHostingController(rootView: TabBarBarView(model: barModel))
     lazy var dimHost = UIHostingController(rootView: TabBarDimView(model: barModel))
@@ -52,7 +62,7 @@ final class TabBarBottomChromeController: UIViewController {
                 }
             },
             grabZone: { [weak self] zone in
-                (self?.viewIfLoaded as? TabBarChromePassthroughView)?.foldGrabZone = zone
+                self?.grabZone = zone
             },
             closePanel: { [weak self] in
                 self?.barModel.setCenterPanelOpen(false)
@@ -91,7 +101,10 @@ final class TabBarBottomChromeController: UIViewController {
         docklet: .init(
             edgeGlowAnchor: edgeGlowView,
             edgeGlowArrowDirection: foldController.edge.popoverArrowDirection,
-            onTipShown: { [weak self] isShown in self?.foldController.setAutoHideBlocked(.tipShown, isShown) }
+            onTipShown: { [weak self] isShown in
+                self?.isTipShown = isShown
+                self?.foldController.setAutoHideBlocked(.tipShown, isShown)
+            }
         )
     )
 
@@ -211,6 +224,7 @@ final class TabBarBottomChromeController: UIViewController {
         super.viewDidLayoutSubviews()
 
         attachTouchObserver()
+        attachGrabRecognizer()
 
         // Order matters: the centre content height is clamped to the available height the first call writes.
         refreshAvailablePanelHeight()
@@ -494,5 +508,9 @@ private extension TabBarBottomChromeController {
                 cap
             }
         return contentHeight != barModel.centerContentHeight ? contentHeight : nil
+    }
+
+    func syncTipGrabZone() {
+        (viewIfLoaded as? TabBarChromePassthroughView)?.tipGrabZone = isTipShown ? grabZone : .zero
     }
 }

@@ -21,7 +21,7 @@ MainTabBarViewController            container, status strip, widget and inset la
     ├── dimHost                     UIHostingController<TabBarDimView>, full-screen scrim below the surface
     ├── TabBarFoldController        visibility state, auto-hide, hide progress via DockletMotion,
     │                               CADisplayLink; sole writer of the surface transform
-    └── TabBarChromePassthroughView full-bleed, hit tests only the grab zone and the outside-tap area
+    └── TabBarChromePassthroughView full-bleed, hit tests only the outside-tap area while a panel is open, and the Grab zone while a tip is up
         ├── TabBarChromeSurfaceView fold transform target, bar layout
         │   └── TabBarBarHostView   accepts touches in the bar row and the open panel's rise
         │       └── UIHostingController<TabBarBarView>
@@ -230,11 +230,11 @@ The rise is the taller of two values:
 
 The rise is set when the panel state commits and is not animated. The live region is set as soon as the bar is installed. The SwiftUI springs animate what is drawn inside it.
 
-`TabBarChromePassthroughView` claims only the Grab zone and, while a panel is open, the dismiss area. Every other touch goes to the content behind the chrome.
+The Grab zone is a 10 pt strip on the Path's edge, as tall as the Edge glow and narrower than it. It is only a rect, and no view claims it in hit testing, with one exception: while a tip is up, the chrome root claims it, so a drag from it passes the tip's popover (`tipGrabZone`). `TabBarChromePassthroughView` claims only the outside-tap area, and only while a panel is open. Every other touch goes to the content behind the chrome. Without a tip up, that includes touches in the Grab zone: a tap or a long press there reaches the content, and the bar stays tucked. With a tip up, a tap there does nothing and the tip stays up.
 
 The fold pan recognizer starts on any part of the bar row, the center button and the center hole included, for a drag that the Path accepts as sideways. It does not start while the bar is `hidden` or a panel is open. It refuses touches in the Grab zone.
 
-A second pan takes only touches in the Grab zone, in any direction. The two pans never share a touch.
+The grab pan (`grabPanRecognizer`, owned by `TabBarBottomChromeController`) sits on the tab container's view, which is the chrome view's superview and an ancestor of the tab content. The chrome attaches it in its layout pass. It accepts only touches that begin in the Grab zone, in any direction, and it cancels the content's touch when it begins. UIKit cannot re-deliver a touch. The content therefore gets the touch first, and the grab pan takes it over once the finger moves. Inside the Grab zone, list scrolling, a Product's web view scrolling and the system back swipe wait for the grab pan to fail. Screen-edge pans are left out of that rule, because the Wallet stack's left-edge back swipe already makes every other pan wait for it. A modally presented screen is outside the tab container's view, so a drag at its right edge does not move the bar. The two pans never share a touch. A Product's web view feeds touches to its page through recognizers that are not pans, so the wait rule does not stop them. When the grab pan begins, the chrome therefore cancels every gesture recognizer on the views under the drag's start point. The page then gets a touch start, a few touch moves and a touch cancel, and does not scroll while the Docklet is dragged.
 
 ## Fold
 
@@ -281,7 +281,7 @@ A pushed screen without the flag derives no state, so the Docklet stays Shown on
 - Any touch that begins outside the Docklet tucks it at once: a tap, the start of a scroll or swipe, or a long press. The touch still reaches the screen beneath it.
 - Otherwise it tucks 3 s after the last touch or hardware key press.
 
-The Docklet is the bar, the open panel and the Grab zone. A touch counts as the bar only when it hit-tests into the bar host's views. The host's frame is sized for the centre panel and covers most of the screen, so its frame is never the test. The Edge glow strip does not count while the bar is shown. A tap that closes an open panel or a tip does not tuck the bar, because both are blockers. A touch on the Docklet restarts the 3 s countdown and cancels a pending outside-touch tuck. Further outside touches do not restart that tuck. The tuck is stored as the user override.
+The Docklet is the bar and the open panel. A touch in the Grab zone is not a touch on the Docklet. A touch counts as the bar only when it hit-tests into the bar host's views. The host's frame is sized for the centre panel and covers most of the screen, so its frame is never the test. The Edge glow strip does not count while the bar is shown. A tap that closes an open panel or a tip does not tuck the bar, because both are blockers. A touch on the Docklet restarts the 3 s countdown and cancels a pending outside-touch tuck. Further outside touches do not restart that tuck. The tuck is stored as the user override.
 
 Blockers hold the tuck: an open panel, the keyboard, a drag or settle in progress, a bar that is not shown, any TipKit tip on screen, R1 or Docklet (`tipShown`), and VoiceOver (`voiceOver`). While a blocker holds, an outside touch starts no tuck. Clearing the last blocker restarts the 3 s countdown from that moment.
 
@@ -312,13 +312,17 @@ Onboarding tips are TipKit tips. `TabBarTipController` is the only presenter, an
 
 **Trigger.** A landed tuck shows the tip for its `DockletTuckKind`, user or auto-hide. The chrome clears the tip when the bar leaves `tucked` and when any pan begins.
 
-**Presentation.** The popover points at the Edge glow from the Path's edge. The Grab zone still takes touches while the tip is up, so a tap elsewhere does not close a Docklet tip.
+**Presentation.** The popover points at the Edge glow from the Path's edge. While a Docklet tip is up:
+
+- A touch on the content outside the tip closes the tip and goes no further.
+- A tap in the Grab zone does nothing, and the tip stays up.
+- A drag from the Grab zone brings the Docklet back at once, and the tip closes when the drag begins.
 
 **Tap.** A tap on the body of the tip closes it with `.tipClosed`, as on an R1 tip, so it does not return. The bar stays tucked. The Docklet tips have no close button.
 
 **Return clears the tip.** Any return of the bar from `tucked` closes a Docklet tip: a drag from the Grab zone, a VoiceOver activation, opening the Scan panel from a screen (`openPanelShowingDocklet`), or a screen whose state is not `tucked`.
 
-**Outside tap.** An outside tap closes an R1 tip for good. A Docklet tip ignores it (see Presentation). Every tip stays a popover on compact width.
+**Outside tap.** An outside tap closes the tip on screen, as described in Presentation. An R1 tip closes for good. A Docklet tip is shown once per device, so it does not return. Every tip stays a popover on compact width.
 
 **Other closes.** A slot tap or a center panel opening invalidates the tip on screen (`retireForUserInteraction`). A panel opening or leaving the screen closes the popover without invalidating it. Such a tip stays eligible.
 
