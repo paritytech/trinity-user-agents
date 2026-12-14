@@ -137,6 +137,19 @@ pub fn revocation(execution: &WorkerExecution) -> &Arc<AtomicBool> {
 	&execution.revoked
 }
 
+/// The most recent live socket serves renders and funding calls.
+pub fn live_socket(execution: &WorkerExecution) -> Option<Arc<WorkerSocket>> {
+	execution
+		.endpoint
+		.lock()
+		.expect("worker endpoint mutex poisoned")
+		.connections
+		.iter()
+		.rev()
+		.filter(|connection| connection.live())
+		.find_map(|connection| connection.socket.upgrade())
+}
+
 /// Bind Chat to the host session and share the execution's action queues across connections.
 pub fn prepare_actions(
 	execution: &WorkerExecution,
@@ -185,17 +198,6 @@ impl WorkerExecution {
 		if self.is_current() { Ok(()) } else { Err(ProductRuntimeError::Closed) }
 	}
 
-	fn live_control(&self) -> Option<Arc<WorkerSocket>> {
-		self.endpoint
-			.lock()
-			.expect("worker endpoint mutex poisoned")
-			.connections
-			.iter()
-			.rev()
-			.filter(|connection| connection.live())
-			.find_map(|connection| connection.socket.upgrade())
-	}
-
 	/// Ask this worker to draw a body and stream its redraws.
 	pub fn render_stream(
 		&self,
@@ -205,7 +207,7 @@ impl WorkerExecution {
 		ProductRuntimeError,
 	> {
 		self.check_open()?;
-		let control = self.live_control().ok_or(ProductRuntimeError::NotConnected)?;
+		let control = live_socket(self).ok_or(ProductRuntimeError::NotConnected)?;
 		control.render(request).map_err(|error| match error {
 			ProductRuntimeError::Closed if self.is_current() => ProductRuntimeError::NotConnected,
 			other => other,
@@ -282,7 +284,7 @@ impl WorkerExecution {
 	/// Whether a registered connection can currently receive calls.
 	#[cfg(test)]
 	pub fn is_connected(&self) -> bool {
-		self.live_control().is_some()
+		live_socket(self).is_some()
 	}
 
 	/// Simulate a live connection in the manager timing tests.

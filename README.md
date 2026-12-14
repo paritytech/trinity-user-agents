@@ -240,7 +240,8 @@ publishes an attempt as running once its module has started and its transport ha
 a live connection. A reload keeps consumers pending until the replacement runs.
 Releasing a claim ends its pending `waitForExecution()` calls, even if another
 consumer keeps the worker running.
-Only the host that issued an attempt can connect its execution.
+Only the host that issued an attempt can connect its execution. Renders and
+funding calls share the newest live connection and fall back to a surviving one.
 Native and web engines receive a `WorkerAttempt` for each start. The engine opens
 its execution through the attempt and returns a `WorkerLaunch` whose `stop()`
 cancels startup or stops the running worker.

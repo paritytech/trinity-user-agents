@@ -177,21 +177,25 @@ impl WorkerManager {
 			Some(Signal::Connected(connected)) => readiness.connected = connected,
 			Some(Signal::ModuleStarted) | None => return false,
 		}
-		match (was_running, readiness.running()) {
-			(false, Some(execution)) => {
+		if let Some(execution) = readiness.running() {
+			let funding =
+				execution::live_socket(execution).and_then(|socket| socket.select_funding());
+			if !was_running {
 				let execution = execution.clone();
 				demand.running_since_ms.get_or_insert((self.now_ms)());
 				demand.timer.take();
 				ledger.observers.send(&attempt.product, WorkerState::Running { execution });
-			},
-			(true, None) => {
-				readiness.generation += 1;
-				let generation = readiness.generation;
-				ledger.observers.send(&attempt.product, WorkerState::Pending);
-				drop(ledger);
-				self.arm_deadline(&attempt.product, attempt.id, generation);
-			},
-			_ => {},
+			}
+			drop(ledger);
+			if let Some(connection) = funding {
+				connection.resume_funding();
+			}
+		} else if was_running {
+			readiness.generation += 1;
+			let generation = readiness.generation;
+			ledger.observers.send(&attempt.product, WorkerState::Pending);
+			drop(ledger);
+			self.arm_deadline(&attempt.product, attempt.id, generation);
 		}
 		true
 	}

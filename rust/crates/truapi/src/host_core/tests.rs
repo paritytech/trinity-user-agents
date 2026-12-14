@@ -987,6 +987,65 @@ fn worker_connection_renders_and_receives_actions_without_a_session() {
 	assert_eq!(truapi::versioned::IntoLatest::into_latest(delivered), published);
 }
 
+struct WorkerTestTransport;
+
+impl crate::WorkerTransport for WorkerTestTransport {
+	fn close(&self) {}
+}
+
+fn handshake_worker(runtime: &ProductRuntime) {
+	futures::executor::block_on(truapi::api::System::handshake(
+		runtime.admin.product_runtime().as_ref(),
+		&CallContext::default(),
+		latest::HostHandshakeRequest { codec_version: truapi::WIRE_CODEC_VERSION }.into(),
+	))
+	.unwrap();
+}
+
+#[test]
+fn funding_calls_follow_the_worker_socket_that_can_answer() {
+	let host = activated_signing_runtime(Arc::new(StubPlatform::default()));
+	let product = ProductId::for_test("ramp.testnet");
+	let (send, starts) = std::sync::mpsc::channel::<Arc<crate::WorkerAttempt>>();
+	assert!(host.workers().install_engine(Arc::new(send)), "the host needs a worker engine");
+	let _claim = host.hold_worker(&product).unwrap();
+	let attempt = starts.try_recv().unwrap();
+	let execution = host
+		.workers()
+		.open_execution::<_, WorkerOpenError>(&attempt, |execution| {
+			Ok((execution.clone(), Arc::new(WorkerTestTransport)))
+		})
+		.unwrap();
+	assert!(attempt.module_started(), "the worker is waiting for its first socket");
+	let open = || {
+		host.worker_product_runtime(&execution, Arc::new(RecordingSink::default()))
+			.unwrap()
+	};
+	let registry = host.services.funding();
+	let current = || registry.connected_link_besides(&product, None).now_or_never();
+	let wait_for_link = |besides: Option<&Arc<dyn FundingProviderLink>>| {
+		crate::test_support::finish(
+			crate::test_support::ANSWER_WAIT,
+			registry.connected_link_besides(&product, besides),
+		)
+	};
+	let first = open();
+	handshake_worker(&first);
+	let primary = wait_for_link(None);
+	let second = open();
+	assert!(
+		current().is_some_and(|link| Arc::ptr_eq(&primary, &link)),
+		"a socket cannot take funding calls until its handshake succeeds"
+	);
+	handshake_worker(&second);
+	let failed = wait_for_link(Some(&primary));
+	drop(second);
+	let retry = wait_for_link(Some(&failed));
+	assert!(Arc::ptr_eq(&primary, &retry), "a quote can retry on the surviving socket");
+	drop(first);
+	assert!(current().is_none(), "funding has no route after the last socket closes");
+}
+
 #[test]
 fn worker_handshakes_route_calls_only_after_attachment_and_to_the_live_socket() {
 	struct Engine {
@@ -1002,11 +1061,6 @@ fn worker_handshakes_route_calls_only_after_attachment_and_to_the_live_socket() 
 			}
 			Arc::new(|| {})
 		}
-	}
-
-	struct Transport;
-	impl crate::WorkerTransport for Transport {
-		fn close(&self) {}
 	}
 
 	let new_host = || {
@@ -1037,12 +1091,7 @@ fn worker_handshakes_route_calls_only_after_attachment_and_to_the_live_socket() 
 	let connect = |execution: &Arc<crate::WorkerExecution>| {
 		let sink = new_sink();
 		let runtime = host.worker_product_runtime(execution, sink.clone()).unwrap();
-		futures::executor::block_on(truapi::api::System::handshake(
-			runtime.admin.product_runtime().as_ref(),
-			&CallContext::default(),
-			latest::HostHandshakeRequest { codec_version: truapi::WIRE_CODEC_VERSION }.into(),
-		))
-		.unwrap();
+		handshake_worker(&runtime);
 		(runtime, sink)
 	};
 	let (execution, (first, first_sink)) = host
@@ -1055,7 +1104,7 @@ fn worker_handshakes_route_calls_only_after_attachment_and_to_the_live_socket() 
 			let socket = connect(execution);
 			assert!(attempt.module_started(), "a current attempt accepts its module start");
 			assert_eq!(host.workers().state(&product), crate::WorkerState::Pending);
-			Ok(((execution.clone(), socket), Arc::new(Transport)))
+			Ok(((execution.clone(), socket), Arc::new(WorkerTestTransport)))
 		})
 		.unwrap();
 	assert_eq!(

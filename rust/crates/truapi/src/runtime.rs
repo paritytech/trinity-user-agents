@@ -475,10 +475,27 @@ impl ProductConnection {
 	}
 
 	/// Report that this socket can take the core's calls, if it belongs to a worker.
-	pub fn worker_connected(&self) {
+	pub fn worker_connected(self: &Arc<Self>) {
 		if let Some(binding) = self.worker_transport.get() {
 			binding.connected();
+		} else {
+			self.resume_funding();
 		}
+	}
+
+	/// A provider cannot answer a handover until a user session is current.
+	pub fn resume_funding(self: &Arc<Self>) {
+		let connection = Arc::downgrade(self);
+		let mut changes = self.session_state.subscribe();
+		self.services.spawner.spawn(async move {
+			while changes.next().await.is_some() {
+				let Some(connection) = connection.upgrade() else { return };
+				if connection.session_state.current().is_some() {
+					connection.services.funding().connected(&connection.product.product_id);
+					return;
+				}
+			}
+		});
 	}
 
 	/// Report the loss of this socket if it belongs to a worker.

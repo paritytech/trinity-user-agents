@@ -556,7 +556,7 @@ has started and its execution has a live connection. UniFFI delivers this same
 through it, on every target; the engine's own handle carries only the transport.
 A native consumer passes it to the issuing host to resolve materials for a drawn
 tree.
-The execution routes renders to its newest live connection and retains the
+The execution routes renders and funding calls to its newest live connection and retains the
 action queues across a reconnect. Overlapping connections do not restart observers
 of an execution that remains available. Losing the last live connection publishes `Pending`
 and starts a 90-second deadline. Reconnecting restores the same execution.

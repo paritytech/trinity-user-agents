@@ -381,6 +381,17 @@ impl<Role: HostRole> HostRuntime<Role> {
 		adapters: ConnectionAdapters,
 		sink: Arc<dyn FrameSink>,
 	) -> ProductRuntime {
+		let runtime = self.new_product(product, adapters, sink);
+		runtime.activity.link_funding(&self.services);
+		runtime
+	}
+
+	fn new_product(
+		&self,
+		product: ProductContext,
+		adapters: ConnectionAdapters,
+		sink: Arc<dyn FrameSink>,
+	) -> ProductRuntime {
 		ProductRuntime::new(
 			self.services.clone(),
 			self.role.accounts().clone(),
@@ -1957,6 +1968,12 @@ pub struct WorkerSocket {
 }
 
 impl WorkerSocket {
+	/// Select this socket for funding calls, returning the connection if the route changed.
+	pub fn select_funding(&self) -> Option<Arc<ProductConnection>> {
+		let connection = &self.control.connection;
+		self.activity.link_funding(connection.services()).then(|| connection.clone())
+	}
+
 	/// Ask the worker to draw a body over this connection and stream its redraws.
 	///
 	/// Fails as [`ProductRuntimeControl::render`] does.
@@ -2016,7 +2033,7 @@ impl<Role: HostRole> HostRuntime<Role> {
 	) -> Result<ProductRuntime, WorkerOpenError> {
 		let context =
 			ProductContext::new_with_execution(execution.product().clone(), ExecutableKind::Worker);
-		let product = self.connect_product(context, adapters, sink);
+		let product = self.new_product(context, adapters, sink);
 		let revoked = worker_manager::revocation(execution);
 		product.transport.worker_revoked.get_or_init(|| revoked.clone());
 		let socket = product.worker_socket.get_or_init(|| {
@@ -2384,7 +2401,6 @@ impl ProductRuntime {
 				transport: transport.clone(),
 				host_subscriptions: host_subscriptions.clone(),
 			});
-			services.funding().link(&product_id, link.clone());
 			(product_id, link)
 		});
 		Self {
@@ -2547,6 +2563,12 @@ impl ProductRuntime {
 }
 
 impl ConnectionActivity {
+	fn link_funding(&self, services: &RuntimeServices) -> bool {
+		self.funding_link
+			.as_ref()
+			.is_some_and(|(product_id, link)| services.funding().link(product_id, link.clone()))
+	}
+
 	fn dispose(&self, control: &ProductRuntimeControl) {
 		let pending = {
 			let mut in_flight = self.in_flight.lock().expect("in-flight dispatch mutex poisoned");
