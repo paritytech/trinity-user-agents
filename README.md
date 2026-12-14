@@ -814,10 +814,12 @@ without carrying anything a provider, a product, a peer or an operating
 system wrote. The automatic sources stay off where the SDK has a switch for
 them, and a gate admits that one shape, which is what holds for the rest and
 for any source turned back on. The trail keeps the newest hundred markers,
-and a core line carrying free text goes on no trail, since no table entry
-declared what it holds. On Android the copy a crash in the core is read from
-is written on the SDK's own executor, so the last marker before an abort can
-lose that race.
+and a marker raised again with the same attributes takes no new place, so
+one raised in a loop cannot stand in for everything before it. A core line
+carrying free text goes on no trail, since no table entry declared what it
+holds. On Android the copy a crash in the core is read from is written on
+the SDK's own executor, so the last marker before an abort can lose that
+race.
 
 `Scanner` (`scan`) opens the host's own QR and barcode viewfinder (RFC
 "Host-drawn scanner"). The Android app draws it. Both CLI host roles answer
