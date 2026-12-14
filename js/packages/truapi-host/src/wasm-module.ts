@@ -55,6 +55,10 @@ export interface WorkerAttempt {
   free(): void;
 }
 
+export type WasmWorkerListener = (
+  ...args: ["idle" | "pending" | "finished"] | ["running", WasmWorkerExecution]
+) => void;
+
 /** The long-lived runtime product cores are created from, in either role. */
 export interface WorkerHostRuntime extends PermissionAuthorizationRuntime {
   free(): void;
@@ -77,11 +81,7 @@ export interface WorkerHostRuntime extends PermissionAuthorizationRuntime {
   reloadWorker(productId: ProductId): void;
   observeWorker(
     productId: ProductId,
-    listener: (
-      ...args:
-        | ["idle" | "pending" | "finished"]
-        | ["running", WasmWorkerExecution]
-    ) => void,
+    listener: WasmWorkerListener,
   ): { free(): void };
   /**
    * Forget one product: its grants, Allow once answers and keys, and the

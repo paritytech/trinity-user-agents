@@ -237,3 +237,32 @@ test(
     }
   },
 );
+
+test(
+  "an invalid worker ID cannot bring down other products on the host",
+  { skip: !wasmIsBuilt("web/truapi_server_bg.wasm") && "WASM not built" },
+  async () => {
+    const { createMockHost } = await import("@parity/truapi-host/testing");
+    const runtime = await createNodePairingHostRuntime(
+      createMockHost().callbacks,
+      { hostConfig },
+    );
+    try {
+      runtime.reloadWorker("not a product");
+      const invalid = runtime.workerExecutionState("not a product");
+      assert.equal((await invalid[Symbol.asyncIterator]().next()).done, true);
+
+      const valid = await runtime.parseProductId("valid.dot");
+      const states = runtime
+        .workerExecutionState(valid)
+        [Symbol.asyncIterator]();
+      assert.deepEqual(await states.next(), {
+        done: false,
+        value: { state: "idle" },
+      });
+      await states.return();
+    } finally {
+      runtime.dispose();
+    }
+  },
+);
