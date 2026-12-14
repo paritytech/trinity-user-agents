@@ -31,7 +31,7 @@ pub struct TransferParams {
 	pub destination: ItemKey,
 	/// The instance `source` last held and its revision there. A handoff
 	/// records what the key held then, and each attempt replaces it with what
-	/// the attempt signed. `None` when nothing recorded it before the first
+	/// the attempt was built at. `None` when nothing recorded it before the first
 	/// build, and the first build then moves whatever instance `source` holds.
 	pub source_revision: Option<InstanceRevision>,
 	/// Unix time, in seconds of the host's clock, after which a transfer that

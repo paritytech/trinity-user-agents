@@ -54,12 +54,12 @@ impl ScarcityTransferOracle {
 	) -> Result<HashSet<DurableTxId>, RuntimeFailure> {
 		let fee_less: Vec<&BuiltTransfer> =
 			transfers.iter().filter(|transfer| transfer.mode == TransferMode::FeeLess).collect();
-		let instances: Vec<u64> = fee_less.iter().map(|transfer| transfer.signed.instance).collect();
+		let instances: Vec<u64> = fee_less.iter().map(|transfer| transfer.built_at.instance).collect();
 		let now = self.chain.instances_at(at.hash, &instances).await.map_err(runtime_failure)?;
 		Ok(fee_less
 			.into_iter()
 			.zip(now)
-			.filter(|(transfer, now)| transfer.signed.is_passed_by(*now))
+			.filter(|(transfer, now)| transfer.built_at.is_passed_by(*now))
 			.map(|(transfer, _)| transfer.id)
 			.collect())
 	}
@@ -99,11 +99,11 @@ impl CompletionOracle for ScarcityTransferOracle {
 	}
 }
 
-/// A transfer whose live attempt was built, with the revision it signed.
+/// A transfer with a live attempt, and the revision that attempt was built at.
 struct BuiltTransfer {
 	id: DurableTxId,
 	destination: ItemKey,
-	signed: InstanceRevision,
+	built_at: InstanceRevision,
 	mode: TransferMode,
 }
 
@@ -112,16 +112,16 @@ impl BuiltTransfer {
 	fn of(entry: &DurableTxEntry) -> Option<Self> {
 		let plan = entry.plan.as_ref()?;
 		let params = TransferParams::try_from(&plan.params).ok()?;
-		let signed = params.source_revision?;
-		Some(Self { id: entry.id, destination: params.destination, signed, mode: params.mode })
+		let built_at = params.source_revision?;
+		Some(Self { id: entry.id, destination: params.destination, built_at, mode: params.mode })
 	}
 
 	/// Whether `held`, what the destination holds, is the instance as this
 	/// transfer leaves it: one revision on.
 	fn left_as(&self, held: Option<ScarcityNft>) -> bool {
-		let next_revision = self.signed.state_nonce.checked_add(1);
+		let next_revision = self.built_at.state_nonce.checked_add(1);
 		held.is_some_and(|nft| {
-			nft.instance == self.signed.instance && Some(nft.state_nonce) == next_revision
+			nft.instance == self.built_at.instance && Some(nft.state_nonce) == next_revision
 		})
 	}
 }

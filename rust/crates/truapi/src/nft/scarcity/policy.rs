@@ -234,7 +234,7 @@ impl ScarcityTransferPolicy {
 	}
 
 	/// What signing `nft_transfer` for `transfer` came to: ready, with the
-	/// instance and revision it signed recorded in its params, or why not.
+	/// instance and revision it was built at recorded in its params, or why not.
 	async fn sign_transfer(
 		&self,
 		transfer: &PlannedTransfer,
@@ -290,7 +290,7 @@ impl ScarcityTransferPolicy {
 }
 
 /// `transfer` ready to submit as `extrinsic`, with the instance and revision
-/// `nft_transfer` signed recorded in its params.
+/// `nft_transfer` was built at recorded in its params.
 fn ready_preparation(
 	transfer: &PlannedTransfer,
 	nft_transfer: &NftTransfer,
@@ -409,12 +409,12 @@ fn can_never_land(transfer: &PlannedTransfer, view: &TransferView) -> bool {
 }
 
 /// Whether `held` is the instance `transfer` moves: the one its last
-/// attempt signed, or any before its first attempt. A revision recorded at
+/// attempt was built at, or any before its first attempt. A revision recorded at
 /// handoff does not narrow the first attempt, since a refund can bring
 /// another instance back to the key.
 fn is_expected_instance(transfer: &PlannedTransfer, held: &ScarcityNft) -> bool {
-	let signed = transfer.params.source_revision.filter(|_| transfer.attempts > 0);
-	signed.is_none_or(|revision| held.instance == revision.instance)
+	let attempted = transfer.params.source_revision.filter(|_| transfer.attempts > 0);
+	attempted.is_none_or(|revision| held.instance == revision.instance)
 }
 
 /// What to do with `transfer` while its source does not hold the instance it
