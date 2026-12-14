@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -43,21 +44,27 @@ class WorkerReferenceTest {
     }
 
     @Test
-    fun aPendingWaitEndsWhenTheSessionEnds() = runBlocking {
+    fun aPendingWaitEndsWhenItsClaimOrSessionEnds() = runBlocking {
         directory.mkdirs()
         val bridge = InertHostBridge(context)
         val workers = InstrumentedWorkerHost()
         TrUAPIHostRuntime(bridge, instrumentedRuntimeConfig(directory.absolutePath), workers).use { runtime ->
             assertNull(runtime.claimWorker(ProductId.parse("worker.dot").getOrThrow()))
             val product = ProductId.parse("worker.testnet").getOrThrow()
-            val claim = requireNotNull(runtime.claimWorker(product))
+            val chat = requireNotNull(runtime.claimWorker(product))
+            val pocket = requireNotNull(runtime.claimWorker(product))
             withTimeout(10_000) {
-                val wait = async(start = CoroutineStart.UNDISPATCHED) { claim.waitForExecution() }
-                assertFalse(wait.isCompleted)
+                val chatWait = async(start = CoroutineStart.UNDISPATCHED) { chat.waitForExecution() }
+                val pocketWait = async(start = CoroutineStart.UNDISPATCHED) { pocket.waitForExecution() }
+                yield()
+                pocket.release()
+                assertNull(pocketWait.await())
+                assertNull(pocket.waitForExecution())
+                assertFalse(chatWait.isCompleted)
                 runtime.close()
-                assertNull(wait.await())
+                assertNull(chatWait.await())
             }
-            claim.release()
+            chat.release()
         }
     }
 

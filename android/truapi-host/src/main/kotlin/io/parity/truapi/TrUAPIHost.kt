@@ -28,6 +28,7 @@ package io.parity.truapi
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ProducerScope
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -36,7 +37,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.callbackFlow
-import kotlinx.coroutines.flow.conflate
 import uniffi.truapi.ChatFeedOutcome
 import uniffi.truapi.ChatFeedUpdate
 import uniffi.truapi.ChatMessageContent
@@ -1528,18 +1528,9 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
         inner.openWidgetExecution(productId, callbacks)
     }
 
-    /** Report the latest startup state and subsequent replacements while collected. */
-    fun workerExecutionState(productId: ProductId): Flow<WorkerState> = observedFlow {
-        observeWorkerExecution(productId, object : WorkerObserver {
-            override fun changed(state: WorkerState) {
-                runCatching { trySend(state) }
-            }
-
-            override fun finished() {
-                runCatching { close() }
-            }
-        })
-    }
+    /** Report the current state and every subsequent change until shutdown. */
+    fun workerExecutionState(productId: ProductId): Flow<WorkerState> =
+        workerStates { observer -> observeWorkerExecution(productId, observer) }
 
     @Synchronized
     private fun observeWorkerExecution(productId: ProductId, observer: WorkerObserver): NativeSubscription? =
@@ -1547,7 +1538,7 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
 
     /** The first claim requests a start. Returns null for a product outside the host's stack. */
     fun claimWorker(productId: ProductId): WorkerClaim? =
-        inner.claimWorker(productId)?.let { WorkerClaim(it, workerExecutionState(productId)) }
+        inner.claimWorker(productId)?.let(::WorkerClaim)
 
     /** Resolve a worker's tree and report material failures to the execution that drew it. */
     fun resolveWorkerMaterials(
@@ -1878,23 +1869,33 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
     }
 }
 
-/**
- * A core stream that the observer [subscribe] installs feeds, cancelled when
- * collection ends. Each emission replaces the last, so only the latest is kept
- * when the collector falls behind.
- */
-private fun <T> observedFlow(subscribe: ProducerScope<T>.() -> NativeSubscription?): Flow<T> =
-    callbackFlow {
-        val subscription = subscribe()
-        if (subscription == null) {
-            close()
-        } else {
-            awaitClose {
-                subscription.cancel()
-                subscription.close()
+internal fun workerStates(subscribe: (WorkerObserver) -> NativeSubscription?): Flow<WorkerState> =
+    observedFlow(Channel.UNLIMITED) {
+        subscribe(object : WorkerObserver {
+            override fun changed(state: WorkerState) {
+                runCatching { trySend(state) }
             }
+
+            override fun finished() {
+                runCatching { close() }
+            }
+        })
+    }
+
+private fun <T> observedFlow(
+    capacity: Int = Channel.CONFLATED,
+    subscribe: ProducerScope<T>.() -> NativeSubscription?,
+): Flow<T> = callbackFlow {
+    val subscription = subscribe()
+    if (subscription == null) {
+        close()
+    } else {
+        awaitClose {
+            subscription.cancel()
+            subscription.close()
         }
-    }.conflate()
+    }
+}.buffer(capacity)
 
 /**
  * The resolved materials of one tree, now and after each change, and the
