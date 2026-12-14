@@ -30,15 +30,12 @@ extension ProductWorkerRuntime {
         var running: Task<Void, Never>?
 
         for await worker in workerExecutionState(productId: productId) {
-            guard !Task.isCancelled else { break }
-            guard let execution = worker.execution else {
-                running?.cancel()
-                await running?.value
-                running = nil
-                continue
-            }
-            if running == nil {
-                running = Task { await body(execution) }
+            running?.cancel()
+            await running?.value
+            guard !Task.isCancelled else { return }
+
+            running = worker.execution.map { execution in
+                Task { await body(execution) }
             }
         }
 
@@ -51,17 +48,16 @@ extension ProductWorkerRuntime {
     /// The stream is silent while the worker is not running. It opens on each
     /// execution the worker publishes, and again on the same one when a render
     /// ends or fails, so a worker that restarts or reconnects keeps drawing.
-    func renderFollowingWorker<Output: Sendable>(
+    func renderFollowingWorker(
         _ productId: ProductId,
         _ request: ProductRendererRenderRequest,
         logger: LoggerProtocol,
-        clock: any Clock<Duration> = ContinuousClock(),
-        as output: @escaping @Sendable (RendererNode) -> Output
-    ) -> AsyncThrowingStream<Output, Error> {
+        clock: any Clock<Duration> = ContinuousClock()
+    ) -> AsyncThrowingStream<RendererNode, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 await withRunningWorker(productId) { execution in
-                    await reopening(execution, request, logger: logger, clock: clock) { continuation.yield(output($0)) }
+                    await reopening(execution, request, logger: logger, clock: clock) { continuation.yield($0) }
                 }
                 continuation.finish()
             }

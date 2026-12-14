@@ -98,9 +98,45 @@ struct PocketHandlersTests {
         #expect(workers.references.released.isEmpty)
     }
 
+    @Test(.timeLimit(.minutes(1)))
+    func removingACardDuringLookupCannotClaimItsWorkerAfterwards() async throws {
+        let workers = StubWorkerRuntime()
+        let published = StubPublishedCards()
+        let handlers = makeHandlers(workers: workers, published: published)
+        let lookup = AsyncStream<Void>.makeStream()
+        let resume = AsyncStream<Void>.makeStream()
+        let response = Task { for await _ in resume.stream {} }
+        published.beforeLookup = {
+            lookup.continuation.finish()
+            await response.value
+        }
+
+        let pending = Task { await handlers.reconcile([loyalty]) }
+        for await _ in lookup.stream {}
+        pending.cancel()
+        _ = await handlers.reconcile([])
+        resume.continuation.finish()
+        _ = await pending.value
+
+        #expect(handlers.handler(of: gameProductId) == nil)
+        #expect(workers.references.acquired.isEmpty)
+    }
+
+    @Test
+    func aClaimThatReturnsAfterSignOutIsReleasedWithoutPublishingAHandler() async {
+        let workers = StubWorkerRuntime()
+        let handlers = makeHandlers(workers: workers)
+        workers.duringClaim = { [weak handlers] in handlers?.stop() }
+
+        _ = await handlers.reconcile([loyalty])
+
+        #expect(handlers.handler(of: gameProductId) == nil)
+        #expect(workers.references.releaseCounts == [1])
+    }
+
     /// Nothing else holds a way back to the handlers, so a session that ended
     /// has to be what gives their requests back.
-    @Test
+    @Test(.timeLimit(.minutes(1)))
     func givesEveryRequestBackWhenTheSessionStops() async throws {
         let workers = StubWorkerRuntime()
         let handlers = makeHandlers(workers: workers)
@@ -113,6 +149,7 @@ struct PocketHandlersTests {
         handlers.stop()
 
         #expect(workers.references.releaseCounts == [1, 1])
+        #expect(await handlers.awaitStreams(of: gameProductId) == nil)
     }
 }
 
@@ -139,11 +176,13 @@ private func makeHandlers(
 
 /// Looks every card up successfully unless a failure is queued for it.
 private final class StubPublishedCards: PublishedPocketCardsResolving, @unchecked Sendable {
+    var beforeLookup: () async -> Void = {}
     /// Errors thrown by successive lookups, consumed in order; once empty the
     /// lookup succeeds.
     var failures: [any Error] = []
 
     func find(productId: ProductId, cardId: PocketCardId) async throws -> PublishedPocketCard {
+        await beforeLookup()
         if !failures.isEmpty { throw failures.removeFirst() }
 
         return PublishedPocketCard(
