@@ -47,6 +47,7 @@ import io.paritytech.polkadotapp.app.root.presentation.root.compose.IdBar
 import io.paritytech.polkadotapp.app.root.presentation.root.compose.PaymentsSetupNotice
 import io.paritytech.polkadotapp.app.root.presentation.root.compose.RootNavBarHost
 import io.paritytech.polkadotapp.app.root.presentation.root.compose.StatusBarRow
+import io.paritytech.polkadotapp.app.root.presentation.root.compose.TopNoticeColumn
 import io.paritytech.polkadotapp.app.root.presentation.root.compose.chatoverlay.ChatExtensionOverlayHost
 import io.paritytech.polkadotapp.common.presentation.deeplink.DeeplinkProcessingOutcome
 import io.paritytech.polkadotapp.common.presentation.formatters.time.LocalTimeFormatter
@@ -160,7 +161,7 @@ class RootActivity : AppCompatActivity(R.layout.activity_root) {
         setupAppNotificationOverlay()
 
         setupChatExtensionOverlay()
-        setupPaymentsSetupNotice()
+        setupTopNotices()
         setupChainHealthBar()
     }
 
@@ -373,16 +374,17 @@ class RootActivity : AppCompatActivity(R.layout.activity_root) {
         addContentView(composeView, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
     }
 
-    private fun setupPaymentsSetupNotice() {
+    private fun setupTopNotices() {
         val composeView = ComposeView(this).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent {
-                val isVisible by viewModel.isPaymentsSetupNoticeVisible.collectAsStateWithLifecycle()
-                PaymentsSetupNotice(
-                    modifier = Modifier.fillMaxSize(),
-                    isVisible = isVisible,
-                    onDismissClick = viewModel::dismissPaymentsSetupNotice,
-                )
+                val isPaymentsSetupNoticeVisible by viewModel.isPaymentsSetupNoticeVisible.collectAsStateWithLifecycle()
+                TopNoticeColumn(modifier = Modifier.fillMaxSize()) {
+                    PaymentsSetupNotice(
+                        isVisible = isPaymentsSetupNoticeVisible,
+                        onDismissClick = viewModel::dismissPaymentsSetupNotice,
+                    )
+                }
             }
         }
         addContentView(composeView, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
