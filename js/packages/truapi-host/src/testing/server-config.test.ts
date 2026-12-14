@@ -229,6 +229,20 @@ describe("diagnostic options reach the page", () => {
     expect(url.searchParams.has("logLevel")).toBe(false);
   });
 
+  it("carries the execution kind, which decides whether the core serves Chat", () => {
+    const url = new URL(
+      hostPageUrl("http://host.test/", {
+        productUrl: "http://localhost:5173",
+        executionKind: "Worker",
+      }),
+    );
+    expect(url.searchParams.get("executionKind")).toBe("Worker");
+    // The product's deep link does not receive it.
+    expect(new URL(productUrlFor("http://localhost:5173", url)).search).toBe(
+      "",
+    );
+  });
+
   it("serves them from the server entry point too", async () => {
     // Both entry points build the same query string. Asserting only through
     // the fixture would let the server keep an option the page never sees.
