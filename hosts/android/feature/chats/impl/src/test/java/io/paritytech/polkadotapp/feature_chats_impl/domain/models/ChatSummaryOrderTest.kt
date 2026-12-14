@@ -125,11 +125,27 @@ class ChatSummaryOrderTest {
     }
 
     @Test
-    fun `OPEN-LIST-TIEBREAK equal rows go by the bytes of the chat id`() {
+    fun `OPEN-LIST-TIEBREAK equal product rooms go by the bytes of the chat id`() {
         val second = emptyChat(seed = 2, createdAt = now)
         val first = emptyChat(seed = 1, createdAt = now)
+        val rows = mapOf(first.chatId to hostRow(), second.chatId to hostRow())
 
-        assertEquals(listOf(first, second), chatListOrder(listOf(second, first), emptyMap()))
+        assertEquals(listOf(first, second), chatListOrder(listOf(second, first), rows))
+    }
+
+    // The chats that are not product rooms keep the order the host gave them when they are equal, as before the rules.
+    @Test
+    fun `equal direct chats keep the order the host gave them, also beside product rooms`() {
+        val withMessageHigh = chatWithMessage(seed = 9, sortOrder = 3, timestamp = now)
+        val withMessageLow = chatWithMessage(seed = 8, sortOrder = 3, timestamp = now)
+        val emptyHigh = emptyChat(seed = 7, createdAt = now)
+        val emptyLow = emptyChat(seed = 6, createdAt = now)
+        val product = emptyChat(seed = 1, createdAt = now - 1_000)
+        val summaries = listOf(withMessageHigh, withMessageLow, product, emptyHigh, emptyLow)
+
+        val ordered = chatListOrder(summaries, mapOf(product.chatId to hostRow()))
+
+        assertEquals(listOf(withMessageHigh, withMessageLow, emptyHigh, emptyLow, product), ordered)
     }
 
     @Test
@@ -152,6 +168,9 @@ class ChatSummaryOrderTest {
         line = ChatListLine.HostLastMessage,
         unseenReaction = false,
     )
+
+    // A product room that gives no time sorts by its stored messages, as a direct chat does.
+    private fun hostRow() = productRow(0).copy(productTime = null)
 
     private fun chatWithMessage(seed: Byte, sortOrder: Long, timestamp: Long, order: Order = Order.ByTimestamp): ChatSummary {
         val chatId = chatId(seed)
