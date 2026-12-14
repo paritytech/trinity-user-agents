@@ -5,7 +5,6 @@ import ChainRegistry
 import Products
 
 protocol WalletFlowContextProtocol {
-    var depositService: DepositServiceProtocol { get }
     var coinageService: CoinageServicing { get }
     var coinageBackupSyncService: CoinageBackupSyncServicing { get }
     var fundingService: FundingServiceProtocol { get }
@@ -15,7 +14,6 @@ protocol WalletFlowContextProtocol {
 }
 
 final class WalletFlowContext: WalletFlowContextProtocol {
-    let depositService: DepositServiceProtocol
     let coinageService: CoinageServicing
     let coinageBackupSyncService: CoinageBackupSyncServicing
     let fundingService: FundingServiceProtocol
@@ -24,7 +22,6 @@ final class WalletFlowContext: WalletFlowContextProtocol {
     let flowState: SPAFlowState
 
     init(
-        depositService: DepositServiceProtocol,
         coinageService: CoinageServicing,
         coinageBackupSyncService: CoinageBackupSyncServicing,
         fundingService: FundingServiceProtocol,
@@ -32,7 +29,6 @@ final class WalletFlowContext: WalletFlowContextProtocol {
         networkStatusService: NetworkStatusProviding,
         flowState: SPAFlowState
     ) {
-        self.depositService = depositService
         self.coinageService = coinageService
         self.coinageBackupSyncService = coinageBackupSyncService
         self.fundingService = fundingService

@@ -2,7 +2,8 @@
 //!
 //! The core takes all of its chain configuration from the stack.
 //! [`StackRefresh::load`] starts a stack its build bundles, checked against the
-//! key in its link and the build's [`ReservedValuesPolicy`].
+//! key in its link, when the link carries one, and the build's
+//! [`ReservedValuesPolicy`].
 //! [`StackRefresh::import`] starts one the build ships no copy of. Either keeps
 //! the descriptor current while the core runs, and refuses a copy that changes
 //! a field the first copy pins: the TLD on every stack, and more on a stack
@@ -11,6 +12,7 @@
 //! signing host, People's `NetworkSuffix`, and the refresh reports what
 //! differs from the descriptor.
 
+mod build_config;
 mod held;
 mod pinned;
 mod records;
@@ -25,6 +27,7 @@ use truapi::latest::{
 
 use crate::{CallError, ProductId, dotns_name::is_dns_label, product_id::PRODUCT_SHARE_SUFFIX};
 
+pub use build_config::{BuildConfig, BuildConfigError};
 pub use pinned::Pinned;
 pub use records::{CoreStorageRecords, ReplaceCheck, StackRecords};
 pub use refresh::{StackChecks, StackHost, StackRefresh};
@@ -64,6 +67,9 @@ const RESERVED_GENESIS_HASHES: [[u8; 32]; 4] = [
 
 /// The `contracts` name of the contract each seed registers its installations in.
 const ACCOUNT_DATA_STORE_CONTRACT: &str = "accountDataStore";
+
+/// The `services` kind that lists the stack's HOP nodes.
+const HOP_SERVICE: &str = "hop";
 
 /// Polkadot's dotNS TLD. The RFC-0022 identities derived under it are a
 /// person's Polkadot identities.
@@ -134,17 +140,15 @@ impl<D> From<UnservedProduct> for CallError<D> {
 /// [`StackRefresh::import`]. A host that builds its stack with [`Stack::new`]
 /// and fetches newer copies itself has to refuse such a copy itself.
 #[derive(Clone, Default)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct ReservedValuesPolicy {
 	/// Whether the stack may name reserved values. A build that sets it
-	/// reserves no extra values.
+	/// reserves no extra values, and [`Stack::bundled`] and
+	/// [`StackRefresh::load`] refuse its pointer when it carries no key.
 	pub allowed: bool,
 	/// Genesis hashes reserved on top of the core's.
-	#[cfg_attr(not(target_arch = "wasm32"), uniffi(default))]
 	pub extra_genesis_hashes: Vec<[u8; 32]>,
 	/// dotNS TLDs reserved on top of the core's, each written as a stack's TLD
 	/// is, without the leading dot.
-	#[cfg_attr(not(target_arch = "wasm32"), uniffi(default))]
 	pub extra_tlds: Vec<String>,
 }
 
@@ -164,6 +168,15 @@ impl ReservedValuesPolicy {
 		match self.extra_tlds.iter().find(no_stack_can_have) {
 			Some(tld) => Err(StackError::UnsupportedReservedTld { tld: tld.clone() }),
 			None => Ok(()),
+		}
+	}
+
+	/// Refuses a pointer without a key when the stack is allowed reserved
+	/// values. Any other stack may be unsigned.
+	fn refuse_unsigned(&self, pointer: &Pointer) -> Result<(), StackError> {
+		match (self.allowed, pointer.key()) {
+			(true, None) => Err(StackError::Unsigned),
+			_ => Ok(()),
 		}
 	}
 
@@ -197,7 +210,7 @@ impl ReservedValuesPolicy {
 
 /// The stack a host runs: its [`StackIdentity`], the network `get_chain_info`
 /// reports, the dotNS TLD, the genesis hash of each chain role the core uses,
-/// and the Asset Hub contracts the core reads.
+/// the Asset Hub contracts the core reads, and the HOP nodes it lists.
 ///
 /// Two stacks are equal when all of these are. The stack a [`StackRefresh`]
 /// hands out also carries the checks of its chains, which equality ignores.
@@ -209,6 +222,7 @@ pub struct Stack {
 	tld: String,
 	chains: StackChains,
 	account_data_store: Option<[u8; 20]>,
+	hop_nodes: Vec<String>,
 	#[debug(skip)]
 	#[partial_eq(skip)]
 	checks: Option<StackChecks>,
@@ -316,10 +330,10 @@ pub enum StackError {
 	/// The pointer is not a stack link.
 	#[display("stack pointer is not a stack link: {_0}")]
 	Pointer(#[error(not(source))] trinity_stack::Error),
-	/// The pointer carries no key. A stack its build bundles must be signed,
-	/// so that a copy it fetches later verifies against the same key as the
-	/// bundled one.
-	#[display("stack pointer has no key; a bundled stack must be signed")]
+	/// The pointer carries no key, but the stack is allowed reserved values.
+	/// The build pins such a stack to its bundled copy, so it must be signed:
+	/// only the key ties a copy it fetches later to the publisher of that one.
+	#[display("stack pointer has no key; a stack allowed reserved values must be signed")]
 	Unsigned,
 	/// A stack its build ships no copy of, with no stored copy either, could
 	/// not be fetched.
@@ -408,23 +422,23 @@ pub enum StackError {
 
 impl Stack {
 	/// The stack a host build bundles, read from the bundled copy alone:
-	/// `pointer` is the stack's link (`polkadotapp://stack?key=0x…&url=…`),
-	/// `descriptor` the signed copy the build ships, and `reserved_values` the
-	/// build's policy on reserved values. A host starts through
-	/// [`StackRefresh::load`] instead, which also reads the copy the core
-	/// stored.
+	/// `pointer` is the stack's pointer, which must carry a key when
+	/// `reserved_values` allows reserved values, `descriptor` the copy the
+	/// build ships, and `reserved_values` the build's policy on reserved
+	/// values. A host starts through [`StackRefresh::load`] instead, which
+	/// also reads the copy the core stored.
 	///
-	/// Fails with a [`StackError`] naming the rule the policy or the copy
-	/// breaks, the policy's first. `validUntil` and `expiresAt` are not
+	/// Fails with a [`StackError`] naming the rule the policy, the pointer or
+	/// the copy breaks, in that order. `validUntil` and `expiresAt` are not
 	/// checked.
 	pub fn bundled(
-		pointer: &str,
+		pointer: &Pointer,
 		descriptor: &[u8],
 		reserved_values: &ReservedValuesPolicy,
 	) -> Result<Self, StackError> {
 		reserved_values.refuse_extras_that_reserve_nothing()?;
-		let pointer = signed_pointer(pointer)?;
-		let verified = open(descriptor, &pointer).map_err(StackError::Descriptor)?;
+		reserved_values.refuse_unsigned(pointer)?;
+		let verified = open(descriptor, pointer).map_err(StackError::Descriptor)?;
 		Self::from_descriptor(pointer.stack_id(), &verified.descriptor, reserved_values)
 	}
 
@@ -470,11 +484,18 @@ impl Stack {
 			chains,
 			reserved_values,
 		)?;
-		Ok(Self { account_data_store: account_data_store_in(descriptor), ..stack })
+		Ok(Self {
+			account_data_store: account_data_store_in(descriptor),
+			hop_nodes: hop_nodes_in(descriptor),
+			..stack
+		})
 	}
 
 	/// A stack from genesis hashes a host resolved itself rather than from a
-	/// descriptor, such as a test host's. It names no contracts.
+	/// descriptor, such as a test host's. It names no contracts. `hop_nodes`
+	/// are the URLs of the HOP nodes the host lists, as a descriptor's `hop`
+	/// service writes them; the core refuses product media on any other node,
+	/// so with none it refuses all of it.
 	///
 	/// Applies the same policy, TLD and reserved-value rules as
 	/// [`Self::bundled`], and refuses an empty id or generation and an
@@ -484,10 +505,12 @@ impl Stack {
 		network: String,
 		tld: String,
 		chains: StackChains,
+		hop_nodes: Vec<String>,
 		reserved_values: &ReservedValuesPolicy,
 	) -> Result<Self, StackError> {
 		reserved_values.refuse_extras_that_reserve_nothing()?;
-		Self::from_chains(identity, network, tld, chains, reserved_values)
+		let stack = Self::from_chains(identity, network, tld, chains, reserved_values)?;
+		Ok(Self { hop_nodes, ..stack })
 	}
 
 	/// Checks a stack's identity, TLD and chains under a policy already
@@ -518,7 +541,15 @@ impl Stack {
 		}
 		reserved_values.refuse_tld(&tld)?;
 		reserved_values.refuse_genesis(relay.into_iter().chain([asset_hub, people, bulletin]))?;
-		Ok(Self { identity, network, tld, chains, account_data_store: None, checks: None })
+		Ok(Self {
+			identity,
+			network,
+			tld,
+			chains,
+			account_data_store: None,
+			hop_nodes: Vec::new(),
+			checks: None,
+		})
 	}
 
 	/// This stack without its relay chain, for a host that serves none, such
@@ -657,6 +688,13 @@ impl Stack {
 		self.account_data_store
 	}
 
+	/// The URLs of the HOP nodes the stack lists, as its descriptor writes
+	/// them. Empty when the descriptor lists no `hop` service, and for a stack
+	/// built from parts with none.
+	pub fn hop_nodes(&self) -> &[String] {
+		&self.hop_nodes
+	}
+
 	/// The genesis hash of the chain with this role, or `None` when the stack
 	/// has no such chain.
 	fn genesis_hash(&self, chain: ChainIdentifier) -> Option<[u8; 32]> {
@@ -702,14 +740,12 @@ fn account_data_store_in(descriptor: &Descriptor) -> Option<[u8; 20]> {
 		.filter(|address| *address != [0; 20])
 }
 
-/// The pointer a stack link carries. A stack a build bundles must be signed,
-/// so a link without a key is refused.
-fn signed_pointer(link: &str) -> Result<Pointer, StackError> {
-	let pointer = Pointer::from_link(link).map_err(StackError::Pointer)?;
-	match pointer.key() {
-		Some(_) => Ok(pointer),
-		None => Err(StackError::Unsigned),
-	}
+/// The URLs of the `hop` service `descriptor` lists, or none.
+fn hop_nodes_in(descriptor: &Descriptor) -> Vec<String> {
+	descriptor
+		.service(HOP_SERVICE)
+		.map(|service| service.urls.clone())
+		.unwrap_or_default()
 }
 
 /// What names under `tld` already are, when that rules it out as a stack's

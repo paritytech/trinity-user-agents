@@ -15,7 +15,7 @@
 // rather than a direct function call. What it does NOT exercise is the iframe
 // boundary and the browser's origin checks; the fixture covers those.
 
-import type { ProductId } from "@parity/truapi";
+import type { ExecutableKind, ProductId } from "@parity/truapi";
 import {
   createClient,
   createMessagePortProvider,
@@ -45,6 +45,11 @@ export interface MockClientOptions {
   runtimeConfig?: Partial<MockRuntimeConfig>;
   /** Account the host signs as. Defaults to `"alice"`. */
   account?: DevAccountName | DevAccount;
+  /**
+   * How the product runs. Defaults to `"App"`. The core serves Chat only to a
+   * `"Worker"`.
+   */
+  executionKind?: ExecutableKind;
   /**
    * Resolved WASM entry.
    *
@@ -119,7 +124,7 @@ export async function createMockClient(
   // crossing here are the same bytes that cross an iframe boundary.
   const channel = new MessageChannel();
   const core = runtime.productRuntime(
-    { productId },
+    { productId, executionKind: options.executionKind },
     {
       emitFrame(frame: Uint8Array) {
         channel.port1.postMessage(frame);
@@ -153,7 +158,7 @@ interface SigningRuntime {
   activateLocalSession(secret: Uint8Array): Promise<void>;
   parseProductId(name: string): ProductId;
   productRuntime(
-    product: { productId: ProductId },
+    product: { productId: ProductId; executionKind?: ExecutableKind },
     sink: { emitFrame(frame: Uint8Array): void },
   ): ProductCore;
 }

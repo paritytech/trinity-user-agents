@@ -1,0 +1,796 @@
+// language: metal3.1
+#include <metal_stdlib>
+#include <simd/simd.h>
+
+using metal::uint;
+
+struct _shaderlab_fragment_uniforms {
+    float sl_time;
+    char _pad1[4];
+    metal::float2 sl_tilt;
+    metal::float2 sl_resolution;
+    char _pad3[8];
+    metal::float3 sl_orientation;
+    metal::float3x3 sl_rotation;
+    int _shaderlab_sampling_r_input;
+    char _pad6[12];
+};
+struct FragmentOutput {
+    metal::float4 result;
+};
+
+int naga_mod(int lhs, int rhs) {
+    int divisor = metal::select(rhs, 1, (lhs == (-2147483647 - 1) & rhs == -1) | (rhs == 0));
+    return lhs - (lhs / divisor) * divisor;
+}
+
+metal::int2 _shaderlab_address(
+    metal::int2 p,
+    metal::int2 size,
+    int mode
+) {
+    metal::int2 p_1 = {};
+    metal::int2 size_1 = {};
+    int mode_1 = {};
+    int local = {};
+    p_1 = p;
+    size_1 = size;
+    mode_1 = mode;
+    metal::int2 _e27 = p_1;
+    metal::int2 _e30 = size_1;
+    p_1.y = metal::clamp(_e27.y, 0, as_type<int>(as_type<uint>(_e30.y) - as_type<uint>(1)));
+    int _e36 = mode_1;
+    if (_e36 == 2) {
+        metal::int2 _e39 = p_1;
+        metal::int2 _e41 = size_1;
+        metal::int2 _e44 = size_1;
+        metal::int2 _e47 = size_1;
+        local = naga_mod(as_type<int>(as_type<uint>(naga_mod(_e39.x, _e41.x)) + as_type<uint>(_e44.x)), _e47.x);
+    } else {
+        metal::int2 _e50 = p_1;
+        metal::int2 _e53 = size_1;
+        local = metal::clamp(_e50.x, 0, as_type<int>(as_type<uint>(_e53.x) - as_type<uint>(1)));
+    }
+    int _e59 = local;
+    p_1.x = _e59;
+    metal::int2 _e60 = p_1;
+    return _e60;
+}
+
+metal::int2 naga_f2i32(metal::float2 value) {
+    return static_cast<metal::int2>(metal::clamp(value, -2147483600.0, 2147483500.0));
+}
+
+metal::float4 _shaderlab_linear(
+    metal::texture2d<float, metal::access::sample> image,
+    metal::sampler _shaderlab_sampler_image,
+    metal::float2 uv_1,
+    int mode_2
+) {
+    metal::float2 uv_2 = {};
+    int mode_3 = {};
+    metal::int2 size_2 = {};
+    metal::float2 local_1 = {};
+    metal::float2 point = {};
+    metal::int2 cell = {};
+    metal::float2 weight = {};
+    metal::float4 a = {};
+    metal::float4 b = {};
+    metal::float4 c = {};
+    metal::float4 d = {};
+    uv_2 = uv_1;
+    mode_3 = mode_2;
+    size_2 = static_cast<metal::int2>(metal::uint2(image.get_width(0), image.get_height(0)));
+    int _e30 = mode_3;
+    if (_e30 == 2) {
+        metal::float2 _e33 = uv_2;
+        metal::float2 _e36 = uv_2;
+        local_1 = metal::float2(metal::fract(_e33.x), metal::clamp(_e36.y, 0.0, 1.0));
+    } else {
+        metal::float2 _e42 = uv_2;
+        local_1 = metal::clamp(_e42, metal::float2(0.0), metal::float2(1.0));
+    }
+    metal::float2 _e49 = local_1;
+    metal::int2 _e50 = size_2;
+    point = (_e49 * static_cast<metal::float2>(_e50)) - metal::float2(0.5);
+    metal::float2 _e57 = point;
+    cell = naga_f2i32(metal::floor(_e57));
+    metal::float2 _e61 = point;
+    weight = metal::fract(_e61);
+    metal::int2 _e64 = cell;
+    metal::int2 _e65 = size_2;
+    int _e66 = mode_3;
+    metal::int2 _e67 = _shaderlab_address(_e64, _e65, _e66);
+    metal::float4 _e69 = image.read(metal::uint2(_e67), 0);
+    a = _e69;
+    metal::int2 _e71 = cell;
+    metal::int2 _e76 = size_2;
+    int _e77 = mode_3;
+    metal::int2 _e78 = _shaderlab_address(as_type<metal::int2>(as_type<metal::uint2>(_e71) + as_type<metal::uint2>(metal::int2(1, 0))), _e76, _e77);
+    metal::float4 _e80 = image.read(metal::uint2(_e78), 0);
+    b = _e80;
+    metal::int2 _e82 = cell;
+    metal::int2 _e87 = size_2;
+    int _e88 = mode_3;
+    metal::int2 _e89 = _shaderlab_address(as_type<metal::int2>(as_type<metal::uint2>(_e82) + as_type<metal::uint2>(metal::int2(0, 1))), _e87, _e88);
+    metal::float4 _e91 = image.read(metal::uint2(_e89), 0);
+    c = _e91;
+    metal::int2 _e93 = cell;
+    metal::int2 _e98 = size_2;
+    int _e99 = mode_3;
+    metal::int2 _e100 = _shaderlab_address(as_type<metal::int2>(as_type<metal::uint2>(_e93) + as_type<metal::uint2>(metal::int2(1, 1))), _e98, _e99);
+    metal::float4 _e102 = image.read(metal::uint2(_e100), 0);
+    d = _e102;
+    metal::float4 _e104 = a;
+    metal::float4 _e105 = b;
+    metal::float2 _e106 = weight;
+    metal::float4 _e110 = c;
+    metal::float4 _e111 = d;
+    metal::float2 _e112 = weight;
+    metal::float2 _e116 = weight;
+    return metal::mix(metal::mix(_e104, _e105, metal::float4(_e106.x)), metal::mix(_e110, _e111, metal::float4(_e112.x)), metal::float4(_e116.y));
+}
+
+metal::float4 _shaderlab_texture(
+    metal::texture2d<float, metal::access::sample> image_1,
+    metal::sampler _shaderlab_sampler_image_1,
+    int mode_4,
+    metal::float2 uv_3
+) {
+    int mode_5 = {};
+    metal::float2 uv_4 = {};
+    metal::float4 local_2 = {};
+    mode_5 = mode_4;
+    uv_4 = uv_3;
+    int _e26 = mode_5;
+    if (_e26 == 0) {
+        metal::float2 _e29 = uv_4;
+        metal::float4 _e30 = image_1.sample(_shaderlab_sampler_image_1, _e29);
+        local_2 = _e30;
+    } else {
+        metal::float2 _e31 = uv_4;
+        int _e32 = mode_5;
+        metal::float4 _e33 = _shaderlab_linear(image_1, _shaderlab_sampler_image_1, _e31, _e32);
+        local_2 = _e33;
+    }
+    metal::float4 _e35 = local_2;
+    return _e35;
+}
+
+metal::float4 _shaderlab_texture_1(
+    metal::texture2d<float, metal::access::sample> image_2,
+    metal::sampler _shaderlab_sampler_image_2,
+    int mode_6,
+    metal::float2 uv_5,
+    float bias
+) {
+    int mode_7 = {};
+    metal::float2 uv_6 = {};
+    float bias_1 = {};
+    metal::float4 local_3 = {};
+    mode_7 = mode_6;
+    uv_6 = uv_5;
+    bias_1 = bias;
+    int _e28 = mode_7;
+    if (_e28 == 0) {
+        metal::float2 _e31 = uv_6;
+        float _e32 = bias_1;
+        metal::float4 _e33 = image_2.sample(_shaderlab_sampler_image_2, _e31, metal::bias(_e32));
+        local_3 = _e33;
+    } else {
+        metal::float2 _e34 = uv_6;
+        int _e35 = mode_7;
+        metal::float4 _e36 = _shaderlab_linear(image_2, _shaderlab_sampler_image_2, _e34, _e35);
+        local_3 = _e36;
+    }
+    metal::float4 _e38 = local_3;
+    return _e38;
+}
+
+metal::float4 _shaderlab_textureLod(
+    metal::texture2d<float, metal::access::sample> image_3,
+    metal::sampler _shaderlab_sampler_image_3,
+    int mode_8,
+    metal::float2 uv_7,
+    float lod
+) {
+    int mode_9 = {};
+    metal::float2 uv_8 = {};
+    float lod_1 = {};
+    metal::float4 local_4 = {};
+    mode_9 = mode_8;
+    uv_8 = uv_7;
+    lod_1 = lod;
+    int _e28 = mode_9;
+    if (_e28 == 0) {
+        metal::float2 _e31 = uv_8;
+        float _e32 = lod_1;
+        metal::float4 _e33 = image_3.sample(_shaderlab_sampler_image_3, _e31, metal::level(_e32));
+        local_4 = _e33;
+    } else {
+        metal::float2 _e34 = uv_8;
+        int _e35 = mode_9;
+        metal::float4 _e36 = _shaderlab_linear(image_3, _shaderlab_sampler_image_3, _e34, _e35);
+        local_4 = _e36;
+    }
+    metal::float4 _e38 = local_4;
+    return _e38;
+}
+
+metal::float4 _shaderlab_textureGrad(
+    metal::texture2d<float, metal::access::sample> image_4,
+    metal::sampler _shaderlab_sampler_image_4,
+    int mode_10,
+    metal::float2 uv_9,
+    metal::float2 dx,
+    metal::float2 dy
+) {
+    int mode_11 = {};
+    metal::float2 uv_10 = {};
+    metal::float2 dx_1 = {};
+    metal::float2 dy_1 = {};
+    metal::float4 local_5 = {};
+    mode_11 = mode_10;
+    uv_10 = uv_9;
+    dx_1 = dx;
+    dy_1 = dy;
+    int _e30 = mode_11;
+    if (_e30 == 0) {
+        metal::float2 _e33 = uv_10;
+        metal::float2 _e34 = dx_1;
+        metal::float2 _e35 = dy_1;
+        metal::float4 _e36 = image_4.sample(_shaderlab_sampler_image_4, _e33, metal::gradient2d(_e34, _e35));
+        local_5 = _e36;
+    } else {
+        metal::float2 _e37 = uv_10;
+        int _e38 = mode_11;
+        metal::float4 _e39 = _shaderlab_linear(image_4, _shaderlab_sampler_image_4, _e37, _e38);
+        local_5 = _e39;
+    }
+    metal::float4 _e41 = local_5;
+    return _e41;
+}
+
+metal::float4 _shaderlab_textureProj(
+    metal::texture2d<float, metal::access::sample> image_5,
+    metal::sampler _shaderlab_sampler_image_5,
+    int mode_12,
+    metal::float3 uv_11
+) {
+    int mode_13 = {};
+    metal::float3 uv_12 = {};
+    mode_13 = mode_12;
+    uv_12 = uv_11;
+    int _e26 = mode_13;
+    metal::float3 _e27 = uv_12;
+    metal::float3 _e29 = uv_12;
+    metal::float4 _e33 = _shaderlab_texture(image_5, _shaderlab_sampler_image_5, _e26, _e27.xy / metal::float2(_e29.z));
+    return _e33;
+}
+
+metal::float4 _shaderlab_textureProj_1(
+    metal::texture2d<float, metal::access::sample> image_6,
+    metal::sampler _shaderlab_sampler_image_6,
+    int mode_14,
+    metal::float3 uv_13,
+    float bias_2
+) {
+    int mode_15 = {};
+    metal::float3 uv_14 = {};
+    float bias_3 = {};
+    mode_15 = mode_14;
+    uv_14 = uv_13;
+    bias_3 = bias_2;
+    int _e28 = mode_15;
+    metal::float3 _e29 = uv_14;
+    metal::float3 _e31 = uv_14;
+    float _e35 = bias_3;
+    metal::float4 _e36 = _shaderlab_texture_1(image_6, _shaderlab_sampler_image_6, _e28, _e29.xy / metal::float2(_e31.z), _e35);
+    return _e36;
+}
+
+metal::float4 _shaderlab_textureProjLod(
+    metal::texture2d<float, metal::access::sample> image_7,
+    metal::sampler _shaderlab_sampler_image_7,
+    int mode_16,
+    metal::float3 uv_15,
+    float lod_2
+) {
+    int mode_17 = {};
+    metal::float3 uv_16 = {};
+    float lod_3 = {};
+    mode_17 = mode_16;
+    uv_16 = uv_15;
+    lod_3 = lod_2;
+    int _e28 = mode_17;
+    metal::float3 _e29 = uv_16;
+    metal::float3 _e31 = uv_16;
+    float _e35 = lod_3;
+    metal::float4 _e36 = _shaderlab_textureLod(image_7, _shaderlab_sampler_image_7, _e28, _e29.xy / metal::float2(_e31.z), _e35);
+    return _e36;
+}
+
+metal::float4 _shaderlab_textureProjGrad(
+    metal::texture2d<float, metal::access::sample> image_8,
+    metal::sampler _shaderlab_sampler_image_8,
+    int mode_18,
+    metal::float3 uv_17,
+    metal::float2 dx_2,
+    metal::float2 dy_2
+) {
+    int mode_19 = {};
+    metal::float3 uv_18 = {};
+    metal::float2 dx_3 = {};
+    metal::float2 dy_3 = {};
+    mode_19 = mode_18;
+    uv_18 = uv_17;
+    dx_3 = dx_2;
+    dy_3 = dy_2;
+    int _e30 = mode_19;
+    metal::float3 _e31 = uv_18;
+    metal::float3 _e33 = uv_18;
+    metal::float2 _e37 = dx_3;
+    metal::float2 _e38 = dy_3;
+    metal::float4 _e39 = _shaderlab_textureGrad(image_8, _shaderlab_sampler_image_8, _e30, _e31.xy / metal::float2(_e33.z), _e37, _e38);
+    return _e39;
+}
+
+metal::float4 _shaderlab_textureProjOffset(
+    metal::texture2d<float, metal::access::sample> image_9,
+    metal::sampler _shaderlab_sampler_image_9,
+    int mode_20,
+    metal::float3 uv_19,
+    metal::int2 offset
+) {
+    int mode_21 = {};
+    metal::float3 uv_20 = {};
+    metal::int2 offset_1 = {};
+    mode_21 = mode_20;
+    uv_20 = uv_19;
+    offset_1 = offset;
+    int _e28 = mode_21;
+    metal::float3 _e29 = uv_20;
+    metal::float3 _e31 = uv_20;
+    metal::int2 _e35 = offset_1;
+    metal::float4 _e43 = _shaderlab_texture(image_9, _shaderlab_sampler_image_9, _e28, (_e29.xy / metal::float2(_e31.z)) + (static_cast<metal::float2>(_e35) / static_cast<metal::float2>(static_cast<metal::int2>(metal::uint2(image_9.get_width(0), image_9.get_height(0))))));
+    return _e43;
+}
+
+metal::float4 _shaderlab_textureProjOffset_1(
+    metal::texture2d<float, metal::access::sample> image_10,
+    metal::sampler _shaderlab_sampler_image_10,
+    int mode_22,
+    metal::float3 uv_21,
+    metal::int2 offset_2,
+    float bias_4
+) {
+    int mode_23 = {};
+    metal::float3 uv_22 = {};
+    metal::int2 offset_3 = {};
+    float bias_5 = {};
+    mode_23 = mode_22;
+    uv_22 = uv_21;
+    offset_3 = offset_2;
+    bias_5 = bias_4;
+    int _e30 = mode_23;
+    metal::float3 _e31 = uv_22;
+    metal::float3 _e33 = uv_22;
+    metal::int2 _e37 = offset_3;
+    float _e45 = bias_5;
+    metal::float4 _e46 = _shaderlab_texture_1(image_10, _shaderlab_sampler_image_10, _e30, (_e31.xy / metal::float2(_e33.z)) + (static_cast<metal::float2>(_e37) / static_cast<metal::float2>(static_cast<metal::int2>(metal::uint2(image_10.get_width(0), image_10.get_height(0))))), _e45);
+    return _e46;
+}
+
+metal::float4 _shaderlab_textureProjLodOffset(
+    metal::texture2d<float, metal::access::sample> image_11,
+    metal::sampler _shaderlab_sampler_image_11,
+    int mode_24,
+    metal::float3 uv_23,
+    float lod_4,
+    metal::int2 offset_4
+) {
+    int mode_25 = {};
+    metal::float3 uv_24 = {};
+    float lod_5 = {};
+    metal::int2 offset_5 = {};
+    mode_25 = mode_24;
+    uv_24 = uv_23;
+    lod_5 = lod_4;
+    offset_5 = offset_4;
+    int _e30 = mode_25;
+    metal::float3 _e31 = uv_24;
+    metal::float3 _e33 = uv_24;
+    metal::int2 _e37 = offset_5;
+    float _e45 = lod_5;
+    metal::float4 _e46 = _shaderlab_textureLod(image_11, _shaderlab_sampler_image_11, _e30, (_e31.xy / metal::float2(_e33.z)) + (static_cast<metal::float2>(_e37) / static_cast<metal::float2>(static_cast<metal::int2>(metal::uint2(image_11.get_width(0), image_11.get_height(0))))), _e45);
+    return _e46;
+}
+
+metal::float4 _shaderlab_textureProjGradOffset(
+    metal::texture2d<float, metal::access::sample> image_12,
+    metal::sampler _shaderlab_sampler_image_12,
+    int mode_26,
+    metal::float3 uv_25,
+    metal::float2 dx_4,
+    metal::float2 dy_4,
+    metal::int2 offset_6
+) {
+    int mode_27 = {};
+    metal::float3 uv_26 = {};
+    metal::float2 dx_5 = {};
+    metal::float2 dy_5 = {};
+    metal::int2 offset_7 = {};
+    mode_27 = mode_26;
+    uv_26 = uv_25;
+    dx_5 = dx_4;
+    dy_5 = dy_4;
+    offset_7 = offset_6;
+    int _e32 = mode_27;
+    metal::float3 _e33 = uv_26;
+    metal::float3 _e35 = uv_26;
+    metal::int2 _e39 = offset_7;
+    metal::float2 _e47 = dx_5;
+    metal::float2 _e48 = dy_5;
+    metal::float4 _e49 = _shaderlab_textureGrad(image_12, _shaderlab_sampler_image_12, _e32, (_e33.xy / metal::float2(_e35.z)) + (static_cast<metal::float2>(_e39) / static_cast<metal::float2>(static_cast<metal::int2>(metal::uint2(image_12.get_width(0), image_12.get_height(0))))), _e47, _e48);
+    return _e49;
+}
+
+metal::float4 _shaderlab_textureProj_2(
+    metal::texture2d<float, metal::access::sample> image_13,
+    metal::sampler _shaderlab_sampler_image_13,
+    int mode_28,
+    metal::float4 uv_27
+) {
+    int mode_29 = {};
+    metal::float4 uv_28 = {};
+    mode_29 = mode_28;
+    uv_28 = uv_27;
+    int _e26 = mode_29;
+    metal::float4 _e27 = uv_28;
+    metal::float4 _e29 = uv_28;
+    metal::float4 _e33 = _shaderlab_texture(image_13, _shaderlab_sampler_image_13, _e26, _e27.xy / metal::float2(_e29.w));
+    return _e33;
+}
+
+metal::float4 _shaderlab_textureProj_3(
+    metal::texture2d<float, metal::access::sample> image_14,
+    metal::sampler _shaderlab_sampler_image_14,
+    int mode_30,
+    metal::float4 uv_29,
+    float bias_6
+) {
+    int mode_31 = {};
+    metal::float4 uv_30 = {};
+    float bias_7 = {};
+    mode_31 = mode_30;
+    uv_30 = uv_29;
+    bias_7 = bias_6;
+    int _e28 = mode_31;
+    metal::float4 _e29 = uv_30;
+    metal::float4 _e31 = uv_30;
+    float _e35 = bias_7;
+    metal::float4 _e36 = _shaderlab_texture_1(image_14, _shaderlab_sampler_image_14, _e28, _e29.xy / metal::float2(_e31.w), _e35);
+    return _e36;
+}
+
+metal::float4 _shaderlab_textureProjLod_1(
+    metal::texture2d<float, metal::access::sample> image_15,
+    metal::sampler _shaderlab_sampler_image_15,
+    int mode_32,
+    metal::float4 uv_31,
+    float lod_6
+) {
+    int mode_33 = {};
+    metal::float4 uv_32 = {};
+    float lod_7 = {};
+    mode_33 = mode_32;
+    uv_32 = uv_31;
+    lod_7 = lod_6;
+    int _e28 = mode_33;
+    metal::float4 _e29 = uv_32;
+    metal::float4 _e31 = uv_32;
+    float _e35 = lod_7;
+    metal::float4 _e36 = _shaderlab_textureLod(image_15, _shaderlab_sampler_image_15, _e28, _e29.xy / metal::float2(_e31.w), _e35);
+    return _e36;
+}
+
+metal::float4 _shaderlab_textureProjGrad_1(
+    metal::texture2d<float, metal::access::sample> image_16,
+    metal::sampler _shaderlab_sampler_image_16,
+    int mode_34,
+    metal::float4 uv_33,
+    metal::float2 dx_6,
+    metal::float2 dy_6
+) {
+    int mode_35 = {};
+    metal::float4 uv_34 = {};
+    metal::float2 dx_7 = {};
+    metal::float2 dy_7 = {};
+    mode_35 = mode_34;
+    uv_34 = uv_33;
+    dx_7 = dx_6;
+    dy_7 = dy_6;
+    int _e30 = mode_35;
+    metal::float4 _e31 = uv_34;
+    metal::float4 _e33 = uv_34;
+    metal::float2 _e37 = dx_7;
+    metal::float2 _e38 = dy_7;
+    metal::float4 _e39 = _shaderlab_textureGrad(image_16, _shaderlab_sampler_image_16, _e30, _e31.xy / metal::float2(_e33.w), _e37, _e38);
+    return _e39;
+}
+
+metal::float4 _shaderlab_textureProjOffset_2(
+    metal::texture2d<float, metal::access::sample> image_17,
+    metal::sampler _shaderlab_sampler_image_17,
+    int mode_36,
+    metal::float4 uv_35,
+    metal::int2 offset_8
+) {
+    int mode_37 = {};
+    metal::float4 uv_36 = {};
+    metal::int2 offset_9 = {};
+    mode_37 = mode_36;
+    uv_36 = uv_35;
+    offset_9 = offset_8;
+    int _e28 = mode_37;
+    metal::float4 _e29 = uv_36;
+    metal::float4 _e31 = uv_36;
+    metal::int2 _e35 = offset_9;
+    metal::float4 _e43 = _shaderlab_texture(image_17, _shaderlab_sampler_image_17, _e28, (_e29.xy / metal::float2(_e31.w)) + (static_cast<metal::float2>(_e35) / static_cast<metal::float2>(static_cast<metal::int2>(metal::uint2(image_17.get_width(0), image_17.get_height(0))))));
+    return _e43;
+}
+
+metal::float4 _shaderlab_textureProjOffset_3(
+    metal::texture2d<float, metal::access::sample> image_18,
+    metal::sampler _shaderlab_sampler_image_18,
+    int mode_38,
+    metal::float4 uv_37,
+    metal::int2 offset_10,
+    float bias_8
+) {
+    int mode_39 = {};
+    metal::float4 uv_38 = {};
+    metal::int2 offset_11 = {};
+    float bias_9 = {};
+    mode_39 = mode_38;
+    uv_38 = uv_37;
+    offset_11 = offset_10;
+    bias_9 = bias_8;
+    int _e30 = mode_39;
+    metal::float4 _e31 = uv_38;
+    metal::float4 _e33 = uv_38;
+    metal::int2 _e37 = offset_11;
+    float _e45 = bias_9;
+    metal::float4 _e46 = _shaderlab_texture_1(image_18, _shaderlab_sampler_image_18, _e30, (_e31.xy / metal::float2(_e33.w)) + (static_cast<metal::float2>(_e37) / static_cast<metal::float2>(static_cast<metal::int2>(metal::uint2(image_18.get_width(0), image_18.get_height(0))))), _e45);
+    return _e46;
+}
+
+metal::float4 _shaderlab_textureProjLodOffset_1(
+    metal::texture2d<float, metal::access::sample> image_19,
+    metal::sampler _shaderlab_sampler_image_19,
+    int mode_40,
+    metal::float4 uv_39,
+    float lod_8,
+    metal::int2 offset_12
+) {
+    int mode_41 = {};
+    metal::float4 uv_40 = {};
+    float lod_9 = {};
+    metal::int2 offset_13 = {};
+    mode_41 = mode_40;
+    uv_40 = uv_39;
+    lod_9 = lod_8;
+    offset_13 = offset_12;
+    int _e30 = mode_41;
+    metal::float4 _e31 = uv_40;
+    metal::float4 _e33 = uv_40;
+    metal::int2 _e37 = offset_13;
+    float _e45 = lod_9;
+    metal::float4 _e46 = _shaderlab_textureLod(image_19, _shaderlab_sampler_image_19, _e30, (_e31.xy / metal::float2(_e33.w)) + (static_cast<metal::float2>(_e37) / static_cast<metal::float2>(static_cast<metal::int2>(metal::uint2(image_19.get_width(0), image_19.get_height(0))))), _e45);
+    return _e46;
+}
+
+metal::float4 _shaderlab_textureProjGradOffset_1(
+    metal::texture2d<float, metal::access::sample> image_20,
+    metal::sampler _shaderlab_sampler_image_20,
+    int mode_42,
+    metal::float4 uv_41,
+    metal::float2 dx_8,
+    metal::float2 dy_8,
+    metal::int2 offset_14
+) {
+    int mode_43 = {};
+    metal::float4 uv_42 = {};
+    metal::float2 dx_9 = {};
+    metal::float2 dy_9 = {};
+    metal::int2 offset_15 = {};
+    mode_43 = mode_42;
+    uv_42 = uv_41;
+    dx_9 = dx_8;
+    dy_9 = dy_8;
+    offset_15 = offset_14;
+    int _e32 = mode_43;
+    metal::float4 _e33 = uv_42;
+    metal::float4 _e35 = uv_42;
+    metal::int2 _e39 = offset_15;
+    metal::float2 _e47 = dx_9;
+    metal::float2 _e48 = dy_9;
+    metal::float4 _e49 = _shaderlab_textureGrad(image_20, _shaderlab_sampler_image_20, _e32, (_e33.xy / metal::float2(_e35.w)) + (static_cast<metal::float2>(_e39) / static_cast<metal::float2>(static_cast<metal::int2>(metal::uint2(image_20.get_width(0), image_20.get_height(0))))), _e47, _e48);
+    return _e49;
+}
+
+metal::float4 _shaderlab_textureOffset(
+    metal::texture2d<float, metal::access::sample> image_21,
+    metal::sampler _shaderlab_sampler_image_21,
+    int mode_44,
+    metal::float2 uv_43,
+    metal::int2 offset_16
+) {
+    int mode_45 = {};
+    metal::float2 uv_44 = {};
+    metal::int2 offset_17 = {};
+    mode_45 = mode_44;
+    uv_44 = uv_43;
+    offset_17 = offset_16;
+    int _e28 = mode_45;
+    metal::float2 _e29 = uv_44;
+    metal::int2 _e30 = offset_17;
+    metal::float4 _e38 = _shaderlab_texture(image_21, _shaderlab_sampler_image_21, _e28, _e29 + (static_cast<metal::float2>(_e30) / static_cast<metal::float2>(static_cast<metal::int2>(metal::uint2(image_21.get_width(0), image_21.get_height(0))))));
+    return _e38;
+}
+
+metal::float4 _shaderlab_textureOffset_1(
+    metal::texture2d<float, metal::access::sample> image_22,
+    metal::sampler _shaderlab_sampler_image_22,
+    int mode_46,
+    metal::float2 uv_45,
+    metal::int2 offset_18,
+    float bias_10
+) {
+    int mode_47 = {};
+    metal::float2 uv_46 = {};
+    metal::int2 offset_19 = {};
+    float bias_11 = {};
+    mode_47 = mode_46;
+    uv_46 = uv_45;
+    offset_19 = offset_18;
+    bias_11 = bias_10;
+    int _e30 = mode_47;
+    metal::float2 _e31 = uv_46;
+    metal::int2 _e32 = offset_19;
+    float _e40 = bias_11;
+    metal::float4 _e41 = _shaderlab_texture_1(image_22, _shaderlab_sampler_image_22, _e30, _e31 + (static_cast<metal::float2>(_e32) / static_cast<metal::float2>(static_cast<metal::int2>(metal::uint2(image_22.get_width(0), image_22.get_height(0))))), _e40);
+    return _e41;
+}
+
+metal::float4 _shaderlab_textureLodOffset(
+    metal::texture2d<float, metal::access::sample> image_23,
+    metal::sampler _shaderlab_sampler_image_23,
+    int mode_48,
+    metal::float2 uv_47,
+    float lod_10,
+    metal::int2 offset_20
+) {
+    int mode_49 = {};
+    metal::float2 uv_48 = {};
+    float lod_11 = {};
+    metal::int2 offset_21 = {};
+    mode_49 = mode_48;
+    uv_48 = uv_47;
+    lod_11 = lod_10;
+    offset_21 = offset_20;
+    int _e30 = mode_49;
+    metal::float2 _e31 = uv_48;
+    metal::int2 _e32 = offset_21;
+    float _e40 = lod_11;
+    metal::float4 _e41 = _shaderlab_textureLod(image_23, _shaderlab_sampler_image_23, _e30, _e31 + (static_cast<metal::float2>(_e32) / static_cast<metal::float2>(static_cast<metal::int2>(metal::uint2(image_23.get_width(0), image_23.get_height(0))))), _e40);
+    return _e41;
+}
+
+metal::float4 _shaderlab_textureGradOffset(
+    metal::texture2d<float, metal::access::sample> image_24,
+    metal::sampler _shaderlab_sampler_image_24,
+    int mode_50,
+    metal::float2 uv_49,
+    metal::float2 dx_10,
+    metal::float2 dy_10,
+    metal::int2 offset_22
+) {
+    int mode_51 = {};
+    metal::float2 uv_50 = {};
+    metal::float2 dx_11 = {};
+    metal::float2 dy_11 = {};
+    metal::int2 offset_23 = {};
+    mode_51 = mode_50;
+    uv_50 = uv_49;
+    dx_11 = dx_10;
+    dy_11 = dy_10;
+    offset_23 = offset_22;
+    int _e32 = mode_51;
+    metal::float2 _e33 = uv_50;
+    metal::int2 _e34 = offset_23;
+    metal::float2 _e42 = dx_11;
+    metal::float2 _e43 = dy_11;
+    metal::float4 _e44 = _shaderlab_textureGrad(image_24, _shaderlab_sampler_image_24, _e32, _e33 + (static_cast<metal::float2>(_e34) / static_cast<metal::float2>(static_cast<metal::int2>(metal::uint2(image_24.get_width(0), image_24.get_height(0))))), _e42, _e43);
+    return _e44;
+}
+
+metal::float4 material(
+    metal::float2 uv_51,
+    constant _shaderlab_fragment_uniforms& global,
+    metal::texture2d<float, metal::access::sample> r_input,
+    metal::sampler _shaderlab_sampler_r_input
+) {
+    metal::float2 uv_52 = {};
+    metal::float4 c_1 = {};
+    metal::float3 tint = {};
+    uv_52 = uv_51;
+    int _e22 = global._shaderlab_sampling_r_input;
+    metal::float2 _e23 = uv_52;
+    metal::float4 _e24 = _shaderlab_texture(r_input, _shaderlab_sampler_r_input, _e22, _e23);
+    c_1 = _e24;
+    metal::float2 _e34 = uv_52;
+    tint = metal::mix(metal::float3(1.0, 0.0, 0.0), metal::float3(0.0, 0.0, 1.0), metal::float3(_e34.y));
+    metal::float4 _e39 = c_1;
+    metal::float3 _e41 = tint;
+    metal::float3 _e44 = metal::mix(_e39.xyz, _e41, metal::float3(0.25));
+    metal::float4 _e45 = c_1;
+    return metal::float4(_e44.x, _e44.y, _e44.z, _e45.w);
+}
+
+void main_(
+    thread metal::float4& result,
+    constant _shaderlab_fragment_uniforms& global,
+    metal::texture2d<float, metal::access::sample> r_input,
+    metal::sampler _shaderlab_sampler_r_input,
+    thread metal::float4& gl_FragCoord_1,
+    thread bool& gl_FrontFacing_1
+) {
+    float local_6 = {};
+    metal::float2 uv_53 = {};
+    metal::float4 _e22 = gl_FragCoord_1;
+    bool _e24 = gl_FrontFacing_1;
+    if (_e24) {
+        metal::float2 _e25 = global.sl_resolution;
+        metal::float4 _e27 = gl_FragCoord_1;
+        local_6 = _e25.y - _e27.y;
+    } else {
+        metal::float4 _e30 = gl_FragCoord_1;
+        local_6 = _e30.y;
+    }
+    float _e33 = local_6;
+    metal::float2 _e35 = global.sl_resolution;
+    uv_53 = metal::float2(_e22.x, _e33) / _e35;
+    metal::float2 _e38 = uv_53;
+    metal::float4 _e39 = material(_e38, global, r_input, _shaderlab_sampler_r_input);
+    result = _e39;
+    return;
+}
+
+struct material_fragmentInput {
+    metal::float2 uv [[user(loc0), center_perspective]];
+};
+struct material_fragmentOutput {
+    metal::float4 result [[color(0)]];
+};
+fragment material_fragmentOutput material_fragment(
+  material_fragmentInput varyings [[stage_in]]
+, metal::float4 gl_FragCoord [[position]]
+, bool gl_FrontFacing [[front_facing]]
+, constant _shaderlab_fragment_uniforms& global [[buffer(0)]]
+, metal::texture2d<float, metal::access::sample> r_input [[texture(1)]]
+, metal::sampler _shaderlab_sampler_r_input [[sampler(1)]]
+) {
+    metal::float2 uv_54 = {};
+    metal::float4 result = {};
+    metal::float4 gl_FragCoord_1 = {};
+    bool gl_FrontFacing_1 = {};
+    const auto uv = varyings.uv;
+    uv_54 = uv;
+    gl_FragCoord_1 = gl_FragCoord;
+    gl_FrontFacing_1 = gl_FrontFacing;
+    main_(result, global, r_input, _shaderlab_sampler_r_input, gl_FragCoord_1, gl_FrontFacing_1);
+    metal::float4 _e35 = result;
+    const auto _tmp = FragmentOutput {_e35};
+    return material_fragmentOutput { _tmp.result };
+}

@@ -59,6 +59,29 @@ fn test_stack_runs_on_its_own_tld() {
 	);
 }
 
+/// The core takes HOP media only from a node the stack lists, so the CLI's
+/// core stack keeps the nodes of the descriptor's `hop` service as written,
+/// and lists none when the descriptor has no such service.
+#[test]
+fn test_core_stack_lists_the_descriptor_hop_nodes() {
+	let nodes = ["wss://hop-0.test.invalid", "wss://hop-1.test.invalid:8443"];
+	let hop_nodes = |services: serde_json::Value| {
+		let descriptor = edit_stack(|descriptor| descriptor["services"] = services);
+		read_stack(descriptor)
+			.expect("stack is valid")
+			.core_stack()
+			.hop_nodes()
+			.to_vec()
+	};
+	let dub = serde_json::json!({ "kind": "dub", "urls": ["https://dub.test.invalid/"] });
+
+	assert_eq!(
+		hop_nodes(serde_json::json!([dub, { "kind": "hop", "urls": nodes }])),
+		nodes.map(str::to_string)
+	);
+	assert_eq!(hop_nodes(serde_json::json!([dub])), Vec::<String>::new());
+}
+
 /// The host routes each role by its genesis, so two roles on one genesis
 /// would send one role's traffic to the other's chain. Such a descriptor is
 /// refused as it is read, before it can become a stack.

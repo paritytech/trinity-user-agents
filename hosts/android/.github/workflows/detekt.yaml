@@ -35,8 +35,7 @@ jobs:
 
       - name: Run Detekt
         env:
-          FIRESTORE_DATABASE_ID: ${{ secrets.FIRESTORE_DATABASE_ID }}
-          GOOGLE_OAUTH_ID: ${{ secrets.GOOGLE_OAUTH_ID }}
+          PASSKEY_RP_ID: ${{ vars.PASSKEY_RP_ID }}
           GOOGLE_PROJECT_ID: ${{ secrets.GOOGLE_PROJECT_ID }}
           NIGHTLY_FUNDING_MNEMONIC: ${{ secrets.NIGHTLY_FUNDING_MNEMONIC }}
         run: ./gradlew :config:detekt:rules:test detekt --no-daemon --stacktrace

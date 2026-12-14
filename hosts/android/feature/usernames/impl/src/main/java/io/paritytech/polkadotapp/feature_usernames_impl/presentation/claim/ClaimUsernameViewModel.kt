@@ -2,7 +2,8 @@ package io.paritytech.polkadotapp.feature_usernames_impl.presentation.claim
 
 import dagger.hilt.android.lifecycle.HiltViewModel
 import io.paritytech.polkadotapp.common.presentation.screens.BaseViewModel
-import io.paritytech.polkadotapp.feature_backup_api.presentation.BackupFoundPayload
+import io.paritytech.polkadotapp.common.utils.progressStallReport.StalenessReport
+import io.paritytech.polkadotapp.common.utils.progressStallReport.StalenessReportCollector
 import io.paritytech.polkadotapp.feature_usernames_api.domain.model.AccountOnboardingStatus
 import io.paritytech.polkadotapp.feature_usernames_api.domain.model.Username
 import io.paritytech.polkadotapp.feature_usernames_api.presentation.MIN_USERNAME_LENGTH
@@ -13,7 +14,6 @@ import io.paritytech.polkadotapp.feature_usernames_impl.domain.interactor.Userna
 import io.paritytech.polkadotapp.feature_usernames_impl.domain.model.ClaimUsernameOutcome
 import io.paritytech.polkadotapp.feature_usernames_impl.domain.model.UsernameAvailabilityState
 import io.paritytech.polkadotapp.feature_usernames_impl.presentation.UsernamesRouter
-import io.paritytech.polkadotapp.tools_backup_api.domain.model.BackupOutcome
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -45,6 +45,8 @@ class ClaimUsernameViewModel @Inject constructor(
 
     private val _messageEvents = MutableSharedFlow<Int>(extraBufferCapacity = 1)
     override val messageEvents: SharedFlow<Int> = _messageEvents
+
+    override val stalenessReport = StalenessReport(this)
 
     init {
         observeUsernameChanges()
@@ -100,7 +102,9 @@ class ClaimUsernameViewModel @Inject constructor(
                         digitsFieldState = DigitsFieldState.Hidden
                     )
                 }
-                interactor.checkUsernameAvailable(Username.fromParts(username, null))
+                val baseUsername = Username.fromParts(username, null)
+
+                with(stalenessReport) { interactor.checkUsernameAvailable(baseUsername) }
                     .onSuccess { availabilityState ->
                         when (availabilityState) {
                             is UsernameAvailabilityState.Available -> {
@@ -165,40 +169,30 @@ class ClaimUsernameViewModel @Inject constructor(
     override fun onClaimClicked() {
         launch {
             if (interactor.areAccountsInitialized()) {
-                claimUsername(ClaimUsernameProgress.CREATING)
+                claimUsername()
             } else {
-                state.update { it.copy(progress = ClaimUsernameProgress.CLAIMING) }
-
-                interactor.tryRecoverBackupOrCreateAccount()
-                    .onSuccess { handleOutcome(it) }
-                    .onFailure { error -> applyFieldError(error) }
+                openWalletCreation()
             }
         }
     }
 
-    private fun handleOutcome(outcome: BackupOutcome) {
-        when (outcome) {
-            BackupOutcome.Created,
-            BackupOutcome.AccountsCreatedButBackupFailed,
-            BackupOutcome.NoNeedToBackup -> claimUsername(ClaimUsernameProgress.CREATING)
-
-            is BackupOutcome.ExistingBackupFound -> {
-                state.update { it.copy(progress = ClaimUsernameProgress.NONE) }
-                router.openBackupFound(
-                    BackupFoundPayload(outcome.createdAt, outcome.accountId.value)
-                )
-            }
+    private fun openWalletCreation() {
+        if (interactor.isPasskeyWalletAvailable()) {
+            router.openCreateWallet()
+        } else {
+            router.openWriteDownPhrase()
         }
     }
 
-    private fun claimUsername(progress: ClaimUsernameProgress) {
-        state.update { it.copy(progress = progress) }
+    private fun claimUsername() {
+        state.update { it.copy(progress = ClaimUsernameProgress.CREATING) }
 
         launch {
             val baseUsername = Username.fromParts(state.value.username, null)
             val preferredDigits = (state.value.digitsFieldState as? DigitsFieldState.Visible)?.digits.orEmpty()
 
-            interactor.checkUsernameAvailable(baseUsername)
+            // The claim shows its own full-screen progress, so this re-check stays out of the field's stall pill
+            with(StalenessReportCollector.NoOp) { interactor.checkUsernameAvailable(baseUsername) }
                 .onSuccess { availability ->
                     if (availability is UsernameAvailabilityState.Available) {
                         handleClaimOutcome(interactor.claimUsername(baseUsername, preferredDigits))
@@ -307,13 +301,13 @@ class ClaimUsernameViewModel @Inject constructor(
         router.openPrivacyPolicy()
     }
 
-    override fun onBackupOverridden() {
+    override fun onWalletCreated() {
         if (meetsMinimumLength(state.value.username)) {
-            claimUsername(ClaimUsernameProgress.CREATING)
+            claimUsername()
         }
     }
 
-    override fun onImportedFromBackup() {
+    override fun onWalletRestored() {
         state.update { it.copy(progress = ClaimUsernameProgress.RECOVERING) }
     }
 }

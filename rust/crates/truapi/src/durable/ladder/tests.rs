@@ -437,3 +437,86 @@ fn rule_5_nothing_newly_finalized_keeps_the_cursor_without_searching() {
 		assert_eq!(view.searches(), 0);
 	})
 }
+
+fn unincludable() -> ScriptedScope {
+	ScriptedScope { unincludable_after_finalized: true, ..says() }
+}
+
+/// Nothing after the finalized head can include it and no block up to that
+/// head did, so it fails without waiting for its era to end.
+#[test]
+fn an_unincludable_transaction_absent_through_finalized_expires_before_its_death() {
+	block_on(async {
+		let outcome =
+			evaluate(tx(), unincludable(), 130, RecordedCanonicity::Unknown, read_to(130)).await;
+
+		assert_eq!(outcome, decided(VerdictStatus::Failure(VerdictFailureKind::Expired)));
+	})
+}
+
+/// A block up to the finalized head may still hold it, so it cannot fail
+/// until every one of them was read.
+#[test]
+fn an_unincludable_transaction_partially_read_stays_pending() {
+	block_on(async {
+		let outcome =
+			evaluate(tx(), unincludable(), 130, RecordedCanonicity::Unknown, read_to(125)).await;
+
+		assert_eq!(outcome, pending_scanned_to(125));
+	})
+}
+
+/// Earlier passes read every block up to the finalized head, so nothing is
+/// left to search.
+#[test]
+fn an_unincludable_transaction_read_through_finalized_expires_without_searching() {
+	block_on(async {
+		let view = FakeView::new(130, INCOMPLETE);
+
+		let outcome =
+			evaluate_ladder(&scanned_to(130), &unincludable(), &view, RecordedCanonicity::Unknown)
+				.await;
+
+		assert_eq!(outcome, decided(VerdictStatus::Failure(VerdictFailureKind::Expired)));
+		assert_eq!(view.searches(), 0);
+	})
+}
+
+/// Its own inclusion may have used up its nonce. The block search then finds
+/// it, and it succeeds.
+#[test]
+fn an_unincludable_transaction_the_search_finds_succeeds() {
+	block_on(async {
+		let found =
+			SearchResult::Found { block: block(110), outcome: Some(DispatchOutcome::Succeeded) };
+
+		let outcome = evaluate(tx(), unincludable(), 130, RecordedCanonicity::Unknown, found).await;
+
+		assert_eq!(outcome, decided(VerdictStatus::FinalizedSuccess { at: Some(block(110)) }));
+	})
+}
+
+#[test]
+fn rule_3_proven_non_completion_of_an_unincludable_transaction_fails_before_its_death() {
+	block_on(async {
+		let scope = ScriptedScope { not_completed_at_finalized: true, ..unincludable() };
+
+		let outcome = evaluate(tx(), scope, 130, RecordedCanonicity::Unknown, INCOMPLETE).await;
+
+		assert_eq!(outcome, decided(VerdictStatus::Failure(VerdictFailureKind::Expired)));
+	})
+}
+
+/// Once nothing later can include it, the search is the only thing left
+/// that can decide it.
+#[test]
+fn rule_4_does_not_fire_for_an_unincludable_transaction() {
+	block_on(async {
+		let scope = ScriptedScope { not_completed_at_best: true, ..unincludable() };
+		let view = FakeView::new(130, INCOMPLETE);
+
+		evaluate_ladder(&tx(), &scope, &view, RecordedCanonicity::Unknown).await;
+
+		assert_eq!(view.searches(), 1);
+	})
+}

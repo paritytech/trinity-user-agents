@@ -18,7 +18,6 @@ use crate::{
 	Spawner,
 	chain::ExtrinsicService,
 	chain_runtime::{ChainRuntime, HostChainProvider},
-	host_logic::worker::WorkerLedger,
 	platform::{
 		BalancePlatform, ChatPlatform, ContactsPlatform, GamePlatform, HostInfo, PaymentPlatform,
 		PermissionStatusHost, Platform, PocketPlatform, ProductId, ScannerPlatform, Stack,
@@ -31,6 +30,7 @@ use crate::{
 		sso_responder_service::DevicePairingObserver,
 		statement_allowance,
 		statement_store_rpc::StatementStoreRpc,
+		worker_manager::WorkerLedger,
 	},
 };
 #[cfg(not(target_arch = "wasm32"))]
@@ -92,6 +92,7 @@ pub struct RuntimeServices {
 	/// Host Pocket adapter, installed once at startup by a host with a Pocket
 	/// surface. Unset leaves every product Pocket call `Unsupported`.
 	pocket_platform: OnceLock<Arc<dyn PocketPlatform>>,
+	pocket_faces: OnceLock<Arc<dyn crate::PocketFaceStore>>,
 	/// Funding sessions shared by every product runtime of this host.
 	funding: Arc<crate::runtime::funding::FundingRegistry>,
 	/// Funding providers the host offers, kept current against dotNS.
@@ -260,6 +261,7 @@ impl RuntimeServices {
 			chat_platform,
 			permission_status: OnceLock::new(),
 			pocket_platform: OnceLock::new(),
+			pocket_faces: OnceLock::new(),
 			funding: Arc::new(crate::runtime::funding::FundingRegistry::new(services.clone())),
 			funding_providers: Default::default(),
 			funding_quotes: Default::default(),
@@ -432,6 +434,16 @@ impl RuntimeServices {
 	/// The host's balance view, when one is installed.
 	pub fn balance_platform(&self) -> Option<Arc<dyn BalancePlatform>> {
 		self.balance_platform.get().cloned()
+	}
+
+	/// Install the host's face store once, returning whether this call installed it.
+	pub fn install_pocket_face_store(&self, store: Arc<dyn crate::PocketFaceStore>) -> bool {
+		self.pocket_faces.set(store).is_ok()
+	}
+
+	/// The optional store shared by this host's Pocket renders.
+	pub fn pocket_face_store(&self) -> Option<&dyn crate::PocketFaceStore> {
+		self.pocket_faces.get().map(Arc::as_ref)
 	}
 
 	/// The host's Pocket adapter, when one is installed.

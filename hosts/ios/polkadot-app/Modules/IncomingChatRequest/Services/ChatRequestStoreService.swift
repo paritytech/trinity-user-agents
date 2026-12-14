@@ -108,11 +108,15 @@ extension ChatRequestStoreService: ChatRequestStoreServicing {
             ownKeyId: ownKeyId
         )
 
-        try await storageFacade.createRepository(
-            mapper: AnyCoreDataMapper(NewIncomingChatRequestMapper())
-        )
-        .saveOperation({ [newIncoming] }, { [] })
-        .asyncExecute()
+        do {
+            try await storageFacade.createRepository(
+                mapper: AnyCoreDataMapper(NewIncomingChatRequestMapper())
+            )
+            .saveOperation({ [newIncoming] }, { [] })
+            .asyncExecute()
+        } catch ReplaceIncomingChatRequestMapper.MappingError.notReplaceable {
+            return
+        }
     }
 
     func newOutgoingRequestFromText(
@@ -176,11 +180,15 @@ extension ChatRequestStoreService: ChatRequestStoreServicing {
     func replaceRequestFromRemote(_ remote: ChatRequest.ValidatedRemoteModel) async throws {
         let replaceIncoming = ChatRequest.ReplaceIncoming(remoteRequest: remote)
 
-        try await storageFacade.createRepository(
-            mapper: AnyCoreDataMapper(ReplaceIncomingChatRequestMapper())
-        )
-        .saveOperation({ [replaceIncoming] }, { [] })
-        .asyncExecute()
+        do {
+            try await storageFacade.createRepository(
+                mapper: AnyCoreDataMapper(ReplaceIncomingChatRequestMapper())
+            )
+            .saveOperation({ [replaceIncoming] }, { [] })
+            .asyncExecute()
+        } catch ReplaceIncomingChatRequestMapper.MappingError.notReplaceable {
+            return
+        }
     }
 
     func acceptIncomingRequest(_ model: ChatRequest.AcceptIncoming) async throws {

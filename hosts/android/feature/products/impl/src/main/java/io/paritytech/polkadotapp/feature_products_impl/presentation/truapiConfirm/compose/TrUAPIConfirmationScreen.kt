@@ -12,6 +12,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.paritytech.polkadotapp.common.presentation.formatters.time.LocalTimeFormatter
 import io.paritytech.polkadotapp.common.presentation.loading.onLoaded
 import io.paritytech.polkadotapp.design.components.bottomsheet.NovaBottomSheetSurface
 import io.paritytech.polkadotapp.design.components.button.common.PolkadotButtonStyle
@@ -86,19 +87,22 @@ private fun TrUAPIConfirmationScreenInternal(
 
             PolkadotTextButton(
                 modifier = Modifier.fillMaxWidth(),
-                text = stringResource(RCommon.string.truapi_confirm_approve),
+                text = stringResource(if (state.closeOnly) RCommon.string.common_close else RCommon.string.truapi_confirm_approve),
                 style = PolkadotButtonStyle.secondary(),
+                // Closing a notice counts as approval: the core returns the notice's reason to the product only then.
                 onClick = onApprove,
             )
 
-            VerticalSpacer { small }
+            if (!state.closeOnly) {
+                VerticalSpacer { small }
 
-            PolkadotTextButton(
-                modifier = Modifier.fillMaxWidth(),
-                text = stringResource(RCommon.string.truapi_confirm_reject),
-                style = PolkadotButtonStyle.ghost(),
-                onClick = onReject,
-            )
+                PolkadotTextButton(
+                    modifier = Modifier.fillMaxWidth(),
+                    text = stringResource(RCommon.string.truapi_confirm_reject),
+                    style = PolkadotButtonStyle.ghost(),
+                    onClick = onReject,
+                )
+            }
         }
     }
 }
@@ -118,6 +122,7 @@ private fun DetailRow(detail: TrUAPIConfirmationDetail) {
             text = when (val value = detail.value) {
                 is DetailValue.Text -> value.text
                 is DetailValue.Resource -> stringResource(value.res)
+                is DetailValue.DateTime -> LocalTimeFormatter.current.formatDateTime(value.time.toEpochMilliseconds())
             },
             style = PolkadotTheme.typography.body.medium,
             color = PolkadotTheme.colors.fg.primary,
@@ -139,6 +144,7 @@ private fun TrUAPIConfirmationScreenPreview() {
                         DetailValue.Text("0x1234"),
                     ),
                 ),
+                closeOnly = false,
             ),
             onApprove = {},
             onReject = {},

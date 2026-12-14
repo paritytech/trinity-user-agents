@@ -119,11 +119,13 @@ fn in_core_lookup_resolves_usernames_at_the_best_block() {
 		.count();
 	// protocolRegistry (reverts on the dispatcher), TARGET, pendingClaims,
 	// protocolRegistry, get(storeFactory), getLabelStore, tld, one short
-	// getLabels page, then one isPopIssued per label (alice.01, myproject).
-	// A repointed chain resolves on the first probe and needs nine.
+	// getLabels page, one isPopIssued per label (alice.01, myproject), then
+	// protocolRegistry and protocolVersion, which on a 1.1.0 deployment end the
+	// lookup without ownership reads. A repointed chain resolves on the first
+	// probe and needs eleven.
 	assert_eq!(
-		calls, 10,
-		"the discovery, label and provenance chain is exactly ten views on a dispatcher chain"
+		calls, 12,
+		"the discovery, label, provenance and release chain is exactly twelve views on a dispatcher chain"
 	);
 }
 

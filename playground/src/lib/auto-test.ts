@@ -35,6 +35,10 @@ const SKIPPED_SERVICES = new Map<string, string>([
     "dot.li serves no Game surface; the truapi runtime tests cover it",
   ],
   ["Scanner", "dot.li has no camera viewfinder; it answers Unsupported"],
+  [
+    "Honour",
+    "A vote or clear acts on the People chain from the paired phone; run it interactively from the method browser",
+  ],
   ["Nft Purse", "dot.li has no core database; NFT purses answer unavailable"],
 ]);
 // Methods that trigger a host permission/signing prompt, so they need the

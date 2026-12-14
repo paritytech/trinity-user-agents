@@ -189,6 +189,23 @@ struct DockletMotion {
         return tickSpring(now: now)
     }
 
+    /// The motion at each frame of the running settle, `interval` seconds apart from `now` until it lands. The first
+    /// element is the motion at `now`, and the last has landed on its rest. The settle's clock must already run.
+    func settleFrames(from now: TimeInterval, interval: TimeInterval) -> [DockletMotion] {
+        guard isSettling, !isFading else {
+            return [self]
+        }
+        var frames = [self]
+        var probe = self
+        var time = now
+        while probe.isSettling {
+            time += interval
+            _ = probe.tick(now: time)
+            frames.append(probe)
+        }
+        return frames
+    }
+
     /// The transform that poses the Docklet about `anchor`. A peek poses it `progressDip` back from its progress.
     func transform(geometry: DockletGeometry, anchor: CGPoint, progressDip: CGFloat = 0) -> CGAffineTransform {
         path.transform(

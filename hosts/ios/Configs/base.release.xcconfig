@@ -16,3 +16,9 @@ BASE_SWIFT_FLAGS =
 APP_NAME        = $(BRAND_DISPLAY_NAME)
 APP_MAIN_BUNDLE = $(BRAND_BUNDLE_ROOT)
 DEEPLINK        = $(BRAND_DEEPLINK)
+
+// The build config this build ships, passed to xcodebuild as a path relative to the repository
+// root or an absolute one, such as TRINITY_STACK_BUILD_CONFIG=stacks/release.build.json for
+// Parity's builds. It is empty on purpose, so a Release build that names no config fails rather
+// than running Polkadot with reserved values allowed by default.
+TRINITY_STACK_BUILD_CONFIG =

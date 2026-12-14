@@ -67,7 +67,9 @@ fn connection_types_read_the_fields_a_host_names() {
 fn the_exported_names_match_the_documented_ones() {
 	let mut builder = ChainProviderBuilder::new();
 	let handle = JsValue::from(builder.build().expect("an empty builder builds"));
-	for name in ["connect", "lifecycle", "loadDatabase", "saveDatabase", "addLightSpec"] {
+	for name in
+		["connect", "lifecycle", "readMetrics", "loadDatabase", "saveDatabase", "addLightSpec"]
+	{
 		let found = js_sys::Reflect::get(&handle, &JsValue::from_str(name))
 			.expect("the handle is an object");
 		assert!(found.is_function(), "the provider does not export `{name}`");
@@ -99,7 +101,7 @@ fn the_exported_names_match_the_documented_ones() {
 fn a_lifecycle_crosses_as_the_declared_object() {
 	let state = crate::ChainLifecycle {
 		phase: crate::ChainPhase::Syncing { at: 7, target: 9 },
-		peers: 3,
+		peers: crate::ChainPeers { block_announces: 3, transactions: 2, grandpa: 1, statement: 0 },
 		health: crate::ChainHealth::Stalled { reason: crate::StallReason::NoProgress },
 	};
 	let json = js_sys::JSON::stringify(&super::lifecycle_to_js(state))
@@ -109,8 +111,37 @@ fn a_lifecycle_crosses_as_the_declared_object() {
 		crossed,
 		serde_json::json!({
 			"phase": { "kind": "syncing", "at": 7, "target": 9 },
-			"peers": 3,
+			"peers": { "blockAnnounces": 3, "transactions": 2, "grandpa": 1, "statement": 0 },
 			"health": { "kind": "stalled", "reason": "noProgress" },
+		})
+	);
+}
+
+/// A host reads these fields by name, so the shape the TypeScript
+/// declaration promises is the one that crosses the boundary.
+#[wasm_bindgen_test]
+fn metrics_cross_as_the_declared_object() {
+	let reading = crate::ChainMetrics {
+		metrics: vec![crate::Metric {
+			name: "networkRequestSecondsTotal".to_owned(),
+			kind: crate::MetricKind::Counter,
+			entries: vec![crate::MetricEntry {
+				labels: [("protocol".to_owned(), "blocks".to_owned())].into(),
+				value: 4.5,
+			}],
+		}],
+	};
+	let json = js_sys::JSON::stringify(&super::metrics_to_js(reading))
+		.expect("a plain object stringifies");
+	let crossed: serde_json::Value = serde_json::from_str(&String::from(json)).expect("valid JSON");
+	assert_eq!(
+		crossed,
+		serde_json::json!({
+			"metrics": [{
+				"name": "networkRequestSecondsTotal",
+				"kind": "counter",
+				"entries": [{ "labels": { "protocol": "blocks" }, "value": 4.5 }],
+			}],
 		})
 	);
 }
