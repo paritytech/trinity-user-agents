@@ -228,13 +228,16 @@ for previewnet (debug), the same with `nightly-` for paseo-next-v2 (nightly, saf
 `genesisHash`, `nodes`, `parentId` and, on Bulletin only, the `hop` external API from the stack,
 and everything else, such as `name`, `assets` and `options`, from the entry. `parentId` names
 the stack's relay, so list the relay as well when a feature such as cross-chain transfers needs
-it. The app drops an entry that names a stack chain's genesis hash under another `chainId`, and
-does not list a stack chain that has no entry, although the core still runs it. Any other chain
-gets its stack's id and its role joined by `/`: the key in hex for a signed stack, such as
-`0x1fbc…0ed3/People` for pcf-devnet, or the URL for an unsigned one. The app's chain registry
-removes a leading `0x` from the ids it looks up, so it cannot find a chain whose stack is signed,
-and a fork that ships its own signed stack cannot name its chains in `KnownChains` until that
-changes.
+it. The app drops an entry that names a stack chain's genesis hash under another `chainId` when
+the list also has an entry under that chain's own id. Otherwise the entry stays as it is, nodes
+included, so a build whose stack has none of these ids still reaches the chains its list names
+by genesis hash. A stack chain with neither entry is not listed, although the core still runs it.
+Any other chain gets its stack's id and its role joined by `/`: the key in hex for a signed
+stack, such as `0x1fbc…0ed3/People` for pcf-devnet, or the URL for an unsigned one. The app's
+chain registry removes a leading `0x` from the ids it looks up, so it cannot find a chain under a
+signed stack's id. A fork that ships its own signed stack names its chains by genesis hash without
+`0x`, as `Chain.Ids.POLKADOT` does, in this list and in `KnownChains`, and the app then takes
+their nodes from the entry, not from the stack.
 
 ### 4.2 Passkey domain (`gp`)
 
