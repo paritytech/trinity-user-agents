@@ -37,6 +37,7 @@ import type {
   HostRole,
   MainToWorker,
   SubscriptionName,
+  WorkerObservationRequest,
   WorkerToMain,
 } from "../worker-protocol.js";
 import { bytesToHex } from "@parity/truapi/scale";
@@ -1393,7 +1394,9 @@ function buildRuntime(state: RuntimeState): WorkerPairingHostRuntime {
   let nextClaimId = 0;
   let nextObservationId = 0;
 
-  function subscribeWorkerState(productId: ProductId): WorkerObservation {
+  function subscribeWorkerState(
+    request: WorkerObservationRequest,
+  ): WorkerObservation {
     const observationId = ++nextObservationId;
     const observation = new WorkerObservation(() => {
       if (state.workerObservers.delete(observationId)) {
@@ -1406,9 +1409,8 @@ function buildRuntime(state: RuntimeState): WorkerPairingHostRuntime {
       state.workerObservers.set(observationId, observation);
       try {
         state.worker.postMessage({
-          kind: "observeWorker",
+          ...request,
           observationId,
-          productId,
         } satisfies MainToWorker);
       } catch (error) {
         state.workerObservers.delete(observationId);
@@ -1526,28 +1528,20 @@ function buildRuntime(state: RuntimeState): WorkerPairingHostRuntime {
         () => ({ kind: "claimWorker", claimId, productId }),
       );
       if (!accepted || state.disposed) return;
-      const waits = new Set<WorkerObservation>();
       let released = false;
       return {
         async waitForExecution() {
           if (released || state.disposed) return;
-          const observation = subscribeWorkerState(productId);
-          waits.add(observation);
-          try {
-            for (;;) {
-              const step = await observation.next();
-              if (step.done || released || state.disposed) return;
-              if (step.value.state === "running") return step.value.execution;
-            }
-          } finally {
-            waits.delete(observation);
-            observation.close();
-          }
+          const step = await subscribeWorkerState({
+            kind: "waitForExecution",
+            claimId,
+          }).next();
+          if (step.done || released || state.disposed) return;
+          if (step.value.state === "running") return step.value.execution;
         },
         release() {
           if (released) return;
           released = true;
-          for (const observation of waits) observation.close();
           postUnlessDisposed(state, { kind: "releaseWorker", claimId });
         },
       };
@@ -1557,7 +1551,8 @@ function buildRuntime(state: RuntimeState): WorkerPairingHostRuntime {
     },
     workerExecutionState(productId) {
       return {
-        [Symbol.asyncIterator]: () => subscribeWorkerState(productId),
+        [Symbol.asyncIterator]: () =>
+          subscribeWorkerState({ kind: "observeWorker", productId }),
       };
     },
     activateStoredSession(): Promise<void> {

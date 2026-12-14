@@ -59,6 +59,12 @@ export type WasmWorkerListener = (
   ...args: ["idle" | "pending" | "finished"] | ["running", WasmWorkerExecution]
 ) => void;
 
+export interface WasmWorkerHold {
+  waitForExecution(listener: WasmWorkerListener): { free(): void } | undefined;
+  release(): void;
+  free(): void;
+}
+
 /** The long-lived runtime product cores are created from, in either role. */
 export interface WorkerHostRuntime extends PermissionAuthorizationRuntime {
   free(): void;
@@ -75,9 +81,7 @@ export interface WorkerHostRuntime extends PermissionAuthorizationRuntime {
    */
   parseProductId(name: string): ProductId;
   /** Free the returned handle to release this consumer's reference. */
-  claimWorker(
-    productId: ProductId,
-  ): { release(): void; free(): void } | undefined;
+  claimWorker(productId: ProductId): WasmWorkerHold | undefined;
   reloadWorker(productId: ProductId): void;
   observeWorker(
     productId: ProductId,

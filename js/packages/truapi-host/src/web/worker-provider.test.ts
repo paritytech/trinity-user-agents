@@ -1685,6 +1685,7 @@ describe("worker engine", () => {
     const claim = await pendingClaim;
     if (!claim) throw new Error("expected a worker claim");
     const running = claim.waitForExecution();
+    expect(lastMessageOfKind(worker, "waitForExecution").claimId).toBe(claimId);
     expect(
       worker.messages.filter(({ kind }) => kind === "claimWorker"),
     ).toHaveLength(1);
