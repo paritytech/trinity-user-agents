@@ -59,17 +59,14 @@ impl WorkerHold {
 		use futures::StreamExt;
 
 		let manager = self.manager.upgrade()?;
-		let released =
-			self.release.lock().expect("worker hold mutex poisoned").as_ref()?.cancelled();
-		let mut states = manager.observe(&self.product).take_until(released);
+		let release = self.release.lock().expect("worker hold mutex poisoned").clone()?;
+		let mut states = manager.observe(&self.product).take_until(release.cancelled());
 		let workers = self.manager.clone();
 		Some(manager.spawner.create_task(async move {
 			while let Some(state) = states.next().await {
-				if let WorkerState::Running { execution } = &state &&
-					workers
-						.upgrade()
-						.is_some_and(|manager| manager.state(execution.product()) == state)
-				{
+				let WorkerState::Running { execution } = &state else { continue };
+				let Some(manager) = workers.upgrade() else { break };
+				if manager.state(execution.product()) == state && !release.is_cancelled() {
 					observer.changed(state);
 					break;
 				}

@@ -541,7 +541,10 @@ keeps the returned `WorkerLaunch`. The engine reads the product from the attempt
 opens its execution, and reports module startup or failure through that same
 attempt. Swift, Kotlin and JavaScript use `attempt.openExecution(callbacks)`.
 UniFFI and wasm-bindgen export the same Rust attempt. Its issuing host checks
-that the attempt is current and accepts one open. The execution owns the
+that the attempt is current and accepts one open. An in-core engine calls
+`host.workers().open_execution` and creates each connection with
+`host.worker_product_runtime`. Only the issuing host accepts the execution,
+and only until the manager retires it. The execution owns the
 attached transport. Native supplies an authenticated WebSocket bridge and web a
 frame channel. On both, the product's handshake marks its connection live. On
 retirement the manager closes the execution and calls
@@ -553,7 +556,7 @@ has started and its execution has a live connection. UniFFI delivers this same
 through it, on every target; the engine's own handle carries only the transport.
 A native consumer passes it to the issuing host to resolve materials for a drawn
 tree.
-The execution routes renders to its newest live connection and retains the
+The execution routes renders and funding calls to its newest live connection and retains the
 action queues across a reconnect. Overlapping connections do not restart observers
 of an execution that remains available. Losing the last live connection publishes `Pending`
 and starts a 90-second deadline. Reconnecting restores the same execution.

@@ -16,7 +16,10 @@ use crate::native::{ExecutionCallbacks, HostRejection, NativeProductExecution};
 #[cfg(target_arch = "wasm32")]
 use crate::wasm::WasmProductRuntime;
 use crate::{BackgroundTask, Spawner, platform::ProductId, time::Backoff};
-pub use execution::{WorkerChatRooms, WorkerConnection, WorkerExecution, WorkerTransport};
+pub use execution::{
+	WorkerChatRooms, WorkerConnection, WorkerExecution, WorkerTransport, prepare_actions,
+	report_transport_closed, revocation,
+};
 use readiness::{Observers, Readiness};
 pub use readiness::{WorkerAttempt, WorkerObserver, WorkerOpenError, WorkerState};
 #[cfg(target_arch = "wasm32")]
@@ -153,7 +156,7 @@ struct StartedWorker {
 impl Drop for StartedWorker {
 	fn drop(&mut self) {
 		if let Some(execution) = self.execution.get() {
-			execution.close();
+			execution::close(execution);
 		}
 		if let Some(launch) = self.launch.get() {
 			launch.stop();
@@ -334,7 +337,7 @@ impl WorkerManager {
 		let (result, transport) = build(&execution).inspect_err(|_| {
 			attempt.report_failure(WorkerFailure::TransportSetup);
 		})?;
-		if execution.attach_transport(transport) {
+		if execution::attach_transport(&execution, transport) {
 			Ok(result)
 		} else {
 			Err(WorkerOpenError::Closed.into())
@@ -546,7 +549,7 @@ impl WorkerManager {
 					if let Some(generation) = deadline {
 						self.arm_deadline(&product, id, generation);
 					}
-					let attempt = WorkerAttempt::new(product, id, Arc::downgrade(self));
+					let attempt = readiness::issue(product, id, Arc::downgrade(self));
 					let launch = engine.start(attempt);
 					assert!(started.launch.set(launch).is_ok(), "a start returns one launch");
 				},

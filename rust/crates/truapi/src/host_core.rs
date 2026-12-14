@@ -47,7 +47,7 @@ use crate::{
 		LocalActivation, PairedSsoPeer, PairingHost, ProductConnection, ProductRuntimeAdmin,
 		ProductRuntimeHost, ResponderExit, ResumePairingError, RuntimeServices, SigningHost,
 		SsoAccountHolderService,
-		worker_manager::{WorkerChatRooms, WorkerManager},
+		worker_manager::{self, WorkerChatRooms, WorkerManager, WorkerOpenError},
 	},
 	subscription::HostInitiatedSubscriptionManager,
 	transport::Transport,
@@ -376,6 +376,17 @@ impl<Role: HostRole> HostRuntime<Role> {
 	}
 
 	fn connect_product(
+		&self,
+		product: ProductContext,
+		adapters: ConnectionAdapters,
+		sink: Arc<dyn FrameSink>,
+	) -> ProductRuntime {
+		let runtime = self.new_product(product, adapters, sink);
+		runtime.activity.link_funding(&self.services);
+		runtime
+	}
+
+	fn new_product(
 		&self,
 		product: ProductContext,
 		adapters: ConnectionAdapters,
@@ -1957,6 +1968,12 @@ pub struct WorkerSocket {
 }
 
 impl WorkerSocket {
+	/// Select this socket for funding calls, returning the connection if the route changed.
+	pub fn select_funding(&self) -> Option<Arc<ProductConnection>> {
+		let connection = &self.control.connection;
+		self.activity.link_funding(connection.services()).then(|| connection.clone())
+	}
+
 	/// Ask the worker to draw a body over this connection and stream its redraws.
 	///
 	/// Fails as [`ProductRuntimeControl::render`] does.
@@ -1990,20 +2007,20 @@ pub struct ProductRuntimeControl {
 /// only a footer context, which a product docks through a v0.2 call, goes out as V2.
 const RENDER_REQUEST_VERSION_EVERY_PRODUCT_DECODES: u8 = 1;
 
-impl<Role: HostRole> HostRuntime<Role> {
-	/// Prepare the execution's action queues before opening its first connection.
-	///
-	/// Host actions published during startup are buffered in these queues.
-	pub fn prepare_worker_actions(
-		&self,
+impl ConnectionActions {
+	/// Share the execution's queues, including actions published during startup.
+	pub fn for_worker<Role: HostRole>(
+		host: &HostRuntime<Role>,
 		execution: &WorkerExecution,
 		chat_supported: bool,
 		rooms: Option<Weak<dyn WorkerChatRooms>>,
-	) -> ConnectionActions {
-		execution.configure_chat(self.role.host_session().session_state(), chat_supported, rooms);
-		execution.actions()
+	) -> Self {
+		let session = host.role.host_session().session_state();
+		worker_manager::prepare_actions(execution, &session, chat_supported, rooms)
 	}
+}
 
+impl<Role: HostRole> HostRuntime<Role> {
 	/// Bind a transport connection to the execution that opened it.
 	///
 	/// The connection becomes live when the product handshakes.
@@ -2013,11 +2030,11 @@ impl<Role: HostRole> HostRuntime<Role> {
 		execution: &Arc<WorkerExecution>,
 		adapters: ConnectionAdapters,
 		sink: Arc<dyn FrameSink>,
-	) -> ProductRuntime {
+	) -> Result<ProductRuntime, WorkerOpenError> {
 		let context =
 			ProductContext::new_with_execution(execution.product().clone(), ExecutableKind::Worker);
-		let product = self.connect_product(context, adapters, sink);
-		let revoked = execution.revocation();
+		let product = self.new_product(context, adapters, sink);
+		let revoked = worker_manager::revocation(execution);
 		product.transport.worker_revoked.get_or_init(|| revoked.clone());
 		let socket = product.worker_socket.get_or_init(|| {
 			Arc::new(WorkerSocket {
@@ -2032,21 +2049,32 @@ impl<Role: HostRole> HostRuntime<Role> {
 		);
 		if revoked.load(Ordering::Acquire) {
 			product.dispose();
+			return Err(WorkerOpenError::Closed);
 		}
-		product
+		Ok(product)
 	}
 
 	/// Build a transport connection for a worker on this host, with the host's default adapters.
 	///
 	/// A successful product handshake makes the connection available to callers. Disposing it
-	/// removes only that connection.
+	/// removes only that connection. A different host or a retired execution cannot open one.
 	pub fn worker_product_runtime(
 		&self,
 		execution: &Arc<WorkerExecution>,
 		sink: Arc<dyn FrameSink>,
-	) -> ProductRuntime {
-		let actions =
-			self.prepare_worker_actions(execution, self.services.chat_platform.is_some(), None);
+	) -> Result<ProductRuntime, WorkerOpenError> {
+		if !execution.issued_by(self.workers()) {
+			return Err(WorkerOpenError::WrongHost);
+		}
+		if !execution.is_current() {
+			return Err(WorkerOpenError::Closed);
+		}
+		let actions = ConnectionActions::for_worker(
+			self,
+			execution,
+			self.services.chat_platform.is_some(),
+			None,
+		);
 		let adapters =
 			ConnectionAdapters { actions, ..ConnectionAdapters::from_services(&self.services) };
 		self.connect_worker(execution, adapters, sink)
@@ -2373,7 +2401,6 @@ impl ProductRuntime {
 				transport: transport.clone(),
 				host_subscriptions: host_subscriptions.clone(),
 			});
-			services.funding().link(&product_id, link.clone());
 			(product_id, link)
 		});
 		Self {
@@ -2536,6 +2563,12 @@ impl ProductRuntime {
 }
 
 impl ConnectionActivity {
+	fn link_funding(&self, services: &RuntimeServices) -> bool {
+		self.funding_link
+			.as_ref()
+			.is_some_and(|(product_id, link)| services.funding().link(product_id, link.clone()))
+	}
+
 	fn dispose(&self, control: &ProductRuntimeControl) {
 		let pending = {
 			let mut in_flight = self.in_flight.lock().expect("in-flight dispatch mutex poisoned");
