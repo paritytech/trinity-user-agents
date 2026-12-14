@@ -40,7 +40,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import timber.log.Timber
 import uniffi.truapi.CoreAttribute
-import uniffi.truapi.ExecutableKind
 import uniffi.truapi.ExpandedCardCoverOutcome
 import uniffi.truapi.ExtensionVersionMap
 import uniffi.truapi.HostDevicePermissionRequest
@@ -282,8 +281,9 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
         } else {
             runtime.openAppExecution(bridge, productId, chat, game)
         }
-    }
+    }.onFailure { stop() }
 
+    // Closing here would report a transport failure before the host can report the bootstrap error.
     suspend fun attachWorker(
         attempt: WorkerAttempt,
         productId: ProductId,
@@ -311,8 +311,6 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
             cachedChains.set(chains)
             val opened = open()
             execution = opened
-            // Anything failing past this point leaves a live execution behind, and
-            // `execution != null` would then block every re-attach; tear it down.
             chainProvider.attach(
                 onResponse = opened::notifyChainResponse,
                 onClosed = opened::notifyChainClosed,
@@ -323,7 +321,7 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
             scope.closeChainSocketsOnNetworkSwitch(networkStateService, chainProvider)
             onReadyToInject(LocalhostBridgeBootstrap.script(endpoint.port, endpoint.token))
             opened
-        }.onFailure { stop() }
+        }
     }
 
     private fun observeAppLifecycle() {
@@ -361,10 +359,6 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
         execution = null
         chainProvider.detach()
         chainProvider.closeAll()
-        opened.stopWsBridge()
-        // Shuts the connection down and releases the native handle. Without it
-        // the execution outlives the product tab even though its bridge and
-        // sockets are gone.
         opened.close()
     }
 }

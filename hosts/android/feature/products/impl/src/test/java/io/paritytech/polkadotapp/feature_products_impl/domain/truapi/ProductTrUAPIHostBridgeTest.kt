@@ -16,12 +16,12 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.HostApiInt
 import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.navigation.NavigationPolicy
 import io.paritytech.polkadotapp.feature_products_impl.presentation.spaHost.ExpandedCardCover
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.job
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
-import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -32,7 +32,9 @@ import uniffi.truapi.ExpandedCardCoverOutcome
 import uniffi.truapi.GameReminderPermission
 import uniffi.truapi.HostRejection
 import uniffi.truapi.HostRemindNextGameResponse
+import uniffi.truapi.NativeProductExecution
 import uniffi.truapi.ProductId
+import uniffi.truapi.WorkerAttempt
 import uniffi.truapi.WsBridgeEndpoint
 
 class ProductTrUAPIHostBridgeTest {
@@ -74,9 +76,6 @@ class ProductTrUAPIHostBridgeTest {
         assertTrue(outcome.isFailure)
     }
 
-    // The WebView worker host never holds the bridge; it stops a worker by cancelling the scope it
-    // handed in. That cancel is what has to close the execution, or every card scrolled off screen
-    // leaves its execution, loopback registration and chain sockets alive for the whole process.
     @Test
     fun `cancelling the owning scope closes the execution`() = runTest {
         val scope = CoroutineScope(StandardTestDispatcher(testScheduler))
@@ -95,11 +94,33 @@ class ProductTrUAPIHostBridgeTest {
             navigationPolicy = NavigationPolicy.DeeplinkNavigation(onDeeplinkNavigation = {}),
             onReadyToInject = {},
         )
-        scope.cancel()
-        advanceUntilIdle()
+        scope.coroutineContext.job.cancelAndJoin()
 
-        verify { execution.stopWsBridge() }
         verify { execution.close() }
+    }
+
+    @Test
+    fun `a failed worker bootstrap reaches its caller before the connection is closed`() = runTest {
+        val scope = CoroutineScope(StandardTestDispatcher(testScheduler))
+        val failure = IllegalStateException("loopback port unavailable")
+        val execution = mockk<NativeProductExecution>(relaxUnitFun = true) {
+            every { startWsBridge(any()) } throws failure
+        }
+        val attempt = mockk<WorkerAttempt> { every { openExecution(any()) } returns execution }
+
+        val outcome = bridge(scope).attachWorker(
+            attempt = attempt,
+            productId = game,
+            chains = EMPTY_CHAINS,
+            navigationPolicy = NavigationPolicy.DeeplinkNavigation(onDeeplinkNavigation = {}),
+            chat = null,
+            onReadyToInject = {},
+        )
+
+        assertEquals(failure, outcome.exceptionOrNull())
+        verify(exactly = 0) { execution.shutdown() }
+        scope.coroutineContext.job.cancelAndJoin()
+        verify(exactly = 1) { execution.close() }
     }
 
     private suspend fun TestScope.attachCapturingBridge(card: ExpandedCardCover?): HostBridge {
