@@ -1,0 +1,574 @@
+import CoreData
+import Foundation
+import Operation_iOS
+import StructuredConcurrency
+import Testing
+import TrUAPIHost
+@testable import polkadot_app
+
+/// `update_feed` into a room that the host stores, through the rust chat bridge and the chat store.
+struct ChatProductFeedTests {
+    private let fixture = ProductRoomFixture()
+
+    // MARK: - New
+
+    @Test func aNewTextIsAProductMessageUnderARoomScopedId() async throws {
+        let bridge = try await openRoom()
+
+        _ = try await bridge.updateFeed(
+            roomId: "lobby",
+            update: .new(message("m1", body: .text(text: "hi"))),
+            persist: true
+        )
+
+        let stored = try #require(try await fixture.messages("lobby").last)
+        #expect(stored.messageId == Chat.ProductMessageId.stored("m1", in: fixture.chatId("lobby")))
+        #expect(stored.origin == .chatExtension(fixture.productId))
+        #expect(stored.content == .text("hi"))
+        #expect(stored.status == .incoming(.new))
+        #expect(stored.timestamp == 1_700_000_000_000)
+        #expect(try await fixture.storedChat("lobby")?.message?.messageId == stored.messageId)
+    }
+
+    @Test(arguments: BodyCase.all)
+    func eachBodyKindIsStoredAsAContentTheRoomDraws(_ bodyCase: BodyCase) async throws {
+        let bridge = try await openRoom()
+
+        _ = try await bridge.updateFeed(
+            roomId: "lobby",
+            update: .new(message("m1", body: bodyCase.body)),
+            persist: true
+        )
+
+        #expect(try await fixture.messages("lobby").last?.content == bodyCase.content)
+    }
+
+    @Test func aTextThatRepliesQuotesTheMessageOfTheRoom() async throws {
+        let bridge = try await openRoom()
+        let user = fixture.userMessage(.text("question"), roomId: "lobby")
+        try await fixture.save(user)
+
+        _ = try await bridge.updateFeed(
+            roomId: "lobby",
+            update: .new(message("m1", body: .text(text: "answer"), replyTo: user.messageId)),
+            persist: true
+        )
+        _ = try await bridge.updateFeed(
+            roomId: "lobby",
+            update: .new(message("m2", body: .text(text: "again"), replyTo: "m1")),
+            persist: true
+        )
+        _ = try await bridge.updateFeed(
+            roomId: "lobby",
+            update: .new(message("m3", body: .text(text: "lost"), replyTo: "nowhere")),
+            persist: true
+        )
+
+        let contents = try await fixture.messages("lobby").map(\.content)
+        let firstId = Chat.ProductMessageId.stored("m1", in: fixture.chatId("lobby"))
+        #expect(contents == [
+            .text("question"),
+            .reply(.init(messageId: user.messageId, ownContent: .init(text: "answer", attachments: nil))),
+            .reply(.init(messageId: firstId, ownContent: .init(text: "again", attachments: nil))),
+            .text("lost")
+        ])
+    }
+
+    /// A product cannot put words in the mouth of the user.
+    @Test func aProductCannotPostAsTheUser() async throws {
+        let bridge = try await openRoom()
+
+        #expect(try await bridge.updateFeed(
+            roomId: "lobby",
+            update: .new(message("m1", body: .text(text: "hi"), participant: "user")),
+            persist: true
+        ) == .refused(error: .notOwner))
+        #expect(try await fixture.messages("lobby").isEmpty)
+    }
+
+    @Test func anIdThatTheRoomHoldsIsADuplicate() async throws {
+        let bridge = try await openRoom()
+        let user = fixture.userMessage(.text("hi"), roomId: "lobby")
+        try await fixture.save(user)
+        _ = try await bridge.updateFeed(
+            roomId: "lobby",
+            update: .new(message("m1", body: .text(text: "a"))),
+            persist: true
+        )
+
+        #expect(try await bridge.updateFeed(
+            roomId: "lobby",
+            update: .new(message("m1", body: .text(text: "b"))),
+            persist: true
+        ) == .refused(error: .duplicateMessage))
+        #expect(try await bridge.updateFeed(
+            roomId: "lobby",
+            update: .new(message(user.messageId, body: .text(text: "c"))),
+            persist: true
+        ) == .refused(error: .duplicateMessage))
+    }
+
+    /// A product picks the id of a message in one room only, so two rooms can use the same id.
+    @Test func twoRoomsCanHoldTheSameId() async throws {
+        let bridge = try await openRoom()
+        _ = try await fixture.context.createRoom(for: fixture.bot, roomId: "other", name: "Other", icon: nil)
+
+        _ = try await bridge.updateFeed(
+            roomId: "lobby",
+            update: .new(message("m1", body: .text(text: "a"))),
+            persist: true
+        )
+        _ = try await bridge.updateFeed(
+            roomId: "other",
+            update: .new(message("m1", body: .text(text: "b"))),
+            persist: true
+        )
+
+        #expect(try await fixture.messages("lobby").map(\.content) == [.text("a")])
+        #expect(try await fixture.messages("other").map(\.content) == [.text("b")])
+    }
+
+    // MARK: - Edited
+
+    @Test func anEditReplacesTheContentAndMarksTheMessageEdited() async throws {
+        let bridge = try await openRoom()
+        _ = try await bridge.updateFeed(
+            roomId: "lobby",
+            update: .new(message("m1", body: .text(text: "draft"))),
+            persist: true
+        )
+
+        for text in ["draft 2", "final"] {
+            _ = try await bridge.updateFeed(
+                roomId: "lobby",
+                update: .edited(messageId: "m1", body: .text(text: text), editedAt: 1_700_000_000_500),
+                persist: true
+            )
+        }
+
+        let original = Chat.ProductMessageId.stored("m1", in: fixture.chatId("lobby"))
+        let messages = try await fixture.messages("lobby")
+        let byId = Dictionary(uniqueKeysWithValues: messages.map { ($0.messageId, $0.content) })
+        #expect(byId == [
+            original: .text("final"),
+            Chat.ProductMessageId.editRecord(of: original): .edited(
+                .init(messageId: original, newContent: .init(text: "final", attachments: nil))
+            )
+        ])
+        #expect(try await fixture.storedChat("lobby")?.message?.content == .text("final"))
+    }
+
+    /// A message that the product draws again in place shows no "edited" (`Replaced`).
+    @Test func aReplacedMessageDrawsAgainWithoutAnEdit() async throws {
+        let bridge = try await openRoom()
+        _ = try await bridge.updateFeed(
+            roomId: "lobby",
+            update: .new(message("m1", body: .text(text: "Waiting for the other player"))),
+            persist: true
+        )
+
+        _ = try await bridge.updateFeed(
+            roomId: "lobby",
+            update: .replaced(message("m1", body: .text(text: "The game started"))),
+            persist: true
+        )
+
+        #expect(try await fixture.messages("lobby").map(\.content) == [.text("The game started")])
+    }
+
+    @Test func aProductCannotEditAMessageOfTheUser() async throws {
+        let bridge = try await openRoom()
+        let user = fixture.userMessage(.text("mine"), roomId: "lobby")
+        try await fixture.save(user)
+
+        #expect(try await bridge.updateFeed(
+            roomId: "lobby",
+            update: .edited(messageId: user.messageId, body: .text(text: "yours"), editedAt: 1),
+            persist: true
+        ) == .refused(error: .notOwner))
+        #expect(try await fixture.messages("lobby").map(\.content) == [.text("mine")])
+    }
+
+    @Test func anEditOfAMessageThatIsNotThereIsUnknown() async throws {
+        let bridge = try await openRoom()
+
+        #expect(try await bridge.updateFeed(
+            roomId: "lobby",
+            update: .edited(messageId: "m9", body: .text(text: "x"), editedAt: 1),
+            persist: true
+        ) == .refused(error: .unknownMessage))
+    }
+
+    /// A pushed message is stored under the raw chat id, which starts with the number of the chat type, whatever
+    /// the product and the room are called. An edit row id starts with `edit/`. So for every product room the
+    /// two kinds of id cannot meet, and an edit row id is not the id of a pushed message in any room.
+    @Test func pushedMessageIdsAndEditRowIdsAreDisjoint() {
+        let chatIds: [Chat.Id] = [
+            .chatExtension("game.dot", roomId: "lobby"),
+            .chatExtension("game.dot", roomId: nil),
+            .chatExtension("game.dot", roomId: ""),
+            .chatExtension("edit", roomId: "edit"),
+            .chatExtension("a/b:c", roomId: "d/e:f")
+        ]
+        let editPrefix = Chat.ProductMessageId.editRecord(of: "")
+
+        for chatId in chatIds {
+            let pushedPrefix = Chat.ProductMessageId.stored("", in: chatId)
+            #expect(pushedPrefix.hasPrefix("\(Chat.Id.ChatType.chatExtension.rawValue):"))
+            #expect(!pushedPrefix.hasPrefix(editPrefix))
+            #expect(!editPrefix.hasPrefix(pushedPrefix))
+
+            let editId = Chat.ProductMessageId.editRecord(of: Chat.ProductMessageId.stored("m1", in: chatId))
+            #expect(!editId.hasPrefix(pushedPrefix))
+            #expect(Chat.ProductMessageId.product(editId, in: chatId) == editId)
+        }
+    }
+
+    /// Two edits of one message keep one edit row, which links to that message, and leave the other messages
+    /// of the room alone. Each read goes to the store again.
+    @Test func twoEditsOfAMessageKeepOneEditRowAndLeaveTheOtherMessagesAlone() async throws {
+        let bridge = try await openRoom()
+        for (id, text) in [("m1", "first"), ("m2", "second")] {
+            _ = try await bridge.updateFeed(
+                roomId: "lobby",
+                update: .new(message(id, body: .text(text: text))),
+                persist: true
+            )
+        }
+
+        for (text, editedAt) in [("first 2", UInt64(1_700_000_000_500)), ("first 3", 1_700_000_000_900)] {
+            _ = try await bridge.updateFeed(
+                roomId: "lobby",
+                update: .edited(messageId: "m1", body: .text(text: text), editedAt: editedAt),
+                persist: true
+            )
+        }
+
+        let chatId = fixture.chatId("lobby")
+        let first = Chat.ProductMessageId.stored("m1", in: chatId)
+        let second = Chat.ProductMessageId.stored("m2", in: chatId)
+        let messages = try await fixture.messages("lobby")
+        #expect(messages.map(\.messageId) == [first, second, Chat.ProductMessageId.editRecord(of: first)])
+        #expect(messages.map(\.content) == [
+            .text("first 3"),
+            .text("second"),
+            .edited(.init(messageId: first, newContent: .init(text: "first 3", attachments: nil)))
+        ])
+        #expect(messages.last?.timestamp == 1_700_000_000_900)
+    }
+
+    /// An edit row is how the host marks a message edited. It is not a message of the room, so a feed update
+    /// cannot name it.
+    @Test func aFeedUpdateCannotNameAnEditRow() async throws {
+        let bridge = try await openRoom()
+        _ = try await bridge.updateFeed(
+            roomId: "lobby",
+            update: .new(message("m1", body: .text(text: "draft"))),
+            persist: true
+        )
+        _ = try await bridge.updateFeed(
+            roomId: "lobby",
+            update: .edited(messageId: "m1", body: .text(text: "final"), editedAt: 1_700_000_000_500),
+            persist: true
+        )
+        let original = Chat.ProductMessageId.stored("m1", in: fixture.chatId("lobby"))
+        let editId = Chat.ProductMessageId.editRecord(of: original)
+        let stored = try await fixture.messages("lobby").map(\.content)
+
+        #expect(try await bridge.updateFeed(
+            roomId: "lobby",
+            update: .reactionPlaced(messageId: editId, participantId: "alice", emoji: "👍"),
+            persist: true
+        ) == .refused(error: .unknownMessage))
+        #expect(try await bridge.updateFeed(
+            roomId: "lobby",
+            update: .deleted(messageId: editId),
+            persist: true
+        ) == .refused(error: .unknownMessage))
+        #expect(try await fixture.messages("lobby").map(\.content) == stored)
+    }
+
+    // MARK: - Deleted
+
+    /// A delete takes the message out of the room with its edit and its unread mark, and the chat list shows the
+    /// message before it.
+    @Test func aDeleteRemovesTheMessageAndTheChatListShowsTheMessageBefore() async throws {
+        let bridge = try await openRoom()
+        _ = try await bridge.updateFeed(
+            roomId: "lobby",
+            update: .new(message("m1", body: .text(text: "a"))),
+            persist: true
+        )
+        _ = try await bridge.updateFeed(
+            roomId: "lobby",
+            update: .new(message("m2", body: .text(text: "b"))),
+            persist: true
+        )
+        _ = try await bridge.updateFeed(
+            roomId: "lobby",
+            update: .edited(messageId: "m2", body: .text(text: "b2"), editedAt: 1_700_000_000_500),
+            persist: true
+        )
+
+        _ = try await bridge.updateFeed(roomId: "lobby", update: .deleted(messageId: "m2"), persist: true)
+
+        #expect(try await fixture.messages("lobby").map(\.content) == [.text("a")])
+        let chat = try #require(try await fixture.storedChat("lobby"))
+        #expect(chat.message?.content == .text("a"))
+        #expect(chat.unreadDisplayMessageCount == 1)
+    }
+
+    @Test func aProductCannotDeleteAMessageOfTheUser() async throws {
+        let bridge = try await openRoom()
+        let user = fixture.userMessage(.text("mine"), roomId: "lobby")
+        try await fixture.save(user)
+
+        #expect(try await bridge.updateFeed(
+            roomId: "lobby",
+            update: .deleted(messageId: user.messageId),
+            persist: true
+        ) == .refused(error: .notOwner))
+        #expect(try await fixture.messages("lobby").map(\.content) == [.text("mine")])
+    }
+
+    @Test func aDeleteOfAMessageThatIsNotThereIsUnknown() async throws {
+        let bridge = try await openRoom()
+
+        #expect(try await bridge.updateFeed(
+            roomId: "lobby",
+            update: .deleted(messageId: "m9"),
+            persist: true
+        ) == .refused(error: .unknownMessage))
+    }
+
+    // MARK: - Reactions
+
+    @Test func reactionsOfProductParticipantsAddUpWithTheUser() async throws {
+        let bridge = try await openRoom()
+        let user = fixture.userMessage(.text("hi"), roomId: "lobby")
+        try await fixture.save(user)
+
+        for participant in ["product", "alice", "bob"] {
+            _ = try await bridge.updateFeed(
+                roomId: "lobby",
+                update: .reactionPlaced(messageId: user.messageId, participantId: participant, emoji: "👍"),
+                persist: true
+            )
+        }
+        _ = try await bridge.updateFeed(
+            roomId: "lobby",
+            update: .reactionPlaced(messageId: user.messageId, participantId: "alice", emoji: "👍"),
+            persist: true
+        )
+        #expect(try await reactions(of: user.messageId) == ["👍", "👍", "👍"])
+
+        _ = try await bridge.updateFeed(
+            roomId: "lobby",
+            update: .reactionRemoved(messageId: user.messageId, participantId: "bob", emoji: "👍"),
+            persist: true
+        )
+        #expect(try await reactions(of: user.messageId) == ["👍", "👍"])
+        #expect(try await fixture.messages("lobby").first?.reactions.allSatisfy {
+            $0.origin == .chatExtension(fixture.productId)
+        } == true)
+    }
+
+    @Test func aProductCannotReactAsTheUserOrToAMessageThatIsNotThere() async throws {
+        let bridge = try await openRoom()
+        _ = try await bridge.updateFeed(
+            roomId: "lobby",
+            update: .new(message("m1", body: .text(text: "hi"))),
+            persist: true
+        )
+
+        #expect(try await bridge.updateFeed(
+            roomId: "lobby",
+            update: .reactionPlaced(messageId: "m1", participantId: "user", emoji: "👍"),
+            persist: true
+        ) == .refused(error: .notOwner))
+        #expect(try await bridge.updateFeed(
+            roomId: "lobby",
+            update: .reactionPlaced(messageId: "m9", participantId: "alice", emoji: "👍"),
+            persist: true
+        ) == .refused(error: .unknownMessage))
+        #expect(try await reactions(of: Chat.ProductMessageId.stored("m1", in: fixture.chatId("lobby"))).isEmpty)
+    }
+
+    // MARK: - Status
+
+    @Test(arguments: [
+        (ChatMessageStatus.sent, Chat.LocalMessage.Status.outgoing(.sent)),
+        (.delivered, .outgoing(.delivered)),
+        (.read, .outgoing(.delivered)),
+        (.failed, .outgoing(.failed)),
+        (.preparing, .outgoing(.new))
+    ])
+    func aStatusChangesAMessageOfTheUser(status: ChatMessageStatus, stored: Chat.LocalMessage.Status) async throws {
+        let bridge = try await openRoom()
+        let user = fixture.userMessage(.text("hi"), roomId: "lobby")
+        try await fixture.save(user)
+
+        _ = try await bridge.updateFeed(
+            roomId: "lobby",
+            update: .statusChanged(messageId: user.messageId, status: status),
+            persist: true
+        )
+
+        #expect(try await fixture.messages("lobby").first?.status == stored)
+    }
+
+    /// The host keeps the read state of a product message, so a status for it changes nothing.
+    @Test func aStatusLeavesAProductMessageAlone() async throws {
+        let bridge = try await openRoom()
+        _ = try await bridge.updateFeed(
+            roomId: "lobby",
+            update: .new(message("m1", body: .text(text: "hi"))),
+            persist: true
+        )
+
+        _ = try await bridge.updateFeed(
+            roomId: "lobby",
+            update: .statusChanged(messageId: "m1", status: .read),
+            persist: true
+        )
+
+        #expect(try await fixture.messages("lobby").first?.status == .incoming(.new))
+        #expect(try await bridge.updateFeed(
+            roomId: "lobby",
+            update: .statusChanged(messageId: "m9", status: .read),
+            persist: true
+        ) == .refused(error: .unknownMessage))
+    }
+
+    // MARK: - Rooms
+
+    @Test func anUpdateForARoomThatDoesNotExistIsRefused() async throws {
+        let bridge = await fixture.bridge()
+
+        await #expect(throws: HostRejection.self) {
+            _ = try await bridge.updateFeed(
+                roomId: "gone",
+                update: .statusChanged(messageId: "m1", status: .sent),
+                persist: true
+            )
+        }
+    }
+
+    /// A room that the product keeps stores nothing.
+    @Test func anUpdateThatIsNotKeptStoresNothing() async throws {
+        let bridge = try await openRoom()
+
+        _ = try await bridge.updateFeed(
+            roomId: "lobby",
+            update: .new(message("m1", body: .text(text: "hi"))),
+            persist: false
+        )
+
+        #expect(try await fixture.messages("lobby").isEmpty)
+    }
+}
+
+/// One body of a `New` update and the content that the store keeps for it.
+struct BodyCase: CustomTestStringConvertible, Sendable {
+    let testDescription: String
+    let body: ChatMessageBody
+    let content: Chat.LocalMessage.Content
+
+    private static let hop = ChatResource.hop(
+        identifier: Data(repeating: 1, count: 32),
+        ticket: Data(repeating: 2, count: 32),
+        node: "wss://hop",
+        size: 3
+    )
+
+    private static let meta = ChatMediaMeta(
+        mimeType: "image/png",
+        sizeBytes: 3,
+        width: 4,
+        height: 5,
+        placeholder: "L",
+        alt: nil,
+        durationMs: nil
+    )
+
+    static let all: [BodyCase] = [
+        BodyCase(testDescription: "text", body: .text(text: "plain"), content: .text("plain")),
+        BodyCase(
+            testDescription: "caption without media",
+            body: .richText(text: "**bold**", media: []),
+            content: .text("**bold**")
+        ),
+        // This host draws the caption of a media body, and no photo or video.
+        BodyCase(
+            testDescription: "photo with a caption",
+            body: .richText(text: "look", media: [.image(resource: hop, meta: meta)]),
+            content: .text("look")
+        ),
+        BodyCase(
+            testDescription: "photo without a caption",
+            body: .richText(text: nil, media: [.image(resource: hop, meta: meta)]),
+            content: .unsupported(nil)
+        ),
+        BodyCase(
+            testDescription: "accepted",
+            body: .event(.requestAccepted),
+            content: .chatAccepted(.init(messageId: ""))
+        ),
+        BodyCase(testDescription: "contact added", body: .event(.contactAdded), content: .contactAdded),
+        BodyCase(testDescription: "left", body: .event(.leftChat), content: .leftChat),
+        BodyCase(testDescription: "unsupported", body: .event(.unsupported), content: .unsupported(nil)),
+        BodyCase(
+            testDescription: "call",
+            body: .call(ChatCallRecord(video: false, answeredAt: nil, closed: nil)),
+            content: .unsupported(nil)
+        ),
+        BodyCase(
+            testDescription: "payment",
+            body: .payment(ChatPaymentRecord(amount: "42", legacy: false)),
+            content: .unsupported(nil)
+        ),
+        // The product draws a custom body, as it draws a custom message that it posts.
+        BodyCase(
+            testDescription: "custom",
+            body: .custom(message: ChatCustomBody(messageType: "poll", payload: Data([1, 2])), alt: "A poll"),
+            content: .customRendered(
+                .init(
+                    decoderId: MessageDecoderIdentifier.product.rawValue,
+                    data: Data([1, 2]),
+                    identifier: "poll",
+                    alt: "A poll"
+                )
+            )
+        )
+    ]
+}
+
+private extension ChatProductFeedTests {
+    func openRoom() async throws -> RustChatExecutionBridge {
+        _ = try await fixture.context.createRoom(for: fixture.bot, roomId: "lobby", name: "Lobby", icon: nil)
+        return await fixture.bridge()
+    }
+
+    func message(
+        _ id: String,
+        body: ChatMessageBody,
+        participant: String = "product",
+        replyTo: String? = nil
+    ) -> ChatMessage {
+        ChatMessage(
+            messageId: id,
+            origin: ChatMessageOrigin(participantId: participant),
+            timestamp: 1_700_000_000_000,
+            body: body,
+            status: .sent,
+            reply: replyTo.map { ChatReply(messageId: $0, preview: nil) },
+            editedAt: nil,
+            reactions: [],
+            request: false
+        )
+    }
+
+    func reactions(of storedId: String) async throws -> [String] {
+        try await fixture.messages("lobby").first { $0.messageId == storedId }?.reactions.map(\.emoji) ?? []
+    }
+}
