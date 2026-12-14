@@ -247,7 +247,7 @@ class RealWidevineIntegrityInterceptorTest {
     }
 
     private fun createInterceptor(provider: ClaimDeviceEvidenceProvider): RealWidevineIntegrityInterceptor {
-        return RealWidevineIntegrityInterceptor(WidevineIntegrityParamsInjector(provider, gson), gson)
+        return RealWidevineIntegrityInterceptor(WidevineIntegrityParamsInjector(provider, gson))
     }
 
     private fun buildRequest(annotated: Boolean): Request {

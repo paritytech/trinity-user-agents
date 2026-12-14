@@ -8572,6 +8572,7 @@ fn feature_supported_encodes_response_to_known_bytes() {
 }
 
 mod nft_purse;
+mod product_call;
 mod signing;
 
 /// A pairing host's `HostAccounts` holds a grantee's proof context to the same

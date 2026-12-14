@@ -93,8 +93,7 @@ struct ProductExecutionServices {
         let chainConnections = TrUAPIV2SpecConnectionPool(
             chainRegistry: chainRegistry,
             applicationHandler: ApplicationHandler(),
-            dateProvider: NowDateProvider(),
-            logger: logger
+            dateProvider: NowDateProvider()
         )
 
         let osPermissionAsker = OSPermissionAsker()

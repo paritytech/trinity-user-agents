@@ -10,10 +10,8 @@ import io.paritytech.polkadotapp.common.utils.flowOf
 import io.paritytech.polkadotapp.common.utils.inBackground
 import io.paritytech.polkadotapp.common.utils.launchUnit
 import io.paritytech.polkadotapp.common.utils.withLoading
-import io.paritytech.polkadotapp.feature_account_api.domain.derivation.asDisplayString
 import io.paritytech.polkadotapp.feature_products_impl.domain.signTransaction.ParsedSigningContent
 import io.paritytech.polkadotapp.feature_products_impl.domain.signTransaction.TransactionSignInteractor
-import io.paritytech.polkadotapp.feature_products_impl.model.signing.SigningAccount
 import io.paritytech.polkadotapp.feature_products_impl.model.signing.SigningContext
 import io.paritytech.polkadotapp.feature_products_impl.model.signing.SigningContextHolder
 import io.paritytech.polkadotapp.feature_products_impl.presentation.productBotManagement.ProductsRouter
@@ -53,7 +51,7 @@ class TransactionSignViewModel @Inject constructor(
         combineResults(parsedResult, humanReadableResult) { parsed, humanReadable ->
             TransactionSignUiState(
                 requesterName = signingContext.requesterName,
-                requesterIconUrl = signingContext.requesterIconUrl,
+                requesterIcon = RequesterIcon.Url(signingContext.requesterIconUrl),
                 content = parsed.toSigningContent(humanReadable),
                 signingAccount = interactor.account.toUi(),
                 signing = isSigning,
@@ -114,17 +112,6 @@ class TransactionSignViewModel @Inject constructor(
 
         signingContext.onAbandoned()
         signingContextHolder.clear(signingContext)
-    }
-
-    private fun SigningAccount.toUi(): SigningAccountUi {
-        return when (this) {
-            is SigningAccount.Product -> SigningAccountUi.Product(
-                productId = accountId.productId,
-                derivationIndex = accountId.index.asDisplayString(),
-            )
-
-            SigningAccount.IdentityAccount -> SigningAccountUi.IdentityAccount
-        }
     }
 
     private fun ParsedSigningContent.toSigningContent(humanReadable: String): SigningContent {

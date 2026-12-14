@@ -1,11 +1,9 @@
 import CoreGraphics
-import Foundation
 import GPURendering
 import Metal
 import Observation
-import simd
-import SwiftUI
 import TrUAPIHost
+import UIKit
 
 /// A layer that cannot be drawn. `layer` is its index in drawing order.
 struct MaterialLayerFailure: Error, CustomStringConvertible {
@@ -37,10 +35,10 @@ public final class MaterialStackRenderer: GPURenderableProtocol {
     @ObservationIgnored public private(set) var compileMilliseconds: [Double] = []
     /// Counts the Bases uploaded. Views observe it to redraw once the first Base is in.
     private(set) var baseRevision = 0
-    /// Counts the times the renderer needs a new Base because it freed the last one.
-    private(set) var baseRequests = 0
-    /// Whether a Base is held now. Until one is, the renderer draws nothing over its node.
+    /// Whether a Base is held. Until one is, the renderer draws nothing over its node. Out of every window it is kept.
     private(set) var hasBase = false
+    /// The node key the current Base was taken for, so a node that appears again with the same key takes no new one.
+    @ObservationIgnored var baseKey: BaseKey?
     /// Whether the surface shows a frame drawn from a Base. Until it does the node's children stay visible; a Base that
     /// replaces a live one keeps it, because the frame before still covers the node.
     private(set) var hasDrawnBase = false
@@ -79,7 +77,8 @@ public final class MaterialStackRenderer: GPURenderableProtocol {
     /// Uploads the images and compiles the layers, and runs only once because success releases the decoded images.
     public func prepare(context: GPUContextProtocol) async throws {
         let layers = layers
-        let layerTextures = try Self.uploadImages(images, context: context)
+        let layerTextures = try images.uploadedTextures(context: context)
+        try await context.prepareBaseConversion()
         let compilations = await withTaskGroup(of: LayerCompilation.self) { group in
             for (index, layer) in layers.enumerated() {
                 group.addTask {
@@ -112,29 +111,35 @@ public final class MaterialStackRenderer: GPURenderableProtocol {
         self.context = context
     }
 
+    @MainActor
     func setBase(width: Int, height: Int, draw: (CGContext) -> Void) throws {
-        guard let context else { throw MaterialStackRendererError.notPrepared }
-        base = try context.texture(width: width, height: height, draw: draw)
-        hasBase = true
-        baseRevision += 1
+        try installBase(makeBaseTexture(width: width, height: height, draw: draw))
     }
 
+    /// Takes the Base from the live `view`, which must be in a window. It draws the view's last committed state
+    /// without forcing a commit. The scheduler takes it on the second display frame after the request, by which time
+    /// the node's settled children are committed.
     @MainActor
-    func setBase(snapshotOf content: some View, size: CGSize, scale: CGFloat) throws {
-        let renderer = ImageRenderer(content: content)
-        renderer.proposedSize = ProposedViewSize(size)
+    func setBase(snapshotOf view: UIView, size: CGSize, scale: CGFloat) throws {
+        guard view.window != nil else { throw MaterialStackRendererError.snapshotUnavailable }
+        try setBase(size: size, scale: scale) { view.drawHierarchy(in: $0, afterScreenUpdates: false) }
+    }
+
+    /// Draws UIKit content, which is y-down, upright into the Base. A false from `draw` leaves the Base as it was.
+    @MainActor
+    func setBase(size: CGSize, scale: CGFloat, drawingUpright draw: (CGRect) -> Bool) throws {
         let pixelWidth = Int((size.width * scale).rounded(.up))
         let pixelHeight = Int((size.height * scale).rounded(.up))
-        var outcome: Result<Void, Error> = .failure(MaterialStackRendererError.snapshotUnavailable)
-        renderer.render(rasterizationScale: scale) { _, drawContent in
-            outcome = Result {
-                try setBase(width: pixelWidth, height: pixelHeight) { bitmap in
-                    bitmap.scaleBy(x: scale, y: scale)
-                    drawContent(bitmap)
-                }
-            }
+        var drew = false
+        let texture = try makeBaseTexture(width: pixelWidth, height: pixelHeight) { bitmap in
+            UIGraphicsPushContext(bitmap)
+            bitmap.translateBy(x: 0, y: CGFloat(pixelHeight))
+            bitmap.scaleBy(x: scale, y: -scale)
+            drew = draw(CGRect(origin: .zero, size: size))
+            UIGraphicsPopContext()
         }
-        try outcome.get()
+        guard drew else { throw MaterialStackRendererError.snapshotUnavailable }
+        installBase(texture)
     }
 
     public func surfaceDidChange(isInWindow: Bool) {
@@ -142,8 +147,6 @@ public final class MaterialStackRenderer: GPURenderableProtocol {
             guard surfacesInWindow > 0 else { return }
             surfacesInWindow -= 1
             guard surfacesInWindow == 0 else { return }
-            base = nil
-            hasBase = false
             hasDrawnBase = false
             scratch = []
             scratchSize = nil
@@ -152,9 +155,6 @@ public final class MaterialStackRenderer: GPURenderableProtocol {
             return
         }
         surfacesInWindow += 1
-        if surfacesInWindow == 1, baseRevision > 0, !hasBase {
-            baseRequests += 1
-        }
     }
 
     public func encode(frame: GPUFrame, into commandBuffer: MTLCommandBuffer, target: MTLTexture) {
@@ -196,26 +196,6 @@ public final class MaterialStackRenderer: GPURenderableProtocol {
     }
 }
 
-private struct CompiledLayer {
-    let binding: MaterialBinding
-    let pipeline: MTLRenderPipelineState
-    /// Only the stack's last layer blends over the frame, so only it starts from a cleared texture.
-    let loadAction: MTLLoadAction
-    /// By argument index. `prepare` checks every image slot has one.
-    let images: [UInt32: MTLTexture]
-}
-
-private struct ImageTextureKey: Hashable {
-    let source: ImageSource
-    let channels: Int
-}
-
-private struct LayerCompilation: Sendable {
-    let index: Int
-    let outcome: Result<CompiledLayer, MaterialLayerFailure>
-    let milliseconds: Double
-}
-
 /// What every layer of one frame reads.
 private struct FrameResources {
     let base: MTLTexture
@@ -226,87 +206,15 @@ private struct FrameResources {
 }
 
 private extension MaterialStackRenderer {
-    /// Uploads each distinct image once. Each layer gets the textures of its own image arguments, by argument index.
-    /// A failed upload names the lowest layer that uses the image.
-    static func uploadImages(
-        _ images: MaterialImages,
-        context: GPUContextProtocol
-    ) throws -> [Int: [UInt32: MTLTexture]] {
-        var textures: [ImageTextureKey: MTLTexture] = [:]
-        for (layer, layerImages) in images.sorted(by: { $0.key < $1.key }) {
-            for image in layerImages.values {
-                let key = ImageTextureKey(source: image.source, channels: image.channels)
-                guard textures[key] == nil else { continue }
-                do {
-                    textures[key] = try context.texture(floatChannels: image.channels, from: image.image)
-                } catch {
-                    throw MaterialLayerFailure(layer: layer, cause: error)
-                }
-            }
-        }
-        return images.mapValues { layerImages in
-            layerImages.compactMapValues { textures[ImageTextureKey(source: $0.source, channels: $0.channels)] }
-        }
+    func makeBaseTexture(width: Int, height: Int, draw: (CGContext) -> Void) throws -> MTLTexture {
+        guard let context else { throw MaterialStackRendererError.notPrepared }
+        return try context.texture(width: width, height: height, draw: draw)
     }
 
-    static func compileLayer(
-        _ layer: ReadyLayer,
-        index: Int,
-        isLastLayer: Bool,
-        textures: [UInt32: MTLTexture],
-        context: GPUContextProtocol
-    ) async -> LayerCompilation {
-        let started = Date()
-        let outcome: Result<CompiledLayer, MaterialLayerFailure>
-        do {
-            let compiled = try await compile(
-                layer,
-                index: index,
-                isLastLayer: isLastLayer,
-                textures: textures,
-                context: context
-            )
-            outcome = .success(compiled)
-        } catch {
-            outcome = .failure(MaterialLayerFailure(layer: index, cause: error))
-        }
-        let milliseconds = Date().timeIntervalSince(started) * 1_000
-        return LayerCompilation(index: index, outcome: outcome, milliseconds: milliseconds)
-    }
-
-    static func compile(
-        _ layer: ReadyLayer,
-        index: Int,
-        isLastLayer: Bool,
-        textures: [UInt32: MTLTexture],
-        context: GPUContextProtocol
-    ) async throws -> CompiledLayer {
-        let binding = MaterialBinding(
-            layer: layer,
-            inputIsFloat: index > 0,
-            floatFilterable: context.device.supports32BitFloatFiltering
-        )
-        for case let .image(argument) in binding.slots where textures[argument] == nil {
-            throw MaterialStackRendererError.imageMissing(argument: argument)
-        }
-        let pipeline = try await context.pipeline(
-            GPUPipelineDescription(
-                vertexSource: layer.shader.vertex,
-                vertexFunction: "material_vertex",
-                fragmentSource: layer.shader.fragment,
-                fragmentFunction: "material_fragment",
-                // Intermediate layers keep 32-bit float; only the last one writes the 8-bit surface.
-                pixelFormat: isLastLayer ? .bgra8Unorm : .rgba32Float,
-                vertexLayout: .float2Position,
-                blending: isLastLayer ? .sourceOver : .none
-            )
-        )
-        return CompiledLayer(
-            binding: binding,
-            pipeline: pipeline,
-            loadAction: isLastLayer ? .clear : .dontCare,
-            images: textures
-        )
+    func installBase(_ texture: MTLTexture) {
+        base = texture
+        hasBase = true
+        baseRevision += 1
     }
 
     /// Encodes the layers in `indices` in order. The first reads `source`, the last writes `destination`, and the
@@ -467,19 +375,8 @@ private extension MaterialFrameInputs {
             time: Float(frame.time),
             tilt: motion.tilt,
             orientation: motion.orientation,
-            rotation: simd_float3x3(columns: motion.rotation),
+            rotation: motion.rotation,
             resolution: SIMD2(Float(target.width), Float(target.height))
-        )
-    }
-}
-
-private extension simd_float3x3 {
-    /// `values` holds the matrix column after column, as `MaterialMotion.rotation` does.
-    init(columns values: [Float]) {
-        self.init(
-            SIMD3(values[0], values[1], values[2]),
-            SIMD3(values[3], values[4], values[5]),
-            SIMD3(values[6], values[7], values[8])
         )
     }
 }

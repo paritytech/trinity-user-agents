@@ -13,6 +13,7 @@ import io.paritytech.polkadotapp.common.domain.model.toDataByteArray
 import io.paritytech.polkadotapp.common.utils.CoroutineDispatchers
 import io.paritytech.polkadotapp.common.utils.progressStallReport.StalenessReportCollector
 import io.paritytech.polkadotapp.feature_chats_api.domain.ChatMessageSender
+import io.paritytech.polkadotapp.feature_chats_api.domain.PeerLeftChatRepository
 import io.paritytech.polkadotapp.feature_coinage_api.domain.model.CoinPrivateKey
 import io.paritytech.polkadotapp.feature_coinage_api.domain.model.StrategyType
 import io.paritytech.polkadotapp.feature_coinage_api.domain.model.TransferCoinEntry
@@ -33,6 +34,7 @@ import io.paritytech.polkadotapp.feature_wallet_impl.domain.model.TransferMethod
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -123,6 +125,7 @@ class RealSendEnterAmountInteractorTest {
         sendRecipientRepository = mockk(),
         freeTransactionOrigins = mockk(),
         chatMessageSender = chatMessageSender(),
+        peerLeftChatRepository = mockk<PeerLeftChatRepository> { every { subscribeIsPeerLeft(any()) } returns flowOf(false) },
         prepareCoinageTransferUseCase = prepareUseCase(handoffCommit),
         totalBalanceUseCase = mockk(),
         externalPaymentService = mockk(),
