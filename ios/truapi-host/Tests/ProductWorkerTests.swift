@@ -34,7 +34,7 @@ struct ProductWorkerTests {
         let render = try execution.render(ProductRendererRenderRequest(context: .pocketCard(cardId: "live"), payload: Data()))
         chat.release()
         #expect(await chat.waitForExecution() == nil)
-        try execution.publishRendererAction(action: HostRendererActionSubscribeItem(
+        try runtime.publishWorkerRendererAction(productId: product, action: HostRendererActionSubscribeItem(
             context: .pocketCard(cardId: "live"), actionId: "tap", payload: Data()
         ))
         withExtendedLifetime(render) { pocket.release() }

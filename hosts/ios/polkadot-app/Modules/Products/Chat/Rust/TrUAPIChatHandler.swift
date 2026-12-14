@@ -139,7 +139,7 @@ actor TrUAPIChatHandler: ChatRuntimeProtocol {
             // would be delivered nowhere. Only this runtime needs the type: the
             // native one addresses by message id.
             guard let messageType else { throw ChatSeamError.untypedBody }
-            try await publishRendererAction(
+            try publishRendererAction(
                 .chatMessage(roomId: roomId, messageId: messageId, messageType: messageType),
                 actionId: actionId,
                 payload: payload
@@ -161,7 +161,7 @@ actor TrUAPIChatHandler: ChatRuntimeProtocol {
     ) async {
         do {
             try checkNotDisposed()
-            try await publishRendererAction(
+            try publishRendererAction(
                 .chatRoomFooter(roomId: roomId, messageType: messageType),
                 actionId: actionId,
                 payload: payload
@@ -273,19 +273,12 @@ private extension TrUAPIChatHandler {
         return await states.first { $0.execution != nil }?.execution
     }
 
-    func publishRendererAction(_ context: RenderContext, actionId: String, payload: String?) async throws {
-        try await requireExecution().publishRendererAction(action: HostRendererActionSubscribeItem(
+    func publishRendererAction(_ context: RenderContext, actionId: String, payload: String?) throws {
+        try runtime().publishWorkerRendererAction(productId: productId, action: HostRendererActionSubscribeItem(
             context: context,
             actionId: actionId,
             payload: payload.map { Data($0.utf8) } ?? Data()
         ))
-    }
-
-    func requireExecution() async throws -> WorkerExecution {
-        guard let execution = await (try? runtime())?.runningExecution(productId) else {
-            throw ChatSeamError.notStarted
-        }
-        return execution
     }
 
     func startRoomsForwarding(_ host: any ProductWorkerRuntime) {

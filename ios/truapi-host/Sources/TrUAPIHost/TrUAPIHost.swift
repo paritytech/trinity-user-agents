@@ -1570,6 +1570,12 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
         return stream
     }
 
+    /// Deliver a press inside a body the product's worker drew. Throws
+    /// `ProductRuntimeError.NotConnected` while the worker is not running.
+    public func publishWorkerRendererAction(productId: ProductId, action: HostRendererActionSubscribeItem) throws {
+        try inner.publishWorkerRendererAction(productId: productId, action: action)
+    }
+
     /// Restart a worker in use after its entry changes.
     public func reloadWorker(productId: ProductId) {
         inner.reloadWorker(productId: productId)

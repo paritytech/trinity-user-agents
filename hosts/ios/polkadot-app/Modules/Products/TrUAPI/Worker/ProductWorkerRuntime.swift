@@ -7,6 +7,7 @@ typealias ProductWorkerRuntimeProvider = @Sendable () throws -> any ProductWorke
 protocol ProductWorkerRuntime: Sendable {
     func claimWorker(productId: ProductId) -> (any WorkerClaim)?
     func workerExecutionState(productId: ProductId) -> AsyncStream<WorkerState>
+    func publishWorkerRendererAction(productId: ProductId, action: HostRendererActionSubscribeItem) throws
 }
 
 extension TrUAPIHostRuntime: ProductWorkerRuntime {}
@@ -19,12 +20,6 @@ extension WorkerState {
 }
 
 extension ProductWorkerRuntime {
-    /// The execution of the product's worker if it runs now.
-    func runningExecution(_ productId: ProductId) async -> WorkerExecution? {
-        var states = workerExecutionState(productId: productId).makeAsyncIterator()
-        return await states.next()?.execution
-    }
-
     /// Runs `body` on each execution the product's worker publishes, and cancels
     /// it when the worker stops running. Returns once the core stops reporting
     /// the worker, which is at session end, or when the caller is cancelled.
