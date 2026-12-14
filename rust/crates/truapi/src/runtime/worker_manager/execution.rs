@@ -8,7 +8,10 @@ use std::sync::{
 
 use truapi::{CallError, Subscription, latest};
 
-use super::{WorkerAttempt, WorkerFailure, WorkerManager};
+use super::{
+	WorkerAttempt, WorkerFailure, WorkerManager,
+	readiness::{self, Signal},
+};
 use crate::{
 	BackgroundTask, ProductId, ProductRuntimeError,
 	host_core::{ConnectionActions, WorkerSocket},
@@ -70,97 +73,92 @@ impl PartialEq for WorkerExecution {
 	}
 }
 
+/// Create the execution that serves `attempt`.
+pub fn new(attempt: WorkerAttempt) -> Arc<WorkerExecution> {
+	Arc::new(WorkerExecution {
+		revoked: Arc::default(),
+		attempt,
+		endpoint: Mutex::default(),
+		chat: OnceLock::new(),
+		actions: ConnectionActions::default(),
+	})
+}
+
+/// Revoke this execution and release its registered channels.
+///
+/// Repeated calls leave an already closed endpoint alone.
+pub fn close(execution: &WorkerExecution) {
+	revoke(execution);
+	let (connections, resource) = {
+		let mut endpoint = execution.endpoint.lock().expect("worker endpoint mutex poisoned");
+		if endpoint.closed {
+			return;
+		}
+		endpoint.closed = true;
+		(core::mem::take(&mut endpoint.connections), endpoint.transport.take())
+	};
+	execution.actions.close();
+	for socket in connections.into_iter().filter_map(|connection| connection.socket.upgrade()) {
+		socket.dispose();
+	}
+	if let Some(resource) = resource {
+		resource.close();
+	}
+}
+
+/// Keep `transport` open for as long as this execution is.
+///
+/// Returns false, and closes `transport`, when the attempt was retired first.
+pub fn attach_transport(execution: &WorkerExecution, transport: Arc<dyn WorkerTransport>) -> bool {
+	let attached = readiness::report(&execution.attempt, || {
+		let mut endpoint = execution.endpoint.lock().expect("worker endpoint mutex poisoned");
+		if endpoint.closed {
+			return None;
+		}
+		endpoint.transport = Some(transport.clone());
+		Some(Signal::Attached)
+	});
+	if !attached {
+		transport.close();
+	}
+	attached
+}
+
+/// Stop this execution from taking calls.
+///
+/// Its channels and transport stay open until [`close`].
+pub fn revoke(execution: &WorkerExecution) {
+	execution.revoked.store(true, Ordering::Release);
+}
+
+/// The flag set once this execution is revoked, for a connection to read without holding
+/// its execution.
+pub fn revocation(execution: &WorkerExecution) -> &Arc<AtomicBool> {
+	&execution.revoked
+}
+
+/// Bind Chat to the host session and share the execution's action queues across connections.
+pub fn prepare_actions(
+	execution: &WorkerExecution,
+	session: &Arc<SessionState>,
+	supported: bool,
+	rooms: Option<Weak<dyn WorkerChatRooms>>,
+) -> ConnectionActions {
+	execution
+		.chat
+		.get_or_init(|| Chat { session: Arc::downgrade(session), supported, rooms });
+	execution.actions.clone()
+}
+
+/// Retire an attempt whose engine permanently closed its transport.
+///
+/// Closing during `WorkerEngine::start` also revokes the endpoint before the launch returns.
+pub fn report_transport_closed(execution: &WorkerExecution) {
+	execution.attempt.report_failure(WorkerFailure::TransportClosed);
+	close(execution);
+}
+
 impl WorkerExecution {
-	/// Create the execution that serves `attempt`.
-	pub fn new(attempt: WorkerAttempt) -> Arc<Self> {
-		Arc::new(Self {
-			revoked: Arc::default(),
-			attempt,
-			endpoint: Mutex::default(),
-			chat: OnceLock::new(),
-			actions: ConnectionActions::default(),
-		})
-	}
-
-	/// Set whether this execution may use Chat and who hears its room updates.
-	///
-	/// The first call decides; later calls change nothing.
-	pub fn configure_chat(
-		&self,
-		session: Arc<SessionState>,
-		supported: bool,
-		rooms: Option<Weak<dyn WorkerChatRooms>>,
-	) {
-		self.chat
-			.get_or_init(|| Chat { session: Arc::downgrade(&session), supported, rooms });
-	}
-
-	/// Retire the attempt whose engine permanently closed its transport.
-	///
-	/// Closing during `WorkerEngine::start` also revokes the endpoint before the launch returns.
-	pub fn report_transport_closed(&self) {
-		self.attempt.report_failure(WorkerFailure::TransportClosed);
-		self.close();
-	}
-
-	/// Revoke this execution and release its registered channels.
-	///
-	/// Repeated calls leave an already closed endpoint alone.
-	pub fn close(&self) {
-		self.revoke();
-		let (connections, resource) = {
-			let mut endpoint = self.endpoint.lock().expect("worker endpoint mutex poisoned");
-			if endpoint.closed {
-				return;
-			}
-			endpoint.closed = true;
-			(core::mem::take(&mut endpoint.connections), endpoint.transport.take())
-		};
-		self.actions.close();
-		for socket in connections.into_iter().filter_map(|connection| connection.socket.upgrade()) {
-			socket.dispose();
-		}
-		if let Some(resource) = resource {
-			resource.close();
-		}
-	}
-
-	/// Keep `transport` open for as long as this execution is.
-	///
-	/// Returns false, and closes `transport`, when the attempt was retired first.
-	pub fn attach_transport(&self, transport: Arc<dyn WorkerTransport>) -> bool {
-		let attached = self.attempt.attach(|| {
-			let mut endpoint = self.endpoint.lock().expect("worker endpoint mutex poisoned");
-			if endpoint.closed {
-				return false;
-			}
-			endpoint.transport = Some(transport.clone());
-			true
-		});
-		if !attached {
-			transport.close();
-		}
-		attached
-	}
-
-	/// Stop this execution from taking calls.
-	///
-	/// Its channels and transport stay open until [`Self::close`].
-	pub fn revoke(&self) {
-		self.revoked.store(true, Ordering::Release);
-	}
-
-	/// The flag set once this execution is revoked, for a connection to read without holding
-	/// its execution.
-	pub fn revocation(&self) -> &Arc<AtomicBool> {
-		&self.revoked
-	}
-
-	/// The action channels every connection of this execution shares.
-	pub fn actions(&self) -> ConnectionActions {
-		self.actions.clone()
-	}
-
 	/// The identity of the start that owns this execution.
 	pub fn id(&self) -> u64 {
 		self.attempt.id()
@@ -290,13 +288,13 @@ impl WorkerExecution {
 	/// Simulate a live connection in the manager timing tests.
 	#[cfg(test)]
 	pub fn connected(&self) -> bool {
-		self.attempt.connection_changed(|| Some(true))
+		readiness::report(&self.attempt, || Some(Signal::Connected(true)))
 	}
 
 	/// Simulate the last connection closing in the manager timing tests.
 	#[cfg(test)]
 	pub fn disconnected(&self) -> bool {
-		self.attempt.connection_changed(|| Some(false))
+		readiness::report(&self.attempt, || Some(Signal::Connected(false)))
 	}
 }
 
@@ -352,7 +350,7 @@ impl WorkerConnection {
 
 	fn update(self: &Arc<Self>, connected: bool) {
 		let Some(execution) = self.execution.upgrade() else { return };
-		execution.attempt.connection_changed(|| {
+		readiness::report(&execution.attempt, || {
 			let mut endpoint = execution.endpoint.lock().expect("worker endpoint mutex poisoned");
 			if endpoint.closed {
 				return None;
@@ -365,7 +363,7 @@ impl WorkerConnection {
 				endpoint.connections.retain(|entry| !Arc::ptr_eq(entry, self));
 				endpoint.connections.push(self.clone());
 			}
-			Some(endpoint.connections.iter().any(|entry| entry.live()))
+			Some(Signal::Connected(endpoint.connections.iter().any(|entry| entry.live())))
 		});
 	}
 }

@@ -47,7 +47,7 @@ use crate::{
 		LocalActivation, PairedSsoPeer, PairingHost, ProductConnection, ProductRuntimeAdmin,
 		ProductRuntimeHost, ResponderExit, ResumePairingError, RuntimeServices, SigningHost,
 		SsoAccountHolderService,
-		worker_manager::{WorkerChatRooms, WorkerManager, WorkerOpenError},
+		worker_manager::{self, WorkerChatRooms, WorkerManager, WorkerOpenError},
 	},
 	subscription::HostInitiatedSubscriptionManager,
 	transport::Transport,
@@ -1990,20 +1990,20 @@ pub struct ProductRuntimeControl {
 /// only a footer context, which a product docks through a v0.2 call, goes out as V2.
 const RENDER_REQUEST_VERSION_EVERY_PRODUCT_DECODES: u8 = 1;
 
-impl<Role: HostRole> HostRuntime<Role> {
-	/// Prepare the execution's action queues before opening its first connection.
-	///
-	/// Host actions published during startup are buffered in these queues.
-	pub fn prepare_worker_actions(
-		&self,
+impl ConnectionActions {
+	/// Share the execution's queues, including actions published during startup.
+	pub fn for_worker<Role: HostRole>(
+		host: &HostRuntime<Role>,
 		execution: &WorkerExecution,
 		chat_supported: bool,
 		rooms: Option<Weak<dyn WorkerChatRooms>>,
-	) -> ConnectionActions {
-		execution.configure_chat(self.role.host_session().session_state(), chat_supported, rooms);
-		execution.actions()
+	) -> Self {
+		let session = host.role.host_session().session_state();
+		worker_manager::prepare_actions(execution, &session, chat_supported, rooms)
 	}
+}
 
+impl<Role: HostRole> HostRuntime<Role> {
 	/// Bind a transport connection to the execution that opened it.
 	///
 	/// The connection becomes live when the product handshakes.
@@ -2013,11 +2013,11 @@ impl<Role: HostRole> HostRuntime<Role> {
 		execution: &Arc<WorkerExecution>,
 		adapters: ConnectionAdapters,
 		sink: Arc<dyn FrameSink>,
-	) -> ProductRuntime {
+	) -> Result<ProductRuntime, WorkerOpenError> {
 		let context =
 			ProductContext::new_with_execution(execution.product().clone(), ExecutableKind::Worker);
 		let product = self.connect_product(context, adapters, sink);
-		let revoked = execution.revocation();
+		let revoked = worker_manager::revocation(execution);
 		product.transport.worker_revoked.get_or_init(|| revoked.clone());
 		let socket = product.worker_socket.get_or_init(|| {
 			Arc::new(WorkerSocket {
@@ -2032,8 +2032,9 @@ impl<Role: HostRole> HostRuntime<Role> {
 		);
 		if revoked.load(Ordering::Acquire) {
 			product.dispose();
+			return Err(WorkerOpenError::Closed);
 		}
-		product
+		Ok(product)
 	}
 
 	/// Build a transport connection for a worker on this host, with the host's default adapters.
@@ -2051,11 +2052,15 @@ impl<Role: HostRole> HostRuntime<Role> {
 		if !execution.is_current() {
 			return Err(WorkerOpenError::Closed);
 		}
-		let actions =
-			self.prepare_worker_actions(execution, self.services.chat_platform.is_some(), None);
+		let actions = ConnectionActions::for_worker(
+			self,
+			execution,
+			self.services.chat_platform.is_some(),
+			None,
+		);
 		let adapters =
 			ConnectionAdapters { actions, ..ConnectionAdapters::from_services(&self.services) };
-		Ok(self.connect_worker(execution, adapters, sink))
+		self.connect_worker(execution, adapters, sink)
 	}
 }
 

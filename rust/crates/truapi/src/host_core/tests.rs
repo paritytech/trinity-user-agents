@@ -1102,7 +1102,12 @@ fn worker_handshakes_route_calls_only_after_attachment_and_to_the_live_socket() 
 	};
 	send_frame();
 	assert_eq!(received(), 1);
+	let opening = ConnectionAdapters::from_services(&host.services);
 	host.workers().reload(&product);
+	assert_eq!(
+		host.connect_worker(&execution, opening, new_sink()).map(drop),
+		Err(crate::WorkerOpenError::Closed)
+	);
 	assert_eq!(
 		host.worker_product_runtime(&execution, new_sink()).map(drop),
 		Err(crate::WorkerOpenError::Closed)
