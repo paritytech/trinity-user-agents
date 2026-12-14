@@ -126,7 +126,7 @@ struct Demand {
 	count: usize,
 	attempt_id: u64,
 	readiness: Option<Readiness>,
-	deadline: Option<BackgroundTask>,
+	timer: Option<BackgroundTask>,
 	running_since_ms: Option<u64>,
 	crash_run: Option<CrashRun>,
 }
@@ -177,6 +177,7 @@ impl WorkerLedger {
 		self.last_attempt_id += 1;
 		let id = self.last_attempt_id;
 		let demand = self.references.get_mut(product).expect("start requires demand");
+		demand.timer.take();
 		demand.attempt_id = id;
 		demand.running_since_ms = None;
 		demand.readiness = Some(Readiness::default());
@@ -189,6 +190,12 @@ impl WorkerLedger {
 			.filter(|demand| demand.attempt_id == id && demand.readiness.is_some())
 	}
 
+	fn awaiting_retry(&mut self, product: &ProductId, id: u64) -> Option<&mut Demand> {
+		self.references
+			.get_mut(product)
+			.filter(|demand| demand.attempt_id == id && demand.readiness.is_none())
+	}
+
 	fn state(&self, product: &ProductId) -> WorkerState {
 		self.references.get(product).map_or(WorkerState::Idle, Demand::state)
 	}
@@ -197,7 +204,7 @@ impl WorkerLedger {
 		let demand = self.references.get_mut(product).expect("retiring a claimed worker");
 		let was_running = matches!(demand.state(), WorkerState::Running { .. });
 		if demand.readiness.take().is_some() {
-			demand.deadline.take();
+			demand.timer.take();
 			self.pending.push_back(LedgerEvent::Stop(demand.attempt_id));
 		}
 		if was_running {
@@ -409,13 +416,16 @@ impl WorkerManager {
 		self.drain();
 		if let Retry::After(wait) = wait {
 			let manager = Arc::downgrade(self);
-			let product = product.clone();
-			self.spawner.spawn(async move {
+			let target = product.clone();
+			let task = self.spawner.create_task(async move {
 				futures_timer::Delay::new(wait).await;
 				if let Some(manager) = manager.upgrade() {
-					manager.restart(&product, id);
+					manager.restart(&target, id);
 				}
 			});
+			if let Some(demand) = self.ledger().awaiting_retry(product, id) {
+				demand.timer = Some(task);
+			}
 		}
 		Some(wait)
 	}
@@ -441,8 +451,7 @@ impl WorkerManager {
 	fn restart(self: &Arc<Self>, product: &ProductId, id: u64) {
 		{
 			let mut ledger = self.ledger();
-			let Some(demand) = ledger.references.get(product) else { return };
-			if demand.attempt_id != id || demand.readiness.is_some() {
+			if ledger.awaiting_retry(product, id).is_none() {
 				return;
 			}
 			ledger.start(product);
@@ -464,7 +473,7 @@ impl WorkerManager {
 		if let Some(demand) = ledger.current(product, id) &&
 			demand.readiness.as_ref().is_some_and(|readiness| readiness.waiting(generation))
 		{
-			demand.deadline = Some(task);
+			demand.timer = Some(task);
 		}
 	}
 
