@@ -23,6 +23,22 @@ struct FundingProgressView: View {
     let actions: Actions
     let branding: FundingProviderBranding
 
+    /// How far the line has charged past the last report, as a share of the
+    /// way to the next dot.
+    @State private var charge: CGFloat = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// The share the line charges to while no report lands.
+    private static let fullCharge: CGFloat = 0.8
+
+    /// The icon turns at the pace the highlight runs along the line: half a
+    /// turn, which its two arrows make look whole, per run.
+    private static func iconTurn(at date: Date) -> Angle {
+        let run = FundingStepBar.shimmerDuration
+        let phase = date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: run) / run
+        return .degrees(180 * phase)
+    }
+
     var body: some View {
         Group {
             if let ended = viewModel.ended {
@@ -62,6 +78,28 @@ private extension FundingProgressView {
         Binding(get: { viewModel.cancelOffer != nil }, set: { _ in })
     }
 
+    /// A new one restarts the charge: the session moved, or started or
+    /// stopped being worked on.
+    struct ChargeRun: Equatable {
+        let position: Int
+        let isMoving: Bool
+    }
+
+    var stepPosition: Int {
+        FundingStepBar.position(steps: viewModel.steps, between: viewModel.stepsBetween)
+    }
+
+    /// Settles the line on the reported position, then lets it charge towards
+    /// the next dot, slowing as it nears it.
+    @MainActor
+    func runCharge() async {
+        withAnimation(.easeInOut(duration: 0.35)) { charge = 0 }
+        guard viewModel.isMoving, !reduceMotion else { return }
+        try? await Task.sleep(for: .milliseconds(400))
+        guard !Task.isCancelled else { return }
+        withAnimation(.easeOut(duration: 30)) { charge = Self.fullCharge }
+    }
+
     var inProgress: some View {
         VStack(spacing: DSSpacings.mediumIncreased) {
             ScrollView {
@@ -80,11 +118,14 @@ private extension FundingProgressView {
 
     var headline: some View {
         VStack(spacing: DSSpacings.small) {
-            Image(systemName: "arrow.triangle.2.circlepath")
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(viewModel.isSlow ? Color.fgWarning : Color.fgPrimary)
-                .frame(width: 40, height: 40)
-                .background(.bgSurfaceMain, in: Circle())
+            TimelineView(.animation(paused: !viewModel.isMoving || reduceMotion)) { context in
+                Image(systemName: "arrow.triangle.2.circlepath")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(viewModel.isSlow ? Color.fgWarning : Color.fgPrimary)
+                    .rotationEffect(Self.iconTurn(at: context.date))
+            }
+            .frame(width: 40, height: 40)
+            .background(.bgSurfaceMain, in: Circle())
             if let figure = viewModel.figure {
                 DSAmount(
                     amount: figure,
@@ -101,10 +142,18 @@ private extension FundingProgressView {
 
     var stepCard: some View {
         VStack(spacing: DSSpacings.zero) {
-            FundingStepBar(steps: viewModel.steps, between: viewModel.stepsBetween)
-                .padding(.horizontal, DSSpacings.mediumIncreased)
-                .padding(.vertical, DSSpacings.medium)
-                .background(.bgSurfaceMain, in: RoundedRectangle(cornerRadius: DSRadii.large))
+            FundingStepBar(
+                steps: viewModel.steps,
+                between: viewModel.stepsBetween,
+                charge: charge,
+                isMoving: viewModel.isMoving
+            )
+            .padding(.horizontal, DSSpacings.mediumIncreased)
+            .padding(.vertical, DSSpacings.medium)
+            .background(.bgSurfaceMain, in: RoundedRectangle(cornerRadius: DSRadii.large))
+            .task(id: ChargeRun(position: stepPosition, isMoving: viewModel.isMoving)) {
+                await runCharge()
+            }
 
             if let note = viewModel.note {
                 VStack(spacing: DSSpacings.extraTiny) {

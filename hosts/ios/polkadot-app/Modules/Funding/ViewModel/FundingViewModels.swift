@@ -227,6 +227,8 @@ struct FundingProgressViewModel: Equatable {
     let symbol: String
     /// Retrying or delayed: the session's icon and current step turn amber.
     let isSlow: Bool
+    /// The session is still live: its line keeps charging and its icon turns.
+    let isMoving: Bool
     let steps: [FundingStepBar.Step]
     let stepsBetween: Int
     /// The line under the steps: where a cancel stands, else the band's.
