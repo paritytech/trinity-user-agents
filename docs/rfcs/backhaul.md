@@ -9,10 +9,11 @@ status: draft
 ## Summary
 
 Backhaul is the transport a product uses to reach another user agent: a product sends a datagram
-into a channel it holds a handle for, follows the datagram to delivered or seen, and receives the
-datagram addressed to it. The user agent owns channel setup, encryption, devices and message ordering; the product
-sees a handle, a datagram id and a status. What a datagram means is defined by the layer above, such
-as Chat Extension v2, which carries its messages as datagrams.
+into the channel with a contact, follows the datagram to delivered or seen, and receives the
+datagrams addressed to it. The user agent owns channel setup, encryption, devices and ordering;
+the product sees a contact handle, a datagram id and a status. What a datagram means is defined
+by the layer above, such as [Chat Extension v2](chat-modality.md), which carries its messages as
+datagrams.
 
 ## Motivation
 
@@ -22,26 +23,25 @@ as Chat Extension v2, which carries its messages as datagrams.
 - When the other user is not a contact yet, nothing can be sent before a chat request is
   accepted. A product has no access to the chat lifecycle, so it has no way to hold a message
   until the request is accepted.
-- [Chat Extension v2](chat-modality.md) lets a product own rooms and push feed updates, but
-  refuses a product that writes as the user into a room the host keeps, and a person chat is
-  such a room. A product also cannot learn whether anything it sent arrived.
+- Chat Extension v2 lets a product own rooms and push feed updates, but refuses a product that
+  writes as the user into a room the host keeps, and a person chat is such a room. A product also
+  cannot learn whether anything it sent arrived.
 
 ## Vocabulary
 
 - **User agent (UA).** The host application of one user across their devices: it holds the
-  user's keys, contacts, and runs the core.
+  user's keys and contacts, and runs the core.
 - **Product.** A dotNS-published application that runs inside the UA under its own id, as an
   app, a widget or a worker.
-- **Datagram.** One unit the backhaul carries from a UA to the other participants of a channel:
-  predefined datagrams, like message content from base spec, or a product-defined payload.
-- **Channel.** A set of UAs that exchange signals. A peer channel has two participants and is
-  the person chat with a contact; a group channel has more.
-- **Contact handle.** The opaque value a product holds for a contact. It is not a global and
-  the product cannot turn it into one, thus a contact can't be tracked accross multiple products
+- **Datagram.** One unit the backhaul carries from one UA to the other: a message of the base
+  specification, or a product-defined payload.
+- **Channel.** The pair of UAs that exchange datagrams: the person chat with a contact.
+- **Contact handle.** The opaque value a product holds for a contact. It is not a global
+  identifier and the product cannot turn it into one, so a contact cannot be tracked across
+  products.
 
 ## Requirements
 
-- **Multiple channels.** Two UAs may exchange datagrams in more than one channel.
 - **Hidden datagrams.** An outside observer cannot read the content of a datagram.
 - **Channels exposed to products.** A product sends a datagram into a channel and follows its
   status.
@@ -49,16 +49,16 @@ as Chat Extension v2, which carries its messages as datagrams.
   the channel.
 - **Hidden identity.** A product never learns a name, an account or a statement store topic; it
   holds the contact handle and nothing else. Different products receive different handles for
-  the same channel.
-- **Anonymity.** That fact that two UAs have a channel is not exposed to third parties.
+  the same contact.
+- **Anonymity.** That two UAs share a channel is not exposed to third parties.
 - **Transport only.** The semantics of a datagram, and the interfaces built on channels, are
   defined by other notions such as the chat extension.
 - **Deferred delivery.** A datagram sent into a channel that is not established yet waits, and
   goes as soon as the channel is established.
-- **Push notifications.** A signal may be shown in a push notification.
+- **Push notifications.** A datagram may be shown in a push notification.
 - **Multidevice abstraction.** The user's devices are not exposed to products. A product sends
-  into a channel and the protocol delivers to every device of every participant.
-- **Ordering.** Datagrams are sent in the same order the product asked.
+  into a channel and the protocol delivers to every device of both participants.
+- **Ordering.** Datagrams of one product reach the other UA in the order the product sent them.
 
 ## Approach
 
@@ -70,82 +70,89 @@ The design has three parts:
 
 ### Obtaining a contact handle
 
-This RFC assumes that a product receives a contact handle from a separate source before it can send datagram to it via Backhaul. 
-For example, it can be done via a contact picker of the
-[contacts RFC](contacts-api.md), extended with a dotNS username search so that a person who is
-not a contact yet can be chosen.
+A product receives a contact handle from a separate source before it sends into the channel: the
+contact picker of the [contacts RFC](contacts-api.md), or, for a person who is not a contact yet,
+the host's username directory, which adds the person as a contact with a chat request before the
+product picks them.
 
 ### Establishing a channel and carrying a datagram
 
-A channel that does not exist yet is established by the UA, never by the product. To do that UA sends the chat request of the base specification.
+A channel that does not exist yet is established by the UA, never by the product: the UA sends
+the chat request of the base specification. Every datagram sent into a channel that is not
+established yet is kept by the UA with status `New` and goes once the channel is. Transport,
+encryption and multidevice fan-out are those of the base specification and its multidevice
+extension; a product datagram is one more content variant of a message, so push notifications
+and device sync treat it as any message. A datagram that arrives for a product is a message in
+flight for its worker, so the UA holds the worker as it does for any such message.
 
-Every datagram sent into a channel that is not established yet is kept by the UA with status
-`new` and goes once the channel is. A transport, encryption, multidevice
-fan-out are those of the base specification and its multidevice extension.
+A channel holds a bounded number of datagrams the other UA has not acknowledged. A send over
+that bound fails with `ChannelFull`, and the product sends again once the subscription shows
+earlier datagrams delivered.
 
 ### API
 
 ```rust
-/// Transport between user agents, seen by a product as channels and datagrams.
+/// Transport between user agents, seen by a product as channels and
+/// datagrams.
 ///
 /// Every method needs a session and a host that serves the backhaul;
-/// otherwise it answers `NotConnected` or `Unsupported`. 
-/// There is no execution restriction: an app and a worker of the same
-/// product see the same channels.
-#[wire_trait(id = 27)]
+/// otherwise it answers `NotConnected` or `Unsupported`. There is no
+/// execution restriction: an app and a worker of the same product see the
+/// same channels.
+#[wire_trait(id = 29)]
 #[async_trait::async_trait]
 pub trait Backhaul: Send + Sync {
-    /// Send one datagram into a channel. Returns the datagram id the statuses
-    /// are keyed on. 
-    /// `UnknownChannel` when the handle names no channel the
-    /// UA holds; 
-    /// `DatagramTooLarge` over the payload cap; 
-    /// ChannelIsFull one needs to wait recipient to read the channel;
-    #[wire(id = 1)]
+    /// Send one datagram into the channel with a contact. Returns the
+    /// datagram id the statuses are keyed on.
+    #[wire(id = 0)]
     async fn send(
         &self,
         _cx: &CallContext,
         _request: HostBackhaulSendRequest,
-    ) -> Result<HostBackhaulSendResponse, CallError<HostBackhaulSendError>>
+    ) -> Result<HostBackhaulSendResponse, CallError<HostBackhaulSendError>> {
+        Err(CallError::unavailable())
+    }
 
     /// The events of a channel for this product: the current status of each
-    /// signal it sent, the signals it received and has not acknowledged, then
-    /// every later change.
-    #[wire(id = 2)]
+    /// datagram it sent, the datagrams it received and has not acknowledged,
+    /// then every later change.
+    #[wire(id = 1)]
     async fn subscribe(
         &self,
         _cx: &CallContext,
         _request: HostBackhaulSubscribeRequest,
-    ) -> Subscription<HostBackhaulSubscribeItem, CallError<HostBackhaulSubscribeError>>
+    ) -> Subscription<HostBackhaulSubscribeItem, CallError<HostBackhaulSubscribeError>> {
+        Subscription::interrupted(CallError::unavailable())
+    }
 
-    /// Drop received signals the product has acted on. Idempotent.
-    #[wire(id = 3)]
+    /// Drop received datagrams the product has acted on. Idempotent.
+    #[wire(id = 2)]
     async fn acknowledge(
         &self,
         _cx: &CallContext,
         _request: HostBackhaulAcknowledgeRequest,
-    ) -> Result<HostBackhaulAcknowledgeResponse, CallError<HostBackhaulAcknowledgeError>>
+    ) -> Result<HostBackhaulAcknowledgeResponse, CallError<HostBackhaulAcknowledgeError>> {
+        Err(CallError::unavailable())
+    }
 }
 ```
 
 ```rust
-/// Opaque per product: the same channel gives two products two handles.
-pub struct ChannelHandle { pub bytes: Bytes32 }
-
-/// Unique in its channel, minted by the UA.
+/// Unique in its channel, minted by the UA. Also the message id of the
+/// base specification.
 pub type DatagramId = String;
 
-/// What a datagram carries. The chat variants are those of the base
-/// specification's message content; `product` and the details exchange are
-/// the additions of the backhaul.
+/// What a datagram carries.
 pub enum DatagramContent {
-    /// A message of the base specification, as the chat extension carries it.
+    /// A message of the base specification, shown in the person chat as the
+    /// chat extension draws it.
     Chat(ChatMessageBody),
-    /// A payload only the named product reads.
-    Product(ProductSignal),
+    /// A payload only the named product reads. Never shown in the person
+    /// chat.
+    Product(ProductDatagram),
 }
 
-/// A product-defined signal.
+/// A product-defined datagram.
 pub struct ProductDatagram {
     /// The product that reads the payload. Stamped by the sending UA.
     pub product_id: ProductId,
@@ -154,19 +161,19 @@ pub struct ProductDatagram {
     /// A datagram this one relates to, such as the one it answers.
     pub related_to: Option<DatagramId>,
     /// One line for a push notification and for a UA that cannot draw the
-    /// signal. `None` leaves the UA its own placeholder.
+    /// datagram. `None` leaves the UA its own placeholder.
     pub preview: Option<String>,
 }
 
-/// Where a sent signal is. Ranks are monotonic in declaration order.
+/// Where a sent datagram is. Ranks are monotonic in declaration order.
 pub enum OutgoingDatagramStatus {
     /// Kept by the UA; the channel may not be established yet.
     New,
     /// Submitted to the statement store.
     Sent,
-    /// Acknowledged by a device of every other participant.
+    /// Acknowledged by a device of the other participant.
     Delivered,
-    /// Shown to every other participant, where their UAs send receipts.
+    /// Shown to the other participant, where their UA sends receipts.
     Seen,
     /// Will never be delivered.
     Failed,
@@ -174,31 +181,67 @@ pub enum OutgoingDatagramStatus {
 
 /// One change in a channel.
 pub enum ChannelEvent {
-    /// The status of signals this product sent.
+    /// The status of datagrams this product sent.
     OutgoingStatuses(Vec<(DatagramId, OutgoingDatagramStatus)>),
-    /// Signals addressed to this product.
-    IncomingSignals(Vec<IncomingDatagram>),
+    /// Datagrams addressed to this product.
+    IncomingDatagrams(Vec<IncomingDatagram>),
 }
 
 /// A received datagram.
 pub struct IncomingDatagram {
     pub id: DatagramId,
-    /// The handle of the participant that sent it, in this product's handle
-    /// space.
+    /// The sender, in this product's handle space.
     pub from: ContactHandle,
     pub content: DatagramContent,
     /// Milliseconds since the Unix epoch, as the sender stamped it.
     pub timestamp: u64,
 }
 
-pub struct HostBackhaulSendRequest { pub destination: ContactHandle, pub content: SignalContent }
+pub struct HostBackhaulSendRequest {
+    pub destination: ContactHandle,
+    pub content: DatagramContent,
+}
 pub struct HostBackhaulSendResponse { pub datagram_id: DatagramId }
-pub struct HostBackhaulSubscribeRequest { pub channel: ChannelHandle, datagrams: Set<DatagramId> }
+pub enum HostBackhaulSendError {
+    /// No session.
+    NotConnected,
+    /// The handle names no contact the UA holds.
+    UnknownChannel,
+    /// The payload is over the cap.
+    DatagramTooLarge,
+    /// The channel holds its bound of unacknowledged datagrams.
+    ChannelFull,
+}
+
+pub struct HostBackhaulSubscribeRequest {
+    pub channel: ContactHandle,
+    /// The sent datagrams whose status to follow. Empty follows every
+    /// datagram this product sent into the channel.
+    pub datagrams: Vec<DatagramId>,
+}
 pub struct HostBackhaulSubscribeItem { pub event: ChannelEvent }
-pub struct HostBackhaulAcknowledgeRequest { pub signal_ids: Vec<DatagramId> }
+pub enum HostBackhaulSubscribeError { NotConnected, UnknownChannel }
+
+pub struct HostBackhaulAcknowledgeRequest { pub datagram_ids: Vec<DatagramId> }
+pub struct HostBackhaulAcknowledgeResponse {}
+pub enum HostBackhaulAcknowledgeError { NotConnected }
 ```
 
 `Sent` is the submission of the statement; `Delivered` is the transport acknowledgement of the
-base specification; `Seen` is a receipt the receiving UA sends only for product signals and only
-when its user allows receipts. In a group channel `Delivered` and `Seen` mean every other
-participant.
+base specification; `Seen` is a receipt the receiving UA sends only for product datagrams and
+only when its user allows receipts.
+
+### Permission model
+
+The pick is the consent: the user choosing a contact for a product in UA interface allows that
+product to send into that channel until the contact is removed or blocked, which is the
+revocation the contacts RFC defines. A handle the UA cannot resolve answers `UnknownChannel`.
+The UA bounds a product to a fixed number of sends an hour.
+
+## Open questions
+
+- Whether the handle of a channel is the contact handle of `contacts.pick`, which the contacts
+  RFC keys per user so that every product gets the same value, or a handle minted per product as
+  required above.
+- Whether the receiving UA reports `Seen` when the product acknowledges a datagram, or when the
+  product tells it the datagram was shown.
