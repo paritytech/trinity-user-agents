@@ -332,6 +332,31 @@ impl WorkerObserver for Observer {
 }
 
 #[tokio::test]
+async fn releasing_a_claim_ends_only_its_own_waits() {
+	let (runtime, views, product) = setup();
+	let chat = runtime.claim_worker(product.clone()).unwrap();
+	let pocket = runtime.claim_worker(product.clone()).unwrap();
+	let (chat_send, chat_states) = mpsc::channel();
+	let (pocket_send, pocket_states) = mpsc::channel();
+	let _chat_wait = chat.wait_for_execution(Arc::new(Observer(chat_send.clone()))).unwrap();
+	let _pocket_wait = pocket.wait_for_execution(Arc::new(Observer(pocket_send))).unwrap();
+	chat.release();
+	assert_eq!(chat_states.recv_timeout(Duration::from_secs(5)).unwrap(), None);
+
+	let attempt = views.latest();
+	let owner = open(&attempt).unwrap();
+	attempt.module_started();
+	let _socket = connect(&owner).await;
+	let execution = running(&runtime, &product).unwrap();
+	let next = || pocket_states.recv_timeout(Duration::from_secs(5)).unwrap();
+	assert_eq!([next(), next()], [Some(WorkerState::Running { execution }), None]);
+	assert!(
+		chat.wait_for_execution(Arc::new(Observer(chat_send))).is_none(),
+		"a released claim cannot borrow another consumer's execution"
+	);
+}
+
+#[tokio::test]
 async fn an_observer_waits_in_pending_while_a_failed_worker_is_retried() {
 	let (runtime, views, product) = setup();
 	let (send, receive) = mpsc::channel();
@@ -654,8 +679,9 @@ async fn a_worker_renders_on_the_surviving_socket_until_the_last_one_closes() {
 		assert!(attempt.module_started(), "a current attempt accepts its module start");
 		let first = dial(&url).await;
 		std::assert_matches!(updates.next(), Some(WorkerState::Running { .. }));
-		let second = dial(&url).await;
-		std::assert_matches!(updates.next(), Some(WorkerState::Running { .. }));
+		let mut second = dial(&url).await;
+		let execution = running(&runtime, &product).unwrap();
+		let _newest = render_over(&execution, &mut second).await;
 		let (mut closing, mut survivor) =
 			if close_newest { (second, first) } else { (first, second) };
 		closing.close(None).await.unwrap();
@@ -663,11 +689,13 @@ async fn a_worker_renders_on_the_surviving_socket_until_the_last_one_closes() {
 			|| bridge_closed_leaving(&callbacks, 1),
 			"the bridge has closed one of the two sockets",
 		);
-		let execution = running(&runtime, &product).expect("one socket is still live");
 		let _render = render_over(&execution, &mut survivor).await;
 		survivor.close(None).await.unwrap();
-		let unavailable = updates.find(|state| !matches!(state, WorkerState::Running { .. }));
-		std::assert_matches!(unavailable, Some(WorkerState::Pending));
+		assert_eq!(
+			updates.next(),
+			Some(WorkerState::Pending),
+			"an overlapping socket must not restart consumers of the same execution"
+		);
 		let _restored = dial(&url).await;
 		std::assert_matches!(updates.next(), Some(WorkerState::Running { .. }));
 		assert_eq!(views.starts.lock().unwrap().len(), 1);

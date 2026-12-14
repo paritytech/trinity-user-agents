@@ -37,6 +37,7 @@ import type {
   WorkerProductRuntime,
   WorkerAttempt,
   WasmWorkerExecution,
+  WasmWorkerListener,
 } from "./wasm-module.js";
 import { errorMessage } from "./error.js";
 import {
@@ -394,37 +395,16 @@ ctx.addEventListener("message", (ev: MessageEvent<MainToWorker>) => {
       workerAttempts.get(msg.attemptId)?.attempt.failed(msg.reason);
       break;
     case "reloadWorker":
-      host?.runtime.reloadWorker(msg.productId);
+      withWorkerProduct(() => host?.runtime.reloadWorker(msg.productId));
       break;
     case "observeWorker": {
       const { productId, observationId } = msg;
-      const observation = host?.runtime.observeWorker(
-        productId,
-        (...[state, execution]) => {
-          if (state === "finished") {
-            postToMain({ kind: "workerObservationFinished", observationId });
-            return;
-          }
-          if (state !== "running") {
-            postToMain({
-              kind: "workerState",
-              observationId,
-              state: { state },
-            });
-            return;
-          }
-          const executionId = execution.id;
-          const entry = workerAttempts.get(executionId);
-          if (entry && !entry.execution) entry.execution = execution;
-          else execution.free();
-          postToMain({
-            kind: "workerState",
-            observationId,
-            state: { state, executionId },
-          });
-        },
+      const listen = workerListener(observationId);
+      const observation = withWorkerProduct(() =>
+        host?.runtime.observeWorker(productId, listen),
       );
       if (observation) workerObservations.set(observationId, observation);
+      else listen("finished");
       break;
     }
     case "unobserveWorker":
@@ -700,6 +680,42 @@ ctx.addEventListener("message", (ev: MessageEvent<MainToWorker>) => {
     }
   }
 });
+
+function withWorkerProduct<T>(operation: () => T): T | undefined {
+  try {
+    return operation();
+  } catch (error) {
+    // The core rejects malformed product IDs with a string. Wasm traps must still surface.
+    if (typeof error !== "string") throw error;
+    console.warn("[truapi worker]", error);
+  }
+}
+
+function workerListener(observationId: number): WasmWorkerListener {
+  return (...[state, execution]) => {
+    if (state === "finished") {
+      postToMain({ kind: "workerObservationFinished", observationId });
+      return;
+    }
+    if (state !== "running") {
+      postToMain({
+        kind: "workerState",
+        observationId,
+        state: { state },
+      });
+      return;
+    }
+    const executionId = execution.id;
+    const entry = workerAttempts.get(executionId);
+    if (entry && !entry.execution) entry.execution = execution;
+    else execution.free();
+    postToMain({
+      kind: "workerState",
+      observationId,
+      state: { state, executionId },
+    });
+  };
+}
 
 async function disposeCore(coreId: number): Promise<void> {
   const core = cores.get(coreId);

@@ -119,7 +119,6 @@ enum Retry {
 struct CrashRun {
 	crashes: u32,
 	backoff: Backoff,
-	last_exit_ms: u64,
 }
 
 #[derive(Default)]
@@ -128,7 +127,7 @@ struct Demand {
 	attempt_id: u64,
 	readiness: Option<Readiness>,
 	deadline: Option<BackgroundTask>,
-	ran: bool,
+	running_since_ms: Option<u64>,
 	crash_run: Option<CrashRun>,
 }
 
@@ -179,7 +178,7 @@ impl WorkerLedger {
 		let id = self.last_attempt_id;
 		let demand = self.references.get_mut(product).expect("start requires demand");
 		demand.attempt_id = id;
-		demand.ran = false;
+		demand.running_since_ms = None;
 		demand.readiness = Some(Readiness::default());
 		self.pending.push_back(LedgerEvent::Start(product.clone(), id));
 	}
@@ -215,15 +214,20 @@ pub struct WorkerManager {
 	crash_observer: OnceLock<Arc<dyn WorkerCrashObserver>>,
 	spawner: Spawner,
 	startup_deadline: Duration,
+	now_ms: fn() -> u64,
 }
 
 impl WorkerManager {
 	/// Create a manager whose deadlines and retries run on the host's executor.
 	pub fn new(spawner: Spawner) -> Arc<Self> {
-		Self::new_with_startup_deadline(spawner, STARTUP_DEADLINE)
+		Self::new_with_timing(spawner, STARTUP_DEADLINE, crate::current_unix_millis)
 	}
 
-	fn new_with_startup_deadline(spawner: Spawner, startup_deadline: Duration) -> Arc<Self> {
+	fn new_with_timing(
+		spawner: Spawner,
+		startup_deadline: Duration,
+		now_ms: fn() -> u64,
+	) -> Arc<Self> {
 		Arc::new(Self {
 			ledger: Mutex::default(),
 			opener: OnceLock::new(),
@@ -231,6 +235,7 @@ impl WorkerManager {
 			crash_observer: OnceLock::new(),
 			spawner,
 			startup_deadline,
+			now_ms,
 		})
 	}
 
@@ -380,8 +385,8 @@ impl WorkerManager {
 		id: u64,
 		reason: WorkerFailure<'_>,
 		deadline: Option<u64>,
-		now: u64,
 	) -> Option<Retry> {
+		let now = (self.now_ms)();
 		let wait = {
 			let mut ledger = self.ledger();
 			let demand = ledger.current(product, id)?;
@@ -416,21 +421,17 @@ impl WorkerManager {
 	}
 
 	fn record_crash(demand: &mut Demand, now: u64) -> (u32, Retry) {
-		if demand.ran &&
-			demand
-				.crash_run
-				.as_ref()
-				.is_some_and(|run| now.saturating_sub(run.last_exit_ms) > CRASH_RUN_WINDOW_MS)
+		if demand
+			.running_since_ms
+			.is_some_and(|since| now.saturating_sub(since) > CRASH_RUN_WINDOW_MS)
 		{
 			demand.crash_run = None;
 		}
 		let run = demand.crash_run.get_or_insert_with(|| CrashRun {
 			crashes: 0,
 			backoff: Backoff::new(RESTART_BACKOFF_FIRST, RESTART_BACKOFF_LONGEST),
-			last_exit_ms: now,
 		});
 		run.crashes = run.crashes.saturating_add(1);
-		run.last_exit_ms = now;
 		(
 			run.crashes,
 			if run.crashes == 1 { Retry::Now } else { Retry::After(run.backoff.next_pause()) },
@@ -456,13 +457,7 @@ impl WorkerManager {
 		let task = self.spawner.create_task(async move {
 			futures_timer::Delay::new(after).await;
 			if let Some(manager) = weak.upgrade() {
-				manager.fail(
-					&target,
-					id,
-					WorkerFailure::Timeout,
-					Some(generation),
-					crate::current_unix_millis(),
-				);
+				manager.fail(&target, id, WorkerFailure::Timeout, Some(generation));
 			}
 		});
 		let mut ledger = self.ledger();
@@ -575,7 +570,10 @@ impl WorkerManager {
 	/// Whether this attempt has ever reached Running.
 	#[cfg(test)]
 	pub fn ran(&self, product: &ProductId) -> bool {
-		self.ledger().references.get(product).is_some_and(|demand| demand.ran)
+		self.ledger()
+			.references
+			.get(product)
+			.is_some_and(|demand| demand.running_since_ms.is_some())
 	}
 
 	/// Whether an engine callback can acquire the worker ledger.
