@@ -89,7 +89,7 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
     }
 
     func reloadWorker(of productId: ProductId) {
-        let runtime = lock.withLock { sessionEnded ? nil : cachedRuntime }
+        let runtime = lock.withLock { cachedRuntime }
         runtime?.reloadWorker(productId: productId)
     }
 
@@ -141,7 +141,6 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         lock.lock()
         defer { lock.unlock() }
 
-        guard !sessionEnded else { throw CancellationError() }
         if let cachedRuntime {
             return cachedRuntime
         }
@@ -174,6 +173,11 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         )
 
         let runtime = try TrUAPIHostRuntime(bridge: bridge, runtimeConfig: runtimeConfig, workerEngine: workerEngine)
+        // A runtime built after the session ended still serves its other
+        // callers, with no workers.
+        if sessionEnded {
+            runtime.shutdownProductWorkers()
+        }
         if handedOverKey != nil {
             deviceEncryptionKeys.forgetHandedOverKey()
         }
