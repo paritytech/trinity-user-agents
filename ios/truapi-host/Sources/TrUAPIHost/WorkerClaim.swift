@@ -1,18 +1,14 @@
 import Foundation
-import os
 
 public protocol WorkerClaim: Sendable {
-    /// Returns the next ready execution for this claim's product, or nil on release, session shutdown or cancellation.
+    /// Returns the next ready execution for this claim's product, or nil on session shutdown or cancellation.
     func waitForExecution() async -> WorkerExecution?
     func release()
 }
 
 final class ProductWorkerClaim: WorkerClaim {
-    private typealias Wait = Task<WorkerExecution?, Never>
-
     private let native: WorkerHold
     private let states: @Sendable () -> AsyncStream<WorkerState>
-    private let waits = OSAllocatedUnfairLock<[UUID: Wait]?>(initialState: [:])
 
     init(_ native: WorkerHold, states: @escaping @Sendable () -> AsyncStream<WorkerState>) {
         self.native = native
@@ -20,36 +16,13 @@ final class ProductWorkerClaim: WorkerClaim {
     }
 
     func waitForExecution() async -> WorkerExecution? {
-        guard !Task.isCancelled else { return nil }
-        let id = UUID()
-        let task = waits.withLock { waits -> Wait? in
-            guard waits != nil else { return nil }
-            let task = Wait { [states] in
-                for await state in states() {
-                    guard !Task.isCancelled else { break }
-                    if case let .running(execution) = state { return execution }
-                }
-                return nil
-            }
-            waits?[id] = task
-            return task
+        for await state in states() {
+            if case let .running(execution) = state { return execution }
         }
-        guard let task else { return nil }
-        defer { waits.withLock { $0?[id] = nil } }
-        return await withTaskCancellationHandler {
-            await task.value
-        } onCancel: {
-            task.cancel()
-        }
+        return nil
     }
 
     func release() {
-        let pending = waits.withLock { waits in
-            defer { waits = nil }
-            return waits
-        }
-        guard let pending else { return }
-        for task in pending.values { task.cancel() }
         native.release()
     }
 }

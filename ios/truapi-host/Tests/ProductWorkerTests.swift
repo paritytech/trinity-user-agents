@@ -33,7 +33,6 @@ struct ProductWorkerTests {
         materials.cancel()
         let render = try execution.render(ProductRendererRenderRequest(context: .pocketCard(cardId: "live"), payload: Data()))
         chat.release()
-        #expect(await chat.waitForExecution() == nil)
         try runtime.publishWorkerRendererAction(productId: product, action: HostRendererActionSubscribeItem(
             context: .pocketCard(cardId: "live"), actionId: "tap", payload: Data()
         ))
@@ -47,16 +46,14 @@ struct ProductWorkerTests {
     }
 
     @Test(.timeLimit(.minutes(1)))
-    func releasingAPendingClaimEndsItsWaitWhileAnotherClaimKeepsTheWorker() async throws {
+    func aPendingWaitEndsWhenTheSessionEnds() async throws {
         let runtime = try makeRuntime(NoWorkers())
-        defer { runtime.shutdownProductWorkers() }
         let product = try ProductId("worker.testnet")
-        let first = try #require(runtime.claimWorker(productId: product))
-        let second = try #require(runtime.claimWorker(productId: product))
-        defer { second.release() }
+        let claim = try #require(runtime.claimWorker(productId: product))
+        defer { claim.release() }
 
-        async let execution = first.waitForExecution()
-        first.release()
+        async let execution = claim.waitForExecution()
+        runtime.shutdownProductWorkers()
         #expect(await execution == nil)
     }
 
