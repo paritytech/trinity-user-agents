@@ -42,19 +42,14 @@ final class MockProductExecution: WorkerExecution, TrUAPIProductExecutionProtoco
 
     private let renderSignal: AsyncStream<Void>.Continuation
     private var renderSignals: AsyncStream<Void>.AsyncIterator
-    private let closeSignal: AsyncStream<Void>.Continuation
-    private var closeSignals: AsyncStream<Void>.AsyncIterator
     private let themeSignal: AsyncStream<Void>.Continuation
     private var themeSignals: AsyncStream<Void>.AsyncIterator
 
     init() {
         let (renders, renderContinuation) = AsyncStream.makeStream(of: Void.self)
-        let (closes, closeContinuation) = AsyncStream.makeStream(of: Void.self)
         let (themes, themeContinuation) = AsyncStream.makeStream(of: Void.self)
         renderSignal = renderContinuation
         renderSignals = renders.makeAsyncIterator()
-        closeSignal = closeContinuation
-        closeSignals = closes.makeAsyncIterator()
         themeSignal = themeContinuation
         themeSignals = themes.makeAsyncIterator()
         super.init(noHandle: .init())
@@ -65,11 +60,6 @@ final class MockProductExecution: WorkerExecution, TrUAPIProductExecutionProtoco
     /// Returns once a `render` call has happened that no earlier call to this method consumed.
     func awaitRenderRequest() async {
         _ = await renderSignals.next()
-    }
-
-    /// Returns once a `close` call has happened that no earlier call to this method consumed.
-    func awaitClose() async {
-        _ = await closeSignals.next()
     }
 
     /// Returns once a theme notification has happened that no earlier call to this method consumed.
@@ -88,7 +78,6 @@ final class MockProductExecution: WorkerExecution, TrUAPIProductExecutionProtoco
 
     func close() {
         closeCallCount += 1
-        closeSignal.yield()
     }
 
     override func publishChatAction(action: HostChatActionSubscribeItem) throws {

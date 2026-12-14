@@ -11,10 +11,8 @@ import TrUAPIHost
 /// one runtime, so a worker script is given the same engine whichever surface
 /// asked for it.
 ///
-/// An actor so `start` and `dispose` never race. Actors are reentrant, so
-/// `dispose` flips `disposed` before its first await and `start` re-checks it
-/// after every one: `dispose` runs once, so an engine booted by a start it
-/// overtook would never be destroyed.
+/// A stop can interrupt startup at any suspension, including a navigation
+/// that never returns.
 actor TrUAPIWorkerRuntime {
     private let productUrl: URL
     private let executionModel: RustRuntimeEnvironment.ExecutionModel
@@ -74,8 +72,6 @@ actor TrUAPIWorkerRuntime {
         self.engine = nil
         await engine?.destroy()
 
-        executionModel.execution.stopWsBridge()
-        executionModel.execution.close()
         executionModel.chainConnections.closeAll()
 
         logger.debug("[truapi] worker stopped: \(productUrl)")
@@ -88,21 +84,18 @@ actor TrUAPIWorkerRuntime {
         onEngineLost: @escaping @Sendable () -> Void
     ) async throws -> JSEngineProtocol {
         let jsEngine = engineFactory()
-        do {
-            await jsEngine.registerJSDeviceCapabilityHandler(
-                executionModel.osPermissionAsker.makeDeviceCapabilityHandler(
-                    execution: executionModel.execution
-                )
+        engine = jsEngine
+        await jsEngine.registerJSDeviceCapabilityHandler(
+            executionModel.osPermissionAsker.makeDeviceCapabilityHandler(
+                execution: executionModel.execution
             )
-            await jsEngine.onTermination(onEngineLost)
-            try checkNotDisposed()
-            try await jsEngine.initialize(with: scripts)
-            guard await jsEngine.getState() == .ready else { throw ScriptExecutorError.engineInitFailed }
-            try checkNotDisposed()
-        } catch {
-            await jsEngine.destroy()
-            throw error
-        }
+        )
+        await jsEngine.onTermination(onEngineLost)
+        try checkNotDisposed()
+        try await jsEngine.initialize(with: scripts)
+        let state = await jsEngine.getState()
+        try checkNotDisposed()
+        guard state == .ready else { throw ScriptExecutorError.engineInitFailed }
 
         let monitor = JSEngineMonitor(
             engine: jsEngine,
@@ -112,7 +105,6 @@ actor TrUAPIWorkerRuntime {
         monitor.start()
         engineMonitor = monitor
 
-        engine = jsEngine
         return jsEngine
     }
 
