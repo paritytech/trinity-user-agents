@@ -25,6 +25,11 @@ final class StubWorkerRuntime: ProductWorkerRuntime, @unchecked Sendable {
         states.send(executions.mapValues { .running(execution: $0) })
     }
 
+    func publishWorkerRendererAction(productId: ProductId, action: HostRendererActionSubscribeItem) throws {
+        guard case let .running(execution) = states.value[productId] else { throw ProductRuntimeError.NotConnected }
+        try (execution as? MockProductExecution)?.publishRendererAction(action: action)
+    }
+
     func workerExecutionState(productId: ProductId) -> AsyncStream<WorkerState> {
         observations.withLock { $0.started += 1 }
         let iterator = StateIterator(states.makeAsyncIterator())

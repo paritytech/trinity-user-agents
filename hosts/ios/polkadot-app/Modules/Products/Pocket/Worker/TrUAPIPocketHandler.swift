@@ -31,9 +31,7 @@ final class TrUAPIPocketHandler: PocketFaceStreaming, Sendable {
 
     private struct State {
         var claim: (any WorkerClaim)?
-        var following: Task<Void, Never>?
-        /// The execution of the worker while it runs, which presses go to.
-        var execution: WorkerExecution?
+        var started = false
         var disposed = false
     }
 
@@ -52,13 +50,8 @@ final class TrUAPIPocketHandler: PocketFaceStreaming, Sendable {
     func start() async throws {
         let host = try runtime()
         try state.withLock { state in
-            guard !state.disposed, state.following == nil else { throw CancellationError() }
-
-            state.following = Task { [weak self, productId] in
-                for await worker in host.workerExecutionState(productId: productId) {
-                    self?.state.withLock { if !$0.disposed { $0.execution = worker.execution } }
-                }
-            }
+            guard !state.disposed, !state.started else { throw CancellationError() }
+            state.started = true
         }
 
         // Claimed outside the lock: the core can run the worker engine on this
@@ -78,16 +71,11 @@ final class TrUAPIPocketHandler: PocketFaceStreaming, Sendable {
     }
 
     func dispose() {
-        let (claim, following) = state.withLock { state in
+        let claim = state.withLock { state in
             state.disposed = true
-            defer {
-                state.claim = nil
-                state.following = nil
-                state.execution = nil
-            }
-            return (state.claim, state.following)
+            defer { state.claim = nil }
+            return state.claim
         }
-        following?.cancel()
         claim?.release()
     }
 
@@ -102,10 +90,9 @@ final class TrUAPIPocketHandler: PocketFaceStreaming, Sendable {
     }
 
     func send(action: String, payload: Data, for key: PocketCardKey) {
-        guard let execution = state.withLock({ $0.execution }) else { return }
-
         do {
-            try execution.publishRendererAction(
+            try runtime().publishWorkerRendererAction(
+                productId: key.productId,
                 action: HostRendererActionSubscribeItem(
                     context: .pocketCard(cardId: key.cardId.value),
                     actionId: action,

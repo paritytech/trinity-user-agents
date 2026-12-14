@@ -115,7 +115,7 @@ final class MockProductExecution: WorkerExecution, TrUAPIProductExecutionProtoco
         return subscription
     }
 
-    override func publishRendererAction(action: HostRendererActionSubscribeItem) throws {
+    func publishRendererAction(action: HostRendererActionSubscribeItem) throws {
         publishedRendererActions.append(action)
     }
 

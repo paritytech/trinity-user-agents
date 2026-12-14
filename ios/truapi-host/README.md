@@ -276,7 +276,8 @@ they share keep their fetch.
 On the observed worker execution, `publishChatAction` delivers a user's action
 to the product and buffers up to 64 actions before it subscribes. `notifyChatRoomsChanged`
 republishes the room list. `render` streams `RendererNode` trees for one render
-context, and `publishRendererAction` delivers an action to the product. On the
+context. `runtime.publishWorkerRendererAction(productId:action:)` delivers a
+press to the product's running worker, whichever execution that is. On the
 owning product connection, `sessionChatIdentityKey` reads the session's X25519
 chat identity private key, which must not be logged or persisted. A feature calls
 `runtime.claimWorker(productId:)` when it needs the worker and calls `release()`

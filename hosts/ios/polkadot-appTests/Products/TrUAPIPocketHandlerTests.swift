@@ -116,4 +116,8 @@ private final class ClaimInterruptingRuntime: ProductWorkerRuntime, @unchecked S
     func workerExecutionState(productId: ProductId) -> AsyncStream<WorkerState> {
         stub.workerExecutionState(productId: productId)
     }
+
+    func publishWorkerRendererAction(productId: ProductId, action: HostRendererActionSubscribeItem) throws {
+        try stub.publishWorkerRendererAction(productId: productId, action: action)
+    }
 }
