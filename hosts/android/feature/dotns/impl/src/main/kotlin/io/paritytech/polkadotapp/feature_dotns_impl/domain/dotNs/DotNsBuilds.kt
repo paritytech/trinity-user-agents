@@ -53,7 +53,7 @@ internal class DotNsBuilds @Inject constructor(
         nameStorage.putAll(mapOf(dotNsName to storedName.copy(served = change(storedName.served))))
     }
 
-    suspend fun recordLatest(latest: Map<DotNsName, DotNsNameChange>) = lock.withLock {
+    suspend fun recordLatest(latest: Map<DotNsName, DotNsNameChange>): Set<DotNsName> = lock.withLock {
         latest.keys.forEach(::markReadFromChain)
         val storedNames = latest.mapNotNull { (name, change) ->
             nameStorage.get(name)?.let { storedName -> name to storedName.copy(update = change.comparedTo(storedName.served)) }
@@ -62,6 +62,8 @@ internal class DotNsBuilds @Inject constructor(
 
         nameStorage.putAll(storedNames)
         (replacedUpdates + latest.values.mapNotNull { it.contentHash }).forEach { deleteUnlessReferenced(it) }
+
+        storedNames.filterValues { it.update != null }.keys
     }
 
     suspend fun applyUpdates(dotNsNames: Collection<DotNsName>): Set<DotNsName> = lock.withLock {

@@ -308,6 +308,8 @@
     <string name="spa_browser_menu_reload">Reload</string>
     <string name="spa_browser_menu_share">Share</string>
     <string name="spa_browser_menu_close_app">Close app</string>
+    <string name="product_update_notice_message">%1$s has an update</string>
+    <string name="product_update_notice_action">Update</string>
     <string name="spa_browser_page_no_app_surface">This app isn\'t available on this device.</string>
     <string name="product_resolution_error_malformed_manifest">This app is set up in a way Polkadot can\'t read. Contact the app\'s developer.</string>
     <string name="product_resolution_error_unknown">Couldn\'t load this app.</string>
