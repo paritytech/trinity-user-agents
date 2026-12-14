@@ -81,6 +81,30 @@ struct MaterialsFaceTests {
         #expect(redrawn !== drawn)
     }
 
+    /// `Elapsed` restarts with each new tree, so a renderer a new tree keeps starts its clock again at its next
+    /// frame. A repeat of the same tree's resolution keeps the clock.
+    @Test func aRendererANewTreeKeepsStartsElapsedAgain() async throws {
+        let harness = try makeHarness()
+        harness.face.show(.string(text: "face"))
+        let first = try harness.resolution(at: 0)
+        let drawn = try drawnLayer(material: 1)
+        try await awaitChange(of: { harness.face.materials }) { first.push(drawing([drawn])) }
+        try await awaitUntil { harness.face.renderer(at: 0, childrenSettled: true) != nil }
+        let renderer = try #require(harness.face.renderer(at: 0, childrenSettled: true))
+        _ = renderer.elapsed(at: 5)
+        try await awaitChange(of: { harness.face.materials }) {
+            first.push(withPlainNodeAppended(drawing([drawn])))
+        }
+        let originAfterRepeat = renderer.elapsedOrigin
+
+        harness.face.show(.string(text: "next tree"))
+        let second = try harness.resolution(at: 1)
+        try await awaitChange(of: { harness.face.materials }) { second.push(drawing([drawn])) }
+
+        #expect(harness.face.renderer(at: 0, childrenSettled: true) === renderer)
+        #expect([originAfterRepeat, renderer.elapsedOrigin] == [5, nil])
+    }
+
     @Test func aNodeOverBudgetIsReportedLimitExceededOnceAndStaysPlain() async throws {
         let harness = try makeHarness()
         harness.face.show(.string(text: "face"))

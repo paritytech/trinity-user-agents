@@ -219,3 +219,15 @@ fn a_touch_node_past_a_limit_takes_no_touch() {
 	let eight = touch(true, vec![TouchCondition::TrailCovers(600); 8], vec![finger()]);
 	assert_eq!(touch_nodes(&eight), [true]);
 }
+
+/// A refused `Touch` node adds nothing to the per-tree totals, so four valid
+/// nodes after it all take touch.
+#[test]
+fn a_refused_touch_node_leaves_the_four_slots_to_valid_ones() {
+	let finger = || touch_layer(vec![Parameter::Touch]);
+	let refused = touch(false, vec![TouchCondition::TrailCovers(600)], vec![finger()]);
+	let valid = (0..4).map(|_| touch(false, Vec::new(), vec![finger()]));
+	let refused_first = tree(std::iter::once(refused).chain(valid).collect());
+
+	assert_eq!(touch_nodes(&refused_first), [false, true, true, true, true]);
+}

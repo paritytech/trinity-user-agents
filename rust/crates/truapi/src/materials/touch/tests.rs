@@ -114,6 +114,38 @@ fn a_tap_fires_every_time_and_a_touch_that_moved_fires_nothing() {
 	assert!(tap(&mut area, 10.0).is_empty());
 }
 
+/// A tap counts only when the finger lands and lifts inside its region, so a
+/// button drawn on half the card ignores a touch that crosses its edge.
+#[test]
+fn a_tap_that_lands_or_lifts_outside_its_region_fires_nothing() {
+	let left_half = Region { x: 0, y: 0, width: 500, height: 1000 };
+	let mut area = TouchArea::new(props(None, vec![(TouchCondition::Tap(left_half), "flip")]), 300.0, 200.0, 0.0);
+	let tap = |area: &mut TouchArea, down: f64, up: f64| {
+		let mut actions = area.touch(TouchPhase::Down, down, 100.0, 0.0);
+		actions.extend(area.touch(TouchPhase::Up, up, 100.0, 0.1));
+		actions
+	};
+
+	assert_eq!(
+		[tap(&mut area, 140.0, 146.0), tap(&mut area, 146.0, 155.0), tap(&mut area, 155.0, 146.0)],
+		[vec!["flip".to_string()], Vec::new(), Vec::new()]
+	);
+}
+
+/// When the scroll around the node takes the finger, the shader sees it lift
+/// at that moment, and the lift that follows fires nothing.
+#[test]
+fn a_cancelled_touch_reads_as_lifted_and_fires_nothing() {
+	let whole = Region { x: 0, y: 0, width: 1000, height: 1000 };
+	let mut area = TouchArea::new(props(None, vec![(TouchCondition::Tap(whole), "flip")]), 300.0, 200.0, 0.0);
+	area.touch(TouchPhase::Down, 30.0, 50.0, 1.0);
+	area.touch(TouchPhase::Cancel, 30.0, 50.0, 2.0);
+	let lift = area.touch(TouchPhase::Up, 30.0, 50.0, 2.1);
+
+	let lifted = TouchInputs { touch: vec![0.1, 0.25, 0.1, 0.25], state: vec![0.0, 1.0], replay: 0.0 };
+	assert_eq!((area.inputs(3.0), lift), (lifted, Vec::<String>::new()));
+}
+
 #[test]
 fn the_shader_values_follow_the_finger() {
 	let mut area = TouchArea::new(props(None, Vec::new()), 300.0, 200.0, 0.0);

@@ -83,7 +83,7 @@ pub mod latest {
 		ChatActions, ChatBotRegistrationStatus, ChatCustomMessage, ChatFile, ChatMedia,
 		ChatMessageContent, ChatReaction, ChatRichText, ChatRoom, ChatRoomParticipation,
 		CodeFormat, ColorToken, ColumnProps, ContactHandle, ContactPickOutcome, ContentAlignment,
-		ContextualAlias, DerivationIndex, Dimensions, DurableTransactionName,
+		ContextualAlias, DerivationIndex, Dimensions, DragAxis, DurableTransactionName,
 		FUNDING_DEPOSIT_URI_MAX_BYTES, FUNDING_DETAIL_MAX_BYTES, FUNDING_DETAIL_MAX_CHARS,
 		FundingAssignment, FundingCancelAnswer, FundingCancelDecision, FundingDeposit,
 		FundingDetail, FundingDirection, FundingFact, FundingFailure, FundingFrameOutcome,
@@ -98,11 +98,12 @@ pub mod latest {
 		NftPurseItemKey, NftPurseOwner, NftPursePaymentTransmissionChannel, NftPursePurse,
 		NftPurseReceiveKey, NftPurseStatus, OperationStartedResult, Parameter, PaymentTopUpSource,
 		PocketCard, PocketCardSide, ProductAccount, ProductAccountId, ProductProofContext,
-		RawPayload, RegisteredRingVrfKey, RemotePermission, RendererNode, ResourceAllocationError,
-		RetryRules, RetryableFailures, RingLocation, RingLocationJunction, RingVrfKeyDisclosure,
-		RowProps, RuntimeApi, RuntimeSpec, RuntimeType, ScanOutcome, Shape, SignedStatement, Size,
-		Statement, StatementProof, StatementTopic, StorageQueryItem, StorageQueryType,
-		StorageResultItem, TextFieldProps, TextProps, ThemeName, ThemeVariant, TransactionOrigin,
+		RawPayload, Region, RegisteredRingVrfKey, RemotePermission, RendererNode, ReplayProps,
+		ResourceAllocationError, RetryRules, RetryableFailures, RingLocation, RingLocationJunction,
+		RingVrfKeyDisclosure, RowProps, RuntimeApi, RuntimeSpec, RuntimeType, ScanOutcome, Shape,
+		SignedStatement, Size, Statement, StatementProof, StatementTopic, StorageQueryItem,
+		StorageQueryType, StorageResultItem, TextFieldProps, TextProps, ThemeName, ThemeVariant,
+		TouchCondition, TouchProps, TouchTrigger, TrailProps, TransactionOrigin,
 		TxPayloadExtension, TypographyStyle, VerticalAlignment, VrfSignature, X25519PublicKey,
 	};
 
@@ -519,13 +520,14 @@ cfg_select! {
 		#[cfg(not(target_arch = "wasm32"))]
 		pub use materials::{
 			KeepMaterialError, MaterialShader, MaterialsResolution, NodeFallback, NodeMaterials,
-			ReadyLayer, ResolvedMaterials, ShaderLanguage, Stage, Texture, TextureRole, Uniform,
-			UniformKind, UniformRole,
+			ReadyLayer, ResolvedMaterials, ShaderLanguage, Stage, Texture, TextureRole,
+			TouchInputs, TouchPhase, TrailImage, Uniform, UniformKind, UniformRole,
 		};
 		#[cfg(not(target_arch = "wasm32"))]
 		pub use native::{
 			NativeMaterialsObserver, NativeMaterialsResolution, NativePublicProfileObserver,
-			NativeRendererObserver, NativeSubscription, WsBridgeEndpoint, WsBridgeStartError,
+			NativeRendererObserver, NativeSubscription, NativeTouchArea, WsBridgeEndpoint,
+			WsBridgeStartError,
 		};
 		#[cfg(not(target_arch = "wasm32"))]
 		pub use native_debug::{DebugSinkError, WsDebugSink};

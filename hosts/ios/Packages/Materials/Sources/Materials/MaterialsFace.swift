@@ -1,7 +1,9 @@
+import CoreGraphics
 import Foundation
 import GPURendering
 import IssueMonitoring
 import Observation
+import QuartzCore
 import SDKLogger
 import TrUAPIHost
 
@@ -31,6 +33,13 @@ public final class MaterialsFace {
     @ObservationIgnored private var resolutionTask: Task<Void, Never>?
     private var prepared: [Int: PreparedNode] = [:]
     @ObservationIgnored private var reportedNodes: Set<Int> = []
+    @ObservationIgnored private var touchLayout = MaterialsTouchLayout()
+    @ObservationIgnored private var touchAreas: [Int: MaterialsTouchArea] = [:]
+    /// Moves once a touch area is made, after the view update that asked for it, so the Materials nodes inside it
+    /// pick it up.
+    private var touchAreasRevision = 0
+    private let takesTouch: Bool
+    private let makeNativeTouchArea: @MainActor (TouchProps, CGSize) -> any NativeTouchAreaProtocol
 
     public init(
         context: RenderContext,
@@ -40,7 +49,11 @@ public final class MaterialsFace {
         noiseCache: MaterialNoiseCache,
         logger: SDKLoggerProtocol,
         recorder: any HostEventRecording = NoopHostEventRecorder(),
-        baseScheduler: MaterialsBaseScheduler
+        baseScheduler: MaterialsBaseScheduler,
+        takesTouch: Bool = true,
+        makeNativeTouchArea: @escaping @MainActor (TouchProps, CGSize) -> any NativeTouchAreaProtocol = { props, size in
+            NativeTouchArea(props: props, width: size.width, height: size.height, atSeconds: CACurrentMediaTime())
+        }
     ) {
         self.context = context
         self.resolver = resolver
@@ -50,6 +63,8 @@ public final class MaterialsFace {
         self.logger = logger
         self.recorder = recorder
         self.baseScheduler = baseScheduler
+        self.takesTouch = takesTouch
+        self.makeNativeTouchArea = makeNativeTouchArea
     }
 
     isolated deinit {
@@ -61,6 +76,7 @@ public final class MaterialsFace {
     /// Follows `tree` in place of the tree followed so far. A repeat of the tree it follows changes nothing.
     public func show(_ tree: RendererNode) {
         guard tree != shownTree || resolution == nil else { return }
+        followTouch(of: tree)
         let replaced = resolution
         do {
             let resolution = try resolver.resolveMaterials(
@@ -95,6 +111,26 @@ public final class MaterialsFace {
         return prepared[index]?.renderer
     }
 
+    /// The state of `Touch` node `index` at `size` in points. The same node with the same props at the same size gets
+    /// the same area back, across trees, so its trail and fired triggers stay. Nil for a node that takes no touch.
+    public func touchArea(at index: Int, size: CGSize) -> MaterialsTouchArea? {
+        let props = touchLayout.touchProps
+        guard props.indices.contains(index), let nodeProps = props[index], size.width > 0, size.height > 0 else {
+            return nil
+        }
+        if let kept = touchAreas[index], kept.props == nodeProps, kept.size == size { return kept }
+        let area = MaterialsTouchArea(native: makeNativeTouchArea(nodeProps, size), props: nodeProps, size: size)
+        touchAreas[index] = area
+        Task { [weak self] in self?.touchAreasRevision += 1 }
+        return area
+    }
+
+    /// The touch area Materials node `index` reads, once the `Touch` node around it has been laid out.
+    func touchArea(forNode index: Int) -> MaterialsTouchArea? {
+        _ = touchAreasRevision
+        return touchLayout.enclosingTouch[index].flatMap { touchAreas[$0] }
+    }
+
     func record(_ stats: GPUFrameStats, at index: Int) {
         gpuStats[index] = stats
     }
@@ -116,12 +152,24 @@ public final class MaterialsFace {
 private struct PreparedNode {
     let layers: [ReadyLayer]
     let noiseSeed: UInt32
+    /// The tree whose drawing last started `Elapsed`.
+    var treeRevision: Int
     var compile: MaterialsCompileState = .notStarted
     var renderer: MaterialStackRenderer?
     var task: Task<Void, Never>?
 }
 
 private extension MaterialsFace {
+    /// Keeps the touch area of each `Touch` node whose props stay, and drops the rest. A face that takes no touch lets
+    /// every `Touch` node draw its children alone.
+    func followTouch(of tree: RendererNode) {
+        touchLayout = MaterialsTouchLayout(tree: tree, takesTouch: takesTouch ? rendererTouchNodes(tree: tree) : [])
+        let props = touchLayout.touchProps
+        touchAreas = touchAreas.filter { index, area in
+            props.indices.contains(index) && props[index] == area.props
+        }
+    }
+
     func follow(_ resolution: any MaterialsResolutionProtocol) {
         resolutionTask?.cancel()
         self.resolution = resolution
@@ -153,16 +201,22 @@ private extension MaterialsFace {
         reportFailures()
     }
 
-    /// Compiles a ready node's layers once. The same layers again keep their renderer.
+    /// Compiles a ready node's layers once. The same layers again keep their renderer, whose `Elapsed` starts again
+    /// for each new tree.
     func prepareIfNeeded(_ node: NodeMaterials, at index: Int, noiseSeed: UInt32) {
         guard case let .ready(layers) = node, !layers.isEmpty else {
             drop(at: index)
             return
         }
-        if let current = prepared[index], current.layers == layers, current.noiseSeed == noiseSeed { return }
+        if let current = prepared[index], current.layers == layers, current.noiseSeed == noiseSeed {
+            guard current.treeRevision != treeRevision else { return }
+            current.renderer?.restartElapsed()
+            prepared[index]?.treeRevision = treeRevision
+            return
+        }
 
         drop(at: index)
-        var preparing = PreparedNode(layers: layers, noiseSeed: noiseSeed)
+        var preparing = PreparedNode(layers: layers, noiseSeed: noiseSeed, treeRevision: treeRevision)
         preparing.task = Task { [weak self] in
             await self?.prepare(layers: layers, noiseSeed: noiseSeed, at: index)
         }

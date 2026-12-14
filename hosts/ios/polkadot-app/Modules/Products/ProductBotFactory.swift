@@ -3,6 +3,7 @@ import FoundationExt
 import UIKit
 import PolkadotUI
 import Products
+import TrUAPIHost
 
 /// Creates ``ProductBot`` instances for a given product.
 ///
@@ -52,12 +53,30 @@ final class ProductBotFactory {
             description: description,
             runtime: runtime,
             resolveImage: resolveImage,
+            makeMaterialsFace: materialsFaceMaker(productId: product.id, images: images, workers: workers),
             logger: logger
         )
     }
 }
 
 private extension ProductBotFactory {
+    /// Nil where the device cannot draw Materials, which leaves every Materials node Plain.
+    func materialsFaceMaker(
+        productId: ProductId,
+        images: ProductImageResolver,
+        workers: any TrUAPIWorkerManaging
+    ) -> ChatMaterialsFaceMaking? {
+        guard let factory = MaterialsFaceFactory.make(runtimeProvider: runtimeProvider) else { return nil }
+        let resolver = ChatMaterialsResolver(productId: productId, workers: workers)
+        return { roomId, messageId, messageType in
+            factory.face(
+                context: .chatMessage(roomId: roomId, messageId: messageId, messageType: messageType),
+                images: images,
+                resolver: resolver
+            )
+        }
+    }
+
     /// A bot is a chat surface, so a worker that declares `includes.chat: false`
     /// gets none. That is a valid background-only worker, and a bot for it
     /// would take a reference on a modality the product never declared.

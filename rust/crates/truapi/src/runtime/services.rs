@@ -592,9 +592,9 @@ impl RuntimeServices {
 		}
 	}
 
-	/// Whether the host draws `Touch` nodes and fills the touch arguments,
-	/// which every host that draws materials does.
-	pub fn draws_touch(&self) -> bool {
+	/// Whether the core resolves `Touch` nodes for this host. The host still
+	/// says whether it draws them and fills the touch arguments.
+	pub fn touch_enabled(&self) -> bool {
 		cfg!(not(target_arch = "wasm32")) && self.materials_enabled()
 	}
 

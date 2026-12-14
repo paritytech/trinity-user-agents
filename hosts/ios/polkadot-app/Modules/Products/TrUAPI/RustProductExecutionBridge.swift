@@ -201,9 +201,10 @@ class RustProductExecutionBridge: HostBridge, @unchecked Sendable {
                 return false
             }
             return dependencies.chainRegistry.getConnection(for: chain.chainId) != nil
-        case .materials,
-             .rendererTouch:
+        case .materials:
             return false
+        case .rendererTouch:
+            return true
         }
     }
 

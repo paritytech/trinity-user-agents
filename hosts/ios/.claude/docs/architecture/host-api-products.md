@@ -147,16 +147,16 @@ Rules:
 
 ## Materials in chat cards
 
-The core resolves the `Materials` nodes of a message tree and writes their Metal shaders. The app compiles and draws them.
+The core resolves the `Materials` nodes of a message tree and writes their Metal shaders. `Packages/Materials` compiles and draws them, as it does for Pocket card faces.
 
-- `ChatMaterialsResolver` follows one core resolution per message tree. It opens the resolution of a new tree before it cancels the old one, so a material both trees share stays loaded.
-- `Materials` nodes are numbered depth first, a parent before its children, including those inside text and button children, which is the order of `ResolvedMaterials.nodes`.
-- Only message cards draw them. The room footer and Pocket cards get no resolver and draw the nodes plain.
-- A node that cannot draw on the device is logged and reported to its resolution, which keeps it plain.
-- `FEATURE_MATERIALS` sets `materialsEnabled` in the runtime config. Without it every node draws plain.
-- `MaterialGPU` holds the device, the samplers and the compiled pipelines for every card, and motion comes from `DeviceMotionSource`.
-- `WidgetMaterials` keeps the surface each node draws across trees of the card. A new tree loads every node, and each node draws the surface a node of the tree before left with the same materials until its own is ready. A surface carries the clock of its tree, so `Elapsed` restarts with the arguments of that tree.
-- A node with a bleed hands its surface to the card root through `BleedingMaterialsKey`, which draws it over the whole card, past the clip of shaped backgrounds.
+- Each message card gets a `MaterialsFace` with its first tree, made by `MaterialsFaceFactory` for `RenderContext.chatMessage` with `ChatMaterialsResolver`, which resolves through the product's running execution.
+- `Materials` nodes are numbered depth first, a parent before its children, including those inside text and button children, which is the order of `ResolvedMaterials.nodes`. `Touch` nodes are numbered the same way among themselves.
+- Only message cards draw them. The room footer card gets no face and draws the nodes Plain.
+- `materials_enabled` in Remote Config switches them at launch, for chat and Pocket alike. `TrUAPIHostRuntimeProvider.materialsEnabled` holds the value the core was built with, and faces read it there, so a refresh during a launch changes neither. With it off, `Touch` nodes take no finger and draw their children alone.
+- A message whose trees hold no `Materials` and no `Touch` node gets no face.
+- `MaterialsFace` keeps a `MaterialsTouchArea` per `Touch` node while its props and size stay, so the trail and fired triggers survive a new tree. `TouchNodeView` in PolkadotUI takes the finger and hands each sample to it through `WidgetTouchAreas`. VoiceOver offers one action per trigger, so two triggers that send the same action stay apart. An action plays the finger path of its trigger through the same area, so a drag fires once and is no longer offered after VoiceOver played it. A drag a finger already fired stays offered until VoiceOver plays it once, and that activation sends nothing.
+- `Elapsed` counts from the first frame a renderer draws, and from the next frame again when a new tree keeps the renderer.
+- A node with a bleed draws its layers that many points past its bounds, over a Base that leaves the margin clear. Its surface is handed to the card root through `widgetLiftedSurface`, which draws it over the whole card, past the clip of every node around it. A node without a bleed draws its surface over itself.
 
 ## Seams
 

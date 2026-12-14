@@ -343,10 +343,11 @@ pub enum TouchCondition {
     /// Down and up inside the region, having moved under 10 logical pixels.
     /// Fires every time.
     Tap(Region),
-    /// Down inside `from`, then inside `to` before lifting. Fires once per tree.
+    /// Down inside `from`, then inside `to` before lifting. Fires once while
+    /// the node keeps its state.
     Drag { from: Region, to: Region },
     /// At least this many per mille of the trail cells are marked. Fires once
-    /// per tree.
+    /// while the node keeps its state.
     TrailCovers(u16),
 }
 
@@ -427,9 +428,9 @@ pub enum HostFeatureSupportedRequest {
 The answer is yes only when the host reads that version and every named feature, and has materials switched on. A host
 that answers yes serves `Renderer::failure_subscribe`.
 
-A second question asks whether the host draws `Touch` nodes and fills the touch arguments. The core answers it beside
-the materials question. An older host cannot decode it, and the product reads that error as no, then sends a tree with a
-button instead.
+A second question asks whether the host draws `Touch` nodes and fills the touch arguments. The host answers it, and
+the core turns its yes into a no while materials are switched off. An older host cannot decode it, and the product
+reads that error as no, then sends a tree with a button instead.
 
 ```rust
 pub enum HostFeatureSupportedRequest {

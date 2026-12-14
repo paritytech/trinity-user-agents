@@ -1,7 +1,9 @@
 import CoreGraphics
+import Foundation
 import GPURendering
 import Metal
 import Observation
+import QuartzCore
 import TrUAPIHost
 import UIKit
 
@@ -42,6 +44,11 @@ public final class MaterialStackRenderer: GPURenderableProtocol {
     /// Whether the surface shows a frame drawn from a Base. Until it does the node's children stay visible; a Base that
     /// replaces a live one keeps it, because the frame before still covers the node.
     private(set) var hasDrawnBase = false
+    /// The enclosing Touch node, which the touch arguments and the trail read. Nil outside one, which reads them at
+    /// rest. The core guards it with a lock, so frames may read it off the main actor.
+    @ObservationIgnored public var touch: (any NativeTouchAreaProtocol)?
+    /// Reduce Motion: elapsed and replay read an hour, so an entry animation shows its end.
+    @ObservationIgnored var reducesMotion = false
 
     private static let quadCorners: [SIMD2<Float>] = [SIMD2(-1, -1), SIMD2(1, -1), SIMD2(-1, 1), SIMD2(1, 1)]
 
@@ -59,6 +66,14 @@ public final class MaterialStackRenderer: GPURenderableProtocol {
     @ObservationIgnored private var staticImage: MTLTexture?
     @ObservationIgnored private var staticImageBaseRevision: Int?
     @ObservationIgnored private var surfacesInWindow = 0
+    @ObservationIgnored var trail: UploadedTrail?
+    /// What the trail slot reads while no trail is bound: no cell marked.
+    @ObservationIgnored var clearedTrail: MTLTexture?
+    let readsTrail: Bool
+    /// Where `Elapsed` counts from. Nil until the first frame after the renderer was made or restarted.
+    @ObservationIgnored var elapsedOrigin: CFTimeInterval?
+
+    static let reducedMotionElapsed: Float = 3600
 
     /// Whether at least one surface shows this renderer in a window.
     var isInWindow: Bool { surfacesInWindow > 0 }
@@ -69,9 +84,12 @@ public final class MaterialStackRenderer: GPURenderableProtocol {
         self.noiseSeed = noiseSeed
         self.images = images
         self.noiseCache = noiseCache
-        wantsTime = layers.contains { $0.shader.readsTime }
+        wantsTime = layers.contains { $0.shader.readsTime || $0.readsTouchClock }
         wantsMotion = layers.contains { $0.shader.readsMotion }
-        staticLayerCount = layers.prefix(while: { !$0.shader.readsTime && !$0.shader.readsMotion }).count
+        readsTrail = layers.contains(where: \.readsTrail)
+        staticLayerCount = layers.prefix(while: { layer in
+            !layer.shader.readsTime && !layer.shader.readsMotion && !layer.readsTouch
+        }).count
     }
 
     /// Uploads the images and compiles the layers, and runs only once because success releases the decoded images.
@@ -105,6 +123,9 @@ public final class MaterialStackRenderer: GPURenderableProtocol {
             milliseconds.append(compilation.milliseconds)
         }
         noise = try await noiseCache.texture(seed: noiseSeed)
+        if readsTrail {
+            clearedTrail = try context.texture(r8: Data([0]), width: 1, height: 1)
+        }
         compiled = compiledLayers
         images = [:]
         compileMilliseconds = milliseconds
@@ -118,11 +139,24 @@ public final class MaterialStackRenderer: GPURenderableProtocol {
 
     /// Takes the Base from the live `view`, which must be in a window. It draws the view's last committed state
     /// without forcing a commit. The scheduler takes it on the second display frame after the request, by which time
-    /// the node's settled children are committed.
+    /// the node's settled children are committed. The Base grows by `bleed` points on every side, clear around the
+    /// view.
     @MainActor
-    func setBase(snapshotOf view: UIView, size: CGSize, scale: CGFloat) throws {
+    func setBase(snapshotOf view: UIView, size: CGSize, bleed: CGFloat = 0, scale: CGFloat) throws {
         guard view.window != nil else { throw MaterialStackRendererError.snapshotUnavailable }
-        try setBase(size: size, scale: scale) { view.drawHierarchy(in: $0, afterScreenUpdates: false) }
+        try setBase(size: size, bleed: bleed, scale: scale) { nodeBounds in
+            view.drawHierarchy(in: nodeBounds, afterScreenUpdates: false)
+        }
+    }
+
+    /// Draws a node of `size` upright into a Base grown by `bleed` points on every side. `draw` gets the node's bounds
+    /// inside the Base, and the margin around them stays clear.
+    @MainActor
+    func setBase(size: CGSize, bleed: CGFloat, scale: CGFloat, drawingNode draw: (CGRect) -> Bool) throws {
+        let grown = CGSize(width: size.width + 2 * bleed, height: size.height + 2 * bleed)
+        try setBase(size: grown, scale: scale) { bounds in
+            draw(bounds.insetBy(dx: bleed, dy: bleed))
+        }
     }
 
     /// Draws UIKit content, which is y-down, upright into the Base. A false from `draw` leaves the Base as it was.
@@ -168,8 +202,9 @@ public final class MaterialStackRenderer: GPURenderableProtocol {
         let resources = FrameResources(
             base: base,
             noise: noise,
+            trail: trailTexture(context: context) ?? clearedTrail,
             context: context,
-            inputs: MaterialFrameInputs(frame: frame, target: target),
+            inputs: frameInputs(frame: frame, target: target),
             scratch: scratch
         )
         guard cachesStaticLayers else {
@@ -200,6 +235,7 @@ public final class MaterialStackRenderer: GPURenderableProtocol {
 private struct FrameResources {
     let base: MTLTexture
     let noise: MTLTexture
+    let trail: MTLTexture?
     let context: GPUContextProtocol
     let inputs: MaterialFrameInputs
     let scratch: [MTLTexture]
@@ -258,6 +294,8 @@ private extension MaterialStackRenderer {
                 (input, floatSamplers[slot])
             case .noise:
                 (resources.noise, context.nearestRepeat)
+            case .trail:
+                resources.trail.map { ($0, context.linearClamp) }
             case let .image(argument):
                 compiledLayer.images[argument].map { ($0, floatSamplers[slot]) }
             }
@@ -368,7 +406,7 @@ private extension MaterialStackRenderer {
     }
 }
 
-private extension MaterialFrameInputs {
+extension MaterialFrameInputs {
     init(frame: GPUFrame, target: MTLTexture) {
         let motion = frame.motion.map { MaterialMotion(deviceToWorld: $0.rotationMatrix.deviceToWorldRows) } ?? .still
         self.init(

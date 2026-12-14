@@ -569,7 +569,7 @@ pub enum TouchCondition {
 	/// logical pixels. Fires every time.
 	Tap(Region),
 	/// The finger goes down inside `from`, then reaches `to` before lifting.
-	/// Fires once per tree.
+	/// Fires once while the node keeps its state.
 	Drag {
 		/// Where the touch goes down.
 		from: Region,
@@ -577,12 +577,12 @@ pub enum TouchCondition {
 		to: Region,
 	},
 	/// At least this many per mille of the trail cells are marked. Fires once
-	/// per tree.
+	/// while the node keeps its state.
 	TrailCovers(u16),
 }
 
 /// A rectangle in per mille of a `Touch` node, from its top left.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, serde::Deserialize)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct Region {
 	/// Left edge.

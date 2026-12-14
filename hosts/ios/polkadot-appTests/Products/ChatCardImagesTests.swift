@@ -89,6 +89,7 @@ private struct Unavailable: Error {}
 
 private final class NoRuntime: TrUAPIHostRuntimeProviding {
     func sharedRuntime() throws -> TrUAPIHostRuntime { throw Unavailable() }
+    var materialsEnabled: Bool { false }
     @MainActor func setPresentationView(_: ControllerBackedProtocol) {}
     @MainActor var presentationView: ControllerBackedProtocol? { nil }
     func attach(workerManager _: any TrUAPIWorkerManaging) {}

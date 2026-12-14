@@ -18,6 +18,7 @@ final class ProductBot: ChatExtensionBot {
     private let description: String?
     private let runtime: ChatRuntimeProtocol
     private let resolveImage: WidgetImageResolver
+    private let makeMaterialsFace: ChatMaterialsFaceMaking?
     private let logger: LoggerProtocol
 
     private var initTask: Task<Void, Never>?
@@ -26,7 +27,8 @@ final class ProductBot: ChatExtensionBot {
         runtime: runtime,
         description: description,
         resolveImage: resolveImage,
-        logger: logger
+        logger: logger,
+        makeMaterialsFace: makeMaterialsFace
     )
 
     init(
@@ -34,12 +36,14 @@ final class ProductBot: ChatExtensionBot {
         description: String?,
         runtime: ChatRuntimeProtocol,
         resolveImage: WidgetImageResolver,
+        makeMaterialsFace: ChatMaterialsFaceMaking? = nil,
         logger: LoggerProtocol = Logger.shared
     ) {
         self.product = product
         self.description = description
         self.runtime = runtime
         self.resolveImage = resolveImage
+        self.makeMaterialsFace = makeMaterialsFace
         self.logger = logger
     }
 

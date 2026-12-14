@@ -1,5 +1,4 @@
 import SwiftUI
-import UIKit
 import UIKit.UIGestureRecognizerSubclass
 
 /// A `Touch` node: its children, under a clear view that hands the finger to the core and sends the
@@ -8,14 +7,13 @@ struct TouchNodeView<Children: View>: View {
     let node: WidgetTouchNode
     @ViewBuilder let children: () -> Children
 
-    @Environment(\.widgetMaterials) private var materials
+    @Environment(\.widgetTouchAreas) private var touchAreas
     @Environment(\.widgetActionHandler) private var actionHandler
     @State private var size: CGSize = .zero
 
     var body: some View {
         let area = touchArea
         children()
-            .environment(\.widgetTouchArea, area)
             .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
             .overlay {
                 if let area {
@@ -25,20 +23,22 @@ struct TouchNodeView<Children: View>: View {
                 }
             }
             .accessibilityActions {
-                ForEach(area == nil ? [] : node.accessibilityActions, id: \.self) { action in
-                    Button(action) { actionHandler?(action, nil) }
+                ForEach(area?.accessibilityActions ?? []) { action in
+                    Button(action.name) {
+                        area?.activate(action, time: CACurrentMediaTime()).forEach { actionHandler?($0, nil) }
+                    }
                 }
             }
     }
 
-    private var touchArea: WidgetTouchArea? {
+    private var touchArea: (any WidgetTouchTracking)? {
         guard node.takesTouch, size.width > 0, size.height > 0 else { return nil }
-        return materials?.touchArea(index: node.index, size: size)
+        return touchAreas?(node.index, size: size)
     }
 }
 
 private struct TouchCaptureView: UIViewRepresentable {
-    let area: WidgetTouchArea
+    let area: any WidgetTouchTracking
     let drag: WidgetTouchNode.Drag
     let fire: ([String]) -> Void
 
@@ -57,13 +57,10 @@ private struct TouchCaptureView: UIViewRepresentable {
     }
 }
 
-/// Reports `down` as the finger lands. For `any` it begins at once, which stops the chat from scrolling.
-/// For `horizontal` it begins once the finger moved 10 points mostly sideways, and fails with `cancel`
-/// when it moved mostly up or down, so the chat scrolls.
+/// Reports `down` as the finger lands, and begins or fails as `WidgetTouchNode.Drag.decision` says. A failure
+/// reports `cancel`, so the chat scrolls.
 private final class TouchRecognizer: UIGestureRecognizer {
-    static let slop: CGFloat = 10
-
-    var area: WidgetTouchArea?
+    var area: (any WidgetTouchTracking)?
     var drag: WidgetTouchNode.Drag = .any
     var fire: ([String]) -> Void = { _ in }
     private var tracked: UITouch?
@@ -80,22 +77,23 @@ private final class TouchRecognizer: UIGestureRecognizer {
         tracked = touch
         start = touch.location(in: view)
         report(.down, at: start)
-        if drag == .any { state = .began }
+        if drag.decision(movedBy: .zero) == .begin { state = .began }
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
         super.touchesMoved(touches, with: event)
         guard let tracked, touches.contains(tracked) else { return }
         let point = tracked.location(in: view)
-        if state == .possible, drag == .horizontal {
-            let moved = CGPoint(x: point.x - start.x, y: point.y - start.y)
-            if hypot(moved.x, moved.y) >= Self.slop {
-                guard abs(moved.x) > abs(moved.y) else {
-                    report(.cancel, at: point)
-                    state = .failed
-                    return
-                }
+        if state == .possible {
+            switch drag.decision(movedBy: CGVector(dx: point.x - start.x, dy: point.y - start.y)) {
+            case .undecided:
+                break
+            case .begin:
                 state = .began
+            case .fail:
+                report(.cancel, at: point)
+                state = .failed
+                return
             }
         }
         report(.move, at: point)
@@ -128,7 +126,7 @@ private final class TouchRecognizer: UIGestureRecognizer {
 
     private func report(_ phase: WidgetTouchPhase, at point: CGPoint) {
         guard let area else { return }
-        let actions = area.sample(phase, at: point)
+        let actions = area.touch(phase, at: point, time: CACurrentMediaTime())
         if !actions.isEmpty { fire(actions) }
     }
 }

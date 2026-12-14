@@ -1845,16 +1845,16 @@ fn the_materials_answer_does_not_wait_for_the_core_database() {
 	assert!(runtime.services.draws_materials(1, &[]));
 }
 
-/// A product sends a `Touch` node only after a yes, so the host that draws
-/// no materials says no, and one that draws them says yes.
+/// The core resolves no `Touch` node for a host that draws no materials, so
+/// such a host must not tell a product it takes touch.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn the_touch_answer_follows_whether_the_host_draws_materials() {
+fn touch_is_enabled_only_while_the_host_draws_materials() {
 	let (runtime, _platform) = test_signing_runtime();
-	let before = runtime.services.draws_touch();
+	let before = runtime.services.touch_enabled();
 	runtime.services.enable_materials();
 
-	assert_eq!((before, runtime.services.draws_touch()), (false, true));
+	assert_eq!((before, runtime.services.touch_enabled()), (false, true));
 }
 
 /// The CLI resolves faces from material files, so a material kept by hand

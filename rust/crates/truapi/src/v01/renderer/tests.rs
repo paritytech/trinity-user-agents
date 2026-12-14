@@ -163,8 +163,7 @@ fn index_10_is_never_read() {
 	assert!(RendererNode::decode(&mut [10u8, 0, 0].as_slice()).is_err());
 }
 
-/// Index 12 is left to the `SlideToConfirm` node of an open pull request, so
-/// the two can land in either order.
+/// Index 12 is unassigned, so a tree that names it is refused rather than misread.
 #[test]
 fn index_12_is_not_read() {
 	assert!(RendererNode::decode(&mut [12u8, 0, 0].as_slice()).is_err());
@@ -263,17 +262,25 @@ fn refused_inline_images_are_emptied_throughout_the_tree() {
 	let tree = |image: Vec<u8>| RendererNode::Column {
 		modifiers: Vec::new(),
 		props: ColumnProps { horizontal_alignment: None, vertical_arrangement: None },
-		children: vec![RendererNode::Materials {
-			props: MaterialsProps {
-				layers: vec![MaterialInstance {
-					material: [7; 32],
-					args: vec![Parameter::SamplerVec4(ImageRef::Source(ImageSource::Inline(
-						image.clone(),
-					)))],
-				}],
-				bleed: Compact(0),
+		children: vec![RendererNode::Touch {
+			props: TouchProps {
+				drag: DragAxis::Any,
+				trail: None,
+				triggers: Vec::new(),
+				replay: None,
 			},
-			children: vec![inline_image(image)],
+			children: vec![RendererNode::Materials {
+				props: MaterialsProps {
+					layers: vec![MaterialInstance {
+						material: [7; 32],
+						args: vec![Parameter::SamplerVec4(ImageRef::Source(ImageSource::Inline(
+							image.clone(),
+						)))],
+					}],
+					bleed: Compact(0),
+				},
+				children: vec![inline_image(image)],
+			}],
 		}],
 	};
 

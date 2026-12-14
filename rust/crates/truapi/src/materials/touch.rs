@@ -37,7 +37,7 @@ pub fn props_valid(props: &TouchProps) -> bool {
 }
 
 /// What the finger does.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+#[derive(PartialEq, uniffi::Enum)]
 pub enum TouchPhase {
 	/// It went down inside the node.
 	Down,
@@ -50,7 +50,7 @@ pub enum TouchPhase {
 }
 
 /// The values a node's touch arguments take in one frame.
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+#[derive(Debug, PartialEq, uniffi::Record)]
 pub struct TouchInputs {
 	/// What fills a `Touch` argument: the last position, then where that touch
 	/// went down, each in the node's unit square from its top left.
@@ -65,7 +65,7 @@ pub struct TouchInputs {
 
 /// The trail as an image: one byte a cell, 255 where marked, row after row
 /// from the top left.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(uniffi::Record)]
 pub struct TrailImage {
 	/// Cells a row.
 	pub width: u32,

@@ -45,7 +45,6 @@ fn check_node(node: &PlacedMaterials<'_>) -> Result<(), MaterialFailure> {
 	if props.layers.len() > MAX_NODE_LAYERS || too_many_images || props.bleed.0 > MAX_BLEED {
 		return Err(MaterialFailure::LimitExceeded);
 	}
-	let arguments = props.layers.iter().flat_map(|layer| &layer.args);
 	let touch_fed = |argument: &Parameter| match argument {
 		Parameter::Touch | Parameter::TouchState => node.touch.is_some(),
 		Parameter::Replay => node.touch.is_some_and(|touch| touch.replay.is_some()),
@@ -55,7 +54,7 @@ fn check_node(node: &PlacedMaterials<'_>) -> Result<(), MaterialFailure> {
 		Parameter::SamplerVec4(ImageRef::Trail) => node.touch.is_some_and(|touch| touch.trail.is_some()),
 		_ => true,
 	};
-	if !arguments.into_iter().all(touch_fed) {
+	if !props.layers.iter().flat_map(|layer| &layer.args).all(touch_fed) {
 		return Err(MaterialFailure::InvalidStack);
 	}
 	Ok(())

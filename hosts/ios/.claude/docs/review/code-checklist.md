@@ -65,7 +65,6 @@ File-by-file code review. For each rule violated, note severity (blocking/major/
 - [ ] Names descriptive of actual purpose
 - [ ] Method names reflect when/how called ("mark" for state, "save" for persistence)
 - [ ] Dead code removed (unused methods, properties, imports)
-- [ ] A feature gate is a `FEATURE_X` flag listed in `Configs/BuildFeatures.swift`, never an environment flag
 - [ ] Debug/preview leftovers cleaned up
 - [ ] TODO comments for pending integrations (with owner)
 - [ ] All user-visible strings localized
@@ -89,6 +88,7 @@ File-by-file code review. For each rule violated, note severity (blocking/major/
 - [ ] Existing protocol abstractions used (not direct framework types)
 - [ ] Features disabled at factory level (not early returns inside feature)
 - [ ] No unnecessary provider/wrapper/factory indirections
+- [ ] A value the core reads once at launch is read by the app from `TrUAPIHostRuntimeProvider`, not again from Remote Config
 
 **Ref:** code/di-and-services.md
 

@@ -17,12 +17,14 @@ import uniffi.truapi.ButtonVariant
 import uniffi.truapi.ColorToken
 import uniffi.truapi.ColumnProps
 import uniffi.truapi.Dimensions
+import uniffi.truapi.DragAxis
 import uniffi.truapi.HorizontalAlignment
 import uniffi.truapi.MaterialsProps
 import uniffi.truapi.Modifier
 import uniffi.truapi.RendererNode
 import uniffi.truapi.Shape
 import uniffi.truapi.TextProps
+import uniffi.truapi.TouchProps
 import uniffi.truapi.TypographyStyle
 
 class RendererNodeMappingTest {
@@ -156,5 +158,28 @@ class RendererNodeMappingTest {
             tree.toJsWidget(),
         )
         assertTrue(tree.hasMaterials())
+    }
+
+    @Test
+    fun `a touch node draws its children as a box and keeps the numbers of the materials inside it`() {
+        fun materials() = RendererNode.Materials(MaterialsProps(emptyList(), 0uL), emptyList())
+        val touch = RendererNode.Touch(TouchProps(DragAxis.ANY, null, emptyList(), null), listOf(materials()))
+        val tree = RendererNode.Column(
+            modifiers = emptyList(),
+            props = ColumnProps(horizontalAlignment = null, verticalArrangement = null),
+            children = listOf(materials(), touch, materials()),
+        )
+
+        assertEquals(
+            JsWidget.Column(
+                children = listOf(
+                    JsWidget.Materials(0, emptyList()),
+                    JsWidget.Box(children = listOf(JsWidget.Materials(1, emptyList()))),
+                    JsWidget.Materials(2, emptyList()),
+                ),
+            ),
+            tree.toJsWidget(),
+        )
+        assertTrue(touch.hasMaterials())
     }
 }
