@@ -5,12 +5,16 @@ import io.mockk.coVerify
 import io.mockk.mockk
 import io.mockk.slot
 import io.paritytech.polkadotapp.feature_chats_api.domain.ChatRoomDeclarationsRepository
+import io.paritytech.polkadotapp.feature_chats_api.domain.extension.CreateRoomRequest
+import io.paritytech.polkadotapp.feature_chats_api.domain.extension.CreateRoomResult
+import io.paritytech.polkadotapp.feature_chats_api.domain.extension.CreateRoomStatus
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.RoomIconChange
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.RoomMetadata
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatId
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomMetadataModel
 import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.ProductRoomRules
 import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.UnknownChatRoomException
+import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.UnsupportedChatRoomConfigException
 import io.paritytech.polkadotapp.feature_chats_api.domain.usecase.DeleteRoomUseCase
 import io.paritytech.polkadotapp.feature_chats_impl.data.declarations.ChatRoomDeclarationsWriter
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ChatMessageRepository
@@ -22,7 +26,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.truapi.ChatRoomConfig
-import uniffi.truapi.ChatRoomConfigDecision
 import uniffi.truapi.ChatRoomDeleteDecision
 import uniffi.truapi.ChatRoomPreview
 import uniffi.truapi.decodeChatRoomPreview
@@ -80,9 +83,8 @@ class ProductRoomDeclarerTest {
         withRoomExisting(true)
         writer.config = encodeChatRoomConfig(DEFAULT, ProductRoomRules.layout)
 
-        val decision = declarer.setConfig(extensionId, room, DEFAULT).getOrNull()
+        create(DEFAULT)
 
-        assertEquals(ChatRoomConfigDecision.Unchanged, decision)
         assertEquals(0, writer.generation)
         coVerify(exactly = 0) { chatMessageRepository.deleteAllChatMessages(any()) }
     }
@@ -91,7 +93,7 @@ class ProductRoomDeclarerTest {
     fun `a first declaration of the default configuration changes nothing`() = runBlocking<Unit> {
         withRoomExisting(true)
 
-        assertEquals(ChatRoomConfigDecision.Unchanged, declarer.setConfig(extensionId, room, DEFAULT).getOrNull())
+        assertTrue(create(DEFAULT).isSuccess)
         assertNull(writer.config)
     }
 
@@ -101,7 +103,7 @@ class ProductRoomDeclarerTest {
         writer.preview = byteArrayOf(1)
         val reactionDetails = DEFAULT.copy(reactionDetails = true)
 
-        declarer.setConfig(extensionId, room, reactionDetails)
+        create(reactionDetails)
 
         assertArrayEquals(encodeChatRoomConfig(reactionDetails, ProductRoomRules.layout), writer.config)
         assertEquals(1, writer.generation)
@@ -118,22 +120,44 @@ class ProductRoomDeclarerTest {
         writer.preview = byteArrayOf(1)
         coEvery { chatMessageRepository.deleteAllChatMessages(room) } answers { assertTrue(writer.inTransaction) }
 
-        val decision = declarer.setConfig(extensionId, room, DEFAULT).getOrNull()
+        create(DEFAULT)
 
-        assertTrue(decision is ChatRoomConfigDecision.Store)
         coVerify { chatMessageRepository.deleteAllChatMessages(room) }
         assertNull(writer.preview)
         assertEquals(1, writer.generation)
     }
 
+    // The room and its configuration commit together: a refusal fails the transaction, so the new room rolls back.
     @Test
-    fun `a product source is unsupported and changes nothing`() = runBlocking<Unit> {
+    fun `a product source is unsupported and fails the transaction that created the room`() = runBlocking<Unit> {
+        coEvery { chatRoomRepository.createRoom(any()) } answers {
+            assertTrue(writer.inTransaction)
+            CreateRoomResult(room, CreateRoomStatus.New)
+        }
+
+        val result = create(DEFAULT.copy(productSource = true))
+
+        assertTrue(result.exceptionOrNull() is UnsupportedChatRoomConfigException)
+        assertNull(writer.config)
+    }
+
+    // A product registers its room on every start, so a later version that renames it or changes its icon reaches
+    // everyone who already has the room.
+    @Test
+    fun `registering a room again gives it the product's latest name and icon`() = runBlocking<Unit> {
         withRoomExisting(true)
 
-        val decision = declarer.setConfig(extensionId, room, DEFAULT.copy(productSource = true)).getOrNull()
+        create(DEFAULT)
 
-        assertEquals(ChatRoomConfigDecision.Unsupported, decision)
-        assertNull(writer.config)
+        coVerify { chatRoomRepository.updateRoomMetadata(room, withArg { assertEquals("Lobby" to ICON, it.name to it.icon) }) }
+    }
+
+    @Test
+    fun `registering a new room describes it once`() = runBlocking<Unit> {
+        coEvery { chatRoomRepository.createRoom(any()) } returns CreateRoomResult(room, CreateRoomStatus.New)
+
+        assertEquals(CreateRoomStatus.New, create(DEFAULT).getOrNull()?.status)
+        coVerify(exactly = 0) { chatRoomRepository.updateRoomMetadata(any(), any()) }
     }
 
     @Test
@@ -197,7 +221,10 @@ class ProductRoomDeclarerTest {
 
     private fun withRoomExisting(exists: Boolean) {
         coEvery { chatRoomRepository.roomExists(room) } returns exists
+        coEvery { chatRoomRepository.createRoom(any()) } returns CreateRoomResult(room, if (exists) CreateRoomStatus.Exists else CreateRoomStatus.New)
     }
+
+    private suspend fun create(config: ChatRoomConfig) = declarer.createRoom(extensionId, CreateRoomRequest(room, "Lobby", ICON), config)
 
     private class FakeDeclarationsWriter : ChatRoomDeclarationsWriter {
         var config: ByteArray? = null
@@ -238,6 +265,7 @@ class ProductRoomDeclarerTest {
     }
 
     private companion object {
+        const val ICON = "https://example.invalid/icon.png"
         val DEFAULT = ChatRoomConfig(productSource = false, reactionDetails = false)
         val EMPTY_METADATA = ChatRoomMetadataModel(description = null, placeholder = null)
         val EMPTY_PREVIEW = ChatRoomPreview(

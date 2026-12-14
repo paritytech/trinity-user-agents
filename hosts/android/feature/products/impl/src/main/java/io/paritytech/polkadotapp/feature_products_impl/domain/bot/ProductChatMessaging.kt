@@ -13,7 +13,6 @@ import kotlinx.coroutines.flow.Flow
 import uniffi.truapi.ChatFeedOutcome
 import uniffi.truapi.ChatFeedUpdate
 import uniffi.truapi.ChatRoomConfig
-import uniffi.truapi.ChatRoomConfigDecision
 import uniffi.truapi.ChatRoomPreview
 
 /**
@@ -22,7 +21,11 @@ import uniffi.truapi.ChatRoomPreview
  * detach; a headless worker (kept alive only by the funding screen or an operation) has none bound.
  */
 interface ProductChatMessaging {
-    suspend fun createRoom(request: CreateProductRoomRequest): Result<CreateProductRoomResult>
+    /**
+     * Creates the room, or renames an existing one, and applies [config] as the core's chat room rules decide it, in
+     * one transaction. A configuration that the rules refuse fails with `UnsupportedChatRoomConfigException`.
+     */
+    suspend fun createRoom(request: CreateProductRoomRequest, config: ChatRoomConfig): Result<CreateProductRoomResult>
 
     suspend fun sendMessage(chatIdParameter: ProductChatIdParameter, message: ProductBotMessage): Result<ChatMessageId>
 
@@ -36,8 +39,6 @@ interface ProductChatMessaging {
     /** What the product declared for the room. Null when it declared nothing. */
     suspend fun roomDeclarations(chatIdParameter: ProductChatIdParameter): Result<ChatRoomDeclarations?>
 
-    /** Decides and stores the configuration of `create_room` with the core's chat room rules, and gives the decision. */
-    suspend fun setRoomConfig(chatIdParameter: ProductChatIdParameter, config: ChatRoomConfig): Result<ChatRoomConfigDecision>
 
     /** A null [iconChange] keeps the icon of the room. */
     suspend fun setRoomMetadata(

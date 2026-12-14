@@ -64,6 +64,24 @@ class ChatRoomDeclarationsTransactionTest {
         assertNull(stored.preview)
     }
 
+    // A room and its configuration commit together, so a refused configuration leaves no room behind.
+    @Test
+    fun aRefusedConfigurationRollsBackTheNewRoom() = runBlocking<Unit> {
+        val declarations = database.chatRoomDeclarationsDao()
+        val newRoom = byteArrayOf(0x05)
+
+        runCatching {
+            declarations.withTransaction {
+                database.chatRoomDao().insert(ChatRoomLocal(id = newRoom, createdAt = 0, name = "Lobby", icon = null))
+                declarations.setConfig(newRoom, byteArrayOf(0))
+                error("the configuration is refused")
+            }
+        }
+
+        assertEquals(false, database.chatRoomDao().exists(newRoom))
+        assertNull(declarations.get(newRoom))
+    }
+
     @Test
     fun aDiscardClearsThePreviewAndKeepsTheRestOfTheDeclarations() = runBlocking<Unit> {
         val declarations = database.chatRoomDeclarationsDao()

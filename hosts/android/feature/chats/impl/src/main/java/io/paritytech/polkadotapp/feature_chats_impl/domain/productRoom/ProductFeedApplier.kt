@@ -41,7 +41,11 @@ class ProductFeedApplier @Inject constructor(
     private val declarationsWriter: ChatRoomDeclarationsWriter,
     private val feedListeners: ProductFeedListeners,
 ) {
-    /** [save] stores a new message the way the chat engine stores every message; it runs in the transaction. */
+    /**
+     * [store] writes a new message the way the chat engine stores every message, in the transaction, and tells whether
+     * it stored it. [announce] tells the rest of the app about a stored message once the transaction committed, so a
+     * rolled-back update announces nothing.
+     */
     @Suppress("LongParameterList")
     suspend fun apply(
         extensionId: ChatExtensionId,
@@ -50,8 +54,11 @@ class ProductFeedApplier @Inject constructor(
         persist: Boolean,
         update: ProductFeedUpdateModel,
         decoder: CustomContentDecoder,
-        save: suspend (ChatMessage) -> Unit,
+        store: suspend (ChatMessage) -> Boolean,
+        announce: (ChatMessage) -> Unit,
     ): Result<ChatFeedOutcome> = runCancellableCatching {
+        val stored = mutableListOf<ChatMessage>()
+        val save: suspend (ChatMessage) -> Unit = { message -> if (store(message)) stored += message }
         val decision = declarationsWriter.withTransaction {
             val facts = readFacts(extensionId, chatId, lookup, persist, decoder)
             decideChatFeedUpdate(lookup, facts).also { decision ->
@@ -59,6 +66,7 @@ class ProductFeedApplier @Inject constructor(
             }
         }
 
+        stored.forEach(announce)
         when (decision) {
             is ChatFeedDecision.Refuse -> ChatFeedOutcome.Refused(decision.error)
             is ChatFeedDecision.Apply -> {

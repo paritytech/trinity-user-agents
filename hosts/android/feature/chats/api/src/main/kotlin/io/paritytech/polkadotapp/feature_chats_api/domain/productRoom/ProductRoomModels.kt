@@ -43,6 +43,9 @@ data class ProductReplyPreviewModel(val participantId: String, val content: Chat
 /** The room does not exist, or another extension owns it. */
 class UnknownChatRoomException : Exception("the chat room does not exist")
 
+/** The core's chat room rules say that this host cannot keep the configuration a product asks for. */
+class UnsupportedChatRoomConfigException : Exception("this host cannot keep the chat room configuration")
+
 /** One change that a product pushes to the messages of a room (`ChatFeedUpdate`). Ids are product ids. */
 sealed interface ProductFeedUpdateModel {
     data class New(val message: ProductRoomMessage) : ProductFeedUpdateModel

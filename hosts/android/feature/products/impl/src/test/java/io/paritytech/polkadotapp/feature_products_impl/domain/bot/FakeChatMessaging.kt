@@ -13,7 +13,6 @@ import kotlinx.coroutines.flow.emptyFlow
 import uniffi.truapi.ChatFeedOutcome
 import uniffi.truapi.ChatFeedUpdate
 import uniffi.truapi.ChatRoomConfig
-import uniffi.truapi.ChatRoomConfigDecision
 import uniffi.truapi.ChatRoomPreview
 
 class FakeChatMessaging(
@@ -28,8 +27,10 @@ class FakeChatMessaging(
     /** The configuration that each `createRoom` keeps, in order. */
     val configs = mutableListOf<Pair<ProductChatIdParameter, ChatRoomConfig>>()
 
-    override suspend fun createRoom(request: CreateProductRoomRequest): Result<CreateProductRoomResult> =
-        onCreateRoom(request)
+    override suspend fun createRoom(request: CreateProductRoomRequest, config: ChatRoomConfig): Result<CreateProductRoomResult> {
+        configs += request.chatIdParameter to config
+        return onCreateRoom(request)
+    }
 
     override suspend fun sendMessage(
         chatIdParameter: ProductChatIdParameter,
@@ -48,11 +49,6 @@ class FakeChatMessaging(
 
     override suspend fun roomDeclarations(chatIdParameter: ProductChatIdParameter): Result<ChatRoomDeclarations?> =
         Result.success(null)
-
-    override suspend fun setRoomConfig(chatIdParameter: ProductChatIdParameter, config: ChatRoomConfig): Result<ChatRoomConfigDecision> {
-        configs += chatIdParameter to config
-        return Result.success(ChatRoomConfigDecision.Unchanged)
-    }
 
     override suspend fun setRoomMetadata(
         chatIdParameter: ProductChatIdParameter,

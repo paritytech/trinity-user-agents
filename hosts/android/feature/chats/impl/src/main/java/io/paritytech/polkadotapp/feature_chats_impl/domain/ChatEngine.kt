@@ -99,7 +99,6 @@ import timber.log.Timber
 import uniffi.truapi.ChatFeedLookup
 import uniffi.truapi.ChatFeedOutcome
 import uniffi.truapi.ChatRoomConfig
-import uniffi.truapi.ChatRoomConfigDecision
 import uniffi.truapi.ChatRoomDeleteDecision
 import uniffi.truapi.ChatRoomPreview
 import javax.inject.Inject
@@ -528,23 +527,33 @@ class ChatEngine @Inject constructor(
         placement: ChatMessagePlacement = ChatMessagePlacement.Latest,
         isFromSync: Boolean = false,
         onSaved: suspend () -> Unit = {},
-        contentDecoder: CustomContentDecoder? = null,
     ): Boolean {
-        val customContentDecoder = contentDecoder ?: getCustomContentDecoder(chatMessage.chatId)
-        var saved = false
+        val saved = storeMessage(chatMessage, getCustomContentDecoder(chatMessage.chatId), onConflict, placement, isFromSync, onSaved)
+        if (saved) announceSaved(chatMessage)
+        return saved
+    }
 
-        // A processor's writes (e.g. an acceptance's request state and peer device) commit with the message or not at all.
+    // A processor's writes (e.g. an acceptance's request state and peer device) commit with the message or not at all.
+    @Suppress("LongParameterList")
+    private suspend fun storeMessage(
+        chatMessage: ChatMessage,
+        customContentDecoder: CustomContentDecoder,
+        onConflict: ChatMessageSaveConflictStrategy = ChatMessageSaveConflictStrategy.REPLACE,
+        placement: ChatMessagePlacement = ChatMessagePlacement.Latest,
+        isFromSync: Boolean = false,
+        onSaved: suspend () -> Unit = {},
+    ): Boolean {
+        var saved = false
         contactsRepository.withTransaction {
             saved = chatMessageRepository.saveMessage(chatMessage, customContentDecoder, onConflict, placement, onSaved)
             if (saved) messageSaveProcessors.forEach { it.onMessageSaved(chatMessage, isFromSync) }
         }
-
-        if (saved) {
-            savedMessagesFlow.tryEmit(chatMessage)
-            messagesChangedFlow.tryEmit(Unit)
-        }
-
         return saved
+    }
+
+    private fun announceSaved(chatMessage: ChatMessage) {
+        savedMessagesFlow.tryEmit(chatMessage)
+        messagesChangedFlow.tryEmit(Unit)
     }
 
     suspend fun saveMessages(
@@ -816,8 +825,8 @@ class ChatEngine @Inject constructor(
         override suspend fun roomDeclarations(chatId: ChatId): ChatRoomDeclarations? =
             productRoomDeclarer.declarations(extensionId, chatId)
 
-        override suspend fun setRoomConfig(chatId: ChatId, config: ChatRoomConfig): Result<ChatRoomConfigDecision> =
-            productRoomDeclarer.setConfig(extensionId, chatId, config)
+        override suspend fun createProductRoom(request: CreateRoomRequest, config: ChatRoomConfig): Result<CreateRoomResult> =
+            productRoomDeclarer.createRoom(extensionId, request, config)
 
         override suspend fun setRoomMetadata(
             chatId: ChatId,
@@ -840,7 +849,16 @@ class ChatEngine @Inject constructor(
             update: ProductFeedUpdateModel,
         ): Result<ChatFeedOutcome> {
             val decoder = getCustomContentDecoder(chatId)
-            return productFeedApplier.apply(extensionId, chatId, lookup, persist, update, decoder) { saveMessage(it, contentDecoder = decoder) }
+            return productFeedApplier.apply(
+                extensionId,
+                chatId,
+                lookup,
+                persist,
+                update,
+                decoder,
+                store = { storeMessage(it, decoder) },
+                announce = ::announceSaved,
+            )
         }
     }
 }

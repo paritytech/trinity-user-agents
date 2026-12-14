@@ -2,6 +2,9 @@ package io.paritytech.polkadotapp.feature_chats_impl.domain.productRoom
 
 import io.paritytech.polkadotapp.common.utils.runCancellableCatching
 import io.paritytech.polkadotapp.feature_chats_api.domain.ChatRoomDeclarationsRepository
+import io.paritytech.polkadotapp.feature_chats_api.domain.extension.CreateRoomRequest
+import io.paritytech.polkadotapp.feature_chats_api.domain.extension.CreateRoomResult
+import io.paritytech.polkadotapp.feature_chats_api.domain.extension.CreateRoomStatus
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.RoomIconChange
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.RoomMetadata
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatExtensionId
@@ -10,6 +13,7 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomDeclarat
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomMetadataModel
 import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.ProductRoomRules
 import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.UnknownChatRoomException
+import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.UnsupportedChatRoomConfigException
 import io.paritytech.polkadotapp.feature_chats_api.domain.usecase.DeleteRoomUseCase
 import io.paritytech.polkadotapp.feature_chats_impl.data.declarations.ChatRoomDeclarationsWriter
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ChatMessageRepository
@@ -38,20 +42,38 @@ class ProductRoomDeclarer @Inject constructor(
     suspend fun declarations(extensionId: ChatExtensionId, chatId: ChatId): ChatRoomDeclarations? =
         if (chatId.isExtensionChat(extensionId)) declarationsRepository.get(chatId) else null
 
-    suspend fun setConfig(extensionId: ChatExtensionId, chatId: ChatId, config: ChatRoomConfig): Result<ChatRoomConfigDecision> =
-        declare(extensionId, chatId) {
-            val stored = declarationsWriter.storedConfig(chatId)
-            decideChatRoomConfig(stored, config, ProductRoomRules.support, ProductRoomRules.layout).also { decision ->
-                if (decision is ChatRoomConfigDecision.Store) {
-                    // The messages of one store mode mean nothing in the other one, so they go with the change.
-                    if (decision.discardHistory) {
-                        chatMessageRepository.deleteAllChatMessages(chatId)
-                        declarationsWriter.clearPreview(chatId)
-                    }
-                    declarationsWriter.setConfig(chatId, decision.config)
+    /**
+     * Creates the room, or renames an existing one, and applies [config] in one transaction. A configuration that the
+     * rules refuse rolls the room back and fails with [UnsupportedChatRoomConfigException].
+     */
+    suspend fun createRoom(extensionId: ChatExtensionId, request: CreateRoomRequest, config: ChatRoomConfig): Result<CreateRoomResult> =
+        runCancellableCatching {
+            declarationsWriter.withTransaction {
+                if (!request.chatId.isExtensionChat(extensionId)) throw UnknownChatRoomException()
+                val created = chatRoomRepository.createRoom(request)
+                // A product registers its room on every start, and a later version may rename it or change its icon.
+                if (created.status == CreateRoomStatus.Exists) {
+                    chatRoomRepository.updateRoomMetadata(request.chatId, RoomMetadata(request.name, request.icon))
                 }
+                applyConfig(request.chatId, config)
+                created
             }
         }
+
+    private suspend fun applyConfig(chatId: ChatId, config: ChatRoomConfig) {
+        when (val decision = decideChatRoomConfig(declarationsWriter.storedConfig(chatId), config, ProductRoomRules.support, ProductRoomRules.layout)) {
+            ChatRoomConfigDecision.Unsupported -> throw UnsupportedChatRoomConfigException()
+            ChatRoomConfigDecision.Unchanged -> Unit
+            is ChatRoomConfigDecision.Store -> {
+                // The messages of one store mode mean nothing in the other one, so they go with the change.
+                if (decision.discardHistory) {
+                    chatMessageRepository.deleteAllChatMessages(chatId)
+                    declarationsWriter.clearPreview(chatId)
+                }
+                declarationsWriter.setConfig(chatId, decision.config)
+            }
+        }
+    }
 
     suspend fun setMetadata(
         extensionId: ChatExtensionId,

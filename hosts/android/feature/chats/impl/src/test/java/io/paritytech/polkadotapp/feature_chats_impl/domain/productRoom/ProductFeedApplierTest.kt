@@ -63,6 +63,13 @@ class ProductFeedApplierTest {
 
     private val applier = ProductFeedApplier(chatMessageRepository, messageRevisionRepository, chatRoomRepository, declarationsWriter, feedListeners)
     private val saved = mutableListOf<ChatMessage>()
+    private val announced = mutableListOf<ChatMessage>()
+
+    private suspend fun store(message: ChatMessage): Boolean {
+        assertTrue("a new message is stored in the transaction", inTransaction)
+        saved += message
+        return true
+    }
 
     @Before
     fun setUp() {
@@ -80,6 +87,47 @@ class ProductFeedApplierTest {
         assertEquals(chatStoredMessageId(chatKey, "m1"), message.id)
         assertEquals(ChatMessage.Status.NEW, message.status)
         assertTrue(message.origin is ChatMessageOrigin.Extension)
+        assertEquals(saved, announced)
+    }
+
+    @Test
+    fun `a stored message is announced after the transaction committed`() = runBlocking<Unit> {
+        val announcedInTransaction = mutableListOf<Boolean>()
+
+        val outcome = applier.apply(
+            extensionId,
+            room,
+            lookup(ChatFeedChange.New, "m1"),
+            persist = true,
+            ProductFeedUpdateModel.New(productMessage("m1")),
+            decoder,
+            store = ::store,
+            announce = { announcedInTransaction += inTransaction },
+        )
+
+        assertEquals(ChatFeedOutcome.Applied, outcome.getOrNull())
+        assertEquals(listOf(false), announcedInTransaction)
+    }
+
+    @Test
+    fun `a message of a rolled-back update is never announced`() = runBlocking<Unit> {
+        val failure = IllegalStateException("commit failed")
+        val result = applier.apply(
+            extensionId,
+            room,
+            lookup(ChatFeedChange.New, "m1"),
+            persist = true,
+            ProductFeedUpdateModel.New(productMessage("m1")),
+            decoder,
+            store = { message ->
+                saved += message
+                throw failure
+            },
+            announce = { announced += it },
+        )
+
+        assertEquals(failure, result.exceptionOrNull())
+        assertTrue(announced.isEmpty())
     }
 
     @Test
@@ -164,7 +212,9 @@ class ProductFeedApplierTest {
             persist = true,
             ProductFeedUpdateModel.Edited("m1", ChatMessage.Content.Text("b"), 7),
             decoder,
-        ) { saved += it }
+            store = ::store,
+            announce = { announced += it },
+        )
 
         assertEquals(failure, result.exceptionOrNull())
         coVerify(exactly = 0) { messageRevisionRepository.saveRevision(any(), any(), any(), any(), any()) }
@@ -295,7 +345,7 @@ class ProductFeedApplierTest {
             true
         }
 
-        val outcome = applier.apply(extensionId, room, lookup(ChatFeedChange.New, "p1"), persist = false, update, decoder) { saved += it }
+        val outcome = applier.apply(extensionId, room, lookup(ChatFeedChange.New, "p1"), persist = false, update, decoder, store = ::store, announce = { announced += it })
 
         assertEquals(ChatFeedOutcome.Applied, outcome.getOrNull())
         assertTrue(saved.isEmpty())
@@ -310,7 +360,7 @@ class ProductFeedApplierTest {
         replyTo: String? = null,
         namesTheUser: Boolean = false,
     ): ChatFeedOutcome {
-        val result = applier.apply(extensionId, room, lookup(change, messageId, replyTo, namesTheUser), persist = true, update, decoder) { saved += it }
+        val result = applier.apply(extensionId, room, lookup(change, messageId, replyTo, namesTheUser), persist = true, update, decoder, store = ::store, announce = { announced += it })
         return result.getOrElse { throw AssertionError("expected an outcome", it) }
     }
 

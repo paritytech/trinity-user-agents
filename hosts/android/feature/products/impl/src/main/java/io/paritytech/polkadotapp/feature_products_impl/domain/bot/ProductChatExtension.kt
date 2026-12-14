@@ -6,12 +6,10 @@ import io.paritytech.polkadotapp.common.utils.runCancellableCatching
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.ChatExtensionContext
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.ChatExtensionInputSlot
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.CreateRoomRequest
-import io.paritytech.polkadotapp.feature_chats_api.domain.extension.CreateRoomStatus
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.DefaultRoomMetadata
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.ExternalExtension
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.NewMessagesRoomFilter
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.RoomIconChange
-import io.paritytech.polkadotapp.feature_chats_api.domain.extension.RoomMetadata
 import io.paritytech.polkadotapp.feature_chats_api.domain.middleware.bot.CustomChatMenuRenderer
 import io.paritytech.polkadotapp.feature_chats_api.domain.middleware.bot.CustomChatMessageRenderer
 import io.paritytech.polkadotapp.feature_chats_api.domain.middleware.bot.CustomChatPreviewDelegate
@@ -62,7 +60,6 @@ import uniffi.truapi.ChatFeedOutcome
 import uniffi.truapi.ChatFeedUpdate
 import uniffi.truapi.ChatPreviewMessage
 import uniffi.truapi.ChatRoomConfig
-import uniffi.truapi.ChatRoomConfigDecision
 import uniffi.truapi.ChatRoomDeleteDecision
 import uniffi.truapi.ChatRoomPreview
 import uniffi.truapi.chatFeedLookup
@@ -197,15 +194,9 @@ class ProductChatExtension(
     private inner class ChatMessagingBinding(
         private val extensionContext: ChatExtensionContext,
     ) : ProductChatMessaging {
-        override suspend fun createRoom(request: CreateProductRoomRequest): Result<CreateProductRoomResult> {
-            val chatId = request.chatIdParameter.toChatId(id)
-            val roomRequest = CreateRoomRequest(chatId, request.name, request.icon?.value)
-            val response = extensionContext.createRoom(roomRequest)
-            // A product registers its room on every start, and a later version may rename it or change its icon.
-            if (response.status == CreateRoomStatus.Exists) {
-                extensionContext.updateRoomMetadata(chatId, RoomMetadata(request.name, request.icon?.value))
-            }
-            return Result.success(CreateProductRoomResult(response.status))
+        override suspend fun createRoom(request: CreateProductRoomRequest, config: ChatRoomConfig): Result<CreateProductRoomResult> {
+            val roomRequest = CreateRoomRequest(request.chatIdParameter.toChatId(id), request.name, request.icon?.value)
+            return extensionContext.createProductRoom(roomRequest, config).map { CreateProductRoomResult(it.status) }
         }
 
         override suspend fun sendMessage(chatIdParameter: ProductChatIdParameter, message: ProductBotMessage): Result<ChatMessageId> {
@@ -239,9 +230,6 @@ class ProductChatExtension(
 
         override suspend fun roomDeclarations(chatIdParameter: ProductChatIdParameter): Result<ChatRoomDeclarations?> =
             runCancellableCatching { extensionContext.roomDeclarations(chatIdParameter.toChatId(id)) }
-
-        override suspend fun setRoomConfig(chatIdParameter: ProductChatIdParameter, config: ChatRoomConfig): Result<ChatRoomConfigDecision> =
-            extensionContext.setRoomConfig(chatIdParameter.toChatId(id), config)
 
         override suspend fun setRoomMetadata(
             chatIdParameter: ProductChatIdParameter,

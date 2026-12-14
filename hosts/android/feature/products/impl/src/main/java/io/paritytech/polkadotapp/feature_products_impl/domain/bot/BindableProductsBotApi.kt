@@ -18,7 +18,6 @@ import kotlinx.coroutines.flow.flowOf
 import uniffi.truapi.ChatFeedOutcome
 import uniffi.truapi.ChatFeedUpdate
 import uniffi.truapi.ChatRoomConfig
-import uniffi.truapi.ChatRoomConfigDecision
 import uniffi.truapi.ChatRoomPreview
 
 private const val MESSAGING_NOT_SUPPORTED_CODE = "messaging_not_supported"
@@ -28,9 +27,9 @@ private const val MESSAGING_NOT_SUPPORTED_CODE = "messaging_not_supported"
 class BindableProductsBotApi : ProductChatMessaging {
     val chatSlot: ModalityApiSlot<ProductChatMessaging> = WeakModalityApiSlot()
 
-    override suspend fun createRoom(request: CreateProductRoomRequest): Result<CreateProductRoomResult> {
+    override suspend fun createRoom(request: CreateProductRoomRequest, config: ChatRoomConfig): Result<CreateProductRoomResult> {
         return chatSlot.tryUse().fold(
-            onSuccess = { it.createRoom(request) },
+            onSuccess = { it.createRoom(request, config) },
             onFailure = { messagingNotSupported() },
         )
     }
@@ -47,9 +46,6 @@ class BindableProductsBotApi : ProductChatMessaging {
 
     override suspend fun roomDeclarations(chatIdParameter: ProductChatIdParameter): Result<ChatRoomDeclarations?> =
         withChat { it.roomDeclarations(chatIdParameter) }
-
-    override suspend fun setRoomConfig(chatIdParameter: ProductChatIdParameter, config: ChatRoomConfig): Result<ChatRoomConfigDecision> =
-        withChat { it.setRoomConfig(chatIdParameter, config) }
 
     override suspend fun setRoomMetadata(
         chatIdParameter: ProductChatIdParameter,

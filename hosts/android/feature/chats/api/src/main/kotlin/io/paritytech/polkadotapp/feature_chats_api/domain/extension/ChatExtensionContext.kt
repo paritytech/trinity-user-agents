@@ -11,7 +11,6 @@ import kotlinx.coroutines.flow.Flow
 import uniffi.truapi.ChatFeedLookup
 import uniffi.truapi.ChatFeedOutcome
 import uniffi.truapi.ChatRoomConfig
-import uniffi.truapi.ChatRoomConfigDecision
 import uniffi.truapi.ChatRoomDeleteDecision
 import uniffi.truapi.ChatRoomPreview
 import kotlin.reflect.KClass
@@ -50,11 +49,12 @@ interface ChatExtensionContext {
     suspend fun roomDeclarations(chatId: ChatId): ChatRoomDeclarations?
 
     /**
-     * Decides the configuration that `create_room` asks for with the core's chat room rules, and writes the decision
-     * in the transaction that reads the stored configuration. A change of `product_source` also discards the messages
-     * and the preview of the room. Gives the decision; `Unsupported` changes nothing.
+     * Creates the room, or renames an existing one, and applies the configuration of `create_room` as the core's chat
+     * room rules decide it, in one transaction. A change of `product_source` also discards the messages and the
+     * preview of the room. A configuration this host cannot keep fails with `UnsupportedChatRoomConfigException` and
+     * changes nothing.
      */
-    suspend fun setRoomConfig(chatId: ChatId, config: ChatRoomConfig): Result<ChatRoomConfigDecision>
+    suspend fun createProductRoom(request: CreateRoomRequest, config: ChatRoomConfig): Result<CreateRoomResult>
 
     /** Replaces the name and the description of the room. A null [iconChange] keeps the icon of the room. */
     suspend fun setRoomMetadata(chatId: ChatId, name: String, iconChange: RoomIconChange?, metadata: ChatRoomMetadataModel): Result<Unit>

@@ -7,6 +7,7 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.extension.CreateRoomSt
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.RoomIconChange
 import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.ProductRoomRules
 import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.UnknownChatRoomException
+import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.UnsupportedChatRoomConfigException
 import io.paritytech.polkadotapp.feature_products_api.model.ProductChatIdParameter
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.ProductBotMessage
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.ProductChatMessaging
@@ -46,7 +47,7 @@ class ProductChatHostBridge(
     private val chatMessaging: ProductChatMessaging,
 ) : ChatHostBridge {
     // The core's rules check what this host supports before they read the stored configuration, so the check runs
-    // before the room exists and a refused room is never created.
+    // before the room exists and a refused room is never created. The room and its configuration then commit together.
     override suspend fun createRoom(
         roomId: String,
         name: String,
@@ -57,9 +58,9 @@ class ProductChatHostBridge(
         if (config.isUnsupported()) throw HostChatCreateRoomException.UnsupportedConfig()
         val roomIcon = ProductChatIcon.fromCoreImage(icon)
         val room = ProductChatIdParameter(roomId)
-        val status = chatMessaging.createRoom(CreateProductRoomRequest(room, name, roomIcon)).orReject().status
-        chatMessaging.setRoomConfig(room, config).orReject()
-        return status.toCoreStatus()
+        val created = chatMessaging.createRoom(CreateProductRoomRequest(room, name, roomIcon), config)
+        if (created.exceptionOrNull() is UnsupportedChatRoomConfigException) throw HostChatCreateRoomException.UnsupportedConfig()
+        return created.orReject().status.toCoreStatus()
     }
 
     override suspend fun registerBot(botId: String, name: String, icon: String): ChatBotRegistrationStatus =

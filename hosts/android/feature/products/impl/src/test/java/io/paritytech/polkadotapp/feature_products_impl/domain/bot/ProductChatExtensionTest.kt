@@ -63,7 +63,6 @@ import uniffi.truapi.ChatCustomMessage
 import uniffi.truapi.ChatFeedOutcome
 import uniffi.truapi.ChatFeedUpdate
 import uniffi.truapi.ChatMessageStatus
-import uniffi.truapi.ChatRoomConfigDecision
 import uniffi.truapi.ChatRoomDeleteDecision
 import uniffi.truapi.ChatRoomFooter
 import uniffi.truapi.ProductId
@@ -339,8 +338,9 @@ class ProductChatExtensionTest {
     ): Pair<ChatExtensionContext, ProductChatHostBridge> {
         val hostScope = CoroutineScope(StandardTestDispatcher(testScheduler))
         val context = chatExtensionContext(hostScope, emptyFlow())
-        coEvery { context.createRoom(any()) } answers { CreateRoomResult(firstArg<CreateRoomRequest>().chatId, CreateRoomStatus.New) }
-        coEvery { context.setRoomConfig(any(), any()) } returns Result.success(ChatRoomConfigDecision.Unchanged)
+        coEvery { context.createProductRoom(any(), any()) } answers {
+            Result.success(CreateRoomResult(firstArg<CreateRoomRequest>().chatId, CreateRoomStatus.New))
+        }
         coEvery { context.deleteProductRoom(any()) } returns Result.success(ChatRoomDeleteDecision.DELETE)
         try {
             with(context) { extension.startGlobalWork() }
@@ -461,46 +461,33 @@ class ProductChatExtensionTest {
         assertEquals(null to true, extension.pinnedAndRemovable(ChatId.forExtensionRoom(extensionId, ROOM)))
     }
 
-    private suspend fun TestScope.registerRoom(status: CreateRoomStatus, icon: String): ChatExtensionContext {
+    // The room and its configuration go to the chat store in one call, which commits them together.
+    @Test
+    fun `registering a room sends the room and its configuration together`() = runTest {
         val refCounter = FakeRefCounter(RecordingWorker())
         val hostScope = CoroutineScope(StandardTestDispatcher(testScheduler))
         val context = chatExtensionContext(hostScope, emptyFlow())
         val chatId = ChatId.forExtensionRoom(extensionId, ROOM)
-        coEvery { context.createRoom(any()) } returns CreateRoomResult(chatId, status)
+        val icon = "data:image/png;base64,iVBORw0KGgo="
+        val config = HOST_DEFAULT_CHAT_ROOM_CONFIG.copy(reactionDetails = true)
+        coEvery { context.createProductRoom(any(), config) } returns Result.success(CreateRoomResult(chatId, CreateRoomStatus.Exists))
 
-        try {
-            with(context) { ProductChatExtension(mockk<Context>(relaxed = true), product, refCounter, mockk(), mockk(), roomFooters).startGlobalWork() }
+        val result = try {
+            with(context) { extension(refCounter).startGlobalWork() }
             advanceUntilIdle()
             val roomIcon = ProductChatIcon.fromString(icon).getOrThrow()
-            requireNotNull(refCounter.chatSurface).createRoom(CreateProductRoomRequest(ProductChatIdParameter(ROOM), "Polkadot", roomIcon))
+            requireNotNull(refCounter.chatSurface).createRoom(CreateProductRoomRequest(ProductChatIdParameter(ROOM), "Polkadot", roomIcon), config)
         } finally {
             hostScope.cancel()
         }
 
-        return context
-    }
-
-    // A product registers its room on every start, so a later version that renames it or changes its icon must
-    // reach everyone who already has the room, as it does on iOS.
-    @Test
-    fun `registering a room again gives it the product's latest name and icon`() = runTest {
-        val icon = "data:image/png;base64,iVBORw0KGgo="
-
-        val context = registerRoom(CreateRoomStatus.Exists, icon)
-
+        assertEquals(CreateRoomStatus.Exists, result.getOrNull()?.status)
         coVerify {
-            context.updateRoomMetadata(
-                ChatId.forExtensionRoom(extensionId, ROOM),
-                withArg { assertEquals("Polkadot" to icon, it.name to it.icon) },
+            context.createProductRoom(
+                withArg { assertEquals(Triple(chatId, "Polkadot", icon), Triple(it.chatId, it.name, it.icon)) },
+                config,
             )
         }
-    }
-
-    @Test
-    fun `registering a new room describes it once`() = runTest {
-        val context = registerRoom(CreateRoomStatus.New, "data:image/png;base64,iVBORw0KGgo=")
-
-        coVerify(exactly = 0) { context.updateRoomMetadata(any(), any()) }
     }
 
     // Until the worker registers an icon for its room, the chat shows the one the manifest declares.
