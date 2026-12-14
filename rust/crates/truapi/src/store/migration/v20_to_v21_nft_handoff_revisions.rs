@@ -6,7 +6,7 @@ use rusqlite_migration::M;
 /// Adds `nft_holding.state_nonce`, which the tracker fills on its next
 /// watch, and `nft_consumption.instance` and `nft_consumption.state_nonce`,
 /// which a handoff copies from the key's holding. Handoffs recorded before
-/// have neither, so their reclaims do not know which instance to expect.
+/// version 21 have neither, so their reclaims do not know which instance to expect.
 pub fn track_nft_revisions() -> M<'static> {
 	M::up(
 		"ALTER TABLE nft_holding ADD COLUMN state_nonce INTEGER;

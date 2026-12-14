@@ -265,8 +265,8 @@ fn an_nft_moved_away_removes_the_holding() {
 }
 
 /// A failed dispatch bumps the nonce without moving the NFT, so the key
-/// keeps its holding at the new revision. The second key's report rides in
-/// the same change, so seeing it written proves the bumped value was
+/// keeps its holding at the new revision. The same change carries the
+/// second key's report, so once that report is written, the bumped value is
 /// written too.
 #[test]
 fn a_change_that_keeps_the_nft_keeps_the_holding() {

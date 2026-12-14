@@ -34,7 +34,7 @@ const OPEN_PASS: &str = "scarcity_transfer_oracle";
 /// the instance stands past N at the finalized head, no later block can
 /// include the transfer, and the block search up to that head decides
 /// whether it landed. A paid transfer signs no revision, so the oracle
-/// proves nothing about where it can still land.
+/// proves nothing about which later blocks can include it.
 pub struct ScarcityTransferOracle {
 	chain: Arc<dyn ScarcityChain>,
 }

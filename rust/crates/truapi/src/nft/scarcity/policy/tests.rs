@@ -352,7 +352,7 @@ fn a_retry_waits_while_its_key_does_not_hold_the_attempted_instance() {
 }
 
 /// Every attempt of the retry has a final verdict, so none of them moved
-/// the instance past the revision it signed: someone else took it, such as
+/// the instance past the revision it signed. Someone else took it, such as
 /// the recipient depositing first. Waiting cannot bring it back.
 #[test]
 fn a_retry_gives_up_once_someone_else_moved_its_instance_on() {

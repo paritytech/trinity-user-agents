@@ -56,8 +56,8 @@ impl ScarcityChain for DestinationHolds {
 	}
 }
 
-/// Where [`INSTANCE`] stands at the finalized head, wherever it is. No
-/// destination holds anything.
+/// Where [`INSTANCE`] stands at the finalized head, at whichever key holds
+/// it. No destination holds anything.
 struct InstanceStands {
 	at_finalized: Option<ScarcityNft>,
 }

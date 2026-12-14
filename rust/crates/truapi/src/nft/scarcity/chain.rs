@@ -98,7 +98,7 @@ pub trait ScarcityChain: Send + Sync {
 		keys: &[ItemKey],
 	) -> Result<Vec<Option<ScarcityNft>>, StorageWatchError>;
 
-	/// Each of `instances` at `at`, as the key that holds it holds it, or
+	/// Each of `instances` at `at`, as read from the key that holds it, or
 	/// `None` for an instance no key holds. Fails when `Instances` names a
 	/// key that does not hold the instance.
 	async fn instances_at(

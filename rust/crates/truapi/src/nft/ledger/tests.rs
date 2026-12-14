@@ -251,7 +251,8 @@ impl InstallationIdProvider for NoInstallation {
 /// A transfer waiting for its source key to hold its NFT waits for that
 /// key's tag. The tracker records holdings through the ledger, so recording
 /// what the key holds asks the policy again at once. The engine's timer
-/// never moves here, and no durable row changes, so nothing else can.
+/// never moves here, and no durable row changes, so nothing else asks the
+/// policy again.
 #[test]
 fn recording_a_holding_wakes_the_transfers_waiting_for_that_key() {
 	let [source] = expected_keys(0..1)[..] else { panic!("one key") };

@@ -120,8 +120,8 @@ fn instance_key(instance: u64) -> Vec<u8> {
 	map_key(("Scarcity", "Instances"), [twox_64(&encoded).to_vec(), encoded].concat())
 }
 
-/// An instance is found through the key that holds it, so a reader of the
-/// instance needs no idea where it moved.
+/// The read finds an instance through the key that holds it, so the caller
+/// does not need to know where the instance moved.
 #[test]
 fn reads_each_instance_from_the_key_that_holds_it() {
 	let reads = scarcity(vec![

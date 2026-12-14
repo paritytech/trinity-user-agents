@@ -29,10 +29,10 @@ pub struct TransferParams {
 	pub signer: TransferSigner,
 	/// The key it goes to.
 	pub destination: ItemKey,
-	/// The instance `source` last held and its revision there: what the key
-	/// held when it was handed off, then what each attempt signed. `None`
-	/// until the first build when nothing recorded it, and the first build
-	/// then moves whatever instance `source` holds.
+	/// The instance `source` last held and its revision there. A handoff
+	/// records what the key held then, and each attempt replaces it with what
+	/// the attempt signed. `None` when nothing recorded it before the first
+	/// build, and the first build then moves whatever instance `source` holds.
 	pub source_revision: Option<InstanceRevision>,
 	/// Unix time, in seconds of the host's clock, after which a transfer that
 	/// still waits is given up. Fixed at registration, so a restart never
@@ -59,8 +59,8 @@ pub enum TransferMode {
 pub struct InstanceRevision {
 	/// The instance.
 	pub instance: u64,
-	/// Its `state_nonce`, which a fee-less attempt signs over and the oracle
-	/// proves landing by.
+	/// The instance's `state_nonce`. A fee-less attempt signs it, and the
+	/// oracle reads it to decide whether the attempt landed or can still land.
 	pub state_nonce: u64,
 }
 

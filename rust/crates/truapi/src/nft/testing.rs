@@ -79,8 +79,8 @@ pub fn unbuilt_transfers_engine(db: Db) -> Arc<DurableTxEngine> {
 	nft_engine_with_policy(db, Arc::new(NeverBuilds))
 }
 
-/// An engine over `db` that serves the NFT domain with `policy`, and the PGAS
-/// claims its paid moves wait for, which all stay waiting to be built.
+/// An engine over `db` that serves the NFT domain with `policy`. It also
+/// serves the PGAS claims that paid moves wait for, and never builds them.
 pub fn nft_engine_with_policy(db: Db, policy: Arc<dyn SubmissionPolicy>) -> Arc<DurableTxEngine> {
 	let genesis = subxt::utils::H256::zero();
 	let registry =

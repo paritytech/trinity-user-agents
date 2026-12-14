@@ -85,8 +85,8 @@ struct TransferView {
 	destination: Option<ScarcityNft>,
 	/// Whether a failed transfer locked the source key.
 	locked: bool,
-	/// Where the instance of the transfer's `source_revision` stands now,
-	/// wherever it is.
+	/// Where the instance of the transfer's `source_revision` stands now, at
+	/// whichever key holds it.
 	expected_now: Option<ScarcityNft>,
 }
 
@@ -123,7 +123,7 @@ enum TransferDecision {
 	/// It can never land.
 	GiveUp,
 	/// Its NFT is not at the source, or the source is locked. It waits for
-	/// the condition and is asked about again.
+	/// the condition, and then the engine asks the policy again.
 	Wait(WaitCondition),
 	/// Build this transfer of the instance the source holds, at its revision now.
 	Build(NftTransfer),
@@ -419,9 +419,9 @@ fn is_expected_instance(transfer: &PlannedTransfer, held: &ScarcityNft) -> bool 
 
 /// What to do with `transfer` while its source does not hold the instance it
 /// moves. It gives up once the instance has moved past the revision the
-/// source held it at: none of this transfer's attempts can have moved it,
-/// since each one has a final verdict before the transfer is built again,
-/// so someone else took it. Otherwise it waits for what the source holds to
+/// source held it at. None of this transfer's attempts can have moved it,
+/// since each one has a final verdict before the engine builds the transfer
+/// again, so someone else took it. Otherwise it waits for what the source holds to
 /// change. A reorg can undo the move this sees at the best head, and then
 /// the transfer has given up early. Starting the operation again moves it.
 fn decide_without_instance(transfer: &PlannedTransfer, view: &TransferView) -> TransferDecision {

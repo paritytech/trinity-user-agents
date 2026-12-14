@@ -454,8 +454,8 @@ impl NftLedger {
 	}
 
 	/// Stores what each key holds, in one write, then wakes the transfers
-	/// waiting for what one of those keys holds to change. Called by the
-	/// tracker.
+	/// waiting for what one of those keys holds to change. The tracker
+	/// calls it.
 	pub async fn record_holdings(
 		&self,
 		holdings: Vec<(ItemKey, Option<TrackedHolding>)>,
