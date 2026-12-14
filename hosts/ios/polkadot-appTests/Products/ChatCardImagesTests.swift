@@ -42,7 +42,6 @@ struct ChatCardImagesTests {
         gateway: URL
     ) throws -> WidgetImageResolver {
         let factory = makeFactory(
-            sessionIsActive: { true },
             images: ProductImageSources(dotNsResolver: dotNsResolver, ipfsGatewayBaseUrl: gateway)
         )
         let bot = try #require(factory.create(resolved: gameProduct()))
@@ -52,35 +51,12 @@ struct ChatCardImagesTests {
     }
 }
 
-/// A bot only exists as a seam onto a running worker. Before the session has
-/// started its workers, or once it has stopped them, the factory builds none,
-/// so the product's chat stays without a bot until the next product list.
-struct ProductBotFactoryTests {
-    @Test
-    func buildsNoBotWithoutRunningWorkers() {
-        let factory = makeFactory(sessionIsActive: { false }, images: noImages())
-
-        #expect(factory.create(resolved: gameProduct()) == nil)
-    }
-}
-
-private func makeFactory(
-    sessionIsActive: @Sendable @escaping () -> Bool,
-    images: ProductImageSources
-) -> ProductBotFactory {
+private func makeFactory(images: ProductImageSources) -> ProductBotFactory {
     ProductBotFactory(
         productFileProvider: NoChatProductFiles(),
         runtime: { throw Unavailable() },
         contexts: ProductWorkerContexts(presentationFallback: { nil }),
-        sessionIsActive: sessionIsActive,
         productImages: images
-    )
-}
-
-private func noImages() -> ProductImageSources {
-    ProductImageSources(
-        dotNsResolver: RecordingResolver(root: URL(fileURLWithPath: "/tmp/none")),
-        ipfsGatewayBaseUrl: URL(fileURLWithPath: "/tmp/none")
     )
 }
 

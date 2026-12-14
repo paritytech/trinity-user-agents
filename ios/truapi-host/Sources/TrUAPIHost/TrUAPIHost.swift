@@ -1550,7 +1550,8 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
     }
 
     /// Keep the worker running until this consumer releases its claim.
-    /// Returns nil for a product this stack cannot serve.
+    /// Returns nil for a product this stack cannot serve, and for any product
+    /// after ``shutdownProductWorkers()``.
     public func claimWorker(productId: ProductId) -> (any WorkerClaim)? {
         guard let hold = inner.claimWorker(productId: productId) else { return nil }
         return ProductWorkerClaim(hold) { [self] in

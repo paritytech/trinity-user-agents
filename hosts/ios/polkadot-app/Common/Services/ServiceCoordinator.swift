@@ -335,8 +335,7 @@ extension ServiceCoordinator {
             spaFlowState: spaFlowState,
             productFileProvider: productFileProvider,
             runtime: runtime,
-            contexts: contexts,
-            pocket: pocket
+            contexts: contexts
         )
         registerProductUpdates(
             contentLoader: spaFlowState.contentLoader,

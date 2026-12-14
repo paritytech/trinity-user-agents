@@ -54,8 +54,6 @@ final class ProductPocketService: @unchecked Sendable {
         )
     }
 
-    var isStarted: Bool { running.withLock { $0.drawing != nil } }
-
     /// How many times this process has started a Pocket. A sign-out and back in
     /// starts another, and everything read from the one before it is finished:
     /// cards key their drawing on this so they start again on the new one
