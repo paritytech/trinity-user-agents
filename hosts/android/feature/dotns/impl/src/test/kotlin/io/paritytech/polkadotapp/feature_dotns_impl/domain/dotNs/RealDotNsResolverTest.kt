@@ -1,7 +1,7 @@
 package io.paritytech.polkadotapp.feature_dotns_impl.domain.dotNs
 
-import io.paritytech.polkadotapp.common.utils.network.NetworkRetryPolicy
 import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsLoadProgress
+import io.paritytech.polkadotapp.test_shared.assertFailure
 import io.paritytech.polkadotapp.test_shared.testDispatchers
 import io.paritytech.polkadotapp.test_shared.whenever
 import kotlinx.coroutines.flow.first
@@ -27,7 +27,7 @@ class RealDotNsResolverTest {
 
         val result = resolver.resolveToLocalUri(domain)
 
-        assertTrue(result.isFailure)
+        assertFailure(result)
         assertTrue(resolver.getProgressByDomain(domain).first() is DotNsLoadProgress.Failed)
     }
 
@@ -39,11 +39,11 @@ class RealDotNsResolverTest {
         resolver.resolveToLocalUri(domain)
         resolver.resolveToLocalUri(domain)
 
-        verify(chainReader, times(2)).readContentHash(domain, NetworkRetryPolicy.DEFAULT)
+        verify(chainReader, times(2)).readContentHash(domain)
     }
 
     private suspend fun withContentHashReadFailing() {
-        whenever(chainReader.readContentHash(domain, NetworkRetryPolicy.DEFAULT))
+        whenever(chainReader.readContentHash(domain))
             .thenReturn(Result.failure(IllegalStateException("Domain $domain is not registered or has no content")))
     }
 

@@ -4,14 +4,14 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
-import io.paritytech.polkadotapp.common.utils.network.NetworkRetryPolicy
 import io.paritytech.polkadotapp.common.utils.network.NetworkStateService
 import io.paritytech.polkadotapp.feature_dotns_impl.data.ipfs.CarFetchHttpException
 import io.paritytech.polkadotapp.feature_dotns_impl.data.ipfs.CarFetcher
 import io.paritytech.polkadotapp.feature_dotns_impl.data.storage.DotNsContentStorage
+import io.paritytech.polkadotapp.test_shared.assertFailure
+import io.paritytech.polkadotapp.test_shared.assertSuccess
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
-import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 import java.io.IOException
@@ -38,9 +38,9 @@ class DotNsContentDownloaderTest {
             Result.success(carFile()),
         )
 
-        val result = downloader.download(CONTENT_HASH, NetworkRetryPolicy.DEFAULT, progressDomain = null)
+        val result = downloader.download(CONTENT_HASH, progressDomain = null)
 
-        assertTrue(result.isSuccess)
+        assertSuccess(result)
         coVerify(exactly = 2) { carFetcher.fetchCarToFile(any(), any()) }
     }
 
@@ -48,9 +48,9 @@ class DotNsContentDownloaderTest {
     fun `a download that keeps failing reports failure after the last attempt`() = runTest {
         coEvery { carFetcher.fetchCarToFile(any(), any()) } returns Result.failure(IOException("stream was reset: INTERNAL_ERROR"))
 
-        val result = downloader.download(CONTENT_HASH, NetworkRetryPolicy.DEFAULT, progressDomain = null)
+        val result = downloader.download(CONTENT_HASH, progressDomain = null)
 
-        assertTrue(result.isFailure)
+        assertFailure(result)
         coVerify(exactly = 3) { carFetcher.fetchCarToFile(any(), any()) }
     }
 
@@ -58,9 +58,9 @@ class DotNsContentDownloaderTest {
     fun `a gateway that refuses the content fails without a retry`() = runTest {
         coEvery { carFetcher.fetchCarToFile(any(), any()) } returns Result.failure(CarFetchHttpException(404, "https://gateway/ipfs/content"))
 
-        val result = downloader.download(CONTENT_HASH, NetworkRetryPolicy.DEFAULT, progressDomain = null)
+        val result = downloader.download(CONTENT_HASH, progressDomain = null)
 
-        assertTrue(result.isFailure)
+        assertFailure(result)
         coVerify(exactly = 1) { carFetcher.fetchCarToFile(any(), any()) }
     }
 
@@ -68,9 +68,9 @@ class DotNsContentDownloaderTest {
     fun `a content hash that is not a CID fails without a retry`() = runTest {
         coEvery { carFetcher.fetchCarToFile(any(), any()) } returns Result.failure(IllegalArgumentException("not a CID"))
 
-        val result = downloader.download(CONTENT_HASH, NetworkRetryPolicy.DEFAULT, progressDomain = null)
+        val result = downloader.download(CONTENT_HASH, progressDomain = null)
 
-        assertTrue(result.isFailure)
+        assertFailure(result)
         coVerify(exactly = 1) { carFetcher.fetchCarToFile(any(), any()) }
     }
 
@@ -81,9 +81,9 @@ class DotNsContentDownloaderTest {
             Result.success(carFile()),
         )
 
-        val result = downloader.download(CONTENT_HASH, NetworkRetryPolicy.DEFAULT, progressDomain = null)
+        val result = downloader.download(CONTENT_HASH, progressDomain = null)
 
-        assertTrue(result.isSuccess)
+        assertSuccess(result)
         coVerify(exactly = 2) { carFetcher.fetchCarToFile(any(), any()) }
     }
 

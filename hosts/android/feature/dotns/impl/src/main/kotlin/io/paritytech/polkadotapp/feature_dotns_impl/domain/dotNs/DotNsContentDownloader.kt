@@ -4,7 +4,6 @@ import io.novasama.substrate_sdk_android.extensions.fromHex
 import io.paritytech.polkadotapp.common.utils.KeyedMutex
 import io.paritytech.polkadotapp.common.utils.flatMap
 import io.paritytech.polkadotapp.common.utils.logFailure
-import io.paritytech.polkadotapp.common.utils.network.NetworkRetryPolicy
 import io.paritytech.polkadotapp.common.utils.network.NetworkStateService
 import io.paritytech.polkadotapp.common.utils.network.retrying
 import io.paritytech.polkadotapp.common.utils.requireNotNull
@@ -36,7 +35,7 @@ internal class DotNsContentDownloader @Inject constructor(
     private val unreferencedContentDeletion = Mutex()
     private var unreferencedContentDeleted = false
 
-    suspend fun download(contentHash: ContentHash, retryPolicy: NetworkRetryPolicy, progressDomain: DotNsName?): Result<File> {
+    suspend fun download(contentHash: ContentHash, progressDomain: DotNsName?): Result<File> {
         deleteUnreferencedContentBeforeFirstDownload()
 
         return downloadLocks.withLock(contentHash) {
@@ -45,15 +44,15 @@ internal class DotNsContentDownloader @Inject constructor(
                 return@withLock Result.success(directory)
             }
 
-            fetchAndUnpack(contentHash, retryPolicy, progressDomain)
+            fetchAndUnpack(contentHash, progressDomain)
         }
     }
 
-    private suspend fun fetchAndUnpack(contentHash: ContentHash, retryPolicy: NetworkRetryPolicy, progressDomain: DotNsName?): Result<File> {
+    private suspend fun fetchAndUnpack(contentHash: ContentHash, progressDomain: DotNsName?): Result<File> {
         Timber.d("content $contentHash not on the device, fetching CAR")
         progressDomain?.let(progressRegistry::markResolving)
 
-        return networkStateService.retrying(retryPolicy, ::isWorthRetrying) {
+        return networkStateService.retrying(::isWorthRetrying) {
             carFetcher.fetchCarToFile(
                 contentHash = contentHash.fromHex(),
                 onProgress = { downloaded, total -> progressDomain?.let { progressRegistry.markDownloadProgress(it, downloaded, total) } }

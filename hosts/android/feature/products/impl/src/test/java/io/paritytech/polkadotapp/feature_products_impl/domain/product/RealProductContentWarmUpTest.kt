@@ -3,7 +3,6 @@ package io.paritytech.polkadotapp.feature_products_impl.domain.product
 import android.net.Uri
 import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsResolver
 import io.paritytech.polkadotapp.feature_products_impl.domain.webView.ProductServingHostResolver
-import io.paritytech.polkadotapp.test_shared.any
 import io.paritytech.polkadotapp.test_shared.thenThrowUnsafe
 import io.paritytech.polkadotapp.test_shared.whenever
 import kotlinx.coroutines.runBlocking
@@ -58,7 +57,7 @@ class RealProductContentWarmUpTest {
 
         val result = warmUp.warmUp(productId)
 
-        verify(dotNsResolver, never()).resolveToLocalUri(anyString(), any())
+        verify(dotNsResolver, never()).resolveToLocalUri(anyString())
         assertTrue(result.isFailure)
     }
 }

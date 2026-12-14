@@ -6,10 +6,10 @@ import io.mockk.mockk
 import io.paritytech.polkadotapp.feature_dotns_impl.data.storage.ContentHash
 import io.paritytech.polkadotapp.feature_dotns_impl.data.storage.DotNsContentStorage
 import io.paritytech.polkadotapp.feature_dotns_impl.data.storage.DotNsNameStorage
+import io.paritytech.polkadotapp.test_shared.assertFailure
 import io.paritytech.polkadotapp.test_shared.testDispatchers
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 import java.io.IOException
@@ -30,11 +30,11 @@ class RealDotNsUpdatesTest {
         coEvery { deleteContent(any()) } answers { deletedArchives += firstArg<ContentHash>() }
     }
     private val chainReader: DotNsChainReader = mockk {
-        coEvery { readContentHash(APP, any()) } returns Result.success("app-latest")
-        coEvery { readContentHash(WIDGET, any()) } returns Result.failure(IOException("node unreachable"))
+        coEvery { readContentHash(APP) } returns Result.success("app-latest")
+        coEvery { readContentHash(WIDGET) } returns Result.failure(IOException("node unreachable"))
     }
     private val contentDownloader: DotNsContentDownloader = mockk {
-        coEvery { download("app-latest", any(), null) } returns Result.success(File("app-latest"))
+        coEvery { download("app-latest", null) } returns Result.success(File("app-latest"))
     }
 
     @Test
@@ -43,7 +43,7 @@ class RealDotNsUpdatesTest {
 
         val result = updates.fetchUpdates(listOf(APP, WIDGET))
 
-        assertTrue(result.isFailure)
+        assertFailure(result)
         assertEquals(StoredDotNsName(served = version("app-served"), update = null), storedNames[APP])
         assertEquals(listOf("app-latest"), deletedArchives)
     }

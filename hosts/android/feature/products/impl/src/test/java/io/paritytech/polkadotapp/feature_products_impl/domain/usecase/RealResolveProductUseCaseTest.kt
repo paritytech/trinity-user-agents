@@ -136,8 +136,8 @@ class RealResolveProductUseCaseTest {
     fun `a product waiting on chain does not hold up another one`() = runTest {
         val waitingProduct = ProductId.parse("newgame.dot").getOrThrow()
         val dotNsResolver: DotNsResolver = mockk {
-            coEvery { getMetadataEntry(waitingProduct.value, "manifest", any()) } coAnswers { awaitCancellation() }
-            coEvery { getMetadataEntry(base, "manifest", any()) } returns Result.success(null)
+            coEvery { getMetadataEntry(waitingProduct.value, "manifest") } coAnswers { awaitCancellation() }
+            coEvery { getMetadataEntry(base, "manifest") } returns Result.success(null)
         }
         val useCase = useCase(dotNsResolver)
         backgroundScope.launch { useCase.resolve(waitingProduct) }

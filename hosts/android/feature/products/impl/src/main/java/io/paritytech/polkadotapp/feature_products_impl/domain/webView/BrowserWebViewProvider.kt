@@ -20,7 +20,6 @@ import io.parity.truapi.TrUAPIProductExecution
 import io.paritytech.polkadotapp.common.utils.CoroutineDispatchers
 import io.paritytech.polkadotapp.common.utils.flatMap
 import io.paritytech.polkadotapp.common.utils.logFailure
-import io.paritytech.polkadotapp.common.utils.network.NetworkRetryPolicy
 import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsLoadProgress
 import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsResolver
 import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsTldProvider
@@ -189,8 +188,8 @@ class BrowserWebViewProvider @AssistedInject constructor(
         val host = initialUrl.toUri().host ?: return
         val productHost = parseProductLink(host, dotNsTldProvider.getTldRetrying().value)?.identifier?.value ?: return
 
-        servingHostResolver.servingHostFor(productHost, servedExecutable, NetworkRetryPolicy.UntilCancelled)
-            .flatMap { servingHost -> contentLoader.resolveToLocalUri(servingHost, NetworkRetryPolicy.UntilCancelled) }
+        servingHostResolver.servingHostFor(productHost, servedExecutable)
+            .flatMap { servingHost -> contentLoader.resolveToLocalUri(servingHost) }
             .logFailure("Failed to download the page content for $initialUrl")
     }
 
@@ -199,7 +198,7 @@ class BrowserWebViewProvider @AssistedInject constructor(
         val productId = productIdFromUrl(uri, dotNsTldProvider.getTldRetrying()).getOrNull() ?: return null
         val host = uri.host ?: return null
 
-        return servingHostResolver.servingHostFor(host, servedExecutable, NetworkRetryPolicy.UntilCancelled)
+        return servingHostResolver.servingHostFor(host, servedExecutable)
             .logFailure("Failed to find the dotNS name $url is served from")
             .map { dotNsName -> ShownPage(productId, dotNsName) }
             .getOrNull()

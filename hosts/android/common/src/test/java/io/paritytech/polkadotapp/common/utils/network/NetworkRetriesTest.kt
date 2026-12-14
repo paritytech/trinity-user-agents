@@ -26,11 +26,11 @@ class NetworkRetriesTest {
         }
         val attemptTimes = mutableListOf<Long>()
 
-        networkStateService.retrying(NetworkRetryPolicy.Attempts(1), isRetryable = { true }) {
+        networkStateService.retrying(isRetryable = { true }) {
             attemptTimes += currentTime
             Result.failure<String>(IOException("gateway down"))
         }
 
-        assertEquals(listOf(0L, 5_000L), attemptTimes)
+        assertEquals(listOf(0L, 5_000L, 6_000L, 8_000L), attemptTimes)
     }
 }

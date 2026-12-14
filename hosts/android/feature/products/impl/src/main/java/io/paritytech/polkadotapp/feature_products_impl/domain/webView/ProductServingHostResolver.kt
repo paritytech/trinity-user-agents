@@ -1,7 +1,6 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.webView
 
 import io.paritytech.polkadotapp.common.utils.flatMap
-import io.paritytech.polkadotapp.common.utils.network.NetworkRetryPolicy
 import io.paritytech.polkadotapp.common.utils.requireNotNull
 import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsTldProvider
 import io.paritytech.polkadotapp.feature_dotns_api.presentation.DotNsServingHostResolver
@@ -18,17 +17,13 @@ class ProductServingHostResolver @Inject constructor(
     override suspend fun servingHostFor(requestHost: String): Result<String> = servingHostFor(requestHost, ExecutableKind.APP)
 
     /** A page under a Pocket card uses the product's [ExecutableKind.WIDGET], or its app when it publishes no widget. */
-    suspend fun servingHostFor(
-        requestHost: String,
-        executable: ExecutableKind,
-        retryPolicy: NetworkRetryPolicy = NetworkRetryPolicy.DEFAULT,
-    ): Result<String> = dotNsTldProvider.getTld().flatMap { tld ->
+    suspend fun servingHostFor(requestHost: String, executable: ExecutableKind): Result<String> = dotNsTldProvider.getTld().flatMap { tld ->
         val identifier = parseProductLink(requestHost, tld.value)?.identifier ?: return@flatMap Result.success(requestHost)
 
         identifier.owner().flatMap { productId ->
             if (identifier != productId) return@flatMap Result.success(identifier.value)
 
-            resolveProductUseCase.resolve(productId, retryPolicy)
+            resolveProductUseCase.resolve(productId)
                 .map { resolved ->
                     when (executable) {
                         ExecutableKind.APP -> resolved.executables.app?.host

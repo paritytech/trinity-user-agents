@@ -5,22 +5,11 @@ import io.paritytech.polkadotapp.common.utils.exponentialRetryDelay
 import kotlinx.coroutines.delay
 import kotlin.time.Duration.Companion.seconds
 
-sealed interface NetworkRetryPolicy {
-    data object UntilCancelled : NetworkRetryPolicy
-
-    data class Attempts(val count: Int) : NetworkRetryPolicy
-
-    companion object {
-        val DEFAULT: NetworkRetryPolicy = Attempts(3)
-    }
-}
-
 suspend fun <T> NetworkStateService.retrying(
-    policy: NetworkRetryPolicy,
     isRetryable: (Throwable) -> Boolean,
     attempt: suspend () -> Result<T>,
 ): Result<T> {
-    var failedAttempts = 0
+    var failedOnlineAttempts = 0
 
     while (true) {
         val result = attempt()
@@ -32,11 +21,13 @@ suspend fun <T> NetworkStateService.retrying(
             continue
         }
 
-        failedAttempts++
-        if (policy is NetworkRetryPolicy.Attempts && failedAttempts >= policy.count) return result
+        failedOnlineAttempts++
+        if (failedOnlineAttempts >= MAX_ONLINE_ATTEMPT_COUNT) return result
 
-        delay(NETWORK_RETRY_DELAY.delayFor(failedAttempts))
+        delay(NETWORK_RETRY_DELAY.delayFor(failedOnlineAttempts))
     }
 }
+
+private const val MAX_ONLINE_ATTEMPT_COUNT = 3
 
 private val NETWORK_RETRY_DELAY: RetryDelayStrategy = exponentialRetryDelay(initialDelay = 1.seconds, maxDelay = 30.seconds)

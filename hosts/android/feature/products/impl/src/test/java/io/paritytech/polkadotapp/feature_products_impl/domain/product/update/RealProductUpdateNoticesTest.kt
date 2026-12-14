@@ -32,7 +32,7 @@ class RealProductUpdateNoticesTest {
         every { observeFoundUpdates() } returns foundUpdates
     }
     private val resolveProductUseCase: ResolveProductUseCase = mockk {
-        coEvery { resolve(any(), any()) } returns Result.failure(IllegalStateException("manifest not readable"))
+        coEvery { resolve(any()) } returns Result.failure(IllegalStateException("manifest not readable"))
     }
     private val dotNsTldProvider: DotNsTldProvider = mockk {
         coEvery { getTld() } returns Result.success(tld)

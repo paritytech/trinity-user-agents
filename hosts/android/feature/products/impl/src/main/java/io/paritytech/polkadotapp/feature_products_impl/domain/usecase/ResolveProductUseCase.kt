@@ -1,6 +1,5 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.usecase
 
-import io.paritytech.polkadotapp.common.utils.network.NetworkRetryPolicy
 import io.paritytech.polkadotapp.feature_products_api.model.ResolvedProduct
 import uniffi.truapi.ProductId
 
@@ -12,10 +11,7 @@ import uniffi.truapi.ProductId
  * manifest surfaces as `Result.failure`. Resolutions are cached, so repeat calls are cheap.
  */
 interface ResolveProductUseCase {
-    suspend fun resolve(
-        productId: ProductId,
-        retryPolicy: NetworkRetryPolicy = NetworkRetryPolicy.DEFAULT,
-    ): Result<ResolvedProduct>
+    suspend fun resolve(productId: ProductId): Result<ResolvedProduct>
 
     /** Drops the cached entry for [productId], so the next resolve fetches afresh. */
     suspend fun invalidate(productId: ProductId)

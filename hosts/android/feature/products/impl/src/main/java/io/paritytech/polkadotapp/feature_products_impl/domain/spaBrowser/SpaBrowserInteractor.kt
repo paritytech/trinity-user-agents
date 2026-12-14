@@ -3,7 +3,6 @@ package io.paritytech.polkadotapp.feature_products_impl.domain.spaBrowser
 import androidx.core.net.toUri
 import io.paritytech.polkadotapp.common.presentation.sharing.SharingManager
 import io.paritytech.polkadotapp.common.utils.Urls
-import io.paritytech.polkadotapp.common.utils.network.NetworkRetryPolicy
 import io.paritytech.polkadotapp.common.utils.runCancellableCatching
 import io.paritytech.polkadotapp.feature_chats_api.domain.ReadOnlyChatRoomRepository
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatId
@@ -54,7 +53,7 @@ class RealSpaBrowserInteractor @Inject constructor(
         productIdFromUrl(url.toUri(), dotNsTldProvider.getTldRetrying()).getOrNull()
 
     override suspend fun resolveProduct(productId: ProductId): Result<ResolvedProduct> =
-        resolveProductUseCase.resolve(productId, NetworkRetryPolicy.UntilCancelled)
+        resolveProductUseCase.resolve(productId)
 
     override suspend fun installChatAndAwaitRoomCreated(productId: ProductId): Result<ChatId> = runCancellableCatching {
         integrationRepository.install(productId, IntegrationType.Chat)

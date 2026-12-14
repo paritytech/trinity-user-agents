@@ -5,7 +5,6 @@ import io.paritytech.polkadotapp.common.utils.flatMap
 import io.paritytech.polkadotapp.common.utils.flattenResult
 import io.paritytech.polkadotapp.common.utils.logFailure
 import io.paritytech.polkadotapp.common.utils.mapAsync
-import io.paritytech.polkadotapp.common.utils.network.NetworkRetryPolicy
 import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsName
 import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsUpdates
 import io.paritytech.polkadotapp.feature_dotns_impl.data.storage.ContentHash
@@ -43,18 +42,21 @@ internal class RealDotNsUpdates @Inject constructor(
         val contentHash = if (served.contentHash == null) {
             null
         } else {
-            downloadLatestContent(dotNsName).getOrElse { return Result.failure(it) }
+            downloadLatestContent(dotNsName).getOrElse { error ->
+                if (error is DotNsNameNotRegisteredException) return Result.success(DotNsNameChange(contentHash = served.contentHash, records = served.records))
+                return Result.failure(error)
+            }
         }
 
         return served.records.keys
-            .mapAsync { key -> chainReader.readRecord(dotNsName, key, NetworkRetryPolicy.DEFAULT).map { key to it } }
+            .mapAsync { key -> chainReader.readRecord(dotNsName, key).map { key to it } }
             .flattenResult()
             .map { records -> DotNsNameChange(contentHash = contentHash, records = records.toMap()) }
     }
 
     private suspend fun downloadLatestContent(dotNsName: DotNsName): Result<ContentHash> {
-        return chainReader.readContentHash(dotNsName, NetworkRetryPolicy.DEFAULT).flatMap { contentHash ->
-            contentDownloader.download(contentHash, NetworkRetryPolicy.DEFAULT, progressDomain = null).map { contentHash }
+        return chainReader.readContentHash(dotNsName).flatMap { contentHash ->
+            contentDownloader.download(contentHash, progressDomain = null).map { contentHash }
         }
     }
 }
