@@ -74,9 +74,7 @@ const JS_ONLY: Record<string, string> = {
   payment: "unimplemented by every host; the mock refuses and explains",
   coinPayment: "unimplemented by every host; the mock refuses and explains",
   chatRoomMessages:
-    "messages the web mock stores through the core's chatRoomRule; the Rust mock stores none",
-  storeUserChatMessage:
-    "a message of the host's user, which the chatRoomRule decisions read; the Rust mock stores none",
+    "the stored messages of a room; the Rust mock returns them in `chat_room_declarations(..).messages`",
 };
 
 /** snake_case -> camelCase, unless the name is an explicit alias. */
