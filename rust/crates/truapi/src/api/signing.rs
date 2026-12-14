@@ -3,8 +3,9 @@
 use crate::{
 	CallContext, CallError,
 	versioned::signing::{
-		HostCreateTransactionError, HostCreateTransactionResponse,
-		HostCreateTransactionWithLegacyAccountError,
+		HostCreateAndSubmitTransactionError, HostCreateAndSubmitTransactionRequest,
+		HostCreateAndSubmitTransactionResponse, HostCreateTransactionError,
+		HostCreateTransactionResponse, HostCreateTransactionWithLegacyAccountError,
 		HostCreateTransactionWithLegacyAccountResponse, HostSignPayloadError,
 		HostSignPayloadRequest, HostSignPayloadResponse, HostSignPayloadWithLegacyAccountError,
 		HostSignPayloadWithLegacyAccountRequest, HostSignPayloadWithLegacyAccountResponse,
@@ -347,6 +348,50 @@ pub trait Signing: Send + Sync {
 		_request: HostSignRawWithLegacyAccountRequest,
 	) -> Result<HostSignRawWithLegacyAccountResponse, CallError<HostSignRawWithLegacyAccountError>>
 	{
+		Err(CallError::unavailable())
+	}
+
+	/// Hand the host a call for `origin`, under the caller's group and key.
+	///
+	/// The host decodes `callData` against the metadata of the chain
+	/// `genesisHash` names and asks the user to confirm the call unless
+	/// `origin` is one of the caller's own accounts. The host
+	/// does not register, sign, broadcast or retry the call yet. An approved
+	/// call answers `Ok`, and nothing reaches the chain. Only a signing host
+	/// outside the browser serves the call. Other hosts answer `Unsupported`.
+	///
+	/// ```ts
+	/// const productContext = await truapi.system.getProductContext();
+	/// assert(productContext.isOk(), "getProductContext failed:", productContext);
+	///
+	/// const people = await truapi.chain.getChainInfo({ chain: "People" });
+	/// assert(people.isOk(), "getChainInfo failed:", people);
+	///
+	/// const result = await truapi.signing.createAndSubmitTransaction({
+	///   name: { group: "example", key: `remark-${Date.now()}` },
+	///   origin: {
+	///     tag: "ProductAccount",
+	///     value: {
+	///       dotNsIdentifier: productContext.value.productId,
+	///       derivationIndex: { tag: "Index", value: 0 },
+	///     },
+	///   },
+	///   genesisHash: people.value.genesisHash,
+	///   callData: "0x000000",
+	///   retryRules: { maxRetries: 1, deadline: undefined, retryOn: { expired: true, rejected: true } },
+	/// });
+	/// assert(result.isOk(), "createAndSubmitTransaction failed:", result);
+	/// console.log("transaction handed over");
+	/// ```
+	#[wire(id = 8)]
+	async fn create_and_submit_transaction(
+		&self,
+		_cx: &CallContext,
+		_request: HostCreateAndSubmitTransactionRequest,
+	) -> Result<
+		HostCreateAndSubmitTransactionResponse,
+		CallError<HostCreateAndSubmitTransactionError>,
+	> {
 		Err(CallError::unavailable())
 	}
 }

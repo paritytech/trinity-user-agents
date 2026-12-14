@@ -17,6 +17,7 @@ import io.paritytech.polkadotapp.common.utils.progressStallReport.StalenessRepor
 import io.paritytech.polkadotapp.common.utils.progressStallReport.markRegion
 import io.paritytech.polkadotapp.common.utils.runCancellableCatching
 import io.paritytech.polkadotapp.feature_chats_api.domain.ChatMessageSender
+import io.paritytech.polkadotapp.feature_chats_api.domain.PeerLeftChatRepository
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatId
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessage
 import io.paritytech.polkadotapp.feature_coinage_api.domain.debug.CoinageDebugSettings
@@ -52,6 +53,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.transformWhile
@@ -64,6 +66,7 @@ import java.util.concurrent.TimeoutException
 import javax.inject.Inject
 import kotlin.time.Duration.Companion.minutes
 import io.paritytech.polkadotapp.common.R as RCommon
+import kotlinx.coroutines.flow.flowOf as flowOfValue
 
 interface SendEnterAmountInteractor {
     val sendValidation: Validation<SendValidationPayload>
@@ -86,6 +89,8 @@ interface SendEnterAmountInteractor {
     suspend fun plan(value: BigDecimal, transferMethod: TransferMethod): SendPlan?
 
     fun observeDebugWidgetsEnabled(): Flow<Boolean>
+
+    fun observeRecipientLeftChat(transferMethod: TransferMethod): Flow<Boolean>
 }
 
 class RealSendEnterAmountInteractor @Inject constructor(
@@ -94,6 +99,7 @@ class RealSendEnterAmountInteractor @Inject constructor(
     private val sendRecipientRepository: SendRecipientRepository,
     private val freeTransactionOrigins: FreeTransactionOrigins,
     private val chatMessageSender: ChatMessageSender,
+    private val peerLeftChatRepository: PeerLeftChatRepository,
     private val prepareCoinageTransferUseCase: PrepareCoinageTransferUseCase,
     private val totalBalanceUseCase: TotalBalanceUseCase,
     private val externalPaymentService: ExternalPaymentService,
@@ -154,7 +160,8 @@ class RealSendEnterAmountInteractor @Inject constructor(
     context(diagnostics: StalenessReportCollector)
     override fun send(value: BigDecimal, transferMethod: TransferMethod): Flow<SendState> = when (transferMethod) {
         is TransferMethod.CoinsViaChat -> flowOf {
-            sendCoinage(transferMethod.recipient, value)
+            checkRecipientInChat(transferMethod.recipient)
+                .flatMap { sendCoinage(transferMethod.recipient, value) }
                 .onSuccess { rememberRecipient(transferMethod.recipient) }
                 .toTerminalState()
         }
@@ -182,6 +189,19 @@ class RealSendEnterAmountInteractor @Inject constructor(
     }
 
     override fun observeDebugWidgetsEnabled(): Flow<Boolean> = coinageDebugSettings.widgetsEnabledFlow()
+
+    override fun observeRecipientLeftChat(transferMethod: TransferMethod): Flow<Boolean> = when (transferMethod) {
+        is TransferMethod.CoinsViaChat -> peerLeftChatRepository.subscribeIsPeerLeft(transferMethod.recipient)
+
+        is TransferMethod.UnloadIntoExternal,
+        is TransferMethod.CoinsViaSubmitter -> flowOfValue(false)
+    }
+
+    private suspend fun checkRecipientInChat(recipient: AccountId): Result<Unit> {
+        val recipientLeftChat = peerLeftChatRepository.subscribeIsPeerLeft(recipient).first()
+
+        return if (recipientLeftChat) Result.failure(SendError.RecipientLeftChat) else Result.success(Unit)
+    }
 
     context(diagnostics: StalenessReportCollector)
     private suspend fun sendCoinage(recipient: AccountId, value: BigDecimal): Result<Unit> =

@@ -18,7 +18,7 @@ class SendPaymentUiMapperTest {
             recent = listOf(address("alice.01"), address("bob.02")),
             contacts = listOf(address("alice.01"), address("carol.03")),
             remote = RemoteSearchPhase.Loaded(listOf(address("alice.01"), address("dave.04"), address("carol.03"))),
-        ).toSearchResults(hiddenAccountIds = emptySet())
+        ).toSearchResults(hiddenAccountIds = emptySet(), leftChatAccountIds = emptySet())
 
         assertEquals(
             listOf(
@@ -36,7 +36,7 @@ class SendPaymentUiMapperTest {
             recent = listOf(address("alice.01"), address("bob.02")),
             contacts = listOf(address("carol.03")),
             remote = RemoteSearchPhase.Loaded(listOf(address("carol.03"), address("dave.04"))),
-        ).toSearchResults(hiddenAccountIds = setOf(accountId("bob.02"), accountId("carol.03")))
+        ).toSearchResults(hiddenAccountIds = setOf(accountId("bob.02"), accountId("carol.03")), leftChatAccountIds = emptySet())
 
         assertEquals(
             listOf(
@@ -51,7 +51,7 @@ class SendPaymentUiMapperTest {
     fun `all users are sorted by name`() {
         val results = candidates(
             remote = RemoteSearchPhase.Loaded(listOf(address("zed.01"), address("Amy.02"), address("bob.03"))),
-        ).toSearchResults(hiddenAccountIds = emptySet())
+        ).toSearchResults(hiddenAccountIds = emptySet(), leftChatAccountIds = emptySet())
 
         assertEquals(
             listOf(RCommon.string.search_section_all_users to listOf("Amy.02", "bob.03", "zed.01")),
@@ -64,7 +64,7 @@ class SendPaymentUiMapperTest {
         val results = candidates(
             recent = listOf(address("alice.01")),
             remote = RemoteSearchPhase.Pending(emptyList(), loaderDue = true),
-        ).toSearchResults(hiddenAccountIds = emptySet())
+        ).toSearchResults(hiddenAccountIds = emptySet(), leftChatAccountIds = emptySet())
 
         assertEquals(
             listOf(RCommon.string.search_section_recent to listOf("alice.01")),
@@ -77,8 +77,8 @@ class SendPaymentUiMapperTest {
         val waiting = candidates(remote = RemoteSearchPhase.Pending(emptyList(), loaderDue = false))
         val late = candidates(remote = RemoteSearchPhase.Pending(emptyList(), loaderDue = true))
 
-        assertEquals(PaymentSearchResults.Waiting, waiting.toSearchResults(hiddenAccountIds = emptySet()))
-        assertEquals(PaymentSearchResults.Loading, late.toSearchResults(hiddenAccountIds = emptySet()))
+        assertEquals(PaymentSearchResults.Waiting, waiting.toSearchResults(hiddenAccountIds = emptySet(), leftChatAccountIds = emptySet()))
+        assertEquals(PaymentSearchResults.Loading, late.toSearchResults(hiddenAccountIds = emptySet(), leftChatAccountIds = emptySet()))
     }
 
     @Test
@@ -86,8 +86,8 @@ class SendPaymentUiMapperTest {
         val loaded = candidates(remote = RemoteSearchPhase.Loaded(emptyList()))
         val failed = candidates(remote = RemoteSearchPhase.Failed)
 
-        assertEquals(PaymentSearchResults.Empty, loaded.toSearchResults(hiddenAccountIds = emptySet()))
-        assertEquals(PaymentSearchResults.Empty, failed.toSearchResults(hiddenAccountIds = emptySet()))
+        assertEquals(PaymentSearchResults.Empty, loaded.toSearchResults(hiddenAccountIds = emptySet(), leftChatAccountIds = emptySet()))
+        assertEquals(PaymentSearchResults.Empty, failed.toSearchResults(hiddenAccountIds = emptySet(), leftChatAccountIds = emptySet()))
     }
 
     private fun PaymentSearchResults.shownSections(): List<Pair<Int, List<String>>> {

@@ -1,5 +1,4 @@
 import Foundation
-import os
 import Testing
 import TrUAPIHost
 import UIKit
@@ -61,19 +60,6 @@ struct MaterialImageArgumentsTests {
             UIColor.white.setFill()
             context.fill(CGRect(x: 0, y: 0, width: width, height: height))
         }
-    }
-}
-
-private struct StubMaterialImageLoader: MaterialImageLoaderProtocol {
-    struct Missing: Error {}
-
-    let images: [ImageSource: Data]
-    let requests = OSAllocatedUnfairLock(initialState: [ImageSource]())
-
-    func bytes(for source: ImageSource) async throws -> Data {
-        requests.withLock { $0.append(source) }
-        guard let bytes = images[source] else { throw Missing() }
-        return bytes
     }
 }
 
