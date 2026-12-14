@@ -109,11 +109,8 @@ impl WorkerAttempt {
 	///
 	/// Returns false for a retired attempt or a host that has shut down.
 	pub fn report_failure(&self, reason: WorkerFailure<'_>) -> bool {
-		self.manager().is_some_and(|manager| {
-			manager
-				.fail(&self.product, self.id, reason, None, crate::current_unix_millis())
-				.is_some()
-		})
+		self.manager()
+			.is_some_and(|manager| manager.fail(&self.product, self.id, reason, None).is_some())
 	}
 
 	/// Upgrade the issuing host for this attempt's platform open operation.
@@ -204,7 +201,7 @@ impl WorkerManager {
 		if let Some(execution) = readiness.running() {
 			if !was_running || signal == Signal::Connected {
 				let execution = execution.clone();
-				demand.ran = true;
+				demand.running_since_ms.get_or_insert((self.now_ms)());
 				demand.deadline.take();
 				ledger.observers.send(&attempt.product, WorkerState::Running { execution });
 			}

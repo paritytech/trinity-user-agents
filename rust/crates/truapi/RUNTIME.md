@@ -561,8 +561,8 @@ A transport that finishes opening after retirement is closed immediately.
 When the host reports an exit or the engine permanently closes its current execution,
 the manager retries the worker while claims remain. The first crash in a run
 restarts the worker immediately. Later crashes in the same run wait 1 s,
-doubling up to 5 min. An exit starts a fresh run if that attempt reached
-`Running` and more than a minute has passed since the previous exit. On the
+doubling up to 5 min. An exit starts a fresh run if that attempt first reached
+`Running` more than a minute before. On the
 third consecutive crash, the manager notifies its optional `WorkerCrashObserver`.
 The host can tell the user which product keeps failing.
 Releasing the last claim cancels a pending retry. When the replacement
