@@ -1,6 +1,3 @@
-// Copyright 2026 Parity Technologies (UK) Ltd.
-// SPDX-License-Identifier: MIT
-
 import { describe, it, expect } from "bun:test";
 import { explainProductError, isProbableSsoTimeout } from "../src/errors.js";
 

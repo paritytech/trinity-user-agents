@@ -1,6 +1,3 @@
-// Copyright 2026 Parity Technologies (UK) Ltd.
-// SPDX-License-Identifier: MIT
-
 // Error translation the core does not (yet) provide.
 //
 // A wallet that never answers an SSO request produces, after ~180 seconds, a

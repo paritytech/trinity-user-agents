@@ -1,6 +1,3 @@
-// Copyright 2026 Parity Technologies (UK) Ltd.
-// SPDX-License-Identifier: MIT
-
 // The loopback wire: product client <-> core, in one process.
 //
 // This is the structural difference from the web host: no iframe, no

@@ -1,15 +1,11 @@
-// Copyright 2026 Parity Technologies (UK) Ltd.
-// SPDX-License-Identifier: MIT
-
 // The terminal host: boots the Rust core in-process and owns everything the core
 // leaves to a host. That means rendering (via the presenter), owner-only
 // persistence, pooled chain connections, and clearing product storage across
 // identities.
 //
-// It is parameterized by the EMBEDDING app's metadata: for a terminal app the
-// app is its own host (d3pot is not "a product inside dotli", it IS the
-// host), so name/icon/version, the pairing deeplink scheme, and the stack it
-// runs all come from the caller.
+// It is parameterized by the EMBEDDING app's metadata: a terminal app is its
+// own host, not a product inside another host, so name/icon/version, the
+// pairing deeplink scheme, and the stack it runs all come from the caller.
 
 import { join } from "node:path";
 import type {

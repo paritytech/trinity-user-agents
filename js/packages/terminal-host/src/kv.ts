@@ -1,9 +1,5 @@
-// Copyright 2026 Parity Technologies (UK) Ltd.
-// SPDX-License-Identifier: MIT
-
-// Node KeyValueStore implementations backing the core's storage callbacks.
-// Lifted from the earlier @dotli/host-node package (feat/host-core lineage),
-// which hardened them against racing writes and world-readable files.
+// Node KeyValueStore implementations backing the core's storage callbacks,
+// hardened against racing writes and world-readable files.
 
 import { readFile, writeFile, mkdir, chmod, rm } from "node:fs/promises";
 import { dirname } from "node:path";

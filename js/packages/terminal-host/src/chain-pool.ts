@@ -1,6 +1,3 @@
-// Copyright 2026 Parity Technologies (UK) Ltd.
-// SPDX-License-Identifier: MIT
-
 // Pooled JSON-RPC connections, keyed by genesis hash.
 //
 // The core opens a chain connection per need and does not pool (measured:

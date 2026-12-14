@@ -1,6 +1,3 @@
-// Copyright 2026 Parity Technologies (UK) Ltd.
-// SPDX-License-Identifier: MIT
-
 // Boots the Rust core under plain node: no Worker, no DOM, no fetch.
 //
 // `@parity/truapi-host` ships a `wasm-bindgen --target web` build, but the

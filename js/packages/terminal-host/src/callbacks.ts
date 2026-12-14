@@ -1,6 +1,3 @@
-// Copyright 2026 Parity Technologies (UK) Ltd.
-// SPDX-License-Identifier: MIT
-
 // The typed host callbacks, implemented for a terminal host: every required
 // group plus the optional permission-status probe. The optional `chat`,
 // `contacts`, `game`, `pocket` and `scanner` groups are deliberately absent,

@@ -1,6 +1,3 @@
-// Copyright 2026 Parity Technologies (UK) Ltd.
-// SPDX-License-Identifier: MIT
-
 // The shim's contract, measured against the core (tier 8): an operation's
 // events must never reach the consumer before the start-response that names
 // the operation. papi drops early events silently and the read never

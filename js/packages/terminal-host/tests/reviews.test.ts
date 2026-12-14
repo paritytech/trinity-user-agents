@@ -1,6 +1,3 @@
-// Copyright 2026 Parity Technologies (UK) Ltd.
-// SPDX-License-Identifier: MIT
-
 // The prompt-content contract for the reviews where wording is
 // safety-relevant: whether an approval is final at the terminal or verified
 // again on the phone must match where signing actually happens.

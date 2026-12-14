@@ -1,6 +1,3 @@
-// Copyright 2026 Parity Technologies (UK) Ltd.
-// SPDX-License-Identifier: MIT
-
 // @parity/terminal-host, the terminal host for the TrUAPI Rust/WASM core.
 //
 // A peer of dotli's web host, not a layer on top of it: both depend directly

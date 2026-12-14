@@ -1,6 +1,3 @@
-// Copyright 2026 Parity Technologies (UK) Ltd.
-// SPDX-License-Identifier: MIT
-
 // Runnable pairing demo: renders a QR in your terminal, waits for a phone
 // scan, and round-trips a product localStorage value through the paired core.
 //

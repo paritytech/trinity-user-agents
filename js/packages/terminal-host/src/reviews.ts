@@ -1,6 +1,3 @@
-// Copyright 2026 Parity Technologies (UK) Ltd.
-// SPDX-License-Identifier: MIT
-
 // Confirm-prompt content for the core's review surface.
 //
 // The prompts are DELIBERATELY modest. The host cannot decode what it is

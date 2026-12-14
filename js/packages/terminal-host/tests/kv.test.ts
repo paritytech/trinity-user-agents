@@ -1,6 +1,3 @@
-// Copyright 2026 Parity Technologies (UK) Ltd.
-// SPDX-License-Identifier: MIT
-
 // The core routes a product's localStorage into this store, so its contents
 // are per-user secrets by default. These tests pin the permissions, because
 // the failure is silent: a 0644 file works perfectly and is simply readable

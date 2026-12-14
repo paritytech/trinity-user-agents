@@ -1,6 +1,3 @@
-// Copyright 2026 Parity Technologies (UK) Ltd.
-// SPDX-License-Identifier: MIT
-
 // Integration: the REAL wasm core, booted in-process, driven by the real
 // product client over the loopback wire. No network, no phone:
 //

@@ -1,8 +1,3 @@
-<!--
-Copyright 2026 Parity Technologies (UK) Ltd.
-SPDX-License-Identifier: MIT
--->
-
 # @parity/terminal-host
 
 Terminal host for the TrUAPI Rust/WASM core

@@ -1,8 +1,3 @@
-<!--
-Copyright 2026 Parity Technologies (UK) Ltd.
-SPDX-License-Identifier: MIT
--->
-
 # Changelog
 
 All notable changes to `@parity/terminal-host` (see README, "Versioning

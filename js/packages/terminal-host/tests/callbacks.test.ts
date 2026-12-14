@@ -1,6 +1,3 @@
-// Copyright 2026 Parity Technologies (UK) Ltd.
-// SPDX-License-Identifier: MIT
-
 // The storage contracts of the typed callbacks: core slots must never merge,
 // and forgetting one product must leave every other product's values alone.
 

@@ -1,6 +1,3 @@
-// Copyright 2026 Parity Technologies (UK) Ltd.
-// SPDX-License-Identifier: MIT
-
 // Access to the controlling terminal, for prompting when the standard
 // streams belong to someone else (a git remote helper, a pipeline). A
 // process's stdin is just whatever its parent wired to descriptor 0. Opening
