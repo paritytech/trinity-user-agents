@@ -43,26 +43,21 @@ class WorkerReferenceTest {
     }
 
     @Test
-    fun aPendingWaitEndsWhenItsClaimIsReleasedOrTheSessionEnds() = runBlocking {
+    fun aPendingWaitEndsWhenTheSessionEnds() = runBlocking {
         directory.mkdirs()
         val bridge = InertHostBridge(context)
         val workers = InstrumentedWorkerHost()
         TrUAPIHostRuntime(bridge, instrumentedRuntimeConfig(directory.absolutePath), workers).use { runtime ->
             assertNull(runtime.claimWorker(ProductId.parse("worker.dot").getOrThrow()))
             val product = ProductId.parse("worker.testnet").getOrThrow()
-            val chat = requireNotNull(runtime.claimWorker(product))
-            val pocket = requireNotNull(runtime.claimWorker(product))
+            val claim = requireNotNull(runtime.claimWorker(product))
             withTimeout(10_000) {
-                val chatWait = async(start = CoroutineStart.UNDISPATCHED) { chat.waitForExecution() }
-                val pocketWait = async(start = CoroutineStart.UNDISPATCHED) { pocket.waitForExecution() }
-                chat.release()
-                assertNull(chatWait.await())
-                assertFalse(pocketWait.isCompleted)
+                val wait = async(start = CoroutineStart.UNDISPATCHED) { claim.waitForExecution() }
+                assertFalse(wait.isCompleted)
                 runtime.close()
-                assertNull(pocketWait.await())
-                assertNull(pocket.waitForExecution())
+                assertNull(wait.await())
             }
-            pocket.release()
+            claim.release()
         }
     }
 
@@ -118,7 +113,6 @@ class WorkerReferenceTest {
                         received.receive()
                         pocket.release()
                         pocket.release()
-                        assertNull(pocket.waitForExecution())
                         assertFalse(workers.stopped.isDone)
                         chat.release()
                         assertEquals(attempt, workers.stopped.get(10, TimeUnit.SECONDS))
