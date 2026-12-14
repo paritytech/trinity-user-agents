@@ -6,7 +6,9 @@ use super::{
 	NativeMaterialsObserver, NativeMaterialsResolution, NativeSubscription,
 	NativeTrUApiHostRuntime, ProductId, resolve_materials,
 };
-use crate::{ProductRuntimeError, RendererObserver, WorkerExecution, WorkerObserver, WorkerState};
+use crate::{
+	ProductRuntimeError, RendererObserver, WorkerExecution, WorkerHold, WorkerObserver, WorkerState,
+};
 use truapi::latest;
 
 #[uniffi::export]
@@ -65,6 +67,20 @@ impl NativeTrUApiHostRuntime {
 			},
 			&self.spawner,
 		))
+	}
+}
+
+#[uniffi::export]
+impl WorkerHold {
+	/// Observe one ready execution while this claim is active.
+	///
+	/// Release or shutdown ends the wait without a value. Returns `None` if the claim
+	/// is already released or the manager is gone.
+	pub fn wait_for_execution(
+		&self,
+		observer: Arc<dyn WorkerObserver>,
+	) -> Option<Arc<NativeSubscription>> {
+		self.wait_with(observer).map(|task| Arc::new(task.into()))
 	}
 }
 

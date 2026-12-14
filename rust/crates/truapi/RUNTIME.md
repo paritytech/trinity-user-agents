@@ -531,7 +531,10 @@ session/SSO crypto, key derivation, and permission policy, while all I/O
 
 Each host exposes one `WorkerManager` through `host.workers()`. Its private ledger
 counts claims from the host and core operations such as funding. The first claim
-starts a worker and releasing the last claim stops it.
+starts a worker and releasing the last claim stops it. A claim's `waitForExecution`
+returns the current ready execution or waits for the next one. Releasing the
+claim ends all its pending waits, even while another claim keeps the worker alive.
+Observing a product's state does not take a claim.
 
 The manager calls `WorkerEngine.start(attempt)` with a fresh `WorkerAttempt` and
 keeps the returned `WorkerLaunch`. The engine reads the product from the attempt,
@@ -551,7 +554,8 @@ through it, on every target; the engine's own handle carries only the transport.
 A native consumer passes it to the issuing host to resolve materials for a drawn
 tree.
 The execution routes renders to its newest live connection and retains the
-action queues across a reconnect. Losing the last live connection publishes `Pending`
+action queues across a reconnect. Overlapping connections do not restart observers
+of an execution that remains available. Losing the last live connection publishes `Pending`
 and starts a 90-second deadline. Reconnecting restores the same execution.
 Reload or terminal failure retires the execution and keeps a claimed product
 pending. Retired handles return `Closed`. Every connection for the retired
@@ -561,8 +565,8 @@ A transport that finishes opening after retirement is closed immediately.
 When the host reports an exit or the engine permanently closes its current execution,
 the manager retries the worker while claims remain. The first crash in a run
 restarts the worker immediately. Later crashes in the same run wait 1 s,
-doubling up to 5 min. An exit starts a fresh run if that attempt reached
-`Running` and more than a minute has passed since the previous exit. On the
+doubling up to 5 min. An exit starts a fresh run if that attempt first reached
+`Running` more than a minute before. On the
 third consecutive crash, the manager notifies its optional `WorkerCrashObserver`.
 The host can tell the user which product keeps failing.
 Releasing the last claim cancels a pending retry. When the replacement

@@ -1,4 +1,4 @@
-use std::sync::Weak;
+use std::{cell::Cell, sync::Weak};
 
 use super::*;
 use crate::test_support::WorkerTransition;
@@ -35,8 +35,14 @@ fn current(manager: &WorkerManager, product: &ProductId) -> u64 {
 	manager.ledger().references.get(product).map_or(0, |demand| demand.attempt_id)
 }
 
+thread_local! {
+	static NOW_MS: Cell<u64> = const { Cell::new(0) };
+}
+
 fn manager() -> Arc<WorkerManager> {
-	WorkerManager::new(Spawner::with_test_scheduler(|_| {}))
+	WorkerManager::new_with_timing(Spawner::with_test_scheduler(|_| {}), STARTUP_DEADLINE, || {
+		NOW_MS.get()
+	})
 }
 
 fn exited(
@@ -45,10 +51,26 @@ fn exited(
 	attempt: u64,
 	now: u64,
 ) -> Option<u64> {
-	match manager.fail(product, attempt, WorkerFailure::Engine("test crash"), None, now) {
+	NOW_MS.set(now);
+	match manager.fail(product, attempt, WorkerFailure::Engine("test crash"), None) {
 		Some(Retry::After(wait)) => Some(wait.as_millis() as u64),
 		Some(Retry::Now) | None => None,
 	}
+}
+
+/// Runs the engine's latest attempt from `up_ms` and crashes it at `exit_ms`.
+fn run_then_crash(
+	manager: &Arc<WorkerManager>,
+	recorder: &Recorder,
+	up_ms: u64,
+	exit_ms: u64,
+) -> Option<u64> {
+	NOW_MS.set(up_ms);
+	let attempt = recorder.latest();
+	let execution = open(manager, &attempt).expect("fresh attempt");
+	attempt.module_started();
+	execution.connected();
+	exited(manager, attempt.product(), attempt.id(), exit_ms)
 }
 
 fn observed() -> (Arc<WorkerManager>, Arc<Recorder>) {
@@ -122,8 +144,8 @@ fn a_worker_that_exits_while_needed_is_started_again() {
 }
 
 // A worker that keeps crashing waits longer before each restart, and the
-// host hears it is not working on the run's third crash; a quiet minute
-// starts a new run, but only after a worker that ran.
+// host hears it is not working on the run's third crash; a worker that
+// stayed up for a minute starts a new run.
 #[test]
 fn a_worker_that_keeps_crashing_backs_off_and_the_host_is_told() {
 	struct Host {
@@ -147,18 +169,11 @@ fn a_worker_that_keeps_crashing_backs_off_and_the_host_is_told() {
 	assert!(manager.set_crash_observer(host.clone()), "a manager accepts its first crash observer");
 	let recorder = Arc::new(Recorder::default());
 	assert!(manager.install_engine(recorder.clone()), "a manager accepts its first engine");
-	let crash = |now_ms| {
-		let attempt = recorder.latest();
-		let execution = open(&manager, &attempt).expect("fresh attempt");
-		attempt.module_started();
-		execution.connected();
-		exited(&manager, &product, attempt.id(), now_ms)
-	};
 	let waits: Vec<_> = (0..12)
 		.map(|n| {
 			let attempt = current(&manager, &product);
 			manager.restart(&product, attempt);
-			crash(n * 10)
+			run_then_crash(&manager, &recorder, n * 10, n * 10)
 		})
 		.collect();
 	let old = recorder.latest();
@@ -173,16 +188,16 @@ fn a_worker_that_keeps_crashing_backs_off_and_the_host_is_told() {
 	let restarts_before = starts();
 	manager.restart(&product, waiting);
 	manager.restart(&product, waiting);
-	let quiet = CRASH_RUN_WINDOW_MS + 1;
-	let after_quiet = crash(11 * 10 + quiet);
+	let healthy = CRASH_RUN_WINDOW_MS + 1;
+	let after_healthy = run_then_crash(&manager, &recorder, 11 * 10, 11 * 10 + healthy);
 	assert!(!old.module_started(), "a replaced attempt cannot report a start for its successor");
-	let never_ran = exited(&manager, &product, current(&manager, &product), 11 * 10 + 2 * quiet);
+	let never_ran = exited(&manager, &product, current(&manager, &product), 11 * 10 + 2 * healthy);
 
 	assert_eq!(
 		(
 			waits,
 			starts() - restarts_before,
-			after_quiet,
+			after_healthy,
 			never_ran,
 			host.notices.lock().unwrap().clone()
 		),
@@ -209,6 +224,24 @@ fn a_worker_that_keeps_crashing_backs_off_and_the_host_is_told() {
 			Some(1_000),
 			vec![(product, CRASH_NOTICE_AFTER)]
 		)
+	);
+}
+
+// The wait before a restart is not time the worker stayed up, so a worker that crashes as soon
+// as it runs stays in its run however long it waited.
+#[test]
+fn the_wait_before_a_restart_does_not_end_the_run_of_crashes() {
+	let (manager, recorder) = observed();
+	let product = ProductId::for_test("a.dot");
+	manager.acquire(&product);
+	let crash = |up_ms, exit_ms| run_then_crash(&manager, &recorder, up_ms, exit_ms);
+	let first_crashes = (crash(0, 0), crash(0, 1));
+	manager.restart(&product, current(&manager, &product));
+	let after_wait = CRASH_RUN_WINDOW_MS + 1;
+
+	assert_eq!(
+		(first_crashes, crash(after_wait, after_wait + 1)),
+		((None, Some(1_000)), Some(2_000))
 	);
 }
 
@@ -701,18 +734,18 @@ fn an_expired_deadline_can_only_fail_its_own_wait_for_a_connection() {
 	execution.connected();
 	execution.disconnected();
 	assert!(
-		manager.fail(&product, first.id(), WorkerFailure::Timeout, Some(0), 0).is_none(),
+		manager.fail(&product, first.id(), WorkerFailure::Timeout, Some(0)).is_none(),
 		"the deadline of a wait that already ended cannot fail the attempt"
 	);
 	assert!(execution.is_current(), "a deadline from an earlier wait leaves the execution serving");
 	assert!(
-		manager.fail(&product, first.id(), WorkerFailure::Timeout, Some(1), 0).is_some(),
+		manager.fail(&product, first.id(), WorkerFailure::Timeout, Some(1)).is_some(),
 		"the deadline of the wait in progress fails its attempt"
 	);
 	assert!(!execution.is_current(), "a timed out attempt revokes its execution");
 	let replacement = open(&manager, &engine.latest()).unwrap();
 	assert!(
-		manager.fail(&product, first.id(), WorkerFailure::Timeout, Some(1), 1).is_none(),
+		manager.fail(&product, first.id(), WorkerFailure::Timeout, Some(1)).is_none(),
 		"a retired attempt's deadline cannot fail its replacement"
 	);
 	assert!(
@@ -784,8 +817,11 @@ fn a_hold_is_refused_after_shutdown() {
 
 #[test]
 fn a_start_that_takes_too_long_is_stopped_and_retried() {
-	let manager =
-		WorkerManager::new_with_startup_deadline(Spawner::for_test(), Duration::from_millis(50));
+	let manager = WorkerManager::new_with_timing(
+		Spawner::for_test(),
+		Duration::from_millis(50),
+		crate::current_unix_millis,
+	);
 	let recorder = Arc::new(Recorder::default());
 	assert!(manager.install_engine(recorder.clone()), "a manager accepts its first engine");
 	manager.acquire(&ProductId::for_test("a.dot"));

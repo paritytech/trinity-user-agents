@@ -1,15 +1,14 @@
 //! A worker reference held by a core operation or a native modality until it releases it.
 
-use std::sync::{
-	Arc, Weak,
-	atomic::{AtomicBool, Ordering},
-};
+use std::sync::{Arc, Mutex, Weak};
+
+use truapi::CancellationToken;
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::wasm_bindgen;
 
-use super::WorkerManager;
+use super::{WorkerManager, WorkerObserver, WorkerState};
 
-use crate::{ProductId, runtime::RuntimeServices, stack::UnservedProduct};
+use crate::{BackgroundTask, ProductId, runtime::RuntimeServices, stack::UnservedProduct};
 
 /// Why a product's worker cannot be held.
 #[derive(Debug, PartialEq, thiserror::Error)]
@@ -30,7 +29,7 @@ pub enum WorkerHoldError {
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 pub struct WorkerHold {
 	manager: Weak<WorkerManager>,
-	released: AtomicBool,
+	release: Mutex<Option<CancellationToken>>,
 	product: ProductId,
 }
 
@@ -47,10 +46,36 @@ impl WorkerHold {
 		let manager = services.workers();
 		let hold = Self {
 			manager: Arc::downgrade(manager),
-			released: AtomicBool::new(false),
+			release: Mutex::new(Some(CancellationToken::default())),
 			product: product.clone(),
 		};
 		if manager.acquire(product) { Ok(hold) } else { Err(WorkerHoldError::ShutDown) }
+	}
+
+	/// Deliver the first ready execution and finish, or finish without one on release or shutdown.
+	///
+	/// Returns `None` if the claim is already released or its manager is gone.
+	pub fn wait_with(&self, observer: Arc<dyn WorkerObserver>) -> Option<BackgroundTask> {
+		use futures::StreamExt;
+
+		let manager = self.manager.upgrade()?;
+		let released =
+			self.release.lock().expect("worker hold mutex poisoned").as_ref()?.cancelled();
+		let mut states = manager.observe(&self.product).take_until(released);
+		let workers = self.manager.clone();
+		Some(manager.spawner.create_task(async move {
+			while let Some(state) = states.next().await {
+				if let WorkerState::Running { execution } = &state &&
+					workers
+						.upgrade()
+						.is_some_and(|manager| manager.state(execution.product()) == state)
+				{
+					observer.changed(state);
+					break;
+				}
+			}
+			observer.finished();
+		}))
 	}
 
 	/// The product whose worker this holds.
@@ -64,9 +89,10 @@ impl WorkerHold {
 impl WorkerHold {
 	/// Release this reference once. Other consumers keep their claims.
 	pub fn release(&self) {
-		if !self.released.swap(true, Ordering::Relaxed) &&
-			let Some(manager) = self.manager.upgrade()
-		{
+		let release = self.release.lock().expect("worker hold mutex poisoned").take();
+		let Some(release) = release else { return };
+		release.cancel();
+		if let Some(manager) = self.manager.upgrade() {
 			manager.release(&self.product);
 		}
 	}
