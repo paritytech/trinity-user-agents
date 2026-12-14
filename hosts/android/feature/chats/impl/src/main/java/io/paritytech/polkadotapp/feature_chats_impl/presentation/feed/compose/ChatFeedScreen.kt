@@ -275,7 +275,7 @@ private fun ChatFeedScreenInternal(
                             )
                         }
 
-                        if (it.messages.isEmpty() && emptyRoomText != null) {
+                        if (emptyRoomText != null) {
                             EmptyRoomText(
                                 modifier = Modifier
                                     .align(Alignment.Center)

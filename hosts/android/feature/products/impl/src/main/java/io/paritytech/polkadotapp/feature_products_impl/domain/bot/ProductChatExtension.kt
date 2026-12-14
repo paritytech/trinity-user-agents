@@ -6,12 +6,10 @@ import io.paritytech.polkadotapp.common.utils.runCancellableCatching
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.ChatExtensionContext
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.ChatExtensionInputSlot
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.CreateRoomRequest
-import io.paritytech.polkadotapp.feature_chats_api.domain.extension.CreateRoomStatus
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.DefaultRoomMetadata
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.ExternalExtension
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.NewMessagesRoomFilter
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.RoomIconChange
-import io.paritytech.polkadotapp.feature_chats_api.domain.extension.RoomMetadata
 import io.paritytech.polkadotapp.feature_chats_api.domain.middleware.bot.CustomChatMenuRenderer
 import io.paritytech.polkadotapp.feature_chats_api.domain.middleware.bot.CustomChatMessageRenderer
 import io.paritytech.polkadotapp.feature_chats_api.domain.middleware.bot.CustomChatPreviewDelegate
@@ -19,12 +17,10 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatId
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessage
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageId
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageOrigin
-import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomConfigModel
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomDeclarations
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomMetadataModel
-import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomPreviewModel
-import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.ProductFeedListeners
-import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.ProductFeedUpdateModel
+import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.ProductMessageIds
+import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.ProductRoomMessage
 import io.paritytech.polkadotapp.feature_products_api.model.Product
 import io.paritytech.polkadotapp.feature_products_api.model.ProductChatIdParameter
 import io.paritytech.polkadotapp.feature_products_api.model.RoomParticipation
@@ -39,6 +35,7 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.bot.model.CreatePr
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.model.ProductChatRoom
 import io.paritytech.polkadotapp.feature_products_impl.domain.product.ProductImageResolver
 import io.paritytech.polkadotapp.feature_products_impl.domain.product.productIconUri
+import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.toModel
 import io.paritytech.polkadotapp.feature_products_impl.domain.usecase.ResolveProductUseCase
 import io.paritytech.polkadotapp.feature_products_impl.domain.worker.ProductWorkerRefCounter
 import io.paritytech.polkadotapp.feature_products_impl.domain.worker.WorkerModalityApi
@@ -59,6 +56,13 @@ import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import timber.log.Timber
+import uniffi.truapi.ChatFeedOutcome
+import uniffi.truapi.ChatFeedUpdate
+import uniffi.truapi.ChatPreviewMessage
+import uniffi.truapi.ChatRoomConfig
+import uniffi.truapi.ChatRoomDeleteDecision
+import uniffi.truapi.ChatRoomPreview
+import uniffi.truapi.chatFeedLookup
 
 /**
  * Products extension that drives a product's shared worker. Supports multiple rooms — JS scripts can
@@ -80,7 +84,6 @@ class ProductChatExtension(
     imageResolver: ProductImageResolver,
     resolveProduct: ResolveProductUseCase,
     private val roomFooters: ProductRoomFooterRepository,
-    private val feedListeners: ProductFeedListeners,
     val origin: ProductChatExtensionOrigin = ProductChatExtensionOrigin.InstalledByUser,
 ) : ExternalExtension() {
     override val id = product.id.toChatExtensionId()
@@ -111,6 +114,8 @@ class ProductChatExtension(
             }
         }.distinctUntilChanged()
     }
+
+    override fun productRoomMessage(message: ChatPreviewMessage): ProductRoomMessage = message.toModel(product.id)
 
     override fun customMessageRenderers(): List<CustomChatMessageRenderer<*>> {
         return listOf(messageRenderer)
@@ -189,15 +194,9 @@ class ProductChatExtension(
     private inner class ChatMessagingBinding(
         private val extensionContext: ChatExtensionContext,
     ) : ProductChatMessaging {
-        override suspend fun createRoom(request: CreateProductRoomRequest): Result<CreateProductRoomResult> {
-            val chatId = request.chatIdParameter.toChatId(id)
-            val roomRequest = CreateRoomRequest(chatId, request.name, request.icon?.value)
-            val response = extensionContext.createRoom(roomRequest)
-            // A product registers its room on every start, and a later version may rename it or change its icon.
-            if (response.status == CreateRoomStatus.Exists) {
-                extensionContext.updateRoomMetadata(chatId, RoomMetadata(request.name, request.icon?.value))
-            }
-            return Result.success(CreateProductRoomResult(response.status))
+        override suspend fun createRoom(request: CreateProductRoomRequest, config: ChatRoomConfig): Result<CreateProductRoomResult> {
+            val roomRequest = CreateRoomRequest(request.chatIdParameter.toChatId(id), request.name, request.icon?.value)
+            return extensionContext.createProductRoom(roomRequest, config).map { CreateProductRoomResult(it.status) }
         }
 
         override suspend fun sendMessage(chatIdParameter: ProductChatIdParameter, message: ProductBotMessage): Result<ChatMessageId> {
@@ -211,11 +210,15 @@ class ProductChatExtension(
             return Result.success(Unit)
         }
 
-        override suspend fun applyFeedUpdate(chatIdParameter: ProductChatIdParameter, update: ProductFeedUpdateModel): Result<Unit> =
-            extensionContext.applyFeedUpdate(chatIdParameter.toChatId(id), update)
-
-        override suspend fun deliverLiveFeedUpdate(chatIdParameter: ProductChatIdParameter, update: ProductFeedUpdateModel): Boolean =
-            feedListeners.deliver(chatIdParameter.toChatId(id), update)
+        override suspend fun applyFeedUpdate(
+            chatIdParameter: ProductChatIdParameter,
+            update: ChatFeedUpdate,
+            persist: Boolean,
+        ): Result<ChatFeedOutcome> {
+            val chatId = chatIdParameter.toChatId(id)
+            val lookup = chatFeedLookup(ProductMessageIds.chatKey(chatId), update)
+            return extensionContext.applyFeedUpdate(chatId, lookup, persist, update.toModel(product.id))
+        }
 
         override fun subscribeChatRooms(): Flow<List<ProductChatRoom>> {
             return extensionContext.subscribeOwnRooms().map { chatIds ->
@@ -228,9 +231,6 @@ class ProductChatExtension(
         override suspend fun roomDeclarations(chatIdParameter: ProductChatIdParameter): Result<ChatRoomDeclarations?> =
             runCancellableCatching { extensionContext.roomDeclarations(chatIdParameter.toChatId(id)) }
 
-        override suspend fun setRoomConfig(chatIdParameter: ProductChatIdParameter, config: ChatRoomConfigModel): Result<Unit> =
-            extensionContext.setRoomConfig(chatIdParameter.toChatId(id), config)
-
         override suspend fun setRoomMetadata(
             chatIdParameter: ProductChatIdParameter,
             name: String,
@@ -238,13 +238,13 @@ class ProductChatExtension(
             metadata: ChatRoomMetadataModel,
         ): Result<Unit> = extensionContext.setRoomMetadata(chatIdParameter.toChatId(id), name, iconChange, metadata)
 
-        override suspend fun setRoomPreview(chatIdParameter: ProductChatIdParameter, preview: ChatRoomPreviewModel): Result<Unit> =
+        override suspend fun setRoomPreview(chatIdParameter: ProductChatIdParameter, preview: ChatRoomPreview): Result<Unit> =
             extensionContext.setRoomPreview(chatIdParameter.toChatId(id), preview)
 
+        // The footer is not in the database, so it goes after the room is gone.
         override suspend fun deleteRoom(chatIdParameter: ProductChatIdParameter): Result<Unit> =
-            runCancellableCatching {
-                extensionContext.deleteRoom(chatIdParameter.toChatId(id))
-                roomFooters.removeRoom(product.id, chatIdParameter)
+            extensionContext.deleteProductRoom(chatIdParameter.toChatId(id)).mapCatching { decision ->
+                if (decision == ChatRoomDeleteDecision.DELETE) roomFooters.removeRoom(product.id, chatIdParameter)
             }
 
         private fun ProductBotMessage.toChatMessageContent(): ChatMessage.Content = when (this) {

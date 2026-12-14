@@ -7,10 +7,12 @@ import io.paritytech.polkadotapp.common.utils.inBackground
 import io.paritytech.polkadotapp.common.utils.logFailure
 import io.paritytech.polkadotapp.common.utils.mapToSet
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.ChatExtension
+import io.paritytech.polkadotapp.feature_chats_api.domain.extension.ExternalExtension
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatExtensionId
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatId
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatVariant
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ContactWithChatRequest
+import io.paritytech.polkadotapp.feature_chats_api.domain.model.extensionOrNull
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.hasDeclinedIncomingRequest
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.hasPendingIncomingRequest
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ContactsRepository
@@ -21,7 +23,8 @@ import io.paritytech.polkadotapp.feature_chats_impl.domain.models.Chat
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatDisplay
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.ChatSummary
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.chatListOrder
-import io.paritytech.polkadotapp.feature_chats_impl.domain.models.withRoomPolicy
+import io.paritytech.polkadotapp.feature_chats_impl.domain.models.listRow
+import io.paritytech.polkadotapp.feature_chats_impl.domain.models.withListRow
 import io.paritytech.polkadotapp.feature_chats_impl.domain.roomPolicy.ChatRoomPolicy
 import io.paritytech.polkadotapp.feature_chats_impl.domain.roomPolicy.ChatRoomPolicyProvider
 import kotlinx.coroutines.flow.Flow
@@ -45,17 +48,18 @@ class SubscribeActiveChatsUseCase @Inject constructor(
         contactsRepository.subscribeContactsWithChatRequests(),
     ).flatMapLatest { (activeExtensions, contacts) ->
         val context = buildActiveChatsContext(activeExtensions, contacts)
+        val externalExtensions = activeExtensions.filterIsInstance<ExternalExtension>().associateBy { it.id }
 
         withRoomPolicies(chatEngine.subscribeChatSummaries())
             .map { (summaries, policies) ->
-                // A product that keeps the messages of its room gives the time that orders the room.
-                val productTimestamps = policies.mapNotNull { (chatId, policy) -> policy.listTimestamp?.let { chatId to it } }.toMap()
-                // The policy goes first, because a product can pin its room.
-                val rows = summaries.map { it.withRoomPolicy(policies[it.chatId]) }
+                val rows = summaries.mapNotNull { summary -> summary.listRow(policies[summary.chatId])?.let { summary.chatId to it } }.toMap()
 
-                chatListOrder(rows, productTimestamps).mapNotNull { summary ->
-                    val chatId = summary.chatId
+                chatListOrder(summaries, rows).mapNotNull { ownSummary ->
+                    val chatId = ownSummary.chatId
                     if (!context.isChatActive(chatId)) return@mapNotNull null
+
+                    val extension = chatId.extensionOrNull()?.let { externalExtensions[it.extensionId] }
+                    val summary = ownSummary.withListRow(rows[chatId], policies[chatId], extension)
 
                     val display = constructChatDisplay(chatId, summary, context.activeContactsById) ?: return@mapNotNull null
 

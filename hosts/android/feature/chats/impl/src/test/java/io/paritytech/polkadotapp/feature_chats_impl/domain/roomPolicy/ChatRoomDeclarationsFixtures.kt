@@ -1,24 +1,30 @@
 package io.paritytech.polkadotapp.feature_chats_impl.domain.roomPolicy
 
+import io.paritytech.polkadotapp.common.domain.model.toDataByteArray
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatPreviewReactionModel
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomActivityModel
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomBadgeModel
-import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomConfigModel
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomDeclarations
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomMetadataModel
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomPreviewModel
 import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.ProductRoomMessage
+import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.ProductRoomRules
+import uniffi.truapi.ChatRoomConfig
+import uniffi.truapi.ChatRoomPreview
+import uniffi.truapi.encodeChatRoomConfig
+import uniffi.truapi.encodeChatRoomPreview
 
 fun declarations(
-    config: ChatRoomConfigModel? = ChatRoomConfigModel.HOST_DEFAULT,
+    config: ChatRoomConfig? = ChatRoomConfig(productSource = false, reactionDetails = false),
     description: String? = null,
-    preview: ChatRoomPreviewModel? = null,
+    preview: ChatRoomPreview? = null,
     placeholder: String? = null,
 ) = ChatRoomDeclarations(
-    config = config,
+    storedConfig = config?.let { encodeChatRoomConfig(it, ProductRoomRules.layout).toDataByteArray() },
     configGeneration = 1,
     metadata = ChatRoomMetadataModel(description = description, placeholder = placeholder),
-    preview = preview,
+    storedPreview = preview?.let { encodeChatRoomPreview(it, ProductRoomRules.layout).toDataByteArray() },
+    legacyPreview = null,
 )
 
 fun preview(

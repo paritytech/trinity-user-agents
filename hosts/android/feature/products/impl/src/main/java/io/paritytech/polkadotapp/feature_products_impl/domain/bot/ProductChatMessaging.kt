@@ -3,16 +3,17 @@ package io.paritytech.polkadotapp.feature_products_impl.domain.bot
 import io.paritytech.polkadotapp.common.domain.model.DataByteArray
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.RoomIconChange
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageId
-import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomConfigModel
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomDeclarations
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomMetadataModel
-import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomPreviewModel
-import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.ProductFeedUpdateModel
 import io.paritytech.polkadotapp.feature_products_api.model.ProductChatIdParameter
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.model.CreateProductRoomRequest
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.model.CreateProductRoomResult
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.model.ProductChatRoom
 import kotlinx.coroutines.flow.Flow
+import uniffi.truapi.ChatFeedOutcome
+import uniffi.truapi.ChatFeedUpdate
+import uniffi.truapi.ChatRoomConfig
+import uniffi.truapi.ChatRoomPreview
 
 /**
  * The chat calls of a product worker, which only make sense while a chat surface drives the
@@ -20,7 +21,11 @@ import kotlinx.coroutines.flow.Flow
  * detach; a headless worker (kept alive only by the funding screen or an operation) has none bound.
  */
 interface ProductChatMessaging {
-    suspend fun createRoom(request: CreateProductRoomRequest): Result<CreateProductRoomResult>
+    /**
+     * Creates the room, or renames an existing one, and applies [config] as the core's chat room rules decide it, in
+     * one transaction. A configuration that the rules refuse fails with `UnsupportedChatRoomConfigException`.
+     */
+    suspend fun createRoom(request: CreateProductRoomRequest, config: ChatRoomConfig): Result<CreateProductRoomResult>
 
     suspend fun sendMessage(chatIdParameter: ProductChatIdParameter, message: ProductBotMessage): Result<ChatMessageId>
 
@@ -34,7 +39,6 @@ interface ProductChatMessaging {
     /** What the product declared for the room. Null when it declared nothing. */
     suspend fun roomDeclarations(chatIdParameter: ProductChatIdParameter): Result<ChatRoomDeclarations?>
 
-    suspend fun setRoomConfig(chatIdParameter: ProductChatIdParameter, config: ChatRoomConfigModel): Result<Unit>
 
     /** A null [iconChange] keeps the icon of the room. */
     suspend fun setRoomMetadata(
@@ -44,16 +48,16 @@ interface ProductChatMessaging {
         metadata: ChatRoomMetadataModel,
     ): Result<Unit>
 
-    suspend fun setRoomPreview(chatIdParameter: ProductChatIdParameter, preview: ChatRoomPreviewModel): Result<Unit>
+    suspend fun setRoomPreview(chatIdParameter: ProductChatIdParameter, preview: ChatRoomPreview): Result<Unit>
 
     /** Removes the room with everything the host keeps for it. A room that is gone already is not an error. */
     suspend fun deleteRoom(chatIdParameter: ProductChatIdParameter): Result<Unit>
 
-    /** Stores a feed update of a room that the host keeps. A refusal is a `ProductFeedRejection`. */
-    suspend fun applyFeedUpdate(chatIdParameter: ProductChatIdParameter, update: ProductFeedUpdateModel): Result<Unit>
-
-    /** Gives a feed update of a room that the product keeps to the screens that show it. False when none does. */
-    suspend fun deliverLiveFeedUpdate(chatIdParameter: ProductChatIdParameter, update: ProductFeedUpdateModel): Boolean
+    /**
+     * Applies a feed update as the core's chat room rules decide it. [persist] is what the core passes: false for a
+     * room whose product keeps the messages, whose update only goes to the screens that show the room.
+     */
+    suspend fun applyFeedUpdate(chatIdParameter: ProductChatIdParameter, update: ChatFeedUpdate, persist: Boolean): Result<ChatFeedOutcome>
 }
 
 /** What a product room shows below its messages. */

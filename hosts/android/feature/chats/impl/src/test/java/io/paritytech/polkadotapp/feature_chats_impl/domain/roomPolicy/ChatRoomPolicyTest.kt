@@ -1,41 +1,18 @@
 package io.paritytech.polkadotapp.feature_chats_impl.domain.roomPolicy
 
-import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatPreviewReactionModel
-import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomActivityModel
-import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomBadgeModel
-import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomConfigModel
-import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomDeclarations
-import io.paritytech.polkadotapp.feature_chats_impl.domain.messageSource.productMessage
-import io.paritytech.polkadotapp.feature_chats_impl.domain.roomPolicy.ChatRoomPolicy.ListBadge
-import io.paritytech.polkadotapp.feature_chats_impl.domain.roomPolicy.ChatRoomPolicy.ListPreview
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Test
+import uniffi.truapi.ChatListBadge
+import uniffi.truapi.ChatListLine
+import uniffi.truapi.ChatListRow
+import uniffi.truapi.ChatRoomActivity
+import uniffi.truapi.ChatRoomBadge
+import uniffi.truapi.ChatRoomPreview
 
 class ChatRoomPolicyTest {
     @Test
     fun `a room without declarations gets every host default`() {
-        val policy = ChatRoomPolicy.from(null)
-
-        assertEquals(ChatRoomPolicy.Defaults, policy)
-        assertEquals(ChatRoomPolicy.MessageStore.HOST, policy.messageStore)
-        assertNull(policy.listPreview)
-        assertEquals(ListBadge.HostUnreadCount, policy.listBadge)
-        assertNull(policy.listTimestamp)
-        assertFalse(policy.reportsSeen)
-    }
-
-    @Test
-    fun `the declared configuration of the host default gives the defaults`() {
-        assertEquals(ChatRoomPolicy.Defaults.copy(configGeneration = 1), ChatRoomPolicy.from(declarations()))
-    }
-
-    @Test
-    fun `empty declarations give the defaults`() {
-        assertEquals(ChatRoomPolicy.Defaults, ChatRoomPolicy.from(ChatRoomDeclarations.EMPTY))
-        assertEquals(ChatRoomPolicy.Defaults.copy(configGeneration = 1), ChatRoomPolicy.from(declarations(config = null)))
+        assertEquals(ChatRoomPolicy.Defaults, ChatRoomPolicy.from(null))
     }
 
     @Test
@@ -44,76 +21,53 @@ class ChatRoomPolicyTest {
     }
 
     @Test
-    fun `a product source room reports the messages that the user saw`() {
-        val config = ChatRoomConfigModel.HOST_DEFAULT.copy(productSource = true)
-
-        val policy = ChatRoomPolicy.from(declarations(config = config))
-
-        assertEquals(ChatRoomPolicy.MessageStore.PRODUCT, policy.messageStore)
-        assertTrue(policy.reportsSeen)
+    fun `LIST-BADGE-001 a room without a preview keeps the host count and line`() {
+        assertEquals(
+            ChatListRow(
+                pinned = false,
+                productTime = null,
+                badge = ChatListBadge.Count(4u),
+                declaredUnread = null,
+                line = ChatListLine.HostLastMessage,
+                unseenReaction = true,
+            ),
+            ChatRoomPolicy.from(declarations()).listRow(hostUnreadCount = 4, hostUnseenReaction = true),
+        )
     }
 
+    // The declared timestamp orders the row, also when the host holds a newer message.
     @Test
-    fun `the preview sets the last message, the reaction, the timestamp and the badge`() {
-        val last = productMessage(1)
-        val reaction = ChatPreviewReactionModel(emoji = "👍", byUser = false, message = last, removed = false)
-        val policy = ChatRoomPolicy.from(
-            declarations(
-                preview = preview(
-                    timestamp = 5_000L,
-                    badge = ChatRoomBadgeModel.Count(3),
-                    lastMessage = last,
-                    lastReaction = reaction,
-                    unseenReactions = 2,
-                )
-            )
+    fun `the stored preview gives the row through the core's rules`() {
+        val activity = ChatRoomActivity("Ben is typing", ongoing = true)
+        val preview = ChatRoomPreview(
+            timestamp = 5_000uL,
+            badge = ChatRoomBadge.UnreadCount(3u),
+            lastMessage = null,
+            lastReaction = null,
+            unseenReactions = 2u,
+            pinned = true,
+            activity = activity,
         )
 
-        assertEquals(ListPreview(last, reaction, unseenReactions = 2), policy.listPreview)
-        assertEquals(5_000L, policy.listTimestamp)
-        assertEquals(ListBadge.Count(3), policy.listBadge)
-    }
+        val row = ChatRoomPolicy.from(declarations(preview = preview)).listRow(hostUnreadCount = 9, hostUnseenReaction = false)
 
-    @Test
-    fun `a preview without a badge keeps the host count and a zero timestamp reads as none`() {
-        val policy = ChatRoomPolicy.from(declarations(preview = preview(timestamp = 0L, lastMessage = productMessage(1))))
-
-        assertEquals(ListBadge.HostUnreadCount, policy.listBadge)
-        assertNull(policy.listTimestamp)
-    }
-
-    @Test
-    fun `a negative count reads as zero`() {
-        val policy = ChatRoomPolicy.from(declarations(preview = preview(badge = ChatRoomBadgeModel.Count(-4))))
-
-        assertEquals(ListBadge.Count(0), policy.listBadge)
-    }
-
-    @Test
-    fun `the preview pins the room, badges it with an image and gives its activity`() {
-        val activity = ChatRoomActivityModel("Ben is typing", ongoing = true)
-        val policy = ChatRoomPolicy.from(
-            declarations(preview = preview(badge = ChatRoomBadgeModel.Image(BADGE_ICON), pinned = true, activity = activity)),
+        assertEquals(
+            ChatListRow(
+                pinned = true,
+                productTime = 5_000uL,
+                badge = ChatListBadge.Count(3u),
+                declaredUnread = 3u,
+                line = ChatListLine.Activity(activity),
+                unseenReaction = true,
+            ),
+            row,
         )
-
-        assertEquals(Triple(ListBadge.Image(BADGE_ICON), true, activity), Triple(policy.listBadge, policy.pinned, policy.listActivity))
     }
 
     @Test
-    fun `the metadata gives the empty-room text`() {
-        val policy = ChatRoomPolicy.from(declarations(placeholder = "No games yet. Start one with /play"))
+    fun `the metadata gives the empty-room text and the description`() {
+        val policy = ChatRoomPolicy.from(declarations(description = "Weather for your city", placeholder = "No games yet"))
 
-        assertEquals("No games yet. Start one with /play", policy.placeholder)
-    }
-
-    @Test
-    fun `the metadata gives the description`() {
-        val policy = ChatRoomPolicy.from(declarations(description = "Weather for your city"))
-
-        assertEquals("Weather for your city", policy.description)
-    }
-
-    private companion object {
-        const val BADGE_ICON = "https://example.invalid/badge.png"
+        assertEquals("Weather for your city" to "No games yet", policy.description to policy.placeholder)
     }
 }

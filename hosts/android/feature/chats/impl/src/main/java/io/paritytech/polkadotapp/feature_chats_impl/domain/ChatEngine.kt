@@ -44,10 +44,8 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageId
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageOrigin
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageReaction
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatOriginCustomConfiguration
-import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomConfigModel
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomDeclarations
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomMetadataModel
-import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomPreviewModel
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatVariant
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.Contact
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ContactOrigin
@@ -98,6 +96,11 @@ import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.launch
 import timber.log.Timber
+import uniffi.truapi.ChatFeedLookup
+import uniffi.truapi.ChatFeedOutcome
+import uniffi.truapi.ChatRoomConfig
+import uniffi.truapi.ChatRoomDeleteDecision
+import uniffi.truapi.ChatRoomPreview
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.reflect.KClass
@@ -525,21 +528,32 @@ class ChatEngine @Inject constructor(
         isFromSync: Boolean = false,
         onSaved: suspend () -> Unit = {},
     ): Boolean {
-        val customContentDecoder = getCustomContentDecoder(chatMessage.chatId)
-        var saved = false
+        val saved = storeMessage(chatMessage, getCustomContentDecoder(chatMessage.chatId), onConflict, placement, isFromSync, onSaved)
+        if (saved) announceSaved(chatMessage)
+        return saved
+    }
 
-        // A processor's writes (e.g. an acceptance's request state and peer device) commit with the message or not at all.
+    // A processor's writes (e.g. an acceptance's request state and peer device) commit with the message or not at all.
+    @Suppress("LongParameterList")
+    private suspend fun storeMessage(
+        chatMessage: ChatMessage,
+        customContentDecoder: CustomContentDecoder,
+        onConflict: ChatMessageSaveConflictStrategy = ChatMessageSaveConflictStrategy.REPLACE,
+        placement: ChatMessagePlacement = ChatMessagePlacement.Latest,
+        isFromSync: Boolean = false,
+        onSaved: suspend () -> Unit = {},
+    ): Boolean {
+        var saved = false
         contactsRepository.withTransaction {
             saved = chatMessageRepository.saveMessage(chatMessage, customContentDecoder, onConflict, placement, onSaved)
             if (saved) messageSaveProcessors.forEach { it.onMessageSaved(chatMessage, isFromSync) }
         }
-
-        if (saved) {
-            savedMessagesFlow.tryEmit(chatMessage)
-            messagesChangedFlow.tryEmit(Unit)
-        }
-
         return saved
+    }
+
+    private fun announceSaved(chatMessage: ChatMessage) {
+        savedMessagesFlow.tryEmit(chatMessage)
+        messagesChangedFlow.tryEmit(Unit)
     }
 
     suspend fun saveMessages(
@@ -811,8 +825,8 @@ class ChatEngine @Inject constructor(
         override suspend fun roomDeclarations(chatId: ChatId): ChatRoomDeclarations? =
             productRoomDeclarer.declarations(extensionId, chatId)
 
-        override suspend fun setRoomConfig(chatId: ChatId, config: ChatRoomConfigModel): Result<Unit> =
-            productRoomDeclarer.setConfig(extensionId, chatId, config)
+        override suspend fun createProductRoom(request: CreateRoomRequest, config: ChatRoomConfig): Result<CreateRoomResult> =
+            productRoomDeclarer.createRoom(extensionId, request, config)
 
         override suspend fun setRoomMetadata(
             chatId: ChatId,
@@ -821,11 +835,31 @@ class ChatEngine @Inject constructor(
             metadata: ChatRoomMetadataModel,
         ): Result<Unit> = productRoomDeclarer.setMetadata(extensionId, chatId, name, iconChange, metadata)
 
-        override suspend fun setRoomPreview(chatId: ChatId, preview: ChatRoomPreviewModel): Result<Unit> =
+        override suspend fun setRoomPreview(chatId: ChatId, preview: ChatRoomPreview): Result<Unit> =
             productRoomDeclarer.setPreview(extensionId, chatId, preview)
 
-        override suspend fun applyFeedUpdate(chatId: ChatId, update: ProductFeedUpdateModel): Result<Unit> =
-            productFeedApplier.apply(extensionId, chatId, update, getCustomContentDecoder(chatId)) { saveMessage(it) }
+        override suspend fun deleteProductRoom(chatId: ChatId): Result<ChatRoomDeleteDecision> =
+            productRoomDeclarer.deleteRoom(extensionId, chatId)
+
+        // The decoder is read before the transaction: the extension registry is not part of it.
+        override suspend fun applyFeedUpdate(
+            chatId: ChatId,
+            lookup: ChatFeedLookup,
+            persist: Boolean,
+            update: ProductFeedUpdateModel,
+        ): Result<ChatFeedOutcome> {
+            val decoder = getCustomContentDecoder(chatId)
+            return productFeedApplier.apply(
+                extensionId,
+                chatId,
+                lookup,
+                persist,
+                update,
+                decoder,
+                store = { storeMessage(it, decoder) },
+                announce = ::announceSaved,
+            )
+        }
     }
 }
 

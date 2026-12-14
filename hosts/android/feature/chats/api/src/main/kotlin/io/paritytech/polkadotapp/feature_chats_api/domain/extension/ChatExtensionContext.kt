@@ -4,12 +4,15 @@ import io.paritytech.polkadotapp.common.data.memory.ComputationalScope
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatId
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessage
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageId
-import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomConfigModel
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomDeclarations
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomMetadataModel
-import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomPreviewModel
 import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.ProductFeedUpdateModel
 import kotlinx.coroutines.flow.Flow
+import uniffi.truapi.ChatFeedLookup
+import uniffi.truapi.ChatFeedOutcome
+import uniffi.truapi.ChatRoomConfig
+import uniffi.truapi.ChatRoomDeleteDecision
+import uniffi.truapi.ChatRoomPreview
 import kotlin.reflect.KClass
 
 interface ChatExtensionContext {
@@ -40,27 +43,43 @@ interface ChatExtensionContext {
 
     fun subscribeOwnRooms(): Flow<List<ChatId>>
 
-    // Chat Extension v2. Each call below fails with `UnknownChatRoomException` when the extension owns no such room.
+    // Chat Extension v2. The declaration calls fail with `UnknownChatRoomException` when the extension owns no such room.
 
     /** What the extension declared for the room. Null when it declared nothing. */
     suspend fun roomDeclarations(chatId: ChatId): ChatRoomDeclarations?
 
     /**
-     * Replaces the configuration of the room and starts a new configuration generation, also for the same
-     * configuration. A change of [ChatRoomConfigModel.productSource] discards the stored messages of the room.
+     * Creates the room, or renames an existing one, and applies the configuration of `create_room` as the core's chat
+     * room rules decide it, in one transaction. A change of `product_source` also discards the messages and the
+     * preview of the room. A configuration this host cannot keep fails with `UnsupportedChatRoomConfigException` and
+     * changes nothing.
      */
-    suspend fun setRoomConfig(chatId: ChatId, config: ChatRoomConfigModel): Result<Unit>
+    suspend fun createProductRoom(request: CreateRoomRequest, config: ChatRoomConfig): Result<CreateRoomResult>
 
     /** Replaces the name and the description of the room. A null [iconChange] keeps the icon of the room. */
     suspend fun setRoomMetadata(chatId: ChatId, name: String, iconChange: RoomIconChange?, metadata: ChatRoomMetadataModel): Result<Unit>
 
-    suspend fun setRoomPreview(chatId: ChatId, preview: ChatRoomPreviewModel): Result<Unit>
+    /** Stores the preview in the layout that the core's chat list rules read. */
+    suspend fun setRoomPreview(chatId: ChatId, preview: ChatRoomPreview): Result<Unit>
 
     /**
-     * Stores one change that the extension pushes to a room whose messages the host keeps. Message ids are the
-     * ids of the extension. A refusal is a `ProductFeedRejection`.
+     * Removes a room of the extension with its messages and declarations in one transaction, as the core's chat room
+     * rules decide. `NothingToDelete` (no such room of this extension) changes nothing. Never fails with
+     * `UnknownChatRoomException`.
      */
-    suspend fun applyFeedUpdate(chatId: ChatId, update: ProductFeedUpdateModel): Result<Unit>
+    suspend fun deleteProductRoom(chatId: ChatId): Result<ChatRoomDeleteDecision>
+
+    /**
+     * Applies one change that the extension pushes to a room: reads the facts that [lookup] names, decides with the
+     * core's chat room rules and writes the decision, in one transaction. An update of a room whose product keeps the
+     * messages goes to the room screens that show the room, after the transaction.
+     */
+    suspend fun applyFeedUpdate(
+        chatId: ChatId,
+        lookup: ChatFeedLookup,
+        persist: Boolean,
+        update: ProductFeedUpdateModel,
+    ): Result<ChatFeedOutcome>
 }
 
 suspend fun ChatExtensionContext.markMessageProcessed(message: ChatMessage) {

@@ -1,15 +1,12 @@
 package io.paritytech.polkadotapp.feature_products_impl.domain.truapi
 
 import io.mockk.coEvery
-import io.mockk.coVerify
 import io.mockk.mockk
-import io.mockk.slot
 import io.paritytech.polkadotapp.common.domain.model.toDataByteArray
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMediaItemModel
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessage
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatResourceModel
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ProductMessageBody
-import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.ProductFeedRejection
 import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.ProductFeedUpdateModel
 import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.ProductMessageStatusModel
 import io.paritytech.polkadotapp.feature_products_api.model.ProductChatIdParameter
@@ -49,13 +46,10 @@ class ProductChatHostBridgeFeedTest {
     private val bridge = ProductChatHostBridge(productId, messaging)
 
     @Test
-    fun `a stored new message keeps its product id, participant, time and status`() = runTest {
-        val update = slot<ProductFeedUpdateModel>()
-        coEvery { messaging.applyFeedUpdate(room, capture(update)) } returns Result.success(Unit)
+    fun `a stored new message keeps its product id, participant, time and status`() {
+        val update = ChatFeedUpdate.New(coreMessage(ChatMessageBody.Text("hi"))).toModel(productId)
 
-        bridge.updateFeed(ROOM, ChatFeedUpdate.New(coreMessage(ChatMessageBody.Text("hi"))), persist = true)
-
-        val message = (update.captured as ProductFeedUpdateModel.New).message
+        val message = (update as ProductFeedUpdateModel.New).message
         assertEquals("m1", message.messageId)
         assertEquals("alice", message.participantId)
         assertEquals(9L, message.timestamp)
@@ -66,13 +60,10 @@ class ProductChatHostBridgeFeedTest {
     }
 
     @Test
-    fun `a welcome text of a chat request draws as a request message`() = runTest {
-        val update = slot<ProductFeedUpdateModel>()
-        coEvery { messaging.applyFeedUpdate(room, capture(update)) } returns Result.success(Unit)
+    fun `a welcome text of a chat request draws as a request message`() {
+        val update = ChatFeedUpdate.New(coreMessage(ChatMessageBody.Text("hi"), request = true)).toModel(productId)
 
-        bridge.updateFeed(ROOM, ChatFeedUpdate.New(coreMessage(ChatMessageBody.Text("hi"), request = true)), persist = true)
-
-        val message = (update.captured as ProductFeedUpdateModel.New).message
+        val message = (update as ProductFeedUpdateModel.New).message
         assertTrue(message.request)
         val welcome = requireNotNull((message.content as ChatMessage.Content.ChatRequest).welcome)
         assertEquals("hi", welcome.text)
@@ -102,63 +93,45 @@ class ProductChatHostBridgeFeedTest {
 
     // The renderer of the product draws a custom body, as it draws a custom message that the product posts.
     @Test
-    fun `a custom body is stored for the renderer of the product`() = runTest {
-        val update = slot<ProductFeedUpdateModel>()
-        coEvery { messaging.applyFeedUpdate(room, capture(update)) } returns Result.success(Unit)
+    fun `a custom body is stored for the renderer of the product`() {
         val body = ChatMessageBody.Custom(ChatCustomBody("poll", byteArrayOf(1, 2)), alt = "A poll")
 
-        bridge.updateFeed(ROOM, ChatFeedUpdate.Edited("m1", body, 1uL), persist = true)
+        val update = ChatFeedUpdate.Edited("m1", body, 1uL).toModel(productId)
 
         val expected = ChatMessage.Content.Custom(
             rendererId = productId.toChatExtensionId(),
             content = Result.success(ProductsMessageContent("poll", byteArrayOf(1, 2).toDataByteArray(), "A poll")),
         )
-        assertEquals(expected, (update.captured as ProductFeedUpdateModel.Edited).content)
+        assertEquals(expected, (update as ProductFeedUpdateModel.Edited).content)
     }
 
     @Test
-    fun `rich text without media draws as a text message`() = runTest {
-        val update = slot<ProductFeedUpdateModel>()
-        coEvery { messaging.applyFeedUpdate(room, capture(update)) } returns Result.success(Unit)
+    fun `rich text without media draws as a text message`() {
+        val update = ChatFeedUpdate.Edited("m1", ChatMessageBody.RichText("caption", emptyList()), 1uL).toModel(productId)
 
-        bridge.updateFeed(ROOM, ChatFeedUpdate.Edited("m1", ChatMessageBody.RichText("caption", emptyList()), 1uL), persist = true)
-
-        val content = (update.captured as ProductFeedUpdateModel.Edited).content
+        val content = (update as ProductFeedUpdateModel.Edited).content
         assertEquals("caption", (content as ChatMessage.Content.Text).text)
     }
 
     @Test
-    fun `a deletion reaches the store with the product id of the message`() = runTest {
-        coEvery { messaging.applyFeedUpdate(room, any()) } returns Result.success(Unit)
+    fun `the update and persist reach the store as the core gave them`() = runTest {
+        val update = ChatFeedUpdate.StatusChanged("m1", ChatMessageStatus.FAILED)
+        coEvery { messaging.applyFeedUpdate(room, update, false) } returns Result.success(ChatFeedOutcome.Applied)
 
-        assertEquals(ChatFeedOutcome.Applied, bridge.updateFeed(ROOM, ChatFeedUpdate.Deleted("m1"), persist = true))
-
-        coVerify { messaging.applyFeedUpdate(room, ProductFeedUpdateModel.Deleted("m1")) }
+        assertEquals(ChatFeedOutcome.Applied, bridge.updateFeed(ROOM, update, persist = false))
     }
 
+    // The core's chat room rules refuse an update; the refusal is an answer to the product, not a failure.
     @Test
-    fun `each refusal of the store reaches the product as its own outcome`() = runTest {
-        suspend fun answerTo(failure: Throwable): Result<ChatFeedOutcome> {
-            coEvery { messaging.applyFeedUpdate(room, any()) } returns Result.failure(failure)
-            return runCatching { bridge.updateFeed(ROOM, ChatFeedUpdate.Replaced(coreMessage(ChatMessageBody.Text("hi"))), persist = true) }
-        }
+    fun `a refusal of the rules reaches the product as its outcome, and a failure as a rejection`() = runTest {
+        val update = ChatFeedUpdate.Deleted("m1")
+        val refused = ChatFeedOutcome.Refused(HostChatUpdateFeedError.UNKNOWN_MESSAGE)
+        coEvery { messaging.applyFeedUpdate(room, update, true) } returns Result.success(refused)
 
-        assertEquals(ChatFeedOutcome.Refused(HostChatUpdateFeedError.UNKNOWN_MESSAGE), answerTo(ProductFeedRejection.UnknownMessage()).getOrNull())
-        assertEquals(ChatFeedOutcome.Refused(HostChatUpdateFeedError.DUPLICATE_MESSAGE), answerTo(ProductFeedRejection.DuplicateMessage()).getOrNull())
-        assertEquals(ChatFeedOutcome.Refused(HostChatUpdateFeedError.NOT_OWNER), answerTo(ProductFeedRejection.NotOwner()).getOrNull())
-        // A room that is gone or a broken store is a failure of the host, not an outcome.
-        assertTrue(answerTo(ProductFeedRejection.UnknownRoom()).exceptionOrNull() is HostRejection.Rejected)
-        assertTrue(answerTo(IllegalStateException("disk full")).exceptionOrNull() is HostRejection.Rejected)
-    }
+        assertEquals(refused, bridge.updateFeed(ROOM, update, persist = true))
 
-    @Test
-    fun `a live update goes to the open screens and is never stored`() = runTest {
-        coEvery { messaging.deliverLiveFeedUpdate(room, any()) } returns false
-
-        bridge.updateFeed(ROOM, ChatFeedUpdate.StatusChanged("m1", ChatMessageStatus.FAILED), persist = false)
-
-        coVerify { messaging.deliverLiveFeedUpdate(room, ProductFeedUpdateModel.StatusChanged("m1", ProductMessageStatusModel.FAILED)) }
-        coVerify(exactly = 0) { messaging.applyFeedUpdate(any(), any()) }
+        coEvery { messaging.applyFeedUpdate(room, update, true) } returns Result.failure(IllegalStateException("disk full"))
+        assertTrue(runCatching { bridge.updateFeed(ROOM, update, persist = true) }.exceptionOrNull() is HostRejection.Rejected)
     }
 
     @Test

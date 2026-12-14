@@ -10,12 +10,16 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import uniffi.truapi.ChatRoomFooterKind
+import uniffi.truapi.ChatRoomFooterWrite
 import uniffi.truapi.ProductId
+import uniffi.truapi.chatRoomFooterWrite
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 
 /**
- * The footer each product room shows. A room without one shows the text input.
+ * The footer each product room shows. The core's chat room rules say which footers are stored: a room without one
+ * shows the text input.
  *
  * One instance serves every chat extension and the chat menu, so a removed room drops its footer from what the open
  * chat shows as well as from storage.
@@ -41,7 +45,10 @@ class RealProductRoomFooterRepository @Inject constructor(
     override suspend fun setFooter(productId: ProductId, room: ProductChatIdParameter, footer: ProductRoomFooter) {
         writeLock.withLock {
             val updated = footersOf(productId).updateAndGet { rooms ->
-                if (footer == ProductRoomFooter.TextInput) rooms - room else rooms + (room to footer)
+                when (chatRoomFooterWrite(footer.kind())) {
+                    ChatRoomFooterWrite.CLEAR -> rooms - room
+                    ChatRoomFooterWrite.STORE -> rooms + (room to footer)
+                }
             }
             storage.write(productId, updated)
         }
@@ -49,6 +56,12 @@ class RealProductRoomFooterRepository @Inject constructor(
 
     override suspend fun removeRoom(productId: ProductId, room: ProductChatIdParameter) =
         setFooter(productId, room, ProductRoomFooter.TextInput)
+
+    private fun ProductRoomFooter.kind(): ChatRoomFooterKind = when (this) {
+        ProductRoomFooter.TextInput -> ChatRoomFooterKind.TEXT_INPUT
+        ProductRoomFooter.Empty -> ChatRoomFooterKind.EMPTY
+        is ProductRoomFooter.Card -> ChatRoomFooterKind.CARD
+    }
 
     private fun footersOf(productId: ProductId) =
         footers.computeIfAbsent(productId) { MutableStateFlow(storage.read(it)) }

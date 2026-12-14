@@ -9,14 +9,11 @@ import io.paritytech.polkadotapp.common.domain.model.toDataByteArray
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.CreateRoomStatus
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.RoomIconChange
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessage
-import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatPreviewReactionModel
-import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomActivityModel
-import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomBadgeModel
-import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomConfigModel
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomDeclarations
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomMetadataModel
-import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomPreviewModel
+import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.ProductRoomRules
 import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.UnknownChatRoomException
+import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.UnsupportedChatRoomConfigException
 import io.paritytech.polkadotapp.feature_products_api.model.ProductChatIdParameter
 import io.paritytech.polkadotapp.feature_products_api.model.RoomParticipation
 import io.paritytech.polkadotapp.feature_products_api.model.toChatExtensionId
@@ -59,6 +56,7 @@ import uniffi.truapi.HostChatCreateRoomException
 import uniffi.truapi.HostRejection
 import uniffi.truapi.ImageSource
 import uniffi.truapi.ProductId
+import uniffi.truapi.encodeChatRoomConfig
 import java.util.Base64
 
 private const val MESSAGING_NOT_SUPPORTED_CODE = "messaging_not_supported"
@@ -254,10 +252,17 @@ class ProductChatHostBridgeTest {
     @Test
     fun `a declared config is answered as declared`() = runTest {
         val messaging = mockk<ProductChatMessaging>()
-        val declared = ChatRoomConfigModel.HOST_DEFAULT.copy(reactionDetails = true)
+        val declared = encodeChatRoomConfig(HOST_DEFAULT_CHAT_ROOM_CONFIG.copy(reactionDetails = true), ProductRoomRules.layout)
         every { messaging.subscribeChatRooms() } returns flowOf(listOf(ProductChatRoom(ROOM, RoomParticipation.ROOM_HOST)))
-        coEvery { messaging.roomDeclarations(ProductChatIdParameter(ROOM)) } returns
-            Result.success(ChatRoomDeclarations.EMPTY.copy(config = declared))
+        coEvery { messaging.roomDeclarations(ProductChatIdParameter(ROOM)) } returns Result.success(
+            ChatRoomDeclarations(
+                storedConfig = declared.toDataByteArray(),
+                configGeneration = 1,
+                metadata = ChatRoomMetadataModel(description = null, placeholder = null),
+                storedPreview = null,
+                legacyPreview = null,
+            ),
+        )
 
         assertEquals(
             ChatRoomState.Hosted(HOST_DEFAULT_CHAT_ROOM_CONFIG.copy(reactionDetails = true)),
@@ -290,11 +295,10 @@ class ProductChatHostBridgeTest {
     }
 
     @Test
-    fun `each declaration reaches the chat binding as a model`() = runTest {
+    fun `each declaration reaches the chat binding`() = runTest {
         val messaging = mockk<ProductChatMessaging>()
         val room = ProductChatIdParameter(ROOM)
-        coEvery { messaging.createRoom(any()) } returns Result.success(CreateProductRoomResult(CreateRoomStatus.New))
-        coEvery { messaging.setRoomConfig(any(), any()) } returns Result.success(Unit)
+        coEvery { messaging.createRoom(any(), any()) } returns Result.success(CreateProductRoomResult(CreateRoomStatus.New))
         coEvery { messaging.setRoomMetadata(any(), any(), any(), any()) } returns Result.success(Unit)
         coEvery { messaging.setRoomPreview(any(), any()) } returns Result.success(Unit)
         coEvery { messaging.deleteRoom(any()) } returns Result.success(Unit)
@@ -303,18 +307,16 @@ class ProductChatHostBridgeTest {
         // The configuration arrives with the room, in one call.
         bridge.createRoom(ROOM, "Lobby", null, HOST_DEFAULT_CHAT_ROOM_CONFIG.copy(reactionDetails = true))
         val described = bridge.setRoomMetadata(ROOM, ChatRoomMetadata("Lobby", "Play here", icon = ChatIconChange.Keep, placeholder = null))
-        val previewed = bridge.setRoomPreview(
-            ROOM,
-            ChatRoomPreview(
-                5uL,
-                ChatRoomBadge.UnreadCount(2u),
-                null,
-                ChatPreviewReaction("👍", byUser = false, message = null, removed = true),
-                3u,
-                pinned = false,
-                activity = null,
-            ),
+        val preview = ChatRoomPreview(
+            5uL,
+            ChatRoomBadge.UnreadCount(2u),
+            null,
+            ChatPreviewReaction("👍", byUser = false, message = null, removed = true),
+            3u,
+            pinned = false,
+            activity = null,
         )
+        val previewed = bridge.setRoomPreview(ROOM, preview)
         val deleted = bridge.deleteRoom(ROOM)
 
         // This host serves these requests, so the product must not receive Unsupported for them.
@@ -322,22 +324,9 @@ class ProductChatHostBridgeTest {
         assertEquals(ChatRoomChangeOutcome.APPLIED, previewed)
         assertEquals(ChatRoomChangeOutcome.APPLIED, deleted)
 
-        coVerify { messaging.setRoomConfig(room, ChatRoomConfigModel.HOST_DEFAULT.copy(reactionDetails = true)) }
+        coVerify { messaging.createRoom(match { it.chatIdParameter == room }, HOST_DEFAULT_CHAT_ROOM_CONFIG.copy(reactionDetails = true)) }
         coVerify { messaging.setRoomMetadata(room, "Lobby", null, ChatRoomMetadataModel("Play here", placeholder = null)) }
-        coVerify {
-            messaging.setRoomPreview(
-                room,
-                ChatRoomPreviewModel(
-                    5,
-                    ChatRoomBadgeModel.Count(2),
-                    null,
-                    ChatPreviewReactionModel("👍", byUser = false, message = null, removed = true),
-                    3,
-                    pinned = false,
-                    activity = null,
-                ),
-            )
-        }
+        coVerify { messaging.setRoomPreview(room, preview) }
         coVerify { messaging.deleteRoom(room) }
     }
 
@@ -351,26 +340,19 @@ class ProductChatHostBridgeTest {
         val bridge = ProductChatHostBridge(productId, messaging)
 
         bridge.setRoomMetadata(ROOM, ChatRoomMetadata("Lobby", null, icon = ChatIconChange.Keep, placeholder = "No games yet"))
-        bridge.setRoomPreview(
-            ROOM,
-            ChatRoomPreview(null, ChatRoomBadge.Image(ImageSource.Bulletin(BULLETIN_CID)), null, null, 0u, pinned = true, activity = ChatRoomActivity("Ben is typing", ongoing = true)),
+        val preview = ChatRoomPreview(
+            null,
+            ChatRoomBadge.Image(ImageSource.Bulletin(BULLETIN_CID)),
+            null,
+            null,
+            0u,
+            pinned = true,
+            activity = ChatRoomActivity("Ben is typing", ongoing = true),
         )
+        bridge.setRoomPreview(ROOM, preview)
 
         coVerify { messaging.setRoomMetadata(room, "Lobby", null, ChatRoomMetadataModel(null, placeholder = "No games yet")) }
-        coVerify {
-            messaging.setRoomPreview(
-                room,
-                ChatRoomPreviewModel(
-                    null,
-                    ChatRoomBadgeModel.Image(BULLETIN_CID),
-                    null,
-                    null,
-                    0,
-                    pinned = true,
-                    activity = ChatRoomActivityModel("Ben is typing", ongoing = true),
-                ),
-            )
-        }
+        coVerify { messaging.setRoomPreview(room, preview) }
     }
 
     // The room keeps a new icon in the form of the icon of createRoom.
@@ -418,9 +400,7 @@ class ProductChatHostBridgeTest {
 
     // The chat list draws a custom message with the renderer of the product that sent it, as it draws a posted one.
     @Test
-    fun `a custom last message is drawn by the renderer of the product`() = runTest {
-        val messaging = mockk<ProductChatMessaging>()
-        coEvery { messaging.setRoomPreview(any(), any()) } returns Result.success(Unit)
+    fun `a custom last message is drawn by the renderer of the product`() {
         val custom = ChatPreviewMessage(
             messageId = "m1",
             origin = ChatMessageOrigin("contact"),
@@ -432,13 +412,11 @@ class ProductChatHostBridgeTest {
             request = false,
         )
 
-        ProductChatHostBridge(productId, messaging).setRoomPreview(ROOM, ChatRoomPreview(null, null, custom, null, 0u, pinned = false, activity = null))
-
         val drawn = ChatMessage.Content.Custom(
             rendererId = productId.toChatExtensionId(),
             content = Result.success(ProductsMessageContent("poll", byteArrayOf(1, 2).toDataByteArray(), "A poll")),
         )
-        coVerify { messaging.setRoomPreview(ProductChatIdParameter(ROOM), match { it.lastMessage?.content == drawn }) }
+        assertEquals(drawn, custom.toModel(productId).content)
     }
 
     // The room screen reads the host store only, so a room whose product keeps the messages would show nothing. The
@@ -453,8 +431,20 @@ class ProductChatHostBridgeTest {
         }.exceptionOrNull()
 
         assertTrue(thrown is HostChatCreateRoomException.UnsupportedConfig)
-        coVerify(exactly = 0) { messaging.createRoom(any()) }
-        coVerify(exactly = 0) { messaging.setRoomConfig(any(), any()) }
+        coVerify(exactly = 0) { messaging.createRoom(any(), any()) }
+    }
+
+    // The chat store rolls the room back when the rules refuse its configuration inside the transaction.
+    @Test
+    fun `a configuration refused with the room answers unsupported`() = runTest {
+        val messaging = mockk<ProductChatMessaging>()
+        coEvery { messaging.createRoom(any(), any()) } returns Result.failure(UnsupportedChatRoomConfigException())
+
+        val thrown = runCatching {
+            ProductChatHostBridge(productId, messaging).createRoom(ROOM, "Lobby", null, HOST_DEFAULT_CHAT_ROOM_CONFIG)
+        }.exceptionOrNull()
+
+        assertTrue(thrown is HostChatCreateRoomException.UnsupportedConfig)
     }
 
     // A room of a product built against the earlier client has the default configuration.
@@ -464,7 +454,7 @@ class ProductChatHostBridgeTest {
 
         bridge(api).createRoom(ROOM, "Jollity", null, HOST_DEFAULT_CHAT_ROOM_CONFIG)
 
-        assertEquals(listOf(ProductChatIdParameter(ROOM) to ChatRoomConfigModel.HOST_DEFAULT), api.configs)
+        assertEquals(listOf(ProductChatIdParameter(ROOM) to HOST_DEFAULT_CHAT_ROOM_CONFIG), api.configs)
     }
 
     @Test

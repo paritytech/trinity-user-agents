@@ -283,6 +283,9 @@ abstract class ChatMessageDao {
     @Query("DELETE FROM chat_messages WHERE chatId = :chatId")
     abstract suspend fun deleteAllMessageRows(chatId: ByteArray)
 
+    @Query("UPDATE chat_messages SET replyToMessageId = :replyToMessageId WHERE id = :messageId")
+    abstract suspend fun updateReplyTo(messageId: String, replyToMessageId: String?)
+
     @Query("DELETE FROM chat_message_compaction_links WHERE originalId IN (SELECT id FROM chat_messages WHERE chatId = :chatId)")
     abstract suspend fun deleteCompactionLinksForChat(chatId: ByteArray)
 
