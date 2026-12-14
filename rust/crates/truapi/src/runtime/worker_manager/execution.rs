@@ -246,15 +246,6 @@ impl WorkerExecution {
 		self.actions.chat.publish(action)
 	}
 
-	/// Deliver an action from a rendered body, buffering it until the worker subscribes.
-	pub fn publish_renderer_action(
-		&self,
-		action: latest::HostRendererActionSubscribeItem,
-	) -> Result<(), ProductRuntimeError> {
-		self.check_open()?;
-		self.actions.renderer.publish(action)
-	}
-
 	/// Forward the host's room update to this execution's Chat subscribers.
 	pub fn notify_chat_rooms_changed(
 		&self,
@@ -272,6 +263,15 @@ impl WorkerExecution {
 }
 
 impl WorkerExecution {
+	/// Deliver an action from a rendered body, buffering it until the worker subscribes.
+	pub fn publish_renderer_action(
+		&self,
+		action: latest::HostRendererActionSubscribeItem,
+	) -> Result<(), ProductRuntimeError> {
+		self.check_open()?;
+		self.actions.renderer.publish(action)
+	}
+
 	/// Deliver a material fallback to the worker that rendered the node.
 	pub fn publish_renderer_failure(
 		&self,
