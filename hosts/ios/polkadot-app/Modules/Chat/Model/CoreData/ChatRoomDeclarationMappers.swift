@@ -66,20 +66,13 @@ extension Chat.RoomNameUpdate: ChatRoomDeclarationUpdating {
     }
 }
 
-extension Chat.RoomConfigUpdate: ChatRoomDeclarationUpdating {
-    func apply(to entity: CDChatRoomMetadata) throws {
-        entity.config = try config.scaleEncoded()
-        entity.configGeneration += 1
-    }
-}
-
 extension Chat.RoomPreviewUpdate: ChatRoomDeclarationUpdating {
-    func apply(to entity: CDChatRoomMetadata) throws {
+    func apply(to entity: CDChatRoomMetadata) {
         entity.previewTimestamp = preview.timestamp ?? 0
         entity.badgeKind = preview.badge.storedKind
         entity.badgeCount = preview.badge.storedCount
         entity.badgeIcon = preview.badge.storedIcon
-        entity.previewMessage = try preview.lastMessage?.storedBytes()
+        entity.previewMessage = storedPreview
         entity.previewUnseenReaction = preview.unseenReaction
         entity.previewPinned = preview.pinned
         entity.previewActivityText = preview.activity?.text
@@ -89,12 +82,11 @@ extension Chat.RoomPreviewUpdate: ChatRoomDeclarationUpdating {
 
 extension Chat.RoomDeclarations {
     /// The declarations of a stored room. A chat without a room reads as no declarations at all.
-    ///
-    /// A value whose bytes do not decode reads as not declared, so the room falls back to the host defaults.
     init(entity: CDChatRoomMetadata?) {
         self.init(
-            config: entity?.config.flatMap(Chat.RoomConfig.decodedIfValid),
+            config: entity?.config,
             configGeneration: entity?.configGeneration ?? 0,
+            storedPreview: entity?.previewMessage,
             preview: entity.map(Chat.RoomPreview.init(entity:)) ?? .hostDefault,
             placeholder: entity?.placeholder
         )
@@ -137,7 +129,6 @@ private extension Chat.RoomPreview {
         self.init(
             timestamp: entity.previewTimestamp == 0 ? nil : entity.previewTimestamp,
             badge: Chat.RoomBadge(kind: entity.badgeKind, count: entity.badgeCount, icon: entity.badgeIcon),
-            lastMessage: entity.previewMessage.flatMap(Chat.RoomPreviewMessage.decodedIfStored),
             unseenReaction: entity.previewUnseenReaction,
             pinned: entity.previewPinned,
             activity: entity.previewActivityText.map {
@@ -149,9 +140,6 @@ private extension Chat.RoomPreview {
 
 // MARK: - SCALE forms
 
-// Each value has the SCALE layout of its Chat Extension v2 wire type (`v01`), so the stored bytes are the bytes
-// that the core encodes. The field and variant order is a wire contract.
-
 extension ScaleDecodable {
     /// The value that `data` holds, or nil when the bytes are not a complete value of this type.
     static func decodedIfValid(_ data: Data) -> Self? {
@@ -160,17 +148,5 @@ extension ScaleDecodable {
         }
 
         return decoder.remained == 0 ? value : nil
-    }
-}
-
-extension Chat.RoomConfig: ScaleCodable {
-    init(scaleDecoder: any ScaleDecoding) throws {
-        productSource = try Bool(scaleDecoder: scaleDecoder)
-        reactionDetails = try Bool(scaleDecoder: scaleDecoder)
-    }
-
-    func encode(scaleEncoder: any ScaleEncoding) throws {
-        try productSource.encode(scaleEncoder: scaleEncoder)
-        try reactionDetails.encode(scaleEncoder: scaleEncoder)
     }
 }

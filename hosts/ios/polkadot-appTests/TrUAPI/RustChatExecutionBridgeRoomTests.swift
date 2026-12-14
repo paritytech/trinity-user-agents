@@ -4,7 +4,7 @@ import Testing
 import TrUAPIHost
 @testable import polkadot_app
 
-/// The Chat Extension v2 room requests of the rust chat bridge reach the chat store as Swift domain values.
+/// The Chat Extension v2 room requests of the rust chat bridge reach the chat store.
 struct RustChatExecutionBridgeRoomTests {
     private let api = RecordingChatMessaging()
 
@@ -13,8 +13,12 @@ struct RustChatExecutionBridgeRoomTests {
         api.roomsToReturn = [roomInfo("r")]
         #expect(try await bridge.room(roomId: "r") == .hosted(config: .hostDefault))
 
-        api.declarations = declarations(config: config)
+        api.declarations = declarations(config: encodeChatRoomConfig(config: wireConfig, layout: .wire))
         #expect(try await bridge.room(roomId: "r") == .hosted(config: wireConfig))
+
+        // Bytes that hold no configuration read as not declared.
+        api.declarations = declarations(config: Data([1]))
+        #expect(try await bridge.room(roomId: "r") == .hosted(config: .hostDefault))
     }
 
     /// The core reads `.unknown` as a room that the product never created. A room that is not in the store, or that
@@ -35,9 +39,9 @@ struct RustChatExecutionBridgeRoomTests {
 
         _ = try await bridge.createRoom(roomId: "r", name: "Lobby", icon: nil, config: wireConfig)
 
-        #expect(api.createdRooms.map(\.chatRelativeId) == ["r"])
-        #expect(api.roomConfigs.map(\.roomId) == ["r"])
-        #expect(api.roomConfigs.map(\.config) == [config])
+        #expect(api.createdRooms.isEmpty)
+        #expect(api.roomRequests.map(\.roomId) == ["r"])
+        #expect(api.roomRequests.map(\.config) == [wireConfig])
     }
 
     /// A room of a product built against the earlier client has the default configuration.
@@ -46,7 +50,7 @@ struct RustChatExecutionBridgeRoomTests {
 
         _ = try await bridge.createRoom(roomId: "r", name: "Lobby", icon: nil, config: .hostDefault)
 
-        #expect(api.roomConfigs.map(\.config) == [Chat.RoomConfig.hostDefault])
+        #expect(api.roomRequests.map(\.config) == [ChatRoomConfig.hostDefault])
     }
 
     /// The native chat draws no description, so the host keeps the name, the icon and the placeholder and drops
@@ -89,18 +93,56 @@ struct RustChatExecutionBridgeRoomTests {
         let bridge = await makeBridge()
 
         #expect(try await bridge.setRoomPreview(roomId: "r", preview: previewCase.wire) == .applied)
-        #expect(api.roomPreviews.map(\.preview) == [previewCase.stored])
+        #expect(api.roomPreviews.map(\.preview) == [previewCase.wire])
     }
 
-    /// `delete_room` is idempotent, so a room that is gone already is not an error.
+    /// The store keeps the preview in the bytes of the core, and its plain parts in the columns that the app
+    /// badge reads.
+    @Test(arguments: PreviewCase.all)
+    func eachPreviewKeepsItsBytesAndItsColumns(_ previewCase: PreviewCase) {
+        let update = Chat.RoomPreviewUpdate(chatId: .chatExtension("game.dot", roomId: "r"), preview: previewCase.wire)
+
+        #expect(update.preview == previewCase.stored)
+        #expect(update.storedPreview.flatMap { decodeChatRoomPreview(bytes: $0, layout: .wire) } == previewCase.wire)
+    }
+
+    /// A room whose preview bytes an earlier build wrote reads its preview from the columns. Without a last
+    /// message, that is the preview that the product sent.
+    @Test(arguments: PreviewCase.all)
+    func theColumnsGiveBackThePreviewWithoutALastMessage(_ previewCase: PreviewCase) {
+        #expect(previewCase.stored.wireValue == previewCase.wire)
+    }
+
+    /// `delete_room` is idempotent, so a room that is gone already is not an error (ROOM-DEL-001).
     @Test func deletingARoomThatIsGoneSucceeds() async throws {
         let bridge = await makeBridge()
-        api.unknownRooms = ["gone"]
 
         #expect(try await bridge.deleteRoom(roomId: "gone") == .applied)
         #expect(try await bridge.deleteRoom(roomId: "r") == .applied)
 
-        #expect(api.deletedRoomIds == ["r"])
+        #expect(api.deletedRoomIds == ["gone", "r"])
+    }
+
+    /// The store decides each feed update, so the bridge passes the update, `persist` and the outcome through.
+    @Test func aFeedUpdateReachesTheStoreWithPersistAndAnswersItsOutcome() async throws {
+        let bridge = await makeBridge()
+        api.feedOutcome = .refused(error: .unknownRoom)
+
+        let outcome = try await bridge.updateFeed(roomId: "r", update: .deleted(messageId: "m1"), persist: false)
+
+        #expect(outcome == .refused(error: .unknownRoom))
+        #expect(api.feedUpdates.map(\.persist) == [false])
+        #expect(api.feedUpdates.map(\.update) == [.deleted(messageId: "m1")])
+    }
+
+    /// The text input is the default footer, so the store keeps none for it (`chatRoomFooterWrite`).
+    @Test func theTextInputFooterClearsTheStoredFooter() async throws {
+        let bridge = await makeBridge()
+
+        try await bridge.setRoomFooter(roomId: "r", footer: .textInput)
+        try await bridge.setRoomFooter(roomId: "r", footer: .empty)
+
+        #expect(api.roomFooters.map(\.footer) == [nil, .empty])
     }
 
     @Test func everyOtherRequestRefusesARoomThatDoesNotExist() async {
@@ -125,7 +167,7 @@ struct RustChatExecutionBridgeRoomTests {
             _ = try await bridge.createRoom(roomId: "", name: "x", icon: nil, config: .hostDefault)
         }
         await #expect(throws: HostRejection.self) { _ = try await bridge.deleteRoom(roomId: "") }
-        #expect(api.roomConfigs.isEmpty)
+        #expect(api.roomRequests.isEmpty)
     }
 }
 
@@ -163,7 +205,6 @@ struct PreviewCase: CustomTestStringConvertible, Sendable {
             stored: .init(
                 timestamp: 1_700_000_000_000,
                 badge: .hostDefault,
-                lastMessage: nil,
                 unseenReaction: false,
                 pinned: false,
                 activity: nil
@@ -183,7 +224,6 @@ struct PreviewCase: CustomTestStringConvertible, Sendable {
             stored: .init(
                 timestamp: nil,
                 badge: .unreadCount(4),
-                lastMessage: nil,
                 unseenReaction: false,
                 pinned: false,
                 activity: nil
@@ -203,7 +243,6 @@ struct PreviewCase: CustomTestStringConvertible, Sendable {
             stored: .init(
                 timestamp: nil,
                 badge: .unreadCount(0),
-                lastMessage: nil,
                 unseenReaction: false,
                 pinned: false,
                 activity: nil
@@ -223,7 +262,6 @@ struct PreviewCase: CustomTestStringConvertible, Sendable {
             stored: .init(
                 timestamp: nil,
                 badge: .hostDefault,
-                lastMessage: nil,
                 unseenReaction: true,
                 pinned: false,
                 activity: nil
@@ -243,7 +281,6 @@ struct PreviewCase: CustomTestStringConvertible, Sendable {
             stored: .init(
                 timestamp: nil,
                 badge: .image("bafkreiexamplecid"),
-                lastMessage: nil,
                 unseenReaction: false,
                 pinned: false,
                 activity: nil
@@ -263,7 +300,6 @@ struct PreviewCase: CustomTestStringConvertible, Sendable {
             stored: .init(
                 timestamp: nil,
                 badge: .hostDefault,
-                lastMessage: nil,
                 unseenReaction: false,
                 pinned: true,
                 activity: Chat.RoomActivity(text: "Ben is typing", ongoing: true)
@@ -273,10 +309,6 @@ struct PreviewCase: CustomTestStringConvertible, Sendable {
 }
 
 private extension RustChatExecutionBridgeRoomTests {
-    var config: Chat.RoomConfig {
-        Chat.RoomConfig(productSource: true, reactionDetails: true)
-    }
-
     var wireConfig: ChatRoomConfig {
         ChatRoomConfig(productSource: true, reactionDetails: true)
     }
@@ -292,7 +324,13 @@ private extension RustChatExecutionBridgeRoomTests {
         Chat.RoomMetadata(chatRelativeId: roomId, name: nil, icon: nil)
     }
 
-    func declarations(config: Chat.RoomConfig?) -> Chat.RoomDeclarations {
-        Chat.RoomDeclarations(config: config, configGeneration: 1, preview: .hostDefault, placeholder: nil)
+    func declarations(config: Data?) -> Chat.RoomDeclarations {
+        Chat.RoomDeclarations(
+            config: config,
+            configGeneration: 1,
+            storedPreview: nil,
+            preview: .hostDefault,
+            placeholder: nil
+        )
     }
 }

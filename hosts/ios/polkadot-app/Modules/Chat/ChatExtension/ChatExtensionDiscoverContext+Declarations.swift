@@ -2,6 +2,7 @@ import CoreData
 import Foundation
 import Operation_iOS
 import StructuredConcurrency
+import TrUAPIHost
 
 /// The Chat Extension v2 declarations of a product room. Each request replaces one
 /// declaration whole and keeps it across restarts, so the chat list draws the room without the worker.
@@ -9,9 +10,28 @@ protocol ChatProductRoomDeclaring {
     /// What the product declared for a room, or `ChatRoomError.unknownRoom`.
     func roomDeclarations(for chatBot: ChatExtensionBotProtocol, roomId: String) async throws -> Chat.RoomDeclarations
 
-    /// Replaces the configuration of a room. A change of the message store discards the stored messages.
-    func setRoomConfig(for chatBot: ChatExtensionBotProtocol, roomId: String, config: Chat.RoomConfig) async throws
+    /// Creates or resolves a room and keeps its configuration, in one transaction. Throws
+    /// `HostChatCreateRoomError.UnsupportedConfig` before it writes anything for a configuration that this host
+    /// cannot keep.
+    func createRoom(
+        for chatBot: ChatExtensionBotProtocol,
+        request: Chat.RoomCreationRequest
+    ) async throws -> Chat.RoomCreationStatus
 }
+
+extension Chat {
+    /// A `create_room` of Chat Extension v2: the room and the configuration that its product declares.
+    struct RoomCreationRequest {
+        let roomId: String
+        let name: String?
+        let icon: String?
+        let config: ChatRoomConfig
+    }
+}
+
+/// What this host can keep of a room configuration. A room whose product keeps the messages needs a page cache
+/// that this host does not have yet.
+let chatHostRoomSupport = ChatHostRoomSupport(productSource: false, reactionDetails: true)
 
 extension ChatExtensionDiscoverContext {
     func roomDeclarations(
@@ -32,32 +52,46 @@ extension ChatExtensionDiscoverContext {
         return declarations
     }
 
-    /// Writes the configuration in one transaction with the discard of the messages, so a room never shows
-    /// the messages of the other store. Each call starts a new generation, also with an unchanged configuration,
-    /// as on Android. An open room then reloads its policy.
-    func setRoomConfig(
+    /// The core decides the configuration (`decideChatRoomConfig`) from the one that the store holds, in the
+    /// transaction that creates the room. An unchanged configuration writes nothing, so an open room keeps its
+    /// generation. A change of `productSource` discards the messages and the preview, so a room never shows the
+    /// messages of the other store.
+    func createRoom(
         for chatBot: ChatExtensionBotProtocol,
-        roomId: String,
-        config: Chat.RoomConfig
-    ) async throws {
-        let chatId = Chat.Id.chatExtension(chatBot.identifier, roomId: roomId)
+        request: Chat.RoomCreationRequest
+    ) async throws -> Chat.RoomCreationStatus {
+        let extensionId = chatBot.identifier
 
-        try await storageFacade.databaseService.performWrite { context in
-            guard let chat: CDChat = try context.first(for: .chat(for: chatId.rawRepresentation)) else {
-                throw ChatRoomError.unknownRoom(roomId)
-            }
+        return try await storageFacade.databaseService.performWrite { context in
+            let chatId = Chat.Id.chatExtension(extensionId, roomId: request.roomId)
+            let existing: CDChat? = try context.first(for: .chat(for: chatId.rawRepresentation))
 
-            let stored = Chat.RoomDeclarations(entity: chat.roomMetadata).effectiveConfig
-            if stored.productSource != config.productSource {
-                try Self.discardMessages(of: chat, chatId: chatId, in: context)
-            }
-
-            let update = Chat.RoomConfigUpdate(chatId: chatId, config: config)
-            try ChatRoomDeclarationUpdateMapper<Chat.RoomConfigUpdate>().populate(
-                entity: chat,
-                from: update,
-                using: context
+            let decision = decideChatRoomConfig(
+                stored: existing?.roomMetadata?.config,
+                requested: request.config,
+                support: chatHostRoomSupport,
+                layout: chatDeclarationsLayout
             )
+
+            if case .unsupported = decision {
+                throw HostChatCreateRoomError.UnsupportedConfig
+            }
+
+            let metadata = Chat.RoomMetadata(chatRelativeId: request.roomId, name: request.name, icon: request.icon)
+            let (chat, status) = try Self.upsertRoom(chatId, metadata: metadata, in: context)
+
+            if case let .store(config, discardHistory) = decision {
+                if discardHistory {
+                    try Self.discardHistory(of: chat, chatId: chatId, in: context)
+                }
+
+                let room = try chat.roomMetadata.mapOrThrow(ChatRoomError.unknownRoom(request.roomId))
+                room.config = config
+                room.configGeneration += 1
+                chat.markRoomChanged()
+            }
+
+            return status
         }
     }
 }
@@ -86,6 +120,37 @@ extension ChatExtensionDiscoverContext {
         )
         try await repository.saveOperation({ [update] }, { [] }).asyncExecute()
     }
+
+    /// Creates the chat of a room, or updates the name and the icon of the room that exists.
+    ///
+    /// A product registers its room on every start and truapi has no call that updates one, so this is how a room
+    /// placed before the product ran (`HostPlacedRoomPlacer`) gets its icon.
+    static func upsertRoom(
+        _ chatId: Chat.Id,
+        metadata: Chat.RoomMetadata,
+        in context: NSManagedObjectContext
+    ) throws -> (CDChat, Chat.RoomCreationStatus) {
+        if let chat: CDChat = try context.first(for: .chat(for: chatId.rawRepresentation)) {
+            let current = try chat.roomMetadata.map { try ChatRoomMetadataEntityMapper().transform(entity: $0) }
+
+            if current != metadata {
+                let update = Chat.RoomMetadataUpdate(chatId: chatId, metadata: metadata)
+                try ChatRoomMetadataUpdateMapper().populate(entity: chat, from: update, using: context)
+            }
+
+            return (chat, .exists)
+        }
+
+        let model = Chat.LocalModel.newChatWithRoom(
+            extensionId: chatId.extensionId ?? "",
+            roomId: metadata.chatRelativeId,
+            roomMetadata: metadata
+        )
+        let chat = try context.insertNew(CDChat.self)
+        try ChatModelMapper().populate(entity: chat, from: model, using: context)
+
+        return (chat, .new)
+    }
 }
 
 enum ChatRoomError: LocalizedError {
@@ -100,9 +165,9 @@ enum ChatRoomError: LocalizedError {
 }
 
 private extension ChatExtensionDiscoverContext {
-    /// Removes the messages of a room with their reactions, unread marks and extension history. The room
-    /// and its declarations stay.
-    static func discardMessages(of chat: CDChat, chatId: Chat.Id, in context: NSManagedObjectContext) throws {
+    /// Removes the messages of a room with their reactions, edit rows, unread marks and extension history, and its
+    /// preview. The room and its other declarations stay.
+    static func discardHistory(of chat: CDChat, chatId: Chat.Id, in context: NSManagedObjectContext) throws {
         for message in (chat.messages as? Set<CDChatMessage>) ?? [] {
             context.delete(message)
         }
@@ -120,5 +185,25 @@ private extension ChatExtensionDiscoverContext {
         for history in try context.fetch(historyRequest) {
             context.delete(history)
         }
+
+        if let room = chat.roomMetadata {
+            Chat.RoomPreviewUpdate.cleared(chatId: chatId).apply(to: room)
+        }
+    }
+}
+
+private extension CDChat {
+    /// An open room observes its chat, not the row of its room, so a change of the room marks the chat changed.
+    func markRoomChanged() {
+        let key = #keyPath(CDChat.roomMetadata)
+        willChangeValue(forKey: key)
+        didChangeValue(forKey: key)
+    }
+}
+
+private extension Chat.RoomPreviewUpdate {
+    /// No preview: the columns and the bytes of a room whose product declared none.
+    static func cleared(chatId: Chat.Id) -> Self {
+        Self(chatId: chatId, storedPreview: nil, preview: .hostDefault)
     }
 }

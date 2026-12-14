@@ -35,17 +35,28 @@ final class RustChatExecutionBridge: RustProductExecutionBridge, ChatHostBridge,
         }
     }
 
-    /// The room and the configuration that the product declares for it arrive in one call. The room keeps the
-    /// configuration across restarts, also when it exists.
+    /// The room and the configuration that the product declares for it arrive in one call, and the store keeps
+    /// both in one transaction. The room keeps the configuration across restarts, also when it exists. A
+    /// configuration that this host cannot keep throws `HostChatCreateRoomError.UnsupportedConfig` before
+    /// anything is written.
     func createRoom(
         roomId: String,
         name: String,
         icon: ImageSource?,
         config: ChatRoomConfig
     ) async throws -> ChatRoomRegistrationStatus {
-        let status = try await createRoom(roomId: roomId, name: name, icon: chatRoomIconText(icon: icon))
-        try await chatMessaging.setRoomConfig(roomId: roomId, config: Chat.RoomConfig(config))
-        return status
+        logger.debug("[truapi:chat-bridge] createRoom \(roomId) with a configuration")
+        let request = try Chat.RoomCreationRequest(
+            roomId: requireRoomId(roomId),
+            name: name.nilIfEmpty,
+            icon: chatRoomIconText(icon: icon).nilIfEmpty,
+            config: config
+        )
+
+        return switch try await chatMessaging.createRoom(request) {
+        case .new: .new
+        case .exists: .exists
+        }
     }
 
     func registerBot(botId: String, name _: String, icon _: String) async throws -> ChatBotRegistrationStatus {
@@ -92,11 +103,11 @@ final class RustChatExecutionBridge: RustProductExecutionBridge, ChatHostBridge,
             throw HostRejection.Rejected(reason: "a chat room needs an id")
         }
 
-        let roomFooter: Chat.RoomFooter =
-            switch footer {
-            case .textInput: .textInput
-            case .empty: .empty
-            case let .card(card): .card(messageType: card.messageType, payload: card.payload)
+        // The text input is the default footer, so the store keeps no footer for it.
+        let roomFooter: Chat.RoomFooter? =
+            switch chatRoomFooterWrite(kind: chatRoomFooterKind(footer: footer)) {
+            case .clear: nil
+            case .store: Chat.RoomFooter(footer)
             }
         try await chatMessaging.setRoomFooter(roomId: roomId, footer: roomFooter)
     }
@@ -120,8 +131,8 @@ final class RustChatExecutionBridge: RustProductExecutionBridge, ChatHostBridge,
         guard let room = try await listRooms().first(where: { $0.roomId == roomId }) else { return .unknown }
         if room.participatingAs == .bot { return .bot }
         do {
-            let config = try await chatMessaging.roomDeclarations(roomId: roomId).effectiveConfig.wireValue
-            return .hosted(config: config)
+            let declarations = try await chatMessaging.roomDeclarations(roomId: roomId)
+            return .hosted(config: declarations.effectiveConfig)
         } catch ChatRoomError.unknownRoom {
             return .unknown
         }
@@ -149,39 +160,22 @@ final class RustChatExecutionBridge: RustProductExecutionBridge, ChatHostBridge,
     }
 
     func setRoomPreview(roomId: String, preview: ChatRoomPreview) async throws -> ChatRoomChangeOutcome {
-        try await chatMessaging.setRoomPreview(roomId: requireRoomId(roomId), preview: Chat.RoomPreview(preview))
+        try await chatMessaging.setRoomPreview(roomId: requireRoomId(roomId), preview: preview)
         return .applied
     }
 
     /// A delete of a room is idempotent: a room that is gone already is not an error.
     func deleteRoom(roomId: String) async throws -> ChatRoomChangeOutcome {
         logger.debug("[truapi:chat-bridge] deleteRoom \(roomId)")
-        do {
-            try await chatMessaging.deleteRoom(roomId: requireRoomId(roomId))
-        } catch ChatRoomError.unknownRoom {
-            logger.debug("[truapi:chat-bridge] deleteRoom \(roomId): no such room")
-        }
+        try await chatMessaging.deleteRoom(roomId: requireRoomId(roomId))
         return .applied
     }
 
-    /// The core reads the configuration of the room and sets `persist` for a room that the host stores. The host
-    /// keeps nothing of an update for a room that the product keeps.
+    /// The core reads the configuration of the room and sets `persist` for a room that the host stores. The store
+    /// decides the update with the core rules, so a room that is gone by now answers `UnknownRoom`. A room that
+    /// the product keeps stores nothing, and this host has no open-screen delivery for it yet.
     func updateFeed(roomId: String, update: ChatFeedUpdate, persist: Bool) async throws -> ChatFeedOutcome {
-        let roomId = try requireRoomId(roomId)
-
-        guard persist else {
-            logger.debug("[truapi:chat-bridge] updateFeed \(roomId): the product keeps the room")
-            return .applied
-        }
-
-        do {
-            try await chatMessaging.applyFeedUpdate(roomId: roomId, update: Chat.ProductFeedUpdate(update))
-            return .applied
-        } catch let error as Chat.ProductFeedError {
-            return error.outcome
-        } catch let ChatRoomError.unknownRoom(roomId) {
-            throw HostRejection.Rejected(reason: "no chat room \(roomId)")
-        }
+        try await chatMessaging.applyFeedUpdate(roomId: requireRoomId(roomId), update: update, persist: persist)
     }
 }
 
@@ -199,6 +193,16 @@ extension Chat.RoomMetadata {
     /// The host only lists rooms it hosts for the product, never ones the product joined as a bot.
     func toChatRoom() -> ChatRoom {
         ChatRoom(roomId: chatRelativeId, participatingAs: .roomHost)
+    }
+}
+
+private extension Chat.RoomFooter {
+    init(_ footer: ChatRoomFooter) {
+        switch footer {
+        case .textInput: self = .textInput
+        case .empty: self = .empty
+        case let .card(card): self = .card(messageType: card.messageType, payload: card.payload)
+        }
     }
 }
 

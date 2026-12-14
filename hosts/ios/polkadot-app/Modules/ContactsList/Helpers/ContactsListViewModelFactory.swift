@@ -53,8 +53,8 @@ extension ContactsListViewModelFactory: ContactsListViewModelMaking {
 
             let messageDate: Date? = chat.message.map { Date.fromChatTimestamp($0.timestamp) }
             let unreadCount = chat.unreadDisplayMessageCount
-            let preview = chat.roomDeclarations?.preview
-            let activity = preview?.activity
+            let decoration = chat.roomListDecoration
+            let activity = decoration?.activity
 
             let lastMessage = lastMessageText(
                 for: chatWithPeerMetadata,
@@ -78,7 +78,7 @@ extension ContactsListViewModelFactory: ContactsListViewModelMaking {
                 date: messageDate,
                 hasReaction: chat.hasIncomingReaction,
                 unreadCount: unreadCount,
-                badgeImage: preview.flatMap(badgeImage(for:)),
+                badgeImage: decoration?.badgeImage.map(badgeImage(for:)),
                 isMessageOngoing: activity?.ongoing ?? false,
                 accessibilityId: nil
             )
@@ -98,21 +98,12 @@ extension ContactsListViewModelFactory: ContactsListViewModelMaking {
 }
 
 private extension ContactsListViewModelFactory {
-    /// The image badge of a product room. The image is inline or at an `https` URL.
-    func badgeImage(for preview: Chat.RoomPreview) -> DSChatListBadgeImage? {
-        guard case let .image(icon) = preview.badge else {
-            return nil
-        }
-
-        if let data = icon.inlineImageData {
-            return DSChatListBadgeImage(key: icon, viewModel: StaticImageViewModel(image: UIImage(data: data)))
-        }
-
-        guard let url = URL(string: icon), url.scheme == "https" else {
-            return nil
-        }
-
-        return DSChatListBadgeImage(key: icon, viewModel: RemoteImageViewModel(url: url))
+    /// The inline image badge of a product room.
+    func badgeImage(for data: Data) -> DSChatListBadgeImage {
+        DSChatListBadgeImage(
+            key: data.base64EncodedString(),
+            viewModel: StaticImageViewModel(image: UIImage(data: data))
+        )
     }
 
     func messageKind(for message: Chat.LocalMessage?) -> DSChatMessage.Kind {

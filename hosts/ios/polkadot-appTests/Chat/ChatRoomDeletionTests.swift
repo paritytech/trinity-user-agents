@@ -4,13 +4,16 @@ import Keystore_iOS
 import Operation_iOS
 import StructuredConcurrency
 import Testing
+import TrUAPIHost
 @testable import polkadot_app
 
-/// `delete_room` removes the room and everything that the host keeps for it.
+/// `delete_room` removes the room and everything that the host keeps for it, as the core decides
+/// (`decideChatRoomDelete`). The ids in the names of the tests are the cases of the shared Option B acceptance list.
 struct ChatRoomDeletionTests {
     private let facade = UserDataStorageTestFacade()
     private let bot = ChatSampleExtension(logger: StubLogger())
 
+    /// ROOM-DEL-003.
     @Test func deletingARoomRemovesItsChatMessagesReactionsHistoryAndDeclarations() async throws {
         let context = makeContext()
         let message = try await fillRoom("lobby", in: context)
@@ -35,14 +38,34 @@ struct ChatRoomDeletionTests {
 
         let other = try await storedChat("other")
         #expect(other?.message?.messageId == kept.messageId)
-        #expect(other?.roomDeclarations?.config == config)
+        #expect(other?.roomDeclarations?.effectiveConfig == config)
         #expect(try await history(for: kept.chatId).count == 1)
     }
 
-    @Test func deletingAnUnknownRoomIsRefused() async throws {
-        await #expect(throws: ChatRoomError.self) {
-            try await makeContext().deleteRoom(for: bot, roomId: "missing")
-        }
+    /// ROOM-DEL-001: a delete of an id that names no room changes nothing and succeeds, so a retry is safe.
+    @Test func deletingAnUnknownRoomChangesNothing() async throws {
+        let context = makeContext()
+        _ = try await fillRoom("lobby", in: context)
+
+        try await context.deleteRoom(for: bot, roomId: "missing")
+        try await context.deleteRoom(for: bot, roomId: "missing")
+
+        #expect(try await storedChat("lobby") != nil)
+    }
+
+    /// ROOM-DEL-002: a room of another product with the same id stays.
+    @Test func deletingNeverTouchesTheRoomOfAnotherProduct() async throws {
+        let context = makeContext()
+        let otherProduct = ProductRoomBotStub()
+        _ = try await context.createRoom(for: otherProduct, roomId: "shared", name: nil, icon: nil)
+
+        try await context.deleteRoom(for: bot, roomId: "shared")
+
+        let otherChatId = Chat.Id.chatExtension(otherProduct.identifier, roomId: "shared")
+        let other = try await facade.createRepository(mapper: AnyCoreDataMapper(ChatModelMapper()))
+            .fetchOperation(by: { otherChatId.rawRepresentation }, options: RepositoryFetchOptions())
+            .asyncExecute()
+        #expect(other != nil)
     }
 
     @Test func theSurfaceForwardsADeleteToTheContext() async throws {
@@ -55,15 +78,9 @@ struct ChatRoomDeletionTests {
 
         #expect(try await storedChat("lobby") == nil)
     }
-
-    @Test func theRemoverReportsAChatThatDoesNotExist() async throws {
-        let remover = ChatRoomRemover(databaseService: facade.databaseService)
-
-        #expect(try await !remover.removeRoom(chatId("missing")))
-    }
 }
 
-private let config = Chat.RoomConfig(productSource: false, reactionDetails: true)
+private let config = ChatRoomConfig(productSource: false, reactionDetails: true)
 
 private extension ChatRoomDeletionTests {
     func chatId(_ roomId: String) -> Chat.Id {
@@ -86,14 +103,17 @@ private extension ChatRoomDeletionTests {
         in context: ChatExtensionDiscoverContext,
         icon: String? = nil
     ) async throws -> Chat.LocalMessage {
-        _ = try await context.createRoom(for: bot, roomId: roomId, name: "Room", icon: icon)
+        _ = try await context.createRoom(
+            for: bot,
+            request: Chat.RoomCreationRequest(roomId: roomId, name: "Room", icon: icon, config: config)
+        )
         try await context.setRoomMetadata(for: bot, roomId: roomId, name: "Room", icon: .keep, placeholder: nil)
-        try await context.setRoomConfig(for: bot, roomId: roomId, config: config)
-        try await context.setRoomPreview(for: bot, roomId: roomId, preview: Chat.RoomPreview(
+        try await context.setRoomPreview(for: bot, roomId: roomId, preview: ChatRoomPreview(
             timestamp: nil,
-            badge: .unreadCount(1),
+            badge: .unreadCount(count: 1),
             lastMessage: nil,
-            unseenReaction: false,
+            lastReaction: nil,
+            unseenReactions: 0,
             pinned: false,
             activity: nil
         ))
@@ -105,16 +125,16 @@ private extension ChatRoomDeletionTests {
         )))
         try await messages.saveOperation({ [media, message] }, { [] }).asyncExecute()
 
-        let reaction = Chat.MessageReaction(
-            messageId: message.messageId,
-            emoji: "👍",
-            origin: .user,
-            chatId: message.chatId,
-            timestamp: 1
-        )
-        try await facade.createRepository(mapper: AnyCoreDataMapper(ChatMessageReactionMapper()))
-            .saveOperation({ [reaction] }, { [] })
-            .asyncExecute()
+        let messageId = message.messageId
+        try await facade.databaseService.performWrite { context in
+            let target: CDChatMessage? = try context.first(for: .chatMessage(with: messageId))
+            let reaction = try context.insertNew(CDChatMessageReaction.self)
+            reaction.identifier = "\(messageId)_👍_user"
+            reaction.emoji = "👍"
+            reaction.originType = Chat.LocalMessage.Origin.user.rawType
+            reaction.timestamp = 1
+            reaction.message = target
+        }
 
         let history = ChatExtension.ProcessingHistory(
             messageId: message.messageId,

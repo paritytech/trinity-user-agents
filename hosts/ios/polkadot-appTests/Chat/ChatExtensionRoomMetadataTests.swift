@@ -5,6 +5,8 @@ import Keystore_iOS
 import Operation_iOS
 import Testing
 import UIKitExt
+import StructuredConcurrency
+import TrUAPIHost
 @testable import polkadot_app
 
 @Suite("Chat extension room metadata")
@@ -100,7 +102,7 @@ struct ChatExtensionRoomMetadataTests {
         try await savePlacedRoom(name: "Renamed")
 
         let declarations = try await storedDeclarations()
-        #expect(declarations?.config == config)
+        #expect(declarations?.effectiveConfig == config)
         #expect(declarations?.preview.badge == .unreadCount(2))
         #expect(try await storedRoom()?.roomMetadata?.name == "Renamed")
     }
@@ -161,23 +163,17 @@ private extension ChatExtensionRoomMetadataTests {
         try await chatRepository.saveOperation({ [chat] }, { [] }).asyncExecute()
     }
 
-    var config: Chat.RoomConfig {
-        Chat.RoomConfig(productSource: false, reactionDetails: true)
+    var config: ChatRoomConfig {
+        ChatRoomConfig(productSource: false, reactionDetails: true)
     }
 
     func saveDeclarations() async throws {
-        let configUpdate = Chat.RoomConfigUpdate(chatId: chatId, config: config)
-        try await storageFacade.createRepository(mapper: AnyCoreDataMapper(
-            ChatRoomDeclarationUpdateMapper<Chat.RoomConfigUpdate>()
-        ))
-        .saveOperation({ [configUpdate] }, { [] })
-        .asyncExecute()
-
-        let preview = Chat.RoomPreviewUpdate(chatId: chatId, preview: Chat.RoomPreview(
+        let preview = Chat.RoomPreviewUpdate(chatId: chatId, preview: ChatRoomPreview(
             timestamp: nil,
-            badge: .unreadCount(2),
+            badge: .unreadCount(count: 2),
             lastMessage: nil,
-            unseenReaction: false,
+            lastReaction: nil,
+            unseenReactions: 0,
             pinned: false,
             activity: nil
         ))
@@ -186,6 +182,13 @@ private extension ChatExtensionRoomMetadataTests {
         ))
         .saveOperation({ [preview] }, { [] })
         .asyncExecute()
+
+        let rawChatId = chatId.rawRepresentation
+        let configBytes = encodeChatRoomConfig(config: config, layout: .wire)
+        try await storageFacade.databaseService.performWrite { context in
+            let chat: CDChat? = try context.first(for: .chat(for: rawChatId))
+            chat?.roomMetadata?.config = configBytes
+        }
     }
 
     func storedDeclarations() async throws -> Chat.RoomDeclarations? {

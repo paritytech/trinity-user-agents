@@ -69,6 +69,9 @@ extension Chat {
         var roomFooter: Chat.RoomFooter?
         /// What the product declared for its room. Nil for a chat that is not a product room.
         var roomDeclarations: Chat.RoomDeclarations?
+        /// What the chat list draws for a product room besides its last message. Nil until the chat list applies
+        /// the declarations of the room.
+        var roomListDecoration: Chat.RoomListDecoration?
 
         var chatId: Chat.Id {
             peer.chatId

@@ -10,7 +10,7 @@ struct ProductRoomChatListRowTests {
     /// The activity line replaces the preview line, and an ongoing activity animates the line.
     @Test(arguments: [true, false])
     func anActivityReplacesThePreviewLine(ongoing: Bool) throws {
-        let activity = Chat.RoomActivity(text: "Ben is typing", ongoing: ongoing)
+        let activity = ChatRoomActivity(text: "Ben is typing", ongoing: ongoing)
 
         let row = try row(for: room(preview: preview(activity: activity)))
 
@@ -25,46 +25,48 @@ struct ProductRoomChatListRowTests {
         #expect(!row.isMessageOngoing)
     }
 
-    /// The row loads an inline image or an `https` image. Any other icon shows no badge.
+    /// The row draws an inline image. This host has no loader for a Bulletin image in the list.
     @Test(arguments: [
-        (pngIcon, true),
-        ("https://example.com/badge.png", true),
-        ("http://example.com/badge.png", false)
+        (ImageSource.inline(pngBytes), true),
+        (.bulletin("bafkreiexamplecid"), false)
     ])
-    func anImageBadgeShowsItsImage(icon: String, showsImage: Bool) throws {
-        let row = try row(for: room(preview: preview(badge: .image(icon))))
+    func anImageBadgeShowsItsImage(icon: ImageSource, showsImage: Bool) throws {
+        let row = try row(for: room(preview: preview(badge: .image(icon: icon))))
 
-        #expect(row.badgeImage?.key == (showsImage ? icon : nil))
+        #expect(row.badgeImage?.key == (showsImage ? pngBytes.base64EncodedString() : nil))
     }
 
     @Test func aCountBadgeShowsNoImage() throws {
-        let row = try row(for: room(preview: preview(badge: .unreadCount(2))))
+        let row = try row(for: room(preview: preview(badge: .unreadCount(count: 2))))
 
         #expect(row.badgeImage == nil)
     }
 }
 
-private let pngIcon = "data:image/png;base64," + Data([0x89, 0x50, 0x4E, 0x47]).base64EncodedString()
+private let pngBytes = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
 
 private extension ProductRoomChatListRowTests {
     func preview(
-        badge: Chat.RoomBadge = .hostDefault,
-        activity: Chat.RoomActivity? = nil
-    ) -> Chat.RoomPreview {
-        Chat.RoomPreview(
+        badge: ChatRoomBadge? = nil,
+        activity: ChatRoomActivity? = nil
+    ) -> ChatRoomPreview {
+        ChatRoomPreview(
             timestamp: nil,
             badge: badge,
             lastMessage: nil,
-            unseenReaction: false,
+            lastReaction: nil,
+            unseenReactions: 0,
             pinned: false,
             activity: activity
         )
     }
 
-    func room(preview: Chat.RoomPreview) -> Chat.LocalModel {
+    /// A stored room as the chat list shows it, after the core rules apply its preview.
+    func room(preview: ChatRoomPreview) -> Chat.LocalModel {
         let chatId = Chat.Id.chatExtension("game.dot", roomId: "lobby")
+        let update = Chat.RoomPreviewUpdate(chatId: chatId, preview: preview)
 
-        return Chat.LocalModel(
+        let stored = Chat.LocalModel(
             peer: .chatExtension("game.dot", roomId: "lobby"),
             message: Chat.LocalMessage(
                 messageId: "m1",
@@ -85,10 +87,13 @@ private extension ProductRoomChatListRowTests {
             roomDeclarations: Chat.RoomDeclarations(
                 config: nil,
                 configGeneration: 0,
-                preview: preview,
+                storedPreview: update.storedPreview,
+                preview: update.preview,
                 placeholder: nil
             )
         )
+
+        return ChatListRows.apply(to: [stored])[0]
     }
 
     func row(for chat: Chat.LocalModel) throws -> DSChatListItemConfiguration {

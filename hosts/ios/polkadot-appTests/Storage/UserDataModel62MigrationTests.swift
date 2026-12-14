@@ -49,11 +49,11 @@ final class UserDataModel62MigrationTests {
         #expect(UserStorageVersion.version62.nextVersion() == nil)
 
         let facade = UserDataStorageTestFacade()
-        let config = Chat.RoomConfig(productSource: true, reactionDetails: true)
+        let config = Data([0, 1])
+        let storedPreview = Data([3, 1, 42])
         let preview = Chat.RoomPreview(
             timestamp: 42,
-            badge: .image("https://example.com/badge.png"),
-            lastMessage: nil,
+            badge: .image("bafkreiexamplecid"),
             unseenReaction: true,
             pinned: true,
             activity: Chat.RoomActivity(text: "Ben is typing", ongoing: true)
@@ -66,8 +66,11 @@ final class UserDataModel62MigrationTests {
         try await facade.createRepository(mapper: AnyCoreDataMapper(ChatModelMapper()))
             .saveOperation({ [chat] }, { [] })
             .asyncExecute()
-        try await save(Chat.RoomConfigUpdate(chatId: roomChatId, config: config), in: facade)
-        try await save(Chat.RoomPreviewUpdate(chatId: roomChatId, preview: preview), in: facade)
+        try await save(StoredConfigUpdate(chatId: roomChatId, config: config), in: facade)
+        try await save(
+            Chat.RoomPreviewUpdate(chatId: roomChatId, storedPreview: storedPreview, preview: preview),
+            in: facade
+        )
         try await save(
             Chat.RoomNameUpdate(chatId: roomChatId, name: "Lobby", icon: .keep, placeholder: "No games yet"),
             in: facade
@@ -82,6 +85,7 @@ final class UserDataModel62MigrationTests {
         #expect(stored == Chat.RoomDeclarations(
             config: config,
             configGeneration: 1,
+            storedPreview: storedPreview,
             preview: preview,
             placeholder: "No games yet"
         ))
@@ -189,5 +193,16 @@ private extension UserDataModel62MigrationTests {
             let keys = Array(row.entity.attributesByName.keys)
             return row.dictionaryWithValues(forKeys: keys)
         }
+    }
+}
+
+/// Writes configuration bytes as the store does for a configuration that the core decides to keep.
+private struct StoredConfigUpdate: ChatRoomDeclarationUpdating {
+    let chatId: Chat.Id
+    let config: Data
+
+    func apply(to entity: CDChatRoomMetadata) {
+        entity.config = config
+        entity.configGeneration += 1
     }
 }

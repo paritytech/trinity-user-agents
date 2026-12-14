@@ -1,87 +1,131 @@
+import CoreData
 import Foundation
 import Operation_iOS
+import StructuredConcurrency
 import Testing
+import TrUAPIHost
 @testable import polkadot_app
 
-/// The declarations that a product sets for its rooms persist in the chat store.
+/// `create_room` keeps the room and its configuration in one transaction, as the core decides
+/// (`decideChatRoomConfig`). The ids in the names of the tests are the cases of the shared Option B acceptance list.
 struct ChatRoomDeclarationsStoreTests {
     private let fixture = ProductRoomFixture()
 
-    /// Each `set_room_config` starts a new generation, also with an unchanged
-    /// configuration, as on Android.
-    @Test func eachConfigurationPersistsAndStartsANewGeneration() async throws {
-        try await createRoom()
-
-        try await fixture.context.setRoomConfig(for: fixture.bot, roomId: "lobby", config: withReactionDetails)
-        try await fixture.context.setRoomConfig(for: fixture.bot, roomId: "lobby", config: withReactionDetails)
+    /// ROOM-CFG-002: the same configuration again writes nothing, so an open room keeps its generation.
+    @Test func theSameConfigurationAgainKeepsTheGeneration() async throws {
+        #expect(try await createRoom(config: withReactionDetails) == .new)
+        #expect(try await createRoom(config: withReactionDetails) == .exists)
 
         let declarations = try await fixture.context.roomDeclarations(for: fixture.bot, roomId: "lobby")
-        #expect(declarations.config == withReactionDetails)
-        #expect(declarations.configGeneration == 2)
+        #expect(declarations.effectiveConfig == withReactionDetails)
+        #expect(declarations.configGeneration == 1)
     }
 
-    /// The core sets the configuration of each new room. The default configuration also starts a generation and
-    /// keeps the messages.
-    @Test func theDefaultConfigurationOfANewRoomStartsAGeneration() async throws {
-        try await createRoom()
+    /// A new room with the default configuration has nothing to store.
+    @Test func theDefaultConfigurationOfANewRoomStoresNothing() async throws {
+        try await createRoom(config: .hostDefault)
         try await fixture.save(fixture.userMessage(.text("hello"), roomId: "lobby"))
-
-        try await fixture.context.setRoomConfig(for: fixture.bot, roomId: "lobby", config: .hostDefault)
+        try await createRoom(config: .hostDefault)
 
         let declarations = try await fixture.context.roomDeclarations(for: fixture.bot, roomId: "lobby")
-        #expect(declarations.config == .hostDefault)
-        #expect(declarations.configGeneration == 1)
-        #expect(declarations.effectiveConfig == .hostDefault)
+        #expect(declarations.config == nil)
+        #expect(declarations.configGeneration == 0)
         #expect(try await fixture.messages("lobby").count == 1)
     }
 
-    /// A change of the message store discards the messages that the host kept.
-    @Test func aChangeOfTheMessageStoreDiscardsTheMessages() async throws {
-        try await createRoom()
+    /// ROOM-CFG-003: a change of `reactionDetails` alone stores the configuration and keeps the messages.
+    @Test func aChangeThatKeepsTheMessageStoreKeepsTheMessages() async throws {
+        try await createRoom(config: .hostDefault)
         try await fixture.save(fixture.userMessage(.text("hello"), roomId: "lobby"))
-        try await fixture.save(.newExtensionMessage(fixture.bot.identifier, roomId: "lobby", content: .text("hi")))
-        #expect(try await fixture.messages("lobby").count == 2)
 
-        try await fixture.context.setRoomConfig(for: fixture.bot, roomId: "lobby", config: productSource)
+        try await createRoom(config: withReactionDetails)
+
+        let declarations = try await fixture.context.roomDeclarations(for: fixture.bot, roomId: "lobby")
+        #expect(declarations.effectiveConfig == withReactionDetails)
+        #expect(declarations.configGeneration == 1)
+        #expect(try await fixture.messages("lobby").count == 1)
+    }
+
+    /// This host keeps no page cache yet, so it refuses `productSource` before it creates or changes anything.
+    @Test func aProductSourceRoomIsRefusedBeforeAnyWrite() async throws {
+        await #expect(throws: HostChatCreateRoomError.UnsupportedConfig) {
+            try await createRoom(config: productSource)
+        }
+        #expect(try await fixture.storedChat("lobby") == nil)
+
+        try await createRoom(config: withReactionDetails, name: "Lobby")
+        await #expect(throws: HostChatCreateRoomError.UnsupportedConfig) {
+            try await createRoom(config: productSource, name: "Renamed")
+        }
+
+        let declarations = try await fixture.context.roomDeclarations(for: fixture.bot, roomId: "lobby")
+        #expect(declarations.effectiveConfig == withReactionDetails)
+        #expect(try await fixture.storedChat("lobby")?.roomMetadata?.name == "Lobby")
+    }
+
+    /// ROOM-CFG-001: a room that an earlier build stored with `productSource` returns to the host store. The
+    /// change discards the messages and the preview.
+    @Test func aChangeOfTheMessageStoreDiscardsTheMessagesAndThePreview() async throws {
+        try await createRoom(config: .hostDefault)
+        try await fixture.save(fixture.userMessage(.text("hello"), roomId: "lobby"))
+        try await fixture.context.setRoomPreview(for: fixture.bot, roomId: "lobby", preview: pinnedPreview)
+        try await storeConfig(productSource)
+
+        try await createRoom(config: .hostDefault)
 
         #expect(try await fixture.messages("lobby").isEmpty)
         let chat = try #require(try await fixture.storedChat("lobby"))
         #expect(chat.message == nil)
-        #expect(chat.unreadDisplayMessageCount == 0)
         #expect(chat.roomMetadata?.name == "Lobby")
-        #expect(chat.roomPolicy?.messageStore == .product)
+        #expect(chat.roomPolicy?.messageStore == .host)
+        #expect(chat.roomDeclarations?.storedPreview == nil)
+        #expect(chat.roomDeclarations?.preview == .hostDefault)
+        #expect(chat.roomDeclarations?.configGeneration == 1)
     }
 
-    @Test func aChangeThatKeepsTheMessageStoreKeepsTheMessages() async throws {
-        try await createRoom()
-        try await fixture.save(fixture.userMessage(.text("hello"), roomId: "lobby"))
-
-        try await fixture.context.setRoomConfig(for: fixture.bot, roomId: "lobby", config: withReactionDetails)
-
-        #expect(try await fixture.messages("lobby").count == 1)
-    }
-
-    @Test func eachDeclarationRefusesARoomThatDoesNotExist() async {
+    @Test func theDeclarationsRefuseARoomThatDoesNotExist() async {
         let context = fixture.context
         let bot = fixture.bot
 
         await #expect(throws: ChatRoomError.self) { try await context.roomDeclarations(for: bot, roomId: "gone") }
-        await #expect(throws: ChatRoomError.self) {
-            try await context.setRoomConfig(for: bot, roomId: "gone", config: .hostDefault)
-        }
     }
 }
 
 private extension ChatRoomDeclarationsStoreTests {
-    var withReactionDetails: Chat.RoomConfig {
-        Chat.RoomConfig(productSource: false, reactionDetails: true)
+    var withReactionDetails: ChatRoomConfig {
+        ChatRoomConfig(productSource: false, reactionDetails: true)
     }
 
-    var productSource: Chat.RoomConfig {
-        Chat.RoomConfig(productSource: true, reactionDetails: false)
+    var productSource: ChatRoomConfig {
+        ChatRoomConfig(productSource: true, reactionDetails: false)
     }
 
-    func createRoom() async throws {
-        _ = try await fixture.context.createRoom(for: fixture.bot, roomId: "lobby", name: "Lobby", icon: nil)
+    var pinnedPreview: ChatRoomPreview {
+        ChatRoomPreview(
+            timestamp: 1_000,
+            badge: .unreadCount(count: 3),
+            lastMessage: nil,
+            lastReaction: nil,
+            unseenReactions: 0,
+            pinned: true,
+            activity: nil
+        )
+    }
+
+    @discardableResult
+    func createRoom(config: ChatRoomConfig, name: String = "Lobby") async throws -> Chat.RoomCreationStatus {
+        try await fixture.context.createRoom(
+            for: fixture.bot,
+            request: Chat.RoomCreationRequest(roomId: "lobby", name: name, icon: nil, config: config)
+        )
+    }
+
+    /// Writes a configuration as an earlier build did, which this host no longer accepts from a product.
+    func storeConfig(_ config: ChatRoomConfig) async throws {
+        let chatId = fixture.chatId("lobby").rawRepresentation
+        try await fixture.storageFacade.databaseService.performWrite { context in
+            let chat: CDChat? = try context.first(for: .chat(for: chatId))
+            chat?.roomMetadata?.config = encodeChatRoomConfig(config: config, layout: .wire)
+        }
     }
 }

@@ -1,25 +1,28 @@
 import Foundation
+import TrUAPIHost
 
-/// The feed updates that a product pushes into a room that the host stores.
+/// The feed updates that a product pushes into one of its rooms.
 protocol ChatProductFeedApplying {
-    /// Applies one feed update. Throws `ChatRoomError.unknownRoom` or `Chat.ProductFeedError`.
+    /// Decides and applies one feed update. Throws only for a failure of the store.
     func applyFeedUpdate(
         for chatBot: ChatExtensionBotProtocol,
         roomId: String,
-        update: Chat.ProductFeedUpdate
-    ) async throws
+        update: ChatFeedUpdate,
+        persist: Bool
+    ) async throws -> ChatFeedOutcome
 }
 
 extension ChatExtensionDiscoverContext: ChatProductFeedApplying {
     func applyFeedUpdate(
         for chatBot: ChatExtensionBotProtocol,
         roomId: String,
-        update: Chat.ProductFeedUpdate
-    ) async throws {
+        update: ChatFeedUpdate,
+        persist: Bool
+    ) async throws -> ChatFeedOutcome {
         let store = ChatProductFeedStore(
             databaseService: storageFacade.databaseService,
             orderAllocator: messageOrderAllocator
         )
-        try await store.apply(update, productId: chatBot.identifier, roomId: roomId)
+        return try await store.apply(update, persist: persist, productId: chatBot.identifier, roomId: roomId)
     }
 }
