@@ -27,12 +27,12 @@ pub enum WorkerState {
 	},
 }
 
-/// Receives the current state at registration and each subsequent change in order.
+/// Receives worker states in order, or one ready execution for a claim waiting to use it.
 #[cfg_attr(not(target_arch = "wasm32"), uniffi::export(rust, foreign))]
 pub trait WorkerObserver: Send + Sync + 'static {
 	/// A reconnect publishes `Running` again after the worker went pending.
 	fn changed(&self, state: WorkerState);
-	/// The session has delivered its last state.
+	/// The observation has ended.
 	fn finished(&self);
 }
 

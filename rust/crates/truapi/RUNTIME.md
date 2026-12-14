@@ -531,7 +531,10 @@ session/SSO crypto, key derivation, and permission policy, while all I/O
 
 Each host exposes one `WorkerManager` through `host.workers()`. Its private ledger
 counts claims from the host and core operations such as funding. The first claim
-starts a worker and releasing the last claim stops it.
+starts a worker and releasing the last claim stops it. A claim's `waitForExecution`
+returns the current ready execution or waits for the next one. Releasing the
+claim ends all its pending waits, even while another claim keeps the worker alive.
+Observing a product's state does not take a claim.
 
 The manager calls `WorkerEngine.start(attempt)` with a fresh `WorkerAttempt` and
 keeps the returned `WorkerLaunch`. The engine reads the product from the attempt,

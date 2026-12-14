@@ -18,8 +18,8 @@ use super::{
 };
 use crate::{
 	ChannelId, HostRuntime, ProductId, ProductRuntimeError, RendererObserver, WorkerAttempt,
-	WorkerCrashObserver, WorkerEngine, WorkerExecution, WorkerLaunch, WorkerManager, WorkerState,
-	WorkerTransport,
+	WorkerCrashObserver, WorkerEngine, WorkerExecution, WorkerHold, WorkerLaunch, WorkerManager,
+	WorkerState, WorkerTransport,
 	runtime::{
 		HostRole,
 		worker_manager::{self, WorkerExecutionOpener},
@@ -139,6 +139,18 @@ pub fn observe(
 	Ok(WasmWorkerObservation {
 		_task: manager.observe_with(&product_id_from_js(product)?, observer),
 	})
+}
+
+#[wasm_bindgen]
+impl WorkerHold {
+	/// Emit one ready execution, then finish. Release or shutdown finishes a pending wait.
+	///
+	/// Returns no observation if the claim is already released or the manager is gone.
+	#[wasm_bindgen(js_name = waitForExecution)]
+	pub fn wait_for_execution(&self, listener: Function) -> Option<WasmWorkerObservation> {
+		let observer = Arc::new(WebObserver(SendWrapper::new(listener)));
+		Some(WasmWorkerObservation { _task: self.wait_with(observer)? })
+	}
 }
 
 impl WorkerEngine for WebWorkerEngine {

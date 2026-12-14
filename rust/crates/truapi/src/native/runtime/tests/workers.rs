@@ -332,6 +332,31 @@ impl WorkerObserver for Observer {
 }
 
 #[tokio::test]
+async fn releasing_a_claim_ends_only_its_own_waits() {
+	let (runtime, views, product) = setup();
+	let chat = runtime.claim_worker(product.clone()).unwrap();
+	let pocket = runtime.claim_worker(product.clone()).unwrap();
+	let (chat_send, chat_states) = mpsc::channel();
+	let (pocket_send, pocket_states) = mpsc::channel();
+	let _chat_wait = chat.wait_for_execution(Arc::new(Observer(chat_send.clone()))).unwrap();
+	let _pocket_wait = pocket.wait_for_execution(Arc::new(Observer(pocket_send))).unwrap();
+	chat.release();
+	assert_eq!(chat_states.recv_timeout(Duration::from_secs(5)).unwrap(), None);
+
+	let attempt = views.latest();
+	let owner = open(&attempt).unwrap();
+	attempt.module_started();
+	let _socket = connect(&owner).await;
+	let execution = running(&runtime, &product).unwrap();
+	let next = || pocket_states.recv_timeout(Duration::from_secs(5)).unwrap();
+	assert_eq!([next(), next()], [Some(WorkerState::Running { execution }), None]);
+	assert!(
+		chat.wait_for_execution(Arc::new(Observer(chat_send))).is_none(),
+		"a released claim cannot borrow another consumer's execution"
+	);
+}
+
+#[tokio::test]
 async fn an_observer_waits_in_pending_while_a_failed_worker_is_retried() {
 	let (runtime, views, product) = setup();
 	let (send, receive) = mpsc::channel();
