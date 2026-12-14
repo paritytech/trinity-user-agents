@@ -7,7 +7,7 @@ import TrUAPIHost
 
 /// The host defaults for a product room that declares nothing.
 struct ChatRoomPolicyTests {
-    private let policy = ChatRoomPolicy.defaults
+    private let policy = ProductRoomPolicy.defaults
 
     @Test func theHostStoresTheMessages() {
         #expect(policy.messageStore == .host)
@@ -64,15 +64,15 @@ private extension ChatRoomPolicyTests {
 /// The policy of a room takes each aspect that its product declared from the stored declarations.
 struct ChatRoomPolicyDeclarationsTests {
     @Test func aProductSourceRoomKeepsItsMessagesInTheProduct() {
-        let policy = ChatRoomPolicy(footer: nil, declarations: declarations(config: config(productSource: true)))
+        let policy = ProductRoomPolicy(footer: nil, declarations: declarations(config: config(productSource: true)))
 
         #expect(policy.messageStore == .product)
     }
 
     /// The product of a product-source room learns which messages the user saw, and a host room reports nothing.
     @Test func onlyAProductSourceRoomReportsSeen() {
-        let product = ChatRoomPolicy(footer: nil, declarations: declarations(config: config(productSource: true)))
-        let host = ChatRoomPolicy(footer: nil, declarations: declarations(config: config(productSource: false)))
+        let product = ProductRoomPolicy(footer: nil, declarations: declarations(config: config(productSource: true)))
+        let host = ProductRoomPolicy(footer: nil, declarations: declarations(config: config(productSource: false)))
 
         #expect(product.reportsSeen)
         #expect(!host.reportsSeen)
@@ -80,15 +80,22 @@ struct ChatRoomPolicyDeclarationsTests {
 
     /// The footer is the one of `set_room_footer`, also for a room with declarations.
     @Test func theFooterOfTheRoomSetsTheFooter() {
-        #expect(ChatRoomPolicy(footer: .textInput, declarations: declarations()).footer == .input)
-        #expect(ChatRoomPolicy(footer: .empty, declarations: declarations()).footer == .empty)
+        #expect(ProductRoomPolicy(footer: .textInput, declarations: declarations()).footer == .input)
+        #expect(ProductRoomPolicy(footer: .empty, declarations: declarations()).footer == .empty)
         // A docked card takes the place of the input.
         let card = Chat.RoomFooter.card(messageType: "game", payload: Data([1]))
-        #expect(ChatRoomPolicy(footer: card, declarations: declarations()).footer == .empty)
+        #expect(ProductRoomPolicy(footer: card, declarations: declarations()).footer == .empty)
+    }
+
+    /// Bytes that hold no configuration read as not declared, so the room keeps the host defaults.
+    @Test func bytesThatDoNotDecodeKeepTheDefaults() {
+        let policy = ProductRoomPolicy(footer: nil, declarations: declarations(config: Data([1])))
+
+        #expect(policy == .defaults)
     }
 
     @Test func theGenerationComesFromTheStore() {
-        let policy = ChatRoomPolicy(footer: nil, declarations: declarations(generation: 3))
+        let policy = ProductRoomPolicy(footer: nil, declarations: declarations(generation: 3))
 
         #expect(policy.configGeneration == 3)
     }
@@ -110,14 +117,20 @@ struct ChatRoomPolicyDeclarationsTests {
 }
 
 private extension ChatRoomPolicyDeclarationsTests {
-    func config(productSource: Bool) -> Chat.RoomConfig {
-        Chat.RoomConfig(productSource: productSource, reactionDetails: false)
+    func config(productSource: Bool) -> Data {
+        encodeChatRoomConfig(config: ChatRoomConfig(productSource: productSource, reactionDetails: false), layout: .wire)
     }
 
     func declarations(
-        config: Chat.RoomConfig? = nil,
+        config: Data? = nil,
         generation: Int64 = 0
     ) -> Chat.RoomDeclarations {
-        Chat.RoomDeclarations(config: config, configGeneration: generation, preview: .hostDefault, placeholder: nil)
+        Chat.RoomDeclarations(
+            config: config,
+            configGeneration: generation,
+            storedPreview: nil,
+            preview: .hostDefault,
+            placeholder: nil
+        )
     }
 }

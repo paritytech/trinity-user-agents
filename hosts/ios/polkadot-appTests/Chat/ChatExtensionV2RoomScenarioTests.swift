@@ -7,8 +7,9 @@ import TrUAPIHost
 @testable import polkadot_app
 
 /// The room scenarios for the iOS host: the rust chat bridge on a real chat store, driven
-/// the way the core drives it. For a new room the core calls `create_room` and then `set_room_metadata`,
-/// `set_room_config` and, when the request has one, `set_room_preview`.
+/// the way the core drives it. For a new room the core calls `create_room` with its configuration, then
+/// `set_room_metadata` and, when the request has one, `set_room_preview`. The chat list applies the declarations with
+/// the core rules (`ChatListRows`).
 struct ChatExtensionV2RoomScenarioTests {
     private let fixture = ProductRoomFixture()
 
@@ -28,10 +29,8 @@ struct ChatExtensionV2RoomScenarioTests {
         #expect(status == .new)
         let chat = try #require(try await fixture.storedChat("lobby"))
         #expect(chat.roomMetadata == Chat.RoomMetadata(chatRelativeId: "lobby", name: "Lobby", icon: icon))
-        // The core sets the configuration of a new room, and each `set_room_config` starts a generation.
-        var defaults = ChatRoomPolicy.defaults
-        defaults.configGeneration = 1
-        #expect(chat.roomPolicy == defaults)
+        // The default configuration of a new room changes nothing, so it starts no generation.
+        #expect(chat.roomPolicy == ProductRoomPolicy.defaults)
         #expect(try await bridge.room(roomId: "lobby") == .hosted(config: .hostDefault))
         #expect(try await bridge.listRooms() == [ChatRoom(roomId: "lobby", participatingAs: .roomHost)])
     }
@@ -52,10 +51,27 @@ struct ChatExtensionV2RoomScenarioTests {
         #expect(first == .new)
         #expect(repeated == .exists)
         let chat = try #require(try await fixture.storedChat("lobby"))
-        #expect(chat.roomDeclarations?.config == Chat.RoomConfig(config))
+        #expect(chat.roomDeclarations?.effectiveConfig == config)
+        #expect(chat.roomDeclarations?.configGeneration == 1)
         #expect(chat.roomDeclarations?.preview == Chat.RoomPreview(preview))
-        #expect(chat.roomPolicy?.reportsSeen == true)
+        #expect(chat.roomDeclarations?.storedPreview.flatMap { decodeChatRoomPreview(bytes: $0, layout: .wire) }
+            == preview)
+        #expect(chat.roomPolicy?.reportsSeen == false)
         #expect(try await bridge.room(roomId: "lobby") == .hosted(config: config))
+    }
+
+    /// This host keeps no page cache yet, so a room whose product keeps the messages is refused, and nothing is
+    /// created.
+    @Test func aProductSourceRoomIsRefused() async throws {
+        let bridge = await fixture.bridge()
+        let productSource = ChatRoomConfig(productSource: true, reactionDetails: false)
+
+        await #expect(throws: HostChatCreateRoomError.UnsupportedConfig) {
+            try await create(bridge, metadata: metadata, config: productSource, preview: nil)
+        }
+
+        #expect(try await fixture.storedChat("lobby") == nil)
+        #expect(try await bridge.room(roomId: "lobby") == .unknown)
     }
 
     /// `set_room_metadata` reaches the chat-list row and the room screen. The native chat draws no
@@ -81,7 +97,7 @@ struct ChatExtensionV2RoomScenarioTests {
         let bridge = await fixture.bridge()
         try await create(bridge, metadata: metadata, config: .hostDefault, preview: nil)
         _ = try await fixture.surface.sendMessage(.text("hello"), roomId: "lobby")
-        #expect(try await fixture.storedChat("lobby")?.unreadDisplayMessageCount == 1)
+        #expect(try await listRow("lobby").unreadDisplayMessageCount == 1)
 
         _ = try await bridge.setRoomPreview(roomId: "lobby", preview: ChatRoomPreview(
             timestamp: nil,
@@ -93,7 +109,7 @@ struct ChatExtensionV2RoomScenarioTests {
             activity: nil
         ))
 
-        let chat = try #require(try await fixture.storedChat("lobby"))
+        let chat = try await listRow("lobby")
         #expect(chat.unreadDisplayMessageCount == 0)
         #expect(chat.roomDeclarations?.preview.badge == .image("bafkreiexamplecid"))
     }
@@ -113,7 +129,7 @@ struct ChatExtensionV2RoomScenarioTests {
             pinned: false,
             activity: nil
         ))
-        var chat = try #require(try await fixture.storedChat("lobby"))
+        var chat = try await listRow("lobby")
         #expect(chat.unreadDisplayMessageCount == 3)
         #expect(chat.hasIncomingReaction)
         #expect(chat.message?.content == .text("Your turn"))
@@ -129,7 +145,7 @@ struct ChatExtensionV2RoomScenarioTests {
             pinned: false,
             activity: nil
         ))
-        chat = try #require(try await fixture.storedChat("lobby"))
+        chat = try await listRow("lobby")
         #expect(chat.unreadDisplayMessageCount == 0)
         #expect(!chat.hasIncomingReaction)
         #expect(chat.message == nil)
@@ -210,7 +226,8 @@ struct ChatExtensionV2RoomScenarioTests {
         .fetchAllOperation(with: RepositoryFetchOptions())
         .asyncExecute()
 
-        let row = try #require(chats.first).chatWithPeerMetadata(using: SingleBotRegistry(bot: productBot))
+        let shown = try #require(ChatListRows.apply(to: chats).first)
+        let row = shown.chatWithPeerMetadata(using: SingleBotRegistry(bot: productBot))
         #expect(row.peerMetadata.name == "Lobby")
         #expect(row.chat.message?.content == .text("Your turn"))
         #expect(workers.references.acquired.isEmpty)
@@ -230,10 +247,9 @@ struct ChatExtensionV2RoomScenarioTests {
         var chats = provider.subscribeChat(by: fixture.chatId("lobby")).makeAsyncIterator()
         let opened = try #require(try await chats.next() ?? nil)
         let generation = try #require(opened.roomPolicy?.configGeneration)
-        #expect(opened.roomPolicy?.reportsSeen == true)
 
         var changed = config
-        changed.productSource = false
+        changed.reactionDetails = false
         _ = try await bridge.createRoom(roomId: "lobby", name: metadata.name, icon: nil, config: changed)
 
         var reloaded = opened
@@ -242,7 +258,7 @@ struct ChatExtensionV2RoomScenarioTests {
         }
 
         #expect(reloaded.roomPolicy?.configGeneration == generation + 1)
-        #expect(reloaded.roomPolicy?.reportsSeen == false)
+        #expect(reloaded.roomDeclarations?.effectiveConfig == changed)
     }
 }
 
@@ -254,7 +270,7 @@ private extension ChatExtensionV2RoomScenarioTests {
     }
 
     var config: ChatRoomConfig {
-        ChatRoomConfig(productSource: true, reactionDetails: false)
+        ChatRoomConfig(productSource: false, reactionDetails: true)
     }
 
     var preview: ChatRoomPreview {
@@ -327,6 +343,12 @@ private extension ChatExtensionV2RoomScenarioTests {
         }
 
         return status
+    }
+
+    /// A stored room as the chat list shows it.
+    func listRow(_ roomId: String) async throws -> Chat.LocalModel {
+        let stored = try #require(try await fixture.storedChat(roomId))
+        return try #require(ChatListRows.apply(to: [stored]).first)
     }
 
     func reactionCount() async throws -> Int {

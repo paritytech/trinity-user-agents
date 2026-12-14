@@ -68,21 +68,15 @@ extension ChatModelMapper: CoreDataMapperProtocol {
                 peerSeenOrder: peerSeenOrder
             )
         case let .chatExtension(extId, roomId):
+            // The host facts of the room. The chat list applies the declarations of the product to them with the
+            // rules of the core (`ChatListRows`).
             let declarations = entity.roomMetadata.map { Chat.RoomDeclarations(entity: $0) }
-            let preview = declarations?.preview ?? .hostDefault
-            // A product that counts the unread messages of its room gives the count of the chat list.
-            let unreadCount =
-                switch preview.badge {
-                case .hostDefault: Self.nonReactionUnreadCount(for: entity)
-                case .image: 0
-                case let .unreadCount(count): Int(max(count, 0))
-                }
 
             return DataProviderModel(
                 peer: .chatExtension(extId, roomId: roomId),
-                message: preview.lastMessage?.localMessage(chatId: chatId) ?? lastDisplayMessage,
-                unreadDisplayMessageCount: unreadCount,
-                hasIncomingReaction: hasIncomingReaction || preview.unseenReaction,
+                message: lastDisplayMessage,
+                unreadDisplayMessageCount: Self.nonReactionUnreadCount(for: entity),
+                hasIncomingReaction: hasIncomingReaction,
                 createdAt: entity.createdAt,
                 roomMetadata: roomMetadata,
                 peerSeenOrder: peerSeenOrder,

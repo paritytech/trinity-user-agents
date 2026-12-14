@@ -3,30 +3,18 @@ import Foundation
 import Operation_iOS
 import SubstrateSdk
 
-// The stored form of the last message of a room preview. The store keeps each value as one version byte, then its
-// SCALE bytes. The version byte lets a later build change the stored form.
+// The form in which an earlier build stored the last message of a room preview: version byte 2, then the SCALE
+// bytes of `Chat.RoomPreviewMessage`, with the native content of the message. The store now keeps the preview of
+// the core under version byte 3, and reads this form only so that a room keeps its last message until its product
+// declares a preview again.
 
-extension Chat {
-    /// The version byte at the start of a stored value.
-    enum AdditionStoredForm {
-        static let version: UInt8 = 2
-    }
-}
+extension Chat.RoomPreviewMessage {
+    /// The version byte of the earlier stored form.
+    static let legacyStoredVersion: UInt8 = 2
 
-extension ScaleEncodable {
-    /// The version byte, then the SCALE bytes of the value.
-    func storedBytes() throws -> Data {
-        let encoder = ScaleEncoder()
-        try Chat.AdditionStoredForm.version.encode(scaleEncoder: encoder)
-        try encode(scaleEncoder: encoder)
-        return encoder.encode()
-    }
-}
-
-extension ScaleDecodable {
-    /// The value of stored bytes, or nil when the version is not known or the bytes are not a complete value.
-    static func decodedIfStored(_ data: Data) -> Self? {
-        guard data.first == Chat.AdditionStoredForm.version else {
+    /// The last message of an earlier stored preview, or nil for any other bytes.
+    static func decodedIfLegacy(_ data: Data) -> Self? {
+        guard data.first == legacyStoredVersion else {
             return nil
         }
 

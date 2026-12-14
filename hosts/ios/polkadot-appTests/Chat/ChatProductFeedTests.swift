@@ -6,7 +6,9 @@ import Testing
 import TrUAPIHost
 @testable import polkadot_app
 
-/// `update_feed` into a room that the host stores, through the rust chat bridge and the chat store.
+/// `update_feed` into a room that the host stores, through the rust chat bridge and the chat store. The store
+/// decides each update with the core rules (`decideChatFeedUpdate`). The ids in the names of the tests are the
+/// cases of the shared Option B acceptance list.
 struct ChatProductFeedTests {
     private let fixture = ProductRoomFixture()
 
@@ -72,6 +74,43 @@ struct ChatProductFeedTests {
             .reply(.init(messageId: firstId, ownContent: .init(text: "again", attachments: nil))),
             .text("lost")
         ])
+    }
+
+    /// FEED-NEW-004: a participant of the product other than the product itself writes a product message.
+    @Test func aContactOfTheProductCanPost() async throws {
+        let bridge = try await openRoom()
+
+        #expect(try await bridge.updateFeed(
+            roomId: "lobby",
+            update: .new(message("m2", body: .text(text: "hey"), participant: "contact")),
+            persist: true
+        ) == .applied)
+
+        let stored = try #require(try await fixture.messages("lobby").last)
+        #expect(stored.origin == .chatExtension(fixture.productId))
+        #expect(stored.messageId == Chat.ProductMessageId.stored("m2", in: fixture.chatId("lobby")))
+    }
+
+    /// OPEN-REPLY-MISSING: the native chat quotes only a text, so a custom body that replies keeps no quote.
+    @Test func aCustomBodyThatRepliesIsStoredWithoutAQuote() async throws {
+        let bridge = try await openRoom()
+        _ = try await bridge.updateFeed(
+            roomId: "lobby",
+            update: .new(message("m1", body: .text(text: "question"))),
+            persist: true
+        )
+        let custom = ChatMessageBody.custom(message: ChatCustomBody(messageType: "poll", payload: Data([1])), alt: nil)
+
+        #expect(try await bridge.updateFeed(
+            roomId: "lobby",
+            update: .new(message("m2", body: custom, replyTo: "m1")),
+            persist: true
+        ) == .applied)
+
+        guard case .customRendered = try await fixture.messages("lobby").last?.content else {
+            Issue.record("a custom body is stored as a custom message")
+            return
+        }
     }
 
     /// A product cannot put words in the mouth of the user.
@@ -174,6 +213,26 @@ struct ChatProductFeedTests {
         )
 
         #expect(try await fixture.messages("lobby").map(\.content) == [.text("The game started")])
+    }
+
+    /// FEED-REPL-002 and FEED-ORDER-001: a product cannot redraw a message of the user, and an unknown message
+    /// is reported before ownership.
+    @Test func aProductCannotReplaceAMessageOfTheUserOrOneThatIsNotThere() async throws {
+        let bridge = try await openRoom()
+        let user = fixture.userMessage(.text("mine"), roomId: "lobby")
+        try await fixture.save(user)
+
+        #expect(try await bridge.updateFeed(
+            roomId: "lobby",
+            update: .replaced(message(user.messageId, body: .text(text: "yours"))),
+            persist: true
+        ) == .refused(error: .notOwner))
+        #expect(try await bridge.updateFeed(
+            roomId: "lobby",
+            update: .replaced(message("gone", body: .text(text: "x"))),
+            persist: true
+        ) == .refused(error: .unknownMessage))
+        #expect(try await fixture.messages("lobby").map(\.content) == [.text("mine")])
     }
 
     @Test func aProductCannotEditAMessageOfTheUser() async throws {
@@ -318,6 +377,29 @@ struct ChatProductFeedTests {
         #expect(chat.unreadDisplayMessageCount == 1)
     }
 
+    /// FEED-DEL-001: a delete also removes the reactions of the message.
+    @Test func aDeleteRemovesTheReactionsOfTheMessage() async throws {
+        let bridge = try await openRoom()
+        _ = try await bridge.updateFeed(
+            roomId: "lobby",
+            update: .new(message("m1", body: .text(text: "a"))),
+            persist: true
+        )
+        _ = try await bridge.updateFeed(
+            roomId: "lobby",
+            update: .reactionPlaced(messageId: "m1", participantId: "contact", emoji: "👍"),
+            persist: true
+        )
+
+        #expect(try await bridge.updateFeed(roomId: "lobby", update: .deleted(messageId: "m1"), persist: true)
+            == .applied)
+
+        let reactionCount = try await fixture.storageFacade.databaseService.performRead { context in
+            try context.count(for: CDChatMessageReaction.fetchRequest())
+        }
+        #expect(reactionCount == 0)
+    }
+
     @Test func aProductCannotDeleteAMessageOfTheUser() async throws {
         let bridge = try await openRoom()
         let user = fixture.userMessage(.text("mine"), roomId: "lobby")
@@ -343,6 +425,8 @@ struct ChatProductFeedTests {
 
     // MARK: - Reactions
 
+    /// FEED-REACT-002, FEED-REACT-003 and FEED-REACT-005: participants react to a message of the user, one row
+    /// for each participant and emoji, and the same reaction twice keeps one row.
     @Test func reactionsOfProductParticipantsAddUpWithTheUser() async throws {
         let bridge = try await openRoom()
         let user = fixture.userMessage(.text("hi"), roomId: "lobby")
@@ -373,6 +457,24 @@ struct ChatProductFeedTests {
         } == true)
     }
 
+    /// FEED-REACT-004: removing a reaction that is not there is accepted and changes nothing.
+    @Test func removingAReactionThatIsNotThereChangesNothing() async throws {
+        let bridge = try await openRoom()
+        _ = try await bridge.updateFeed(
+            roomId: "lobby",
+            update: .new(message("m1", body: .text(text: "hi"))),
+            persist: true
+        )
+
+        #expect(try await bridge.updateFeed(
+            roomId: "lobby",
+            update: .reactionRemoved(messageId: "m1", participantId: "contact", emoji: "👍"),
+            persist: true
+        ) == .applied)
+        #expect(try await reactions(of: Chat.ProductMessageId.stored("m1", in: fixture.chatId("lobby"))).isEmpty)
+    }
+
+    /// FEED-REACT-001 and the user check of the core rules, which the store repeats.
     @Test func aProductCannotReactAsTheUserOrToAMessageThatIsNotThere() async throws {
         let bridge = try await openRoom()
         _ = try await bridge.updateFeed(
@@ -442,27 +544,35 @@ struct ChatProductFeedTests {
 
     // MARK: - Rooms
 
-    @Test func anUpdateForARoomThatDoesNotExistIsRefused() async throws {
+    /// FEED-ROOM-003: a room that is gone by the time the store writes answers `UnknownRoom`, also when the core
+    /// read the room as one that the host stores.
+    @Test func anUpdateForARoomThatDoesNotExistIsRefusedAsUnknownRoom() async throws {
         let bridge = await fixture.bridge()
 
-        await #expect(throws: HostRejection.self) {
-            _ = try await bridge.updateFeed(
+        for persist in [true, false] {
+            #expect(try await bridge.updateFeed(
                 roomId: "gone",
                 update: .statusChanged(messageId: "m1", status: .sent),
-                persist: true
-            )
+                persist: persist
+            ) == .refused(error: .unknownRoom))
         }
     }
 
-    /// A room that the product keeps stores nothing.
+    /// FEED-PERSIST-001: a room that the product keeps stores nothing, also for an update that the host would
+    /// refuse.
     @Test func anUpdateThatIsNotKeptStoresNothing() async throws {
         let bridge = try await openRoom()
 
-        _ = try await bridge.updateFeed(
+        #expect(try await bridge.updateFeed(
             roomId: "lobby",
             update: .new(message("m1", body: .text(text: "hi"))),
             persist: false
-        )
+        ) == .applied)
+        #expect(try await bridge.updateFeed(
+            roomId: "lobby",
+            update: .deleted(messageId: "m9"),
+            persist: false
+        ) == .applied)
 
         #expect(try await fixture.messages("lobby").isEmpty)
     }

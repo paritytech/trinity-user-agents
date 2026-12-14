@@ -134,7 +134,7 @@ extension ChatContactDataProviderFactory: ChatContactDataProviderMaking {
             fetchRequest: request,
             callbackQueue: queue,
             logger: logger,
-            transform: { $0.sorted(by: ChatsComparator.chatListComparator) },
+            transform: { ChatListRows.apply(to: $0) },
             onUpdate: update,
             onError: failure
         )
