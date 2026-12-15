@@ -1,14 +1,13 @@
 package io.paritytech.polkadotapp.app.telemetry
 
 import android.os.Build
-import android.util.Log
 import io.paritytech.polkadotapp.app.BuildConfig
+import io.paritytech.polkadotapp.common.data.telemetry.HostBreadcrumbRecorder
 import io.paritytech.polkadotapp.common.data.telemetry.HostEvent
 import io.paritytech.polkadotapp.common.data.telemetry.HostEventCapture
 import io.paritytech.polkadotapp.common.data.telemetry.HostEventLevel
 import io.paritytech.polkadotapp.common.data.telemetry.HostEventOrigin
 import io.paritytech.polkadotapp.common.data.telemetry.HostEventOriginProvider
-import io.paritytech.polkadotapp.common.data.telemetry.HostLogSink
 import io.paritytech.polkadotapp.common.utils.FeatureOption
 import io.paritytech.polkadotapp.common.utils.isEnabled
 import io.sentry.Sentry
@@ -16,7 +15,6 @@ import io.sentry.SentryEvent
 import io.sentry.SentryLevel
 import io.sentry.protocol.Message
 import javax.inject.Inject
-import javax.inject.Provider
 
 internal fun interface HostTelemetryEnabledProvider {
     fun isEnabled(): Boolean
@@ -39,20 +37,17 @@ internal class RealSentryEventCapture @Inject constructor() : SentryEventCapture
 internal class RealHostEventCapture @Inject constructor(
     private val enabledProvider: HostTelemetryEnabledProvider,
     private val sentryCapture: SentryEventCapture,
-    // A Provider, so the sink reads the Sentry logger once Sentry has started rather than when this is built.
-    private val logSink: Provider<HostLogSink>,
+    private val breadcrumbs: HostBreadcrumbRecorder,
 ) : HostEventCapture {
     override fun capture(event: () -> HostEvent?) {
         if (enabledProvider.isEnabled()) {
             val hostEvent = event() ?: return
-            when (hostEvent.level) {
-                HostEventLevel.INFO ->
-                    logSink.get().log(Log.INFO, HOST_TELEMETRY_LOGGER, hostEvent.name, hostEvent.toLogAttributes())
-                // One group per event name. Sentry would otherwise group these by the stack
-                // trace it attaches, which splits one name across several groups.
-                HostEventLevel.WARNING, HostEventLevel.ERROR ->
-                    sentryCapture.capture(hostEvent.toSentryEvent(fingerprint = listOf(hostEvent.name)))
-            }
+            // The trail a later crash carries. A host marker is on it as well as in its
+            // own group, since a crash is read by what came before it.
+            breadcrumbs.record(hostEvent.name, hostEvent.level, hostEvent.tags + hostEvent.extras)
+            // One group per event name. Sentry would otherwise group these by the stack
+            // trace it attaches, which splits one name across several groups.
+            sentryCapture.capture(hostEvent.toSentryEvent(fingerprint = listOf(hostEvent.name)))
         }
     }
 }
@@ -77,14 +72,10 @@ private fun HostEvent.toSentryEvent(fingerprint: List<String>) = SentryEvent().a
     this@toSentryEvent.extras.forEach(::setExtra)
 }
 
-private fun HostEventLevel.toSentryLevel() = when (this) {
-    HostEventLevel.INFO -> SentryLevel.INFO
+/** The level a captured event and a breadcrumb both carry. */
+internal fun HostEventLevel.toSentryLevel() = when (this) {
     HostEventLevel.WARNING -> SentryLevel.WARNING
     HostEventLevel.ERROR -> SentryLevel.ERROR
 }
-
-// Tags and extras share one attribute namespace on a log line, so an extra wins
-// over a tag of the same key. The sink adds `tag` itself.
-private fun HostEvent.toLogAttributes(): Map<String, Any> = tags + extras + ("event.name" to name)
 
 private const val HOST_TELEMETRY_LOGGER = "host.telemetry"

@@ -14,10 +14,12 @@ struct SettingsContentInput {
     let paymentsBackupStatus: CoinageAccountBackupStatus?
     let appVersion: String?
     let isTabBarLabelsEnabled: Bool
+    let isTabBarAlwaysShown: Bool
     let onSelect: (SettingsViewModel.CellType) -> Void
     let onSelectPrivacyStrategy: (RecyclingStrategyType) -> Void
     let onShowPrivacyInfo: () -> Void
     let onToggleTabBarLabels: (Bool) -> Void
+    let onToggleTabBarAlwaysShown: (Bool) -> Void
 }
 
 protocol SettingsViewModelMaking {
@@ -63,7 +65,7 @@ private extension SettingsViewModelFactory {
         input: SettingsContentInput
     ) -> DSMenuListItem {
         let attention = attention(for: cellType, input: input)
-        let isStatic = cellType == .tabBarLabels || cellType == .paymentsBackup
+        let isStatic = cellType == .tabBarLabels || cellType == .tabBarAlwaysShown || cellType == .paymentsBackup
         return DSMenuListItem(
             id: cellType,
             title: cellType.title,
@@ -102,7 +104,8 @@ private extension SettingsViewModelFactory {
         case .backup: .iconCloud
         case .paymentsBackup: .iconDollar
         case .theme: .iconPalette
-        case .tabBarLabels: .iconPalette
+        case .tabBarLabels: .iconTabBarItems
+        case .tabBarAlwaysShown: .iconHideDocklet
         case .currency: .iconDollar
         case .linkedDevices: .iconLaptopMinimal
         case .apps: .iconGrid
@@ -124,6 +127,11 @@ private extension SettingsViewModelFactory {
             .toggle(Binding(
                 get: { input.isTabBarLabelsEnabled },
                 set: input.onToggleTabBarLabels
+            ))
+        case .tabBarAlwaysShown:
+            .toggle(Binding(
+                get: { !input.isTabBarAlwaysShown },
+                set: { input.onToggleTabBarAlwaysShown(!$0) }
             ))
         case .currency:
             if let selectedCurrencyCode = input.selectedCurrencyCode {

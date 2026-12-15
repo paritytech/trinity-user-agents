@@ -242,7 +242,8 @@ struct CoinageStaggerTests {
 struct CoinageParamsTests {
     @Test("The parameter block is the size the shader's struct is padded to")
     func packedMatchesTheShaderStruct() async throws {
-        let store = try? await CoinageAssetStore(context: GPUContext.shared!)
+        let context = try #require(GPUContext.shared)
+        let store = try? await CoinageAssetStore(context: context)
         let packed = try #require(store?.params.packed(), "assets did not load")
         let bytes = packed.count * MemoryLayout<Float>.size
 
