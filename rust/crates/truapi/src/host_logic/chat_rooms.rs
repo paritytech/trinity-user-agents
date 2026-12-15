@@ -23,13 +23,9 @@ mod feed;
 mod list;
 mod message_id;
 mod room;
-#[cfg(test)]
-mod test_fixtures;
 
 pub use call::answer_chat_room_rule_call;
-pub use declarations::{
-	ChatDeclarationsLayout, decode_chat_room_config, decode_chat_room_preview, encode_chat_room_preview,
-};
+pub use declarations::{decode_chat_room_config, decode_chat_room_preview, encode_chat_room_preview};
 pub use feed::*;
 pub use list::*;
 pub use message_id::*;

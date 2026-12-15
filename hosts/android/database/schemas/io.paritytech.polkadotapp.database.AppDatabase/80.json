@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 80,
-    "identityHash": "422e14318321cf282a374a6da428d9cb",
+    "identityHash": "916778fc75949f180529399aa45938a2",
     "entities": [
       {
         "tableName": "product_funding_operations",
@@ -2395,63 +2395,6 @@
         ]
       },
       {
-        "tableName": "tracked_extrinsics",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`tag` TEXT NOT NULL, `chainId` TEXT NOT NULL, `signedExtrinsic` TEXT NOT NULL, `status` TEXT NOT NULL, `blockHash` TEXT, `errorMessage` TEXT, `additional` BLOB, `createdAt` INTEGER NOT NULL, PRIMARY KEY(`tag`))",
-        "fields": [
-          {
-            "fieldPath": "tag",
-            "columnName": "tag",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "chainId",
-            "columnName": "chainId",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "signedExtrinsic",
-            "columnName": "signedExtrinsic",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "status",
-            "columnName": "status",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "blockHash",
-            "columnName": "blockHash",
-            "affinity": "TEXT"
-          },
-          {
-            "fieldPath": "errorMessage",
-            "columnName": "errorMessage",
-            "affinity": "TEXT"
-          },
-          {
-            "fieldPath": "additional",
-            "columnName": "additional",
-            "affinity": "BLOB"
-          },
-          {
-            "fieldPath": "createdAt",
-            "columnName": "createdAt",
-            "affinity": "INTEGER",
-            "notNull": true
-          }
-        ],
-        "primaryKey": {
-          "autoGenerate": false,
-          "columnNames": [
-            "tag"
-          ]
-        }
-      },
-      {
         "tableName": "removed_chats",
         "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`accountId` BLOB NOT NULL, `removedAt` INTEGER NOT NULL, PRIMARY KEY(`accountId`))",
         "fields": [
@@ -3162,61 +3105,6 @@
         ]
       },
       {
-        "tableName": "chat_room_declarations",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`chatId` BLOB NOT NULL, `config` BLOB, `configGeneration` INTEGER NOT NULL DEFAULT 0, `description` TEXT, `placeholder` TEXT, `preview` BLOB, `features` BLOB, `contact` BLOB, PRIMARY KEY(`chatId`))",
-        "fields": [
-          {
-            "fieldPath": "chatId",
-            "columnName": "chatId",
-            "affinity": "BLOB",
-            "notNull": true
-          },
-          {
-            "fieldPath": "config",
-            "columnName": "config",
-            "affinity": "BLOB"
-          },
-          {
-            "fieldPath": "configGeneration",
-            "columnName": "configGeneration",
-            "affinity": "INTEGER",
-            "notNull": true,
-            "defaultValue": "0"
-          },
-          {
-            "fieldPath": "description",
-            "columnName": "description",
-            "affinity": "TEXT"
-          },
-          {
-            "fieldPath": "placeholder",
-            "columnName": "placeholder",
-            "affinity": "TEXT"
-          },
-          {
-            "fieldPath": "preview",
-            "columnName": "preview",
-            "affinity": "BLOB"
-          },
-          {
-            "fieldPath": "features",
-            "columnName": "features",
-            "affinity": "BLOB"
-          },
-          {
-            "fieldPath": "contact",
-            "columnName": "contact",
-            "affinity": "BLOB"
-          }
-        ],
-        "primaryKey": {
-          "autoGenerate": false,
-          "columnNames": [
-            "chatId"
-          ]
-        }
-      },
-      {
         "tableName": "chat_seen_states",
         "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`contactAccountId` BLOB NOT NULL, `peerSeenOrder` INTEGER NOT NULL, `lastSentSeenMessageId` TEXT, `lastSentSeenOrder` INTEGER NOT NULL, `lastSentSeenTimestamp` INTEGER NOT NULL, PRIMARY KEY(`contactAccountId`), FOREIGN KEY(`contactAccountId`) REFERENCES `contacts`(`accountId`) ON UPDATE NO ACTION ON DELETE CASCADE )",
         "fields": [
@@ -3273,7 +3161,7 @@
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '422e14318321cf282a374a6da428d9cb')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '916778fc75949f180529399aa45938a2')"
     ]
   }
 }

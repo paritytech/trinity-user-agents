@@ -5,7 +5,7 @@ use crate::latest::{ChatFeedUpdate, ChatRoomConfig};
 use parity_scale_codec::{Decode, DecodeAll, Encode};
 
 use super::{
-	ChatDeclarationsLayout, ChatFeedDecision, ChatFeedFacts, ChatHostRoomSupport,
+	ChatFeedDecision, ChatFeedFacts, ChatHostRoomSupport,
 	ChatRoomConfigDecision, PreparedChatFeedUpdate, feed, room,
 };
 
@@ -41,8 +41,6 @@ enum ChatRoomRuleCall {
 		requested: ChatRoomConfig,
 		/// What the host can keep.
 		support: ChatHostRoomSupport,
-		/// The layout of the host.
-		layout: ChatDeclarationsLayout,
 	},
 }
 
@@ -70,9 +68,9 @@ impl ChatRoomRuleCall {
 			Self::FeedDecision { prepared, facts } => {
 				ChatRoomRuleAnswer::FeedDecision(feed::chat_feed_decision(prepared, facts))
 			},
-			Self::RoomConfigDecision { stored, requested, support, layout } => {
+			Self::RoomConfigDecision { stored, requested, support } => {
 				ChatRoomRuleAnswer::RoomConfigDecision(room::chat_room_config_decision(
-					stored, requested, support, layout,
+					stored, requested, support,
 				))
 			},
 		}
