@@ -1,4 +1,5 @@
 use super::*;
+use crate::stack::{KeptAsset, PaymentAsset};
 
 fn chain(role: &str, chain_id: &str, genesis: u8) -> HostChain {
 	HostChain {
@@ -22,6 +23,7 @@ fn services(chains: Vec<HostChain>, hop_nodes: Vec<&str>) -> StackServices {
 		dotns_registry: None,
 		account_data_store: None,
 		coinage_instance: 3,
+		payment_asset: None,
 	}
 }
 
@@ -39,7 +41,9 @@ fn nightly() -> StackServices {
 }
 
 fn chain_config(services: &StackServices, config: Value) -> Value {
-	let written = services.chain_config(&config.to_string()).expect("the config is a chain list");
+	let written = services
+		.write_chain_config(&config.to_string(), None)
+		.expect("the config is a chain list");
 	serde_json::from_str(&written).expect("the core writes JSON")
 }
 
@@ -169,7 +173,7 @@ fn a_stack_without_kept_ids_keeps_the_chains_its_config_lists_by_genesis_hash() 
 /// core refuses a config that is not a list of chains.
 #[test]
 fn a_config_that_is_not_a_list_of_chains_is_refused() {
-	let refused = |config: &str| nightly().chain_config(config).is_err();
+	let refused = |config: &str| nightly().write_chain_config(config, None).is_err();
 
 	assert_eq!(
 		(
@@ -179,5 +183,81 @@ fn a_config_that_is_not_a_list_of_chains_is_refused() {
 			refused("[]"),
 		),
 		(true, true, true, false)
+	);
+}
+
+/// The nightly stack's chains, paying in asset 50000413 of Asset Hub 1500's
+/// `Assets` pallet.
+fn nightly_paying() -> StackServices {
+	let payment_asset = PaymentAsset {
+		paid: KeptAsset { chain_id: "nightly-people".to_owned(), asset_id: 1 },
+		issued: KeptAsset { chain_id: "nightly-ah".to_owned(), asset_id: 3 },
+		pallet: "Assets".to_owned(),
+		id: 50_000_413,
+		issuer_para_id: 1500,
+	};
+	StackServices { payment_asset: Some(payment_asset), ..nightly() }
+}
+
+/// The app pays in the asset its config lists, so once the core has read the
+/// payment asset from its chains the config lists it as they say. Until then,
+/// and when the core cannot read what it kept, the config lists the asset as
+/// it did. Facts read from chains that have since restarted describe chains
+/// that are gone, so they count as none.
+#[test]
+fn the_payment_asset_takes_the_facts_kept_for_the_running_chains() {
+	let directory = tempfile::tempdir().expect("a temporary directory");
+	let not_a_directory = tempfile::NamedTempFile::new().expect("a temporary file");
+	let services = nightly_paying();
+	let restarted = StackServices {
+		chains: (services.chains.iter())
+			.map(|chain| HostChain { cache_key: "second".to_owned(), ..chain.clone() })
+			.collect(),
+		..services.clone()
+	};
+	let config = json!([
+		{ "chainId": "nightly-people", "assets": [{ "assetId": 1, "symbol": "pUSD", "precision": 6 }] },
+	]);
+	let people_assets = |services: &StackServices, directory: &Path| {
+		let directory = directory.to_string_lossy().into_owned();
+		let written = services.chain_config(&config.to_string(), directory).expect("a chain list");
+		let written: Value = serde_json::from_str(&written).expect("the core writes JSON");
+		written[0]["assets"].clone()
+	};
+	let before_any_read = people_assets(&services, directory.path());
+	let facts = PaymentAssetFacts {
+		pallet_index: 50,
+		symbol: "pUSD".to_owned(),
+		decimals: 6,
+		sufficient_where_issued: true,
+		sufficient_where_paid: true,
+	};
+	let chains = PaymentAssetChains::of(&services).expect("the services name a payment asset");
+	futures::executor::block_on(async {
+		let db = Db::open(core_db_config(directory.path())).await?;
+		chains.store_facts(&db, Some(facts)).await
+	})
+	.expect("the facts are kept");
+
+	let as_listed = json!([{ "assetId": 1, "symbol": "pUSD", "precision": 6 }]);
+	let as_read = json!([{
+		"assetId": 1,
+		"symbol": "pUSD",
+		"precision": 6,
+		"type": "statemine",
+		"typeExtras": {
+			"assetId": "0x010300711704320576c8eb0b",
+			"palletName": "Assets",
+			"isSufficient": true,
+		},
+	}]);
+	assert_eq!(
+		[
+			before_any_read,
+			people_assets(&services, directory.path()),
+			people_assets(&restarted, directory.path()),
+			people_assets(&services, not_a_directory.path()),
+		],
+		[as_listed.clone(), as_read, as_listed.clone(), as_listed]
 	);
 }

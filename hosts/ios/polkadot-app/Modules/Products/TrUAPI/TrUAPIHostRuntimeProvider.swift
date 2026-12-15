@@ -4,6 +4,7 @@ import UIKit
 import UIKitExt
 import TrUAPIHost
 import ChainRegistry
+import EventCenter
 import Foundation_iOS
 import FoundationExt
 import Products
@@ -204,7 +205,8 @@ final class TrUAPIHostRuntimeProvider: TrUAPIHostRuntimeProviding, @unchecked Se
         ))
         runtime.setStack(AppStackHostBridge(
             logger: logger,
-            notices: stackNotices
+            notices: stackNotices,
+            eventCenter: EventCenter.shared
         ))
         paymentsBridge?.install(on: runtime)
         // Also before any execution opens, so a product's Funding request

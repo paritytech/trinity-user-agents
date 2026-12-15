@@ -13,9 +13,13 @@
 //! differs from the descriptor.
 
 mod build_config;
+#[cfg(not(target_arch = "wasm32"))]
 mod chain_config;
 mod held;
 mod host_chain;
+mod payment_asset;
+#[cfg(not(target_arch = "wasm32"))]
+mod payment_asset_reads;
 mod pinned;
 mod records;
 mod refresh;
@@ -31,8 +35,12 @@ use truapi::latest::{
 use crate::{CallError, ProductId, dotns_name::is_dns_label, product_id::PRODUCT_SHARE_SUFFIX};
 
 pub use build_config::{BuildConfig, BuildConfigError};
+#[cfg(not(target_arch = "wasm32"))]
 pub use chain_config::ChainConfigError;
 pub use host_chain::HostChain;
+pub use payment_asset::{KeptAsset, PaymentAsset};
+#[cfg(not(target_arch = "wasm32"))]
+pub use payment_asset_reads::{PaymentAssetChains, PaymentAssetReads};
 pub use pinned::Pinned;
 pub use records::{CoreStorageRecords, ReplaceCheck, StackRecords};
 pub use refresh::{StackChecks, StackHost, StackRefresh};

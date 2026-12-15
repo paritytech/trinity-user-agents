@@ -18,6 +18,7 @@ final class ChainSyncService: BaseSyncService {
     private let repository: AnyDataProviderRepository<ChainModel>
     private let eventCenter: EventCenterProtocol
     private let operationQueue: OperationQueue
+    private var resyncAfterCurrentSync = false
 
     // MARK: Initial methods
 
@@ -37,6 +38,8 @@ final class ChainSyncService: BaseSyncService {
         self.operationQueue = operationQueue
 
         super.init(retryStrategy: retryStrategy, logger: logger)
+
+        eventCenter.add(observer: self, dispatchIn: nil)
     }
 
     override func performSyncUp() {
@@ -143,6 +146,36 @@ final class ChainSyncService: BaseSyncService {
             eventCenter.notify(with: event)
 
             complete(error)
+        }
+
+        resyncIfAsked()
+    }
+
+    private func resyncIfAsked() {
+        let asked = mutex.withLock {
+            let asked = resyncAfterCurrentSync
+            resyncAfterCurrentSync = false
+            return asked
+        }
+        if asked {
+            syncUp()
+        }
+    }
+}
+
+// MARK: - AppEventVisiting
+
+extension ChainSyncService: AppEventVisiting {
+    /// A running sync may have read the chain config before it changed, so the chains sync again once it ends.
+    func processStackChainConfigChanged(event _: StackChainConfigChanged) {
+        let syncing = mutex.withLock {
+            if isSyncing {
+                resyncAfterCurrentSync = true
+            }
+            return isSyncing
+        }
+        if !syncing {
+            syncUp()
         }
     }
 }
