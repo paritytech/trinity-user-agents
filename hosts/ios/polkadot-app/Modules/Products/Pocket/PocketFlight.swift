@@ -1,3 +1,4 @@
+import Materials
 import SwiftUI
 import UIKit
 
@@ -82,6 +83,8 @@ final class PocketFlight: NSObject, UIViewControllerAnimatedTransitioning {
     private var scrub: Scrub?
     /// A release that came before UIKit started the transition.
     private var earlyRelease: Release?
+    /// Bases wait while the item flies, since one snapshot costs more than a frame.
+    private var baseHold: MaterialsBaseHold?
 
     init(screen: PocketFlightScreen, origin: PocketOrigin?, opening: Bool) {
         self.screen = screen
@@ -235,6 +238,7 @@ private extension PocketFlight {
         }
 
         screen.beginFlight()
+        baseHold = MaterialsBaseScheduler.shared.hold()
         container.layoutIfNeeded()
 
         return origin?.frame(of: screen.pocketItem).map { slot in
@@ -321,6 +325,7 @@ private extension PocketFlight {
 
     func finish(_ context: UIViewControllerContextTransitioning) {
         screen.endFlight()
+        baseHold = nil
         context.completeTransition(!context.transitionWasCancelled)
     }
 }
