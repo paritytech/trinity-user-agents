@@ -17,11 +17,14 @@ use truapi::latest::{GenericError, HostChatUpdateFeedRequest};
 
 use crate::{
 	host_logic::chat_rooms::{
-		self, ChatFeedApply, ChatFeedApplyOutcome, ChatFeedDecision, ChatFeedRead,
-		ChatFeedSnapshot, ChatFeedWrite,
+		ChatFeedApply, ChatFeedApplyOutcome, ChatFeedRead, ChatFeedRoomSnapshot, ChatFeedWrite,
 	},
 	platform::{ChatFeedOutcome, ProductContext},
 };
+
+mod decision;
+
+use decision::{ChatFeedDecision, chat_feed_decision, prepare_chat_feed_update};
 
 /// The messages of the product rooms, as the core reads and writes them to
 /// decide a feed update.
@@ -42,15 +45,15 @@ pub trait ChatFeedStorage: Send + Sync {
 	/// Read the room and the messages of `read`, among the rooms of `product`
 	/// only.
 	///
-	/// A room that `product` takes part in as a bot, or does not have, is
-	/// `None`. A message counts only when it belongs to that room. The store
+	/// A room that `product` takes part in as a bot, or does not have, reads
+	/// as `None`. A message counts only when it belongs to that room. The store
 	/// answers an error only for a failure of its own.
 	async fn read_chat_feed(
 		&self,
 		product: &ProductContext,
 		room_id: &str,
 		read: ChatFeedRead,
-	) -> Result<ChatFeedSnapshot, GenericError>;
+	) -> Result<Option<ChatFeedRoomSnapshot>, GenericError>;
 
 	/// Write `apply.write` if the room still reads as `apply.expected`.
 	///
@@ -90,11 +93,11 @@ pub async fn update_feed_through_storage(
 	request: HostChatUpdateFeedRequest,
 ) -> Result<ChatFeedOutcome, GenericError> {
 	let HostChatUpdateFeedRequest { room_id, update } = request;
-	let read = chat_rooms::chat_feed_read(&update);
-	let mut snapshot = storage.read_chat_feed(product, &room_id, read.clone()).await?;
+	let prepared = prepare_chat_feed_update(update);
+	let mut snapshot = storage.read_chat_feed(product, &room_id, prepared.read().clone()).await?;
 	let mut applies = 0;
 	loop {
-		let write = match chat_rooms::decide_chat_feed_from_snapshot(update.clone(), &snapshot) {
+		let write = match chat_feed_decision(&prepared, snapshot.as_ref()) {
 			Ok(ChatFeedDecision::Refuse { error }) => {
 				return Ok(ChatFeedOutcome::Refused { error });
 			},
@@ -106,7 +109,9 @@ pub async fn update_feed_through_storage(
 			Ok(ChatFeedDecision::Apply { write }) => write,
 			Err(_) => {
 				return Err(GenericError {
-					reason: format!("the store read messages that room {room_id} was not asked for"),
+					reason: format!(
+						"the store read messages that room {room_id} was not asked for"
+					),
 				});
 			},
 		};
@@ -116,9 +121,10 @@ pub async fn update_feed_through_storage(
 			});
 		}
 		applies += 1;
-		let apply =
-			ChatFeedApply { read: read.clone(), expected: snapshot, write, update: update.clone() };
-		match storage.apply_chat_feed(product, &room_id, apply).await? {
+		match storage
+			.apply_chat_feed(product, &room_id, prepared.apply(snapshot, write))
+			.await?
+		{
 			ChatFeedApplyOutcome::Committed => return Ok(ChatFeedOutcome::Applied),
 			ChatFeedApplyOutcome::Changed { current } => snapshot = current,
 		}

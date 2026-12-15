@@ -62,9 +62,10 @@ import {
   ChatFeedReadCodec,
   ChatFeedSnapshotCodec,
   chatRoomRules,
+  chatStoredMessageId,
   type ChatFeedMatches,
   type ChatFeedRead,
-  type ChatFeedSnapshot,
+  type ChatFeedRoomSnapshot,
   type ChatFeedStorageCallbacks,
   type ChatFeedWrite,
   type ChatRoomRule,
@@ -1172,24 +1173,22 @@ export function createMockHost(config: MockHostConfig = {}): MockHost {
   const readChatFeedSnapshot = (
     roomId: string,
     read: ChatFeedRead,
-  ): ChatFeedSnapshot => {
-    if (!hostsChatRoom(roomId)) return {};
+  ): ChatFeedRoomSnapshot | undefined => {
+    if (!hostsChatRoom(roomId)) return undefined;
     const store = chatStores.get(roomId);
     const at = (storedId: string): ChatStoredMessage | undefined => {
       const message = store?.get(storedId);
       return message && { storedId, author: message.author };
     };
     const matches = (id: string): ChatFeedMatches => ({
-      pushed: at(`${roomId}/${id}`),
+      pushed: at(chatStoredMessageId(roomId, id)),
       bare: at(id),
     });
     return {
-      room: {
-        chatKey: roomId,
-        persist: !chatDeclarations.get(roomId)?.config?.productSource,
-        target: matches(read.messageId),
-        replyTo: read.replyTo === undefined ? {} : matches(read.replyTo),
-      },
+      chatKey: roomId,
+      persist: !chatDeclarations.get(roomId)?.config?.productSource,
+      target: matches(read.messageId),
+      replyTo: read.replyTo === undefined ? {} : matches(read.replyTo),
     };
   };
   const sameBytes = (left: Uint8Array, right: Uint8Array): boolean =>
@@ -1730,7 +1729,8 @@ export function createMockHost(config: MockHostConfig = {}): MockHost {
         const held = chatStores.get(request.roomId);
         const isHeld = (candidate: string): boolean =>
           held !== undefined &&
-          (held.has(`${request.roomId}/${candidate}`) || held.has(candidate));
+          (held.has(chatStoredMessageId(request.roomId, candidate)) ||
+            held.has(candidate));
         let messageId = `mock-message:${nextChatMessageId++}`;
         while (isHeld(messageId))
           messageId = `mock-message:${nextChatMessageId++}`;
@@ -1769,14 +1769,11 @@ export function createMockHost(config: MockHostConfig = {}): MockHost {
         return "Applied";
       },
       async deleteChatRoom(_product, request) {
-        const rules = await chatRules();
         if (faults.chatError) throw new Error(faults.chatError);
         const { roomId } = request;
-        if (
-          rules?.decideRoomDelete(hostsChatRoom(roomId)) === "NothingToDelete"
-        ) {
-          return "Applied";
-        }
+        // The core refuses a bot room first; any other id the product does
+        // not host changes nothing.
+        if (!hostsChatRoom(roomId)) return "Applied";
         chatDeclarations.delete(roomId);
         chatStores.delete(roomId);
         chatConfigBytes.delete(roomId);

@@ -1,12 +1,15 @@
-use super::{
-	ChatFeedChange, ChatFeedDecision, ChatFeedFacts, ChatFeedLookup, ChatFeedWrite,
-	ChatMessageAuthor, ChatStoredMessage, ChatStoredMessageIds, chat_feed_lookup,
-	decide_chat_feed_update,
-};
-use crate::latest::{
+use truapi::latest::{
 	ChatFeedUpdate, ChatMessage, ChatMessageBody, ChatMessageOrigin, ChatMessageStatus,
 	ChatReactionSummary, ChatReply, ChatReplyPreview, HostChatUpdateFeedError,
 };
+
+use super::{ChatFeedDecision, ChatFeedSnapshotMismatch, chat_feed_decision, prepare_chat_feed_update};
+use crate::host_logic::chat_rooms::{
+	ChatFeedMatches, ChatFeedRead, ChatFeedRoomSnapshot, ChatFeedWrite, ChatMessageAuthor,
+	ChatStoredMessage,
+};
+
+mod acceptance;
 
 const CHAT: &str = "chat-a";
 
@@ -24,16 +27,45 @@ fn message(id: &str, author: &str) -> ChatMessage {
 	}
 }
 
+fn replying(id: &str, reply_to: &str) -> ChatMessage {
+	ChatMessage {
+		reply: Some(ChatReply { message_id: reply_to.into(), preview: None }),
+		..message(id, "product")
+	}
+}
+
 fn stored(stored_id: &str, author: ChatMessageAuthor) -> Option<ChatStoredMessage> {
 	Some(ChatStoredMessage { stored_id: stored_id.into(), author })
 }
 
-fn hosted(target: Option<ChatStoredMessage>) -> ChatFeedFacts {
-	ChatFeedFacts { persist: true, room_exists: true, target, reply_target_id: None }
+/// A room that holds `id` at its pushed id.
+fn pushed(id: &str, author: ChatMessageAuthor) -> ChatFeedMatches {
+	ChatFeedMatches { pushed: stored(&format!("{CHAT}/{id}"), author), bare: None }
 }
 
-fn decide(update: ChatFeedUpdate, facts: ChatFeedFacts) -> ChatFeedDecision {
-	decide_chat_feed_update(chat_feed_lookup(CHAT, update), facts)
+/// A room that holds `id` at the product's id itself.
+fn bare(id: &str, author: ChatMessageAuthor) -> ChatFeedMatches {
+	ChatFeedMatches { pushed: None, bare: stored(id, author) }
+}
+
+fn hosted(target: ChatFeedMatches) -> ChatFeedRoomSnapshot {
+	ChatFeedRoomSnapshot {
+		chat_key: CHAT.into(),
+		persist: true,
+		target,
+		reply_to: ChatFeedMatches::default(),
+	}
+}
+
+fn decide_from(
+	update: ChatFeedUpdate,
+	room: Option<&ChatFeedRoomSnapshot>,
+) -> Result<ChatFeedDecision, ChatFeedSnapshotMismatch> {
+	chat_feed_decision(&prepare_chat_feed_update(update), room)
+}
+
+fn decide(update: ChatFeedUpdate, room: ChatFeedRoomSnapshot) -> ChatFeedDecision {
+	decide_from(update, Some(&room)).expect("the snapshot answers its read")
 }
 
 fn applied(write: ChatFeedWrite) -> ChatFeedDecision {
@@ -69,33 +101,24 @@ fn removed(message_id: &str, participant_id: &str) -> ChatFeedUpdate {
 }
 
 #[test]
-fn a_lookup_names_the_pushed_and_bare_ids_of_the_message_and_its_reply() {
-	let mut new = message("m1", "product");
-	new.reply = Some(ChatReply { message_id: "q1".into(), preview: None });
-
+fn the_read_names_the_target_and_the_reply() {
 	assert_eq!(
-		chat_feed_lookup(CHAT, ChatFeedUpdate::New(new)),
-		ChatFeedLookup {
-			change: ChatFeedChange::New,
-			target: ChatStoredMessageIds { pushed_id: "chat-a/m1".into(), bare_id: "m1".into() },
-			reply_to: Some(ChatStoredMessageIds {
-				pushed_id: "chat-a/q1".into(),
-				bare_id: "q1".into()
-			}),
-			names_the_user: false,
-		}
+		prepare_chat_feed_update(ChatFeedUpdate::New(replying("m1", "q1"))).read(),
+		&ChatFeedRead { message_id: "m1".into(), reply_to: Some("q1".into()) }
+	);
+	assert_eq!(
+		prepare_chat_feed_update(ChatFeedUpdate::Deleted { message_id: "m1".into() }).read(),
+		&ChatFeedRead { message_id: "m1".into(), reply_to: None }
 	);
 }
 
 #[test]
 fn a_new_message_is_stored_under_the_pushed_id_with_a_reply_the_room_holds() {
-	let mut new = message("m1", "contact");
-	new.reply = Some(ChatReply { message_id: "q1".into(), preview: None });
-	let mut facts = hosted(None);
-	facts.reply_target_id = Some("chat-a/q1".into());
+	let mut room = hosted(ChatFeedMatches::default());
+	room.reply_to = pushed("q1", ChatMessageAuthor::User);
 
 	assert_eq!(
-		decide(ChatFeedUpdate::New(new), facts),
+		decide(ChatFeedUpdate::New(replying("m1", "q1")), room),
 		applied(ChatFeedWrite::Insert {
 			stored_id: "chat-a/m1".into(),
 			reply_to: Some("chat-a/q1".into())
@@ -104,12 +127,23 @@ fn a_new_message_is_stored_under_the_pushed_id_with_a_reply_the_room_holds() {
 }
 
 #[test]
-fn a_new_message_that_replies_to_a_message_the_room_lacks_is_stored_without_the_reply() {
-	let mut new = message("m1", "product");
-	new.reply = Some(ChatReply { message_id: "gone".into(), preview: None });
+fn a_new_message_takes_a_reply_the_room_holds_at_its_bare_id() {
+	let mut room = hosted(ChatFeedMatches::default());
+	room.reply_to = bare("q1", ChatMessageAuthor::User);
 
 	assert_eq!(
-		decide(ChatFeedUpdate::New(new), hosted(None)),
+		decide(ChatFeedUpdate::New(replying("m1", "q1")), room),
+		applied(ChatFeedWrite::Insert {
+			stored_id: "chat-a/m1".into(),
+			reply_to: Some("q1".into())
+		})
+	);
+}
+
+#[test]
+fn a_new_message_that_replies_to_a_message_the_room_lacks_is_stored_without_the_reply() {
+	assert_eq!(
+		decide(ChatFeedUpdate::New(replying("m1", "gone")), hosted(ChatFeedMatches::default())),
 		applied(ChatFeedWrite::Insert { stored_id: "chat-a/m1".into(), reply_to: None })
 	);
 }
@@ -120,15 +154,30 @@ fn a_new_message_that_replies_to_a_message_the_room_lacks_is_stored_without_the_
 fn a_new_message_with_an_id_the_room_holds_is_a_duplicate() {
 	for holder in [ChatMessageAuthor::Product, ChatMessageAuthor::User] {
 		assert_eq!(
-			decide(ChatFeedUpdate::New(message("m1", "product")), hosted(stored("m1", holder))),
+			decide(ChatFeedUpdate::New(message("m1", "product")), hosted(bare("m1", holder))),
 			refused(HostChatUpdateFeedError::DuplicateMessage)
 		);
 	}
 }
 
+// The snapshot carries both matches, so the core, not the host, keeps the
+// pushed id ahead of the bare id.
+#[test]
+fn a_pushed_message_wins_over_a_bare_one() {
+	let room = hosted(ChatFeedMatches {
+		pushed: stored("chat-a/m1", ChatMessageAuthor::Product),
+		bare: stored("m1", ChatMessageAuthor::User),
+	});
+
+	assert_eq!(
+		decide(ChatFeedUpdate::Deleted { message_id: "m1".into() }, room),
+		applied(ChatFeedWrite::Delete { stored_id: "chat-a/m1".into() })
+	);
+}
+
 #[test]
 fn a_product_cannot_write_or_react_as_the_user_in_a_room_the_host_stores() {
-	let mut quoting = message("m2", "product");
+	let mut quoting = message("m1", "product");
 	quoting.reply = Some(ChatReply {
 		message_id: "u1".into(),
 		preview: Some(ChatReplyPreview {
@@ -136,7 +185,7 @@ fn a_product_cannot_write_or_react_as_the_user_in_a_room_the_host_stores() {
 			body: ChatMessageBody::Text { text: "q".into() },
 		}),
 	});
-	let mut counted = message("m3", "product");
+	let mut counted = message("m1", "product");
 	counted.reactions = vec![ChatReactionSummary {
 		emoji: "👍".into(),
 		count: 1,
@@ -153,32 +202,55 @@ fn a_product_cannot_write_or_react_as_the_user_in_a_room_the_host_stores() {
 
 	for update in updates {
 		assert_eq!(
-			decide(update, hosted(stored("chat-a/m1", ChatMessageAuthor::Product))),
+			decide(update, hosted(pushed("m1", ChatMessageAuthor::Product))),
 			refused(HostChatUpdateFeedError::NotOwner)
 		);
 	}
 }
 
+// The core read the configuration before it read the snapshot. The snapshot's
+// configuration is the one the write checks, so it decides.
 #[test]
-fn a_room_the_product_stores_takes_the_update_and_stores_nothing() {
-	let facts =
-		ChatFeedFacts { persist: false, room_exists: true, target: None, reply_target_id: None };
-
+fn the_configuration_in_the_snapshot_decides() {
+	let mut room = hosted(ChatFeedMatches::default());
 	assert_eq!(
-		decide(ChatFeedUpdate::New(message("u9", "user")), facts),
-		applied(ChatFeedWrite::ShowOnly)
+		decide(placed("m1", "user"), room.clone()),
+		refused(HostChatUpdateFeedError::NotOwner)
 	);
+
+	room.persist = false;
+	assert_eq!(decide(placed("m1", "user"), room), applied(ChatFeedWrite::ShowOnly));
 }
 
 #[test]
-fn a_room_gone_before_the_write_is_an_unknown_room() {
-	let facts =
-		ChatFeedFacts { persist: true, room_exists: false, target: None, reply_target_id: None };
-
+fn a_room_the_product_does_not_host_is_an_unknown_room() {
 	assert_eq!(
-		decide(ChatFeedUpdate::Deleted { message_id: "m1".into() }, facts),
-		refused(HostChatUpdateFeedError::UnknownRoom)
+		decide_from(ChatFeedUpdate::Deleted { message_id: "m1".into() }, None),
+		Ok(refused(HostChatUpdateFeedError::UnknownRoom))
 	);
+}
+
+// A host that answers a message at an id the core did not ask for would make
+// the core decide about another message, also in a room the product stores.
+#[test]
+fn a_message_at_another_id_is_a_mismatch() {
+	let at_other_id = hosted(pushed("m2", ChatMessageAuthor::Product));
+	let in_another_chat = hosted(ChatFeedMatches {
+		pushed: stored("chat-b/m1", ChatMessageAuthor::Product),
+		bare: None,
+	});
+	let mut unasked_reply = hosted(ChatFeedMatches::default());
+	unasked_reply.reply_to = bare("q1", ChatMessageAuthor::User);
+	let mut shown_only = at_other_id.clone();
+	shown_only.persist = false;
+
+	for room in [at_other_id, in_another_chat, unasked_reply, shown_only] {
+		assert_eq!(
+			decide_from(ChatFeedUpdate::New(message("m1", "product")), Some(&room)),
+			Err(ChatFeedSnapshotMismatch),
+			"{room:?}"
+		);
+	}
 }
 
 #[test]
@@ -196,7 +268,10 @@ fn a_change_to_a_message_the_room_lacks_is_an_unknown_message() {
 	];
 
 	for update in updates {
-		assert_eq!(decide(update, hosted(None)), refused(HostChatUpdateFeedError::UnknownMessage));
+		assert_eq!(
+			decide(update, hosted(ChatFeedMatches::default())),
+			refused(HostChatUpdateFeedError::UnknownMessage)
+		);
 	}
 }
 
@@ -211,7 +286,7 @@ fn a_product_changes_only_the_messages_it_wrote() {
 	for author in [ChatMessageAuthor::User, ChatMessageAuthor::Other] {
 		for update in updates.clone() {
 			assert_eq!(
-				decide(update, hosted(stored("u1", author))),
+				decide(update, hosted(bare("u1", author))),
 				refused(HostChatUpdateFeedError::NotOwner)
 			);
 		}
@@ -220,7 +295,7 @@ fn a_product_changes_only_the_messages_it_wrote() {
 
 #[test]
 fn an_edit_marks_the_message_edited_and_a_replacement_does_not() {
-	let target = || hosted(stored("chat-a/m1", ChatMessageAuthor::Product));
+	let target = || hosted(pushed("m1", ChatMessageAuthor::Product));
 
 	assert_eq!(
 		decide(edited("m1"), target()),
@@ -239,7 +314,7 @@ fn an_edit_marks_the_message_edited_and_a_replacement_does_not() {
 #[test]
 fn a_reaction_keeps_its_participant_on_any_message_of_the_room() {
 	for author in [ChatMessageAuthor::Product, ChatMessageAuthor::User] {
-		let target = || hosted(stored("u1", author));
+		let target = || hosted(bare("u1", author));
 		assert_eq!(
 			decide(placed("u1", "contact"), target()),
 			applied(ChatFeedWrite::PlaceReaction {
@@ -267,14 +342,14 @@ fn a_status_changes_a_message_of_the_user_and_nothing_else() {
 	};
 
 	assert_eq!(
-		decide(update(), hosted(stored("u1", ChatMessageAuthor::User))),
+		decide(update(), hosted(bare("u1", ChatMessageAuthor::User))),
 		applied(ChatFeedWrite::SetStatus {
 			stored_id: "u1".into(),
 			status: ChatMessageStatus::Sent
 		})
 	);
 	assert_eq!(
-		decide(update(), hosted(stored("u1", ChatMessageAuthor::Product))),
+		decide(update(), hosted(bare("u1", ChatMessageAuthor::Product))),
 		applied(ChatFeedWrite::Nothing)
 	);
 }

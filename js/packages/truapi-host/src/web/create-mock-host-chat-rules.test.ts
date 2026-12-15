@@ -202,15 +202,13 @@ suite("createMockHost with the core's chatRoomRule", () => {
       tag: "Changed",
       value: {
         current: {
-          room: {
-            chatKey: "main",
-            persist: true,
-            target: {
-              pushed: undefined,
-              bare: { storedId: "m1", author: "User" },
-            },
-            replyTo: { pushed: undefined, bare: undefined },
+          chatKey: "main",
+          persist: true,
+          target: {
+            pushed: undefined,
+            bare: { storedId: "m1", author: "User" },
           },
+          replyTo: { pushed: undefined, bare: undefined },
         },
       },
     });
@@ -218,6 +216,48 @@ suite("createMockHost with the core's chatRoomRule", () => {
       ["m1"],
     );
     expect(host.chatRoomDeclarations("main")?.feed ?? []).toEqual([]);
+  });
+
+  it("answers no room when the room is gone by the write, and the core reads that as an unknown room", async () => {
+    const host = await hostWithRoom();
+    const storage = host.chatFeedStorage!;
+    const product = new Uint8Array();
+    const read: ChatFeedRead = { messageId: "m1", replyTo: undefined };
+    const expected = ChatFeedSnapshotCodec.dec(
+      await storage.readChatFeed(product, "main", ChatFeedReadCodec.enc(read)),
+    );
+    await host.callbacks.chat!.deleteChatRoom!(PRODUCT, { roomId: "main" });
+
+    const answer = ChatFeedApplyOutcomeCodec.dec(
+      await storage.applyChatFeed(
+        product,
+        "main",
+        ChatFeedApplyCodec.enc({
+          read,
+          expected,
+          write: {
+            tag: "Insert",
+            value: { storedId: "main/m1", replyTo: undefined },
+          },
+          update: { tag: "New", value: message("m1") },
+        }),
+      ),
+    );
+
+    expect(expected?.chatKey).toBe("main");
+    expect(answer).toEqual({ tag: "Changed", value: { current: undefined } });
+    expect(
+      ChatFeedSnapshotCodec.dec(
+        await storage.readChatFeed(
+          product,
+          "main",
+          ChatFeedReadCodec.enc(read),
+        ),
+      ),
+    ).toBeUndefined();
+    expect(await feed(host, { tag: "New", value: message("m1") })).toEqual(
+      refused("UnknownRoom"),
+    );
   });
 
   it("stores a new product message and refuses its id again (FEED-NEW-001, FEED-NEW-002, FEED-NEW-004)", async () => {

@@ -20,13 +20,5 @@ pub const ANDROID_PREVIEW_PINNED: &str = "0001028468747470733a2f2f6578616d706c65
 ///
 /// If `text` is not an even number of hex digits: a fixture is broken.
 pub fn unhex(text: &str) -> Vec<u8> {
-	(0..text.len())
-		.step_by(2)
-		.map(|index| u8::from_str_radix(&text[index..index + 2], 16).expect("fixture is hex"))
-		.collect()
-}
-
-/// `bytes` in lowercase hex.
-pub fn hex(bytes: &[u8]) -> String {
-	bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+	hex::decode(text).expect("fixture is hex")
 }

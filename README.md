@@ -603,8 +603,8 @@ Rust hosts install the store with `HostRuntime::set_chat_feed_storage`.
 The iOS and Android hosts implement `readFeed` and `applyFeed`. Web hosts
 provide both `readChatFeed` and `applyChatFeed`, or neither to keep
 `updateChatFeed`. The web test host uses the pair and calls `chatRoomRule`
-for room configuration and deletion. The rules also cover room-scoped message
-ids, stored declarations, room policy, footer, placeholder and chat list order.
+for room configuration. The rules also cover room-scoped message ids, stored
+declarations and the chat list row and order.
 
 ### Trinity stack descriptors
 

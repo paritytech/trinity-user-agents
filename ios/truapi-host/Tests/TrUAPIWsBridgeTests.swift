@@ -424,8 +424,8 @@ final class StubChatHostBridge: ChatHostBridge {
 
     var servesFeed: Bool { true }
 
-    func readFeed(roomId _: String, read _: ChatFeedRead) async throws -> ChatFeedSnapshot {
-        ChatFeedSnapshot(room: nil)
+    func readFeed(roomId _: String, read _: ChatFeedRead) async throws -> ChatFeedRoomSnapshot? {
+        nil
     }
 
     func applyFeed(roomId _: String, apply _: ChatFeedApply) async throws -> ChatFeedApplyOutcome { .committed }
