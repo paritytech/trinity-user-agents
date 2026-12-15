@@ -23,6 +23,7 @@ enum SettingsKey: String {
     case hostPlacementEnabled
     case coinageRecyclingStrategy
     case tabBarLabelsEnabled
+    case tabBarAlwaysShownEnabled
     case debugPocketCards
     case issueReportGitHubUsername
     #if TESTNET_FEATURE
