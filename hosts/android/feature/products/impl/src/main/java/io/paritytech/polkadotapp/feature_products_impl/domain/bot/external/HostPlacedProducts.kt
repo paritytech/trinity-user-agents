@@ -3,10 +3,10 @@ package io.paritytech.polkadotapp.feature_products_impl.domain.bot.external
 import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsTld
 import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsTldProvider
 import io.paritytech.polkadotapp.feature_dotns_api.domain.getTldRetrying
+import io.paritytech.polkadotapp.feature_products_api.model.PrivilegedProducts
 import io.paritytech.polkadotapp.feature_products_api.model.Product
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
-import uniffi.truapi.hostPlacedChats
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -33,7 +33,7 @@ class HostPlacedProducts @Inject constructor(
         emit(products(tld))
     }
 
-    private fun products(tld: DotNsTld) = hostPlacedChats(tld.value).map {
+    private fun products(tld: DotNsTld) = PrivilegedProducts.chats(tld).map {
         Product(it.productId, it.name, icon = null)
     }
 }

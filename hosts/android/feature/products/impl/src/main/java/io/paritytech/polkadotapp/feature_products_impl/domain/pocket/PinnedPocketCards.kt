@@ -5,10 +5,9 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsTld
 import io.paritytech.polkadotapp.feature_products_api.domain.pocket.PocketCard
 import io.paritytech.polkadotapp.feature_products_api.domain.pocket.PocketCardKey
-import uniffi.truapi.PinnedPocketCard
+import io.paritytech.polkadotapp.feature_products_api.model.PrivilegedProducts
 import uniffi.truapi.ProductId
 import uniffi.truapi.RendererNode
-import uniffi.truapi.pinnedPocketCards
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -45,10 +44,10 @@ class AssetPinnedPocketCards @Inject constructor(
     override fun bundlesImage(productId: ProductId, path: String): Boolean =
         pinnedOn(productId).isNotEmpty() && path in bundledImages
 
-    private fun pinnedOn(productId: ProductId): List<PinnedPocketCard> {
+    private fun pinnedOn(productId: ProductId): List<PrivilegedProducts.Card> {
         val tld = DotNsTld.parse(productId.value.substringAfter('.', missingDelimiterValue = "")) ?: return emptyList()
 
-        return pinnedPocketCards(tld.value).filter { it.productId == productId }
+        return PrivilegedProducts.pinnedCards(tld).filter { it.productId == productId }
     }
 
     // Bundled with the app, so a failure here is a build defect rather than product input.
