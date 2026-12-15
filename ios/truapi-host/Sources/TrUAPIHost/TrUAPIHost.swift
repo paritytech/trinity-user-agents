@@ -385,13 +385,13 @@ public protocol ChatHostBridge: AnyObject, Sendable {
     /// Read a room of this product and the messages that `read` names, for the
     /// core to decide one feed update.
     ///
-    /// The room is `nil` when this product hosts no room with this id;
+    /// The answer is `nil` when this product hosts no room with this id;
     /// `persist` is `true` when the room's current configuration does not have
     /// `productSource`. For each id of `read`, look among the messages of this
     /// room only, at `chatStoredMessageId(chatKey:messageId:)` and at the id
     /// itself, and skip stored revisions. Keep no transaction open after
     /// answering. Throw only for a failure of the host. The default throws.
-    func readFeed(roomId: String, read: ChatFeedRead) async throws -> ChatFeedSnapshot
+    func readFeed(roomId: String, read: ChatFeedRead) async throws -> ChatFeedRoomSnapshot?
 
     /// Write one feed update the core decided, if the room still reads as it
     /// did.
@@ -455,7 +455,7 @@ public extension ChatHostBridge {
 
     var servesFeed: Bool { false }
 
-    func readFeed(roomId _: String, read _: ChatFeedRead) async throws -> ChatFeedSnapshot {
+    func readFeed(roomId _: String, read _: ChatFeedRead) async throws -> ChatFeedRoomSnapshot? {
         throw HostRejection.Rejected(reason: "this host does not serve feed updates")
     }
 
@@ -799,7 +799,7 @@ private final class ChatCallbackAdapter: NativeChatCallbacks, @unchecked Sendabl
         bridge.servesFeed
     }
 
-    func readFeed(roomId: String, read: ChatFeedRead) async throws -> ChatFeedSnapshot {
+    func readFeed(roomId: String, read: ChatFeedRead) async throws -> ChatFeedRoomSnapshot? {
         try await withHostRejection { try await bridge.readFeed(roomId: roomId, read: read) }
     }
 

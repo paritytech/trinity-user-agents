@@ -4,13 +4,8 @@
 //! and asks the host to apply the write only if the room still reads as that
 //! snapshot. The host never decides: it reads, compares and writes.
 
-use crate::latest::ChatFeedUpdate;
+use crate::latest::{ChatFeedUpdate, ChatMessageStatus};
 use parity_scale_codec::{Decode, Encode};
-
-use super::{
-	ChatFeedDecision, ChatFeedWrite, ChatStoredMessage,
-	feed::{ChatFeedFacts, ChatStoredMessageIds, chat_feed_lookup, decide_chat_feed_update},
-};
 
 /// The messages a host reads for one feed update, named by the ids the
 /// product gave them.
@@ -23,15 +18,9 @@ pub struct ChatFeedRead {
 	pub reply_to: Option<String>,
 }
 
-/// What the host holds for one [`ChatFeedRead`], at one moment.
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
-pub struct ChatFeedSnapshot {
-	/// The room, or `None` when the product hosts no room with that id.
-	pub room: Option<ChatFeedRoomSnapshot>,
-}
-
-/// A room that the product hosts, with the messages of one [`ChatFeedRead`].
+/// What the host holds for one [`ChatFeedRead`], at one moment, in a room
+/// that the product hosts. A store answers `None` for a room that the product
+/// does not host.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct ChatFeedRoomSnapshot {
@@ -65,7 +54,7 @@ pub struct ChatFeedApply {
 	/// What to read again inside the write transaction.
 	pub read: ChatFeedRead,
 	/// The snapshot the core decided from.
-	pub expected: ChatFeedSnapshot,
+	pub expected: Option<ChatFeedRoomSnapshot>,
 	/// The change to the store.
 	pub write: ChatFeedWrite,
 	/// The update, whose body the write stores.
@@ -81,78 +70,104 @@ pub enum ChatFeedApplyOutcome {
 	/// The room no longer reads as expected. The host wrote nothing.
 	Changed {
 		/// What the room reads as now.
-		current: ChatFeedSnapshot,
+		current: Option<ChatFeedRoomSnapshot>,
 	},
 }
 
-/// A snapshot that does not answer its read: it holds a message at an id
-/// that the read did not name.
-#[must_use]
-#[derive(Debug, PartialEq, Eq)]
-pub struct ChatFeedSnapshotMismatch;
+/// Who wrote a message the host stores.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+pub enum ChatMessageAuthor {
+	/// The host's user, through the host.
+	User,
+	/// The product of the room, as any of its participants.
+	Product,
+	/// Anyone else, such as the host itself.
+	Other,
+}
 
-/// What the host reads for `update`.
+/// A message that the host found at one of the ids of a [`ChatFeedRead`].
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct ChatStoredMessage {
+	/// The id under which the host stores the message.
+	pub stored_id: String,
+	/// Who wrote it.
+	pub author: ChatMessageAuthor,
+}
+
+/// The change one feed update makes to the store of a host.
 ///
-/// It names the message the update changes and the message a new or replaced
-/// message replies to, by the ids the product gave.
-pub fn chat_feed_read(update: &ChatFeedUpdate) -> ChatFeedRead {
-	let (message_id, reply) = match update {
-		ChatFeedUpdate::New(message) | ChatFeedUpdate::Replaced(message) => {
-			(&message.message_id, message.reply.as_ref().map(|reply| reply.message_id.clone()))
-		},
-		ChatFeedUpdate::Edited { message_id, .. } |
-		ChatFeedUpdate::ReactionPlaced { message_id, .. } |
-		ChatFeedUpdate::ReactionRemoved { message_id, .. } |
-		ChatFeedUpdate::StatusChanged { message_id, .. } |
-		ChatFeedUpdate::Deleted { message_id } => (message_id, None),
-	};
-	ChatFeedRead { message_id: message_id.clone(), reply_to: reply }
+/// A store makes the write in the transaction in which it checks the facts
+/// the core decided from.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+pub enum ChatFeedWrite {
+	/// Store the message of `New` under `stored_id`, written by the product
+	/// as its origin says, new and unread, with its own time and status.
+	Insert {
+		/// The id to store the message under.
+		stored_id: String,
+		/// The stored id of the message it replies to. `None` when it replies
+		/// to none, or to a message the room does not hold.
+		reply_to: Option<String>,
+	},
+	/// Replace the body of the message with the body of `Edited`, keep what
+	/// it replies to, mark it edited at `edited_at`, and keep exactly one
+	/// earlier revision of it: the replaced body.
+	Edit {
+		/// The stored id of the message.
+		stored_id: String,
+		/// Milliseconds since the Unix epoch.
+		edited_at: u64,
+	},
+	/// Replace the body and the reply of the message with those of
+	/// `Replaced`, in the same place. The edit mark of the message stays as
+	/// it is.
+	Replace {
+		/// The stored id of the message.
+		stored_id: String,
+		/// The stored id of the message it replies to. `None` when it replies
+		/// to none, or to a message the room does not hold.
+		reply_to: Option<String>,
+	},
+	/// Keep the reaction of this participant with this emoji on the message.
+	/// Placing it again changes nothing.
+	PlaceReaction {
+		/// The stored id of the message.
+		stored_id: String,
+		/// The participant.
+		participant_id: String,
+		/// The emoji.
+		emoji: String,
+	},
+	/// Remove the reaction of this participant with this emoji from the
+	/// message, if the host holds it.
+	RemoveReaction {
+		/// The stored id of the message.
+		stored_id: String,
+		/// The participant.
+		participant_id: String,
+		/// The emoji.
+		emoji: String,
+	},
+	/// Set the status of a message of the user.
+	SetStatus {
+		/// The stored id of the message.
+		stored_id: String,
+		/// The status, as the product sent it.
+		status: ChatMessageStatus,
+	},
+	/// Remove the message with its reactions, its revisions and its unread
+	/// mark. The chat list then shows the newest message that is left.
+	Delete {
+		/// The stored id of the message.
+		stored_id: String,
+	},
+	/// Store nothing: the update is accepted and changes nothing the host
+	/// stores.
+	Nothing,
+	/// The product stores the messages of the room. Store nothing; show the
+	/// update on an open room screen and in the chat list preview only.
+	ShowOnly,
 }
-
-/// Decide `update` from a snapshot of its room, with the chat room rules.
-///
-/// The room's `persist` comes from the snapshot, so a write checks the
-/// configuration it was decided with. A pushed id takes precedence over a
-/// bare id. A snapshot whose messages sit at ids that the read did not name
-/// is a mismatch.
-pub fn decide_chat_feed_from_snapshot(
-	update: ChatFeedUpdate,
-	snapshot: &ChatFeedSnapshot,
-) -> Result<ChatFeedDecision, ChatFeedSnapshotMismatch> {
-	let Some(room) = &snapshot.room else {
-		let lookup = chat_feed_lookup("", update);
-		let facts =
-			ChatFeedFacts { persist: false, room_exists: false, target: None, reply_target_id: None };
-		return Ok(decide_chat_feed_update(lookup, facts));
-	};
-	let lookup = chat_feed_lookup(&room.chat_key, update);
-	let target = first_match(&room.target, Some(&lookup.target))?;
-	let reply_target = first_match(&room.reply_to, lookup.reply_to.as_ref())?;
-	let facts = ChatFeedFacts {
-		persist: room.persist,
-		room_exists: true,
-		target,
-		reply_target_id: reply_target.map(|reply| reply.stored_id),
-	};
-	Ok(decide_chat_feed_update(lookup, facts))
-}
-
-fn first_match(
-	matches: &ChatFeedMatches,
-	ids: Option<&ChatStoredMessageIds>,
-) -> Result<Option<ChatStoredMessage>, ChatFeedSnapshotMismatch> {
-	let at = |found: &Option<ChatStoredMessage>, id: Option<&String>| match (found, id) {
-		(None, _) => true,
-		(Some(message), Some(id)) => &message.stored_id == id,
-		(Some(_), None) => false,
-	};
-	if !at(&matches.pushed, ids.map(|ids| &ids.pushed_id)) ||
-		!at(&matches.bare, ids.map(|ids| &ids.bare_id))
-	{
-		return Err(ChatFeedSnapshotMismatch);
-	}
-	Ok(matches.pushed.clone().or_else(|| matches.bare.clone()))
-}
-
-#[cfg(test)]
-mod tests;

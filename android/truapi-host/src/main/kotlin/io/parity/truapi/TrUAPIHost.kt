@@ -40,7 +40,7 @@ import kotlinx.coroutines.flow.conflate
 import uniffi.truapi.ChatFeedApply
 import uniffi.truapi.ChatFeedApplyOutcome
 import uniffi.truapi.ChatFeedRead
-import uniffi.truapi.ChatFeedSnapshot
+import uniffi.truapi.ChatFeedRoomSnapshot
 import uniffi.truapi.ChatMessageContent
 import uniffi.truapi.RenderContext
 import uniffi.truapi.NativeMaterialsObserver
@@ -677,7 +677,7 @@ interface ChatHostBridge {
 
     /**
      * Read a room of this product and the messages that [read] names, for the
-     * core to decide one feed update. The room is `null` when this product
+     * core to decide one feed update. The answer is `null` when this product
      * hosts no room with this id; `persist` is `true` when the room's current
      * configuration does not have `productSource`. For each id of [read],
      * look among the messages of this room only, at
@@ -686,7 +686,7 @@ interface ChatHostBridge {
      * for a failure of the host. The default throws.
      */
     @Throws(HostRejection::class)
-    suspend fun readFeed(roomId: String, read: ChatFeedRead): ChatFeedSnapshot =
+    suspend fun readFeed(roomId: String, read: ChatFeedRead): ChatFeedRoomSnapshot? =
         throw HostRejection.Rejected("this host does not serve feed updates")
 
     /**
@@ -999,7 +999,7 @@ private class ChatCallbackAdapter(private val bridge: ChatHostBridge) : NativeCh
 
     override fun servesFeed(): Boolean = bridge.servesFeed
 
-    override suspend fun readFeed(roomId: String, read: ChatFeedRead): ChatFeedSnapshot =
+    override suspend fun readFeed(roomId: String, read: ChatFeedRead): ChatFeedRoomSnapshot? =
         withHostRejection { bridge.readFeed(roomId, read) }
 
     override suspend fun applyFeed(roomId: String, apply: ChatFeedApply): ChatFeedApplyOutcome =

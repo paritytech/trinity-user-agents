@@ -5,7 +5,7 @@ use super::{
 use crate::{
 	host_logic::chat_rooms::test_fixtures::{
 		ANDROID_CONFIG, ANDROID_CONFIG_DEFAULT, ANDROID_PREVIEW, ANDROID_PREVIEW_HIDDEN,
-		ANDROID_PREVIEW_PINNED, hex, unhex,
+		ANDROID_PREVIEW_PINNED, unhex,
 	},
 	latest::{
 		ChatMessageBody, ChatMessageOrigin, ChatMessageStatus, ChatPreviewMessage,
@@ -33,7 +33,7 @@ fn empty_preview() -> ChatRoomPreview {
 #[test]
 fn the_wire_config_is_the_scale_value_of_the_wire_type() {
 	assert_eq!(
-		hex(&encode_chat_room_config(config(true, false), ChatDeclarationsLayout::Wire)),
+		hex::encode(encode_chat_room_config(config(true, false), ChatDeclarationsLayout::Wire)),
 		"0100"
 	);
 	assert_eq!(decode_chat_room_config(unhex("0001")), Some(config(false, true)));
@@ -42,7 +42,7 @@ fn the_wire_config_is_the_scale_value_of_the_wire_type() {
 #[test]
 fn the_android_config_keeps_its_first_layout() {
 	assert_eq!(
-		hex(&encode_chat_room_config(
+		hex::encode(encode_chat_room_config(
 			ChatRoomConfig::default(),
 			ChatDeclarationsLayout::AndroidRoom
 		)),
@@ -100,7 +100,7 @@ fn a_pinned_android_preview_with_an_image_badge_and_an_activity_keeps_its_frozen
 	};
 
 	assert_eq!(
-		hex(&encode_chat_room_preview(preview.clone(), ChatDeclarationsLayout::AndroidRoom)),
+		hex::encode(encode_chat_room_preview(preview.clone(), ChatDeclarationsLayout::AndroidRoom)),
 		ANDROID_PREVIEW_PINNED
 	);
 	assert_eq!(
@@ -218,7 +218,8 @@ fn an_android_preview_with_a_message_starts_with_a_version_byte() {
 		None
 	);
 	assert_eq!(
-		hex(&encode_chat_room_preview(empty_preview(), ChatDeclarationsLayout::AndroidRoom))[..2],
+		hex::encode(encode_chat_room_preview(empty_preview(), ChatDeclarationsLayout::AndroidRoom))
+			[..2],
 		*"00"
 	);
 }

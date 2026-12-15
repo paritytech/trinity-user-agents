@@ -202,7 +202,7 @@ final class MyChatBridge: ChatHostBridge, @unchecked Sendable {
 
     var servesFeed: Bool { true }
 
-    func readFeed(roomId: String, read: ChatFeedRead) throws -> ChatFeedSnapshot {
+    func readFeed(roomId: String, read: ChatFeedRead) throws -> ChatFeedRoomSnapshot? {
         store.snapshot(of: read, in: roomId)
     }
 

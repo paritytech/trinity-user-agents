@@ -688,7 +688,8 @@ fn a_posted_id_takes_no_id_the_room_holds_bare_or_scoped() {
 	let p = MockPlatform::new();
 	let product = mock_product();
 	create_room(&p, "lobby");
-	p.store_user_chat_message("lobby", "mock-message:0").expect("the product hosts the room");
+	p.store_user_chat_message("lobby", "mock-message:0")
+		.expect("the product hosts the room");
 	let update = |update: latest::ChatFeedUpdate| {
 		block_on(p.update_chat_feed(
 			&product,
@@ -911,7 +912,8 @@ fn a_simulated_disconnect_ends_the_response_stream_and_blocks_reconnect() {
 
 	assert_eq!(p.chain_status(), ChainStatus::Disconnected);
 	std::assert_matches!(
-		responses.next().now_or_never(), Some(None),
+		responses.next().now_or_never(),
+		Some(None),
 		"the disconnect must end the stream, not leave it pending",
 	);
 	assert!(
@@ -1418,4 +1420,53 @@ fn a_message_of_the_user_is_stored_once_in_a_room_the_product_hosts() {
 		faulty.store_user_chat_message("lobby", "u1"),
 		Err(UserChatMessageError::Fault { reason: "chat down".into() })
 	);
+}
+
+// The core passes `persist` from the room it read before the call, and the
+// room can change its source in between. The direct call follows the
+// `persist` it is given, as the `update_chat_feed` contract says, and not the
+// configuration the mock holds when the call arrives.
+#[test]
+fn a_direct_feed_update_follows_the_persist_it_is_given() {
+	let p = MockPlatform::new();
+	let product = mock_product();
+	let sourced = latest::ChatRoomConfig { product_source: true, ..Default::default() };
+	block_on(p.create_chat_room(
+		&product,
+		"sourced".to_string(),
+		latest::HostChatCreateRoomRequest { config: sourced, ..mock_room_request("sourced") },
+	))
+	.expect("room registration succeeds");
+	create_room(&p, "stored");
+	let update = |room_id: &str, persist: bool| {
+		block_on(p.update_chat_feed(
+			&product,
+			latest::HostChatUpdateFeedRequest {
+				room_id: room_id.to_string(),
+				update: new_message("m1"),
+			},
+			persist,
+		))
+		.expect("the mock answers the update")
+	};
+	let held = |room_id: &str| {
+		p.chat_room_declarations(room_id).map(|room| {
+			(room.messages, room.feed.iter().map(|record| record.persist).collect::<Vec<_>>())
+		})
+	};
+
+	assert_eq!(update("sourced", true), ChatFeedOutcome::Applied);
+	assert_eq!(update("stored", false), ChatFeedOutcome::Applied);
+
+	assert_eq!(
+		held("sourced"),
+		Some((
+			vec![ChatStoredMessage {
+				stored_id: "sourced/m1".into(),
+				author: ChatMessageAuthor::Product,
+			}],
+			vec![true]
+		))
+	);
+	assert_eq!(held("stored"), Some((vec![], vec![false])));
 }
