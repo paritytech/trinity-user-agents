@@ -1,5 +1,6 @@
 //! [`RevokeDetectionHint`]: what a cheque tells its recipient so that a
-//! deposit can tell a revoke that won from an NFT that has not arrived yet.
+//! deposit can tell a revoke that took the NFT from an NFT that has not
+//! arrived yet.
 
 use parity_scale_codec::{Decode, Encode, Error, Input};
 
@@ -20,7 +21,9 @@ pub struct RevokeDetectionHint {
 	pub value: HintValue,
 }
 
-/// At most 64 bytes. Decoding refuses a longer value.
+/// The value of a [`RevokeDetectionHint`], at most 64 bytes.
+///
+/// Decoding refuses a longer value.
 #[derive(Clone, Debug, PartialEq, Eq, Encode)]
 pub struct HintValue(Vec<u8>);
 

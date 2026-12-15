@@ -362,10 +362,10 @@ For version 1, `encrypted_secrets` is `E ‖ nonce ‖ ciphertext`:
 - The key is HKDF-SHA256 with no salt and empty info over the X25519 shared secret of the ephemeral secret and the
   recipient key: the `ReceiveKey` for `Ephemeral`, `encryption_key` for `Static`. A low-order recipient key is refused.
 - `ciphertext` is ChaCha20-Poly1305 under that key and nonce, with no associated data, of the SCALE-encoded
-  `Vec<SealedItem>` holding one entry per item, in the order of `items`.
+  `Vec<SealedChequeItem>` holding one entry per item, in the order of `items`.
 
 ```rust
-struct SealedItem {
+struct SealedChequeItem {
     // The item's 64-byte sr25519 secret key: the scalar, then the nonce, as schnorrkel's
     // `SecretKey::to_bytes` writes it, not the ed25519-expanded form
     secret: [u8; 64],
@@ -631,9 +631,9 @@ derive the key listed there.
 
 A deposit does not need the items to be at the cheque's keys yet: each transfer waits up to an hour for its key to
 hold an NFT, so a product does not have to wait for the sender's mint or transfer to land. A key that holds nothing by
-then is reported in `Status::Incomplete.failed`. A deposit that the sender's revoke beat is reported failed as soon as
-the host sees the revoke, as a revoke is. The host tells the revoke from an NFT that has not arrived by the hint the
-sender sealed with the item's secret.
+then is reported in `Status::Incomplete.failed`. A deposit that the sender's revoke beat is reported failed within
+about 30 seconds of the host seeing the revoke. The host tells the revoke from an NFT that has not arrived by the hint
+the sender sealed with the item's secret.
 
 #### Refund a cheque
 

@@ -66,8 +66,12 @@ fn deposit_cheque(ledger: &NftLedger) -> Result<(), StartImportError> {
 	let secrets = RootEntropy::new(TEST_ENTROPY).item_secrets(&slots).unwrap();
 	let keys = secrets.into_iter().map(|secret| ImportedItemKey::from_secret(secret).unwrap());
 	let operation = OperationKey::new(b"depositor", [8; 32]);
-	let request =
-		ImportRequest { operation, into: PURSE, keys: keys.collect(), revoke_hints: Default::default() };
+	let request = ImportRequest {
+		operation,
+		into: PURSE,
+		keys: keys.collect(),
+		revoke_hints: Default::default(),
+	};
 	block_on(ledger.start_imports(request))
 }
 
@@ -88,7 +92,8 @@ fn a_reclaim_moves_each_handed_off_key_into_a_fresh_key_of_its_purse() {
 	let slot =
 		|index| ItemSlot { purse: PURSE, installation: TEST_INSTALLATION, index: ItemIndex(index) };
 	let fresh = RootEntropy::new(TEST_ENTROPY).item_keys(&[slot(2), slot(3)]).unwrap();
-	let handed_off_revision = [100, 101].map(|instance| InstanceRevision { instance, state_nonce: 0 });
+	let handed_off_revision =
+		[100, 101].map(|instance| InstanceRevision { instance, state_nonce: 0 });
 	let expected: Vec<_> = (0..2)
 		.map(|index| TransferParams {
 			source: handed_off.keys[index],

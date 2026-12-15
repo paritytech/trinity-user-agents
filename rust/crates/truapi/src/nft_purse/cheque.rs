@@ -19,7 +19,7 @@ use crate::{
 	durable::RegistrationError,
 	host_logic::x25519_seal::{SealError, SealedBox, X25519PrivateKey},
 	nft::{
-		HandedOffSecret, HandoffError, HandoffRequest, HandoffTag, ImportedItemKey, ItemKey,
+		HandedOffItem, HandoffError, HandoffRequest, HandoffTag, ImportedItemKey, ItemKey,
 		ItemSecret, NftLedger, OperationKey, PurseId, ReclaimRequest, RevokeDetectionHint,
 		StartOperationError,
 	},
@@ -156,8 +156,8 @@ struct SealedChequeItem {
 	revoke_hint: Option<RevokeDetectionHint>,
 }
 
-impl From<&HandedOffSecret> for SealedChequeItem {
-	fn from(handed_off: &HandedOffSecret) -> Self {
+impl From<&HandedOffItem> for SealedChequeItem {
+	fn from(handed_off: &HandedOffItem) -> Self {
 		let secret = *handed_off.secret.as_bytes();
 		Self { secret, revoke_hint: handed_off.revoke_hint.clone() }
 	}
@@ -168,7 +168,7 @@ fn seal_cheque(
 	to: &NftPurseChequeDestination,
 	id: NftPurseChequeId,
 	items: &BTreeSet<ItemKey>,
-	secrets: &[HandedOffSecret],
+	secrets: &[HandedOffItem],
 ) -> Result<NftPurseCheque, SealError> {
 	let entries: Vec<SealedChequeItem> = secrets.iter().map(SealedChequeItem::from).collect();
 	let plaintext = Zeroizing::new(entries.encode());
@@ -241,8 +241,7 @@ pub enum CorruptedCheque {
 pub struct OpenedCheque {
 	/// Each listed item with its secret, in the listed order.
 	pub keys: Vec<ImportedItemKey>,
-	/// What the sender said about where each key's NFT stood at the key, for
-	/// the keys it said it about.
+	/// The sender's hint for each key it gave one.
 	pub revoke_hints: BTreeMap<ItemKey, RevokeDetectionHint>,
 }
 

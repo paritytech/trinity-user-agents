@@ -10,8 +10,8 @@ use super::*;
 use crate::{
 	encrypted_storage::MemoryEncryptedStorage,
 	nft::{
-		AllocateItemsError, ImportedSecretStore, NftLedger, NftLedgerDeps, PurseTag, UnknownPurse,
-		RevokeDetectionHint,
+		AllocateItemsError, ImportedSecretStore, NftLedger, NftLedgerDeps, PurseTag,
+		RevokeDetectionHint, UnknownPurse,
 		testing::{imported_test_key, scarcity_revoke_hint, test_ledger_deps},
 	},
 	store::{Db, open_temporary_core_db},
@@ -119,8 +119,10 @@ fn an_import_starts_each_move_at_the_revision_its_hint_gives() {
 
 	block_on(importer.ledger.start_imports(request)).unwrap();
 
-	let revisions: BTreeMap<_, _> =
-		stored_params(&importer).iter().map(|params| (params.source, params.source_revision)).collect();
+	let revisions: BTreeMap<_, _> = stored_params(&importer)
+		.iter()
+		.map(|params| (params.source, params.source_revision))
+		.collect();
 	let expected = BTreeMap::from([
 		(hinted, Some(InstanceRevision { instance: 42, state_nonce: 3 })),
 		(other_format, None),

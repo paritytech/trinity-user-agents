@@ -26,7 +26,7 @@ mod standing;
 #[cfg(test)]
 mod testing;
 
-pub use handoff::{HandedOffSecret, HandoffError, HandoffRequest, HandoffTag};
+pub use handoff::{HandedOffItem, HandoffError, HandoffRequest, HandoffTag};
 pub use holding::{HeldItem, TrackedHolding, holding_change_tag};
 pub use import::{ImportRequest, StartImportError};
 pub use imported_secrets::ImportedSecretStore;

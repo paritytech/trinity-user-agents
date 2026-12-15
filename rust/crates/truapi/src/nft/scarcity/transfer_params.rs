@@ -76,14 +76,18 @@ impl InstanceRevision {
 	pub fn is_passed_by(&self, now: Option<ScarcityNft>) -> bool {
 		now.is_some_and(|nft| nft.state_nonce > self.state_nonce)
 	}
+}
 
-	/// The revision `hint` carries, or `None` when it is not a Scarcity hint
-	/// or its value does not decode.
-	pub fn from_revoke_detection_hint(hint: &RevokeDetectionHint) -> Option<Self> {
+/// The revision a Scarcity hint carries. Fails for a hint in another format
+/// or a value that does not decode.
+impl TryFrom<&RevokeDetectionHint> for InstanceRevision {
+	type Error = parity_scale_codec::Error;
+
+	fn try_from(hint: &RevokeDetectionHint) -> Result<Self, Self::Error> {
 		if hint.tag != SCARCITY_HINT_TAG {
-			return None;
+			return Err("the hint is not in the Scarcity format".into());
 		}
-		Self::decode_all(&mut hint.value.as_bytes()).ok()
+		Self::decode_all(&mut hint.value.as_bytes())
 	}
 }
 

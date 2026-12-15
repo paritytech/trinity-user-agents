@@ -83,10 +83,11 @@ impl NftPurses {
 	) -> Result<(), DepositRefusal> {
 		self.validate_deposit(depositor, cheque, to).await?;
 		let secret = self.recipient_secret(&cheque.recipient).await?;
-		let opened = open_cheque(&secret, cheque)?;
+		let OpenedCheque { keys, revoke_hints } = open_cheque(&secret, cheque)?;
 		let operation = deposit_operation(depositor, &cheque.id);
-		let OpenedCheque { keys, revoke_hints } = opened;
-		self.ledger.start_imports(ImportRequest { operation, into: to, keys, revoke_hints }).await?;
+		self.ledger
+			.start_imports(ImportRequest { operation, into: to, keys, revoke_hints })
+			.await?;
 		Ok(())
 	}
 

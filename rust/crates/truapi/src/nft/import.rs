@@ -33,8 +33,7 @@ pub struct ImportRequest {
 	pub into: PurseId,
 	/// The keys the items are moved from, with their secrets.
 	pub keys: Vec<ImportedItemKey>,
-	/// What the sender said about where each key's NFT stood at the key, for
-	/// the keys it said it about.
+	/// The sender's hint for each key it gave one.
 	pub revoke_hints: BTreeMap<ItemKey, RevokeDetectionHint>,
 }
 
@@ -70,7 +69,7 @@ impl ImportRequest {
 	pub fn plan(&self) -> ImportPlan {
 		let sources = self.keys.iter().map(ImportedItemKey::key).collect();
 		let source_revisions = self.revoke_hints.iter().filter_map(|(key, hint)| {
-			InstanceRevision::from_revoke_detection_hint(hint).map(|revision| (*key, revision))
+			InstanceRevision::try_from(hint).ok().map(|revision| (*key, revision))
 		});
 		ImportPlan {
 			operation: self.operation.clone(),
@@ -114,10 +113,10 @@ pub fn plan_imports(
 		.collect())
 }
 
-/// The params of moving the NFT `source` will hold, at `source_revision` when
-/// the sender said so, to `destination`, signed with the imported secret of
-/// `source` and given up at `give_up_after`. The revision lets the move give
-/// up once the sender's revoke takes the NFT.
+/// The params of moving the NFT at `source` to `destination`, signed with the
+/// imported secret of `source` and given up at `give_up_after`.
+/// `source_revision` is the revision the sender's hint names. It lets the move
+/// give up once the sender's revoke takes the NFT.
 fn import_params(
 	source: ItemKey,
 	source_revision: Option<InstanceRevision>,

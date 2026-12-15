@@ -32,11 +32,11 @@ pub struct HandoffRequest {
 }
 
 /// The secret of one handed-off item, as the seal receives it.
-pub struct HandedOffSecret {
+pub struct HandedOffItem {
 	/// The item's secret.
 	pub secret: ItemSecret,
 	/// Where the item's NFT stands at its key, for the recipient to tell a
-	/// revoke that won from an NFT that has not arrived. `None` before the
+	/// revoke that took the NFT from an NFT that has not arrived. `None` before the
 	/// tracker recorded the NFT's revision.
 	pub revoke_hint: Option<RevokeDetectionHint>,
 }
@@ -107,9 +107,9 @@ fn validate_item_movable_by_recipient<E>(
 	Err(HandoffError::ItemsMovesExhausted(exhausted))
 }
 
-/// Records each of `sealed`, the keys of `request` as the seal saw them, as
-/// handed off at the revision the seal saw, after checking again that the tag
-/// is unused and every key is idle with a fee-less move left.
+/// Records each key of `sealed` as handed off at the revision the cheque was
+/// sealed with. Checks again first that the tag of `request` is unused and
+/// every key is idle with a fee-less move left.
 pub fn record_handoff<E>(
 	tx: &rusqlite::Transaction<'_>,
 	request: &HandoffRequest,

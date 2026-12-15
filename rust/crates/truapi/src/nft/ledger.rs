@@ -7,7 +7,7 @@ use futures::{StreamExt, stream::BoxStream};
 
 use super::{
 	dao,
-	handoff::{HandedOffSecret, HandoffError, HandoffRequest, record_handoff, validate_handoff},
+	handoff::{HandedOffItem, HandoffError, HandoffRequest, record_handoff, validate_handoff},
 	holding::{TrackedHolding, holding_change_tag, record_holdings},
 	import::{
 		ImportPlan, ImportRequest, StartImportError, plan_imports, validate_imports_can_start,
@@ -170,8 +170,10 @@ impl NftLedger {
 		if items.is_empty() {
 			return Err(RegistrationError::Hook(StartOperationError::NoItems));
 		}
-		let payments =
-			self.prepare_transfer_fee_payment(&request).await.map_err(RegistrationError::Hook)?;
+		let payments = self
+			.prepare_transfer_fee_payment(&request)
+			.await
+			.map_err(RegistrationError::Hook)?;
 		let installation = self.current_installation().await?;
 		let planned = self.planned_transfers(request, installation, payments);
 		self.durable
@@ -224,8 +226,10 @@ impl NftLedger {
 		request: &TransferRequest,
 	) -> Result<MovePayments, StartOperationError> {
 		let read_request = request.clone();
-		let items =
-			self.db.read(move |conn| Ok(validated_transfer_sources(conn, &read_request))).await??;
+		let items = self
+			.db
+			.read(move |conn| Ok(validated_transfer_sources(conn, &read_request)))
+			.await??;
 		let sources = items.iter().map(|item| (item.key, item.moves)).collect();
 		self.prepare_fee_payment(sources, DestinationKind::Holder).await
 	}
@@ -238,8 +242,10 @@ impl NftLedger {
 		request: &ReturnRequest,
 	) -> Result<MovePayments, StartOperationError> {
 		let read_request = request.clone();
-		let items =
-			self.db.read(move |conn| Ok(validated_return_items(conn, &read_request))).await??;
+		let items = self
+			.db
+			.read(move |conn| Ok(validated_return_items(conn, &read_request)))
+			.await??;
 		let sources = items.available.iter().map(|item| (item.key, item.moves)).collect();
 		self.prepare_fee_payment(sources, DestinationKind::ChequeKey).await
 	}
@@ -332,8 +338,10 @@ impl NftLedger {
 		&self,
 		request: ReturnRequest,
 	) -> Result<StartedReturn, RegistrationError<StartOperationError>> {
-		let payments =
-			self.prepare_return_fee_payment(&request).await.map_err(RegistrationError::Hook)?;
+		let payments = self
+			.prepare_return_fee_payment(&request)
+			.await
+			.map_err(RegistrationError::Hook)?;
 		let group = request.operation.group().clone();
 		let import = request.import.clone();
 		let planned = DurableRequest::deferred_in(nft_domain(), Some(group), move |tx| {
@@ -404,7 +412,7 @@ impl NftLedger {
 		record: Record,
 	) -> Result<T, HandoffError<E>>
 	where
-		Seal: FnOnce(&[HandedOffSecret]) -> Result<T, E>,
+		Seal: FnOnce(&[HandedOffItem]) -> Result<T, E>,
 		Record: FnOnce(&rusqlite::Transaction<'_>, &T) -> Result<(), DbError> + Send + 'static,
 		T: Send + 'static,
 		E: Send + 'static,
@@ -443,12 +451,14 @@ impl NftLedger {
 	fn handed_off_secrets<E>(
 		&self,
 		items: &[IdleItem],
-	) -> Result<Vec<HandedOffSecret>, HandoffError<E>> {
+	) -> Result<Vec<HandedOffItem>, HandoffError<E>> {
 		let slots: Vec<ItemSlot> = items.iter().map(|item| item.slot).collect();
 		let secrets = self.secrets.derive_item_secrets(&slots).map_err(HandoffError::Secrets)?;
 		let hints = items.iter().map(|item| item.revision.map(RevokeDetectionHint::from));
 		let handed_off = secrets.into_iter().zip(hints);
-		Ok(handed_off.map(|(secret, revoke_hint)| HandedOffSecret { secret, revoke_hint }).collect())
+		Ok(handed_off
+			.map(|(secret, revoke_hint)| HandedOffItem { secret, revoke_hint })
+			.collect())
 	}
 
 	/// Checks, in a read, that `request` can be handed off under `budget`, and
