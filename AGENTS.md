@@ -361,13 +361,14 @@ Two ways to lose work that involve no pushing at all:
 ## Host telemetry
 
 - Follow the Conventions section of `docs/design/host-telemetry.md` for anything
-  that sends telemetry from a host. Read it before adding an event, a log line
+  that sends telemetry from a host. Read it before adding a signal, a log line
   or a metric, and before touching a sender. It covers which Sentry product a
-  signal belongs in and how its level decides that, which field a captured
-  event is queried on, why every captured event sets a fingerprint, and what
-  the core's marker table decides. Its `Adding a signal` subsection shows what
-  a host event looks like on each host, how a core log line is registered and
-  raised, and how to check one in Sentry.
+  signal belongs in and why that follows from who raised it, which field a
+  captured event is queried on, why every captured event sets a fingerprint,
+  what goes on the trail an issue carries, and what the core's marker table
+  decides. Its `Adding a signal` subsection shows what a host signal looks like
+  on each host, how a core marker is registered and raised, and how to check
+  one in Sentry.
 - A funding fact the core emits is a `CoreEvent` under a `truapi.funding.*`
   marker whose entry in `markers.rs` documents its attributes, built in
   `runtime/funding_telemetry.rs`. The table keeps every one of them on the
