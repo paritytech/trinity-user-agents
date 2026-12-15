@@ -5,7 +5,6 @@
 //! [is permanent](PaymentAssetReadError::is_permanent).
 
 use core::time::Duration;
-use std::sync::Arc;
 
 use rusqlite::Connection;
 use subxt::{
@@ -23,7 +22,6 @@ use super::{
 use crate::{
 	chain::{ChainHeads, StorageWatchError, WatchedStorage},
 	store::{Db, DbError},
-	time::Timer,
 };
 
 /// How long a read waits before it tries again after a failure that is not
@@ -36,8 +34,8 @@ const RETRY_DELAY: Duration = Duration::from_secs(30);
 pub enum PaymentAssetReadError {
 	/// A chain did not answer, answered with a value that does not decode as
 	/// the entry's type, or its runtime does not declare an entry the read
-	/// needs with the keys it reads. Only the last is permanent; the other two
-	/// may pass.
+	/// needs with the keys it reads. Only the first may pass: the other two
+	/// hold until the chain's runtime changes.
 	#[error(transparent)]
 	Chain(#[from] StorageWatchError),
 	/// The runtime of the chain that issues the asset has no such pallet.
@@ -69,11 +67,11 @@ pub enum PaymentAssetReadError {
 impl PaymentAssetReadError {
 	/// Whether reading again cannot help.
 	///
-	/// Every failure is permanent except the two [`Self::Chain`] failures
-	/// that may pass.
+	/// Every failure is permanent except a chain that did not answer.
 	pub fn is_permanent(&self) -> bool {
 		match self {
-			Self::Chain(error) => error.is_permanent(),
+			Self::Chain(StorageWatchError::Chain(_)) => false,
+			Self::Chain(_) => true,
 			Self::NoPallet { .. } | Self::NotIssued { .. } | Self::Symbol | Self::NoCopy { .. } => {
 				true
 			},
@@ -260,12 +258,11 @@ struct AssetDetails {
 
 /// What reading a payment asset's facts reads from and writes to.
 pub struct PaymentAssetReads<C> {
-	/// The chains, by genesis hash.
+	/// The chains, by genesis hash, whose clock a read waits on before it
+	/// tries again.
 	pub chain: C,
 	/// The core database the facts are kept in.
 	pub db: Db,
-	/// The clock a read waits on before it tries again.
-	pub timer: Arc<dyn Timer>,
 }
 
 impl<C> PaymentAssetReads<C>
@@ -293,7 +290,7 @@ where
 				},
 				Err(error) => {
 					tracing::info!("reading the payment asset's facts again later: {error}");
-					self.timer.sleep(RETRY_DELAY).await;
+					self.chain.timer().sleep(RETRY_DELAY).await;
 				},
 			}
 		};

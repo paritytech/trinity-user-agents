@@ -1140,11 +1140,7 @@ impl HostRuntime<SigningHost> {
 	) -> Option<crate::BackgroundTask> {
 		let chains = crate::stack::PaymentAssetChains::of(services)?;
 		let db = self.services.core_db().ok()?;
-		let reads = crate::stack::PaymentAssetReads {
-			chain: self.services.chain.clone(),
-			db,
-			timer: Arc::new(crate::time::RealTimer),
-		};
+		let reads = crate::stack::PaymentAssetReads { chain: self.services.chain.clone(), db };
 		Some(self.services.spawner.create_task(reads.run(chains, changed)))
 	}
 
