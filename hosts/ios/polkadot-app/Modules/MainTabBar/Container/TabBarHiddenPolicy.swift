@@ -4,9 +4,14 @@ import UIKit
 enum TabBarHiddenPolicy {
     static func deriveFoldState(
         in stack: [UIViewController],
-        showing target: UIViewController
+        showing target: UIViewController,
+        isAlwaysShown: Bool
     ) -> TabBarFoldDerived {
         if chromeIsHidden(target) {
+            return .hidden
+        }
+
+        if isAlwaysShown, target is TabBarChromeHidesWhenAlwaysShown {
             return .hidden
         }
 
