@@ -8,7 +8,6 @@
 /// under `<chat_key>/<message_id>`, where `chat_key` is the host's own text
 /// form of the id of the room's chat. A message the host made, such as a
 /// message of the user, keeps the id the host gave it.
-#[cfg_attr(not(target_arch = "wasm32"), uniffi::export)]
 pub fn chat_stored_message_id(chat_key: &str, message_id: &str) -> String {
 	format!("{chat_key}/{message_id}")
 }

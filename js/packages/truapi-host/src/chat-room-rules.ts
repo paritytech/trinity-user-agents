@@ -60,8 +60,8 @@ export interface ChatStoredMessageIds {
   bareId: string;
 }
 
-/** What a host reads before it decides a feed update. */
-export interface ChatFeedLookup {
+/** A feed update prepared for its decision: what a host reads to decide it. */
+export interface PreparedChatFeedUpdate {
   change: ChatFeedChange;
   /** The message the update names. */
   target: ChatStoredMessageIds;
@@ -73,7 +73,7 @@ export interface ChatFeedLookup {
 /** Who wrote a message the host stores. */
 export type ChatMessageAuthor = "User" | "Product" | "Other";
 
-/** A message the host found at one of the ids of a lookup. */
+/** A message the host found at one of the ids of a prepared update. */
 export interface ChatStoredMessage {
   storedId: string;
   author: ChatMessageAuthor;
@@ -84,7 +84,7 @@ export interface ChatFeedFacts {
   persist: boolean;
   roomExists: boolean;
   target?: ChatStoredMessage;
-  /** The first id of the lookup's `replyTo` that the room holds. */
+  /** The first id of the prepared update's `replyTo` that the room holds. */
   replyTargetId?: string;
 }
 
@@ -126,9 +126,6 @@ export type ChatRoomConfigDecision =
   | { tag: "Unchanged"; value?: undefined }
   | { tag: "Store"; value: { config: Uint8Array; discardHistory: boolean } };
 
-/** What a host does with `deleteChatRoom`. */
-export type ChatRoomDeleteDecision = "Delete" | "NothingToDelete";
-
 const reaction = scale.Struct({
   participantId: scale.str,
   emoji: scale.str,
@@ -149,12 +146,12 @@ const ChatStoredMessageIdsCodec = scale.Struct({
   bareId: scale.str,
 }) as Codec<ChatStoredMessageIds>;
 
-const ChatFeedLookupCodec = scale.Struct({
+const PreparedChatFeedUpdateCodec = scale.Struct({
   change: ChatFeedChangeCodec,
   target: ChatStoredMessageIdsCodec,
   replyTo: scale.Option(ChatStoredMessageIdsCodec),
   namesTheUser: scale.bool,
-}) as Codec<ChatFeedLookup>;
+}) as Codec<PreparedChatFeedUpdate>;
 
 const ChatStoredMessageCodec = scale.Struct({
   storedId: scale.str,
@@ -203,17 +200,20 @@ const ChatRoomConfigDecisionCodec = scale.TaggedUnion({
   Store: scale.Struct({ config: scale.Bytes(), discardHistory: scale.bool }),
 }) as Codec<ChatRoomConfigDecision>;
 
-/** The four rule calls, at the indices `call.rs` pins. */
+/** The three rule calls, at the indices `call.rs` pins. Index 6 is retired. */
 const ChatRoomRuleCallCodec = scale.indexedTaggedUnion({
-  FeedLookup: [
+  PrepareFeedUpdate: [
     3,
     scale.Struct({ chatKey: scale.str, update: ChatFeedUpdate }),
   ] as const,
-  DecideFeedUpdate: [
+  FeedDecision: [
     4,
-    scale.Struct({ lookup: ChatFeedLookupCodec, facts: ChatFeedFactsCodec }),
+    scale.Struct({
+      prepared: PreparedChatFeedUpdateCodec,
+      facts: ChatFeedFactsCodec,
+    }),
   ] as const,
-  DecideRoomConfig: [
+  RoomConfigDecision: [
     5,
     scale.Struct({
       stored: scale.Option(scale.Bytes()),
@@ -225,44 +225,42 @@ const ChatRoomRuleCallCodec = scale.indexedTaggedUnion({
       layout: scale.Status("Wire", "AndroidRoom"),
     }),
   ] as const,
-  DecideRoomDelete: [6, scale.Struct({ hostedByProduct: scale.bool })] as const,
 });
 
 /** The answers to those calls, at the index of their call. */
 const ChatRoomRuleAnswerCodec = scale.indexedTaggedUnion({
-  FeedLookup: [3, ChatFeedLookupCodec] as const,
-  DecideFeedUpdate: [4, ChatFeedDecisionCodec] as const,
-  DecideRoomConfig: [5, ChatRoomConfigDecisionCodec] as const,
-  DecideRoomDelete: [6, scale.Status("Delete", "NothingToDelete")] as const,
+  PrepareFeedUpdate: [3, PreparedChatFeedUpdateCodec] as const,
+  FeedDecision: [4, ChatFeedDecisionCodec] as const,
+  RoomConfigDecision: [5, ChatRoomConfigDecisionCodec] as const,
 });
 
 type RuleCall = Parameters<typeof ChatRoomRuleCallCodec.enc>[0];
 
 interface RuleAnswers {
-  FeedLookup: ChatFeedLookup;
-  DecideFeedUpdate: ChatFeedDecision;
-  DecideRoomConfig: ChatRoomConfigDecision;
-  DecideRoomDelete: ChatRoomDeleteDecision;
+  PrepareFeedUpdate: PreparedChatFeedUpdate;
+  FeedDecision: ChatFeedDecision;
+  RoomConfigDecision: ChatRoomConfigDecision;
 }
 
 /** The rules a host calls, each answered by the core. */
 export interface ChatRoomRules {
-  /** What to read to decide `update` in the room with chat key `chatKey`. */
-  feedLookup(chatKey: string, update: ChatFeedUpdate): ChatFeedLookup;
-  /** Decide one feed update from its lookup and the facts read. */
-  decideFeedUpdate(
-    lookup: ChatFeedLookup,
+  /** Prepare `update` in the room with chat key `chatKey`: what to read. */
+  prepareFeedUpdate(
+    chatKey: string,
+    update: ChatFeedUpdate,
+  ): PreparedChatFeedUpdate;
+  /** Decide one prepared feed update from the facts read. */
+  feedDecision(
+    prepared: PreparedChatFeedUpdate,
     facts: ChatFeedFacts,
   ): ChatFeedDecision;
   /** Decide the configuration that `createChatRoom` asks for. */
-  decideRoomConfig(
+  roomConfigDecision(
     stored: Uint8Array | undefined,
     requested: ChatRoomConfig,
     support: ChatHostRoomSupport,
     layout: ChatDeclarationsLayout,
   ): ChatRoomConfigDecision;
-  /** Decide `deleteChatRoom`. */
-  decideRoomDelete(hostedByProduct: boolean): ChatRoomDeleteDecision;
 }
 
 /** Typed calls over the core's `chatRoomRule` export. */
@@ -282,16 +280,14 @@ export function chatRoomRules(rule: ChatRoomRule): ChatRoomRules {
   }
 
   return {
-    feedLookup: (chatKey, update) =>
-      call({ tag: "FeedLookup", value: { chatKey, update } }),
-    decideFeedUpdate: (lookup, facts) =>
-      call({ tag: "DecideFeedUpdate", value: { lookup, facts } }),
-    decideRoomConfig: (stored, requested, support, layout) =>
+    prepareFeedUpdate: (chatKey, update) =>
+      call({ tag: "PrepareFeedUpdate", value: { chatKey, update } }),
+    feedDecision: (prepared, facts) =>
+      call({ tag: "FeedDecision", value: { prepared, facts } }),
+    roomConfigDecision: (stored, requested, support, layout) =>
       call({
-        tag: "DecideRoomConfig",
+        tag: "RoomConfigDecision",
         value: { stored, requested, support, layout },
       }),
-    decideRoomDelete: (hostedByProduct) =>
-      call({ tag: "DecideRoomDelete", value: { hostedByProduct } }),
   };
 }

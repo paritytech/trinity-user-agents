@@ -1,10 +1,10 @@
 use super::{
-	ChatListBadge, ChatListLine, ChatListOrderKey, ChatListRow, ChatListRowFacts, chat_list_order,
+	ChatListLine, ChatListOrderKey, ChatListRow, ChatListRowFacts, chat_list_order,
 	chat_list_row,
 };
 use crate::{
 	host_logic::chat_rooms::{
-		ChatDeclarationsLayout, encode_chat_room_config, encode_chat_room_preview,
+		ChatDeclarationsLayout, declarations::encode_chat_room_config, encode_chat_room_preview,
 	},
 	latest::{
 		ChatMessageBody, ChatMessageOrigin, ChatMessageStatus, ChatPreviewMessage,
@@ -48,7 +48,6 @@ fn facts(product_source: bool, preview: Option<ChatRoomPreview>) -> ChatListRowF
 		)),
 		stored_preview: preview.map(|preview| encode_chat_room_preview(preview, LAYOUT)),
 		layout: LAYOUT,
-		host_unread_count: 4,
 		host_unseen_reaction: true,
 	}
 }
@@ -60,8 +59,7 @@ fn a_room_without_a_preview_shows_what_the_host_holds() {
 		ChatListRow {
 			pinned: false,
 			product_time: None,
-			badge: ChatListBadge::Count { count: 4 },
-			declared_unread: None,
+			badge: None,
 			line: ChatListLine::HostLastMessage,
 			unseen_reaction: true,
 		}
@@ -69,21 +67,20 @@ fn a_room_without_a_preview_shows_what_the_host_holds() {
 }
 
 #[test]
-fn a_declared_badge_replaces_the_host_count() {
-	let row = |badge| chat_list_row(facts(false, Some(ChatRoomPreview { badge, ..preview() })));
-
-	assert_eq!(row(None).badge, ChatListBadge::Count { count: 4 });
-	assert_eq!(row(None).declared_unread, None);
-	let counted = row(Some(ChatRoomBadge::UnreadCount { count: 7 }));
-	assert_eq!(
-		(counted.badge, counted.declared_unread),
-		(ChatListBadge::Count { count: 7 }, Some(7))
-	);
-	let zero = row(Some(ChatRoomBadge::UnreadCount { count: 0 }));
-	assert_eq!((zero.badge, zero.declared_unread), (ChatListBadge::None, Some(0)));
+fn the_row_carries_the_declared_badge_as_declared() {
+	let badge = |badge| {
+		chat_list_row(facts(false, Some(ChatRoomPreview { badge, ..preview() }))).badge
+	};
 	let icon = ImageSource::Bulletin("cid".into());
-	let image = row(Some(ChatRoomBadge::Image { icon: icon.clone() }));
-	assert_eq!((image.badge, image.declared_unread), (ChatListBadge::Image { icon }, Some(0)));
+
+	for declared in [
+		None,
+		Some(ChatRoomBadge::UnreadCount { count: 7 }),
+		Some(ChatRoomBadge::UnreadCount { count: 0 }),
+		Some(ChatRoomBadge::Image { icon }),
+	] {
+		assert_eq!(badge(declared.clone()), declared);
+	}
 }
 
 #[test]
