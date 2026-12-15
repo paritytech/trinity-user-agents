@@ -93,7 +93,7 @@ fn keys_moving_or_moved(
 	let transfers = progress_of(group)?;
 	Ok(latest_per_source(transfers)
 		.into_iter()
-		.filter(|transfer| transfer.state != TransferState::Failed)
+		.filter(|transfer| !matches!(transfer.state, TransferState::Failed(_)))
 		.map(|transfer| transfer.consumed)
 		.collect())
 }

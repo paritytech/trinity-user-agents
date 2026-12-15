@@ -135,8 +135,8 @@ PGAS budget.
 | `deposit`, `revoke_cheque` | never: a sender leaves every handed-off item a fee-less move |
 
 A move whose claim fails, for example when the user has no personhood or no claim slot left today, is
-reported in `Status::Incomplete.failed`. So is a `deposit` or `revoke_cheque` move of an item with no
-fee-less move left. A call over an item whose moves the host has not read from the chain yet answers
+reported in `Status::Incomplete.failed` as `Unfunded`. A `deposit` or `revoke_cheque` move of an item with no
+fee-less move left is reported there as `MovesExhausted`. A call over an item whose moves the host has not read from the chain yet answers
 `ItemUnavailable`, and the product calls again.
 
 ### Purse management
@@ -287,10 +287,28 @@ enum Status {
     // Terminal. All transactions are settled and some of them failed.
     Incomplete {
         cleared: Vec<ClearedItem>,
-        // Source keys of the failed items
-        failed: Vec<ItemKey>,
+        failed: Vec<FailedItem>,
         reference: ClearingReference,
     },
+}
+
+struct FailedItem {
+    // Source item, from the origin purse or from the cheque
+    key: ItemKey,
+    reason: FailureReason,
+}
+
+enum FailureReason {
+    // Someone else moved the item first, such as the sender's revoke beating a deposit,
+    // or the recipient's deposit beating a revoke
+    MovedByOtherParty,
+    // The item did not reach its source key, or the host could not sign its move, in time
+    TimedOut,
+    // The move needed a PGAS claim to pay its fee, and the claim failed
+    Unfunded,
+    // The move had to be fee-less, and the item has no fee-less move left
+    MovesExhausted,
+    Other,
 }
 
 struct ClearedItem {
@@ -554,8 +572,9 @@ enum RevokeChequeError {
 }
 ```
 
-Each move waits up to 30 minutes for its key to hold an NFT. A key the recipient emptied first is reported in
-`Status::Incomplete.failed` as soon as the host sees the deposit. That is the best block that includes the deposit
+Each move waits up to 30 minutes for its key to hold an NFT, and a key that holds nothing by then is reported in
+`Status::Incomplete.failed` as `TimedOut`. A key the recipient emptied first is reported there as `MovedByOtherParty`
+as soon as the host sees the deposit. That is the best block that includes the deposit
 when the revoke's move was not submitted yet, and the finalized block otherwise. A reorg can drop a deposit seen in a
 best block, and the key is then reported failed while its NFT is back at it. Revoking again moves it.
 
@@ -631,9 +650,9 @@ derive the key listed there.
 
 A deposit does not need the items to be at the cheque's keys yet: each transfer waits up to an hour for its key to
 hold an NFT, so a product does not have to wait for the sender's mint or transfer to land. A key that holds nothing by
-then is reported in `Status::Incomplete.failed`. A deposit that the sender's revoke beat is reported failed within
-about 30 seconds of the host seeing the revoke. The host tells the revoke from an NFT that has not arrived by the hint
-the sender sealed with the item's secret.
+then is reported in `Status::Incomplete.failed` as `TimedOut`. A deposit that the sender's revoke beat is reported
+there as `MovedByOtherParty` within about 30 seconds of the host seeing the revoke. The host tells the revoke from an
+NFT that has not arrived by the hint the sender sealed with the item's secret.
 
 #### Refund a cheque
 

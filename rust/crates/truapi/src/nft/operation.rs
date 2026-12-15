@@ -17,6 +17,7 @@ use super::{
 	purse::PurseId,
 	scarcity::{TRANSFER_WAIT_LIMIT_SECS, TransferParams, TransferSigner},
 	standing::{IdleItem, ItemRefusal, idle_items},
+	transfer_failure::TransferFailure,
 };
 use crate::{
 	durable::{
@@ -268,17 +269,20 @@ pub enum TransferState {
 		/// Whether that block is finalized.
 		finalized: bool,
 	},
-	/// It can no longer land.
-	Failed,
+	/// It can no longer land, for this cause.
+	Failed(TransferFailure),
 }
 
-impl From<DurableTxStatus> for TransferState {
-	fn from(status: DurableTxStatus) -> Self {
-		match status {
+impl From<&DurableTxState> for TransferState {
+	fn from(transfer: &DurableTxState) -> Self {
+		match transfer.status {
 			DurableTxStatus::PendingSubmission | DurableTxStatus::Pending => Self::Waiting,
 			DurableTxStatus::PendingSuccess { .. } => Self::Landed { finalized: false },
 			DurableTxStatus::FinalizedSuccess { .. } => Self::Landed { finalized: true },
-			DurableTxStatus::Failure(_) => Self::Failed,
+			DurableTxStatus::Failure(_) => {
+				let reason = transfer.give_up_reason.as_ref();
+				Self::Failed(TransferFailure::of_failed_transfer(transfer.status, reason))
+			},
 		}
 	}
 }
@@ -314,7 +318,7 @@ fn transfer_progress(state: DurableTxState) -> Result<TransferProgress, DbError>
 		consumed: params.source,
 		minted: params.destination,
 		tx_hash: state.tx_hash,
-		state: TransferState::from(state.status),
+		state: TransferState::from(&state),
 	})
 }
 

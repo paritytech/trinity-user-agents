@@ -220,8 +220,8 @@ impl DomainRun {
 			Preparation::Ready { extrinsic, params } => {
 				start_built_attempt(&engine, id, genesis, extrinsic, params).await;
 			},
-			Preparation::GiveUp => {
-				give_up_submission(&engine, id).await;
+			Preparation::GiveUp(reason) => {
+				give_up_submission(&engine, id, reason).await;
 			},
 			Preparation::Wait(WaitCondition::AskAgain) => {},
 			Preparation::Wait(WaitCondition::Tag(tag)) => self.schedule.wait_for_tag(id, tag),

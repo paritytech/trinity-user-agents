@@ -17,9 +17,12 @@ pub use dependency::{
 	insert_dependency, observe_released_domains, registered_domain, released_submissions,
 };
 
-use super::model::{
-	DeferredDurableTx, DomainId, DurableTxEntry, DurableTxFailureKind, DurableTxId, DurableTxState,
-	DurableTxStatus, GroupId, PolicyParams, SubmissionPlan, Window,
+use super::{
+	model::{
+		DeferredDurableTx, DomainId, DurableTxEntry, DurableTxFailureKind, DurableTxId,
+		DurableTxState, DurableTxStatus, GroupId, PolicyParams, SubmissionPlan, Window,
+	},
+	policy::GiveUpReason,
 };
 use crate::{
 	chain::{HashAndNumber, MortalExtrinsic},
@@ -112,12 +115,18 @@ pub fn start_attempt(
 }
 
 const ABANDON_SUBMISSION: &str = "UPDATE durable_tx
-    SET status = 'FAILURE', failure_kind = 'ABANDONED'
+    SET status = 'FAILURE', failure_kind = 'ABANDONED', give_up_reason = :reason
     WHERE id = :id AND status = 'PENDING_SUBMISSION'";
 
-/// Fails a row that is still waiting to be built. Returns whether it was.
-pub fn abandon_submission(tx: &Transaction<'_>, id: DurableTxId) -> Result<bool, DbError> {
-	let changed = tx.prepare_cached(ABANDON_SUBMISSION)?.execute(named_params! { ":id": id.0 })?;
+/// Fails a row that is still waiting to be built, keeping `reason`. Returns
+/// whether it was waiting.
+pub fn abandon_submission(
+	tx: &Transaction<'_>,
+	id: DurableTxId,
+	reason: &GiveUpReason,
+) -> Result<bool, DbError> {
+	let params = named_params! { ":id": id.0, ":reason": reason.0 };
+	let changed = tx.prepare_cached(ABANDON_SUBMISSION)?.execute(params)?;
 	Ok(changed == 1)
 }
 
@@ -233,7 +242,7 @@ pub fn observe_status(
 }
 
 const GROUP: &str = concat!(
-	"SELECT id, tx_hash, policy_params, ",
+	"SELECT id, tx_hash, policy_params, give_up_reason, ",
 	status_columns!(),
 	" FROM durable_tx WHERE domain = :domain AND group_id = :group_id ORDER BY id"
 );
@@ -388,6 +397,7 @@ impl DurableTxState {
 			status: status_from_row(row)?,
 			tx_hash: tx_hash.map(H256),
 			plan: plan_from_row(row)?,
+			give_up_reason: row.get::<_, Option<Vec<u8>>>("give_up_reason")?.map(GiveUpReason),
 		})
 	}
 }

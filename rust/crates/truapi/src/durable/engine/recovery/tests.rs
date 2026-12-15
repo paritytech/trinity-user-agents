@@ -13,7 +13,7 @@ use crate::{
 		engine::pass::HEADS_READ_TIMEOUT,
 		model::{DomainId, DurableTxEntry, DurableTxFailureKind, DurableTxStatus, HeadKind},
 		oracle::{CompletionOracle, DurableRegistry, PassScope},
-		policy::{Preparation, WaitCondition},
+		policy::{GiveUpReason, Preparation, WaitCondition},
 		testing::{
 			DeferredTxHarness, FakeChain, GENESIS, ScriptedPolicy, ServesTestDomains,
 			answer_all_with, block, cascading_dependency, engine_with, extrinsic, insert,
@@ -405,7 +405,7 @@ fn a_settled_ledger_needs_no_head_subscription() {
 /// every row from then on.
 fn giving_up_once_set(give_up: Arc<AtomicBool>) -> ScriptedPolicy {
 	ScriptedPolicy::answering_with(move |ids| match give_up.load(Ordering::SeqCst) {
-		true => answer_all_with(ids, Preparation::GiveUp),
+		true => answer_all_with(ids, Preparation::GiveUp(GiveUpReason::default())),
 		false => answer_all_with(ids, Preparation::Wait(WaitCondition::AskAgain)),
 	})
 }

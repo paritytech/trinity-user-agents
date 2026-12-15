@@ -232,6 +232,7 @@ fn a_deferred_transaction_waits_for_its_policy_and_broadcasts_nothing() {
 		status: DurableTxStatus::PendingSubmission,
 		tx_hash: None,
 		plan: Some(test_plan(vec![1])),
+		give_up_reason: None,
 	};
 	assert_eq!(op_group(engine), ids.iter().map(waiting).collect::<Vec<_>>());
 	assert_eq!(harness.broadcast(), vec![]);
@@ -298,6 +299,7 @@ fn a_deferral_planned_in_the_write_records_one_waiting_row_per_params() {
 			status: DurableTxStatus::PendingSubmission,
 			tx_hash: None,
 			plan: Some(test_plan(vec![params])),
+			give_up_reason: None,
 		})
 		.collect();
 	assert_eq!(op_group(engine), expected);

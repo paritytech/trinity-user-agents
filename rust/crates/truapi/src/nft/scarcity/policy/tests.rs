@@ -146,6 +146,11 @@ fn held_elsewhere_at(state_nonce: u64) -> ScriptedScarcity {
 	ScriptedScarcity { held, ..ScriptedScarcity::default() }
 }
 
+/// The answer that gives a transfer up for `failure`.
+fn given_up(failure: TransferFailure) -> Preparation {
+	Preparation::GiveUp(failure.into())
+}
+
 /// The answer for a transfer that waits for what its source key holds to
 /// change.
 fn waiting_for_source(registered: &RegisteredTransfer) -> Option<Preparation> {
@@ -359,7 +364,7 @@ fn a_retry_gives_up_once_someone_else_moved_its_instance_on() {
 	let registered = retried_transfer();
 	let moved_on = held_elsewhere_at(held_nft().state_nonce + 1);
 
-	assert_eq!(prepare_one(&registered, moved_on), Some(Preparation::GiveUp));
+	assert_eq!(prepare_one(&registered, moved_on), Some(given_up(TransferFailure::MovedByOtherParty)));
 }
 
 /// A revoke registered after the recipient's deposit landed finds the
@@ -370,7 +375,7 @@ fn a_handed_off_key_emptied_by_someone_else_gives_up_before_its_first_attempt() 
 	let registered = handed_off_transfer();
 	let moved_on = held_elsewhere_at(held_nft().state_nonce + 1);
 
-	assert_eq!(prepare_one(&registered, moved_on), Some(Preparation::GiveUp));
+	assert_eq!(prepare_one(&registered, moved_on), Some(given_up(TransferFailure::MovedByOtherParty)));
 }
 
 /// The NFT stands at a revision before the one the key held, so it has not
@@ -406,8 +411,8 @@ fn a_transfer_still_waiting_past_its_limit_is_given_up() {
 	let without_nft = prepare_one(&expired, ScriptedScarcity::default());
 	let while_locked = prepare_one(&expired, locked);
 
-	assert_eq!(without_nft, Some(Preparation::GiveUp));
-	assert_eq!(while_locked, Some(Preparation::GiveUp));
+	assert_eq!(without_nft, Some(given_up(TransferFailure::TimedOut)));
+	assert_eq!(while_locked, Some(given_up(TransferFailure::TimedOut)));
 }
 
 /// The limit only bounds waiting: a transfer the chain allows is still built.
@@ -428,7 +433,7 @@ fn an_occupied_destination_is_given_up() {
 
 	let prepared = prepare_one(&registered, chain);
 
-	assert_eq!(prepared, Some(Preparation::GiveUp));
+	assert_eq!(prepared, Some(given_up(TransferFailure::Other)));
 }
 
 #[test]
@@ -453,7 +458,7 @@ fn a_transfer_is_given_up_after_its_last_attempt() {
 
 	let prepared = prepare_one(&registered, holding(&registered, held_nft()));
 
-	assert_eq!(prepared, Some(Preparation::GiveUp));
+	assert_eq!(prepared, Some(given_up(TransferFailure::Other)));
 }
 
 /// Without a session nothing can be signed, so the transfer waits like any
@@ -480,7 +485,7 @@ fn without_a_session_a_transfer_waits_until_its_limit() {
 	};
 
 	assert_eq!(prepare(&waiting), still_waiting());
-	assert_eq!(prepare(&expired), Some(Preparation::GiveUp));
+	assert_eq!(prepare(&expired), Some(given_up(TransferFailure::TimedOut)));
 }
 
 /// A cheque's sender may still be minting or moving the NFT, so an import
@@ -538,7 +543,7 @@ fn an_import_without_a_stored_secret_is_given_up() {
 
 	let prepared = prepare_import(&import, holding(&import, held_nft()), nothing_stored);
 
-	assert_eq!(prepared, Some(Preparation::GiveUp));
+	assert_eq!(prepared, Some(given_up(TransferFailure::Other)));
 }
 
 /// A store that failed to answer may answer next time, so the import
@@ -554,7 +559,7 @@ fn an_import_whose_secret_cannot_be_read_waits_until_its_limit() {
 		prepare_import(&expired, holding(&expired, held_nft()), Arc::new(UnreadableStorage));
 
 	assert_eq!(before_limit, still_waiting());
-	assert_eq!(after_limit, Some(Preparation::GiveUp));
+	assert_eq!(after_limit, Some(given_up(TransferFailure::TimedOut)));
 }
 
 /// Encrypted storage that fails every read.
@@ -616,7 +621,7 @@ fn a_fee_less_transfer_of_an_exhausted_nft_is_given_up() {
 	let exhausted = prepare_one(&registered, holding(&registered, held_after_moves(16)));
 	let last_move = prepare_one(&registered, holding(&registered, held_after_moves(15)));
 
-	assert_eq!(exhausted, Some(Preparation::GiveUp));
+	assert_eq!(exhausted, Some(given_up(TransferFailure::MovesExhausted)));
 	std::assert_matches!(last_move, Some(Preparation::Ready { .. }));
 }
 
@@ -628,7 +633,7 @@ fn a_paid_transfer_whose_claim_failed_is_given_up() {
 
 	let prepared = prepare_one(&registered, holding(&registered, held_after_moves(16)));
 
-	assert_eq!(prepared, Some(Preparation::GiveUp));
+	assert_eq!(prepared, Some(given_up(TransferFailure::Unfunded)));
 }
 
 /// `transfer_by_holder` clears the key's lock rather than being refused by
@@ -691,5 +696,5 @@ fn a_transfer_whose_params_do_not_decode_is_given_up() {
 
 	let prepared = prepare_one(&registered, ScriptedScarcity::default());
 
-	assert_eq!(prepared, Some(Preparation::GiveUp));
+	assert_eq!(prepared, Some(given_up(TransferFailure::Other)));
 }

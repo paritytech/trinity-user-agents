@@ -18,7 +18,7 @@ use crate::{
 		PolicyError, PolicyParams, Preparation, SubmissionPolicy, VerdictFailureKind, WaitCondition,
 	},
 	host_internal::extrinsic::Sr25519Signer,
-	nft::{ImportedSecretStore, ItemKey, ItemSigner, holding_change_tag},
+	nft::{ImportedSecretStore, ItemKey, ItemSigner, TransferFailure, holding_change_tag},
 	unix_time::current_unix_secs,
 };
 
@@ -120,8 +120,8 @@ impl BatchBuild {
 /// What the chain says to do with one transfer this time.
 #[derive(Clone)]
 enum TransferDecision {
-	/// It can never land.
-	GiveUp,
+	/// It can never land, for this cause.
+	GiveUp(TransferFailure),
 	/// Its NFT is not at the source, or the source is locked. It waits for
 	/// the condition, and then the engine asks the policy again.
 	Wait(WaitCondition),
@@ -168,7 +168,7 @@ impl SubmissionPolicy for ScarcityTransferPolicy {
 		let build =
 			BatchBuild::born_at(&self.deps.extrinsics, self.deps.genesis, context, budget).await?;
 		let mut prepared: HashMap<DurableTxId, Preparation> =
-			undecodable.into_iter().map(|id| (id, Preparation::GiveUp)).collect();
+			undecodable.into_iter().map(|id| (id, give_up(TransferFailure::Other))).collect();
 		for (transfer, view) in planned.iter().zip(views) {
 			let answer = self.preparation_of(transfer, view, &build).await;
 			prepared.insert(transfer.id, answer);
@@ -218,7 +218,7 @@ impl ScarcityTransferPolicy {
 		build: &BatchBuild,
 	) -> Preparation {
 		let nft_transfer = match decide_from_chain(transfer, view, &build.budget) {
-			TransferDecision::GiveUp => return Preparation::GiveUp,
+			TransferDecision::GiveUp(failure) => return give_up(failure),
 			TransferDecision::Wait(condition) => {
 				return wait_within_limit(transfer, build.now, condition);
 			},
@@ -226,7 +226,7 @@ impl ScarcityTransferPolicy {
 		};
 		match self.sign_transfer(transfer, &nft_transfer, build).await {
 			SignedTransfer::Ready(ready) => ready,
-			SignedTransfer::Unsignable => Preparation::GiveUp,
+			SignedTransfer::Unsignable => give_up(TransferFailure::Other),
 			SignedTransfer::Unavailable => {
 				wait_within_limit(transfer, build.now, WaitCondition::AskAgain)
 			},
@@ -367,9 +367,14 @@ fn align_expected_instances(
 /// time `now`, and a wait for `condition` before that.
 fn wait_within_limit(transfer: &PlannedTransfer, now: u64, condition: WaitCondition) -> Preparation {
 	if now >= transfer.params.give_up_after {
-		return Preparation::GiveUp;
+		return give_up(TransferFailure::TimedOut);
 	}
 	Preparation::Wait(condition)
+}
+
+/// The answer that gives a transfer up for `failure`.
+fn give_up(failure: TransferFailure) -> Preparation {
+	Preparation::GiveUp(failure.into())
 }
 
 /// What the chain says about `transfer`, against the move `budget`. A source
@@ -383,15 +388,15 @@ fn decide_from_chain(
 	view: TransferView,
 	budget: &MoveBudget,
 ) -> TransferDecision {
-	if can_never_land(transfer, &view) {
-		return TransferDecision::GiveUp;
+	if let Some(failure) = never_landing_failure(transfer, &view) {
+		return TransferDecision::GiveUp(failure);
 	}
 	let Some(held) = view.source.filter(|held| is_expected_instance(transfer, held)) else {
 		return decide_without_instance(transfer, &view);
 	};
 	let fee_less = transfer.params.mode == TransferMode::FeeLess;
 	if fee_less && budget.is_exhausted(held.moves) {
-		return TransferDecision::GiveUp;
+		return TransferDecision::GiveUp(TransferFailure::MovesExhausted);
 	}
 	if fee_less && view.locked {
 		return TransferDecision::Wait(WaitCondition::AskAgain);
@@ -401,11 +406,15 @@ fn decide_from_chain(
 	TransferDecision::Build(NftTransfer { instance, state_nonce, destination })
 }
 
-/// Whether `transfer` can never land, whatever its source holds: it used its
-/// attempts, its destination is taken, or it is paid and its claim failed.
-fn can_never_land(transfer: &PlannedTransfer, view: &TransferView) -> bool {
-	let unfunded = transfer.params.mode == TransferMode::Paid && transfer.has_failed_dependency();
-	transfer.attempts >= MAX_ATTEMPTS || view.destination.is_some() || unfunded
+/// Why `transfer` can never land, whatever its source holds, or `None` when
+/// it still can. It is paid and its claim failed, it used its attempts, or its
+/// destination is taken.
+fn never_landing_failure(transfer: &PlannedTransfer, view: &TransferView) -> Option<TransferFailure> {
+	if transfer.params.mode == TransferMode::Paid && transfer.has_failed_dependency() {
+		return Some(TransferFailure::Unfunded);
+	}
+	let used_up = transfer.attempts >= MAX_ATTEMPTS || view.destination.is_some();
+	used_up.then_some(TransferFailure::Other)
 }
 
 /// Whether `held` is the instance `transfer` moves: the one its last
@@ -426,7 +435,7 @@ fn is_expected_instance(transfer: &PlannedTransfer, held: &ScarcityNft) -> bool 
 /// then the transfer has given up early. Starting the operation again moves it.
 fn decide_without_instance(transfer: &PlannedTransfer, view: &TransferView) -> TransferDecision {
 	if has_moved_on(transfer, view) {
-		return TransferDecision::GiveUp;
+		return TransferDecision::GiveUp(TransferFailure::MovedByOtherParty);
 	}
 	let tag = holding_change_tag(&transfer.params.source);
 	TransferDecision::Wait(WaitCondition::Tag(tag))

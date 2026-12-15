@@ -23,6 +23,7 @@ mod returns;
 mod revoke_hint;
 mod scarcity;
 mod standing;
+mod transfer_failure;
 #[cfg(test)]
 mod testing;
 
@@ -51,6 +52,7 @@ pub use scarcity::{
 	with_scarcity_transfers,
 };
 pub use standing::ItemRefusal;
+pub use transfer_failure::TransferFailure;
 #[cfg(test)]
 pub use testing::{
 	TEST_INSTALLATION, TEST_MAXIMUM_MOVES, holding_after_moves, insert_item_row,
