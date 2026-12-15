@@ -77,7 +77,7 @@ private final class StatusStripThemeWashView: UIView {
 
     private static let topAlpha: CGFloat = 0.7
 
-    override class var layerClass: AnyClass { CAGradientLayer.self }
+    override static var layerClass: AnyClass { CAGradientLayer.self }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
