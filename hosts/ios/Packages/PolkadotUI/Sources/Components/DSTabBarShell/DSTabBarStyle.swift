@@ -79,10 +79,9 @@ public enum DSTabBarStyle {
     static let dimBlurIntensity: Double = 0.3
     /// `dimBlurIntensity` on iOS 26 and later, lighter under Liquid Glass.
     static let dimBlurIntensityGlass: Double = 0.15
-    /// Opacity of the black layer over the Liquid Glass on iOS 26 and later, which takes 15% off its brightness.
-    static let glassDimming: Double = 0.15
-    /// Opacity of the theme's main surface tinting the Liquid Glass on iOS 26 and later.
-    static let glassTintOpacity: Double = 0.15
+    /// Opacity of the theme's main surface over the Liquid Glass on iOS 26 and later. It keeps the bar in the theme's
+    /// colour and readable over dark content.
+    static let glassFillOpacity: Double = 0.65
     /// Strength of the frost under the Liquid Glass on iOS 26 and later, in dark themes.
     static let glassFrostIntensity: Double = 0.15
     /// `glassFrostIntensity` for light themes.
