@@ -1,6 +1,6 @@
 use super::{ChatHostRoomSupport, ChatRoomConfigDecision, chat_room_config_decision};
 use crate::{
-	host_logic::chat_rooms::{ChatDeclarationsLayout, declarations::encode_chat_room_config},
+	host_logic::chat_rooms::declarations::encode_chat_room_config,
 	latest::ChatRoomConfig,
 };
 
@@ -14,7 +14,7 @@ fn config(product_source: bool, reaction_details: bool) -> ChatRoomConfig {
 }
 
 fn stored(config: ChatRoomConfig) -> Option<Vec<u8>> {
-	Some(encode_chat_room_config(config, ChatDeclarationsLayout::Wire))
+	Some(encode_chat_room_config(config))
 }
 
 #[test]
@@ -24,9 +24,7 @@ fn a_config_the_host_cannot_keep_is_refused_before_anything_changes() {
 			chat_room_config_decision(
 				current,
 				config(true, false),
-				HOST_STORED_ONLY,
-				ChatDeclarationsLayout::Wire
-			),
+				HOST_STORED_ONLY),
 			ChatRoomConfigDecision::Unsupported
 		);
 	}
@@ -38,9 +36,7 @@ fn the_same_config_changes_nothing() {
 		chat_room_config_decision(
 			stored(config(true, true)),
 			config(true, true),
-			BOTH,
-			ChatDeclarationsLayout::Wire
-		),
+			BOTH),
 		ChatRoomConfigDecision::Unchanged
 	);
 	// A room that declares nothing, or whose stored bytes do not decode, has
@@ -50,9 +46,7 @@ fn the_same_config_changes_nothing() {
 			chat_room_config_decision(
 				current,
 				config(false, false),
-				BOTH,
-				ChatDeclarationsLayout::Wire
-			),
+				BOTH),
 			ChatRoomConfigDecision::Unchanged
 		);
 	}
@@ -64,14 +58,10 @@ fn a_change_of_product_source_discards_the_history_and_the_preview() {
 		chat_room_config_decision(
 			None,
 			config(true, false),
-			BOTH,
-			ChatDeclarationsLayout::AndroidRoom
-		),
+			BOTH),
 		ChatRoomConfigDecision::Store {
 			config: encode_chat_room_config(
-				config(true, false),
-				ChatDeclarationsLayout::AndroidRoom
-			),
+				config(true, false)),
 			discard_history: true,
 		}
 	);
@@ -83,9 +73,7 @@ fn a_change_of_reaction_details_alone_keeps_the_history() {
 		chat_room_config_decision(
 			stored(config(false, false)),
 			config(false, true),
-			BOTH,
-			ChatDeclarationsLayout::Wire
-		),
+			BOTH),
 		ChatRoomConfigDecision::Store { config: vec![0, 1], discard_history: false }
 	);
 }

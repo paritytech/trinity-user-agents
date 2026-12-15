@@ -4,11 +4,11 @@ use parity_scale_codec::Encode;
 
 // The web host encodes these bytes by hand, so the index and the order of the
 // arguments are pinned here, not only round-tripped: no stored configuration,
-// a request for `product_source`, a host that keeps both, the wire layout.
+// a request for `product_source`, a host that keeps both.
 #[test]
 fn a_call_answers_under_the_index_of_its_call() {
 	assert_eq!(
-		answer_chat_room_rule_call(&[5, 0, 1, 0, 1, 1, 0]),
+		answer_chat_room_rule_call(&[5, 0, 1, 0, 1, 1]),
 		Some(
 			[
 				vec![5],
@@ -25,7 +25,7 @@ fn a_call_answers_under_the_index_of_its_call() {
 #[test]
 fn bytes_that_are_not_one_configuration_call_have_no_answer() {
 	for call in
-		[vec![5, 0, 1, 0, 1, 1, 0, 0], vec![2, 0], vec![3, 0], vec![4, 0], vec![6, 1], vec![]]
+		[vec![5, 0, 1, 0, 1, 1, 0], vec![2, 0], vec![3, 0], vec![4, 0], vec![6, 1], vec![]]
 	{
 		assert_eq!(answer_chat_room_rule_call(&call), None, "{call:?}");
 	}

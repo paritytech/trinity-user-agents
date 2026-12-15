@@ -1667,7 +1667,6 @@ export function createMockHost(config: MockHostConfig = {}): MockHost {
             chatConfigBytes.get(roomId),
             request.config,
             { productSource: true, reactionDetails: true },
-            "Wire",
           );
           // The mock keeps every configuration, so the rules never refuse one.
           if (decision.tag === "Unsupported") {

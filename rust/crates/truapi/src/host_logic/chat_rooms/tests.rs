@@ -4,11 +4,10 @@
 //! in `runtime/chat_feed_storage/decision/tests/acceptance.rs`.
 
 use super::{
-	ChatDeclarationsLayout, ChatHostRoomSupport, ChatListOrderKey, ChatListRow, ChatListRowFacts,
-	ChatRoomConfigDecision, chat_list_order, chat_list_row, chat_room_config_decision,
-	declarations::encode_chat_room_config, decode_chat_room_config, decode_chat_room_preview,
+	ChatHostRoomSupport, ChatListOrderKey, ChatListRow, ChatListRowFacts, ChatRoomConfigDecision,
+	chat_list_order, chat_list_row, chat_room_config_decision, declarations::encode_chat_room_config,
+	decode_chat_room_config, decode_chat_room_preview,
 	encode_chat_room_preview,
-	test_fixtures::{ANDROID_CONFIG, ANDROID_CONFIG_DEFAULT, ANDROID_PREVIEW, unhex},
 };
 use crate::latest::{ChatRoomBadge, ChatRoomConfig, ChatRoomPreview, ImageSource};
 
@@ -21,9 +20,9 @@ const ALL: ChatHostRoomSupport =
 
 #[test]
 fn room_cfg_001_to_003_only_a_change_of_product_source_discards() {
-	let stored = Some(encode_chat_room_config(config(false, false), ChatDeclarationsLayout::Wire));
+	let stored = Some(encode_chat_room_config(config(false, false)));
 	let decide = |requested| {
-		chat_room_config_decision(stored.clone(), requested, ALL, ChatDeclarationsLayout::Wire)
+		chat_room_config_decision(stored.clone(), requested, ALL)
 	};
 
 	assert_eq!(
@@ -45,23 +44,39 @@ fn room_cfg_unsupported_a_phone_refuses_product_source_before_any_change() {
 		chat_room_config_decision(
 			None,
 			config(true, false),
-			phone,
-			ChatDeclarationsLayout::AndroidRoom
-		),
+			phone),
 		ChatRoomConfigDecision::Unsupported
 	);
 }
 
+// The bytes every host stores. A change to them is a change to stored data.
 #[test]
-fn room_bytes_001_frozen_android_bytes_decode() {
-	assert_eq!(decode_chat_room_config(unhex(ANDROID_CONFIG)), Some(config(true, false)));
-	assert_eq!(decode_chat_room_config(unhex(ANDROID_CONFIG_DEFAULT)), Some(config(false, false)));
-	assert_eq!(
-		decode_chat_room_preview(unhex(ANDROID_PREVIEW), ChatDeclarationsLayout::AndroidRoom)
-			.map(|preview| (preview.timestamp, preview.badge, preview.unseen_reactions)),
-		Some((Some(1_700_000_000_000), Some(ChatRoomBadge::UnreadCount { count: 3 }), 2))
-	);
+fn room_bytes_001_the_stored_bytes_are_pinned() {
+	let decision = chat_room_config_decision(None, config(true, false), ALL);
+	let stored = match decision {
+		ChatRoomConfigDecision::Store { config, .. } => config,
+		other => panic!("a new configuration is stored: {other:?}"),
+	};
+	assert_eq!(hex::encode(&stored), "0100");
+	assert_eq!(decode_chat_room_config(stored), Some(config(true, false)));
+
+	let preview = ChatRoomPreview {
+		timestamp: Some(1_700_000_000_000),
+		badge: Some(ChatRoomBadge::UnreadCount { count: 3 }),
+		last_message: None,
+		last_reaction: None,
+		unseen_reactions: 2,
+		pinned: true,
+		activity: None,
+	};
+	let bytes = encode_chat_room_preview(preview.clone());
+	assert_eq!(hex::encode(&bytes), PINNED_PREVIEW);
+	assert_eq!(decode_chat_room_preview(bytes), Some(preview));
 }
+
+/// A pinned preview with a timestamp, a count badge of 3 and 2 unseen
+/// reactions, as every host stores it.
+const PINNED_PREVIEW: &str = "03010068e5cf8b0100000100030000000000020000000100";
 
 fn order_key(
 	id: &str,
@@ -121,8 +136,7 @@ fn row(badge: Option<ChatRoomBadge>) -> ChatListRow {
 	};
 	chat_list_row(ChatListRowFacts {
 		stored_config: None,
-		stored_preview: Some(encode_chat_room_preview(preview, ChatDeclarationsLayout::Wire)),
-		layout: ChatDeclarationsLayout::Wire,
+		stored_preview: Some(encode_chat_room_preview(preview)),
 		host_unseen_reaction: false,
 	})
 }
