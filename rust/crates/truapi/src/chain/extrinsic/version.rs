@@ -2,7 +2,10 @@
 
 use subxt::{
 	Metadata,
-	ext::frame_decode::extrinsics::{ExtrinsicExtensionInfo, ExtrinsicTypeInfo},
+	ext::{
+		frame_decode::extrinsics::{ExtrinsicExtensionInfo, ExtrinsicTypeInfo},
+		frame_metadata::META_RESERVED,
+	},
 };
 
 use super::{
@@ -120,7 +123,7 @@ fn decode_runtime_metadata(bytes: &[u8]) -> Result<Metadata, ExtrinsicVersionErr
 
 /// The `RuntimeMetadataPrefixed` bytes inside runtime metadata in either form.
 ///
-/// `metadata` is either those bytes, which start with the `meta` magic, or
+/// `metadata` is either those bytes, which start with [`META_RESERVED`], or
 /// the `Option<OpaqueMetadata>` that `Metadata_metadata_at_version` returns,
 /// which never starts with it. Returns `None` when the runtime has no
 /// metadata at the version asked for, and fails when the bytes are in
@@ -130,14 +133,11 @@ pub fn runtime_metadata_bytes(
 ) -> Result<Option<Vec<u8>>, parity_scale_codec::Error> {
 	use parity_scale_codec::Decode;
 
-	if metadata.starts_with(METADATA_MAGIC) {
+	if metadata.starts_with(&META_RESERVED.to_le_bytes()) {
 		return Ok(Some(metadata.to_vec()));
 	}
 	Option::decode(&mut &metadata[..])
 }
-
-/// The first bytes of `RuntimeMetadataPrefixed`: `meta` in ASCII.
-const METADATA_MAGIC: &[u8] = b"meta";
 
 /// The versions the runtime accepts, V5 pipelines from the highest number
 /// down, then V4.
