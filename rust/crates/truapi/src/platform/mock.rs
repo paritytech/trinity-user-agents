@@ -45,12 +45,19 @@ use futures::{
 
 use truapi::latest;
 
-use crate::platform::{
-	AuthPresenter, AuthState, ChainProvider, ChatFeedOutcome, ChatPlatform, ChatRoomChangeOutcome,
-	ChatRoomState, CoreStorage, CoreStorageKey, Features, HostScan, JsonRpcConnection, LocaleHost,
-	Navigation, Notifications, PermissionDecision, Permissions, PreimageHost, ProductContext,
-	ProductId, ProductStorage, ProductStorageKey, ProviderError, ScannerPlatform, ThemeHost,
-	UserConfirmation, UserConfirmationReview,
+use crate::{
+	host_logic::chat_rooms::{
+		self, ChatDeclarationsLayout, ChatFeedDecision, ChatFeedFacts, ChatFeedWrite,
+		ChatHostRoomSupport, ChatMessageAuthor, ChatRoomConfigDecision, ChatStoredMessage,
+		ChatStoredMessageIds,
+	},
+	platform::{
+		AuthPresenter, AuthState, ChainProvider, ChatFeedOutcome, ChatPlatform,
+		ChatRoomChangeOutcome, ChatRoomState, CoreStorage, CoreStorageKey, Features, HostScan,
+		JsonRpcConnection, LocaleHost, Navigation, Notifications, PermissionDecision, Permissions,
+		PreimageHost, ProductContext, ProductId, ProductStorage, ProductStorageKey, ProviderError,
+		ScannerPlatform, ThemeHost, UserConfirmation, UserConfirmationReview,
+	},
 };
 
 /// How the mock answers a permission prompt for one capability.
@@ -160,6 +167,35 @@ pub enum ChainStatus {
 	Disconnected,
 }
 
+/// Why [`MockPlatform::store_user_chat_message`] stored nothing.
+///
+/// Each variant is a case a test can set up and expect. A failed call leaves
+/// the room's stored messages as they were.
+#[must_use]
+#[derive(Debug, PartialEq, thiserror::Error)]
+pub enum UserChatMessageError {
+	/// The injected chat fault.
+	#[error("{reason}")]
+	Fault {
+		/// The reason the fault was injected with.
+		reason: String,
+	},
+	/// The product hosts no room under this id.
+	#[error("the product hosts no chat room {room_id}")]
+	UnhostedRoom {
+		/// The room asked for.
+		room_id: String,
+	},
+	/// The room holds a message under this id already.
+	#[error("chat room {room_id} holds {message_id}")]
+	DuplicateId {
+		/// The room asked for.
+		room_id: String,
+		/// The id the room holds.
+		message_id: String,
+	},
+}
+
 /// One chat message the product posted through the mock.
 #[derive(Clone)]
 pub struct ChatMessageRecord {
@@ -185,9 +221,25 @@ pub struct ChatRoomDeclarations {
 	pub metadata: Option<latest::ChatRoomMetadata>,
 	/// The last chat list preview since the last change of `product_source`.
 	pub preview: Option<latest::ChatRoomPreview>,
-	/// Every feed update since the last change of `product_source`, in order.
+	/// Every feed update the mock applied since the last change of
+	/// `product_source`, in order.
 	pub feed: Vec<ChatFeedRecord>,
+	/// The messages the mock stores for the room, as the chat room rules see
+	/// them: the messages that feed updates inserted and the messages of the
+	/// user that a test stored.
+	pub messages: Vec<ChatStoredMessage>,
 }
+
+/// Whether the product hosts the room `room_id` in `rooms`.
+fn hosts_chat_room(rooms: &BTreeMap<String, latest::ChatRoom>, room_id: &str) -> bool {
+	rooms
+		.get(room_id)
+		.is_some_and(|room| room.participating_as == latest::ChatRoomParticipation::RoomHost)
+}
+
+/// The mock keeps every room configuration.
+const MOCK_ROOM_SUPPORT: ChatHostRoomSupport =
+	ChatHostRoomSupport { product_source: true, reaction_details: true };
 
 /// One feed update that the product sent through the mock.
 #[derive(Debug, Clone, PartialEq)]
@@ -774,18 +826,64 @@ impl MockPlatform {
 		Ok(())
 	}
 
+	/// Store a message of the host's user in `room_id`, under `message_id`, as
+	/// a host stores a message the user sent.
+	///
+	/// Later feed updates find the message by that id, authored by the user.
+	/// Fails with [`UserChatMessageError::Fault`] while a chat fault is
+	/// injected, [`UserChatMessageError::UnhostedRoom`] for a room the product
+	/// does not host, and [`UserChatMessageError::DuplicateId`] for an id the
+	/// room holds already.
+	pub fn store_user_chat_message(
+		&self,
+		room_id: &str,
+		message_id: &str,
+	) -> Result<(), UserChatMessageError> {
+		if let Some(reason) = &self.config.faults.chat_error {
+			return Err(UserChatMessageError::Fault { reason: reason.clone() });
+		}
+		let rooms = self.chat_rooms.lock().expect("chat rooms poisoned");
+		if !hosts_chat_room(&rooms, room_id) {
+			return Err(UserChatMessageError::UnhostedRoom { room_id: room_id.to_string() });
+		}
+		let mut declarations = self.chat_declarations.lock().expect("chat declarations poisoned");
+		let room = declarations.entry(room_id.to_string()).or_default();
+		if room.messages.iter().any(|message| message.stored_id == message_id) {
+			return Err(UserChatMessageError::DuplicateId {
+				room_id: room_id.to_string(),
+				message_id: message_id.to_string(),
+			});
+		}
+		room.messages.push(ChatStoredMessage {
+			stored_id: message_id.to_string(),
+			author: ChatMessageAuthor::User,
+		});
+		Ok(())
+	}
+
 	/// Keep `config` as the configuration of `room_id`. A change of
 	/// `product_source` drops the messages, the feed updates and the preview
-	/// of the room, as the `create_chat_room` contract asks.
+	/// of the room, as the chat room rules decide.
 	fn configure_chat_room(&self, room_id: &str, config: latest::ChatRoomConfig) {
 		let source_changed = {
 			let mut declarations =
 				self.chat_declarations.lock().expect("chat declarations poisoned");
 			let room = declarations.entry(room_id.to_string()).or_default();
-			let product_source = room.config.as_ref().is_some_and(|config| config.product_source);
-			let source_changed = product_source != config.product_source;
+			let stored = room.config.clone().map(|config| {
+				chat_rooms::encode_chat_room_config(config, ChatDeclarationsLayout::Wire)
+			});
+			let source_changed = matches!(
+				chat_rooms::decide_chat_room_config(
+					stored,
+					config.clone(),
+					MOCK_ROOM_SUPPORT,
+					ChatDeclarationsLayout::Wire
+				),
+				ChatRoomConfigDecision::Store { discard_history: true, .. }
+			);
 			if source_changed {
 				room.feed.clear();
+				room.messages.clear();
 				room.preview = None;
 			}
 			room.config = Some(config);
@@ -1423,19 +1521,40 @@ impl ChatPlatform for MockPlatform {
 			return Err(latest::HostChatPostMessageError::Unknown { reason: reason.clone() });
 		}
 		// Posting to a room the product never registered is a product bug, and
-		// a mock that silently accepted it would hide one.
-		if !self
-			.chat_rooms
-			.lock()
-			.expect("chat rooms poisoned")
-			.contains_key(&request.room_id)
-		{
+		// a mock that silently accepted it would hide one. The room list stays
+		// locked through every write, in the order a delete takes the locks, so
+		// a delete cannot leave part of the post behind.
+		let rooms = self.chat_rooms.lock().expect("chat rooms poisoned");
+		if !rooms.contains_key(&request.room_id) {
 			return Err(latest::HostChatPostMessageError::Unknown {
 				reason: format!("unknown chat room {}", request.room_id),
 			});
 		}
-		let message_id =
-			format!("mock-message:{}", self.next_chat_message_id.fetch_add(1, Ordering::SeqCst));
+		let mut declarations = self.chat_declarations.lock().expect("chat declarations poisoned");
+		// A feed update finds a message by its scoped id, then by its bare id,
+		// so a new id is free in both forms: one message, one author.
+		let stored = declarations
+			.get(&request.room_id)
+			.map(|room| room.messages.as_slice())
+			.unwrap_or_default();
+		let message_id = loop {
+			let candidate =
+				format!("mock-message:{}", self.next_chat_message_id.fetch_add(1, Ordering::SeqCst));
+			let scoped = chat_rooms::chat_stored_message_id(&request.room_id, &candidate);
+			if !stored
+				.iter()
+				.any(|message| message.stored_id == candidate || message.stored_id == scoped)
+			{
+				break candidate;
+			}
+		};
+		// A host stores a posted message as one the product wrote, under the id
+		// it answers, so later feed updates find it by that id.
+		if hosts_chat_room(&rooms, &request.room_id) {
+			declarations.entry(request.room_id.clone()).or_default().messages.push(
+				ChatStoredMessage { stored_id: message_id.clone(), author: ChatMessageAuthor::Product },
+			);
+		}
 		self.chat_messages
 			.lock()
 			.expect("chat messages poisoned")
@@ -1556,9 +1675,52 @@ impl ChatPlatform for MockPlatform {
 		request: latest::HostChatUpdateFeedRequest,
 		persist: bool,
 	) -> Result<ChatFeedOutcome, latest::GenericError> {
-		self.declare_chat_room(request.room_id, |room| {
-			room.feed.push(ChatFeedRecord { update: request.update, persist })
-		})?;
+		if let Some(reason) = &self.config.faults.chat_error {
+			return Err(latest::GenericError { reason: reason.clone() });
+		}
+		// The room list stays locked from the read to the write, as a host
+		// keeps one transaction around both.
+		let rooms = self.chat_rooms.lock().expect("chat rooms poisoned");
+		let room_exists = hosts_chat_room(&rooms, &request.room_id);
+		let mut declarations = self.chat_declarations.lock().expect("chat declarations poisoned");
+		let lookup = chat_rooms::chat_feed_lookup(&request.room_id, request.update.clone());
+		let stored = declarations
+			.get(&request.room_id)
+			.map(|room| room.messages.as_slice())
+			.unwrap_or_default();
+		let find = |ids: &ChatStoredMessageIds| {
+			[&ids.pushed_id, &ids.bare_id]
+				.into_iter()
+				.find_map(|id| stored.iter().find(|message| &message.stored_id == id).cloned())
+		};
+		let facts = ChatFeedFacts {
+			persist,
+			room_exists,
+			target: find(&lookup.target),
+			reply_target_id: lookup.reply_to.as_ref().and_then(find).map(|reply| reply.stored_id),
+		};
+		let write = match chat_rooms::decide_chat_feed_update(lookup, facts) {
+			ChatFeedDecision::Refuse { error } => return Ok(ChatFeedOutcome::Refused { error }),
+			ChatFeedDecision::Apply { write } => write,
+		};
+		let room = declarations.entry(request.room_id).or_default();
+		match write {
+			ChatFeedWrite::Insert { stored_id, .. } => {
+				room.messages
+					.push(ChatStoredMessage { stored_id, author: ChatMessageAuthor::Product });
+			},
+			ChatFeedWrite::Delete { stored_id } => {
+				room.messages.retain(|message| message.stored_id != stored_id);
+			},
+			ChatFeedWrite::Edit { .. } |
+			ChatFeedWrite::Replace { .. } |
+			ChatFeedWrite::PlaceReaction { .. } |
+			ChatFeedWrite::RemoveReaction { .. } |
+			ChatFeedWrite::SetStatus { .. } |
+			ChatFeedWrite::Nothing |
+			ChatFeedWrite::ShowOnly => {},
+		}
+		room.feed.push(ChatFeedRecord { update: request.update, persist });
 		Ok(ChatFeedOutcome::Applied)
 	}
 }

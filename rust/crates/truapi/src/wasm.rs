@@ -1254,6 +1254,19 @@ fn has_trusted_remote_permissions<Role>(runtime: &HostRuntime<Role>, raw_product
 		.is_ok_and(|product_id| runtime.has_trusted_remote_permissions(&product_id))
 }
 
+/// Run one rule of the product rooms that a host stores.
+///
+/// `call` is one SCALE-encoded rule call, as
+/// `host_logic::chat_rooms::answer_chat_room_rule_call` lists them, and the
+/// answer is its SCALE-encoded answer. The rules are pure, so a host calls
+/// this inside its own write transaction. Throws for bytes that are not one
+/// call.
+#[wasm_bindgen(js_name = chatRoomRule)]
+pub fn chat_room_rule_for_wasm(call: Vec<u8>) -> Result<Vec<u8>, JsValue> {
+	crate::host_logic::chat_rooms::answer_chat_room_rule_call(&call)
+		.ok_or_else(|| JsValue::from_str("not one complete chat room rule call"))
+}
+
 /// Strictly decode a SCALE-encoded core-storage key for host storage policy.
 #[wasm_bindgen(js_name = describeCoreStorageKey)]
 pub fn describe_core_storage_key_for_wasm(encoded: Vec<u8>) -> Result<JsValue, JsValue> {

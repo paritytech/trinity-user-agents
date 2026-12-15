@@ -50,6 +50,7 @@ const allowances = params.get("allowances");
 const withheld = params.get("withheld");
 const logLevel = params.get("logLevel") ?? undefined;
 const rawStorage = params.get("storage");
+const executionKind = params.get("executionKind");
 
 void startTestHost({
   // A deep link on the host page reaches the product, as on a real host.
@@ -71,6 +72,10 @@ void startTestHost({
   productStorage: rawStorage
     ? (JSON.parse(rawStorage) as Record<string, string>)
     : undefined,
+  executionKind:
+    executionKind === "Worker" || executionKind === "Widget"
+      ? executionKind
+      : undefined,
 }).catch((error: unknown) => {
   // Surface boot failures in the page rather than only the console: a fixture
   // that times out waiting for the control surface should be able to read why.

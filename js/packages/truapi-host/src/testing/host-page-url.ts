@@ -4,7 +4,7 @@
 //
 // Keeping it here rather than inline in each means a new option cannot be
 // taught to one entry point and forgotten by the other.
-import type { ProductId } from "@parity/truapi";
+import type { ExecutableKind, ProductId } from "@parity/truapi";
 import type { MockHostConfig } from "../web/create-mock-host.js";
 
 /** Host configuration the page understands. */
@@ -58,6 +58,11 @@ export interface HostPageConfig {
    * host page starts from it again.
    */
   productStorage?: Record<string, string>;
+  /**
+   * How the product runs. Defaults to `"App"`. The core serves Chat only to a
+   * `"Worker"`.
+   */
+  executionKind?: ExecutableKind;
 }
 
 /**
@@ -76,6 +81,7 @@ const HOST_PAGE_PARAMS = new Set([
   "allowances",
   "withheld",
   "logLevel",
+  "executionKind",
 ]);
 
 /** Paths the test host server answers with its own assets. */
@@ -180,6 +186,9 @@ export function hostPageUrl(base: string, config: HostPageConfig): string {
     url.searchParams.set("withheld", config.withheldResources.join(","));
   }
   if (config.logLevel) url.searchParams.set("logLevel", config.logLevel);
+  if (config.executionKind) {
+    url.searchParams.set("executionKind", config.executionKind);
+  }
   return url.toString();
 }
 
