@@ -10,6 +10,7 @@ import io.paritytech.polkadotapp.common.domain.model.DataByteArray
 import io.paritytech.polkadotapp.feature_products_api.model.JsWidget
 import io.paritytech.polkadotapp.feature_products_api.model.ProductChatIdParameter
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.FakeChatMessaging
+import io.paritytech.polkadotapp.test_shared.testDispatchers
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
@@ -34,7 +35,7 @@ class TrUAPIChatWorkerMaterialsTest {
     private val productId = ProductId.parse("chat.dot").getOrThrow()
     private val roomId = ProductChatIdParameter("room-1")
     private val messageContext = RenderContext.ChatMessage(roomId = roomId.value, messageId = "msg-1", messageType = "custom")
-    private val withMaterials = RendererNode.Materials(MaterialsProps(emptyList()), listOf(RendererNode.Spacer(emptyList())))
+    private val withMaterials = RendererNode.Materials(MaterialsProps(emptyList(), 0uL), listOf(RendererNode.Spacer(emptyList())))
 
     private val resolution = mockk<MaterialsResolution>(relaxed = true) {
         every { resolved } returns MutableStateFlow(
@@ -56,7 +57,7 @@ class TrUAPIChatWorkerMaterialsTest {
         },
         chatMessaging = FakeChatMessaging(),
         scope = CoroutineScope(StandardTestDispatcher(testScheduler)),
-        renderDispatcher = StandardTestDispatcher(testScheduler),
+        dispatchers = testDispatchers(),
     )
 
     @Test

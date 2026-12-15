@@ -71,8 +71,7 @@ private func makeRuntime(
     configuration: SPAConfiguration,
     contentLoader: ProductContentLoading = StubProductContentLoader(),
     strategy: ExecutableKindStrategy = .fixed(.app),
-    productResolver: ProductResolving = StubProductResolver(),
-    hostEventRecorder: HostEventRecording = NoopHostEventRecorder()
+    productResolver: ProductResolving = StubProductResolver()
 ) -> SPARustRuntime {
     SPARustRuntime(
         executionModel: makeExecutionModel(execution: execution, chainConnections: chainConnections),
@@ -83,8 +82,7 @@ private func makeRuntime(
             resolver: productResolver
         ),
         schemeHandlerProxy: SchemeHandlerProxy(),
-        logger: Logger.shared,
-        hostEventRecorder: hostEventRecorder
+        logger: Logger.shared
     )
 }
 
@@ -102,12 +100,7 @@ struct SPARustRuntimeTests {
         let configuration = try makeConfiguration(contentSource: .directURL(directURL))
         let execution = MockProductExecution()
         let engine = MockJSEngine()
-        let hostEventRecorder = RecordingHostEventRecorder()
-        let runtime = makeRuntime(
-            execution: execution,
-            configuration: configuration,
-            hostEventRecorder: hostEventRecorder
-        )
+        let runtime = makeRuntime(execution: execution, configuration: configuration)
 
         let url = try await runtime.start(with: engine).url
 
@@ -127,12 +120,6 @@ struct SPARustRuntimeTests {
         #expect(engine.initializedScripts[2].content.contains("viewport"))
         #expect(engine.initializedScripts[2].insertionPoint == .atDocEnd)
         #expect(engine.initializedScripts[2].frameScope == .mainFrameOnly)
-
-        let webViewEvent = try #require(hostEventRecorder.events.first)
-        #expect(webViewEvent.name == "host.webview.created")
-        #expect(webViewEvent.tags["host.platform"] == "ios")
-        #expect(webViewEvent.extras["host.session_id"] != nil)
-        #expect(webViewEvent.extras["event.monotonic_ms"] != nil)
 
         await runtime.dispose()
     }

@@ -1,17 +1,6 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
-    "%@ ≈ %@" : {
-      "comment" : "A value showing the exchange rate between two currencies. The first argument is the first currency code. The second argument is the second currency code.",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "new",
-            "value" : "%1$@ ≈ %2$@"
-          }
-        }
-      }
-    },
     "%@: %@" : {
       "localizations" : {
         "en" : {
@@ -41,7 +30,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "We're still setting up payments. You can keep using them, but settlement will be delayed until setup is finished."
+            "value" : "We're still setting up payments. You can keep using them, but they'll take longer to settle until setup is finished."
           }
         }
       }
@@ -53,7 +42,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Payments backup"
+            "value" : "Payments Backup"
           }
         }
       }
@@ -89,13 +78,10 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "In progress"
+            "value" : "In Progress"
           }
         }
       }
-    },
-    "≈ %@" : {
-      "comment" : "A label displaying the fee amount."
     },
     "account.create.option.manual" : {
       "extractionState" : "manual",
@@ -147,7 +133,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Recover Polkadot ID"
+            "value" : "Restore Account"
           }
         }
       }
@@ -158,7 +144,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Restore Polkadot ID from 12 or 24 word secret recovery phrase"
+            "value" : "Enter your 12 or 24-word recovery phrase"
           }
         }
       }
@@ -169,7 +155,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Please edit your secret recovery phrase and try again"
+            "value" : "Check the words and their order, then try again."
           }
         }
       }
@@ -180,7 +166,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Please enter the correct\nSecret Recovery Phrase"
+            "value" : "That recovery phrase didn't work"
           }
         }
       }
@@ -191,7 +177,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Secret recovery phrase"
+            "value" : "Recovery phrase"
           }
         }
       }
@@ -202,7 +188,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Recover Polkadot ID"
+            "value" : "Restore Your Account"
           }
         }
       }
@@ -268,7 +254,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@ Permissions"
+            "value" : "%@ permissions"
           }
         }
       }
@@ -290,7 +276,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Authenticate to access your Polkadot ID"
+            "value" : "Verify it's you to access your account"
           }
         }
       }
@@ -334,7 +320,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Please, make sure you have enabled biometry or pincode in the settings and try again"
+            "value" : "Make sure Face ID, Touch ID or a passcode is turned on in Settings, then try again"
           }
         }
       }
@@ -389,7 +375,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Error creating backup. Please try again later."
+            "value" : "Couldn't create the backup. Try again later."
           }
         }
       }
@@ -499,7 +485,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Cancel request"
+            "value" : "Cancel Request"
           }
         }
       }
@@ -510,7 +496,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Keep request"
+            "value" : "Keep Request"
           }
         }
       }
@@ -543,7 +529,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Cancel request?"
+            "value" : "Cancel Request?"
           }
         }
       }
@@ -565,7 +551,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Camera Access Required"
+            "value" : "Camera Access Needed"
           }
         }
       }
@@ -587,7 +573,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Microphone Access Required"
+            "value" : "Microphone Access Needed"
           }
         }
       }
@@ -598,7 +584,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Video could not be started. The call continues with audio only."
+            "value" : "Video couldn't start. The call will continue with audio only."
           }
         }
       }
@@ -675,7 +661,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "View edit history"
+            "value" : "View Edit History"
           }
         }
       }
@@ -730,7 +716,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Sent media file"
+            "value" : "Sent a media file"
           }
         }
       }
@@ -766,7 +752,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%1$(username)@ removed reaction"
+            "value" : "%1$(username)@ removed a reaction"
           }
         }
       }
@@ -778,7 +764,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "You: removed reaction"
+            "value" : "You: removed a reaction"
           }
         }
       }
@@ -890,7 +876,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Request message sent"
+            "value" : "Message request sent"
           }
         }
       }
@@ -935,7 +921,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Use username"
+            "value" : "Use Username"
           }
         }
       }
@@ -946,7 +932,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Not now"
+            "value" : "Not Now"
           }
         }
       }
@@ -979,7 +965,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Send from your username?"
+            "value" : "Send from Your Username?"
           }
         }
       }
@@ -1039,6 +1025,28 @@
         }
       }
     },
+    "chat.transfer.reclaimed" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You reclaimed %1$(amount)@"
+          }
+        }
+      }
+    },
+    "chat.transfer.returnedToSender" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%2$(amount)@ from %1$(username)@ expired"
+          }
+        }
+      }
+    },
     "chat.transfer.sent" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1057,7 +1065,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Unsupported message content. Please, update the app"
+            "value" : "This message can't be shown in this version. Update the app to see it."
           }
         }
       }
@@ -1123,7 +1131,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Requesting..."
+            "value" : "Calling…"
           }
         }
       }
@@ -1167,7 +1175,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Tap + below to find someone by\nusername"
+            "value" : "Find them by QR code or username.\nThe scan button below does both."
           }
         }
       }
@@ -1178,7 +1186,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Add your first contact"
+            "value" : "Add Your First Contact"
           }
         }
       }
@@ -1200,7 +1208,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "We couldn't register your username, please try again."
+            "value" : "We couldn't register your username. Try again."
           }
         }
       }
@@ -1266,7 +1274,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "As a member, you're eligible for a clean username without a suffix. Claim it for free"
+            "value" : "As a member, you're eligible for a clean username without a suffix. Claim it for free."
           }
         }
       }
@@ -1277,7 +1285,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Claim a username - it's how people find, pay, and message you."
+            "value" : "Claim a username. It's how people find, pay, and message you."
           }
         }
       }
@@ -1299,7 +1307,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Polkadot account recovered"
+            "value" : "Account Restored"
           }
         }
       }
@@ -1332,7 +1340,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Maximum %d characters"
+            "value" : "No more than %d characters"
           }
         }
       }
@@ -1343,7 +1351,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Minimum %d characters"
+            "value" : "At least %d characters"
           }
         }
       }
@@ -1398,7 +1406,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "That didn't work, please try again later."
+            "value" : "That didn't work. Try again later."
           }
         }
       }
@@ -1431,7 +1439,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Pick Your Username"
+            "value" : "Pick a Username"
           }
         }
       }
@@ -1442,7 +1450,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Pick your new username"
+            "value" : "Pick Your New Username"
           }
         }
       }
@@ -1464,7 +1472,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Open settings"
+            "value" : "Open Settings"
           }
         }
       }
@@ -1475,7 +1483,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Please sign in to iCloud to save an encrypted copy of your recovery phrase."
+            "value" : "Sign in to iCloud to save an encrypted copy of your recovery phrase."
           }
         }
       }
@@ -1486,7 +1494,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Open iOS settings"
+            "value" : "Open Settings"
           }
         }
       }
@@ -1519,7 +1527,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Enable iCloud backup"
+            "value" : "Turn On iCloud Backup"
           }
         }
       }
@@ -1574,7 +1582,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Coin Quality: %@"
+            "value" : "Coin quality: %@"
           }
         }
       }
@@ -1618,7 +1626,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The degree to which the coin is indistinguishable from other coins"
+            "value" : "How hard it is to tell this coin apart from other coins"
           }
         }
       }
@@ -1695,7 +1703,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Copy to clipboard"
+            "value" : "Copy to Clipboard"
           }
         }
       }
@@ -1717,7 +1725,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Please wait a moment and try again."
+            "value" : "Wait a moment and try again."
           }
         }
       }
@@ -1739,7 +1747,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Please wait a moment and try again."
+            "value" : "Wait a moment and try again."
           }
         }
       }
@@ -1772,7 +1780,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Keep request"
+            "value" : "Keep Request"
           }
         }
       }
@@ -1783,7 +1791,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%1$(username)@ will not be notified. The chat will be removed."
+            "value" : "%1$(username)@ won't be notified. The chat will be removed."
           }
         }
       }
@@ -1794,7 +1802,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The sender will not be notified. The chat will be removed."
+            "value" : "The sender won't be notified. The chat will be removed."
           }
         }
       }
@@ -1805,205 +1813,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Decline chat request?"
-          }
-        }
-      }
-    },
-    "deposit.copy.action" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Copy Address"
-          }
-        }
-      }
-    },
-    "deposit.description" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Send %@ on the %@ to your wallet address below."
-          }
-        }
-      }
-    },
-    "deposit.dismiss.message" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "If you have pending funds, closing the screen may result in the loss of those funds"
-          }
-        }
-      }
-    },
-    "deposit.dismiss.title" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Are you finished?"
-          }
-        }
-      }
-    },
-    "deposit.fee.title" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Fee"
-          }
-        }
-      }
-    },
-    "deposit.fund.from" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Fund from"
-          }
-        }
-      }
-    },
-    "deposit.minimum.amount" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Send %@ or more"
-          }
-        }
-      }
-    },
-    "deposit.network.title" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Network"
-          }
-        }
-      }
-    },
-    "deposit.rate.title" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Rate"
-          }
-        }
-      }
-    },
-    "deposit.to.title" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "To"
-          }
-        }
-      }
-    },
-    "deposit.transaction.complete" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Complete"
-          }
-        }
-      }
-    },
-    "deposit.transaction.funding.complete" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Funding complete"
-          }
-        }
-      }
-    },
-    "deposit.transaction.funding.incomplete" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Funding incomplete"
-          }
-        }
-      }
-    },
-    "deposit.transaction.funding.pending" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Funding in progress"
-          }
-        }
-      }
-    },
-    "deposit.transaction.incomplete" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Incomplete"
-          }
-        }
-      }
-    },
-    "deposit.transaction.pending" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Pending"
-          }
-        }
-      }
-    },
-    "deposit.transaction.pending.info" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Do not close the app until the process is complete, or you may lose funds."
-          }
-        }
-      }
-    },
-    "deposit.transaction.success.info" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Funding complete, check your balance, spend dollars in the Polkadot app."
+            "value" : "Decline Chat Request?"
           }
         }
       }
@@ -2025,7 +1835,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Leave chat"
+            "value" : "Leave Chat"
           }
         }
       }
@@ -2036,7 +1846,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Delete"
+            "value" : "Leave"
           }
         }
       }
@@ -2047,7 +1857,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Are you sure you want to leave the chat with %1$(username)@"
+            "value" : "Are you sure you want to leave the chat with %1$(username)@?\nPayments you sent that haven't been claimed can't be reclaimed after you leave."
           }
         }
       }
@@ -2058,7 +1868,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Leave chat?"
+            "value" : "Leave Chat?"
           }
         }
       }
@@ -2113,7 +1923,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Your phone approves all devices.\nNo one can access your account\nwithout your permission"
+            "value" : "Your phone approves every device.\nNo one can access your account\nwithout your permission."
           }
         }
       }
@@ -2124,7 +1934,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "How it works"
+            "value" : "How It Works"
           }
         }
       }
@@ -2157,7 +1967,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Link a new device"
+            "value" : "Link a New Device"
           }
         }
       }
@@ -2202,7 +2012,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "LAPTOP / DESKTOP"
+            "value" : "LAPTOP OR DESKTOP"
           }
         }
       }
@@ -2224,7 +2034,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Something went wrong. Please try again."
+            "value" : "Something went wrong. Try again."
           }
         }
       }
@@ -2246,7 +2056,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Message details"
+            "value" : "Message Details"
           }
         }
       }
@@ -2325,7 +2135,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Too large message: %1$(actualSize)@ maxSize: %2$(maxSize)@ "
+            "value" : "This message is too large (%1$(actualSize)@). The limit is %2$(maxSize)@."
           }
         }
       }
@@ -2336,7 +2146,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Result submission failed"
+            "value" : "Couldn't send the result"
           }
         }
       }
@@ -2391,7 +2201,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "No more device slots available."
+            "value" : "You've reached the device limit. Remove one to add another."
           }
         }
       }
@@ -2402,7 +2212,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Something went wrong. Please try again."
+            "value" : "Something went wrong. Try again."
           }
         }
       }
@@ -2424,7 +2234,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Type username or wallet address"
+            "value" : "Type username"
           }
         }
       }
@@ -2457,7 +2267,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Recovering Polkadot account"
+            "value" : "Restoring your account"
           }
         }
       }
@@ -2655,7 +2465,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Try again"
+            "value" : "Try Again"
           }
         }
       }
@@ -2666,7 +2476,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "We are working on a fix."
+            "value" : "We're working on a fix."
           }
         }
       }
@@ -2688,7 +2498,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "We are working on a fix."
+            "value" : "We're working on a fix."
           }
         }
       }
@@ -2732,7 +2542,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "We are working on a fix."
+            "value" : "We're working on a fix."
           }
         }
       }
@@ -2754,7 +2564,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Please try again"
+            "value" : "Something went wrong. Try again."
           }
         }
       }
@@ -2765,7 +2575,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Setup could not be completed"
+            "value" : "Setup couldn't finish"
           }
         }
       }
@@ -2777,6 +2587,18 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "This is taking longer than usual"
+          }
+        }
+      }
+    },
+    "searchAccount.peerLeft.subtitle" : {
+      "comment" : "Subtitle on a wallet send row whose chat the peer left; the row is disabled",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Left the chat"
           }
         }
       }
@@ -2798,7 +2620,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Send to yourself"
+            "value" : "Send to Yourself"
           }
         }
       }
@@ -2809,7 +2631,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "No recent searches"
+            "value" : "No Recent Searches"
           }
         }
       }
@@ -2820,7 +2642,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "No results for\n“%1$(username)@”"
+            "value" : "No Results for\n“%1$(username)@”"
           }
         }
       }
@@ -2831,7 +2653,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Recent chats"
+            "value" : "Recent Chats"
           }
         }
       }
@@ -2864,7 +2686,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Recovery phrase"
+            "value" : "Recovery Phrase"
           }
         }
       }
@@ -2875,7 +2697,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Make sure no one can see your screen and do not take a screenshot"
+            "value" : "Make sure no one can see your screen, and don't take a screenshot"
           }
         }
       }
@@ -2897,7 +2719,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Show recovery phrase"
+            "value" : "Show Recovery Phrase"
           }
         }
       }
@@ -2908,7 +2730,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Never share your recovery phrase or enter it into apps or websites."
+            "value" : "Never share your recovery phrase or enter it into other apps or websites."
           }
         }
       }
@@ -2931,17 +2753,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Make sure nobody can see your screen when viewing your recovery phrase."
-          }
-        }
-      }
-    },
-    "select.currency.main.title" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Fund Digital Dollar"
           }
         }
       }
@@ -2985,7 +2796,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Account is not backed up.\nComplete the backup to protect it."
+            "value" : "Your account isn't backed up.\nFinish the backup to protect it."
           }
         }
       }
@@ -2996,7 +2807,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Blocked users"
+            "value" : "Blocked Users"
           }
         }
       }
@@ -3007,7 +2818,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Contact us"
+            "value" : "Contact Us"
           }
         }
       }
@@ -3051,7 +2862,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Privacy policy"
+            "value" : "Privacy Policy"
           }
         }
       }
@@ -3062,7 +2873,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Tab bar labels"
+            "value" : "Tab Bar Labels"
           }
         }
       }
@@ -3073,7 +2884,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Terms of use"
+            "value" : "Terms of Use"
           }
         }
       }
@@ -3100,13 +2911,38 @@
         }
       }
     },
-    "settings.privacymode.balanced.details" : {
+    "settings.privacymode.balanced.bullet1" : {
+      "comment" : "A bullet point under the Balanced privacy mode in Settings.",
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Stronger privacy, moderate speed"
+            "value" : "Balances coin quality and wait time"
+          }
+        }
+      }
+    },
+    "settings.privacymode.balanced.bullet2" : {
+      "comment" : "A bullet point under the Balanced privacy mode in Settings.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Most funds ready in seconds, the rest in minutes"
+          }
+        }
+      }
+    },
+    "settings.privacymode.balanced.bullet3" : {
+      "comment" : "A bullet point under the Balanced privacy mode in Settings.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Coins typically indistinguishable"
           }
         }
       }
@@ -3122,13 +2958,38 @@
         }
       }
     },
-    "settings.privacymode.fastest.details" : {
+    "settings.privacymode.fastest.bullet1" : {
+      "comment" : "A bullet point under the Fastest privacy mode in Settings.",
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Fastest payments, lower privacy"
+            "value" : "Minimizes wait time"
+          }
+        }
+      }
+    },
+    "settings.privacymode.fastest.bullet2" : {
+      "comment" : "A bullet point under the Fastest privacy mode in Settings.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Funds typically ready in seconds"
+          }
+        }
+      }
+    },
+    "settings.privacymode.fastest.bullet3" : {
+      "comment" : "A bullet point under the Fastest privacy mode in Settings.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Coins somewhat distinguishable"
           }
         }
       }
@@ -3144,13 +3005,134 @@
         }
       }
     },
-    "settings.privacymode.private.details" : {
+    "settings.privacymode.info.matter.button" : {
+      "comment" : "Button on the coin quality info page that opens the second page.",
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Maximum privacy, lowest speed"
+            "value" : "Why does it matter?"
+          }
+        }
+      }
+    },
+    "settings.privacymode.info.matter.paragraph1" : {
+      "comment" : "First paragraph of the 'Why does it matter?' info page. Words between ** are highlighted, not bolded; keep the markers around the translated words.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "When coins of the **same denomination** are **indistinguishable**, they can be treated as interchangeable, regardless of their individual histories. This property is called **fungibility**."
+          }
+        }
+      }
+    },
+    "settings.privacymode.info.matter.paragraph2" : {
+      "comment" : "Second paragraph of the 'Why does it matter?' info page. Words between ** are highlighted, not bolded; keep the markers around the translated words.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Greater **fungibility** means fewer differences between individual coins."
+          }
+        }
+      }
+    },
+    "settings.privacymode.info.matter.title" : {
+      "comment" : "Title of the second page of the privacy mode info sheet.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Why does it matter?"
+          }
+        }
+      }
+    },
+    "settings.privacymode.info.quality.illustration" : {
+      "comment" : "VoiceOver description of the coin quality illustration.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Three mismatched one-dollar coins have lower quality; three identical one-dollar coins have higher quality."
+          }
+        }
+      }
+    },
+    "settings.privacymode.info.quality.paragraph1" : {
+      "comment" : "First paragraph of the coin quality info page. Words between ** are highlighted, not bolded; keep the markers around the translated words.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "**Coin quality** describes how **indistinguishable** coins of the same denomination are from one another."
+          }
+        }
+      }
+    },
+    "settings.privacymode.info.quality.paragraph2" : {
+      "comment" : "Second paragraph of the coin quality info page. Words between ** are highlighted, not bolded; keep the markers around the translated words.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Coins with **higher quality** behave more like real coins: they are harder to tell apart based on their individual histories or distinguishing characteristics."
+          }
+        }
+      }
+    },
+    "settings.privacymode.info.quality.title" : {
+      "comment" : "Title of the first page of the privacy mode info sheet; also the info button's accessibility label.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "What is coin quality?"
+          }
+        }
+      }
+    },
+    "settings.privacymode.private.bullet1" : {
+      "comment" : "A bullet point under the Most Private privacy mode in Settings.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Maximizes coin quality"
+          }
+        }
+      }
+    },
+    "settings.privacymode.private.bullet2" : {
+      "comment" : "A bullet point under the Most Private privacy mode in Settings.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Funds ready in minutes"
+          }
+        }
+      }
+    },
+    "settings.privacymode.private.bullet3" : {
+      "comment" : "A bullet point under the Most Private privacy mode in Settings.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Coins practically indistinguishable"
           }
         }
       }
@@ -3162,6 +3144,18 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Most Private"
+          }
+        }
+      }
+    },
+    "settings.privacymode.subtitle" : {
+      "comment" : "Subtitle under the payment privacy mode title in Settings.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choose your balance between coin quality and wait time."
           }
         }
       }
@@ -3216,7 +3210,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Security & privacy"
+            "value" : "Security & Privacy"
           }
         }
       }
@@ -3426,7 +3420,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Hey, are you going to Web3 Summit? 🎉"
+            "value" : "Where should we go next? 🌍"
           }
         }
       }
@@ -3437,7 +3431,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Of course! You?"
+            "value" : "You pick. I'll pack."
           }
         }
       }
@@ -3448,7 +3442,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Wouldn't miss it 👋 See you there!"
+            "value" : "I have a few places in mind ✨"
           }
         }
       }
@@ -3470,7 +3464,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Pick a theme that feels like yours. You stay in control."
+            "value" : "Pick the theme that feels like you. You can move anytime in Settings."
           }
         }
       }
@@ -3481,7 +3475,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Claim your interface"
+            "value" : "Make Yourself at Home"
           }
         }
       }
@@ -3492,7 +3486,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Transaction details"
+            "value" : "Transaction Details"
           }
         }
       }
@@ -3503,7 +3497,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Something went wrong. Please try again."
+            "value" : "Something went wrong. Try again."
           }
         }
       }
@@ -3525,7 +3519,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "All users"
+            "value" : "All Users"
           }
         }
       }
@@ -3536,7 +3530,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "My contacts"
+            "value" : "My Contacts"
           }
         }
       }
@@ -3547,7 +3541,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Previous payments"
+            "value" : "Previous Payments"
           }
         }
       }
@@ -3558,7 +3552,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Your transaction was sent successfully"
+            "value" : "Your payment was sent"
           }
         }
       }
@@ -3602,7 +3596,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Send payment"
+            "value" : "Send Payment"
           }
         }
       }
@@ -3613,7 +3607,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Send payment"
+            "value" : "Send Payment"
           }
         }
       }
@@ -3651,6 +3645,39 @@
         }
       }
     },
+    "transfer.status.reclaimed" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reclaimed"
+          }
+        }
+      }
+    },
+    "transfer.status.reclaimFailed" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reclaiming failed"
+          }
+        }
+      }
+    },
+    "transfer.status.reclaiming" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reclaiming funds…"
+          }
+        }
+      }
+    },
     "transfer.status.sending" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -3669,6 +3696,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Sent, waiting to be claimed"
+          }
+        }
+      }
+    },
+    "transfer.status.unclaimed" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The recipient didn't claim it in time"
           }
         }
       }
@@ -3702,6 +3740,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Wallet creation failed with error %@. Please, contact support"
+          }
+        }
+      }
+    },
+    "wallet.main.backToPocket" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Back to Pocket"
           }
         }
       }

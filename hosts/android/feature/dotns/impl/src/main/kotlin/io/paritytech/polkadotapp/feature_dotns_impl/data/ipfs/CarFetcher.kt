@@ -1,6 +1,9 @@
 package io.paritytech.polkadotapp.feature_dotns_impl.data.ipfs
 
 import java.io.File
+import java.io.IOException
+
+class CarFetchHttpException(val statusCode: Int, url: String) : IOException("IPFS fetch failed: HTTP $statusCode for $url")
 
 interface CarFetcher {
     suspend fun fetchCar(contentHash: ByteArray): Result<ByteArray>

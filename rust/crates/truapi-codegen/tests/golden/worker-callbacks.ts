@@ -16,7 +16,11 @@ export const CALLBACK_NAMES = [
   "registerChatBot",
   "postChatMessage",
   "setChatRoomFooter",
-  "contacts",
+  "chatRoom",
+  "setChatRoomMetadata",
+  "setChatRoomPreview",
+  "deleteChatRoom",
+  "updateChatFeed",
   "pickContact",
   "contactUsernames",
   "readCoreStorage",
@@ -33,8 +37,6 @@ export const CALLBACK_NAMES = [
   "devicePermission",
   "remotePermission",
   "removePocketCard",
-  "beginOperation",
-  "endOperation",
   "read",
   "write",
   "clear",
@@ -85,8 +87,6 @@ function rawCallbacks(
     | "cancelNotification"
     | "devicePermission"
     | "remotePermission"
-    | "beginOperation"
-    | "endOperation"
     | "read"
     | "write"
     | "clear"
@@ -140,14 +140,6 @@ function rawCallbacks(
         product,
         request,
       ]) as ReturnType<Required<RawCallbacks>["remotePermission"]>,
-    beginOperation: (product, label) =>
-      bridge.callbackRequest("beginOperation", [product, label]) as ReturnType<
-        Required<RawCallbacks>["beginOperation"]
-      >,
-    endOperation: (product, id) =>
-      bridge.callbackRequest("endOperation", [product, id]) as ReturnType<
-        Required<RawCallbacks>["endOperation"]
-      >,
     read: (key) =>
       bridge.callbackRequest("read", [key]) as ReturnType<
         Required<RawCallbacks>["read"]
@@ -205,6 +197,11 @@ function chatRawCallbacks(
     | "postChatMessage"
     | "setChatRoomFooter"
     | "subscribeChatRooms"
+    | "chatRoom"
+    | "setChatRoomMetadata"
+    | "setChatRoomPreview"
+    | "deleteChatRoom"
+    | "updateChatFeed"
   >
 > {
   return {
@@ -236,19 +233,38 @@ function chatRawCallbacks(
         sendItem,
         sendError,
       ),
+    chatRoom: (product, roomId) =>
+      bridge.callbackRequest("chatRoom", [product, roomId]) as ReturnType<
+        Required<RawCallbacks>["chatRoom"]
+      >,
+    setChatRoomMetadata: (product, request) =>
+      bridge.callbackRequest("setChatRoomMetadata", [
+        product,
+        request,
+      ]) as ReturnType<Required<RawCallbacks>["setChatRoomMetadata"]>,
+    setChatRoomPreview: (product, request) =>
+      bridge.callbackRequest("setChatRoomPreview", [
+        product,
+        request,
+      ]) as ReturnType<Required<RawCallbacks>["setChatRoomPreview"]>,
+    deleteChatRoom: (product, request) =>
+      bridge.callbackRequest("deleteChatRoom", [
+        product,
+        request,
+      ]) as ReturnType<Required<RawCallbacks>["deleteChatRoom"]>,
+    updateChatFeed: (product, request, persist) =>
+      bridge.callbackRequest("updateChatFeed", [
+        product,
+        request,
+        persist,
+      ]) as ReturnType<Required<RawCallbacks>["updateChatFeed"]>,
   };
 }
 
 function contactsRawCallbacks(
   bridge: WorkerCallbackBridge,
-): Required<
-  Pick<RawCallbacks, "contacts" | "pickContact" | "contactUsernames">
-> {
+): Required<Pick<RawCallbacks, "pickContact" | "contactUsernames">> {
   return {
-    contacts: (lookup) =>
-      bridge.callbackRequest("contacts", [lookup]) as ReturnType<
-        Required<RawCallbacks>["contacts"]
-      >,
     pickContact: (product) =>
       bridge.callbackRequest("pickContact", [product]) as ReturnType<
         Required<RawCallbacks>["pickContact"]

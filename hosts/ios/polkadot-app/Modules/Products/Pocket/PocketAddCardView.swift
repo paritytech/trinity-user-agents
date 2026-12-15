@@ -29,7 +29,8 @@ struct PocketAddCardView: View {
                 PocketProductCardView(
                     title: offer.title,
                     face: face,
-                    resolveImage: viewModel.resolveImage
+                    resolveImage: viewModel.resolveImage,
+                    materialsDrawer: viewModel.materialsFace?.drawer
                 )
                 actions
             case let .refused(message):

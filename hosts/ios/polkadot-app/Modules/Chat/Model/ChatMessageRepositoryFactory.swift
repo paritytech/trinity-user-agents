@@ -14,9 +14,14 @@ protocol ChatMessageRepositoryMaking {
 
 final class ChatMessageRepositoryFactory: ChatMessageRepositoryMaking {
     private let storageFacade: StorageFacadeProtocol
+    private let orderAllocator: ChatMessageOrderAllocating
 
-    init(storageFacade: StorageFacadeProtocol = UserDataStorageFacade.shared) {
+    init(
+        storageFacade: StorageFacadeProtocol = UserDataStorageFacade.shared,
+        orderAllocator: ChatMessageOrderAllocating = FileChatMessageOrderAllocator.shared
+    ) {
         self.storageFacade = storageFacade
+        self.orderAllocator = orderAllocator
     }
 
     var databaseService: CoreDataServiceProtocol {
@@ -35,7 +40,7 @@ final class ChatMessageRepositoryFactory: ChatMessageRepositoryMaking {
             storageFacade.createRepository(
                 filter: filter,
                 sortDescriptors: sortDescriptors,
-                mapper: AnyCoreDataMapper(ChatMessageEntityMapper())
+                mapper: AnyCoreDataMapper(ChatMessageEntityMapper(orderAllocator: orderAllocator))
             )
         )
     }

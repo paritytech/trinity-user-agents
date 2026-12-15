@@ -6,7 +6,6 @@ protocol DebugSettingsViewProtocol: ControllerBackedProtocol {
     func didReceive(canClearReferral: Bool)
     func didReceive(hasJWTToken: Bool)
     func didReceive(strategyDebugEnabled: Bool)
-    func didReceive(truApiRuntimeEnabled: Bool)
     func didReceive(hostPlacementEnabled: Bool)
 }
 
@@ -22,12 +21,10 @@ protocol DebugSettingsPresenterProtocol: AnyObject {
     func replaceWithRandomEntropy()
     func showThemeSelection()
     func toggleStrategyDebug()
-    func toggleTruApiRuntime()
     func toggleHostPlacement()
     func openTrUAPIPlayground()
     #if DEBUG
         func openDevServer()
-        func showMaterialsCard()
     #endif
     func showPocketFacePreview()
     func showPocketCards()
@@ -42,7 +39,6 @@ protocol DebugSettingsInteractorInputProtocol: AnyObject {
     func makeLogsDraft() -> EmailDraft?
     func replaceWithRandomEntropy()
     func toggleStrategyDebug()
-    func toggleTruApiRuntime()
     func toggleHostPlacement()
     func restartApp()
     func resetTips()
@@ -54,7 +50,6 @@ protocol DebugSettingsInteractorOutputProtocol: AnyObject {
     func didReceive(canClearReferral: Bool)
     func didReceive(hasJWTToken: Bool)
     func didReceive(strategyDebugEnabled: Bool)
-    func didReceive(truApiRuntimeEnabled: Bool)
     func didReceive(hostPlacementEnabled: Bool)
 }
 
@@ -66,7 +61,6 @@ protocol DebugSettingsWireframeProtocol: AnyObject, AlertPresentable {
     func showTrUAPIPlayground(from view: ControllerBackedProtocol?)
     #if DEBUG
         func showDevServer(from view: ControllerBackedProtocol?)
-        func showMaterialsCard(from view: ControllerBackedProtocol?)
     #endif
     func showPocketFacePreview(from view: ControllerBackedProtocol?)
     func showPocketCards(from view: ControllerBackedProtocol?)

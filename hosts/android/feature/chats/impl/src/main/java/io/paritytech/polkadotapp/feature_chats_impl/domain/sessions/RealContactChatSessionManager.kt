@@ -45,6 +45,7 @@ import io.paritytech.polkadotapp.feature_statement_store_api.domain.Communicatio
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.StatementStoreMessageProver
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.models.IncomingRequestResponsePolicy
 import io.paritytech.polkadotapp.feature_statement_store_api.domain.models.SessionAccount
+import io.paritytech.polkadotapp.feature_statement_store_api.domain.models.StatementStoreActivityReporting
 import io.paritytech.polkadotapp.tools_push_notifications_api.PushNotificationsHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -128,7 +129,7 @@ internal class RealContactChatSessionManager @Inject constructor(
     dispatchers: CoroutineDispatchers
 ) : ContactChatSessionManager, ContactChatSessionRestarter, CoroutineScope, ChatSessionCallbacks {
     companion object {
-        private val MAX_STATEMENT_SIZE = 100.kilobytes
+        private val MAX_STATEMENT_SIZE = 50.kilobytes
     }
 
     override val coroutineContext = dispatchers.io + SupervisorJob()
@@ -144,7 +145,10 @@ internal class RealContactChatSessionManager @Inject constructor(
         val localSessionAccount = SessionAccount.Local(localAccountId, null)
 
         SessionCreatorWithAccount(
-            creator = sessionCreatorFactory.create(account = account),
+            creator = sessionCreatorFactory.create(
+                account = account,
+                activityReporting = StatementStoreActivityReporting.Reported,
+            ),
             localSessionAccount = localSessionAccount
         )
     }
@@ -315,6 +319,7 @@ internal class RealContactChatSessionManager @Inject constructor(
         val chatSession = RealContactChatSession(
             scope = scope,
             contact = contact,
+            localAccountId = sessionCreatorWithAccount.localSessionAccount.accountId,
             communicationSessions = communicationSessions,
             chatMessageRepository = chatMessageRepository,
             callbacks = this,
@@ -333,7 +338,10 @@ internal class RealContactChatSessionManager @Inject constructor(
 
     private fun createChatSessionCreator(contact: Contact): CommunicationSessionCreator {
         val chatProver = proverFactory.createLazyKeyPairProver { chatSigners.keypairFor(contact) }
-        return sessionCreatorFactory.create(prover = chatProver)
+        return sessionCreatorFactory.create(
+            prover = chatProver,
+            activityReporting = StatementStoreActivityReporting.Reported,
+        )
     }
 
     // Pending chats sign nothing until accepted, so an unanswered request never claims a chat slot.

@@ -152,6 +152,10 @@ final class ChatWireframe: ChatWireframeProtocol, ApplicationSettingsPresentable
         controller.navigationController?.popViewController(animated: true)
     }
 
+    func dismissPresentedScreens(from view: ControllerBackedProtocol?) {
+        view?.controller.dismissPresented(unless: { $0 is ChatCallViewController }, then: {})
+    }
+
     func showChatRequestConfirmation(
         from view: ControllerBackedProtocol?,
         viewModel: ChatRequestConfirmationViewModel,
@@ -201,7 +205,6 @@ final class ChatWireframe: ChatWireframeProtocol, ApplicationSettingsPresentable
         let navigationController = AppNavigationController(rootViewController: previewView.controller)
         navigationController.barSettings = NavigationBarSettings(style: .defaultStyle, shouldSetCloseButton: false)
         navigationController.modalPresentationStyle = .fullScreen
-
         view?.controller.present(navigationController, animated: true)
     }
 

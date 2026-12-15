@@ -59,6 +59,7 @@ pub mod expanded_card;
 pub mod funding;
 pub mod funding_provider;
 pub mod game;
+pub mod honour;
 pub mod local_storage;
 pub mod locale;
 pub mod nft_purse;
@@ -74,7 +75,6 @@ pub mod signing;
 pub mod statement_store;
 pub mod system;
 pub mod theme;
-pub mod worker;
 
 #[cfg(test)]
 mod tests;

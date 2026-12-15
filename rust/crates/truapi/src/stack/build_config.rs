@@ -1,0 +1,160 @@
+//! Host build configs: the stack a host build runs and the build's policy on
+//! reserved values, in a `*.build.json` file with the stack's descriptor copy
+//! beside it. [`BuildConfig::parse`] reads one.
+
+use serde::{Deserialize, de::IgnoredAny};
+use trinity_stack::Pointer;
+
+use super::ReservedValuesPolicy;
+
+/// The format version this core reads.
+const VERSION: u32 = 1;
+
+/// A host build config: the stack the build runs, by its link and the file
+/// name of its descriptor copy, and the build's policy on reserved values.
+///
+/// Its `name` is lowercase letters, digits and hyphens, starting with a letter
+/// or digit, so [`Self::descriptor_file_name`] is a bare file name that stays
+/// in the config's directory. It need not equal the descriptor's `id`.
+pub struct BuildConfig {
+	name: String,
+	pointer: Pointer,
+	reserved_values: ReservedValuesPolicy,
+}
+
+/// Why a build config was refused.
+#[must_use]
+#[derive(Debug, derive_more::Display, derive_more::Error)]
+pub enum BuildConfigError {
+	/// The config is not JSON, or it has a field of the wrong type, misses a
+	/// required one or has one the format does not define.
+	#[display("build config is malformed: {_0}")]
+	Malformed(#[error(not(source))] serde_json::Error),
+	/// The config is in a format version this core does not read.
+	#[display("build config $v is {version}; this core reads {VERSION}")]
+	UnknownVersion {
+		/// The config's `$v`.
+		version: u32,
+	},
+	/// `name` is not lowercase letters, digits and hyphens starting with a
+	/// letter or digit.
+	#[display(
+		"build config name {name:?} is not lowercase letters, digits and hyphens starting with a \
+		 letter or digit"
+	)]
+	InvalidName {
+		/// The config's `name`.
+		name: String,
+	},
+	/// `link` is not a stack link.
+	#[display("build config link is not a stack link: {_0}")]
+	Link(#[error(not(source))] trinity_stack::Error),
+	/// An extra genesis hash is not 32 bytes of 0x-prefixed hex.
+	#[display("extra genesis hash {value} is not 32 bytes of 0x-prefixed hex")]
+	InvalidGenesisHash {
+		/// The entry as the config wrote it.
+		value: String,
+	},
+}
+
+#[derive(Deserialize)]
+struct Versioned {
+	#[serde(rename = "$v")]
+	version: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct ConfigFile {
+	#[serde(rename = "$v")]
+	_version: IgnoredAny,
+	name: String,
+	link: String,
+	reserved_values: ReservedValuesFile,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct ReservedValuesFile {
+	allowed: bool,
+	#[serde(default)]
+	extra_genesis_hashes: Vec<String>,
+	#[serde(default)]
+	extra_tlds: Vec<String>,
+}
+
+impl BuildConfig {
+	/// The config in `json`, the bytes of a `*.build.json` file.
+	///
+	/// Fails with [`BuildConfigError`] when `json` is not a version 1 config:
+	/// the version is checked first, so a config in a newer format is refused
+	/// as one. The policy and the descriptor copy are checked when a stack is
+	/// built under them, as [`Stack::bundled`](super::Stack::bundled) does.
+	pub fn parse(json: &[u8]) -> Result<Self, BuildConfigError> {
+		let Versioned { version } =
+			serde_json::from_slice(json).map_err(BuildConfigError::Malformed)?;
+		if version != VERSION {
+			return Err(BuildConfigError::UnknownVersion { version });
+		}
+		let file: ConfigFile = serde_json::from_slice(json).map_err(BuildConfigError::Malformed)?;
+		if !is_descriptor_name(&file.name) {
+			return Err(BuildConfigError::InvalidName { name: file.name });
+		}
+		let pointer = Pointer::from_link(&file.link).map_err(BuildConfigError::Link)?;
+		let extra_genesis_hashes = file
+			.reserved_values
+			.extra_genesis_hashes
+			.iter()
+			.map(|hash| parse_genesis_hash(hash))
+			.collect::<Result<Vec<[u8; 32]>, BuildConfigError>>()?;
+		let reserved_values = ReservedValuesPolicy {
+			allowed: file.reserved_values.allowed,
+			extra_genesis_hashes,
+			extra_tlds: file.reserved_values.extra_tlds,
+		};
+		Ok(Self { name: file.name, pointer, reserved_values })
+	}
+
+	/// The config's `name`: the file name of the descriptor copy without
+	/// `.json`.
+	pub fn name(&self) -> &str {
+		&self.name
+	}
+
+	/// The stack's pointer, from the config's `link`.
+	pub fn pointer(&self) -> &Pointer {
+		&self.pointer
+	}
+
+	/// The build's policy on reserved values.
+	pub fn reserved_values(&self) -> &ReservedValuesPolicy {
+		&self.reserved_values
+	}
+
+	/// The file name of the stack's descriptor copy, `<name>.json`, which a
+	/// build keeps beside the config.
+	pub fn descriptor_file_name(&self) -> String {
+		format!("{}.json", self.name)
+	}
+}
+
+/// Whether `name` can name a descriptor copy. It has no dot, so no copy is
+/// named like a config.
+fn is_descriptor_name(name: &str) -> bool {
+	let mut characters = name.chars();
+	characters
+		.next()
+		.is_some_and(|first| first.is_ascii_lowercase() || first.is_ascii_digit()) &&
+		characters.all(|rest| rest.is_ascii_lowercase() || rest.is_ascii_digit() || rest == '-')
+}
+
+fn parse_genesis_hash(text: &str) -> Result<[u8; 32], BuildConfigError> {
+	let mut hash = [0u8; 32];
+	text.strip_prefix("0x")
+		.and_then(|digits| hex::decode_to_slice(digits, &mut hash).ok())
+		.ok_or_else(|| BuildConfigError::InvalidGenesisHash { value: text.to_owned() })?;
+	Ok(hash)
+}
+
+#[cfg(test)]
+mod tests;

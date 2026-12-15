@@ -50,10 +50,10 @@ use super::{
 /// on `paseo-next-v2`, so a pass has ample slack and this only decides how
 /// promptly a transient failure is retried. A host scheduling its own wake-ups
 /// does not need this cadence; one pass per period is enough.
-const MAX_TICK_INTERVAL: Duration = Duration::from_secs(3_600);
+const MAX_TICK_INTERVAL: Duration = Duration::from_hours(1);
 /// Margin after a period boundary before the boundary tick fires, so the
 /// chain has rotated to the new period by the time we scan slots.
-const PERIOD_BOUNDARY_MARGIN: Duration = Duration::from_secs(120);
+const PERIOD_BOUNDARY_MARGIN: Duration = Duration::from_mins(2);
 
 /// Why one target's renewal failed, whether the host had no slot left, and
 /// whether the wallet that started the pass can no longer sign.

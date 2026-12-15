@@ -46,11 +46,7 @@ fn pending_account_access_tracks_wallet_activation() {
 			_ => unreachable!(),
 		}
 		release.send(()).unwrap();
-		let expected = if change == "reset" {
-			Ok(())
-		} else {
-			Err(CallError::Domain(HostAccountGetError::V1(v01::HostAccountGetError::NotConnected)))
-		};
+		let expected = (change == "reset").ok_or(CallError::Domain(HostAccountGetError::V1(v01::HostAccountGetError::NotConnected)));
 		assert_eq!(
 			(
 				futures::executor::block_on(account).map(|_| ()),
@@ -170,7 +166,7 @@ fn the_static_receive_secret_is_the_users_chat_key() {
 	let chat_key =
 		X25519PrivateKey::from(RootEntropy::new(ENTROPY).derive_identity_chat_private_key());
 	assert_eq!(signed_in, chat_key.public_key());
-	assert!(matches!(signed_out, Err(AuthorityError::Disconnected)));
+	std::assert_matches!(signed_out, Err(AuthorityError::Disconnected));
 }
 
 /// A host signs its own writes as the active identity through the runtime,

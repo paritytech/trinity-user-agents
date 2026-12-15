@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import ChainRegistry
+import KeyDerivation
 import Keystore_iOS
 import SubstrateSdk
 import TrUAPIHost
@@ -21,8 +22,7 @@ private func makeHostBridge(
     let chainConnections = TrUAPIV2SpecConnectionPool(
         chainRegistry: chainRegistry,
         applicationHandler: MockApplicationHandler(),
-        dateProvider: MockDateProvider(),
-        logger: Logger.shared
+        dateProvider: MockDateProvider()
     )
     return RustHostRuntimeBridge(
         chainRegistry: chainRegistry,
@@ -85,7 +85,6 @@ struct RustHostRuntimeBridgeTests {
 
         #expect(result)
         #expect(presenter.receivedReview == review)
-        #expect(presenter.receivedRequesterName == "host")
     }
 
     @Test func permissionsDenyAtHostLevel() async throws {
@@ -111,7 +110,6 @@ struct RustHostRuntimeBridgeTests {
 
         #expect(result == decision)
         #expect(presenter.receivedReview == review)
-        #expect(presenter.receivedRequesterName == "host")
     }
 
     /// Core storage is the real host-global backend: writes round-trip.
@@ -143,51 +141,57 @@ private func makeDatabaseDirectory() throws -> String {
 }
 
 struct TrUAPIHostRuntimeProviderConfigTests {
-    /// The core verifies the bundled descriptor under the build's stack link
-    /// before it starts, so a config the core refuses leaves the app with no
-    /// runtime and no product can open.
+    /// The core reads the build config and verifies the bundled descriptor
+    /// under its link before it starts, so a stack the core refuses leaves the
+    /// app with no runtime and no product can open.
     @Test func runtimeStartsFromTheAssembledConfig() throws {
         let config = try TrUAPIHostRuntimeProvider.makeRuntimeConfig(
             secret: Data(repeating: 7, count: 32),
             liteUsername: nil,
-            networkSuffix: "testnet",
             databaseDirectory: makeDatabaseDirectory(),
-            deviceEncryptionKey: nil
+            deviceEncryptionKey: nil,
+            materialsEnabled: true
         )
 
         _ = try TrUAPIHostRuntime(bridge: makeHostBridge(), runtimeConfig: config)
     }
 
-    /// Tests build in Debug, which draws materials, so a config that drops the switch leaves every
-    /// chat card plain with no error.
-    @Test func debugBuildsTurnMaterialsOn() throws {
+    /// The core reads `materials_enabled` once per launch, so a Remote Config refresh must not turn Touch nodes on or
+    /// off in the app while the core still answers from the value it started with.
+    @Test func theMaterialsSwitchHoldsForTheLaunch() {
         // Given
-        let secret = Data(repeating: 7, count: 32)
+        var appliedMaterialsEnabled = true
+        let provider = TrUAPIHostRuntimeProvider(
+            chainRegistry: MockChainRegistry(),
+            entropyManager: RootEntropyManager.shared,
+            settingsManager: SettingsManager.shared,
+            coreStorage: TrUAPILocalStorage.createCoreLocalStorage(defaults: makeHostDefaults()),
+            confirmationRouterFacade: ProductRoutersFacade.sso(),
+            fundingHandler: FundingService(logger: Logger.shared),
+            appliedConfig: { remoteConfig(materialsEnabled: appliedMaterialsEnabled) },
+            logger: Logger.shared
+        )
+        let first = provider.materialsEnabled
 
         // When
-        let config = try TrUAPIHostRuntimeProvider.makeRuntimeConfig(
-            secret: secret,
-            liteUsername: nil,
-            networkSuffix: "testnet",
-            databaseDirectory: makeDatabaseDirectory(),
-            deviceEncryptionKey: nil
-        )
+        appliedMaterialsEnabled = false
 
         // Then
-        #expect(config.materialsEnabled)
+        #expect([first, provider.materialsEnabled] == [true, true])
     }
+}
 
-    /// Tests run in one build only, so the stacks the other builds run are
-    /// started here as well: a copy refreshed without its link, or a
-    /// reserved-values flag that refuses its stack, fails before it ships.
-    @Test(arguments: [TrUAPIBundledStack.previewnet, TrUAPIBundledStack.paseoNextV2, TrUAPIBundledStack.polkadot])
-    func everyBundledStackStartsTheCore(stack: TrUAPIBundledStack.Definition) throws {
-        let config = try HostRuntimeConfig(
-            hostName: "Polkadot App",
-            stack: stack.load(),
-            databaseDirectory: makeDatabaseDirectory()
-        )
-
-        _ = try TrUAPIHostRuntime(bridge: makeHostBridge(), runtimeConfig: config)
-    }
+private func remoteConfig(materialsEnabled: Bool) -> RemoteAppConfig {
+    RemoteAppConfig(
+        identityBackendUrl: nil,
+        ipfsGatewayUrl: nil,
+        dotNsResolver: nil,
+        dotNsNameRegistry: nil,
+        coinageInstanceId: nil,
+        accountDataStoreContract: nil,
+        paymentAsset: nil,
+        appSharingUrl: nil,
+        coinagePrivacyConfig: nil,
+        materialsEnabled: materialsEnabled
+    )
 }

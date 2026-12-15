@@ -42,7 +42,7 @@ pub enum WireKind {
 /// `TRUAPI_WIRE_SCHEMA_HASH`. A host stamps it on each debug envelope so
 /// the debugger refuses to decode a frame whose contract differs from
 /// its own, even when the coarse handshake codec version is unchanged.
-pub const TRUAPI_WIRE_SCHEMA_HASH: &str = "27691e71d83acb85";
+pub const TRUAPI_WIRE_SCHEMA_HASH: &str = "df1e34aadea11556";
 
 /// Wire discriminants for `system_handshake`.
 pub const SYSTEM_HANDSHAKE: MethodIds = MethodIds {
@@ -518,6 +518,12 @@ pub const SIGNING_SIGN_RAW_UNWATERMARKED_DEPRECATED_WITH_LEGACY_ACCOUNT: MethodI
     method_id: 7,
 };
 
+/// Wire discriminants for `signing_create_and_submit_transaction`.
+pub const SIGNING_CREATE_AND_SUBMIT_TRANSACTION: MethodIds = MethodIds {
+    trait_id: 13,
+    method_id: 8,
+};
+
 /// Wire discriminants for `statement_store_subscribe`.
 pub const STATEMENT_STORE_SUBSCRIBE: MethodIds = MethodIds {
     trait_id: 14,
@@ -584,18 +590,6 @@ pub const POCKET_REMOVE_CARD: MethodIds = MethodIds {
     method_id: 1,
 };
 
-/// Wire discriminants for `worker_begin_operation`.
-pub const WORKER_BEGIN_OPERATION: MethodIds = MethodIds {
-    trait_id: 19,
-    method_id: 0,
-};
-
-/// Wire discriminants for `worker_end_operation`.
-pub const WORKER_END_OPERATION: MethodIds = MethodIds {
-    trait_id: 19,
-    method_id: 1,
-};
-
 /// Wire discriminants for `contacts_pick`.
 pub const CONTACTS_PICK: MethodIds = MethodIds {
     trait_id: 20,
@@ -632,14 +626,14 @@ pub const FUNDING_STATUS_SUBSCRIBE: MethodIds = MethodIds {
     method_id: 1,
 };
 
-/// Wire discriminants for `expanded_card_set_face_shown`.
-pub const EXPANDED_CARD_SET_FACE_SHOWN: MethodIds = MethodIds {
+/// Wire discriminants for `expanded_card_set_card_covered`.
+pub const EXPANDED_CARD_SET_CARD_COVERED: MethodIds = MethodIds {
     trait_id: 23,
     method_id: 0,
 };
 
-/// Wire discriminants for `expanded_card_set_back_shown`.
-pub const EXPANDED_CARD_SET_BACK_SHOWN: MethodIds = MethodIds {
+/// Wire discriminants for `expanded_card_turn_card`.
+pub const EXPANDED_CARD_TURN_CARD: MethodIds = MethodIds {
     trait_id: 23,
     method_id: 1,
 };
@@ -786,6 +780,24 @@ pub const NFT_PURSE_LISTEN_PAYMENT_INBOX: MethodIds = MethodIds {
 pub const NFT_PURSE_LIST_CHEQUES: MethodIds = MethodIds {
     trait_id: 26,
     method_id: 15,
+};
+
+/// Wire discriminants for `honour_vote`.
+pub const HONOUR_VOTE: MethodIds = MethodIds {
+    trait_id: 27,
+    method_id: 0,
+};
+
+/// Wire discriminants for `honour_clear`.
+pub const HONOUR_CLEAR: MethodIds = MethodIds {
+    trait_id: 27,
+    method_id: 1,
+};
+
+/// Wire discriminants for `honour_status_subscribe`.
+pub const HONOUR_STATUS_SUBSCRIBE: MethodIds = MethodIds {
+    trait_id: 27,
+    method_id: 2,
 };
 
 /// The full wire table. Trait ids and per-trait method ordering are
@@ -1109,6 +1121,10 @@ pub const WIRE_TABLE: &[WireEntry] = &[
         kind: WireKind::Request(SIGNING_SIGN_RAW_UNWATERMARKED_DEPRECATED_WITH_LEGACY_ACCOUNT),
     },
     WireEntry {
+        method: "signing_create_and_submit_transaction",
+        kind: WireKind::Request(SIGNING_CREATE_AND_SUBMIT_TRANSACTION),
+    },
+    WireEntry {
         method: "statement_store_subscribe",
         kind: WireKind::Subscription(STATEMENT_STORE_SUBSCRIBE),
     },
@@ -1153,14 +1169,6 @@ pub const WIRE_TABLE: &[WireEntry] = &[
         kind: WireKind::Request(POCKET_REMOVE_CARD),
     },
     WireEntry {
-        method: "worker_begin_operation",
-        kind: WireKind::Request(WORKER_BEGIN_OPERATION),
-    },
-    WireEntry {
-        method: "worker_end_operation",
-        kind: WireKind::Request(WORKER_END_OPERATION),
-    },
-    WireEntry {
         method: "contacts_pick",
         kind: WireKind::Request(CONTACTS_PICK),
     },
@@ -1185,12 +1193,12 @@ pub const WIRE_TABLE: &[WireEntry] = &[
         kind: WireKind::Subscription(FUNDING_STATUS_SUBSCRIBE),
     },
     WireEntry {
-        method: "expanded_card_set_face_shown",
-        kind: WireKind::Request(EXPANDED_CARD_SET_FACE_SHOWN),
+        method: "expanded_card_set_card_covered",
+        kind: WireKind::Request(EXPANDED_CARD_SET_CARD_COVERED),
     },
     WireEntry {
-        method: "expanded_card_set_back_shown",
-        kind: WireKind::Request(EXPANDED_CARD_SET_BACK_SHOWN),
+        method: "expanded_card_turn_card",
+        kind: WireKind::Request(EXPANDED_CARD_TURN_CARD),
     },
     WireEntry {
         method: "funding_provider_quote",
@@ -1287,5 +1295,17 @@ pub const WIRE_TABLE: &[WireEntry] = &[
     WireEntry {
         method: "nft_purse_list_cheques",
         kind: WireKind::Request(NFT_PURSE_LIST_CHEQUES),
+    },
+    WireEntry {
+        method: "honour_vote",
+        kind: WireKind::Request(HONOUR_VOTE),
+    },
+    WireEntry {
+        method: "honour_clear",
+        kind: WireKind::Request(HONOUR_CLEAR),
+    },
+    WireEntry {
+        method: "honour_status_subscribe",
+        kind: WireKind::Subscription(HONOUR_STATUS_SUBSCRIBE),
     },
 ];

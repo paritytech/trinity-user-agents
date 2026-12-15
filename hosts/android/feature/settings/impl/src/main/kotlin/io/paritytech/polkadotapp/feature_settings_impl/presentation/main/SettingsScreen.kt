@@ -158,7 +158,7 @@ private fun SettingsScreenInternal(
                 }
                 BackupSettingsMenuItem(
                     onClick = onBackupClick,
-                    isBackupMissing = state.isBackupMissing
+                    row = state.backupRow
                 )
                 state.paymentsBackupStatus?.let { status ->
                     PaymentsBackupSettingsMenuItem(status = status)
@@ -233,7 +233,7 @@ private fun SettingsScreenPreview() = CompositionLocalProvider(
                 privacyMode = RecyclingStrategyType.BALANCED,
                 paymentsBackupStatus = CoinageAccountBackupStatus.Delayed,
                 isLanguageSettingsAvailable = true,
-                isBackupMissing = false,
+                backupRow = BackupRowUiState.BACKED_UP_WITH_PASSKEY,
                 hasBlockedUsers = false
             ),
             onNotificationsClick = {},

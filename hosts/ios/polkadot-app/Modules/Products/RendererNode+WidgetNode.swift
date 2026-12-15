@@ -1,32 +1,20 @@
-import BigInt
+import DesignSystem
 import TrUAPIHost
 import PolkadotUI
-import Products
 import SwiftUI
 
 extension RendererNode {
-    /// `Materials` nodes are numbered depth first, a parent before its children, across the whole tree,
-    /// the order of `ResolvedMaterials.nodes`. `Touch` nodes are numbered the same way among themselves.
-    func toWidgetNode(resolver: any WidgetDesignTokenResolving) -> CustomMessageWidgetNode? {
-        toWidgetNode(resolver: resolver, counter: MaterialsCounter(takesTouch: rendererTouchNodes(tree: self)))
-    }
-
-    /// How many entries `ResolvedMaterials.nodes` has for this tree.
-    var materialsCount: Int {
-        let counter = MaterialsCounter(takesTouch: [])
-        counter.skip([self])
-        return counter.count
-    }
-
-    /// The props of every `Touch` node, depth first.
-    var touchProps: [TouchProps] {
-        let own: [TouchProps] = if case let .touch(props, _) = self { [props] } else { [] }
-        return own + children.flatMap(\.touchProps)
+    func toWidgetNode() -> CustomMessageWidgetNode? {
+        var materialsCounter = MaterialsNodeCounter(takesTouch: rendererTouchNodes(tree: self))
+        return toWidgetNode(materialsCounter: &materialsCounter)
     }
 }
 
-private final class MaterialsCounter {
-    private var next: UInt32 = 0
+/// Numbers Materials nodes as the core does: depth first, each node before its children, children in order, and
+/// counting the ones inside a Text or a Button that the face does not draw. Touch nodes are numbered the same way
+/// among themselves.
+private struct MaterialsNodeCounter {
+    private var next = 0
     private var nextTouch: UInt32 = 0
     private let takesTouch: [Bool]
 
@@ -34,42 +22,49 @@ private final class MaterialsCounter {
         self.takesTouch = takesTouch
     }
 
-    var count: Int { Int(next) }
-
-    func take() -> UInt32 {
+    mutating func take() -> Int {
         defer { next += 1 }
         return next
     }
 
-    /// The next `Touch` node, and whether the core lets it take touch.
-    func takeTouch() -> (index: UInt32, takesTouch: Bool) {
+    /// The next Touch node, and whether the core lets it take touch.
+    mutating func takeTouch() -> (index: UInt32, takesTouch: Bool) {
         defer { nextTouch += 1 }
-        return (nextTouch, takesTouch.indices.contains(Int(nextTouch)) && takesTouch[Int(nextTouch)])
+        return (nextTouch, takesTouch[safe: Int(nextTouch)] ?? false)
     }
 
-    /// The core also numbers `Materials` and `Touch` nodes inside text and button children, which draw
-    /// no widget.
-    func skip(_ nodes: [RendererNode]) {
+    mutating func skip(_ nodes: [RendererNode]) {
         for node in nodes {
-            if case .materials = node { _ = take() }
-            if case .touch = node { _ = takeTouch() }
-            skip(node.children)
+            switch node {
+            case let .materials(_, children):
+                next += 1
+                skip(children)
+            case let .touch(_, children):
+                nextTouch += 1
+                skip(children)
+            case let .gesture(_, _, children),
+                 let .box(_, _, children),
+                 let .column(_, _, children),
+                 let .row(_, _, children),
+                 let .text(_, _, children),
+                 let .button(_, _, children):
+                skip(children)
+            case .nil,
+                 .string,
+                 .image,
+                 .spacer,
+                 .textField,
+                 .setOffset,
+                 .extendMask:
+                continue
+            }
         }
     }
 }
 
 private extension RendererNode {
-    var children: [RendererNode] {
+    func toWidgetNode(materialsCounter: inout MaterialsNodeCounter) -> CustomMessageWidgetNode? {
         switch self {
-        case let .materials(_, children),
-             let .touch(_, children),
-             let .gesture(_, _, children),
-             let .box(_, _, children),
-             let .column(_, _, children),
-             let .row(_, _, children),
-             let .text(_, _, children),
-             let .button(_, _, children):
-            children
         case .nil,
              .string,
              .image,
@@ -77,93 +72,76 @@ private extension RendererNode {
              .textField,
              .setOffset,
              .extendMask:
-            []
-        }
-    }
-
-    func toWidgetNode(
-        resolver: any WidgetDesignTokenResolving,
-        counter: MaterialsCounter
-    ) -> CustomMessageWidgetNode? {
-        switch self {
-        case .nil,
-             .string,
-             .image,
-             .spacer,
-             .text,
-             .button,
-             .textField,
-             .setOffset,
-             .extendMask:
-            counter.skip(children)
-            return leafWidgetNode(resolver: resolver)
+            return leafWidgetNode()
 
         case let .gesture(modifiers, props, children):
             return CustomMessageWidgetNode(
                 content: .gesture(
                     props.nodeProps,
-                    children: children.widgetNodes(resolver: resolver, counter: counter)
+                    children: children.widgetNodes(materialsCounter: &materialsCounter)
                 ),
-                modifiers: modifiers.toNodeModifiers(resolver: resolver)
+                modifiers: modifiers.toNodeModifiers()
             )
 
-        case let .materials(_, children):
-            let index = counter.take()
+        case let .text(_, _, children),
+             let .button(_, _, children):
+            materialsCounter.skip(children)
+            return leafWidgetNode()
+
+        case let .materials(props, children):
+            let index = materialsCounter.take()
             return CustomMessageWidgetNode(
                 content: .materials(
                     index: index,
-                    children: children.widgetNodes(resolver: resolver, counter: counter)
+                    bleed: CGFloat(props.bleed),
+                    children: children.widgetNodes(materialsCounter: &materialsCounter)
                 ),
                 modifiers: .empty
             )
 
         case let .touch(props, children):
-            let (index, takesTouch) = counter.takeTouch()
+            let (index, takesTouch) = materialsCounter.takeTouch()
             return CustomMessageWidgetNode(
                 content: .touch(
                     WidgetTouchNode(
                         index: index,
                         drag: props.drag == .horizontal ? .horizontal : .any,
-                        takesTouch: takesTouch,
-                        accessibilityActions: props.triggers.compactMap(\.accessibilityAction)
+                        takesTouch: takesTouch
                     ),
-                    children: children.widgetNodes(resolver: resolver, counter: counter)
+                    children: children.widgetNodes(materialsCounter: &materialsCounter)
                 ),
                 modifiers: .empty
             )
 
         case let .box(modifiers, props, children):
             let boxProps = props.contentAlignment.map {
-                CustomMessageWidgetNode.BoxProps(alignment: $0.toScale().swiftUIAlignment)
+                CustomMessageWidgetNode.BoxProps(alignment: $0.swiftUIAlignment)
             }
             return CustomMessageWidgetNode(
-                content: .box(
-                    boxProps ?? .init(),
-                    children: children.widgetNodes(resolver: resolver, counter: counter)
-                ),
-                modifiers: modifiers.toNodeModifiers(resolver: resolver)
+                content: .box(boxProps ?? .init(), children: children.widgetNodes(materialsCounter: &materialsCounter)),
+                modifiers: modifiers.toNodeModifiers()
             )
 
         case let .column(modifiers, props, children):
-            let alignment = props.horizontalAlignment.map { $0.toScale().swiftUIAlignment } ?? .leading
-            let arrangement = props.verticalArrangement?.toScale().toNodeArrangement ?? .start
+            let alignment = props.horizontalAlignment.map(\.swiftUIAlignment) ?? .leading
+            let arrangement = props.verticalArrangement?.nodeArrangement ?? .start
             return CustomMessageWidgetNode(
                 content: .column(
                     .init(alignment: alignment, arrangement: arrangement),
-                    children: children.widgetNodes(resolver: resolver, counter: counter)
+                    children: children.widgetNodes(materialsCounter: &materialsCounter)
                 ),
-                modifiers: modifiers.toNodeModifiers(resolver: resolver)
+                modifiers: modifiers.toNodeModifiers()
             )
 
         case let .row(modifiers, props, children):
-            let alignment = props.verticalAlignment.map { $0.toScale().swiftUIAlignment } ?? .top
-            let arrangement = props.horizontalArrangement?.toScale().toNodeArrangement ?? .start
+            let alignment = props.verticalAlignment.map(\.swiftUIAlignment) ?? .top
+            let arrangement = props.horizontalArrangement?.nodeArrangement ?? .start
             return CustomMessageWidgetNode(
                 content: .row(
                     .init(alignment: alignment, arrangement: arrangement),
-                    children: children.widgetNodes(resolver: resolver, counter: counter)
+                    children: children.widgetNodes(materialsCounter: &materialsCounter)
                 ),
-                modifiers: modifiers.toNodeModifiers(resolver: resolver)
+                modifiers: modifiers.toNodeModifiers()
             )
         }
     }
@@ -171,7 +149,7 @@ private extension RendererNode {
 
 private extension RendererNode {
     /// Nodes that draw themselves, with no children to lay out.
-    func leafWidgetNode(resolver: any WidgetDesignTokenResolving) -> CustomMessageWidgetNode? {
+    func leafWidgetNode() -> CustomMessageWidgetNode? {
         switch self {
         case .nil,
              .string,
@@ -184,13 +162,13 @@ private extension RendererNode {
             // An image this host cannot draw keeps the size its modifiers give it.
             return CustomMessageWidgetNode(
                 content: props.nodeProps.map { .image($0) } ?? .box(.init(), children: []),
-                modifiers: modifiers.toNodeModifiers(resolver: resolver)
+                modifiers: modifiers.toNodeModifiers()
             )
 
         case let .spacer(modifiers):
             return CustomMessageWidgetNode(
                 content: .spacer,
-                modifiers: modifiers.toNodeModifiers(resolver: resolver)
+                modifiers: modifiers.toNodeModifiers()
             )
 
         case let .text(modifiers, props, children):
@@ -199,23 +177,23 @@ private extension RendererNode {
                 return nil
             }
             .joined()
-            let labelStyle = (props.style?.toScale() ?? .bodyM).toLabelStyle
-            let color = props.color.map { resolver.color(for: $0.toScale()) } ?? resolver.color(for: .textPrimary)
+            let labelStyle = props.style?.labelStyle ?? .body16Regular()
+            let color = (props.color ?? .fgPrimary).color
             return CustomMessageWidgetNode(
                 content: .text(.init(text: text, labelStyle: labelStyle, color: color)),
-                modifiers: modifiers.toNodeModifiers(resolver: resolver)
+                modifiers: modifiers.toNodeModifiers()
             )
 
         case let .button(modifiers, props, _):
             return CustomMessageWidgetNode(
                 content: .button(.init(
                     text: props.text,
-                    variant: (props.variant?.toScale() ?? .primary).toNodeVariant,
+                    variant: props.variant?.nodeVariant ?? .primary,
                     isEnabled: props.enabled ?? true,
                     isLoading: props.loading ?? false,
                     clickAction: props.clickAction
                 )),
-                modifiers: modifiers.toNodeModifiers(resolver: resolver)
+                modifiers: modifiers.toNodeModifiers()
             )
 
         case let .textField(modifiers, props):
@@ -227,7 +205,7 @@ private extension RendererNode {
                     isEnabled: props.enabled ?? true,
                     valueChangeAction: props.valueChangeAction
                 )),
-                modifiers: modifiers.toNodeModifiers(resolver: resolver)
+                modifiers: modifiers.toNodeModifiers()
             )
 
         case .gesture,
@@ -241,36 +219,16 @@ private extension RendererNode {
     }
 }
 
-private extension TouchTrigger {
-    /// A tap or a drag VoiceOver can stand in for. A trail has no single action to offer.
-    var accessibilityAction: String? {
-        if case .trailCovers = when { nil } else { action }
-    }
-}
-
-private extension RendererNode {
-    /// The nodes this one contributes to its parent's children: its own, or
-    /// none when it does not draw.
-    func widgetNodesInPlace(
-        resolver: any WidgetDesignTokenResolving,
-        counter: MaterialsCounter
-    ) -> [CustomMessageWidgetNode] {
-        toWidgetNode(resolver: resolver, counter: counter).map { [$0] } ?? []
-    }
-}
-
 private extension [RendererNode] {
-    func widgetNodes(
-        resolver: any WidgetDesignTokenResolving,
-        counter: MaterialsCounter
-    ) -> [CustomMessageWidgetNode] {
-        flatMap { $0.widgetNodesInPlace(resolver: resolver, counter: counter) }
+    /// The children that draw: a node that does not draw leaves no place among them.
+    func widgetNodes(materialsCounter: inout MaterialsNodeCounter) -> [CustomMessageWidgetNode] {
+        compactMap { $0.toWidgetNode(materialsCounter: &materialsCounter) }
     }
 }
 
 private extension [Modifier] {
     // swiftlint:disable:next cyclomatic_complexity
-    func toNodeModifiers(resolver: any WidgetDesignTokenResolving) -> CustomMessageWidgetNode.Modifiers {
+    func toNodeModifiers() -> CustomMessageWidgetNode.Modifiers {
         var padding = EdgeInsets()
         var margin = EdgeInsets()
         var background: CustomMessageWidgetNode.Background?
@@ -294,14 +252,14 @@ private extension [Modifier] {
                 margin = dimensions.edgeInsets
             case let .background(value):
                 background = CustomMessageWidgetNode.Background(
-                    color: resolver.color(for: value.color.toScale()),
-                    shape: value.shape.map { resolver.shape(for: $0.toScale()) }
+                    color: value.color.color,
+                    shape: value.shape?.anyShape
                 )
             case let .border(style):
                 border = CustomMessageWidgetNode.Border(
-                    color: resolver.color(for: style.color.toScale()),
+                    color: style.color.color,
                     width: CGFloat(style.width),
-                    shape: style.shape.map { resolver.shape(for: $0.toScale()) }
+                    shape: style.shape?.anyShape
                 )
             case let .width(value):
                 width = value.drawableLength
@@ -323,7 +281,7 @@ private extension [Modifier] {
             case let .fill(value):
                 background = CustomMessageWidgetNode.Background(
                     color: Color(rgba: value.color),
-                    shape: value.shape.map { resolver.shape(for: $0.toScale()) }
+                    shape: value.shape?.anyShape
                 )
             case .shadow,
                  .translate,
@@ -363,7 +321,7 @@ private extension [Modifier] {
     }
 }
 
-private extension Size {
+extension Size {
     /// Two orders of magnitude past the longest edge of any device. The decoder
     /// already refuses a size the protocol forbids, so anything still this large
     /// is within the protocol and simply undrawable, and a length SwiftUI cannot
@@ -383,6 +341,110 @@ private extension Dimensions {
             bottom: (bottom ?? top).drawableLength,
             trailing: end.drawableLength
         )
+    }
+}
+
+// MARK: - Design tokens
+
+private extension ColorToken {
+    var color: Color {
+        switch self {
+        case .fgPrimary: Color(.fgPrimary)
+        case .fgSecondary: Color(.fgSecondary)
+        case .fgTertiary: Color(.fgTertiary)
+        case .bgSurfaceMain: Color(.bgSurfaceMain)
+        case .bgSurfaceContainer: Color(.bgSurfaceContainer)
+        case .bgSurfaceNested: Color(.bgSurfaceNested)
+        case .fgSuccess: Color(.fgSuccess)
+        case .fgError: Color(.fgError)
+        case .fgWarning: Color(.fgWarning)
+        }
+    }
+}
+
+private extension TrUAPIHostShape {
+    var anyShape: AnyShape {
+        switch self {
+        case let .rounded(radius): AnyShape(RoundedRectangle(cornerRadius: CGFloat(radius)))
+        case .square: AnyShape(Rectangle())
+        case .circle: AnyShape(Capsule())
+        }
+    }
+}
+
+private extension TrUAPIHostTypographyStyle {
+    var labelStyle: PolkadotUI.LabelStyle {
+        switch self {
+        case .headlineLarge: .init(typography: .headlineLarge)
+        case .headlineMedium: .init(typography: .headlineMedium)
+        case .headlineSmall: .init(typography: .headlineSmall)
+        case .titleExtraLarge: .init(typography: .titleExtraLarge)
+        case .titleLarge: .init(typography: .titleLarge)
+        case .titleMediumRegular: .init(typography: .titleMedium)
+        case .bodyLargeRegular: .body16Regular()
+        case .bodyMediumRegular: .body14Regular()
+        case .bodySmallRegular: .caption12Regular()
+        case .bodyMediumMedium: .body14Medium()
+        }
+    }
+}
+
+private extension ButtonVariant {
+    var nodeVariant: CustomMessageWidgetNode.ButtonVariant {
+        switch self {
+        case .primary: .primary
+        case .secondary: .secondary
+        case .text: .text
+        }
+    }
+}
+
+private extension Arrangement {
+    var nodeArrangement: CustomMessageWidgetNode.Arrangement {
+        switch self {
+        case .start: .start
+        case .end: .end
+        case .center: .center
+        case .spaceBetween: .spaceBetween
+        case .spaceAround: .spaceAround
+        case .spaceEvenly: .spaceEvenly
+        }
+    }
+}
+
+private extension ContentAlignment {
+    var swiftUIAlignment: Alignment {
+        switch self {
+        case .topStart: .topLeading
+        case .topCenter: .top
+        case .topEnd: .topTrailing
+        case .centerStart: .leading
+        case .center: .center
+        case .centerEnd: .trailing
+        case .bottomStart: .bottomLeading
+        case .bottomCenter: .bottom
+        case .bottomEnd: .bottomTrailing
+        }
+    }
+}
+
+private extension TrUAPIHostHorizontalAlignment {
+    var swiftUIAlignment: SwiftUI.HorizontalAlignment {
+        switch self {
+        case .start: .leading
+        case .center: .center
+        case .end: .trailing
+        }
+    }
+}
+
+private extension TrUAPIHostVerticalAlignment {
+    var swiftUIAlignment: SwiftUI.VerticalAlignment {
+        switch self {
+        case .top: .top
+        case .center: .center
+        case .bottom: .bottom
+        }
     }
 }
 
@@ -413,34 +475,25 @@ private extension ImageProps {
     }
 }
 
-extension PanGesture {
-    var nodeProps: CustomMessageWidgetNode.PanGesture {
-        var value = CustomMessageWidgetNode.PanGesture()
-        switch axis {
-        case .horizontal: value.axis = .horizontal
-        case .vertical: value.axis = .vertical
-        case .free: value.axis = .free
+private extension BlendingMode {
+    var blendMode: BlendMode {
+        switch self {
+        case .normal: .normal
+        case .multiply: .multiply
+        case .screen: .screen
+        case .overlay: .overlay
+        case .darken: .darken
+        case .lighten: .lighten
+        case .colorDodge: .colorDodge
+        case .colorBurn: .colorBurn
+        case .hardLight: .hardLight
+        case .softLight: .softLight
+        case .difference: .difference
+        case .exclusion: .exclusion
+        case .hue: .hue
+        case .saturation: .saturation
+        case .color: .color
+        case .luminosity: .luminosity
         }
-        value.drag = drag?.nodeProps
-        value.startAction = startAction
-        value.moveAction = moveAction
-        value.endAction = endAction
-        value.moveInterval = TimeInterval(moveIntervalMs ?? 0) / 1_000
-        value.reportsLocation = location ?? false
-        return value
-    }
-}
-
-private extension PanDrag {
-    var nodeProps: CustomMessageWidgetNode.PanDrag {
-        var value = CustomMessageWidgetNode.PanDrag()
-        if case let .points(points) = travel { value.travelPoints = points.drawableLength }
-        switch release {
-        case .snapBack: value.release = .snapBack
-        case .stay: value.release = .stay
-        case let .complete(threshold): value.release = .complete(thresholdPercent: threshold)
-        }
-        value.holdAtEnd = holdAtEnd ?? true
-        return value
     }
 }

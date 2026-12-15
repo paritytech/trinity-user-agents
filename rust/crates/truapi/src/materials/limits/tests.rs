@@ -1,7 +1,8 @@
 use parity_scale_codec::Compact;
 use truapi::latest::{
-	BoxProps, DragAxis, ImageRef, ImageSource, MaterialFailure, MaterialInstance, MaterialsProps,
-	Parameter, Region, RendererNode, TouchCondition, TouchProps, TouchTrigger, TrailProps,
+	BoxProps, ColumnProps, DragAxis, ImageRef, ImageSource, MaterialFailure, MaterialInstance,
+	MaterialsProps, Parameter, Region, RendererNode, ReplayProps, TouchCondition, TouchProps,
+	TouchTrigger, TrailProps,
 };
 
 use super::*;
@@ -25,7 +26,7 @@ fn layers(count: usize, material: u8) -> Vec<MaterialInstance> {
 }
 
 fn node(layers: Vec<MaterialInstance>, children: Vec<RendererNode>) -> RendererNode {
-	RendererNode::Materials { props: MaterialsProps { layers }, children }
+	RendererNode::Materials { props: MaterialsProps { layers, bleed: Compact(0) }, children }
 }
 
 fn tree(nodes: Vec<RendererNode>) -> RendererNode {
@@ -139,6 +140,7 @@ fn touch(trail: bool, triggers: Vec<TouchCondition>, children: Vec<RendererNode>
 				.into_iter()
 				.map(|when| TouchTrigger { when, action: "revealed".to_string() })
 				.collect(),
+			replay: None,
 		},
 		children,
 	}
@@ -155,6 +157,34 @@ fn a_touch_argument_needs_a_touch_node_around_it() {
 	assert_eq!(tree_failures(&touch(false, Vec::new(), vec![finger()])), [None]);
 }
 
+/// A bleed of 64 covers the design's flash, 60 points past the card. More
+/// would let one card draw over a screen of its neighbours.
+#[test]
+fn a_node_draws_with_a_bleed_of_64_and_falls_back_with_65() {
+	let bleeding = |bleed| RendererNode::Materials {
+		props: MaterialsProps { layers: layers(1, 0), bleed: Compact(bleed) },
+		children: Vec::new(),
+	};
+
+	assert_eq!(tree_failures(&tree(vec![bleeding(64), bleeding(65)])), [None, OVER]);
+}
+
+#[test]
+fn the_replay_clock_needs_a_touch_node_that_keeps_one() {
+	let story = || touch_layer(vec![Parameter::Replay]);
+	let replaying = |children| match touch(false, Vec::new(), children) {
+		RendererNode::Touch { props, children } => RendererNode::Touch {
+			props: TouchProps { replay: Some(ReplayProps { length: 2200 }), ..props },
+			children,
+		},
+		_ => unreachable!(),
+	};
+
+	assert_eq!(tree_failures(&story()), [INVALID]);
+	assert_eq!(tree_failures(&touch(false, Vec::new(), vec![story()])), [INVALID]);
+	assert_eq!(tree_failures(&replaying(vec![story()])), [None]);
+}
+
 #[test]
 fn the_trail_needs_a_touch_node_that_keeps_one() {
 	let trail = || touch_layer(vec![Parameter::SamplerFloat(ImageRef::Trail)]);
@@ -163,8 +193,9 @@ fn the_trail_needs_a_touch_node_that_keeps_one() {
 	assert_eq!(tree_failures(&touch(true, Vec::new(), vec![trail()])), [None]);
 }
 
-/// The fifth `Touch` node, a nested one, and one breaking its own limits draw
-/// like a `Box`, so the materials inside read no finger.
+/// The fifth `Touch` node and one breaking its own limits draw like a `Box`,
+/// so the materials inside, with no other `Touch` node around them, read no
+/// finger.
 #[test]
 fn a_touch_node_past_a_limit_takes_no_touch() {
 	let finger = || touch_layer(vec![Parameter::Touch]);
@@ -172,10 +203,6 @@ fn a_touch_node_past_a_limit_takes_no_touch() {
 	let five = tree(five);
 	assert_eq!(touch_nodes(&five), [true, true, true, true, false]);
 	assert_eq!(tree_failures(&five), [None, None, None, None, INVALID]);
-
-	let nested = touch(false, Vec::new(), vec![touch(false, Vec::new(), vec![finger()])]);
-	assert_eq!(touch_nodes(&nested), [true, false]);
-	assert_eq!(tree_failures(&nested), [INVALID]);
 
 	let region = Region { x: 900, y: 0, width: 101, height: 1000 };
 	let invalid = [
@@ -188,4 +215,32 @@ fn a_touch_node_past_a_limit_takes_no_touch() {
 	}
 	let eight = touch(true, vec![TouchCondition::TrailCovers(600); 8], vec![finger()]);
 	assert_eq!(touch_nodes(&eight), [true]);
+}
+
+/// A nested `Touch` node takes no touch and draws its children like a `Box`,
+/// so the materials inside read the finger and the trail of the `Touch` node
+/// around it, as they would through any other layout.
+#[test]
+fn materials_under_a_nested_touch_node_read_the_touch_node_around_it() {
+	let finger = touch_layer(vec![Parameter::Touch, Parameter::SamplerFloat(ImageRef::Trail)]);
+	let column = RendererNode::Column {
+		modifiers: Vec::new(),
+		props: ColumnProps { horizontal_alignment: None, vertical_arrangement: None },
+		children: vec![touch(false, Vec::new(), vec![finger])],
+	};
+	let outer = touch(true, Vec::new(), vec![column]);
+
+	assert_eq!((touch_nodes(&outer), tree_failures(&outer)), (vec![true, false], vec![None]));
+}
+
+/// A refused `Touch` node adds nothing to the per-tree totals, so four valid
+/// nodes after it all take touch.
+#[test]
+fn a_refused_touch_node_leaves_the_four_slots_to_valid_ones() {
+	let finger = || touch_layer(vec![Parameter::Touch]);
+	let refused = touch(false, vec![TouchCondition::TrailCovers(600)], vec![finger()]);
+	let valid = (0..4).map(|_| touch(false, Vec::new(), vec![finger()]));
+	let refused_first = tree(std::iter::once(refused).chain(valid).collect());
+
+	assert_eq!(touch_nodes(&refused_first), [false, true, true, true, true]);
 }

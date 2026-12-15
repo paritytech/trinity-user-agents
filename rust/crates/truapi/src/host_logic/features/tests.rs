@@ -8,7 +8,10 @@ impl Features for AlwaysSupported {
 		&self,
 		request: HostFeatureSupportedRequest,
 	) -> Result<HostFeatureSupportedResponse, GenericError> {
-		assert!(matches!(request, HostFeatureSupportedRequest::Chain { .. }));
+		assert!(
+			!matches!(request, HostFeatureSupportedRequest::Materials { .. }),
+			"the core answers the materials question, so it never reaches the platform"
+		);
 		Ok(HostFeatureSupportedResponse { supported: true })
 	}
 }
@@ -21,7 +24,10 @@ impl Features for AlwaysUnsupported {
 		&self,
 		request: HostFeatureSupportedRequest,
 	) -> Result<HostFeatureSupportedResponse, GenericError> {
-		assert!(matches!(request, HostFeatureSupportedRequest::Chain { .. }));
+		assert!(
+			!matches!(request, HostFeatureSupportedRequest::Materials { .. }),
+			"the core answers the materials question, so it never reaches the platform"
+		);
 		Ok(HostFeatureSupportedResponse { supported: false })
 	}
 }
@@ -75,15 +81,16 @@ fn the_core_answers_the_materials_question_not_the_platform() {
 	assert_eq!(answer(&AlwaysUnsupported, true), (true, asked));
 }
 
-/// A product sends a `Touch` node only after a yes, so the answer is the
-/// core's, from whether the host draws materials, whatever the platform says.
+/// A product sends a `Touch` node only after a yes. The host knows whether it
+/// draws `Touch` nodes, and the core resolves them only while materials are on,
+/// so the answer is a yes only when both say so.
 #[test]
-fn the_core_answers_the_touch_question_not_the_platform() {
-	let answer = |platform: &dyn Features, draws_touch: bool| {
+fn the_touch_answer_is_a_yes_only_when_the_host_takes_touch_and_the_core_resolves_it() {
+	let answer = |platform: &dyn Features, touch_enabled: bool| {
 		futures::executor::block_on(feature_supported(
 			platform,
-			|_, _| !draws_touch,
-			draws_touch,
+			|_, _| true,
+			touch_enabled,
 			HostFeatureSupportedRequest::RendererTouch,
 		))
 		.unwrap()
@@ -91,7 +98,12 @@ fn the_core_answers_the_touch_question_not_the_platform() {
 	};
 
 	assert_eq!(
-		[answer(&AlwaysSupported, false), answer(&AlwaysUnsupported, true)],
-		[false, true]
+		[
+			answer(&AlwaysUnsupported, false),
+			answer(&AlwaysSupported, false),
+			answer(&AlwaysUnsupported, true),
+			answer(&AlwaysSupported, true),
+		],
+		[false, false, false, true]
 	);
 }

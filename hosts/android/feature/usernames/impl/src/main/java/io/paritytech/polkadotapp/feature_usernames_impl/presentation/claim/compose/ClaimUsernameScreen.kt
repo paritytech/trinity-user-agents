@@ -144,6 +144,7 @@ fun PickUsernameScreen(contract: ClaimUsernameContract) {
             onDigitsChanged = contract::onDigitsChanged,
             fieldState = state.fieldState,
             digitsFieldState = state.digitsFieldState,
+            isAvailabilityCheckStalled = contract.stalenessReport.isStalled,
             claimButtonEnabled = state.claimButtonEnabled,
             isClaimingInProgress = state.progress == ClaimUsernameProgress.CLAIMING,
             showRecoverOption = state.showRecoverOption,
@@ -195,6 +196,7 @@ private fun PickUsernameScreenInternal(
     onDigitsChanged: (String) -> Unit,
     fieldState: ClaimUsernameFieldState,
     digitsFieldState: DigitsFieldState,
+    isAvailabilityCheckStalled: Boolean,
     claimButtonEnabled: Boolean,
     isClaimingInProgress: Boolean,
     showRecoverOption: Boolean,
@@ -246,7 +248,7 @@ private fun PickUsernameScreenInternal(
                 postfix = null,
                 onUsernameChanged = onUsernameChanged,
                 onDigitsChanged = onDigitsChanged,
-                status = claimFieldStatus(fieldState, digitsFieldState),
+                status = claimFieldStatus(fieldState, digitsFieldState, isAvailabilityCheckStalled),
                 digitsFieldState = digitsFieldState,
                 isEnabled = isClaimingInProgress.not()
             )
@@ -308,6 +310,7 @@ fun PickUsernameScreenPreview() {
             onDigitsChanged = {},
             fieldState = ClaimUsernameFieldState.Neutral,
             digitsFieldState = DigitsFieldState.Hidden,
+            isAvailabilityCheckStalled = false,
             claimButtonEnabled = false,
             isClaimingInProgress = false,
             showRecoverOption = true,
@@ -330,7 +333,31 @@ fun PickUsernameAvailableScreenPreview() {
             onDigitsChanged = {},
             fieldState = ClaimUsernameFieldState.Available,
             digitsFieldState = DigitsFieldState.Visible(digits = "92", isValid = true),
+            isAvailabilityCheckStalled = false,
             claimButtonEnabled = true,
+            isClaimingInProgress = false,
+            showRecoverOption = true,
+            onClaimAction = {},
+            onClearAction = {},
+            onRecoverAction = {},
+            onTermsClicked = {},
+            onPrivacyPolicyClicked = {}
+        )
+    }
+}
+
+@Preview
+@Composable
+private fun PickUsernameCheckStalledScreenPreview() {
+    PolkadotTheme {
+        PickUsernameScreenInternal(
+            username = "white_paper",
+            onUsernameChanged = {},
+            onDigitsChanged = {},
+            fieldState = ClaimUsernameFieldState.Neutral,
+            digitsFieldState = DigitsFieldState.Hidden,
+            isAvailabilityCheckStalled = true,
+            claimButtonEnabled = false,
             isClaimingInProgress = false,
             showRecoverOption = true,
             onClaimAction = {},
@@ -352,6 +379,7 @@ private fun PickUsernameRecoveredScreenPreview() {
             onDigitsChanged = {},
             fieldState = ClaimUsernameFieldState.Neutral,
             digitsFieldState = DigitsFieldState.Hidden,
+            isAvailabilityCheckStalled = false,
             claimButtonEnabled = false,
             isClaimingInProgress = false,
             showRecoverOption = false,
@@ -376,6 +404,7 @@ private fun FullScreenLoadingPreview() {
 private fun claimFieldStatus(
     fieldState: ClaimUsernameFieldState,
     digitsFieldState: DigitsFieldState,
+    isAvailabilityCheckStalled: Boolean,
 ): UsernameFieldStatus {
     if (digitsFieldState is DigitsFieldState.Visible && !digitsFieldState.isValid) {
         return UsernameFieldStatus(
@@ -385,7 +414,7 @@ private fun claimFieldStatus(
     }
 
     return when (fieldState) {
-        ClaimUsernameFieldState.Neutral -> UsernameFieldStatus(UsernameFieldStyle.Neutral, null)
+        ClaimUsernameFieldState.Neutral -> neutralStatus(isAvailabilityCheckStalled)
 
         ClaimUsernameFieldState.Taken -> UsernameFieldStatus(
             style = UsernameFieldStyle.Error,
@@ -404,6 +433,13 @@ private fun claimFieldStatus(
 
         is ClaimUsernameFieldState.Error -> fieldState.error.toStatus()
     }
+}
+
+@Composable
+private fun neutralStatus(isAvailabilityCheckStalled: Boolean): UsernameFieldStatus {
+    val text = if (isAvailabilityCheckStalled) stringResource(RCommon.string.pick_username_state_checking) else null
+
+    return UsernameFieldStatus(UsernameFieldStyle.Neutral, text)
 }
 
 @Composable

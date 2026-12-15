@@ -129,18 +129,10 @@ fn wire_index_derivation_matches_the_mobile_vector() {
 }
 
 #[test]
-fn reserved_product_ids_cover_every_supported_network() {
-	let product_ids: Vec<ProductId> = crate::dotns_name::DOTNS_TLDS
-		.iter()
-		.map(|suffix| personhood_product_id(suffix))
-		.collect();
+fn the_personhood_product_id_is_under_the_network_suffix() {
 	assert_eq!(
-		product_ids,
-		[
-			ProductId::for_test("peopl.dot"),
-			ProductId::for_test("peopl.paseo"),
-			ProductId::for_test("peopl.testnet"),
-		]
+		["dot", "paseo", "fork"].map(personhood_product_id),
+		["peopl.dot", "peopl.paseo", "peopl.fork"].map(ProductId::for_test)
 	);
 }
 
@@ -148,7 +140,7 @@ fn reserved_product_ids_cover_every_supported_network() {
 fn person_ring_vrf_entropy_matches_ios_vectors() {
 	let root_entropy: Vec<u8> = (1..=32).collect();
 	assert_eq!(
-		hex::encode(blake2b256_keyed(&root_entropy, b"ring-vrf")),
+		hex::encode(keyed_hash::blake2b_256_keyed(&root_entropy, b"ring-vrf")),
 		"372b08255c7798fe3193756296005adc4c44adb9f3986fb718aa98a48b4bf725"
 	);
 	let root_entropy = RootEntropy::new(root_entropy);

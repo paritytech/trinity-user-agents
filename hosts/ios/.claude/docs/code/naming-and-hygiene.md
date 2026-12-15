@@ -58,10 +58,10 @@ private extension SomeType {
 (review: "Worth moving as a private extension as it is being used only there.")
 
 ### Comments
-- Comments explain "why" not "what"
-- No redundant documentation of obvious code
+- Comment only non-obvious behavior: rationale, invariants, gotchas, external constraints (runtime, spec, backend)
+- No doc comments that restate a type, protocol or method name, including public protocol methods
+- No narration of what the code does or of behavior tests already cover; prefer a clearer name
 - Use TODO for pending integrations: `// TODO: Integrate TURN nodes from backend (@piroznoe)`
-- KDoc/documentation on public protocol methods only
 
 ### Imports
 - No inline fully-qualified names — always import

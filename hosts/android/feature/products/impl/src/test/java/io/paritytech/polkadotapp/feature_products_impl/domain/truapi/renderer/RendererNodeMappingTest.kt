@@ -18,6 +18,7 @@ import io.paritytech.polkadotapp.feature_products_api.model.JsPanRelease
 import io.paritytech.polkadotapp.feature_products_api.model.JsPanTrail
 import io.paritytech.polkadotapp.feature_products_api.model.JsPanTravel
 import io.paritytech.polkadotapp.feature_products_api.model.JsShape
+import io.paritytech.polkadotapp.feature_products_api.model.JsTypographyStyle
 import io.paritytech.polkadotapp.feature_products_api.model.JsWidget
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -33,6 +34,7 @@ import uniffi.truapi.ClearedShare
 import uniffi.truapi.ColorToken
 import uniffi.truapi.ColumnProps
 import uniffi.truapi.Dimensions
+import uniffi.truapi.DragAxis
 import uniffi.truapi.DropShadow
 import uniffi.truapi.Fill
 import uniffi.truapi.GestureProps
@@ -55,9 +57,32 @@ import uniffi.truapi.RendererNode
 import uniffi.truapi.Shape
 import uniffi.truapi.TextFont
 import uniffi.truapi.TextProps
+import uniffi.truapi.TouchProps
 import uniffi.truapi.Translate
+import uniffi.truapi.TypographyStyle
 
 class RendererNodeMappingTest {
+    @Test
+    fun `text keeps its own size when it names a style between headline large and title medium`() {
+        val expected = mapOf(
+            TypographyStyle.HEADLINE_MEDIUM to JsTypographyStyle.HEADLINE_MEDIUM,
+            TypographyStyle.HEADLINE_SMALL to JsTypographyStyle.HEADLINE_SMALL,
+            TypographyStyle.TITLE_EXTRA_LARGE to JsTypographyStyle.TITLE_EXTRA_LARGE,
+            TypographyStyle.TITLE_LARGE to JsTypographyStyle.TITLE_LARGE,
+        )
+
+        val mapped = expected.keys.associateWith { style ->
+            val node = RendererNode.Text(
+                modifiers = emptyList(),
+                props = TextProps(style = style, color = null),
+                children = listOf(RendererNode.String("Score")),
+            )
+            (node.toJsWidget() as JsWidget.Text).style
+        }
+
+        assertEquals(expected, mapped)
+    }
+
     @Test
     fun `a streamed tree maps like a decoded preview, so both faces draw alike`() {
         val node = RendererNode.Column(
@@ -221,7 +246,7 @@ class RendererNodeMappingTest {
     // node's layers. The core counts depth first, parents before children, including nodes inside a Text.
     @Test
     fun `materials nodes take the numbers the core gives them`() {
-        fun materials(vararg children: RendererNode) = RendererNode.Materials(MaterialsProps(emptyList()), children.toList())
+        fun materials(vararg children: RendererNode) = RendererNode.Materials(MaterialsProps(emptyList(), 0uL), children.toList())
         val tree = RendererNode.Column(
             modifiers = emptyList(),
             props = ColumnProps(horizontalAlignment = null, verticalArrangement = null),
@@ -417,5 +442,28 @@ class RendererNodeMappingTest {
 
         assertTrue(pan.location)
         assertEquals(JsPanAxis.FREE, pan.axis)
+    }
+
+    @Test
+    fun `a touch node draws its children as a box and keeps the numbers of the materials inside it`() {
+        fun materials() = RendererNode.Materials(MaterialsProps(emptyList(), 0uL), emptyList())
+        val touch = RendererNode.Touch(TouchProps(DragAxis.ANY, null, emptyList(), null), listOf(materials()))
+        val tree = RendererNode.Column(
+            modifiers = emptyList(),
+            props = ColumnProps(horizontalAlignment = null, verticalArrangement = null),
+            children = listOf(materials(), touch, materials()),
+        )
+
+        assertEquals(
+            JsWidget.Column(
+                children = listOf(
+                    JsWidget.Materials(0, emptyList()),
+                    JsWidget.Box(children = listOf(JsWidget.Materials(1, emptyList()))),
+                    JsWidget.Materials(2, emptyList()),
+                ),
+            ),
+            tree.toJsWidget(),
+        )
+        assertTrue(touch.hasMaterials())
     }
 }

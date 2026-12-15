@@ -25,8 +25,10 @@ public extension CustomMessageWidgetNode {
         case textField(TextFieldProps)
         case image(ImageProps)
         case gesture(GestureProps, children: [CustomMessageWidgetNode])
-        /// Children drawn under a `Materials` node, numbered as `ResolvedMaterials.nodes` counts them.
-        case materials(index: UInt32, children: [CustomMessageWidgetNode])
+        /// A Materials node, numbered as the core numbers it in its face. Drawn by the host's
+        /// `WidgetMaterialsDrawer`, or as its children alone when there is none. Its layers draw
+        /// `bleed` points past its bounds on every side.
+        case materials(index: Int, bleed: CGFloat, children: [CustomMessageWidgetNode])
         /// Children under a `Touch` node, which takes the finger over them.
         case touch(WidgetTouchNode, children: [CustomMessageWidgetNode])
     }

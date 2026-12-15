@@ -1,4 +1,6 @@
 import Foundation
+import GPURendering
+import Materials
 import os
 import Products
 import Testing
@@ -11,6 +13,7 @@ private enum ServedStream {
     case fail(Error)
     case drawThenFail(Error)
     case draw
+    case drawTree(RendererNode)
 }
 
 /// Serves the scripted streams in order, repeating the last one, and counts the
@@ -47,11 +50,14 @@ private final class ScriptedRenderRuntime: ChatRuntimeProtocol, @unchecked Senda
             case .draw:
                 continuation.yield(.native(.spacer(modifiers: [])))
                 continuation.finish()
+            case let .drawTree(tree):
+                continuation.yield(.native(tree))
+                continuation.finish()
             }
         }
     }
 
-    func start(messagingSupport _: ProductsNativeApi.MessagingSupport) async throws {}
+    func start(messagingSupport _: ProductChatBinding) async throws {}
     func onUserMessage(text _: String, roomId _: String?) async throws {}
     func dispatchEvent(
         roomId _: String?,
@@ -66,6 +72,34 @@ private final class ScriptedRenderRuntime: ChatRuntimeProtocol, @unchecked Senda
 
 @Suite("ProductWidgetViewModel", .timeLimit(.minutes(1)))
 struct ProductWidgetViewModelTests {
+    private func makeViewModel(
+        drawing tree: RendererNode,
+        resolver: RecordingMaterialsResolver
+    ) throws -> ProductWidgetViewModel {
+        let gpuContext = try #require(GPUContext.shared)
+        let noiseCache = try #require(MaterialNoiseCache.shared)
+        return ProductWidgetViewModel(
+            roomId: "room",
+            messageId: "m1",
+            messageType: "t",
+            messageData: Data(),
+            runtime: ScriptedRenderRuntime([.drawTree(tree)]),
+            logger: Logger.shared,
+            makeMaterialsFace: {
+                MaterialsFace(
+                    context: .chatMessage(roomId: "room", messageId: "m1", messageType: "t"),
+                    resolver: resolver,
+                    gpuContext: gpuContext,
+                    imageLoader: NoMaterialImages(),
+                    noiseCache: noiseCache,
+                    logger: StubLogger(),
+                    baseScheduler: .shared
+                )
+            },
+            retryDelay: .milliseconds(10)
+        )
+    }
+
     private func makeViewModel(runtime: ChatRuntimeProtocol) -> ProductWidgetViewModel {
         ProductWidgetViewModel(
             roomId: "room",
@@ -73,41 +107,40 @@ struct ProductWidgetViewModelTests {
             messageType: "t",
             messageData: Data(),
             runtime: runtime,
-            tokenResolver: StubWidgetDesignTokenResolver(),
             logger: Logger.shared,
             retryDelay: .milliseconds(10)
         )
     }
 
-    /// The card's materials follow the tree it draws, so a render that skipped the resolver would
-    /// leave every `Materials` node plain.
-    @Test func aNativeRenderIsHandedToTheMaterialsResolver() async {
+    /// The card's Materials follow the tree it draws, so a render that skipped the face would leave every
+    /// `Materials` node Plain.
+    @Test func aTreeWithMaterialsIsHandedToTheMaterialsFace() async throws {
         // Given
-        let followed = OSAllocatedUnfairLock(initialState: [RendererNode]())
-        let materials = ChatMaterialsResolver(
-            resolve: { tree in
-                followed.withLock { $0.append(tree) }
-                return nil
-            },
-            logger: StubLogger()
-        )
-        let viewModel = ProductWidgetViewModel(
-            roomId: "room",
-            messageId: "m1",
-            messageType: "t",
-            messageData: Data(),
-            runtime: ScriptedRenderRuntime([.draw]),
-            tokenResolver: StubWidgetDesignTokenResolver(),
-            logger: Logger.shared,
-            materials: materials,
-            retryDelay: .milliseconds(10)
-        )
+        let resolver = RecordingMaterialsResolver()
+        let tree = RendererNode.materials(props: MaterialsProps(layers: [], bleed: 0), children: [])
+        let viewModel = try makeViewModel(drawing: tree, resolver: resolver)
 
         // When
         await viewModel.renderTask?.value
 
         // Then
-        #expect(followed.withLock { $0 } == [.spacer(modifiers: [])])
+        #expect(resolver.trees == [tree])
+    }
+
+    /// Most cards hold no Materials and no Touch node, and a face for one would open a core resolution per message
+    /// for nothing.
+    @Test func aTreeWithoutMaterialsOrTouchMakesNoFace() async throws {
+        // Given
+        let resolver = RecordingMaterialsResolver()
+        let viewModel = try makeViewModel(drawing: .spacer(modifiers: []), resolver: resolver)
+
+        // When
+        await viewModel.renderTask?.value
+
+        // Then
+        let faceMade = await MainActor.run { viewModel.materialsFace != nil }
+        #expect(!faceMade)
+        #expect(resolver.trees.isEmpty)
     }
 
     /// The cell observes this instance, so a retry that publishes `node` reaches
@@ -198,7 +231,6 @@ struct ProductWidgetViewModelTests {
                     continuation.finish()
                 }
             },
-            tokenResolver: StubWidgetDesignTokenResolver(),
             logger: Logger.shared,
             retryDelay: .milliseconds(10)
         )

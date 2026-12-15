@@ -371,7 +371,7 @@ public extension CustomMessageWidgetNode {
              let .column(_, children),
              let .row(_, children),
              let .gesture(_, children),
-             let .materials(_, children),
+             let .materials(_, _, children),
              let .touch(_, children):
             children
         default:

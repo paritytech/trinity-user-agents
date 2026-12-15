@@ -2,10 +2,13 @@ import UIKit
 
 final class FundingCountryViewController: FundingScreenController<FundingCountryView> {
     private let presenter: FundingCountryPresenterProtocol
+    private lazy var actions = FundingCountryView.Actions(
+        chooseCountry: presenter.chooseCountry
+    )
 
     init(presenter: FundingCountryPresenterProtocol) {
         self.presenter = presenter
-        super.init(screen: .country, onLoad: presenter.setup)
+        super.init(screen: .country, onLoad: presenter.setup, onBack: presenter.back)
     }
 
     @available(*, unavailable)
@@ -16,6 +19,6 @@ final class FundingCountryViewController: FundingScreenController<FundingCountry
 
 extension FundingCountryViewController: FundingCountryViewProtocol {
     func didReceive(viewModel: FundingCountryViewModel) {
-        rootView = FundingCountryView(viewModel: viewModel, presenter: presenter)
+        rootView = FundingCountryView(viewModel: viewModel, actions: actions)
     }
 }

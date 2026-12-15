@@ -22,11 +22,7 @@ use crate::{
 /// A reminder for a game that has begun brings nobody back. Whole seconds are
 /// precise enough for that.
 fn ensure_upcoming(starts_at: u64) -> Result<(), CallError<latest::HostRemindNextGameError>> {
-	if starts_at > current_unix_secs() * 1000 {
-		Ok(())
-	} else {
-		Err(CallError::Domain(latest::HostRemindNextGameError::StartsInPast))
-	}
+	(starts_at > current_unix_secs() * 1000).ok_or(CallError::Domain(latest::HostRemindNextGameError::StartsInPast))
 }
 
 impl ProductConnection {
