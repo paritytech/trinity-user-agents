@@ -13,22 +13,18 @@ use crate::chain_runtime::encode_hex;
 pub struct HostChain {
 	/// The chain's role in the descriptor, such as `People`.
 	pub role: String,
-	/// The id the host keeps the chain under, which its chain config also
-	/// uses. A chain whose role the build config's `chainIds` lists has the id
-	/// given there, such as `release-people`, which Parity's apps keep its
-	/// data under. Any other chain's id is its stack's id and its role joined
-	/// by `/`, such as `0x4d43…e239/Web3Storage`, so no two stacks share one.
+	/// The id the host and its chain config keep the chain under. It is the id
+	/// the build config's `chainIds` gives the chain's role, such as
+	/// `release-people`, or else `<stack id>/<role>`.
 	pub chain_id: String,
 	/// The chain's genesis hash.
 	pub genesis_hash: [u8; 32],
 	/// The chain's WebSocket endpoints, most preferred first.
 	pub rpc: Vec<String>,
-	/// Keep data cached from the chain, such as its metadata and storage,
-	/// under this key, and drop what is kept under another. It changes when
-	/// the chain restarts from genesis or the stack starts a new
-	/// `generation`, so data cached from a chain that is gone is never read
-	/// as this chain's. Two stacks that share genesis hashes, such as a fork
-	/// and its source, get different keys. Treat it as opaque.
+	/// Keep data cached from the chain, such as metadata and storage, under
+	/// this key and drop data kept under any other. It changes when the chain
+	/// restarts from genesis or the stack starts a new `generation`, and
+	/// differs between a fork and its source. Treat it as opaque.
 	pub cache_key: String,
 }
 
