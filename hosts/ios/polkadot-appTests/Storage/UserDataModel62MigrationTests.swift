@@ -5,7 +5,7 @@ import Testing
 @testable import polkadot_app
 
 /// `UserDataModel62` adds the declarations of a product room to `CDChatRoomMetadata`: the configuration and its
-/// generation, the badge, the chat-list preview and the placeholder. A lightweight migration keeps every room and
+/// generation, the kind and the count of the badge, the preview bytes and the placeholder. A lightweight migration keeps every room and
 /// gives the new attributes their defaults.
 final class UserDataModel62MigrationTests {
     private let directory = URL.temporaryDirectory.appending(path: "model62-\(UUID().uuidString)")
@@ -32,10 +32,6 @@ final class UserDataModel62MigrationTests {
         #expect(room["badgeKind"] as? Int16 == 0)
         #expect(room["config"] is NSNull)
         #expect(room["previewMessage"] is NSNull)
-        #expect(room["badgeIcon"] is NSNull)
-        #expect(room["previewPinned"] as? Bool == false)
-        #expect(room["previewActivityText"] is NSNull)
-        #expect(room["previewActivityOngoing"] as? Bool == false)
         #expect(room["placeholder"] is NSNull)
 
         let message = try readFirst("CDChatMessage", from: storeURL)
@@ -51,13 +47,6 @@ final class UserDataModel62MigrationTests {
         let facade = UserDataStorageTestFacade()
         let config = Data([0, 1])
         let storedPreview = Data([3, 1, 42])
-        let preview = Chat.RoomPreview(
-            timestamp: 42,
-            badge: .image("bafkreiexamplecid"),
-            unseenReaction: true,
-            pinned: true,
-            activity: Chat.RoomActivity(text: "Ben is typing", ongoing: true)
-        )
         let chat = Chat.LocalModel.newChatWithRoom(
             extensionId: "product.dot",
             roomId: "lobby",
@@ -68,7 +57,7 @@ final class UserDataModel62MigrationTests {
             .asyncExecute()
         try await save(StoredConfigUpdate(chatId: roomChatId, config: config), in: facade)
         try await save(
-            Chat.RoomPreviewUpdate(chatId: roomChatId, storedPreview: storedPreview, preview: preview),
+            Chat.RoomPreviewUpdate(chatId: roomChatId, storedPreview: storedPreview, badge: .unreadCount(4)),
             in: facade
         )
         try await save(
@@ -86,7 +75,6 @@ final class UserDataModel62MigrationTests {
             config: config,
             configGeneration: 1,
             storedPreview: storedPreview,
-            preview: preview,
             placeholder: "No games yet"
         ))
     }

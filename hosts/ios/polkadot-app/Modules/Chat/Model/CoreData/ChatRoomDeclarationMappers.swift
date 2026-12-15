@@ -1,7 +1,6 @@
 import CoreData
 import Foundation
 import Operation_iOS
-import SubstrateSdk
 
 /// A partial update of the declarations of one room. Each update writes only its own attributes.
 protocol ChatRoomDeclarationUpdating: Identifiable {
@@ -68,15 +67,9 @@ extension Chat.RoomNameUpdate: ChatRoomDeclarationUpdating {
 
 extension Chat.RoomPreviewUpdate: ChatRoomDeclarationUpdating {
     func apply(to entity: CDChatRoomMetadata) {
-        entity.previewTimestamp = preview.timestamp ?? 0
-        entity.badgeKind = preview.badge.storedKind
-        entity.badgeCount = preview.badge.storedCount
-        entity.badgeIcon = preview.badge.storedIcon
+        entity.badgeKind = badge.storedKind
+        entity.badgeCount = badge.storedCount
         entity.previewMessage = storedPreview
-        entity.previewUnseenReaction = preview.unseenReaction
-        entity.previewPinned = preview.pinned
-        entity.previewActivityText = preview.activity?.text
-        entity.previewActivityOngoing = preview.activity?.ongoing ?? false
     }
 }
 
@@ -87,7 +80,6 @@ extension Chat.RoomDeclarations {
             config: entity?.config,
             configGeneration: entity?.configGeneration ?? 0,
             storedPreview: entity?.previewMessage,
-            preview: entity.map(Chat.RoomPreview.init(entity:)) ?? .hostDefault,
             placeholder: entity?.placeholder
         )
     }
@@ -107,46 +99,5 @@ private extension Chat.RoomBadge {
 
     var storedCount: Int32 {
         if case let .unreadCount(count) = self { count } else { 0 }
-    }
-
-    var storedIcon: String? {
-        if case let .image(icon) = self { icon } else { nil }
-    }
-
-    /// An image badge without its icon reads as the host count.
-    init(kind: Int16, count: Int32, icon: String?) {
-        switch (kind, icon) {
-        case (2, _): self = .unreadCount(count)
-        case let (3, .some(icon)): self = .image(icon)
-        default: self = .hostDefault
-        }
-    }
-}
-
-/// A stored timestamp of zero means that the product set no timestamp.
-private extension Chat.RoomPreview {
-    init(entity: CDChatRoomMetadata) {
-        self.init(
-            timestamp: entity.previewTimestamp == 0 ? nil : entity.previewTimestamp,
-            badge: Chat.RoomBadge(kind: entity.badgeKind, count: entity.badgeCount, icon: entity.badgeIcon),
-            unseenReaction: entity.previewUnseenReaction,
-            pinned: entity.previewPinned,
-            activity: entity.previewActivityText.map {
-                Chat.RoomActivity(text: $0, ongoing: entity.previewActivityOngoing)
-            }
-        )
-    }
-}
-
-// MARK: - SCALE forms
-
-extension ScaleDecodable {
-    /// The value that `data` holds, or nil when the bytes are not a complete value of this type.
-    static func decodedIfValid(_ data: Data) -> Self? {
-        guard let decoder = try? ScaleDecoder(data: data), let value = try? Self(scaleDecoder: decoder) else {
-            return nil
-        }
-
-        return decoder.remained == 0 ? value : nil
     }
 }

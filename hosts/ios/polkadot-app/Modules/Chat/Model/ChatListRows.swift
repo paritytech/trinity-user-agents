@@ -54,13 +54,12 @@ private extension ChatListRows {
 
         let row = chatListRow(facts: ChatListRowFacts(
             storedConfig: declarations.config,
-            storedPreview: declarations.corePreview,
-            layout: chatDeclarationsLayout,
+            storedPreview: declarations.storedPreview,
             hostUnseenReaction: chat.hasIncomingReaction
         ))
 
         return ResolvedRow(
-            chat: chat.showing(row, legacyMessage: declarations.legacyPreviewMessage),
+            chat: chat.showing(row),
             key: orderKey(of: chat, pinned: row.pinned, productTime: row.productTime, tieBreak: tieBreak)
         )
     }
@@ -89,10 +88,10 @@ private extension ChatListRows {
 }
 
 private extension Chat.LocalModel {
-    func showing(_ row: ChatListRow, legacyMessage: Chat.RoomPreviewMessage?) -> Chat.LocalModel {
+    func showing(_ row: ChatListRow) -> Chat.LocalModel {
         var shown = Chat.LocalModel(
             peer: peer,
-            message: lineMessage(row, legacyMessage: legacyMessage),
+            message: lineMessage(row),
             unreadDisplayMessageCount: row.badge.unreadCount(host: unreadDisplayMessageCount),
             hasIncomingReaction: row.unseenReaction,
             createdAt: createdAt,
@@ -114,19 +113,16 @@ private extension Chat.LocalModel {
     }
 
     /// The message whose preview line the row draws. An activity replaces the line but keeps the date of the
-    /// newest message. A last message that an earlier build stored as declared comes before the newest stored
-    /// message, as a declared message does; the order still uses the stored one.
-    func lineMessage(_ row: ChatListRow, legacyMessage: Chat.RoomPreviewMessage?) -> Chat.LocalMessage? {
-        let hostMessage = legacyMessage?.localMessage(chatId: chatId) ?? message
-
+    /// newest message.
+    func lineMessage(_ row: ChatListRow) -> Chat.LocalMessage? {
         switch row.line {
         case .hostLastMessage,
              .activity:
-            return hostMessage
+            return message
         case let .message(previewMessage):
             return previewMessage.previewMessage().localMessage(chatId: chatId)
         case let .reaction(reaction):
-            return reactionMessage(reaction, timestamp: row.productTime ?? hostMessage?.timestamp ?? 0)
+            return reactionMessage(reaction, timestamp: row.productTime ?? message?.timestamp ?? 0)
         }
     }
 

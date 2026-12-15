@@ -129,7 +129,6 @@ private extension ChatRoomPolicyDeclarationsTests {
             config: config,
             configGeneration: generation,
             storedPreview: nil,
-            preview: .hostDefault,
             placeholder: nil
         )
     }

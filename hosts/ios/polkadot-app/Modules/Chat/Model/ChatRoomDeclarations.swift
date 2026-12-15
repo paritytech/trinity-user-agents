@@ -5,42 +5,18 @@ extension Chat {
     /// What a product declares for one of its rooms. The host keeps it in
     /// `CDChatRoomMetadata`, so the chat list can draw the room without the product worker.
     ///
-    /// The core encodes and reads the configuration and the preview (`ChatDeclarationsLayout.wire`), so this
-    /// value keeps their stored bytes. The notification extension does not link the core, so the store also
-    /// keeps the badge and the other plain parts of the preview in their own columns, which the app badge reads.
+    /// The core encodes and reads the configuration and the preview, so this value keeps their stored bytes. The
+    /// notification extension does not link the core, so the store also keeps the kind and the count of the badge in
+    /// their own columns, which the app badge reads.
     struct RoomDeclarations: Equatable {
         /// The stored configuration bytes. Nil means that the product declared nothing.
         let config: Data?
         /// Goes up by one at each configuration change that the product makes, so an open room reloads its policy.
         let configGeneration: Int64
-        /// The stored preview bytes: the preview of the core, or the last message of an earlier build.
+        /// The stored preview bytes of the core.
         let storedPreview: Data?
-        /// The plain parts of the preview, from their own columns.
-        let preview: RoomPreview
         /// The text that the room screen shows while the room has no messages. Nil shows nothing.
         let placeholder: String?
-    }
-
-    /// The plain parts of a room preview that the store keeps in their own columns.
-    struct RoomPreview: Equatable {
-        /// The sort key in milliseconds since the Unix epoch. Nil uses the time of the last message.
-        let timestamp: Int64?
-        let badge: RoomBadge
-        /// The contact reacted to a message, and the user did not see the reaction yet.
-        let unseenReaction: Bool
-        /// The chat list shows the room above the rooms that are not pinned.
-        let pinned: Bool
-        /// A line that replaces the preview line. Nil draws the preview line of the last message.
-        let activity: RoomActivity?
-
-        /// The preview of a room whose product set none: the host draws the last message.
-        static let hostDefault = RoomPreview(
-            timestamp: nil,
-            badge: .hostDefault,
-            unseenReaction: false,
-            pinned: false,
-            activity: nil
-        )
     }
 
     /// A line that the chat list shows for a room in place of its last message, for example "Ben is typing".
@@ -76,13 +52,14 @@ extension Chat {
         }
     }
 
+    /// The badge of a room, in the columns that the app badge reads.
     enum RoomBadge: Equatable {
         /// The host counts the unread messages.
         case hostDefault
         /// Zero shows no badge.
         case unreadCount(Int32)
-        /// An image in place of the unread count, in the text form of a room icon.
-        case image(String)
+        /// An image in place of the unread count. The core reads the image from the preview bytes.
+        case image
     }
 
     /// What the chat list draws for a product room besides its last message and its unread count, as the core
@@ -112,10 +89,10 @@ extension Chat {
         let placeholder: String?
     }
 
-    /// Replaces the preview of a room: the bytes of the core and the plain columns. Nil bytes clear the preview.
+    /// Replaces the preview of a room: the bytes of the core and the badge columns. Nil bytes clear the preview.
     struct RoomPreviewUpdate {
         let chatId: Chat.Id
         let storedPreview: Data?
-        let preview: RoomPreview
+        let badge: RoomBadge
     }
 }

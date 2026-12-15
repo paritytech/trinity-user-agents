@@ -89,69 +89,6 @@ struct ChatListRowsTests {
         #expect(row.hasIncomingReaction)
     }
 
-    /// A room whose preview bytes an earlier build wrote keeps its preview: the columns give the badge and the
-    /// pin, and its stored last message stays the line.
-    @Test func aRoomOfAnEarlierBuildKeepsItsPreview() throws {
-        let legacyMessage = Chat.RoomPreviewMessage(
-            messageId: "m1",
-            status: .incoming(.seen),
-            timestamp: 1_000,
-            content: .text("from before"),
-            relatedMessages: []
-        )
-        let legacyBytes = try Data([Chat.RoomPreviewMessage.legacyStoredVersion]) + legacyMessage.scaleEncoded()
-        let columns = Chat.RoomPreview(
-            timestamp: nil,
-            badge: .unreadCount(3),
-            unseenReaction: false,
-            pinned: true,
-            activity: nil
-        )
-        let chat = room("legacy", declarations: Chat.RoomDeclarations(
-            config: nil,
-            configGeneration: 0,
-            storedPreview: legacyBytes,
-            preview: columns,
-            placeholder: nil
-        ))
-
-        let rows = ChatListRows.apply(to: [room("newer", preview: preview(timestamp: 5_000)), chat])
-
-        #expect(rows.map(\.chatId.roomId) == ["legacy", "newer"])
-        #expect(rows.first?.unreadDisplayMessageCount == 3)
-        #expect(rows.first?.message?.content == .text("from before"))
-    }
-
-    /// A declared last message that an earlier build stored stays the line next to a newer stored message, and
-    /// the stored message still orders the row.
-    @Test func aRoomOfAnEarlierBuildKeepsItsDeclaredLineOverANewerStoredMessage() throws {
-        let legacyMessage = Chat.RoomPreviewMessage(
-            messageId: "m1",
-            status: .incoming(.seen),
-            timestamp: 1_000,
-            content: .text("from before"),
-            relatedMessages: []
-        )
-        let legacyBytes = try Data([Chat.RoomPreviewMessage.legacyStoredVersion]) + legacyMessage.scaleEncoded()
-        let chat = room(
-            "legacy",
-            declarations: Chat.RoomDeclarations(
-                config: nil,
-                configGeneration: 0,
-                storedPreview: legacyBytes,
-                preview: Chat.RoomPreview(timestamp: nil, badge: .hostDefault, unseenReaction: false, pinned: false, activity: nil),
-                placeholder: nil
-            ),
-            message: message(timestamp: 3_000, order: 3)
-        )
-        let between = room("between", declarations: nil, message: message(timestamp: 2_000, order: 2))
-
-        let rows = ChatListRows.apply(to: [between, chat])
-
-        #expect(rows.map(\.chatId.roomId) == ["legacy", "between"])
-        #expect(rows.first?.message?.content == .text("from before"))
-    }
-
     /// A chat without declarations keeps its order by its newest message and its own counts.
     @Test func aChatWithoutDeclarationsKeepsItsHostFacts() throws {
         let chats = [
@@ -276,7 +213,6 @@ private extension ChatListRowsTests {
             config: nil,
             configGeneration: 0,
             storedPreview: update.storedPreview,
-            preview: update.preview,
             placeholder: nil
         )
         return room(roomId, declarations: declarations, message: message, hostUnread: hostUnread)

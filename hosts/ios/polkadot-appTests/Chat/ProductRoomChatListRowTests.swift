@@ -88,7 +88,6 @@ private extension ProductRoomChatListRowTests {
                 config: nil,
                 configGeneration: 0,
                 storedPreview: update.storedPreview,
-                preview: update.preview,
                 placeholder: nil
             )
         )

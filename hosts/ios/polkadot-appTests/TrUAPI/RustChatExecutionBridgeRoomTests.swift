@@ -96,21 +96,13 @@ struct RustChatExecutionBridgeRoomTests {
         #expect(api.roomPreviews.map(\.preview) == [previewCase.wire])
     }
 
-    /// The store keeps the preview in the bytes of the core, and its plain parts in the columns that the app
-    /// badge reads.
+    /// The store keeps the preview in the bytes of the core, and its badge in the columns that the app badge reads.
     @Test(arguments: PreviewCase.all)
-    func eachPreviewKeepsItsBytesAndItsColumns(_ previewCase: PreviewCase) {
+    func eachPreviewKeepsItsBytesAndItsBadge(_ previewCase: PreviewCase) {
         let update = Chat.RoomPreviewUpdate(chatId: .chatExtension("game.dot", roomId: "r"), preview: previewCase.wire)
 
-        #expect(update.preview == previewCase.stored)
-        #expect(update.storedPreview.flatMap { decodeChatRoomPreview(bytes: $0, layout: .wire) } == previewCase.wire)
-    }
-
-    /// A room whose preview bytes an earlier build wrote reads its preview from the columns. Without a last
-    /// message, that is the preview that the product sent.
-    @Test(arguments: PreviewCase.all)
-    func theColumnsGiveBackThePreviewWithoutALastMessage(_ previewCase: PreviewCase) {
-        #expect(previewCase.stored.wireValue == previewCase.wire)
+        #expect(update.badge == previewCase.badge)
+        #expect(update.storedPreview.flatMap { decodeChatRoomPreview(bytes: $0) } == previewCase.wire)
     }
 
     /// `delete_room` is idempotent, so a room that is gone already is not an error (ROOM-DEL-001).
@@ -180,11 +172,11 @@ struct RustChatExecutionBridgeRoomTests {
     }
 }
 
-/// One `set_room_preview` request and the preview that the store keeps for it.
+/// One `set_room_preview` request and the badge that the store keeps in its columns for it.
 struct PreviewCase: CustomTestStringConvertible, Sendable {
     let testDescription: String
     let wire: ChatRoomPreview
-    let stored: Chat.RoomPreview
+    let badge: Chat.RoomBadge
 
     static let all: [PreviewCase] = [
         PreviewCase(
@@ -198,7 +190,7 @@ struct PreviewCase: CustomTestStringConvertible, Sendable {
                 pinned: false,
                 activity: nil
             ),
-            stored: .hostDefault
+            badge: .hostDefault
         ),
         PreviewCase(
             testDescription: "a timestamp",
@@ -211,13 +203,7 @@ struct PreviewCase: CustomTestStringConvertible, Sendable {
                 pinned: false,
                 activity: nil
             ),
-            stored: .init(
-                timestamp: 1_700_000_000_000,
-                badge: .hostDefault,
-                unseenReaction: false,
-                pinned: false,
-                activity: nil
-            )
+            badge: .hostDefault
         ),
         PreviewCase(
             testDescription: "count badge",
@@ -230,13 +216,7 @@ struct PreviewCase: CustomTestStringConvertible, Sendable {
                 pinned: false,
                 activity: nil
             ),
-            stored: .init(
-                timestamp: nil,
-                badge: .unreadCount(4),
-                unseenReaction: false,
-                pinned: false,
-                activity: nil
-            )
+            badge: .unreadCount(4)
         ),
         PreviewCase(
             testDescription: "zero count badge",
@@ -249,13 +229,7 @@ struct PreviewCase: CustomTestStringConvertible, Sendable {
                 pinned: false,
                 activity: nil
             ),
-            stored: .init(
-                timestamp: nil,
-                badge: .unreadCount(0),
-                unseenReaction: false,
-                pinned: false,
-                activity: nil
-            )
+            badge: .unreadCount(0)
         ),
         PreviewCase(
             testDescription: "unseen reaction",
@@ -268,13 +242,7 @@ struct PreviewCase: CustomTestStringConvertible, Sendable {
                 pinned: false,
                 activity: nil
             ),
-            stored: .init(
-                timestamp: nil,
-                badge: .hostDefault,
-                unseenReaction: true,
-                pinned: false,
-                activity: nil
-            )
+            badge: .hostDefault
         ),
         PreviewCase(
             testDescription: "image badge",
@@ -287,13 +255,7 @@ struct PreviewCase: CustomTestStringConvertible, Sendable {
                 pinned: false,
                 activity: nil
             ),
-            stored: .init(
-                timestamp: nil,
-                badge: .image("bafkreiexamplecid"),
-                unseenReaction: false,
-                pinned: false,
-                activity: nil
-            )
+            badge: .image
         ),
         PreviewCase(
             testDescription: "pinned with an ongoing activity",
@@ -306,13 +268,7 @@ struct PreviewCase: CustomTestStringConvertible, Sendable {
                 pinned: true,
                 activity: ChatRoomActivity(text: "Ben is typing", ongoing: true)
             ),
-            stored: .init(
-                timestamp: nil,
-                badge: .hostDefault,
-                unseenReaction: false,
-                pinned: true,
-                activity: Chat.RoomActivity(text: "Ben is typing", ongoing: true)
-            )
+            badge: .hostDefault
         )
     ]
 }
@@ -338,7 +294,6 @@ private extension RustChatExecutionBridgeRoomTests {
             config: config,
             configGeneration: 1,
             storedPreview: nil,
-            preview: .hostDefault,
             placeholder: nil
         )
     }
