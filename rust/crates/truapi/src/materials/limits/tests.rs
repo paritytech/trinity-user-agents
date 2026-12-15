@@ -1,8 +1,8 @@
 use parity_scale_codec::Compact;
 use truapi::latest::{
-	BoxProps, DragAxis, ImageRef, ImageSource, MaterialFailure, MaterialInstance, MaterialsProps,
-	Parameter, Region, RendererNode, ReplayProps, TouchCondition, TouchProps, TouchTrigger,
-	TrailProps,
+	BoxProps, ColumnProps, DragAxis, ImageRef, ImageSource, MaterialFailure, MaterialInstance,
+	MaterialsProps, Parameter, Region, RendererNode, ReplayProps, TouchCondition, TouchProps,
+	TouchTrigger, TrailProps,
 };
 
 use super::*;
@@ -193,8 +193,9 @@ fn the_trail_needs_a_touch_node_that_keeps_one() {
 	assert_eq!(tree_failures(&touch(true, Vec::new(), vec![trail()])), [None]);
 }
 
-/// The fifth `Touch` node, a nested one, and one breaking its own limits draw
-/// like a `Box`, so the materials inside read no finger.
+/// The fifth `Touch` node and one breaking its own limits draw like a `Box`,
+/// so the materials inside, with no other `Touch` node around them, read no
+/// finger.
 #[test]
 fn a_touch_node_past_a_limit_takes_no_touch() {
 	let finger = || touch_layer(vec![Parameter::Touch]);
@@ -202,10 +203,6 @@ fn a_touch_node_past_a_limit_takes_no_touch() {
 	let five = tree(five);
 	assert_eq!(touch_nodes(&five), [true, true, true, true, false]);
 	assert_eq!(tree_failures(&five), [None, None, None, None, INVALID]);
-
-	let nested = touch(false, Vec::new(), vec![touch(false, Vec::new(), vec![finger()])]);
-	assert_eq!(touch_nodes(&nested), [true, false]);
-	assert_eq!(tree_failures(&nested), [INVALID]);
 
 	let region = Region { x: 900, y: 0, width: 101, height: 1000 };
 	let invalid = [
@@ -218,6 +215,22 @@ fn a_touch_node_past_a_limit_takes_no_touch() {
 	}
 	let eight = touch(true, vec![TouchCondition::TrailCovers(600); 8], vec![finger()]);
 	assert_eq!(touch_nodes(&eight), [true]);
+}
+
+/// A nested `Touch` node takes no touch and draws its children like a `Box`,
+/// so the materials inside read the finger and the trail of the `Touch` node
+/// around it, as they would through any other layout.
+#[test]
+fn materials_under_a_nested_touch_node_read_the_touch_node_around_it() {
+	let finger = touch_layer(vec![Parameter::Touch, Parameter::SamplerFloat(ImageRef::Trail)]);
+	let column = RendererNode::Column {
+		modifiers: Vec::new(),
+		props: ColumnProps { horizontal_alignment: None, vertical_arrangement: None },
+		children: vec![touch(false, Vec::new(), vec![finger])],
+	};
+	let outer = touch(true, Vec::new(), vec![column]);
+
+	assert_eq!((touch_nodes(&outer), tree_failures(&outer)), (vec![true, false], vec![None]));
 }
 
 /// A refused `Touch` node adds nothing to the per-tree totals, so four valid

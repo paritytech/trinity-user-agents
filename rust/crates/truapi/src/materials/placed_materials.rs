@@ -10,7 +10,7 @@ pub struct PlacedMaterials<'tree> {
 	pub props: &'tree MaterialsProps,
 	/// Whether another `Materials` node encloses it.
 	pub nested: bool,
-	/// The props of the nearest `Touch` node around it, when that node takes touch.
+	/// The props of the `Touch` node around it that takes touch.
 	pub touch: Option<&'tree TouchProps>,
 }
 
@@ -64,7 +64,9 @@ impl<'tree> Visit<'tree> {
 				self.touch_nodes.push(takes_touch);
 				self.taking_touch += usize::from(takes_touch);
 				inner.in_touch = true;
-				inner.touch = takes_touch.then_some(props);
+				if takes_touch {
+					inner.touch = Some(props);
+				}
 				children
 			},
 			RendererNode::Gesture { children, .. } |
