@@ -29,6 +29,10 @@
       "types": "./dist/markers.d.ts",
       "import": "./dist/markers.js"
     },
+    "./car-assets": {
+      "types": "./dist/car-assets.d.ts",
+      "import": "./dist/car-assets.js"
+    },
     "./web": {
       "types": "./dist/web/index.d.ts",
       "import": "./dist/web/index.js"
@@ -96,8 +100,12 @@
     "test:node": "node --test --test-timeout=60000 --test-force-exit test/node/*.mjs"
   },
   "dependencies": {
+    "@ipld/dag-cbor": "^10.0.1",
+    "@ipld/dag-pb": "^4.2.0",
     "@noble/hashes": "^2.2.0",
     "@parity/truapi": "^0.33.0",
+    "ipfs-unixfs": "^11.2.5",
+    "multiformats": "^14.0.8",
     "neverthrow": "^8.2.0"
   },
   "devDependencies": {

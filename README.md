@@ -19,6 +19,7 @@ TrUAPI (Triangle User-Agent Programming Interface) is the API surface that hosts
 - [Rust rules](docs/rust-design.md)
 - [Building the apps for development](docs/local-app-builds.md)
 - [Moving an e2e suite to the TrUAPI test host](docs/migration/test-host.md)
+- [Verifying a CAR before serving its assets](js/packages/truapi-host/README.md#verify-car-assets)
 - [Funding modality](docs/design/funding-modality.md)
 - [Building a funding provider](docs/guides/funding-provider.md)
 - [TrUAPI API design guidelines](docs/guides/api-design.md)
