@@ -6,7 +6,6 @@
 //! told.
 
 use core::time::Duration;
-use std::collections::BTreeMap;
 
 use trinity_stack::{
 	Accepted, CurrentStack, Descriptor, FetchRequest, Pointer, Refresh, Served, StackReader,
@@ -16,7 +15,7 @@ use trinity_stack::{
 #[cfg(not(target_arch = "wasm32"))]
 use super::StackServices;
 use super::{
-	ReplaceCheck, ReservedValuesPolicy, Stack, StackError,
+	AppIds, ReplaceCheck, ReservedValuesPolicy, Stack, StackError,
 	held::{CopyRules, HeldCopy},
 };
 use crate::chain_runtime::{GenesisHashes, encode_hex};
@@ -249,7 +248,7 @@ impl StackSource {
 	/// picks.
 	/// `reserved_values` is the build's policy, already checked. Every copy,
 	/// bundled, stored or fetched, is held to it, and keeps its chains under
-	/// `chain_ids`.
+	/// `app_ids`.
 	///
 	/// Fails when `bundled` is not a stack the core can run, or does not
 	/// verify under the pointer's key when the pointer carries one. A stored
@@ -260,10 +259,10 @@ impl StackSource {
 		bundled: &[u8],
 		stored: Option<&[u8]>,
 		reserved_values: ReservedValuesPolicy,
-		chain_ids: BTreeMap<String, String>,
+		app_ids: AppIds,
 		now_unix_seconds: i64,
 	) -> Result<Self, StackError> {
-		let rules = CopyRules::new(pointer, bundled, reserved_values, chain_ids)?;
+		let rules = CopyRules::new(pointer, bundled, reserved_values, app_ids)?;
 		let stored = stored.filter(|record| match rules.stored_copy(record) {
 			Ok(copy) => copy.is_some(),
 			Err(error) => {

@@ -11,7 +11,7 @@ use crate::{
 		StorageSnapshot, WatchedHead, serve,
 	},
 	chain_runtime::{ChainRuntime, RuntimeFailure},
-	stack::KeptAsset,
+	stack::fixtures,
 	store::open_memory_core_db,
 	test_support::{AssetMetadata, asset_details, assets_key},
 };
@@ -48,26 +48,13 @@ fn chain(role: &str, chain_id: &str, genesis: [u8; 32], cache_key: &str) -> Host
 
 /// Paseo Next's services, paying in pUSD, with chains under `cache_key`.
 fn services(cache_key: &str) -> StackServices {
+	let chains = vec![
+		chain("AssetHub", "nightly-ah", ASSET_HUB, cache_key),
+		chain("People", "nightly-people", PEOPLE, cache_key),
+	];
 	StackServices {
-		chains: vec![
-			chain("AssetHub", "nightly-ah", ASSET_HUB, cache_key),
-			chain("People", "nightly-people", PEOPLE, cache_key),
-		],
-		hop_nodes: Vec::new(),
-		dub: "https://dub.test.invalid/".to_owned(),
-		turn: "https://turn.test.invalid/".to_owned(),
-		ipfs_gateway: "https://ipfs.test.invalid/ipfs/".to_owned(),
-		dotns_content_resolver: [0xd2; 20],
-		dotns_registry: None,
-		account_data_store: None,
-		coinage_instance: 0,
-		payment_asset: Some(PaymentAsset {
-			paid: KeptAsset { chain_id: "nightly-people".to_owned(), asset_id: 1 },
-			issued: KeptAsset { chain_id: "nightly-ah".to_owned(), asset_id: 3 },
-			pallet: "Assets".to_owned(),
-			id: 50_000_413,
-			issuer_para_id: 1500,
-		}),
+		payment_asset: Some(fixtures::nightly_pusd()),
+		..fixtures::services(chains, Vec::new())
 	}
 }
 

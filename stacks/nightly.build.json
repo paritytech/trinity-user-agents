@@ -10,5 +10,9 @@
     "AssetHub": "nightly-ah",
     "People": "nightly-people",
     "Bulletin": "nightly-bulletin"
+  },
+  "paymentAssetIds": {
+    "AssetHub": 3,
+    "People": 1
   }
 }

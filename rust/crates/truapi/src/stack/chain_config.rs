@@ -35,18 +35,14 @@ impl StackServices {
 	/// hash of one of those entries is dropped, and any `parentId` naming it
 	/// is changed to that entry's id. Other entries stay as they are.
 	///
-	/// The entries of the chain that issues the payment asset and of the
-	/// chain that runs Coinage take the asset as [`PaymentAsset::write_into`]
-	/// describes, from the facts the core read from those chains and keeps
-	/// in the core database in `database_directory`. The asset stays as
-	/// `config` lists it while the core keeps no facts, as before its first
-	/// read or after a chain said it does not hold the asset, and when the
-	/// database does not open, which is logged. Once what the core keeps
-	/// changes, [`NativeStackCallbacks::chain_config_changed`] asks the host
-	/// to take the config again.
+	/// The payment asset goes in as [`PaymentAsset::write_into`] describes,
+	/// with the values the core read from the chains and stored in the core
+	/// database in `database_directory`. While the core has none stored, or
+	/// the database does not open, the asset stays as `config` lists it.
+	/// [`NativeStackCallbacks::chain_config_changed`] tells the host when the
+	/// result changes.
 	///
-	/// Blocks the calling thread while it opens the database, which creates
-	/// it and applies pending migrations, and reads the facts. Fails with
+	/// Blocks while it opens and reads the core database. Fails with
 	/// [`ChainConfigError::Malformed`] when `config` does not parse.
 	///
 	/// [`PaymentAsset::write_into`]: super::PaymentAsset::write_into

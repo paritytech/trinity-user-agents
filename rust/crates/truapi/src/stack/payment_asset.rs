@@ -2,10 +2,11 @@
 //! chain config.
 
 use core::fmt;
+use std::collections::BTreeMap;
 
 use parity_scale_codec::{Decode, Encode};
 use serde_json::{Map, Value, json};
-use trinity_stack::{Descriptor, known_stack};
+use trinity_stack::Descriptor;
 
 use super::host_chain::HostChain;
 
@@ -15,18 +16,6 @@ const PAYMENT_ROLE: &str = "payment";
 /// The pallet that holds the payment asset on the chain that runs Coinage,
 /// keyed by the asset's location.
 pub const PAID_ASSETS_PALLET: &str = "Assets";
-
-/// The id Parity's apps keep the payment asset under in the entry of the
-/// chain that issues it.
-const ISSUED_ASSET_ID: u32 = 3;
-
-/// The id Parity's apps keep the payment asset under in the entry of the
-/// chain that runs Coinage, on every stack but previewnet.
-const PAID_ASSET_ID: u32 = 1;
-
-/// The id the apps keep the payment asset under in previewnet's People
-/// entry.
-const PREVIEWNET_PAID_ASSET_ID: u32 = 65;
 
 /// The asset a stack pays in, as a host's own features keep it.
 ///
@@ -58,9 +47,8 @@ pub struct PaymentAsset {
 pub struct KeptAsset {
 	/// The chain's id, as [`HostChain::chain_id`] gives it.
 	pub chain_id: String,
-	/// The `assetId` of the asset among the assets of that chain's entry.
-	/// Parity's apps keep the payment asset under 3 on the chain that issues
-	/// it, and under 1 on the chain that runs Coinage, or 65 on previewnet.
+	/// The `assetId` of the asset among the assets of that chain's entry, as
+	/// the build config's `paymentAssetIds` gives it.
 	pub asset_id: u32,
 }
 
@@ -84,35 +72,30 @@ pub struct PaymentAssetFacts {
 }
 
 impl PaymentAsset {
-	/// The payment asset of `descriptor`, the stack `stack_id`, whose chains a
-	/// host keeps as `chains`, paid in on the chain with role `coinage_chain`.
+	/// The payment asset of `descriptor`, whose chains a host keeps as
+	/// `chains`, paid in on the chain with role `coinage_chain`, and kept
+	/// under the ids `asset_ids` gives by chain role.
 	///
 	/// `None` when the descriptor names no payment asset, when Coinage runs on
-	/// the chain that issues it, when either chain is missing from `chains`,
-	/// or when the chain that issues it names no para id.
+	/// the chain that issues it, when `chains` or `asset_ids` lacks either
+	/// chain, or when the chain that issues it names no para id.
 	pub fn of_stack(
-		stack_id: &str,
 		descriptor: &Descriptor,
 		chains: &[HostChain],
 		coinage_chain: &str,
+		asset_ids: &BTreeMap<String, u32>,
 	) -> Option<Self> {
 		let asset = descriptor.assets.iter().flatten().find(|asset| asset.role == PAYMENT_ROLE)?;
 		if asset.chain == coinage_chain {
 			return None;
 		}
-		let chain_id = |role: &str| {
+		let kept = |role: &str| {
 			let chain = chains.iter().find(|chain| chain.role == role)?;
-			Some(chain.chain_id.clone())
-		};
-		let previewnet = known_stack("previewnet").expect("previewnet is a known stack");
-		let paid_asset_id = if previewnet.stack_id() == stack_id {
-			PREVIEWNET_PAID_ASSET_ID
-		} else {
-			PAID_ASSET_ID
+			Some(KeptAsset { chain_id: chain.chain_id.clone(), asset_id: *asset_ids.get(role)? })
 		};
 		Some(Self {
-			paid: KeptAsset { chain_id: chain_id(coinage_chain)?, asset_id: paid_asset_id },
-			issued: KeptAsset { chain_id: chain_id(&asset.chain)?, asset_id: ISSUED_ASSET_ID },
+			paid: kept(coinage_chain)?,
+			issued: kept(&asset.chain)?,
 			pallet: asset.pallet.clone(),
 			id: asset.id,
 			issuer_para_id: descriptor.chain(&asset.chain)?.para_id?,

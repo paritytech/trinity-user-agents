@@ -87,6 +87,10 @@ The design has five parts:
     "AssetHub": "nightly-ah",
     "People": "nightly-people",
     "Bulletin": "nightly-bulletin"
+  },
+  "paymentAssetIds": {
+    "AssetHub": 3,
+    "People": 1
   }
 }
 ```
@@ -101,6 +105,9 @@ The design has five parts:
 - `chainIds` is optional and maps a chain's role in the descriptor to the id the build's apps use for that chain in
   their chain config and stored data. A native host gets the chain under that id whichever copy of the descriptor the
   core runs. A chain whose role the map leaves out gets the stack's id and its role joined by `/`.
+- `paymentAssetIds` is optional and maps a chain's role to the `assetId` the build's apps keep the stack's payment
+  asset under in that chain's entry. The core writes the asset into a native host's chain config only when the map
+  lists both the chain that issues it and the chain that runs Coinage.
 - The core refuses a config with an unknown field or a `$v` other than 1. It reads `$v` first, so a config in a newer
   format gets a version error instead of an unknown-field error.
 
@@ -215,7 +222,9 @@ next to it and checks them together, without using the network:
   `expiresAt`.
 - The descriptor passes the config's policy, which the command checks with the core's own `Stack::bundled`.
 - A config with `allowed: true` is refused if its descriptor names no reserved genesis hash or TLD.
-- Each role in `chainIds` names a chain of the descriptor, and no two roles share an id.
+- Each role in `chainIds` and `paymentAssetIds` names a chain of the descriptor, and no two roles in `chainIds` share
+  an id. A `paymentAssetIds` that is set lists both the chain that issues the payment asset and the chain that runs
+  Coinage, so the core has an asset to write.
 
 The refresh refuses an expired descriptor, but a copy can expire after the last refresh. Every pipeline that ships a
 build to users runs `stack verify --config` on its config first, and fails on an expired copy or on a config the core

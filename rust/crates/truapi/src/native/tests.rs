@@ -751,7 +751,11 @@ pub fn native_bundled_stack(
 	reserved_values: serde_json::Value,
 ) -> crate::native::BundledStack {
 	let (link, descriptor) = crate::test_support::sign_test_descriptor(descriptor);
-	let config = crate::test_support::test_build_config(&link, reserved_values, &BTreeMap::new());
+	let config = crate::test_support::test_build_config(
+		&link,
+		reserved_values,
+		&crate::stack::AppIds::default(),
+	);
 	crate::native::BundledStack { config, descriptor }
 }
 
@@ -2559,14 +2563,17 @@ fn a_host_takes_its_services_from_the_copy_its_next_runtime_starts_from() {
 	]);
 	bundled["dotns"] = serde_json::json!({ "contentResolver": address(0xb2) });
 	bundled["coinage"] = serde_json::json!({ "chain": "People", "instance": 3 });
-	let chain_ids = BTreeMap::from([("People".to_owned(), "nightly-people".to_owned())]);
+	let app_ids = crate::stack::AppIds {
+		chains: BTreeMap::from([("People".to_owned(), "nightly-people".to_owned())]),
+		..crate::stack::AppIds::default()
+	};
 	let (link, signed_bundled) = crate::test_support::sign_test_descriptor(&bundled);
 	let config = HostRuntimeConfig {
 		stack: BundledStack {
 			config: crate::test_support::test_build_config(
 				&link,
 				serde_json::json!({ "allowed": false }),
-				&chain_ids,
+				&app_ids,
 			),
 			descriptor: signed_bundled,
 		},
@@ -2629,7 +2636,7 @@ fn a_host_takes_its_services_from_the_copy_its_next_runtime_starts_from() {
 		let pointer = Pointer::from_link(&link).expect("test link is a stack link");
 		let descriptor: Descriptor =
 			serde_json::from_value(descriptor.clone()).expect("a test descriptor parses");
-		HostChain::of_stack(&pointer.stack_id(), &descriptor, &chain_ids)
+		HostChain::of_stack(&pointer.stack_id(), &descriptor, &app_ids.chains)
 	};
 	let bundled_services = StackServices {
 		chains: chains_of(&bundled),
@@ -2805,8 +2812,20 @@ fn installing_the_stack_callbacks_reads_the_payment_asset_and_tells_the_host() {
 	bundled["assets"] = serde_json::json!([
 		{ "role": "payment", "chain": "AssetHub", "pallet": "Assets", "id": 7 },
 	]);
+	let app_ids = crate::stack::AppIds {
+		payment_asset: BTreeMap::from([("AssetHub".to_owned(), 3), ("People".to_owned(), 1)]),
+		..crate::stack::AppIds::default()
+	};
+	let (link, signed_bundled) = crate::test_support::sign_test_descriptor(&bundled);
 	let config = HostRuntimeConfig {
-		stack: native_bundled_stack(&bundled, serde_json::json!({ "allowed": false })),
+		stack: BundledStack {
+			config: crate::test_support::test_build_config(
+				&link,
+				serde_json::json!({ "allowed": false }),
+				&app_ids,
+			),
+			descriptor: signed_bundled,
+		},
 		local_session_secret: None,
 		local_session_lite_username: None,
 		..native_host_runtime_config()
@@ -2920,7 +2939,7 @@ fn runtime_config_takes_an_unsigned_stack_only_without_reserved_values() {
 				config: crate::test_support::test_build_config(
 					&crate::test_support::test_stack_link(None),
 					reserved_values,
-					&BTreeMap::new(),
+					&crate::stack::AppIds::default(),
 				),
 				descriptor: serde_json::to_vec(&descriptor).expect("a JSON value serialises"),
 			},

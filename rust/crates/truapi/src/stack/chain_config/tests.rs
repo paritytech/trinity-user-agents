@@ -1,5 +1,5 @@
 use super::*;
-use crate::stack::{KeptAsset, PaymentAsset};
+use crate::stack::fixtures;
 
 fn chain(role: &str, chain_id: &str, genesis: u8) -> HostChain {
 	HostChain {
@@ -11,25 +11,9 @@ fn chain(role: &str, chain_id: &str, genesis: u8) -> HostChain {
 	}
 }
 
-/// The services of a stack with these chains and HOP nodes.
-fn services(chains: Vec<HostChain>, hop_nodes: Vec<&str>) -> StackServices {
-	StackServices {
-		chains,
-		hop_nodes: hop_nodes.into_iter().map(str::to_owned).collect(),
-		dub: "https://dub.test.invalid/".to_owned(),
-		turn: "https://turn.test.invalid/".to_owned(),
-		ipfs_gateway: "https://ipfs.test.invalid/ipfs/".to_owned(),
-		dotns_content_resolver: [0xd2; 20],
-		dotns_registry: None,
-		account_data_store: None,
-		coinage_instance: 3,
-		payment_asset: None,
-	}
-}
-
 /// The nightly stack's chains, with HOP nodes.
 fn nightly() -> StackServices {
-	services(
+	fixtures::services(
 		vec![
 			chain("Relay", "nightly-relay", 0x01),
 			chain("AssetHub", "nightly-ah", 0xcc),
@@ -211,7 +195,7 @@ fn a_stack_chain_keeps_the_configs_parent_when_the_relay_has_no_entry() {
 /// chain with none, so the app does not use another network's.
 #[test]
 fn a_stack_without_hop_nodes_takes_the_configs_away() {
-	let stack = services(
+	let stack = fixtures::services(
 		vec![chain("Relay", "nightly-relay", 0x01), chain("Bulletin", "nightly-bulletin", 0xbb)],
 		Vec::new(),
 	);
@@ -229,7 +213,7 @@ fn a_stack_without_hop_nodes_takes_the_configs_away() {
 /// the wallet has to keep reaching them.
 #[test]
 fn a_stack_without_kept_ids_keeps_the_chains_its_config_lists_by_genesis_hash() {
-	let fork = services(
+	let fork = fixtures::services(
 		vec![chain("AssetHub", "fork/AssetHub", 0xcc), chain("People", "fork/People", 0xa1)],
 		Vec::new(),
 	);
@@ -258,17 +242,9 @@ fn a_config_that_is_not_a_list_of_chains_is_refused() {
 	);
 }
 
-/// The nightly stack's chains, paying in asset 50000413 of Asset Hub 1500's
-/// `Assets` pallet.
+/// The nightly stack's chains, paying in pUSD.
 fn nightly_paying() -> StackServices {
-	let payment_asset = PaymentAsset {
-		paid: KeptAsset { chain_id: "nightly-people".to_owned(), asset_id: 1 },
-		issued: KeptAsset { chain_id: "nightly-ah".to_owned(), asset_id: 3 },
-		pallet: "Assets".to_owned(),
-		id: 50_000_413,
-		issuer_para_id: 1500,
-	};
-	StackServices { payment_asset: Some(payment_asset), ..nightly() }
+	StackServices { payment_asset: Some(fixtures::nightly_pusd()), ..nightly() }
 }
 
 /// The app pays in the asset its config lists, so once the core has read the
