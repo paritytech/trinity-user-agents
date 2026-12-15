@@ -40,21 +40,11 @@ fn asset_hub_metadata() -> ArcMetadata {
 	ArcMetadata::from(subxt::Metadata::try_from(prefixed).expect("the fixture is subxt metadata"))
 }
 
-fn chain(role: &str, chain_id: &str, genesis: [u8; 32], cache_key: &str) -> HostChain {
-	HostChain {
-		role: role.to_owned(),
-		chain_id: chain_id.to_owned(),
-		genesis_hash: genesis,
-		rpc: Vec::new(),
-		cache_key: cache_key.to_owned(),
-	}
-}
-
 /// Paseo Next's services, paying in pUSD, with chains under `cache_key`.
 fn services(cache_key: &str) -> StackServices {
 	let chains = vec![
-		chain("AssetHub", "nightly-ah", ASSET_HUB, cache_key),
-		chain("People", "nightly-people", PEOPLE, cache_key),
+		fixtures::chain("AssetHub", "nightly-ah", ASSET_HUB, cache_key),
+		fixtures::chain("People", "nightly-people", PEOPLE, cache_key),
 	];
 	StackServices {
 		payment_asset: Some(fixtures::nightly_pusd()),
