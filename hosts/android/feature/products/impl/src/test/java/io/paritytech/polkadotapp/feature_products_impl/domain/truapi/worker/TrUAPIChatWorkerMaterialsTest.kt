@@ -61,9 +61,9 @@ class TrUAPIChatWorkerMaterialsTest {
         productId = productId,
         runtime = runtime.apply {
             every { resolveWorkerMaterials(execution, any(), any(), any()) } returns resolution
-            every { claimWorker(productId) } returns mockk(relaxed = true)
             every { workerExecutionState(productId) } returns flowOf(WorkerState.Running(execution))
         },
+        claim = mockk(relaxed = true),
         chatMessaging = FakeChatMessaging(),
         scope = CoroutineScope(StandardTestDispatcher(testScheduler)),
         dispatchers = testDispatchers(),

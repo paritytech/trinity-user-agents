@@ -75,10 +75,7 @@ class TrUAPIChatWorkerTest {
         runtime: TrUAPIHostRuntime = mock(),
         chatMessaging: ProductChatMessaging = FakeChatMessaging(),
         scope: CoroutineScope = CoroutineScope(StandardTestDispatcher(testScheduler)),
-    ): TrUAPIChatWorker {
-        whenever(runtime.claimWorker(productId)).thenReturn(claim)
-        return TrUAPIChatWorker(productId, runtime, chatMessaging, scope, testDispatchers())
-    }
+    ) = TrUAPIChatWorker(productId, runtime, claim, chatMessaging, scope, testDispatchers())
 
     private fun WorkerExecution.renders(vararg replies: RendererObserver.() -> Unit): NativeSubscription {
         val subscription: NativeSubscription = mock()

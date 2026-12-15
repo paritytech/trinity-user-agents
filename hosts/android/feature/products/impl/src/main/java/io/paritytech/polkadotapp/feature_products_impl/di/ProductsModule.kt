@@ -129,8 +129,6 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker.TrUA
 import io.paritytech.polkadotapp.feature_products_impl.domain.usecase.RealResolveProductUseCase
 import io.paritytech.polkadotapp.feature_products_impl.domain.usecase.ResolveProductUseCase
 import io.paritytech.polkadotapp.feature_products_impl.domain.webView.ProductServingHostResolver
-import io.paritytech.polkadotapp.feature_products_impl.domain.worker.ProductChatWorkers
-import io.paritytech.polkadotapp.feature_products_impl.domain.worker.RealProductChatWorkers
 import io.paritytech.polkadotapp.feature_products_impl.presentation.deeplink.NotificationSettingsDeepLinkHandler
 import io.paritytech.polkadotapp.feature_products_impl.presentation.deeplink.PocketDeepLinkHandler
 import io.paritytech.polkadotapp.feature_products_impl.presentation.deeplink.PocketScanContentParser
@@ -265,9 +263,6 @@ internal interface ProductsModule {
 
     @Binds
     fun bindTopUpRepository(impl: RealTopUpRepository): TopUpRepository
-
-    @Binds
-    fun bindProductChatWorkers(impl: RealProductChatWorkers): ProductChatWorkers
 
     @Binds
     @IntoSet

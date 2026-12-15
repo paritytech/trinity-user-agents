@@ -25,7 +25,7 @@ import io.paritytech.polkadotapp.feature_products_impl.data.storage.ProductRoomF
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.model.CreateProductRoomRequest
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.model.ProductChatIcon
 import io.paritytech.polkadotapp.feature_products_impl.domain.product.productIconUri
-import io.paritytech.polkadotapp.feature_products_impl.domain.worker.ProductChatWorkers
+import io.paritytech.polkadotapp.feature_products_impl.domain.worker.ProductChatWorkerFactory
 import io.paritytech.polkadotapp.feature_products_impl.domain.worker.ProductWorker
 import io.paritytech.polkadotapp.feature_products_impl.domain.worker.RecordingWorker
 import io.paritytech.polkadotapp.feature_products_impl.presentation.bot.footer.ProductRoomFooterCardRenderer
@@ -67,13 +67,13 @@ class ProductChatExtensionTest {
         worker: Result<ProductWorker> = Result.success(RecordingWorker()),
         origin: ProductChatExtensionOrigin = ProductChatExtensionOrigin.InstalledByUser,
     ): ProductChatExtension {
-        val chatWorkers = mockk<ProductChatWorkers>()
+        val workerFactory = mockk<ProductChatWorkerFactory>()
         val surface = chatSurfaces[product.id]
-        coEvery { chatWorkers.claim(product.id, surface, any()) } answers {
+        coEvery { workerFactory.claim(product.id, surface, any()) } answers {
             messagingAtClaim = surface.chatSlot.tryUse().getOrThrow()
             worker
         }
-        return ProductBotFactory(mockk<Context>(relaxed = true), chatWorkers, chatSurfaces, mockk(), mockk(), footerStorage)
+        return ProductBotFactory(mockk<Context>(relaxed = true), workerFactory, chatSurfaces, mockk(), mockk(), footerStorage)
             .create(product, origin)
     }
 

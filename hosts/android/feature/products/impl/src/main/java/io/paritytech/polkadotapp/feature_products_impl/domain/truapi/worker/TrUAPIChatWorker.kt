@@ -2,6 +2,7 @@ package io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker
 
 import io.parity.truapi.render
 import io.parity.truapi.TrUAPIHostRuntime
+import io.parity.truapi.WorkerClaim
 import uniffi.truapi.WorkerExecution
 import uniffi.truapi.WorkerState
 import io.paritytech.polkadotapp.common.domain.model.DataByteArray
@@ -26,7 +27,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import timber.log.Timber
@@ -43,18 +43,12 @@ import kotlin.time.Duration.Companion.seconds
 class TrUAPIChatWorker(
     private val productId: ProductId,
     private val runtime: TrUAPIHostRuntime,
+    private val claim: WorkerClaim,
     private val chatMessaging: ProductChatMessaging,
     private val scope: CoroutineScope,
     private val dispatchers: CoroutineDispatchers,
 ) : ProductWorker {
-    private val claim = checkNotNull(runtime.claimWorker(productId)) { "The active stack does not serve ${productId.value}" }
-
     init {
-        val workerJob = scope.coroutineContext.job
-        workerJob.invokeOnCompletion {
-            runCatching { claim.release() }
-                .onFailure { Timber.w(it, "TrUAPI worker claim release failed for %s", productId.value) }
-        }
         scope.launch {
             runtime.workerExecutionState(productId).collectLatest { state ->
                 if (state is WorkerState.Running) {

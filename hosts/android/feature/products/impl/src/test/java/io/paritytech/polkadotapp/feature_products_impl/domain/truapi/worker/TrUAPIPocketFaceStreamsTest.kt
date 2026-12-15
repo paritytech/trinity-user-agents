@@ -25,6 +25,7 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.pocket.cardKey
 import io.paritytech.polkadotapp.feature_products_impl.domain.pocket.gameProduct
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIHostRuntimeProvider
 import io.paritytech.polkadotapp.feature_products_impl.domain.usecase.ResolveProductUseCase
+import io.paritytech.polkadotapp.feature_products_impl.domain.worker.ProductChatWorkerFactory
 import io.paritytech.polkadotapp.test_shared.testDispatchers
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -243,7 +244,7 @@ class TrUAPIPocketFaceStreamsTest {
         val execution = mockk<WorkerExecution>()
         val faces = drawnBy(execution)
         val chatJob = Job(coroutineContext.job)
-        TrUAPIChatWorker(gameProduct, runtime, FakeChatMessaging(), this + chatJob, testDispatchers())
+        ProductChatWorkerFactory(runtimeProvider, testDispatchers()).claim(gameProduct, FakeChatMessaging(), this + chatJob).getOrThrow()
 
         val reopened = CompletableDeferred<Unit>()
         every { execution.render(any(), any()) } answers {

@@ -6,7 +6,7 @@ import io.paritytech.polkadotapp.feature_products_api.model.Product
 import io.paritytech.polkadotapp.feature_products_impl.data.storage.ProductRoomFooterStorage
 import io.paritytech.polkadotapp.feature_products_impl.domain.product.ProductImageResolver
 import io.paritytech.polkadotapp.feature_products_impl.domain.usecase.ResolveProductUseCase
-import io.paritytech.polkadotapp.feature_products_impl.domain.worker.ProductChatWorkers
+import io.paritytech.polkadotapp.feature_products_impl.domain.worker.ProductChatWorkerFactory
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -16,7 +16,7 @@ import javax.inject.Singleton
 @Singleton
 class ProductBotFactory @Inject constructor(
     @param:ApplicationContext private val appContext: Context,
-    private val chatWorkers: ProductChatWorkers,
+    private val workerFactory: ProductChatWorkerFactory,
     private val chatSurfaces: ProductChatSurfaces,
     private val imageResolver: ProductImageResolver,
     private val resolveProduct: ResolveProductUseCase,
@@ -26,7 +26,7 @@ class ProductBotFactory @Inject constructor(
         return ProductChatExtension(
             appContext = appContext,
             product = product,
-            chatWorkers = chatWorkers,
+            workerFactory = workerFactory,
             chatSurface = chatSurfaces[product.id],
             imageResolver = imageResolver,
             resolveProduct = resolveProduct,

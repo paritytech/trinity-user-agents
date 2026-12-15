@@ -34,7 +34,7 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.bot.model.ProductC
 import io.paritytech.polkadotapp.feature_products_impl.domain.product.ProductImageResolver
 import io.paritytech.polkadotapp.feature_products_impl.domain.product.productIconUri
 import io.paritytech.polkadotapp.feature_products_impl.domain.usecase.ResolveProductUseCase
-import io.paritytech.polkadotapp.feature_products_impl.domain.worker.ProductChatWorkers
+import io.paritytech.polkadotapp.feature_products_impl.domain.worker.ProductChatWorkerFactory
 import io.paritytech.polkadotapp.feature_products_impl.presentation.bot.footer.ProductRoomFooterCardRenderer
 import io.paritytech.polkadotapp.feature_products_impl.presentation.bot.menu.ProductChatMenuRenderer
 import kotlinx.coroutines.CoroutineScope
@@ -68,7 +68,7 @@ import timber.log.Timber
 class ProductChatExtension(
     appContext: Context,
     val product: Product,
-    private val chatWorkers: ProductChatWorkers,
+    private val workerFactory: ProductChatWorkerFactory,
     private val chatSurface: BindableProductsBotApi,
     imageResolver: ProductImageResolver,
     resolveProduct: ResolveProductUseCase,
@@ -137,7 +137,7 @@ class ProductChatExtension(
                 .onEach { message -> routeMessage(message) }
                 .launchIn(scope)
 
-            chatWorkers.claim(product.id, chatSurface, scope)
+            workerFactory.claim(product.id, chatSurface, scope)
                 .logFailure("No worker to drive the chat of ${product.id.value}")
                 .fold(runningWorker::attach, runningWorker::fail)
         }
