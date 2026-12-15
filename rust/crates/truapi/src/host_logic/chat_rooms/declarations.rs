@@ -41,9 +41,12 @@ pub enum ChatDeclarationsLayout {
 ///
 /// The `Wire` layout is the SCALE value of `ChatRoomConfig`. The `AndroidRoom`
 /// layout writes the five fields after it empty, as the first Android builds
-/// did, so their rows stay readable. It never fails.
-#[cfg_attr(not(target_arch = "wasm32"), uniffi::export)]
-pub fn encode_chat_room_config(config: ChatRoomConfig, layout: ChatDeclarationsLayout) -> Vec<u8> {
+/// did, so their rows stay readable. It never fails. A host gets the bytes
+/// from [`chat_room_config_decision`](super::chat_room_config_decision).
+pub fn encode_chat_room_config(
+	config: ChatRoomConfig,
+	layout: ChatDeclarationsLayout,
+) -> Vec<u8> {
 	match layout {
 		ChatDeclarationsLayout::Wire => config.encode(),
 		ChatDeclarationsLayout::AndroidRoom => AndroidRoomConfig::from(config).encode(),

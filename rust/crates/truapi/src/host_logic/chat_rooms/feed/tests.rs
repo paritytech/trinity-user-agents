@@ -1,7 +1,7 @@
 use super::{
-	ChatFeedChange, ChatFeedDecision, ChatFeedFacts, ChatFeedLookup, ChatFeedWrite,
-	ChatMessageAuthor, ChatStoredMessage, ChatStoredMessageIds, chat_feed_lookup,
-	decide_chat_feed_update,
+	ChatFeedChange, ChatFeedDecision, ChatFeedFacts, PreparedChatFeedUpdate, ChatFeedWrite,
+	ChatMessageAuthor, ChatStoredMessage, ChatStoredMessageIds, prepare_chat_feed_update,
+	chat_feed_decision,
 };
 use crate::latest::{
 	ChatFeedUpdate, ChatMessage, ChatMessageBody, ChatMessageOrigin, ChatMessageStatus,
@@ -33,7 +33,7 @@ fn hosted(target: Option<ChatStoredMessage>) -> ChatFeedFacts {
 }
 
 fn decide(update: ChatFeedUpdate, facts: ChatFeedFacts) -> ChatFeedDecision {
-	decide_chat_feed_update(chat_feed_lookup(CHAT, update), facts)
+	chat_feed_decision(prepare_chat_feed_update(CHAT, update), facts)
 }
 
 fn applied(write: ChatFeedWrite) -> ChatFeedDecision {
@@ -69,13 +69,13 @@ fn removed(message_id: &str, participant_id: &str) -> ChatFeedUpdate {
 }
 
 #[test]
-fn a_lookup_names_the_pushed_and_bare_ids_of_the_message_and_its_reply() {
+fn a_prepared_update_names_the_pushed_and_bare_ids_of_the_message_and_its_reply() {
 	let mut new = message("m1", "product");
 	new.reply = Some(ChatReply { message_id: "q1".into(), preview: None });
 
 	assert_eq!(
-		chat_feed_lookup(CHAT, ChatFeedUpdate::New(new)),
-		ChatFeedLookup {
+		prepare_chat_feed_update(CHAT, ChatFeedUpdate::New(new)),
+		PreparedChatFeedUpdate {
 			change: ChatFeedChange::New,
 			target: ChatStoredMessageIds { pushed_id: "chat-a/m1".into(), bare_id: "m1".into() },
 			reply_to: Some(ChatStoredMessageIds {

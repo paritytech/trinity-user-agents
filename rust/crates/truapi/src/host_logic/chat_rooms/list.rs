@@ -2,15 +2,12 @@
 
 use core::cmp::{Ordering, Reverse};
 
-use crate::latest::{
-	ChatPreviewMessage, ChatPreviewReaction, ChatRoomActivity, ChatRoomBadge, ImageSource,
-};
-use parity_scale_codec::{Decode, Encode};
+use crate::latest::{ChatPreviewMessage, ChatPreviewReaction, ChatRoomActivity, ChatRoomBadge};
 
 use super::declarations::{self, ChatDeclarationsLayout};
 
 /// What a host reads to draw the chat list row of a product room.
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct ChatListRowFacts {
 	/// The stored configuration bytes of the room, if any.
@@ -19,14 +16,12 @@ pub struct ChatListRowFacts {
 	pub stored_preview: Option<Vec<u8>>,
 	/// The layout of `stored_preview`.
 	pub layout: ChatDeclarationsLayout,
-	/// The number of unread messages the host counts in the room.
-	pub host_unread_count: u32,
 	/// The host holds a reaction of the contact that the user did not see.
 	pub host_unseen_reaction: bool,
 }
 
 /// What the chat list shows for a product room.
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct ChatListRow {
 	/// The room goes with the pinned rooms, above the others.
@@ -35,37 +30,19 @@ pub struct ChatListRow {
 	/// the product gives it. `None` sorts the room by its newest stored
 	/// message. See [`ChatListOrderKey::product_time`].
 	pub product_time: Option<u64>,
-	/// The badge on the row.
-	pub badge: ChatListBadge,
-	/// What the room adds to the unread total of the app. `None`: the host
-	/// counts the unread messages of the room as it does for any chat.
-	pub declared_unread: Option<u32>,
+	/// The badge the product declared. `None` keeps the badge and the unread
+	/// count of the host. A count replaces both, and zero shows no badge. An
+	/// image replaces the badge and adds nothing to the unread total of the
+	/// app.
+	pub badge: Option<ChatRoomBadge>,
 	/// The line under the name of the room.
 	pub line: ChatListLine,
 	/// The row shows that the contact reacted and the user did not see it.
 	pub unseen_reaction: bool,
 }
 
-/// The badge on a chat list row.
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
-pub enum ChatListBadge {
-	/// No badge.
-	None,
-	/// A number above zero.
-	Count {
-		/// The number.
-		count: u32,
-	},
-	/// An image in place of the number.
-	Image {
-		/// The image.
-		icon: ImageSource,
-	},
-}
-
 /// The line under the name of a room in the chat list.
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 pub enum ChatListLine {
 	/// The preview line of the newest message the host holds, or nothing
@@ -82,9 +59,7 @@ pub enum ChatListLine {
 /// The chat list row of a product room.
 ///
 /// - The row is pinned when the preview says so.
-/// - The badge: a declared count replaces the host count, and zero shows no badge; a declared image
-///   replaces the count and adds nothing to the unread total of the app; no declared badge keeps
-///   the host count.
+/// - The badge is the declared one, as [`ChatListRow::badge`] says the host shows it.
 /// - The line: an activity, else a reaction newer than the newest message, else the declared newest
 ///   message, else the host's newest message.
 /// - The product gives the sort time with the preview `timestamp`. When it gives none, a room whose
@@ -106,16 +81,10 @@ pub fn chat_list_row(facts: ChatListRowFacts) -> ChatListRow {
 		return ChatListRow {
 			pinned: false,
 			product_time: None,
-			badge: count_badge(facts.host_unread_count),
-			declared_unread: None,
+			badge: None,
 			line: ChatListLine::HostLastMessage,
 			unseen_reaction: facts.host_unseen_reaction && !product_source,
 		};
-	};
-	let (badge, declared_unread) = match preview.badge {
-		None => (count_badge(facts.host_unread_count), None),
-		Some(ChatRoomBadge::UnreadCount { count }) => (count_badge(count), Some(count)),
-		Some(ChatRoomBadge::Image { icon }) => (ChatListBadge::Image { icon }, Some(0)),
 	};
 	let declared_unseen = preview.unseen_reactions > 0;
 	let product_time = preview.timestamp.or_else(|| {
@@ -130,20 +99,15 @@ pub fn chat_list_row(facts: ChatListRowFacts) -> ChatListRow {
 	ChatListRow {
 		pinned: preview.pinned,
 		product_time,
-		badge,
-		declared_unread,
+		badge: preview.badge,
 		line,
 		unseen_reaction: declared_unseen || (facts.host_unseen_reaction && !product_source),
 	}
 }
 
-fn count_badge(count: u32) -> ChatListBadge {
-	if count == 0 { ChatListBadge::None } else { ChatListBadge::Count { count } }
-}
-
 /// What orders one row of the chat list. Any chat can have a row, also a
 /// chat that is not a product room.
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct ChatListOrderKey {
 	/// The row goes with the pinned rows.

@@ -4,12 +4,12 @@
 
 use super::{
 	ChatDeclarationsLayout, ChatFeedDecision, ChatFeedFacts, ChatFeedWrite, ChatHostRoomSupport,
-	ChatListBadge, ChatListOrderKey, ChatListRow, ChatListRowFacts, ChatMessageAuthor,
+	ChatListOrderKey, ChatListRow, ChatListRowFacts, ChatMessageAuthor,
 	ChatMessageAuthor::{Product, User},
-	ChatRoomConfigDecision, ChatRoomDeleteDecision, ChatStoredMessage, ChatStoredMessageIds,
-	chat_feed_lookup, chat_list_order, chat_list_row, chat_stored_message_id,
-	decide_chat_feed_update, decide_chat_room_config, decide_chat_room_delete,
-	decode_chat_room_config, decode_chat_room_preview, encode_chat_room_config,
+	ChatRoomConfigDecision, ChatStoredMessage, ChatStoredMessageIds,
+	prepare_chat_feed_update, chat_list_order, chat_list_row, chat_stored_message_id,
+	chat_feed_decision, chat_room_config_decision,
+	decode_chat_room_config, decode_chat_room_preview, declarations::encode_chat_room_config,
 	encode_chat_room_preview,
 	test_fixtures::{ANDROID_CONFIG, ANDROID_CONFIG_DEFAULT, ANDROID_PREVIEW, unhex},
 };
@@ -33,10 +33,10 @@ fn host_stored(messages: Vec<(&'static str, ChatMessageAuthor)>) -> Room {
 	Room { persist: true, exists: true, messages }
 }
 
-/// Decide `update` in `room` as an adapter does: read the facts the lookup
-/// names, then decide.
+/// Decide `update` in `room` as an adapter does: prepare it, read the facts
+/// it names, then decide.
 fn decide(room: &Room, update: ChatFeedUpdate) -> ChatFeedDecision {
-	let lookup = chat_feed_lookup(CHAT, update);
+	let prepared = prepare_chat_feed_update(CHAT, update);
 	// The room holds every message under the id of a pushed message.
 	let find = |ids: &ChatStoredMessageIds| {
 		room.messages.iter().find_map(|&(id, author)| {
@@ -47,10 +47,10 @@ fn decide(room: &Room, update: ChatFeedUpdate) -> ChatFeedDecision {
 	let facts = ChatFeedFacts {
 		persist: room.persist,
 		room_exists: room.exists,
-		target: find(&lookup.target),
-		reply_target_id: lookup.reply_to.as_ref().and_then(find).map(|reply| reply.stored_id),
+		target: find(&prepared.target),
+		reply_target_id: prepared.reply_to.as_ref().and_then(find).map(|reply| reply.stored_id),
 	};
-	decide_chat_feed_update(lookup, facts)
+	chat_feed_decision(prepared, facts)
 }
 
 fn message(id: &str, author: &str) -> ChatMessage {
@@ -113,8 +113,8 @@ fn feed_new_002_an_id_the_room_holds_is_a_duplicate() {
 
 #[test]
 fn feed_new_003_the_same_id_in_another_room_is_another_message() {
-	let other_room = chat_feed_lookup("room-b", ChatFeedUpdate::New(message("m1", "product")));
-	let this_room = chat_feed_lookup(CHAT, ChatFeedUpdate::New(message("m1", "product")));
+	let other_room = prepare_chat_feed_update("room-b", ChatFeedUpdate::New(message("m1", "product")));
+	let this_room = prepare_chat_feed_update(CHAT, ChatFeedUpdate::New(message("m1", "product")));
 
 	assert_ne!(other_room.target.pushed_id, this_room.target.pushed_id);
 }
@@ -311,7 +311,7 @@ const ALL: ChatHostRoomSupport =
 fn room_cfg_001_to_003_only_a_change_of_product_source_discards() {
 	let stored = Some(encode_chat_room_config(config(false, false), ChatDeclarationsLayout::Wire));
 	let decide = |requested| {
-		decide_chat_room_config(stored.clone(), requested, ALL, ChatDeclarationsLayout::Wire)
+		chat_room_config_decision(stored.clone(), requested, ALL, ChatDeclarationsLayout::Wire)
 	};
 
 	assert_eq!(
@@ -330,7 +330,7 @@ fn room_cfg_unsupported_a_phone_refuses_product_source_before_any_change() {
 	let phone = ChatHostRoomSupport { product_source: false, reaction_details: true };
 
 	assert_eq!(
-		decide_chat_room_config(
+		chat_room_config_decision(
 			None,
 			config(true, false),
 			phone,
@@ -338,12 +338,6 @@ fn room_cfg_unsupported_a_phone_refuses_product_source_before_any_change() {
 		),
 		ChatRoomConfigDecision::Unsupported
 	);
-}
-
-#[test]
-fn room_del_001_to_003_a_delete_changes_only_a_room_of_the_product() {
-	assert_eq!(decide_chat_room_delete(false), ChatRoomDeleteDecision::NothingToDelete);
-	assert_eq!(decide_chat_room_delete(true), ChatRoomDeleteDecision::Delete);
 }
 
 #[test]
@@ -417,30 +411,22 @@ fn row(badge: Option<ChatRoomBadge>) -> ChatListRow {
 		stored_config: None,
 		stored_preview: Some(encode_chat_room_preview(preview, ChatDeclarationsLayout::Wire)),
 		layout: ChatDeclarationsLayout::Wire,
-		host_unread_count: 4,
 		host_unseen_reaction: false,
 	})
 }
 
 #[test]
-fn list_badge_001_to_003_a_declared_badge_replaces_the_host_count() {
-	let shown = |badge| {
-		let row = row(badge);
-		(row.badge, row.declared_unread)
-	};
+fn list_badge_001_to_003_the_row_keeps_the_declared_badge_for_the_host() {
+	// The host shows its own count for `None`, the declared count in place of
+	// it (zero hides the badge), and a declared image in place of the count.
 	let icon = ImageSource::Archive("badge.png".into());
 
-	assert_eq!(shown(None), (ChatListBadge::Count { count: 4 }, None));
-	assert_eq!(
-		shown(Some(ChatRoomBadge::UnreadCount { count: 7 })),
-		(ChatListBadge::Count { count: 7 }, Some(7))
-	);
-	assert_eq!(
-		shown(Some(ChatRoomBadge::UnreadCount { count: 0 })),
-		(ChatListBadge::None, Some(0))
-	);
-	assert_eq!(
-		shown(Some(ChatRoomBadge::Image { icon: icon.clone() })),
-		(ChatListBadge::Image { icon }, Some(0))
-	);
+	for declared in [
+		None,
+		Some(ChatRoomBadge::UnreadCount { count: 7 }),
+		Some(ChatRoomBadge::UnreadCount { count: 0 }),
+		Some(ChatRoomBadge::Image { icon }),
+	] {
+		assert_eq!(row(declared.clone()).badge, declared);
+	}
 }

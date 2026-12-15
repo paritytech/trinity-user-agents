@@ -6,13 +6,12 @@
 //! it, writes the answer and commits. Nothing here calls back into the host,
 //! keeps state or blocks, so a host can call it inside a transaction.
 //!
-//! - [`chat_feed_lookup`] and [`decide_chat_feed_update`] apply one `ChatFeedUpdate`.
-//! - [`decide_chat_room_config`] and [`decide_chat_room_delete`] answer `create_room` and
-//!   `delete_room`.
-//! - [`encode_chat_room_config`], [`decode_chat_room_config`], [`encode_chat_room_preview`] and
-//!   [`decode_chat_room_preview`] make the bytes a host stores for the declarations of a room.
-//! - [`chat_room_policy`], [`chat_room_placeholder`], [`chat_list_row`] and [`chat_list_order`]
-//!   give what a room and the chat list show.
+//! - [`prepare_chat_feed_update`] and [`chat_feed_decision`] apply one `ChatFeedUpdate`.
+//! - [`chat_room_config_decision`] answers the configuration of `create_room`.
+//! - [`decode_chat_room_config`], [`encode_chat_room_preview`] and [`decode_chat_room_preview`]
+//!   read and make the bytes a host stores for the declarations of a room.
+//! - [`chat_list_row`] and [`chat_list_order`] give what the chat list shows.
+//! - [`chat_product_message_id`] gives the id under which the product knows a stored message.
 //! - [`answer_chat_room_rule_call`] runs the feed and room decisions from SCALE bytes, for a host
 //!   that reaches the core through bytes.
 //!
@@ -28,7 +27,9 @@ mod room;
 mod test_fixtures;
 
 pub use call::answer_chat_room_rule_call;
-pub use declarations::*;
+pub use declarations::{
+	ChatDeclarationsLayout, decode_chat_room_config, decode_chat_room_preview, encode_chat_room_preview,
+};
 pub use feed::*;
 pub use list::*;
 pub use message_id::*;

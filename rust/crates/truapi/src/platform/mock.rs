@@ -865,15 +865,16 @@ impl MockPlatform {
 	/// `product_source` drops the messages, the feed updates and the preview
 	/// of the room, as the chat room rules decide.
 	fn configure_chat_room(&self, room_id: &str, config: latest::ChatRoomConfig) {
+		use parity_scale_codec::Encode;
+
 		let source_changed = {
 			let mut declarations =
 				self.chat_declarations.lock().expect("chat declarations poisoned");
 			let room = declarations.entry(room_id.to_string()).or_default();
-			let stored = room.config.clone().map(|config| {
-				chat_rooms::encode_chat_room_config(config, ChatDeclarationsLayout::Wire)
-			});
+			// The `Wire` layout of a configuration is its SCALE value.
+			let stored = room.config.as_ref().map(Encode::encode);
 			let source_changed = matches!(
-				chat_rooms::decide_chat_room_config(
+				chat_rooms::chat_room_config_decision(
 					stored,
 					config.clone(),
 					MOCK_ROOM_SUPPORT,
@@ -1683,7 +1684,7 @@ impl ChatPlatform for MockPlatform {
 		let rooms = self.chat_rooms.lock().expect("chat rooms poisoned");
 		let room_exists = hosts_chat_room(&rooms, &request.room_id);
 		let mut declarations = self.chat_declarations.lock().expect("chat declarations poisoned");
-		let lookup = chat_rooms::chat_feed_lookup(&request.room_id, request.update.clone());
+		let prepared = chat_rooms::prepare_chat_feed_update(&request.room_id, request.update.clone());
 		let stored = declarations
 			.get(&request.room_id)
 			.map(|room| room.messages.as_slice())
@@ -1696,10 +1697,10 @@ impl ChatPlatform for MockPlatform {
 		let facts = ChatFeedFacts {
 			persist,
 			room_exists,
-			target: find(&lookup.target),
-			reply_target_id: lookup.reply_to.as_ref().and_then(find).map(|reply| reply.stored_id),
+			target: find(&prepared.target),
+			reply_target_id: prepared.reply_to.as_ref().and_then(find).map(|reply| reply.stored_id),
 		};
-		let write = match chat_rooms::decide_chat_feed_update(lookup, facts) {
+		let write = match chat_rooms::chat_feed_decision(prepared, facts) {
 			ChatFeedDecision::Refuse { error } => return Ok(ChatFeedOutcome::Refused { error }),
 			ChatFeedDecision::Apply { write } => write,
 		};
