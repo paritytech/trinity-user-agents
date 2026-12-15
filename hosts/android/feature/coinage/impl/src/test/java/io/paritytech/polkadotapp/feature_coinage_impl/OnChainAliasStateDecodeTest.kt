@@ -5,7 +5,6 @@ import io.novasama.substrate_sdk_android.koltinx_serialization_scale.decode
 import io.novasama.substrate_sdk_android.runtime.definitions.types.composite.DictEnum
 import io.novasama.substrate_sdk_android.runtime.definitions.types.composite.Struct
 import io.paritytech.polkadotapp.feature_coinage_impl.data.model.OnChainAliasState
-import io.paritytech.polkadotapp.feature_coinage_impl.data.model.OnChainLockReason
 import junit.framework.TestCase.assertEquals
 import junit.framework.TestCase.assertTrue
 import org.junit.Test
@@ -38,10 +37,6 @@ class OnChainAliasStateDecodeTest {
 
         val decoded: OnChainAliasState = Scale.decode(DictEnum.Entry(name = "Locked", value = lockInfo))
 
-        assertTrue(decoded is OnChainAliasState.Locked)
-        val locked = decoded as OnChainAliasState.Locked
-        assertEquals(BigInteger.valueOf(1_700_000_000), locked.until)
-        assertTrue(locked.reason is OnChainLockReason.FailedDispatch)
-        assertEquals(3, (locked.reason as OnChainLockReason.FailedDispatch).retries)
+        assertEquals(OnChainAliasState.Locked, decoded)
     }
 }

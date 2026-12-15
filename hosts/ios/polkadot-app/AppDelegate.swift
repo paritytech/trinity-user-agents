@@ -10,6 +10,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         dsn: GeneratedSecrets.sentryDSN
     )
     let deviceReadingsMonitor = IssueMonitoringFactory.createDeviceReadingsMonitor { Logger.shared.info($0) }
+    let appLifecycleLogger = AppLifecycleLogger(logger: Logger.shared)
 
     var apnsTokenProvider: APNSTokenProviding {
         APNSTokenProviderFacade.sharedManager
@@ -31,6 +32,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         issueMonitoringService.setup()
         addHostLogSink()
         deviceReadingsMonitor.start()
+        appLifecycleLogger.start()
 
         // The OS requires every background task handler to be registered before launch finishes.
         StatementRenewalBackgroundTask.shared?.register()
