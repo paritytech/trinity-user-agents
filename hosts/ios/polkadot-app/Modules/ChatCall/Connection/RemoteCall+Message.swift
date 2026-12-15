@@ -13,6 +13,15 @@ extension Chat.RemoteMessage {
         }
     }
 
+    var isLeftChat: Bool {
+        switch versioned.ensureV1()?.content {
+        case .leftChat:
+            true
+        default:
+            false
+        }
+    }
+
     static func newMessage(with content: Chat.RemoteMessageContentV1.MessageContent) -> Chat.RemoteMessage {
         Chat.RemoteMessage(
             messageId: UUID().uuidString,

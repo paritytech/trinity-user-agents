@@ -1,19 +1,19 @@
 use core::time::Duration;
 use std::{
-	collections::HashMap,
 	sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
-use futures::executor::block_on;
+use futures::{channel::mpsc, executor::block_on};
 
 use super::*;
 use crate::{
 	chain::{HeadEvent, Heads},
 	chain_runtime::RuntimeFailure,
 	durable::{
+		engine::pass::HEADS_READ_TIMEOUT,
 		model::{DomainId, DurableTxEntry, DurableTxFailureKind, DurableTxStatus, HeadKind},
 		oracle::{CompletionOracle, DurableRegistry, PassScope},
-		policy::Preparation,
+		policy::{Preparation, WaitCondition},
 		testing::{
 			DeferredTxHarness, FakeChain, GENESIS, ScriptedPolicy, ServesTestDomains,
 			answer_all_with, block, cascading_dependency, engine_with, extrinsic, insert,
@@ -169,10 +169,10 @@ fn a_head_subscription_that_ends_fails_the_loop() {
 
 	drop(fixture.heads);
 
-	assert!(matches!(
+	std::assert_matches!(
 		running.join().unwrap(),
 		Err(RecoveryError::HeadsLost { genesis, .. }) if genesis == GENESIS
-	));
+	);
 }
 
 /// Sorts before [`GENESIS`], so the fake chain hands it the first
@@ -200,31 +200,120 @@ fn a_lost_chain_does_not_stop_recovery_on_another_chain() {
 
 	drop(lost_heads);
 
-	assert!(matches!(
+	std::assert_matches!(
 		running.join().unwrap(),
 		Err(RecoveryError::HeadsLost { genesis, .. }) if genesis == GENESIS
-	));
+	);
 	assert_eq!(
 		block_on(engine.status(other)).unwrap(),
 		Some(DurableTxStatus::FinalizedSuccess { at: None })
 	);
 }
 
-/// A chain whose node connection closed has nothing waiting on it, so
-/// recovery has nothing to retry there.
+/// A registry with the `test` domain on [`GENESIS`], decided by `oracle`,
+/// and the `other` domain on [`OTHER_GENESIS`], which no pass decides.
+fn two_chain_registry(oracle: Arc<CountingOracle>) -> DurableRegistry {
+	DurableRegistry::new().serving(test_domain(), oracle).serving_on(
+		DomainId::new("other"),
+		OTHER_GENESIS,
+		CountingOracle::new(usize::MAX),
+	)
+}
+
+/// A registered chain with nothing live, such as People with no Honour vote
+/// pending, costs no head subscription while another chain's rows recover.
+#[test]
+fn a_chain_with_nothing_live_is_not_followed() {
+	let chain = FakeChain::new(130, 140);
+	let heads = chain.script_heads();
+	let _unfollowed_heads = chain.script_heads();
+	let oracle = CountingOracle::new(2);
+	let (_dir, engine, _timer) = engine_with(&chain, two_chain_registry(oracle.clone()));
+	insert(&engine.db, &test_domain(), extrinsic(1, 100, 64));
+	let running = run_in_background(&engine);
+	wait_until(|| oracle.opened.load(Ordering::SeqCst) == 1, "the first pass runs at once");
+
+	heads.unbounded_send(Ok(HeadEvent::Finalized(block(131)))).unwrap();
+
+	wait_until(|| running.is_finished(), "recovery returns");
+	assert_eq!((running.join().unwrap(), chain.state().head_streams.len()), (Ok(()), 1));
+}
+
+/// Once a chain's rows are decided, its new blocks run no pass while
+/// another chain's rows are still live.
+#[test]
+fn blocks_of_a_settled_chain_run_no_pass() {
+	let chain = FakeChain::new(130, 140);
+	let other_heads = chain.script_heads();
+	let _heads = chain.script_heads();
+	let oracle = CountingOracle::new(usize::MAX);
+	let registry = DurableRegistry::new().serving(test_domain(), oracle.clone()).serving_on(
+		DomainId::new("other"),
+		OTHER_GENESIS,
+		CountingOracle::new(2),
+	);
+	let (_dir, engine, _timer) = engine_with(&chain, registry);
+	insert(&engine.db, &test_domain(), extrinsic(1, 100, 64));
+	let other = insert(&engine.db, &DomainId::new("other"), extrinsic(2, 100, 64));
+	let _running = run_in_background(&engine);
+	wait_until(|| oracle.opened.load(Ordering::SeqCst) == 1, "the first pass runs at once");
+	other_heads.unbounded_send(Ok(HeadEvent::Finalized(block(131)))).unwrap();
+	let finalized = Some(DurableTxStatus::FinalizedSuccess { at: None });
+	wait_until(|| block_on(engine.status(other)).unwrap() == finalized, "the row completes");
+
+	other_heads.unbounded_send(Ok(HeadEvent::Finalized(block(132)))).unwrap();
+	// Long enough for a wrongly started pass to open.
+	std::thread::sleep(Duration::from_millis(200));
+
+	assert_eq!(oracle.opened.load(Ordering::SeqCst), 2);
+}
+
+/// A node that stops answering while a row on its chain is live doesn't
+/// stall the passes of another chain: a pass stops waiting for its heads.
+#[test]
+fn live_row_beside_unresponsive_chain() {
+	let chain = FakeChain::new(130, 140);
+	chain.state().unresponsive.insert(OTHER_GENESIS);
+	let heads = chain.script_heads();
+	let oracle = CountingOracle::new(2);
+	let (_dir, engine, timer) = engine_with(&chain, two_chain_registry(oracle.clone()));
+	let id = insert(&engine.db, &test_domain(), extrinsic(1, 100, 64));
+	insert(&engine.db, &DomainId::new("other"), extrinsic(2, 100, 64));
+	let _running = run_in_background(&engine);
+	wait_until(
+		|| chain.state().heads_reads == 2 && oracle.opened.load(Ordering::SeqCst) == 1,
+		"the first pass reads the heads of both chains",
+	);
+
+	timer.advance(HEADS_READ_TIMEOUT);
+	heads.unbounded_send(Ok(HeadEvent::Finalized(block(131)))).unwrap();
+
+	let finalized = Some(DurableTxStatus::FinalizedSuccess { at: None });
+	wait_until(
+		|| block_on(engine.status(id)).unwrap() == finalized,
+		"the row on the answering chain completes",
+	);
+}
+
+/// A chain whose node connection closed once its rows were decided has
+/// nothing waiting on it, so recovery has nothing to retry there.
 #[test]
 fn a_lost_chain_with_nothing_live_does_not_fail_recovery() {
 	let chain = FakeChain::new(130, 140);
 	let _other_heads = chain.script_heads();
 	let lost_heads = chain.script_heads();
-	let other_oracle = CountingOracle::new(2);
+	let other_oracle = CountingOracle::new(3);
 	let registry = DurableRegistry::new()
-		.serving(DomainId::new("lost"), CountingOracle::new(usize::MAX))
+		.serving(DomainId::new("lost"), CountingOracle::new(2))
 		.serving_on(DomainId::new("other"), OTHER_GENESIS, other_oracle.clone());
 	let (_dir, engine, _timer) = engine_with(&chain, registry);
+	let decided = insert(&engine.db, &DomainId::new("lost"), extrinsic(1, 100, 64));
 	insert(&engine.db, &DomainId::new("other"), extrinsic(2, 100, 64));
 	let running = run_in_background(&engine);
 	wait_until(|| other_oracle.opened.load(Ordering::SeqCst) == 1, "the first pass runs at once");
+	lost_heads.unbounded_send(Ok(HeadEvent::Finalized(block(131)))).unwrap();
+	let finalized = Some(DurableTxStatus::FinalizedSuccess { at: None });
+	wait_until(|| block_on(engine.status(decided)).unwrap() == finalized, "the row completes");
 
 	drop(lost_heads);
 
@@ -241,7 +330,7 @@ fn a_head_subscription_that_cannot_open_fails_the_loop() {
 	);
 	insert(&engine.db, &test_domain(), extrinsic(1, 100, 64));
 
-	assert!(matches!(block_on(engine.run_until_settled()), Err(RecoveryError::HeadsLost { .. })));
+	std::assert_matches!(block_on(engine.run_until_settled()), Err(RecoveryError::HeadsLost { .. }));
 }
 
 /// Abandoning live transactions because the ledger could not be read once
@@ -253,7 +342,7 @@ fn an_unreadable_ledger_counts_as_live() {
 
 	assert_eq!(
 		block_on(fixture.engine.after_pass(&LostChains::default())),
-		ControlFlow::Continue(())
+		ControlFlow::Continue(None)
 	);
 }
 
@@ -312,12 +401,12 @@ fn a_settled_ledger_needs_no_head_subscription() {
 	assert_eq!(block_on(engine.run_until_settled()), Ok(()));
 }
 
-/// A policy with nothing to say about any row until `give_up` is set,
-/// and giving up on every row from then on.
+/// A policy waiting on every row until `give_up` is set, and giving up on
+/// every row from then on.
 fn giving_up_once_set(give_up: Arc<AtomicBool>) -> ScriptedPolicy {
 	ScriptedPolicy::answering_with(move |ids| match give_up.load(Ordering::SeqCst) {
 		true => answer_all_with(ids, Preparation::GiveUp),
-		false => Ok(HashMap::new()),
+		false => answer_all_with(ids, Preparation::Wait(WaitCondition::AskAgain)),
 	})
 }
 
@@ -325,7 +414,7 @@ fn giving_up_once_set(give_up: Arc<AtomicBool>) -> ScriptedPolicy {
 /// is all that runs on the next launch, so it must build it.
 #[test]
 fn recovery_builds_what_a_previous_process_left_waiting() {
-	let harness = DeferredTxHarness::with_policy(ScriptedPolicy::answering_nothing());
+	let harness = DeferredTxHarness::with_policy(ScriptedPolicy::always_waiting());
 	let id = harness.leave_waiting_from_previous_process();
 
 	let _running = run_in_background(harness.engine());
@@ -364,7 +453,7 @@ fn recovery_runs_until_waiting_transactions_are_decided() {
 /// it to resubscribe, however long another row waits to be built.
 #[test]
 fn a_lost_chain_fails_recovery_while_a_row_waits_to_be_built() {
-	let mut harness = DeferredTxHarness::with_policy(ScriptedPolicy::answering_nothing());
+	let mut harness = DeferredTxHarness::with_policy(ScriptedPolicy::always_waiting());
 	harness.insert_unwatched(extrinsic(1, 100, 64), None);
 	harness.leave_waiting_from_previous_process();
 	let running = run_in_background(harness.engine());
@@ -373,10 +462,10 @@ fn a_lost_chain_fails_recovery_while_a_row_waits_to_be_built() {
 	harness.end_heads();
 
 	wait_until(|| running.is_finished(), "recovery returns");
-	assert!(matches!(
+	std::assert_matches!(
 		running.join().unwrap(),
 		Err(RecoveryError::HeadsLost { genesis, .. }) if genesis == GENESIS
-	));
+	);
 }
 
 /// A watch that fails a dependency wakes nothing, since the failure is
@@ -384,7 +473,7 @@ fn a_lost_chain_fails_recovery_while_a_row_waits_to_be_built() {
 /// next head drives fails it, and recovery then ends.
 #[test]
 fn recovery_fails_a_cascading_dependent_on_the_next_head() {
-	let harness = DeferredTxHarness::with_policy(ScriptedPolicy::answering_nothing());
+	let harness = DeferredTxHarness::with_policy(ScriptedPolicy::always_waiting());
 	let dependency = harness.insert_unwatched(extrinsic(1, 100, 64), None);
 	let dependent = harness.defer_with_dependencies(vec![cascading_dependency(dependency)]);
 	let running = run_in_background(harness.engine());

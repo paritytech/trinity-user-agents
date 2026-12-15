@@ -1,6 +1,6 @@
 //! TLS client configuration shared by every native `wss` dial.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, LazyLock};
 
 use tokio_rustls::rustls::{ClientConfig, RootCertStore, crypto::ring};
 
@@ -11,8 +11,7 @@ use tokio_rustls::rustls::{ClientConfig, RootCertStore, crypto::ring};
 /// The crypto provider is named here rather than taken from the process-wide
 /// default, which rustls refuses to pick when a build enables more than one.
 pub fn client_config() -> Arc<ClientConfig> {
-	static CONFIG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
-	Arc::clone(CONFIG.get_or_init(|| {
+	static CONFIG: LazyLock<Arc<ClientConfig>> = LazyLock::new(|| {
 		let roots = RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
 		Arc::new(
 			ClientConfig::builder_with_provider(Arc::new(ring::default_provider()))
@@ -21,7 +20,8 @@ pub fn client_config() -> Arc<ClientConfig> {
 				.with_root_certificates(roots)
 				.with_no_client_auth(),
 		)
-	}))
+	});
+	Arc::clone(&CONFIG)
 }
 
 #[cfg(test)]

@@ -11,9 +11,9 @@ import io.parity.truapi.HostBridge
 import io.parity.truapi.HostCoreStorage
 import io.parity.truapi.HostStorage
 import io.parity.truapi.LocalhostBridgeBootstrap
+import io.parity.truapi.RpcChainProvider
 import io.parity.truapi.TrUAPIHostRuntime
 import io.parity.truapi.TrUAPIProductExecution
-import io.parity.truapi.WebSocketChainProvider
 import io.paritytech.polkadotapp.common.data.app.AppLifecycleState
 import io.paritytech.polkadotapp.common.data.storage.preferences.encrypted.EncryptedPreferences
 import io.paritytech.polkadotapp.common.presentation.AppLifecycleObserver
@@ -23,7 +23,6 @@ import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsTldProvider
 import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsUtils
 import io.paritytech.polkadotapp.feature_products_api.domain.game.ProductGameReminder
 import io.paritytech.polkadotapp.feature_products_api.model.toUri
-import io.paritytech.polkadotapp.feature_products_impl.di.TrUAPIChainHttpClient
 import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.HostApiInteractor
 import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.ProductTheme
 import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.ThemeVariant
@@ -32,17 +31,16 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.notifications.Noti
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.models.DeviceCapabilityType
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.models.PermissionDecision
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.models.RemotePermissionRequest
-import io.paritytech.polkadotapp.feature_products_impl.presentation.spaHost.ExpandedCardFace
+import io.paritytech.polkadotapp.feature_products_impl.presentation.spaHost.ExpandedCardCover
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
 import timber.log.Timber
-import uniffi.truapi.AuthState
 import uniffi.truapi.CoreAttribute
-import uniffi.truapi.ExpandedCardFaceOutcome
+import uniffi.truapi.ExecutableKind
+import uniffi.truapi.ExpandedCardCoverOutcome
 import uniffi.truapi.ExtensionVersionMap
 import uniffi.truapi.HostDevicePermissionRequest
 import uniffi.truapi.HostFeatureSupportedRequest
@@ -53,7 +51,6 @@ import uniffi.truapi.HostThemeSubscribeItem
 import uniffi.truapi.MarkerClass
 import uniffi.truapi.NftPurseOwner
 import uniffi.truapi.ProductExecutionConfig
-import uniffi.truapi.ExecutableKind
 import uniffi.truapi.ProductId
 import uniffi.truapi.RemotePermission
 import uniffi.truapi.Severity
@@ -80,7 +77,6 @@ import uniffi.truapi.ThemeVariant as NativeThemeVariant
  */
 class ProductTrUAPIHostBridge @AssistedInject constructor(
     private val hostApiInteractor: HostApiInteractor,
-    @param:TrUAPIChainHttpClient private val chainHttpClient: OkHttpClient,
     private val encryptedPreferences: EncryptedPreferences,
     private val confirmationLauncher: TrUAPIConfirmationLauncher,
     private val appLifecycleObserver: AppLifecycleObserver,
@@ -106,13 +102,11 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
     // where a suspending registry lookup is not allowed.
     private val cachedChains = AtomicReference(EMPTY_CHAINS)
 
-    private val chainProvider = WebSocketChainProvider(
+    private val chainProvider = RpcChainProvider(
         // Pure lookup against the snapshot resolved on attach(). The core calls
         // this inline on its dispatcher thread, where blocking on the registry
         // would stall unrelated TrUAPI traffic.
         resolver = { genesisHash -> cachedChains.get().endpoints[genesisHash.hexKey()].orEmpty() },
-        client = chainHttpClient,
-        onLog = { Timber.tag("truapi.chain").i("%s", it) },
     )
 
     private var execution: TrUAPIProductExecution? = null
@@ -132,7 +126,7 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
     private fun buildBridge(
         callingProductId: ProductId,
         navigation: NavigationPolicy,
-        card: ExpandedCardFace?,
+        card: ExpandedCardCover?,
     ) = object : HostBridge {
         override val storage: HostStorage =
             EncryptedHostStorage(encryptedPreferences, callingProductId)
@@ -148,10 +142,10 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
         }
 
         /**
-         * Classified and dispatched by the same rule as the native `navigateTo`
-         * handler, so a link cannot resolve differently depending on the
-         * runtime toggle. Opening every URL externally would push in-app dotNS
-         * navigation into the system browser, where those names do not resolve.
+         * Classified by [DotNsUtils.classifyNavigation] and dispatched through
+         * the session's navigation policy. Opening every URL externally would push
+         * in-app dotNS navigation into the system browser, where those names do
+         * not resolve.
          */
         override suspend fun navigateTo(url: String) {
             val destination = url.toUri()
@@ -171,6 +165,7 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
             hostApiInteractor
                 .publishNotificationAuthorized(
                     callingProductId = callingProductId,
+                    title = request.title,
                     text = request.text,
                     deeplink = request.deeplink,
                     // Wire carries Unix millis UTC; null fires immediately.
@@ -192,16 +187,8 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
         override suspend fun lookupPreimage(key: ByteArray): ByteArray? =
             hostApiInteractor.lookupPreimage(key).getOrNull()
 
-        /**
-         * Session state belongs to the shared runtime and is observed there
-         * ([TrUAPIHostRuntimeProvider.sessionState]); an execution only logs it.
-         */
-        override fun authStateChanged(state: AuthState) {
-            Timber.tag("truapi.auth").i("%s: %s", callingProductId.value, state.marker())
-        }
-
         override suspend fun confirmUserAction(review: UserConfirmationReview): Boolean =
-            confirmationLauncher.decide(review, requesterFallback = callingProductId)
+            confirmationLauncher.decide(review)
 
         override suspend fun devicePermission(
             product: ProductExecutionConfig,
@@ -256,8 +243,8 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
 
         override fun chainClose(connectionId: UInt) = chainProvider.close(connectionId)
 
-        override suspend fun setExpandedCardFaceShown(shown: Boolean): ExpandedCardFaceOutcome =
-            card?.setFaceShown(shown) ?: ExpandedCardFaceOutcome.UNSUPPORTED
+        override suspend fun setExpandedCardCovered(covered: Boolean): ExpandedCardCoverOutcome =
+            card?.setCovered(covered) ?: ExpandedCardCoverOutcome.UNSUPPORTED
     }
 
     internal fun gameBridge(callingProductId: ProductId) = object : GameHostBridge {
@@ -265,7 +252,7 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
             productGameReminder.schedule(callingProductId, startsAt.toLong())
                 .getOrElse { throw HostRejection.Rejected(it.message.orEmpty()) }
 
-        override suspend fun cancelReminder() = productGameReminder.cancelByProduct(callingProductId)
+        override suspend fun cancelReminder() = productGameReminder.cancel(callingProductId)
     }
 
     /**
@@ -284,7 +271,7 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
         navigationPolicy: NavigationPolicy,
         kind: ExecutableKind,
         chat: ChatHostBridge? = null,
-        card: ExpandedCardFace? = null,
+        card: ExpandedCardCover? = null,
         onReadyToInject: suspend (bootstrap: String) -> Unit,
     ): Result<TrUAPIProductExecution> {
         execution?.let {
@@ -364,14 +351,10 @@ class ProductTrUAPIHostBridge @AssistedInject constructor(
  * Confirm-only: the core owns the key and signs after approval, so this
  * answers yes/no and never produces a signature. A review the app cannot
  * describe fails closed, but that is a mapping bug rather than the normal
- * path. [requesterFallback] names the requester for the one review that does
- * not carry a product id itself; null denotes the host.
+ * path.
  */
-internal suspend fun TrUAPIConfirmationLauncher.decide(
-    review: UserConfirmationReview,
-    requesterFallback: ProductId? = null,
-): Boolean {
-    val confirmation = runCatching { review.toConfirmation(requesterFallback) }
+internal suspend fun TrUAPIConfirmationLauncher.decide(review: UserConfirmationReview): Boolean {
+    val confirmation = runCatching { review.toConfirmation() }
         .getOrElse {
             Timber.w(it, "truapi.confirm: could not describe review, rejecting")
             return false
@@ -380,8 +363,7 @@ internal suspend fun TrUAPIConfirmationLauncher.decide(
     return awaitDecision(confirmation)
 }
 
-// Reports the theme name the native host's `themeSubscribe` already sends, so a
-// product reads the same theme on either runtime.
+// Reports the app theme as a custom theme name with its light or dark variant.
 private fun ProductTheme.toNativeTheme(): HostThemeSubscribeItem = HostThemeSubscribeItem(
     name = ThemeName.Custom(name),
     variant = when (variant) {
@@ -447,7 +429,6 @@ internal val CORE_MARKER_PRIORITIES: Map<String, Int> by lazy {
         when (markerClass) {
             is MarkerClass.Export ->
                 marker to when (markerClass.severity) {
-                    Severity.INFO -> Log.INFO
                     Severity.WARN -> Log.WARN
                     Severity.ERROR -> Log.ERROR
                 }
@@ -455,12 +436,4 @@ internal val CORE_MARKER_PRIORITIES: Map<String, Int> by lazy {
             MarkerClass.Local -> null
         }
     }.toMap()
-}
-
-internal fun AuthState.marker(): String = when (this) {
-    is AuthState.Disconnected -> "disconnected"
-    is AuthState.Pairing -> "pairing"
-    is AuthState.Connected -> "connected"
-    is AuthState.LoginFailed -> "login_failed: $reason"
-    is AuthState.Authenticating -> "authenticating"
 }

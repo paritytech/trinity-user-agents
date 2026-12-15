@@ -8,7 +8,7 @@
 
 use std::{
 	collections::HashMap,
-	sync::{Mutex, MutexGuard, PoisonError},
+	sync::{Mutex, MutexGuard},
 };
 
 use trinity_stack::{Chain, Descriptor, Error, Pointer};
@@ -131,7 +131,7 @@ impl LightStack {
 			source,
 		};
 		chain.check_light_spec(specification).map_err(refused)?;
-		let specification = core::str::from_utf8(specification)
+		let specification = str::from_utf8(specification)
 			.map_err(|error| refused(Error::MalformedSpec(error.to_string())))?;
 		self.specs().insert(genesis_hash, specification.to_owned());
 		Ok(())
@@ -160,7 +160,7 @@ impl LightStack {
 	}
 
 	fn specs(&self) -> MutexGuard<'_, HashMap<[u8; 32], String>> {
-		self.specs.lock().unwrap_or_else(PoisonError::into_inner)
+		self.specs.lock().expect("light specs mutex poisoned")
 	}
 }
 

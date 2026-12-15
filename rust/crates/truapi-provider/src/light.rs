@@ -35,8 +35,8 @@ use core::{
 	time::Duration,
 };
 use std::{
-	collections::HashMap,
-	sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
+	collections::{HashMap, hash_map::Entry},
+	sync::{Arc, Mutex, OnceLock},
 };
 
 use crate::platform::JsonRpcConnection;
@@ -46,25 +46,17 @@ use futures::{
 	stream::{self, BoxStream, StreamExt},
 };
 use smoldot_light::{
-	AddChainConfig, AddChainConfigJsonRpc, ChainId, Client, HandleRpcError, JsonRpcResponses,
-	StatementProtocolConfig,
+	AddChainConfig, AddChainConfigJsonRpc, AddChainSuccess, ChainId, Client, HandleRpcError,
+	JsonRpcResponses, StatementProtocolConfig,
 	lifecycle_service::{Phase, Subscription},
 };
 
 use crate::{
+	ChainMetrics,
 	config::ChainSource,
 	error::{ProviderError, synthetic_error_frame},
+	metrics,
 };
-
-/// Lock a mutex, recovering the guard if a previous holder panicked.
-///
-/// The embedded light client is a single process-wide instance shared by every
-/// connection, so one poisoning event must not brick all of them. smoldot's own
-/// calls under this lock do not panic; this is defense-in-depth for the shared
-/// singleton's blast radius.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-	mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
 
 /// A chain spec whose bootnodes this target can actually dial.
 ///
@@ -129,6 +121,12 @@ const STATEMENT_MAX_SEEN: usize = 65_536;
 const STATEMENT_FALSE_POSITIVE_RATE: f64 = 0.01;
 const STATEMENT_AFFINITY_UPDATE_INTERVAL: Duration = Duration::from_secs(1);
 
+/// Requests a [`MetricsReader`] declares it may have pending: reads of one
+/// chain take turns.
+const READER_MAX_PENDING_REQUESTS: NonZero<u32> = NonZero::new(1).expect("budget is non-zero");
+/// Subscriptions a [`MetricsReader`] declares it may hold: it never subscribes.
+const READER_MAX_SUBSCRIPTIONS: u32 = 0;
+
 /// JSON-RPC queue budgets declared to smoldot when adding a chain.
 ///
 /// smoldot stores these but does not enforce the pending cap: its request queue
@@ -140,6 +138,9 @@ const STATEMENT_AFFINITY_UPDATE_INTERVAL: Duration = Duration::from_secs(1);
 /// here instead, by [`MAX_UNDELIVERED_FRAMES`].
 const MAX_PENDING_REQUESTS: u32 = 1024;
 const MAX_SUBSCRIPTIONS: u32 = 1024;
+/// Transactions a chain holds from submission until they are finalized or
+/// dropped, matching smoldot's own default.
+const MAX_PENDING_TRANSACTIONS: u32 = 64;
 
 /// How many response frames may be waiting for the consumer before further
 /// requests are refused, mirroring the bounded outbound buffer the WebSocket
@@ -153,12 +154,13 @@ const MAX_SUBSCRIPTIONS: u32 = 1024;
 /// bounds the case this exists for, where nothing is drained at all.
 const MAX_UNDELIVERED_FRAMES: usize = 1024;
 
-/// Method prefixes smoldot answers before the chain is synced: the chain spec
-/// is local, the lifecycle subscription is how a consumer watches the sync, and
-/// statements and Bitswap blocks are exchanged with peers without consulting
+/// Method prefixes smoldot answers before the chain is synced. The chain spec
+/// is local, the lifecycle subscription is how a consumer watches the sync,
+/// and the `sudo_unstable_` calls are answered from the client's own state.
+/// Statements and Bitswap blocks are exchanged with peers without consulting
 /// the chain.
-const ANSWERED_BEFORE_SYNC: [&str; 4] =
-	["chainSpec_v1_", "lifecycle_unstable_", "statement_", "bitswap_"];
+const ANSWERED_BEFORE_SYNC: [&str; 5] =
+	["chainSpec_v1_", "lifecycle_unstable_", "sudo_unstable_", "statement_", "bitswap_"];
 
 /// How many connections the shared client may hold at once.
 ///
@@ -198,6 +200,10 @@ struct AddedChain {
 	/// The ids smoldot gave each live connection to this chain. Any of them,
 	/// like `implicit_id`, reports the lifecycle of the chain.
 	connection_ids: Vec<ChainId>,
+	/// What [`LightState::read_metrics`] reads through, added on the first read
+	/// and removed with the chain's last holder. It does not count in
+	/// `refcount`, nor against [`MAX_CONNECTIONS`]: a chain has at most one.
+	metrics_reader: Option<Arc<MetricsReader>>,
 	refcount: usize,
 }
 
@@ -233,7 +239,9 @@ impl LightState {
 	/// Number of implicit relay chains currently held.
 	#[cfg(test)]
 	pub fn relay_count(&self) -> usize {
-		lock(self.inner())
+		self.inner()
+			.lock()
+			.expect("light client mutex poisoned")
 			.added
 			.values()
 			.filter(|chain| chain.implicit_id.is_some())
@@ -247,9 +255,13 @@ impl LightState {
 	/// handed-out connections, because a relay behind a parachain has no
 	/// connection and is exactly the chain a stored blob most needs to cover.
 	pub fn is_added(&self, genesis_hash: [u8; 32]) -> bool {
-		self.inner
-			.get()
-			.is_some_and(|inner| lock(inner).added.contains_key(&genesis_hash))
+		self.inner.get().is_some_and(|inner| {
+			inner
+				.lock()
+				.expect("light client mutex poisoned")
+				.added
+				.contains_key(&genesis_hash)
+		})
 	}
 
 	/// Subscribe to the lifecycle of the chain with this genesis hash, or
@@ -258,10 +270,63 @@ impl LightState {
 	/// The subscription outlives the id it was taken through: it ends only
 	/// when smoldot stops running the chain.
 	pub fn lifecycle(&self, genesis_hash: [u8; 32]) -> Option<Subscription> {
-		let guard = lock(self.inner.get()?);
+		let guard = self.inner.get()?.lock().expect("light client mutex poisoned");
 		let chain = guard.added.get(&genesis_hash)?;
 		let chain_id = chain.implicit_id.or_else(|| chain.connection_ids.first().copied())?;
 		Some(guard.client.lifecycle_state(chain_id))
+	}
+
+	/// Read the counters and gauges smoldot keeps for the running chain
+	/// `source` describes. A parachain names its relay's genesis hash in
+	/// `relay`.
+	///
+	/// The first read adds the chain once more, which smoldot serves from the
+	/// services already running it, and later reads reuse that add until the
+	/// chain stops. Concurrent reads of one chain take turns.
+	///
+	/// Fails with [`ProviderError::NotRunning`] when the client is not running
+	/// the chain or, for a parachain, its relay, or stops running it before it
+	/// answers.
+	pub async fn read_metrics(
+		&self,
+		genesis_hash: [u8; 32],
+		source: &ChainSource,
+		relay: Option<[u8; 32]>,
+	) -> Result<ChainMetrics, ProviderError> {
+		let not_running = || ProviderError::NotRunning { genesis: genesis_hash };
+		let inner = self.inner.get().ok_or_else(not_running)?;
+		let reader = metrics_reader(
+			&mut inner.lock().expect("light client mutex poisoned"),
+			genesis_hash,
+			source,
+			relay,
+		)?;
+
+		let mut reads = reader.reads.lock().await;
+		reads.last_request += 1;
+		let request_id = reads.last_request;
+		{
+			let mut guard = inner.lock().expect("light client mutex poisoned");
+			// A reader of a run that stopped names an add smoldot has removed, and
+			// may since have given to another chain.
+			let current =
+				guard.added.get(&genesis_hash).and_then(|chain| chain.metrics_reader.as_ref());
+			if !current.is_some_and(|current| Arc::ptr_eq(current, &reader)) {
+				return Err(not_running());
+			}
+			guard
+				.client
+				.json_rpc_request(metrics::request(request_id), reader.chain_id)
+				.map_err(|_| not_running())?;
+		}
+		// A read dropped while it waited leaves its answer queued, so answers
+		// to earlier requests are skipped.
+		loop {
+			let frame = reads.responses.next().await.ok_or_else(not_running)?;
+			if let Some(answer) = metrics::answer(&frame, request_id) {
+				return answer;
+			}
+		}
 	}
 
 	/// Add `source` to the shared client as a [`JsonRpcConnection`]. For a
@@ -292,7 +357,7 @@ impl LightState {
 		let specification = dialable_spec(specification);
 
 		let inner = Arc::clone(self.inner());
-		let mut guard = lock(&inner);
+		let mut guard = inner.lock().expect("light client mutex poisoned");
 
 		// Ahead of the relay add below, so a refusal takes no chain reference
 		// to unwind.
@@ -318,21 +383,18 @@ impl LightState {
 			Ok(())
 		};
 		let added = held.and_then(|()| {
-			guard
-				.client
-				.add_chain(AddChainConfig {
-					user_data: (),
-					specification: specification.as_ref(),
-					database_content: database_content.as_deref().unwrap_or(""),
-					potential_relay_chains: relay_id.into_iter(),
-					json_rpc: AddChainConfigJsonRpc::Enabled {
-						max_pending_requests: NonZero::new(MAX_PENDING_REQUESTS)
-							.expect("budget is non-zero"),
-						max_subscriptions: MAX_SUBSCRIPTIONS,
-					},
-					statement_protocol_config: statement_protocol.then(statement_protocol_config),
-				})
-				.map_err(|err| ProviderError::AddChain { reason: err.to_string() })
+			add_chain(
+				&mut guard.client,
+				&specification,
+				database_content.as_deref(),
+				relay_id,
+				AddChainConfigJsonRpc::Enabled {
+					max_pending_requests: NonZero::new(MAX_PENDING_REQUESTS)
+						.expect("budget is non-zero"),
+					max_subscriptions: MAX_SUBSCRIPTIONS,
+				},
+				statement_protocol.then(statement_protocol_config),
+			)
 		});
 
 		// No connection is constructed on the error path, so nothing would ever
@@ -471,17 +533,14 @@ fn add_implicit(
 	statement_protocol: bool,
 	relay: Option<ChainId>,
 ) -> Result<ChainId, ProviderError> {
-	let success = guard
-		.client
-		.add_chain(AddChainConfig {
-			user_data: (),
-			specification,
-			database_content: database_content.unwrap_or(""),
-			potential_relay_chains: relay.into_iter(),
-			json_rpc: AddChainConfigJsonRpc::Disabled,
-			statement_protocol_config: statement_protocol.then(statement_protocol_config),
-		})
-		.map_err(|err| ProviderError::AddChain { reason: err.to_string() })?;
+	let success = add_chain(
+		&mut guard.client,
+		specification,
+		database_content,
+		relay,
+		AddChainConfigJsonRpc::Disabled,
+		statement_protocol.then(statement_protocol_config),
+	)?;
 
 	let entry = guard.added.entry(genesis_hash).or_default();
 	entry.implicit_id = Some(success.chain_id);
@@ -489,31 +548,135 @@ fn add_implicit(
 	Ok(success.chain_id)
 }
 
-/// Drop one reference on the implicit relay `relay_genesis`, removing it from
-/// the client once the last parachain connection using it is gone.
+/// Drop one reference on `genesis_hash`. Once the last holder is gone, remove
+/// the chain's metrics reader and its implicit add.
 ///
-/// Callers must have already removed (or never added) the parachain chain that
-/// held the reference, so no live chain still depends on the relay.
+/// Callers must have already removed (or never added) what held the reference.
+/// For a relay that is the parachain's own add, so no live chain still depends
+/// on the relay once it goes.
 fn release_chain(guard: &mut LightInner, genesis_hash: [u8; 32]) {
-	let Some(entry) = guard.added.get_mut(&genesis_hash) else {
+	let Entry::Occupied(mut entry) = guard.added.entry(genesis_hash) else {
 		return;
 	};
-	entry.refcount -= 1;
-	if entry.refcount > 0 {
+	entry.get_mut().refcount -= 1;
+	if entry.get().refcount > 0 {
 		return;
 	}
-	let implicit_id = entry.implicit_id;
-	guard.added.remove(&genesis_hash);
+	let chain = entry.remove();
+	if let Some(reader) = chain.metrics_reader {
+		let _: () = guard.client.remove_chain(reader.chain_id);
+	}
 	// A connection removes the chain it added itself. Only an implicit relay
 	// has no owner to do that for it.
-	if let Some(relay_id) = implicit_id {
+	if let Some(relay_id) = chain.implicit_id {
 		let _: () = guard.client.remove_chain(relay_id);
 	}
 }
 
+/// A JSON-RPC add of a running chain that does not hold the chain, which
+/// [`LightState::read_metrics`] sends its requests through.
+///
+/// It ends with the chain: when the chain's last holder goes, the add is
+/// removed and its responses end.
+struct MetricsReader {
+	chain_id: ChainId,
+	/// Held for the whole of a read, so reads of one chain take turns.
+	reads: futures::lock::Mutex<MetricsReads>,
+}
+
+/// What one read of a [`MetricsReader`] needs to itself.
+struct MetricsReads {
+	responses: JsonRpcResponses<Platform>,
+	/// Id of the latest request sent, so a read finds its own answer.
+	last_request: u64,
+}
+
+/// The metrics reader of the running chain `source` describes, added on the
+/// first read. A parachain names its relay's genesis hash in `relay`.
+fn metrics_reader(
+	guard: &mut LightInner,
+	genesis_hash: [u8; 32],
+	source: &ChainSource,
+	relay: Option<[u8; 32]>,
+) -> Result<Arc<MetricsReader>, ProviderError> {
+	let not_running = || ProviderError::NotRunning { genesis: genesis_hash };
+	let chain = guard.added.get(&genesis_hash).ok_or_else(not_running)?;
+	if let Some(reader) = &chain.metrics_reader {
+		return Ok(Arc::clone(reader));
+	}
+	let specification = match source {
+		ChainSource::LightClient { specification, .. } => dialable_spec(specification),
+		#[cfg(feature = "ws")]
+		ChainSource::RpcNode { .. } => return Err(not_running()),
+	};
+	// The relay a parachain syncs through is always an implicit add; see
+	// `add_relay`. A running parachain holds it, so a relay that is not
+	// running means the parachain is not either.
+	let relay_id = relay
+		.map(|relay| {
+			guard
+				.added
+				.get(&relay)
+				.and_then(|chain| chain.implicit_id)
+				.ok_or_else(not_running)
+		})
+		.transpose()?;
+
+	// The same spec and relay as the running chain, so smoldot serves it from
+	// the same services rather than syncing it again.
+	let success = add_chain(
+		&mut guard.client,
+		&specification,
+		None,
+		relay_id,
+		AddChainConfigJsonRpc::Enabled {
+			max_pending_requests: READER_MAX_PENDING_REQUESTS,
+			max_subscriptions: READER_MAX_SUBSCRIPTIONS,
+		},
+		None,
+	)?;
+	let reader = Arc::new(MetricsReader {
+		chain_id: success.chain_id,
+		reads: futures::lock::Mutex::new(MetricsReads {
+			responses: success.json_rpc_responses.expect("JSON-RPC was enabled for this chain"),
+			last_request: 0,
+		}),
+	});
+	let chain = guard
+		.added
+		.get_mut(&genesis_hash)
+		.expect("looked up above, under the same lock");
+	chain.metrics_reader = Some(Arc::clone(&reader));
+	Ok(reader)
+}
+
+/// Add a chain to `client` with the transaction budget every add declares.
+/// `specification` is already [`dialable_spec`].
+fn add_chain(
+	client: &mut Client<Platform, ()>,
+	specification: &str,
+	database_content: Option<&str>,
+	relay: Option<ChainId>,
+	json_rpc: AddChainConfigJsonRpc,
+	statement_protocol_config: Option<StatementProtocolConfig>,
+) -> Result<AddChainSuccess<Platform>, ProviderError> {
+	client
+		.add_chain(AddChainConfig {
+			user_data: (),
+			specification,
+			database_content: database_content.unwrap_or(""),
+			potential_relay_chains: relay.into_iter(),
+			json_rpc,
+			statement_protocol_config,
+			max_pending_transactions: NonZero::new(MAX_PENDING_TRANSACTIONS)
+				.expect("budget is non-zero"),
+		})
+		.map_err(|err| ProviderError::AddChain { reason: err.to_string() })
+}
+
 fn statement_protocol_config() -> StatementProtocolConfig {
 	StatementProtocolConfig::new(
-		NonZeroUsize::new(STATEMENT_MAX_SEEN).expect("budget is non-zero"),
+		const { NonZeroUsize::new(STATEMENT_MAX_SEEN).expect("budget is non-zero") },
 		STATEMENT_FALSE_POSITIVE_RATE,
 		statement_seed(),
 		STATEMENT_AFFINITY_UPDATE_INTERVAL,
@@ -623,17 +786,17 @@ async fn first_ready(mut lifecycle: Subscription) {
 
 impl Pipe {
 	fn is_closed(&self) -> bool {
-		lock(&self.closing).is_none()
+		self.closing.lock().expect("closing mutex poisoned").is_none()
 	}
 
 	fn send(&self, request: String) {
 		// Parsed before taking the client lock, which every connection shares.
-		let holding = lock(&self.held).is_some();
+		let holding = self.held.lock().expect("held requests mutex poisoned").is_some();
 		let needs_sync = holding && waits_for_sync(&request);
 
 		// The chain-removal check and the request must happen under the same
 		// lock: json_rpc_request panics on a removed ChainId.
-		let mut guard = lock(&self.inner);
+		let mut guard = self.inner.lock().expect("light client mutex poisoned");
 		if self.is_closed() {
 			return;
 		}
@@ -647,7 +810,9 @@ impl Pipe {
 		}
 
 		self.undelivered.fetch_add(1, Ordering::AcqRel);
-		if needs_sync && let Some(held) = lock(&self.held).as_mut() {
+		if needs_sync &&
+			let Some(held) = self.held.lock().expect("held requests mutex poisoned").as_mut()
+		{
 			held.push(request);
 			return;
 		}
@@ -668,11 +833,11 @@ impl Pipe {
 
 	/// Forward the requests held while the chain was syncing, in send order.
 	fn release_held(&self) {
-		let mut guard = lock(&self.inner);
+		let mut guard = self.inner.lock().expect("light client mutex poisoned");
 		if self.is_closed() {
 			return;
 		}
-		let Some(held) = lock(&self.held).take() else {
+		let Some(held) = self.held.lock().expect("held requests mutex poisoned").take() else {
 			return;
 		};
 		for request in held {
@@ -699,7 +864,13 @@ impl Pipe {
 		};
 		// A full error channel means the consumer is not draining even the
 		// refusals, so the frame is dropped rather than queued behind them.
-		if lock(&self.errors_tx).try_send(frame).is_ok() {
+		if self
+			.errors_tx
+			.lock()
+			.expect("error frames mutex poisoned")
+			.try_send(frame)
+			.is_ok()
+		{
 			self.undelivered.fetch_add(1, Ordering::AcqRel);
 		}
 	}
@@ -711,7 +882,7 @@ impl JsonRpcConnection for LightConnection {
 	}
 
 	fn responses(&self) -> BoxStream<'static, String> {
-		let Some(sources) = lock(&self.responses).take() else {
+		let Some(sources) = self.responses.lock().expect("responses mutex poisoned").take() else {
 			return stream::empty().boxed();
 		};
 		let responses = stream::unfold(sources.responses, |mut responses| async move {
@@ -725,16 +896,20 @@ impl JsonRpcConnection for LightConnection {
 			future::select(ready, sources.closing).await;
 			pipe.release_held();
 		})
-		.filter_map(|()| future::ready(None));
+		.filter_map(|()| core::future::ready(None));
 		let pipe = Arc::clone(&self.pipe);
 		stream::select(stream::select(responses, sources.errors), release)
 			.inspect(move |_| decrement_saturating(&pipe.undelivered))
 			.boxed()
 	}
 
+	// Skips what a poisoned lock guards instead of panicking: `Drop` runs this, and a
+	// panic there while another panic unwinds aborts the process.
 	fn close(&self) {
-		let mut guard = lock(&self.pipe.inner);
-		if lock(&self.pipe.closing).take().is_none() {
+		let Ok(mut guard) = self.pipe.inner.lock() else {
+			return;
+		};
+		if self.pipe.closing.lock().ok().and_then(|mut closing| closing.take()).is_none() {
 			return;
 		}
 		guard.connections -= 1;
@@ -753,10 +928,14 @@ impl JsonRpcConnection for LightConnection {
 			release_chain(&mut guard, relay_genesis);
 		}
 
-		lock(&self.pipe.errors_tx).close_channel();
+		if let Ok(mut errors_tx) = self.pipe.errors_tx.lock() {
+			errors_tx.close_channel();
+		}
 		// An untaken response stream keeps smoldot's JSON-RPC service for the
 		// chain alive, and with it the chain's lifecycle.
-		lock(&self.responses).take();
+		if let Ok(mut responses) = self.responses.lock() {
+			responses.take();
+		}
 	}
 }
 

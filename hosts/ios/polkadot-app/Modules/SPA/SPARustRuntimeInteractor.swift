@@ -169,12 +169,15 @@ private extension SPARustRuntimeInteractor {
             setupTask = Task { [weak self] in
                 do {
                     let start = try await newRuntime.start(with: engine, onPhase: onPhase)
+
+                    guard !Task.isCancelled else { return }
+
                     self?.resolvedProduct = start.resolution.product
                     self?.presenter?.didRequestNavigation(to: start.url)
                     self?.didStartServing(start.resolution.content)
-                } catch is CancellationError {
-                    // Superseded by retry/teardown — the replacement reports.
                 } catch {
+                    guard !Task.isCancelled else { return }
+
                     self?.logger.error("SPA(rust): Setup failed: \(error)")
                     self?.presenter?.didFail(error: error)
                 }

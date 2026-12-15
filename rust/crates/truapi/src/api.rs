@@ -33,6 +33,7 @@
 //! | 24 | `FundingProvider` |
 //! | 25 | `Scanner` |
 //! | 26 | `NftPurse` |
+//! | 27 | `Honour` |
 
 pub mod account;
 pub mod chain;
@@ -44,6 +45,7 @@ pub mod expanded_card;
 pub mod funding;
 pub mod funding_provider;
 pub mod game;
+pub mod honour;
 pub mod local_storage;
 pub mod locale;
 pub mod nft_purse;
@@ -70,6 +72,7 @@ pub use expanded_card::ExpandedCard;
 pub use funding::Funding;
 pub use funding_provider::FundingProvider;
 pub use game::Game;
+pub use honour::Honour;
 pub use local_storage::LocalStorage;
 pub use locale::Locale;
 pub use nft_purse::NftPurse;
@@ -98,6 +101,7 @@ pub trait TrUApi:
 	+ Funding
 	+ Game
 	+ FundingProvider
+	+ Honour
 	+ LocalStorage
 	+ Locale
 	+ NftPurse
@@ -129,6 +133,7 @@ impl<T> TrUApi for T where
 		+ Funding
 		+ Game
 		+ FundingProvider
+		+ Honour
 		+ LocalStorage
 		+ Locale
 		+ NftPurse

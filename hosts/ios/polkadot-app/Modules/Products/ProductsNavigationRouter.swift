@@ -25,9 +25,11 @@ final class ProductsNavigationRouter: ProductsNavigationRouting, WebPresentable 
         anchor.isReady
     }
 
-    @discardableResult
-    func present(view: ControllerBackedProtocol) -> Bool {
-        anchor.present(view: view)
+    func present(
+        view: ControllerBackedProtocol,
+        onDrop: @escaping @MainActor () -> Void
+    ) -> ProductPresentationCancellation {
+        anchor.present(view: view, onDrop: onDrop)
     }
 
     func navigateTo(destination: ProductPage) async throws {
@@ -56,6 +58,16 @@ final class ProductsNavigationRouter: ProductsNavigationRouting, WebPresentable 
             _ = await UIApplication.shared.open(url)
         }
     }
+
+    // No isReady guard: a worker with no chat on screen has no presentation view, and the system settings need none.
+    func openNotificationSettings() async throws {
+        guard
+            let url = URL(string: UIApplication.openNotificationSettingsURLString),
+            await UIApplication.shared.open(url)
+        else {
+            throw ProductNativeApiError.navigationForbidden
+        }
+    }
 }
 
 @MainActor
@@ -68,14 +80,23 @@ final class ForbiddenNavigationRouter: ProductsNavigationRouting {
 
     var isReady: Bool { false }
 
-    @discardableResult
-    func present(view _: ControllerBackedProtocol) -> Bool { false }
+    func present(
+        view _: ControllerBackedProtocol,
+        onDrop: @escaping @MainActor () -> Void
+    ) -> ProductPresentationCancellation {
+        onDrop()
+        return .none
+    }
 
     func navigateTo(destination _: ProductPage) async throws {
         throw ProductNativeApiError.navigationForbidden
     }
 
     func openExternalURL(_: URL) async throws {
+        throw ProductNativeApiError.navigationForbidden
+    }
+
+    func openNotificationSettings() async throws {
         throw ProductNativeApiError.navigationForbidden
     }
 }

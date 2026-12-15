@@ -500,7 +500,7 @@ private extension ChatViewModelFactory {
                 status: status,
                 isSeenByPeer: isSeenByPeer,
                 deliveryDate: deliveryDate,
-                actions: actions
+                startCall: metadata.peerMetadata.canCall ? actions.startCall : nil
             )
 
         case let .staticTextImageContent(content):

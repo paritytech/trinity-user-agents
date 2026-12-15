@@ -15,7 +15,7 @@
 // rather than a direct function call. What it does NOT exercise is the iframe
 // boundary and the browser's origin checks; the fixture covers those.
 
-import type { ProductId } from "@parity/truapi";
+import type { ExecutableKind, ProductId } from "@parity/truapi";
 import {
   createClient,
   createMessagePortProvider,
@@ -45,6 +45,11 @@ export interface MockClientOptions {
   runtimeConfig?: Partial<MockRuntimeConfig>;
   /** Account the host signs as. Defaults to `"alice"`. */
   account?: DevAccountName | DevAccount;
+  /**
+   * How the product runs. Defaults to `"App"`. The core serves Chat only to a
+   * `"Worker"`.
+   */
+  executionKind?: ExecutableKind;
   /**
    * Resolved WASM entry.
    *
@@ -92,7 +97,7 @@ export async function createMockClient(
   const { createWasmRawCallbacks } =
     await import("../generated/host-callbacks-adapter.js");
 
-  const { productId, ...hostConfig } = mockRuntimeConfig(
+  const { productId: requestedProduct, ...hostConfig } = mockRuntimeConfig(
     options.runtimeConfig ?? {},
   );
   const host = createMockHost({
@@ -111,11 +116,15 @@ export async function createMockClient(
   const account = resolveAccount(options.account ?? "alice");
   await runtime.activateLocalSession(account.entropy);
 
+  // A suite names its product as it likes, and the core opens a product only
+  // under an id the test stack serves, so ask for that id first.
+  const productId = runtime.parseProductId(requestedProduct);
+
   // Both ends in one process, but still over a real MessagePort: the frames
   // crossing here are the same bytes that cross an iframe boundary.
   const channel = new MessageChannel();
   const core = runtime.productRuntime(
-    { productId },
+    { productId, executionKind: options.executionKind },
     {
       emitFrame(frame: Uint8Array) {
         channel.port1.postMessage(frame);
@@ -147,8 +156,9 @@ export async function createMockClient(
 /** The subset of the generated signing runtime this module drives. */
 interface SigningRuntime {
   activateLocalSession(secret: Uint8Array): Promise<void>;
+  parseProductId(name: string): ProductId;
   productRuntime(
-    product: { productId: ProductId },
+    product: { productId: ProductId; executionKind?: ExecutableKind },
     sink: { emitFrame(frame: Uint8Array): void },
   ): ProductCore;
 }

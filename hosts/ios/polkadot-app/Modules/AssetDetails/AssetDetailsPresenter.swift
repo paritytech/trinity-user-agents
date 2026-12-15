@@ -99,23 +99,11 @@ extension AssetDetailsPresenter: AssetDetailsPresenterProtocol {
         wireframe.showTransfer(from: view, chainAsset: chainAsset)
     }
 
-    func onAddMoney() {
-        wireframe.showAddTokens(from: view)
-    }
-
     func onTopUp() {
         view?.didReceive(topUpLoading: true)
 
         interactor?.openTopUp()
     }
-
-    #if TESTNET_FEATURE
-        func onTestnetTopUp() {
-            view?.didReceive(testnetTopUpLoading: true)
-
-            interactor?.topUp()
-        }
-    #endif
 }
 
 extension AssetDetailsPresenter: AssetDetailsInteractorOutputProtocol {
@@ -138,18 +126,6 @@ extension AssetDetailsPresenter: AssetDetailsInteractorOutputProtocol {
         provideAssetBalance()
         provideCoinageBreakdown()
     }
-
-    #if TESTNET_FEATURE
-        func didCompleteTopUp(_ result: Result<Void, Error>) {
-            view?.didReceive(testnetTopUpLoading: false)
-
-            guard case let .failure(error) = result else {
-                return
-            }
-
-            wireframe.present(error: error, from: view)
-        }
-    #endif
 
     func didReceive(balance: Decimal) {
         self.balance = balance

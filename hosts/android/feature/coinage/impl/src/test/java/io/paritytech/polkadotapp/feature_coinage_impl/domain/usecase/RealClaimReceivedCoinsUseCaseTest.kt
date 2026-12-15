@@ -37,6 +37,7 @@ import io.paritytech.polkadotapp.feature_transactions.api.domain.durable.Durable
 import io.paritytech.polkadotapp.feature_transactions.api.domain.durable.DurableTxStatus.PENDING_SUCCESS
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flow
@@ -502,6 +503,41 @@ class RealClaimReceivedCoinsUseCaseTest {
         assertEquals(CoinageTransferDetection.Detecting, reported.first())
     }
 
+    @Test
+    fun `a claim the chain answers with none of the coins reports them absent`() = runTest {
+        val coin = key(1)
+        givenChainSees(emptyList())
+        givenGroupReports(noEntries())
+
+        val reported = reportsOf(coin)
+
+        assertEquals(CoinageTransferDetection.NoCoinsOnChain, reported.last())
+    }
+
+    @Test
+    fun `a coin that appears after a look without it is no longer reported absent`() = runTest {
+        val coin = key(1)
+        coEvery { submissionUseCase(any(), any(), any(), any()) } returns Result.failure(IllegalStateException("refused"))
+        givenChainSeesOneLookPerPass(emptyList(), listOf(coin.accountId))
+        givenGroupReports(noEntries())
+
+        val reported = reportsOf(coin)
+
+        assertTrue(CoinageTransferDetection.NoCoinsOnChain in reported)
+        assertEquals(CoinageTransferDetection.Detecting, reported.last())
+    }
+
+    @Test
+    fun `a chain that never answered is not taken to say the coins are absent`() = runTest {
+        val coin = key(1)
+        givenChainReads(listOf(Result.failure(IllegalStateException("no connection"))))
+        givenGroupReports(noEntries())
+
+        val reported = reportsOf(coin)
+
+        assertFalse(CoinageTransferDetection.NoCoinsOnChain in reported)
+    }
+
     /**
      * A payment of several coins arriving one at a time, with nothing wrong.
      *
@@ -757,6 +793,23 @@ class RealClaimReceivedCoinsUseCaseTest {
         }
     }
 
+    private fun givenChainSeesOneLookPerPass(vararg looks: List<AccountId>) {
+        coEvery { coinRepository.subscribeCoinsInfoFor(any(), any()) } answers {
+            val requested = secondArg<List<AccountId>>()
+
+            flow {
+                looks.forEachIndexed { index, present ->
+                    if (index > 0) delay(LONGER_THAN_DETECTION_TIMEOUT)
+
+                    emit(Result.success(requested.associateWith { accountId ->
+                        OnChainCoinInfo(instanceId = 0, value = 3, age = 0).takeIf { accountId in present }
+                    }))
+                }
+                awaitCancellation()
+            }
+        }
+    }
+
     /** The first subscription ends on a failed read, as the repository's does; the next one sees [present]. */
     private fun givenChainFailsOnceThenSees(present: List<AccountId>) {
         var subscriptions = 0
@@ -841,6 +894,7 @@ class RealClaimReceivedCoinsUseCaseTest {
         val TWO_ASSETS = BigInteger.TWO.intoBalance()
 
         val IDLE = 60.seconds
+        val LONGER_THAN_DETECTION_TIMEOUT = 40.seconds
 
         val RETRY_UNTIL = Instant.fromEpochSeconds(1_000)
         val WINDOW_OPEN = Instant.fromEpochSeconds(500)

@@ -179,7 +179,10 @@ NOTES:
 
 ## Development Notes
 
-- Keep comments minimal and purposeful. Use them to explain classes, protocols, public APIs, architectural decisions, or non-obvious logic. Avoid comments that restate what the code already expresses clearly
+- **Comment only non-obvious behavior.** Leave a comment only where the code cannot tell the reader something
+  they would otherwise miss: a rationale, an invariant, a gotcha, or an external constraint (runtime, spec, backend
+  behavior). No doc comments that restate a type, protocol or method name, no narration of what the code does, and
+  nothing tests already cover. Prefer a clearer name over a comment. `// TODO:` for pending integrations stays.
 - Keep function bodies compact and focused. Prefer functions under 50 lines and split complex logic into smaller private helpers when readability starts to decline
 - Limit function signatures to a maximum of 5 parameters. When more data is required, group related values into dedicated models, configuration objects, or context structures
 - Write self-explanatory code. Favor clear naming, small abstractions, and straightforward control flow so that comments inside function bodies are rarely needed
@@ -198,10 +201,6 @@ NOTES:
 - use Data.randomOrError from SubstrateSdk for random and test data generation
 - prefer toHex() from SubstrateSdk to convert to hex, and `hexString.fromHex()` from SubstrateSdkExt to convert back — it reads left to right at the call site and throws like `Data(hexString:)`, which it wraps. Use toHex(includePrefix: true) to add 0x prefix. hexString.withoutHexPrefix() to exclude 0x prefix.
 - prefer depending on protocols rather than concrete implementations. Inject dependencies from the outside instead of creating them internally, even when the implementation is a singleton.
-- **Keep comments minimal — code should be self-descriptive.** Prefer clear names
-  over narration; don't restate what the code does or describe behavior that tests
-  already cover. Reserve comments for non-obvious *why* (rationale, invariants,
-  gotchas).
 
 ## Tools
 

@@ -55,11 +55,10 @@ installation in the same Room table under an `isCurrent` flag; iOS keeps a separ
 counters in the Keychain.
 
 Backup: the seed's `//datastore` sr25519 account (public key, 64-byte secret and encryption key pinned
-against polkadot-js and Android in `DataStoreKeyParityTests`; the encryption key is keyed by the secret in
-schnorrkel's ed25519 form via `DataStoreAccountKeys.ed25519Form(of:)` over NovaCrypto's `SNPrivateKey.toEd25519Data()`,
-since the iOS SDK holds the canonical scalar) registers each installation in the `AccountDataStore`
-contract on Asset Hub (record = ChaCha20-Poly1305 of the id under `"encryption".blake2b32WithKey(secret64)`,
-deterministic nonce). Contract reads and the `Revive.call` extrinsic go through the `Revive` package
+against Android's `DataStoreKeyParityTest` in `DataStoreKeyParityTests`) registers each installation in the
+`AccountDataStore` contract on Asset Hub (record = ChaCha20-Poly1305 of the id under
+`"encryption".blake2b32WithKey(secret64)`, deterministic nonce). `secret64` is the SDK's canonical secret —
+scalar (mod l) followed by the nonce, `SNPrivateKey.rawData()`. Contract reads and the `Revive.call` extrinsic go through the `Revive` package
 (`ReviveContractApiProtocol`, `RevivePallet.Call`; see architecture/revive.md); the contract ABI table is
 `AccountDataStoreAbi` over `EvmAbi`, and the address is an `EvmAddress`. Registration is a durable-transaction domain (`coinage-installation`, see
 architecture/durable-transactions.md); `CoinageInstallationRegistrar` runs it once per process and
@@ -97,6 +96,19 @@ Derived: `available` = `availablePrivate (+ gainingPrivacy.amount when canSpendW
 **Consumer semantics**: spend-sufficiency and the primary "spendable" figure use `availablePrivate`; the reachable-with-confirmation figure uses `available`. Products sufficiency → `availablePrivate`; TransferAmount `secured`/`lowPrivacy` → `availablePrivate`/`gainingPrivacy.amount` (the latter zeroed when `!canSpendWithConfirmation`); AssetDetails total → `total`, locked → `total − available`.
 
 **`BalanceEvaluationMode` (immediate | complete).** The balance renders nothing until the first verdicts land, so `CoinRecyclingEvaluator` runs a two-pass: when it has no verdicts yet it first publishes an `immediate` pass (no chain read — `RingCapacityProviding.peekCapacities` returns only memoised capacities, and `RecyclingStrategyProviding.coinStrategy(for:mode:)` skips the quota read, treating quota as exhausted so only the chain age-ceiling gates), then a `complete` pass consults every limit and corrects. The correction is downward-only — a coin the policy would hold shows spendable until `complete` moves it, never the reverse. Recycling is triggered only off the `complete` pass. The balance service itself uses `immediate` (peek) capacities so it never blocks.
+
+## Voucher location
+
+`VoucherLocationService` keeps every tracked voucher's `remoteState` current in two subscription phases: `Members` per voucher, then `RingKeysStatus`,
+`RecyclersUnloadedCount` and `RecyclerAliasStates` for the rings and vouchers those positions call for, joined
+by the pure `resolveLocations`. The alias row is the only proof of a spend (an unload leaves the member row
+in place), so an alias read `.unloaded` makes the voucher `.unloaded` whatever its position says; it then
+fails every balance predicate and is never selected. The verdict is reversible: the row stays tracked, the
+write-only `VoucherLocationMapper` keeps the ring columns, and a fork that retracts the alias re-resolves the
+voucher into its ring. Vouchers a local entry spends or has spent get no alias subscription
+(`TrackedVoucher.aliasNotUsed`): the durability engine is their judge, and a self-inflicted `.unloaded`
+would read to the entry's rebuild as "redeemed by someone else". A member row that disappears (ring archival)
+reads `.unlocated`, never spent.
 
 ## Transfer Planning
 
@@ -214,6 +226,7 @@ keep failing terminally.
 |-------------------------|--------------------------------|----------------------------------|
 | Coin models             | `Packages/Coinage/`           | Coin structure changes           |
 | Transfer planning       | `Packages/Coinage/`           | New transfer strategies          |
+| Voucher location        | `Packages/Coinage/Sources/Services/VoucherLocation/` | Which chain rows decide a voucher's state, alias eligibility |
 | External payments       | `Packages/Coinage/Sources/ExternalPayment/` | Offramp identity, retry, status, planner scope |
 | Coinage UI              | `Modules/Coinage/`            | Coinage screen changes           |
 | Backup sync             | ServiceCoordinator             | Backup/restore flow changes      |

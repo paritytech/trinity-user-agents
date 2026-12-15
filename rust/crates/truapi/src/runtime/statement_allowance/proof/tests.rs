@@ -41,3 +41,21 @@ fn open_fails_when_member_absent_from_ring() {
 	.unwrap_err();
 	assert!(err.to_string().contains("NotInRing"), "unexpected error: {err}");
 }
+
+/// The chain reads one 32-byte output per context after the first, so an
+/// Honour vote's proof over its subject and point contexts is 817 bytes.
+#[test]
+fn multi_context_proof_length() {
+	let entropy = [0x11u8; 32];
+	let members = vec![member_key_now(entropy)];
+	let vrf = block_on(vrf::load()).unwrap();
+	let prove = |contexts: &[[u8; 32]]| {
+		ring_vrf_multi_context_proof(&vrf, vrf::DOMAIN_2E11, &entropy, &members, contexts, &[0x42; 32])
+			.unwrap()
+			.len()
+	};
+
+	assert_eq!(prove(&[[0x33; 32]]), 785);
+	assert_eq!(prove(&[[0x33; 32], [0x44; 32]]), 817);
+	assert_eq!(prove(&[[0x33; 32], [0x44; 32], [0x55; 32]]), 849);
+}

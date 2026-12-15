@@ -9,15 +9,13 @@ import TrUAPIHost
 
 @Suite("RendererNode mapping")
 struct RendererNodeMappingTests {
-    private let resolver = StubWidgetDesignTokenResolver()
-
     private func paddingOfBox(_ dimensions: Dimensions) throws -> EdgeInsets {
         let node = RendererNode.box(
             modifiers: [.padding(dimensions)],
             props: BoxProps(contentAlignment: nil),
             children: []
         )
-        let widget = try #require(node.toWidgetNode(resolver: resolver))
+        let widget = try #require(node.toWidgetNode())
         return widget.modifiers.padding
     }
 
@@ -27,7 +25,7 @@ struct RendererNodeMappingTests {
             props: BoxProps(contentAlignment: nil),
             children: []
         )
-        let widget = try #require(node.toWidgetNode(resolver: resolver))
+        let widget = try #require(node.toWidgetNode())
         return widget.modifiers.opacity
     }
 
@@ -76,7 +74,7 @@ struct RendererNodeMappingTests {
     @Test func sizeBeyondAnyScreenIsClampedRatherThanRefused() {
         let node = RendererNode.spacer(modifiers: [.width(UInt64.max)])
 
-        let mapped = node.toWidgetNode(resolver: resolver)
+        let mapped = node.toWidgetNode()
 
         let width = try? #require(mapped?.modifiers.width)
         #expect(width == 100_000)
@@ -88,14 +86,14 @@ struct RendererNodeMappingTests {
         let filling = RendererNode.spacer(modifiers: [.fillWidth(true)])
         let notFilling = RendererNode.spacer(modifiers: [.fillWidth(false)])
 
-        #expect(filling.toWidgetNode(resolver: resolver)?.modifiers.fillWidth == true)
-        #expect(notFilling.toWidgetNode(resolver: resolver)?.modifiers.fillWidth == false)
+        #expect(filling.toWidgetNode()?.modifiers.fillWidth == true)
+        #expect(notFilling.toWidgetNode()?.modifiers.fillWidth == false)
     }
 
     @Test func blendingModeIsCarried() {
         let node = RendererNode.spacer(modifiers: [.blendingMode(.multiply)])
 
-        let mapped = node.toWidgetNode(resolver: resolver)
+        let mapped = node.toWidgetNode()
 
         #expect(mapped?.modifiers.blendingMode == .multiply)
     }
@@ -107,7 +105,7 @@ struct RendererNodeMappingTests {
             children: [.string(text: "Loy"), .string(text: "alty")]
         )
 
-        let mapped = node.toWidgetNode(resolver: resolver)
+        let mapped = node.toWidgetNode()
 
         guard case let .text(props) = mapped?.content else {
             Issue.record("expected a text node, got \(String(describing: mapped?.content))")
@@ -117,27 +115,25 @@ struct RendererNodeMappingTests {
     }
 
     @Test func textNodeUsesTheColorTokenItNames() {
-        let tokens = WidgetDesignTokenResolver()
         let node = RendererNode.text(
             modifiers: [],
             props: TextProps(style: nil, color: .fgError),
             children: [.string(text: "Expired")]
         )
 
-        let mapped = node.toWidgetNode(resolver: tokens)
+        let mapped = node.toWidgetNode()
 
         guard case let .text(props) = mapped?.content else {
             Issue.record("expected a text node, got \(String(describing: mapped?.content))")
             return
         }
-        #expect(props.color.rgba == tokens.color(for: .error).rgba)
+        #expect(props.color.rgba == Color(.fgError).rgba)
         // Guards the assertion above: the resolved values must also tell the
         // named token apart from the default the mapper falls back to.
-        #expect(props.color.rgba != tokens.color(for: .textPrimary).rgba)
+        #expect(props.color.rgba != Color(.fgPrimary).rgba)
     }
 
     @Test func textNodeDrawsTheBodyStylesAndTheDefaultInTheInHouseStyles() {
-        let tokens = WidgetDesignTokenResolver()
         let expected: [(TrUAPIHostTypographyStyle?, PolkadotUI.LabelStyle)] = [
             (.bodyLargeRegular, .body16Regular()),
             (.bodyMediumRegular, .body14Regular()),
@@ -152,7 +148,7 @@ struct RendererNodeMappingTests {
                 children: [.string(text: "Fine print")]
             )
 
-            guard case let .text(props) = node.toWidgetNode(resolver: tokens)?.content else {
+            guard case let .text(props) = node.toWidgetNode()?.content else {
                 Issue.record("expected a text node for \(String(describing: style))")
                 continue
             }
@@ -163,7 +159,6 @@ struct RendererNodeMappingTests {
     }
 
     @Test func textNodeDrawsTheHeadlineAndTitleStylesFromTheDesignSystem() {
-        let tokens = WidgetDesignTokenResolver()
         let expected: [(TrUAPIHostTypographyStyle, DesignSystem.TypographyStyle)] = [
             (.headlineLarge, .headlineLarge),
             (.headlineMedium, .headlineMedium),
@@ -180,7 +175,7 @@ struct RendererNodeMappingTests {
                 children: [.string(text: "Score")]
             )
 
-            guard case let .text(props) = node.toWidgetNode(resolver: tokens)?.content else {
+            guard case let .text(props) = node.toWidgetNode()?.content else {
                 Issue.record("expected a text node for \(style)")
                 continue
             }
@@ -198,7 +193,7 @@ struct RendererNodeMappingTests {
             children: [.spacer(modifiers: []), .spacer(modifiers: [])]
         )
 
-        let mapped = node.toWidgetNode(resolver: resolver)
+        let mapped = node.toWidgetNode()
 
         guard case let .box(props, children) = mapped?.content else {
             Issue.record("expected a box node, got \(String(describing: mapped?.content))")
@@ -217,7 +212,7 @@ struct RendererNodeMappingTests {
             children: [.nil, .string(text: "loose"), .spacer(modifiers: [])]
         )
 
-        let mapped = node.toWidgetNode(resolver: resolver)
+        let mapped = node.toWidgetNode()
 
         guard case let .column(_, children) = mapped?.content else {
             Issue.record("expected a column node, got \(String(describing: mapped?.content))")
@@ -233,7 +228,7 @@ struct RendererNodeMappingTests {
             children: []
         )
 
-        let mapped = node.toWidgetNode(resolver: resolver)
+        let mapped = node.toWidgetNode()
 
         guard case let .row(props, _) = mapped?.content else {
             Issue.record("expected a row node, got \(String(describing: mapped?.content))")
@@ -256,7 +251,7 @@ struct RendererNodeMappingTests {
             children: []
         )
 
-        let mapped = node.toWidgetNode(resolver: resolver)
+        let mapped = node.toWidgetNode()
 
         guard case let .button(props) = mapped?.content else {
             Issue.record("expected a button node, got \(String(describing: mapped?.content))")
@@ -276,7 +271,7 @@ struct RendererNodeMappingTests {
             children: []
         )
 
-        let mapped = node.toWidgetNode(resolver: resolver)
+        let mapped = node.toWidgetNode()
 
         guard case let .button(props) = mapped?.content else {
             Issue.record("expected a button node, got \(String(describing: mapped?.content))")
@@ -298,7 +293,7 @@ struct RendererNodeMappingTests {
             )
         )
 
-        let mapped = node.toWidgetNode(resolver: resolver)
+        let mapped = node.toWidgetNode()
 
         guard case let .textField(props) = mapped?.content else {
             Issue.record("expected a text field node, got \(String(describing: mapped?.content))")
@@ -320,7 +315,7 @@ struct RendererNodeMappingTests {
             props: ImageProps(source: .bulletin("bafyimage"), fit: nil)
         )
 
-        let widget = try #require(image.toWidgetNode(resolver: resolver))
+        let widget = try #require(image.toWidgetNode())
 
         guard case let .image(props) = widget.content else {
             Issue.record("an image node should draw its source")
@@ -340,7 +335,7 @@ struct RendererNodeMappingTests {
             props: ImageProps(source: .archive("faces/logo.png"), fit: .contain)
         )
 
-        let mapped = node.toWidgetNode(resolver: resolver)
+        let mapped = node.toWidgetNode()
 
         guard case let .image(props) = mapped?.content else {
             Issue.record("expected an image node, got \(String(describing: mapped?.content))")
@@ -358,7 +353,7 @@ struct RendererNodeMappingTests {
             props: ImageProps(source: .bulletin("bafyreih"), fit: nil)
         )
 
-        let mapped = node.toWidgetNode(resolver: resolver)
+        let mapped = node.toWidgetNode()
 
         guard case let .image(props) = mapped?.content else {
             Issue.record("expected an image node, got \(String(describing: mapped?.content))")
@@ -367,28 +362,29 @@ struct RendererNodeMappingTests {
         #expect(props.fit == .fill)
     }
 
-    /// The renderer gained a square shape; the resolver is defined over
-    /// `ScaleShape`, which spells one as a zero-radius rounded rect. Asserted
-    /// on what the resolver was handed: the stub ignores its argument, so a
-    /// wrong translation would still produce a border.
-    @Test func squareTranslatesToAZeroRadiusRoundedRect() throws {
-        let recorder = ShapeRecordingResolver()
-        let node = RendererNode.box(
-            modifiers: [.border(BorderStyle(width: 2, color: .fgPrimary, shape: .square))],
-            props: BoxProps(contentAlignment: nil),
-            children: []
-        )
+    /// Each shape the core names must draw its own outline, so a border reads
+    /// the same on every host.
+    @Test func borderDrawsTheShapeTheCoreNames() throws {
+        let frame = CGRect(x: 0, y: 0, width: 80, height: 40)
+        let expected: [(TrUAPIHostShape, Path)] = [
+            (.square, Rectangle().path(in: frame)),
+            (.rounded(8), RoundedRectangle(cornerRadius: 8).path(in: frame)),
+            (.circle, Capsule().path(in: frame))
+        ]
 
-        _ = try #require(node.toWidgetNode(resolver: recorder))
+        for (shape, outline) in expected {
+            let node = RendererNode.box(
+                modifiers: [.border(BorderStyle(width: 2, color: .fgPrimary, shape: shape))],
+                props: BoxProps(contentAlignment: nil),
+                children: []
+            )
 
-        guard case let .rounded(radius) = try #require(recorder.shapes.first) else {
-            Issue.record("a square must translate to a rounded rect, not a circle")
-            return
+            let border = try #require(node.toWidgetNode()?.modifiers.border?.shape)
+            #expect(border.path(in: frame) == outline, "\(shape)")
         }
-        #expect(radius == 0)
     }
 
-    @Test func materialsDrawTheirChildrenPlain() throws {
+    @Test func materialsKeepTheirChildrenForTheHostToDraw() throws {
         let materials = RendererNode.materials(
             props: MaterialsProps(layers: []),
             children: [
@@ -396,31 +392,61 @@ struct RendererNodeMappingTests {
             ]
         )
 
-        guard case let .box(props, children) = try #require(materials.toWidgetNode(resolver: resolver)).content,
+        guard case let .materials(index, children) = try #require(materials.toWidgetNode()).content,
               case let .text(textProps) = children.first?.content
         else {
-            Issue.record("a materials node should draw as a box around its children")
+            Issue.record("a materials node should map to its own case around its children")
             return
         }
-        #expect(props.alignment == .topLeading)
+        #expect(index == 0)
         #expect(textProps.text == "kept")
+    }
+
+    /// The core reports each Materials node by its depth-first index, counting the ones inside a Text or a Button
+    /// that the face does not draw. An index off by one draws one node's layers over another's children.
+    @Test func materialsAreNumberedAsTheCoreNumbersThem() throws {
+        let face = RendererNode.column(
+            modifiers: [],
+            props: ColumnProps(horizontalAlignment: nil, verticalArrangement: nil),
+            children: [
+                materials([.box(modifiers: [], props: BoxProps(contentAlignment: nil), children: [materials([])])]),
+                .text(modifiers: [], props: TextProps(style: nil, color: nil), children: [materials([])]),
+                .button(
+                    modifiers: [],
+                    props: ButtonProps(text: "Stamp", variant: nil, enabled: nil, loading: nil, clickAction: nil),
+                    children: [materials([materials([])])]
+                ),
+                .row(modifiers: [], props: RowProps(verticalAlignment: nil, horizontalArrangement: nil), children: [
+                    materials([])
+                ])
+            ]
+        )
+
+        let widget = try #require(face.toWidgetNode())
+
+        #expect(materialsIndices(in: widget) == [0, 1, 5])
     }
 }
 
-/// Records the shapes the mapping resolves, so a token translation can be
-/// asserted instead of merely exercised.
-private final class ShapeRecordingResolver: WidgetDesignTokenResolving {
-    private(set) var shapes: [ScaleShape] = []
+private func materials(_ children: [RendererNode]) -> RendererNode {
+    .materials(props: MaterialsProps(layers: []), children: children)
+}
 
-    func color(for _: ScaleColorToken) -> Color { .clear }
-    func font(for _: ScaleTypographyStyle) -> Font { .body }
-    func labelStyle(for _: ScaleTypographyStyle) -> (font: Font, lineSpacing: CGFloat) { (.body, 0) }
-    func cornerRadius(for _: ScaleShape) -> CGFloat { 0 }
-    func buttonStyle(for _: ScaleButtonVariant) -> (background: Color, foreground: Color) { (.clear, .clear) }
-
-    func shape(for scaleShape: ScaleShape) -> AnyShape {
-        shapes.append(scaleShape)
-        return AnyShape(Rectangle())
+/// The Materials indices a widget tree draws, depth first.
+private func materialsIndices(in node: CustomMessageWidgetNode) -> [Int] {
+    switch node.content {
+    case let .materials(index, children):
+        [index] + children.flatMap(materialsIndices(in:))
+    case let .box(_, children),
+         let .column(_, children),
+         let .row(_, children):
+        children.flatMap(materialsIndices(in:))
+    case .spacer,
+         .text,
+         .button,
+         .textField,
+         .image:
+        []
     }
 }
 

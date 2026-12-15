@@ -227,7 +227,7 @@ jobs:
           bun-version: latest
 
       - name: Test generated host requests across Rust and TypeScript
-        run: cargo test -p truapi-codegen --bin truapi-codegen host_initiated_request_roundtrip -- --ignored --nocapture
+        run: cargo test -p truapi-codegen --bin truapi-codegen host_initiated_request_roundtrip -- --ignored --no-capture
 
       - name: Type-check headless host scripts
         run: node scripts/check-host-script-types.mjs
@@ -564,7 +564,8 @@ jobs:
   # refuses to run against an empty source set, which is the way this gate
   # would otherwise pass without compiling anything, then assembles the AAR so
   # the Gradle wiring this exists to cover is exercised rather than only the
-  # Kotlin.
+  # Kotlin. The device smoke tests are compiled too, not run: they need a device
+  # and live previewnet.
   provider-android-bindings:
     name: Android provider (kotlin compile)
     needs: changes

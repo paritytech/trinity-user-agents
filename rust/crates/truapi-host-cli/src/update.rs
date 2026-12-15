@@ -16,9 +16,10 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+
+use crate::file_access::{self, FileAccess};
 
 /// Version this binary was built at.
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -33,11 +34,11 @@ const DEFAULT_BASE_URL: &str = "https://github.com/paritytech/trinity-user-agent
 const STABLE_TAG: &str = "truapi-host-cli-stable";
 
 /// How long a recorded check suppresses the next one.
-const CHECK_INTERVAL: Duration = Duration::from_secs(4 * 60 * 60);
+const CHECK_INTERVAL: Duration = Duration::from_hours(4);
 
 /// Budget for each release request. Generous, because the archive is several MB
 /// and may be fetched over a slow link.
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
+const REQUEST_TIMEOUT: Duration = Duration::from_mins(2);
 
 /// How long the process waits at exit for a check it started. A command holds
 /// itself open so the download it began actually lands, but a stalled network
@@ -112,9 +113,9 @@ impl ManagedInstall {
 	/// Record a check attempt. Called *before* the network request, so an
 	/// unreachable release host is not retried on every invocation.
 	fn record_check(&self, now: u64) -> Result<()> {
-		fs::create_dir_all(&self.root)?;
 		let state = CheckState { last_check: now };
-		fs::write(self.root.join(CHECK_STATE_FILE), serde_json::to_vec(&state)?)
+		let path = self.root.join(CHECK_STATE_FILE);
+		file_access::write_atomically(&path, &serde_json::to_vec(&state)?, FileAccess::Shared)
 			.context("record the update check timestamp")
 	}
 }
@@ -296,7 +297,7 @@ impl UpdateLock {
 			.read(true)
 			.write(true)
 			.open(install.root.join(LOCK_FILE))?;
-		match file.try_lock_exclusive() {
+		match file.try_lock() {
 			Ok(()) => Ok(Some(Self { file })),
 			Err(_) => Ok(None),
 		}

@@ -75,7 +75,7 @@ fn build_remark(
 	let mut builder = service
 		.build_mortal_extrinsic(GENESIS)
 		.with_call(tx("System", "remark", vec![Value::from_bytes([1, 2, 3])]))
-		.with_signer(signer);
+		.with_origin(signer);
 	if let Some(nonce) = nonce {
 		builder = builder.with_nonce(nonce);
 	}
@@ -151,8 +151,8 @@ fn a_failed_host_map_read_fails_the_build_and_is_not_kept() {
 	let first = build_remark(&service, &signer, Some(0));
 	let second = build_remark(&service, &signer, Some(0));
 
-	assert!(
-		matches!(first, Err(ExtrinsicBuildError::HostVersions(reason)) if reason == "remote config unavailable")
+	std::assert_matches!(
+		first, Err(ExtrinsicBuildError::HostVersions(reason)) if reason == "remote config unavailable"
 	);
 	assert!(second.is_err());
 	assert_eq!(host.reads(), 2);
@@ -186,7 +186,7 @@ fn a_pinned_build_does_not_read_the_host_map() {
 	let builder = service
 		.build_mortal_extrinsic(GENESIS)
 		.with_call(tx("System", "remark", vec![Value::from_bytes([1, 2, 3])]))
-		.with_signer(&signer)
+		.with_origin(&signer)
 		.with_nonce(0)
 		.with_extrinsic_version(v4);
 	let built = block_on(builder.build());

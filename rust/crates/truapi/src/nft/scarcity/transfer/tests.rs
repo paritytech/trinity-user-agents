@@ -4,7 +4,7 @@ use subxt::ext::frame_decode::extrinsics::decode_extrinsic;
 
 use super::*;
 use crate::{
-	chain::{DEFAULT_MORTALITY_PERIOD, extrinsic_service_serving},
+	chain::{DEFAULT_MORTALITY_PERIOD, Node, extrinsic_service_over_node},
 	nft::scarcity::testing::{ASSET_HUB_METADATA_BYTES, ASSET_HUB_PIPELINE, asset_hub_metadata},
 };
 
@@ -24,8 +24,13 @@ fn test_transfer() -> NftTransfer {
 }
 
 /// [`test_transfer`] built over a scripted node serving the Asset Hub fixture.
+/// The node reports account nonce 5 for every key, so a transfer with nonce 0
+/// took its nonce from its origin, not from the node.
 fn signed_test_transfer() -> MortalExtrinsic {
-	let extrinsics = extrinsic_service_serving(ASSET_HUB_METADATA_BYTES, ASSET_HUB_PIPELINE);
+	let mut node = Node::new(4, 6);
+	node.metadata = ASSET_HUB_METADATA_BYTES;
+	node.account_next_index = 5;
+	let extrinsics = extrinsic_service_over_node(node, ASSET_HUB_PIPELINE);
 	block_on(extrinsics.sign_nft_transfer(GENESIS, &test_signer(), &test_transfer())).unwrap()
 }
 
@@ -61,6 +66,32 @@ fn a_transfer_acts_as_the_nft_it_names_without_fee_or_nonce() {
 	assert_eq!(value_of("AsScarcity"), as_scarcity);
 	assert_eq!(value_of("CheckNonce"), [0]);
 	assert_eq!(value_of("ChargeAssetTxPayment"), [0, 0]);
+}
+
+/// Where the account starts in a `VerifyMultiSignature::Signed` value: after
+/// its variant byte and an sr25519 `MultiSignature`, which is a variant byte
+/// and 64 signature bytes.
+const SIGNED_ACCOUNT_OFFSET: usize = 1 + 1 + 64;
+
+/// The runtime checks the transfer's signature against the key that holds the
+/// NFT, so the item key, not any other account, must sign it.
+#[test]
+fn a_transfer_is_signed_by_the_item_key() {
+	use subxt::tx::Signer;
+
+	let metadata = asset_hub_metadata();
+
+	let signed = signed_test_transfer();
+
+	let bytes = signed.extrinsic.bytes();
+	let decoded = decode_extrinsic(&mut &bytes[..], &*metadata, metadata.types()).unwrap();
+	let extensions = decoded.transaction_extension_payload().unwrap();
+	let signature = extensions
+		.iter()
+		.find(|extension| extension.name() == "VerifyMultiSignature")
+		.unwrap();
+	let signed_account = &bytes[signature.range()][SIGNED_ACCOUNT_OFFSET..];
+	assert_eq!(signed_account, test_signer().account_id().0);
 }
 
 /// The pallet's `InvalidTransaction::Custom` code for a source key that holds

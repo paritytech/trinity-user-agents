@@ -40,7 +40,7 @@ use crate::bootstrap;
 use truapi::{
 	ChannelId, DebugSink, FrameSink, HostRuntime, PairingHost, ProductContext, ProductRuntime,
 	ProductRuntimeError, SigningHost,
-	platform::{ExecutableKind, ProductId},
+	platform::{ExecutableKind, ProductId, RuntimeConfigValidationError, Stack},
 };
 
 /// Pause after a failed `accept()` before trying again.
@@ -73,12 +73,29 @@ pub struct ProductSelection {
 	execution_kind: ExecutableKind,
 }
 
+/// The product a person names with `product_id`, under the id `stack` serves
+/// it under.
+fn named_product(
+	stack: &Stack,
+	product_id: &ProductId,
+	execution_kind: ExecutableKind,
+) -> Result<ProductContext, RuntimeConfigValidationError> {
+	ProductContext::served_by(stack, stack.served_id(product_id)?, execution_kind)
+}
+
 impl ProductSelection {
-	/// Select the initial product identity.
-	pub fn new(product_id: ProductId, execution_kind: ExecutableKind) -> Arc<Self> {
-		let product = ProductContext::new_with_execution(product_id, execution_kind);
+	/// Select the initial product identity. `product_id` is a name a person
+	/// typed, so it is read as `stack`, the stack the host runs, reads it: the
+	/// selection is the id the stack serves the product under. Fails when it
+	/// does not serve the product.
+	pub fn new(
+		product_id: ProductId,
+		execution_kind: ExecutableKind,
+		stack: &Stack,
+	) -> Result<Arc<Self>, RuntimeConfigValidationError> {
+		let product = named_product(stack, &product_id, execution_kind)?;
 		let (current, _) = watch::channel(product);
-		Arc::new(Self { current, execution_kind })
+		Ok(Arc::new(Self { current, execution_kind }))
 	}
 
 	/// The current product id.
@@ -86,17 +103,23 @@ impl ProductSelection {
 		self.current.borrow().product_id.clone()
 	}
 
-	/// Select a product, returning whether the selection changed.
-	pub fn select(&self, product_id: ProductId) -> bool {
-		let product = ProductContext::new_with_execution(product_id, self.execution_kind);
-		self.current.send_if_modified(|current| {
+	/// Select a product, read as [`Self::new`] reads it, returning whether
+	/// the selection changed. Fails, and keeps the selection, when `stack`,
+	/// the stack the host runs, does not serve the product.
+	pub fn select(
+		&self,
+		product_id: ProductId,
+		stack: &Stack,
+	) -> Result<bool, RuntimeConfigValidationError> {
+		let product = named_product(stack, &product_id, self.execution_kind)?;
+		Ok(self.current.send_if_modified(|current| {
 			if current == &product {
 				false
 			} else {
 				*current = product;
 				true
 			}
-		})
+		}))
 	}
 
 	fn subscribe(&self) -> watch::Receiver<ProductContext> {
@@ -482,7 +505,7 @@ fn is_websocket_upgrade(head: &[u8]) -> bool {
 
 /// First value of `name` in a raw request head, if the head is valid UTF-8.
 fn header_value<'a>(head: &'a [u8], name: &str) -> Option<&'a str> {
-	let head = std::str::from_utf8(head).ok()?;
+	let head = str::from_utf8(head).ok()?;
 	head.lines().skip(1).find_map(|line| {
 		let (key, value) = line.split_once(':')?;
 		key.trim().eq_ignore_ascii_case(name).then(|| value.trim())
@@ -539,7 +562,7 @@ fn http_response(status: &str, content_type: &str, body: &str) -> String {
 
 /// Request target from a raw request head, ignoring any query string.
 fn request_path(head: &[u8]) -> Option<String> {
-	let head = std::str::from_utf8(head).ok()?;
+	let head = str::from_utf8(head).ok()?;
 	let target = head.lines().next()?.split_whitespace().nth(1)?;
 	Some(target.split(['?', '#']).next()?.to_string())
 }

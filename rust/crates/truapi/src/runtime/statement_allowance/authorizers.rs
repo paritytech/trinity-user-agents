@@ -8,8 +8,8 @@ use super::{
 	PersonhoodSigner, StatementAllowanceError, collection::PersonhoodCollection, ring::RingParams,
 };
 use crate::chain::{
-	ExtensionError, ExtrinsicBuildError, ExtrinsicService, InheritedImplication,
-	TransactionExtension,
+	ExtensionError, ExtrinsicBuildError, ExtrinsicBuilder, ExtrinsicOrigin, ExtrinsicService,
+	InheritedImplication, TransactionExtension,
 };
 
 /// The core's extrinsic service and the chain an allowance extrinsic is built
@@ -79,6 +79,12 @@ impl<'a> AsResourcesExtension<'a> {
 	}
 }
 
+impl ExtrinsicOrigin for AsResourcesExtension<'_> {
+	fn authorize<'a>(&'a self, builder: ExtrinsicBuilder<'a>) -> ExtrinsicBuilder<'a> {
+		builder.with_extension(self)
+	}
+}
+
 impl TransactionExtension for AsResourcesExtension<'_> {
 	type Implicit = ();
 	type Explicit = Option<AsResourcesInfo>;
@@ -142,6 +148,12 @@ impl<'a> AsPgasExtension<'a> {
 	/// Authorizes a PGAS claim for `day`.
 	pub fn new(proof: RingProof<'a>, day: u32) -> Self {
 		Self { proof, day }
+	}
+}
+
+impl ExtrinsicOrigin for AsPgasExtension<'_> {
+	fn authorize<'a>(&'a self, builder: ExtrinsicBuilder<'a>) -> ExtrinsicBuilder<'a> {
+		builder.with_extension(self)
 	}
 }
 

@@ -1,67 +1,41 @@
 import Foundation
 import os
-import Products
 import AsyncExtensions
 
-/// The chat calls a product's bot can make. All the rust chat bridge needs from
-/// the native surface: `ChatHostBridge`'s fourth callback, `registerBot`, is
-/// rejected outright.
+/// The chat calls a product's bot can make. All the core's chat bridge needs:
+/// `ChatHostBridge`'s fourth callback, `registerBot`, is rejected outright.
 protocol ProductChatMessaging: Sendable {
-    func sendMessage(_ message: ProductBotMessage, roomId: String?) async throws -> String
-    func createRoom(_ request: CreateRoomRequest) async throws -> CreateRoomResult
+    func sendMessage(_ content: Chat.LocalMessage.Content, roomId: String) async throws -> String
+    func createRoom(roomId: String, name: String?, icon: String?) async throws -> Chat.RoomCreationStatus
     func setRoomFooter(roomId: String, footer: Chat.RoomFooter) async throws
-    func subscribeRooms() async throws -> AnyAsyncSequence<[RoomInfo]>
+    func subscribeRooms() async throws -> AnyAsyncSequence<[Chat.RoomMetadata]>
 }
 
-/// Serves those calls from a chat binding. Conformers differ only in where the
-/// binding lives — the shared worker's native api holds one for its whole
-/// lifetime, the rust runtime holds its own.
+/// Serves those calls from a chat binding.
 protocol BoundProductChatMessaging: ProductChatMessaging {
-    var currentMessaging: ProductsNativeApi.MessagingSupport? { get }
+    var currentMessaging: ProductChatBinding? { get }
 
-    /// Pacing applied before the write. The shared worker keeps the native bot's
-    /// typing affordance; the rust path opts out because its callbacks are
-    /// synchronous and hold a core dispatch thread for the whole delay.
+    /// Pacing applied before the write.
     var messageDeliveryDelay: MessageDeliveryDelay { get }
 }
 
 extension BoundProductChatMessaging {
-    var messageDeliveryDelay: MessageDeliveryDelay { .humanInteraction }
-
-    func sendMessage(_ message: ProductBotMessage, roomId: String?) async throws -> String {
+    func sendMessage(_ content: Chat.LocalMessage.Content, roomId: String) async throws -> String {
         let (context, bot) = try requireMessaging()
-        let content = message.toChatMessageContent()
 
-        let chatMessage: Chat.LocalMessage =
-            if let roomId {
-                try await context.sendNewMessage(
-                    from: bot,
-                    roomId: roomId,
-                    newContent: content,
-                    messageDeliveryDelay: messageDeliveryDelay
-                )
-            } else {
-                try await context.sendNewMessage(
-                    from: bot,
-                    newContent: content,
-                    messageDeliveryDelay: messageDeliveryDelay
-                )
-            }
+        let chatMessage = try await context.sendNewMessage(
+            from: bot,
+            roomId: roomId,
+            newContent: content,
+            messageDeliveryDelay: messageDeliveryDelay
+        )
 
         return chatMessage.messageId
     }
 
-    func createRoom(_ request: CreateRoomRequest) async throws -> CreateRoomResult {
+    func createRoom(roomId: String, name: String?, icon: String?) async throws -> Chat.RoomCreationStatus {
         let (context, bot) = try requireMessaging()
-
-        let status = try await context.createRoom(
-            for: bot,
-            roomId: request.roomId,
-            name: request.name,
-            icon: request.icon
-        )
-
-        return CreateRoomResult(status: status)
+        return try await context.createRoom(for: bot, roomId: roomId, name: name, icon: icon)
     }
 
     func setRoomFooter(roomId: String, footer: Chat.RoomFooter) async throws {
@@ -69,7 +43,7 @@ extension BoundProductChatMessaging {
         try await context.setRoomFooter(for: bot, roomId: roomId, footer: footer)
     }
 
-    func subscribeRooms() async throws -> AnyAsyncSequence<[RoomInfo]> {
+    func subscribeRooms() async throws -> AnyAsyncSequence<[Chat.RoomMetadata]> {
         let (context, bot) = try requireMessaging()
         return await context.subscribeRooms(for: bot)
     }
@@ -86,30 +60,30 @@ private extension BoundProductChatMessaging {
     }
 }
 
-/// Holds the chat binding for a runtime that serves the core directly instead
-/// of going through the shared worker's native api. Bound while the chat
-/// surface is alive and cleared on dispose, matching
-/// ``ProductsNativeApi/bindMessaging(_:)``.
+/// Holds the chat binding a product's runtime serves the core from. Bound while
+/// the chat surface is alive and cleared on dispose.
 /// The surface is one product's, and a product outlives any one runtime bound
 /// to it: every emission of the product list builds fresh runtimes, and the one
 /// that is kept is not always the one that was just built. A binding therefore
 /// names its owner, and only that owner can clear it, so a runtime dropped
 /// without ever starting cannot take the live one's chat down with it.
 final class ProductChatSurface: BoundProductChatMessaging, @unchecked Sendable {
+    /// No typing delay: the core's chat callbacks are synchronous and would hold a
+    /// core dispatch thread for the whole delay.
     let messageDeliveryDelay: MessageDeliveryDelay = .immediate
 
     private struct Binding {
-        let support: ProductsNativeApi.MessagingSupport
+        let support: ProductChatBinding
         let owner: ObjectIdentifier
     }
 
     private let bound = OSAllocatedUnfairLock<Binding?>(initialState: nil)
 
-    var currentMessaging: ProductsNativeApi.MessagingSupport? {
+    var currentMessaging: ProductChatBinding? {
         bound.withLock { $0?.support }
     }
 
-    func bind(_ support: ProductsNativeApi.MessagingSupport, owner: AnyObject) {
+    func bind(_ support: ProductChatBinding, owner: AnyObject) {
         bound.withLock { $0 = Binding(support: support, owner: ObjectIdentifier(owner)) }
     }
 

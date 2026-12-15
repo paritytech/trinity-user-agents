@@ -43,103 +43,75 @@ struct HostLogSinkDestinationTests {
         ])
     }
 
-    @Test func aLoopingTagSendsABoundedNumberOfLinesAndThenCountsWhatItDropped() {
+    /// How many lines reach Sentry is decided at the SDK's gate, so every line this matches is handed
+    /// to the sink and `HostLogFilterTests` covers what happens to it after.
+    @Test func aCoreEventReachesTheSinkAsItsMarkerWithItsAttributes() {
         let sink = RecordingHostLogSink()
-        let clock = ManualClock()
-        let destination = HostLogSinkDestination(sink: sink, now: { clock.now })
-        let limit = HostLogSinkDestination.linesPerWindow
+        let destination = HostLogSinkDestination(sink: sink)
 
-        for index in 0 ..< limit + 500 {
-            send(
-                .warning,
-                "[truapi.chain] chainHead follow p:\(index) restarted 1 ms after the stop",
-                to: destination
+        _ = destination.send(
+            .warning,
+            msg: "[truapi.core] ignored",
+            thread: "",
+            file: "",
+            function: "",
+            line: 0,
+            context: CoreEventContext(
+                marker: "truapi.chain.follow_budget_reached",
+                attributes: ["held": .count(8)]
             )
-        }
-        send(.info, "[truapi.auth] auth session restored", to: destination)
+        )
 
-        #expect(sink.lines.filter { $0.tag == "truapi.chain" }.count == limit)
-        #expect(sink.lines.last == RecordingHostLogSink.Line(
-            level: .info,
-            tag: "truapi.auth",
-            message: "auth session restored"
-        ))
-
-        clock.now += HostLogSinkDestination.window
-        send(.warning, "[truapi.chain] chainHead follow p:9999 restarted 1 ms after the stop", to: destination)
-
-        #expect(Array(sink.lines.suffix(2)) == [
+        #expect(sink.lines == [
             RecordingHostLogSink.Line(
                 level: .warning,
-                tag: "truapi.chain",
-                message: "500 truapi.chain lines dropped over the limit of \(limit) a minute",
-                attributes: [HostLogSinkDestination.droppedAttribute: .count(500)]
-            ),
-            RecordingHostLogSink.Line(
-                level: .warning,
-                tag: "truapi.chain",
-                message: "chainHead follow p:9999 restarted 1 ms after the stop"
+                tag: "truapi.core",
+                message: "truapi.chain.follow_budget_reached",
+                attributes: ["held": .count(8)]
             )
         ])
     }
 
-    @Test func aWindowThatDroppedNothingSendsNoCount() {
-        let sink = RecordingHostLogSink()
-        let clock = ManualClock()
-        let destination = HostLogSinkDestination(sink: sink, now: { clock.now })
+    /// The trail a crash carries. A marker reaches it with the attributes its
+    /// table entry declared, which is what keeps free text off it.
+    @Test func aCoreEventGoesOnTheTrail() {
+        let breadcrumbs = RecordingHostBreadcrumbRecorder()
+        let destination = HostLogSinkDestination(sink: RecordingHostLogSink(), breadcrumbs: breadcrumbs)
 
-        send(.warning, "[truapi.chain] first", to: destination)
-        clock.now += HostLogSinkDestination.window
-        send(.warning, "[truapi.chain] second", to: destination)
-
-        #expect(sink.lines.map(\.message) == ["first", "second"])
-    }
-
-    @Test func eachCoreMarkerHasItsOwnWindow() {
-        let sink = RecordingHostLogSink()
-        let clock = ManualClock()
-        let destination = HostLogSinkDestination(sink: sink, now: { clock.now })
-        let limit = HostLogSinkDestination.linesPerWindow
-
-        for index in 0 ..< limit + 10 {
-            send(.warning, "[truapi.core] truapi.tracing.warn: chain call failed \(index)", to: destination)
-        }
-        send(.warning, "[truapi.core] truapi.chain.follow_budget_reached: c1:product open 4s", to: destination)
-
-        #expect(sink.lines.last?.message == "truapi.chain.follow_budget_reached: c1:product open 4s")
-
-        clock.now += HostLogSinkDestination.window
-        send(.warning, "[truapi.core] truapi.tracing.warn: chain call failed again", to: destination)
-
-        #expect(sink.lines.suffix(2).first == RecordingHostLogSink.Line(
-            level: .warning,
-            tag: "truapi.core",
-            message: "10 truapi.core truapi.tracing.warn lines dropped over the limit of \(limit) a minute",
-            attributes: [
-                HostLogSinkDestination.droppedAttribute: .count(10),
-                HostLogSinkDestination.markerAttribute: .text("truapi.tracing.warn")
-            ]
-        ))
-    }
-
-    @Test func coreEventsSkipTheLimit() {
-        let sink = RecordingHostLogSink()
-        let destination = HostLogSinkDestination(sink: sink, now: { 0 })
-        let count = HostLogSinkDestination.linesPerWindow + 5
-
-        for index in 0 ..< count {
-            _ = destination.send(
-                .warning,
-                msg: "[truapi.core] marker \(index)",
-                thread: "",
-                file: "",
-                function: "",
-                line: 0,
-                context: CoreEventContext(marker: "truapi.chain.marker", attributes: [:])
+        _ = destination.send(
+            .warning,
+            msg: "[truapi.core] ignored",
+            thread: "",
+            file: "",
+            function: "",
+            line: 0,
+            context: CoreEventContext(
+                marker: "truapi.chain.follow_budget_reached",
+                attributes: ["held": .count(8)]
             )
-        }
+        )
 
-        #expect(sink.lines.count == count)
+        #expect(breadcrumbs.crumbs == [
+            RecordingHostBreadcrumbRecorder.Crumb(
+                marker: "truapi.chain.follow_budget_reached",
+                level: .warning,
+                attributes: ["held": .count(8)]
+            )
+        ])
+    }
+
+    /// A core line carries its detail as free text, which no table entry
+    /// declared, so it reaches the sink and goes on no trail.
+    @Test func aLineCarryingFreeTextGoesOnNoTrail() {
+        let sink = RecordingHostLogSink()
+        let breadcrumbs = RecordingHostBreadcrumbRecorder()
+        let destination = HostLogSinkDestination(sink: sink, breadcrumbs: breadcrumbs)
+
+        send(.error, "[truapi.core] truapi.chain.call_failed: kind=Unavailable seen=3", to: destination)
+        send(.warning, "[truapi.chain] chain connection 1 dialling wss://node.example", to: destination)
+
+        #expect(sink.lines.count == 2)
+        #expect(breadcrumbs.crumbs.isEmpty)
     }
 
     @Test func aTaggedLineSplitsAtTheFirstClosingBracket() {
@@ -155,10 +127,6 @@ private extension HostLogSinkDestinationTests {
     func send(_ level: SwiftyBeaver.Level, _ message: String, to destination: HostLogSinkDestination) {
         _ = destination.send(level, msg: message, thread: "", file: "", function: "", line: 0)
     }
-}
-
-private final class ManualClock: @unchecked Sendable {
-    var now: TimeInterval = 0
 }
 
 final class RecordingHostLogSink: HostLogSink, @unchecked Sendable {

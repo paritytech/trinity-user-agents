@@ -29,7 +29,7 @@ fn light_client(stack: &Stack) -> &StackLightClient {
 
 /// Dates the kept spec at `path` to before [`KEPT_SPEC_LIFETIME`] ago.
 fn age(path: &Path) {
-	let long_ago = SystemTime::now() - KEPT_SPEC_LIFETIME - Duration::from_secs(60);
+	let long_ago = SystemTime::now() - KEPT_SPEC_LIFETIME - Duration::from_mins(1);
 	std::fs::File::options()
 		.write(true)
 		.open(path)
@@ -163,8 +163,8 @@ async fn a_wrong_spec_is_refused_and_an_unreachable_one_is_not_wrong() {
 
 	let moved = stack_served_at(&server, "moved.json", "people.json", directory.path());
 	let unreachable = light_client(&moved).connect(relay).await.err();
-	assert!(
-		matches!(&unreachable, Some(ProviderError::Transport { reason }) if reason.contains("Relay")),
+	std::assert_matches!(
+		&unreachable, Some(ProviderError::Transport { reason }) if reason.contains("Relay"),
 		"{unreachable:?}"
 	);
 }
@@ -223,7 +223,7 @@ async fn a_spec_being_fetched_does_not_hold_up_another_chain() {
 	assert!(futures::poll!(relay_load.as_mut()).is_pending(), "the relay's load has begun");
 	let people_load = tokio::time::timeout(Duration::from_secs(5), light.load_spec(people)).await;
 
-	assert!(matches!(people_load, Ok(Ok(()))), "{people_load:?}");
+	std::assert_matches!(people_load, Ok(Ok(())), "{people_load:?}");
 }
 
 /// A spec larger than the CLI reads stays that large, so it is not reported as
@@ -238,12 +238,12 @@ async fn a_spec_too_large_to_read_is_not_unreachable() {
 	let refused = light_client(&stack).load_spec(relay).await;
 	let connect = light_client(&stack).connect(relay).await.err();
 
-	assert!(
-		matches!(&refused, Err(MissingSpec::TooLarge { role, .. }) if role == "Relay"),
+	std::assert_matches!(
+		&refused, Err(MissingSpec::TooLarge { role, .. }) if role == "Relay",
 		"{refused:?}"
 	);
-	assert!(
-		matches!(&connect, Some(ProviderError::Host { reason }) if reason.contains("Relay")),
+	std::assert_matches!(
+		&connect, Some(ProviderError::Host { reason }) if reason.contains("Relay"),
 		"a transport failure would have the chain runtime connect again: {connect:?}"
 	);
 	assert_eq!(requests.load(Ordering::Relaxed), 1, "the oversized spec is read once");
@@ -265,7 +265,7 @@ async fn a_spec_that_cannot_be_fetched_is_fetched_once() {
 	let later = light.load_spec(relay).await;
 
 	for outcome in [waiting.0, waiting.1, waiting.2, later] {
-		assert!(matches!(outcome, Err(MissingSpec::Unreachable { .. })), "{outcome:?}");
+		std::assert_matches!(outcome, Err(MissingSpec::Unreachable { .. }), "{outcome:?}");
 	}
 	assert_eq!(requests.load(Ordering::Relaxed), 1);
 }

@@ -272,6 +272,44 @@ struct DockletMotionTests {
         #expect(motion.progress == 1)
     }
 
+    @Test("A quiet settle sampled from its clock start lands on tucked, and rises the whole way")
+    func quietSettleFramesLandTucked() {
+        var motion = DockletMotion()
+        motion.quietSettle(to: .tucked, now: 0)
+        _ = motion.tick(now: 0)
+        let frames = motion.settleFrames(from: 0, interval: 1.0 / 60)
+        let progresses = frames.map(\.progress)
+        let risesWholeWay = zip(progresses, progresses.dropFirst()).allSatisfy { $0 <= $1 }
+        let landsOnlyAtEnd = frames.dropLast().allSatisfy(\.isSettling)
+        #expect(progresses.last == 1)
+        #expect(frames.last?.isSettling == false)
+        #expect(landsOnlyAtEnd)
+        #expect(risesWholeWay)
+        #expect(Double(frames.count - 1) / 60 <= 1.4)
+    }
+
+    @Test("A motion that is not settling samples only its own pose")
+    func idleMotionSamplesItself() {
+        var motion = DockletMotion()
+        motion.snap(to: .tucked)
+        let frames = motion.settleFrames(from: 0, interval: 1.0 / 60)
+        let progresses = frames.map(\.progress)
+        #expect(progresses == [motion.progress])
+    }
+
+    @Test("A read taken mid-settle matches the sampled frame at that time, which is where a catch resumes")
+    func midSettleReadMatchesSampledFrame() {
+        var motion = DockletMotion()
+        motion.quietSettle(to: .tucked, now: 0)
+        _ = motion.tick(now: 0)
+        let interval = 1.0 / 60.0
+        let frames = motion.settleFrames(from: 0, interval: interval)
+        let middle = frames.count / 2
+        var probe = motion
+        _ = probe.tick(now: Double(middle) * interval)
+        #expect(abs(probe.progress - frames[middle].progress) < 1e-9)
+    }
+
     @Test("Settling back to shown restores the content at once")
     func shownRestoresContent() {
         var motion = DockletMotion()

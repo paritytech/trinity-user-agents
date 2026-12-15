@@ -14,7 +14,6 @@ import {
 import { createMockHost, mockRuntimeConfig } from "./create-mock-host.js";
 import type {
   BundledStack,
-  ReservedValuesPolicy,
   StackCallbacks,
   StackFetchRequest,
   StackFetchResponse,
@@ -25,11 +24,26 @@ import { wasmIsBuilt } from "../testing/require-wasm.js";
 
 /**
  * {@link mockRuntimeConfig} with the bundled previewnet stack in place of its
- * test stack: the production bundle reads only a signed `stack`.
+ * test stack: the production bundle reads only a `stack`. The product
+ * is one previewnet serves.
  */
 function bundledRuntimeConfig() {
   const { testStack: _testStack, ...config } = mockRuntimeConfig();
-  return { ...config, stack: bundledTestStack() };
+  return {
+    ...config,
+    productId: asProductId("mock.testnet"),
+    stack: bundledTestStack(),
+  };
+}
+
+/** `stack` with its build config as `edit` leaves it. */
+function withConfig(
+  stack: BundledStack,
+  edit: (config: Record<string, unknown>) => void,
+): BundledStack {
+  const config = JSON.parse(new TextDecoder().decode(stack.config));
+  edit(config);
+  return { ...stack, config: new TextEncoder().encode(JSON.stringify(config)) };
 }
 
 /**
@@ -122,6 +136,42 @@ suite("real WASM core ↔ createMockHost bridge", () => {
     expect(() => parseProductId("not a product")).toThrow();
   });
 
+  it("opens a product only under an id the stack serves, and names that id", async () => {
+    const { WasmPairingHostRuntime, initSync } = await import(glueUrl.href);
+    const { createWasmRawCallbacks } =
+      await import("../generated/host-callbacks-adapter.js");
+    initSync({ module: readFileSync(wasmUrl) });
+    const { productId: _productId, ...hostConfig } = bundledRuntimeConfig();
+    const runtime = await WasmPairingHostRuntime.create(
+      {
+        ...createWasmRawCallbacks(createMockHost().callbacks),
+        requestWorkerTransition: () => {},
+      },
+      hostConfig,
+    );
+    const open = (productId: string) =>
+      runtime.productRuntime({ productId }, { emitFrame: () => {} });
+
+    // The bundled stack is previewnet, on `testnet`. A name under `dot` is
+    // that stack's own product, which the host asks for before it opens it,
+    // so the host and the core hold one id for it.
+    expect([
+      runtime.parseProductId(" Game.DOT "),
+      runtime.parseProductId("game.testnet"),
+      runtime.parseProductId("localhost:3000"),
+    ]).toEqual(["game.testnet", "game.testnet", "localhost:3000"]);
+    expect(() => runtime.parseProductId("game.paseo")).toThrow(
+      "the testnet stack serves no product under the id game.paseo",
+    );
+    expect(() => open("game.dot")).toThrow(
+      "the testnet stack serves no product under the id game.dot, which names its product game.testnet",
+    );
+    expect(() => open("game.paseo")).toThrow(
+      "the testnet stack serves no product under the id game.paseo",
+    );
+    open("game.testnet").dispose();
+  });
+
   it("distinguishes product IDs from shared labels in persisted storage keys", async () => {
     const { initSync, describeCoreStorageKey } = await import(glueUrl.href);
     initSync({ module: readFileSync(wasmUrl) });
@@ -192,36 +242,47 @@ suite("real WASM core ↔ createMockHost bridge", () => {
     );
   });
 
-  it("refuses a stack pointer without a key", async () => {
-    // A copy the host fetches later is checked against the pointer's key, so
-    // the production bundle refuses a pointer without one.
+  it("takes a stack link without a key only without reserved values", async () => {
+    // A testnet or dev build may ship an unsigned stack, such as a local
+    // previewnet-engine network. A build allowed reserved values pins its
+    // stack to copies signed with the key in the config's link, so the
+    // production bundle refuses a link without one there.
     const start = await pairingHostStarter();
-    const stack = bundledTestStack();
-    const pointer = new URL(stack.pointer);
-    pointer.searchParams.delete("key");
+    const keyless = (allowed: boolean) =>
+      withConfig(bundledTestStack(), (config) => {
+        const link = new URL(String(config.link));
+        link.searchParams.delete("key");
+        config.link = link.href;
+        config.reservedValues = { allowed };
+      });
 
-    await expect(start({ ...stack, pointer: pointer.href })).rejects.toThrow(
+    await expect(start(keyless(false))).resolves.toBeDefined();
+    await expect(start(keyless(true))).rejects.toThrow(
       "runtimeConfig.stack: stack pointer has no key",
     );
   });
 
   it("holds a stack to the reserved values its build adds", async () => {
-    // A build that reserves previewnet's TLD or one of its genesis hashes does
-    // not start previewnet, and one that allows its stack every reserved value
-    // has none of its own to add.
+    // A build that reserves previewnet's TLD or one of its genesis hashes
+    // does not start previewnet, and one that allows its stack every reserved
+    // value has none of its own to add.
     const start = await pairingHostStarter();
     const stack = bundledTestStack();
     const envelope = JSON.parse(new TextDecoder().decode(stack.descriptor));
     const genesisHash: string = JSON.parse(atob(envelope.payload)).chains[0]
       .genesisHash;
-    const reserving = (reservedValues: ReservedValuesPolicy) =>
-      start({ ...stack, reservedValues });
+    const reserving = (reservedValues: object) =>
+      start(
+        withConfig(stack, (config) => (config.reservedValues = reservedValues)),
+      );
 
-    await expect(reserving({ extraTlds: ["testnet"] })).rejects.toThrow(
+    await expect(
+      reserving({ allowed: false, extraTlds: ["testnet"] }),
+    ).rejects.toThrow(
       "runtimeConfig.stack: stack uses the reserved tld testnet",
     );
     await expect(
-      reserving({ extraGenesisHashes: [genesisHash] }),
+      reserving({ allowed: false, extraGenesisHashes: [genesisHash] }),
     ).rejects.toThrow(
       `runtimeConfig.stack: stack uses the reserved genesis hash ${genesisHash}`,
     );
@@ -234,25 +295,29 @@ suite("real WASM core ↔ createMockHost bridge", () => {
   });
 
   it("refuses a stack field it does not have", async () => {
-    // A retired or misspelt field would be read as absent, and a host on an
-    // older shape would meet a refusal that does not name its mistake.
+    // A host still passing the link and policy itself would have them read as
+    // absent, and would meet a refusal that does not name its mistake.
     const start = await pairingHostStarter();
-    const stack = { ...bundledTestStack(), allowsReservedValues: true };
+    const { config: _config, ...stack } = bundledTestStack();
 
-    await expect(start(stack)).rejects.toThrow(
-      "runtimeConfig.stack.allowsReservedValues is not a field; runtimeConfig.stack takes pointer, descriptor, reservedValues",
+    await expect(
+      start({
+        ...stack,
+        pointer: "polkadotapp://stack",
+      } as unknown as BundledStack),
+    ).rejects.toThrow(
+      "runtimeConfig.stack.pointer is not a field; runtimeConfig.stack takes config, descriptor",
     );
   });
 
-  it("refuses reserved values it cannot read in full", async () => {
-    // A field or entry the core skipped would leave the build reserving less
-    // than it wrote, with nothing to say so.
+  it("refuses a build config it cannot read", async () => {
+    // The config is the build's whole choice of stack and policy, so the core
+    // starts nothing from one that is not bytes or not in the format.
     const start = await pairingHostStarter();
     const stack = bundledTestStack();
-    const path = "runtimeConfig.stack.reservedValues";
-    const refusal = async (reservedValues: unknown) => {
+    const refusal = async (attempt: BundledStack) => {
       try {
-        await start({ ...stack, reservedValues } as BundledStack);
+        await start(attempt);
         return "started";
       } catch (error) {
         return String(error);
@@ -262,27 +327,20 @@ suite("real WASM core ↔ createMockHost bridge", () => {
     expect(
       await Promise.all(
         [
-          ["testnet"],
-          { extraTLDs: ["testnet"] },
-          { allowed: "true" },
-          { extraTlds: "testnet" },
-          { extraTlds: ["paseo", null] },
-          { extraTlds: [".testnet"] },
-          { extraTlds: ["kusama"] },
-          { extraGenesisHashes: ["0x1234"] },
-          { extraGenesisHashes: [new Uint8Array(31)] },
+          {
+            ...stack,
+            config: new TextDecoder().decode(stack.config),
+          } as unknown as BundledStack,
+          withConfig(stack, (config) => (config.$v = 2)),
+          withConfig(stack, (config) => (config.reservedValues = {})),
         ].map(refusal),
       ),
     ).toEqual([
-      `${path} must be an object`,
-      `${path}.extraTLDs is not a field; ${path} takes allowed, extraGenesisHashes, extraTlds`,
-      `${path}.allowed must be a boolean`,
-      `${path}.extraTlds must be an array`,
-      `${path}.extraTlds[1] must be a string`,
-      'runtimeConfig.stack: reserved tld ".testnet" is not one of dot, paseo, testnet',
-      'runtimeConfig.stack: reserved tld "kusama" is not one of dot, paseo, testnet',
-      `${path}.extraGenesisHashes[0]: expected 32-byte hex string, got 4 hex chars`,
-      `${path}.extraGenesisHashes[0] must be exactly 32 bytes, got 31`,
+      "runtimeConfig.stack.config must be a Uint8Array",
+      "runtimeConfig.stack.config: build config $v is 2; this core reads 1",
+      expect.stringContaining(
+        "runtimeConfig.stack.config: build config is malformed: missing field `allowed`",
+      ),
     ]);
   });
 
@@ -330,9 +388,11 @@ suite("real WASM core ↔ createMockHost bridge", () => {
     runtime.refreshStack();
     await settled();
 
-    const pointer = new URL(hostConfig.stack.pointer);
+    const { link } = JSON.parse(
+      new TextDecoder().decode(hostConfig.stack.config),
+    );
     const request = {
-      url: pointer.searchParams.get("url"),
+      url: new URL(link).searchParams.get("url"),
       maxBytes: 1024 * 1024,
     };
     expect(requests).toEqual([request, request]);
