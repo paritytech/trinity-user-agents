@@ -20,7 +20,7 @@ use crate::{
 			DeferredDurableTx, DomainId, DurableTxEntry, DurableTxId, PolicyParams, SubmissionPlan,
 			VerdictFailureKind,
 		},
-		policy::{PolicyError, Preparation, SubmissionPolicy},
+		policy::{PolicyError, Preparation, SubmissionPolicy, WaitCondition},
 	},
 	store::Db,
 };
@@ -100,10 +100,10 @@ impl ScriptedPolicy {
 		})
 	}
 
-	/// A policy, with nothing to say about any row yet, so every row
-	/// keeps waiting.
-	pub fn answering_nothing() -> Self {
-		Self::answering_with(|_| Ok(HashMap::new()))
+	/// A policy that answers every row it is asked about with a wait for
+	/// nothing in particular.
+	pub fn always_waiting() -> Self {
+		Self::answering_with(|ids| answer_all_with(ids, Preparation::Wait(WaitCondition::AskAgain)))
 	}
 
 	/// A policy, giving up on every row it is asked about.

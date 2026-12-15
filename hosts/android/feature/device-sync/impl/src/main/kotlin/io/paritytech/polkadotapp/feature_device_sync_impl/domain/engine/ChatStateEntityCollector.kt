@@ -11,7 +11,7 @@ class ChatStateEntityCollector @Inject constructor(
         val state = chatStateSyncUseCase.getChatState(changedAfter = checkpoint.takeIf { it != NOTHING_SYNCED_CHECKPOINT })
 
         return listOfNotNull(
-            state.pendingOutgoingRequests.takeIf { it.isNotEmpty() }?.let(SyncEntity::OutgoingRequestsAdded),
+            state.outgoingRequests.takeIf { it.isNotEmpty() }?.let(SyncEntity::OutgoingRequestsAdded),
             state.blockStates.takeIf { it.isNotEmpty() }?.let(SyncEntity::ChatsBlocked),
             state.processedIncomingRequests.takeIf { it.isNotEmpty() }?.let(SyncEntity::IncomingRequestsAdded),
             state.outgoingRequestUpdates.takeIf { it.isNotEmpty() }?.let(SyncEntity::OutgoingRequestsStatusUpdated),

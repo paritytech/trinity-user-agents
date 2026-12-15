@@ -1,6 +1,5 @@
 use core::time::Duration;
 use std::{
-	collections::HashMap,
 	sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
@@ -14,7 +13,7 @@ use crate::{
 		engine::pass::HEADS_READ_TIMEOUT,
 		model::{DomainId, DurableTxEntry, DurableTxFailureKind, DurableTxStatus, HeadKind},
 		oracle::{CompletionOracle, DurableRegistry, PassScope},
-		policy::Preparation,
+		policy::{Preparation, WaitCondition},
 		testing::{
 			DeferredTxHarness, FakeChain, GENESIS, ScriptedPolicy, ServesTestDomains,
 			answer_all_with, block, cascading_dependency, engine_with, extrinsic, insert,
@@ -402,12 +401,12 @@ fn a_settled_ledger_needs_no_head_subscription() {
 	assert_eq!(block_on(engine.run_until_settled()), Ok(()));
 }
 
-/// A policy with nothing to say about any row until `give_up` is set,
-/// and giving up on every row from then on.
+/// A policy waiting on every row until `give_up` is set, and giving up on
+/// every row from then on.
 fn giving_up_once_set(give_up: Arc<AtomicBool>) -> ScriptedPolicy {
 	ScriptedPolicy::answering_with(move |ids| match give_up.load(Ordering::SeqCst) {
 		true => answer_all_with(ids, Preparation::GiveUp),
-		false => Ok(HashMap::new()),
+		false => answer_all_with(ids, Preparation::Wait(WaitCondition::AskAgain)),
 	})
 }
 
@@ -415,7 +414,7 @@ fn giving_up_once_set(give_up: Arc<AtomicBool>) -> ScriptedPolicy {
 /// is all that runs on the next launch, so it must build it.
 #[test]
 fn recovery_builds_what_a_previous_process_left_waiting() {
-	let harness = DeferredTxHarness::with_policy(ScriptedPolicy::answering_nothing());
+	let harness = DeferredTxHarness::with_policy(ScriptedPolicy::always_waiting());
 	let id = harness.leave_waiting_from_previous_process();
 
 	let _running = run_in_background(harness.engine());
@@ -454,7 +453,7 @@ fn recovery_runs_until_waiting_transactions_are_decided() {
 /// it to resubscribe, however long another row waits to be built.
 #[test]
 fn a_lost_chain_fails_recovery_while_a_row_waits_to_be_built() {
-	let mut harness = DeferredTxHarness::with_policy(ScriptedPolicy::answering_nothing());
+	let mut harness = DeferredTxHarness::with_policy(ScriptedPolicy::always_waiting());
 	harness.insert_unwatched(extrinsic(1, 100, 64), None);
 	harness.leave_waiting_from_previous_process();
 	let running = run_in_background(harness.engine());
@@ -474,7 +473,7 @@ fn a_lost_chain_fails_recovery_while_a_row_waits_to_be_built() {
 /// next head drives fails it, and recovery then ends.
 #[test]
 fn recovery_fails_a_cascading_dependent_on_the_next_head() {
-	let harness = DeferredTxHarness::with_policy(ScriptedPolicy::answering_nothing());
+	let harness = DeferredTxHarness::with_policy(ScriptedPolicy::always_waiting());
 	let dependency = harness.insert_unwatched(extrinsic(1, 100, 64), None);
 	let dependent = harness.defer_with_dependencies(vec![cascading_dependency(dependency)]);
 	let running = run_in_background(harness.engine());

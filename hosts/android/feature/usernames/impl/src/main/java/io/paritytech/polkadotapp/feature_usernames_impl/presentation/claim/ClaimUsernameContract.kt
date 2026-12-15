@@ -56,6 +56,8 @@ interface ClaimUsernameContract {
 
     fun onPrivacyPolicyClicked()
 
+    fun onDownloadsPageClicked()
+
     fun onWalletCreated()
 
     fun onWalletRestored()

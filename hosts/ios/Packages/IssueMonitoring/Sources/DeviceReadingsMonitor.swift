@@ -137,7 +137,7 @@ private extension DeviceReadingsMonitor {
             coreCount: processInfo.activeProcessorCount,
             memoryTotalBytes: Double(processInfo.physicalMemory),
             memoryAvailableBytes: availablePhoneMemory(),
-            processMemoryBytes: processMemoryFootprint(),
+            processMemoryBytes: ProcessMemoryReader().read().footprintBytes.map(Double.init),
             storageFreeBytes: storage?.volumeAvailableCapacityForImportantUsage.map(Double.init),
             storageTotalBytes: storage?.volumeTotalCapacity.map(Double.init),
             thermalState: processInfo.thermalState.rawValue,
@@ -159,24 +159,6 @@ private extension DeviceReadingsMonitor {
 
         let pageCount = UInt64(statistics.free_count) + UInt64(statistics.inactive_count)
         return Double(pageCount * UInt64(pageSize))
-    }
-
-    func processMemoryFootprint() -> Double? {
-        machInfo(task_vm_info_data_t(), fetch: {
-            task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, $1)
-        }).map { Double($0.phys_footprint) }
-    }
-
-    func machInfo<Info>(
-        _ empty: Info,
-        fetch: (UnsafeMutablePointer<integer_t>, UnsafeMutablePointer<mach_msg_type_number_t>) -> kern_return_t
-    ) -> Info? {
-        var info = empty
-        var count = mach_msg_type_number_t(MemoryLayout<Info>.size / MemoryLayout<integer_t>.size)
-        let result = withUnsafeMutablePointer(to: &info) {
-            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { fetch($0, &count) }
-        }
-        return result == KERN_SUCCESS ? info : nil
     }
 
     @MainActor
