@@ -7,8 +7,7 @@ import Testing
 import TrUAPIHost
 @testable import polkadot_app
 
-/// `delete_room` removes the room and everything that the host keeps for it, as the core decides
-/// (`decideChatRoomDelete`). The ids in the names of the tests are the cases of the shared Option B acceptance list.
+/// `delete_room` removes the room and everything that the host keeps for it. The ids in the names of the tests are the cases of the shared Option B acceptance list.
 struct ChatRoomDeletionTests {
     private let facade = UserDataStorageTestFacade()
     private let bot = ChatSampleExtension(logger: StubLogger())

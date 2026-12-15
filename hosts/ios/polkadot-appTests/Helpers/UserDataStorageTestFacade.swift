@@ -6,7 +6,8 @@ import CoreData
 class UserDataStorageTestFacade: StorageFacadeProtocol {
     let databaseService: CoreDataServiceProtocol
 
-    init() {
+    /// `.serial` by default; pass `CoreDataConcurrencyPolicy.app` for the reader and writer split the app runs.
+    init(concurrencyMode: CoreDataConcurrencyMode = .serial) {
         let modelName = UserStorageParams.modelVersion.rawValue
         let subdirectory = UserStorageParams.modelDirectory
         let bundle = Bundle.main
@@ -27,7 +28,8 @@ class UserDataStorageTestFacade: StorageFacadeProtocol {
 
         let configuration = CoreDataServiceConfiguration(
             modelURL: modelURL!,
-            storageType: .inMemory
+            storageType: .inMemory,
+            concurrencyMode: concurrencyMode
         )
 
         databaseService = CoreDataService(configuration: configuration)

@@ -52,7 +52,7 @@ extension ChatExtensionDiscoverContext {
         return declarations
     }
 
-    /// The core decides the configuration (`decideChatRoomConfig`) from the one that the store holds, in the
+    /// The core decides the configuration (`chatRoomConfigDecision`) from the one that the store holds, in the
     /// transaction that creates the room. An unchanged configuration writes nothing, so an open room keeps its
     /// generation. A change of `productSource` discards the messages and the preview, so a room never shows the
     /// messages of the other store.
@@ -66,7 +66,7 @@ extension ChatExtensionDiscoverContext {
             let chatId = Chat.Id.chatExtension(extensionId, roomId: request.roomId)
             let existing: CDChat? = try context.first(for: .chat(for: chatId.rawRepresentation))
 
-            let decision = decideChatRoomConfig(
+            let decision = chatRoomConfigDecision(
                 stored: existing?.roomMetadata?.config,
                 requested: request.config,
                 support: chatHostRoomSupport,

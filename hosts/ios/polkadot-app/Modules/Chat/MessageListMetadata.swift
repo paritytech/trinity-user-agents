@@ -1,5 +1,4 @@
 import Foundation
-import TrUAPIHost
 
 struct MessageListMetadata {
     let chatMetadata: ChatMetadata
@@ -19,10 +18,7 @@ struct MessageListMetadata {
 
     /// The text that the room screen shows: the placeholder of the room while the screen shows no message.
     func placeholder(showsMessages: Bool) -> String? {
-        chatRoomPlaceholder(
-            placeholder: chatMetadata.roomPlaceholder,
-            history: showsMessages ? .holdsMessages : .empty
-        )
+        showsMessages ? nil : chatMetadata.roomPlaceholder
     }
 
     func isSeenByPeer(_ message: Chat.LocalMessage) -> Bool {

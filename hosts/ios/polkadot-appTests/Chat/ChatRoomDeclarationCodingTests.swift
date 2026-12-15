@@ -16,7 +16,7 @@ struct ChatRoomDeclarationCodingTests {
         let config = ChatRoomConfig(productSource: true, reactionDetails: false)
 
         let expected = Data([1, 0])
-        #expect(encodeChatRoomConfig(config: config, layout: chatDeclarationsLayout) == expected)
+        #expect(wireConfigBytes(config) == expected)
         #expect(decodeChatRoomConfig(bytes: expected) == config)
     }
 
@@ -74,4 +74,11 @@ private extension ChatRoomDeclarationCodingTests {
             ]
         )
     }
+}
+
+/// The stored bytes of a configuration in the wire layout, written out as the core pins them: one byte for
+/// `productSource`, then one for `reactionDetails` (`room_cfg_001_to_003` in the core). A change of that layout
+/// fails here and in the core.
+func wireConfigBytes(_ config: ChatRoomConfig) -> Data {
+    Data([config.productSource ? 1 : 0, config.reactionDetails ? 1 : 0])
 }

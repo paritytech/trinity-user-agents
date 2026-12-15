@@ -105,9 +105,9 @@ final class RustChatExecutionBridge: RustProductExecutionBridge, ChatHostBridge,
 
         // The text input is the default footer, so the store keeps no footer for it.
         let roomFooter: Chat.RoomFooter? =
-            switch chatRoomFooterWrite(kind: chatRoomFooterKind(footer: footer)) {
-            case .clear: nil
-            case .store: Chat.RoomFooter(footer)
+            switch footer {
+            case .textInput: nil
+            case .empty, .card: Chat.RoomFooter(footer)
             }
         try await chatMessaging.setRoomFooter(roomId: roomId, footer: roomFooter)
     }

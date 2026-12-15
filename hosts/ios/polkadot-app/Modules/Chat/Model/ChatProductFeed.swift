@@ -15,10 +15,6 @@ extension Chat {
             chatId.rawRepresentation
         }
 
-        static func stored(_ productMessageId: String, in chatId: Chat.Id) -> MessageId {
-            chatStoredMessageId(chatKey: chatKey(of: chatId), messageId: productMessageId)
-        }
-
         /// The id under which the product knows a stored message.
         static func product(_ storedId: MessageId, in chatId: Chat.Id) -> String {
             chatProductMessageId(chatKey: chatKey(of: chatId), storedId: storedId)

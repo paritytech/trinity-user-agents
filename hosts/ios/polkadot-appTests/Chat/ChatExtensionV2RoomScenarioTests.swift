@@ -30,7 +30,8 @@ struct ChatExtensionV2RoomScenarioTests {
         let chat = try #require(try await fixture.storedChat("lobby"))
         #expect(chat.roomMetadata == Chat.RoomMetadata(chatRelativeId: "lobby", name: "Lobby", icon: icon))
         // The default configuration of a new room changes nothing, so it starts no generation.
-        #expect(chat.roomPolicy == ProductRoomPolicy.defaults)
+        #expect(chat.roomConfig == .hostDefault)
+        #expect((chat.roomDeclarations?.configGeneration ?? 0) == 0)
         #expect(try await bridge.room(roomId: "lobby") == .hosted(config: .hostDefault))
         #expect(try await bridge.listRooms() == [ChatRoom(roomId: "lobby", participatingAs: .roomHost)])
     }
@@ -56,7 +57,7 @@ struct ChatExtensionV2RoomScenarioTests {
         #expect(chat.roomDeclarations?.preview == Chat.RoomPreview(preview))
         #expect(chat.roomDeclarations?.storedPreview.flatMap { decodeChatRoomPreview(bytes: $0, layout: .wire) }
             == preview)
-        #expect(chat.roomPolicy?.reportsSeen == false)
+        #expect(chat.roomConfig?.productSource == false)
         #expect(try await bridge.room(roomId: "lobby") == .hosted(config: config))
     }
 
@@ -188,7 +189,6 @@ struct ChatExtensionV2RoomScenarioTests {
         #expect(docked.roomFooter == .card(messageType: "scoreboard", payload: Data([0x5C, 0x0B])))
         #expect(docked.chatMetadata(using: registry).peerMetadata.input
             == .productCard(messageType: "scoreboard", payload: Data([0x5C, 0x0B])))
-        #expect(docked.roomPolicy?.footer == .empty)
 
         #expect(try await bridge.deleteRoom(roomId: "lobby") == .applied)
         #expect(try await fixture.storedChat("lobby") == nil)
@@ -207,11 +207,11 @@ struct ChatExtensionV2RoomScenarioTests {
     @Test func theSameConfigurationAgainKeepsTheGenerationOfAnOpenScreen() async throws {
         let bridge = await fixture.bridge()
         try await create(bridge, metadata: metadata, config: config, preview: nil)
-        let generation = try #require(try await fixture.storedChat("lobby")?.roomPolicy?.configGeneration)
+        let generation = try #require(try await fixture.storedChat("lobby")?.roomDeclarations?.configGeneration)
 
         _ = try await bridge.createRoom(roomId: "lobby", name: metadata.name, icon: nil, config: config)
 
-        #expect(try await fixture.storedChat("lobby")?.roomPolicy?.configGeneration == generation)
+        #expect(try await fixture.storedChat("lobby")?.roomDeclarations?.configGeneration == generation)
     }
 
     /// The chat list draws a product room from what the store holds, and the bot of the product asks for
@@ -258,18 +258,18 @@ struct ChatExtensionV2RoomScenarioTests {
         )
         var chats = provider.subscribeChat(by: fixture.chatId("lobby")).makeAsyncIterator()
         let opened = try #require(try await chats.next() ?? nil)
-        let generation = try #require(opened.roomPolicy?.configGeneration)
+        let generation = try #require(opened.roomDeclarations?.configGeneration)
 
         var changed = config
         changed.reactionDetails = false
         _ = try await bridge.createRoom(roomId: "lobby", name: metadata.name, icon: nil, config: changed)
 
         var reloaded = opened
-        while reloaded.roomPolicy?.configGeneration == generation {
+        while reloaded.roomDeclarations?.configGeneration == generation {
             reloaded = try #require(try await chats.next() ?? nil)
         }
 
-        #expect(reloaded.roomPolicy?.configGeneration == generation + 1)
+        #expect(reloaded.roomDeclarations?.configGeneration == generation + 1)
         #expect(reloaded.roomDeclarations?.effectiveConfig == changed)
     }
 }

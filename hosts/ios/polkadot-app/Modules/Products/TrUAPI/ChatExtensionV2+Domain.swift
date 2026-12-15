@@ -86,6 +86,6 @@ extension Chat.RoomDeclarations {
 
     /// The configuration that applies: the declared one, or the default.
     var effectiveConfig: ChatRoomConfig {
-        chatRoomPolicy(storedConfig: config, footer: nil).config
+        config.flatMap { decodeChatRoomConfig(bytes: $0) } ?? .hostDefault
     }
 }

@@ -1,4 +1,5 @@
 import Foundation
+import TrUAPIHost
 
 extension Chat.LocalModel {
     func peerMetadata(using registry: ChatExtensionsRegistering) -> Chat.PeerMetadata {
@@ -47,9 +48,20 @@ extension Chat.LocalModel {
             peerMetadata: peerMetadata,
             state: .created,
             peerSeenOrder: peerSeenOrder,
-            roomPolicy: roomPolicy,
+            roomConfig: roomConfig,
+            roomConfigGeneration: roomDeclarations?.configGeneration ?? 0,
             roomPlaceholder: roomDeclarations?.placeholder
         )
+    }
+
+    /// The configuration that applies to a product room: the declared one, or the default. Nil for a person chat.
+    var roomConfig: ChatRoomConfig? {
+        switch peer {
+        case .person:
+            nil
+        case .chatExtension:
+            roomDeclarations?.effectiveConfig ?? .hostDefault
+        }
     }
 
     private func footerInput(

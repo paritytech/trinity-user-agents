@@ -13,7 +13,7 @@ struct RustChatExecutionBridgeRoomTests {
         api.roomsToReturn = [roomInfo("r")]
         #expect(try await bridge.room(roomId: "r") == .hosted(config: .hostDefault))
 
-        api.declarations = declarations(config: encodeChatRoomConfig(config: wireConfig, layout: .wire))
+        api.declarations = declarations(config: wireConfigBytes(wireConfig))
         #expect(try await bridge.room(roomId: "r") == .hosted(config: wireConfig))
 
         // Bytes that hold no configuration read as not declared.
@@ -135,7 +135,7 @@ struct RustChatExecutionBridgeRoomTests {
         #expect(api.feedUpdates.map(\.update) == [.deleted(messageId: "m1")])
     }
 
-    /// The text input is the default footer, so the store keeps none for it (`chatRoomFooterWrite`).
+    /// The text input is the default footer, so the store keeps none for it.
     @Test func theTextInputFooterClearsTheStoredFooter() async throws {
         let bridge = await makeBridge()
 

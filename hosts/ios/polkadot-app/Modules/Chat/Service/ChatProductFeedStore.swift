@@ -17,7 +17,7 @@ protocol ChatProductFeedStoring: Sendable {
 
 /// Writes the feed updates of a product into the chat store.
 ///
-/// The core decides each update (`decideChatFeedUpdate`) from the facts that the store reads in the same
+/// The core prepares each update (`prepareChatFeedUpdate`) and decides it (`chatFeedDecision`) from the facts that the store reads in the same
 /// transaction, so the read, the decision and the write cannot interleave with another write. The rows go through
 /// `ChatMessageEntityMapper`, so the order, the last message of the chat and the unread marks stay correct.
 final class ChatProductFeedStore: ChatProductFeedStoring, @unchecked Sendable {
@@ -39,14 +39,14 @@ final class ChatProductFeedStore: ChatProductFeedStoring, @unchecked Sendable {
         roomId: String
     ) async throws -> ChatFeedOutcome {
         let chatId = Chat.Id.chatExtension(productId, roomId: roomId)
-        let lookup = chatFeedLookup(chatKey: Chat.ProductMessageId.chatKey(of: chatId), update: update)
+        let prepared = prepareChatFeedUpdate(chatKey: Chat.ProductMessageId.chatKey(of: chatId), update: update)
         let productOrigin = Chat.LocalMessage.Origin.chatExtension(productId)
 
         return try await databaseService.performWrite { [mapper] context in
             let chat: CDChat? = try context.first(for: .chat(for: chatId.rawRepresentation))
             let reader = FeedReader(chat: chat, productOrigin: productOrigin, context: context)
-            let target = persist ? try reader.firstMessage(of: lookup.target) : nil
-            let replyTarget = persist ? try lookup.replyTo.flatMap { try reader.firstMessage(of: $0) } : nil
+            let target = persist ? try reader.firstMessage(of: prepared.target) : nil
+            let replyTarget = persist ? try prepared.replyTo.flatMap { try reader.firstMessage(of: $0) } : nil
 
             let facts = ChatFeedFacts(
                 persist: persist,
@@ -55,7 +55,7 @@ final class ChatProductFeedStore: ChatProductFeedStoring, @unchecked Sendable {
                 replyTargetId: replyTarget?.stored.storedId
             )
 
-            switch decideChatFeedUpdate(lookup: lookup, facts: facts) {
+            switch chatFeedDecision(prepared: prepared, facts: facts) {
             case let .refuse(error):
                 return .refused(error: error)
             case let .apply(write):
@@ -87,7 +87,7 @@ enum ChatProductFeedStoreError: Error {
     case writeDoesNotMatchUpdate
 }
 
-/// A message that the store found at a candidate of the lookup, in the room of the update.
+/// A message that the store found at a candidate of the prepared update, in the room of the update.
 private struct FoundMessage {
     let stored: ChatStoredMessage
     let entity: CDChatMessage

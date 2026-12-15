@@ -7,7 +7,7 @@ import TrUAPIHost
 @testable import polkadot_app
 
 /// `update_feed` into a room that the host stores, through the rust chat bridge and the chat store. The store
-/// decides each update with the core rules (`decideChatFeedUpdate`). The ids in the names of the tests are the
+/// decides each update with the core rules (`chatFeedDecision`). The ids in the names of the tests are the
 /// cases of the shared Option B acceptance list.
 struct ChatProductFeedTests {
     private let fixture = ProductRoomFixture()
@@ -24,7 +24,7 @@ struct ChatProductFeedTests {
         )
 
         let stored = try #require(try await fixture.messages("lobby").last)
-        #expect(stored.messageId == Chat.ProductMessageId.stored("m1", in: fixture.chatId("lobby")))
+        #expect(stored.messageId == storedId("m1", in: fixture.chatId("lobby")))
         #expect(stored.origin == .chatExtension(fixture.productId))
         #expect(stored.content == .text("hi"))
         #expect(stored.status == .incoming(.new))
@@ -67,7 +67,7 @@ struct ChatProductFeedTests {
         )
 
         let contents = try await fixture.messages("lobby").map(\.content)
-        let firstId = Chat.ProductMessageId.stored("m1", in: fixture.chatId("lobby"))
+        let firstId = storedId("m1", in: fixture.chatId("lobby"))
         #expect(contents == [
             .text("question"),
             .reply(.init(messageId: user.messageId, ownContent: .init(text: "answer", attachments: nil))),
@@ -88,7 +88,7 @@ struct ChatProductFeedTests {
 
         let stored = try #require(try await fixture.messages("lobby").last)
         #expect(stored.origin == .chatExtension(fixture.productId))
-        #expect(stored.messageId == Chat.ProductMessageId.stored("m2", in: fixture.chatId("lobby")))
+        #expect(stored.messageId == storedId("m2", in: fixture.chatId("lobby")))
     }
 
     /// OPEN-REPLY-MISSING: the native chat quotes only a text, so a custom body that replies keeps no quote.
@@ -207,7 +207,7 @@ struct ChatProductFeedTests {
             )
         }
 
-        let original = Chat.ProductMessageId.stored("m1", in: fixture.chatId("lobby"))
+        let original = storedId("m1", in: fixture.chatId("lobby"))
         let messages = try await fixture.messages("lobby")
         let byId = Dictionary(uniqueKeysWithValues: messages.map { ($0.messageId, $0.content) })
         #expect(byId == [
@@ -294,12 +294,12 @@ struct ChatProductFeedTests {
         let editPrefix = Chat.ProductMessageId.editRecord(of: "")
 
         for chatId in chatIds {
-            let pushedPrefix = Chat.ProductMessageId.stored("", in: chatId)
+            let pushedPrefix = storedId("", in: chatId)
             #expect(pushedPrefix.hasPrefix("\(Chat.Id.ChatType.chatExtension.rawValue):"))
             #expect(!pushedPrefix.hasPrefix(editPrefix))
             #expect(!editPrefix.hasPrefix(pushedPrefix))
 
-            let editId = Chat.ProductMessageId.editRecord(of: Chat.ProductMessageId.stored("m1", in: chatId))
+            let editId = Chat.ProductMessageId.editRecord(of: storedId("m1", in: chatId))
             #expect(!editId.hasPrefix(pushedPrefix))
             #expect(Chat.ProductMessageId.product(editId, in: chatId) == editId)
         }
@@ -326,8 +326,8 @@ struct ChatProductFeedTests {
         }
 
         let chatId = fixture.chatId("lobby")
-        let first = Chat.ProductMessageId.stored("m1", in: chatId)
-        let second = Chat.ProductMessageId.stored("m2", in: chatId)
+        let first = storedId("m1", in: chatId)
+        let second = storedId("m2", in: chatId)
         let messages = try await fixture.messages("lobby")
         #expect(messages.map(\.messageId) == [first, second, Chat.ProductMessageId.editRecord(of: first)])
         #expect(messages.map(\.content) == [
@@ -352,7 +352,7 @@ struct ChatProductFeedTests {
             update: .edited(messageId: "m1", body: .text(text: "final"), editedAt: 1_700_000_000_500),
             persist: true
         )
-        let original = Chat.ProductMessageId.stored("m1", in: fixture.chatId("lobby"))
+        let original = storedId("m1", in: fixture.chatId("lobby"))
         let editId = Chat.ProductMessageId.editRecord(of: original)
         let stored = try await fixture.messages("lobby").map(\.content)
 
@@ -493,7 +493,7 @@ struct ChatProductFeedTests {
             update: .reactionRemoved(messageId: "m1", participantId: "contact", emoji: "👍"),
             persist: true
         ) == .applied)
-        #expect(try await reactions(of: Chat.ProductMessageId.stored("m1", in: fixture.chatId("lobby"))).isEmpty)
+        #expect(try await reactions(of: storedId("m1", in: fixture.chatId("lobby"))).isEmpty)
     }
 
     /// FEED-REACT-001 and the user check of the core rules, which the store repeats.
@@ -515,7 +515,7 @@ struct ChatProductFeedTests {
             update: .reactionPlaced(messageId: "m9", participantId: "alice", emoji: "👍"),
             persist: true
         ) == .refused(error: .unknownMessage))
-        #expect(try await reactions(of: Chat.ProductMessageId.stored("m1", in: fixture.chatId("lobby"))).isEmpty)
+        #expect(try await reactions(of: storedId("m1", in: fixture.chatId("lobby"))).isEmpty)
     }
 
     // MARK: - Status
@@ -578,7 +578,7 @@ struct ChatProductFeedTests {
         )
         // A row of another room holds the id of the edit row of m1, so the edit fails at its last write.
         _ = try await fixture.context.createRoom(for: fixture.bot, roomId: "other", name: "Other", icon: nil)
-        let stored = Chat.ProductMessageId.stored("m1", in: fixture.chatId("lobby"))
+        let stored = storedId("m1", in: fixture.chatId("lobby"))
         try await fixture.save(fixture.userMessage(
             .text("elsewhere"),
             roomId: "other",
@@ -741,4 +741,10 @@ private extension ChatProductFeedTests {
     func reactions(of storedId: String) async throws -> [String] {
         try await fixture.messages("lobby").first { $0.messageId == storedId }?.reactions.map(\.emoji) ?? []
     }
+}
+
+/// The id under which the store keeps a pushed message, written out in the format the core pins
+/// (`<chat key>/<message id>`), so a change of that format fails here too.
+private func storedId(_ productMessageId: String, in chatId: Chat.Id) -> Chat.MessageId {
+    "\(chatId.rawRepresentation)/\(productMessageId)"
 }

@@ -7,7 +7,7 @@ import TrUAPIHost
 @testable import polkadot_app
 
 /// `create_room` keeps the room and its configuration in one transaction, as the core decides
-/// (`decideChatRoomConfig`). The ids in the names of the tests are the cases of the shared Option B acceptance list.
+/// (`chatRoomConfigDecision`). The ids in the names of the tests are the cases of the shared Option B acceptance list.
 struct ChatRoomDeclarationsStoreTests {
     private let fixture = ProductRoomFixture()
 
@@ -77,7 +77,7 @@ struct ChatRoomDeclarationsStoreTests {
         let chat = try #require(try await fixture.storedChat("lobby"))
         #expect(chat.message == nil)
         #expect(chat.roomMetadata?.name == "Lobby")
-        #expect(chat.roomPolicy?.messageStore == .host)
+        #expect(chat.roomConfig?.productSource == false)
         #expect(chat.roomDeclarations?.storedPreview == nil)
         #expect(chat.roomDeclarations?.preview == .hostDefault)
         #expect(chat.roomDeclarations?.configGeneration == 1)
@@ -125,7 +125,7 @@ private extension ChatRoomDeclarationsStoreTests {
         let chatId = fixture.chatId("lobby").rawRepresentation
         try await fixture.storageFacade.databaseService.performWrite { context in
             let chat: CDChat? = try context.first(for: .chat(for: chatId))
-            chat?.roomMetadata?.config = encodeChatRoomConfig(config: config, layout: .wire)
+            chat?.roomMetadata?.config = wireConfigBytes(config)
         }
     }
 }

@@ -8,12 +8,13 @@ import TrUAPIHost
 /// The chat store of one product on an in-memory database, reached the way the rust chat bridge reaches it:
 /// through a bound `ProductChatSurface` and a real `ChatExtensionDiscoverContext`.
 final class ProductRoomFixture {
-    let storageFacade = UserDataStorageTestFacade()
+    let storageFacade: UserDataStorageTestFacade
     let bot = ProductRoomBotStub()
     let context: ChatExtensionDiscoverContext
     let surface = ProductChatSurface()
 
-    init() {
+    init(concurrencyMode: CoreDataConcurrencyMode = .serial) {
+        storageFacade = UserDataStorageTestFacade(concurrencyMode: concurrencyMode)
         context = ChatExtensionDiscoverContext(
             settings: InMemorySettingsManager(),
             storageFacade: storageFacade,
