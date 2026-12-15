@@ -16,6 +16,7 @@ use crate::{ProductId, ProductIdError};
 #[derive(
 	Debug, Clone, Copy, PartialEq, strum::EnumString, strum::IntoStaticStr, strum::VariantArray,
 )]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 pub enum PrivilegedProduct {
 	/// Humanity: its ring-VRF domain holds the person keys and its account 0
 	/// is the RFC-0028 identity account.
