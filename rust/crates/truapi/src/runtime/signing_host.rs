@@ -359,6 +359,16 @@ impl crate::nft::ItemSigner for SigningHost {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+impl crate::product_transactions::ProductSigner for SigningHost {
+	fn product_signer(
+		&self,
+		origin: &truapi::latest::ProductAccountId,
+	) -> Result<crate::host_internal::extrinsic::Sr25519Signer, AuthorityError> {
+		self.wallet.product_signer(origin)
+	}
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 impl crate::nft::ItemSecrets for SigningHost {
 	fn derive_item_secrets(
 		&self,
