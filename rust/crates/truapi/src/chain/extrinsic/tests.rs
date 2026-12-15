@@ -31,29 +31,31 @@ use super::{
 	version::choose_extrinsic_version, well_known::default_value_for_type,
 };
 use crate::{
-	chain::{HashAndNumber, MortalExtrinsic, extrinsic::tests::offline_source::OfflineSource},
-	host_logic::dotns_gateway::AsDotnsGatewayExtension,
+	chain::{HashAndNumber, MortalExtrinsic},
 	host_internal::extrinsic::{
 		Sr25519Signer,
 		tests::{bulletin_chain_state, split_v4},
 	},
+	host_logic::dotns_gateway::AsDotnsGatewayExtension,
 };
 
 const PEOPLE: &[u8] = include_bytes!(concat!(
 	env!("CARGO_MANIFEST_DIR"),
 	"/tests/fixtures/paseo-next-v2-metadata-v16.scale"
 ));
-const ASSET_HUB: &[u8] = include_bytes!(concat!(
+pub const ASSET_HUB: &[u8] = include_bytes!(concat!(
 	env!("CARGO_MANIFEST_DIR"),
 	"/tests/fixtures/paseo-next-asset-hub-3004000-metadata.scale"
 ));
 
-const GENESIS: [u8; 32] = [0xab; 32];
+pub const GENESIS: [u8; 32] = [0xab; 32];
 const BIRTH: HashAndNumber = HashAndNumber { hash: H256([0x11; 32]), number: 100 };
 
 mod offline_source;
 
-fn runtime(metadata_bytes: &[u8]) -> RuntimeAtBirth {
+pub use offline_source::OfflineSource;
+
+pub fn runtime(metadata_bytes: &[u8]) -> RuntimeAtBirth {
 	RuntimeAtBirth {
 		birth: BIRTH,
 		spec_version: 1_000_000,
@@ -62,7 +64,7 @@ fn runtime(metadata_bytes: &[u8]) -> RuntimeAtBirth {
 	}
 }
 
-fn test_signer() -> Sr25519Signer {
+pub fn test_signer() -> Sr25519Signer {
 	let keypair = schnorrkel::MiniSecretKey::from_bytes(&[3; 32])
 		.unwrap()
 		.expand_to_keypair(schnorrkel::ExpansionMode::Ed25519);
@@ -83,7 +85,9 @@ fn bulletin() -> OfflineSource {
 	OfflineSource::new(H256(bulletin_chain_state().genesis_hash), bulletin_runtime())
 }
 
-fn build_offline(builder: ExtrinsicBuilder<'_>) -> Result<MortalExtrinsic, ExtrinsicBuildError> {
+pub fn build_offline(
+	builder: ExtrinsicBuilder<'_>,
+) -> Result<MortalExtrinsic, ExtrinsicBuildError> {
 	block_on(builder.build())
 }
 
