@@ -1331,8 +1331,8 @@ public final class TrUAPIHostRuntime: @unchecked Sendable {
         inner.stackStatus()
     }
 
-    /// Fetch the descriptor now without waiting. Does nothing before
-    /// ``setStack(_:)``.
+    /// Fetch the descriptor and check the stack's DUB now without waiting.
+    /// Does nothing before ``setStack(_:)``.
     public func refreshStack() {
         inner.refreshStack()
     }

@@ -5,7 +5,8 @@ use std::{
 };
 
 use crate::platform::{
-	AuthPresenter, AuthState, ChainProvider, DevicePermissionStatus, ExecutableKind, HostChain,
+	AuthPresenter, AuthState, ChainProvider, DevicePermissionStatus, DubCheckError, ExecutableKind,
+	HostChain,
 	LocaleHost, PermissionAuthorizationRequest, PermissionAuthorizationStatus, PermissionDecision,
 	PreimageHost, ProductContext, ProductId, ProductStorage, ProductStorageKey, ProviderError,
 	StackFetchRequest, StackFetchResponse, StackRefreshOutcome, StackServices, StackStatus,
@@ -29,10 +30,10 @@ use crate::{
 };
 
 use super::{
-	callbacks::{HostCallbacks, NativeChatCallbacks, NativeGameCallbacks},
+	callbacks::{HostCallbacks, NativeChatCallbacks, NativeDubCheckCallbacks, NativeGameCallbacks},
 	config::{
 		HostRuntimeConfig, NativeResolvedHostRuntimeConfig, NativeRuntimeConfigError,
-		ProductExecutionConfig, native_host_platform,
+		ProductExecutionConfig, check_stack_dub_for_claim, native_host_platform,
 	},
 	errors::HostRejection,
 	events::NativeEventBus,
@@ -2670,6 +2671,99 @@ fn a_host_takes_its_services_from_the_copy_its_next_runtime_starts_from() {
 			("second".to_owned(), true),
 			("second".to_owned(), false),
 		)
+	);
+}
+
+/// The account the DUB of [`ClaimHost`] names as its attester.
+const CLAIM_ATTESTER: [u8; 32] = [0xa7; 32];
+
+/// The DUB the stack of [`claim_stack`] names.
+const CLAIM_DUB: &str = "https://dub.test/";
+
+/// The genesis hash of the People chain of [`claim_stack`].
+const CLAIM_PEOPLE: [u8; 32] = [0xa2; 32];
+
+/// The stack a host bundles, on `paseo` with its DUB at [`CLAIM_DUB`].
+fn claim_stack() -> crate::native::BundledStack {
+	let descriptor =
+		crate::test_support::test_descriptor("paseo", CLAIM_PEOPLE, [0xbb; 32], [0xcc; 32]);
+	let descriptor = crate::test_support::with_host_services(descriptor, CLAIM_DUB);
+	native_bundled_stack(&descriptor, serde_json::json!({ "allowed": false }))
+}
+
+/// A host with no runtime yet. Its DUB names [`CLAIM_ATTESTER`], its stack
+/// server serves `served`, and its People chain, [`CLAIM_PEOPLE`], holds
+/// `attestations_left` for the attester, or no entry when `None`.
+struct ClaimHost {
+	attestations_left: Option<u32>,
+	served: serde_json::Value,
+}
+
+#[async_trait::async_trait]
+impl NativeDubCheckCallbacks for ClaimHost {
+	async fn fetch_stack_descriptor(
+		&self,
+		request: StackFetchRequest,
+	) -> Result<StackFetchResponse, HostRejection> {
+		let bytes = if request.url == format!("{CLAIM_DUB}api/v1/attester") {
+			crate::test_support::dub_attester_answer(&CLAIM_ATTESTER)
+		} else {
+			crate::test_support::sign_test_descriptor(&self.served).1
+		};
+		Ok(StackFetchResponse::Document { bytes, etag: None })
+	}
+
+	async fn people_storage(&self, key: Vec<u8>) -> Result<Option<Vec<u8>>, HostRejection> {
+		if key == crate::test_support::block_zero_hash_key() {
+			return Ok(Some(CLAIM_PEOPLE.to_vec()));
+		}
+		let allowance_key = crate::test_support::attestation_allowance_key(&CLAIM_ATTESTER);
+		Ok(self
+			.attestations_left
+			.filter(|_| key == allowance_key)
+			.map(|left| left.encode()))
+	}
+}
+
+/// A host claims usernames before it has a runtime, so the check runs on the
+/// host's own callbacks. The claim gets the DUB's attester while People holds
+/// attestations for it. When People holds none, the core fetches the stack
+/// before it refuses. A newer copy with another DUB is stored and the host is
+/// told to restart; one with the same DUB leaves the claim refused.
+#[test]
+fn a_claim_checks_the_dub_through_the_hosts_callbacks() {
+	let newer = |dub| {
+		let descriptor = crate::test_support::published_test_descriptor(2, "first", CLAIM_PEOPLE);
+		crate::test_support::with_dub(descriptor, dub)
+	};
+	let check = |attestations_left, served| {
+		let directory = tempfile::tempdir().expect("a temporary directory");
+		let database_directory = directory.path().to_string_lossy().into_owned();
+		let services = claim_stack()
+			.launch_services(database_directory.clone())
+			.expect("the bundled copy names every service");
+		let host = Arc::new(ClaimHost { attestations_left, served });
+		let outcome = futures::executor::block_on(check_stack_dub_for_claim(
+			claim_stack(),
+			database_directory.clone(),
+			services,
+			host,
+		));
+		let next_start = claim_stack().launch_services(database_directory);
+		(outcome, next_start.expect("the stored copy names every service").dub)
+	};
+
+	assert_eq!(
+		[
+			check(Some(3), newer("https://other-dub.test/")),
+			check(None, newer(CLAIM_DUB)),
+			check(None, newer("https://other-dub.test/")),
+		],
+		[
+			(Ok(CLAIM_ATTESTER), CLAIM_DUB.to_owned()),
+			(Err(DubCheckError::OutOfService { attester: CLAIM_ATTESTER }), CLAIM_DUB.to_owned()),
+			(Err(DubCheckError::RestartRequired), "https://other-dub.test/".to_owned()),
+		],
 	);
 }
 

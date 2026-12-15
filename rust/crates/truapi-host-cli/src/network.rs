@@ -165,7 +165,7 @@ pub struct DescriptorRefresh {
 impl DescriptorRefresh {
 	fn start(&self) {
 		let spawner = truapi::Spawner::new(tokio::runtime::Handle::current());
-		let _ = self.refresh.start(Box::new(self.host.clone()), &spawner);
+		let _ = self.refresh.start(Box::new(self.host.clone()), None, &spawner);
 	}
 }
 

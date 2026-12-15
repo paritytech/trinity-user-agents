@@ -575,10 +575,10 @@ pub trait NativeScannerCallbacks: Send + Sync {
 #[uniffi::export(rust, foreign)]
 #[async_trait::async_trait]
 pub trait NativeStackCallbacks: Send + Sync {
-	/// Fetch the stack's descriptor over HTTP, as `request` describes, with
-	/// the host's HTTP client. Fail when the server gave no usable answer:
-	/// the status reports the failure's reason. The core awaits this on a
-	/// background thread, and counts a fetch that takes too long as failed.
+	/// Fetch the stack's descriptor, or its DUB's attester, over HTTP with the
+	/// host's HTTP client, as `request` describes. Fail when the server gave
+	/// no usable answer. The core awaits this on a background thread and
+	/// counts a slow fetch as failed.
 	async fn fetch_stack_descriptor(
 		&self,
 		request: StackFetchRequest,
@@ -605,6 +605,25 @@ pub trait NativeStackCallbacks: Send + Sync {
 	///
 	/// [`StackServices::chain_config`]: crate::platform::StackServices::chain_config
 	fn chain_config_changed(&self);
+}
+
+/// Host callbacks for `check_stack_dub_for_claim`, the DUB check a host runs
+/// before a username claim, when it has no runtime yet.
+#[uniffi::export(rust, foreign)]
+#[async_trait::async_trait]
+pub trait NativeDubCheckCallbacks: Send + Sync {
+	/// Fetch the DUB's attester or the stack's descriptor the way
+	/// [`NativeStackCallbacks::fetch_stack_descriptor`] does. The core counts
+	/// a slow fetch as failed.
+	async fn fetch_stack_descriptor(
+		&self,
+		request: StackFetchRequest,
+	) -> Result<StackFetchResponse, HostRejection>;
+
+	/// The raw SCALE value under `key` on the chain the host reads as People,
+	/// or `None` when there is none. Fail when People can't be read. The core
+	/// counts a slow read as failed.
+	async fn people_storage(&self, key: Vec<u8>) -> Result<Option<Vec<u8>>, HostRejection>;
 }
 
 /// Native funding overlay. A host with a funding modality passes an

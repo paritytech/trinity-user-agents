@@ -7,7 +7,8 @@ use trinity_stack::{Descriptor, Pointer};
 use truapi::{
 	latest::GenericError,
 	platform::{
-		StackFetchRequest, StackFetchResponse, StackHost, StackRefreshOutcome, StackStatus,
+		StackFetchRequest, StackFetchResponse, StackFetcher, StackHost, StackRefreshOutcome,
+		StackStatus,
 	},
 };
 
@@ -63,7 +64,7 @@ impl CliStackHost {
 }
 
 #[async_trait::async_trait]
-impl StackHost for CliStackHost {
+impl StackFetcher for CliStackHost {
 	/// Refuses a copy the CLI cannot run as a failed fetch, so the core keeps
 	/// the one it holds. A copy that does not open under the pointer is passed
 	/// on for the core to refuse with its own reason.
@@ -89,7 +90,9 @@ impl StackHost for CliStackHost {
 		}
 		Ok(StackFetchResponse::Document { bytes, etag })
 	}
+}
 
+impl StackHost for CliStackHost {
 	fn stack_changed(&self, status: StackStatus) {
 		let url = self.pointer.url();
 		if status.restart_required {
