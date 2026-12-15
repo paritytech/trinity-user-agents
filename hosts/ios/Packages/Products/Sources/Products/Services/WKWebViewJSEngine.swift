@@ -270,7 +270,7 @@ extension WKWebViewJSEngine: WKNavigationDelegate {
     }
 
     public func webViewWebContentProcessDidTerminate(_: WKWebView) {
-        logger.error("JSEngine WebView process terminated")
+        logger.error("JSEngine WebView process terminated: \(engineBaseUrl.logDescription)")
 
         guard initContinuation == nil else {
             completeInitialization(error: JSEngineError.processTerminated)

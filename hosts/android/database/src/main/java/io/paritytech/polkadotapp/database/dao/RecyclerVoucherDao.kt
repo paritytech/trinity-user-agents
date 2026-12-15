@@ -79,6 +79,16 @@ interface RecyclerVoucherDao {
         }
     }
 
+    @Query("UPDATE recycler_vouchers SET aliasUnloaded = :aliasUnloaded WHERE ringVrfPublicKey = :ringVrfPublicKey")
+    suspend fun updateAliasUnloaded(ringVrfPublicKey: ByteArray, aliasUnloaded: Boolean)
+
+    @Transaction
+    suspend fun updateAliasUnloadedStates(updates: List<RecyclerVoucherAliasUpdate>) {
+        updates.forEach { update ->
+            updateAliasUnloaded(ringVrfPublicKey = update.ringVrfPublicKey, aliasUnloaded = update.aliasUnloaded)
+        }
+    }
+
     @Query("SELECT * FROM recycler_vouchers WHERE installationId = :installationId AND ringVrfKeyIndex IN (:indices)")
     suspend fun getByRingVrfKeyIndices(installationId: ByteArray, indices: List<Int>): List<RecyclerVoucherLocal>
 
@@ -108,4 +118,9 @@ class RecyclerVoucherLocationUpdate(
     val maxRecyclerFungibility: Int?,
     /** Null clears the stored count, so no deadline is ever computed from a stale one. */
     val recyclerUnloaded: Int?
+)
+
+class RecyclerVoucherAliasUpdate(
+    val ringVrfPublicKey: ByteArray,
+    val aliasUnloaded: Boolean,
 )
