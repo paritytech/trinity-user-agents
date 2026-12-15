@@ -873,3 +873,6 @@ impl Drop for ScanClaim<'_> {
 		self.0.store(false, Ordering::Release);
 	}
 }
+
+#[cfg(test)]
+mod tests;
