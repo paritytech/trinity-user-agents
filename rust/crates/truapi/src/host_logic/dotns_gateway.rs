@@ -30,7 +30,7 @@ use crate::{
 	},
 	dotns_views::{declares_release_at_least, network_tld, protocol_component, tld_node},
 	host_logic::product_account::{index_bytes, personhood_context},
-	platform::{MAX_DNS_LABEL_LEN, is_dns_label},
+	platform::{MAX_DNS_LABEL_LEN, ProductIdError, is_dns_label},
 };
 
 pub use crate::dotns_views::read_view;
@@ -43,7 +43,9 @@ const GATEWAY_CONTEXT_INDEX: u32 = 3;
 /// Ring-VRF context for `register_name` proofs on the network whose product
 /// names end in `network_suffix`. Matches `Pallet::proof_context` in the
 /// gateway pallet.
-pub fn register_proof_context(network_suffix: &[u8]) -> [u8; 32] {
+///
+/// Fails when `network_suffix` is not a dotNS TLD.
+pub fn register_proof_context(network_suffix: &[u8]) -> Result<[u8; 32], ProductIdError> {
 	personhood_context(network_suffix, &index_bytes(GATEWAY_CONTEXT_INDEX))
 }
 

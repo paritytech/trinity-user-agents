@@ -23,7 +23,7 @@ use std::str::FromStr;
 use thiserror::Error;
 
 use super::keyed_hash;
-use crate::platform::{PrivilegedProduct, ProductId};
+use crate::platform::{PrivilegedProduct, ProductId, ProductIdError};
 
 const JUNCTION_ID_LEN: usize = 32;
 /// The reserved personhood product id on the network with `network_suffix`:
@@ -76,17 +76,37 @@ pub fn index_bytes(index: u32) -> [u8; 32] {
 	bytes
 }
 
-/// Ring-VRF context the personhood product `peopl.<network_suffix>` owns at
-/// `suffix`: `blake2b256("product/peopl." ‖ network_suffix ‖ "/" ‖ suffix)`.
-pub fn personhood_context(network_suffix: &[u8], suffix: &[u8; 32]) -> [u8; 32] {
-	const PREFIX: &[u8] = b"product/peopl.";
+/// Ring-VRF proof context `product_id` owns at the 32-byte `suffix`:
+/// `blake2b256("product/" ‖ product_id ‖ "/" ‖ suffix)`. Every product-scoped
+/// context, built-in or product-requested, is this one derivation.
+///
+/// RFC-0022 `ProductProofContext`:
+/// <https://github.com/paritytech/trinity-user-agents/blob/main/docs/rfcs/0022-account-derivations.md#productproofcontext-rfc-0004>
+pub fn product_context(product_id: &ProductId, suffix: &[u8; 32]) -> [u8; 32] {
+	const PREFIX: &[u8] = b"product/";
+	let product_id = product_id.as_str().as_bytes();
 	let mut preimage =
-		Vec::with_capacity(PREFIX.len() + network_suffix.len() + b"/".len() + suffix.len());
+		Vec::with_capacity(PREFIX.len() + product_id.len() + b"/".len() + suffix.len());
 	preimage.extend_from_slice(PREFIX);
-	preimage.extend_from_slice(network_suffix);
+	preimage.extend_from_slice(product_id);
 	preimage.push(b'/');
 	preimage.extend_from_slice(suffix);
 	sp_crypto_hashing::blake2_256(&preimage)
+}
+
+/// Ring-VRF context the personhood product `peopl.<network_suffix>` owns at
+/// `suffix`, for a `network_suffix` read from chain storage.
+///
+/// Fails when `network_suffix` is not a dotNS TLD.
+pub fn personhood_context(
+	network_suffix: &[u8],
+	suffix: &[u8; 32],
+) -> Result<[u8; 32], ProductIdError> {
+	let network_suffix = core::str::from_utf8(network_suffix).map_err(|_| {
+		ProductIdError::Invalid { input: String::from_utf8_lossy(network_suffix).into_owned() }
+	})?;
+	let personhood = PrivilegedProduct::Personhood.product_id(network_suffix)?;
+	Ok(product_context(&personhood, suffix))
 }
 
 /// Internal 32-byte derivation index for a wire-level account selector.

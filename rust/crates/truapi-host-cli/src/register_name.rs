@@ -190,8 +190,9 @@ pub async fn register_name(config: &RegisterNameConfig) -> Result<()> {
 		block_hash: at,
 	};
 	let network_suffix = alloc::slot::read_network_suffix(&ah_rpc).await?;
-	let ring_proof =
-		signer.prove(&ring_params, &register_proof_context(&network_suffix), &proof_message)?;
+	let context = register_proof_context(&network_suffix)
+		.context("Asset Hub's network suffix is not a dotNS TLD")?;
+	let ring_proof = signer.prove(&ring_params, &context, &proof_message)?;
 
 	// Asset Hub only verifies proofs against root revisions it has imported
 	// from People; wait for this one before building, so the extrinsic is born
