@@ -1285,7 +1285,7 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
     // Co-owns the adapter alongside the generated FfiConverter handle map,
     // which is what actually keeps the callback object alive for the runtime.
     private val callbackRetainer: HostCallbacks = HostCallbackAdapter(bridge)
-    private var closed = false
+    private val closed = AtomicBoolean(false)
     private val inner = NativeTrUApiHostRuntime.withRuntimeConfig(callbackRetainer, runtimeConfig, workerEngine)
 
     // Co-owns the contacts adapter for as long as the runtime holds it.
@@ -1530,15 +1530,27 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
 
     /** Report the current state and every subsequent change until shutdown. */
     fun workerExecutionState(productId: ProductId): Flow<WorkerState> =
-        workerStates { observer -> observeWorkerExecution(productId, observer) }
+        workerStates { observer ->
+            workerCall(onClosed = { null }) { inner.observeWorkerExecution(productId, observer) }
+        }
 
-    @Synchronized
-    private fun observeWorkerExecution(productId: ProductId, observer: WorkerObserver): NativeSubscription? =
-        if (closed) null else inner.observeWorkerExecution(productId, observer)
+    private inline fun <T> workerCall(
+        onClosed: () -> T = { error("TrUAPIHostRuntime is closed") },
+        call: () -> T,
+    ): T {
+        if (closed.get()) return onClosed()
+        return try {
+            call()
+        } catch (failure: IllegalStateException) {
+            // UniFFI keeps the handle alive during a call, but close can win before entry.
+            if (!inner.uniffiIsDestroyed) throw failure
+            onClosed()
+        }
+    }
 
     /** The first claim requests a start. Returns null for a product outside the host's stack. */
     fun claimWorker(productId: ProductId): WorkerClaim? =
-        inner.claimWorker(productId)?.let(::WorkerClaim)
+        workerCall { inner.claimWorker(productId) }?.let(::WorkerClaim)
 
     /** Resolve a worker's tree and report material failures to the execution that drew it. */
     fun resolveWorkerMaterials(
@@ -1547,7 +1559,7 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
         context: RenderContext,
         floatFilterable: Boolean,
     ): MaterialsResolution = MaterialsResolution { observer ->
-        inner.resolveWorkerMaterials(execution, tree, context, floatFilterable, observer)
+        workerCall { inner.resolveWorkerMaterials(execution, tree, context, floatFilterable, observer) }
     }
 
     /**
@@ -1555,10 +1567,10 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
      * [ProductRuntimeException.NotConnected] while the worker is not running.
      */
     fun publishWorkerRendererAction(productId: ProductId, action: HostRendererActionSubscribeItem) =
-        inner.publishWorkerRendererAction(productId, action)
+        workerCall { inner.publishWorkerRendererAction(productId, action) }
 
     /** Replace a claimed worker while keeping its claims active. */
-    fun reloadWorker(productId: ProductId) = inner.reloadWorker(productId)
+    fun reloadWorker(productId: ProductId) = workerCall { inner.reloadWorker(productId) }
 
     /**
      * Forget one product: revoke its grants and Allow once answers, then
@@ -1860,12 +1872,13 @@ class TrUAPIHostRuntime @Throws(NativeRuntimeConfigException::class) constructor
      */
     fun nextStatementRenewalDelay(): java.time.Duration = inner.nextStatementRenewalDelay()
 
-    @Synchronized
     override fun close() {
-        if (closed) return
-        closed = true
-        inner.shutdownProductWorkers()
-        inner.close()
+        if (!closed.compareAndSet(false, true)) return
+        try {
+            inner.shutdownProductWorkers()
+        } finally {
+            inner.close()
+        }
     }
 }
 

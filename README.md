@@ -250,6 +250,8 @@ claims the worker. The claim ends with the Chat extension. A worker already
 running for Pocket uses the same surface.
 The entry module and its same-origin imports can fail startup.
 An exception in a separate page script leaves the worker running.
+The [Android SDK](android/truapi-host/README.md#shared-product-workers) closes
+worker state streams and rejects new worker commands when the runtime closes.
 A native wallet that runs its own SSO transport opens one SSO service per peer with `openSsoService` and passes it each incoming message; `prepareDisconnectRequest` builds a wallet-initiated disconnect. The core binds each service to the wallet activation that authenticated the peer. The [iOS SDK guide](ios/truapi-host/README.md#sso-session-handling) and the [Android SDK guide](android/truapi-host/README.md#sso-session-handling) give the call sequence.
 See the core's [inter-host SSO design](rust/crates/truapi/RUNTIME.md#inter-host-sso)
 for typed handlers, canonical resource types, and consent bound to the signing session.

@@ -8,6 +8,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -23,14 +24,20 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import uniffi.truapi.HostRendererActionSubscribeItem
+import uniffi.truapi.NoHandle
+import uniffi.truapi.WorkerExecution
 import uniffi.truapi.WorkerState
 import uniffi.truapi.ProductId
 import uniffi.truapi.ProductRendererRenderRequest
 import uniffi.truapi.RenderContext
+import uniffi.truapi.RendererNode
 import java.util.UUID
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 
 @RunWith(AndroidJUnit4::class)
@@ -41,6 +48,44 @@ class WorkerReferenceTest {
     @After
     fun cleanUp() {
         directory.deleteRecursively()
+    }
+
+    @Test
+    fun afterCloseStateCollectionCompletesAndWorkerCommandsAreRejected() = runBlocking {
+        directory.mkdirs()
+        val runtime = TrUAPIHostRuntime(InertHostBridge(context), instrumentedRuntimeConfig(directory.absolutePath), NoWorkers)
+        val product = ProductId.parse("worker.testnet").getOrThrow()
+        val states = runtime.workerExecutionState(product)
+        val card = RenderContext.PocketCard("loyalty")
+        val action = HostRendererActionSubscribeItem(card, "press", byteArrayOf())
+        runtime.close()
+
+        assertNull(withTimeout(10_000) { states.firstOrNull() })
+        assertClosed { runtime.claimWorker(product) }
+        assertClosed { runtime.reloadWorker(product) }
+        assertClosed { runtime.publishWorkerRendererAction(product, action) }
+        assertClosed { runtime.resolveWorkerMaterials(WorkerExecution(NoHandle), RendererNode.Nil, card, false) }
+    }
+
+    @Test
+    fun aWorkerCommandDuringStopIsRejectedWithoutWaitingForClose() {
+        directory.mkdirs()
+        val workers = InstrumentedWorkerHost()
+        val product = ProductId.parse("worker.testnet").getOrThrow()
+        TrUAPIHostRuntime(InertHostBridge(context), instrumentedRuntimeConfig(directory.absolutePath), workers).use { runtime ->
+            requireNotNull(runtime.claimWorker(product)).use {
+                val checked = workers.stopped.thenRun {
+                    CompletableFuture.runAsync { assertClosed { runtime.reloadWorker(product) } }.get(5, TimeUnit.SECONDS)
+                }
+                runtime.close()
+                checked.get(5, TimeUnit.SECONDS)
+            }
+        }
+    }
+
+    private fun assertClosed(call: () -> Unit) {
+        val failure = assertThrows(IllegalStateException::class.java) { call() }
+        assertEquals("TrUAPIHostRuntime is closed", failure.message)
     }
 
     @Test
