@@ -2,6 +2,18 @@ import Foundation
 import Products
 import TrUAPIHost
 
+struct HostPlacedChat: Equatable, Sendable {
+    let productId: ProductId
+    let roomId: String
+    let name: String
+}
+
+struct PinnedPocketCard: Equatable, Sendable {
+    let productId: ProductId
+    let cardId: String
+    let title: String
+}
+
 /// The products the core names as part of the host, read by what the host uses each for.
 enum PrivilegedProducts {
     struct RefreshTarget: Equatable, Sendable {
