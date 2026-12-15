@@ -14,7 +14,7 @@ use crate::{
 	chain::{DecodedCall, ExtrinsicBuildError, ExtrinsicService, MortalExtrinsic},
 	durable::{
 		DeferredDurableTx, DurableTxEntry, DurableTxId, GiveUpReason, PolicyError, PolicyParams,
-		Preparation, SubmissionPolicy, VerdictFailureKind,
+		Preparation, SubmissionPolicy, VerdictFailureKind, WaitCondition,
 	},
 	host_internal::extrinsic::Sr25519Signer,
 	runtime::AuthorityError,
@@ -32,7 +32,8 @@ pub struct ProductCallPolicy {
 enum NoAttempt {
 	/// No attempt will be built, so the call fails as abandoned.
 	GiveUp,
-	/// No attempt can be built yet, so the engine asks again later.
+	/// No attempt can be built yet, so the call waits and the engine asks
+	/// again later.
 	AskLater,
 }
 
@@ -204,7 +205,7 @@ impl SubmissionPolicy for ProductCallPolicy {
 			let answer = match self.next_attempt(call, now).await {
 				Ok(extrinsic) => Preparation::Ready { extrinsic, params: None },
 				Err(NoAttempt::GiveUp) => Preparation::GiveUp(GiveUpReason::default()),
-				Err(NoAttempt::AskLater) => continue,
+				Err(NoAttempt::AskLater) => Preparation::Wait(WaitCondition::AskAgain),
 			};
 			answers.insert(call.id, answer);
 		}
