@@ -3,7 +3,6 @@
 
 use core::fmt::{self, Write};
 
-use parity_scale_codec::Decode;
 use scale_info::{PortableRegistry, TypeDef, TypeDefPrimitive};
 use subxt::{
 	ArcMetadata, Metadata,
@@ -17,14 +16,11 @@ use super::{
 	ExtrinsicBuildError,
 	call::{AnyCall, call_info_by_name, encode_call_args},
 };
-use crate::chain_runtime::encode_hex;
+use crate::{chain_runtime::encode_hex, ss58};
 
 /// The prefix of the generic Substrate address format, for a chain whose
 /// metadata names none.
 const GENERIC_SS58_PREFIX: u16 = 42;
-
-/// The largest prefix the SS58 format holds: it has 14 bits for one.
-const MAX_SS58_PREFIX: u16 = (1 << 14) - 1;
 
 /// A call of a chain, with the metadata it was decoded against.
 #[derive(Debug)]
@@ -149,24 +145,7 @@ fn decode_call_checked(
 /// The chain's address prefix from its `System::SS58Prefix` constant, or the
 /// generic prefix when the chain declares none or one that is not a `u16`.
 fn ss58_prefix(metadata: &Metadata) -> u16 {
-	declared_ss58_prefix(metadata).unwrap_or(GENERIC_SS58_PREFIX)
-}
-
-/// The address prefix a chain's runtime declares in `System::SS58Prefix`.
-///
-/// `None` when the runtime declares none, or one that is not a `u16` up to
-/// the largest prefix SS58 holds, which is logged.
-pub fn declared_ss58_prefix(metadata: &Metadata) -> Option<u16> {
-	let system = metadata.pallet_by_name("System");
-	let constant = system.and_then(|system| system.constant_by_name("SS58Prefix"))?;
-	let prefix = u16::decode(&mut constant.value())
-		.inspect_err(|error| tracing::warn!(%error, "System::SS58Prefix is not a u16"))
-		.ok()?;
-	if prefix > MAX_SS58_PREFIX {
-		tracing::warn!(prefix, "System::SS58Prefix is beyond the prefixes SS58 holds");
-		return None;
-	}
-	Some(prefix)
+	ss58::declared_prefix(metadata).unwrap_or(GENERIC_SS58_PREFIX)
 }
 
 /// Writes the values whose type calls for it: accounts as addresses and byte
@@ -263,7 +242,7 @@ fn ss58_address(public_key: [u8; 32], prefix: u16) -> String {
 /// The prefix's 14 bits as Substrate writes them: one byte below 64,
 /// otherwise the two-byte form that sets bit 6 of the first byte.
 fn ss58_prefix_bytes(prefix: u16) -> Vec<u8> {
-	let ident = prefix & 0b0011_1111_1111_1111;
+	let ident = prefix & ss58::MAX_PREFIX;
 	let [low, high] = ident.to_le_bytes();
 	if ident < 64 {
 		return vec![low];

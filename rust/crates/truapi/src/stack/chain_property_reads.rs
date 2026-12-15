@@ -12,10 +12,11 @@ use super::{
 	address_prefix::AddressPrefix, chain_property, host_chain::HostChain, native_token::NativeToken,
 };
 use crate::{
-	chain::{self, ChainSpec, WatchedStorage},
+	chain::{ChainSpec, WatchedStorage},
 	chain_runtime::{RuntimeFailure, RuntimeFailureKind},
+	ss58,
 	store::{Db, DbError},
-	time::{self, Backoff, Timer},
+	time::{self, Backoff},
 };
 
 /// How long a read waits before it asks a chain that could not be reached
@@ -28,16 +29,15 @@ const LONGEST_RETRY: Duration = Duration::from_secs(30 * 60);
 
 /// What reading the native tokens and address prefixes of a stack's chains
 /// reads from and writes to.
-pub struct ChainPropertyReads<C, T> {
-	/// The chains, by genesis hash.
+pub struct ChainPropertyReads<C> {
+	/// The chains, by genesis hash, whose clock a read waits on before it
+	/// asks a chain again.
 	pub chain: C,
-	/// What a read waits on before it asks a chain again.
-	pub timer: T,
 	/// The core database the tokens and prefixes are kept in.
 	pub db: Db,
 }
 
-impl<C: ChainSpec + WatchedStorage, T: Timer> ChainPropertyReads<C, T> {
+impl<C: ChainSpec + WatchedStorage> ChainPropertyReads<C> {
 	/// Reads the native token and the address prefix of each of `chains`,
 	/// the chains of the services the host launched with, and keeps them in
 	/// the database.
@@ -116,7 +116,7 @@ impl<C: ChainSpec + WatchedStorage, T: Timer> ChainPropertyReads<C, T> {
 				.map(|client| client.metadata())
 		};
 		let prefix = match self.until_reached(chain, "address prefix", metadata).await {
-			Ok(metadata) => chain::declared_ss58_prefix(&metadata).map(AddressPrefix),
+			Ok(metadata) => ss58::declared_prefix(&metadata).map(AddressPrefix),
 			Err(failure) => {
 				tracing::warn!(
 					"the address prefix of the stack's {} chain cannot be read: {failure}",
@@ -169,7 +169,8 @@ impl<C: ChainSpec + WatchedStorage, T: Timer> ChainPropertyReads<C, T> {
 			);
 			backoff.next_pause()
 		};
-		time::retry_on(&self.timer, attempt, pause_after).await
+		let timer = self.chain.timer();
+		time::retry_on(&*timer, attempt, pause_after).await
 	}
 }
 

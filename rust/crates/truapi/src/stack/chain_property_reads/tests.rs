@@ -21,7 +21,7 @@ use crate::{
 	chain::{HashAndNumber, Node, RawStorageChanges, StorageSnapshot, WatchedHead, serve},
 	chain_runtime::ChainRuntime,
 	store::open_memory_core_db,
-	time::{PendingTimer, RealTimer, RecordingTimer, within},
+	time::{PendingTimer, RealTimer, RecordingTimer, Timer, within},
 };
 
 const RELAY: [u8; 32] = [0x91; 32];
@@ -81,10 +81,10 @@ fn node_declaring(prefix: Option<u16>) -> Node {
 	let constants = &mut system.expect("the runtime has a System pallet").constants;
 	let is_prefix = |name: &str| name == "SS58Prefix";
 	match prefix {
-		Some(prefix) => constants
-			.iter_mut()
-			.filter(|constant| is_prefix(&constant.name))
-			.for_each(|constant| constant.value = prefix.encode()),
+		Some(prefix) => {
+			let constant = constants.iter_mut().find(|constant| is_prefix(&constant.name));
+			constant.expect("the runtime declares a prefix").value = prefix.encode();
+		},
 		None => constants.retain(|constant| !is_prefix(&constant.name)),
 	}
 	node.metadata = Box::leak(prefixed.encode().into_boxed_slice());
@@ -94,12 +94,14 @@ fn node_declaring(prefix: Option<u16>) -> Node {
 /// What each chain's spec answers, by genesis hash, in order, and the
 /// scripted node that serves each chain's runtime. A chain answers its last
 /// answer again once it has given the others. A runtime cannot be reached for
-/// the number of reads `unreachable_runtimes` gives its chain.
+/// the number of reads `unreachable_runtimes` gives its chain. Reads wait on
+/// `timer`, real time unless `waiting_on` gives another clock.
 struct Specs {
 	answers: Mutex<HashMap<H256, VecDeque<Result<Value, RuntimeFailure>>>>,
 	runtimes: HashMap<H256, ChainRuntime>,
 	unreachable_runtimes: Mutex<HashMap<H256, usize>>,
 	runtime_reads: Arc<Mutex<usize>>,
+	timer: Arc<dyn Timer>,
 }
 
 impl Specs {
@@ -123,7 +125,12 @@ impl Specs {
 			runtimes: [(H256(RELAY), relay_runtime), (H256(BULLETIN), bulletin_runtime)].into(),
 			unreachable_runtimes: Mutex::default(),
 			runtime_reads: Arc::default(),
+			timer: Arc::new(RealTimer),
 		}
+	}
+
+	fn waiting_on(self, timer: impl Timer + 'static) -> Self {
+		Self { timer: Arc::new(timer), ..self }
 	}
 
 	fn runtime_unreachable(self, genesis: [u8; 32], reads: usize) -> Self {
@@ -187,7 +194,7 @@ impl WatchedStorage for Specs {
 	}
 
 	fn timer(&self) -> Arc<dyn Timer> {
-		Arc::new(RealTimer)
+		self.timer.clone()
 	}
 }
 
@@ -204,8 +211,9 @@ struct Run {
 
 fn run(specs: Specs, db: &Db) -> Run {
 	let timer = RecordingTimer::default();
+	let specs = specs.waiting_on(timer.clone());
 	let runtime_reads = specs.runtime_reads.clone();
-	let reads = ChainPropertyReads { chain: specs, timer: timer.clone(), db: db.clone() };
+	let reads = ChainPropertyReads { chain: specs, db: db.clone() };
 	let host_told = Mutex::new(0);
 	executor::block_on(reads.run(chains(), || *host_told.lock().unwrap() += 1));
 	let tokens = executor::block_on(chain_property::stored(db, &chains())).unwrap();
@@ -331,7 +339,7 @@ fn a_chain_that_cannot_be_reached_holds_up_no_other() {
 	let db = open_memory_core_db();
 	let specs =
 		Specs::new(vec![unreachable()], vec![Ok(dot())]).runtime_unreachable(RELAY, usize::MAX);
-	let reads = ChainPropertyReads { chain: specs, timer: PendingTimer, db: db.clone() };
+	let reads = ChainPropertyReads { chain: specs.waiting_on(PendingTimer), db: db.clone() };
 	let (tell, told) = mpsc::unbounded();
 	let run = pin!(reads.run(chains(), move || tell.unbounded_send(()).unwrap()));
 

@@ -1177,11 +1177,7 @@ impl HostRuntime<SigningHost> {
 		changed: impl Fn() + Send + Sync + 'static,
 	) -> Option<crate::BackgroundTask> {
 		let db = self.services.core_db().ok()?;
-		let reads = crate::stack::ChainPropertyReads {
-			chain: self.services.chain.clone(),
-			timer: crate::time::RealTimer,
-			db,
-		};
+		let reads = crate::stack::ChainPropertyReads { chain: self.services.chain.clone(), db };
 		Some(self.services.spawner.create_task(reads.run(services.chains.clone(), changed)))
 	}
 
