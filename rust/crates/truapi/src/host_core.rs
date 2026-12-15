@@ -1155,12 +1155,15 @@ impl HostRuntime<SigningHost> {
 		Some(self.services.spawner.create_task(reads.run(chains, changed)))
 	}
 
-	/// Starts reading the native token of each chain of `services`, the
-	/// services the host launched with, from the chain's spec into the core
-	/// database. A chain that cannot be reached is asked again, and
-	/// `changed` is called from the read's task each time a token it keeps
-	/// changes, which can change the chain config
-	/// [`StackServices::chain_config`] writes.
+	/// Starts reading the native token and the address prefix of each chain
+	/// of `services`, the services the host launched with, into the core
+	/// database.
+	///
+	/// Every launch reads the tokens, and a chain's prefix only while the
+	/// database keeps none for its genesis hash. A chain that cannot be
+	/// reached is asked again, and `changed` is called from the read's task
+	/// each time a token or prefix it keeps changes, which can change the
+	/// chain config [`StackServices::chain_config`] writes.
 	///
 	/// The read stops when the returned task drops. `None`, and nothing is
 	/// read, without a core database.
@@ -1168,13 +1171,13 @@ impl HostRuntime<SigningHost> {
 	/// [`StackServices::chain_config`]: crate::platform::StackServices::chain_config
 	#[cfg(not(target_arch = "wasm32"))]
 	#[must_use = "dropping the task stops the read"]
-	pub fn read_native_tokens(
+	pub fn read_chain_properties(
 		&self,
 		services: &crate::platform::StackServices,
 		changed: impl Fn() + Send + Sync + 'static,
 	) -> Option<crate::BackgroundTask> {
 		let db = self.services.core_db().ok()?;
-		let reads = crate::stack::NativeTokenReads {
+		let reads = crate::stack::ChainPropertyReads {
 			chain: self.services.chain.clone(),
 			timer: crate::time::RealTimer,
 			db,

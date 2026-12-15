@@ -45,7 +45,7 @@ pub use extrinsic::{
 	CallDecodeError, DEFAULT_MORTALITY_PERIOD, DecodedCall, ExtensionError, ExtrinsicBuildError,
 	ExtrinsicBuilder, ExtrinsicOrigin, ExtrinsicService, ExtrinsicServiceDeps, ExtrinsicVersion,
 	InheritedImplication, IntoMortalError, PreencodedCallArgs, SubstrateSigner,
-	TransactionExtension,
+	TransactionExtension, declared_ss58_prefix,
 };
 pub use heads::{ChainHeads, HeadEvent, Heads};
 pub use mortality::{MortalExtrinsic, Mortality, MortalityError};

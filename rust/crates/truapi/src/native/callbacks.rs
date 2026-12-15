@@ -593,11 +593,12 @@ pub trait NativeStackCallbacks: Send + Sync {
 	/// and use the new config.
 	///
 	/// This happens when the core has read the payment asset from the
-	/// stack's chains, or the native token from one chain's spec, and what
-	/// it read differs from what it had stored, or when it drops what it had
-	/// stored because a chain cannot give it, as when a chain does not hold
-	/// the asset. It happens at most once per runtime for the payment asset
-	/// and once for each chain's native token.
+	/// stack's chains, or the native token or address prefix of one chain,
+	/// and what it read differs from what it had stored. It also happens when
+	/// the core drops what it had stored because a chain cannot give it, as
+	/// when a chain does not hold the asset. It happens at most once per
+	/// runtime for the payment asset, and once per chain for its native token
+	/// and once for its address prefix.
 	///
 	/// If a sync that called `chain_config` is still running, sync again once
 	/// it finishes, since it may have used the old config. Arrives on a core

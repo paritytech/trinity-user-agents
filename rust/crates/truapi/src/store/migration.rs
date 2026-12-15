@@ -23,6 +23,7 @@ mod v19_to_v20_nft_paid_moves;
 mod v20_to_v21_product_durable_tx;
 mod v21_to_v22_payment_asset_facts;
 mod v22_to_v23_native_tokens;
+mod v23_to_v24_address_prefixes;
 
 use rusqlite_migration::Migrations;
 
@@ -53,5 +54,6 @@ pub fn core_migrations() -> Migrations<'static> {
 		v20_to_v21_product_durable_tx::create_product_durable_tx(),
 		v21_to_v22_payment_asset_facts::create_payment_asset_facts(),
 		v22_to_v23_native_tokens::create_native_tokens(),
+		v23_to_v24_address_prefixes::create_address_prefixes(),
 	])
 }

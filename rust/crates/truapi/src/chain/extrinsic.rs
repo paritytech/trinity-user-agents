@@ -25,7 +25,7 @@ mod tests;
 pub use builder::{DEFAULT_MORTALITY_PERIOD, ExtrinsicBuilder};
 pub use call::PreencodedCallArgs;
 pub use decode::IntoMortalError;
-pub use decoded_call::{CallDecodeError, DecodedCall};
+pub use decoded_call::{CallDecodeError, DecodedCall, declared_ss58_prefix};
 pub use error::ExtrinsicBuildError;
 pub use extension::{ExtensionError, InheritedImplication, TransactionExtension};
 pub use origin::ExtrinsicOrigin;

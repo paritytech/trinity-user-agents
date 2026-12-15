@@ -126,9 +126,9 @@ pub struct NativeTrUApiHostRuntime {
 	/// The read of the payment asset's facts, once the stack callbacks are
 	/// installed.
 	payment_asset_read: OnceLock<BackgroundTask>,
-	/// The read of the chains' native tokens, once the stack callbacks are
-	/// installed.
-	native_token_read: OnceLock<BackgroundTask>,
+	/// The read of the chains' native tokens and address prefixes, once the
+	/// stack callbacks are installed.
+	chain_property_read: OnceLock<BackgroundTask>,
 	/// The core database directory, which holds the funding resume marker.
 	database_directory: std::path::PathBuf,
 	/// Forwards core warnings to the host of this runtime until the runtime drops.
@@ -252,7 +252,7 @@ impl NativeTrUApiHostRuntime {
 			stack_refresh,
 			launch_services: runtime_config.launch_services,
 			payment_asset_read: OnceLock::new(),
-			native_token_read: OnceLock::new(),
+			chain_property_read: OnceLock::new(),
 			database_directory: runtime_config.database_directory.clone(),
 			_host_sink: host_sink,
 		}))
@@ -695,7 +695,7 @@ impl NativeTrUApiHostRuntime {
 	/// `callbacks` first.
 	///
 	/// Also starts reading the payment asset and the chains' native tokens
-	/// of the [`HostRuntimeConfig::launch_services`] from its chains, which
+	/// and address prefixes of the [`HostRuntimeConfig::launch_services`] from its chains, which
 	/// tells `callbacks` through
 	/// [`NativeStackCallbacks::chain_config_changed`] when the chain config
 	/// [`StackServices::chain_config`] writes changes.
@@ -727,12 +727,12 @@ impl NativeTrUApiHostRuntime {
 				"only the call that starts the refresh starts the read"
 			);
 		}
-		let native_token_read = self
+		let chain_property_read = self
 			.runtime
-			.read_native_tokens(services, move || callbacks.chain_config_changed());
-		if let Some(read) = native_token_read {
+			.read_chain_properties(services, move || callbacks.chain_config_changed());
+		if let Some(read) = chain_property_read {
 			assert!(
-				self.native_token_read.set(read).is_ok(),
+				self.chain_property_read.set(read).is_ok(),
 				"only the call that starts the refresh starts the read"
 			);
 		}

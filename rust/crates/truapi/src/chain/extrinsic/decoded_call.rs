@@ -23,6 +23,9 @@ use crate::chain_runtime::encode_hex;
 /// metadata names none.
 const GENERIC_SS58_PREFIX: u16 = 42;
 
+/// The largest prefix the SS58 format holds: it has 14 bits for one.
+const MAX_SS58_PREFIX: u16 = (1 << 14) - 1;
+
 /// A call of a chain, with the metadata it was decoded against.
 #[derive(Debug)]
 pub struct DecodedCall {
@@ -146,14 +149,24 @@ fn decode_call_checked(
 /// The chain's address prefix from its `System::SS58Prefix` constant, or the
 /// generic prefix when the chain declares none or one that is not a `u16`.
 fn ss58_prefix(metadata: &Metadata) -> u16 {
+	declared_ss58_prefix(metadata).unwrap_or(GENERIC_SS58_PREFIX)
+}
+
+/// The address prefix a chain's runtime declares in `System::SS58Prefix`.
+///
+/// `None` when the runtime declares none, or one that is not a `u16` up to
+/// the largest prefix SS58 holds, which is logged.
+pub fn declared_ss58_prefix(metadata: &Metadata) -> Option<u16> {
 	let system = metadata.pallet_by_name("System");
-	let Some(constant) = system.and_then(|system| system.constant_by_name("SS58Prefix")) else {
-		return GENERIC_SS58_PREFIX;
-	};
-	u16::decode(&mut constant.value()).unwrap_or_else(|error| {
-		tracing::warn!(%error, "System::SS58Prefix is not a u16, so addresses show the generic prefix");
-		GENERIC_SS58_PREFIX
-	})
+	let constant = system.and_then(|system| system.constant_by_name("SS58Prefix"))?;
+	let prefix = u16::decode(&mut constant.value())
+		.inspect_err(|error| tracing::warn!(%error, "System::SS58Prefix is not a u16"))
+		.ok()?;
+	if prefix > MAX_SS58_PREFIX {
+		tracing::warn!(prefix, "System::SS58Prefix is beyond the prefixes SS58 holds");
+		return None;
+	}
+	Some(prefix)
 }
 
 /// Writes the values whose type calls for it: accounts as addresses and byte
