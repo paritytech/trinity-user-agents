@@ -63,12 +63,15 @@ class MaterialsSurface(
     private var uploadBuffer: ByteBuffer? = null
     private val argumentValues = FloatArray(MAX_ARGUMENT_FLOATS)
 
+    private var resourcesPrepared = false
     private var scheduled = false
     private var broken = false
     private var showedFirstFrame = false
     private var attachedToGl = false
 
     fun attach(surface: Surface, width: Int, height: Int) = post {
+        resourcesPrepared = false
+        budget.reset()
         this.width = width
         this.height = height
         window = gl.windowSurface(surface)
@@ -82,6 +85,10 @@ class MaterialsSurface(
     }
 
     fun resize(width: Int, height: Int) = post {
+        if (this.width != width || this.height != height) {
+            resourcesPrepared = false
+            budget.reset()
+        }
         this.width = width
         this.height = height
         schedule.onChange()
@@ -95,13 +102,18 @@ class MaterialsSurface(
     }
 
     fun setBase(bitmap: Bitmap) = post {
+        if (base !== bitmap) resourcesPrepared = false
         base = bitmap
         schedule.onChange()
         requestFrame()
     }
 
     fun setLayers(layers: List<ReadyLayer>, images: Map<Pair<Int, Int>, Bitmap>, noise: ByteArray) = post {
-        if (!layers.drawsSameAs(this.layers)) budget.reset()
+        if (!layers.drawsSameAs(this.layers)) {
+            budget.reset()
+            resourcesPrepared = false
+        }
+        if (this.images !== images || this.noise !== noise) resourcesPrepared = false
         this.layers = layers
         this.images = images
         this.noise = noise
@@ -185,7 +197,7 @@ class MaterialsSurface(
             }
         }
         gl.clearErrors()
-        upload(baseImage)
+        prepareResources(baseImage)
         val frame = MaterialInputs.frameInputs(
             seconds = schedule.seconds(frameTimeNanos),
             beta = reading?.beta,
@@ -195,7 +207,9 @@ class MaterialsSurface(
             still = reducedMotion,
         )
 
-        val timed = budget.timing
+        val timed = budget.timing(frameTimeNanos.nanoseconds)
+        // Queued uploads and other surfaces' work must finish outside this observation.
+        if (timed) GLES30.glFinish()
         val started = System.nanoTime()
         layers.forEachIndexed { index, layer -> drawLayer(index, layer, programs[index], frame) }
         if (timed) GLES30.glFinish()
@@ -211,6 +225,17 @@ class MaterialsSurface(
             broken = true
             onTooSlow()
         }
+    }
+
+    private fun prepareResources(baseImage: Bitmap) {
+        if (resourcesPrepared) return
+        upload(baseImage)
+        quad()
+        repeat(minOf(layers.lastIndex, targets.size)) { target(it) }
+        layers.forEachIndexed { index, layer ->
+            layer.shader.textures.forEach { texture(index, layer, it.role) }
+        }
+        resourcesPrepared = true
     }
 
     private fun drawLayer(index: Int, layer: ReadyLayer, program: Int, frame: FrameInputs) {

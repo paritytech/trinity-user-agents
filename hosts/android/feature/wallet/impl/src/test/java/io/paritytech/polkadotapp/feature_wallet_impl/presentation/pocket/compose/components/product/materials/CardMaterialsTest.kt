@@ -8,9 +8,12 @@ import io.paritytech.polkadotapp.feature_products_api.presentation.widget.materi
 import io.paritytech.polkadotapp.feature_products_api.presentation.widget.materials.MaterialImageRefused
 import io.paritytech.polkadotapp.feature_products_api.presentation.widget.materials.MaterialsGl
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -23,6 +26,7 @@ import uniffi.truapi.Parameter
 import uniffi.truapi.ReadyLayer
 import uniffi.truapi.ResolvedMaterials
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class CardMaterialsTest {
     private val tint = ByteArray(32) { 1 }
     private val layers = listOf(ReadyLayer(tint, shader(), emptyList()))
@@ -30,9 +34,11 @@ class CardMaterialsTest {
     private val resolution = mockk<MaterialsResolution>(relaxed = true) { every { resolved } returns this@CardMaterialsTest.resolved }
     private val guard = mockk<CompileGuard> { every { crashed(any()) } returns false }
     private val allPlain = MutableStateFlow(false)
+    private val strainMonitor = mockk<AutoCloseable>(relaxed = true)
     private val gl = mockk<MaterialsGl> {
         every { guard } returns this@CardMaterialsTest.guard
         every { allPlain } returns this@CardMaterialsTest.allPlain
+        every { monitorStrain() } returns strainMonitor
     }
     private val materials = CardMaterials(resolution, gl, { Result.failure(UnsupportedOperationException()) }, CoroutineScope(Job()))
 
@@ -78,6 +84,115 @@ class CardMaterialsTest {
         assertEquals(listOf(NodeDraw.Plain, NodeDraw.Layers(layers)), slowDrawn)
         assertEquals(NodeDraw.Plain, materials.draw(1))
         verify(exactly = 0) { resolution.report(any(), any(), any()) }
+    }
+
+    @Test
+    fun `a slow node retries after thirty calm seconds without reporting a failure`() = runTest {
+        val recovering = CardMaterials(resolution, gl, { Result.failure(UnsupportedOperationException()) }, this)
+        nodes(NodeMaterials.Ready(layers))
+
+        recovering.tooSlow(0)
+        val dropped = recovering.draw(0)
+        advanceTimeBy(29_999)
+        val waiting = recovering.draw(0)
+        advanceTimeBy(1)
+        runCurrent()
+
+        assertEquals(listOf(NodeDraw.Plain, NodeDraw.Plain, NodeDraw.Layers(layers)), listOf(dropped, waiting, recovering.draw(0)))
+        assertEquals(2, recovering.changes.value)
+        verify(exactly = 1) { strainMonitor.close() }
+        verify(exactly = 0) { resolution.report(any(), any(), any()) }
+    }
+
+    @Test
+    fun `repeated slow callbacks do not postpone a pending retry`() = runTest {
+        val recovering = CardMaterials(resolution, gl, { Result.failure(UnsupportedOperationException()) }, this)
+        nodes(NodeMaterials.Ready(layers))
+        recovering.tooSlow(0)
+        advanceTimeBy(15_000)
+        recovering.tooSlow(0)
+        advanceTimeBy(15_000)
+        runCurrent()
+
+        assertEquals(NodeDraw.Layers(layers), recovering.draw(0))
+        verify(exactly = 1) { gl.monitorStrain() }
+    }
+
+    @Test
+    fun `device strain restarts the calm period for a slow node`() = runTest {
+        val recovering = CardMaterials(resolution, gl, { Result.failure(UnsupportedOperationException()) }, this)
+        nodes(NodeMaterials.Ready(layers))
+        recovering.tooSlow(0)
+        advanceTimeBy(20_000)
+        allPlain.value = true
+        runCurrent()
+        advanceTimeBy(30_000)
+        allPlain.value = false
+        runCurrent()
+        advanceTimeBy(29_999)
+        val waiting = recovering.draw(0)
+        advanceTimeBy(1)
+        runCurrent()
+
+        assertEquals(listOf(NodeDraw.Plain, NodeDraw.Layers(layers)), listOf(waiting, recovering.draw(0)))
+    }
+
+    @Test
+    fun `a changed layer list cancels the pending retry`() = runTest {
+        val recovering = CardMaterials(resolution, gl, { Result.failure(UnsupportedOperationException()) }, this)
+        nodes(NodeMaterials.Ready(layers))
+        recovering.tooSlow(0)
+        advanceTimeBy(10_000)
+        val changed = listOf(ReadyLayer(ByteArray(32) { 2 }, shader(), emptyList()))
+        nodes(NodeMaterials.Ready(changed))
+        val drawn = recovering.draw(0)
+        advanceUntilIdle()
+
+        assertEquals(NodeDraw.Layers(changed), drawn)
+        assertEquals(1, recovering.changes.value)
+        verify(exactly = 1) { strainMonitor.close() }
+    }
+
+    @Test
+    fun `a material failure stays plain after a calm period`() = runTest {
+        val recovering = CardMaterials(resolution, gl, { Result.failure(UnsupportedOperationException()) }, this)
+        nodes(NodeMaterials.Ready(layers))
+        recovering.failed(0, tint, MaterialFailure.UNSUPPORTED)
+        advanceTimeBy(60_000)
+
+        assertEquals(NodeDraw.Plain, recovering.draw(0))
+        verify(exactly = 1) { resolution.report(0u, tint, MaterialFailure.UNSUPPORTED) }
+    }
+
+    @Test
+    fun `a retry advances only that nodes surface generation without a plain draw`() = runTest {
+        val recovering = CardMaterials(resolution, gl, { Result.failure(UnsupportedOperationException()) }, this)
+        nodes(NodeMaterials.Ready(layers), NodeMaterials.Ready(layers))
+        val firstGeneration = recovering.surfaceGeneration(0)
+        recovering.tooSlow(0)
+        advanceTimeBy(30_000)
+        runCurrent()
+
+        assertEquals(NodeDraw.Layers(layers), recovering.draw(0))
+        assertEquals(listOf(0, 1, 0), listOf(firstGeneration, recovering.surfaceGeneration(0), recovering.surfaceGeneration(1)))
+    }
+
+    @Test
+    fun `a real failure cancels a pending performance retry and reports once`() = runTest {
+        val recovering = CardMaterials(resolution, gl, { Result.failure(UnsupportedOperationException()) }, this)
+        nodes(NodeMaterials.Ready(layers))
+        recovering.tooSlow(0)
+        runCurrent()
+
+        recovering.failed(0, tint, MaterialFailure.UNSUPPORTED)
+        recovering.failed(0, tint, MaterialFailure.UNSUPPORTED)
+        recovering.tooSlow(0)
+        advanceTimeBy(60_000)
+        runCurrent()
+
+        assertEquals(NodeDraw.Plain, recovering.draw(0))
+        verify(exactly = 1) { resolution.report(0u, tint, MaterialFailure.UNSUPPORTED) }
+        verify(exactly = 1) { strainMonitor.close() }
     }
 
     // A material that took the app down while compiling is not compiled again on this device.
