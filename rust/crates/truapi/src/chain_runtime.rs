@@ -924,15 +924,25 @@ impl ChainRuntime {
 		genesis_hash: Vec<u8>,
 	) -> Result<RemoteChainSpecPropertiesResponse, RuntimeFailure> {
 		let method = "remote_chain_spec_properties";
-		let connection = self.connection_for(method, &genesis_hash).await?;
-		let value = connection
-			.methods
-			.chainspec_v1_properties::<Value>()
-			.await
-			.map_err(|err| rpc_failure(method, err).on_chain(&connection.genesis_hash))?;
+		let value = self.spec_properties(method, &genesis_hash).await?;
 		let properties = serde_json::to_string(&value)
 			.map_err(|err| RuntimeFailure::host_failure(method, err.to_string()))?;
 		Ok(RemoteChainSpecPropertiesResponse { properties })
+	}
+
+	/// The `properties` object of the chain's spec, via
+	/// chainSpec_v1_properties. Failures carry `method`.
+	pub async fn spec_properties(
+		&self,
+		method: &'static str,
+		genesis_hash: &[u8],
+	) -> Result<Value, RuntimeFailure> {
+		let connection = self.connection_for(method, genesis_hash).await?;
+		connection
+			.methods
+			.chainspec_v1_properties::<Value>()
+			.await
+			.map_err(|err| rpc_failure(method, err).on_chain(&connection.genesis_hash))
 	}
 
 	/// Broadcast a signed transaction via transaction_v1_broadcast.

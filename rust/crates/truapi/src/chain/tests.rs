@@ -71,6 +71,8 @@ pub struct Node {
 	pub metadata: &'static [u8],
 	/// What `system_accountNextIndex` answers for every account.
 	pub account_next_index: u64,
+	/// What `chainSpec_v1_properties` answers.
+	pub spec_properties: Value,
 }
 
 impl Node {
@@ -97,6 +99,7 @@ impl Node {
 			next_operation: 0,
 			metadata: BULLETIN_METADATA_BYTES,
 			account_next_index: 0,
+			spec_properties: json!({}),
 		}
 	}
 
@@ -215,6 +218,7 @@ impl Node {
 			},
 			"chain_getFinalizedHead" => vec![response(json!(self.block(self.finalized).hash))],
 			"system_accountNextIndex" => vec![response(json!(self.account_next_index))],
+			"chainSpec_v1_properties" => vec![response(self.spec_properties.clone())],
 			"state_call" => {
 				let output = self.runtime_call(params[0].as_str().unwrap(), &params[2]);
 				vec![response(json!(format!("0x{}", hex::encode(output))))]
@@ -491,6 +495,19 @@ fn heads_reports_finalized_and_best_with_their_numbers() {
 	};
 
 	assert_eq!(block_on(chain.heads(GENESIS)).unwrap(), expected);
+}
+
+/// The core reads each stack chain's native token from these properties.
+#[test]
+fn spec_properties_are_the_ones_the_node_answers() {
+	use crate::chain::ChainSpec;
+
+	let properties = json!({ "tokenSymbol": "DOT", "tokenDecimals": 10 });
+	let mut node = Node::new(0, 0);
+	node.spec_properties = properties.clone();
+	let (_, _, chain) = serve(node);
+
+	assert_eq!(block_on(chain.properties(GENESIS)).unwrap(), properties);
 }
 
 #[test]

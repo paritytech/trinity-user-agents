@@ -21,6 +21,7 @@ mod v17_to_v18_durable_birth_hash;
 mod v18_to_v19_durable_tx_dependency;
 mod v19_to_v20_nft_paid_moves;
 mod v20_to_v21_payment_asset_facts;
+mod v21_to_v22_native_tokens;
 
 use rusqlite_migration::Migrations;
 
@@ -49,5 +50,6 @@ pub fn core_migrations() -> Migrations<'static> {
 		v18_to_v19_durable_tx_dependency::create_durable_tx_dependency(),
 		v19_to_v20_nft_paid_moves::track_nft_moves(),
 		v20_to_v21_payment_asset_facts::create_payment_asset_facts(),
+		v21_to_v22_native_tokens::create_native_tokens(),
 	])
 }

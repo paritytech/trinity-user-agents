@@ -126,6 +126,9 @@ pub struct NativeTrUApiHostRuntime {
 	/// The read of the payment asset's facts, once the stack callbacks are
 	/// installed.
 	payment_asset_read: OnceLock<BackgroundTask>,
+	/// The read of the chains' native tokens, once the stack callbacks are
+	/// installed.
+	native_token_read: OnceLock<BackgroundTask>,
 	/// The core database directory, which holds the funding resume marker.
 	database_directory: std::path::PathBuf,
 	/// Forwards core warnings to the host of this runtime until the runtime drops.
@@ -249,6 +252,7 @@ impl NativeTrUApiHostRuntime {
 			stack_refresh,
 			launch_services: runtime_config.launch_services,
 			payment_asset_read: OnceLock::new(),
+			native_token_read: OnceLock::new(),
 			database_directory: runtime_config.database_directory.clone(),
 			_host_sink: host_sink,
 		}))
@@ -689,15 +693,16 @@ impl NativeTrUApiHostRuntime {
 	/// stack status observer, and start refreshing the descriptor in the
 	/// background. Reports the current status to `callbacks` first.
 	///
-	/// Also starts reading the payment asset of the
-	/// [`HostRuntimeConfig::launch_services`] from its chains, which tells
-	/// `callbacks` through [`NativeStackCallbacks::chain_config_changed`]
-	/// when the chain config [`StackServices::chain_config`] writes changes.
+	/// Also starts reading the payment asset and the chains' native tokens
+	/// of the [`HostRuntimeConfig::launch_services`] from its chains, which
+	/// tells `callbacks` through
+	/// [`NativeStackCallbacks::chain_config_changed`] when the chain config
+	/// [`StackServices::chain_config`] writes changes.
 	///
 	/// Set-once: answers whether this call installed them. A runtime without
-	/// them stays on the copy it started from, and reads no payment asset.
+	/// them stays on the copy it started from, and reads neither.
 	///
-	/// The refresh and the read hold `callbacks` until this runtime drops.
+	/// The refresh and the reads hold `callbacks` until this runtime drops.
 	/// Hold the runtime weakly from them: a strong reference keeps it, and
 	/// its refresh, running after the host builds a new one.
 	///
@@ -707,13 +712,25 @@ impl NativeTrUApiHostRuntime {
 		if !self.stack_refresh.start(host, &self.spawner) {
 			return false;
 		}
-		let read = self.launch_services.as_ref().and_then(|services| {
-			self.runtime
-				.read_payment_asset(services, move || callbacks.chain_config_changed())
-		});
-		if let Some(read) = read {
+		let Some(services) = self.launch_services.as_ref() else {
+			return true;
+		};
+		let payment_callbacks = callbacks.clone();
+		let payment_read = self
+			.runtime
+			.read_payment_asset(services, move || payment_callbacks.chain_config_changed());
+		if let Some(read) = payment_read {
 			assert!(
 				self.payment_asset_read.set(read).is_ok(),
+				"only the call that starts the refresh starts the read"
+			);
+		}
+		let native_token_read = self
+			.runtime
+			.read_native_tokens(services, move || callbacks.chain_config_changed());
+		if let Some(read) = native_token_read {
+			assert!(
+				self.native_token_read.set(read).is_ok(),
 				"only the call that starts the refresh starts the read"
 			);
 		}

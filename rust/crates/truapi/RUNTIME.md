@@ -368,11 +368,12 @@ once and when such a host is told to restart. The host passes them to each runti
 `HostRuntimeConfig::launch_services`. [`src/native/config.rs`](src/native/config.rs)
 documents both, and [`StackServices`](src/stack/services.rs) says which copy each
 one comes from. `StackServices::chain_config` writes the stack's chains into the
-app's own chain config, with the payment asset as the core last read it from the
-stack's chains, as [`src/stack/chain_config.rs`](src/stack/chain_config.rs)
-describes. The core reads the asset once per launch, after the host installs its
-stack callbacks, and calls `NativeStackCallbacks::chain_config_changed` when a
-read changes that config.
+app's own chain config, with each chain's native token and the payment asset as
+the core last read them from the stack's chains, as
+[`src/stack/chain_config.rs`](src/stack/chain_config.rs) describes. The core
+reads them once per launch, after the host installs its stack callbacks, and
+calls `NativeStackCallbacks::chain_config_changed` when a read changes that
+config.
 
 #### After a wipe
 

@@ -1,15 +1,15 @@
 //! A host's own chain config with the stack's chains written into it.
 
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 
 use serde_json::{Map, Value, json};
 use truapi::latest::ChainIdentifier;
 
 use super::{
-	StackServices, host_chain::HostChain, payment_asset::PaymentAssetFacts,
-	payment_asset_reads::PaymentAssetChains,
+	StackServices, host_chain::HostChain, native_token::NativeToken,
+	payment_asset::PaymentAssetFacts, payment_asset_reads::PaymentAssetChains,
 };
-use crate::store::{Db, core_db_config};
+use crate::store::{Db, DbError, core_db_config};
 
 /// Why a host's chain config could not take the stack's chains.
 #[must_use]
@@ -26,8 +26,8 @@ pub enum ChainConfigError {
 
 #[uniffi::export]
 impl StackServices {
-	/// `config`, the host's `chains_v2` JSON array, with the stack's chains
-	/// and its payment asset written in.
+	/// `config`, the host's `chains_v2` JSON array, with the stack's chains,
+	/// their native tokens and the stack's payment asset written in.
 	///
 	/// Entries under [`Self::chains`]' ids take `genesisHash`, `nodes`,
 	/// `externalApi.hop` and, when the relay has an entry under its id,
@@ -35,10 +35,13 @@ impl StackServices {
 	/// hash of one of those entries is dropped, and any `parentId` naming it
 	/// is changed to that entry's id. Other entries stay as they are.
 	///
-	/// The payment asset goes in as [`PaymentAsset::write_into`] describes,
-	/// with the values the core read from the chains and stored in the core
-	/// database in `database_directory`. While the core has none stored, or
-	/// the database does not open, the asset stays as `config` lists it.
+	/// Each stack chain's entry takes the native token its spec names as the
+	/// `symbol` and `precision` of its asset with `assetId` 0, and an entry
+	/// without that asset gets none. The payment asset goes in as
+	/// [`PaymentAsset::write_into`] describes. Both come from what the core
+	/// read from the chains and stored in the core database in
+	/// `database_directory`. While the core has nothing stored for one of
+	/// them, or the database does not open, it stays as `config` lists it.
 	/// [`NativeStackCallbacks::chain_config_changed`] tells the host when the
 	/// result changes.
 	///
@@ -52,18 +55,25 @@ impl StackServices {
 		config: &str,
 		database_directory: String,
 	) -> Result<String, ChainConfigError> {
-		let facts = self.stored_payment_asset_facts(Path::new(&database_directory));
-		self.write_chain_config(config, facts.as_ref())
+		let stored = futures::executor::block_on(self.stored(Path::new(&database_directory)));
+		let (facts, native_tokens) = stored
+			.inspect_err(|error| {
+				tracing::warn!("writing the chain config without what the core read: {error}");
+			})
+			.unwrap_or_default();
+		self.write_chain_config(config, facts.as_ref(), &native_tokens)
 	}
 }
 
 impl StackServices {
-	/// `config` with the stack's chains written into it, and the payment
-	/// asset when `facts` gives what its chains say of it.
+	/// `config` with the stack's chains written into it, the native tokens
+	/// `native_tokens` gives by chain id, and the payment asset when `facts`
+	/// gives what its chains say of it.
 	fn write_chain_config(
 		&self,
 		config: &str,
 		facts: Option<&PaymentAssetFacts>,
+		native_tokens: &BTreeMap<String, NativeToken>,
 	) -> Result<String, ChainConfigError> {
 		let malformed = |reason: String| ChainConfigError::Malformed { reason };
 		let entries: Vec<Map<String, Value>> =
@@ -86,6 +96,9 @@ impl StackServices {
 				.ok_or_else(|| malformed("an entry has no string chainId".to_owned()))?;
 			if let Some(chain) = self.chains.iter().find(|chain| chain.chain_id == chain_id) {
 				self.write_stack_fields(chain, parent, &mut entry);
+				if let Some(token) = native_tokens.get(&chain.chain_id) {
+					token.write_into(&mut entry);
+				}
 				taken.push(entry);
 			} else if let Some(chain) = repeated_chain(&listed, chain_id, &entry) {
 				dropped.push((chain_id.to_owned(), chain));
@@ -113,21 +126,19 @@ impl StackServices {
 		Ok(serde_json::to_string(&taken).expect("JSON values always serialise"))
 	}
 
-	/// The payment asset's facts the core database in `directory` keeps for
-	/// these services' chains. `None` when it keeps none, and when the
-	/// database does not open or read, which is logged.
-	fn stored_payment_asset_facts(&self, directory: &Path) -> Option<PaymentAssetFacts> {
-		let chains = PaymentAssetChains::of(self)?;
-		let stored = futures::executor::block_on(async {
-			let db = Db::open(core_db_config(directory)).await?;
-			chains.stored_facts(&db).await
-		});
-		stored
-			.inspect_err(|error| {
-				tracing::warn!("writing the payment asset as the chain config lists it: {error}");
-			})
-			.ok()
-			.flatten()
+	/// What the core database in `directory` keeps for these services'
+	/// chains: the payment asset's facts, `None` when it keeps none, and the
+	/// chains' native tokens by chain id.
+	async fn stored(
+		&self,
+		directory: &Path,
+	) -> Result<(Option<PaymentAssetFacts>, BTreeMap<String, NativeToken>), DbError> {
+		let db = Db::open(core_db_config(directory)).await?;
+		let facts = match PaymentAssetChains::of(self) {
+			Some(chains) => chains.stored_facts(&db).await?,
+			None => None,
+		};
+		Ok((facts, NativeToken::stored(&db, &self.chains).await?))
 	}
 }
 
