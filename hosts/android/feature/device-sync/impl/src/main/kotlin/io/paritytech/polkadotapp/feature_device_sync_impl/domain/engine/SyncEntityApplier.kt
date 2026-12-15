@@ -56,8 +56,8 @@ class SyncEntityApplier @Inject constructor(
     }
 
     private suspend fun applyOutgoingRequestsAdded(entity: SyncEntity.OutgoingRequestsAdded) {
-        applySyncedChatStateUseCase.applyPendingOutgoingRequests(entity.requests)
-            .onFailure { Timber.w(it, "SyncEntityApplier: failed to add contacts for ${entity.requests.size} outgoing requests") }
+        applySyncedChatStateUseCase.applyOutgoingRequests(entity.requests)
+            .onFailure { Timber.w(it, "SyncEntityApplier: failed to apply ${entity.requests.size} outgoing requests") }
     }
 
     private suspend fun applyMessages(entity: SyncEntity.Messages, placement: Placement) {

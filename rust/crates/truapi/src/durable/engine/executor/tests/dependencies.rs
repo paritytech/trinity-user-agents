@@ -40,7 +40,7 @@ fn asked_about(harness: &DeferredTxHarness, id: DurableTxId) -> bool {
 /// dependent built now would be invalid on chain.
 #[test]
 fn a_dependent_waits_while_its_dependency_waits_to_be_built() {
-	let harness = DeferredTxHarness::with_policy(ScriptedPolicy::answering_nothing());
+	let harness = DeferredTxHarness::with_policy(ScriptedPolicy::always_waiting());
 	let dependency = harness.defer_one();
 	let dependent = defer_dependent_ignoring_failures(&harness, &[dependency]);
 	wait_until(|| asked_about(&harness, dependency), "the dependency is asked about");
@@ -54,7 +54,7 @@ fn a_dependent_waits_while_its_dependency_waits_to_be_built() {
 /// on chain. Once the dependency is in a best block, it is valid there.
 #[test]
 fn a_dependent_waits_until_its_dependency_succeeds_at_the_best_block() {
-	let harness = DeferredTxHarness::with_policy(ScriptedPolicy::answering_nothing());
+	let harness = DeferredTxHarness::with_policy(ScriptedPolicy::always_waiting());
 	let dependency = unwatched_dependency(&harness, 1);
 	let dependent = defer_dependent_ignoring_failures(&harness, &[dependency]);
 
@@ -70,7 +70,7 @@ fn a_dependent_waits_until_its_dependency_succeeds_at_the_best_block() {
 /// dependency in its change signal it would wait until it asks again.
 #[test]
 fn a_dependency_of_another_domain_wakes_the_running_worker() {
-	let harness = DeferredTxHarness::with_policy(ScriptedPolicy::answering_nothing());
+	let harness = DeferredTxHarness::with_policy(ScriptedPolicy::always_waiting());
 	let keeps_worker_running = harness.defer_one();
 	wait_until(|| asked_about(&harness, keeps_worker_running), "the worker runs");
 	let dependency = unwatched_dependency(&harness, 1);
@@ -86,7 +86,7 @@ fn a_dependency_of_another_domain_wakes_the_running_worker() {
 /// for example giving up when the one it needed failed.
 #[test]
 fn the_policy_sees_how_each_dependency_released_the_dependent() {
-	let harness = DeferredTxHarness::with_policy(ScriptedPolicy::answering_nothing());
+	let harness = DeferredTxHarness::with_policy(ScriptedPolicy::always_waiting());
 	let in_best_block = unwatched_dependency(&harness, 1);
 	let finalized = unwatched_dependency(&harness, 2);
 	let failed = unwatched_dependency(&harness, 3);
