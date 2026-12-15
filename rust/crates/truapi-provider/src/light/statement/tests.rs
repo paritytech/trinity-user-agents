@@ -253,8 +253,12 @@ fn other_requests_are_forwarded_as_sent() {
 #[test]
 fn an_id_spelled_with_an_escape_is_still_namespaced() {
 	let mut admission = Admission::default();
-	let request = r#"{"jsonrpc":"2.0","id":"allowance:0","method":"rpc_methods","params":[]}"#;
-	let (action, _deadline) = admission.request(request.to_owned());
+	let backslash = char::from(0x5c);
+	let request = format!(
+		r#"{{"jsonrpc":"2.0","id":"{backslash}u0061llowance:0","method":"rpc_methods","params":[]}}"#
+	);
+	assert_eq!(serde_json::from_str::<Value>(&request).unwrap()["id"], "allowance:0");
+	let (action, _deadline) = admission.request(request);
 	let sent = forwarded(action);
 	assert_ne!(sent["id"], "allowance:0");
 	assert_eq!(replied(answer(&mut admission, &sent, json!({"methods": []})))["id"], "allowance:0");
