@@ -2220,8 +2220,12 @@ lookup with an error. The core also owns the real Bulletin client and a
 separate 16 MiB insertion-ordered preimage bridge for read-after-write
 behavior.
 
-Statement Store keeps up to 64 accepted statements in an insertion-ordered
-read-after-write bridge until the remote subscription reports them.
+The core keeps up to 64 statements products submitted, shared across the
+products of a host and dropped oldest first. A product's own subscriptions see
+its kept statements before the Statement Store serves them; other products
+never see them. A kept statement is dropped once any remote subscription
+reports it or once its expiry passes, and one already expired when submitted
+is not kept.
 
 ## 16. Entropy, accounts, and authority policy
 

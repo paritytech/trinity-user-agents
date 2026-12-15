@@ -38,7 +38,6 @@ import io.paritytech.polkadotapp.database.dao.SsoHandledRequestDao
 import io.paritytech.polkadotapp.database.dao.SsoSessionDao
 import io.paritytech.polkadotapp.database.dao.StatementStoreSlotAllocationDao
 import io.paritytech.polkadotapp.database.dao.TokenPriceDao
-import io.paritytech.polkadotapp.database.dao.TrackedExtrinsicDao
 import io.paritytech.polkadotapp.database.migrations.ChatMessageContentMigration
 import javax.inject.Singleton
 
@@ -220,10 +219,6 @@ class DbModule {
     @Singleton
     fun provideScheduledProductNotificationDao(appDatabase: AppDatabase): ScheduledProductNotificationDao =
         appDatabase.scheduledProductNotificationDao()
-
-    @Provides
-    @Singleton
-    fun provideTrackedExtrinsicDao(appDatabase: AppDatabase): TrackedExtrinsicDao = appDatabase.trackedExtrinsicDao()
 
     @Provides
     @Singleton
