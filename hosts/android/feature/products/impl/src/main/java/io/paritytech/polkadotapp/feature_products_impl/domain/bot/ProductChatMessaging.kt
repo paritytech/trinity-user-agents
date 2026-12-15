@@ -13,7 +13,7 @@ import kotlinx.coroutines.flow.Flow
 import uniffi.truapi.ChatFeedApply
 import uniffi.truapi.ChatFeedApplyOutcome
 import uniffi.truapi.ChatFeedRead
-import uniffi.truapi.ChatFeedSnapshot
+import uniffi.truapi.ChatFeedRoomSnapshot
 import uniffi.truapi.ChatRoomConfig
 import uniffi.truapi.ChatRoomPreview
 
@@ -56,7 +56,7 @@ interface ProductChatMessaging {
     suspend fun deleteRoom(chatIdParameter: ProductChatIdParameter): Result<Unit>
 
     /** Reads the room and the messages [read] names, for the core to decide one feed update. */
-    suspend fun readFeed(chatIdParameter: ProductChatIdParameter, read: ChatFeedRead): Result<ChatFeedSnapshot>
+    suspend fun readFeed(chatIdParameter: ProductChatIdParameter, read: ChatFeedRead): Result<ChatFeedRoomSnapshot?>
 
     /** Writes one feed update that the core decided, if the room still reads as the core read it. */
     suspend fun applyFeed(chatIdParameter: ProductChatIdParameter, apply: ChatFeedApply): Result<ChatFeedApplyOutcome>

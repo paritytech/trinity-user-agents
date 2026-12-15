@@ -20,7 +20,7 @@ import uniffi.truapi.ChatBotRegistrationStatus
 import uniffi.truapi.ChatFeedApply
 import uniffi.truapi.ChatFeedApplyOutcome
 import uniffi.truapi.ChatFeedRead
-import uniffi.truapi.ChatFeedSnapshot
+import uniffi.truapi.ChatFeedRoomSnapshot
 import uniffi.truapi.ChatIconChange
 import uniffi.truapi.ChatMessageContent
 import uniffi.truapi.ChatRoom
@@ -37,7 +37,7 @@ import uniffi.truapi.HostChatCreateRoomException
 import uniffi.truapi.HostRejection
 import uniffi.truapi.ImageSource
 import uniffi.truapi.ProductId
-import uniffi.truapi.decideChatRoomConfig
+import uniffi.truapi.chatRoomConfigDecision
 
 /**
  * Answers the core's chat callbacks for one product against its chat binding. The core has checked
@@ -126,7 +126,7 @@ class ProductChatHostBridge(
     override val servesFeed: Boolean
         get() = true
 
-    override suspend fun readFeed(roomId: String, read: ChatFeedRead): ChatFeedSnapshot =
+    override suspend fun readFeed(roomId: String, read: ChatFeedRead): ChatFeedRoomSnapshot? =
         chatMessaging.readFeed(requireRoom(roomId), read).orReject()
 
     override suspend fun applyFeed(roomId: String, apply: ChatFeedApply): ChatFeedApplyOutcome =
@@ -138,7 +138,7 @@ class ProductChatHostBridge(
     }
 
     private fun ChatRoomConfig.isUnsupported(): Boolean =
-        decideChatRoomConfig(stored = null, requested = this, support = ProductRoomRules.support, layout = ProductRoomRules.layout) ==
+        chatRoomConfigDecision(stored = null, requested = this, support = ProductRoomRules.support, layout = ProductRoomRules.layout) ==
             ChatRoomConfigDecision.Unsupported
 
     private fun <T> Result<T>.orReject(): T = getOrElse { failure ->

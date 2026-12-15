@@ -13,7 +13,7 @@ import kotlinx.coroutines.flow.emptyFlow
 import uniffi.truapi.ChatFeedApply
 import uniffi.truapi.ChatFeedApplyOutcome
 import uniffi.truapi.ChatFeedRead
-import uniffi.truapi.ChatFeedSnapshot
+import uniffi.truapi.ChatFeedRoomSnapshot
 import uniffi.truapi.ChatRoomConfig
 import uniffi.truapi.ChatRoomPreview
 
@@ -65,7 +65,7 @@ class FakeChatMessaging(
     override suspend fun deleteRoom(chatIdParameter: ProductChatIdParameter) = notStubbed<Result<Unit>>()
 
     override suspend fun readFeed(chatIdParameter: ProductChatIdParameter, read: ChatFeedRead) =
-        notStubbed<Result<ChatFeedSnapshot>>()
+        notStubbed<Result<ChatFeedRoomSnapshot?>>()
 
     override suspend fun applyFeed(chatIdParameter: ProductChatIdParameter, apply: ChatFeedApply) =
         notStubbed<Result<ChatFeedApplyOutcome>>()

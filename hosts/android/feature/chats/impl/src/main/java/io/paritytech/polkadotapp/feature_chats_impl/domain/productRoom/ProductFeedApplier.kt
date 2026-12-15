@@ -21,7 +21,6 @@ import uniffi.truapi.ChatFeedApplyOutcome
 import uniffi.truapi.ChatFeedMatches
 import uniffi.truapi.ChatFeedRead
 import uniffi.truapi.ChatFeedRoomSnapshot
-import uniffi.truapi.ChatFeedSnapshot
 import uniffi.truapi.ChatFeedWrite
 import uniffi.truapi.ChatMessageAuthor
 import uniffi.truapi.ChatMessageStatus
@@ -52,7 +51,7 @@ class ProductFeedApplier @Inject constructor(
         chatId: ChatId,
         read: ChatFeedRead,
         decoder: CustomContentDecoder,
-    ): Result<ChatFeedSnapshot> = runCancellableCatching {
+    ): Result<ChatFeedRoomSnapshot?> = runCancellableCatching {
         declarationsWriter.withTransaction { snapshot(extensionId, chatId, read, decoder) }
     }
 
@@ -100,9 +99,9 @@ class ProductFeedApplier @Inject constructor(
         chatId: ChatId,
         read: ChatFeedRead,
         decoder: CustomContentDecoder,
-    ): ChatFeedSnapshot {
+    ): ChatFeedRoomSnapshot? {
         val roomExists = chatId.isExtensionChat(extensionId) && chatRoomRepository.roomExists(chatId)
-        if (!roomExists) return ChatFeedSnapshot(room = null)
+        if (!roomExists) return null
 
         val chatKey = ProductMessageIds.chatKey(chatId)
         val productSource = declarationsWriter.storedConfig(chatId)?.let(::decodeChatRoomConfig)?.productSource == true
@@ -112,13 +111,11 @@ class ProductFeedApplier @Inject constructor(
                 bare = find(chatId, extensionId, messageId, decoder),
             )
         }
-        return ChatFeedSnapshot(
-            room = ChatFeedRoomSnapshot(
-                chatKey = chatKey,
-                persist = !productSource,
-                target = matches(read.messageId),
-                replyTo = read.replyTo?.let { matches(it) } ?: ChatFeedMatches(pushed = null, bare = null),
-            ),
+        return ChatFeedRoomSnapshot(
+            chatKey = chatKey,
+            persist = !productSource,
+            target = matches(read.messageId),
+            replyTo = read.replyTo?.let { matches(it) } ?: ChatFeedMatches(pushed = null, bare = null),
         )
     }
 

@@ -19,19 +19,18 @@ import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ChatMessageR
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ChatRoomRepository
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.CustomContentDecoder
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.MessageRevisionRepository
+import io.paritytech.polkadotapp.feature_chats_impl.domain.roomPolicy.storedConfigBytes
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
-import uniffi.truapi.ChatDeclarationsLayout
 import uniffi.truapi.ChatFeedApply
 import uniffi.truapi.ChatFeedApplyOutcome
 import uniffi.truapi.ChatFeedMatches
 import uniffi.truapi.ChatFeedRead
 import uniffi.truapi.ChatFeedRoomSnapshot
-import uniffi.truapi.ChatFeedSnapshot
 import uniffi.truapi.ChatFeedUpdate
 import uniffi.truapi.ChatFeedWrite
 import uniffi.truapi.ChatMessageAuthor
@@ -39,7 +38,6 @@ import uniffi.truapi.ChatMessageStatus
 import uniffi.truapi.ChatRoomConfig
 import uniffi.truapi.ChatStoredMessage
 import uniffi.truapi.chatStoredMessageId
-import uniffi.truapi.encodeChatRoomConfig
 
 // The store reads the room for the core, and makes the write the core decided only if the room still reads as the
 // core read it. The decisions themselves are the core's, tested there. Each test names the shared acceptance case it
@@ -117,14 +115,14 @@ class ProductFeedApplierTest {
     fun `FEED-ROOM-003 a room that is gone reads as no room`() = runBlocking<Unit> {
         coEvery { chatRoomRepository.roomExists(room) } returns false
 
-        assertEquals(ChatFeedSnapshot(room = null), snapshotOf(ChatFeedRead(messageId = "m1", replyTo = null)))
+        assertEquals(null, snapshotOf(ChatFeedRead(messageId = "m1", replyTo = null)))
     }
 
     // The write checks the configuration with the messages, so a room that moved to `productSource` after the core
     // read it is decided again.
     @Test
     fun `the snapshot carries the configuration the room has now`() = runBlocking<Unit> {
-        storedConfig = encodeChatRoomConfig(ChatRoomConfig(productSource = true, reactionDetails = false), ChatDeclarationsLayout.ANDROID_ROOM)
+        storedConfig = storedConfigBytes(ChatRoomConfig(productSource = true, reactionDetails = false))
 
         assertEquals(roomSnapshot(persist = false), snapshotOf(ChatFeedRead(messageId = "m1", replyTo = null)))
     }
@@ -288,7 +286,7 @@ class ProductFeedApplierTest {
 
     @Test
     fun `FEED-PERSIST-001 an update the core shows only goes to the open screen after the transaction`() = runBlocking<Unit> {
-        storedConfig = encodeChatRoomConfig(ChatRoomConfig(productSource = true, reactionDetails = false), ChatDeclarationsLayout.ANDROID_ROOM)
+        storedConfig = storedConfigBytes(ChatRoomConfig(productSource = true, reactionDetails = false))
         val update = ProductFeedUpdateModel.New(productMessage("p1"))
         coEvery { feedListeners.deliver(room, update) } answers {
             assertFalse("the screen takes the update after the transaction", inTransaction)
@@ -302,7 +300,7 @@ class ProductFeedApplierTest {
         coVerify { feedListeners.deliver(room, update) }
     }
 
-    private suspend fun snapshotOf(read: ChatFeedRead): ChatFeedSnapshot =
+    private suspend fun snapshotOf(read: ChatFeedRead): ChatFeedRoomSnapshot? =
         applier.read(extensionId, room, read, decoder).getOrElse { throw AssertionError("expected a snapshot", it) }
 
     private suspend fun applyIfCurrent(apply: ChatFeedApply, update: ProductFeedUpdateModel): ChatFeedApplyOutcome =
@@ -327,7 +325,7 @@ class ProductFeedApplierTest {
         persist: Boolean = true,
         target: ChatFeedMatches = ChatFeedMatches(pushed = null, bare = null),
         replyTo: ChatFeedMatches = ChatFeedMatches(pushed = null, bare = null),
-    ) = ChatFeedSnapshot(room = ChatFeedRoomSnapshot(chatKey = chatKey, persist = persist, target = target, replyTo = replyTo))
+    ) = ChatFeedRoomSnapshot(chatKey = chatKey, persist = persist, target = target, replyTo = replyTo)
 
     // The store writes the body of the update model it is given; the core's copy of the update only travels with the
     // write.

@@ -11,7 +11,6 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.ProductRoo
 import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.ProductRoomRules
 import uniffi.truapi.ChatRoomConfig
 import uniffi.truapi.ChatRoomPreview
-import uniffi.truapi.encodeChatRoomConfig
 import uniffi.truapi.encodeChatRoomPreview
 
 fun declarations(
@@ -20,12 +19,21 @@ fun declarations(
     preview: ChatRoomPreview? = null,
     placeholder: String? = null,
 ) = ChatRoomDeclarations(
-    storedConfig = config?.let { encodeChatRoomConfig(it, ProductRoomRules.layout).toDataByteArray() },
+    storedConfig = config?.let { storedConfigBytes(it).toDataByteArray() },
     configGeneration = 1,
     metadata = ChatRoomMetadataModel(description = description, placeholder = placeholder),
     storedPreview = preview?.let { encodeChatRoomPreview(it, ProductRoomRules.layout).toDataByteArray() },
     legacyPreview = null,
 )
+
+/**
+ * The bytes that the Android store keeps for [config], frozen from the core's fixtures: the two flags, then the five
+ * fields of the first layout written empty. The core writes them through `chatRoomConfigDecision`.
+ */
+fun storedConfigBytes(config: ChatRoomConfig): ByteArray =
+    byteArrayOf(config.productSource.toByte(), config.reactionDetails.toByte(), 0, 0, 0, 0, 0)
+
+private fun Boolean.toByte(): Byte = if (this) 1 else 0
 
 fun preview(
     timestamp: Long? = null,

@@ -11,9 +11,8 @@ import kotlinx.coroutines.flow.Flow
 import uniffi.truapi.ChatFeedApply
 import uniffi.truapi.ChatFeedApplyOutcome
 import uniffi.truapi.ChatFeedRead
-import uniffi.truapi.ChatFeedSnapshot
+import uniffi.truapi.ChatFeedRoomSnapshot
 import uniffi.truapi.ChatRoomConfig
-import uniffi.truapi.ChatRoomDeleteDecision
 import uniffi.truapi.ChatRoomPreview
 import kotlin.reflect.KClass
 
@@ -71,17 +70,16 @@ interface ChatExtensionContext {
     suspend fun setRoomPreview(chatId: ChatId, preview: ChatRoomPreview): Result<Unit>
 
     /**
-     * Removes a room of the extension with its messages and declarations in one transaction, as the core's chat room
-     * rules decide. `NothingToDelete` (no such room of this extension) changes nothing. Never fails with
-     * `UnknownChatRoomException`.
+     * Removes a room of the extension with its messages and declarations in one transaction. An id of no room of this
+     * extension changes nothing. Never fails with `UnknownChatRoomException`.
      */
-    suspend fun deleteProductRoom(chatId: ChatId): Result<ChatRoomDeleteDecision>
+    suspend fun deleteProductRoom(chatId: ChatId): Result<Unit>
 
     /**
      * Reads a room of the extension and the messages that [read] names, for the core to decide one change that the
      * extension pushes to the room. The room is null when it is not a room of this extension.
      */
-    suspend fun readFeed(chatId: ChatId, read: ChatFeedRead): Result<ChatFeedSnapshot>
+    suspend fun readFeed(chatId: ChatId, read: ChatFeedRead): Result<ChatFeedRoomSnapshot?>
 
     /**
      * Writes one change that the core decided, if the room still reads as the core read it, in one transaction with

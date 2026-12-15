@@ -23,13 +23,12 @@ data class ChatRoomPolicy(
     /** Changes at each configuration change that the product makes. */
     val configGeneration: Long,
 ) {
-    /** The chat list row of the room, from the declarations and what the host counts in the room. */
-    fun listRow(hostUnreadCount: Int, hostUnseenReaction: Boolean): ChatListRow = chatListRow(
+    /** The chat list row of the room, from the declarations and whether the host holds an unseen reaction. */
+    fun listRow(hostUnseenReaction: Boolean): ChatListRow = chatListRow(
         ChatListRowFacts(
             storedConfig = storedConfig?.value,
             storedPreview = storedPreview?.value,
             layout = ProductRoomRules.layout,
-            hostUnreadCount = hostUnreadCount.coerceAtLeast(0).toUInt(),
             hostUnseenReaction = hostUnseenReaction,
         ),
     )

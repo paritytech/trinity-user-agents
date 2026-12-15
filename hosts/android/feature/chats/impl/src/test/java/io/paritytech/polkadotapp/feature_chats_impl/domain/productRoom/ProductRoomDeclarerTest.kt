@@ -19,6 +19,7 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.usecase.DeleteRoomUseC
 import io.paritytech.polkadotapp.feature_chats_impl.data.declarations.ChatRoomDeclarationsWriter
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ChatMessageRepository
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ChatRoomRepository
+import io.paritytech.polkadotapp.feature_chats_impl.domain.roomPolicy.storedConfigBytes
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -26,10 +27,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.truapi.ChatRoomConfig
-import uniffi.truapi.ChatRoomDeleteDecision
 import uniffi.truapi.ChatRoomPreview
 import uniffi.truapi.decodeChatRoomPreview
-import uniffi.truapi.encodeChatRoomConfig
 
 class ProductRoomDeclarerTest {
     private val extensionId = "ProductBot_game.dot"
@@ -81,7 +80,7 @@ class ProductRoomDeclarerTest {
     @Test
     fun `ROOM-CFG-002 the same configuration writes nothing and keeps the generation`() = runBlocking<Unit> {
         withRoomExisting(true)
-        writer.config = encodeChatRoomConfig(DEFAULT, ProductRoomRules.layout)
+        writer.config = storedConfigBytes(DEFAULT)
 
         create(DEFAULT)
 
@@ -105,7 +104,7 @@ class ProductRoomDeclarerTest {
 
         create(reactionDetails)
 
-        assertArrayEquals(encodeChatRoomConfig(reactionDetails, ProductRoomRules.layout), writer.config)
+        assertArrayEquals(storedConfigBytes(reactionDetails), writer.config)
         assertEquals(1, writer.generation)
         assertArrayEquals(byteArrayOf(1), writer.preview)
         coVerify(exactly = 0) { chatMessageRepository.deleteAllChatMessages(any()) }
@@ -116,7 +115,7 @@ class ProductRoomDeclarerTest {
     @Test
     fun `ROOM-CFG-001 a change of product source discards the messages and the preview in the transaction`() = runBlocking<Unit> {
         withRoomExisting(true)
-        writer.config = encodeChatRoomConfig(DEFAULT.copy(productSource = true), ProductRoomRules.layout)
+        writer.config = storedConfigBytes(DEFAULT.copy(productSource = true))
         writer.preview = byteArrayOf(1)
         coEvery { chatMessageRepository.deleteAllChatMessages(room) } answers { assertTrue(writer.inTransaction) }
 
@@ -165,7 +164,7 @@ class ProductRoomDeclarerTest {
         withRoomExisting(true)
         coEvery { deleteRoomUseCase.invoke(room) } answers { assertTrue(writer.inTransaction) }
 
-        assertEquals(ChatRoomDeleteDecision.DELETE, declarer.deleteRoom(extensionId, room).getOrNull())
+        assertEquals(Unit, declarer.deleteRoom(extensionId, room).getOrNull())
         coVerify { deleteRoomUseCase.invoke(room) }
     }
 
@@ -173,7 +172,7 @@ class ProductRoomDeclarerTest {
     fun `ROOM-DEL-001 deleting an unknown room changes nothing`() = runBlocking<Unit> {
         withRoomExisting(false)
 
-        assertEquals(ChatRoomDeleteDecision.NOTHING_TO_DELETE, declarer.deleteRoom(extensionId, room).getOrNull())
+        assertEquals(Unit, declarer.deleteRoom(extensionId, room).getOrNull())
         coVerify(exactly = 0) { deleteRoomUseCase.invoke(any()) }
     }
 
@@ -181,7 +180,7 @@ class ProductRoomDeclarerTest {
     fun `ROOM-DEL-002 deleting the room of another product changes nothing`() = runBlocking<Unit> {
         withRoomExisting(true)
 
-        assertEquals(ChatRoomDeleteDecision.NOTHING_TO_DELETE, declarer.deleteRoom("ProductBot_other.dot", room).getOrNull())
+        assertEquals(Unit, declarer.deleteRoom("ProductBot_other.dot", room).getOrNull())
         coVerify(exactly = 0) { deleteRoomUseCase.invoke(any()) }
     }
 

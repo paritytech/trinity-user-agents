@@ -73,8 +73,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import uniffi.truapi.ChatRoomHistory
-import uniffi.truapi.chatRoomPlaceholder
 import javax.inject.Inject
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.ExperimentalTime
@@ -287,7 +285,7 @@ class ChatFeedInteractor @Inject internal constructor(
     /** The placeholder that the product of the room gives, while the room holds no message. Null for a person chat. */
     fun observeEmptyRoomText(chatId: ChatId, holdsMessages: Flow<Boolean>): Flow<String?> =
         combine(roomPolicyProvider.observePolicy(chatId).map { it?.placeholder }, holdsMessages) { placeholder, holds ->
-            chatRoomPlaceholder(placeholder, if (holds) ChatRoomHistory.HOLDS_MESSAGES else ChatRoomHistory.EMPTY)
+            placeholder.takeUnless { holds }
         }
 
     suspend fun getLastRevealedTimestamp(chatId: ChatId): Timestamp? =

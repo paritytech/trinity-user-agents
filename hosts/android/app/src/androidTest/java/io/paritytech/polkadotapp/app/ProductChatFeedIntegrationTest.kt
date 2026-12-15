@@ -56,6 +56,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -64,9 +65,12 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import uniffi.truapi.ChatFeedApply
 import uniffi.truapi.ChatFeedApplyOutcome
+import uniffi.truapi.ChatFeedMatches
 import uniffi.truapi.ChatFeedRead
-import uniffi.truapi.ChatFeedSnapshot
+import uniffi.truapi.ChatFeedRoomSnapshot
 import uniffi.truapi.ChatFeedWrite
+import uniffi.truapi.ChatMessageAuthor
+import uniffi.truapi.ChatStoredMessage
 import uniffi.truapi.ExecutableKind
 import uniffi.truapi.HostDevicePermissionRequest
 import uniffi.truapi.HostFeatureSupportedRequest
@@ -82,6 +86,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import kotlin.io.path.createTempDirectory
 
@@ -186,8 +191,15 @@ class ProductChatFeedIntegrationTest : BaseIntegrationTest() {
         assertEquals(listOf("first"), messages().map { (it.content as ChatMessage.Content.Text).text })
     }
 
+    /**
+     * Both updates read the empty room before either writes: the recorder holds each read until both have answered.
+     * Both ask to insert. The store commits one, and finds the room changed for the other, which then reads the first
+     * message and is refused without a second insert.
+     */
     @Test
     fun twoConcurrentNewMessagesWithOneIdStoreOne() = runBlocking {
+        recorder.readGate = Rendezvous(parties = 2)
+
         val answers = call(
             answerFunction + """
             const message = (text) => ({ tag: "New", value: {
@@ -201,8 +213,21 @@ class ProductChatFeedIntegrationTest : BaseIntegrationTest() {
         )
 
         assertEquals("Applied,DuplicateMessage", answers)
-        assertEquals(1, recorder.calls.count { it is Call.Apply && it.outcome == ChatFeedApplyOutcome.Committed })
-        assertEquals(1, messages().size)
+        val calls = recorder.calls
+        val read = Call.Read(ChatFeedRead("m1", null))
+        assertEquals(listOf(read, read), calls.take(2))
+        val applies = calls.drop(2).map { it as Call.Apply }
+        val messages = messages()
+        assertEquals(1, messages.size)
+        val insert = ChatFeedWrite.Insert(messages.single().id, null)
+        assertEquals(listOf(insert, insert), applies.map { it.write })
+        assertEquals(1, applies.count { it.outcome == ChatFeedApplyOutcome.Committed })
+        val landed = ChatFeedMatches(pushed = ChatStoredMessage(messages.single().id, ChatMessageAuthor.PRODUCT), bare = null)
+        assertEquals(
+            listOf(landed),
+            applies.mapNotNull { (it.outcome as? ChatFeedApplyOutcome.Changed)?.current?.target },
+        )
+        assertEquals(1, unread())
     }
 
     /** The core decides from what the store reads, so an edit of a message of the user is refused before any write. */
@@ -342,6 +367,10 @@ class ProductChatFeedIntegrationTest : BaseIntegrationTest() {
 
     private suspend fun messages(): List<ChatMessage> = chatMessages.getMessages(chatId(), decoder)
 
+    // The messages of the product that the room counts as unread.
+    private suspend fun unread(): Int =
+        messages().count { it.origin is ChatMessageOrigin.Extension && it.status == ChatMessage.Status.NEW }
+
     private suspend fun saveUserMessage(text: String): ChatMessage =
         ChatMessage.new(chatId = chatId(), content = ChatMessage.Content.Text(text), origin = ChatMessageOrigin.User)
             .also { save(it) }
@@ -368,16 +397,20 @@ class ProductChatFeedIntegrationTest : BaseIntegrationTest() {
         @Volatile var afterNextRead: (suspend () -> Unit)? = null
         @Volatile var loseNextAnswer = false
 
+        /** Holds each read, after its read transaction ended and before the core gets its snapshot, until all have read. */
+        @Volatile var readGate: Rendezvous? = null
+
         val calls: List<Call> get() = synchronized(recorded) { recorded.toList() }
 
         fun reset() = synchronized(recorded) { recorded.clear() }
 
         override val servesFeed: Boolean get() = servesFeedOverride ?: real.servesFeed
 
-        override suspend fun readFeed(roomId: String, read: ChatFeedRead): ChatFeedSnapshot {
+        override suspend fun readFeed(roomId: String, read: ChatFeedRead): ChatFeedRoomSnapshot? {
             val snapshot = real.readFeed(roomId, read)
             synchronized(recorded) { recorded += Call.Read(read) }
             afterNextRead?.also { afterNextRead = null }?.invoke()
+            readGate?.let { if (!it.arrive()) throw HostRejection.Rejected("the other reads did not reach the store") }
             return snapshot
         }
 
@@ -389,6 +422,21 @@ class ProductChatFeedIntegrationTest : BaseIntegrationTest() {
                 throw HostRejection.Rejected("the answer of the write was lost")
             }
             return outcome
+        }
+    }
+
+    /**
+     * A meeting point for a fixed number of parties. Each suspends, without blocking a thread, until the last one
+     * arrives; a party that arrives after them passes. [arrive] answers false for a party still waiting after ten
+     * seconds. The bound only ends a test that would otherwise hang; it orders nothing.
+     */
+    private class Rendezvous(private val parties: Int) {
+        private val arrived = AtomicInteger()
+        private val all = CompletableDeferred<Unit>()
+
+        suspend fun arrive(): Boolean {
+            if (arrived.incrementAndGet() >= parties) all.complete(Unit)
+            return withTimeoutOrNull(10_000) { all.await() } != null
         }
     }
 

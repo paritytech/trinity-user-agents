@@ -18,7 +18,7 @@ import kotlinx.coroutines.flow.flowOf
 import uniffi.truapi.ChatFeedApply
 import uniffi.truapi.ChatFeedApplyOutcome
 import uniffi.truapi.ChatFeedRead
-import uniffi.truapi.ChatFeedSnapshot
+import uniffi.truapi.ChatFeedRoomSnapshot
 import uniffi.truapi.ChatRoomConfig
 import uniffi.truapi.ChatRoomPreview
 
@@ -65,7 +65,7 @@ class BindableProductsBotApi : ProductChatMessaging {
     override suspend fun setRoomFooter(chatIdParameter: ProductChatIdParameter, footer: ProductRoomFooter): Result<Unit> =
         withChat { it.setRoomFooter(chatIdParameter, footer) }
 
-    override suspend fun readFeed(chatIdParameter: ProductChatIdParameter, read: ChatFeedRead): Result<ChatFeedSnapshot> =
+    override suspend fun readFeed(chatIdParameter: ProductChatIdParameter, read: ChatFeedRead): Result<ChatFeedRoomSnapshot?> =
         withChat { it.readFeed(chatIdParameter, read) }
 
     override suspend fun applyFeed(chatIdParameter: ProductChatIdParameter, apply: ChatFeedApply): Result<ChatFeedApplyOutcome> =

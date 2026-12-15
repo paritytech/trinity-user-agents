@@ -70,12 +70,10 @@ import uniffi.truapi.ChatCustomMessage
 import uniffi.truapi.ChatFeedApply
 import uniffi.truapi.ChatFeedApplyOutcome
 import uniffi.truapi.ChatFeedRead
-import uniffi.truapi.ChatFeedSnapshot
 import uniffi.truapi.ChatFeedUpdate
 import uniffi.truapi.ChatFeedWrite
 import uniffi.truapi.ChatMessageContent
 import uniffi.truapi.ChatMessageStatus
-import uniffi.truapi.ChatRoomDeleteDecision
 import uniffi.truapi.ChatRoomFooter
 import uniffi.truapi.ChatRoomRegistrationStatus
 import uniffi.truapi.HostRejection
@@ -225,7 +223,7 @@ class ProductChatExtensionTest {
         val context = chatExtensionContext(hostScope, emptyFlow())
         val update = ChatFeedUpdate.StatusChanged("m1", ChatMessageStatus.READ)
         val read = ChatFeedRead(messageId = "m1", replyTo = null)
-        val apply = ChatFeedApply(read, ChatFeedSnapshot(room = null), ChatFeedWrite.Nothing, update)
+        val apply = ChatFeedApply(read, null, ChatFeedWrite.Nothing, update)
         val model = ProductFeedUpdateModel.StatusChanged("m1", ProductMessageStatusModel.READ)
         coEvery { context.applyFeed(room, apply, model) } returns Result.success(ChatFeedApplyOutcome.Committed)
         try {
@@ -369,10 +367,9 @@ class ProductChatExtensionTest {
         coEvery { context.deleteProductRoom(any()) } coAnswers {
             // A value class argument reaches the answer unboxed.
             val chatId = ChatId.fromRawValue(firstArg<DataByteArray>().value)
-            val decision = if (chatId in ownRooms.value) ChatRoomDeleteDecision.DELETE else ChatRoomDeleteDecision.NOTHING_TO_DELETE
             ownRooms.value -= chatId
             deleteGate?.await()
-            Result.success(decision)
+            Result.success(Unit)
         }
         try {
             with(context) { extension.startGlobalWork() }

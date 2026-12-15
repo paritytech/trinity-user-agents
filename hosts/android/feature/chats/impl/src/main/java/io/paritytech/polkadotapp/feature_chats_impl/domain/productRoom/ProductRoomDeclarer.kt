@@ -21,17 +21,15 @@ import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ChatMessageR
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ChatRoomRepository
 import uniffi.truapi.ChatRoomConfig
 import uniffi.truapi.ChatRoomConfigDecision
-import uniffi.truapi.ChatRoomDeleteDecision
 import uniffi.truapi.ChatRoomPreview
-import uniffi.truapi.decideChatRoomConfig
-import uniffi.truapi.decideChatRoomDelete
+import uniffi.truapi.chatRoomConfigDecision
 import uniffi.truapi.encodeChatRoomPreview
 import javax.inject.Inject
 
 /**
  * Applies what an extension declares for one of its rooms (Chat Extension v2). The core's chat room rules decide the
- * configuration and the deletion of a room and encode the stored bytes; each change reads, decides and writes in one
- * database transaction.
+ * configuration of a room and encode the stored bytes; each change reads, decides and writes in one database
+ * transaction.
  */
 class ProductRoomDeclarer @Inject constructor(
     private val chatRoomRepository: ChatRoomRepository,
@@ -62,7 +60,7 @@ class ProductRoomDeclarer @Inject constructor(
         }
 
     private suspend fun applyConfig(chatId: ChatId, config: ChatRoomConfig) {
-        when (val decision = decideChatRoomConfig(declarationsWriter.storedConfig(chatId), config, ProductRoomRules.support, ProductRoomRules.layout)) {
+        when (val decision = chatRoomConfigDecision(declarationsWriter.storedConfig(chatId), config, ProductRoomRules.support, ProductRoomRules.layout)) {
             ChatRoomConfigDecision.Unsupported -> throw UnsupportedChatRoomConfigException()
             ChatRoomConfigDecision.Unchanged -> Unit
             is ChatRoomConfigDecision.Store -> {
@@ -95,12 +93,9 @@ class ProductRoomDeclarer @Inject constructor(
         declare(extensionId, chatId) { declarationsWriter.setPreview(chatId, encodeChatRoomPreview(preview, ProductRoomRules.layout)) }
 
     /** Removes the room with its messages and declarations. A room of another extension, or none, changes nothing. */
-    suspend fun deleteRoom(extensionId: ChatExtensionId, chatId: ChatId): Result<ChatRoomDeleteDecision> = runCancellableCatching {
+    suspend fun deleteRoom(extensionId: ChatExtensionId, chatId: ChatId): Result<Unit> = runCancellableCatching {
         declarationsWriter.withTransaction {
-            val hostedByProduct = chatId.isExtensionChat(extensionId) && chatRoomRepository.roomExists(chatId)
-            decideChatRoomDelete(hostedByProduct).also { decision ->
-                if (decision == ChatRoomDeleteDecision.DELETE) deleteRoomUseCase.invoke(chatId)
-            }
+            if (chatId.isExtensionChat(extensionId) && chatRoomRepository.roomExists(chatId)) deleteRoomUseCase.invoke(chatId)
         }
     }
 

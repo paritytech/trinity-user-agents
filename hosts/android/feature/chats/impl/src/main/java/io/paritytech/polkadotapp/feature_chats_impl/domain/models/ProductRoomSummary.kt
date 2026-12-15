@@ -12,20 +12,16 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.model.extensionOrNull
 import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.ProductRoomRules
 import io.paritytech.polkadotapp.feature_chats_impl.domain.messageSource.toChatMessage
 import io.paritytech.polkadotapp.feature_chats_impl.domain.roomPolicy.ChatRoomPolicy
-import uniffi.truapi.ChatListBadge
 import uniffi.truapi.ChatListLine
 import uniffi.truapi.ChatListRow
 import uniffi.truapi.ChatPreviewReaction
+import uniffi.truapi.ChatRoomBadge
 import uniffi.truapi.chatRoomIconText
 import uniffi.truapi.decodeChatRoomPreview
 
-/** The unread count that the host keeps for the row, which a product can replace. */
-internal val ChatSummary.hostUnreadCount: Int
-    get() = (badge as? ChatSummaryBadge.Unread)?.count ?: 0
-
 /** The chat list row of a product room, as the core's chat list rules give it. */
 internal fun ChatSummary.listRow(policy: ChatRoomPolicy?): ChatListRow? =
-    policy?.listRow(hostUnreadCount = hostUnreadCount, hostUnseenReaction = hasUnseenReaction)
+    policy?.listRow(hostUnseenReaction = hasUnseenReaction)
 
 /**
  * The row of a product room as [row] gives it: the badge, the pinning, the time, the unseen reaction and the line. A
@@ -45,11 +41,11 @@ internal fun ChatSummary.withListRow(row: ChatListRow?, policy: ChatRoomPolicy?,
     return productRow.copy(preview = ChatPreview.Message(lineMessage))
 }
 
-// Without a declared badge, the row keeps the badge of the host, which the core counted from.
+// Without a declared badge, the row keeps the badge of the host. A declared count of zero shows no badge.
 private fun ChatListRow.summaryBadge(hostBadge: ChatSummaryBadge): ChatSummaryBadge = when (val badge = badge) {
-    is ChatListBadge.Image -> ChatSummaryBadge.Image(chatRoomIconText(badge.icon))
-    is ChatListBadge.Count -> if (declaredUnread != null) ChatSummaryBadge.DeclaredCount(badge.count.toBadgeCount()) else hostBadge
-    ChatListBadge.None -> if (declaredUnread != null) ChatSummaryBadge.None else hostBadge
+    null -> hostBadge
+    is ChatRoomBadge.Image -> ChatSummaryBadge.Image(chatRoomIconText(badge.icon))
+    is ChatRoomBadge.UnreadCount -> if (badge.count == 0u) ChatSummaryBadge.None else ChatSummaryBadge.DeclaredCount(badge.count.toBadgeCount())
 }
 
 // A declared count can be any u32; the badge holds an Int, so a count above Int.MAX_VALUE shows as Int.MAX_VALUE.

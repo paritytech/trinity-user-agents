@@ -21,11 +21,12 @@ import uniffi.truapi.ChatPreviewReaction
 import uniffi.truapi.ChatRoomActivity
 import uniffi.truapi.ChatRoomBadge
 import uniffi.truapi.ChatRoomConfig
+import uniffi.truapi.ChatRoomConfigDecision
 import uniffi.truapi.ChatRoomPreview
 import uniffi.truapi.ImageSource
+import uniffi.truapi.chatRoomConfigDecision
 import uniffi.truapi.decodeChatRoomConfig
 import uniffi.truapi.decodeChatRoomPreview
-import uniffi.truapi.encodeChatRoomConfig
 import uniffi.truapi.encodeChatRoomPreview
 
 /**
@@ -40,10 +41,12 @@ class ChatRoomDeclarationsScaleConformanceTest {
     private val layout = ProductRoomRules.layout
 
     @Test
-    fun `the frozen configs decode and the default config encodes to its frozen bytes`() {
+    fun `the frozen configs decode and a declared config is stored in the first layout`() {
         assertEquals(ChatRoomConfig(productSource = true, reactionDetails = false), decodeChatRoomConfig(CONFIG.fromHex()))
         assertEquals(DEFAULT_CONFIG, decodeChatRoomConfig(CONFIG_DEFAULT.fromHex()))
-        assertEquals(CONFIG_DEFAULT, encodeChatRoomConfig(DEFAULT_CONFIG, layout).toHexString())
+        val declared = DEFAULT_CONFIG.copy(reactionDetails = true)
+        val decision = chatRoomConfigDecision(null, declared, ProductRoomRules.support, layout) as ChatRoomConfigDecision.Store
+        assertEquals(CONFIG_REACTION_DETAILS, decision.config.toHexString())
     }
 
     // A preview stored before the pinning and the activity keeps its row, unpinned and without an activity.
@@ -200,6 +203,7 @@ class ChatRoomDeclarationsScaleConformanceTest {
 
         const val CONFIG = "01000100010810f09f918d10f09f94a5011841736b206d6501"
         const val CONFIG_DEFAULT = "00000000000000"
+        const val CONFIG_REACTION_DETAILS = "00010000000000"
         const val PREVIEW = "010068e5cf8b010000010103000000000110f09f918d00000002000000"
         const val PREVIEW_HIDDEN = "000100000000000000"
         const val PREVIEW_PINNED = "0001028468747470733a2f2f6578616d706c652e696e76616c69642f62616467652e706e6700000000000001013442656e20697320747970696e6701"

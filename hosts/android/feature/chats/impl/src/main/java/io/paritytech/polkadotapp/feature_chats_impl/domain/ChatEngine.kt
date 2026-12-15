@@ -99,9 +99,8 @@ import timber.log.Timber
 import uniffi.truapi.ChatFeedApply
 import uniffi.truapi.ChatFeedApplyOutcome
 import uniffi.truapi.ChatFeedRead
-import uniffi.truapi.ChatFeedSnapshot
+import uniffi.truapi.ChatFeedRoomSnapshot
 import uniffi.truapi.ChatRoomConfig
-import uniffi.truapi.ChatRoomDeleteDecision
 import uniffi.truapi.ChatRoomPreview
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -849,11 +848,11 @@ class ChatEngine @Inject constructor(
         override suspend fun setRoomPreview(chatId: ChatId, preview: ChatRoomPreview): Result<Unit> =
             productRoomDeclarer.setPreview(extensionId, chatId, preview)
 
-        override suspend fun deleteProductRoom(chatId: ChatId): Result<ChatRoomDeleteDecision> =
+        override suspend fun deleteProductRoom(chatId: ChatId): Result<Unit> =
             productRoomDeclarer.deleteRoom(extensionId, chatId)
 
         // The decoder is read before the transaction: the extension registry is not part of it.
-        override suspend fun readFeed(chatId: ChatId, read: ChatFeedRead): Result<ChatFeedSnapshot> =
+        override suspend fun readFeed(chatId: ChatId, read: ChatFeedRead): Result<ChatFeedRoomSnapshot?> =
             productFeedApplier.read(extensionId, chatId, read, getCustomContentDecoder(chatId))
 
         override suspend fun applyFeed(

@@ -23,7 +23,7 @@ import uniffi.truapi.ChatCustomBody
 import uniffi.truapi.ChatFeedApply
 import uniffi.truapi.ChatFeedApplyOutcome
 import uniffi.truapi.ChatFeedRead
-import uniffi.truapi.ChatFeedSnapshot
+import uniffi.truapi.ChatFeedRoomSnapshot
 import uniffi.truapi.ChatFeedUpdate
 import uniffi.truapi.ChatFeedWrite
 import uniffi.truapi.ChatMediaItem
@@ -125,7 +125,7 @@ class ProductChatHostBridgeFeedTest {
     @Test
     fun `a read and a write reach the store as the core gave them, and a failure as a rejection`() = runTest {
         val read = ChatFeedRead(messageId = "m1", replyTo = null)
-        val snapshot = ChatFeedSnapshot(room = null)
+        val snapshot: ChatFeedRoomSnapshot? = null
         val apply = ChatFeedApply(read, snapshot, ChatFeedWrite.Delete("lobby/m1"), ChatFeedUpdate.Deleted("m1"))
         val changed = ChatFeedApplyOutcome.Changed(snapshot)
         coEvery { messaging.readFeed(room, read) } returns Result.success(snapshot)
