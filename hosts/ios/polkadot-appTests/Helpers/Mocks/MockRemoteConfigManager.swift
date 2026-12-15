@@ -12,6 +12,10 @@ final class MockRemoteConfigManager: RemoteConfigManaging {
     var collectiblesEnabled = false
     var txExtensionVersions: [ChainModel.Id: UInt8] = [:]
     var hangs = false
+    /// Holds the next `asyncWaitChains` read until `releaseHeldChainsRead()`. The read still returns the chains
+    /// listed when it started, as a sync that read the chain config before a change does.
+    var holdsNextChainsRead = false
+    private let heldChainsRead = DispatchSemaphore(value: 0)
     private(set) var fetchCallCount = 0
     var remoteConfig = RemoteAppConfig(
         hasChains: true,
@@ -59,6 +63,10 @@ final class MockRemoteConfigManager: RemoteConfigManaging {
     func asyncWaitW3sMerchants<T: Decodable>() -> CompoundOperationWrapper<T> {
         CompoundOperationWrapper.createWithError(NSError(domain: "mock", code: 0))
     }
+
+    func releaseHeldChainsRead() {
+        heldChainsRead.signal()
+    }
 }
 
 extension MockRemoteConfigManager: RemoteChainsProviding {
@@ -66,6 +74,15 @@ extension MockRemoteConfigManager: RemoteChainsProviding {
         if let error = errorToThrow {
             return CompoundOperationWrapper.createWithError(error)
         }
-        return CompoundOperationWrapper.createWithResult(chainsToReturn)
+        guard holdsNextChainsRead else {
+            return CompoundOperationWrapper.createWithResult(chainsToReturn)
+        }
+        holdsNextChainsRead = false
+        let chains = chainsToReturn
+        let read = ClosureOperation<[RemoteChainModel]> { [heldChainsRead] in
+            heldChainsRead.wait()
+            return chains
+        }
+        return CompoundOperationWrapper(targetOperation: read)
     }
 }
