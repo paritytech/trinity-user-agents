@@ -246,20 +246,15 @@
     <string name="workers_notification_channel_name">Background tasks</string>
 
     <string name="settings_backup_title">Backup</string>
-    <string name="settings_backup_secret_phrase_action">View recovery phrase</string>
-    <string name="settings_backup_check_passkey_action">Check my passkey</string>
+    <string name="settings_backup_recovery">Recovery</string>
+    <string name="settings_backup_secret_phrase">Secret phrase</string>
+    <string name="settings_backup_cloud">Cloud backup</string>
+    <string name="settings_backup_cloud_on">On</string>
+    <string name="settings_backup_cloud_off">Off</string>
     <string name="settings_backup_passkey_check_failed">Couldn\'t check your passkey. Try again.</string>
     <string name="settings_backup_passkey_check_found">Your passkey is in place</string>
     <string name="settings_backup_passkey_last_checked">Last checked %1$s.</string>
-    <string name="settings_backup_passkey_header">Backed up with your passkey</string>
-    <string name="settings_backup_passkey_description">Saved in Google Password Manager. Use it on a new phone.</string>
-    <string name="settings_backup_passkey_missing_header">Passkey not found</string>
-    <string name="settings_backup_passkey_missing_description">It may have been deleted. Write down your recovery phrase to keep access.</string>
     <string name="settings_backup_passkey_missing_note">Turned off Google Password Manager? Turn it back on and we\'ll find the passkey again.</string>
-    <string name="settings_backup_phrase_header">Backed up with your recovery phrase</string>
-    <string name="settings_backup_phrase_description">You wrote it down. Keep it safe.</string>
-    <string name="settings_backup_imported_phrase_header">Restored from a recovery phrase</string>
-    <string name="settings_backup_imported_phrase_description">Keep that phrase safe. It restores your account.</string>
     <string name="settings_backup_row_passkey">Backed up with passkey</string>
     <string name="settings_backup_row_passkey_not_found">Passkey not found</string>
     <string name="settings_backup_row_phrase">Backed up with recovery phrase</string>

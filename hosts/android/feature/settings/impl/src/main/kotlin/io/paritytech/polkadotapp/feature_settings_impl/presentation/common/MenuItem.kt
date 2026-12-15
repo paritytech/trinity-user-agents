@@ -211,7 +211,7 @@ private fun MenuValue(label: String) {
 }
 
 @Composable
-private fun Chevron() {
+internal fun Chevron() {
     NovaIcon(
         modifier = Modifier
             .size(20.dp),
