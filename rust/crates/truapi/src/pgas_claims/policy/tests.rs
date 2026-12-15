@@ -49,6 +49,11 @@ fn answer_when_build_fails(
 fn ready_in_slot(slot_index: u8) -> Preparation {
 	Preparation::Ready { extrinsic: extrinsic(slot_index, 130, 64), params: None }
 }
+/// The answer for a claim that is not built yet.
+fn still_waiting() -> Option<Preparation> {
+	Some(Preparation::Wait(WaitCondition::AskAgain))
+}
+
 
 /// Two claims of this process never take one slot, so neither attempt is
 /// refused for the other.
@@ -99,7 +104,7 @@ fn a_claim_without_a_session_waits_until_its_deadline() {
 	let answer =
 		answer_when_build_fails(waiting_claim(1, destination(7)), || ClaimBuildError::NoSession);
 
-	assert_eq!(answer, None);
+	assert_eq!(answer, still_waiting());
 }
 
 /// No wait and no rebuild outlives the deadline: a lost session, a
@@ -126,7 +131,7 @@ fn a_transient_build_failure_keeps_the_claim_waiting() {
 		ClaimBuildError::Transient(anyhow::anyhow!("ring revision 9 has not arrived"))
 	});
 
-	assert_eq!(answer, None);
+	assert_eq!(answer, still_waiting());
 }
 
 /// A refusal that repeats cannot loop forever.
@@ -184,4 +189,17 @@ fn a_failed_dispatch_is_final() {
 		policy.can_retry(&entry(), &PolicyParams::default(), VerdictFailureKind::DispatchFailed);
 
 	assert!(!retried);
+}
+
+/// Only registration writes a claim's params, so params that do not decode
+/// can never be built. Waiting on them would keep the claim pending forever.
+#[test]
+fn a_claim_whose_params_do_not_decode_is_given_up() {
+	let mut claim = waiting_claim(1, destination(1));
+	claim.plan.params = PolicyParams(vec![0xff]);
+	let policy = PgasClaimPolicy::new(FakeClaimBuilder::building());
+
+	let answer = prepare_with(&policy, &[claim]).remove(&DurableTxId(1));
+
+	assert_eq!(answer, Some(Preparation::GiveUp));
 }
