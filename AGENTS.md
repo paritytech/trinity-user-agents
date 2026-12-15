@@ -364,7 +364,7 @@ Two ways to lose work that involve no pushing at all:
   captured event is queried on, why every captured event sets a fingerprint,
   what goes on the trail an issue carries, and what the core's marker table
   decides. Its `Adding a signal` subsection shows what a host signal looks like
-  on each host, how a core log line is registered and raised, and how to check
+  on each host, how a core marker is registered and raised, and how to check
   one in Sentry.
 - A funding fact the core emits is a `CoreEvent` under a `truapi.funding.*`
   marker whose entry in `markers.rs` documents its attributes, built in
