@@ -2,11 +2,6 @@ package io.paritytech.polkadotapp.feature_products_impl.presentation.funding.com
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -17,7 +12,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -35,6 +29,7 @@ import io.paritytech.polkadotapp.design.components.icon.NovaIcons
 import io.paritytech.polkadotapp.design.components.icon.vectors.ContentCopy
 import io.paritytech.polkadotapp.design.components.icon.vectors.SyncArrowsOutlined
 import io.paritytech.polkadotapp.design.components.progress.NovaCircularProgressIndicator
+import io.paritytech.polkadotapp.design.components.progress.rememberShimmerRun
 import io.paritytech.polkadotapp.design.components.qr.QrCode
 import io.paritytech.polkadotapp.design.components.spacer.VerticalSpacer
 import io.paritytech.polkadotapp.design.components.surface.PolkadotSurface
@@ -44,6 +39,7 @@ import io.paritytech.polkadotapp.feature_products_impl.presentation.funding.Fund
 import io.paritytech.polkadotapp.feature_products_impl.presentation.funding.FundingCryptoIcon
 import io.paritytech.polkadotapp.feature_products_impl.presentation.funding.FundingDepositContent
 import io.paritytech.polkadotapp.feature_products_impl.presentation.funding.FundingDepositUiState
+import io.paritytech.polkadotapp.feature_products_impl.presentation.funding.FundingDotState
 import io.paritytech.polkadotapp.feature_products_impl.presentation.funding.FundingLiveProgressUi
 import io.paritytech.polkadotapp.feature_products_impl.presentation.funding.compose.components.FundingCircleButton
 import io.paritytech.polkadotapp.feature_products_impl.presentation.funding.compose.components.FundingCryptoIconImage
@@ -51,7 +47,6 @@ import io.paritytech.polkadotapp.feature_products_impl.presentation.funding.comp
 import io.paritytech.polkadotapp.feature_products_impl.presentation.funding.compose.components.FundingLiveLine
 import io.paritytech.polkadotapp.feature_products_impl.presentation.funding.compose.components.FundingTimelineCard
 import io.paritytech.polkadotapp.feature_products_impl.presentation.funding.compose.components.fundingProblemText
-import io.paritytech.polkadotapp.feature_products_impl.presentation.funding.FundingDotState
 import uniffi.truapi.FundingRail
 import kotlin.time.Instant
 import io.paritytech.polkadotapp.common.R as RCommon
@@ -68,7 +63,6 @@ private const val FULL_CHARGE = 0.8f
 private const val CHARGE_SETTLE_MILLIS = 350
 private const val CHARGE_MILLIS = 30_000
 private const val HALF_TURN = 180f
-private const val ICON_TURN_MILLIS = 1300
 
 @Composable
 fun FundingDepositScreen(
@@ -179,7 +173,8 @@ private fun LiveProgress(figure: String, progress: FundingLiveProgressUi, now: I
             charge.animateTo(FULL_CHARGE, tween(CHARGE_MILLIS, easing = LinearOutSlowInEasing))
         }
     }
-    val turn = if (progress.moving) rememberIconTurn() else remember { mutableFloatStateOf(0f) }
+    // Half a turn, which the icon's two arrows make look whole, per run of the line's highlight.
+    val turn = if (progress.moving) rememberShimmerRun() else remember { mutableFloatStateOf(0f) }
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -194,7 +189,7 @@ private fun LiveProgress(figure: String, progress: FundingLiveProgressUi, now: I
             NovaIcon(
                 modifier = Modifier
                     .size(LIVE_GLYPH_SIZE)
-                    .graphicsLayer { rotationZ = turn.value },
+                    .graphicsLayer { rotationZ = HALF_TURN * turn.value },
                 imageVector = NovaIcons.SyncArrowsOutlined,
             )
         }
@@ -221,15 +216,6 @@ private fun LiveProgress(figure: String, progress: FundingLiveProgressUi, now: I
         )
     }
 }
-
-// Half a turn, which the icon's two arrows make look whole, per run of the line's highlight.
-@Composable
-private fun rememberIconTurn(): State<Float> = rememberInfiniteTransition(label = "fundingIcon").animateFloat(
-    initialValue = 0f,
-    targetValue = HALF_TURN,
-    animationSpec = infiniteRepeatable(animation = tween(ICON_TURN_MILLIS, easing = LinearEasing), repeatMode = RepeatMode.Restart),
-    label = "fundingIconTurn",
-)
 
 @Composable
 private fun CryptoDeposit(content: FundingDepositContent.Crypto, onCopy: (String) -> Unit) {

@@ -1,12 +1,6 @@
 package io.paritytech.polkadotapp.feature_products_impl.presentation.funding.compose.components
 
 import android.content.res.Resources
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -14,19 +8,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.State
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
-import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
@@ -38,6 +28,8 @@ import io.paritytech.polkadotapp.common.presentation.formatters.time.TimeFormatt
 import io.paritytech.polkadotapp.design.components.icon.NovaIcon
 import io.paritytech.polkadotapp.design.components.icon.NovaIcons
 import io.paritytech.polkadotapp.design.components.icon.vectors.Check
+import io.paritytech.polkadotapp.design.components.progress.rememberShimmerRun
+import io.paritytech.polkadotapp.design.components.progress.shimmerHighlightBrush
 import io.paritytech.polkadotapp.design.components.surface.PolkadotSurface
 import io.paritytech.polkadotapp.design.components.text.NovaText
 import io.paritytech.polkadotapp.design.theme.PolkadotTheme
@@ -56,8 +48,6 @@ private val DOT_SIZE = 8.dp
 private val CURRENT_DOT_SIZE = 10.dp
 private val LINE_HEIGHT = 3.dp
 private val SHIMMER_WIDTH = 36.dp
-private const val SHIMMER_MILLIS = 1300
-private const val SHIMMER_ALPHA = 0.8f
 private const val HALO_ALPHA = 0.5f
 
 @Composable
@@ -128,7 +118,7 @@ private fun FundingTimelineDots(
         }.takeIf { current },
         shimmer = PolkadotTheme.colors.fg.staticWhite,
     )
-    val run = if (moving && current) rememberTimelineRun() else remember { mutableFloatStateOf(0f) }
+    val run = if (moving && current) rememberShimmerRun() else remember { mutableFloatStateOf(0f) }
 
     Column(modifier = modifier) {
         Row(
@@ -195,14 +185,6 @@ private fun Dot(state: FundingDotState) {
 
 private class TimelineLine(val track: Color, val fill: Color, val head: Color?, val shimmer: Color)
 
-@Composable
-private fun rememberTimelineRun(): State<Float> = rememberInfiniteTransition(label = "fundingTimeline").animateFloat(
-    initialValue = 0f,
-    targetValue = 1f,
-    animationSpec = infiniteRepeatable(animation = tween(SHIMMER_MILLIS, easing = LinearEasing), repeatMode = RepeatMode.Restart),
-    label = "fundingTimelineRun",
-)
-
 // Points sit evenly between the first and last milestone's centres; the fill ends `charge` of the way past `position`.
 private fun ContentDrawScope.drawTimelineLine(line: TimelineLine, position: Int, points: Int, charge: Float, pulse: Float?) {
     val start = MILESTONE_SIZE.toPx() / 2
@@ -214,19 +196,8 @@ private fun ContentDrawScope.drawTimelineLine(line: TimelineLine, position: Int,
     drawLine(line.track, Offset(start, y), Offset(size.width - start, y), stroke, StrokeCap.Round)
     drawLine(line.fill, Offset(start, y), Offset(end, y), stroke, StrokeCap.Round)
     if (pulse != null) {
-        val width = SHIMMER_WIDTH.toPx()
-        val left = start - width + (end - start + width) * pulse
-        clipRect(left = start, top = y - stroke / 2, right = end, bottom = y + stroke / 2) {
-            drawRect(
-                brush = Brush.horizontalGradient(
-                    colors = listOf(Color.Transparent, line.shimmer.copy(alpha = SHIMMER_ALPHA), Color.Transparent),
-                    startX = left,
-                    endX = left + width,
-                ),
-                topLeft = Offset(left, y - stroke / 2),
-                size = Size(width, stroke),
-            )
-        }
+        val highlight = shimmerHighlightBrush(line.shimmer, pulse, start, end, SHIMMER_WIDTH.toPx())
+        drawLine(highlight, Offset(start, y), Offset(end, y), stroke, StrokeCap.Round)
     }
     drawContent()
     line.head?.let { head ->
