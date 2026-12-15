@@ -14,8 +14,8 @@ calls the function, and writes the answer.
 - `chatProductMessageId` gives the id under which the product knows a stored message.
 - `chatRoomConfigDecision` answers the configuration of `createRoom`: unsupported before any change, unchanged without a
   new configuration generation, or the bytes to store, and whether to discard the messages and the preview.
-- `decodeChatRoomConfig`, `encodeChatRoomPreview` and `decodeChatRoomPreview` read and make the stored declaration bytes
-  in the layout each host already stores (`ChatDeclarationsLayout`).
+- `decodeChatRoomConfig`, `encodeChatRoomPreview` and `decodeChatRoomPreview` read and make the declaration bytes every
+  host stores: the SCALE value of the configuration, and a version byte followed by the SCALE value of the preview.
 - `chatListRow` and `chatListOrder` give the chat list row and order. The row carries the badge the product declared;
   without one, the host keeps its own unread count.
 

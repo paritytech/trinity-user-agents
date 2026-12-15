@@ -47,7 +47,7 @@ use truapi::latest;
 
 use crate::{
 	host_logic::chat_rooms::{
-		self, ChatDeclarationsLayout, ChatFeedDecision, ChatFeedFacts, ChatFeedWrite,
+		self, ChatFeedDecision, ChatFeedFacts, ChatFeedWrite,
 		ChatHostRoomSupport, ChatMessageAuthor, ChatRoomConfigDecision, ChatStoredMessage,
 		ChatStoredMessageIds,
 	},
@@ -871,14 +871,12 @@ impl MockPlatform {
 			let mut declarations =
 				self.chat_declarations.lock().expect("chat declarations poisoned");
 			let room = declarations.entry(room_id.to_string()).or_default();
-			// The `Wire` layout of a configuration is its SCALE value.
 			let stored = room.config.as_ref().map(Encode::encode);
 			let source_changed = matches!(
 				chat_rooms::chat_room_config_decision(
 					stored,
 					config.clone(),
-					MOCK_ROOM_SUPPORT,
-					ChatDeclarationsLayout::Wire
+					MOCK_ROOM_SUPPORT
 				),
 				ChatRoomConfigDecision::Store { discard_history: true, .. }
 			);

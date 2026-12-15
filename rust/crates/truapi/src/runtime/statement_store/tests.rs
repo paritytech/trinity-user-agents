@@ -384,7 +384,7 @@ fn statement_store_submit_posts_signed_statement_and_waits_for_ack() {
 	let host =
 		ProductRuntimeHost::new(platform.clone(), runtime_config("myapp.dot"), Spawner::for_test());
 	let cx = CallContext::with_request_id("submit-1".to_string());
-	let request = RemoteStatementStoreSubmitRequest::V1(signed_statement([7; 32]));
+	let request = RemoteStatementStoreSubmitRequest::V1(unexpired_statement([7; 32]));
 
 	futures::executor::block_on(StatementStore::submit(&host, &cx, request)).unwrap();
 
@@ -396,13 +396,25 @@ fn statement_store_submit_posts_signed_statement_and_waits_for_ack() {
 	let statement = hex::decode(statement_hex.strip_prefix("0x").unwrap_or(statement_hex)).unwrap();
 	assert_eq!(
 		crate::host_logic::statement_store::decode_signed_statement(&statement).unwrap(),
-		signed_statement([7; 32])
+		unexpired_statement([7; 32])
 	);
+	let services = &host.connection.services;
 	assert_eq!(
-		host.connection
-			.services
-			.cached_statements(TopicFilterKind::MatchAll, &[[7; 32]]),
-		vec![signed_statement([7; 32])]
+		services.cached_statements(
+			&ProductId::for_test("myapp.dot"),
+			TopicFilterKind::MatchAll,
+			&[[7; 32]]
+		),
+		vec![unexpired_statement([7; 32])]
+	);
+	assert!(
+		services
+			.cached_statements(
+				&ProductId::for_test("other.dot"),
+				TopicFilterKind::MatchAll,
+				&[[7; 32]]
+			)
+			.is_empty()
 	);
 }
 
@@ -495,7 +507,7 @@ fn statement_store_subscribe_maps_signed_pages() {
 
 #[test]
 fn statement_store_subscription_bridges_then_suppresses_remote_echo() {
-	let cached = signed_statement([7; 32]);
+	let cached = unexpired_statement([7; 32]);
 	let encoded =
 		crate::host_logic::statement_store::signed_statement_to_scale(cached.clone()).unwrap();
 	let platform = Arc::new(StubPlatform {
@@ -506,7 +518,9 @@ fn statement_store_subscription_bridges_then_suppresses_remote_echo() {
 		..Default::default()
 	});
 	let host = ProductRuntimeHost::new(platform, runtime_config("myapp.dot"), Spawner::for_test());
-	host.connection.services.cache_statement(cached.clone());
+	host.connection
+		.services
+		.cache_statement(&ProductId::for_test("myapp.dot"), cached.clone());
 	let cx = CallContext::with_request_id("sub-cached".to_string());
 	let mut subscription = futures::executor::block_on(StatementStore::subscribe(
 		&host,
@@ -534,9 +548,142 @@ fn statement_store_subscription_bridges_then_suppresses_remote_echo() {
 	assert!(
 		host.connection
 			.services
-			.cached_statements(TopicFilterKind::MatchAny, &[[7; 32]])
+			.cached_statements(
+				&ProductId::for_test("myapp.dot"),
+				TopicFilterKind::MatchAny,
+				&[[7; 32]]
+			)
 			.is_empty()
 	);
+}
+
+/// A statement one product submitted is shown to that product only: to any
+/// other it would pass for a statement the Statement Store served.
+#[test]
+fn statement_store_subscription_leaves_out_another_products_statement() {
+	let first_page = first_page_with_cached("other.dot", unexpired_statement([7; 32]));
+
+	assert_eq!(first_page.statements, vec![signed_statement([9; 32])]);
+}
+
+/// A statement past its expiry is no longer shown, whether or not a store
+/// ever held it.
+#[test]
+fn statement_store_subscription_leaves_out_an_expired_statement() {
+	let expired = signed_statement([7; 32]);
+	assert!(crate::host_logic::statement_store::statement_expiry_elapsed(
+		expired.expiry.expect("the statement has an expiry"),
+		crate::unix_time::current_unix_secs(),
+	));
+
+	let first_page = first_page_with_cached("myapp.dot", expired);
+
+	assert_eq!(first_page.statements, vec![signed_statement([9; 32])]);
+}
+
+/// Once the Statement Store reports a statement to any subscription, the
+/// store serves it and the host stops keeping it, whichever product
+/// submitted it.
+#[test]
+fn statement_store_page_drops_a_statement_another_product_submitted() {
+	let submitted = unexpired_statement([7; 32]);
+	let stored =
+		crate::host_logic::statement_store::signed_statement_to_scale(submitted.clone()).unwrap();
+	let platform = Arc::new(StubPlatform {
+		rpc_responses: vec![
+			subscribe_ack_frame("truapi:1", "remote-sub"),
+			new_statements_frame("remote-sub", vec![stored]),
+		],
+		..Default::default()
+	});
+	let host = ProductRuntimeHost::new(platform, runtime_config("myapp.dot"), Spawner::for_test());
+	let services = &host.connection.services;
+	services.cache_statement(&ProductId::for_test("other.dot"), submitted.clone());
+	let mut subscription = futures::executor::block_on(StatementStore::subscribe(
+		&host,
+		&CallContext::with_request_id("sub-other".to_string()),
+		RemoteStatementStoreSubscribeRequest::V1(
+			latest::RemoteStatementStoreSubscribeRequest::MatchAny(vec![[7; 32]]),
+		),
+	));
+
+	let Some(Ok(RemoteStatementStoreSubscribeItem::V1(page))) =
+		futures::executor::block_on(subscription.next())
+	else {
+		panic!("expected a statement page")
+	};
+
+	assert_eq!(page.statements, vec![submitted]);
+	assert!(
+		services
+			.cached_statements(
+				&ProductId::for_test("other.dot"),
+				TopicFilterKind::MatchAny,
+				&[[7; 32]]
+			)
+			.is_empty()
+	);
+}
+
+/// A statement already past its expiry is not kept, so at the bound it does
+/// not push out a statement that is still live.
+#[test]
+fn an_expired_statement_does_not_push_out_a_live_one() {
+	let platform = Arc::new(StubPlatform::default());
+	let host = ProductRuntimeHost::new(platform, runtime_config("myapp.dot"), Spawner::for_test());
+	let services = &host.connection.services;
+	let live = ProductId::for_test("myapp.dot");
+	for topic in 0..64u8 {
+		services.cache_statement(&live, unexpired_statement([topic; 32]));
+	}
+
+	services.cache_statement(&ProductId::for_test("other.dot"), signed_statement([200; 32]));
+
+	assert_eq!(
+		services.cached_statements(&live, TopicFilterKind::MatchAny, &[[0; 32]]),
+		vec![unexpired_statement([0; 32])]
+	);
+}
+
+/// A signed statement on `topic` whose expiry is far in the future.
+fn unexpired_statement(topic: [u8; 32]) -> latest::SignedStatement {
+	latest::SignedStatement { expiry: Some(u64::MAX), ..signed_statement(topic) }
+}
+
+/// The first page `myapp.dot` gets when it subscribes to topic `[7; 32]` while
+/// the host keeps `cached` as submitted by `submitter`, and the Statement
+/// Store answers with one statement on topic `[9; 32]`.
+fn first_page_with_cached(
+	submitter: &str,
+	cached: latest::SignedStatement,
+) -> latest::RemoteStatementStoreSubscribeItem {
+	let stored =
+		crate::host_logic::statement_store::signed_statement_to_scale(signed_statement([9; 32]))
+			.unwrap();
+	let platform = Arc::new(StubPlatform {
+		rpc_responses: vec![
+			subscribe_ack_frame("truapi:1", "remote-sub"),
+			new_statements_frame("remote-sub", vec![stored]),
+		],
+		..Default::default()
+	});
+	let host = ProductRuntimeHost::new(platform, runtime_config("myapp.dot"), Spawner::for_test());
+	host.connection
+		.services
+		.cache_statement(&ProductId::for_test(submitter), cached);
+	let mut subscription = futures::executor::block_on(StatementStore::subscribe(
+		&host,
+		&CallContext::with_request_id("sub-first-page".to_string()),
+		RemoteStatementStoreSubscribeRequest::V1(
+			latest::RemoteStatementStoreSubscribeRequest::MatchAny(vec![[7; 32]]),
+		),
+	));
+	let Some(Ok(RemoteStatementStoreSubscribeItem::V1(page))) =
+		futures::executor::block_on(subscription.next())
+	else {
+		panic!("expected a statement page")
+	};
+	page
 }
 
 /// Pages that arrive before the subscribe ack are buffered by remote

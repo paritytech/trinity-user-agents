@@ -3,7 +3,7 @@
 use crate::latest::ChatRoomConfig;
 use parity_scale_codec::{Decode, Encode};
 
-use super::declarations::{self, ChatDeclarationsLayout};
+use super::declarations;
 
 /// The parts of a room configuration that a host can keep.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
@@ -32,7 +32,7 @@ pub enum ChatRoomConfigDecision {
 	/// Store `config` as the configuration of the room and move its
 	/// configuration generation on by one.
 	Store {
-		/// The bytes to store, in the layout of the host.
+		/// The bytes to store.
 		config: Vec<u8>,
 		/// `product_source` changed: also discard the stored messages or the
 		/// cached pages of the room, with their reactions, revisions and
@@ -53,7 +53,6 @@ pub fn chat_room_config_decision(
 	stored: Option<Vec<u8>>,
 	requested: ChatRoomConfig,
 	support: ChatHostRoomSupport,
-	layout: ChatDeclarationsLayout,
 ) -> ChatRoomConfigDecision {
 	let supported = (support.product_source || !requested.product_source) &&
 		(support.reaction_details || !requested.reaction_details);
@@ -66,7 +65,7 @@ pub fn chat_room_config_decision(
 	}
 	ChatRoomConfigDecision::Store {
 		discard_history: current.product_source != requested.product_source,
-		config: declarations::encode_chat_room_config(requested, layout),
+		config: declarations::encode_chat_room_config(requested),
 	}
 }
 
