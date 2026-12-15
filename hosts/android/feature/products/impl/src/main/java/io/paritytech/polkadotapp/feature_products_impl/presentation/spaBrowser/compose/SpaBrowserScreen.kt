@@ -8,12 +8,14 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -30,7 +32,9 @@ import io.paritytech.polkadotapp.design.components.surface.PolkadotSurface
 import io.paritytech.polkadotapp.design.theme.PolkadotTheme
 import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsLoadProgress
 import io.paritytech.polkadotapp.feature_products_api.domain.error.ProductResolutionError
+import io.paritytech.polkadotapp.feature_products_api.presentation.spaHost.ProductSafeArea
 import io.paritytech.polkadotapp.feature_products_api.presentation.spaHost.ProductWebViewHost
+import io.paritytech.polkadotapp.feature_products_api.presentation.spaHost.rememberProductSafeArea
 import io.paritytech.polkadotapp.feature_products_impl.presentation.spaBrowser.SpaBrowserPageState
 import io.paritytech.polkadotapp.feature_products_impl.presentation.spaBrowser.SpaBrowserUiState
 import io.paritytech.polkadotapp.feature_products_impl.presentation.spaBrowser.SpaBrowserViewModel
@@ -74,35 +78,38 @@ internal fun SpaBrowserScreenInternal(
     webView: WebView?,
     onRefresh: () -> Unit,
 ) {
-    PolkadotSurface(color = PolkadotTheme.colors.bg.surface.main) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .safeDrawingPadding()
-        ) {
-            DotNsLoadProgressBar(progress = state.loadProgress)
-            PolkadotSurface(
-                modifier = Modifier.weight(1f),
-                color = PolkadotTheme.colors.bg.surface.container,
-            ) {
-                Box(modifier = Modifier.fillMaxSize()) {
-                    SpaBrowserPageContent(
-                        pageState = state.pageState,
-                        webView = webView,
-                    )
+    val safeArea = rememberProductSafeArea(overlayTop = 0, overlaySettled = true)
+    val density = LocalDensity.current
+    val safeAreaTop = with(density) { safeArea.top.toDp() }
+    val safeAreaBottom = with(density) { safeArea.bottom.toDp() }
 
-                    if (state.isDevServer) {
-                        PolkadotIconButton(
-                            icon = NovaIcons.Refreshing,
-                            onClick = onRefresh,
-                            modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .padding(PolkadotTheme.spacings.mediumIncreased),
-                            style = PolkadotButtonStyle.secondary(),
-                            size = PolkadotIconButtonSize.medium(),
-                        )
-                    }
-                }
+    PolkadotSurface(color = PolkadotTheme.colors.bg.surface.main) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            SpaBrowserPageContent(
+                pageState = state.pageState,
+                webView = webView,
+                safeArea = safeArea,
+            )
+
+            DotNsLoadProgressBar(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = safeAreaTop)
+                    .fillMaxWidth(),
+                progress = state.loadProgress,
+            )
+
+            if (state.isDevServer) {
+                PolkadotIconButton(
+                    icon = NovaIcons.Refreshing,
+                    onClick = onRefresh,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(bottom = safeAreaBottom)
+                        .padding(PolkadotTheme.spacings.mediumIncreased),
+                    style = PolkadotButtonStyle.secondary(),
+                    size = PolkadotIconButtonSize.medium(),
+                )
             }
         }
     }
@@ -118,7 +125,10 @@ internal fun SpaBrowserScreenInternal(
  * Hidden when idle / completed / failed.
  */
 @Composable
-private fun DotNsLoadProgressBar(progress: DotNsLoadProgress) {
+private fun DotNsLoadProgressBar(
+    modifier: Modifier = Modifier,
+    progress: DotNsLoadProgress,
+) {
     val target = when (progress) {
         DotNsLoadProgress.Resolving -> RESOLVE_BAND_END
         is DotNsLoadProgress.Downloading ->
@@ -146,7 +156,7 @@ private fun DotNsLoadProgressBar(progress: DotNsLoadProgress) {
     if (isLoading) {
         NovaLinearProgressIndicator(
             progress = animatedFraction,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = modifier,
             color = PolkadotTheme.colors.fg.link
         )
     }
@@ -156,19 +166,29 @@ private fun DotNsLoadProgressBar(progress: DotNsLoadProgress) {
 private fun SpaBrowserPageContent(
     pageState: SpaBrowserPageState,
     webView: WebView?,
+    safeArea: ProductSafeArea,
 ) {
     when (pageState) {
         SpaBrowserPageState.Content -> ProductWebViewHost(
             modifier = Modifier.fillMaxSize(),
             webView = webView,
+            safeArea = safeArea,
         )
 
         SpaBrowserPageState.NoAppSurface -> DefaultErrorState(
             text = stringResource(RCommon.string.spa_browser_page_no_app_surface),
+            modifier = Modifier
+                .fillMaxSize()
+                .safeDrawingPadding()
+                .background(PolkadotTheme.colors.bg.surface.container),
         )
 
         is SpaBrowserPageState.Failed -> DefaultErrorState(
             text = stringResource(pageState.error.userMessage()),
+            modifier = Modifier
+                .fillMaxSize()
+                .safeDrawingPadding()
+                .background(PolkadotTheme.colors.bg.surface.container),
         )
     }
 }

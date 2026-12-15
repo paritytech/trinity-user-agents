@@ -22,8 +22,12 @@ struct ProductPaymentDiagnostics: Sendable {
 
     private let markers: HostMarkerReporter
 
-    init(recorder: any HostEventRecording = NoopHostEventRecorder(), origin: HostEventOrigin = .current) {
-        markers = HostMarkerReporter(recorder: recorder, origin: origin)
+    init(
+        recorder: any HostEventRecording = NoopHostEventRecorder(),
+        breadcrumbs: any HostBreadcrumbRecording,
+        origin: HostEventOrigin = .current
+    ) {
+        markers = HostMarkerReporter(recorder: recorder, breadcrumbs: breadcrumbs, origin: origin)
     }
 
     /// A payment ran its course and ended in a failed status.

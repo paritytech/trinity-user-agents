@@ -18,8 +18,20 @@
                 // For more information, visit: https://docs.sentry.io/platforms/apple/data-management/data-collected/
                 options.sendDefaultPii = false
 
-                // Breadcrumbs can carry log lines and URLs; critical issues are reported without them.
-                options.maxBreadcrumbs = 0
+                // A crash carries a trail of the exported markers raised before it,
+                // which is the only thing the SDK attaches to an event. The
+                // automatic sources carry request URLs and what the person
+                // touched, so they stay off and the gate below admits their
+                // shape no more than their names.
+                options.maxBreadcrumbs = 100
+                options.enableAutoBreadcrumbTracking = false
+                options.enableNetworkBreadcrumbs = false
+
+                // The last gate a breadcrumb passes, so a source turned on
+                // elsewhere trails nothing.
+                options.beforeBreadcrumb = { crumb in
+                    HostBreadcrumb.admits(category: crumb.category) ? crumb : nil
+                }
 
                 // Set tracesSampleRate to 1.0 to capture 100% of transactions for performance monitoring.
                 // We recommend adjusting this value in production.
