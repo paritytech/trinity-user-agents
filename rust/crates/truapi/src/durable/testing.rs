@@ -85,6 +85,7 @@ pub fn pending_presigned(id: DurableTxId, tag: u8) -> DurableTxState {
 		id,
 		status: DurableTxStatus::Pending,
 		tx_hash,
+		attempts: 0,
 		plan: None,
 		give_up_reason: GiveUpReason::default(),
 	}

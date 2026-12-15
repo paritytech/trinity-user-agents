@@ -56,7 +56,6 @@ import io.paritytech.polkadotapp.database.dao.StatementStoreSlotAllocationDao
 import io.paritytech.polkadotapp.database.dao.StorageDao
 import io.paritytech.polkadotapp.database.dao.TokenBalanceDao
 import io.paritytech.polkadotapp.database.dao.TokenPriceDao
-import io.paritytech.polkadotapp.database.dao.TrackedExtrinsicDao
 import io.paritytech.polkadotapp.database.migrations.ChatMessageContentMigration
 import io.paritytech.polkadotapp.database.migrations.Migration10To11
 import io.paritytech.polkadotapp.database.migrations.Migration12To13
@@ -95,6 +94,7 @@ import io.paritytech.polkadotapp.database.migrations.Migration69To70Spec
 import io.paritytech.polkadotapp.database.migrations.Migration72To73Spec
 import io.paritytech.polkadotapp.database.migrations.Migration73To74Spec
 import io.paritytech.polkadotapp.database.migrations.Migration77To78Spec
+import io.paritytech.polkadotapp.database.migrations.Migration79To80Spec
 import io.paritytech.polkadotapp.database.model.BrowserTabLocal
 import io.paritytech.polkadotapp.database.model.ChatAcceptanceLocal
 import io.paritytech.polkadotapp.database.model.ChatBotStateLocal
@@ -142,7 +142,6 @@ import io.paritytech.polkadotapp.database.model.StatementStoreSlotAllocationLoca
 import io.paritytech.polkadotapp.database.model.StorageEntryLocal
 import io.paritytech.polkadotapp.database.model.TokenBalanceLocal
 import io.paritytech.polkadotapp.database.model.TokenPriceLocal
-import io.paritytech.polkadotapp.database.model.TrackedExtrinsicLocal
 import io.paritytech.polkadotapp.database.model.chain.ChainAssetLocal
 import io.paritytech.polkadotapp.database.model.chain.ChainExplorerLocal
 import io.paritytech.polkadotapp.database.model.chain.ChainExternalApiLocal
@@ -151,7 +150,7 @@ import io.paritytech.polkadotapp.database.model.chain.ChainNodeLocal
 import io.paritytech.polkadotapp.database.model.chain.ChainRuntimeInfoLocal
 
 @Database(
-    version = 79,
+    version = 80,
     entities = [
         ProductFundingOperationLocal::class,
         ChainLocal::class,
@@ -190,7 +189,6 @@ import io.paritytech.polkadotapp.database.model.chain.ChainRuntimeInfoLocal
         ExternalPaymentLocal::class,
         StatementStoreSlotAllocationLocal::class,
         ScheduledProductNotificationLocal::class,
-        TrackedExtrinsicLocal::class,
         RemovedChatLocal::class,
         SsoHandledRequestLocal::class,
         ProcessedChatMessageLocal::class,
@@ -308,6 +306,8 @@ import io.paritytech.polkadotapp.database.model.chain.ChainRuntimeInfoLocal
         AutoMigration(from = 77, to = 78, spec = Migration77To78Spec::class),
         // Add contact_devices status, statusSentAt and locallyUpdatedAt
         AutoMigration(from = 78, to = 79),
+        // Drop the tracked_extrinsics table
+        AutoMigration(from = 79, to = 80, spec = Migration79To80Spec::class),
     ]
 )
 @TypeConverters(
@@ -435,8 +435,6 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun statementStoreSlotAllocationDao(): StatementStoreSlotAllocationDao
 
     abstract fun scheduledProductNotificationDao(): ScheduledProductNotificationDao
-
-    abstract fun trackedExtrinsicDao(): TrackedExtrinsicDao
 
     abstract fun removedChatDao(): RemovedChatDao
 

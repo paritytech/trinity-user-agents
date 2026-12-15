@@ -16,6 +16,7 @@ struct HostEventTests {
             name: "host.test",
             origin: origin,
             monotonicMilliseconds: 42,
+            level: .error,
             tags: ["its.own": "value"]
         )
 
@@ -38,7 +39,7 @@ struct HostEventTests {
             appVariant: "debug"
         )
 
-        let event = HostEvent.make(name: "host.test", origin: origin, monotonicMilliseconds: 84)
+        let event = HostEvent.make(name: "host.test", origin: origin, monotonicMilliseconds: 84, level: .error)
 
         #expect(event.tags["host.native_app_version"] == nil)
         #expect(event.extras["host.app_build"] == nil)
@@ -49,7 +50,7 @@ struct HostEventTests {
 
         NoopHostEventRecorder().record({
             built = true
-            return HostEvent(name: "host.test", tags: [:], extras: [:])
+            return HostEvent(name: "host.test", level: .error, tags: [:], extras: [:])
         }())
 
         #expect(!built)

@@ -19,6 +19,7 @@ import {
   HonourDirection,
   HonourSubject,
   HostAccountSignVrfRequest,
+  HostChatUpdateFeedError,
   HostDevicePermissionRequest,
   HostSignPayloadRequest,
   HostSignPayloadWithLegacyAccountRequest,
@@ -170,8 +171,32 @@ export interface ChainExtensionVersion {
 }
 
 /**
- * What the host did with a change to a room: a metadata change, a preview, a
- * delete or a feed update.
+ * What a host did with one change to the messages of a room.
+ *
+ * It is the answer of the host, not an error, so a host returns it as it
+ * returns any other value: the web and native bridges turn each error that a
+ * callback throws into `HostFailure`. A host that does not serve feed updates
+ * answers `Unsupported`, and the product receives the `Unsupported` call
+ * error.
+ */
+export type ChatFeedOutcome =
+  /**
+   * The host applied the change.
+   */
+  | { tag: "Applied"; value?: undefined }
+  /**
+   * The host did not apply the change. The product receives `error` as
+   * the error of its call.
+   */
+  | { tag: "Refused"; value: { error: HostChatUpdateFeedError } }
+  /**
+   * The host does not serve feed updates.
+   */
+  | { tag: "Unsupported"; value?: undefined };
+
+/**
+ * What the host did with a change to a room: a metadata change, a preview or
+ * a delete.
  *
  * It is the answer of the host, not an error, so a host returns it as it
  * returns any other value. A host that does not serve the request answers
@@ -1347,8 +1372,28 @@ export const ChainExtensionVersion: S.Codec<ChainExtensionVersion> = S.lazy(
 );
 
 /**
- * What the host did with a change to a room: a metadata change, a preview, a
- * delete or a feed update.
+ * What a host did with one change to the messages of a room.
+ *
+ * It is the answer of the host, not an error, so a host returns it as it
+ * returns any other value: the web and native bridges turn each error that a
+ * callback throws into `HostFailure`. A host that does not serve feed updates
+ * answers `Unsupported`, and the product receives the `Unsupported` call
+ * error.
+ */
+export const ChatFeedOutcome: S.Codec<ChatFeedOutcome> = S.lazy(
+  (): S.Codec<ChatFeedOutcome> =>
+    S.TaggedUnion({
+      Applied: S._void,
+      Refused: S.Struct({ error: HostChatUpdateFeedError }) as S.Codec<{
+        error: HostChatUpdateFeedError;
+      }>,
+      Unsupported: S._void,
+    }),
+);
+
+/**
+ * What the host did with a change to a room: a metadata change, a preview or
+ * a delete.
  *
  * It is the answer of the host, not an error, so a host returns it as it
  * returns any other value. A host that does not serve the request answers
@@ -2215,9 +2260,9 @@ export interface ChatPlatform {
    * replaces the one the host keeps, and `Self::chat_room` answers it. A
    * change of `product_source` discards the stored messages or the cached
    * pages of the room, and its preview. A host that cannot keep a
-   * configuration other than the default refuses it with `Unknown`, before
-   * it creates or changes anything. A request from a product built against
-   * the earlier client carries the default configuration.
+   * configuration other than the default answers `UnsupportedConfig` for it,
+   * before it creates or changes anything. A request from a product built
+   * against the earlier client carries the default configuration.
    */
   createChatRoom(
     product: ProductContext,
@@ -2316,9 +2361,11 @@ export interface ChatPlatform {
    *
    * With `persist` the host stores the change, because it keeps the
    * messages of the room. Without it the host applies the change only to an
-   * open room screen and the chat list preview. A failure of the host
-   * reaches the product as `HostFailure`. If a Rust host does not implement
-   * this method, it answers `Unsupported`.
+   * open room screen and the chat list preview. The host answers the
+   * outcome `Applied`, or `Refused` with the error that names why it did
+   * not apply the change. It answers an error only for a failure of its
+   * own, which the product receives as `HostFailure`. If a Rust host does
+   * not implement this method, it answers `Unsupported`.
    *
    * The core decides `persist` from the room it read just before this call.
    * A product that changes the `product_source` of a room with
@@ -2330,7 +2377,7 @@ export interface ChatPlatform {
     product: ProductContext,
     request: HostChatUpdateFeedRequest,
     persist: boolean,
-  ): Promise<ChatRoomChangeOutcome>;
+  ): Promise<ChatFeedOutcome>;
 }
 
 /**

@@ -2,6 +2,7 @@
 
 use std::{collections::HashMap, rc::Rc};
 
+use const_format::concatcp;
 use futures::stream::BoxStream;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, named_params, types::Value};
 
@@ -13,7 +14,7 @@ use super::{
 	scarcity::InstanceRevision,
 };
 use crate::{
-	durable::DurableTxId,
+	durable::{DurableTxId, LIVE_STATUSES},
 	installation::InstallationId,
 	store::{Db, DbError},
 };
@@ -194,24 +195,20 @@ fn execute_for_each_item(
 
 /// Whether the key of `item` is spent: handed off, or the input of a live
 /// transaction. An input of a failed transaction no longer counts.
-macro_rules! spent {
-	() => {
-		concat!(
-			"EXISTS (SELECT 1 FROM nft_consumption AS spent
-			LEFT JOIN durable_tx AS tx ON tx.id = spent.tx
-			WHERE spent.key = item.key
-			AND (spent.kind = 'HANDOFF' OR tx.status IN ",
-			live_statuses!(),
-			"))"
-		)
-	};
-}
+const SPENT: &str = concatcp!(
+	"EXISTS (SELECT 1 FROM nft_consumption AS spent
+	LEFT JOIN durable_tx AS tx ON tx.id = spent.tx
+	WHERE spent.key = item.key
+	AND (spent.kind = 'HANDOFF' OR tx.status IN ",
+	LIVE_STATUSES,
+	"))"
+);
 
-const AVAILABLE_ITEMS: &str = concat!(
+const AVAILABLE_ITEMS: &str = concatcp!(
 	"SELECT item.key FROM nft_item AS item
 	JOIN nft_holding AS holding ON holding.key = item.key
 	WHERE item.purse = :purse AND NOT ",
-	spent!(),
+	SPENT,
 	" ORDER BY item.idx
 	LIMIT :limit OFFSET :offset"
 );
@@ -230,11 +227,11 @@ pub fn available_items(
 	Ok(rows.collect::<Result<_, _>>()?)
 }
 
-const KEY_STANDINGS: &str = concat!(
+const KEY_STANDINGS: &str = concatcp!(
 	"SELECT item.key AS key, item.purse AS purse, item.installation AS installation,
 	item.idx AS idx, holding.instance AS instance, holding.state_nonce AS state_nonce,
 	holding.moves AS moves, ",
-	spent!(),
+	SPENT,
 	" AS spent FROM nft_item AS item
 	JOIN nft_holding AS holding ON holding.key = item.key
 	WHERE item.purse = :purse AND item.key IN rarray(:keys)"
@@ -253,11 +250,11 @@ pub fn key_standings(
 	Ok(rows.collect::<Result<_, _>>()?)
 }
 
-const MOVING_KEYS: &str = concat!(
+const MOVING_KEYS: &str = concatcp!(
 	"SELECT DISTINCT spent.key AS key FROM nft_consumption AS spent
 	JOIN durable_tx AS tx ON tx.id = spent.tx
 	WHERE spent.kind = 'INPUT' AND tx.status IN ",
-	live_statuses!(),
+	LIVE_STATUSES,
 	" AND spent.key IN rarray(:keys)"
 );
 

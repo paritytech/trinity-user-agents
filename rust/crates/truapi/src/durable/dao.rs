@@ -200,13 +200,9 @@ pub fn compare_and_set(
 
 /// Rows holding a submitted attempt: neither waiting to be built nor given
 /// up before they ever were.
-macro_rules! submitted {
-	() => {
-		"status != 'PENDING_SUBMISSION' AND tx_hash IS NOT NULL"
-	};
-}
+const SUBMITTED: &str = "status != 'PENDING_SUBMISSION' AND tx_hash IS NOT NULL";
 
-const ENTRY: &str = concat!("SELECT * FROM durable_tx WHERE id = :id AND ", submitted!());
+const ENTRY: &str = concatcp!("SELECT * FROM durable_tx WHERE id = :id AND ", SUBMITTED);
 
 /// The row with `id`, while it holds a submitted attempt.
 pub fn entry(conn: &Connection, id: DurableTxId) -> Result<Option<DurableTxEntry>, DbError> {
@@ -215,14 +211,10 @@ pub fn entry(conn: &Connection, id: DurableTxId) -> Result<Option<DurableTxEntry
 	Ok(rows.next()?.map(DurableTxEntry::from_row).transpose()?)
 }
 
-/// The columns [`status_from_row`] reads.
-macro_rules! status_columns {
-	() => {
-		"status, success_number, success_hash, failure_kind"
-	};
-}
+/// The columns a row's status is read from.
+pub const STATUS_COLUMNS: &str = "status, success_number, success_hash, failure_kind";
 
-const STATUS: &str = concat!("SELECT ", status_columns!(), " FROM durable_tx WHERE id = :id");
+const STATUS: &str = concatcp!("SELECT ", STATUS_COLUMNS, " FROM durable_tx WHERE id = :id");
 
 /// The status of the row with `id`.
 pub fn status(conn: &Connection, id: DurableTxId) -> Result<Option<DurableTxStatus>, DbError> {
@@ -241,9 +233,9 @@ pub fn observe_status(
 	})
 }
 
-const GROUP: &str = concat!(
-	"SELECT id, tx_hash, policy_params, give_up_reason, ",
-	status_columns!(),
+const GROUP: &str = concatcp!(
+	"SELECT id, tx_hash, attempts, policy_params, give_up_reason, ",
+	STATUS_COLUMNS,
 	" FROM durable_tx WHERE domain = :domain AND group_id = :group_id ORDER BY id"
 );
 
@@ -314,17 +306,15 @@ pub fn live_domains(conn: &Connection) -> Result<Vec<DomainId>, DbError> {
 		.collect::<rusqlite::Result<_>>()?)
 }
 
-/// The statuses of a live transaction, as an SQL list: one still waiting to
-/// be built or awaiting a verdict. Other domains' queries use it to treat a
-/// transaction as live exactly as the ledger does.
-macro_rules! live_statuses {
-	() => {
-		"('PENDING_SUBMISSION', 'PENDING', 'PENDING_SUCCESS')"
-	};
-}
+/// The statuses of a live transaction, as an SQL list.
+///
+/// A live transaction is still waiting to be built or awaiting a verdict.
+/// Other domains' queries use the list to treat a transaction as live
+/// exactly as the ledger does.
+pub const LIVE_STATUSES: &str = "('PENDING_SUBMISSION', 'PENDING', 'PENDING_SUCCESS')";
 
 const LIVE_TRANSACTION_DOMAINS: &str =
-	concat!("SELECT DISTINCT domain FROM durable_tx WHERE status IN ", live_statuses!());
+	concatcp!("SELECT DISTINCT domain FROM durable_tx WHERE status IN ", LIVE_STATUSES);
 
 /// The domain of every live transaction, re-read after every commit that
 /// changes them.
@@ -390,12 +380,15 @@ impl SubmissionPlan {
 }
 
 impl DurableTxState {
-	fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+	/// The state a row of a query reads: its `id`, `tx_hash`, `attempts`,
+	/// `policy_params` and status columns, by name.
+	pub fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
 		let tx_hash: Option<[u8; 32]> = row.get("tx_hash")?;
 		Ok(Self {
 			id: DurableTxId(row.get("id")?),
 			status: status_from_row(row)?,
 			tx_hash: tx_hash.map(H256),
+			attempts: row.get("attempts")?,
 			plan: plan_from_row(row)?,
 			give_up_reason: give_up_reason_from_row(row)?,
 		})

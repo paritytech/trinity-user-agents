@@ -20,6 +20,12 @@ import uniffi.truapi.ConfirmationTitle
 import uniffi.truapi.ContentReview
 import uniffi.truapi.CreateTransactionReview
 import uniffi.truapi.DerivationIndex
+import uniffi.truapi.HonourAction
+import uniffi.truapi.HonourDirection
+import uniffi.truapi.HonourVoteRemoval
+import uniffi.truapi.HonourReview
+import uniffi.truapi.HonourSheet
+import uniffi.truapi.HonourSubject
 import uniffi.truapi.HostAccountSignVrfRequest
 import uniffi.truapi.HostSignPayloadData
 import uniffi.truapi.HostSignPayloadRequest
@@ -461,6 +467,51 @@ class ConfirmationReviewMappingTest {
         val confirmation = review.toConfirmation() as TrUAPIConfirmation.ResourceAllocation
 
         assertEquals(2, confirmation.resources.size)
+    }
+
+    @Test
+    fun `honour review with dotNS subject`() {
+        val action = HonourAction.Vote(HonourDirection.UP)
+        val sheet = HonourSheet.Confirm(removal = HonourVoteRemoval.OtherSubject(direction = HonourDirection.DOWN, voteTime = 7u))
+        val review = UserConfirmationReview.Honour(
+            HonourReview(
+                callingProductId = ProductId.parse("caller.dot").getOrThrow(),
+                subject = HonourSubject.DotNs(ProductId.parse("chess.dot").getOrThrow()),
+                action = action,
+                sheet = sheet,
+            ),
+        )
+
+        val expected = TrUAPIConfirmation.Honour(
+            requesterProductId = ProductId.parse("caller.dot").getOrThrow(),
+            subject = "chess.dot",
+            action = action,
+            sheet = sheet,
+        )
+        assertEquals(expected, review.toConfirmation())
+    }
+
+    @Test
+    fun `honour subject text on the sheet`() {
+        val subjects = listOf(
+            HonourSubject.DotNs(ProductId.parse("chess.dot").getOrThrow()),
+            HonourSubject.Tag("rust"),
+            HonourSubject.Item(scope = ProductId.parse("market.dot").getOrThrow(), id = "item-8f3a"),
+        )
+
+        val texts = subjects.map { subject ->
+            val review = UserConfirmationReview.Honour(
+                HonourReview(
+                    callingProductId = ProductId.parse("caller.dot").getOrThrow(),
+                    subject = subject,
+                    action = HonourAction.Clear,
+                    sheet = HonourSheet.Confirm(removal = null),
+                ),
+            )
+            (review.toConfirmation() as TrUAPIConfirmation.Honour).subject
+        }
+
+        assertEquals(listOf("chess.dot", "#rust", "market.dot/item-8f3a"), texts)
     }
 
     /** The sheet shows what the core rendered, so every value has to reach it unchanged. */

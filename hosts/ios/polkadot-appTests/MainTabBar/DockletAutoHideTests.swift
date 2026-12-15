@@ -123,4 +123,31 @@ struct DockletAutoHideTests {
         autoHide.setBlocked(.keyboardUp, false, at: 3)
         #expect(autoHide.deadline == 3 + idle)
     }
+
+    @Test("Always shown keeps an outside touch from making the hide due")
+    func alwaysShownBlocksOutsideTouch() {
+        var autoHide = DockletAutoHide(startedAt: 0)
+        autoHide.setBlocked(.alwaysShown, true, at: 0)
+        autoHide.touch(isOnDocklet: false, at: 1)
+        #expect(autoHide.deadline == nil)
+        #expect(!autoHide.isDue(at: 1))
+    }
+
+    @Test("Always shown keeps the idle period from making the hide due")
+    func alwaysShownBlocksIdleTuck() {
+        var autoHide = DockletAutoHide(startedAt: 0)
+        autoHide.setBlocked(.alwaysShown, true, at: 0)
+        #expect(!autoHide.isDue(at: idle))
+        #expect(!autoHide.isDue(at: 100))
+    }
+
+    @Test("Releasing always shown restarts the idle countdown from the release")
+    func releasingAlwaysShownRestartsIdle() {
+        var autoHide = DockletAutoHide(startedAt: 0)
+        autoHide.setBlocked(.alwaysShown, true, at: 0)
+        autoHide.setBlocked(.alwaysShown, false, at: 20)
+        #expect(autoHide.deadline == 20 + idle)
+        #expect(!autoHide.isDue(at: 20 + idle - 0.1))
+        #expect(autoHide.isDue(at: 20 + idle))
+    }
 }

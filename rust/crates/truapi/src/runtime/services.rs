@@ -18,6 +18,7 @@ use crate::{
 	Spawner,
 	chain::ExtrinsicService,
 	chain_runtime::{ChainRuntime, HostChainProvider},
+	host_logic::statement_store::statement_expiry_elapsed,
 	platform::{
 		BalancePlatform, ChatPlatform, ContactsPlatform, GamePlatform, HostInfo, PaymentPlatform,
 		PermissionStatusHost, Platform, PocketPlatform, ProductId, ScannerPlatform, Stack,
@@ -32,6 +33,7 @@ use crate::{
 		statement_store_rpc::StatementStoreRpc,
 		worker_manager::WorkerLedger,
 	},
+	unix_time::current_unix_secs,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::{
@@ -41,6 +43,7 @@ use crate::{
 	nft::{HoldingTracker, NftLedger},
 	nft_purse::{NftPurses, NftPursesDeps, StaticReceiveSecret},
 	pgas_claims::PgasClaims,
+	product_transactions::ProductTransactions,
 };
 use truapi::latest;
 
@@ -48,8 +51,8 @@ use truapi::latest;
 /// content propagates to the lookup backend, not a store, so it stays small.
 const PREIMAGE_CACHE_MAX_BYTES: usize = 16 * 1024 * 1024;
 
-/// Upper bound on accepted statements retained while the remote Statement
-/// Store catches up.
+/// Upper bound on submitted statements kept for their products, across all
+/// products of the host.
 const STATEMENT_CACHE_MAX_ENTRIES: usize = 64;
 
 /// dotNS reads running now. Callers asking for the same thing while one runs
@@ -92,6 +95,7 @@ pub struct RuntimeServices {
 	/// Host Pocket adapter, installed once at startup by a host with a Pocket
 	/// surface. Unset leaves every product Pocket call `Unsupported`.
 	pocket_platform: OnceLock<Arc<dyn PocketPlatform>>,
+	pocket_faces: OnceLock<Arc<dyn crate::PocketFaceStore>>,
 	/// Funding sessions shared by every product runtime of this host.
 	funding: Arc<crate::runtime::funding::FundingRegistry>,
 	/// Funding providers the host offers, kept current against dotNS.
@@ -135,6 +139,9 @@ pub struct RuntimeServices {
 	/// PGAS claims through the durable engine, installed with it.
 	#[cfg(not(target_arch = "wasm32"))]
 	pgas_claims: OnceLock<PgasClaims>,
+	/// Products' durable transactions, installed with the durable engine.
+	#[cfg(not(target_arch = "wasm32"))]
+	product_transactions: OnceLock<ProductTransactions>,
 	/// The NFT ledger (purse records and item keys) over the core database,
 	/// installed with it.
 	#[cfg(not(target_arch = "wasm32"))]
@@ -184,8 +191,8 @@ pub struct RuntimeServices {
 	/// its key unresolvable for the rest of the run.
 	#[cfg(feature = "test-host")]
 	local_preimages: Mutex<std::collections::HashMap<[u8; 32], Vec<u8>>>,
-	/// Confirmed submissions served to new subscriptions until the remote
-	/// Statement Store reports them.
+	/// Statements products submitted, each served to its own product's new
+	/// subscriptions until the remote Statement Store reports it or it expires.
 	statement_cache: Mutex<StatementCache>,
 	/// Task spawner for background runtime work.
 	pub spawner: Spawner,
@@ -260,6 +267,7 @@ impl RuntimeServices {
 			chat_platform,
 			permission_status: OnceLock::new(),
 			pocket_platform: OnceLock::new(),
+			pocket_faces: OnceLock::new(),
 			funding: Arc::new(crate::runtime::funding::FundingRegistry::new(services.clone())),
 			funding_providers: Default::default(),
 			funding_quotes: Default::default(),
@@ -279,6 +287,8 @@ impl RuntimeServices {
 			durable_engine: OnceLock::new(),
 			#[cfg(not(target_arch = "wasm32"))]
 			pgas_claims: OnceLock::new(),
+			#[cfg(not(target_arch = "wasm32"))]
+			product_transactions: OnceLock::new(),
 			#[cfg(not(target_arch = "wasm32"))]
 			nft_ledger: OnceLock::new(),
 			#[cfg(not(target_arch = "wasm32"))]
@@ -434,6 +444,16 @@ impl RuntimeServices {
 		self.balance_platform.get().cloned()
 	}
 
+	/// Install the host's face store once, returning whether this call installed it.
+	pub fn install_pocket_face_store(&self, store: Arc<dyn crate::PocketFaceStore>) -> bool {
+		self.pocket_faces.set(store).is_ok()
+	}
+
+	/// The optional store shared by this host's Pocket renders.
+	pub fn pocket_face_store(&self) -> Option<&dyn crate::PocketFaceStore> {
+		self.pocket_faces.get().map(Arc::as_ref)
+	}
+
 	/// The host's Pocket adapter, when one is installed.
 	pub fn pocket_platform(&self) -> Option<Arc<dyn PocketPlatform>> {
 		self.pocket_platform.get().cloned()
@@ -541,6 +561,20 @@ impl RuntimeServices {
 	#[cfg(not(target_arch = "wasm32"))]
 	pub fn pgas_claims(&self) -> Option<PgasClaims> {
 		self.pgas_claims.get().cloned()
+	}
+
+	/// Install products' durable transactions. Set-once, like the engine they
+	/// register with. Returns whether this call installed them.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub fn install_product_transactions(&self, transactions: ProductTransactions) -> bool {
+		self.product_transactions.set(transactions).is_ok()
+	}
+
+	/// Products' durable transactions, once the durable engine is installed.
+	/// Only a signing host installs them.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub fn product_transactions(&self) -> Option<&ProductTransactions> {
+		self.product_transactions.get()
 	}
 
 	/// Install the materials on the device. Set-once, like the database they
@@ -711,27 +745,31 @@ impl RuntimeServices {
 		self.preimage_cache.lock().expect("preimage cache mutex poisoned").get(key)
 	}
 
-	/// Retain a remotely accepted statement for read-after-write consistency.
-	pub fn cache_statement(&self, statement: latest::SignedStatement) {
+	/// Keep a statement `product` submitted, so its own subscriptions show it
+	/// before the Statement Store does.
+	pub fn cache_statement(&self, product: &ProductId, statement: latest::SignedStatement) {
 		self.statement_cache
 			.lock()
 			.expect("statement cache mutex poisoned")
-			.insert(statement);
+			.insert(product.clone(), statement, current_unix_secs());
 	}
 
-	/// Return accepted statements matching a Statement Store topic filter.
+	/// The unexpired statements `product` submitted that match a Statement
+	/// Store topic filter. Statements another product submitted are left out.
 	pub fn cached_statements(
 		&self,
+		product: &ProductId,
 		kind: crate::host_logic::statement_store::TopicFilterKind,
 		topics: &[[u8; 32]],
 	) -> Vec<latest::SignedStatement> {
 		self.statement_cache
 			.lock()
 			.expect("statement cache mutex poisoned")
-			.matching(kind, topics)
+			.matching(product, kind, topics, current_unix_secs())
 	}
 
-	/// Drop bridge entries once a remote subscription reports them.
+	/// Drop kept statements once a remote subscription reports them, whichever
+	/// product submitted them: the Statement Store serves them from then on.
 	pub fn mark_statements_visible(&self, statements: &[latest::SignedStatement]) {
 		self.statement_cache
 			.lock()
@@ -774,30 +812,51 @@ impl PreimageCache {
 	}
 }
 
-/// Entry-bounded, insertion-ordered Statement Store propagation bridge.
+/// A statement and the product that submitted it.
+struct SubmittedStatement {
+	product: ProductId,
+	statement: latest::SignedStatement,
+}
+
+/// Entry-bounded, insertion-ordered statements products submitted, each shown
+/// to its own product's subscriptions until the Statement Store reports it or
+/// it expires.
+///
+/// A kept statement was handed to the People chain, which is not proof a store
+/// holds it: a light client learns no verdict for a statement it broadcast.
 #[derive(Default)]
 struct StatementCache {
-	entries: VecDeque<latest::SignedStatement>,
+	entries: VecDeque<SubmittedStatement>,
 }
 
 impl StatementCache {
-	fn insert(&mut self, statement: latest::SignedStatement) {
-		if let Some(index) = self.entries.iter().position(|existing| existing == &statement) {
-			self.entries.remove(index);
+	/// Keeps `statement` for `product`. One already past its expiry is not
+	/// kept, so it never pushes a live entry out of the bound.
+	fn insert(&mut self, product: ProductId, statement: latest::SignedStatement, now: u64) {
+		self.drop_expired(now);
+		if statement.expiry.is_some_and(|expiry| statement_expiry_elapsed(expiry, now)) {
+			return;
 		}
-		self.entries.push_back(statement);
+		self.entries
+			.retain(|entry| entry.product != product || entry.statement != statement);
+		self.entries.push_back(SubmittedStatement { product, statement });
 		while self.entries.len() > STATEMENT_CACHE_MAX_ENTRIES {
 			self.entries.pop_front();
 		}
 	}
 
 	fn matching(
-		&self,
+		&mut self,
+		product: &ProductId,
 		kind: crate::host_logic::statement_store::TopicFilterKind,
 		topics: &[[u8; 32]],
+		now: u64,
 	) -> Vec<latest::SignedStatement> {
+		self.drop_expired(now);
 		self.entries
 			.iter()
+			.filter(|entry| &entry.product == product)
+			.map(|entry| &entry.statement)
 			.filter(|statement| match kind {
 				crate::host_logic::statement_store::TopicFilterKind::MatchAll => {
 					topics.iter().all(|topic| statement.topics.contains(topic))
@@ -812,7 +871,17 @@ impl StatementCache {
 
 	fn remove_all(&mut self, statements: &[latest::SignedStatement]) {
 		self.entries
-			.retain(|cached| !statements.iter().any(|visible| visible == cached));
+			.retain(|cached| !statements.iter().any(|visible| visible == &cached.statement));
+	}
+
+	/// Drops the statements whose expiry passed. One without an expiry stays.
+	fn drop_expired(&mut self, now: u64) {
+		self.entries.retain(|entry| {
+			!entry
+				.statement
+				.expiry
+				.is_some_and(|expiry| statement_expiry_elapsed(expiry, now))
+		});
 	}
 }
 
@@ -824,3 +893,6 @@ impl Drop for ScanClaim<'_> {
 		self.0.store(false, Ordering::Release);
 	}
 }
+
+#[cfg(test)]
+mod tests;
