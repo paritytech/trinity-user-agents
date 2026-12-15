@@ -69,6 +69,7 @@ class ProductChatExtension(
     appContext: Context,
     val product: Product,
     private val chatWorkers: ProductChatWorkers,
+    private val chatSurface: BindableProductsBotApi,
     imageResolver: ProductImageResolver,
     resolveProduct: ResolveProductUseCase,
     private val roomFooterStorage: ProductRoomFooterStorage,
@@ -122,10 +123,9 @@ class ProductChatExtension(
 
         // The worker can send a welcome message as soon as the claim starts it.
         val messaging = ChatMessagingBinding(chatExtensionContext)
-        val chatSlot = chatWorkers.chatMessaging(product.id).chatSlot
-        chatSlot.set(messaging)
+        chatSurface.chatSlot.set(messaging)
         scope.invokeOnCompletion {
-            chatSlot.clear(messaging)
+            chatSurface.chatSlot.clear(messaging)
             runningWorker.fail(Disposed())
         }
 
@@ -137,7 +137,7 @@ class ProductChatExtension(
                 .onEach { message -> routeMessage(message) }
                 .launchIn(scope)
 
-            chatWorkers.claim(product.id, scope)
+            chatWorkers.claim(product.id, chatSurface, scope)
                 .logFailure("No worker to drive the chat of ${product.id.value}")
                 .fold(runningWorker::attach, runningWorker::fail)
         }

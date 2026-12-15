@@ -31,7 +31,7 @@ class RealProductChatWorkersTest {
         coEvery { runtimeProvider.runtime() } returns Result.success(runtime)
         val workers = RealProductChatWorkers(runtimeProvider, testDispatchers())
 
-        workers.claim(productId, backgroundScope).getOrThrow()
+        workers.claim(productId, mockk(), backgroundScope).getOrThrow()
         verify(exactly = 1) { runtime.claimWorker(productId) }
         verify(exactly = 0) { claim.release() }
         backgroundScope.coroutineContext.job.cancelAndJoin()
@@ -46,7 +46,7 @@ class RealProductChatWorkersTest {
         coEvery { runtimeProvider.runtime() } returnsMany listOf(Result.failure(unavailable), Result.success(runtime))
         val workers = RealProductChatWorkers(runtimeProvider, testDispatchers())
 
-        assertSame(unavailable, workers.claim(productId, backgroundScope).exceptionOrNull())
-        assertTrue(workers.claim(productId, backgroundScope).exceptionOrNull() is IllegalStateException)
+        assertSame(unavailable, workers.claim(productId, mockk(), backgroundScope).exceptionOrNull())
+        assertTrue(workers.claim(productId, mockk(), backgroundScope).exceptionOrNull() is IllegalStateException)
     }
 }

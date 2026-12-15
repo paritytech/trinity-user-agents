@@ -245,7 +245,9 @@ funding calls share the newest live connection and fall back to a surviving one.
 Native and web engines receive a `WorkerAttempt` for each start. The engine opens
 its execution through the attempt and returns a `WorkerLaunch` whose `stop()`
 cancels startup or stops the running worker.
-On Android, the entry module and its same-origin imports can fail startup.
+On Android, Chat binds its per-product messaging surface before claiming a worker.
+A worker already running for Pocket uses that same surface.
+The entry module and its same-origin imports can fail startup.
 An exception in a separate page script leaves the worker running.
 A native wallet that runs its own SSO transport opens one SSO service per peer with `openSsoService` and passes it each incoming message; `prepareDisconnectRequest` builds a wallet-initiated disconnect. The core binds each service to the wallet activation that authenticated the peer. The [iOS SDK guide](ios/truapi-host/README.md#sso-session-handling) and the [Android SDK guide](android/truapi-host/README.md#sso-session-handling) give the call sequence.
 See the core's [inter-host SSO design](rust/crates/truapi/RUNTIME.md#inter-host-sso)

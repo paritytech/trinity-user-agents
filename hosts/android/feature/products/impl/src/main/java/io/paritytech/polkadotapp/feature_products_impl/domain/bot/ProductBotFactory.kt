@@ -17,6 +17,7 @@ import javax.inject.Singleton
 class ProductBotFactory @Inject constructor(
     @param:ApplicationContext private val appContext: Context,
     private val chatWorkers: ProductChatWorkers,
+    private val chatSurfaces: ProductChatSurfaces,
     private val imageResolver: ProductImageResolver,
     private val resolveProduct: ResolveProductUseCase,
     private val roomFooterStorage: ProductRoomFooterStorage,
@@ -26,6 +27,7 @@ class ProductBotFactory @Inject constructor(
             appContext = appContext,
             product = product,
             chatWorkers = chatWorkers,
+            chatSurface = chatSurfaces[product.id],
             imageResolver = imageResolver,
             resolveProduct = resolveProduct,
             roomFooterStorage = roomFooterStorage,

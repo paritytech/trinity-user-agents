@@ -57,7 +57,7 @@ class WebViewWorkerHostFailureTest {
         scriptResolver = resolver,
         webViewProviderFactory = mockk(),
         bootstrapInstaller = mockk(),
-        chatWorkers = mockk(),
+        chatSurfaces = mockk(),
         navigation = mockk(),
         dispatchers = testDispatchers(),
     )

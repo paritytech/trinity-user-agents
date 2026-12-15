@@ -4,6 +4,7 @@ import io.paritytech.polkadotapp.common.utils.CoroutineDispatchers
 import io.paritytech.polkadotapp.common.utils.childScope
 import io.paritytech.polkadotapp.common.utils.flatten
 import io.paritytech.polkadotapp.common.utils.runCancellableCatching
+import io.paritytech.polkadotapp.feature_products_impl.domain.bot.ProductChatSurfaces
 import io.paritytech.polkadotapp.feature_products_impl.domain.jsRuntime.WebViewRuntime
 import io.paritytech.polkadotapp.feature_products_impl.domain.product.ProductScriptResolver
 import io.paritytech.polkadotapp.feature_products_impl.domain.scriptExecutor.WorkerScript
@@ -14,7 +15,6 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIChain
 import io.paritytech.polkadotapp.feature_products_impl.domain.webView.ChatWebViewConfig
 import io.paritytech.polkadotapp.feature_products_impl.domain.webView.ChatWebViewProvider
 import io.paritytech.polkadotapp.feature_products_impl.domain.worker.ChatWorkerNavigation
-import io.paritytech.polkadotapp.feature_products_impl.domain.worker.ProductChatWorkers
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -35,7 +35,7 @@ class WebViewWorkerHost @Inject constructor(
     private val scriptResolver: ProductScriptResolver,
     private val webViewProviderFactory: ChatWebViewProvider.Factory,
     private val bootstrapInstaller: TrUAPIBootstrapInstaller,
-    private val chatWorkers: ProductChatWorkers,
+    private val chatSurfaces: ProductChatSurfaces,
     private val navigation: ChatWorkerNavigation,
     dispatchers: CoroutineDispatchers,
 ) : WorkerEngine {
@@ -84,7 +84,7 @@ class WebViewWorkerHost @Inject constructor(
         provider.addOnWebViewDestroyedListener {
             if (worker.scope.isActive) attempt.failed("WebView renderer exited")
         }
-        val chat = if (script.includesChat) ProductChatHostBridge(productId, chatWorkers.chatMessaging(productId)) else null
+        val chat = if (script.includesChat) ProductChatHostBridge(productId, chatSurfaces[productId]) else null
         val execution = hostBridgeFactory.create(worker.scope).attachWorker(
             attempt,
             productId,
