@@ -5,7 +5,7 @@ use core::time::Duration;
 
 use super::{
 	StackRefresh, StackServices,
-	dub_attester::{self, PeopleStorage},
+	dub_attester::{self, DubReadError, PeopleStorage},
 	fetcher::StackFetcher,
 };
 use crate::time::{self, Timer};
@@ -73,17 +73,17 @@ pub async fn check_dub_for_claim(
 	let asks_end = ends - FETCH_SHARE;
 	let left = |end: Duration| end.saturating_sub(timer.now());
 	let out_of_time =
-		|| format!("no answer within {}s", (CLAIM_CHECK_TIMEOUT - FETCH_SHARE).as_secs());
+		|| DubReadError::OutOfTime { secs: (CLAIM_CHECK_TIMEOUT - FETCH_SHARE).as_secs() };
 
 	let asked =
 		time::within_on(timer, left(asks_end), ask_attester(&services.dub, fetcher, timer)).await;
 	let attester = match asked.unwrap_or_else(|| Err(out_of_time())) {
 		Ok(attester) => attester,
-		Err(reason) => {
+		Err(error) => {
 			let next_start = fetch_next_start(stack, fetcher, ends, timer).await;
 			return match next_start {
 				Some(next) if next.dub != services.dub => Err(DubCheckError::RestartRequired),
-				Some(_) | None => Err(DubCheckError::Unreachable { reason }),
+				Some(_) | None => Err(DubCheckError::Unreachable { reason: error.to_string() }),
 			};
 		},
 	};
@@ -91,8 +91,8 @@ pub async fn check_dub_for_claim(
 	let read = time::within_on(timer, left(asks_end), people_answer(attester, people, timer)).await;
 	let (host_people, attestations_left) = match read.unwrap_or_else(|| Err(out_of_time())) {
 		Ok(read) => read,
-		Err(reason) => {
-			tracing::debug!("the claim goes ahead without People's answer: {reason}");
+		Err(error) => {
+			tracing::debug!("the claim goes ahead without People's answer: {error}");
 			return Ok(attester);
 		},
 	};
@@ -124,8 +124,9 @@ async fn ask_attester(
 	dub: &str,
 	fetcher: &dyn StackFetcher,
 	timer: &dyn Timer,
-) -> Result<[u8; 32], String> {
-	let url = dub_attester::attester_url(dub).ok_or_else(|| format!("{dub} is not a URL"))?;
+) -> Result<[u8; 32], DubReadError> {
+	let url = dub_attester::attester_url(dub)
+		.ok_or_else(|| DubReadError::NotAUrl { dub: dub.to_owned() })?;
 	dub_attester::ask_attester(&url, fetcher, timer).await
 }
 
@@ -135,7 +136,7 @@ async fn people_answer(
 	attester: [u8; 32],
 	people: &dyn PeopleStorage,
 	timer: &dyn Timer,
-) -> Result<([u8; 32], u32), String> {
+) -> Result<([u8; 32], u32), DubReadError> {
 	let (genesis, attestations_left) = futures::join!(
 		dub_attester::read_genesis(people, timer),
 		dub_attester::read_attestations(attester, people, timer),

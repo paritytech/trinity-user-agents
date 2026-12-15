@@ -29,12 +29,14 @@ use super::{
 	duplicate_submit_error,
 	extension::{Metadata, MetadataError},
 	extrinsic,
-	key_hash::{blake2_128_concat, twox_64_concat},
 	ring::{self, RingParams},
 	rpc::RpcClient,
 	slot,
 };
-use crate::chain::MortalExtrinsic;
+use crate::{
+	chain::MortalExtrinsic,
+	key_hash::{blake2_128_concat, twox_64_concat},
+};
 
 /// How long to wait for Asset Hub to import the ring revision a proof is built
 /// against before giving up.

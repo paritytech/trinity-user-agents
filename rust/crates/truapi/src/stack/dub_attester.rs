@@ -13,7 +13,7 @@ use super::{
 	fetcher::{self, StackFetcher},
 };
 use crate::{
-	runtime::statement_allowance,
+	key_hash,
 	time::{self, Timer},
 };
 
@@ -25,6 +25,59 @@ const MAX_ATTESTER_BYTES: u32 = 4 * 1024;
 
 /// How long People has to answer a read before it counts as unreachable.
 pub const PEOPLE_READ_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Why the DUB's attester, or People's answer about it, could not be read.
+#[must_use]
+#[derive(Debug, thiserror::Error)]
+pub enum DubReadError {
+	/// The DUB's base URL does not parse.
+	#[cfg(not(target_arch = "wasm32"))]
+	#[error("{dub} is not a URL")]
+	NotAUrl {
+		/// The DUB's base URL as the stack names it.
+		dub: String,
+	},
+	/// The fetch from the DUB failed: the host's reason, the time limit or the
+	/// size limit.
+	#[error("{reason}")]
+	Fetch {
+		/// Why the fetch failed.
+		reason: String,
+	},
+	/// The DUB's answer names no 32-byte attester.
+	#[error("the DUB's answer names no 32-byte attester")]
+	NoAttester,
+	/// The host could not read People.
+	#[error("{reason}")]
+	People {
+		/// The host's reason.
+		reason: String,
+	},
+	/// People gave no answer within [`PEOPLE_READ_TIMEOUT`].
+	#[error("People gave no answer within {}s", PEOPLE_READ_TIMEOUT.as_secs())]
+	PeopleSilent,
+	/// People's `PeopleLite.AttestationAllowance` entry is not a `u32`.
+	#[error("PeopleLite.AttestationAllowance is not a u32")]
+	AllowanceNotU32,
+	/// People holds no hash for block 0.
+	#[cfg(not(target_arch = "wasm32"))]
+	#[error("People holds no hash for block 0")]
+	NoGenesis,
+	/// People's hash for block 0 is not 32 bytes long.
+	#[cfg(not(target_arch = "wasm32"))]
+	#[error("People's hash for block 0 is {length} bytes long")]
+	GenesisLength {
+		/// The hash's length in bytes.
+		length: usize,
+	},
+	/// The claim check ran out of time before this step answered.
+	#[cfg(not(target_arch = "wasm32"))]
+	#[error("no answer within {secs}s")]
+	OutOfTime {
+		/// The time the step had, in seconds.
+		secs: u64,
+	},
+}
 
 /// Reads the People chain's storage for the DUB check.
 #[async_trait::async_trait]
@@ -47,17 +100,19 @@ pub async fn ask_attester(
 	url: &str,
 	fetcher: &dyn StackFetcher,
 	timer: &dyn Timer,
-) -> Result<[u8; 32], String> {
+) -> Result<[u8; 32], DubReadError> {
 	let request = StackFetchRequest {
 		url: url.to_owned(),
 		if_none_match: None,
 		max_bytes: MAX_ATTESTER_BYTES,
 	};
-	let StackFetchResponse::Document { bytes, .. } = fetcher::ask(fetcher, request, timer).await?
+	let response = fetcher::ask(fetcher, request, timer).await;
+	let StackFetchResponse::Document { bytes, .. } =
+		response.map_err(|reason| DubReadError::Fetch { reason })?
 	else {
-		return Err("the DUB answered 304 Not Modified to a plain GET".to_owned());
+		return Err(DubReadError::NoAttester);
 	};
-	attester_in(&bytes).ok_or_else(|| "the DUB's answer names no 32-byte attester".to_owned())
+	attester_in(&bytes).ok_or(DubReadError::NoAttester)
 }
 
 /// The attestations `attester` has left in `PeopleLite.AttestationAllowance`,
@@ -67,13 +122,12 @@ pub async fn read_attestations(
 	attester: [u8; 32],
 	people: &dyn PeopleStorage,
 	timer: &dyn Timer,
-) -> Result<u32, String> {
+) -> Result<u32, DubReadError> {
 	use parity_scale_codec::DecodeAll;
 
 	let stored = read_people(people, attestation_allowance_key(&attester), timer).await?;
 	let Some(bytes) = stored else { return Ok(0) };
-	u32::decode_all(&mut bytes.as_slice())
-		.map_err(|error| format!("PeopleLite.AttestationAllowance is not a u32: {error}"))
+	u32::decode_all(&mut bytes.as_slice()).map_err(|_| DubReadError::AllowanceNotU32)
 }
 
 /// The genesis hash of the chain `people` reads, from its `System.BlockHash`
@@ -83,12 +137,12 @@ pub async fn read_attestations(
 pub async fn read_genesis(
 	people: &dyn PeopleStorage,
 	timer: &dyn Timer,
-) -> Result<[u8; 32], String> {
+) -> Result<[u8; 32], DubReadError> {
 	let stored = read_people(people, block_zero_hash_key(), timer).await?;
-	let stored = stored.ok_or("People holds no hash for block 0")?;
-	stored.try_into().map_err(|stored: Vec<u8>| {
-		format!("People's hash for block 0 is {} bytes long", stored.len())
-	})
+	let stored = stored.ok_or(DubReadError::NoGenesis)?;
+	stored
+		.try_into()
+		.map_err(|stored: Vec<u8>| DubReadError::GenesisLength { length: stored.len() })
 }
 
 /// What People stores under `key`, read within [`PEOPLE_READ_TIMEOUT`].
@@ -96,10 +150,10 @@ async fn read_people(
 	people: &dyn PeopleStorage,
 	key: Vec<u8>,
 	timer: &dyn Timer,
-) -> Result<Option<Vec<u8>>, String> {
+) -> Result<Option<Vec<u8>>, DubReadError> {
 	match time::within_on(timer, PEOPLE_READ_TIMEOUT, people.storage(key)).await {
-		Some(stored) => stored.map_err(|error| error.reason),
-		None => Err(format!("People gave no answer within {}s", PEOPLE_READ_TIMEOUT.as_secs())),
+		Some(stored) => stored.map_err(|error| DubReadError::People { reason: error.reason }),
+		None => Err(DubReadError::PeopleSilent),
 	}
 }
 
@@ -123,7 +177,7 @@ fn block_zero_hash_key() -> Vec<u8> {
 	[
 		sp_crypto_hashing::twox_128(b"System").as_slice(),
 		&sp_crypto_hashing::twox_128(b"BlockHash"),
-		&statement_allowance::twox_64_concat(&0u32.to_le_bytes()),
+		&key_hash::twox_64_concat(&0u32.to_le_bytes()),
 	]
 	.concat()
 }
@@ -134,7 +188,7 @@ fn attestation_allowance_key(attester: &[u8; 32]) -> Vec<u8> {
 	[
 		sp_crypto_hashing::twox_128(b"PeopleLite").as_slice(),
 		&sp_crypto_hashing::twox_128(b"AttestationAllowance"),
-		&statement_allowance::blake2_128_concat(attester),
+		&key_hash::blake2_128_concat(attester),
 	]
 	.concat()
 }

@@ -10,7 +10,6 @@ mod authorizers;
 pub mod collection;
 pub mod extension;
 pub mod extrinsic;
-mod key_hash;
 pub mod pgas;
 pub mod proof;
 pub mod renewal;
@@ -31,7 +30,6 @@ mod view;
 mod view_cache;
 
 pub use authorizers::{AsPgasExtension, AsResourcesExtension, ExtrinsicTarget, RingProof};
-pub use key_hash::{blake2_128_concat, twox_64_concat};
 pub use signer::{FixedPersonhoodSigner, PersonhoodSigner};
 pub use view::ViewFunctionError;
 
@@ -55,7 +53,7 @@ use tracing::{debug, warn};
 use collection::PersonhoodCollection;
 use subxt::utils::H256;
 
-use crate::chain::ExtrinsicService;
+use crate::{chain::ExtrinsicService, key_hash};
 use extension::{Metadata, MetadataError};
 use ring::RingParams;
 use rpc::RpcClient;

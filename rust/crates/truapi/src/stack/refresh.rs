@@ -23,7 +23,7 @@ use super::StackServices;
 use super::{
 	ReservedValuesPolicy, Stack, StackError, StackFetchRequest, StackFetchResponse, StackRecords,
 	StackStatus,
-	dub_attester::{self, PeopleStorage},
+	dub_attester::{self, DubReadError, PeopleStorage},
 	fetcher::{self, StackFetcher},
 	source::{Listing, StackSource},
 };
@@ -492,8 +492,8 @@ impl Shared {
 					self.answer_recorded(listing);
 					attestations_left > 0
 				},
-				Err(reason) => {
-					tracing::debug!("the DUB's attester could not be checked: {reason}");
+				Err(error) => {
+					tracing::debug!("the DUB's attester could not be checked: {error}");
 					false
 				},
 			};
@@ -512,7 +512,7 @@ impl Shared {
 		host: &dyn StackHost,
 		people: &dyn PeopleStorage,
 		url: &str,
-	) -> Result<([u8; 32], u32), String> {
+	) -> Result<([u8; 32], u32), DubReadError> {
 		let timer = self.timer.as_ref();
 		let attester = dub_attester::ask_attester(url, host, timer).await?;
 		let attestations_left = dub_attester::read_attestations(attester, people, timer).await?;
