@@ -12,6 +12,10 @@ const NATIVE_ASSET_ID: u64 = 0;
 /// value has 39 digits.
 const MAX_DECIMALS: u8 = 38;
 
+/// The longest symbol a token can have, in bytes: the most Asset Hub's
+/// Assets pallet allows for an asset's symbol.
+const MAX_SYMBOL_BYTES: usize = 50;
+
 /// The token a chain's balances are in, as the chain's spec names it.
 #[derive(Encode, Decode, PartialEq)]
 #[cfg_attr(test, derive(Debug))]
@@ -28,14 +32,17 @@ impl NativeToken {
 	///
 	/// A chain with several tokens lists them in arrays, its native token
 	/// first, and chain specs may write the decimals as a string. `None` when
-	/// either value is missing, the symbol is empty, or the decimals are not
-	/// a number up to [`MAX_DECIMALS`].
+	/// either value is missing, the symbol is empty or longer than
+	/// [`MAX_SYMBOL_BYTES`], or the decimals are not a number up to
+	/// [`MAX_DECIMALS`].
 	pub fn from_properties(properties: &Value) -> Option<Self> {
 		let first = |key: &str| match properties.get(key)? {
 			Value::Array(values) => values.first(),
 			value => Some(value),
 		};
-		let symbol = first("tokenSymbol")?.as_str().filter(|symbol| !symbol.is_empty())?;
+		let symbol = first("tokenSymbol")?
+			.as_str()
+			.filter(|symbol| (1..=MAX_SYMBOL_BYTES).contains(&symbol.len()))?;
 		let decimals: u8 = match first("tokenDecimals")? {
 			Value::String(decimals) => decimals.parse().ok()?,
 			decimals => u8::try_from(decimals.as_u64()?).ok()?,

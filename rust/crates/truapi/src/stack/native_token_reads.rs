@@ -11,17 +11,17 @@ use subxt::utils::H256;
 use super::{chain_property, host_chain::HostChain, native_token::NativeToken};
 use crate::{
 	chain::ChainSpec,
-	chain_runtime::{RuntimeFailure, RuntimeFailureKind},
+	chain_runtime::RuntimeFailure,
 	store::Db,
 	time::{Backoff, Timer, retry_on},
 };
 
-/// How long a read waits before it asks a chain that could not be reached
+/// How long a read waits before it asks a chain that could not be read
 /// again. The pause doubles after each failure, up to [`LONGEST_RETRY`].
 const FIRST_RETRY: Duration = Duration::from_secs(30);
 
 /// The longest a read waits between two attempts on a chain that cannot be
-/// reached.
+/// read.
 const LONGEST_RETRY: Duration = Duration::from_secs(30 * 60);
 
 /// What reading the native tokens of a stack's chains reads from and writes
@@ -41,15 +41,17 @@ impl<C: ChainSpec, T: Timer> NativeTokenReads<C, T> {
 	/// database.
 	///
 	/// The chains are read side by side, so one that does not answer holds
-	/// up no other. A chain that cannot be reached is asked again after
-	/// thirty seconds, and after pauses that double up to half an hour. A
-	/// chain that answers with an error keeps what the database held for it,
-	/// and is not asked again. A spec that names no token keeps none for its
-	/// chain, and the chain config [`StackServices::chain_config`] writes
-	/// lists that chain's token as the host's own config does. Both are
-	/// logged. Calls `changed` each time what it keeps for a chain differs
-	/// from what the database held for it, which can change that chain
-	/// config. A failed write to the database is logged.
+	/// up no other. A chain that cannot be read is asked again after thirty
+	/// seconds, then after pauses that double up to half an hour, and keeps
+	/// what the database held for it until it answers. This includes a node
+	/// that answers with an error, since the core cannot tell that apart from
+	/// a native host refusing the chain, as it does until its own chain list
+	/// has it. A spec that names no token keeps none for its chain, which is
+	/// logged, and the chain config [`StackServices::chain_config`] writes
+	/// lists that chain's token as the host's own config does. Calls
+	/// `changed` each time what it keeps for a chain differs from what the
+	/// database held for it, which can change that chain config. A failed
+	/// write to the database is logged.
 	///
 	/// [`StackServices::chain_config`]: super::StackServices::chain_config
 	pub async fn run(self, chains: Vec<HostChain>, changed: impl Fn()) {
@@ -58,16 +60,7 @@ impl<C: ChainSpec, T: Timer> NativeTokenReads<C, T> {
 	}
 
 	async fn read_and_keep(&self, chain: &HostChain, changed: &impl Fn()) {
-		let token = match self.read(chain).await {
-			Ok(token) => token,
-			Err(failure) => {
-				tracing::warn!(
-					"the native token of the stack's {} chain cannot be read: {failure}",
-					chain.role,
-				);
-				return;
-			},
-		};
+		let token = self.read(chain).await;
 		if token.is_none() {
 			tracing::warn!("the spec of the stack's {} chain names no native token", chain.role);
 		}
@@ -81,17 +74,14 @@ impl<C: ChainSpec, T: Timer> NativeTokenReads<C, T> {
 		}
 	}
 
-	/// The token `chain`'s spec names, asking again while the chain cannot be
-	/// reached.
-	async fn read(&self, chain: &HostChain) -> Result<Option<NativeToken>, RuntimeFailure> {
+	/// The token `chain`'s spec names, asking again until the chain answers.
+	async fn read(&self, chain: &HostChain) -> Option<NativeToken> {
 		let specs = &self.chain;
 		let mut backoff = Backoff::new(FIRST_RETRY, LONGEST_RETRY);
 		let attempt = || async move {
 			match specs.properties(H256(chain.genesis_hash)).await {
-				Err(failure) if failure.kind() == RuntimeFailureKind::Unavailable => {
-					ControlFlow::Continue(failure)
-				},
-				answer => ControlFlow::Break(answer),
+				Ok(properties) => ControlFlow::Break(properties),
+				Err(failure) => ControlFlow::Continue(failure),
 			}
 		};
 		let pause_after = |failure: RuntimeFailure| {
@@ -101,8 +91,8 @@ impl<C: ChainSpec, T: Timer> NativeTokenReads<C, T> {
 			);
 			backoff.next_pause()
 		};
-		let properties = retry_on(&self.timer, attempt, pause_after).await?;
-		Ok(NativeToken::from_properties(&properties))
+		let properties = retry_on(&self.timer, attempt, pause_after).await;
+		NativeToken::from_properties(&properties)
 	}
 }
 

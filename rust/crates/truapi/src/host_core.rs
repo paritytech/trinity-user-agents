@@ -1157,7 +1157,7 @@ impl HostRuntime<SigningHost> {
 
 	/// Starts reading the native token of each chain of `services`, the
 	/// services the host launched with, from the chain's spec into the core
-	/// database. A chain that cannot be reached is asked again, and
+	/// database. A chain that cannot be read is asked again, and
 	/// `changed` is called from the read's task each time a token it keeps
 	/// changes, which can change the chain config
 	/// [`StackServices::chain_config`] writes.

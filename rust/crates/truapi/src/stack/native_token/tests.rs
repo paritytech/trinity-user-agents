@@ -9,9 +9,10 @@ fn token(symbol: &str, decimals: u8) -> NativeToken {
 /// Chain specs write the token in several shapes: most as a string and a
 /// number, Paseo's relay with the decimals as a string too, and a chain with
 /// several tokens as arrays with its native one first. A spec without a
-/// usable token leaves the app's own config in charge, and so do more
-/// decimals than a `u128` balance has digits for, which no real token has
-/// and which a host could not show.
+/// usable token leaves the app's own config in charge. So do more decimals
+/// than a `u128` balance has digits for, which no real token has and a host
+/// could not show, and a symbol longer than Asset Hub allows for any asset,
+/// which only a broken node would send.
 #[test]
 fn the_token_is_read_from_each_shape_a_spec_writes_it_in() {
 	let shapes = [
@@ -19,6 +20,7 @@ fn the_token_is_read_from_each_shape_a_spec_writes_it_in() {
 		json!({ "tokenSymbol": "PAS", "tokenDecimals": "10", "ss58Format": "42" }),
 		json!({ "tokenSymbol": ["KAR", "KUSD"], "tokenDecimals": [12, 12] }),
 		json!({ "tokenSymbol": "ETH", "tokenDecimals": 38 }),
+		json!({ "tokenSymbol": "D".repeat(50), "tokenDecimals": 10 }),
 		json!({ "tokenDecimals": 10 }),
 		json!({ "tokenSymbol": "DOT" }),
 		json!({ "tokenSymbol": "", "tokenDecimals": 10 }),
@@ -27,6 +29,7 @@ fn the_token_is_read_from_each_shape_a_spec_writes_it_in() {
 		json!({ "tokenSymbol": "DOT", "tokenDecimals": 256 }),
 		json!({ "tokenSymbol": "DOT", "tokenDecimals": "ten" }),
 		json!({ "tokenSymbol": 7, "tokenDecimals": 10 }),
+		json!({ "tokenSymbol": "D".repeat(51), "tokenDecimals": 10 }),
 	];
 
 	assert_eq!(
@@ -36,6 +39,8 @@ fn the_token_is_read_from_each_shape_a_spec_writes_it_in() {
 			Some(token("PAS", 10)),
 			Some(token("KAR", 12)),
 			Some(token("ETH", 38)),
+			Some(token(&"D".repeat(50), 10)),
+			None,
 			None,
 			None,
 			None,

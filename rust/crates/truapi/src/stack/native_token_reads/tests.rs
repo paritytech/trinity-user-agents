@@ -43,6 +43,12 @@ fn unreachable() -> Result<Value, RuntimeFailure> {
 	Err(RuntimeFailure::unavailable_with_reason("test", "the chain cannot be reached"))
 }
 
+/// What the core gets when a native host does not connect it to a chain.
+/// The core cannot tell it from a node that answers with an error.
+fn refused() -> Result<Value, RuntimeFailure> {
+	Err(RuntimeFailure::host_failure("test", "chain provider unavailable"))
+}
+
 fn kept(chain_ids: &[&str]) -> BTreeMap<String, NativeToken> {
 	let dot = || NativeToken { symbol: "DOT".to_owned(), decimals: 10 };
 	chain_ids.iter().map(|chain_id| ((*chain_id).to_owned(), dot())).collect()
@@ -94,13 +100,14 @@ fn run(specs: Specs, db: &Db) -> Run {
 	Run { waits: timer.waits(), stored, host_told: host_told.into_inner().unwrap() }
 }
 
-/// Chains connect after the core starts, so a chain that cannot be reached
-/// is asked again, less often each time, and the host is told once per token
-/// it keeps, since its chain config changes with each.
+/// Chains connect after the core starts, and a native host refuses a chain
+/// until its own chain list has it, so a chain that cannot be reached or is
+/// refused is asked again, less often each time. The host is told once per
+/// token kept, since its chain config changes with each.
 #[test]
 fn a_chain_is_asked_again_until_it_answers_and_the_host_is_told_of_each_token() {
 	let db = open_memory_core_db();
-	let specs = Specs::new(vec![unreachable(), unreachable(), Ok(dot())], vec![Ok(dot())]);
+	let specs = Specs::new(vec![unreachable(), refused(), Ok(dot())], vec![Ok(dot())]);
 
 	assert_eq!(
 		run(specs, &db),
@@ -127,33 +134,15 @@ fn the_host_is_told_only_of_tokens_that_changed() {
 	);
 }
 
-/// A node that answers with an error, such as one without the chain spec
-/// methods, will answer the same way again, so the read stops asking it. The
-/// token kept from an earlier launch still describes the chain, since a
+/// A chain the host refuses, such as one it keeps no entry for, must not
+/// keep the host from learning the tokens of the chains that answer. While
+/// it is asked again it keeps the token read at an earlier launch, since a
 /// chain's spec does not change while its genesis hash stays the same.
 #[test]
-fn a_chain_that_answers_with_an_error_keeps_its_token_and_is_not_asked_again() {
+fn a_chain_that_cannot_be_read_keeps_its_token_and_holds_up_no_other() {
 	let db = open_memory_core_db();
-	run(Specs::new(vec![Ok(dot())], vec![Ok(dot())]), &db);
-	let refused = Err(RuntimeFailure::host_failure("test", "method not found"));
-	let asked_again = Ok(json!({ "tokenSymbol": "KSM", "tokenDecimals": 12 }));
-
-	assert_eq!(
-		run(Specs::new(vec![refused, asked_again], vec![Ok(dot())]), &db),
-		Run {
-			waits: Vec::new(),
-			stored: kept(&["release-bulletin", "release-relay"]),
-			host_told: 0,
-		}
-	);
-}
-
-/// A chain the host cannot reach, such as one it keeps no entry for, must
-/// not keep the host from learning the tokens of the chains that answer.
-#[test]
-fn a_chain_that_cannot_be_reached_holds_up_no_other() {
-	let db = open_memory_core_db();
-	let specs = Specs::new(vec![unreachable()], vec![Ok(dot())]);
+	run(Specs::new(vec![Ok(dot())], vec![Ok(json!({}))]), &db);
+	let specs = Specs::new(vec![refused()], vec![Ok(dot())]);
 	let reads = NativeTokenReads { chain: specs, timer: PendingTimer, db: db.clone() };
 	let (tell, mut told) = mpsc::unbounded();
 	let run = pin!(reads.run(chains(), move || tell.unbounded_send(()).unwrap()));
@@ -166,6 +155,6 @@ fn a_chain_that_cannot_be_reached_holds_up_no_other() {
 	);
 	assert_eq!(
 		executor::block_on(chain_property::stored(&db, &chains())).unwrap(),
-		kept(&["release-bulletin"])
+		kept(&["release-bulletin", "release-relay"])
 	);
 }
