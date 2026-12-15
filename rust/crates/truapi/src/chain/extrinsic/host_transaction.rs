@@ -42,18 +42,13 @@ impl HostTransaction {
 	/// The core's own builder picks this version for a transaction that
 	/// carries this kind's extensions and, unless the kind is never signed,
 	/// `VerifyMultiSignature`. A host builder that fills every other
-	/// extension the way the core's does can use it. Only a kind that is
-	/// always signed takes V4, because an unsigned V4 transaction reaches
-	/// the chain with no origin. `metadata` is what
+	/// extension the way the core's does can use it. `metadata` is what
 	/// `Metadata_metadata_at_version` returns, or the
 	/// `RuntimeMetadataPrefixed` bytes `state_getMetadata` returns.
 	///
-	/// Fails with [`ExtrinsicVersionError::Metadata`] when the bytes are
-	/// runtime metadata in neither form or do not list their pipelines, with
-	/// [`ExtrinsicVersionError::UnknownPipeline`] when they list one they do
-	/// not describe, and with [`ExtrinsicVersionError::NoFitVersion`] when no
-	/// version can carry the transaction. When only V4 can and the kind is not
-	/// always signed, it fails with [`ExtrinsicVersionError::UnsignedV4`].
+	/// Fails with [`ExtrinsicVersionError`] when the metadata cannot be read,
+	/// when no version can carry the transaction, or when only V4 can and the
+	/// kind is not always signed.
 	pub fn extrinsic_version(
 		self,
 		metadata: &[u8],

@@ -277,7 +277,9 @@ pub fn parse_dev_server(input: String) -> Result<DevServerProduct, DevServerErro
 /// The extrinsic version a host builds `transaction` as on the runtime
 /// `metadata` describes.
 ///
-/// Fails as [`HostTransaction::extrinsic_version`] does.
+/// Fails as [`HostTransaction::extrinsic_version`] does: when the metadata
+/// cannot be read, when no version can carry the transaction, or when only V4
+/// can and the transaction is not always signed.
 #[uniffi::export]
 pub fn extrinsic_version_for_host_transaction(
 	transaction: HostTransaction,
