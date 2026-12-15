@@ -69,8 +69,9 @@ pub struct HostRuntimeConfig {
 
 /// The stack a host build ships: the bytes of its build config and of the
 /// descriptor copy the config names, as the build ships them. The core reads
-/// the stack's link and the build's policy on reserved values from the config,
-/// as [`BuildConfig::parse`](crate::platform::BuildConfig::parse) describes.
+/// the stack's link, the build's policy on reserved values and the ids its
+/// apps keep the stack's chains under from the config, as
+/// [`BuildConfig::parse`](crate::platform::BuildConfig::parse) describes.
 #[derive(Clone, uniffi::Record)]
 pub struct BundledStack {
 	/// The build config's bytes, a `*.build.json` file.
@@ -113,6 +114,7 @@ impl BundledStack {
 			config.pointer().clone(),
 			&self.descriptor,
 			config.reserved_values().clone(),
+			config.chain_ids().clone(),
 			core_db.as_ref().map(|core_db| core_db as &dyn StackRecords),
 			&RealTimer,
 			&SystemClock,
@@ -133,6 +135,7 @@ impl BundledStack {
 			config.pointer().clone(),
 			&self.descriptor,
 			config.reserved_values().clone(),
+			config.chain_ids().clone(),
 			Box::new(core_db),
 			Arc::new(RealTimer),
 			Box::new(SystemClock),

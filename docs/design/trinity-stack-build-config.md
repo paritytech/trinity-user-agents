@@ -62,7 +62,8 @@ flowchart LR
 
 The design has five parts:
 
-- A config is a JSON file with the stack's name, its link and its reserved-values policy.
+- A config is a JSON file with the stack's name, its link, its reserved-values policy and, optionally, the ids the
+  build's apps keep its chains under.
 - The refresh commits each descriptor copy, and an app build downloads nothing.
 - Each build system has one setting that holds the path to a config.
 - A host copies the config and its descriptor into the app and passes their bytes to the core, which reads the config.
@@ -80,6 +81,12 @@ The design has five parts:
     "allowed": false,
     "extraGenesisHashes": [],
     "extraTlds": []
+  },
+  "chainIds": {
+    "Relay": "nightly-relay",
+    "AssetHub": "nightly-ah",
+    "People": "nightly-people",
+    "Bulletin": "nightly-bulletin"
   }
 }
 ```
@@ -91,6 +98,9 @@ The design has five parts:
 - `reservedValues` has the fields of the core's `ReservedValuesPolicy`, and only `allowed` is required.
 - `extraGenesisHashes` and `extraTlds` name more genesis hashes and TLDs that the build's stack may not use. The core
   refuses them together with `allowed: true`.
+- `chainIds` is optional. It maps a chain's role in the descriptor to the id the build's apps keep that chain under in
+  their chain config and stored data. A native host gets each chain under that id, whichever copy of the descriptor
+  the core runs. A chain whose role is not listed gets its stack's id and its role joined by `/`.
 - The core refuses a config with an unknown field or a `$v` other than 1. It reads `$v` first, so a config in a newer
   format gets a version error instead of an unknown-field error.
 
@@ -207,6 +217,7 @@ next to it and checks them together, without using the network:
   `expiresAt`.
 - The descriptor passes the config's policy, which the command checks with the core's own `Stack::bundled`.
 - A config with `allowed: true` is refused if its descriptor names no reserved genesis hash or TLD.
+- Each role in `chainIds` names a chain of the descriptor, and no two roles share an id.
 
 The refresh refuses an expired descriptor, but a copy can expire after the last refresh. Every pipeline that ships a
 build to users runs `stack verify --config` on its config first, and fails on an expired copy or on a config the core

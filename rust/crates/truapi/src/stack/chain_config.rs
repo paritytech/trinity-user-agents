@@ -21,26 +21,16 @@ pub enum ChainConfigError {
 
 #[cfg_attr(not(target_arch = "wasm32"), uniffi::export)]
 impl StackServices {
-	/// `config`, the host's own chain config, with the stack's chains taken
-	/// from the stack.
+	/// `config`, the host's `chains_v2` JSON array, with the stack's chains
+	/// written in.
 	///
-	/// `config` is a JSON array of chains as the apps' `chains_v2` config
-	/// writes them. An entry under one of [`Self::chains`]' ids keeps what
-	/// describes the app, such as its name, icon, assets and options, and
-	/// takes the rest from the stack: its genesis hash, its nodes and the
-	/// relay as its parent. Only the Bulletin chain's entry keeps
-	/// `externalApi.hop`, set to the stack's HOP nodes, and only when the
-	/// stack names some. An entry that names one of these chains by genesis
-	/// hash under another id is left out when the config also lists the
-	/// chain under its own id, since the app would otherwise list it twice.
-	/// Every other entry, such as a chain outside the stack, stays as it is,
-	/// and the entries keep their order.
-	///
-	/// A stack chain the config does not list under its own id is logged, and
-	/// the core still runs it. The host's own features reach it only through
-	/// an entry that names it by genesis hash, which then stays as the config
-	/// has it. A build that runs a stack without the ids Parity's apps keep
-	/// reaches its chains this way.
+	/// An entry under one of [`Self::chains`]' ids takes `genesisHash`,
+	/// `nodes`, `parentId` and `externalApi.hop` from the stack and keeps the
+	/// rest. Only the Bulletin chain gets HOP nodes. An entry under another
+	/// id that repeats the genesis hash of such an entry is dropped, so the
+	/// app does not list the chain twice. Other entries stay as they are, in
+	/// order. A stack chain with no entry under its id is logged, and an
+	/// entry that names it by genesis hash keeps the config's nodes.
 	///
 	/// Fails with [`ChainConfigError::Malformed`] when `config` is not a JSON
 	/// array of objects that each carry a string `chainId`.

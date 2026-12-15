@@ -227,7 +227,7 @@ class TrUAPIHostRuntimeProviderTest {
         stackServices = stackServices,
         installations = mockk(),
         extensionVersions = mockk(),
-        coreEventLogger = CoreEventLogger { _, _, _, _ -> },
+        coreEventLogger = CoreEventLogger(sink = { _, _, _, _ -> }, breadcrumbs = { _, _, _ -> }),
         deviceKeyHandOver = mockk { every { keyToHandOver() } returns null },
         materialsSwitch = mockk(relaxed = true),
         workerSupervisor = { mockk(relaxed = true) },
