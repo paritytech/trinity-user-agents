@@ -189,7 +189,8 @@ class RecyclerVoucherDaoTest {
         enteredAt = enteredAt,
         recyclerFungibility = 0,
         maxRecyclerFungibility = null,
-        recyclerUnloaded = null
+        recyclerUnloaded = null,
+        aliasUnloaded = false
     )
 
     private suspend fun update(
