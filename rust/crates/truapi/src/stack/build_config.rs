@@ -1,6 +1,9 @@
-//! Host build configs: the stack a host build runs and the build's policy on
-//! reserved values, in a `*.build.json` file with the stack's descriptor copy
-//! beside it. [`BuildConfig::parse`] reads one.
+//! Host build configs: the stack a host build runs, the build's policy on
+//! reserved values and the ids its apps keep the stack's chains under, in a
+//! `*.build.json` file with the stack's descriptor copy beside it.
+//! [`BuildConfig::parse`] reads one.
+
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, de::IgnoredAny};
 use trinity_stack::Pointer;
@@ -11,7 +14,8 @@ use super::ReservedValuesPolicy;
 const VERSION: u32 = 1;
 
 /// A host build config: the stack the build runs, by its link and the file
-/// name of its descriptor copy, and the build's policy on reserved values.
+/// name of its descriptor copy, the build's policy on reserved values, and
+/// the ids its apps keep some of the stack's chains under.
 ///
 /// Its `name` is lowercase letters, digits and hyphens, starting with a letter
 /// or digit, so [`Self::descriptor_file_name`] is a bare file name that stays
@@ -20,6 +24,7 @@ pub struct BuildConfig {
 	name: String,
 	pointer: Pointer,
 	reserved_values: ReservedValuesPolicy,
+	chain_ids: BTreeMap<String, String>,
 }
 
 /// Why a build config was refused.
@@ -71,6 +76,8 @@ struct ConfigFile {
 	name: String,
 	link: String,
 	reserved_values: ReservedValuesFile,
+	#[serde(default)]
+	chain_ids: BTreeMap<String, String>,
 }
 
 #[derive(Deserialize)]
@@ -112,7 +119,7 @@ impl BuildConfig {
 			extra_genesis_hashes,
 			extra_tlds: file.reserved_values.extra_tlds,
 		};
-		Ok(Self { name: file.name, pointer, reserved_values })
+		Ok(Self { name: file.name, pointer, reserved_values, chain_ids: file.chain_ids })
 	}
 
 	/// The config's `name`: the file name of the descriptor copy without
@@ -129,6 +136,14 @@ impl BuildConfig {
 	/// The build's policy on reserved values.
 	pub fn reserved_values(&self) -> &ReservedValuesPolicy {
 		&self.reserved_values
+	}
+
+	/// The ids the build's apps keep chains under, by the chain's role in the
+	/// descriptor, from the config's `chainIds`. A chain whose role is not
+	/// listed gets an id of its own, as
+	/// [`HostChain::chain_id`](super::HostChain::chain_id) says.
+	pub fn chain_ids(&self) -> &BTreeMap<String, String> {
+		&self.chain_ids
 	}
 
 	/// The file name of the stack's descriptor copy, `<name>.json`, which a

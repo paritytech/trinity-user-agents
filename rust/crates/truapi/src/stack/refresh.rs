@@ -7,7 +7,10 @@
 //! [`StackRefresh::start_reporting`].
 
 use core::time::Duration;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::{
+	collections::BTreeMap,
+	sync::{Arc, Mutex, OnceLock},
+};
 
 use futures::{
 	FutureExt, StreamExt,
@@ -147,6 +150,7 @@ impl StackRefresh {
 		pointer: Pointer,
 		bundled: &[u8],
 		reserved_values: ReservedValuesPolicy,
+		chain_ids: BTreeMap<String, String>,
 		records: Box<dyn StackRecords>,
 		timer: Arc<dyn Timer>,
 		clock: Box<dyn Clock>,
@@ -155,6 +159,7 @@ impl StackRefresh {
 			pointer,
 			bundled,
 			reserved_values,
+			chain_ids,
 			Some(records.as_ref()),
 			timer.as_ref(),
 			clock.as_ref(),
@@ -174,11 +179,12 @@ impl StackRefresh {
 		pointer: Pointer,
 		bundled: &[u8],
 		reserved_values: ReservedValuesPolicy,
+		chain_ids: BTreeMap<String, String>,
 		records: Option<&dyn StackRecords>,
 		timer: &dyn Timer,
 		clock: &dyn Clock,
 	) -> Result<StackServices, StackError> {
-		start_source(pointer, bundled, reserved_values, records, timer, clock)
+		start_source(pointer, bundled, reserved_values, chain_ids, records, timer, clock)
 			.await?
 			.launch_services()
 	}
@@ -482,6 +488,7 @@ async fn start_source(
 	pointer: Pointer,
 	bundled: &[u8],
 	reserved_values: ReservedValuesPolicy,
+	chain_ids: BTreeMap<String, String>,
 	records: Option<&dyn StackRecords>,
 	timer: &dyn Timer,
 	clock: &dyn Clock,
@@ -492,7 +499,14 @@ async fn start_source(
 		Some(records) => stored_record(records, &pointer.stack_id(), timer).await,
 		None => None,
 	};
-	StackSource::load(pointer, bundled, stored.as_deref(), reserved_values, unix_now(clock))
+	StackSource::load(
+		pointer,
+		bundled,
+		stored.as_deref(),
+		reserved_values,
+		chain_ids,
+		unix_now(clock),
+	)
 }
 
 /// The record `records` holds for `stack_id`, or `None` when there is none,

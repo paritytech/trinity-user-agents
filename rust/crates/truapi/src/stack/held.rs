@@ -3,6 +3,8 @@
 //! A [`HeldCopy`] is a copy that passed [`CopyRules`]. Start, fetch and the
 //! record store all ask the same rules, so they agree on which copies count.
 
+use std::collections::BTreeMap;
+
 use trinity_stack::{Descriptor, Pointer, Refresh, StackReader, Verified, open};
 
 use super::{
@@ -19,6 +21,10 @@ pub struct HeldCopy {
 	/// The services this copy names, with what it lacks taken from the
 	/// bundled copy when the build ships one.
 	pub services: NamedServices,
+	/// The ids the build config gives chains by role, as
+	/// [`BuildConfig::chain_ids`](super::BuildConfig::chain_ids) says. Empty
+	/// without a build config, as for a stack its build ships no copy of.
+	pub chain_ids: BTreeMap<String, String>,
 }
 
 impl HeldCopy {
@@ -34,7 +40,7 @@ impl HeldCopy {
 
 	/// The chains of this copy as a host's own features keep them.
 	pub fn host_chains(&self) -> Vec<HostChain> {
-		HostChain::of_stack(self.stack.id(), &self.descriptor)
+		HostChain::of_stack(self.stack.id(), &self.descriptor, &self.chain_ids)
 	}
 }
 
@@ -51,12 +57,13 @@ pub struct CopyRules {
 	/// What the bundled copy names, which fills what a held copy lacks.
 	/// `None` for a stack its build ships no copy of.
 	bundled_services: Option<NamedServices>,
+	chain_ids: BTreeMap<String, String>,
 }
 
 impl CopyRules {
 	/// The rules for `pointer`'s stack, pinned to `bundled`, the copy the
 	/// build ships, under `reserved_values`, the build's policy, already
-	/// checked.
+	/// checked. Each copy held keeps its chains under `chain_ids`.
 	///
 	/// Fails when `bundled` does not verify under the pointer or is not a
 	/// stack the core can run under `reserved_values`, even when a newer stored
@@ -65,11 +72,13 @@ impl CopyRules {
 		pointer: Pointer,
 		bundled: &[u8],
 		reserved_values: ReservedValuesPolicy,
+		chain_ids: BTreeMap<String, String>,
 	) -> Result<Self, StackError> {
 		let bundled = open(bundled, &pointer).map_err(StackError::Descriptor)?;
 		Stack::from_descriptor(pointer.stack_id(), &bundled.descriptor, &reserved_values)?;
 		Ok(Self {
 			bundled_services: Some(NamedServices::from(&bundled.descriptor)),
+			chain_ids,
 			..Self::pinned_to(pointer, &bundled.descriptor, reserved_values)
 		})
 	}
@@ -85,7 +94,13 @@ impl CopyRules {
 		first: &Descriptor,
 		reserved_values: ReservedValuesPolicy,
 	) -> Self {
-		Self { pointer, reserved_values, pinned: Pinned::new(first), bundled_services: None }
+		Self {
+			pointer,
+			reserved_values,
+			pinned: Pinned::new(first),
+			bundled_services: None,
+			chain_ids: BTreeMap::new(),
+		}
 	}
 
 	/// The stack's pointer.
@@ -110,7 +125,7 @@ impl CopyRules {
 			Some(bundled) => named.filled_from(bundled),
 			None => named,
 		};
-		Ok(HeldCopy { descriptor, stack, services })
+		Ok(HeldCopy { descriptor, stack, services, chain_ids: self.chain_ids.clone() })
 	}
 
 	/// The copy in `record`, a record from the stack's store.

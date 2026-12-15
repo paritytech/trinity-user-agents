@@ -1,6 +1,6 @@
 use super::*;
 use std::{
-	collections::HashMap,
+	collections::{BTreeMap, HashMap},
 	sync::{Arc, Mutex, atomic::Ordering, mpsc},
 };
 
@@ -739,7 +739,7 @@ pub fn native_bundled_stack(
 	reserved_values: serde_json::Value,
 ) -> crate::native::BundledStack {
 	let (link, descriptor) = crate::test_support::sign_test_descriptor(descriptor);
-	let config = crate::test_support::test_build_config(&link, reserved_values);
+	let config = crate::test_support::test_build_config(&link, reserved_values, &BTreeMap::new());
 	crate::native::BundledStack { config, descriptor }
 }
 
@@ -2530,6 +2530,9 @@ fn a_rebuilt_runtime_runs_the_descriptor_the_last_one_fetched() {
 /// copy's services, so the app can start. An app keeps its services for the
 /// process and can build a second runtime in it, so a runtime that starts
 /// from a copy giving other services than the app kept asks for a restart.
+/// Every copy keeps the chain ids the build config gives, or the app and the
+/// runtime would disagree on them and the app would be told to restart on
+/// every launch.
 #[test]
 fn a_host_takes_its_services_from_the_copy_its_next_runtime_starts_from() {
 	let address = |byte: u8| format!("0x{}", hex::encode([byte; 20]));
@@ -2542,8 +2545,17 @@ fn a_host_takes_its_services_from_the_copy_its_next_runtime_starts_from() {
 	]);
 	bundled["dotns"] = serde_json::json!({ "contentResolver": address(0xb2) });
 	bundled["coinage"] = serde_json::json!({ "chain": "People", "instance": 3 });
+	let chain_ids = BTreeMap::from([("People".to_owned(), "nightly-people".to_owned())]);
+	let (link, signed_bundled) = crate::test_support::sign_test_descriptor(&bundled);
 	let config = HostRuntimeConfig {
-		stack: native_bundled_stack(&bundled, serde_json::json!({ "allowed": false })),
+		stack: BundledStack {
+			config: crate::test_support::test_build_config(
+				&link,
+				serde_json::json!({ "allowed": false }),
+				&chain_ids,
+			),
+			descriptor: signed_bundled,
+		},
 		local_session_secret: None,
 		local_session_lite_username: None,
 		..native_host_runtime_config()
@@ -2603,7 +2615,7 @@ fn a_host_takes_its_services_from_the_copy_its_next_runtime_starts_from() {
 		let pointer = Pointer::from_link(&link).expect("test link is a stack link");
 		let descriptor: Descriptor =
 			serde_json::from_value(descriptor.clone()).expect("a test descriptor parses");
-		HostChain::of_stack(&pointer.stack_id(), &descriptor)
+		HostChain::of_stack(&pointer.stack_id(), &descriptor, &chain_ids)
 	};
 	let bundled_services = StackServices {
 		chains: chains_of(&bundled),
@@ -2722,6 +2734,7 @@ fn runtime_config_takes_an_unsigned_stack_only_without_reserved_values() {
 				config: crate::test_support::test_build_config(
 					&crate::test_support::test_stack_link(None),
 					reserved_values,
+					&BTreeMap::new(),
 				),
 				descriptor: serde_json::to_vec(&descriptor).expect("a JSON value serialises"),
 			},
