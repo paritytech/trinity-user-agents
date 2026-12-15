@@ -9,14 +9,20 @@ struct TouchNodeView<Children: View>: View {
 
     @Environment(\.widgetTouchAreas) private var touchAreas
     @Environment(\.widgetActionHandler) private var actionHandler
+    /// Inside a gesture that reports where the finger is, the gesture takes the finger and hands it on.
+    @Environment(\.gestureFinger) private var finger
     @State private var size: CGSize = .zero
+    @State private var follower = TouchFeedFollower()
 
     var body: some View {
         let area = touchArea
         children()
             .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
+            .onGeometryChange(for: CGPoint.self) { $0.frame(in: .global).origin } action: { follower.origin = $0 }
+            .onChange(of: area.map { ObjectIdentifier($0) }, initial: true) { follow(area) }
+            .onDisappear { finger?.unfollow(follower) }
             .overlay {
-                if let area {
+                if let area, finger == nil {
                     TouchCaptureView(area: area, drag: node.drag) { actions in
                         actions.forEach { actionHandler?($0, nil) }
                     }
@@ -34,6 +40,32 @@ struct TouchNodeView<Children: View>: View {
     private var touchArea: (any WidgetTouchTracking)? {
         guard node.takesTouch, size.width > 0, size.height > 0 else { return nil }
         return touchAreas?(node.index, size: size)
+    }
+
+    private func follow(_ area: (any WidgetTouchTracking)?) {
+        guard let feed = finger else { return }
+        guard let area else {
+            feed.unfollow(follower)
+            return
+        }
+        let handler = actionHandler
+        follower.follow(feed, into: area) { actions in actions.forEach { handler?($0, nil) } }
+    }
+}
+
+/// Where a `Touch` node sits on screen, read when a sample arrives.
+@MainActor
+final class TouchFeedFollower {
+    var origin: CGPoint = .zero
+
+    /// Takes the samples of `feed`, moved from the screen into this node's frame, and fires what `area` returns.
+    ///
+    /// `area` is held, because the touch areas a card hands out are made on each call and nothing else keeps them.
+    func follow(_ feed: GestureFingerFeed, into area: any WidgetTouchTracking, fire: @escaping ([String]) -> Void) {
+        feed.follow(self) { [self] phase, point in
+            let local = CGPoint(x: point.x - origin.x, y: point.y - origin.y)
+            fire(area.touch(phase, at: local, time: CACurrentMediaTime()))
+        }
     }
 }
 
