@@ -334,6 +334,10 @@ impl PocketFaceStore for PocketCards {
 		});
 		let cards = self.clone();
 		Box::new(move |node| {
+			// An offset or mask update changes part of the face on screen. It is not a face.
+			if matches!(node, RendererNode::SetOffset { .. } | RendererNode::ExtendMask { .. }) {
+				return;
+			}
 			let _ = faces.unbounded_send((node.clone(), cards.next_draw()));
 		})
 	}

@@ -6,7 +6,7 @@ use futures::{
 	future::BoxFuture,
 	task::SpawnExt,
 };
-use parity_scale_codec::Compact;
+use parity_scale_codec::{Compact, OptionBool};
 use truapi::latest::{BoxProps, MaterialFailure, MaterialInstance, MaterialsProps, RendererNode};
 
 use super::{testing::Device, *};
@@ -354,14 +354,15 @@ fn gesture_children_keep_material_validation_and_loading() {
 			tap_action: None,
 			pan: None,
 			accessibility_label: None,
-			enabled: parity_scale_codec::OptionBool(None),
-			haptic_on_complete: parity_scale_codec::OptionBool(None),
+			enabled: OptionBool(None),
+			haptic_on_complete: OptionBool(None),
 			key: None,
 			feel: None,
 		},
 		children: vec![RendererNode::Materials {
 			props: MaterialsProps {
 				layers: vec![MaterialInstance { material: [9; 32], args: Vec::new() }],
+				bleed: Compact(0),
 			},
 			children: Vec::new(),
 		}],
@@ -402,4 +403,36 @@ fn each_materials_node_knows_the_touch_node_around_it() {
 	let enclosing: Vec<_> =
 		materials_nodes(&tree).iter().map(|node| node.touch.map(|touch| touch.drag)).collect();
 	assert_eq!(enclosing, [Some(DragAxis::Any), None, Some(DragAxis::Horizontal)]);
+}
+
+/// A `Gesture` between a `Touch` node and its `Materials` passes the finger
+/// through, so a layer under a pan still draws the trail.
+#[test]
+fn a_materials_node_under_a_gesture_knows_the_touch_node_around_it() {
+	use truapi::latest::{DragAxis, GestureProps, TouchProps};
+
+	let gesture = RendererNode::Gesture {
+		modifiers: Vec::new(),
+		props: GestureProps {
+			tap_action: None,
+			pan: None,
+			accessibility_label: None,
+			enabled: OptionBool(None),
+			haptic_on_complete: OptionBool(None),
+			key: None,
+			feel: None,
+		},
+		children: vec![RendererNode::Materials {
+			props: MaterialsProps { layers: Vec::new(), bleed: Compact(0) },
+			children: Vec::new(),
+		}],
+	};
+	let tree = RendererNode::Touch {
+		props: TouchProps { drag: DragAxis::Any, trail: None, triggers: Vec::new(), replay: None },
+		children: vec![gesture],
+	};
+
+	let enclosing: Vec<_> =
+		materials_nodes(&tree).iter().map(|node| node.touch.map(|touch| touch.drag)).collect();
+	assert_eq!(enclosing, [Some(DragAxis::Any)]);
 }

@@ -7,6 +7,8 @@ import TrUAPIHost
 @Observable
 final class ProductWidgetViewModel: WidgetNodeProviding {
     @MainActor private(set) var node: CustomMessageWidgetNode?
+    /// Offsets the product set on its keyed gestures since its last tree.
+    let gestureOffsets: GestureOffsets? = GestureOffsets()
 
     private let messageId: String
     private let render: () async -> AsyncThrowingStream<ChatRendererOutput, Error>
@@ -154,12 +156,38 @@ private extension ProductWidgetViewModel {
             for try await output in stream {
                 guard !Task.isCancelled else { return .cancelled }
 
+                // An offset update moves one keyed gesture: no tree to map, and nothing else draws again.
+                if case let .native(.setOffset(key, offsetX, offsetY)) = output {
+                    // Offsets travel in hundredths of a logical pixel. Handed over here first, so a frame waiting for
+                    // this answer can draw it before the hop below reaches the main thread.
+                    gestureOffsets?.deliver(
+                        key: key,
+                        offset: CGPoint(x: Double(offsetX) / 100, y: Double(offsetY) / 100)
+                    )
+                    await MainActor.run {
+                        self.gestureOffsets?.applyDelivered()
+                    }
+                    continue
+                }
+
+                // Shapes added to one keyed mask: no tree to map, and only that mask draws again.
+                if case let .native(.extendMask(key, shapes)) = output {
+                    // Handed over here first, like an offset, so the frame that sent the move can draw these shapes.
+                    gestureOffsets?.deliver(key: key, shapes: shapes.map(\.widgetShape))
+                    await MainActor.run {
+                        self.gestureOffsets?.applyDelivered()
+                    }
+                    continue
+                }
+
                 let resolved: CustomMessageWidgetNode? =
                     switch output {
                     case let .native(node):
                         node.toWidgetNode()
                     }
                 await MainActor.run {
+                    // A tree always wins over the offsets set before it.
+                    self.gestureOffsets?.treeArrived(masks: resolved?.keyedMasks ?? [:])
                     if case let .native(tree) = output { self.showMaterials(of: tree) }
                     self.node = resolved
                 }
@@ -188,13 +216,16 @@ private extension RendererNode {
              let .column(_, _, children),
              let .row(_, _, children),
              let .text(_, _, children),
-             let .button(_, _, children):
+             let .button(_, _, children),
+             let .gesture(_, _, children):
             children.contains { $0.holdsMaterialsOrTouch }
         case .nil,
              .string,
              .image,
              .spacer,
-             .textField:
+             .textField,
+             .setOffset,
+             .extendMask:
             false
         }
     }

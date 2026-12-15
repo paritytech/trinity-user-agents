@@ -4379,6 +4379,113 @@ fn the_exported_map_keeps_severity_the_hosts_cannot_see_today() {
 	assert_eq!(exported.get(NATIVE_PUSH_NOTIFICATION.target), Some(&MarkerClass::Local));
 }
 
+#[test]
+fn gesture_json_and_native_payload_use_canonical_types() {
+	let json = r#"{"tag":"Gesture","value":{"modifiers":[],"props":{
+		"pan":{"axis":"Horizontal","drag":{"travel":{"tag":"ParentWidth"},
+		"release":{"tag":"Complete","value":{"thresholdPercent":90}},"holdAtEnd":true},
+		"startAction":"start","endAction":"end"},"enabled":true
+	},"children":[{"tag":"Nil"}]}}"#;
+	let node: latest::RendererNode = serde_json::from_str(json).unwrap();
+	let latest::RendererNode::Gesture { props, children, .. } = node else {
+		panic!("gesture was not decoded");
+	};
+	assert_eq!(props.enabled.0, Some(true));
+	assert_eq!(children, vec![latest::RendererNode::Nil]);
+	assert_eq!(
+		encode_gesture_event(latest::GestureEvent {
+			phase: latest::GesturePhase::Completed,
+			x: 240,
+			y: 0,
+			fraction_permille: 1000,
+		}),
+		vec![5, 240, 0, 0, 0, 0, 0, 0, 0, 232, 3]
+	);
+}
+
+#[test]
+fn set_offset_and_gesture_key_read_from_json() {
+	let offset: latest::RendererNode =
+		serde_json::from_str(r#"{"tag":"SetOffset","value":{"key":"piece","x":42,"y":0}}"#)
+			.unwrap();
+	assert_eq!(offset, latest::RendererNode::SetOffset { key: "piece".into(), x: 42, y: 0 });
+	let gesture: latest::RendererNode = serde_json::from_str(
+		r#"{"tag":"Gesture","value":{"modifiers":[],"props":{"key":"piece",
+		"pan":{"axis":"Horizontal","moveAction":"move","startAction":"start"}},
+		"children":[]}}"#,
+	)
+	.unwrap();
+	let latest::RendererNode::Gesture { props, .. } = gesture else {
+		panic!("gesture was not decoded");
+	};
+	assert_eq!(props.key.as_deref(), Some("piece"));
+}
+
+#[test]
+fn mask_extend_mask_and_location_pan_read_from_json() {
+	let extend: latest::RendererNode = serde_json::from_str(
+		r#"{"tag":"ExtendMask","value":{"key":"mask","shapes":[{"tag":"All"},
+		{"tag":"Circle","value":{"center":{"x":100,"y":-5},"radius":2600}}]}}"#,
+	)
+	.unwrap();
+	assert_eq!(
+		extend,
+		latest::RendererNode::ExtendMask {
+			key: "mask".into(),
+			shapes: vec![
+				latest::MaskShape::All,
+				latest::MaskShape::Circle {
+					center: latest::MaskPoint { x: 100, y: -5 },
+					radius: 2600
+				},
+			],
+		}
+	);
+	let masked: latest::RendererNode = serde_json::from_str(
+		r#"{"tag":"Box","value":{"modifiers":[{"tag":"Mask","value":{"key":"mask","mode":"Hide",
+		"shapes":[{"tag":"Stroke","value":{"width":5200,"points":[{"x":1,"y":2}]}}],
+		"follow":{"pan":"pan","width":5200},"fadeMs":350,
+		"clearedShare":{"atPermille":550,"action":"cleared"}}}],"props":{},"children":[]}}"#,
+	)
+	.unwrap();
+	let latest::RendererNode::Box { modifiers, .. } = masked else {
+		panic!("box was not decoded");
+	};
+	let [latest::Modifier::Mask(mask)] = modifiers.as_slice() else {
+		panic!("mask was not decoded");
+	};
+	assert_eq!(mask.key.as_deref(), Some("mask"));
+	assert_eq!(mask.mode, latest::MaskMode::Hide);
+	assert_eq!(mask.follow.as_ref().map(|f| (f.pan.as_str(), f.width)), Some(("pan", 5200)));
+	assert_eq!(mask.fade_ms, Some(350));
+	assert_eq!(
+		mask.cleared_share,
+		Some(latest::ClearedShare { at_permille: 550, action: "cleared".into() })
+	);
+	let bare: latest::Modifier =
+		serde_json::from_str(r#"{"tag":"Mask","value":{"mode":"Show","shapes":[]}}"#).unwrap();
+	assert_eq!(
+		bare,
+		latest::Modifier::Mask(latest::Mask {
+			key: None,
+			mode: latest::MaskMode::Show,
+			shapes: Vec::new(),
+			follow: None,
+			fade_ms: None,
+			cleared_share: None,
+		})
+	);
+	let gesture: latest::RendererNode = serde_json::from_str(
+		r#"{"tag":"Gesture","value":{"modifiers":[],"props":{"key":"pan",
+		"pan":{"axis":"Free","moveAction":"move","location":true}},"children":[]}}"#,
+	)
+	.unwrap();
+	let latest::RendererNode::Gesture { props, .. } = gesture else {
+		panic!("gesture was not decoded");
+	};
+	assert_eq!(props.pan.unwrap().location.0, Some(true));
+}
+
 /// A worker execution with its bridge started, the callbacks that receive its
 /// bridge lines, and the URL a product dials.
 fn worker_bridge() -> (Arc<EventCallbacks>, Arc<NativeProductExecution>, String) {

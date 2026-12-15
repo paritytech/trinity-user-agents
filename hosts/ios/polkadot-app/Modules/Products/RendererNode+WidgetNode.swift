@@ -42,7 +42,8 @@ private struct MaterialsNodeCounter {
             case let .touch(_, children):
                 nextTouch += 1
                 skip(children)
-            case let .box(_, _, children),
+            case let .gesture(_, _, children),
+                 let .box(_, _, children),
                  let .column(_, _, children),
                  let .row(_, _, children),
                  let .text(_, _, children),
@@ -52,7 +53,9 @@ private struct MaterialsNodeCounter {
                  .string,
                  .image,
                  .spacer,
-                 .textField:
+                 .textField,
+                 .setOffset,
+                 .extendMask:
                 continue
             }
         }
@@ -66,8 +69,19 @@ private extension RendererNode {
              .string,
              .image,
              .spacer,
-             .textField:
+             .textField,
+             .setOffset,
+             .extendMask:
             return leafWidgetNode()
+
+        case let .gesture(modifiers, props, children):
+            return CustomMessageWidgetNode(
+                content: .gesture(
+                    props.nodeProps,
+                    children: children.widgetNodes(materialsCounter: &materialsCounter)
+                ),
+                modifiers: modifiers.toNodeModifiers()
+            )
 
         case let .text(_, _, children),
              let .button(_, _, children):
@@ -138,7 +152,10 @@ private extension RendererNode {
     func leafWidgetNode() -> CustomMessageWidgetNode? {
         switch self {
         case .nil,
-             .string:
+             .string,
+             .setOffset,
+             .extendMask:
+            // Offset and mask updates are stream items, not part of a tree: inside one they draw nothing.
             return nil
 
         case let .image(modifiers, props):
@@ -191,7 +208,8 @@ private extension RendererNode {
                 modifiers: modifiers.toNodeModifiers()
             )
 
-        case .box,
+        case .gesture,
+             .box,
              .column,
              .row,
              .materials,
@@ -223,6 +241,8 @@ private extension [Modifier] {
         var fillHeight = false
         var opacity: CGFloat?
         var blendingMode: BlendMode?
+        var style = NodeStyleByValue()
+        var mask: CustomMessageWidgetNode.Mask?
 
         for modifier in self {
             switch modifier {
@@ -258,6 +278,21 @@ private extension [Modifier] {
                 opacity = CGFloat(value) / 255
             case let .blendingMode(mode):
                 blendingMode = mode.blendMode
+            case let .fill(value):
+                background = CustomMessageWidgetNode.Background(
+                    color: Color(rgba: value.color),
+                    shape: value.shape?.anyShape
+                )
+            case .shadow,
+                 .translate,
+                 .font,
+                 .fadeWithPan,
+                 .shimmer,
+                 .spin,
+                 .exitFade:
+                style.take(modifier)
+            case let .mask(value):
+                mask = value.widgetMask
             }
         }
 
@@ -273,12 +308,20 @@ private extension [Modifier] {
             fillWidth: fillWidth,
             fillHeight: fillHeight,
             opacity: opacity,
-            blendingMode: blendingMode
+            blendingMode: blendingMode,
+            shadow: style.shadow,
+            translate: style.translate,
+            font: style.font,
+            panFade: style.panFade,
+            shimmer: style.shimmer,
+            spinPeriod: style.spinPeriod,
+            exitFade: style.exitFade,
+            mask: mask
         )
     }
 }
 
-private extension Size {
+extension Size {
     /// Two orders of magnitude past the longest edge of any device. The decoder
     /// already refuses a size the protocol forbids, so anything still this large
     /// is within the protocol and simply undrawable, and a length SwiftUI cannot

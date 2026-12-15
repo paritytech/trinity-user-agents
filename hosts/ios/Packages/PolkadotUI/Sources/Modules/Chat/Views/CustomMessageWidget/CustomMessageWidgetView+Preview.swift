@@ -8,7 +8,7 @@ import DesignSystem
             CustomMessageWidgetView(
                 node: .previewTransferCard,
                 onAction: { actionId, payload in
-                    print("Action: \(actionId), payload: \(payload ?? "nil")")
+                    print("Action: \(actionId), payload bytes: \(payload?.count ?? 0)")
                 },
                 resolveImage: nil
             )

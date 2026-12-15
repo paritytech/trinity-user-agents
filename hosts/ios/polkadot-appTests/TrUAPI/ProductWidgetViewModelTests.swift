@@ -231,7 +231,6 @@ struct ProductWidgetViewModelTests {
                     continuation.finish()
                 }
             },
-            tokenResolver: StubWidgetDesignTokenResolver(),
             logger: Logger.shared,
             retryDelay: .milliseconds(10)
         )

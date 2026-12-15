@@ -48,3 +48,35 @@ extension PanFeel {
         return value
     }
 }
+
+extension PanGesture {
+    var nodeProps: CustomMessageWidgetNode.PanGesture {
+        var value = CustomMessageWidgetNode.PanGesture()
+        switch axis {
+        case .horizontal: value.axis = .horizontal
+        case .vertical: value.axis = .vertical
+        case .free: value.axis = .free
+        }
+        value.drag = drag?.nodeProps
+        value.startAction = startAction
+        value.moveAction = moveAction
+        value.endAction = endAction
+        value.moveInterval = TimeInterval(moveIntervalMs ?? 0) / 1_000
+        value.reportsLocation = location ?? false
+        return value
+    }
+}
+
+private extension PanDrag {
+    var nodeProps: CustomMessageWidgetNode.PanDrag {
+        var value = CustomMessageWidgetNode.PanDrag()
+        if case let .points(points) = travel { value.travelPoints = points.drawableLength }
+        switch release {
+        case .snapBack: value.release = .snapBack
+        case .stay: value.release = .stay
+        case let .complete(threshold): value.release = .complete(thresholdPercent: threshold)
+        }
+        value.holdAtEnd = holdAtEnd ?? true
+        return value
+    }
+}

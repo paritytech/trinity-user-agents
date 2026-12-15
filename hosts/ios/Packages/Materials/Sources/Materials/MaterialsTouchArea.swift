@@ -107,7 +107,8 @@ struct MaterialsTouchLayout: Equatable {
             let takes = takesTouch.indices.contains(index) && takesTouch[index]
             touchProps.append(takes ? props : nil)
             children.forEach { visit($0, enclosing: index, takesTouch: takesTouch) }
-        case let .box(_, _, children),
+        case let .gesture(_, _, children),
+             let .box(_, _, children),
              let .column(_, _, children),
              let .row(_, _, children),
              let .text(_, _, children),
@@ -117,7 +118,9 @@ struct MaterialsTouchLayout: Equatable {
              .string,
              .image,
              .spacer,
-             .textField:
+             .textField,
+             .setOffset,
+             .extendMask:
             break
         }
     }

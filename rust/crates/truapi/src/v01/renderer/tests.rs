@@ -163,12 +163,6 @@ fn index_10_is_never_read() {
 	assert!(RendererNode::decode(&mut [10u8, 0, 0].as_slice()).is_err());
 }
 
-/// Index 12 is unassigned, so a tree that names it is refused rather than misread.
-#[test]
-fn index_12_is_not_read() {
-	assert!(RendererNode::decode(&mut [12u8, 0, 0].as_slice()).is_err());
-}
-
 /// The touch arguments come after every older one, so a tree encoded before
 /// them decodes to the same value.
 #[test]
@@ -777,6 +771,7 @@ fn a_mask_wraps_any_node_and_leaves_its_bytes_unchanged() {
 	let materials = RendererNode::Materials {
 		props: MaterialsProps {
 			layers: vec![MaterialInstance { material: [7; 32], args: vec![Parameter::Float(0)] }],
+			bleed: Compact(0),
 		},
 		children: vec![RendererNode::Nil],
 	};

@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use futures::{StreamExt, channel::mpsc::unbounded, executor::block_on};
 use tempfile::TempDir;
+use truapi::latest::MaskShape;
 
 use super::*;
 use crate::{
@@ -439,4 +440,26 @@ fn the_keeper_ends_when_drawing_stopped_before_it_read_the_last_face() {
 	));
 
 	assert_eq!(kept_face(&cards, LOYALTY, "stamps"), Some(face("1")));
+}
+
+#[test]
+fn an_offset_or_mask_update_is_not_kept_as_the_face() {
+	// Each moves part of the face on screen, so the kept face stays the last tree.
+	let (_dir, cards) = open(Vec::new());
+	add(&cards, LOYALTY, "stamps", "approved");
+	let mut record =
+		cards.open_recorder(&product(LOYALTY), "stamps", PocketCardSide::Front, &Spawner::for_test());
+
+	record(&face("Stamps: 3"));
+	record(&RendererNode::SetOffset { key: "piece".into(), x: 40, y: 0 });
+	record(&RendererNode::ExtendMask {
+		key: "mask".into(),
+		shapes: vec![MaskShape::All],
+	});
+	drop(record);
+
+	let kept = || kept_face(&cards, LOYALTY, "stamps");
+	wait_until(|| kept() == Some(face("Stamps: 3")), "the tree is kept");
+	std::thread::sleep(core::time::Duration::from_millis(50));
+	assert_eq!(kept(), Some(face("Stamps: 3")));
 }

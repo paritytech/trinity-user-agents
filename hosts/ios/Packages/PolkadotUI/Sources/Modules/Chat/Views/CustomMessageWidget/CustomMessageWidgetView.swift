@@ -4,7 +4,7 @@ import DesignSystem
 
 // MARK: - Action Handler
 
-public typealias WidgetActionHandler = (String, String?) -> Void
+public typealias WidgetActionHandler = (String, Data?) -> Void
 
 /// Loads the picture an image node names. A source names a product archive
 /// path or a Bulletin CID, which only the host can fetch, so the renderer asks
@@ -145,6 +145,18 @@ private struct WidgetNodeContent: View {
             NodeTextFieldView(props: props, modifiers: node.modifiers)
         case let .image(props):
             NodeImageView(props: props, modifiers: node.modifiers)
+        case let .gesture(props, children):
+            NodeGestureView(
+                props: props,
+                modifiers: node.modifiers,
+                childBase: children.first?.modifiers.margin.leading ?? 0
+            ) {
+                ZStack(alignment: .leading) {
+                    ForEach(Array(children.enumerated()), id: \.offset) { _, child in
+                        WidgetNodeContent(node: child)
+                    }
+                }
+            }
         case let .materials(index, bleed, children):
             NodeMaterialsView(index: index, bleed: bleed, children: children)
         case let .touch(touch, children):
@@ -284,10 +296,15 @@ private struct NodeTextView: View {
     let modifiers: CustomMessageWidgetNode.Modifiers
 
     var body: some View {
-        Text(props.text)
-            .textStyle(props.labelStyle)
-            .foregroundStyle(props.color)
-            .applyWidgetNodeModifiers(modifiers)
+        if let font = modifiers.font {
+            ValueFontText(text: props.text, font: font, shimmer: modifiers.shimmer)
+                .applyWidgetNodeModifiers(modifiers, alignment: .leading)
+        } else {
+            Text(props.text)
+                .textStyle(props.labelStyle)
+                .foregroundStyle(props.color)
+                .applyWidgetNodeModifiers(modifiers)
+        }
     }
 }
 
@@ -370,7 +387,7 @@ private struct NodeTextFieldView: View {
             .disabled(!props.isEnabled)
             .onChange(of: text) { _, newValue in
                 if let actionId = props.valueChangeAction {
-                    actionHandler?(actionId, newValue)
+                    actionHandler?(actionId, Data(newValue.utf8))
                 }
                 pictureBoard?.requestNewBase()
             }

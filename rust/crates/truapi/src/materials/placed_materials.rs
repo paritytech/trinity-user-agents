@@ -67,6 +67,7 @@ impl<'tree> Visit<'tree> {
 				inner.touch = takes_touch.then_some(props);
 				children
 			},
+			RendererNode::Gesture { children, .. } |
 			RendererNode::Box { children, .. } |
 			RendererNode::Column { children, .. } |
 			RendererNode::Row { children, .. } |
@@ -76,7 +77,9 @@ impl<'tree> Visit<'tree> {
 			RendererNode::String { .. } |
 			RendererNode::Spacer { .. } |
 			RendererNode::TextField { .. } |
-			RendererNode::Image { .. } => return,
+			RendererNode::Image { .. } |
+			RendererNode::SetOffset { .. } |
+			RendererNode::ExtendMask { .. } => return,
 		};
 		for child in children {
 			self.node(child, inner);

@@ -167,6 +167,7 @@ private extension RendererNode {
         case let .materials(props, children):
             props.layers.map(\.material) + children.flatMap(\.materialIDs)
         case let .touch(_, children),
+             let .gesture(_, _, children),
              let .box(_, _, children),
              let .column(_, _, children),
              let .row(_, _, children),
@@ -177,7 +178,9 @@ private extension RendererNode {
              .string,
              .image,
              .spacer,
-             .textField:
+             .textField,
+             .setOffset,
+             .extendMask:
             []
         }
     }
