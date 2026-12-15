@@ -1,8 +1,11 @@
 import UIKit
 
-/// How the Edge glow's opacity is set: from the hide progress, or faded out once a settle toward shown starts.
+/// How the Edge glow's opacity is set: from the hide progress, faded in over a quiet tuck, or faded out once a
+/// settle toward shown starts.
 enum TabBarEdgeGlowOpacity {
     case progress(CGFloat)
+    /// Fades in to full over a quiet tuck that runs for the given seconds.
+    case fadeIn(CFTimeInterval)
     case fadeOut
 }
 

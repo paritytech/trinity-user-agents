@@ -5,27 +5,37 @@ import TrUAPIHost
 /// for quotes once the user pauses, so the screen can show a provider's
 /// limit before Continue.
 final class FundingAmountPresenter: FundingScreenPresenter {
+    /// How long the keypad pauses before the typed amount is quoted.
+    static let quotePause: Duration = .milliseconds(600)
+
     weak var view: FundingAmountViewProtocol?
     private let interactor: FundingAmountInteractorInputProtocol
     private let wireframe: FundingAmountWireframeProtocol
     private let viewModelFactory: FundingViewModelFactoryProtocol
-    /// Holds the quote ask until the keypad pauses.
-    private let quoteDebouncer = Debouncer(delay: 0.6)
+    private let clock: any Clock<Duration>
+    /// The quote ask waiting on the keypad's pause.
+    private var quoteAsk: Task<Void, Never>?
 
     init(
-        context: FundingFlowContext,
+        flowState: FundingFlowState,
         interactor: FundingAmountInteractor,
         wireframe: FundingAmountWireframeProtocol,
-        viewModelFactory: FundingViewModelFactoryProtocol
+        viewModelFactory: FundingViewModelFactoryProtocol,
+        clock: any Clock<Duration> = ContinuousClock()
     ) {
         self.interactor = interactor
         self.wireframe = wireframe
         self.viewModelFactory = viewModelFactory
-        super.init(context: context, interactor: interactor)
+        self.clock = clock
+        super.init(flowState: flowState, interactor: interactor)
+    }
+
+    deinit {
+        quoteAsk?.cancel()
     }
 
     override func render() {
-        view?.didReceive(viewModel: viewModelFactory.makeAmountViewModel(for: state))
+        view?.didReceive(viewModel: viewModelFactory.makeAmountViewModel(for: model))
     }
 
     override func setup() {
@@ -35,10 +45,10 @@ final class FundingAmountPresenter: FundingScreenPresenter {
         interactor.followEntries { [weak self] entries in
             self?.activity.historyClock = FundingHistoryClock(entries: entries)
         }
-        guard context.direction == .out else { return }
+        guard flowState.direction == .out else { return }
 
         interactor.followSpendable { [weak self] spendable in
-            self?.context.update { $0.spendable = spendable }
+            self?.flowState.update { $0.spendable = spendable }
             self?.refreshAmountIssue()
         }
     }
@@ -50,9 +60,9 @@ final class FundingAmountPresenter: FundingScreenPresenter {
 
 extension FundingAmountPresenter: FundingAmountPresenterProtocol {
     func selectRail(_ rail: FundingRail) {
-        guard rail != context.draft.rail else { return }
+        guard rail != flowState.draft.rail else { return }
 
-        context.update { draft in
+        flowState.update { draft in
             draft.rail = rail
             draft.network = nil
             draft.asset = nil
@@ -63,16 +73,16 @@ extension FundingAmountPresenter: FundingAmountPresenterProtocol {
     }
 
     func amountTextChanged(_ text: String) {
-        context.update { $0.amountText = text }
+        flowState.update { $0.amountText = text }
         refreshAmountIssue()
         askAfterPause()
     }
 
     func continueFromAmount() {
-        guard state.canContinue else { return }
+        guard model.canContinue else { return }
 
-        quoteDebouncer.cancel()
-        switch context.draft.rail {
+        quoteAsk?.cancel()
+        switch flowState.draft.rail {
         case .crypto:
             wireframe.show(.network)
         case .card,
@@ -83,12 +93,12 @@ extension FundingAmountPresenter: FundingAmountPresenterProtocol {
     }
 
     func showHistory() {
-        quoteDebouncer.cancel()
+        quoteAsk?.cancel()
         wireframe.showHistory()
     }
 
     func close() {
-        quoteDebouncer.cancel()
+        quoteAsk?.cancel()
         wireframe.close(then: nil)
     }
 }
@@ -97,17 +107,18 @@ private extension FundingAmountPresenter {
     /// Asks for quotes on the typed amount once the keypad has paused,
     /// replacing the ask waiting on the pause before it.
     func askAfterPause() {
-        quoteDebouncer.cancel()
-        guard context.draft.rail != .crypto, (state.amount ?? 0) > 0 else { return }
+        quoteAsk?.cancel()
+        guard flowState.draft.rail != .crypto, (model.amount ?? 0) > 0 else { return }
 
-        quoteDebouncer.debounce { [weak self] in
+        quoteAsk = Task { [weak self, clock] in
+            guard await (try? clock.sleep(for: Self.quotePause)) != nil, !Task.isCancelled else { return }
             self?.requestQuote()
         }
     }
 
     /// Reads the core's issue with the typed amount again.
     func refreshAmountIssue() {
-        let spendable = context.draft.spendable
-        activity.amountIssue = state.amount.flatMap { interactor.amountIssue($0, spendable: spendable) }
+        let spendable = flowState.draft.spendable
+        activity.amountIssue = model.amount.flatMap { interactor.amountIssue($0, spendable: spendable) }
     }
 }

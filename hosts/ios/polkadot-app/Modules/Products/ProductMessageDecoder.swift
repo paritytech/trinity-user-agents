@@ -1,4 +1,5 @@
 import Foundation
+import Materials
 import PolkadotUI
 import Products
 import SwiftUI
@@ -9,25 +10,24 @@ final class ProductMessageDecoder: ChatMessageCustomDecoding {
     let resolveImage: WidgetImageResolver
 
     private let runtime: ChatRuntimeProtocol
-    private let tokenResolver: any WidgetDesignTokenResolving
     private let description: String?
     private let logger: LoggerProtocol
+    private let makeMaterialsFace: ChatMaterialsFaceMaking?
     private var viewModels: [String: ProductWidgetViewModel] = [:]
     private var roomFooterCards: [String: (footer: Chat.RoomFooter, viewModel: ProductWidgetViewModel)] = [:]
-    private var refusedRoomFooters: [String: Chat.RoomFooter] = [:]
 
     init(
         runtime: ChatRuntimeProtocol,
-        tokenResolver: any WidgetDesignTokenResolving,
         description: String?,
         resolveImage: WidgetImageResolver,
-        logger: LoggerProtocol
+        logger: LoggerProtocol,
+        makeMaterialsFace: ChatMaterialsFaceMaking? = nil
     ) {
         self.runtime = runtime
-        self.tokenResolver = tokenResolver
         self.description = description
         self.resolveImage = resolveImage
         self.logger = logger
+        self.makeMaterialsFace = makeMaterialsFace
     }
 
     func decode(data: Data, context: ChatMessageDecodingContext) -> [any HashableContentConfiguration] {
@@ -37,9 +37,8 @@ final class ProductMessageDecoder: ChatMessageCustomDecoding {
             messageType: context.identifier,
             messageData: data,
             runtime: runtime,
-            tokenResolver: tokenResolver,
             logger: logger,
-            materials: makeMaterialsResolver(context: context)
+            makeMaterialsFace: materialsFaceMaker(context: context)
         )
         viewModels[context.messageId] = viewModel
 
@@ -57,7 +56,8 @@ final class ProductMessageDecoder: ChatMessageCustomDecoding {
                 ))
             },
             resolveImage: resolveImage,
-            materials: viewModel.widgetMaterials
+            materialsDrawer: viewModel.materialsDrawer,
+            touchAreas: viewModel.touchAreas
         )
 
         return [SwiftUIContentConfiguration(view: widgetView)]
@@ -70,16 +70,7 @@ final class ProductMessageDecoder: ChatMessageCustomDecoding {
         payload: Data
     ) -> (any ChatInputViewConfigurationProtocol)? {
         let footer = Chat.RoomFooter.card(messageType: messageType, payload: payload)
-        guard let handler = runtime as? TrUAPIChatHandler else {
-            if refusedRoomFooters[roomId] != footer {
-                refusedRoomFooters[roomId] = footer
-                logger
-                    .warning(
-                        "[truapi.product] A \(messageType) card is docked, but only the TrUAPI chat runtime can draw one"
-                    )
-            }
-            return nil
-        }
+        guard let handler = runtime as? TrUAPIChatHandler else { return nil }
 
         let viewModel: ProductWidgetViewModel
         if let docked = roomFooterCards[roomId], docked.footer == footer {
@@ -89,7 +80,6 @@ final class ProductMessageDecoder: ChatMessageCustomDecoding {
             viewModel = ProductWidgetViewModel(
                 messageId: roomId,
                 render: { await handler.renderRoomFooter(roomId: roomId, messageType: messageType, payload: payload) },
-                tokenResolver: tokenResolver,
                 logger: logger
             )
             roomFooterCards[roomId] = (footer, viewModel)
@@ -116,7 +106,6 @@ final class ProductMessageDecoder: ChatMessageCustomDecoding {
 
     /// Stops drawing the card docked in the footer of `roomId`, once the room docks another or none.
     func clearRoomFooterCard(roomId: String) {
-        refusedRoomFooters.removeValue(forKey: roomId)
         roomFooterCards.removeValue(forKey: roomId)?.viewModel.renderTask?.cancel()
     }
 
@@ -125,22 +114,16 @@ final class ProductMessageDecoder: ChatMessageCustomDecoding {
     }
 }
 
+/// Makes the Materials face of one message card, by room, message and message type.
+typealias ChatMaterialsFaceMaking = @MainActor (_ roomId: String, _ messageId: String, _ messageType: String)
+    -> MaterialsFace
+
 private extension ProductMessageDecoder {
-    /// Only a message card draws materials: the room footer shares the view model and stays plain.
-    func makeMaterialsResolver(context: ChatMessageDecodingContext) -> ChatMaterialsResolver? {
-        guard let handler = runtime as? TrUAPIChatHandler, let roomId = context.roomId else { return nil }
+    /// Only a message card draws Materials. The room footer card gets no face and draws its nodes Plain.
+    func materialsFaceMaker(context: ChatMessageDecodingContext) -> (@MainActor () -> MaterialsFace)? {
+        guard let makeMaterialsFace, let roomId = context.roomId else { return nil }
         let messageId = context.messageId
         let messageType = context.identifier
-        return ChatMaterialsResolver(
-            resolve: { [weak handler] tree in
-                handler?.resolveMessageMaterials(
-                    tree: tree,
-                    roomId: roomId,
-                    messageId: messageId,
-                    messageType: messageType
-                )
-            },
-            logger: logger
-        )
+        return { makeMaterialsFace(roomId, messageId, messageType) }
     }
 }

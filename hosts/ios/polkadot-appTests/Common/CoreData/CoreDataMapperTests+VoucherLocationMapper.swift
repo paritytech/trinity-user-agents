@@ -231,6 +231,49 @@ extension CoreDataMapperTests {
             #expect(afterConfirmation == original.adjusting(state: confirmed.remoteState))
         }
 
+        @Test("an unloaded verdict hides the ring without clearing it, and a retraction restores it")
+        func unloadedKeepsRingColumnsForRetraction() async throws {
+            let entered = Date(timeIntervalSince1970: 5_000)
+            let original = unlocatedVoucher(index: 304)
+            try await fullRepo.saveOperation({ [original] }, { [] }).asyncExecute()
+
+            try await locationRepo.saveOperation({
+                [VoucherLocationUpdate(
+                    derivationIndex: 304,
+                    remoteState: .inRecycler(.init(index: 6, membersCount: 30, enteredAt: entered)),
+                    recyclerFungibility: 50,
+                    maxRecyclerFungibility: 70
+                )]
+            }, { [] }).asyncExecute()
+
+            try await locationRepo.saveOperation({
+                [VoucherLocationUpdate(derivationIndex: 304, remoteState: .unloaded)]
+            }, { [] }).asyncExecute()
+
+            let spent = try await stored(original)
+            #expect(spent.remoteState == .unloaded)
+            #expect(spent.recycler == nil)
+            #expect(spent.maxRecyclerFungibility == 70)
+
+            try await locationRepo.saveOperation({
+                [VoucherLocationUpdate(
+                    derivationIndex: 304,
+                    remoteState: .inRecycler(.init(
+                        index: 6,
+                        membersCount: 31,
+                        enteredAt: entered.addingTimeInterval(tenMinutes)
+                    )),
+                    recyclerFungibility: 48,
+                    maxRecyclerFungibility: 99
+                )]
+            }, { [] }).asyncExecute()
+
+            let restored = try await stored(original)
+            #expect(restored.remoteState == .inRecycler(.init(index: 6, membersCount: 31, enteredAt: entered)))
+            #expect(restored.maxRecyclerFungibility == 70)
+            #expect(restored.recyclerFungibility == 48)
+        }
+
         @Test("throws missingVoucher when entity does not exist")
         func throwsForNewEntity() async throws {
             let update = VoucherLocationUpdate(
@@ -241,6 +284,50 @@ extension CoreDataMapperTests {
             await #expect(throws: VoucherLocationMapper.MappingError.missingVoucher) {
                 try await locationRepo.saveOperation({ [update] }, { [] }).asyncExecute()
             }
+        }
+
+        struct UnloadedCountCase: Sendable {
+            let secondState: Voucher.OnChainState
+            let expected: UInt32?
+        }
+
+        @Test(
+            "The unloaded count is kept within a ring and cleared when the voucher leaves it",
+            arguments: [
+                UnloadedCountCase(
+                    secondState: .inRecycler(.init(index: 4, membersCount: 20)),
+                    expected: 5
+                ),
+                UnloadedCountCase(
+                    secondState: .inRecycler(.init(index: 4, membersCount: 20, unloadedCount: 6)),
+                    expected: 6
+                ),
+                UnloadedCountCase(
+                    secondState: .inRecycler(.init(index: 8, membersCount: 20)),
+                    expected: nil
+                ),
+                UnloadedCountCase(
+                    secondState: .onboarding,
+                    expected: nil
+                )
+            ]
+        )
+        func unloadedCountFollowsRingMembership(_ testCase: UnloadedCountCase) async throws {
+            let original = unlocatedVoucher(index: 310)
+            try await fullRepo.saveOperation({ [original] }, { [] }).asyncExecute()
+
+            try await locationRepo.saveOperation({
+                [VoucherLocationUpdate(
+                    derivationIndex: 310,
+                    remoteState: .inRecycler(.init(index: 4, membersCount: 20, unloadedCount: 5))
+                )]
+            }, { [] }).asyncExecute()
+
+            try await locationRepo.saveOperation({
+                [VoucherLocationUpdate(derivationIndex: 310, remoteState: testCase.secondState)]
+            }, { [] }).asyncExecute()
+
+            #expect(try await stored(original).recycler?.unloadedCount == testCase.expected)
         }
     }
 }

@@ -1,3 +1,4 @@
+// swiftlint:disable file_length
 import UIKit
 import DesignSystem
 import PolkadotUI
@@ -6,6 +7,9 @@ import PolkadotUI
 /// keeps view installation and layout; this decides which state applies and drives the offset.
 @MainActor
 final class TabBarFoldController {
+    /// Spacing of the poses in a quiet tuck's render-server copy, one per display refresh at 60 Hz.
+    private static let settleCopyFrameInterval: TimeInterval = 1.0 / 60
+
     private unowned let foldSurface: UIView
 
     /// Bounds of the chrome's own full-bleed view; every distance derives from it.
@@ -37,6 +41,8 @@ final class TabBarFoldController {
     private var peek = DockletPeek()
     /// The wake-up that starts the peek after its delay.
     private var peekTask: Task<Void, Never>?
+    /// The wake-up that lands a quiet tuck when its render-server copy ends.
+    private var settleCopyTask: Task<Void, Never>?
     /// A finger is on the bar, from the start of a drag to its release.
     private var isDragging = false
     private var displayLink: CADisplayLink?
@@ -65,6 +71,7 @@ final class TabBarFoldController {
             displayLink?.invalidate()
             autoHideTask?.cancel()
             peekTask?.cancel()
+            settleCopyTask?.cancel()
         }
     }
 
@@ -87,8 +94,8 @@ final class TabBarFoldController {
         return true
     }
 
-    /// Resolves the visibility state a context would settle on, without committing it — used to
-    /// drive the offset alongside an interactive navigation transition.
+    /// Resolves the visibility state a context would settle on, without committing it, used to
+    /// drive the offset alongside a navigation transition.
     func resolvedState(for context: TabBarChromeContext) -> TabBarVisibilityState {
         let override = context.screen === navigationScreen
             ? userOverride
@@ -96,9 +103,14 @@ final class TabBarFoldController {
         return TabBarVisibilityState(derived: context.foldDerived, override: override)
     }
 
-    /// Moves the chrome toward `state` in sync with an interactive transition. Unlike `apply(state:)`
+    /// Moves the chrome toward `state` in sync with a navigation transition. Unlike `apply(state:)`
     /// it runs no animator or display link of its own, so the caller's transition coordinator owns the timing.
+    /// A quiet tuck whose copy already plays on the render server keeps playing when the transition also tucks,
+    /// since stopping it would hold the bar still until the incoming screen has built.
     func setInteractiveTarget(_ state: TabBarVisibilityState) {
+        if state == .tucked, foldSurface.layer.isPlayingDockletSettleCopy {
+            return
+        }
         isFoldInterpolating = true
         isTucked = state == .tucked
         stopSettling()
@@ -172,6 +184,7 @@ final class TabBarFoldController {
         guard isReduceMotionEnabled, motion.isSettling else {
             return
         }
+        stopSettling()
         motion.snap(to: motion.destination)
         syncContentFade()
         writeTransform(dockletTransform())
@@ -338,27 +351,71 @@ private extension TabBarFoldController {
         displayLink = link
     }
 
+    /// Stops the display link, or the render-server copy and its wake-up. The copy runs on the spring's clock, so
+    /// the settle first moves to the present, which is the pose on screen.
     func stopSettling() {
         displayLink?.invalidate()
         displayLink = nil
+        settleCopyTask?.cancel()
+        settleCopyTask = nil
+        if foldSurface.layer.stopDockletSettleCopy() {
+            advanceSettle(to: CACurrentMediaTime())
+        }
+    }
+
+    /// Plays the quiet tuck's poses on the render server, on the spring's clock, which the first tick starts.
+    /// No display link ticks meanwhile: one wake-up at the copy's end lands the settle. The Edge glow fades in
+    /// over the same time.
+    func playSettleCopy(from now: TimeInterval) {
+        _ = motion.tick(now: now)
+        let frames = motion.settleFrames(from: now, interval: Self.settleCopyFrameInterval)
+        guard frames.count > 1 else {
+            startSettling()
+            return
+        }
+        let duration = Double(frames.count - 1) * Self.settleCopyFrameInterval
+        foldSurface.layer.playDockletSettleCopy(
+            poses: frames.map { dockletTransform(of: $0) },
+            duration: duration,
+            from: now
+        )
+        outputs.glow(motion.edgeGlowRect(geometry: geometry), isKeyboardUp ? .fadeOut : .fadeIn(duration))
+        settleCopyTask = Task.delayed(by: duration) { [weak self] in
+            self?.settleCopyEnded()
+        }
+    }
+
+    /// Lands the settle once its copy has played. A settle still short of its rest finishes on the display link.
+    func settleCopyEnded() {
+        settleCopyTask = nil
+        stopSettling()
+        if motion.isSettling {
+            startSettling()
+        }
     }
 
     func tickSettle(at time: CFTimeInterval) {
         assert(motion.contentFadeTarget == emittedContentFade)
-        let wasSettling = motion.isSettling
-        let haptic = motion.tick(now: time)
-        writeTransform(dockletTransform())
-        if let haptic {
-            playHaptic(haptic)
-        }
+        advanceSettle(to: time)
         if peek.isOver(at: CACurrentMediaTime()) {
             peek.stop()
         }
-        if wasSettling, !motion.isSettling {
-            settleLanded()
-        }
         if !motion.isSettling, !peek.isPlaying {
             stopSettling()
+        }
+    }
+
+    /// Moves the settle to `time` and writes its pose. A settle that lands there is announced. A caller may sit in
+    /// an animation block, which must not animate the pose.
+    func advanceSettle(to time: CFTimeInterval) {
+        let wasSettling = motion.isSettling
+        let haptic = motion.tick(now: time)
+        UIView.performWithoutAnimation { writeTransform(dockletTransform()) }
+        if let haptic {
+            playHaptic(haptic)
+        }
+        if wasSettling, !motion.isSettling {
+            settleLanded()
         }
     }
 
@@ -403,11 +460,16 @@ private extension TabBarFoldController {
 
     /// The docklet pose about the centre of the full-bleed chrome, which is where the chrome's transform is anchored.
     func dockletTransform() -> CGAffineTransform {
+        dockletTransform(of: motion, progressDip: peek.progressDip(at: CACurrentMediaTime()))
+    }
+
+    /// The pose of `motion` about the same centre. A sampled frame of a settle passes no peek dip.
+    func dockletTransform(of motion: DockletMotion, progressDip: CGFloat = 0) -> CGAffineTransform {
         let bounds = chromeBounds()
         return motion.transform(
             geometry: geometry,
             anchor: CGPoint(x: bounds.midX, y: bounds.midY),
-            progressDip: peek.progressDip(at: CACurrentMediaTime())
+            progressDip: progressDip
         )
     }
 
@@ -426,9 +488,15 @@ private extension TabBarFoldController {
         pendingTuckKind = kind
         commit(.tucked)
         cancelFoldAnimator()
-        motion.quietSettle(to: .tucked, now: CACurrentMediaTime(), reduceMotion: isReduceMotionEnabled)
+        stopSettling()
+        let now = CACurrentMediaTime()
+        motion.quietSettle(to: .tucked, now: now, reduceMotion: isReduceMotionEnabled)
         syncContentFade()
-        startSettling()
+        if isReduceMotionEnabled {
+            startSettling()
+        } else {
+            playSettleCopy(from: now)
+        }
         rescheduleAutoHide()
     }
 

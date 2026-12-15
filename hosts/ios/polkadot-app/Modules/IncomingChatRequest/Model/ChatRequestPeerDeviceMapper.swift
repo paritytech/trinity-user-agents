@@ -83,7 +83,7 @@ extension NSManagedObjectContext {
         }
 
         let predicate = NSPredicate.chatRequestPeerDeviceByRequestId(model.requestId)
-        let entity: CDChatRequestPeerDevice = try first(for: predicate) ?? CDChatRequestPeerDevice(context: self)
+        let entity: CDChatRequestPeerDevice = try first(for: predicate) ?? insertNew(CDChatRequestPeerDevice.self)
         let requestPeerDevice = ChatRequest.PeerDeviceForRequest(
             requestId: model.requestId,
             peerDevice: peerDevice
@@ -158,7 +158,7 @@ extension NSManagedObjectContext {
             relatedMessages: []
         )
 
-        let entity = CDChatMessage(context: self)
+        let entity = try insertNew(CDChatMessage.self)
 
         try ChatMessageEntityMapper().populate(
             entity: entity,

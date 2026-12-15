@@ -12,13 +12,5 @@ enum WalletDerivationPath {
         )
     }
 
-    /// Deposit account `//product//fund.dot/{index_bytes(0)}`.
-    static func deposit(for tld: String) throws -> String {
-        try ProductDerivationPath.productAccount(
-            productId: BuiltInProduct.fund(for: tld),
-            index: DerivationIndex32(index: 0)
-        )
-    }
-
     static var bulletInForChat: String { "//allowance//bulletin//chat" }
 }

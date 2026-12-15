@@ -93,6 +93,7 @@ fn a_reclaim_moves_each_handed_off_key_into_a_fresh_key_of_its_purse() {
 			destination: fresh[index],
 			submitted_attempt: None,
 			give_up_after: stored[index].give_up_after,
+			mode: TransferMode::FeeLess,
 		})
 		.collect();
 	assert_eq!(stored, expected);
@@ -153,10 +154,10 @@ fn a_reclaim_of_keys_a_deposit_moves_is_refused() {
 
 	let refused = reclaim(&handed_off.ledger, tag());
 
-	assert!(matches!(
+	std::assert_matches!(
 		refused,
 		Err(RegistrationError::Hook(StartOperationError::ItemUnavailable(_)))
-	));
+	);
 }
 
 /// A reclaim records what it spends, so a later deposit of the cheque on
@@ -168,12 +169,12 @@ fn a_deposit_of_keys_a_reclaim_moves_is_refused() {
 
 	let refused = deposit_cheque(&handed_off.ledger);
 
-	assert!(matches!(
+	std::assert_matches!(
 		refused,
 		Err(StartImportError::Registration(RegistrationError::Hook(
 			StartOperationError::ItemUnavailable(_)
 		)))
-	));
+	);
 }
 
 /// A cheque of another product, or one never created, is not found.
@@ -183,5 +184,5 @@ fn a_tag_nothing_was_handed_off_under_is_refused() {
 
 	let refused = reclaim(&handed_off.ledger, HandoffTag(b"other".to_vec()));
 
-	assert!(matches!(refused, Err(RegistrationError::Hook(StartOperationError::TagNotFound))));
+	std::assert_matches!(refused, Err(RegistrationError::Hook(StartOperationError::TagNotFound)));
 }

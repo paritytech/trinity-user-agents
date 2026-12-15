@@ -4,17 +4,21 @@ import SwiftUI
 public struct DSAvatar: View, Equatable {
     private let viewModel: AvatarViewModel
     private let size: DSLetterAvatar.Size
+    private let contentMode: ContentMode
 
-    public init(viewModel: AvatarViewModel, size: DSLetterAvatar.Size) {
+    /// `contentMode` sets how an image fills the circle: `.fit` keeps a mark
+    /// whose artwork reaches its edges whole.
+    public init(viewModel: AvatarViewModel, size: DSLetterAvatar.Size, contentMode: ContentMode = .fill) {
         self.viewModel = viewModel
         self.size = size
+        self.contentMode = contentMode
     }
 
     public var body: some View {
         if let image = viewModel.image {
             Image(uiImage: image)
                 .resizable()
-                .scaledToFill()
+                .aspectRatio(contentMode: contentMode)
                 .frame(width: size.dimension, height: size.dimension)
                 .clipShape(Circle())
         } else {

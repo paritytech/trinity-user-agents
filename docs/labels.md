@@ -106,6 +106,7 @@ Each starts as soon as it is added and follows the branch from then on. The [REA
 | `ci:ios-simulator` | Builds the iOS app for the simulator and attaches it |
 | `ci:ios-tests` | Runs the iOS app's tests on a draft or a pull request into neither main nor a release branch, which skip them otherwise |
 | `ci:ios-device` | Attaches a signed iOS build for registered devices |
+| `ci:ios-xcode27` | Runs the iOS app's tests and attaches a signed build, both with Xcode 27 on the one runner that has it |
 | `ci:android-device` | Attaches an Android APK for any phone |
 | `ci:android-emulator-tests` | Runs the Android instrumented tests on an emulator |
 | `ci:host-playground-e2e` | Runs the host-playground e2e inside both apps |
@@ -115,7 +116,7 @@ The first time a pull request touches an app, a comment lists `ci:ios-simulator`
 
 ## Outside the families
 
-A few labels are applied by automation that names them, so they keep plain names: `backport-host` on the pull requests `backport-host.yml` opens, `dependencies` on Dependabot's and `update-chain-specs.yml`'s, and `diagnosis-report`, which the playground puts on the issues it opens.
+A few labels are applied by automation that names them, so they keep plain names: `backport-host` on the pull requests `backport-host.yml` opens, `dependencies` on Dependabot's, `update-chain-specs.yml`'s and `update-stacks.yml`'s, and `diagnosis-report`, which the playground puts on the issues it opens.
 
 ## What is not a label
 

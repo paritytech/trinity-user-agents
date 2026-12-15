@@ -2,7 +2,7 @@ use serde::Deserialize;
 use truapi::latest::{ImageRef, ImageSource, MaterialFailure, Parameter};
 
 use super::*;
-use crate::host_internal::bulletin::{BulletinCid, preimage_key};
+use crate::{host_internal::bulletin::preimage_key, platform::BulletinCid};
 
 /// Shaderlab's format vectors, from shaderlab-spa `main` at `66dd4552`.
 const VECTORS: &str = include_str!("../../../tests/fixtures/materials/material-format.v1.json");
@@ -275,12 +275,14 @@ fn touch_arguments_match_only_the_type_the_host_fills() {
 		ParamKind::Vec4,
 		ParamKind::Vec2,
 		ParamKind::Float,
+		ParamKind::Float,
 		ParamKind::SamplerFloat,
 	]);
 	let args = [
 		Parameter::Touch,
 		Parameter::TouchState,
 		Parameter::Elapsed,
+		Parameter::Replay,
 		Parameter::SamplerFloat(ImageRef::Trail),
 	];
 	assert!(material.arguments_match(&args));
@@ -288,6 +290,7 @@ fn touch_arguments_match_only_the_type_the_host_fills() {
 	assert!(!material_taking(&[ParamKind::Vec3]).arguments_match(&[Parameter::Touch]));
 	assert!(!material_taking(&[ParamKind::Vec4]).arguments_match(&[Parameter::TouchState]));
 	assert!(!material_taking(&[ParamKind::Vec2]).arguments_match(&[Parameter::Elapsed]));
+	assert!(!material_taking(&[ParamKind::Vec2]).arguments_match(&[Parameter::Replay]));
 	assert!(
 		!material_taking(&[ParamKind::SamplerVec4])
 			.arguments_match(&[Parameter::SamplerVec4(ImageRef::Trail)])

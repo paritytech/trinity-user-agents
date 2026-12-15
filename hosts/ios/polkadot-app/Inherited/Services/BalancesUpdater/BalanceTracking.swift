@@ -26,16 +26,12 @@ enum BalanceTracking {
     static func track(with dependencies: BalanceTrackingDeps) -> AnyAsyncSequence<AssetBalance> {
         let syncQueue = DispatchQueue(label: "io.balance.tracking.syncQueue")
 
-        let substrateStream = trackSubstrate(with: dependencies, syncQueue: syncQueue)
-        let hydrationEvmStream = trackOrmlHydration(with: dependencies, syncQueue: syncQueue)
-
-        return merge(substrateStream, hydrationEvmStream).eraseToAnyAsyncSequence()
+        return trackSubstrate(with: dependencies, syncQueue: syncQueue).eraseToAnyAsyncSequence()
     }
 
     static func trackAccountAsset(with dependencies: AccountBalanceTrackingDeps) -> AnyAsyncSequence<AssetBalance> {
         let syncQueue = DispatchQueue(label: "io.balance.tracking.account.syncQueue")
 
-        // we might add evm support later
         return trackSubstrateAccountAsset(with: dependencies, syncQueue: syncQueue).eraseToAnyAsyncSequence()
     }
 }
@@ -80,42 +76,6 @@ private extension BalanceTracking {
             }
 
             substrateService.setup()
-        }
-    }
-
-    static func trackOrmlHydration(
-        with deps: BalanceTrackingDeps,
-        syncQueue: DispatchQueue
-    ) -> AsyncStream<AssetBalance> {
-        AsyncStream { continuation in
-            let updateProcessor = CallbackBalanceUpdateProcessor(
-                transactionHandler: nil,
-                callbackQueue: syncQueue
-            ) { balance in
-                continuation.yield(balance)
-            }
-
-            let hydraEvmSyncFactory = OrmlHydrationEvmWalletSyncFactory(
-                chainRegistry: deps.chainRegistry,
-                balanceUpdateProcessor: updateProcessor,
-                operationQueue: deps.operationQueue,
-                logger: deps.logger
-            )
-
-            let hydraEvmService = OrmlHydrationEvmWalletSyncService(
-                selectedAccount: deps.wallet,
-                syncServiceFactory: hydraEvmSyncFactory,
-                chainRegistry: deps.chainRegistry,
-                eventCenter: deps.eventCenter,
-                logger: deps.logger
-            )
-
-            continuation.onTermination = { _ in
-                hydraEvmService.throttle()
-                deps.logger.debug("Stopped tracking orml hydration tracking")
-            }
-
-            hydraEvmService.setup()
         }
     }
 

@@ -564,7 +564,7 @@ fn long_product_name_is_ellipsized_in_the_status_bar() -> Result<()> {
 	let status = line_text(header_line(&app, 80));
 
 	assert!(status.contains('…'));
-	assert!(!status.contains(app.product.as_ref().map(ProductId::as_str).unwrap_or_default()));
+	assert!(!status.contains(app.product.as_ref().map_or_default(ProductId::as_str)));
 	assert!(status.ends_with(" · log info"));
 	assert!(text_display_width(&status) <= 80);
 	for width in 1..=120 {
@@ -777,7 +777,7 @@ fn pairing_deeplink_renders_a_high_contrast_qr_without_copying_it() {
 			.chars()
 			.any(|character| ('\u{2800}'..='\u{28ff}').contains(&character))
 	}));
-	assert!(qr_rows.windows(2).all(|rows| {
+	assert!(qr_rows.array_windows::<2>().all(|rows| {
 		text_display_width(&rows[0].content) == text_display_width(&rows[1].content)
 	}));
 	assert_eq!(
@@ -1146,6 +1146,37 @@ fn approval_text_is_sanitized_before_storage() {
 	assert!(transcript.contains("sign request"));
 	assert!(transcript.contains("safe detail"));
 	assert!(!transcript.contains('\u{1b}'));
+}
+
+/// A ratatui `Line` is one row, so a call shown over several lines would
+/// lose its layout if the card put the whole detail in one `Line`.
+#[test]
+fn a_pending_approval_shows_each_detail_line_as_its_own_row() {
+	let approval = FeedItem::Approval {
+		id: 1,
+		action: "confirm call".to_string(),
+		detail: "System.remark\n\nSystem (\n  remark\n)".to_string(),
+		kind: ApprovalKind::Action,
+		outcome: None,
+	};
+
+	let rows: Vec<String> =
+		feed_item_lines(&approval, 80, 24).iter().map(ToString::to_string).collect();
+
+	let expected = [
+		"",
+		"! Approval required",
+		"",
+		"  confirm call",
+		"  System.remark",
+		"  ",
+		"  System (",
+		"    remark",
+		"  )",
+		"",
+		"  [y] Approve   [n] Reject   Esc deny",
+	];
+	assert_eq!(rows, expected);
 }
 
 #[test]

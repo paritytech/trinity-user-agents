@@ -1,5 +1,4 @@
 import Foundation
-import PolkadotUI
 import Products
 import StructuredConcurrency
 import TrUAPIHost
@@ -46,7 +45,7 @@ actor TrUAPIChatHandler: ChatRuntimeProtocol {
 
     /// What this session holds of the product's worker request, so dispose
     /// gives back exactly what start asked for and never more.
-    private var request = WorkerRequest.none
+    private var workerClaim: (any TrUAPIWorkerClaiming)?
     private var roomsForwardingTask: Task<Void, Never>?
     private var started = false
     private var disposed = false
@@ -73,7 +72,7 @@ actor TrUAPIChatHandler: ChatRuntimeProtocol {
         assert(!started || disposed, "TrUAPIChatHandler dropped without dispose()")
     }
 
-    func start(messagingSupport: ProductsNativeApi.MessagingSupport) async throws {
+    func start(messagingSupport: ProductChatBinding) async throws {
         guard !started, !disposed else { throw CancellationError() }
         started = true
 
@@ -119,25 +118,6 @@ actor TrUAPIChatHandler: ChatRuntimeProtocol {
         payload: Data
     ) async -> AsyncThrowingStream<ChatRendererOutput, Error> {
         await render(.chatRoomFooter(roomId: roomId, messageType: messageType), payload: payload)
-    }
-
-    /// The materials of a tree this product drew for a message. Nil before the worker runs, and for
-    /// an execution that does not resolve materials.
-    nonisolated func resolveMessageMaterials(
-        tree: RendererNode,
-        roomId: String,
-        messageId: String,
-        messageType: String
-    ) -> MaterialsResolution? {
-        guard let execution = workers.currentExecution(of: productId) as? TrUAPIProductExecution else {
-            logger.debug("No running execution of \(productId) resolves materials for message \(messageId)")
-            return nil
-        }
-        return execution.resolveMaterials(
-            tree: tree,
-            context: .chatMessage(roomId: roomId, messageId: messageId, messageType: messageType),
-            floatFilterable: MaterialGPU.floatFilterable
-        )
     }
 
     /// A press inside a body the product drew is a renderer action addressed by
@@ -213,7 +193,8 @@ actor TrUAPIChatHandler: ChatRuntimeProtocol {
 
         // A release, not a close. The product's cards may still be asking for
         // the same worker, and the core stops it once the last request goes.
-        releaseWorker()
+        workerClaim?.release()
+        workerClaim = nil
 
         logger.debug("Rust chat runtime disposed for: \(productId)")
     }
@@ -221,44 +202,19 @@ actor TrUAPIChatHandler: ChatRuntimeProtocol {
 
 private extension TrUAPIChatHandler {
     func startRuntime(
-        messagingSupport: ProductsNativeApi.MessagingSupport
+        messagingSupport: ProductChatBinding
     ) async throws {
         // Bound before the worker is asked for, so the core can never reach a
         // surface with no binding.
         context.chat.bind(messagingSupport, owner: self)
 
-        request = .asking
-
-        // Returns once the worker is up, because everything the bot does next,
-        // its welcome message first of all, is published through the execution.
-        do {
-            _ = try await workers.ensureWorker(for: productId)
-        } catch {
-            settleRequest()
-            throw error
-        }
-        settleRequest()
+        workerClaim = try workers.claim(productId)
+        try await workers.waitUntilReady(productId)
 
         try checkNotDisposed()
         startRoomsForwarding()
 
         logger.debug("Rust chat runtime started for: \(productId)")
-    }
-
-    /// The ask has returned, so the request is ours either way: it is
-    /// registered before the wait that can fail. A dispose that landed while we
-    /// were asking left the giving back to here.
-    func settleRequest() {
-        request = .held
-
-        if disposed { releaseWorker() }
-    }
-
-    func releaseWorker() {
-        guard request == .held else { return }
-
-        request = .none
-        workers.releaseWorker(for: productId)
     }
 
     func checkNotDisposed() throws {

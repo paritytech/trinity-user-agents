@@ -5,7 +5,6 @@ import io.paritytech.polkadotapp.bandersnatch_crypto.BandersnatchContext
 import io.paritytech.polkadotapp.bandersnatch_crypto.BandersnatchCrypto
 import io.paritytech.polkadotapp.bandersnatch_crypto.BandersnatchEntropy
 import io.paritytech.polkadotapp.bandersnatch_crypto.BandersnatchPublicKey
-import io.paritytech.polkadotapp.bandersnatch_crypto.ContextualAlias
 import io.paritytech.polkadotapp.bandersnatch_crypto.aliasInContext
 import io.paritytech.polkadotapp.common.domain.model.toDataByteArray
 
@@ -29,12 +28,4 @@ suspend fun BandersnatchSecretsStorage.getAliasInContext(
     context: BandersnatchContext
 ): BandersnatchAlias {
     return getEntropy(metaId).aliasInContext(context)
-}
-
-suspend fun BandersnatchSecretsStorage.getContextualAlias(
-    metaId: Long,
-    context: BandersnatchContext
-): ContextualAlias {
-    val alias = getEntropy(metaId).aliasInContext(context)
-    return ContextualAlias(context, alias)
 }

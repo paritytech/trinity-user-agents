@@ -1,9 +1,9 @@
 [package]
 name = "uniffi-bindgen-cli"
 version = "0.1.0"
-edition = "2024"
+edition.workspace = true
 description = "Thin CLI wrapper around uniffi::uniffi_bindgen_main() for the TrUAPI workspace"
-license = "MIT"
+license.workspace = true
 
 [[bin]]
 name = "uniffi-bindgen"

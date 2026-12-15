@@ -29,6 +29,8 @@ and need no prior approval here.
 - Cut every sentence that would not change a reader's mind.
 - Prefer a stated assumption to a blocking question. Ask the author only when the answer changes the approach.
 - Omit any section you would otherwise fill for the template's sake.
+- An RFC that adds or changes a TrUAPI endpoint follows the
+  [API design guidelines](../../../docs/guides/api-design.md).
 
 ## Style
 

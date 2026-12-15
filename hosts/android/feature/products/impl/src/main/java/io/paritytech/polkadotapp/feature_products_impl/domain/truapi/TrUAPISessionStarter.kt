@@ -7,14 +7,13 @@ import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsTldProvider
 import io.paritytech.polkadotapp.feature_products_api.model.productIdFromUrl
 import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.navigation.NavigationPolicy
 import io.paritytech.polkadotapp.feature_products_impl.domain.webView.BrowserWebViewProvider
-import io.paritytech.polkadotapp.feature_products_impl.presentation.spaHost.ExpandedCardFace
+import io.paritytech.polkadotapp.feature_products_impl.presentation.spaHost.ExpandedCardCover
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import timber.log.Timber
 import uniffi.truapi.ExecutableKind
 import uniffi.truapi.ProductId
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 
 /**
@@ -30,14 +29,13 @@ class TrUAPISessionStarter @Inject constructor(
     private val dotNsTldProvider: DotNsTldProvider,
     private val bootstrapInstaller: TrUAPIBootstrapInstaller,
     private val visibleProducts: VisibleProducts,
-    private val hostWebViewCreatedTelemetry: HostWebViewCreatedTelemetry,
 ) {
     fun start(
         provider: BrowserWebViewProvider,
         productUrl: String,
         scope: CoroutineScope,
         hostApiNavigation: NavigationPolicy,
-        card: ExpandedCardFace? = null,
+        card: ExpandedCardCover? = null,
         explicitProductId: ProductId? = null,
     ): ProductTrUAPIHostBridge {
         val bridge = hostBridgeFactory.create(scope)
@@ -53,7 +51,7 @@ class TrUAPISessionStarter @Inject constructor(
         provider: BrowserWebViewProvider,
         productUrl: String,
         navigation: NavigationPolicy,
-        card: ExpandedCardFace?,
+        card: ExpandedCardCover?,
         explicitProductId: ProductId?,
     ): Result<Unit> {
         // A debug page served from a loopback url carries no product in its host.
@@ -81,16 +79,9 @@ class TrUAPISessionStarter @Inject constructor(
         }.getOrElse { return Result.failure(it) }
 
         val kind = if (card != null) ExecutableKind.WIDGET else ExecutableKind.APP
-        val webViewEventReported = AtomicBoolean(false)
         return bridge
             .attach(runtime, productId, chainDirectory.resolve(), navigation, kind, card = card) { bootstrap ->
-                val setup = installBootstrap(bootstrap)
-                provider.addWebViewSetup { webView ->
-                    setup(webView)
-                    if (webViewEventReported.compareAndSet(false, true)) {
-                        hostWebViewCreatedTelemetry.report(hostSessionId)
-                    }
-                }
+                provider.addWebViewSetup(installBootstrap(bootstrap))
             }
             .mapCatching { execution ->
                 provider.useTrUAPIPermissions(productId, execution)

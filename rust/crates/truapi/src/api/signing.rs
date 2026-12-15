@@ -3,8 +3,9 @@
 use crate::{
 	CallContext, CallError,
 	versioned::signing::{
-		HostCreateTransactionError, HostCreateTransactionResponse,
-		HostCreateTransactionWithLegacyAccountError,
+		HostCreateAndSubmitTransactionError, HostCreateAndSubmitTransactionRequest,
+		HostCreateAndSubmitTransactionResponse, HostCreateTransactionError,
+		HostCreateTransactionResponse, HostCreateTransactionWithLegacyAccountError,
 		HostCreateTransactionWithLegacyAccountResponse, HostSignPayloadError,
 		HostSignPayloadRequest, HostSignPayloadResponse, HostSignPayloadWithLegacyAccountError,
 		HostSignPayloadWithLegacyAccountRequest, HostSignPayloadWithLegacyAccountResponse,
@@ -35,16 +36,7 @@ pub trait Signing: Send + Sync {
 	/// V5 general transaction. Version 0 builds V5 when it includes
 	/// `VerifyMultiSignature`, and a signed V4 transaction otherwise.
 	///
-	/// `contacts` lists the contact handles `callData` names, and the host
-	/// replaces each with the account it resolves to before the call is shown
-	/// or signed. A declared handle the call does not contain, or one no
-	/// contact matches, refuses the whole call as `UnknownContact` rather than
-	/// signing something that names somebody else. A call paying nobody from
-	/// the picker leaves it empty. Deprecated for contacts: the returned
-	/// transaction carries the account each declared handle resolves to, so a
-	/// product learns the account of every contact it pays, and products that
-	/// pay the same contact can link it. Contact payments will move to a call
-	/// where the host submits the transaction and returns only its outcome.
+	/// The host signs `callData` exactly as given.
 	///
 	/// Fails as `ChainUnavailable` when the chain stays unreachable, such as
 	/// during a halt. Nothing was signed, so the call can be retried. Bound the
@@ -356,6 +348,50 @@ pub trait Signing: Send + Sync {
 		_request: HostSignRawWithLegacyAccountRequest,
 	) -> Result<HostSignRawWithLegacyAccountResponse, CallError<HostSignRawWithLegacyAccountError>>
 	{
+		Err(CallError::unavailable())
+	}
+
+	/// Hand the host a call for `origin`, under the caller's group and key.
+	///
+	/// The host decodes `callData` against the metadata of the chain
+	/// `genesisHash` names and asks the user to confirm the call unless
+	/// `origin` is one of the caller's own accounts. The host
+	/// does not register, sign, broadcast or retry the call yet. An approved
+	/// call answers `Ok`, and nothing reaches the chain. Only a signing host
+	/// outside the browser serves the call. Other hosts answer `Unsupported`.
+	///
+	/// ```ts
+	/// const productContext = await truapi.system.getProductContext();
+	/// assert(productContext.isOk(), "getProductContext failed:", productContext);
+	///
+	/// const people = await truapi.chain.getChainInfo({ chain: "People" });
+	/// assert(people.isOk(), "getChainInfo failed:", people);
+	///
+	/// const result = await truapi.signing.createAndSubmitTransaction({
+	///   name: { group: "example", key: `remark-${Date.now()}` },
+	///   origin: {
+	///     tag: "ProductAccount",
+	///     value: {
+	///       dotNsIdentifier: productContext.value.productId,
+	///       derivationIndex: { tag: "Index", value: 0 },
+	///     },
+	///   },
+	///   genesisHash: people.value.genesisHash,
+	///   callData: "0x000000",
+	///   retryRules: { maxRetries: 1, deadline: undefined, retryOn: { expired: true, rejected: true } },
+	/// });
+	/// assert(result.isOk(), "createAndSubmitTransaction failed:", result);
+	/// console.log("transaction handed over");
+	/// ```
+	#[wire(id = 8)]
+	async fn create_and_submit_transaction(
+		&self,
+		_cx: &CallContext,
+		_request: HostCreateAndSubmitTransactionRequest,
+	) -> Result<
+		HostCreateAndSubmitTransactionResponse,
+		CallError<HostCreateAndSubmitTransactionError>,
+	> {
 		Err(CallError::unavailable())
 	}
 }

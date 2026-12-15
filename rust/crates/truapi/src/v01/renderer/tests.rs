@@ -65,6 +65,7 @@ fn renderer_node() -> RendererNode {
 							))),
 						],
 					}],
+					bleed: Compact(0),
 				},
 				children: vec![RendererNode::Nil],
 			},
@@ -91,6 +92,7 @@ fn touch_node() -> RendererNode {
 					action: "revealed".to_string(),
 				},
 			],
+			replay: Some(ReplayProps { length: 2200 }),
 		},
 		children: vec![RendererNode::Materials {
 			props: MaterialsProps {
@@ -100,9 +102,11 @@ fn touch_node() -> RendererNode {
 						Parameter::Touch,
 						Parameter::TouchState,
 						Parameter::Elapsed,
+						Parameter::Replay,
 						Parameter::SamplerFloat(ImageRef::Trail),
 					],
 				}],
+				bleed: Compact(48),
 			},
 			children: Vec::new(),
 		}],
@@ -126,18 +130,31 @@ fn variants_encode_only_the_fields_they_carry() {
 	assert_eq!(spacer.encode(), vec![5, 0]);
 
 	let materials = RendererNode::Materials {
-		props: MaterialsProps { layers: Vec::new() },
+		props: MaterialsProps { layers: Vec::new(), bleed: Compact(0) },
 		children: Vec::new(),
 	};
-	assert_eq!(materials.encode(), vec![11, 0, 0]);
+	assert_eq!(materials.encode(), vec![11, 0, 0, 0]);
 
 	let touch = RendererNode::Touch {
-		props: TouchProps { drag: DragAxis::Any, trail: None, triggers: Vec::new() },
+		props: TouchProps { drag: DragAxis::Any, trail: None, triggers: Vec::new(), replay: None },
 		children: Vec::new(),
 	};
-	assert_eq!(touch.encode(), vec![13, 1, 0, 0, 0]);
+	assert_eq!(touch.encode(), vec![13, 1, 0, 0, 0, 0]);
 
 	assert_eq!(ImageSource::Inline(vec![1]).encode(), vec![2, 4, 1]);
+}
+
+/// The medium weight comes after every older preset, so a tree that names one
+/// of those decodes as before.
+#[test]
+fn older_typography_presets_keep_their_indices() {
+	let encoded: Vec<Vec<u8>> =
+		[TypographyStyle::BodySmallRegular, TypographyStyle::BodyMediumMedium]
+			.iter()
+			.map(Encode::encode)
+			.collect();
+
+	assert_eq!(encoded, [vec![4], vec![9]]);
 }
 
 /// Index 10 stays unused, so an older tree is refused rather than misread.
@@ -146,8 +163,7 @@ fn index_10_is_never_read() {
 	assert!(RendererNode::decode(&mut [10u8, 0, 0].as_slice()).is_err());
 }
 
-/// Index 12 is left to the `SlideToConfirm` node of an open pull request, so
-/// the two can land in either order.
+/// Index 12 is unassigned, so a tree that names it is refused rather than misread.
 #[test]
 fn index_12_is_not_read() {
 	assert!(RendererNode::decode(&mut [12u8, 0, 0].as_slice()).is_err());
@@ -162,13 +178,14 @@ fn older_arguments_keep_their_indices() {
 		Parameter::Touch,
 		Parameter::TouchState,
 		Parameter::Elapsed,
+		Parameter::Replay,
 		Parameter::SamplerFloat(ImageRef::Trail),
 	]
 	.iter()
 	.map(Encode::encode)
 	.collect();
 
-	assert_eq!(encoded, [vec![7, 1], vec![8], vec![9], vec![10], vec![4, 2]]);
+	assert_eq!(encoded, [vec![7, 1], vec![8], vec![9], vec![10], vec![11], vec![4, 2]]);
 }
 
 #[test]
@@ -176,9 +193,9 @@ fn a_touch_tree_reads_from_json() {
 	let json = r#"{"tag":"Touch","value":{"props":{"drag":"Horizontal","trail":{"radius":20},
 		"triggers":[{"when":{"tag":"Drag","value":{"from":{"x":0,"y":0,"width":200,"height":1000},
 		"to":{"x":900,"y":0,"width":100,"height":1000}}},"action":"confirm"},
-		{"when":{"tag":"TrailCovers","value":600},"action":"revealed"}]},
+		{"when":{"tag":"TrailCovers","value":600},"action":"revealed"}],"replay":{"length":2200}},
 		"children":[{"tag":"Materials","value":{"props":{"layers":[{"material":"0x0909090909090909090909090909090909090909090909090909090909090909",
-		"args":[{"tag":"Touch"},{"tag":"TouchState"},{"tag":"Elapsed"},{"tag":"SamplerFloat","value":{"tag":"Trail"}}]}]},
+		"args":[{"tag":"Touch"},{"tag":"TouchState"},{"tag":"Elapsed"},{"tag":"Replay"},{"tag":"SamplerFloat","value":{"tag":"Trail"}}]}],"bleed":48},
 		"children":[]}}]}}"#;
 
 	assert_eq!(serde_json::from_str::<RendererNode>(json).unwrap(), touch_node());
@@ -245,16 +262,25 @@ fn refused_inline_images_are_emptied_throughout_the_tree() {
 	let tree = |image: Vec<u8>| RendererNode::Column {
 		modifiers: Vec::new(),
 		props: ColumnProps { horizontal_alignment: None, vertical_arrangement: None },
-		children: vec![RendererNode::Materials {
-			props: MaterialsProps {
-				layers: vec![MaterialInstance {
-					material: [7; 32],
-					args: vec![Parameter::SamplerVec4(ImageRef::Source(ImageSource::Inline(
-						image.clone(),
-					)))],
-				}],
+		children: vec![RendererNode::Touch {
+			props: TouchProps {
+				drag: DragAxis::Any,
+				trail: None,
+				triggers: Vec::new(),
+				replay: None,
 			},
-			children: vec![inline_image(image)],
+			children: vec![RendererNode::Materials {
+				props: MaterialsProps {
+					layers: vec![MaterialInstance {
+						material: [7; 32],
+						args: vec![Parameter::SamplerVec4(ImageRef::Source(ImageSource::Inline(
+							image.clone(),
+						)))],
+					}],
+					bleed: Compact(0),
+				},
+				children: vec![inline_image(image)],
+			}],
 		}],
 	};
 

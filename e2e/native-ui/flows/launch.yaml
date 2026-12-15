@@ -1,0 +1,13 @@
+# Starts the signed-in app and waits for Chats.
+appId: ${APP_ID}
+---
+- launchApp
+# First-run tips can appear a few seconds in, over the screen, so each attempt closes them first.
+- retry:
+    maxRetries: 3
+    commands:
+      - runFlow: dismiss-tips.yaml
+      - extendedWaitUntil:
+          visible:
+            id: chats_new_chat_button
+          timeout: 15000

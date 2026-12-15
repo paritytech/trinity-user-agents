@@ -7,7 +7,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Unfortunately, access to the camera is restricted."
+            "value": "Camera access is restricted on this device."
           }
         }
       }
@@ -18,7 +18,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Unfortunately, you denied access to camera previously. Would you like to allow access now?"
+            "value": "Camera access is turned off. You can turn it on in Settings."
           }
         }
       }
@@ -84,7 +84,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "The QR can't be decoded"
+            "value": "We don't recognize this QR code"
           }
         }
       }
@@ -95,7 +95,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "The QR code has is invalid"
+            "value": "This QR code isn't valid"
           }
         }
       }

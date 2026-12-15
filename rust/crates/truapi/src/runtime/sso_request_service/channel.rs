@@ -8,11 +8,14 @@ use std::sync::{
 use super::{
 	super::{
 		sso_remote::{
-			CancelError, RemoteResponseWait, SSO_LOCAL_DISCONNECT_REASON, SsoRemoteResponseError,
-			SsoSessionKey, fresh_statement_expiry, reply_matcher, sso_message_id,
-			statement_subscription_stream, subscribe_statement_topic, wait_for_sso_remote_response,
+			CancelError, PeerDisconnect, RemoteResponseWait, SSO_LOCAL_DISCONNECT_REASON,
+			SsoRemoteResponseError, SsoSessionKey, fresh_statement_expiry, reply_matcher,
+			sso_message_id, statement_subscription_stream, subscribe_statement_topic,
+			wait_for_sso_remote_response,
 		},
-		statement_store_rpc::{self, StatementStoreRpc, StatementSubmitError},
+		statement_store_rpc::{
+			self, StatementStoreRpc, StatementStoreRpcClientError, StatementSubmitError,
+		},
 	},
 	SsoRequestService,
 };
@@ -20,8 +23,9 @@ use crate::{
 	chain_runtime::{retry_while_halted, says_chain_halted},
 	host_internal::{
 		sso_messages::{
-			RemoteMessage, RemoteMessageData, SsoSessionStatement, Withdrawal,
-			build_outgoing_request_statement, decode_sso_session_statement, v1,
+			RemoteMessage, RemoteMessageData, RotateSessionRequest, RotateSessionResponse,
+			SsoSessionStatement, Withdrawal, build_outgoing_request_statement,
+			decode_sso_session_statement, v1,
 		},
 		sso_wire::SsoRequest,
 	},
@@ -34,7 +38,7 @@ use crate::{
 
 use futures::{
 	FutureExt,
-	future::{AbortHandle, Abortable},
+	future::{AbortHandle, Abortable, Either, select},
 };
 use tracing::{debug, instrument, warn};
 use truapi::{CallContext, CancellationReason, CancellationToken};
@@ -241,12 +245,40 @@ impl SsoRequestService {
 	///
 	/// The outer error is the transport's; the inner result is the peer's
 	/// payload for this request type.
-	#[instrument(skip_all, fields(runtime.method = "sso.remote_message.submit", action = R::NAME))]
 	pub async fn call<R: SsoRequest>(
 		&self,
 		cx: &CallContext,
 		session: &SessionInfo,
 		request: R,
+	) -> Result<R::Response, SsoRemoteResponseError> {
+		self.send(cx, session, sso_message_id(), request, PeerDisconnect::EndsWait)
+			.await
+	}
+
+	/// Ask the paired signing host to move `session` to new keys, under the
+	/// change's own `message_id`, so that sending it again names the request
+	/// the signing host already answered.
+	///
+	/// The wait goes on through the signing host's disconnect of the keys the
+	/// change replaces, which a served change is followed by.
+	pub async fn send_rotation_request(
+		&self,
+		cx: &CallContext,
+		session: &SessionInfo,
+		message_id: String,
+		request: RotateSessionRequest,
+	) -> Result<RotateSessionResponse, SsoRemoteResponseError> {
+		self.send(cx, session, message_id, request, PeerDisconnect::Ignored).await
+	}
+
+	#[instrument(skip_all, fields(runtime.method = "sso.remote_message.submit", action = R::NAME))]
+	async fn send<R: SsoRequest>(
+		&self,
+		cx: &CallContext,
+		session: &SessionInfo,
+		message_id: String,
+		request: R,
+		peer_disconnect: PeerDisconnect,
 	) -> Result<R::Response, SsoRemoteResponseError> {
 		let sso = session
 			.sso
@@ -257,18 +289,17 @@ impl SsoRequestService {
 		if !key.matches(&self.session_state) {
 			return Err(SsoRemoteResponseError::LocalDisconnected);
 		}
-		let message_id = sso_message_id();
 		let statement = self.build_request_channel_statement(
 			sso,
 			message_id.clone(),
 			RemoteMessage::request(message_id.clone(), request),
 			Some(message_id.clone()),
 		)?;
-		let rpc_client = self
-			.statement_store
-			.client("SSO statement-store")
-			.await
-			.map_err(|err| SsoRemoteResponseError::Failure(err.to_string()))?;
+		let connect = core::pin::pin!(self.statement_store.client("SSO statement-store"));
+		let rpc_client = match select(connect, cx.cancel().cancelled()).await {
+			Either::Left((connected, _)) => connected.map_err(|err| connect_error(&err))?,
+			Either::Right((reason, _)) => return Err(cancelled(cx, reason, &message_id)),
+		};
 		let own_subscription =
 			subscribe_statement_topic(&rpc_client, sso.session_id_own, cx.cancel())
 				.await
@@ -327,6 +358,7 @@ impl SsoRequestService {
 				remote_message_id: &message_id,
 				cancel: cx.cancel(),
 				disconnect: Some(disconnect),
+				peer_disconnect,
 			},
 			reply_matcher::<R>(&message_id),
 		)
@@ -361,6 +393,26 @@ fn with_caller_request_id(
 	}
 }
 
+/// The error for request `message_id` once the caller gave it up for `reason`.
+fn cancelled(
+	cx: &CallContext,
+	reason: CancellationReason,
+	message_id: &str,
+) -> SsoRemoteResponseError {
+	let cancelled = SsoRemoteResponseError::Cancelled(CancelError::new(reason, message_id));
+	with_caller_request_id(cx, cancelled)
+}
+
+/// The error for a People connection that did not open: `ChainUnavailable`
+/// if the chain could not be reached or stayed halted, otherwise `Failure`.
+fn connect_error(err: &StatementStoreRpcClientError) -> SsoRemoteResponseError {
+	if err.is_unreachable() {
+		SsoRemoteResponseError::ChainUnavailable(err.to_string())
+	} else {
+		SsoRemoteResponseError::Failure(err.to_string())
+	}
+}
+
 /// The error for a failed `label` subscribe: `Cancelled` if the caller gave
 /// up, `ChainUnavailable` if the chain stayed halted, otherwise `Failure`.
 fn subscribe_error(
@@ -370,10 +422,7 @@ fn subscribe_error(
 	err: &subxt_rpcs::Error,
 ) -> SsoRemoteResponseError {
 	if let Some(reason) = cx.cancel().reason() {
-		return with_caller_request_id(
-			cx,
-			SsoRemoteResponseError::Cancelled(CancelError::new(reason, message_id)),
-		);
+		return cancelled(cx, reason, message_id);
 	}
 	let reason = format!("SSO {label} statement-store subscribe failed: {err}");
 	if says_chain_halted(err) {
@@ -420,35 +469,4 @@ async fn wait_for_sso_peer_disconnect(
 }
 
 #[cfg(test)]
-mod tests {
-	use super::*;
-	use crate::{
-		runtime::authority::AuthorityError,
-		test_support::{chain_halted_rpc_error, rpc_refusal},
-	};
-
-	/// Only a lasting halt is retryable, since the request was never sent.
-	#[test]
-	fn only_a_halted_subscribe_is_reported_as_chain_unavailable() {
-		let reason = |err| format!("SSO own statement-store subscribe failed: {err}");
-		let reported = [chain_halted_rpc_error(), rpc_refusal(None)]
-			.iter()
-			.map(|err| {
-				AuthorityError::from(subscribe_error(
-					&CallContext::default(),
-					"request",
-					"own",
-					err,
-				))
-			})
-			.collect::<Vec<_>>();
-
-		assert_eq!(
-			reported,
-			vec![
-				AuthorityError::ChainUnavailable { reason: reason(chain_halted_rpc_error()) },
-				AuthorityError::Unknown { reason: reason(rpc_refusal(None)) },
-			]
-		);
-	}
-}
+mod tests;

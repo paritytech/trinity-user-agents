@@ -28,11 +28,9 @@ pub trait Contacts: Send + Sync {
 	/// Resolves with the chosen contact's handle, or with why nothing was
 	/// chosen. A host that serves no picker answers `Unsupported`.
 	///
-	/// The handle is not an address and cannot be turned into one. To pay the
-	/// person it names, put the handle where the recipient goes in the call and
-	/// list it in `contacts` on the transaction payload: the host replaces it
-	/// with their account before anything is signed or shown. A handle sent
-	/// anywhere else is 32 bytes that resolve to nobody.
+	/// The handle is not an address and cannot be turned into one. A call that
+	/// carries a handle is signed as given, so a product cannot pay the person
+	/// it names through `create_transaction`.
 	///
 	/// ```ts
 	/// const result = await truapi.contacts.pick({});

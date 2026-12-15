@@ -62,6 +62,10 @@ describe("generated-example battery", () => {
         "Nft Purse",
         "NFT purses serve four methods so far, only on a signing host, and their examples name purses that may not exist; the truapi runtime tests cover them",
       ],
+      [
+        "Honour",
+        "A vote or clear needs a full person and acts on the People chain; the truapi runtime tests cover it",
+      ],
     ]);
 
     for (const service of services) {

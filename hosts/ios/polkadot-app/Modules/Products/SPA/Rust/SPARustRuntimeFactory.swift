@@ -1,6 +1,5 @@
 import struct TrUAPIHost.ProductId
 import Foundation
-import IssueMonitoring
 import Products
 import UIKitExt
 
@@ -51,8 +50,7 @@ extension SPARustRuntimeFactory: SPARuntimeFactoryProtocol {
                 resolver: environment.productResolver
             ),
             schemeHandlerProxy: environment.schemeHandlerProxy,
-            logger: environment.rust.logger,
-            hostEventRecorder: IssueMonitoringFactory.createHostEventRecorder()
+            logger: environment.rust.logger
         )
     }
 }

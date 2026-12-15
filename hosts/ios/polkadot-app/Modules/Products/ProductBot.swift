@@ -18,16 +18,17 @@ final class ProductBot: ChatExtensionBot {
     private let description: String?
     private let runtime: ChatRuntimeProtocol
     private let resolveImage: WidgetImageResolver
+    private let makeMaterialsFace: ChatMaterialsFaceMaking?
     private let logger: LoggerProtocol
 
     private var initTask: Task<Void, Never>?
 
     lazy var messageDecoder = ProductMessageDecoder(
         runtime: runtime,
-        tokenResolver: WidgetDesignTokenResolver(),
         description: description,
         resolveImage: resolveImage,
-        logger: logger
+        logger: logger,
+        makeMaterialsFace: makeMaterialsFace
     )
 
     init(
@@ -35,12 +36,14 @@ final class ProductBot: ChatExtensionBot {
         description: String?,
         runtime: ChatRuntimeProtocol,
         resolveImage: WidgetImageResolver,
+        makeMaterialsFace: ChatMaterialsFaceMaking? = nil,
         logger: LoggerProtocol = Logger.shared
     ) {
         self.product = product
         self.description = description
         self.runtime = runtime
         self.resolveImage = resolveImage
+        self.makeMaterialsFace = makeMaterialsFace
         self.logger = logger
     }
 
@@ -130,8 +133,7 @@ extension ProductBot: ChatExtensionBotProtocol {
     func process(action: Chat.Action, context: ChatExtensionActionContextProtocol) async {
         switch action {
         case let .customMessage(actionId, payload, messageId):
-            // Passed as found: the native runtime addresses a body by message id
-            // and answers without a room or a type.
+            // Passed as found: the runtime rejects a body without a room or a type.
             let message = await (try? context.getMessage(messageId: messageId))
             let messageType: String? =
                 if case let .customRendered(content) = message?.content {

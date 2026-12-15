@@ -6,7 +6,7 @@
     struct SentryHostLogSink: HostLogSink {
         func log(level: HostLogLevel, tag: String, message: String, attributes: [String: HostLogAttribute]) {
             var fields: [String: Any] = attributes.mapValues(\.sentryValue)
-            fields["tag"] = tag
+            fields[HostLogFilter.tagAttribute] = tag
 
             let logger = SentrySDK.logger
 
@@ -18,19 +18,6 @@
                 }
 
             send(message, fields)
-        }
-    }
-
-    private extension HostLogAttribute {
-        var sentryValue: Any {
-            switch self {
-            case let .text(value):
-                value
-            case let .count(value):
-                value
-            case let .flag(value):
-                value
-            }
         }
     }
 #endif

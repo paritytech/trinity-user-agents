@@ -43,6 +43,77 @@ struct HostLogSinkDestinationTests {
         ])
     }
 
+    /// How many lines reach Sentry is decided at the SDK's gate, so every line this matches is handed
+    /// to the sink and `HostLogFilterTests` covers what happens to it after.
+    @Test func aCoreEventReachesTheSinkAsItsMarkerWithItsAttributes() {
+        let sink = RecordingHostLogSink()
+        let destination = HostLogSinkDestination(sink: sink)
+
+        _ = destination.send(
+            .warning,
+            msg: "[truapi.core] ignored",
+            thread: "",
+            file: "",
+            function: "",
+            line: 0,
+            context: CoreEventContext(
+                marker: "truapi.chain.follow_budget_reached",
+                attributes: ["held": .count(8)]
+            )
+        )
+
+        #expect(sink.lines == [
+            RecordingHostLogSink.Line(
+                level: .warning,
+                tag: "truapi.core",
+                message: "truapi.chain.follow_budget_reached",
+                attributes: ["held": .count(8)]
+            )
+        ])
+    }
+
+    /// The trail a crash carries. A marker reaches it with the attributes its
+    /// table entry declared, which is what keeps free text off it.
+    @Test func aCoreEventGoesOnTheTrail() {
+        let breadcrumbs = RecordingHostBreadcrumbRecorder()
+        let destination = HostLogSinkDestination(sink: RecordingHostLogSink(), breadcrumbs: breadcrumbs)
+
+        _ = destination.send(
+            .warning,
+            msg: "[truapi.core] ignored",
+            thread: "",
+            file: "",
+            function: "",
+            line: 0,
+            context: CoreEventContext(
+                marker: "truapi.chain.follow_budget_reached",
+                attributes: ["held": .count(8)]
+            )
+        )
+
+        #expect(breadcrumbs.crumbs == [
+            RecordingHostBreadcrumbRecorder.Crumb(
+                marker: "truapi.chain.follow_budget_reached",
+                level: .warning,
+                attributes: ["held": .count(8)]
+            )
+        ])
+    }
+
+    /// A core line carries its detail as free text, which no table entry
+    /// declared, so it reaches the sink and goes on no trail.
+    @Test func aLineCarryingFreeTextGoesOnNoTrail() {
+        let sink = RecordingHostLogSink()
+        let breadcrumbs = RecordingHostBreadcrumbRecorder()
+        let destination = HostLogSinkDestination(sink: sink, breadcrumbs: breadcrumbs)
+
+        send(.error, "[truapi.core] truapi.chain.call_failed: kind=Unavailable seen=3", to: destination)
+        send(.warning, "[truapi.chain] chain connection 1 dialling wss://node.example", to: destination)
+
+        #expect(sink.lines.count == 2)
+        #expect(breadcrumbs.crumbs.isEmpty)
+    }
+
     @Test func aTaggedLineSplitsAtTheFirstClosingBracket() {
         #expect(TaggedLogLine("[truapi.core] marker: [nested] detail") == TaggedLogLine(
             tag: "truapi.core",
