@@ -95,19 +95,18 @@ final class SPASimplifiedViewLayout: UIView {
         setNeedsLayout()
     }
 
-    /// The strip floats over the top of the edge-to-edge web view, whose content is inset below it.
+    /// The strip floats over the top of the edge-to-edge web view. The controller adds the strip to the safe area,
+    /// which the page reads as `env(safe-area-inset-top)`.
     func setupFullScreenLayout(chainStatusView: UIView) {
         addSubview(webView)
         webView.snp.makeConstraints { make in
             make.edges.equalToSuperview()
         }
-        webView.scrollView.contentInsetAdjustmentBehavior = .automatic
-        webView.scrollView.contentInset.top = ChainConnectionStatusBarView.preferredHeight
-        webView.scrollView.verticalScrollIndicatorInsets.top = ChainConnectionStatusBarView.preferredHeight
+        webView.scrollView.contentInsetAdjustmentBehavior = .never
 
         addSubview(statusStrip)
         statusStrip.snp.makeConstraints { make in
-            make.top.equalTo(safeAreaLayoutGuide.snp.top)
+            make.bottom.equalTo(safeAreaLayoutGuide.snp.top)
             make.leading.trailing.equalToSuperview()
             make.height.equalTo(ChainConnectionStatusBarView.preferredHeight)
         }
