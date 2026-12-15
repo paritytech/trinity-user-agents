@@ -1,15 +1,9 @@
-//! A chain's native token, as the chain's spec names it, and where the core
-//! database keeps it for [`StackServices::chain_config`].
-//!
-//! [`StackServices::chain_config`]: super::StackServices::chain_config
+//! A chain's native token, as the chain's spec names it.
 
-use std::collections::BTreeMap;
-
-use rusqlite::Connection;
+use parity_scale_codec::{Decode, Encode};
 use serde_json::{Map, Value};
 
-use super::host_chain::HostChain;
-use crate::store::{Db, DbError};
+use super::chain_property::ChainProperty;
 
 /// The `assetId` the apps' chain configs keep a chain's native token under.
 const NATIVE_ASSET_ID: u64 = 0;
@@ -19,7 +13,7 @@ const NATIVE_ASSET_ID: u64 = 0;
 const MAX_DECIMALS: u8 = 38;
 
 /// The token a chain's balances are in, as the chain's spec names it.
-#[derive(PartialEq)]
+#[derive(Encode, Decode, PartialEq)]
 #[cfg_attr(test, derive(Debug))]
 pub struct NativeToken {
 	/// Its symbol, such as `DOT`.
@@ -65,61 +59,10 @@ impl NativeToken {
 			native.insert("precision".to_owned(), self.decimals.into());
 		}
 	}
-
-	/// The tokens `db` keeps for `chains`, by chain id. A chain whose token
-	/// was read when it had another genesis hash, as before it restarted from
-	/// genesis, has none.
-	pub async fn stored(db: &Db, chains: &[HostChain]) -> Result<BTreeMap<String, Self>, DbError> {
-		let chains = chains.to_vec();
-		db.read(move |conn| {
-			let mut tokens = BTreeMap::new();
-			for chain in chains {
-				if let Some(token) = stored_for(conn, &chain)? {
-					tokens.insert(chain.chain_id, token);
-				}
-			}
-			Ok(tokens)
-		})
-		.await
-	}
-
-	/// Replaces the token `db` keeps for `chain` with `token`, or with none
-	/// when `token` is `None`, and answers whether that differs from what it
-	/// kept for the chain's current genesis hash.
-	pub async fn store(db: &Db, chain: &HostChain, token: Option<Self>) -> Result<bool, DbError> {
-		let chain = chain.clone();
-		db.write(move |tx| {
-			let changed = stored_for(tx, &chain)? != token;
-			tx.execute("DELETE FROM native_tokens WHERE chain_id = ?1", [&chain.chain_id])?;
-			if let Some(token) = token {
-				tx.execute(
-					"INSERT INTO native_tokens (chain_id, genesis_hash, symbol, decimals)
-					 VALUES (?1, ?2, ?3, ?4)",
-					rusqlite::params![
-						chain.chain_id,
-						&chain.genesis_hash[..],
-						token.symbol,
-						token.decimals
-					],
-				)?;
-			}
-			Ok(changed)
-		})
-		.await
-	}
 }
 
-/// The token kept for `chain` under its current genesis hash, read in the
-/// caller's transaction.
-fn stored_for(conn: &Connection, chain: &HostChain) -> rusqlite::Result<Option<NativeToken>> {
-	use rusqlite::OptionalExtension;
-
-	conn.query_row(
-		"SELECT symbol, decimals FROM native_tokens WHERE chain_id = ?1 AND genesis_hash = ?2",
-		rusqlite::params![chain.chain_id, &chain.genesis_hash[..]],
-		|row| Ok(NativeToken { symbol: row.get(0)?, decimals: row.get(1)? }),
-	)
-	.optional()
+impl ChainProperty for NativeToken {
+	const NAME: &'static str = "native_token";
 }
 
 #[cfg(test)]

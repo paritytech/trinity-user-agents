@@ -1,19 +1,22 @@
 use core::pin::pin;
 use std::{
 	collections::{BTreeMap, HashMap, VecDeque},
-	sync::{Arc, Mutex},
+	sync::Mutex,
 };
 
 use futures::{
 	StreamExt,
 	channel::mpsc,
 	executor,
-	future::{BoxFuture, Either, select},
+	future::{Either, select},
 };
 use serde_json::{Value, json};
 
 use super::*;
-use crate::{store::open_memory_core_db, time::within};
+use crate::{
+	store::open_memory_core_db,
+	time::{PendingTimer, RecordingTimer, within},
+};
 
 const RELAY: [u8; 32] = [0x91; 32];
 const BULLETIN: [u8; 32] = [0x27; 32];
@@ -73,36 +76,6 @@ impl ChainSpec for Specs {
 	}
 }
 
-/// A clock whose waits end at once, recording how long each was.
-#[derive(Default)]
-struct ImmediateTimer {
-	waits: Arc<Mutex<Vec<Duration>>>,
-}
-
-impl Timer for ImmediateTimer {
-	fn sleep(&self, duration: Duration) -> BoxFuture<'static, ()> {
-		self.waits.lock().unwrap().push(duration);
-		Box::pin(async {})
-	}
-
-	fn now(&self) -> Duration {
-		Duration::ZERO
-	}
-}
-
-/// A clock whose waits never end.
-struct EndlessTimer;
-
-impl Timer for EndlessTimer {
-	fn sleep(&self, _duration: Duration) -> BoxFuture<'static, ()> {
-		Box::pin(futures::future::pending())
-	}
-
-	fn now(&self) -> Duration {
-		Duration::ZERO
-	}
-}
-
 /// What a read did: how long it waited, what it kept, and how often it told
 /// the host.
 #[derive(Debug, PartialEq)]
@@ -113,14 +86,12 @@ struct Run {
 }
 
 fn run(specs: Specs, db: &Db) -> Run {
-	let timer = ImmediateTimer::default();
-	let waits = timer.waits.clone();
-	let reads = NativeTokenReads { chain: specs, timer, db: db.clone() };
+	let timer = RecordingTimer::default();
+	let reads = NativeTokenReads { chain: specs, timer: timer.clone(), db: db.clone() };
 	let host_told = Mutex::new(0);
 	executor::block_on(reads.run(chains(), || *host_told.lock().unwrap() += 1));
-	let stored = executor::block_on(NativeToken::stored(db, &chains())).unwrap();
-	let waits = waits.lock().unwrap().clone();
-	Run { waits, stored, host_told: host_told.into_inner().unwrap() }
+	let stored = executor::block_on(chain_property::stored(db, &chains())).unwrap();
+	Run { waits: timer.waits(), stored, host_told: host_told.into_inner().unwrap() }
 }
 
 /// Chains connect after the core starts, so a chain that cannot be reached
@@ -183,7 +154,7 @@ fn a_chain_that_answers_with_an_error_keeps_its_token_and_is_not_asked_again() {
 fn a_chain_that_cannot_be_reached_holds_up_no_other() {
 	let db = open_memory_core_db();
 	let specs = Specs::new(vec![unreachable()], vec![Ok(dot())]);
-	let reads = NativeTokenReads { chain: specs, timer: EndlessTimer, db: db.clone() };
+	let reads = NativeTokenReads { chain: specs, timer: PendingTimer, db: db.clone() };
 	let (tell, mut told) = mpsc::unbounded();
 	let run = pin!(reads.run(chains(), move || tell.unbounded_send(()).unwrap()));
 
@@ -194,7 +165,7 @@ fn a_chain_that_cannot_be_reached_holds_up_no_other() {
 		"the relay's endless retry must not hold up the Bulletin's token"
 	);
 	assert_eq!(
-		executor::block_on(NativeToken::stored(&db, &chains())).unwrap(),
+		executor::block_on(chain_property::stored(&db, &chains())).unwrap(),
 		kept(&["release-bulletin"])
 	);
 }

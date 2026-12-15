@@ -6,7 +6,7 @@ use serde_json::{Map, Value, json};
 use truapi::latest::ChainIdentifier;
 
 use super::{
-	StackServices, host_chain::HostChain, native_token::NativeToken,
+	StackServices, chain_property, host_chain::HostChain, native_token::NativeToken,
 	payment_asset::PaymentAssetFacts, payment_asset_reads::PaymentAssetChains,
 };
 use crate::store::{Db, DbError, core_db_config};
@@ -138,7 +138,7 @@ impl StackServices {
 			Some(chains) => chains.stored_facts(&db).await?,
 			None => None,
 		};
-		Ok((facts, NativeToken::stored(&db, &self.chains).await?))
+		Ok((facts, chain_property::stored(&db, &self.chains).await?))
 	}
 }
 

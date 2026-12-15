@@ -1,29 +1,9 @@
 use core::iter;
 
-use futures::{
-	executor::block_on,
-	future::{BoxFuture, ready},
-};
-use parking_lot::Mutex;
+use futures::{executor::block_on, future::ready};
 
 use super::*;
-
-/// Finishes every wait immediately and records its duration.
-#[derive(Default)]
-struct RecordingTimer {
-	waits: Mutex<Vec<Duration>>,
-}
-
-impl Timer for RecordingTimer {
-	fn sleep(&self, duration: Duration) -> BoxFuture<'static, ()> {
-		self.waits.lock().push(duration);
-		Box::pin(ready(()))
-	}
-
-	fn now(&self) -> Duration {
-		Duration::ZERO
-	}
-}
+use crate::time::{PendingTimer, RecordingTimer};
 
 fn pauses(backoff: &mut Backoff, count: usize) -> Vec<Duration> {
 	iter::repeat_with(|| backoff.next_pause()).take(count).collect()
@@ -52,7 +32,7 @@ fn retry_attempts_at_once_then_waits_the_pause_each_failure_asks_for() {
 	));
 
 	assert_eq!(
-		(done, failures, timer.waits.into_inner()),
+		(done, failures, timer.waits()),
 		(3, vec![1, 2], vec![Duration::from_secs(10), Duration::from_secs(20)])
 	);
 }
@@ -86,19 +66,6 @@ fn retry_on_until_stops_at_a_cancelled_pause() {
 	});
 
 	assert_eq!((result, attempts), (Err(1), 1));
-}
-
-/// Every wait stays pending, so only a cancellation can end it.
-struct PendingTimer;
-
-impl Timer for PendingTimer {
-	fn sleep(&self, _duration: Duration) -> BoxFuture<'static, ()> {
-		Box::pin(core::future::pending())
-	}
-
-	fn now(&self) -> Duration {
-		Duration::ZERO
-	}
 }
 
 #[test]

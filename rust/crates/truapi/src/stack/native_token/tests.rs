@@ -1,20 +1,9 @@
 use serde_json::json;
 
 use super::*;
-use crate::store::open_memory_core_db;
 
 fn token(symbol: &str, decimals: u8) -> NativeToken {
 	NativeToken { symbol: symbol.to_owned(), decimals }
-}
-
-fn chain(genesis: u8, cache_key: &str) -> HostChain {
-	HostChain {
-		role: "AssetHub".to_owned(),
-		chain_id: "release-ah".to_owned(),
-		genesis_hash: [genesis; 32],
-		rpc: Vec::new(),
-		cache_key: cache_key.to_owned(),
-	}
 }
 
 /// Chain specs write the token in several shapes: most as a string and a
@@ -104,39 +93,4 @@ fn an_entry_without_a_native_asset_gets_none() {
 	});
 
 	assert_eq!(written, entries);
-}
-
-/// A chain restarted from genesis may name another token, so what was read
-/// before is not taken for it. A new stack generation over the same chain
-/// keeps the token, so the config does not fall back to the app's own token
-/// until the next read. Storing answers whether the host's chain config
-/// changes, since taking it again costs the host a chain sync.
-#[test]
-fn a_token_is_kept_for_the_chain_it_was_read_from() {
-	let db = open_memory_core_db();
-	let first = chain(0x68, "first");
-	let next_generation = chain(0x68, "second");
-	let restarted = chain(0x69, "third");
-	let stored = |chain: &HostChain| {
-		futures::executor::block_on(NativeToken::stored(&db, std::slice::from_ref(chain)))
-			.expect("the tokens read")
-	};
-	let store = |chain: &HostChain, token: Option<NativeToken>| {
-		futures::executor::block_on(NativeToken::store(&db, chain, token))
-			.expect("the token is kept")
-	};
-
-	let changes = [
-		store(&first, Some(token("DOT", 10))),
-		store(&first, Some(token("DOT", 10))),
-		store(&first, Some(token("DOT", 12))),
-	];
-	let read = [stored(&first), stored(&next_generation), stored(&restarted)];
-	let dropped = store(&first, None);
-	let kept = || BTreeMap::from([("release-ah".to_owned(), token("DOT", 12))]);
-
-	assert_eq!(
-		(changes, read, dropped, stored(&first)),
-		([true, false, true], [kept(), kept(), BTreeMap::new()], true, BTreeMap::new())
-	);
 }
