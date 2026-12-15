@@ -16,7 +16,7 @@ use futures::{
 	channel::oneshot,
 	stream::{self, BoxStream, Stream, StreamExt},
 };
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::platform::{JsonRpcConnection, Platform, ProviderError};
 use subxt_rpcs::{
@@ -32,8 +32,8 @@ use crate::{
 	host_logic::statement_store::{
 		NewStatements, SUBMIT_STATEMENT_METHOD, SUBSCRIBE_STATEMENT_METHOD, StatementBatches,
 		StatementStoreApi, StatementWatchError, TopicFilter, TopicFilterKind,
-		UNSUBSCRIBE_STATEMENT_METHOD, hex_topic, parse_new_statements_result,
-		validated_topic_filter,
+		UNSUBSCRIBE_STATEMENT_METHOD, parse_new_statements_result, statement_submit_argument,
+		statement_topic_filter, validated_topic_filter,
 	},
 	host_rpc_client::HostRpcClient,
 	stream_extensions::StreamExtensions as _,
@@ -205,7 +205,7 @@ impl StatementStoreRpc {
 		rpc_client
 			.send_fire_and_forget(
 				SUBMIT_STATEMENT_METHOD,
-				rpc_params![format!("0x{}", hex::encode(&statement))].build(),
+				rpc_params![statement_submit_argument(&statement)].build(),
 			)
 			.map_err(rpc_error_message)
 	}
@@ -368,7 +368,7 @@ pub async fn subscribe(
 	rpc_client
 		.subscribe::<Value>(
 			SUBSCRIBE_STATEMENT_METHOD,
-			rpc_params![filter(kind, topics)],
+			rpc_params![statement_topic_filter(kind, topics)],
 			UNSUBSCRIBE_STATEMENT_METHOD,
 		)
 		.await
@@ -392,7 +392,7 @@ async fn submit(rpc_client: &RpcClient, statement: &[u8]) -> Result<(), Statemen
 	let result = rpc_client
 		.request::<Value>(
 			SUBMIT_STATEMENT_METHOD,
-			rpc_params![format!("0x{}", hex::encode(statement))],
+			rpc_params![statement_submit_argument(statement)],
 		)
 		.await
 		.map_err(|error| rpc_failure(SUBMIT_STATEMENT_METHOD, error))?;
@@ -442,15 +442,6 @@ where
 /// (`StatementSubmitError::NotSent` in smoldot-light's statement service).
 const NO_PEER_MESSAGES: [&str; 2] =
 	["No connected peers to broadcast the statement", "connected peers accepted the statement"];
-
-/// Statement-store topic filter encoded as JSON-RPC params.
-fn filter(kind: TopicFilterKind, topics: &[[u8; 32]]) -> Value {
-	let topics = topics.iter().map(hex_topic).collect::<Vec<_>>();
-	match kind {
-		TopicFilterKind::MatchAll => json!({ "matchAll": topics }),
-		TopicFilterKind::MatchAny => json!({ "matchAny": topics }),
-	}
-}
 
 /// Human-readable JSON-RPC error message, preserving user error text when
 /// provided by the remote endpoint.

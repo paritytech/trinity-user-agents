@@ -83,7 +83,7 @@ fn signing_payload_strips_scale_vec_compact_len() {
 	let encoded = fields.encode();
 
 	assert_eq!(encoded[0], 16);
-	assert_eq!(statement_signing_payload(&fields).unwrap(), encoded[1..]);
+	assert_eq!(statement_signing_payload(&fields), encoded[1..]);
 }
 
 #[test]
@@ -114,8 +114,7 @@ fn unsigned_statement_signing_payload_rejects_proof_field() {
 	let payload = statement_signing_payload(&[StatementField::Proof(StatementProof::Sr25519 {
 		signature: [1; 64],
 		signer: [2; 32],
-	})])
-	.unwrap();
+	})]);
 
 	std::assert_matches!(
 		validate_unsigned_statement_signing_payload(&payload).unwrap_err(),
@@ -128,8 +127,7 @@ fn unsigned_statement_signing_payload_rejects_non_contiguous_topics() {
 	let payload = statement_signing_payload(&[
 		StatementField::Topic1([1; 32]),
 		StatementField::Topic3([3; 32]),
-	])
-	.unwrap();
+	]);
 
 	std::assert_matches!(
 		validate_unsigned_statement_signing_payload(&payload).unwrap_err(),
@@ -156,7 +154,7 @@ fn builds_signed_session_request_statement() {
 	assert_eq!(fields[3], StatementField::Topic1(session.session_id_own));
 	assert_eq!(fields[4], StatementField::Data(vec![0xde, 0xad]));
 
-	let payload = statement_signing_payload(&fields[1..]).unwrap();
+	let payload = statement_signing_payload(&fields[1..]);
 	let public = PublicKey::from_bytes(&signer).unwrap();
 	let signature = Signature::from_bytes(&signature).unwrap();
 	public.verify_simple(SR25519_SIGNING_CONTEXT, &payload, &signature).unwrap();
