@@ -80,7 +80,7 @@
 
   <rect x="290" y="170" width="260" height="80" rx="9" fill="var(--card)" />
   <text x="310" y="198" class="q">A key change?</text>
-  <text x="310" y="218" class="sub">RotateSessionRequest, SSO 25,</text>
+  <text x="310" y="218" class="sub">RotateSessionRequest,</text>
   <text x="310" y="236" class="sub">signed by the new key</text>
 
   <rect x="290" y="310" width="260" height="100" rx="9" fill="var(--card)" />

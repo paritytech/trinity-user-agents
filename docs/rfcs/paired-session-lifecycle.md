@@ -18,15 +18,26 @@ follow-up issue.
 ## Motivation
 
 A pairing host's `AuthSession` holds the session keys `ss_secret` and `enc_secret`, plus `root_entropy_source` and
-`identity_chat_private_key`. The dot.li audit found that script on any `*.dot.li` page can read the stored session and
-send it off. dot.li now encrypts it with a random key per install, but script running on the page reads whatever the
-page reads. The attacker loads the copy in their own browser and is signed in as the user for as long as the user stays
-signed in, and nothing tells the user the copy exists ([#2124][issue]).
+`identity_chat_private_key`, with no issue time and no expiry. Whoever copies it once loads it in their own browser and
+is signed in as the user for as long as the user stays signed in, and nothing tells the user the copy exists
+([#2124][issue]).
+
+Products are not how a copy gets out: each runs sandboxed on its own origin and cannot read the host's storage. A copy
+comes from the host side, through a copied browser profile or backup, a malicious extension, or script that runs once
+on a page sharing auth storage with the protocol iframe, which is what the dot.li audit found. dot.li now encrypts the
+stored session with a random key per install, but script on such a page reads whatever the page reads, and an
+extension or a copied profile is outside any sandbox. Hardening the host closes these paths one at a time. Nothing
+limits what a copy that does get out can do.
+
+This RFC sets that limit. However a copy was taken, the signing host stops serving it at the real host's next key
+change, within a day, and at most 30 days after pairing, and it ends the pairing when it sees both use it. It does not
+stop a copy being taken, nor script that runs on every visit and reads each new set of keys (see
+[What a copy can still do](#what-a-copy-can-still-do)).
 
 A pairing host built on the core records when the session was paired and asks for new keys once a day
-(`RotateSessionRequest`, SSO message 25, answered by message 26). Neither stops a copy: whoever copies the session can
-drop the record and never ask. Only the signing host can end a session, and every signing host answers a key change
-with `Unsupported`, so the keys never change and nothing expires.
+(`RotateSessionRequest`). Neither stops a copy: whoever copies the session can drop the record and never ask. Only the
+signing host can end a session, and every signing host answers a key change with `Unsupported`, so the keys never
+change and nothing expires.
 
 ## Requirements
 

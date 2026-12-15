@@ -57,7 +57,7 @@
   <path d="M 162 104 H 492" fill="none" stroke="var(--ink)" stroke-width="1.7" />
   <path d="M 491 99.9 l 8 4.1 l -8 4.1 Z" fill="var(--ink)" />
   <text x="330" y="96" text-anchor="middle" class="label">Change keys A → B</text>
-  <text x="330" y="124" text-anchor="middle" class="caption">SSO 25, signed by B over A's account</text>
+  <text x="330" y="124" text-anchor="middle" class="caption">Signed by B over A's account</text>
 
   <rect x="370" y="140" width="260" height="88" rx="6" fill="var(--card)" stroke="var(--lifeline)" />
   <text x="388" y="162" font-size="14" font-weight="700" fill="var(--ink)">Checks, then saves B first</text>
@@ -67,7 +67,7 @@
 
   <path d="M 498 260 H 300" fill="none" stroke="var(--state)" stroke-width="1.7" stroke-dasharray="5 3.5" />
   <path d="M 292 252 l 16 16 M 292 268 l 16 -16" stroke="var(--state)" stroke-width="2" />
-  <text x="400" y="252" text-anchor="middle" font-size="15" font-weight="650" fill="var(--state)">Accepted, SSO 26</text>
+  <text x="400" y="252" text-anchor="middle" font-size="15" font-weight="650" fill="var(--state)">Accepted</text>
   <text x="400" y="280" text-anchor="middle" class="caption">Answer lost</text>
 
   <path d="M 162 308 H 492" fill="none" stroke="var(--ink)" stroke-width="1.7" />
