@@ -29,13 +29,10 @@ impl StackServices {
 	/// `config`, the host's `chains_v2` JSON array, with the stack's chains
 	/// and its payment asset written in.
 	///
-	/// An entry under one of [`Self::chains`]' ids takes `genesisHash`,
-	/// `nodes`, `parentId` and `externalApi.hop` from the stack and keeps the
-	/// rest. Only the Bulletin chain gets HOP nodes. An entry under another
-	/// id that repeats the genesis hash of such an entry is dropped, so the
-	/// app does not list the chain twice. Other entries stay as they are, in
-	/// order. A stack chain with no entry under its id is logged, and an
-	/// entry that names it by genesis hash keeps the config's nodes.
+	/// Entries under [`Self::chains`]' ids take `genesisHash`, `nodes`,
+	/// `parentId` and `externalApi.hop` from the stack. An entry under another
+	/// id with the genesis hash of one of those entries is dropped. Other
+	/// entries stay as they are.
 	///
 	/// The entries of the chain that issues the payment asset and of the
 	/// chain that runs Coinage take the asset as [`PaymentAsset::write_into`]
@@ -49,8 +46,7 @@ impl StackServices {
 	///
 	/// Blocks the calling thread while it opens the database, which creates
 	/// it and applies pending migrations, and reads the facts. Fails with
-	/// [`ChainConfigError::Malformed`] when `config` is not a JSON array of
-	/// objects that each carry a string `chainId`.
+	/// [`ChainConfigError::Malformed`] when `config` does not parse.
 	///
 	/// [`PaymentAsset::write_into`]: super::PaymentAsset::write_into
 	/// [`NativeStackCallbacks::chain_config_changed`]: crate::native::NativeStackCallbacks::chain_config_changed
