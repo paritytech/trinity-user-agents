@@ -12,12 +12,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.MotionDurationScale
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -29,7 +27,6 @@ import io.paritytech.polkadotapp.design.components.icon.NovaIcons
 import io.paritytech.polkadotapp.design.components.icon.vectors.ContentCopy
 import io.paritytech.polkadotapp.design.components.icon.vectors.SyncArrowsOutlined
 import io.paritytech.polkadotapp.design.components.progress.NovaCircularProgressIndicator
-import io.paritytech.polkadotapp.design.components.progress.rememberShimmerRun
 import io.paritytech.polkadotapp.design.components.qr.QrCode
 import io.paritytech.polkadotapp.design.components.spacer.VerticalSpacer
 import io.paritytech.polkadotapp.design.components.surface.PolkadotSurface
@@ -62,7 +59,6 @@ private val COPY_ROW_ICON_SIZE = 20.dp
 private const val FULL_CHARGE = 0.8f
 private const val CHARGE_SETTLE_MILLIS = 350
 private const val CHARGE_MILLIS = 30_000
-private const val HALF_TURN = 180f
 
 @Composable
 fun FundingDepositScreen(
@@ -173,8 +169,6 @@ private fun LiveProgress(figure: String, progress: FundingLiveProgressUi, now: I
             charge.animateTo(FULL_CHARGE, tween(CHARGE_MILLIS, easing = LinearOutSlowInEasing))
         }
     }
-    // Half a turn, which the icon's two arrows make look whole, per run of the line's highlight.
-    val turn = if (progress.moving) rememberShimmerRun() else remember { mutableFloatStateOf(0f) }
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -186,12 +180,7 @@ private fun LiveProgress(figure: String, progress: FundingLiveProgressUi, now: I
             color = PolkadotTheme.colors.bg.surface.nested,
             contentAlignment = Alignment.Center,
         ) {
-            NovaIcon(
-                modifier = Modifier
-                    .size(LIVE_GLYPH_SIZE)
-                    .graphicsLayer { rotationZ = HALF_TURN * turn.value },
-                imageVector = NovaIcons.SyncArrowsOutlined,
-            )
+            NovaIcon(modifier = Modifier.size(LIVE_GLYPH_SIZE), imageVector = NovaIcons.SyncArrowsOutlined)
         }
         NovaText(
             text = figure,
