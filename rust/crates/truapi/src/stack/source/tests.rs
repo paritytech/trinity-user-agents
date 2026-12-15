@@ -30,7 +30,7 @@ fn load_reserving(
 ) -> StackSource {
 	let (link, bytes) = sign_test_descriptor(bundled);
 	let pointer = Pointer::from_link(&link).expect("test link reads");
-	StackSource::load(pointer, &bytes, stored, reserved_values, START)
+	StackSource::load(pointer, &bytes, stored, reserved_values, BTreeMap::new(), START)
 		.expect("bundled copy is valid")
 }
 
@@ -396,7 +396,8 @@ fn a_bundled_copy_the_policy_refuses_fails_the_start_with_or_without_a_stored_co
 	let newer = stored_test_record(&published_test_descriptor(2, "first", TEST_STACK_PEOPLE), 0);
 
 	let start = |stored, reserved_values| {
-		StackSource::load(pointer.clone(), &bytes, stored, reserved_values, START).err()
+		StackSource::load(pointer.clone(), &bytes, stored, reserved_values, BTreeMap::new(), START)
+			.err()
 	};
 	let refused = || Some(StackError::ReservedGenesis { genesis_hash: EXTRA_RESERVED_GENESIS });
 

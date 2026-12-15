@@ -40,7 +40,8 @@ The consuming app must declare `android.permission.INTERNET` — the localhost W
 as a `BundledStack` of two byte arrays, read from the files the build ships:
 
 - `config` is the build config, a `*.build.json` file. The core reads the
-  stack's link and the build's policy on reserved values from it;
+  stack's link, the build's policy on reserved values and the ids the app
+  keeps the stack's chains under from it;
   [`BuildConfig`](../../rust/crates/truapi/src/stack/build_config.rs) has the
   format. Parity's configs are in [`stacks/`](../../stacks).
 - `descriptor` is the descriptor copy the config names, byte for byte as

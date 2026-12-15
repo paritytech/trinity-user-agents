@@ -3,7 +3,7 @@
 //! The core runs every stack, and the CLI keeps each stack's newest copy in
 //! its state directory.
 
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::{Result, anyhow, bail, ensure};
 use trinity_stack::{DEFAULT_LINK_BASE, Pointer};
@@ -188,6 +188,7 @@ impl NetworkSource {
 					pointer.clone(),
 					shipped,
 					reserved_values.clone(),
+					BTreeMap::new(),
 					Box::new(records),
 					Arc::new(RealTimer),
 					Box::new(SystemClock),

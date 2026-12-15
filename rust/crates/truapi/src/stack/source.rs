@@ -6,6 +6,7 @@
 //! told.
 
 use core::time::Duration;
+use std::collections::BTreeMap;
 
 use trinity_stack::{
 	Accepted, CurrentStack, Descriptor, FetchRequest, Pointer, Refresh, Served, StackReader,
@@ -247,7 +248,8 @@ impl StackSource {
 	/// record the last [`Self::fetched`] returned, as [`StackReader::load`]
 	/// picks.
 	/// `reserved_values` is the build's policy, already checked. Every copy,
-	/// bundled, stored or fetched, is held to it.
+	/// bundled, stored or fetched, is held to it, and keeps its chains under
+	/// `chain_ids`.
 	///
 	/// Fails when `bundled` is not a stack the core can run, or does not
 	/// verify under the pointer's key when the pointer carries one. A stored
@@ -258,9 +260,10 @@ impl StackSource {
 		bundled: &[u8],
 		stored: Option<&[u8]>,
 		reserved_values: ReservedValuesPolicy,
+		chain_ids: BTreeMap<String, String>,
 		now_unix_seconds: i64,
 	) -> Result<Self, StackError> {
-		let rules = CopyRules::new(pointer, bundled, reserved_values)?;
+		let rules = CopyRules::new(pointer, bundled, reserved_values, chain_ids)?;
 		let stored = stored.filter(|record| match rules.stored_copy(record) {
 			Ok(copy) => copy.is_some(),
 			Err(error) => {
