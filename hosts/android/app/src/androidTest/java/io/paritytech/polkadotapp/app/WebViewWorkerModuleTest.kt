@@ -1,6 +1,8 @@
 package io.paritytech.polkadotapp.app
 
 import android.annotation.SuppressLint
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -40,9 +42,41 @@ class WebViewWorkerModuleTest {
         }
     }
 
-    private fun withWorkerPage(test: suspend (WebViewRuntime) -> Unit) = runBlocking {
+    @Test
+    fun pageErrorsDoNotDiscardAWorkingModule() = withWorkerPage(
+        mapOf(
+            "/" to """
+                <script>
+                    window.errors = [];
+                    addEventListener('error', event => errors.push(event.error.message));
+                    addEventListener('probe', () => { throw new Error('inline'); });
+                </script>
+                <script src="/other.js"></script>
+            """.trimIndent(),
+            "/other.js" to "addEventListener('probe', () => { throw new Error('external'); });",
+            "/worker/index.js" to "dispatchEvent(new Event('probe')); window.reply = 'echo';",
+        ),
+    ) { runtime ->
+        runtime.loadEntryModule("worker/index.js").getOrThrow()
+
+        assertEquals("inline,external", runtime.evaluate("window.errors.join(',')").getOrThrow())
+        assertEquals("echo", runtime.evaluate("window.reply").getOrThrow())
+    }
+
+    @Test
+    fun aWorkerCannotStartWithABrokenImport() = withWorkerPage(
+        mapOf(
+            "/worker/index.js" to "import './dep.js';",
+            "/worker/dep.js" to "throw new Error('import failed');",
+        ),
+    ) { runtime ->
+        val failure = runtime.loadEntryModule("worker/index.js").exceptionOrNull()
+        assertTrue("expected the imported module to fail, got $failure", failure?.message?.contains("import failed") == true)
+    }
+
+    private fun withWorkerPage(files: Map<String, String> = emptyMap(), test: suspend (WebViewRuntime) -> Unit) = runBlocking {
         withContext(Dispatchers.Main) {
-            val page = Page()
+            val page = Page(files)
             val runtime = WebViewRuntime(page)
             try {
                 withTimeout(10_000) {
@@ -58,7 +92,7 @@ class WebViewWorkerModuleTest {
         }
     }
 
-    private class Page : WebViewProvider(RealCoroutineDispatchers()) {
+    private class Page(private val files: Map<String, String>) : WebViewProvider(RealCoroutineDispatchers()) {
         var destroyed = false
 
         override val callingProductIdProvider = CallingProductIdProvider { error("This page only loads test modules") }
@@ -72,12 +106,16 @@ class WebViewWorkerModuleTest {
         }.apply {
             settings.javaScriptEnabled = true
             webViewClient = object : WebViewClient() {
+                override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
+                    files[request.url.path]?.let { WebResourceResponse("text/javascript", "UTF-8", it.byteInputStream()) }
+
                 override fun onPageFinished(view: WebView, url: String) = notifyOnPageFinished()
             }
         }
 
         override suspend fun loadInitialContent() {
-            accessWebView { it.loadDataWithBaseURL("https://worker.test/", "<html></html>", "text/html", "UTF-8", null) }
+            val html = files["/"] ?: "<html></html>"
+            accessWebView { it.loadDataWithBaseURL("https://worker.test/", html, "text/html", "UTF-8", null) }
         }
     }
 }

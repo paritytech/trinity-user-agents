@@ -90,7 +90,13 @@ class WebViewRuntime(
                             window.removeEventListener("error", failed);
                             Android.call("$callback", error);
                         };
-                        const failed = event => finish(event.message || "Worker module failed");
+                        const failed = ({ filename, message }) => {
+                            if (filename !== script.src) {
+                                if (!filename || filename === document.URL || !filename.startsWith(location.origin + "/")) return;
+                                if (Array.from(document.scripts).some(other => other.src === filename)) return;
+                            }
+                            finish(message || "Worker module failed");
+                        };
                         window.addEventListener("error", failed);
                         script.onerror = () => finish("Could not load worker module");
                         script.onload = () => finish("");
