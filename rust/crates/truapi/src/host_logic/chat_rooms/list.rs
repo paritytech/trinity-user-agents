@@ -4,7 +4,7 @@ use core::cmp::{Ordering, Reverse};
 
 use crate::latest::{ChatPreviewMessage, ChatPreviewReaction, ChatRoomActivity, ChatRoomBadge};
 
-use super::declarations::{self, ChatDeclarationsLayout};
+use super::declarations;
 
 /// What a host reads to draw the chat list row of a product room.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -14,8 +14,6 @@ pub struct ChatListRowFacts {
 	pub stored_config: Option<Vec<u8>>,
 	/// The stored preview bytes of the room, if any.
 	pub stored_preview: Option<Vec<u8>>,
-	/// The layout of `stored_preview`.
-	pub layout: ChatDeclarationsLayout,
 	/// The host holds a reaction of the contact that the user did not see.
 	pub host_unseen_reaction: bool,
 }
@@ -76,7 +74,7 @@ pub fn chat_list_row(facts: ChatListRowFacts) -> ChatListRow {
 		.product_source;
 	let Some(preview) = facts
 		.stored_preview
-		.and_then(|bytes| declarations::decode_chat_room_preview(bytes, facts.layout))
+		.and_then(declarations::decode_chat_room_preview)
 	else {
 		return ChatListRow {
 			pinned: false,

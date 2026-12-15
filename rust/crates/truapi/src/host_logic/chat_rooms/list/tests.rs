@@ -4,7 +4,7 @@ use super::{
 };
 use crate::{
 	host_logic::chat_rooms::{
-		ChatDeclarationsLayout, declarations::encode_chat_room_config, encode_chat_room_preview,
+		declarations::encode_chat_room_config, encode_chat_room_preview,
 	},
 	latest::{
 		ChatMessageBody, ChatMessageOrigin, ChatMessageStatus, ChatPreviewMessage,
@@ -12,8 +12,6 @@ use crate::{
 		ImageSource,
 	},
 };
-
-const LAYOUT: ChatDeclarationsLayout = ChatDeclarationsLayout::Wire;
 
 fn preview() -> ChatRoomPreview {
 	ChatRoomPreview {
@@ -42,12 +40,8 @@ fn message(timestamp: u64) -> ChatPreviewMessage {
 
 fn facts(product_source: bool, preview: Option<ChatRoomPreview>) -> ChatListRowFacts {
 	ChatListRowFacts {
-		stored_config: Some(encode_chat_room_config(
-			ChatRoomConfig { product_source, reaction_details: false },
-			LAYOUT,
-		)),
-		stored_preview: preview.map(|preview| encode_chat_room_preview(preview, LAYOUT)),
-		layout: LAYOUT,
+		stored_config: Some(encode_chat_room_config(ChatRoomConfig { product_source, reaction_details: false })),
+		stored_preview: preview.map(encode_chat_room_preview),
 		host_unseen_reaction: true,
 	}
 }
