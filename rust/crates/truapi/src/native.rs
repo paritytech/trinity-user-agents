@@ -220,9 +220,9 @@ pub fn personhood_product_id(network_suffix: String) -> Result<ProductId, Produc
 ///
 /// Fails when `network_suffix` is not a dotNS TLD.
 ///
-/// Deprecated: read the product from [`privileged_products`] by its usage,
-/// name the personhood product with [`personhood_product_id`], or tell the
-/// game product with [`product_id_is_game`].
+/// Deprecated: read the product from [`privileged_products`] by its usage, or
+/// name the personhood product with [`personhood_product_id`]. No usage names
+/// the game product on its own yet.
 #[uniffi::export]
 pub fn privileged_product_id(
 	product: PrivilegedProduct,
@@ -261,14 +261,6 @@ pub fn product_id_name(product_id: ProductId) -> Option<String> {
 #[uniffi::export]
 pub fn product_id_matches_network(product_id: ProductId, network_suffix: String) -> bool {
 	product_id.matches_network(&network_suffix)
-}
-
-/// Whether `product_id` is the game product, Jollity, on any network.
-///
-/// `app.dim2.dot` is not.
-#[uniffi::export]
-pub fn product_id_is_game(product_id: ProductId) -> bool {
-	product_id.is_game_product()
 }
 
 /// Name an executable under its product's full dotNS namespace.
