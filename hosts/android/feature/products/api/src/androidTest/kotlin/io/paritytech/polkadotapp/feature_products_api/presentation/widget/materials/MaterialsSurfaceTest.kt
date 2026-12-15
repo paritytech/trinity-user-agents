@@ -49,6 +49,7 @@ class MaterialsSurfaceTest {
         val drawn = draw(listOf(layer(1, IDENTITY)))
 
         assertEquals(listOf(RED, BLUE), listOf(drawn.top, drawn.bottom))
+        assertEquals("the picture of the frame reads top first", listOf(RED, BLUE), drawn.picture)
     }
 
     @Test
@@ -57,7 +58,7 @@ class MaterialsSurfaceTest {
         val failed = CountDownLatch(1)
         val broken = MaterialsSurface(
             gl = gl,
-            onFirstFrame = {},
+            onPicture = {},
             onFailure = { _, _ ->
                 failures.incrementAndGet()
                 failed.countDown()
@@ -82,7 +83,7 @@ class MaterialsSurfaceTest {
         val texture = SurfaceTexture(false).apply { setDefaultBufferSize(SIDE, SIDE) }
         val released = Surface(texture).apply { release() }
 
-        surface = MaterialsSurface(gl = gl, onFirstFrame = {}, onFailure = { _, _ -> failed.countDown() }, onTooSlow = {})
+        surface = MaterialsSurface(gl = gl, onPicture = {}, onFailure = { _, _ -> failed.countDown() }, onTooSlow = {})
             .apply { attach(released, SIDE, SIDE) }
 
         assertTrue(failed.await(TIMEOUT_SECONDS, TimeUnit.SECONDS))
@@ -90,16 +91,42 @@ class MaterialsSurfaceTest {
         texture.release()
     }
 
-    private class Drawn(val top: Int, val bottom: Int)
+    // A view tears its window down without waiting for the GL thread, so work already queued for that window
+    // fails because of the window, not the material, and must not drop the node for good.
+    @Test
+    fun windowTornDownUnderQueuedWorkDoesNotFailTheNode() {
+        val failures = AtomicInteger()
+        val texture = SurfaceTexture(false).apply { setDefaultBufferSize(SIDE, SIDE) }
+        val window = Surface(texture).apply { release() }
+        val glHeld = CountDownLatch(1)
+        gl.handler.post { glHeld.await() }
+
+        surface = MaterialsSurface(gl = gl, onPicture = {}, onFailure = { _, _ -> failures.incrementAndGet() }, onTooSlow = {})
+            .apply {
+                attach(window, SIDE, SIDE)
+                detach()
+            }
+        glHeld.countDown()
+
+        gl.onGl { }
+        assertEquals(0, failures.get())
+        texture.release()
+    }
+
+    private class Drawn(val top: Int, val bottom: Int, val picture: List<Int>)
 
     private fun draw(layers: List<ReadyLayer>): Drawn {
         val firstFrame = CountDownLatch(1)
         val shown = CountDownLatch(1)
         var failure: MaterialFailure? = null
+        var picture: Bitmap? = null
         reader.setOnImageAvailableListener({ shown.countDown() }, Handler(readerThread.looper))
         surface = MaterialsSurface(
             gl = gl,
-            onFirstFrame = { firstFrame.countDown() },
+            onPicture = {
+                picture = it
+                firstFrame.countDown()
+            },
             onFailure = { _, reason ->
                 failure = reason
                 firstFrame.countDown()
@@ -122,7 +149,8 @@ class MaterialsSurfaceTest {
                 val at = row * plane.rowStride + (SIDE / 2) * plane.pixelStride
                 return Color.rgb(bytes.get(at).toInt() and 0xff, bytes.get(at + 1).toInt() and 0xff, bytes.get(at + 2).toInt() and 0xff)
             }
-            return Drawn(top = pixel(1), bottom = pixel(SIDE - 2))
+            val pictured = checkNotNull(picture).let { listOf(it.getPixel(SIDE / 2, 1), it.getPixel(SIDE / 2, SIDE - 2)) }
+            return Drawn(top = pixel(1), bottom = pixel(SIDE - 2), picture = pictured)
         } finally {
             image.close()
         }

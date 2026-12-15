@@ -55,6 +55,7 @@ internal class CardMaterials(
     private val dropped = mutableMapOf<Int, NodeDraw.Layers?>()
     private val images = mutableMapOf<Int, Map<ImageSource, Bitmap>>()
     private val preparations = mutableMapOf<Int, Preparation>()
+    private val pictures = mutableMapOf<Int, Pair<NodeDraw.Layers, Bitmap>>()
     private var noise: Pair<UInt, ByteArray>? = null
 
     val resolution: StateFlow<MaterialsResolution> = shown.asStateFlow()
@@ -100,15 +101,27 @@ internal class CardMaterials(
         if (node !in dropped) drop(node)
     }
 
-    fun surface(node: Int, onFirstFrame: () -> Unit): MaterialsSurface {
+    fun surface(node: Int, onDrawn: () -> Unit): MaterialsSurface {
         val main = Handler(Looper.getMainLooper())
         return MaterialsSurface(
             gl = gl,
-            onFirstFrame = { main.post(onFirstFrame) },
+            onPicture = { picture ->
+                main.post {
+                    drew(node, picture)
+                    onDrawn()
+                }
+            },
             onFailure = { material, reason -> main.post { failed(node, material, reason) } },
             onTooSlow = { main.post { tooSlow(node) } },
         )
     }
+
+    fun drew(node: Int, picture: Bitmap) {
+        lastLayers[node]?.let { pictures[node] = it to picture }
+    }
+
+    /** The last picture a surface took of [node], while the node still draws the layers in it. */
+    fun picture(node: Int, draw: NodeDraw.Layers): Bitmap? = pictures[node]?.takeIf { it.first == draw }?.second
 
     // Every copy of the card shares one load of a node's images per set of layers.
     fun prepared(node: Int, draw: NodeDraw.Layers, noiseSeed: UInt): StateFlow<PreparedLayers?> {

@@ -2,6 +2,7 @@ package io.paritytech.polkadotapp.feature_wallet_impl.presentation.pocket.compos
 
 import android.graphics.Bitmap
 import androidx.compose.foundation.AndroidEmbeddedExternalSurface
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -20,6 +21,8 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.lifecycle.Lifecycle
@@ -56,6 +59,7 @@ internal class PocketMaterials(
         val allPlain by materials.allPlain.collectAsState()
         val draw = remember(node, changes, resolution, resolved, allPlain) { materials.draw(node) }
         val surfaceShown = draw is NodeDraw.Layers && showsSurface(node)
+        val standIn = if (draw is NodeDraw.Layers && !surfaceShown) materials.picture(node, draw) else null
         var bounds by remember { mutableStateOf<Rect?>(null) }
 
         LaunchedEffect(node, resolved) { materials.reportCrashed(node) }
@@ -77,8 +81,13 @@ internal class PocketMaterials(
                 )
             }
 
+            // A new copy of the card shows the node's last picture until its own surface draws, not the fallback.
+            standIn?.let { picture ->
+                Image(picture.asImageBitmap(), null, Modifier.matchParentSize(), contentScale = ContentScale.FillBounds)
+            }
+
             // Above the surface so presses inside the node reach its children, which stop drawing once it shows.
-            Box(Modifier.drawWithContent { if (!surfaceShown) drawContent() }) { children() }
+            Box(Modifier.drawWithContent { if (!surfaceShown && standIn == null) drawContent() }) { children() }
         }
     }
 
