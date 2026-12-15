@@ -49,6 +49,8 @@ dependencies {
     testImplementation(libs.kotlinx.coroutines.test)
 }
 
+apply(from = rootProject.file("gradle/truapi-unit-tests.gradle.kts"))
+
 tasks.register<JacocoReport>("chatsCoverage") {
     dependsOn("testDebugUnitTest")
 

@@ -20,7 +20,7 @@ class ProductRoomFooterStorageTest {
     fun `footers read back as they were written`() {
         val stored = slot<String>()
         val preferences = mockk<Preferences> {
-            every { putString(any(), capture(stored)) } returns Unit
+            every { putStringNow(any(), capture(stored)) } returns true
             every { getString(any<String>()) } answers { stored.captured }
         }
         val storage = RealProductRoomFooterStorage(preferences, Gson())
@@ -29,9 +29,16 @@ class ProductRoomFooterStorageTest {
             ProductChatIdParameter("lobby") to ProductRoomFooter.Empty,
         )
 
-        storage.write(product, footers)
-
+        assertEquals(true, storage.write(product, footers))
         assertEquals(footers, storage.read(product))
+    }
+
+    // A failed write reports it, so the repository does not publish a footer that a restart would not read back.
+    @Test
+    fun `a write that does not reach the disk reports a failure`() {
+        val preferences = mockk<Preferences> { every { putStringNow(any(), any()) } returns false }
+
+        assertEquals(false, RealProductRoomFooterStorage(preferences, Gson()).write(product, emptyMap()))
     }
 
     @Test

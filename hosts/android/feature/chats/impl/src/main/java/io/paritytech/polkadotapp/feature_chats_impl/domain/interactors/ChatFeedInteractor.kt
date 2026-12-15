@@ -61,16 +61,20 @@ import io.paritytech.polkadotapp.feature_chats_impl.domain.models.InitiateCallRe
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.MessageEditHistoryItem
 import io.paritytech.polkadotapp.feature_chats_impl.domain.originDisplay.MessageOriginDisplayResolver
 import io.paritytech.polkadotapp.feature_chats_impl.domain.originDisplay.MessageOriginDisplayResolverProvider
+import io.paritytech.polkadotapp.feature_chats_impl.domain.roomPolicy.ChatRoomPolicyProvider
 import io.paritytech.polkadotapp.feature_chats_impl.domain.sessions.signer.ContactChatSigners
 import io.paritytech.polkadotapp.feature_chats_impl.domain.usecase.DeleteLocalChatUseCase
 import io.paritytech.polkadotapp.feature_chats_impl.domain.usecase.SendAttachmentMessageUseCase
 import io.paritytech.polkadotapp.feature_chats_impl.domain.usecase.SubscribeUserInputStateUseCase
 import io.paritytech.polkadotapp.feature_coinage_api.domain.usecase.ReclaimHandedOffCoinsUseCase
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import uniffi.truapi.ChatRoomHistory
+import uniffi.truapi.chatRoomPlaceholder
 import javax.inject.Inject
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.ExperimentalTime
@@ -83,6 +87,7 @@ class ChatFeedInteractor @Inject internal constructor(
     private val chatNotificationPublisher: ChatNotificationPublisher,
     private val chatActiveTracker: ChatActiveTrackerInternal,
     private val chatEngine: ChatEngine,
+    private val roomPolicyProvider: ChatRoomPolicyProvider,
     private val contactsRepository: ContactsRepository,
     private val coroutineDispatchers: CoroutineDispatchers,
     private val chatDisplayGenerator: ChatDisplayGenerator,
@@ -278,6 +283,12 @@ class ChatFeedInteractor @Inject internal constructor(
 
     suspend fun animatesMessageReveal(chatId: ChatId): Boolean =
         chatEngine.animatesMessageReveal(chatId)
+
+    /** The placeholder that the product of the room gives, while the room holds no message. Null for a person chat. */
+    fun observeEmptyRoomText(chatId: ChatId, holdsMessages: Flow<Boolean>): Flow<String?> =
+        combine(roomPolicyProvider.observePolicy(chatId).map { it?.placeholder }, holdsMessages) { placeholder, holds ->
+            chatRoomPlaceholder(placeholder, if (holds) ChatRoomHistory.HOLDS_MESSAGES else ChatRoomHistory.EMPTY)
+        }
 
     suspend fun getLastRevealedTimestamp(chatId: ChatId): Timestamp? =
         chatEngine.getLastRevealedTimestamp(chatId)
