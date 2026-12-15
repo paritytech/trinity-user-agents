@@ -21,7 +21,10 @@ import io.paritytech.polkadotapp.app.telemetry.RealHostEventOriginProvider
 import io.paritytech.polkadotapp.app.telemetry.RealHostTelemetryEnabledProvider
 import io.paritytech.polkadotapp.app.telemetry.RealSentryEventCapture
 import io.paritytech.polkadotapp.app.telemetry.SentryEventCapture
+import io.paritytech.polkadotapp.app.telemetry.SentryHostBreadcrumbRecorder
 import io.paritytech.polkadotapp.common.data.network.IdentityBackendUrlProvider
+import io.paritytech.polkadotapp.common.data.telemetry.CollapsingHostBreadcrumbRecorder
+import io.paritytech.polkadotapp.common.data.telemetry.HostBreadcrumbRecorder
 import io.paritytech.polkadotapp.common.data.telemetry.HostEventCapture
 import io.paritytech.polkadotapp.common.data.telemetry.HostEventOriginProvider
 import io.paritytech.polkadotapp.common.data.telemetry.HostLogSink
@@ -38,6 +41,15 @@ internal interface AppModule {
     companion object {
         @Provides
         fun provideSentryLogger(): ILoggerApi = Sentry.logger()
+
+        /**
+         * One recorder for every caller, because a repeat collapses against the marker before
+         * it and the core and the host routes have to agree on which that was.
+         */
+        @Provides
+        @Singleton
+        fun provideHostBreadcrumbRecorder(impl: SentryHostBreadcrumbRecorder): HostBreadcrumbRecorder =
+            CollapsingHostBreadcrumbRecorder(impl)
     }
 
     @Binds
