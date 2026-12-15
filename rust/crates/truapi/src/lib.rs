@@ -88,7 +88,8 @@ pub mod latest {
 		ChatActions, ChatBotRegistrationStatus, ChatCustomMessage, ChatFile, ChatMedia,
 		ChatMessageContent, ChatReaction, ChatRichText, ChatRoom, ChatRoomParticipation,
 		CodeFormat, ColorToken, ColumnProps, ContactHandle, ContactPickOutcome, ContentAlignment,
-		ContextualAlias, DerivationIndex, Dimensions, DurableTransactionName,
+		ContextualAlias, DerivationIndex, Dimensions, DurableGroup, DurableTransactionFailure,
+		DurableTransactionName, DurableTransactionState, DurableTransactionStatus,
 		FUNDING_DEPOSIT_URI_MAX_BYTES, FUNDING_DETAIL_MAX_BYTES, FUNDING_DETAIL_MAX_CHARS,
 		FundingAssignment, FundingCancelAnswer, FundingCancelDecision, FundingDeposit,
 		FundingDetail, FundingDirection, FundingFact, FundingFailure, FundingFrameOutcome,
@@ -464,7 +465,6 @@ cfg_select! {
 		pub mod store;
 
 		#[cfg(not(target_arch = "wasm32"))]
-		#[macro_use]
 		pub mod durable;
 
 		#[cfg(not(target_arch = "wasm32"))]
@@ -489,6 +489,9 @@ cfg_select! {
 
 		#[cfg(not(target_arch = "wasm32"))]
 		mod pocket_cards;
+
+		#[cfg(not(target_arch = "wasm32"))]
+		mod product_transactions;
 
 		#[cfg(not(target_arch = "wasm32"))]
 		mod bulletin_lookup;

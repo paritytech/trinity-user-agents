@@ -55,7 +55,8 @@ private func makeRuntime(
     configuration: SPAConfiguration,
     contentLoader: ProductContentLoading = StubProductContentLoader(),
     strategy: ExecutableKindStrategy = .fixed(.app),
-    productResolver: ProductResolving = StubProductResolver()
+    productResolver: ProductResolving = StubProductResolver(),
+    logger: LoggerProtocol = Logger.shared
 ) -> SPARustRuntime {
     SPARustRuntime(
         executionModel: makeExecutionModel(execution: execution, chainConnections: chainConnections),
@@ -66,7 +67,7 @@ private func makeRuntime(
             resolver: productResolver
         ),
         schemeHandlerProxy: SchemeHandlerProxy(),
-        logger: Logger.shared
+        logger: logger
     )
 }
 
@@ -104,6 +105,28 @@ struct SPARustRuntimeTests {
         #expect(engine.initializedScripts[2].content.contains("viewport"))
         #expect(engine.initializedScripts[2].insertionPoint == .atDocEnd)
         #expect(engine.initializedScripts[2].frameScope == .mainFrameOnly)
+
+        await runtime.dispose()
+    }
+
+    @Test func logsMemoryAtLaunchWhenTheEngineFailsToBoot() async throws {
+        // Given
+        let logger = RecordingLogger()
+        let configuration = try makeConfiguration(
+            contentSource: .directURL(#require(URL(string: "http://localhost:3000")))
+        )
+        let runtime = makeRuntime(configuration: configuration, logger: logger)
+
+        // When
+        await #expect(throws: ScriptExecutorError.self) {
+            try await runtime.start(with: FailingJSEngine())
+        }
+
+        // Then
+        let launchLines = logger.lines.filter {
+            $0.level == .debug && $0.message.hasPrefix("Memory at product launch test: process=")
+        }
+        #expect(launchLines.count == 1)
 
         await runtime.dispose()
     }
