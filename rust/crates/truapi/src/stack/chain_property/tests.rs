@@ -31,10 +31,10 @@ fn a_value_is_kept_for_the_chain_it_was_read_from() {
 	let next_generation = fixtures::chain("AssetHub", "release-ah", [0x68; 32], "second");
 	let restarted = fixtures::chain("AssetHub", "release-ah", [0x69; 32], "third");
 	let stored = |chain: &HostChain| {
-		block_on(stored::<Height>(&db, std::slice::from_ref(chain))).expect("the values read")
+		block_on(Height::stored(&db, std::slice::from_ref(chain))).expect("the values read")
 	};
 	let store = |chain: &HostChain, height: Option<Height>| {
-		block_on(store(&db, chain, height)).expect("the value is kept")
+		block_on(Height::store(&db, chain, height)).expect("the value is kept")
 	};
 
 	let changes = [
@@ -62,14 +62,14 @@ fn each_chain_keeps_its_properties_apart() {
 	let chains = [relay.clone(), bulletin.clone()];
 
 	let changes = [
-		block_on(store(&db, &relay, Some(Height(1)))),
-		block_on(store(&db, &relay, Some(Label("relay".to_owned())))),
-		block_on(store(&db, &bulletin, Some(Height(2)))),
-		block_on(store(&db, &relay, None::<Height>)),
+		block_on(Height::store(&db, &relay, Some(Height(1)))),
+		block_on(Label::store(&db, &relay, Some(Label("relay".to_owned())))),
+		block_on(Height::store(&db, &bulletin, Some(Height(2)))),
+		block_on(Height::store(&db, &relay, None)),
 	]
 	.map(|changed| changed.expect("the value is kept"));
-	let heights = block_on(stored::<Height>(&db, &chains)).expect("the heights read");
-	let labels = block_on(stored::<Label>(&db, &chains)).expect("the labels read");
+	let heights = block_on(Height::stored(&db, &chains)).expect("the heights read");
+	let labels = block_on(Label::stored(&db, &chains)).expect("the labels read");
 
 	assert_eq!(
 		(changes, heights, labels),

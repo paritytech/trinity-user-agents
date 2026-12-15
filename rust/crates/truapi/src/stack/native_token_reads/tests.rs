@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::{
-	stack::fixtures,
+	stack::{chain_property::ChainProperty, fixtures},
 	store::open_memory_core_db,
 	time::{PendingTimer, RecordingTimer, within},
 };
@@ -90,7 +90,7 @@ fn run(specs: Specs, db: &Db) -> Run {
 	let reads = NativeTokenReads { chain: specs, timer: timer.clone(), db: db.clone() };
 	let host_told = Mutex::new(0);
 	executor::block_on(reads.run(chains(), || *host_told.lock().unwrap() += 1));
-	let stored = executor::block_on(chain_property::stored(db, &chains())).unwrap();
+	let stored = executor::block_on(NativeToken::stored(db, &chains())).unwrap();
 	Run { waits: timer.waits(), stored, host_told: host_told.into_inner().unwrap() }
 }
 
@@ -148,7 +148,7 @@ fn a_chain_that_cannot_be_read_keeps_its_token_and_holds_up_no_other() {
 		"the relay's endless retry must not hold up the Bulletin's token"
 	);
 	assert_eq!(
-		executor::block_on(chain_property::stored(&db, &chains())).unwrap(),
+		executor::block_on(NativeToken::stored(&db, &chains())).unwrap(),
 		kept(&["release-bulletin", "release-relay"])
 	);
 }

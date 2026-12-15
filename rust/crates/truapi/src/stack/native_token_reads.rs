@@ -8,7 +8,7 @@ use core::{ops::ControlFlow, time::Duration};
 
 use subxt::utils::H256;
 
-use super::{chain_property, host_chain::HostChain, native_token::NativeToken};
+use super::{host_chain::HostChain, native_token::NativeToken};
 use crate::{
 	chain::ChainSpec,
 	chain_runtime::RuntimeFailure,
@@ -60,11 +60,13 @@ impl<C: ChainSpec, T: Timer> NativeTokenReads<C, T> {
 	}
 
 	async fn read_and_keep(&self, chain: &HostChain, changed: &impl Fn()) {
+		use super::chain_property::ChainProperty;
+
 		let token = self.read(chain).await;
 		if token.is_none() {
 			tracing::warn!("the spec of the stack's {} chain names no native token", chain.role);
 		}
-		match chain_property::store(&self.db, chain, token).await {
+		match NativeToken::store(&self.db, chain, token).await {
 			Ok(true) => changed(),
 			Ok(false) => {},
 			Err(error) => tracing::warn!(

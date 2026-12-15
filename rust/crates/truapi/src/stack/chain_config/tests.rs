@@ -313,6 +313,8 @@ fn the_payment_asset_takes_the_facts_kept_for_the_running_chains() {
 /// has read the new chain's.
 #[test]
 fn a_stack_chain_takes_the_native_token_kept_for_the_running_chain() {
+	use crate::stack::chain_property::ChainProperty;
+
 	let directory = tempfile::tempdir().expect("a temporary directory");
 	let services = nightly();
 	let restarted = StackServices {
@@ -334,7 +336,7 @@ fn a_stack_chain_takes_the_native_token_kept_for_the_running_chain() {
 	let dot = NativeToken { symbol: "DOT".to_owned(), decimals: 10 };
 	futures::executor::block_on(async {
 		let db = Db::open(core_db_config(directory.path())).await?;
-		chain_property::store(&db, asset_hub, Some(dot)).await
+		NativeToken::store(&db, asset_hub, Some(dot)).await
 	})
 	.expect("the token is kept");
 

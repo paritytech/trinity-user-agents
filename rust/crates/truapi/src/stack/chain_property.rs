@@ -11,64 +11,64 @@ use rusqlite::{Connection, types::Type};
 use super::host_chain::HostChain;
 use crate::store::{Db, DbError};
 
-/// A value the core reads from each of a stack's chains.
+/// A value the core reads from each of a stack's chains, and keeps in the
+/// core database by chain id and genesis hash.
+#[async_trait::async_trait]
 pub trait ChainProperty: Encode + Decode + PartialEq + Send + 'static {
 	/// The name the core database keeps the value under.
 	const NAME: &'static str;
-}
 
-/// The values of `P` that `db` keeps for `chains`, by chain id.
-///
-/// A chain whose value was read when it had another genesis hash, as before
-/// it restarted from genesis, has none.
-pub async fn stored<P: ChainProperty>(
-	db: &Db,
-	chains: &[HostChain],
-) -> Result<BTreeMap<String, P>, DbError> {
-	let chains = chains.to_vec();
-	db.read(move |conn| {
-		let mut values = BTreeMap::new();
-		for chain in chains {
-			if let Some(value) = stored_for(conn, &chain)? {
-				values.insert(chain.chain_id, value);
+	/// The values `db` keeps for `chains`, by chain id.
+	///
+	/// A chain whose value was read when it had another genesis hash, as
+	/// before it restarted from genesis, has none.
+	async fn stored(db: &Db, chains: &[HostChain]) -> Result<BTreeMap<String, Self>, DbError> {
+		let chains = chains.to_vec();
+		db.read(move |conn| {
+			let mut values = BTreeMap::new();
+			for chain in chains {
+				if let Some(value) = stored_for(conn, &chain)? {
+					values.insert(chain.chain_id, value);
+				}
 			}
-		}
-		Ok(values)
-	})
-	.await
-}
+			Ok(values)
+		})
+		.await
+	}
 
-/// Replaces the value of `P` that `db` keeps for `chain` with `value`.
-///
-/// `None` keeps none. Answers whether that differs from what it kept for the
-/// chain's current genesis hash.
-pub async fn store<P: ChainProperty>(
-	db: &Db,
-	chain: &HostChain,
-	value: Option<P>,
-) -> Result<bool, DbError> {
-	let chain = chain.clone();
-	db.write(move |tx| {
-		let changed = stored_for(tx, &chain)? != value;
-		tx.execute(
-			r#"
-			DELETE FROM chain_properties
-			WHERE chain_id = ?1 AND property = ?2
-			"#,
-			rusqlite::params![chain.chain_id, P::NAME],
-		)?;
-		if let Some(value) = value {
+	/// Replaces the value `db` keeps for `chain` with `value`.
+	///
+	/// `None` keeps none. Answers whether that differs from what it kept for
+	/// the chain's current genesis hash.
+	async fn store(db: &Db, chain: &HostChain, value: Option<Self>) -> Result<bool, DbError> {
+		let chain = chain.clone();
+		db.write(move |tx| {
+			let changed = stored_for(tx, &chain)? != value;
 			tx.execute(
 				r#"
-				INSERT INTO chain_properties (chain_id, property, genesis_hash, value)
-				VALUES (?1, ?2, ?3, ?4)
+				DELETE FROM chain_properties
+				WHERE chain_id = ?1 AND property = ?2
 				"#,
-				rusqlite::params![chain.chain_id, P::NAME, &chain.genesis_hash[..], value.encode()],
+				rusqlite::params![chain.chain_id, Self::NAME],
 			)?;
-		}
-		Ok(changed)
-	})
-	.await
+			if let Some(value) = value {
+				tx.execute(
+					r#"
+					INSERT INTO chain_properties (chain_id, property, genesis_hash, value)
+					VALUES (?1, ?2, ?3, ?4)
+					"#,
+					rusqlite::params![
+						chain.chain_id,
+						Self::NAME,
+						&chain.genesis_hash[..],
+						value.encode()
+					],
+				)?;
+			}
+			Ok(changed)
+		})
+		.await
+	}
 }
 
 /// The value of `P` kept for `chain` under its current genesis hash, read in
