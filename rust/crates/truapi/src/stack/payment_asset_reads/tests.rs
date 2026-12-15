@@ -2,7 +2,6 @@ use std::{collections::HashMap, sync::Mutex};
 
 use futures::{executor, future::BoxFuture, stream::BoxStream};
 use parity_scale_codec::{Decode, Encode};
-use sp_crypto_hashing::{blake2_128, twox_128};
 use subxt::{ArcMetadata, client::OnlineClientAtBlock, config::SubstrateConfig};
 
 use super::*;
@@ -14,6 +13,7 @@ use crate::{
 	chain_runtime::{ChainRuntime, RuntimeFailure},
 	stack::KeptAsset,
 	store::open_memory_core_db,
+	test_support::{AssetMetadata, asset_details, assets_key},
 };
 
 /// Metadata of Paseo Asset Hub Next at spec 3004000, whose `Assets` pallet
@@ -71,37 +71,11 @@ fn services(cache_key: &str) -> StackServices {
 	}
 }
 
-/// A key of `Assets.{entry}` under `Blake2_128Concat`, as the pallet hashes
-/// its keys.
-fn assets_key(entry: &str, key: &[u8]) -> Vec<u8> {
-	[twox_128(b"Assets").as_slice(), &twox_128(entry.as_bytes()), &blake2_128(key), key].concat()
-}
-
-/// `AssetMetadata` as the pallet encodes it.
-#[derive(Encode)]
-struct MetadataFixture {
-	deposit: u128,
-	name: Vec<u8>,
-	symbol: Vec<u8>,
-	decimals: u8,
-	is_frozen: bool,
-}
-
-/// `AssetDetails` as the pallet encodes it, with a live status.
-fn details(is_sufficient: bool) -> Vec<u8> {
-	let account = [0x11_u8; 32];
-	(account, account, account, account, 1_000_000_u128, 0_u128, 1_u128)
-		.encode()
-		.into_iter()
-		.chain((is_sufficient, 3_u32, 2_u32, 0_u32, 0_u8).encode())
-		.collect()
-}
-
 /// What Paseo Next's chains hold of pUSD: its metadata and details on Asset
 /// Hub, and People's copy, which People does not count as sufficient.
 fn pusd() -> Vec<([u8; 32], Vec<u8>, Vec<u8>)> {
 	let id = 50_000_413_u32.encode();
-	let metadata = MetadataFixture {
+	let metadata = AssetMetadata {
 		deposit: 0,
 		name: b"Digital Dollar".to_vec(),
 		symbol: b"pUSD".to_vec(),
@@ -111,8 +85,8 @@ fn pusd() -> Vec<([u8; 32], Vec<u8>, Vec<u8>)> {
 	let location = hex::decode(PUSD_LOCATION).expect("hex");
 	vec![
 		(ASSET_HUB, assets_key("Metadata", &id), metadata.encode()),
-		(ASSET_HUB, assets_key("Asset", &id), details(true)),
-		(PEOPLE, assets_key("Asset", &location), details(false)),
+		(ASSET_HUB, assets_key("Asset", &id), asset_details(true)),
+		(PEOPLE, assets_key("Asset", &location), asset_details(false)),
 	]
 }
 
