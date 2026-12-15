@@ -141,10 +141,7 @@ Before a username claim, call
 `BundledStack`, with the core database directory, those services and a
 `DubCheckHostBridge` that reads People's storage by key. It returns the
 attester to claim with, or throws a `DubCheckError` that says why the app
-stops before it signs a claim: `OutOfService` when People would refuse it,
-`RestartRequired` when the app's next launch takes another DUB, or another
-People chain than the one that answered, and `Unreachable` when the DUB
-cannot be reached or names no attester and the next launch keeps it.
+stops before it signs a claim.
 [claim_check.rs](../../rust/crates/truapi/src/stack/claim_check.rs) describes
 the check.
 

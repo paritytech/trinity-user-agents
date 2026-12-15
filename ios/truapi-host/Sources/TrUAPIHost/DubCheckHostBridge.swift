@@ -10,20 +10,11 @@ public protocol DubCheckHostBridge: AnyObject, Sendable {
 }
 
 public extension BundledStack {
-    /// The attester a username claim names, once the core's check of the DUB
-    /// of `services` passed. `services` are those the app's own features took
-    /// from `launchServices(databaseDirectory:)` at launch. The package asks
-    /// the DUB for its attester, and fetches this stack's descriptor, with
-    /// URLSession. The core reads People through `people`, and keeps a newer
-    /// copy of the stack in the core database in `databaseDirectory`.
-    ///
-    /// Throws `DubCheckError.OutOfService` when People would refuse the
-    /// claim, `DubCheckError.RestartRequired` when the app's next launch
-    /// takes another DUB, or another People chain than the one that
-    /// answered, and `DubCheckError.Unreachable` when the DUB cannot be
-    /// reached or names no attester and the next launch keeps it. People that
-    /// cannot be read, or a chain the stack does not name as People, does
-    /// not stop the claim. Answers within 30 seconds of asking the DUB.
+    /// Checks the stack's DUB before a username claim and returns the attester
+    /// to claim with. Pass the services the app took from
+    /// `launchServices(databaseDirectory:)` and the same database directory.
+    /// ``checkStackDubForClaim(stack:databaseDirectory:services:callbacks:)``
+    /// describes the check and each `DubCheckError` it throws.
     func checkDubForClaim(
         databaseDirectory: String,
         services: StackServices,
