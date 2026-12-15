@@ -305,6 +305,8 @@
     <string name="spa_browser_menu_reload">Reload</string>
     <string name="spa_browser_menu_share">Share</string>
     <string name="spa_browser_menu_close_app">Close app</string>
+    <string name="product_update_notice_message">%1$s has an update</string>
+    <string name="product_update_notice_action">Update</string>
     <string name="spa_browser_page_no_app_surface">This app isn\'t available on this device.</string>
     <string name="product_resolution_error_malformed_manifest">This app is set up in a way Polkadot can\'t read. Contact the app\'s developer.</string>
     <string name="product_resolution_error_unknown">Couldn\'t load this app.</string>
@@ -319,6 +321,9 @@
     <string name="debug_menu_clear_jwt_token">Clear JWT token (none)</string>
     <string name="debug_menu_clear_jwt_token_stored">Clear JWT token (stored)</string>
     <string name="debug_menu_coinage_debug_widgets">Coinage debug overlays</string>
+    <string name="debug_menu_dotns_cache_restart_title">Restart required</string>
+    <string name="debug_menu_dotns_cache_restart_message">Clearing the DotNs cache restarts the app. Open products load their pages from the cached content and would break without a restart.</string>
+    <string name="debug_menu_dotns_cache_restart_confirm">Restart</string>
     <string name="debug_spa_browser_title">Open SPA URL</string>
     <string name="debug_spa_browser_url_hint">Enter SPA URL</string>
     <string name="debug_spa_browser_open">Open</string>

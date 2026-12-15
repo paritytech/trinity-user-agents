@@ -2,6 +2,7 @@ package io.paritytech.polkadotapp.app.root.presentation.debug
 
 import dagger.hilt.android.lifecycle.HiltViewModel
 import io.paritytech.polkadotapp.app.root.domain.debug.CollectLogsUseCase
+import io.paritytech.polkadotapp.app.root.domain.debug.DebugMenuInteractor
 import io.paritytech.polkadotapp.app.root.domain.debug.GetAddressUseCase
 import io.paritytech.polkadotapp.app.root.domain.debug.GetWalletMnemonicUseCase
 import io.paritytech.polkadotapp.app.root.presentation.root.RootRouter
@@ -12,7 +13,6 @@ import io.paritytech.polkadotapp.common.utils.Urls
 import io.paritytech.polkadotapp.common.utils.isEnabled
 import io.paritytech.polkadotapp.common.utils.launchUnit
 import io.paritytech.polkadotapp.feature_coinage_api.domain.debug.CoinageDebugSettings
-import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsResolver
 import io.paritytech.polkadotapp.feature_products_api.domain.browser.DevServerAddresses
 import io.paritytech.polkadotapp.feature_products_api.presentation.SpaBrowserPayload
 import io.paritytech.polkadotapp.tools_jwt_auth_impl.data.store.JWTTokenStore
@@ -27,10 +27,10 @@ class DebugMenuViewModel @Inject constructor(
     private val getAddressUseCase: GetAddressUseCase,
     private val getWalletMnemonicUseCase: GetWalletMnemonicUseCase,
     private val router: RootRouter,
-    private val dotNsResolver: DotNsResolver,
     private val jwtTokenStore: JWTTokenStore,
     private val coinageDebugSettings: CoinageDebugSettings,
     private val devServerAddresses: DevServerAddresses,
+    private val interactor: DebugMenuInteractor,
 ) : BaseViewModel(), DebugMenuContract {
     override val state = MutableStateFlow(
         DebugMenuState(
@@ -102,8 +102,7 @@ class DebugMenuViewModel @Inject constructor(
     }
 
     override fun onClearDotNsCacheClick() = launchUnit {
-        dotNsResolver.clearCache()
-        showMessage("DotNs cache cleared")
+        interactor.clearDotNsCacheAndRestart()
     }
 
     override fun onClearJWTTokenClick() {
