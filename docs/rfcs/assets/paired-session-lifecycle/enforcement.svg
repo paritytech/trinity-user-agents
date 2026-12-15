@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1260" height="540" viewBox="0 0 1260 540" role="img" aria-labelledby="enforcement-title enforcement-desc" font-family="Noto Sans, sans-serif">
   <title id="enforcement-title">Where a paired session is checked</title>
-  <desc id="enforcement-desc">The pairing host stores session keys and seed-derived secrets that script on the page can copy. Both the real host and a copy reach the signing host through the statement store. The Polkadot App asks the core whether a peer is still served before serving it, the browser signing host hands every message to the core, and the core keeps each pairing's record and the refused list.</desc>
+  <desc id="enforcement-desc">The pairing host stores session keys and seed-derived secrets that script on the page can copy. Both the real host and a copy reach the signing host through the statement store. The Polkadot App and the browser signing host hand every message to the core, and the core keeps each pairing's record and the refused list.</desc>
   <style>
     :root {
       --card: #EDF2F5;
@@ -64,12 +64,9 @@
   <path d="M 616 375.9 l -8 4.1 l 8 4.1 Z" fill="var(--ink)" />
   <path d="M 692 375.9 l 8 4.1 l -8 4.1 Z" fill="var(--ink)" />
 
-  <path d="M 900 128 H 992" fill="none" stroke="var(--ink)" stroke-width="1.7" />
-  <path d="M 992 123.9 l 8 4.1 l -8 4.1 Z" fill="var(--ink)" />
-  <text x="950" y="118" text-anchor="middle" font-size="14" font-weight="545" fill="var(--ink)">Still served?</text>
-  <path d="M 1000 164 H 908" fill="none" stroke="var(--state)" stroke-width="1.7" stroke-dasharray="5 3.5" />
-  <path d="M 908 159.9 l -8 4.1 l 8 4.1 Z" fill="var(--state)" />
-  <text x="950" y="184" text-anchor="middle" font-size="14" font-weight="650" fill="var(--state)">Serve or stop</text>
+  <path d="M 900 140 H 992" fill="none" stroke="var(--ink)" stroke-width="1.7" />
+  <path d="M 992 135.9 l 8 4.1 l -8 4.1 Z" fill="var(--ink)" />
+  <text x="950" y="130" text-anchor="middle" font-size="14" font-weight="545" fill="var(--ink)">Every message</text>
 
   <path d="M 900 380 H 992" fill="none" stroke="var(--ink)" stroke-width="1.7" />
   <path d="M 992 375.9 l 8 4.1 l -8 4.1 Z" fill="var(--ink)" />
@@ -100,8 +97,8 @@
   <rect x="700" y="84" width="200" height="112" rx="9" fill="var(--card)" />
   <text x="720" y="114" font-size="18" font-weight="700" fill="var(--ink)">Polkadot App</text>
   <text x="720" y="134" font-size="13" font-weight="545" fill="var(--caption)">iOS and Android</text>
-  <text x="720" y="160" font-size="13" font-weight="545" fill="var(--caption)">Own SSO transport, asks</text>
-  <text x="720" y="178" font-size="13" font-weight="545" fill="var(--caption)">before serving any peer</text>
+  <text x="720" y="160" font-size="13" font-weight="545" fill="var(--caption)">Carries statements,</text>
+  <text x="720" y="178" font-size="13" font-weight="545" fill="var(--caption)">shows what the core asks</text>
 
   <rect x="700" y="324" width="200" height="112" rx="9" fill="var(--card)" />
   <text x="720" y="354" font-size="18" font-weight="700" fill="var(--ink)">Browser host</text>

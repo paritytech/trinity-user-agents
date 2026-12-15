@@ -10,9 +10,10 @@ status: draft
 
 The signing host decides how long a paired session lives. It moves a session to new keys when the pairing host asks,
 refuses keys it has replaced, disconnected or expired, ends a pairing when it sees two holders of it, and ends every
-pairing 30 days after it began, however often its keys changed. The core enforces these rules for every signing host,
-including the Polkadot App on iOS and Android, which carry SSO messages over their own transport. Secrets derived from
-the user's seed cannot be revoked this way and are left to a follow-up issue.
+pairing 30 days after it began, however often its keys changed. The core enforces these rules for every signing host.
+The Polkadot App on iOS and Android first moves its SSO handling into the core, so the app only carries messages and
+shows what the core asks it to. Secrets derived from the user's seed cannot be revoked this way and are left to a
+follow-up issue.
 
 ## Motivation
 
@@ -40,10 +41,10 @@ The design has four parts:
 
 - the signing host serves key changes and ends a pairing it sees held twice
 - the signing host keeps each pairing's age and refuses stale keys
-- hosts that run their own SSO transport ask the core before serving a peer
+- SSO handling moves into the core on every signing host
 - enforcement ships after pairing hosts change keys
 
-![The pairing host stores session keys and seed-derived secrets that script on the page can copy. The real host and a copy both reach the signing side through the statement store. The Polkadot App asks the core whether a peer is still served before serving it, the browser signing host hands every message to the core, and the core keeps each pairing's record and the refused list.](assets/paired-session-lifecycle/enforcement.svg)
+![The pairing host stores session keys and seed-derived secrets that script on the page can copy. The real host and a copy both reach the signing side through the statement store. The Polkadot App and the browser signing host hand every message to the core, and the core keeps each pairing's record and the refused list.](assets/paired-session-lifecycle/enforcement.svg)
 
 ### Serving a key change
 
@@ -60,7 +61,7 @@ statement key over the account id it replaces, so it cannot move another session
   statement allowance for the new keys, so this bounds what a copy can spend by changing keys. The first change after
   pairing is not limited.
 - A change is answered `Rejected` when its new statement account is the old keys' account, or already belongs to a
-  pairing, live or ended. The signing host tells keys apart by their statement account.
+  live pairing. The signing host tells keys apart by their statement account.
 
 If a thief changes keys first, the real pairing host's next message arrives on replaced keys, and the pairing ends for
 both.
@@ -73,28 +74,34 @@ For each wallet, the signing host keeps a record of its pairings: when each bega
 and which keys replaced which. A pairing ends 30 days after it began. A pairing the record does not know counts as
 beginning when the record began.
 
-Replaced, expired, disconnected and revoked keys go on a refused list. The core checks it on every path that serves or
-resumes a peer, so no app can skip it. A `Disconnected` from the peer adds its keys to the list.
+Replaced, disconnected and revoked keys of a live pairing go on a refused list. The core checks it on every path that
+serves or resumes a peer, so no app can skip it. A `Disconnected` from the peer adds its keys to the list.
+
+When a pairing ends, the signing host drops it from the record along with every account it held. With key changes at
+most every 12 hours, that is at most about 60 accounts per pairing. Dropping them is safe because the signing host
+serves only keys its record knows: keys of an ended pairing are refused like any other unknown keys, and a key change
+can only come in on a live pairing's current keys.
 
 ![A message on the current keys of a pairing under 30 days old is served, unless it is a key change, which is accepted only when the new account is unused, 12 hours have passed since the last change and the host can register allowances. A message on keys a key change replaced gets the same answer again if it resends that change, and otherwise ends the pairing as held twice. Any other keys are refused.](assets/paired-session-lifecycle/message-checks.svg)
 
-The app learns when a peer moved to new keys, so it replaces its stored peer and can show when the device last changed
-keys in its list of paired devices. That notice, and the new ways a served pairing can end, are breaking changes to the
-Swift and Kotlin bindings. Both apps adopt them in the release that turns enforcement on.
+The core tells the app when a peer moved to new keys or a pairing ended, so the app's list of paired devices can show
+when each device last changed keys. That notice, and the new ways a pairing can end, are breaking changes to the Swift
+and Kotlin bindings.
 
-### Hosts that run their own transport
+### SSO in the core
 
-The Polkadot App on iOS and Android keeps its own SSO transport and hands each message to the core. The core can only
-refuse what reaches it, so it also tells such a host whether a peer is still served. The host asks before serving a
-peer, stops when told to, and does not serve a peer whose standing it cannot learn. The core's entry point that answers
-a request without checking standing refuses paired peers before enforcement ships.
+The Polkadot App on iOS and Android keeps its own SSO sessions, handshake and record of handled requests, and hands
+each message to the core to answer. The core can only refuse what reaches it, so these move into the core first: it
+keeps the paired peers, runs the handshake and processes every SSO message. The app carries statements and, through
+host callbacks, shows the approvals, paired devices and ended pairings the core reports. With every path that serves a
+peer in the core, the rules above hold on every signing host. That move is its own change and ships before enforcement.
 
-The browser signing host cannot register statement allowances, so it rejects every key change. Its pairings end at the
-30-day limit.
+The browser signing host already hands every message to the core. It cannot register statement allowances, so it
+rejects every key change, and its pairings end at the 30-day limit.
 
 ### Order of release
 
-Enforcement ships once key changes are in the deployed pairing hosts and both apps serve through the standing check.
+Enforcement ships once key changes are in the deployed pairing hosts and both apps hand SSO to the core.
 A pairing host that cannot change keys, such as host-papp or an older dot.li or CLI build, keeps working until the
 30-day limit and then has to pair again.
 
@@ -128,10 +135,20 @@ dot.li's change.
 - Anyone holding the keys can send `Disconnected` and make the user pair again. This fails safe. The pairing host
   checks the signer of a `Disconnected`, so it cannot be forged in the other direction.
 - Users scan a QR code again every 30 days.
+- Each key change claims a statement allowance slot for the new keys in the current day's period, and the replaced
+  keys' slot stays taken for the rest of that day. The People chain's `Resources` pallet grants a person 70 slots a
+  day and a lite person 50 on paseo-next-v2, both runtime parameters. A pairing that changes keys once a day
+  therefore spends one extra slot that day, and at most two with the 12-hour limit. The replaced keys' allowance
+  lasts until its day ends plus a two-day grace window, so for up to three days they can still write to the
+  statement store, though the signing host refuses them.
 - The pairing host's own record of when it paired stays, but it only stops an honest host.
 
 ## Open questions
 
+- Should a key change move the replaced keys' slot instead of claiming a new one? The pallet's
+  `replace_statement_store_account` does that without a fee and revokes the old allowance at once, but it needs a
+  signature from the replaced keys over the chain transaction, which the signing host does not hold. The pairing host
+  would have to sign it, which adds a round trip to every key change.
 - Should the signing host also end a session after 7 days without a key change? It shortens how long a thief holds the
   session of a device that went offline, at the cost of a QR scan after a week away.
 
