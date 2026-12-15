@@ -1,11 +1,13 @@
+import CoreData
 import Foundation
 import Keystore_iOS
 import Operation_iOS
 import AsyncExtensions
 import AsyncAlgorithms
 import Products
+import TrUAPIHost
 
-protocol ChatExtensionDiscoverContextProtocol {
+protocol ChatExtensionDiscoverContextProtocol: ChatProductRoomDeclaring, ChatProductFeedApplying {
     @discardableResult
     func sendNewMessage(
         from chatBot: ChatExtensionBotProtocol,
@@ -20,6 +22,8 @@ protocol ChatExtensionDiscoverContextProtocol {
         messageDeliveryDelay: MessageDeliveryDelay
     ) async throws -> Chat.LocalMessage
 
+    /// Stores a message of the bot in one of its rooms. Throws `ChatRoomError.unknownRoom` for a room that the
+    /// store does not hold when the message is written.
     @discardableResult
     func sendNewMessage(
         from chatBot: ChatExtensionBotProtocol,
@@ -35,10 +39,30 @@ protocol ChatExtensionDiscoverContextProtocol {
         icon: String?
     ) async throws -> Chat.RoomCreationStatus
 
+    /// Keeps the footer of a room. Nil removes the stored footer, so the room shows the text input.
     func setRoomFooter(
         for chatBot: ChatExtensionBotProtocol,
         roomId: String,
-        footer: Chat.RoomFooter
+        footer: Chat.RoomFooter?
+    ) async throws
+
+    /// Removes a room of the product with its messages and its declarations. Any other id changes nothing.
+    func deleteRoom(for chatBot: ChatExtensionBotProtocol, roomId: String) async throws
+
+    /// Replaces the name and the placeholder of a room and changes its icon. The native chat draws no description.
+    func setRoomMetadata(
+        for chatBot: ChatExtensionBotProtocol,
+        roomId: String,
+        name: String,
+        icon: Chat.RoomIconChange,
+        placeholder: String?
+    ) async throws
+
+    /// Replaces the chat-list preview of a room and leaves the rest of the room alone.
+    func setRoomPreview(
+        for chatBot: ChatExtensionBotProtocol,
+        roomId: String,
+        preview: ChatRoomPreview
     ) async throws
 
     func subscribeRooms(
@@ -86,34 +110,31 @@ actor ChatExtensionDiscoverContext {
     let messageRepository: AnyDataProviderRepository<Chat.LocalMessage>
     let storageFacade: StorageFacadeProtocol
     let chatRepository: AnyDataProviderRepository<Chat.LocalModel>
-    let roomMetadataRepository: AnyDataProviderRepository<Chat.RoomMetadataUpdate>
     let roomFooterRepository: AnyDataProviderRepository<Chat.RoomFooterUpdate>
     let chatsProviderFactory: ChatContactDataProviderMaking
+    let roomRemover: ChatRoomRemoving
+    let messageOrderAllocator: ChatMessageOrderAllocating
 
     init(
         settings: SettingsManagerProtocol & ChatExtensionBotSettings,
         storageFacade: StorageFacadeProtocol,
         operationQueue: OperationQueue,
-        logger: LoggerProtocol
+        logger: LoggerProtocol,
+        messageOrderAllocator: ChatMessageOrderAllocating = FileChatMessageOrderAllocator.shared
     ) {
         self.settings = settings
         self.storageFacade = storageFacade
+        self.messageOrderAllocator = messageOrderAllocator
 
         messageRepository = AnyDataProviderRepository(
             storageFacade.createRepository(
-                mapper: AnyCoreDataMapper(ChatMessageEntityMapper())
+                mapper: AnyCoreDataMapper(ChatMessageEntityMapper(orderAllocator: messageOrderAllocator))
             )
         )
 
         chatRepository = AnyDataProviderRepository(
             storageFacade.createRepository(
                 mapper: AnyCoreDataMapper(ChatModelMapper())
-            )
-        )
-
-        roomMetadataRepository = AnyDataProviderRepository(
-            storageFacade.createRepository(
-                mapper: AnyCoreDataMapper(ChatRoomMetadataUpdateMapper())
             )
         )
 
@@ -128,6 +149,8 @@ actor ChatExtensionDiscoverContext {
             operationQueue: operationQueue,
             logger: logger
         )
+
+        roomRemover = ChatRoomRemover(databaseService: storageFacade.databaseService)
     }
 }
 
@@ -336,43 +359,17 @@ extension ChatExtensionDiscoverContext: ChatExtensionDiscoverContextProtocol {
         icon: String?
     ) async throws -> Chat.RoomCreationStatus {
         let chatId = Chat.Id.chatExtension(chatBot.identifier, roomId: roomId)
+        let roomMetadata = Chat.RoomMetadata(chatRelativeId: roomId, name: name, icon: icon)
 
-        let existingChat = try await chatRepository
-            .fetchOperation(by: { chatId.rawRepresentation }, options: RepositoryFetchOptions())
-            .asyncExecute()
-
-        let roomMetadata = Chat.RoomMetadata(
-            chatRelativeId: roomId,
-            name: name,
-            icon: icon
-        )
-
-        // A product registers its room on every start and truapi has no call that updates one, so
-        // this is how a room placed before the product ran (`HostPlacedRoomPlacer`) gets its icon.
-        if let existingChat {
-            if existingChat.roomMetadata != roomMetadata {
-                let update = Chat.RoomMetadataUpdate(chatId: chatId, metadata: roomMetadata)
-                try await roomMetadataRepository.saveOperation({ [update] }, { [] }).asyncExecute()
-            }
-
-            return .exists
+        return try await storageFacade.databaseService.performWrite { context in
+            try Self.upsertRoom(chatId, metadata: roomMetadata, in: context).1
         }
-
-        let chat = Chat.LocalModel.newChatWithRoom(
-            extensionId: chatBot.identifier,
-            roomId: roomId,
-            roomMetadata: roomMetadata
-        )
-
-        try await chatRepository.saveOperation({ [chat] }, { [] }).asyncExecute()
-
-        return .new
     }
 
     func setRoomFooter(
         for chatBot: ChatExtensionBotProtocol,
         roomId: String,
-        footer: Chat.RoomFooter
+        footer: Chat.RoomFooter?
     ) async throws {
         let chatId = Chat.Id.chatExtension(chatBot.identifier, roomId: roomId)
 
@@ -384,12 +381,38 @@ extension ChatExtensionDiscoverContext: ChatExtensionDiscoverContextProtocol {
             throw RoomFooterError.unknownRoom(roomId)
         }
 
-        guard (existingChat.roomFooter ?? .textInput) != footer else {
+        guard existingChat.roomFooter != footer else {
             return
         }
 
         let update = Chat.RoomFooterUpdate(chatId: chatId, footer: footer)
         try await roomFooterRepository.saveOperation({ [update] }, { [] }).asyncExecute()
+    }
+
+    func deleteRoom(for chatBot: ChatExtensionBotProtocol, roomId: String) async throws {
+        try await roomRemover.removeRoom(.chatExtension(chatBot.identifier, roomId: roomId))
+    }
+
+    func setRoomMetadata(
+        for chatBot: ChatExtensionBotProtocol,
+        roomId: String,
+        name: String,
+        icon: Chat.RoomIconChange,
+        placeholder: String?
+    ) async throws {
+        let chatId = try await requireRoom(of: chatBot, roomId: roomId)
+        try await saveDeclaration(
+            Chat.RoomNameUpdate(chatId: chatId, name: name, icon: icon, placeholder: placeholder)
+        )
+    }
+
+    func setRoomPreview(
+        for chatBot: ChatExtensionBotProtocol,
+        roomId: String,
+        preview: ChatRoomPreview
+    ) async throws {
+        let chatId = try await requireRoom(of: chatBot, roomId: roomId)
+        try await saveDeclaration(Chat.RoomPreviewUpdate(chatId: chatId, preview: preview))
     }
 
     func subscribeRooms(
@@ -416,8 +439,18 @@ extension ChatExtensionDiscoverContext: ChatExtensionDiscoverContextProtocol {
             roomId: roomId,
             content: newContent
         )
+        let mapper = ChatMessageEntityMapper(orderAllocator: messageOrderAllocator)
 
-        try await messageRepository.saveOperation({ [message] }, { [] }).asyncExecute()
+        // The room check and the insert share one transaction, so a delete cannot commit between them.
+        try await storageFacade.databaseService.performWrite { context in
+            let chat: CDChat? = try context.first(for: .chat(for: message.chatId.rawRepresentation))
+            guard chat != nil else {
+                throw ChatRoomError.unknownRoom(roomId)
+            }
+
+            let entity = try context.insertNew(CDChatMessage.self)
+            try mapper.populate(entity: entity, from: message, using: context)
+        }
 
         return message
     }

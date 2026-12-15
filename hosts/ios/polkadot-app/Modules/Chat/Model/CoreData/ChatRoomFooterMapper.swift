@@ -5,7 +5,8 @@ import CoreData
 extension Chat {
     struct RoomFooterUpdate {
         let chatId: Chat.Id
-        let footer: Chat.RoomFooter
+        /// Nil removes the stored footer, so the room shows the text input.
+        let footer: Chat.RoomFooter?
     }
 }
 
@@ -36,7 +37,7 @@ extension ChatRoomFooterMapper: CoreDataMapperProtocol {
             throw MappingError.missingChat
         }
 
-        entity.footer = try model.footer.storedValue
+        entity.footer = try model.footer?.storedValue
     }
 }
 
