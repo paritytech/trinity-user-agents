@@ -14,7 +14,6 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.ProductMes
 import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.ProductParticipant
 import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.ProductRoomMessage
 import io.paritytech.polkadotapp.feature_chats_impl.domain.roomPolicy.ChatRoomPolicy
-import io.paritytech.polkadotapp.feature_chats_impl.domain.roomPolicy.preview
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -138,16 +137,6 @@ class ProductRoomSummaryTest {
 
         assertEquals("m1", (preview.content as ChatMessage.Content.ReactionRemoved).messageId)
         assertSame(ChatMessageOrigin.User, preview.origin)
-    }
-
-    // A preview stored with the message content of the app still shows its message: the core reads it without one.
-    @Test
-    fun `the message of a legacy preview shows when the core gives the host line`() {
-        val legacy = policy.copy(legacyPreview = preview(lastMessage = message("m1", ProductParticipant.PRODUCT, "old")))
-
-        val preview = (summary.withListRow(hostRow, legacy, extension = null).preview as ChatPreview.Message).message
-
-        assertEquals("old", (preview.content as ChatMessage.Content.Text).text)
     }
 
     @Test

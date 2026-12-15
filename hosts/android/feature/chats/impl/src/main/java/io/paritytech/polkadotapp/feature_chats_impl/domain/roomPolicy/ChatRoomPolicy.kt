@@ -2,8 +2,6 @@ package io.paritytech.polkadotapp.feature_chats_impl.domain.roomPolicy
 
 import io.paritytech.polkadotapp.common.domain.model.DataByteArray
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomDeclarations
-import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomPreviewModel
-import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.ProductRoomRules
 import uniffi.truapi.ChatListRow
 import uniffi.truapi.ChatListRowFacts
 import uniffi.truapi.chatListRow
@@ -15,8 +13,6 @@ import uniffi.truapi.chatListRow
 data class ChatRoomPolicy(
     val storedConfig: DataByteArray?,
     val storedPreview: DataByteArray?,
-    /** A preview whose messages the core cannot read. The row takes its messages from here. */
-    val legacyPreview: ChatRoomPreviewModel?,
     val description: String?,
     /** The text that the room screen shows while the room has no messages. */
     val placeholder: String?,
@@ -28,7 +24,6 @@ data class ChatRoomPolicy(
         ChatListRowFacts(
             storedConfig = storedConfig?.value,
             storedPreview = storedPreview?.value,
-            layout = ProductRoomRules.layout,
             hostUnseenReaction = hostUnseenReaction,
         ),
     )
@@ -38,7 +33,6 @@ data class ChatRoomPolicy(
         val Defaults = ChatRoomPolicy(
             storedConfig = null,
             storedPreview = null,
-            legacyPreview = null,
             description = null,
             placeholder = null,
             configGeneration = 0,
@@ -50,7 +44,6 @@ data class ChatRoomPolicy(
             return ChatRoomPolicy(
                 storedConfig = declarations.storedConfig,
                 storedPreview = declarations.storedPreview,
-                legacyPreview = declarations.legacyPreview,
                 description = declarations.metadata.description,
                 placeholder = declarations.metadata.placeholder,
                 configGeneration = declarations.configGeneration,

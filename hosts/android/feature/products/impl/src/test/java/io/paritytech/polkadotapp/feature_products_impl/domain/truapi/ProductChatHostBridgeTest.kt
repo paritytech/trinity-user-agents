@@ -250,8 +250,8 @@ class ProductChatHostBridgeTest {
     @Test
     fun `a declared config is answered as declared`() = runTest {
         val messaging = mockk<ProductChatMessaging>()
-        // The frozen bytes the store keeps for `reactionDetails` in the Android layout.
-        val declared = byteArrayOf(0, 1, 0, 0, 0, 0, 0)
+        // The stored bytes of that config, as the core pins them: productSource unset, reactionDetails set.
+        val declared = byteArrayOf(0, 1)
         every { messaging.subscribeChatRooms() } returns flowOf(listOf(ProductChatRoom(ROOM, RoomParticipation.ROOM_HOST)))
         coEvery { messaging.roomDeclarations(ProductChatIdParameter(ROOM)) } returns Result.success(
             ChatRoomDeclarations(
@@ -259,7 +259,6 @@ class ProductChatHostBridgeTest {
                 configGeneration = 1,
                 metadata = ChatRoomMetadataModel(description = null, placeholder = null),
                 storedPreview = null,
-                legacyPreview = null,
             ),
         )
 

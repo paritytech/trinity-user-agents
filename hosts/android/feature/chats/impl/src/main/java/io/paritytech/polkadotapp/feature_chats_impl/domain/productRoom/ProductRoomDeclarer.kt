@@ -60,7 +60,7 @@ class ProductRoomDeclarer @Inject constructor(
         }
 
     private suspend fun applyConfig(chatId: ChatId, config: ChatRoomConfig) {
-        when (val decision = chatRoomConfigDecision(declarationsWriter.storedConfig(chatId), config, ProductRoomRules.support, ProductRoomRules.layout)) {
+        when (val decision = chatRoomConfigDecision(declarationsWriter.storedConfig(chatId), config, ProductRoomRules.support)) {
             ChatRoomConfigDecision.Unsupported -> throw UnsupportedChatRoomConfigException()
             ChatRoomConfigDecision.Unchanged -> Unit
             is ChatRoomConfigDecision.Store -> {
@@ -90,7 +90,7 @@ class ProductRoomDeclarer @Inject constructor(
     }
 
     suspend fun setPreview(extensionId: ChatExtensionId, chatId: ChatId, preview: ChatRoomPreview): Result<Unit> =
-        declare(extensionId, chatId) { declarationsWriter.setPreview(chatId, encodeChatRoomPreview(preview, ProductRoomRules.layout)) }
+        declare(extensionId, chatId) { declarationsWriter.setPreview(chatId, encodeChatRoomPreview(preview)) }
 
     /** Removes the room with its messages and declarations. A room of another extension, or none, changes nothing. */
     suspend fun deleteRoom(extensionId: ChatExtensionId, chatId: ChatId): Result<Unit> = runCancellableCatching {

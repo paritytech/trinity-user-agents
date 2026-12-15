@@ -5,9 +5,6 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.ChatRoomDeclarationsRe
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatId
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomDeclarations
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomMetadataModel
-import io.paritytech.polkadotapp.feature_chats_impl.data.repository.CustomContentDecoder
-import io.paritytech.polkadotapp.feature_chats_impl.data.repository.MatchRendererCustomContentDecoder
-import io.paritytech.polkadotapp.feature_chats_impl.domain.middleware.ChatExtensionRegistry
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.toLocal
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -39,12 +36,11 @@ interface ChatRoomDeclarationsWriter {
 
 class RealChatRoomDeclarationsRepository @Inject constructor(
     private val dao: ChatRoomDeclarationsDao,
-    private val extensionRegistry: ChatExtensionRegistry,
 ) : ChatRoomDeclarationsRepository, ChatRoomDeclarationsWriter {
     override fun observe(chatId: ChatId): Flow<ChatRoomDeclarations?> =
-        dao.observe(chatId.toLocal()).map { it?.toDomain(contentDecoder()) }.distinctUntilChanged()
+        dao.observe(chatId.toLocal()).map { it?.toDomain() }.distinctUntilChanged()
 
-    override suspend fun get(chatId: ChatId): ChatRoomDeclarations? = dao.get(chatId.toLocal())?.toDomain(contentDecoder())
+    override suspend fun get(chatId: ChatId): ChatRoomDeclarations? = dao.get(chatId.toLocal())?.toDomain()
 
     override suspend fun storedConfig(chatId: ChatId): ByteArray? = dao.get(chatId.toLocal())?.config
 
@@ -66,8 +62,4 @@ class RealChatRoomDeclarationsRepository @Inject constructor(
         @Suppress("UNCHECKED_CAST")
         return result as R
     }
-
-    private suspend fun contentDecoder(): CustomContentDecoder = MatchRendererCustomContentDecoder(
-        extensionRegistry.getAllExtensions().flatMap { it.customMessageRenderers() }.associateBy { it.id },
-    )
 }

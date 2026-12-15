@@ -12,14 +12,13 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.extension.RoomIconChan
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.RoomMetadata
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatId
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomMetadataModel
-import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.ProductRoomRules
 import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.UnknownChatRoomException
 import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.UnsupportedChatRoomConfigException
 import io.paritytech.polkadotapp.feature_chats_api.domain.usecase.DeleteRoomUseCase
 import io.paritytech.polkadotapp.feature_chats_impl.data.declarations.ChatRoomDeclarationsWriter
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ChatMessageRepository
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ChatRoomRepository
-import io.paritytech.polkadotapp.feature_chats_impl.domain.roomPolicy.storedConfigBytes
+import io.paritytech.polkadotapp.feature_chats_impl.domain.roomPolicy.configBytes
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -74,13 +73,13 @@ class ProductRoomDeclarerTest {
 
         declarer.setPreview(extensionId, room, preview)
 
-        assertEquals(preview, decodeChatRoomPreview(requireNotNull(writer.preview), ProductRoomRules.layout))
+        assertEquals(preview, decodeChatRoomPreview(requireNotNull(writer.preview)))
     }
 
     @Test
     fun `ROOM-CFG-002 the same configuration writes nothing and keeps the generation`() = runBlocking<Unit> {
         withRoomExisting(true)
-        writer.config = storedConfigBytes(DEFAULT)
+        writer.config = configBytes(DEFAULT)
 
         create(DEFAULT)
 
@@ -104,7 +103,7 @@ class ProductRoomDeclarerTest {
 
         create(reactionDetails)
 
-        assertArrayEquals(storedConfigBytes(reactionDetails), writer.config)
+        assertArrayEquals(configBytes(reactionDetails), writer.config)
         assertEquals(1, writer.generation)
         assertArrayEquals(byteArrayOf(1), writer.preview)
         coVerify(exactly = 0) { chatMessageRepository.deleteAllChatMessages(any()) }
@@ -115,7 +114,7 @@ class ProductRoomDeclarerTest {
     @Test
     fun `ROOM-CFG-001 a change of product source discards the messages and the preview in the transaction`() = runBlocking<Unit> {
         withRoomExisting(true)
-        writer.config = storedConfigBytes(DEFAULT.copy(productSource = true))
+        writer.config = configBytes(DEFAULT.copy(productSource = true))
         writer.preview = byteArrayOf(1)
         coEvery { chatMessageRepository.deleteAllChatMessages(room) } answers { assertTrue(writer.inTransaction) }
 

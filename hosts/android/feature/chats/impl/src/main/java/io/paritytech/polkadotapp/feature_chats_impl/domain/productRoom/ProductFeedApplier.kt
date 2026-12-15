@@ -7,7 +7,6 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessage
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageOrigin
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageReaction
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageReactionContent
-import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.ProductFeedListeners
 import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.ProductFeedUpdateModel
 import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.ProductMessageIds
 import io.paritytech.polkadotapp.feature_chats_impl.data.declarations.ChatRoomDeclarationsWriter
@@ -15,7 +14,6 @@ import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ChatMessageR
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ChatRoomRepository
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.CustomContentDecoder
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.MessageRevisionRepository
-import timber.log.Timber
 import uniffi.truapi.ChatFeedApply
 import uniffi.truapi.ChatFeedApplyOutcome
 import uniffi.truapi.ChatFeedMatches
@@ -43,7 +41,6 @@ class ProductFeedApplier @Inject constructor(
     private val messageRevisionRepository: MessageRevisionRepository,
     private val chatRoomRepository: ChatRoomRepository,
     private val declarationsWriter: ChatRoomDeclarationsWriter,
-    private val feedListeners: ProductFeedListeners,
 ) {
     /** The room and the messages [read] names, read in one transaction that ends before this returns. */
     suspend fun read(
@@ -87,9 +84,6 @@ class ProductFeedApplier @Inject constructor(
 
         if (outcome is ChatFeedApplyOutcome.Committed) {
             stored.forEach(announce)
-            if (apply.write is ChatFeedWrite.ShowOnly && !feedListeners.deliver(chatId, update)) {
-                Timber.d("truapi.chat.updateFeed: no open room shows the update")
-            }
         }
         outcome
     }
