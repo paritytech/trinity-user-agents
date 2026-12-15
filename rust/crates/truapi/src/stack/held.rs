@@ -26,11 +26,9 @@ pub struct HeldCopy {
 impl HeldCopy {
 	/// Whether the core can switch to `newer` while it runs: nothing it built
 	/// its services from differs, the generation included, so the chains it
-	/// uses did not restart. The [`StackServices`](super::StackServices) a
-	/// host's own features took at launch stay the same apart from their
-	/// chains and payment asset: `newer` may move a chain's endpoints, add,
-	/// drop or restart a chain other than the relay, Asset Hub, People and
-	/// Bulletin, or change the payment asset.
+	/// uses did not restart.
+	/// [`StackStatus::restart_required`](super::StackStatus::restart_required)
+	/// says what such a copy may still change.
 	pub fn runs_as(&self, newer: &Self) -> bool {
 		self.stack == newer.stack && self.services == newer.services
 	}

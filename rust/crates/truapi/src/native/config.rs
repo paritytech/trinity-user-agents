@@ -58,10 +58,7 @@ pub struct HostRuntimeConfig {
 	/// as [`BundledStack::launch_services`] gave them. Whenever the copy the
 	/// next start reads gives others,
 	/// [`StackStatus::restart_required`](crate::platform::StackStatus::restart_required)
-	/// is set. That happens, for example, when an earlier runtime in the same
-	/// process stored a newer copy after the host read them, or when the core
-	/// stores a newer copy that moves a chain's endpoints, or adds, drops or
-	/// restarts a chain other than the relay, Asset Hub, People and Bulletin.
+	/// is set, and its doc says when that happens.
 	/// `None` for a host whose features read none.
 	#[uniffi(default)]
 	pub launch_services: Option<StackServices>,
