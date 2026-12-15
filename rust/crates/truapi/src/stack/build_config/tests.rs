@@ -48,6 +48,11 @@ fn parse_refuses_a_config_outside_the_format() {
 				config["reservedValues"]["extraTlds"] = json!(["test"]);
 			}),
 		),
+		(
+			"with chain ids",
+			refused(|config| config["chainIds"] = json!({ "People": "nightly-people" })),
+		),
+		("chain id not a string", refused(|config| config["chainIds"] = json!({ "People": 7 }))),
 		("not an object", refused(|config| *config = json!([]))),
 		(
 			"misspelt policy field",
@@ -89,6 +94,8 @@ fn parse_refuses_a_config_outside_the_format() {
 		[
 			("as written", None),
 			("with extra values", None),
+			("with chain ids", None),
+			("chain id not a string", Some("malformed")),
 			("not an object", Some("malformed")),
 			("misspelt policy field", Some("malformed")),
 			("unknown field", Some("malformed")),
@@ -109,6 +116,8 @@ fn parse_refuses_a_config_outside_the_format() {
 
 /// `stack verify --config` checks the copy the config names under the policy
 /// it wrote, so the reader keeps every extra value and names `<name>.json`.
+/// The apps keep their data under these chain ids, so the reader keeps each
+/// one exactly as written.
 #[test]
 fn parse_reads_the_policy_and_names_the_copy() {
 	let hash = [0xab; 32];
@@ -118,12 +127,28 @@ fn parse_reads_the_policy_and_names_the_copy() {
 		"extraGenesisHashes": [format!("0x{}", hex::encode(hash))],
 		"extraTlds": ["test"],
 	});
+	written["chainIds"] = json!({ "People": "nightly-people", "Relay": "nightly-relay" });
 
 	let read = BuildConfig::parse(written.to_string().as_bytes()).expect("config reads");
 
 	let ReservedValuesPolicy { allowed, extra_genesis_hashes, extra_tlds } = read.reserved_values();
 	assert_eq!(
-		(read.descriptor_file_name(), *allowed, extra_genesis_hashes.clone(), extra_tlds.clone()),
-		("paseo-next-v2.json".to_owned(), false, vec![hash], vec!["test".to_owned()])
+		(
+			read.descriptor_file_name(),
+			*allowed,
+			extra_genesis_hashes.clone(),
+			extra_tlds.clone(),
+			read.chain_ids().clone(),
+		),
+		(
+			"paseo-next-v2.json".to_owned(),
+			false,
+			vec![hash],
+			vec!["test".to_owned()],
+			BTreeMap::from([
+				("People".to_owned(), "nightly-people".to_owned()),
+				("Relay".to_owned(), "nightly-relay".to_owned()),
+			]),
+		)
 	);
 }

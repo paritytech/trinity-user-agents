@@ -1,11 +1,6 @@
 use super::*;
 use crate::test_support::{TEST_STACK_PEOPLE, published_test_descriptor};
 
-/// The id of the known stack `name`.
-fn known_stack_id(name: &str) -> String {
-	known_stack(name).expect("a known stack").stack_id()
-}
-
 /// The test stack's descriptor in `generation`, with People on `people`.
 fn descriptor(generation: &str, people: [u8; 32]) -> Descriptor {
 	serde_json::from_value(published_test_descriptor(1, generation, people))
@@ -22,58 +17,40 @@ fn pairs(ids: [(&str, &str); 5]) -> Vec<(String, String)> {
 }
 
 /// The apps keep payment records and other data under the ids their chain
-/// config gives each chain, so a relay, Asset Hub, People or Bulletin chain of
-/// a stack they ship with keeps that id. Any other role, such as previewnet's
-/// Web3Storage, and every chain of another stack get an id of their own, so
-/// two stacks never share one and a stack's data never shows up as another's.
+/// config gives each chain, so a chain whose role the build config lists
+/// keeps the id given there. Any other chain, such as Web3Storage here, gets
+/// an id of its own with its stack's id in it, so two stacks never share one
+/// and a stack's data never shows up as another's.
 #[test]
-fn a_chain_keeps_the_id_the_apps_stored_it_under_and_any_other_gets_its_own() {
+fn a_chain_keeps_the_id_its_build_config_gives_and_any_other_gets_its_own() {
 	let mut descriptor = descriptor("first", TEST_STACK_PEOPLE);
 	let mut web3_storage = descriptor.chains[2].clone();
 	web3_storage.role = "Web3Storage".to_owned();
 	descriptor.chains.push(web3_storage);
-	let ids_on = |stack_id: &str| ids(HostChain::of_stack(stack_id, &descriptor));
-	let polkadot = known_stack_id("polkadot");
-	let paseo_next = known_stack_id("paseo-next-v2");
+	let release_ids = BTreeMap::from([
+		("Relay".to_owned(), "release-relay".to_owned()),
+		("People".to_owned(), "release-people".to_owned()),
+	]);
+	let ids_on = |stack_id: &str, chain_ids: &BTreeMap<String, String>| {
+		ids(HostChain::of_stack(stack_id, &descriptor, chain_ids))
+	};
 
 	assert_eq!(
-		[
-			ids_on(&polkadot),
-			ids_on(&paseo_next),
-			ids_on(&known_stack_id("previewnet")),
-			ids_on("0xabcd"),
-		],
+		[ids_on("0xabcd", &release_ids), ids_on("0xf04c", &BTreeMap::new())],
 		[
 			pairs([
 				("Relay", "release-relay"),
-				("AssetHub", "release-ah"),
-				("People", "release-people"),
-				("Bulletin", "release-bulletin"),
-				("Web3Storage", &format!("{polkadot}/Web3Storage")),
-			]),
-			pairs([
-				("Relay", "nightly-relay"),
-				("AssetHub", "nightly-ah"),
-				("People", "nightly-people"),
-				("Bulletin", "nightly-bulletin"),
-				("Web3Storage", &format!("{paseo_next}/Web3Storage")),
-			]),
-			pairs([
-				("Relay", "preview-relay"),
-				("AssetHub", "preview-ah"),
-				("People", "preview-people"),
-				("Bulletin", "preview-bulletin"),
-				(
-					"Web3Storage",
-					"0x4d43362f03d5511632a210632d1fb7760b5a663580f12ffca34619f79357e239/Web3Storage",
-				),
-			]),
-			pairs([
-				("Relay", "0xabcd/Relay"),
 				("AssetHub", "0xabcd/AssetHub"),
-				("People", "0xabcd/People"),
+				("People", "release-people"),
 				("Bulletin", "0xabcd/Bulletin"),
 				("Web3Storage", "0xabcd/Web3Storage"),
+			]),
+			pairs([
+				("Relay", "0xf04c/Relay"),
+				("AssetHub", "0xf04c/AssetHub"),
+				("People", "0xf04c/People"),
+				("Bulletin", "0xf04c/Bulletin"),
+				("Web3Storage", "0xf04c/Web3Storage"),
 			]),
 		]
 	);
@@ -88,25 +65,25 @@ fn a_chain_keeps_the_id_the_apps_stored_it_under_and_any_other_gets_its_own() {
 #[test]
 fn the_cache_key_moves_with_the_chain_and_the_stack_not_with_its_endpoints() {
 	let cache_keys = |stack_id: &str, descriptor: &Descriptor| -> Vec<String> {
-		let chains = HostChain::of_stack(stack_id, descriptor);
+		let chains = HostChain::of_stack(stack_id, descriptor, &BTreeMap::new());
 		chains.into_iter().map(|chain| chain.cache_key).collect()
 	};
-	let stack_id = known_stack_id("paseo-next-v2");
+	let stack_id = "0xabcd";
 	let first = descriptor("first", TEST_STACK_PEOPLE);
 	let mut moved_endpoint = first.clone();
 	moved_endpoint.chains[2].rpc = vec!["wss://moved.test.invalid".to_owned()];
 	let people_wiped = descriptor("first", [0xa9; 32]);
 	let next_generation = descriptor("second", TEST_STACK_PEOPLE);
 
-	let before = cache_keys(&stack_id, &first);
+	let before = cache_keys(stack_id, &first);
 	let changed = |after: Vec<String>| -> Vec<bool> {
 		before.iter().zip(&after).map(|(before, after)| before != after).collect()
 	};
 	assert_eq!(
 		[
-			changed(cache_keys(&stack_id, &moved_endpoint)),
-			changed(cache_keys(&stack_id, &people_wiped)),
-			changed(cache_keys(&stack_id, &next_generation)),
+			changed(cache_keys(stack_id, &moved_endpoint)),
+			changed(cache_keys(stack_id, &people_wiped)),
+			changed(cache_keys(stack_id, &next_generation)),
 			changed(cache_keys("0xf04c", &first)),
 		],
 		[

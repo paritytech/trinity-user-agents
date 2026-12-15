@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde_json::json;
 
 use super::*;
@@ -33,7 +35,7 @@ fn held(edit: impl FnOnce(&mut serde_json::Value), bundled: &NamedServices) -> H
 	)
 	.expect("the test stack's descriptor names a stack");
 	let services = NamedServices::from(&descriptor).filled_from(bundled);
-	HeldCopy { descriptor, stack, services }
+	HeldCopy { descriptor, stack, services, chain_ids: BTreeMap::new() }
 }
 
 /// A bundled copy that names everything a host needs.
