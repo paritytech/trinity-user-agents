@@ -596,11 +596,10 @@ The rules of the Chat Extension v2 product rooms that a host stores live in
 `truapi::host_logic::chat_rooms`. The host keeps the rows in its own database.
 In its write transaction it reads the facts, calls the rule, and writes the
 answer. The rules cover feed updates and the room-scoped ids of pushed
-messages, the configuration of `createRoom`, `deleteRoom`, the stored
-declaration bytes in each host's layout, the room policy, footer and
-placeholder, and the chat list row and order. They are pure and synchronous.
-The iOS and Android hosts call them as free functions. The WASM export
-`chatRoomRule` runs the feed lookup and the feed, configuration and deletion
+messages, the configuration of `createRoom`, the stored declaration bytes in
+each host's layout, and the chat list row and order. They are pure and
+synchronous. The iOS and Android hosts call them as free functions. The WASM
+export `chatRoomRule` runs the feed preparation and the feed and configuration
 decisions from SCALE bytes; the web test host (`createMockHost` with its
 `chatRoomRule` option) uses it, and no production web host does yet.
 

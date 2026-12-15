@@ -5,14 +5,15 @@ use parity_scale_codec::{Decode, Encode};
 
 use super::message_id;
 
-/// What a host reads before it decides a feed update, and what the decision
-/// needs from the update.
+/// A feed update prepared for its decision: what a host reads before it
+/// decides the update, and what the decision needs from the update.
 ///
-/// [`chat_feed_lookup`] makes it from the update, so the update crosses the
-/// binding once. The decision then takes only this lookup and the facts.
+/// [`prepare_chat_feed_update`] makes it from the update, so the update
+/// crosses the binding once. [`chat_feed_decision`] then takes only this and
+/// the facts.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
-pub struct ChatFeedLookup {
+pub struct PreparedChatFeedUpdate {
 	/// The kind of the update, with the values of the update that the
 	/// decision uses.
 	pub change: ChatFeedChange,
@@ -93,7 +94,7 @@ pub enum ChatMessageAuthor {
 	Other,
 }
 
-/// A message that the host found at one of the ids of a lookup.
+/// A message that the host found at one of the ids of a prepared update.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct ChatStoredMessage {
@@ -114,10 +115,10 @@ pub struct ChatFeedFacts {
 	/// before the call, but the room can be gone by the time the host
 	/// writes.
 	pub room_exists: bool,
-	/// The message at the first id of `ChatFeedLookup::target` that the room
+	/// The message at the first id of `PreparedChatFeedUpdate::target` that the room
 	/// holds.
 	pub target: Option<ChatStoredMessage>,
-	/// The first id of `ChatFeedLookup::reply_to` that the room holds.
+	/// The first id of `PreparedChatFeedUpdate::reply_to` that the room holds.
 	pub reply_target_id: Option<String>,
 }
 
@@ -213,13 +214,13 @@ pub enum ChatFeedWrite {
 	ShowOnly,
 }
 
-/// What a host reads to decide `update` in the room whose chat has the text
-/// form `chat_key`.
+/// Prepare `update` in the room whose chat has the text form `chat_key`: what
+/// a host reads to decide it.
 ///
-/// The lookup carries no message body: the host keeps its own copy of the
+/// The prepared update carries no message body: the host keeps its own copy of the
 /// update and writes the body from it. It never fails.
 #[cfg_attr(not(target_arch = "wasm32"), uniffi::export)]
-pub fn chat_feed_lookup(chat_key: &str, update: ChatFeedUpdate) -> ChatFeedLookup {
+pub fn prepare_chat_feed_update(chat_key: &str, update: ChatFeedUpdate) -> PreparedChatFeedUpdate {
 	let names_the_user = update.names_the_user();
 	let ids = |message_id: &str| ChatStoredMessageIds {
 		pushed_id: message_id::chat_stored_message_id(chat_key, message_id),
@@ -248,17 +249,20 @@ pub fn chat_feed_lookup(chat_key: &str, update: ChatFeedUpdate) -> ChatFeedLooku
 		},
 		ChatFeedUpdate::Deleted { message_id } => (ChatFeedChange::Deleted, ids(&message_id), None),
 	};
-	ChatFeedLookup { change, target, reply_to, names_the_user }
+	PreparedChatFeedUpdate { change, target, reply_to, names_the_user }
 }
 
-/// Decide one feed update from its lookup and the facts the host read.
+/// Decide one prepared feed update from the facts the host read.
 ///
 /// The checks run in this order: the room, the user, then the message. For a
 /// change to a message, an unknown message is `UnknownMessage` before a
 /// message of someone else is `NotOwner`. A room that the product stores
 /// takes the update as it comes, with no check, and the host shows it only.
 #[cfg_attr(not(target_arch = "wasm32"), uniffi::export)]
-pub fn decide_chat_feed_update(lookup: ChatFeedLookup, facts: ChatFeedFacts) -> ChatFeedDecision {
+pub fn chat_feed_decision(
+	prepared: PreparedChatFeedUpdate,
+	facts: ChatFeedFacts,
+) -> ChatFeedDecision {
 	use ChatFeedChange::*;
 
 	if !facts.room_exists {
@@ -267,13 +271,13 @@ pub fn decide_chat_feed_update(lookup: ChatFeedLookup, facts: ChatFeedFacts) -> 
 	if !facts.persist {
 		return apply(ChatFeedWrite::ShowOnly);
 	}
-	if lookup.names_the_user {
+	if prepared.names_the_user {
 		return refuse(HostChatUpdateFeedError::NotOwner);
 	}
 	let reply_to = facts.reply_target_id;
 	let Some(target) = facts.target else {
-		return match lookup.change {
-			New => apply(ChatFeedWrite::Insert { stored_id: lookup.target.pushed_id, reply_to }),
+		return match prepared.change {
+			New => apply(ChatFeedWrite::Insert { stored_id: prepared.target.pushed_id, reply_to }),
 			Edited { .. } |
 			ReactionPlaced { .. } |
 			ReactionRemoved { .. } |
@@ -284,7 +288,7 @@ pub fn decide_chat_feed_update(lookup: ChatFeedLookup, facts: ChatFeedFacts) -> 
 	};
 	let stored_id = target.stored_id;
 	let written_by_product = target.author == ChatMessageAuthor::Product;
-	match lookup.change {
+	match prepared.change {
 		New => refuse(HostChatUpdateFeedError::DuplicateMessage),
 		Edited { .. } | Replaced | Deleted if !written_by_product => {
 			refuse(HostChatUpdateFeedError::NotOwner)

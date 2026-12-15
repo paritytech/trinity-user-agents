@@ -1586,7 +1586,7 @@ export function createMockHost(config: MockHostConfig = {}): MockHost {
         const room = chatDeclarations.get(roomId) ?? { feed: [] };
         let discardHistory: boolean;
         if (rules) {
-          const decision = rules.decideRoomConfig(
+          const decision = rules.roomConfigDecision(
             chatConfigBytes.get(roomId),
             request.config,
             { productSource: true, reactionDetails: true },
@@ -1653,7 +1653,7 @@ export function createMockHost(config: MockHostConfig = {}): MockHost {
         const held = chatStores.get(request.roomId);
         const isHeld = (candidate: string): boolean => {
           if (!held) return false;
-          const ids = rules?.feedLookup(request.roomId, {
+          const ids = rules?.prepareFeedUpdate(request.roomId, {
             tag: "Deleted",
             value: { messageId: candidate },
           }).target ?? { pushedId: candidate, bareId: candidate };
@@ -1700,11 +1700,8 @@ export function createMockHost(config: MockHostConfig = {}): MockHost {
         const rules = await chatRules();
         if (faults.chatError) throw new Error(faults.chatError);
         const { roomId } = request;
-        if (
-          rules?.decideRoomDelete(hostsChatRoom(roomId)) === "NothingToDelete"
-        ) {
-          return "Applied";
-        }
+        // A room this product does not host changes nothing.
+        if (rules && !hostsChatRoom(roomId)) return "Applied";
         chatDeclarations.delete(roomId);
         chatStores.delete(roomId);
         chatConfigBytes.delete(roomId);
@@ -1733,12 +1730,12 @@ export function createMockHost(config: MockHostConfig = {}): MockHost {
           }
           return undefined;
         };
-        const lookup = rules.feedLookup(roomId, update);
-        const decision = rules.decideFeedUpdate(lookup, {
+        const prepared = rules.prepareFeedUpdate(roomId, update);
+        const decision = rules.feedDecision(prepared, {
           persist,
           roomExists: hostsChatRoom(roomId),
-          target: find(lookup.target),
-          replyTargetId: find(lookup.replyTo)?.storedId,
+          target: find(prepared.target),
+          replyTargetId: find(prepared.replyTo)?.storedId,
         });
         if (decision.tag === "Refuse") {
           return { tag: "Refused", value: { error: decision.value.error } };
