@@ -83,8 +83,8 @@ public struct MaterialsTouchAction: Equatable, Sendable {
 struct MaterialsTouchLayout: Equatable {
     /// One entry per `Touch` node. Nil where the core lets the node take no touch.
     private(set) var touchProps: [TouchProps?] = []
-    /// The `Touch` node a Materials node reads, by Materials index. A node outside any `Touch` node, or inside one
-    /// that takes no touch, reads none.
+    /// The `Touch` node a Materials node reads, by Materials index: the one around it that takes touch, through any
+    /// that takes none. A node with no such `Touch` node around it reads none.
     private(set) var enclosingTouch: [Int: Int] = [:]
     private var materialsCount = 0
 
@@ -97,7 +97,7 @@ struct MaterialsTouchLayout: Equatable {
     private mutating func visit(_ node: RendererNode, enclosing: Int?, takesTouch: [Bool]) {
         switch node {
         case let .materials(_, children):
-            if let enclosing, touchProps[enclosing] != nil {
+            if let enclosing {
                 enclosingTouch[materialsCount] = enclosing
             }
             materialsCount += 1
@@ -106,7 +106,7 @@ struct MaterialsTouchLayout: Equatable {
             let index = touchProps.count
             let takes = takesTouch.indices.contains(index) && takesTouch[index]
             touchProps.append(takes ? props : nil)
-            children.forEach { visit($0, enclosing: index, takesTouch: takesTouch) }
+            children.forEach { visit($0, enclosing: takes ? index : enclosing, takesTouch: takesTouch) }
         case let .box(_, _, children),
              let .column(_, _, children),
              let .row(_, _, children),

@@ -402,8 +402,8 @@ The values are the same on every host:
 A `Touch` node that breaks a limit draws its children like a `Box` and takes no touch. A `Materials` node with a
 `Touch`, `TouchState`, `Replay` or `Trail` argument and no `Touch` node around it that takes touch, with `Trail` where
 that node keeps no trail, or with `Replay` where it keeps no replay clock, falls back with `InvalidStack`. The nearest
-`Touch` node around it decides. `Trail` in a sampler other than `samplerFloat` falls back with `InvalidStack`, as the
-noise image does.
+`Touch` node around it that takes touch decides. `Trail` in a sampler other than `samplerFloat` falls back with
+`InvalidStack`, as the noise image does.
 
 ### Capability
 
