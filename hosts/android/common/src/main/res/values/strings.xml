@@ -233,9 +233,6 @@
     <string name="chat_file_download_worker_notification_title">Downloading attachment…</string>
     <string name="chat_file_download_worker_notification_message">Downloading an attachment</string>
 
-    <string name="tracked_extrinsic_worker_notification_title">Submitting transaction…</string>
-    <string name="tracked_extrinsic_worker_notification_message">Waiting for confirmation</string>
-
     <string name="video_game_pill_waiting_countdown_label">Game starting in</string>
     <string name="video_game_pill_in_progress_label">Game live</string>
     <string name="video_game_pill_round_template">Round %1$d / %2$d</string>

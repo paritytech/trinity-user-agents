@@ -18,7 +18,7 @@ extension MainTabBarViewController {
         TabBarChromeContext(
             tabController: tabController,
             contentController: target,
-            foldDerived: TabBarHiddenPolicy.deriveFoldState(in: stack, showing: target),
+            foldDerived: TabBarHiddenPolicy.deriveFoldState(in: stack, showing: target, isAlwaysShown: isAlwaysShown),
             screen: target
         )
     }
