@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde_json::json;
 use trinity_stack::Asset;
 
@@ -20,10 +22,14 @@ fn descriptor(edit: impl FnOnce(&mut Descriptor)) -> Descriptor {
 	descriptor
 }
 
-/// The payment asset of `descriptor` on the stack `stack_id`, paid in on
-/// People.
-fn payment_asset(stack_id: &str, descriptor: &Descriptor) -> Option<PaymentAsset> {
-	let chains = HostChain::of_stack(stack_id, descriptor);
+/// The payment asset of `descriptor` on the stack `stack_id`, whose build
+/// config gives its chains `chain_ids`, paid in on People.
+fn payment_asset(
+	stack_id: &str,
+	descriptor: &Descriptor,
+	chain_ids: &BTreeMap<String, String>,
+) -> Option<PaymentAsset> {
+	let chains = HostChain::of_stack(stack_id, descriptor, chain_ids);
 	PaymentAsset::of_stack(stack_id, descriptor, &chains, "People")
 }
 
@@ -54,12 +60,26 @@ fn facts() -> PaymentAssetFacts {
 fn the_asset_keeps_the_ids_the_apps_stored_it_under() {
 	let descriptor = descriptor(|_| {});
 	let stack_id = |name: &str| known_stack(name).expect("a known stack").stack_id();
+	let app_ids = |people: &str, asset_hub: &str| {
+		BTreeMap::from([
+			("People".to_owned(), people.to_owned()),
+			("AssetHub".to_owned(), asset_hub.to_owned()),
+		])
+	};
 
 	assert_eq!(
 		[
-			payment_asset(&stack_id("previewnet"), &descriptor),
-			payment_asset(&stack_id("polkadot"), &descriptor),
-			payment_asset("other", &descriptor),
+			payment_asset(
+				&stack_id("previewnet"),
+				&descriptor,
+				&app_ids("preview-people", "preview-ah"),
+			),
+			payment_asset(
+				&stack_id("polkadot"),
+				&descriptor,
+				&app_ids("release-people", "release-ah")
+			),
+			payment_asset("other", &descriptor, &BTreeMap::new()),
 		],
 		[
 			Some(asset(kept("preview-people", 65), kept("preview-ah", 3))),
@@ -86,9 +106,9 @@ fn no_asset_is_described_without_a_copy_to_pay_in() {
 
 	assert_eq!(
 		[
-			payment_asset("other", &without_assets),
-			payment_asset("other", &issued_on_people),
-			payment_asset("other", &without_para_id),
+			payment_asset("other", &without_assets, &BTreeMap::new()),
+			payment_asset("other", &issued_on_people, &BTreeMap::new()),
+			payment_asset("other", &without_para_id, &BTreeMap::new()),
 		],
 		[None, None, None]
 	);
