@@ -98,8 +98,8 @@ manifest PR to keep `main` current. SPM pins the resolved revision in the app's
 as a `BundledStack` of two byte arrays, each a file the build ships as is:
 
 - `config` is the build config, a `*.build.json` file. It names the stack's
-  link and the build's policy on reserved values, and the core reads both from
-  it. `BuildConfig` in
+  link, the build's policy on reserved values and the ids the app keeps the
+  stack's chains under, and the core reads them from it. `BuildConfig` in
   [build_config.rs](../../rust/crates/truapi/src/stack/build_config.rs) has the
   format, and `truapi-host stack verify --config` checks a config against its
   descriptor before a build ships them.

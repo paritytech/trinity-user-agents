@@ -1,4 +1,4 @@
-//! Schema version 21: what the chains say of the stack's payment asset.
+//! Schema version 22: what the chains say of the stack's payment asset.
 
 use rusqlite_migration::M;
 

@@ -1,8 +1,10 @@
+use std::collections::BTreeMap;
+
 use serde_json::json;
 
 use super::*;
 use crate::{
-	stack::{KeptAsset, ReservedValuesPolicy, Stack, StackError},
+	stack::{AppIds, KeptAsset, ReservedValuesPolicy, Stack, StackError},
 	test_support::{TEST_STACK_ID, TEST_STACK_PEOPLE, published_test_descriptor},
 };
 
@@ -33,7 +35,7 @@ fn held(edit: impl FnOnce(&mut serde_json::Value), bundled: &NamedServices) -> H
 	)
 	.expect("the test stack's descriptor names a stack");
 	let services = NamedServices::from(&descriptor).filled_from(bundled);
-	HeldCopy { descriptor, stack, services }
+	HeldCopy { descriptor, stack, services, app_ids: AppIds::default() }
 }
 
 /// A bundled copy that names everything a host needs.
@@ -149,11 +151,12 @@ fn a_service_neither_copy_names_fails_naming_it() {
 }
 
 /// A host's own features pay in the asset named by the copy they start from,
-/// on the chain that runs Coinage. A stored copy that names no Coinage takes
-/// that chain from the bundled copy, as it does the Coinage instance.
+/// on the chain that runs Coinage, under the ids the build config gives it.
+/// A stored copy that names no Coinage takes that chain from the bundled
+/// copy, as it does the Coinage instance.
 #[test]
 fn the_payment_asset_is_paid_in_on_the_chain_that_runs_coinage() {
-	let stored = held(
+	let mut stored = held(
 		|descriptor| {
 			descriptor["assets"] = json!([
 				{ "role": "payment", "chain": "AssetHub", "pallet": "Assets", "id": 7 },
@@ -161,6 +164,8 @@ fn the_payment_asset_is_paid_in_on_the_chain_that_runs_coinage() {
 		},
 		&bundled(),
 	);
+	stored.app_ids.payment_asset =
+		BTreeMap::from([("AssetHub".to_owned(), 3), ("People".to_owned(), 1)]);
 
 	let services = StackServices::try_from(&stored).expect("the bundled copy fills the rest");
 	assert_eq!(

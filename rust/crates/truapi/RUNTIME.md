@@ -395,10 +395,9 @@ A native host's own features, such as a wallet's chains, sign-in through the
 DUB and dotNS resolution, take their chains, services and contracts from
 `BundledStack::launch_services` before the host builds the runtime, and the host
 keeps them until it restarts. That is why a copy that changes one of them waits
-for the next start. A copy that only moves a chain's endpoints, adds, drops or
-restarts a chain other than the relay, Asset Hub, People and Bulletin, or
-changes the payment asset still runs at once, and once it is stored a native
-host that passed its launch services is told to restart. The host passes them to each runtime it builds as
+for the next start. `StackStatus::restart_required` in
+[`src/stack/source.rs`](src/stack/source.rs) says which changes still run at
+once and when such a host is told to restart. The host passes them to each runtime it builds as
 `HostRuntimeConfig::launch_services`. [`src/native/config.rs`](src/native/config.rs)
 documents both, and [`StackServices`](src/stack/services.rs) says which copy each
 one comes from. `StackServices::chain_config` writes the stack's chains into the
@@ -541,7 +540,9 @@ each with a `SubmissionPlan`: the `PolicyParams` its domain's policy builds it
 from. They wait as `PENDING_SUBMISSION` rows until the
 submission executor builds them: one task per domain and group asks the
 policy to `prepare` its waiting rows, starts an attempt for each `Ready` answer
-and fails each `GiveUp`, backing off after rounds that decide nothing. A
+and fails each `GiveUp`, backing off after rounds that decide nothing. A `Wait`
+answer may name a tag, which the domain fires through
+`DurableTxEngine::on_wait_tag` to have the row asked about again at once. A
 presigned submission may carry a plan as well. When a verdict proves a
 transaction with a plan failed, the verdict writer asks the domain policy's
 `can_retry`, and a yes sends the row back to be built instead of failing it.

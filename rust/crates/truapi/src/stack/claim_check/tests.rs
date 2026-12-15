@@ -7,7 +7,7 @@ use truapi::latest::GenericError;
 
 use super::*;
 use crate::{
-	stack::{ReservedValuesPolicy, StackFetchRequest, StackFetchResponse},
+	stack::{AppIds, ReservedValuesPolicy, StackFetchRequest, StackFetchResponse},
 	store::{Db, open_memory_core_db},
 	test_support::{
 		ANSWER_WAIT, TEST_STACK_DUB, TEST_STACK_PEOPLE, TEST_STACK_WIPED_PEOPLE,
@@ -121,6 +121,7 @@ fn launch(db: &Db) -> StackRefresh {
 		Pointer::from_link(&link).expect("test link is a stack link"),
 		&bundled,
 		ReservedValuesPolicy::default(),
+		AppIds::default(),
 		Box::new(db.clone()),
 		Arc::new(ManualTimer::default()),
 		Box::new(SystemClock),

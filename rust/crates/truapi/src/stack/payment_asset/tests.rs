@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde_json::json;
 use trinity_stack::Asset;
 
@@ -20,11 +22,20 @@ fn descriptor(edit: impl FnOnce(&mut Descriptor)) -> Descriptor {
 	descriptor
 }
 
-/// The payment asset of `descriptor` on the stack `stack_id`, paid in on
-/// People.
-fn payment_asset(stack_id: &str, descriptor: &Descriptor) -> Option<PaymentAsset> {
-	let chains = HostChain::of_stack(stack_id, descriptor);
-	PaymentAsset::of_stack(stack_id, descriptor, &chains, "People")
+/// The payment asset of `descriptor` on the stack `other`, whose build config
+/// gives its chains `chain_ids` and the asset `asset_ids`, paid in on People.
+fn payment_asset(
+	descriptor: &Descriptor,
+	chain_ids: &BTreeMap<String, String>,
+	asset_ids: &BTreeMap<String, u32>,
+) -> Option<PaymentAsset> {
+	let chains = HostChain::of_stack("other", descriptor, chain_ids);
+	PaymentAsset::of_stack(descriptor, &chains, "People", asset_ids)
+}
+
+/// The ids the apps keep the asset under on Asset Hub and on People.
+fn asset_ids(asset_hub: u32, people: u32) -> BTreeMap<String, u32> {
+	BTreeMap::from([("AssetHub".to_owned(), asset_hub), ("People".to_owned(), people)])
 }
 
 fn kept(chain_id: &str, asset_id: u32) -> KeptAsset {
@@ -47,23 +58,24 @@ fn facts() -> PaymentAssetFacts {
 }
 
 /// The apps store payments and balances under the ids their chain config
-/// gives the asset, so a stack they ship with keeps those ids: 3 on Asset
-/// Hub, and 1 on People, or 65 on previewnet's. Any other stack takes the
-/// same ids on chains of its own.
+/// gives the asset, and those differ between builds: People keeps it under
+/// 1, or 65 in the previewnet build. So the asset keeps the ids its build
+/// config lists, on the chains as the build keeps them.
 #[test]
-fn the_asset_keeps_the_ids_the_apps_stored_it_under() {
+fn the_asset_keeps_the_ids_its_build_config_lists() {
 	let descriptor = descriptor(|_| {});
-	let stack_id = |name: &str| known_stack(name).expect("a known stack").stack_id();
+	let preview_chains = BTreeMap::from([
+		("People".to_owned(), "preview-people".to_owned()),
+		("AssetHub".to_owned(), "preview-ah".to_owned()),
+	]);
 
 	assert_eq!(
 		[
-			payment_asset(&stack_id("previewnet"), &descriptor),
-			payment_asset(&stack_id("polkadot"), &descriptor),
-			payment_asset("other", &descriptor),
+			payment_asset(&descriptor, &preview_chains, &asset_ids(3, 65)),
+			payment_asset(&descriptor, &BTreeMap::new(), &asset_ids(3, 1)),
 		],
 		[
 			Some(asset(kept("preview-people", 65), kept("preview-ah", 3))),
-			Some(asset(kept("release-people", 1), kept("release-ah", 3))),
 			Some(asset(kept("other/People", 1), kept("other/AssetHub", 3))),
 		]
 	);
@@ -72,9 +84,11 @@ fn the_asset_keeps_the_ids_the_apps_stored_it_under() {
 /// The copy a host pays in is keyed by a location naming the issuing chain's
 /// para id, so without one there is nothing to pay in. An asset issued on the
 /// chain that runs Coinage has no such copy, which this type does not
-/// describe.
+/// describe. Without an id from the build config for either chain, the core
+/// would not know which of the app's assets is the payment asset.
 #[test]
-fn no_asset_is_described_without_a_copy_to_pay_in() {
+fn no_asset_is_described_without_a_copy_to_pay_in_or_ids_to_keep_it_under() {
+	let paying = descriptor(|_| {});
 	let without_assets = descriptor(|descriptor| descriptor.assets = None);
 	let issued_on_people = descriptor(|descriptor| {
 		descriptor.assets.as_mut().expect("the test descriptor names assets")[0].chain =
@@ -83,14 +97,18 @@ fn no_asset_is_described_without_a_copy_to_pay_in() {
 	let without_para_id = descriptor(|descriptor| {
 		descriptor.chains.iter_mut().for_each(|chain| chain.para_id = None);
 	});
+	let only_people = BTreeMap::from([("People".to_owned(), 1)]);
+	let no_chains = BTreeMap::new();
 
 	assert_eq!(
 		[
-			payment_asset("other", &without_assets),
-			payment_asset("other", &issued_on_people),
-			payment_asset("other", &without_para_id),
+			payment_asset(&without_assets, &no_chains, &asset_ids(3, 1)),
+			payment_asset(&issued_on_people, &no_chains, &asset_ids(3, 1)),
+			payment_asset(&without_para_id, &no_chains, &asset_ids(3, 1)),
+			payment_asset(&paying, &no_chains, &only_people),
+			payment_asset(&paying, &no_chains, &BTreeMap::new()),
 		],
-		[None, None, None]
+		[None, None, None, None, None]
 	);
 }
 

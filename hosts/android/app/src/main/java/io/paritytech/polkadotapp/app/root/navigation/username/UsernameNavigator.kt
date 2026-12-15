@@ -7,6 +7,7 @@ import io.paritytech.polkadotapp.app.root.navigation.NavigationHolder
 import io.paritytech.polkadotapp.common.presentation.BrowserNavigator
 import io.paritytech.polkadotapp.feature_usernames_impl.presentation.UsernamesRouter
 import javax.inject.Inject
+import io.paritytech.polkadotapp.common.R as RCommon
 
 class UsernameNavigator @Inject constructor(
     navigationHolder: NavigationHolder,
@@ -58,5 +59,9 @@ class UsernameNavigator @Inject constructor(
 
     override fun openPrivacyPolicy() {
         browserNavigator.open(LegalUrls.PRIVACY_POLICY)
+    }
+
+    override fun openDownloadsPage() {
+        browserNavigator.open(RCommon.string.polkadot_downloads_address)
     }
 }

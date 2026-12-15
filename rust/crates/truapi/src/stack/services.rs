@@ -50,10 +50,8 @@ pub struct StackServices {
 	pub account_data_store: Option<Bytes20>,
 	/// The instance of the Coinage pallet.
 	pub coinage_instance: u32,
-	/// The asset the stack pays in, paid in on the chain that runs Coinage.
-	/// `None` when the starting copy names none, names it on the chain that
-	/// runs Coinage, which [`PaymentAsset`] does not describe, or lacks one of
-	/// the two chains or the issuing chain's para id.
+	/// The asset the stack pays in, or `None` when [`PaymentAsset::of_stack`]
+	/// gives none.
 	pub payment_asset: Option<PaymentAsset>,
 }
 
@@ -124,8 +122,12 @@ impl TryFrom<&HeldCopy> for StackServices {
 			.ok_or(missing("dub service together with a turn service"))?;
 		let coinage = services.coinage.as_ref().ok_or(missing("coinage instance"))?;
 		let chains = copy.host_chains();
-		let payment_asset =
-			PaymentAsset::of_stack(copy.stack.id(), &copy.descriptor, &chains, &coinage.chain);
+		let payment_asset = PaymentAsset::of_stack(
+			&copy.descriptor,
+			&chains,
+			&coinage.chain,
+			&copy.app_ids.payment_asset,
+		);
 		Ok(Self {
 			chains,
 			hop_nodes: copy.stack.hop_nodes().to_vec(),

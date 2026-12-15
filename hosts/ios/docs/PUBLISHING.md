@@ -205,22 +205,22 @@ configuration sets which flag). Your chain set must use the same identifiers:
 | `NIGHTLY` | `nightly-people` | `nightly-ah` | `nightly-bulletin` |
 | neither (release) | `release-people` | `release-ah` | `release-bulletin` |
 
-These are also the ids the core gives the relay, Asset Hub, People and Bulletin chains of the stack each environment
-ships: `previewnet` under `UNSTABLE`, `paseo-next-v2` under `NIGHTLY` and `polkadot` in release, with `preview-relay`,
-`nightly-relay` and `release-relay` for the relay. A chain of any other stack gets its stack id and role joined by `/`,
-such as `<stack id>/People` for a fork's People chain. `KnownChainId` does not name those ids, so a fork that ships its
-own stack changes `KnownChainId` to match.
+The core takes these ids from the `chainIds` of the build config each environment ships:
+`stacks/preview.build.json` under `UNSTABLE`, `stacks/nightly.build.json` under `NIGHTLY` and Parity's
+`stacks/release.build.json` in release. The same configs name the relay chain `preview-relay`, `nightly-relay` and
+`release-relay`. A chain the config does not list gets its stack id and role joined by `/`, such as
+`<stack id>/People`. A fork that ships its own stack lists the same ids in its config's `chainIds` and
+`paymentAssetIds`, so `KnownChainId` and `SupportedAssets` need no change.
 
 Asset Hub entries must expose the native asset at index `0`, USDT at `1`, USDC at
 `2`, the funded stable asset at `3` (not used in `UNSTABLE`) and PGAS at `4`; the
 People chain exposes the native asset at `0` and the app's main asset at `1`
-(`65` in `UNSTABLE`). Asset Hub's `3` and People's `1` are the stack's payment
-asset, issued on Asset Hub and paid in on People. Once the core has read the asset
-from those chains, both entries take its symbol, precision and sufficiency from the
-chains, and `type` `statemine`. On Asset Hub the pallet name and id are the ones
-the stack names; on People they are the `Assets` pallet and the asset's location.
-Both entries keep the rest, such as the icon and name. An entry without the asset
-gets it.
+(`65` in `UNSTABLE`). Asset Hub's `3` and People's main asset are the stack's
+payment asset, and the core takes those two ids from the `paymentAssetIds` of the
+same build configs. Once the core has read the asset from the chains, it writes it
+into both entries as
+[`PaymentAsset::write_into`](../../../rust/crates/truapi/src/stack/payment_asset.rs)
+describes.
 
 ---
 

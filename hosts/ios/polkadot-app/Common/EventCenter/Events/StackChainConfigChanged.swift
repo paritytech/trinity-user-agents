@@ -1,7 +1,7 @@
 import Foundation
 import EventCenter
 
-/// The core read facts that change the chain config `StackServices.chainConfig(config:databaseDirectory:)` writes.
+/// The result of `StackServices.chainConfig(config:databaseDirectory:)` changed, so the chains sync again.
 struct StackChainConfigChanged: EventProtocol {
     func accept(visitor: EventVisitorProtocol) {
         (visitor as? AppEventVisiting)?.processStackChainConfigChanged(event: self)

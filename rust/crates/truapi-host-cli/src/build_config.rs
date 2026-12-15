@@ -2,10 +2,10 @@
 //! a `*.build.json` file with the core's reader, and [`check`] checks it
 //! against its descriptor copy.
 
-use std::path::Path;
+use std::{collections::BTreeSet, path::Path};
 
 use anyhow::{Context, Result, bail};
-use truapi::platform::{BuildConfig, Stack};
+use truapi::platform::{BuildConfig, HostChain, PaymentAsset, Stack};
 
 use crate::stack_descriptor::{needs_reserved_values, refused};
 
@@ -25,19 +25,53 @@ pub fn read(path: &Path) -> Result<BuildConfig> {
 /// copy breaks a rule the core holds a bundled stack to. Also fails when the
 /// policy allows reserved values but the stack names none, which the core
 /// accepts: it pins a stack allowed them to its bundled copy, so a testnet
-/// allowed them would no longer follow a wipe. `validUntil` and `expiresAt`
-/// are not checked.
+/// allowed them would no longer follow a wipe. It also fails when `chainIds`
+/// or `paymentAssetIds` names a role the copy has no chain for. The core
+/// ignores such a role, so a misspelt one would leave the app's data under an
+/// id no chain has, or keep the payment asset as the app's config lists it. It
+/// fails too when two roles share a chain id, which would mix two chains'
+/// data, or when `paymentAssetIds` is set but leaves the core no payment asset
+/// to write, as when it lacks the chain that issues the asset or the chain
+/// that runs Coinage.
+/// `validUntil` and `expiresAt` are not checked.
 pub fn check(config: &BuildConfig, copy: &[u8]) -> Result<()> {
 	let copy_name = config.descriptor_file_name();
 	Stack::bundled(config.pointer(), copy, config.reserved_values())
 		.with_context(|| format!("the core refuses this config with {copy_name}"))?;
-	if config.reserved_values().allowed {
-		let descriptor = trinity_stack::open(copy, config.pointer()).map_err(refused)?.descriptor;
-		if !needs_reserved_values(&config.pointer().stack_id(), &descriptor) {
+	let descriptor = trinity_stack::open(copy, config.pointer()).map_err(refused)?.descriptor;
+	if config.reserved_values().allowed &&
+		!needs_reserved_values(&config.pointer().stack_id(), &descriptor)
+	{
+		bail!(
+			"{copy_name} names none of Polkadot's genesis hashes or the dot TLD; set \
+			 reservedValues.allowed to false, since allowing them would pin the stack to its \
+			 bundled copy"
+		);
+	}
+	let app_ids = config.app_ids();
+	let chain_roles = app_ids.chains.keys().map(|role| ("chainIds", role));
+	let asset_roles = app_ids.payment_asset.keys().map(|role| ("paymentAssetIds", role));
+	if let Some((field, role)) = chain_roles
+		.chain(asset_roles)
+		.find(|(_, role)| descriptor.chain(role).is_none())
+	{
+		bail!("{field} names the role {role}, but {copy_name} has no chain with it");
+	}
+	let ids: BTreeSet<&String> = app_ids.chains.values().collect();
+	if ids.len() < app_ids.chains.len() {
+		bail!("chainIds gives two roles the same id");
+	}
+	if !app_ids.payment_asset.is_empty() {
+		let chains =
+			HostChain::of_stack(&config.pointer().stack_id(), &descriptor, &app_ids.chains);
+		let kept = descriptor.coinage.as_ref().and_then(|coinage| {
+			PaymentAsset::of_stack(&descriptor, &chains, &coinage.chain, &app_ids.payment_asset)
+		});
+		if kept.is_none() {
 			bail!(
-				"{copy_name} names none of Polkadot's genesis hashes or the dot TLD; set \
-				 reservedValues.allowed to false, since allowing them would pin the stack to its \
-				 bundled copy"
+				"paymentAssetIds is set, but the core keeps no payment asset of {copy_name} under \
+				 it; that needs a payment asset issued on a chain with a para id other than the \
+				 one running Coinage, and ids for both chains"
 			);
 		}
 	}

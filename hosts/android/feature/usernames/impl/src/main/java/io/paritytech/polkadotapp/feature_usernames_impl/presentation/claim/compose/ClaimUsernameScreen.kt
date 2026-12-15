@@ -21,6 +21,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -70,6 +71,7 @@ private fun buildRecoverHereText(): AnnotatedString {
 
 private const val TERMS_LINK_TAG = "terms"
 private const val PRIVACY_POLICY_LINK_TAG = "privacy_policy"
+private const val DOWNLOADS_LINK_TAG = "downloads"
 
 @Composable
 private fun buildTermsPrivacyText(
@@ -108,6 +110,31 @@ private fun buildTermsPrivacyText(
             privacyStart,
             privacyStart + privacyPolicy.length
         )
+    }
+}
+
+@Composable
+private fun buildDownloadsLinkText(message: String, onDownloadsPageClicked: () -> Unit): AnnotatedString {
+    val address = stringResource(RCommon.string.polkadot_downloads_address)
+    val linkStyles = TextLinkStyles(
+        style = SpanStyle(color = PolkadotTheme.colors.fg.primary, textDecoration = TextDecoration.Underline)
+    )
+
+    return buildAnnotatedString {
+        append(message)
+
+        val addressStart = message.indexOf(address)
+        if (addressStart >= 0) {
+            addLink(
+                LinkAnnotation.Clickable(
+                    tag = DOWNLOADS_LINK_TAG,
+                    styles = linkStyles,
+                    linkInteractionListener = { onDownloadsPageClicked() }
+                ),
+                addressStart,
+                addressStart + address.length
+            )
+        }
     }
 }
 
@@ -152,7 +179,8 @@ fun PickUsernameScreen(contract: ClaimUsernameContract) {
             onClearAction = contract::onClearAction,
             onRecoverAction = contract::onRecoverClicked,
             onTermsClicked = contract::onTermsClicked,
-            onPrivacyPolicyClicked = contract::onPrivacyPolicyClicked
+            onPrivacyPolicyClicked = contract::onPrivacyPolicyClicked,
+            onDownloadsPageClicked = contract::onDownloadsPageClicked
         )
     }
 }
@@ -205,6 +233,7 @@ private fun PickUsernameScreenInternal(
     onRecoverAction: () -> Unit,
     onTermsClicked: () -> Unit,
     onPrivacyPolicyClicked: () -> Unit,
+    onDownloadsPageClicked: () -> Unit,
 ) {
     val texts = resolveClaimUsernameTexts(showRecoverOption)
 
@@ -248,7 +277,12 @@ private fun PickUsernameScreenInternal(
                 postfix = null,
                 onUsernameChanged = onUsernameChanged,
                 onDigitsChanged = onDigitsChanged,
-                status = claimFieldStatus(fieldState, digitsFieldState, isAvailabilityCheckStalled),
+                status = claimFieldStatus(
+                    fieldState = fieldState,
+                    digitsFieldState = digitsFieldState,
+                    isAvailabilityCheckStalled = isAvailabilityCheckStalled,
+                    onDownloadsPageClicked = onDownloadsPageClicked
+                ),
                 digitsFieldState = digitsFieldState,
                 isEnabled = isClaimingInProgress.not()
             )
@@ -318,7 +352,8 @@ fun PickUsernameScreenPreview() {
             onClearAction = {},
             onRecoverAction = {},
             onTermsClicked = {},
-            onPrivacyPolicyClicked = {}
+            onPrivacyPolicyClicked = {},
+            onDownloadsPageClicked = {}
         )
     }
 }
@@ -341,7 +376,8 @@ fun PickUsernameAvailableScreenPreview() {
             onClearAction = {},
             onRecoverAction = {},
             onTermsClicked = {},
-            onPrivacyPolicyClicked = {}
+            onPrivacyPolicyClicked = {},
+            onDownloadsPageClicked = {}
         )
     }
 }
@@ -364,7 +400,8 @@ private fun PickUsernameCheckStalledScreenPreview() {
             onClearAction = {},
             onRecoverAction = {},
             onTermsClicked = {},
-            onPrivacyPolicyClicked = {}
+            onPrivacyPolicyClicked = {},
+            onDownloadsPageClicked = {}
         )
     }
 }
@@ -387,7 +424,8 @@ private fun PickUsernameRecoveredScreenPreview() {
             onClearAction = {},
             onRecoverAction = {},
             onTermsClicked = {},
-            onPrivacyPolicyClicked = {}
+            onPrivacyPolicyClicked = {},
+            onDownloadsPageClicked = {}
         )
     }
 }
@@ -405,11 +443,12 @@ private fun claimFieldStatus(
     fieldState: ClaimUsernameFieldState,
     digitsFieldState: DigitsFieldState,
     isAvailabilityCheckStalled: Boolean,
+    onDownloadsPageClicked: () -> Unit,
 ): UsernameFieldStatus {
     if (digitsFieldState is DigitsFieldState.Visible && !digitsFieldState.isValid) {
         return UsernameFieldStatus(
             style = UsernameFieldStyle.Error,
-            text = stringResource(RCommon.string.pick_username_digits_taken),
+            text = AnnotatedString(stringResource(RCommon.string.pick_username_digits_taken)),
         )
     }
 
@@ -418,20 +457,20 @@ private fun claimFieldStatus(
 
         ClaimUsernameFieldState.Taken -> UsernameFieldStatus(
             style = UsernameFieldStyle.Error,
-            text = stringResource(RCommon.string.pick_username_state_taken),
+            text = AnnotatedString(stringResource(RCommon.string.pick_username_state_taken)),
         )
 
         ClaimUsernameFieldState.Invalid -> UsernameFieldStatus(
             style = UsernameFieldStyle.Error,
-            text = stringResource(RCommon.string.pick_username_state_invalid),
+            text = AnnotatedString(stringResource(RCommon.string.pick_username_state_invalid)),
         )
 
         ClaimUsernameFieldState.Available -> UsernameFieldStatus(
             style = UsernameFieldStyle.Success,
-            text = stringResource(RCommon.string.pick_username_state_available),
+            text = AnnotatedString(stringResource(RCommon.string.pick_username_state_available)),
         )
 
-        is ClaimUsernameFieldState.Error -> fieldState.error.toStatus()
+        is ClaimUsernameFieldState.Error -> fieldState.error.toStatus(onDownloadsPageClicked)
     }
 }
 
@@ -439,13 +478,18 @@ private fun claimFieldStatus(
 private fun neutralStatus(isAvailabilityCheckStalled: Boolean): UsernameFieldStatus {
     val text = if (isAvailabilityCheckStalled) stringResource(RCommon.string.pick_username_state_checking) else null
 
-    return UsernameFieldStatus(UsernameFieldStyle.Neutral, text)
+    return UsernameFieldStatus(UsernameFieldStyle.Neutral, text?.let(::AnnotatedString))
 }
 
 @Composable
-private fun UsernameFlowError.toStatus(): UsernameFieldStatus = when (this) {
+private fun UsernameFlowError.toStatus(onDownloadsPageClicked: () -> Unit): UsernameFieldStatus = when (this) {
     // The ViewModel never stores this; rendering nothing is the right fallback if it ever does.
     UsernameFlowError.Cancelled -> UsernameFieldStatus(UsernameFieldStyle.Neutral, null)
 
-    else -> UsernameFieldStatus(UsernameFieldStyle.Error, toPresentationError().message())
+    UsernameFlowError.VerificationUnavailable -> UsernameFieldStatus(
+        style = UsernameFieldStyle.Error,
+        text = buildDownloadsLinkText(toPresentationError().message(), onDownloadsPageClicked)
+    )
+
+    else -> UsernameFieldStatus(UsernameFieldStyle.Error, AnnotatedString(toPresentationError().message()))
 }

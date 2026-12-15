@@ -6,15 +6,14 @@ public protocol StackHostBridge: AnyObject, Sendable {
     /// Called on install and on every change, on a core thread, so don't block.
     func stackChanged(status: StackStatus)
 
-    /// Called when the chain config that `StackServices.chainConfig(config:databaseDirectory:)` writes changes, as
-    /// when the core first reads the payment asset from its chains. Take it again, even while a sync that took it
-    /// earlier is still running. Called on a core thread, so don't block.
+    /// The result of `StackServices.chainConfig(config:databaseDirectory:)` changed: call it again and use the new
+    /// config. If a sync that called it is still running, sync again once it finishes. Called on a core thread, so
+    /// don't block.
     func chainConfigChanged()
 }
 
 public extension StackHostBridge {
-    /// A host that writes no chain config with `StackServices.chainConfig(config:databaseDirectory:)` has nothing to
-    /// take again.
+    /// A host that does not call `StackServices.chainConfig(config:databaseDirectory:)` can ignore this.
     func chainConfigChanged() {}
 }
 
