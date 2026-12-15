@@ -23,10 +23,11 @@ use crate::{
 pub enum KeyStanding {
 	/// It holds an NFT but is handed off or the input of a live transaction.
 	Spent,
-	/// It holds `instance` at `slot` and nothing spends it.
+	/// It holds an NFT at `slot` and nothing spends it.
 	Idle {
-		/// The instance it holds.
-		instance: u64,
+		/// The instance it holds and its revision there, or `None` before
+		/// the tracker recorded the revision.
+		revision: Option<InstanceRevision>,
 		/// Where it sits in the derivation tree.
 		slot: ItemSlot,
 		/// Fee-less moves the NFT used, or `None` before the tracker
@@ -231,7 +232,8 @@ pub fn available_items(
 
 const KEY_STANDINGS: &str = concat!(
 	"SELECT item.key AS key, item.purse AS purse, item.installation AS installation,
-	item.idx AS idx, holding.instance AS instance, holding.moves AS moves, ",
+	item.idx AS idx, holding.instance AS instance, holding.state_nonce AS state_nonce,
+	holding.moves AS moves, ",
 	spent!(),
 	" AS spent FROM nft_item AS item
 	JOIN nft_holding AS holding ON holding.key = item.key
@@ -295,20 +297,24 @@ pub fn handoff_tag_in_use(conn: &Connection, tag: &HandoffTag) -> Result<bool, D
 
 const INSERT_HANDOFF: &str = "INSERT INTO nft_consumption
 	(key, kind, handoff_tag, instance, state_nonce)
-	SELECT :key, 'HANDOFF', :tag, holding.instance, holding.state_nonce
-	FROM (SELECT 1) LEFT JOIN nft_holding AS holding ON holding.key = :key";
+	VALUES (:key, 'HANDOFF', :tag, :instance, :state_nonce)";
 
-/// Records that each of `keys` is handed off under `tag`, with the instance
-/// the key holds and its revision there, as the tracker last recorded them.
-pub fn insert_handoffs(
+/// Records that `key` is handed off under `tag`, holding `revision`, the
+/// revision the cheque tells the recipient.
+pub fn insert_handoff(
 	tx: &Transaction<'_>,
-	keys: &[ItemKey],
+	key: &ItemKey,
+	revision: Option<InstanceRevision>,
 	tag: &HandoffTag,
 ) -> Result<(), DbError> {
-	let mut statement = tx.prepare_cached(INSERT_HANDOFF)?;
-	for key in keys {
-		statement.execute(named_params! { ":key": key.0, ":tag": tag.0 })?;
-	}
+	let instance =
+		revision.map(|revision| i64::try_from(revision.instance).expect("instance ids fit in i64"));
+	let state_nonce =
+		revision.map(|revision| i64::try_from(revision.state_nonce).expect("revisions fit in i64"));
+	let params = named_params! {
+		":key": key.0, ":tag": tag.0, ":instance": instance, ":state_nonce": state_nonce,
+	};
+	tx.prepare_cached(INSERT_HANDOFF)?.execute(params)?;
 	Ok(())
 }
 
@@ -338,13 +344,18 @@ pub fn handoff_keys(conn: &Connection, tag: &HandoffTag) -> Result<Vec<HandedOff
 
 fn handed_off_key_from_row(row: &Row<'_>) -> rusqlite::Result<HandedOffKey> {
 	let (key, slot) = keyed_slot_from_row(row)?;
+	let revision = revision_from_row(row)?;
+	Ok(HandedOffKey { key, slot, revision })
+}
+
+/// The row's `instance` at its `state_nonce`, or `None` when either is null.
+fn revision_from_row(row: &Row<'_>) -> rusqlite::Result<Option<InstanceRevision>> {
 	let instance: Option<i64> = row.get("instance")?;
 	let state_nonce: Option<i64> = row.get("state_nonce")?;
-	let revision = instance.zip(state_nonce).map(|(instance, state_nonce)| InstanceRevision {
+	Ok(instance.zip(state_nonce).map(|(instance, state_nonce)| InstanceRevision {
 		instance: u64::try_from(instance).expect("stored instance ids are non-negative"),
 		state_nonce: u64::try_from(state_nonce).expect("stored revisions are non-negative"),
-	});
-	Ok(HandedOffKey { key, slot, revision })
+	}))
 }
 
 const UNCONSUMED_KEYS: &str = "SELECT item.key AS key, item.purse AS purse,
@@ -434,16 +445,9 @@ fn key_standing_from_row(row: &Row<'_>) -> rusqlite::Result<(ItemKey, KeyStandin
 	if row.get("spent")? {
 		return Ok((key, KeyStanding::Spent));
 	}
-	let instance: i64 = row.get("instance")?;
 	let (_, slot) = keyed_slot_from_row(row)?;
-	Ok((
-		key,
-		KeyStanding::Idle {
-			instance: u64::try_from(instance).expect("stored instance ids are non-negative"),
-			slot,
-			moves: row.get("moves")?,
-		},
-	))
+	let revision = revision_from_row(row)?;
+	Ok((key, KeyStanding::Idle { revision, slot, moves: row.get("moves")? }))
 }
 
 /// `keys` as the value of an `rarray` parameter.

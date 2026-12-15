@@ -20,12 +20,13 @@ mod purse;
 mod reclaim;
 mod recovery;
 mod returns;
+mod revoke_hint;
 mod scarcity;
 mod standing;
 #[cfg(test)]
 mod testing;
 
-pub use handoff::{HandoffError, HandoffRequest, HandoffTag};
+pub use handoff::{HandedOffSecret, HandoffError, HandoffRequest, HandoffTag};
 pub use holding::{HeldItem, TrackedHolding, holding_change_tag};
 pub use import::{ImportRequest, StartImportError};
 pub use imported_secrets::ImportedSecretStore;
@@ -42,6 +43,7 @@ pub use purse::{CreatePurseError, PurseId, PurseRecord, PurseTag, UnknownPurse};
 pub use reclaim::ReclaimRequest;
 pub use recovery::{AssetHubRecoveryChain, NftRecovery, NftRecoveryDeps, recovery_scan_config};
 pub use returns::ReturnRequest;
+pub use revoke_hint::RevokeDetectionHint;
 #[cfg(test)]
 pub use scarcity::ASSET_HUB_PIPELINE;
 pub use scarcity::{
@@ -51,6 +53,6 @@ pub use scarcity::{
 pub use standing::ItemRefusal;
 #[cfg(test)]
 pub use testing::{
-	TEST_INSTALLATION, TEST_MAXIMUM_MOVES, holding_after_moves, insert_item_row, test_ledger,
-	unmoved_holding,
+	TEST_INSTALLATION, TEST_MAXIMUM_MOVES, holding_after_moves, insert_item_row,
+	scarcity_revoke_hint, test_ledger, unmoved_holding,
 };

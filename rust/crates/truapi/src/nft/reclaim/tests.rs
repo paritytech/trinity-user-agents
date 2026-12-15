@@ -66,7 +66,8 @@ fn deposit_cheque(ledger: &NftLedger) -> Result<(), StartImportError> {
 	let secrets = RootEntropy::new(TEST_ENTROPY).item_secrets(&slots).unwrap();
 	let keys = secrets.into_iter().map(|secret| ImportedItemKey::from_secret(secret).unwrap());
 	let operation = OperationKey::new(b"depositor", [8; 32]);
-	let request = ImportRequest { operation, into: PURSE, keys: keys.collect() };
+	let request =
+		ImportRequest { operation, into: PURSE, keys: keys.collect(), revoke_hints: Default::default() };
 	block_on(ledger.start_imports(request))
 }
 

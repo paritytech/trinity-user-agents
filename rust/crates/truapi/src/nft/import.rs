@@ -1,7 +1,7 @@
 //! Imports: moves of NFTs from keys the host did not derive, such as the keys
 //! of a deposited cheque, into fresh keys of one purse.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::{Connection, Transaction};
 use truapi::latest::GenericError;
@@ -13,7 +13,8 @@ use super::{
 		validate_not_moving, validate_operation_unused,
 	},
 	purse::PurseId,
-	scarcity::{TransferMode, TransferParams, TransferSigner},
+	revoke_hint::RevokeDetectionHint,
+	scarcity::{InstanceRevision, TransferMode, TransferParams, TransferSigner},
 };
 use crate::{
 	durable::{PolicyParams, RegistrationError},
@@ -32,6 +33,9 @@ pub struct ImportRequest {
 	pub into: PurseId,
 	/// The keys the items are moved from, with their secrets.
 	pub keys: Vec<ImportedItemKey>,
+	/// What the sender said about where each key's NFT stood at the key, for
+	/// the keys it said it about.
+	pub revoke_hints: BTreeMap<ItemKey, RevokeDetectionHint>,
 }
 
 /// Why an import did not start. Secrets may already be stored; they stay
@@ -56,13 +60,24 @@ pub struct ImportPlan {
 	pub into: PurseId,
 	/// The keys the items are moved from.
 	pub sources: BTreeSet<ItemKey>,
+	/// The instance each source holds once its NFT arrives, and its revision
+	/// there, for the sources whose hint names one.
+	pub source_revisions: BTreeMap<ItemKey, InstanceRevision>,
 }
 
 impl ImportRequest {
 	/// The plan of this import, without its secrets.
 	pub fn plan(&self) -> ImportPlan {
 		let sources = self.keys.iter().map(ImportedItemKey::key).collect();
-		ImportPlan { operation: self.operation.clone(), into: self.into, sources }
+		let source_revisions = self.revoke_hints.iter().filter_map(|(key, hint)| {
+			InstanceRevision::from_revoke_detection_hint(hint).map(|revision| (*key, revision))
+		});
+		ImportPlan {
+			operation: self.operation.clone(),
+			into: self.into,
+			sources,
+			source_revisions: source_revisions.collect(),
+		}
 	}
 }
 
@@ -79,8 +94,9 @@ pub fn validate_imports_can_start(
 
 /// Works out, inside the registration write, the params of each move of
 /// `plan`, in the order of its keys, or refuses: the plan cannot start, or
-/// destination keys cannot be allocated in its purse. A move names no
-/// instance until its source is seen holding one.
+/// destination keys cannot be allocated in its purse. A move names the
+/// instance its hint gives, and otherwise none until its source is seen
+/// holding one.
 pub fn plan_imports(
 	tx: &Transaction<'_>,
 	plan: &ImportPlan,
@@ -91,18 +107,28 @@ pub fn plan_imports(
 	let give_up_after = current_unix_secs() + IMPORT_WAIT_LIMIT_SECS;
 	let moves = plan.sources.iter().zip(destinations);
 	Ok(moves
-		.map(|(source, destination)| import_params(*source, destination, give_up_after))
+		.map(|(source, destination)| {
+			let source_revision = plan.source_revisions.get(source).copied();
+			import_params(*source, source_revision, destination, give_up_after)
+		})
 		.collect())
 }
 
-/// The params of moving the NFT `source` will hold to `destination`, signed
-/// with the imported secret of `source` and given up at `give_up_after`.
-fn import_params(source: ItemKey, destination: ItemKey, give_up_after: u64) -> PolicyParams {
+/// The params of moving the NFT `source` will hold, at `source_revision` when
+/// the sender said so, to `destination`, signed with the imported secret of
+/// `source` and given up at `give_up_after`. The revision lets the move give
+/// up once the sender's revoke takes the NFT.
+fn import_params(
+	source: ItemKey,
+	source_revision: Option<InstanceRevision>,
+	destination: ItemKey,
+	give_up_after: u64,
+) -> PolicyParams {
 	TransferParams {
 		source,
 		signer: TransferSigner::Imported,
 		destination,
-		source_revision: None,
+		source_revision,
 		give_up_after,
 		mode: TransferMode::FeeLess,
 	}

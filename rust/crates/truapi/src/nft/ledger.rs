@@ -7,14 +7,14 @@ use futures::{StreamExt, stream::BoxStream};
 
 use super::{
 	dao,
-	handoff::{HandoffError, HandoffRequest, record_handoff, validate_handoff},
+	handoff::{HandedOffSecret, HandoffError, HandoffRequest, record_handoff, validate_handoff},
 	holding::{TrackedHolding, holding_change_tag, record_holdings},
 	import::{
 		ImportPlan, ImportRequest, StartImportError, plan_imports, validate_imports_can_start,
 	},
 	imported_secrets::ImportedSecretStore,
 	item::{AllocateItemsError, Allocation, ItemPage, PageRequest, allocate_items_in},
-	keys::{ItemKey, ItemKeyDeriver, ItemSecret, ItemSecrets, ItemSlot},
+	keys::{ItemKey, ItemKeyDeriver, ItemSecrets, ItemSlot},
 	operation::{
 		DestinationKeys, OperationKey, StartOperationError, TransferProgress, TransferRequest,
 		latest_per_source, nft_domain, plan_transfers, progress_of, record_inputs,
@@ -27,7 +27,9 @@ use super::{
 	returns::{
 		ReturnRequest, StartedReturn, plan_returns, read_return_items, validated_return_items,
 	},
+	revoke_hint::RevokeDetectionHint,
 	scarcity::{DestinationKind, MoveBudget, MoveBudgetSource},
+	standing::IdleItem,
 };
 use crate::{
 	durable::{
@@ -402,7 +404,7 @@ impl NftLedger {
 		record: Record,
 	) -> Result<T, HandoffError<E>>
 	where
-		Seal: FnOnce(&[ItemSecret]) -> Result<T, E>,
+		Seal: FnOnce(&[HandedOffSecret]) -> Result<T, E>,
 		Record: FnOnce(&rusqlite::Transaction<'_>, &T) -> Result<(), DbError> + Send + 'static,
 		T: Send + 'static,
 		E: Send + 'static,
@@ -411,13 +413,13 @@ impl NftLedger {
 			return Err(HandoffError::NoItems);
 		}
 		let budget = self.budget.current_budget().await.map_err(HandoffError::Budget)?;
-		let slots = self.validate_handoff_under_budget(&request, budget).await?;
-		let secrets = self.secrets.derive_item_secrets(&slots).map_err(HandoffError::Secrets)?;
+		let items = self.validate_handoff_under_budget(&request, budget).await?;
+		let secrets = self.handed_off_secrets(&items)?;
 		let sealed = seal(&secrets).map_err(HandoffError::Seal)?;
 		drop(secrets);
 		self.db
 			.write_interactive(move |tx| {
-				record_handoff(tx, &request, &budget)?;
+				record_handoff(tx, &request, &budget, &items)?;
 				record(tx, &sealed)?;
 				Ok(sealed)
 			})
@@ -425,23 +427,37 @@ impl NftLedger {
 	}
 
 	/// Checks, in a read, that `request` can be handed off, with every NFT
-	/// keeping a fee-less move for the recipient, and returns the slot of each
-	/// of its keys. The write that records it checks again.
+	/// keeping a fee-less move for the recipient. The write that records it
+	/// checks again.
 	pub async fn validate_can_handoff<E: Send + 'static>(
 		&self,
 		request: &HandoffRequest,
-	) -> Result<Vec<ItemSlot>, HandoffError<E>> {
+	) -> Result<(), HandoffError<E>> {
 		let budget = self.budget.current_budget().await.map_err(HandoffError::Budget)?;
-		self.validate_handoff_under_budget(request, budget).await
+		self.validate_handoff_under_budget(request, budget).await?;
+		Ok(())
+	}
+
+	/// The secret of each of `items`, in order, with the hint its recipient
+	/// needs to detect a revoke.
+	fn handed_off_secrets<E>(
+		&self,
+		items: &[IdleItem],
+	) -> Result<Vec<HandedOffSecret>, HandoffError<E>> {
+		let slots: Vec<ItemSlot> = items.iter().map(|item| item.slot).collect();
+		let secrets = self.secrets.derive_item_secrets(&slots).map_err(HandoffError::Secrets)?;
+		let hints = items.iter().map(|item| item.revision.map(RevokeDetectionHint::from));
+		let handed_off = secrets.into_iter().zip(hints);
+		Ok(handed_off.map(|(secret, revoke_hint)| HandedOffSecret { secret, revoke_hint }).collect())
 	}
 
 	/// Checks, in a read, that `request` can be handed off under `budget`, and
-	/// returns the slot of each of its keys.
+	/// returns each of its keys as it stands.
 	async fn validate_handoff_under_budget<E: Send + 'static>(
 		&self,
 		request: &HandoffRequest,
 		budget: MoveBudget,
-	) -> Result<Vec<ItemSlot>, HandoffError<E>> {
+	) -> Result<Vec<IdleItem>, HandoffError<E>> {
 		let read_request = request.clone();
 		self.db
 			.read(move |conn| Ok(validate_handoff(conn, &read_request, &budget)))

@@ -16,7 +16,8 @@ use super::{
 	operation::nft_domain,
 	purse::PurseId,
 	recovery::NftRecovery,
-	scarcity::{FixedMoveBudget, MoveBudget, TransferParams},
+	revoke_hint::RevokeDetectionHint,
+	scarcity::{FixedMoveBudget, InstanceRevision, MoveBudget, TransferParams},
 };
 use crate::{
 	durable::{
@@ -243,6 +244,12 @@ fn update_transfer(db: &Db, id: DurableTxId, statement: &'static str) {
 /// move left.
 pub fn unmoved_holding(instance: u64) -> TrackedHolding {
 	TrackedHolding { item: HeldItem { collection: 1, item: 1, instance }, state_nonce: 0, moves: 0 }
+}
+
+/// The hint a cheque carries for a key holding the Scarcity `instance` at
+/// `state_nonce`.
+pub fn scarcity_revoke_hint(instance: u64, state_nonce: u64) -> RevokeDetectionHint {
+	RevokeDetectionHint::from(InstanceRevision { instance, state_nonce })
 }
 
 /// [`unmoved_holding`] of an NFT that used `moves` fee-less moves.
