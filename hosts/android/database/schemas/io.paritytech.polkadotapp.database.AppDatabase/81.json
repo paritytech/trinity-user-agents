@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 81,
-    "identityHash": "0b68597d3c4ed98b23e7791988b5e62f",
+    "identityHash": "abf371cb0a771b6c3e9fcb133b2aa2df",
     "entities": [
       {
         "tableName": "product_funding_operations",
@@ -1539,7 +1539,7 @@
       },
       {
         "tableName": "chat_requests",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `timestamp` INTEGER NOT NULL, `direction` TEXT NOT NULL, `status` TEXT NOT NULL, `deliveryStatus` TEXT NOT NULL DEFAULT 'DELIVERED', `deliveredVia` TEXT, `lastDeliveredPeriod` INTEGER, `peerAccountId` BLOB, `statusChangedAt` INTEGER, PRIMARY KEY(`id`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `timestamp` INTEGER NOT NULL, `direction` TEXT NOT NULL, `status` TEXT NOT NULL, `deliveryStatus` TEXT NOT NULL DEFAULT 'DELIVERED', `deliveredVia` TEXT, `lastDeliveredPeriod` INTEGER, `peerAccountId` BLOB, `statusChangedAt` INTEGER, `encodedContent` BLOB, PRIMARY KEY(`id`))",
         "fields": [
           {
             "fieldPath": "id",
@@ -1591,6 +1591,11 @@
             "fieldPath": "statusChangedAt",
             "columnName": "statusChangedAt",
             "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "encodedContent",
+            "columnName": "encodedContent",
+            "affinity": "BLOB"
           }
         ],
         "primaryKey": {
@@ -1688,7 +1693,7 @@
       },
       {
         "tableName": "recycler_vouchers",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`installationId` BLOB NOT NULL, `ringVrfKeyIndex` INTEGER NOT NULL, `ringVrfPublicKey` BLOB NOT NULL, `recyclerValue` INTEGER NOT NULL, `locationRecyclerIndex` INTEGER, `recyclerMembers` INTEGER, `enteredAt` INTEGER, `recyclerFungibility` INTEGER NOT NULL DEFAULT 0, `maxRecyclerFungibility` INTEGER, `recyclerUnloaded` INTEGER, PRIMARY KEY(`installationId`, `ringVrfKeyIndex`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`installationId` BLOB NOT NULL, `ringVrfKeyIndex` INTEGER NOT NULL, `ringVrfPublicKey` BLOB NOT NULL, `recyclerValue` INTEGER NOT NULL, `locationRecyclerIndex` INTEGER, `recyclerMembers` INTEGER, `enteredAt` INTEGER, `recyclerFungibility` INTEGER NOT NULL DEFAULT 0, `maxRecyclerFungibility` INTEGER, `recyclerUnloaded` INTEGER, `aliasUnloaded` INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(`installationId`, `ringVrfKeyIndex`))",
         "fields": [
           {
             "fieldPath": "installationId",
@@ -1745,6 +1750,13 @@
             "fieldPath": "recyclerUnloaded",
             "columnName": "recyclerUnloaded",
             "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "aliasUnloaded",
+            "columnName": "aliasUnloaded",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
           }
         ],
         "primaryKey": {
@@ -3105,51 +3117,6 @@
         ]
       },
       {
-        "tableName": "chat_room_declarations",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`chatId` BLOB NOT NULL, `config` BLOB, `configGeneration` INTEGER NOT NULL DEFAULT 0, `description` TEXT, `placeholder` TEXT, `preview` BLOB, PRIMARY KEY(`chatId`))",
-        "fields": [
-          {
-            "fieldPath": "chatId",
-            "columnName": "chatId",
-            "affinity": "BLOB",
-            "notNull": true
-          },
-          {
-            "fieldPath": "config",
-            "columnName": "config",
-            "affinity": "BLOB"
-          },
-          {
-            "fieldPath": "configGeneration",
-            "columnName": "configGeneration",
-            "affinity": "INTEGER",
-            "notNull": true,
-            "defaultValue": "0"
-          },
-          {
-            "fieldPath": "description",
-            "columnName": "description",
-            "affinity": "TEXT"
-          },
-          {
-            "fieldPath": "placeholder",
-            "columnName": "placeholder",
-            "affinity": "TEXT"
-          },
-          {
-            "fieldPath": "preview",
-            "columnName": "preview",
-            "affinity": "BLOB"
-          }
-        ],
-        "primaryKey": {
-          "autoGenerate": false,
-          "columnNames": [
-            "chatId"
-          ]
-        }
-      },
-      {
         "tableName": "chat_seen_states",
         "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`contactAccountId` BLOB NOT NULL, `peerSeenOrder` INTEGER NOT NULL, `lastSentSeenMessageId` TEXT, `lastSentSeenOrder` INTEGER NOT NULL, `lastSentSeenTimestamp` INTEGER NOT NULL, PRIMARY KEY(`contactAccountId`), FOREIGN KEY(`contactAccountId`) REFERENCES `contacts`(`accountId`) ON UPDATE NO ACTION ON DELETE CASCADE )",
         "fields": [
@@ -3206,7 +3173,7 @@
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '0b68597d3c4ed98b23e7791988b5e62f')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'abf371cb0a771b6c3e9fcb133b2aa2df')"
     ]
   }
 }

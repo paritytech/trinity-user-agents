@@ -1,6 +1,7 @@
 package io.paritytech.polkadotapp.feature_usernames_api.presentation.model
 
 import androidx.compose.runtime.Immutable
+import androidx.compose.ui.text.AnnotatedString
 
 enum class UsernameFieldStyle { Neutral, Error, Success }
 
@@ -13,5 +14,5 @@ enum class UsernameFieldStyle { Neutral, Error, Success }
 data class UsernameFieldStatus(
     val style: UsernameFieldStyle,
     /** `null` hides the status pill entirely. */
-    val text: String?,
+    val text: AnnotatedString?,
 )
