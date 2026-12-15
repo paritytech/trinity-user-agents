@@ -8,10 +8,9 @@ import Testing
 import TrUAPIHost
 @testable import polkadot_app
 
-/// The core encodes the declarations that the store keeps (`ChatDeclarationsLayout.wire`), so the stored bytes are
-/// the bytes of the wire value. Rooms that an earlier build stored keep reading.
+/// The core encodes the declarations that the store keeps, so the stored bytes are the bytes the core pins.
 struct ChatRoomDeclarationCodingTests {
-    /// ROOM-BYTES-001: the configuration has the layout of `ChatRoomConfig`, which the earlier build also wrote.
+    /// ROOM-BYTES-001: the configuration is the SCALE value of `ChatRoomConfig`.
     @Test func aConfigurationHasTheWireLayout() {
         let config = ChatRoomConfig(productSource: true, reactionDetails: false)
 
@@ -35,50 +34,52 @@ struct ChatRoomDeclarationCodingTests {
         #expect(declarations.effectiveConfig == .hostDefault)
     }
 
-    /// The preview bytes of the core start with version byte 3, and a preview of an earlier build with 2.
-    @Test func aPreviewOfTheCoreAndAPreviewOfAnEarlierBuildAreTold() throws {
+    /// ROOM-BYTES-001: a preview is stored as the core pins it, version byte 3 then the SCALE value.
+    @Test func aPreviewHasThePinnedBytes() throws {
         let preview = ChatRoomPreview(
-            timestamp: 1_000,
+            timestamp: 1_700_000_000_000,
+            badge: .unreadCount(count: 3),
+            lastMessage: nil,
+            lastReaction: nil,
+            unseenReactions: 2,
+            pinned: true,
+            activity: nil
+        )
+        let pinned = try Data(hexString: "03010068e5cf8b0100000100030000000000020000000100")
+
+        #expect(encodeChatRoomPreview(preview: preview) == pinned)
+        #expect(decodeChatRoomPreview(bytes: pinned) == preview)
+    }
+
+    /// Bytes without the version byte of the core are not a preview, so the row shows what the host holds.
+    @Test func previewBytesWithoutTheVersionByteAreNotAPreview() {
+        let bytes = encodeChatRoomPreview(preview: ChatRoomPreview(
+            timestamp: nil,
             badge: nil,
             lastMessage: nil,
             lastReaction: nil,
             unseenReactions: 0,
             pinned: true,
             activity: nil
-        )
-        let coreBytes = encodeChatRoomPreview(preview: preview, layout: chatDeclarationsLayout)
-        let legacyBytes = try Data([Chat.RoomPreviewMessage.legacyStoredVersion]) + legacyMessage.scaleEncoded()
+        ))
 
-        #expect(coreBytes.first == 3)
-        #expect(Chat.RoomPreviewMessage.decodedIfLegacy(coreBytes) == nil)
-        #expect(Chat.RoomPreviewMessage.decodedIfLegacy(legacyBytes) == legacyMessage)
-        #expect(decodeChatRoomPreview(bytes: legacyBytes, layout: chatDeclarationsLayout) == nil)
+        #expect(decodeChatRoomPreview(bytes: Data(bytes.dropFirst())) == nil)
+        #expect(decodeChatRoomPreview(bytes: Data([2]) + bytes.dropFirst()) == nil)
+        #expect(decodeChatRoomPreview(bytes: Data()) == nil)
+    }
+
+    /// The test fixtures write configurations by hand, so they must be the bytes the core reads.
+    @Test(arguments: [false, true])
+    func theConfigBytesOfTheFixturesAreTheOnesTheCoreReads(productSource: Bool) {
+        for reactionDetails in [false, true] {
+            let config = ChatRoomConfig(productSource: productSource, reactionDetails: reactionDetails)
+            #expect(decodeChatRoomConfig(bytes: wireConfigBytes(config)) == config)
+        }
     }
 }
 
-private extension ChatRoomDeclarationCodingTests {
-    /// The last message of an earlier build keeps its edit, which the preview line of the chat list shows.
-    var legacyMessage: Chat.RoomPreviewMessage {
-        Chat.RoomPreviewMessage(
-            messageId: "m1",
-            status: .incoming(.new),
-            timestamp: 1_000,
-            content: .text("hello"),
-            relatedMessages: [
-                Chat.RelatedLocalMessage(
-                    messageId: "m1/edit",
-                    timestamp: 2_000,
-                    content: .edited(.init(messageId: "m1", newContent: .init(text: "hi", attachments: nil))),
-                    status: .incoming(.new)
-                )
-            ]
-        )
-    }
-}
-
-/// The stored bytes of a configuration in the wire layout, written out as the core pins them: one byte for
-/// `productSource`, then one for `reactionDetails` (`room_cfg_001_to_003` in the core). A change of that layout
-/// fails here and in the core.
+/// The stored bytes of a configuration, written out as the core pins them: one byte for `productSource`, then one for
+/// `reactionDetails` (`room_bytes_001` in the core). A change of that format fails here and in the core.
 func wireConfigBytes(_ config: ChatRoomConfig) -> Data {
     Data([config.productSource ? 1 : 0, config.reactionDetails ? 1 : 0])
 }

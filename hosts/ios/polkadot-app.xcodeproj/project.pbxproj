@@ -189,7 +189,6 @@
 				"Modules/Chat/Model/CoreData/ChatMessageEntityMapper+TransferState.swift",
 				Modules/Chat/Model/CoreData/ChatMessageOrderAllocator.swift,
 				Modules/Chat/Model/CoreData/ChatMessageStatusUpdateMapper.swift,
-				Modules/Chat/Model/CoreData/ChatRoomAdditionMappers.swift,
 				Modules/Chat/Model/CoreData/ChatRoomDeclarationMappers.swift,
 				Modules/Chat/Model/CoreData/ChatRoomMetadataEntityMapper.swift,
 				Modules/Chat/Model/CoreData/ContactDeviceSettingsMapper.swift,

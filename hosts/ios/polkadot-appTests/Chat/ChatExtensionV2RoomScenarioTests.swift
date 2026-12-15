@@ -54,9 +54,7 @@ struct ChatExtensionV2RoomScenarioTests {
         let chat = try #require(try await fixture.storedChat("lobby"))
         #expect(chat.roomDeclarations?.effectiveConfig == config)
         #expect(chat.roomDeclarations?.configGeneration == 1)
-        #expect(chat.roomDeclarations?.preview == Chat.RoomPreview(preview))
-        #expect(chat.roomDeclarations?.storedPreview.flatMap { decodeChatRoomPreview(bytes: $0, layout: .wire) }
-            == preview)
+        #expect(chat.roomDeclarations?.storedPreview.flatMap { decodeChatRoomPreview(bytes: $0) } == preview)
         #expect(chat.roomConfig?.productSource == false)
         #expect(try await bridge.room(roomId: "lobby") == .hosted(config: config))
     }
@@ -112,7 +110,8 @@ struct ChatExtensionV2RoomScenarioTests {
 
         let chat = try await listRow("lobby")
         #expect(chat.unreadDisplayMessageCount == 0)
-        #expect(chat.roomDeclarations?.preview.badge == .image("bafkreiexamplecid"))
+        #expect(chat.roomDeclarations?.storedPreview.flatMap { decodeChatRoomPreview(bytes: $0) }?.badge
+            == .image(icon: .bulletin("bafkreiexamplecid")))
     }
 
     /// The badge, the time, the last message and the reaction of a preview reach the row of the chat list.

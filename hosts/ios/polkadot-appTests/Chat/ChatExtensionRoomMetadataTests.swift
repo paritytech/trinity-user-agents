@@ -103,7 +103,7 @@ struct ChatExtensionRoomMetadataTests {
 
         let declarations = try await storedDeclarations()
         #expect(declarations?.effectiveConfig == config)
-        #expect(declarations?.preview.badge == .unreadCount(2))
+        #expect(declarations?.storedPreview.flatMap { decodeChatRoomPreview(bytes: $0) }?.badge == .unreadCount(count: 2))
         #expect(try await storedRoom()?.roomMetadata?.name == "Renamed")
     }
 

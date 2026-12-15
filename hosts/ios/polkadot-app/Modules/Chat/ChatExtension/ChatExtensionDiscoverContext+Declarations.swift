@@ -69,8 +69,7 @@ extension ChatExtensionDiscoverContext {
             let decision = chatRoomConfigDecision(
                 stored: existing?.roomMetadata?.config,
                 requested: request.config,
-                support: chatHostRoomSupport,
-                layout: chatDeclarationsLayout
+                support: chatHostRoomSupport
             )
 
             if case .unsupported = decision {
@@ -204,6 +203,6 @@ private extension CDChat {
 private extension Chat.RoomPreviewUpdate {
     /// No preview: the columns and the bytes of a room whose product declared none.
     static func cleared(chatId: Chat.Id) -> Self {
-        Self(chatId: chatId, storedPreview: nil, preview: .hostDefault)
+        Self(chatId: chatId, storedPreview: nil, badge: .hostDefault)
     }
 }

@@ -79,7 +79,10 @@ struct ChatRoomDeclarationsStoreTests {
         #expect(chat.roomMetadata?.name == "Lobby")
         #expect(chat.roomConfig?.productSource == false)
         #expect(chat.roomDeclarations?.storedPreview == nil)
-        #expect(chat.roomDeclarations?.preview == .hostDefault)
+        let badgeKinds = try await fixture.storageFacade.databaseService.performRead { context in
+            try context.fetch(CDChatRoomMetadata.fetchRequest()).map(\.badgeKind)
+        }
+        #expect(badgeKinds == [0])
         #expect(chat.roomDeclarations?.configGeneration == 1)
     }
 
