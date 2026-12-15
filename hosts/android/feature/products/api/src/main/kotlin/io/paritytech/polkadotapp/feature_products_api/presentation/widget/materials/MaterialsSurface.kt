@@ -26,7 +26,7 @@ import kotlin.time.Duration.Companion.nanoseconds
  */
 class MaterialsSurface(
     private val gl: MaterialsGl,
-    private val onPicture: (layers: List<ReadyLayer>, picture: Bitmap) -> Unit,
+    private val onDrawn: (layers: List<ReadyLayer>, picture: Bitmap?) -> Unit,
     private val onFailure: (material: ByteArray?, reason: MaterialFailure) -> Unit,
     private val onTooSlow: () -> Unit,
 ) : Choreographer.FrameCallback {
@@ -219,12 +219,12 @@ class MaterialsSurface(
         val frameTime = (System.nanoTime() - started).nanoseconds
 
         if (GLES30.glGetError() != GLES30.GL_NO_ERROR) return fail(null, MaterialFailure.UNSUPPORTED)
-        // The picture only stands in for a copy that has not drawn yet, so failing to take it fails nothing.
+        // A picture only stands in for a copy that has not drawn yet, so failing to take one fails nothing.
         val picture = if (pictureDue) runCatching { picture() }.getOrNull() else null
         if (!gl.swap(surface)) return
-        if (picture != null) {
+        if (pictureDue) {
             pictureDue = false
-            onPicture(layers, picture)
+            onDrawn(layers, picture)
         }
         if (timed && budget.record(frameTime)) {
             broken = true

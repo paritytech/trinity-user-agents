@@ -81,7 +81,7 @@ internal class PocketMaterials(
                 )
             }
 
-            // A new copy of the card shows the node's last picture until its own surface draws, not the fallback.
+            // A copy's own surface takes a few frames to draw, and its fallback in between reads as another card.
             standIn?.let { picture ->
                 Image(picture.asImageBitmap(), null, Modifier.matchParentSize(), contentScale = ContentScale.FillBounds)
             }

@@ -106,9 +106,9 @@ internal class CardMaterials(
         val main = Handler(Looper.getMainLooper())
         return MaterialsSurface(
             gl = gl,
-            onPicture = { layers, picture ->
+            onDrawn = { layers, picture ->
                 main.post {
-                    drew(node, layers, picture)
+                    picture?.let { drew(node, layers, it) }
                     onDrawn()
                 }
             },

@@ -48,8 +48,7 @@ class MaterialsSurfaceTest {
     fun identityReproducesBase() {
         val drawn = draw(listOf(layer(1, IDENTITY)))
 
-        assertEquals(listOf(RED, BLUE), listOf(drawn.top, drawn.bottom))
-        assertEquals("the picture of the frame reads top first", listOf(RED, BLUE), drawn.picture)
+        assertEquals(Drawn(top = RED, bottom = BLUE, picture = listOf(RED, BLUE)), drawn)
     }
 
     @Test
@@ -58,7 +57,7 @@ class MaterialsSurfaceTest {
         val failed = CountDownLatch(1)
         val broken = MaterialsSurface(
             gl = gl,
-            onPicture = { _, _ -> },
+            onDrawn = { _, _ -> },
             onFailure = { _, _ ->
                 failures.incrementAndGet()
                 failed.countDown()
@@ -83,7 +82,7 @@ class MaterialsSurfaceTest {
         val texture = SurfaceTexture(false).apply { setDefaultBufferSize(SIDE, SIDE) }
         val released = Surface(texture).apply { release() }
 
-        surface = MaterialsSurface(gl = gl, onPicture = { _, _ -> }, onFailure = { _, _ -> failed.countDown() }, onTooSlow = {})
+        surface = MaterialsSurface(gl = gl, onDrawn = { _, _ -> }, onFailure = { _, _ -> failed.countDown() }, onTooSlow = {})
             .apply { attach(released, SIDE, SIDE) }
 
         assertTrue(failed.await(TIMEOUT_SECONDS, TimeUnit.SECONDS))
@@ -101,7 +100,7 @@ class MaterialsSurfaceTest {
         val glHeld = CountDownLatch(1)
         gl.handler.post { glHeld.await(TIMEOUT_SECONDS, TimeUnit.SECONDS) }
 
-        surface = MaterialsSurface(gl = gl, onPicture = { _, _ -> }, onFailure = { _, _ -> failures.incrementAndGet() }, onTooSlow = {})
+        surface = MaterialsSurface(gl = gl, onDrawn = { _, _ -> }, onFailure = { _, _ -> failures.incrementAndGet() }, onTooSlow = {})
             .apply {
                 attach(window, SIDE, SIDE)
                 detach()
@@ -113,7 +112,7 @@ class MaterialsSurfaceTest {
         texture.release()
     }
 
-    private class Drawn(val top: Int, val bottom: Int, val picture: List<Int>)
+    private data class Drawn(val top: Int, val bottom: Int, val picture: List<Int>)
 
     private fun draw(layers: List<ReadyLayer>): Drawn {
         val firstFrame = CountDownLatch(1)
@@ -123,7 +122,7 @@ class MaterialsSurfaceTest {
         reader.setOnImageAvailableListener({ shown.countDown() }, Handler(readerThread.looper))
         surface = MaterialsSurface(
             gl = gl,
-            onPicture = { _, drawn ->
+            onDrawn = { _, drawn ->
                 picture = drawn
                 firstFrame.countDown()
             },
