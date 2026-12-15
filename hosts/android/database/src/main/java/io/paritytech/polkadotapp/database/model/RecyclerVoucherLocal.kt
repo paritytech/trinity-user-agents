@@ -25,6 +25,8 @@ class RecyclerVoucherLocal(
      */
     val maxRecyclerFungibility: Int?,
     val recyclerUnloaded: Int?,
+    @ColumnInfo(defaultValue = "0")
+    val aliasUnloaded: Boolean,
 )
 
 /** Must match the `DEFAULT` in `Migration63To64`, or Room's schema validation rejects a migrated database. */
