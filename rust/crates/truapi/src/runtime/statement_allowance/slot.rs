@@ -7,8 +7,10 @@
 //! signing-bot `allowance.ts` / `allowance-slots.ts`.
 
 use parity_scale_codec::{Decode, DecodeAll, Encode};
-use sp_crypto_hashing::{blake2_256, twox_128};
+use sp_crypto_hashing::twox_128;
 use thiserror::Error;
+
+use crate::host_logic::product_account::personhood_context;
 
 use super::{
 	PersonhoodSigner, StatementAllowanceError, collection::PersonhoodCollection,
@@ -17,7 +19,6 @@ use super::{
 
 /// StatementStore allowance period: one UTC day, in seconds.
 pub const STATEMENT_STORE_PERIOD_SECONDS: u64 = 86_400;
-const PRODUCT_CONTEXT_PREFIX: &[u8] = b"product/peopl.";
 const SYSTEM_CONTEXT_PREFIX: &[u8] = b"sys/";
 const STATEMENT_STORE_CONTEXT_FAMILY: u32 = 2;
 const LONG_TERM_STORAGE_CONTEXT_FAMILY: u32 = 3;
@@ -172,15 +173,7 @@ fn derive_product_context(network_suffix: &[u8], family: u32, first: u32, second
 	suffix[4..8].copy_from_slice(&family.to_le_bytes());
 	suffix[8..12].copy_from_slice(&first.to_le_bytes());
 	suffix[12..16].copy_from_slice(&second.to_le_bytes());
-
-	let mut preimage = Vec::with_capacity(
-		PRODUCT_CONTEXT_PREFIX.len() + network_suffix.len() + b"/".len() + suffix.len(),
-	);
-	preimage.extend_from_slice(PRODUCT_CONTEXT_PREFIX);
-	preimage.extend_from_slice(network_suffix);
-	preimage.push(b'/');
-	preimage.extend_from_slice(&suffix);
-	blake2_256(&preimage)
+	personhood_context(network_suffix, &suffix)
 }
 
 /// Derive the network-scoped 32-byte StatementStore slot context.

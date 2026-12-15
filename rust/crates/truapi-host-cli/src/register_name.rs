@@ -20,10 +20,10 @@ use truapi::{
 	chain::EvmContractCaller,
 	host_logic::{
 		dotns_gateway::{
-			AsDotnsGatewayExtension, ClaimBlocker, DOTNS_GATEWAY_CONTEXT, Link, MAX_BASE_LABEL_LEN,
-			MIN_PERSON_LABEL_LEN, RegisterNameCallArgs, account_to_h160,
-			build_register_proof_message, expire_reservation_call, is_dotted_lite_username,
-			is_registrable_full_label,
+			AsDotnsGatewayExtension, ClaimBlocker, Link, MAX_BASE_LABEL_LEN, MIN_PERSON_LABEL_LEN,
+			RegisterNameCallArgs, account_to_h160, build_register_proof_message,
+			expire_reservation_call, is_dotted_lite_username, is_registrable_full_label,
+			register_proof_context,
 		},
 		root_entropy::RootEntropy,
 	},
@@ -189,7 +189,9 @@ pub async fn register_name(config: &RegisterNameConfig) -> Result<()> {
 		ring_index,
 		block_hash: at,
 	};
-	let ring_proof = signer.prove(&ring_params, &DOTNS_GATEWAY_CONTEXT, &proof_message)?;
+	let network_suffix = alloc::slot::read_network_suffix(&ah_rpc).await?;
+	let ring_proof =
+		signer.prove(&ring_params, &register_proof_context(&network_suffix), &proof_message)?;
 
 	// Asset Hub only verifies proofs against root revisions it has imported
 	// from People; wait for this one before building, so the extrinsic is born
@@ -222,6 +224,7 @@ pub async fn register_name(config: &RegisterNameConfig) -> Result<()> {
 			contracts: &crate::asset_hub_contracts(&config.network),
 			asset_hub_rpc: &ah_rpc,
 			asset_hub_metadata: &ah_metadata,
+			network_suffix: &network_suffix,
 			asset_hub,
 			people_rpc: &people_rpc,
 			people_metadata: &people_metadata,
@@ -269,6 +272,8 @@ struct QueueClear<'a> {
 	contracts: &'a EvmContractCaller,
 	asset_hub_rpc: &'a RpcClient,
 	asset_hub_metadata: &'a Metadata,
+	/// Asset Hub's suffix for product-scoped proof contexts.
+	network_suffix: &'a [u8],
 	asset_hub: ExtrinsicTarget<'a>,
 	people_rpc: &'a RpcClient,
 	people_metadata: &'a Metadata,
@@ -293,6 +298,7 @@ async fn clear_reservation_queue(clear: QueueClear<'_>) -> Result<()> {
 		contracts,
 		asset_hub_rpc,
 		asset_hub_metadata,
+		network_suffix,
 		asset_hub,
 		people_rpc,
 		people_metadata,
@@ -317,7 +323,6 @@ async fn clear_reservation_queue(clear: QueueClear<'_>) -> Result<()> {
 		Err(error) => bail!("{call_name} fails in a dry-run: {error}"),
 	};
 	let prepared = if needs_pgas {
-		let network_suffix = alloc::slot::read_network_suffix(asset_hub_rpc).await?;
 		let claimed = alloc::pgas::claim_pgas(alloc::pgas::PgasClaim {
 			asset_hub_rpc,
 			asset_hub_metadata,
@@ -325,7 +330,7 @@ async fn clear_reservation_queue(clear: QueueClear<'_>) -> Result<()> {
 			people_rpc,
 			people_metadata,
 			signer,
-			network_suffix: &network_suffix,
+			network_suffix,
 			target: &who_public,
 			ring,
 		})

@@ -50,6 +50,17 @@ fn link_and_proof_message_match_reference_vectors() {
 	);
 }
 
+/// `blake2b256("product/peopl.paseo/" ‖ index_bytes(3))`, the context the
+/// gateway pallet builds from its `peopl` product name and network suffix.
+#[test]
+fn register_proof_context_is_the_personhood_products_gateway_context() {
+	assert_eq!(
+		hex::encode(register_proof_context(b"paseo")),
+		"267f497835c695911cb5b719358ec3ba548343882313571735df9be0b8c856f1"
+	);
+	assert_ne!(register_proof_context(b"paseo"), register_proof_context(b"dot"));
+}
+
 /// The call arguments encode by name against Asset Hub's metadata into the
 /// gateway's positional layout: account, label, link.
 #[test]

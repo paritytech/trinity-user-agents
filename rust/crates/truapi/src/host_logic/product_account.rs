@@ -76,6 +76,19 @@ pub fn index_bytes(index: u32) -> [u8; 32] {
 	bytes
 }
 
+/// Ring-VRF context the personhood product `peopl.<network_suffix>` owns at
+/// `suffix`: `blake2b256("product/peopl." ‖ network_suffix ‖ "/" ‖ suffix)`.
+pub fn personhood_context(network_suffix: &[u8], suffix: &[u8; 32]) -> [u8; 32] {
+	const PREFIX: &[u8] = b"product/peopl.";
+	let mut preimage =
+		Vec::with_capacity(PREFIX.len() + network_suffix.len() + b"/".len() + suffix.len());
+	preimage.extend_from_slice(PREFIX);
+	preimage.extend_from_slice(network_suffix);
+	preimage.push(b'/');
+	preimage.extend_from_slice(suffix);
+	sp_crypto_hashing::blake2_256(&preimage)
+}
+
 /// Internal 32-byte derivation index for a wire-level account selector.
 pub fn derivation_index_bytes(index: &truapi::v01::DerivationIndex) -> [u8; 32] {
 	match index {
