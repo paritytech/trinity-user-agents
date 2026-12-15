@@ -1,8 +1,11 @@
 package io.paritytech.polkadotapp.feature_chats_impl.domain.chatRequest
 
+import io.novasama.substrate_sdk_android.koltinx_serialization_scale.binary.BinaryScale
+import io.novasama.substrate_sdk_android.koltinx_serialization_scale.binary.encodeToByteArray
 import io.paritytech.polkadotapp.common.data.os.OperatingSystem
 import io.paritytech.polkadotapp.common.domain.model.AccountId
 import io.paritytech.polkadotapp.common.domain.model.CurrentTimeContext
+import io.paritytech.polkadotapp.common.domain.model.DataByteArray
 import io.paritytech.polkadotapp.common.domain.model.X25519PublicKey
 import io.paritytech.polkadotapp.common.domain.model.scale.toDomain
 import io.paritytech.polkadotapp.common.domain.model.toDataByteArray
@@ -325,7 +328,16 @@ class RealIncomingChatRequestProcessor @Inject constructor(
             direction = ChatRequest.Direction.INCOMING,
             status = ChatRequest.Status.PENDING,
             delivery = ChatRequest.Delivery.DeliveredUntracked,
+            encodedContent = incomingData.request.content.encode(),
         )
+    }
+
+    private fun VersionedRequestContent.RequestVersion.encode(): DataByteArray {
+        val content: VersionedRequestContent = when (this) {
+            is VersionedRequestContent.V1 -> this
+            is VersionedRequestContent.V2 -> this
+        }
+        return BinaryScale.encodeToByteArray(content).toDataByteArray()
     }
 
     private val IncomingChatRequestData.chatRequestId: ChatRequestId
@@ -347,14 +359,7 @@ class RealIncomingChatRequestProcessor @Inject constructor(
     ): IncomingRequestProcessingResult {
         val peerAccountId = data.request.peerIdentityAccountId()
 
-        val request = ChatRequest(
-            welcomeMessageId = data.request.requestId,
-            peer = peerAccountId,
-            timestamp = data.request.timestamp,
-            direction = ChatRequest.Direction.INCOMING,
-            status = ChatRequest.Status.PENDING,
-            delivery = ChatRequest.Delivery.DeliveredUntracked,
-        )
+        val request = createNewChatRequest(data)
         chatRequestRepository.save(request)
 
         val content = extractContent(data.request.content)
