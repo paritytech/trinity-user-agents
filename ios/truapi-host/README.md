@@ -241,8 +241,8 @@ untrusted: they may name a message in another room, or one that never existed.
 The core keeps the Pocket collection in its database: the cards in the Pocket
 and the newest face of each. Products reach it only from a Worker execution
 with an active session. The runtime pins the privileged products' cards on its
-stack's network, which `pinnedPocketCards(networkSuffix:)` lists, and the host
-reads and edits the collection on the runtime.
+stack's network, which the `pocket` usages of `privilegedProducts(networkSuffix:)`
+list, and the host reads and edits the collection on the runtime.
 
 ```swift
 // Every card, pinned first, now and after each change.
