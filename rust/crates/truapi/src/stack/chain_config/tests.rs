@@ -151,6 +151,78 @@ fn a_stack_chain_is_listed_once_and_other_chains_stay() {
 	);
 }
 
+/// Each entry's `chainId` and `parentId`, in order.
+fn parents(config: Value) -> Vec<(Value, Value)> {
+	config
+		.as_array()
+		.expect("the core writes a list")
+		.iter()
+		.map(|entry| (entry["chainId"].clone(), entry["parentId"].clone()))
+		.collect()
+}
+
+/// An app looks up a chain's parent by its id, as Android does for XCM. A
+/// chain whose parent was dropped as a second entry for a stack chain names
+/// the entry that stays.
+#[test]
+fn a_parent_dropped_as_a_second_entry_is_named_by_the_entry_that_stays() {
+	let config = json!([
+		{ "chainId": "nightly-relay" },
+		{ "chainId": "relay-copy", "genesisHash": hex::encode([0x01; 32]) },
+		{ "chainId": "hydration", "parentId": "relay-copy" },
+		{ "chainId": "nightly-ah", "parentId": "relay-copy" },
+		{ "chainId": "polkadot-ah", "parentId": "polkadot" },
+	]);
+
+	assert_eq!(
+		parents(chain_config(&nightly(), config)),
+		vec![
+			(json!("nightly-relay"), Value::Null),
+			(json!("hydration"), json!("nightly-relay")),
+			(json!("nightly-ah"), json!("nightly-relay")),
+			(json!("polkadot-ah"), json!("polkadot")),
+		]
+	);
+}
+
+/// When the config has no entry under the relay's id, a `parentId` with that
+/// id would name no chain, so the stack's other chains keep the parent the
+/// config gives them, such as the relay it lists by genesis hash.
+#[test]
+fn a_stack_chain_keeps_the_configs_parent_when_the_relay_has_no_entry() {
+	let config = json!([
+		{ "chainId": hex::encode([0x01; 32]), "name": "Relay by genesis" },
+		{ "chainId": "nightly-ah", "parentId": hex::encode([0x01; 32]) },
+		{ "chainId": "nightly-people" },
+	]);
+
+	assert_eq!(
+		parents(chain_config(&nightly(), config)),
+		vec![
+			(json!(hex::encode([0x01; 32])), Value::Null),
+			(json!("nightly-ah"), json!(hex::encode([0x01; 32]))),
+			(json!("nightly-people"), Value::Null),
+		]
+	);
+}
+
+/// The HOP nodes a config lists serve the Bulletin chain of the network the
+/// config was written for. A stack that publishes none leaves its Bulletin
+/// chain with none, so the app does not use another network's.
+#[test]
+fn a_stack_without_hop_nodes_takes_the_configs_away() {
+	let stack = services(
+		vec![chain("Relay", "nightly-relay", 0x01), chain("Bulletin", "nightly-bulletin", 0xbb)],
+		Vec::new(),
+	);
+	let config = json!([{
+		"chainId": "nightly-bulletin",
+		"externalApi": { "hop": ["wss://other-hop.test.invalid"], "transactionHistory": [] },
+	}]);
+
+	assert_eq!(chain_config(&stack, config)[0]["externalApi"], json!({ "transactionHistory": [] }));
+}
+
 /// A build can run a stack outside the known ones, such as a fork that keeps
 /// Polkadot's genesis hashes, and its chains then take ids of their own. The
 /// build's config still lists those chains under the ids it always had, so
