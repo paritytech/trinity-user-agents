@@ -18,6 +18,7 @@ protocol SettingsInteractorInputProtocol: AnyObject {
     func setup()
     func savePrivacyStrategy(_ strategy: RecyclingStrategyType)
     func saveTabBarLabelsEnabled(_ isEnabled: Bool)
+    func saveTabBarAlwaysShown(_ isOn: Bool)
 }
 
 @MainActor
@@ -28,6 +29,7 @@ protocol SettingsInteractorOutputProtocol: AnyObject {
     func didReceiveHasBlockedUsers(_ hasBlockedUsers: Bool)
     func didReceivePrivacyStrategy(_ strategy: RecyclingStrategyType)
     func didReceiveTabBarLabelsEnabled(_ isEnabled: Bool)
+    func didReceiveTabBarAlwaysShown(_ isOn: Bool)
     func didReceivePaymentsBackupStatus(_ status: CoinageAccountBackupStatus)
     func didReceiveRestoredBalanceWaiting(_ isWaiting: Bool)
 }
