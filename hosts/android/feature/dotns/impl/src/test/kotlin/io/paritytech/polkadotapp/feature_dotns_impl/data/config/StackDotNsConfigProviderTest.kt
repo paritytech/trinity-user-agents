@@ -46,6 +46,7 @@ class StackDotNsConfigProviderTest {
             dotnsRegistry = registry,
             accountDataStore = null,
             coinageInstance = 0u,
+            paymentAsset = null,
         )
         val provider = StackDotNsConfigProvider(mockk { coEvery { services() } returns Result.success(launched) })
         return provider.getDotNsConfig().getOrThrow()

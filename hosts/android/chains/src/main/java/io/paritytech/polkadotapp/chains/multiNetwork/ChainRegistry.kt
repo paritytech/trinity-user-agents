@@ -134,13 +134,7 @@ class ChainRegistry @Inject constructor(
     }
 
     private fun syncChainsAndAssets() {
-        launch {
-            runCatching {
-                chainSyncService.syncUp()
-            }.onFailure {
-                Timber.e(it, "Failed to sync chains or assets")
-            }
-        }
+        launch { chainSyncService.syncOnRequests() }
     }
 
     private suspend fun awaitConnectionStateIsAtLeast(

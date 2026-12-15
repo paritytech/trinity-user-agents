@@ -130,6 +130,7 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIHostF
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIOurDeviceKeypairProvider
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIPairedHostCore
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.TrUAPIStack
+import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.truapiDatabaseDirectory
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker.TrUAPIPocketFaceStreams
 import io.paritytech.polkadotapp.feature_products_impl.domain.usecase.RealResolveProductUseCase
 import io.paritytech.polkadotapp.feature_products_impl.domain.usecase.ResolveProductUseCase
@@ -420,7 +421,11 @@ internal interface ProductsModule {
         fun provideStackServicesStore(
             @ApplicationContext context: Context,
             coroutineDispatchers: CoroutineDispatchers,
-        ): StackServicesStore = StackServicesStore(read = { TrUAPIStack.launchServices(context) }, coroutineDispatchers)
+        ): StackServicesStore = StackServicesStore(
+            read = { TrUAPIStack.launchServices(context) },
+            coroutineDispatchers = coroutineDispatchers,
+            databaseDirectory = { truapiDatabaseDirectory(context).apply { mkdirs() }.absolutePath },
+        )
 
         // Release builds are run by users, and Safetynet shows what Release ships. The other builds are run by
         // testers, who see every state of the stack.

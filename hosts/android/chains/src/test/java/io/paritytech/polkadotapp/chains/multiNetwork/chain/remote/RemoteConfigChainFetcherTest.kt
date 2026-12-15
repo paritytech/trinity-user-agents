@@ -9,7 +9,9 @@ import io.paritytech.polkadotapp.common.data.network.TestnetEnvironment
 import io.paritytech.polkadotapp.tools_remoteconfig_api.RemoteConfigService
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import uniffi.truapi.HostChain
 import uniffi.truapi.StackServices
 import java.io.IOException
@@ -52,6 +54,9 @@ private val HYDRATION = remoteChain(
 )
 
 class RemoteConfigChainFetcherTest {
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
     // The wallet has to reach a stack chain on the nodes the core runs it on, or the two would show different chains.
     // The app's entry keeps how the chain looks, and a chain outside the stack stays as Remote Config has it.
     @Test
@@ -65,20 +70,6 @@ class RemoteConfigChainFetcherTest {
             node = ChainNodeRemote(url = STACK_NODE, name = STACK_NODE),
         )
         assertEquals(listOf(stackPeople, HYDRATION), chains)
-    }
-
-    // An app that cannot read its stack services still syncs the chains Remote Config lists.
-    @Test
-    fun `without stack services the list stays as Remote Config has it`() = runTest {
-        val chains = fetcher(stackChains = null).getChains()
-
-        val remoteConfigPeople = remoteChain(
-            chainId = "release-people",
-            genesisHash = "cd".repeat(32),
-            name = "People",
-            node = ChainNodeRemote(url = "wss://people.old.example", name = "Old People node"),
-        )
-        assertEquals(listOf(remoteConfigPeople, HYDRATION), chains)
     }
 
     // The core writes the stack's HOP nodes into the Bulletin entry, and the app finds them there only if they decode
@@ -131,18 +122,19 @@ class RemoteConfigChainFetcherTest {
         assertEquals("Cannot parse chains from Remote Config", error?.message)
     }
 
+    // The core writes the list as the real stack services do. These services name no payment asset, so it opens no
+    // database.
     private fun fetcher(
         remoteConfigChains: Result<String> = Result.success(REMOTE_CONFIG_CHAINS),
-        stackChains: List<HostChain>? = listOf(STACK_PEOPLE),
+        stackChains: List<HostChain> = listOf(STACK_PEOPLE),
         hopNodes: List<String> = emptyList(),
     ) = RemoteConfigChainFetcher(
         remoteConfigService = mockk<RemoteConfigService> {
             coEvery { getSyncedString("chains_v2") } returns remoteConfigChains
         },
         stackServices = mockk {
-            coEvery { services() } returns when (stackChains) {
-                null -> Result.failure(IllegalStateException("no stack"))
-                else -> Result.success(launchedWith(stackChains, hopNodes))
+            coEvery { chainConfig(any()) } answers {
+                launchedWith(stackChains, hopNodes).chainConfig(firstArg(), tempFolder.root.path)
             }
         },
         gson = Gson(),
@@ -160,6 +152,7 @@ private fun launchedWith(chains: List<HostChain>, hopNodes: List<String>) = Stac
     dotnsRegistry = null,
     accountDataStore = null,
     coinageInstance = 0u,
+    paymentAsset = null,
 )
 
 private fun remoteChain(chainId: String, genesisHash: String?, name: String, node: ChainNodeRemote) = ChainRemote(

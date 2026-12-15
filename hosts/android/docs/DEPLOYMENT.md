@@ -239,6 +239,16 @@ signed stack's id. A fork that ships its own signed stack names its chains by ge
 `0x`, as `Chain.Ids.POLKADOT` does, in this list and in `KnownChains`, and the app then takes
 their nodes from the entry, not from the stack.
 
+The People entry's asset `1` (`65` for previewnet) and the Asset Hub entry's asset `3` are the
+stack's payment asset, issued on Asset Hub and paid in on People. Once the core has read the
+asset from those chains, both entries take its symbol, precision and sufficiency from the chains,
+and `type` `statemine`. On Asset Hub the pallet name and id are the ones the stack names; on
+People they are the `Assets` pallet and the asset's location. Both entries keep the rest, such as
+the icon and name, and an entry without the asset gets it. Until the core's first read, or once a
+chain no longer holds the asset, both entries stay as the list has them. The core reads the asset
+once its runtime starts, which the app builds on first use, such as opening a product, and the
+app syncs the chains again when what it read changes, so the asset takes effect in that launch.
+
 ### 4.2 Passkey domain (`gp`)
 
 New `gp` wallets are derived from a passkey in Google Password Manager. The passkey is

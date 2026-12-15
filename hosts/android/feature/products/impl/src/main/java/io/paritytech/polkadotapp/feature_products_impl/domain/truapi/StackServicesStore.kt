@@ -12,11 +12,13 @@ import uniffi.truapi.StackServices
  * such as Coinage capture what they read when they start, and each runtime the app builds checks the copy it starts
  * from against the same read.
  *
- * [read] opens the core database, so the first read runs on the IO dispatcher.
+ * [read] opens the core database, so the first read runs on the IO dispatcher, as does each chain config, which reads
+ * the payment asset from the core database in [databaseDirectory].
  */
 class StackServicesStore(
     private val read: () -> StackServices,
     private val coroutineDispatchers: CoroutineDispatchers,
+    private val databaseDirectory: () -> String,
 ) : StackServicesProvider {
     private val launched = lazy {
         runCatching { read() }
@@ -26,6 +28,11 @@ class StackServicesStore(
 
     override suspend fun services(): Result<StackServices> =
         if (launched.isInitialized()) launched.value else withContext(coroutineDispatchers.io) { launched.value }
+
+    override suspend fun chainConfig(config: String): String {
+        val services = services().getOrNull() ?: return config
+        return withContext(coroutineDispatchers.io) { services.chainConfig(config, databaseDirectory()) }
+    }
 
     // Such a launch stops on the splash, so this line goes to Sentry under a `truapi.` tag. It names the error's type
     // and passes no throwable, since Timber would append its message and stack trace.

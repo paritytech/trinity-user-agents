@@ -38,6 +38,7 @@ class StackAccountDataStoreConfigProviderTest {
             dotnsRegistry = null,
             accountDataStore = accountDataStore,
             coinageInstance = 0u,
+            paymentAsset = null,
         )
         return StackAccountDataStoreConfigProvider(mockk { coEvery { services() } returns Result.success(launched) })
     }

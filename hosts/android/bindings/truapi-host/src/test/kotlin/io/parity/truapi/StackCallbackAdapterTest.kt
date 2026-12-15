@@ -111,6 +111,26 @@ class StackCallbackAdapterTest {
         assertTrue("the fetch took $elapsed to end", elapsed < 10.seconds)
     }
 
+    // The bridge's default ignores the call, so an adapter that dropped it would leave the app's chain config as it
+    // was until the next launch, with nothing failing.
+    @Test
+    fun `a changed chain config reaches the bridge`() {
+        var changes = 0
+        val adapter = StackCallbackAdapter(
+            object : StackHostBridge {
+                override fun stackChanged(status: StackStatus) {}
+
+                override fun chainConfigChanged() {
+                    changes++
+                }
+            },
+        )
+
+        adapter.chainConfigChanged()
+
+        assertEquals(1, changes)
+    }
+
     private fun fetch(ifNoneMatch: String?, maxBytes: UInt = 1_024u): StackFetchResponse =
         runBlocking { adapter.fetchStackDescriptor(request(ifNoneMatch, maxBytes)) }
 

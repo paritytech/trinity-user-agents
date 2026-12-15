@@ -23,6 +23,7 @@ class RealIpfsContentLookupTest {
             dotnsRegistry = null,
             accountDataStore = null,
             coinageInstance = 0u,
+            paymentAsset = null,
         )
         val lookup = RealIpfsContentLookup(
             gatewayUrlProvider = StackIpfsGatewayUrlProvider(mockk { coEvery { services() } returns Result.success(launched) }),

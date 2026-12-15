@@ -148,6 +148,7 @@ class TrUAPIHostRuntimeProviderTest {
             dotnsRegistry = null,
             accountDataStore = null,
             coinageInstance = 0u,
+            paymentAsset = null,
         )
         provider(stackServices = mockk { coEvery { services() } returns Result.success(launched) }).runtime().getOrThrow()
 

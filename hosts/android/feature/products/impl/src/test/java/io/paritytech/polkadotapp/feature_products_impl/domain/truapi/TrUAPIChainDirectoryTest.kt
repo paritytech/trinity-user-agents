@@ -107,5 +107,6 @@ class TrUAPIChainDirectoryTest {
         dotnsRegistry = null,
         accountDataStore = null,
         coinageInstance = 0u,
+        paymentAsset = null,
     )
 }

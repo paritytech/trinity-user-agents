@@ -15,7 +15,11 @@ import io.paritytech.polkadotapp.database.model.chain.ChainAssetLocal.Companion.
 import io.paritytech.polkadotapp.database.model.chain.FullChainAssetIdLocal
 import io.paritytech.polkadotapp.database.utils.fullId
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import timber.log.Timber
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -27,6 +31,30 @@ class ChainSyncService @Inject constructor(
     private val stackChainCaches: StackChainCaches,
     private val gson: Gson,
 ) {
+    private val syncRequests = Channel<Unit>(Channel.CONFLATED)
+
+    /**
+     * Asks for one more sync, as when the chain config the stack writes changes. A sync that is running may have read
+     * the config before the change, so the new one starts once that sync ends, and requests made meanwhile share it.
+     */
+    fun requestSync() {
+        syncRequests.trySend(Unit)
+    }
+
+    /** Syncs once, then once more for each [requestSync], one sync at a time, until cancelled. A failed sync is logged. */
+    suspend fun syncOnRequests() {
+        requestSync()
+        for (request in syncRequests) {
+            try {
+                syncUp()
+            } catch (error: Throwable) {
+                // Only the loop's own cancellation ends it, or a stray cancellation would stop every later sync.
+                currentCoroutineContext().ensureActive()
+                Timber.e(error, "Failed to sync chains or assets")
+            }
+        }
+    }
+
     suspend fun syncUp() =
         withContext(Dispatchers.Default) {
             val localChainsJoinedInfo = chainDao.getJoinChainInfo()

@@ -1287,6 +1287,14 @@ private class BalanceCallbackAdapter(private val bridge: BalanceHostBridge) : Na
 interface StackHostBridge {
     /** Called on install and on every change, on a core thread, so return promptly. */
     fun stackChanged(status: StackStatus)
+
+    /**
+     * Called when the chain config that `StackServices.chainConfig(config, databaseDirectory)` writes changes, as when
+     * the core first reads the payment asset from its chains. Take it again, even while a sync that took it earlier is
+     * still running. Called on a core thread, so return promptly. A host that writes no chain config has nothing to
+     * take again.
+     */
+    fun chainConfigChanged() {}
 }
 
 /** Fetches the stack's descriptor with [HttpURLConnection][java.net.HttpURLConnection] and passes each status to [bridge]. */
@@ -1297,6 +1305,10 @@ internal class StackCallbackAdapter(private val bridge: StackHostBridge) : Nativ
     // Infallible across the FFI, as `onCoreLog` is.
     override fun stackChanged(status: StackStatus) {
         runCatching { bridge.stackChanged(status) }
+    }
+
+    override fun chainConfigChanged() {
+        runCatching { bridge.chainConfigChanged() }
     }
 }
 

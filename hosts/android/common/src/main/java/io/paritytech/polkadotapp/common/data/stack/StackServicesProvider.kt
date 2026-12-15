@@ -10,4 +10,11 @@ import uniffi.truapi.StackServices
 interface StackServicesProvider {
     /** The services of this launch, or why they could not be read. */
     suspend fun services(): Result<StackServices>
+
+    /**
+     * [config], the app's own chain list, with the stack's chains written in from this launch's services, and the
+     * payment asset as the core last read it from those chains. Unchanged when the services could not be read. Fails
+     * when [config] is not a list of chains.
+     */
+    suspend fun chainConfig(config: String): String
 }

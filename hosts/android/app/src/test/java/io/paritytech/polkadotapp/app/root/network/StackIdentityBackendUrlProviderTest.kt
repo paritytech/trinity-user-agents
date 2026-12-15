@@ -22,6 +22,7 @@ class StackIdentityBackendUrlProviderTest {
             dotnsRegistry = null,
             accountDataStore = null,
             coinageInstance = 0u,
+            paymentAsset = null,
         )
         val provider = StackIdentityBackendUrlProvider(mockk { coEvery { services() } returns Result.success(launched) })
 

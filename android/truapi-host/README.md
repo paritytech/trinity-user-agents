@@ -71,6 +71,13 @@ features use, such as the DUB and the dotNS contracts, with
 `BundledStack.launchServices(databaseDirectory)`, and pass them to each runtime
 as `HostRuntimeConfig.launchServices`. Both are documented in
 [config.rs](../../rust/crates/truapi/src/native/config.rs).
+`StackServices.chainConfig(config, databaseDirectory)` writes the stack's chains
+into the app's own chain config, with the payment asset as the core read it from
+the stack's chains, as
+[chain_config.rs](../../rust/crates/truapi/src/stack/chain_config.rs) describes.
+Pass the directory the runtime keeps its database in. When a read of the core
+changes that config, the bridge's `chainConfigChanged()` asks the app to write it
+again.
 
 ### Compatibility
 

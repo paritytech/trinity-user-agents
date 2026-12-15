@@ -17,7 +17,8 @@ private const val CONFIG_CHAINS_KEY_PRODUCTION = "chains"
 
 /**
  * Remote Config's chain list with each stack chain's entry filled in from the Trinity stack, so the wallet reaches a
- * chain on the same nodes the core uses. Without stack services the list stays as Remote Config holds it.
+ * chain on the same nodes the core uses, and with the payment asset as the core read it from the stack's chains.
+ * Without stack services the list stays as Remote Config holds it.
  */
 class RemoteConfigChainFetcher @Inject constructor(
     private val remoteConfigService: RemoteConfigService,
@@ -33,8 +34,7 @@ class RemoteConfigChainFetcher @Inject constructor(
     override suspend fun getChains(): List<ChainRemote> {
         val chainsConfig = getChainsRemote(chainsKey)
             ?: throw Throwable("Cannot fetch chains from Remote Config")
-        val services = stackServices.services().getOrNull()
-        return getChains(services?.chainConfig(chainsConfig) ?: chainsConfig)
+        return getChains(stackServices.chainConfig(chainsConfig))
     }
 
     private suspend fun getChainsRemote(key: String) =
