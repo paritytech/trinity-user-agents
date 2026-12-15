@@ -264,6 +264,8 @@
     <string name="settings_backup_row_passkey_not_found">Passkey not found</string>
     <string name="settings_backup_row_phrase">Backed up with recovery phrase</string>
     <string name="settings_backup_row_imported_phrase">Recovery phrase</string>
+    <string name="settings_backup_row_restored_balance">Check your restored balance</string>
+    <string name="settings_backup_restored_balance_completed">Balance updated. You\'re all set.</string>
 
     <string name="settings_payments_backup">Payments backup</string>
     <string name="settings_payments_backup_in_progress">In progress</string>
@@ -824,6 +826,7 @@
     <string name="asset_details_balance_close_confirm_title">Done updating your balance?</string>
     <string name="asset_details_balance_close_confirm_description">Once you close this, you won\'t be able to update it manually again</string>
     <string name="asset_details_balance_close_confirm_confirm">Yes, I\'m done</string>
+    <string name="pocket_restored_balance_hint">Balance restored - check it in Settings</string>
     <string name="asset_details_balance_CTA_close">Close</string>
     <string name="asset_details_balance_CTA_update">Update</string>
 

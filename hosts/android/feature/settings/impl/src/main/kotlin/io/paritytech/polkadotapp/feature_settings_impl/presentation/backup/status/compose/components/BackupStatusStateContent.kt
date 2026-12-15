@@ -14,6 +14,7 @@ import io.paritytech.polkadotapp.design.theme.PolkadotTheme
 
 @Composable
 fun BackupStatusStateContent(
+    topContent: @Composable () -> Unit,
     image: @Composable () -> Unit,
     header: String,
     description: String,
@@ -23,6 +24,8 @@ fun BackupStatusStateContent(
     Column(
         modifier = Modifier.fillMaxSize()
     ) {
+        topContent()
+
         Spacer(Modifier.weight(0.15f))
 
         Box(

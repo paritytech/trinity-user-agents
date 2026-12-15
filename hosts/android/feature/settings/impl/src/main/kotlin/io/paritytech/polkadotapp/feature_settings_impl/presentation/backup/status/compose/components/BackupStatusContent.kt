@@ -2,6 +2,7 @@ package io.paritytech.polkadotapp.feature_settings_impl.presentation.backup.stat
 
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -29,8 +30,24 @@ fun BackupStatusContent(
     state: BackupStatusUiState,
     onCheckPasskey: () -> Unit,
     onSecretPhraseAction: () -> Unit,
+    onRestoredBalanceWhyClick: () -> Unit,
+    onRestoredBalanceCloseClick: () -> Unit,
+    onRestoredBalanceUpdateClick: () -> Unit,
 ) {
     BackupStatusStateContent(
+        topContent = {
+            state.restoredBalance?.let { restoredBalance ->
+                BalanceRestoredWidget(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(PolkadotTheme.spacings.large),
+                    onWhyClick = onRestoredBalanceWhyClick,
+                    onCloseClick = onRestoredBalanceCloseClick,
+                    onUpdateClick = onRestoredBalanceUpdateClick,
+                    isInProgress = restoredBalance.isInProgress
+                )
+            }
+        },
         image = { StatusIcon(state.status) },
         header = stringResource(state.status.headerRes()),
         description = stringResource(state.status.descriptionRes()),
