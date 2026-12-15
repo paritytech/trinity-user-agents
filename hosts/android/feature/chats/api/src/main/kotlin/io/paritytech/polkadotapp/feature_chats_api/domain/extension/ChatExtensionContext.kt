@@ -8,10 +8,9 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomDeclarat
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomMetadataModel
 import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.ProductFeedUpdateModel
 import kotlinx.coroutines.flow.Flow
-import uniffi.truapi.ChatFeedLookup
+import uniffi.truapi.PreparedChatFeedUpdate
 import uniffi.truapi.ChatFeedOutcome
 import uniffi.truapi.ChatRoomConfig
-import uniffi.truapi.ChatRoomDeleteDecision
 import uniffi.truapi.ChatRoomPreview
 import kotlin.reflect.KClass
 
@@ -69,20 +68,19 @@ interface ChatExtensionContext {
     suspend fun setRoomPreview(chatId: ChatId, preview: ChatRoomPreview): Result<Unit>
 
     /**
-     * Removes a room of the extension with its messages and declarations in one transaction, as the core's chat room
-     * rules decide. `NothingToDelete` (no such room of this extension) changes nothing. Never fails with
-     * `UnknownChatRoomException`.
+     * Removes a room of the extension with its messages and declarations in one transaction. A room of another
+     * extension, or none, changes nothing. Never fails with `UnknownChatRoomException`.
      */
-    suspend fun deleteProductRoom(chatId: ChatId): Result<ChatRoomDeleteDecision>
+    suspend fun deleteProductRoom(chatId: ChatId): Result<Unit>
 
     /**
-     * Applies one change that the extension pushes to a room: reads the facts that [lookup] names, decides with the
+     * Applies one change that the extension pushes to a room: reads the facts that [prepared] names, decides with the
      * core's chat room rules and writes the decision, in one transaction. An update of a room whose product keeps the
      * messages goes to the room screens that show the room, after the transaction.
      */
     suspend fun applyFeedUpdate(
         chatId: ChatId,
-        lookup: ChatFeedLookup,
+        prepared: PreparedChatFeedUpdate,
         persist: Boolean,
         update: ProductFeedUpdateModel,
     ): Result<ChatFeedOutcome>

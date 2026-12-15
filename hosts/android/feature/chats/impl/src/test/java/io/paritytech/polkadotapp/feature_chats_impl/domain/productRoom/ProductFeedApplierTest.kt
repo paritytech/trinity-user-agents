@@ -26,12 +26,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import uniffi.truapi.ChatFeedChange
-import uniffi.truapi.ChatFeedLookup
+import uniffi.truapi.PreparedChatFeedUpdate
 import uniffi.truapi.ChatFeedOutcome
 import uniffi.truapi.ChatMessageStatus
 import uniffi.truapi.ChatStoredMessageIds
 import uniffi.truapi.HostChatUpdateFeedError
-import uniffi.truapi.chatStoredMessageId
 
 // The adapter reads the facts and writes the decision of the core's chat room rules. Each test names the shared
 // acceptance case it covers.
@@ -84,7 +83,7 @@ class ProductFeedApplierTest {
 
         assertEquals(ChatFeedOutcome.Applied, outcome)
         val message = saved.single()
-        assertEquals(chatStoredMessageId(chatKey, "m1"), message.id)
+        assertEquals(stored("m1"), message.id)
         assertEquals(ChatMessage.Status.NEW, message.status)
         assertTrue(message.origin is ChatMessageOrigin.Extension)
         assertEquals(saved, announced)
@@ -97,7 +96,7 @@ class ProductFeedApplierTest {
         val outcome = applier.apply(
             extensionId,
             room,
-            lookup(ChatFeedChange.New, "m1"),
+            prepared(ChatFeedChange.New, "m1"),
             persist = true,
             ProductFeedUpdateModel.New(productMessage("m1")),
             decoder,
@@ -115,7 +114,7 @@ class ProductFeedApplierTest {
         val result = applier.apply(
             extensionId,
             room,
-            lookup(ChatFeedChange.New, "m1"),
+            prepared(ChatFeedChange.New, "m1"),
             persist = true,
             ProductFeedUpdateModel.New(productMessage("m1")),
             decoder,
@@ -208,7 +207,7 @@ class ProductFeedApplierTest {
         val result = applier.apply(
             extensionId,
             room,
-            lookup(ChatFeedChange.Edited(7uL), "m1"),
+            prepared(ChatFeedChange.Edited(7uL), "m1"),
             persist = true,
             ProductFeedUpdateModel.Edited("m1", ChatMessage.Content.Text("b"), 7),
             decoder,
@@ -345,7 +344,7 @@ class ProductFeedApplierTest {
             true
         }
 
-        val outcome = applier.apply(extensionId, room, lookup(ChatFeedChange.New, "p1"), persist = false, update, decoder, store = ::store, announce = { announced += it })
+        val outcome = applier.apply(extensionId, room, prepared(ChatFeedChange.New, "p1"), persist = false, update, decoder, store = ::store, announce = { announced += it })
 
         assertEquals(ChatFeedOutcome.Applied, outcome.getOrNull())
         assertTrue(saved.isEmpty())
@@ -360,18 +359,21 @@ class ProductFeedApplierTest {
         replyTo: String? = null,
         namesTheUser: Boolean = false,
     ): ChatFeedOutcome {
-        val result = applier.apply(extensionId, room, lookup(change, messageId, replyTo, namesTheUser), persist = true, update, decoder, store = ::store, announce = { announced += it })
+        val result = applier.apply(extensionId, room, prepared(change, messageId, replyTo, namesTheUser), persist = true, update, decoder, store = ::store, announce = { announced += it })
         return result.getOrElse { throw AssertionError("expected an outcome", it) }
     }
 
-    private fun lookup(change: ChatFeedChange, messageId: String, replyTo: String? = null, namesTheUser: Boolean = false) = ChatFeedLookup(
+    private fun prepared(change: ChatFeedChange, messageId: String, replyTo: String? = null, namesTheUser: Boolean = false) = PreparedChatFeedUpdate(
         change = change,
         target = ids(messageId),
         replyTo = replyTo?.let(::ids),
         namesTheUser = namesTheUser,
     )
 
-    private fun ids(messageId: String) = ChatStoredMessageIds(pushedId = chatStoredMessageId(chatKey, messageId), bareId = messageId)
+    // The id of a pushed message, written out in the format the core pins: `<chat key>/<message id>`.
+    private fun stored(messageId: String) = "$chatKey/$messageId"
+
+    private fun ids(messageId: String) = ChatStoredMessageIds(pushedId = stored(messageId), bareId = messageId)
 
     private fun withStoredMessage(message: ChatMessage) {
         coEvery { chatMessageRepository.getMessageById(any(), message.id, any()) } returns message
@@ -389,7 +391,7 @@ class ProductFeedApplierTest {
         request = false,
     )
 
-    private fun productStored(id: String) = message(chatStoredMessageId(chatKey, id), room, ChatMessageOrigin.Extension(extensionId))
+    private fun productStored(id: String) = message(stored(id), room, ChatMessageOrigin.Extension(extensionId))
 
     private fun message(id: String, chatId: ChatId, origin: ChatMessageOrigin) = ChatMessage(
         id = id,

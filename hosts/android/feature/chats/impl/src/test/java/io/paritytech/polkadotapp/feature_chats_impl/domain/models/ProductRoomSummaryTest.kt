@@ -19,7 +19,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import uniffi.truapi.ChatListBadge
 import uniffi.truapi.ChatListLine
 import uniffi.truapi.ChatListRow
 import uniffi.truapi.ChatMessageBody
@@ -27,6 +26,7 @@ import uniffi.truapi.ChatMessageStatus
 import uniffi.truapi.ChatPreviewMessage
 import uniffi.truapi.ChatPreviewReaction
 import uniffi.truapi.ChatRoomActivity
+import uniffi.truapi.ChatRoomBadge
 import uniffi.truapi.ImageSource
 import uniffi.truapi.ChatMessageOrigin as CoreChatMessageOrigin
 
@@ -49,8 +49,7 @@ class ProductRoomSummaryTest {
     private val hostRow = ChatListRow(
         pinned = false,
         productTime = null,
-        badge = ChatListBadge.Count(4u),
-        declaredUnread = null,
+        badge = null,
         line = ChatListLine.HostLastMessage,
         unseenReaction = true,
     )
@@ -67,8 +66,8 @@ class ProductRoomSummaryTest {
 
     @Test
     fun `LIST-BADGE-002 a declared count replaces the host count, and zero shows no badge`() {
-        val seven = summary.withListRow(hostRow.copy(badge = ChatListBadge.Count(7u), declaredUnread = 7u), policy, extension = null)
-        val zero = summary.withListRow(hostRow.copy(badge = ChatListBadge.None, declaredUnread = 0u), policy, extension = null)
+        val seven = summary.withListRow(hostRow.copy(badge = ChatRoomBadge.UnreadCount(7u)), policy, extension = null)
+        val zero = summary.withListRow(hostRow.copy(badge = ChatRoomBadge.UnreadCount(0u)), policy, extension = null)
 
         assertEquals(ChatSummaryBadge.DeclaredCount(7) to ChatSummaryBadge.None, seven.badge to zero.badge)
     }
@@ -76,7 +75,7 @@ class ProductRoomSummaryTest {
     @Test
     fun `a declared count above Int MAX_VALUE never shows as a negative badge`() {
         val badges = listOf(Int.MAX_VALUE.toUInt(), Int.MAX_VALUE.toUInt() + 1u, UInt.MAX_VALUE).map { count ->
-            summary.withListRow(hostRow.copy(badge = ChatListBadge.Count(count), declaredUnread = count), policy, extension = null).badge
+            summary.withListRow(hostRow.copy(badge = ChatRoomBadge.UnreadCount(count)), policy, extension = null).badge
         }
 
         assertEquals(List(3) { ChatSummaryBadge.DeclaredCount(Int.MAX_VALUE) }, badges)
@@ -85,8 +84,7 @@ class ProductRoomSummaryTest {
     @Test
     fun `LIST-BADGE-003 an image badge replaces the count and the activity goes to the row`() {
         val row = hostRow.copy(
-            badge = ChatListBadge.Image(ImageSource.Bulletin("bafy-badge")),
-            declaredUnread = 0u,
+            badge = ChatRoomBadge.Image(ImageSource.Bulletin("bafy-badge")),
             line = ChatListLine.Activity(ChatRoomActivity("Ben is typing", ongoing = true)),
         )
 

@@ -11,17 +11,14 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import uniffi.truapi.ChatRoomFooterKind
-import uniffi.truapi.ChatRoomFooterWrite
 import uniffi.truapi.ProductId
-import uniffi.truapi.chatRoomFooterWrite
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 
 /**
- * The footer each product room shows. The core's chat room rules say which footers are stored: a room without one
- * shows the text input.
+ * The footer each product room shows. The text input is the default, so it is not stored: a room without a stored
+ * footer shows the text input.
  *
  * One instance serves every chat extension and the chat menu, so a removed room drops its footer from what the open
  * chat shows as well as from storage. The footers are not in the database, so a room and its footer commit apart:
@@ -69,9 +66,9 @@ class RealProductRoomFooterRepository @Inject constructor(
     override suspend fun setFooter(productId: ProductId, room: ProductChatIdParameter, footer: ProductRoomFooter) {
         writeLock.withLock {
             write(productId) { rooms ->
-                when (chatRoomFooterWrite(footer.kind())) {
-                    ChatRoomFooterWrite.CLEAR -> rooms - room
-                    ChatRoomFooterWrite.STORE -> rooms + (room to footer)
+                when (footer) {
+                    ProductRoomFooter.TextInput -> rooms - room
+                    ProductRoomFooter.Empty, is ProductRoomFooter.Card -> rooms + (room to footer)
                 }
             }
         }
@@ -100,12 +97,6 @@ class RealProductRoomFooterRepository @Inject constructor(
             }
         }
         if (!stored) throw IOException("Cannot store the room footers of ${productId.value}")
-    }
-
-    private fun ProductRoomFooter.kind(): ChatRoomFooterKind = when (this) {
-        ProductRoomFooter.TextInput -> ChatRoomFooterKind.TEXT_INPUT
-        ProductRoomFooter.Empty -> ChatRoomFooterKind.EMPTY
-        is ProductRoomFooter.Card -> ChatRoomFooterKind.CARD
     }
 
     private fun footersOf(productId: ProductId) =

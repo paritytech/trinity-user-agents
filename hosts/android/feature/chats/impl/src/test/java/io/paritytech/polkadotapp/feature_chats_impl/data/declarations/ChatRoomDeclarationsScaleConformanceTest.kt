@@ -13,6 +13,7 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.ProductRoo
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.AlwaysFailCustomContentDecoder
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.CustomContentDecoder
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.scale.toData
+import io.paritytech.polkadotapp.feature_chats_impl.domain.roomPolicy.androidConfigBytes
 import kotlinx.serialization.encodeToByteArray
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -25,7 +26,6 @@ import uniffi.truapi.ChatRoomPreview
 import uniffi.truapi.ImageSource
 import uniffi.truapi.decodeChatRoomConfig
 import uniffi.truapi.decodeChatRoomPreview
-import uniffi.truapi.encodeChatRoomConfig
 import uniffi.truapi.encodeChatRoomPreview
 
 /**
@@ -40,10 +40,10 @@ class ChatRoomDeclarationsScaleConformanceTest {
     private val layout = ProductRoomRules.layout
 
     @Test
-    fun `the frozen configs decode and the default config encodes to its frozen bytes`() {
+    fun `the frozen configs decode and the test bytes of a config are the frozen layout`() {
         assertEquals(ChatRoomConfig(productSource = true, reactionDetails = false), decodeChatRoomConfig(CONFIG.fromHex()))
         assertEquals(DEFAULT_CONFIG, decodeChatRoomConfig(CONFIG_DEFAULT.fromHex()))
-        assertEquals(CONFIG_DEFAULT, encodeChatRoomConfig(DEFAULT_CONFIG, layout).toHexString())
+        assertEquals(CONFIG_DEFAULT, androidConfigBytes(DEFAULT_CONFIG).toHexString())
     }
 
     // A preview stored before the pinning and the activity keeps its row, unpinned and without an activity.

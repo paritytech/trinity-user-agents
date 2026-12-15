@@ -96,10 +96,9 @@ import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.launch
 import timber.log.Timber
-import uniffi.truapi.ChatFeedLookup
+import uniffi.truapi.PreparedChatFeedUpdate
 import uniffi.truapi.ChatFeedOutcome
 import uniffi.truapi.ChatRoomConfig
-import uniffi.truapi.ChatRoomDeleteDecision
 import uniffi.truapi.ChatRoomPreview
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -847,13 +846,13 @@ class ChatEngine @Inject constructor(
         override suspend fun setRoomPreview(chatId: ChatId, preview: ChatRoomPreview): Result<Unit> =
             productRoomDeclarer.setPreview(extensionId, chatId, preview)
 
-        override suspend fun deleteProductRoom(chatId: ChatId): Result<ChatRoomDeleteDecision> =
+        override suspend fun deleteProductRoom(chatId: ChatId): Result<Unit> =
             productRoomDeclarer.deleteRoom(extensionId, chatId)
 
         // The decoder is read before the transaction: the extension registry is not part of it.
         override suspend fun applyFeedUpdate(
             chatId: ChatId,
-            lookup: ChatFeedLookup,
+            prepared: PreparedChatFeedUpdate,
             persist: Boolean,
             update: ProductFeedUpdateModel,
         ): Result<ChatFeedOutcome> {
@@ -861,7 +860,7 @@ class ChatEngine @Inject constructor(
             return productFeedApplier.apply(
                 extensionId,
                 chatId,
-                lookup,
+                prepared,
                 persist,
                 update,
                 decoder,

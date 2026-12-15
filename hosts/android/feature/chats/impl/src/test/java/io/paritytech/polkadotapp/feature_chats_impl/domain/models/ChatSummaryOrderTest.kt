@@ -9,7 +9,6 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageOrigi
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.Order
 import org.junit.Assert.assertEquals
 import org.junit.Test
-import uniffi.truapi.ChatListBadge
 import uniffi.truapi.ChatListLine
 import uniffi.truapi.ChatListRow
 
@@ -163,8 +162,7 @@ class ChatSummaryOrderTest {
     private fun productRow(time: Long) = ChatListRow(
         pinned = false,
         productTime = time.toULong(),
-        badge = ChatListBadge.None,
-        declaredUnread = null,
+        badge = null,
         line = ChatListLine.HostLastMessage,
         unseenReaction = false,
     )

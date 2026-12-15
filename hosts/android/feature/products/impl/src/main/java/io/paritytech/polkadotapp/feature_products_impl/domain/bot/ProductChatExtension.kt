@@ -64,7 +64,7 @@ import uniffi.truapi.ChatFeedUpdate
 import uniffi.truapi.ChatPreviewMessage
 import uniffi.truapi.ChatRoomConfig
 import uniffi.truapi.ChatRoomPreview
-import uniffi.truapi.chatFeedLookup
+import uniffi.truapi.prepareChatFeedUpdate
 
 /**
  * Products extension that drives a product's shared worker. Supports multiple rooms — JS scripts can
@@ -228,8 +228,8 @@ class ProductChatExtension(
             persist: Boolean,
         ): Result<ChatFeedOutcome> {
             val chatId = chatIdParameter.toChatId(id)
-            val lookup = chatFeedLookup(ProductMessageIds.chatKey(chatId), update)
-            return extensionContext.applyFeedUpdate(chatId, lookup, persist, update.toModel(product.id))
+            val prepared = prepareChatFeedUpdate(ProductMessageIds.chatKey(chatId), update)
+            return extensionContext.applyFeedUpdate(chatId, prepared, persist, update.toModel(product.id))
         }
 
         override fun subscribeChatRooms(): Flow<List<ProductChatRoom>> {

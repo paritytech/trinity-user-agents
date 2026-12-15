@@ -72,12 +72,11 @@ import uniffi.truapi.ChatFeedOutcome
 import uniffi.truapi.ChatFeedUpdate
 import uniffi.truapi.ChatMessageContent
 import uniffi.truapi.ChatMessageStatus
-import uniffi.truapi.ChatRoomDeleteDecision
 import uniffi.truapi.ChatRoomFooter
 import uniffi.truapi.ChatRoomRegistrationStatus
 import uniffi.truapi.HostRejection
 import uniffi.truapi.ProductId
-import uniffi.truapi.chatFeedLookup
+import uniffi.truapi.prepareChatFeedUpdate
 
 private const val ROOM = "truapi-playground"
 private const val FRESH_ROOM = "fresh"
@@ -217,14 +216,14 @@ class ProductChatExtensionTest {
     }
 
     @Test
-    fun `a feed update reaches the chat store with the lookup of the core's rules for its room`() = runTest {
+    fun `a feed update reaches the chat store with the update prepared by the core's rules for its room`() = runTest {
         val refCounter = FakeRefCounter(RecordingWorker())
         val hostScope = CoroutineScope(StandardTestDispatcher(testScheduler))
         val context = chatExtensionContext(hostScope, emptyFlow())
         val update = ChatFeedUpdate.StatusChanged("m1", ChatMessageStatus.READ)
-        val lookup = chatFeedLookup(ProductMessageIds.chatKey(room), update)
+        val prepared = prepareChatFeedUpdate(ProductMessageIds.chatKey(room), update)
         val model = ProductFeedUpdateModel.StatusChanged("m1", ProductMessageStatusModel.READ)
-        coEvery { context.applyFeedUpdate(room, lookup, false, model) } returns Result.success(ChatFeedOutcome.Applied)
+        coEvery { context.applyFeedUpdate(room, prepared, false, model) } returns Result.success(ChatFeedOutcome.Applied)
         try {
             with(context) { extension(refCounter).startGlobalWork() }
             advanceUntilIdle()
@@ -366,10 +365,9 @@ class ProductChatExtensionTest {
         coEvery { context.deleteProductRoom(any()) } coAnswers {
             // A value class argument reaches the answer unboxed.
             val chatId = ChatId.fromRawValue(firstArg<DataByteArray>().value)
-            val decision = if (chatId in ownRooms.value) ChatRoomDeleteDecision.DELETE else ChatRoomDeleteDecision.NOTHING_TO_DELETE
             ownRooms.value -= chatId
             deleteGate?.await()
-            Result.success(decision)
+            Result.success(Unit)
         }
         try {
             with(context) { extension.startGlobalWork() }

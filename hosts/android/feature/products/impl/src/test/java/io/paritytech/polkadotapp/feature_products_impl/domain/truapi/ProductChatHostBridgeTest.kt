@@ -11,7 +11,6 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.extension.RoomIconChan
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessage
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomDeclarations
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomMetadataModel
-import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.ProductRoomRules
 import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.UnknownChatRoomException
 import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.UnsupportedChatRoomConfigException
 import io.paritytech.polkadotapp.feature_products_api.model.ProductChatIdParameter
@@ -56,7 +55,6 @@ import uniffi.truapi.HostChatCreateRoomException
 import uniffi.truapi.HostRejection
 import uniffi.truapi.ImageSource
 import uniffi.truapi.ProductId
-import uniffi.truapi.encodeChatRoomConfig
 import java.util.Base64
 
 private const val MESSAGING_NOT_SUPPORTED_CODE = "messaging_not_supported"
@@ -252,7 +250,8 @@ class ProductChatHostBridgeTest {
     @Test
     fun `a declared config is answered as declared`() = runTest {
         val messaging = mockk<ProductChatMessaging>()
-        val declared = encodeChatRoomConfig(HOST_DEFAULT_CHAT_ROOM_CONFIG.copy(reactionDetails = true), ProductRoomRules.layout)
+        // The Android layout of that config, as the core pins it: reactionDetails set, the five fields after it empty.
+        val declared = byteArrayOf(0, 1, 0, 0, 0, 0, 0)
         every { messaging.subscribeChatRooms() } returns flowOf(listOf(ProductChatRoom(ROOM, RoomParticipation.ROOM_HOST)))
         coEvery { messaging.roomDeclarations(ProductChatIdParameter(ROOM)) } returns Result.success(
             ChatRoomDeclarations(

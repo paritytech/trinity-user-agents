@@ -2,7 +2,6 @@ package io.paritytech.polkadotapp.feature_chats_impl.domain.roomPolicy
 
 import org.junit.Assert.assertEquals
 import org.junit.Test
-import uniffi.truapi.ChatListBadge
 import uniffi.truapi.ChatListLine
 import uniffi.truapi.ChatListRow
 import uniffi.truapi.ChatRoomActivity
@@ -26,12 +25,11 @@ class ChatRoomPolicyTest {
             ChatListRow(
                 pinned = false,
                 productTime = null,
-                badge = ChatListBadge.Count(4u),
-                declaredUnread = null,
+                badge = null,
                 line = ChatListLine.HostLastMessage,
                 unseenReaction = true,
             ),
-            ChatRoomPolicy.from(declarations()).listRow(hostUnreadCount = 4, hostUnseenReaction = true),
+            ChatRoomPolicy.from(declarations()).listRow(hostUnseenReaction = true),
         )
     }
 
@@ -49,14 +47,13 @@ class ChatRoomPolicyTest {
             activity = activity,
         )
 
-        val row = ChatRoomPolicy.from(declarations(preview = preview)).listRow(hostUnreadCount = 9, hostUnseenReaction = false)
+        val row = ChatRoomPolicy.from(declarations(preview = preview)).listRow(hostUnseenReaction = false)
 
         assertEquals(
             ChatListRow(
                 pinned = true,
                 productTime = 5_000uL,
-                badge = ChatListBadge.Count(3u),
-                declaredUnread = 3u,
+                badge = ChatRoomBadge.UnreadCount(3u),
                 line = ChatListLine.Activity(activity),
                 unseenReaction = true,
             ),

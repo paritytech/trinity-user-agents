@@ -35,7 +35,7 @@ import uniffi.truapi.HostChatCreateRoomException
 import uniffi.truapi.HostRejection
 import uniffi.truapi.ImageSource
 import uniffi.truapi.ProductId
-import uniffi.truapi.decideChatRoomConfig
+import uniffi.truapi.chatRoomConfigDecision
 
 /**
  * Answers the core's chat callbacks for one product against its chat binding. The core has checked
@@ -130,7 +130,7 @@ class ProductChatHostBridge(
     }
 
     private fun ChatRoomConfig.isUnsupported(): Boolean =
-        decideChatRoomConfig(stored = null, requested = this, support = ProductRoomRules.support, layout = ProductRoomRules.layout) ==
+        chatRoomConfigDecision(stored = null, requested = this, support = ProductRoomRules.support, layout = ProductRoomRules.layout) ==
             ChatRoomConfigDecision.Unsupported
 
     private fun <T> Result<T>.orReject(): T = getOrElse { failure ->

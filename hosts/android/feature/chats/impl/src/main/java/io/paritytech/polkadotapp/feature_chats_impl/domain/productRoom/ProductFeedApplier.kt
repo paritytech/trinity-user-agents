@@ -17,14 +17,14 @@ import io.paritytech.polkadotapp.feature_chats_impl.data.repository.MessageRevis
 import timber.log.Timber
 import uniffi.truapi.ChatFeedDecision
 import uniffi.truapi.ChatFeedFacts
-import uniffi.truapi.ChatFeedLookup
+import uniffi.truapi.PreparedChatFeedUpdate
 import uniffi.truapi.ChatFeedOutcome
 import uniffi.truapi.ChatFeedWrite
 import uniffi.truapi.ChatMessageAuthor
 import uniffi.truapi.ChatMessageStatus
 import uniffi.truapi.ChatStoredMessage
 import uniffi.truapi.ChatStoredMessageIds
-import uniffi.truapi.decideChatFeedUpdate
+import uniffi.truapi.chatFeedDecision
 import javax.inject.Inject
 
 /**
@@ -51,7 +51,7 @@ class ProductFeedApplier @Inject constructor(
     suspend fun apply(
         extensionId: ChatExtensionId,
         chatId: ChatId,
-        lookup: ChatFeedLookup,
+        prepared: PreparedChatFeedUpdate,
         persist: Boolean,
         update: ProductFeedUpdateModel,
         decoder: CustomContentDecoder,
@@ -61,8 +61,8 @@ class ProductFeedApplier @Inject constructor(
         val stored = mutableListOf<ChatMessage>()
         val save: suspend (ChatMessage) -> Unit = { message -> if (store(message)) stored += message }
         val decision = declarationsWriter.withTransaction {
-            val facts = readFacts(extensionId, chatId, lookup, persist, decoder)
-            decideChatFeedUpdate(lookup, facts).also { decision ->
+            val facts = readFacts(extensionId, chatId, prepared, persist, decoder)
+            chatFeedDecision(prepared, facts).also { decision ->
                 if (decision is ChatFeedDecision.Apply) write(decision.write, extensionId, chatId, update, decoder, save)
             }
         }
@@ -82,7 +82,7 @@ class ProductFeedApplier @Inject constructor(
     private suspend fun readFacts(
         extensionId: ChatExtensionId,
         chatId: ChatId,
-        lookup: ChatFeedLookup,
+        prepared: PreparedChatFeedUpdate,
         persist: Boolean,
         decoder: CustomContentDecoder,
     ): ChatFeedFacts {
@@ -92,8 +92,8 @@ class ProductFeedApplier @Inject constructor(
         return ChatFeedFacts(
             persist = true,
             roomExists = true,
-            target = find(chatId, extensionId, lookup.target, decoder),
-            replyTargetId = lookup.replyTo?.let { find(chatId, extensionId, it, decoder)?.storedId },
+            target = find(chatId, extensionId, prepared.target, decoder),
+            replyTargetId = prepared.replyTo?.let { find(chatId, extensionId, it, decoder)?.storedId },
         )
     }
 
