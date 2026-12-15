@@ -22,6 +22,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import timber.log.Timber
 import java.io.File
@@ -46,13 +48,17 @@ internal class RealDotNsResolver @Inject constructor(
 
     private val progressRegistry = DotNsLoadProgressRegistry()
 
+    // Content is unpacked straight into the directory readers are served from, so no reader may
+    // look while a download for the same hash is writing it. Taken after the cache lock, never before.
+    private val downloadMutex = Mutex()
+
     private val localDomainsCache: MapCache<DomainName, Result<Uri>> = MapCache(this) { domainName ->
         Timber.d("resolving content hash for $domainName")
 
         resolveContentHash(domainName)
             .logFailure("failed to resolve content hash for $domainName")
             .requireNotNull { IllegalStateException("Domain $domainName is not registered or has no content") }
-            .flatMap { contentHash -> resolveContentHash(domainName, contentHash) }
+            .flatMap { contentHash -> resolveContentHash(domainName, contentHash, progressRegistry) }
             .logFailure("failed to resolve $domainName")
             // A domain with nothing registered behind it never reaches the download that reports its
             // own failures, and a host screen reading progress would wait on it for good.
@@ -69,6 +75,14 @@ internal class RealDotNsResolver @Inject constructor(
             .onFailure { localDomainsCache.remove(dotNsName) }
     }
 
+    override suspend fun prefetch(dotNsName: String): Result<Unit> = withContext(dispatchers.computation) {
+        resolveContentHash(dotNsName)
+            .requireNotNull { IllegalStateException("Domain $dotNsName is not registered or has no content") }
+            .flatMap { contentHash -> resolveContentHash(dotNsName, contentHash, progress = null) }
+            .logFailure("failed to prefetch $dotNsName")
+            .map {}
+    }
+
     private suspend fun resolveContentHash(domainName: DomainName): Result<ContentHash?> {
         val override = contentHashOverrides.getContentHashOverride(domainName)
         if (override != null) return Result.success(override)
@@ -77,7 +91,13 @@ internal class RealDotNsResolver @Inject constructor(
             .mapNotNull { it.toHexString() }
     }
 
-    private suspend fun resolveContentHash(dotNsName: String, contentHashHex: ContentHash): Result<Uri> {
+    // A prefetch passes no progress: a loading screen watching the domain must not see a download it
+    // did not ask for.
+    private suspend fun resolveContentHash(
+        dotNsName: String,
+        contentHashHex: ContentHash,
+        progress: DotNsLoadProgressRegistry?,
+    ): Result<Uri> = downloadMutex.withLock {
         val contentHash = contentHashHex.fromHex()
         Timber.d("resolving content for content hash $contentHashHex ($dotNsName)")
 
@@ -85,15 +105,15 @@ internal class RealDotNsResolver @Inject constructor(
         val existingDir = contentStorage.getContentDirectory(contentHashHex)
         if (existingDir != null) {
             Timber.d("content $contentHashHex already cached on disk for $dotNsName")
-            progressRegistry.markCompleted(dotNsName)
-            return Result.success(Uri.fromFile(existingDir))
+            progress?.markCompleted(dotNsName)
+            return@withLock Result.success(Uri.fromFile(existingDir))
         }
 
         Timber.d("content $contentHashHex not cached — fetching CAR for $dotNsName")
-        progressRegistry.markResolving(dotNsName)
-        return fetchCarWithRetries(dotNsName, contentHash)
+        progress?.markResolving(dotNsName)
+        fetchCarWithRetries(dotNsName, contentHash, progress)
             .mapCatching { carFile ->
-                progressRegistry.markUnpacking(dotNsName)
+                progress?.markUnpacking(dotNsName)
                 try {
                     contentStorage.saveContentStreaming(contentHashHex) { writer ->
                         CarParser.unpack(carFile) { path, content -> writer.write(path, content) }
@@ -104,20 +124,24 @@ internal class RealDotNsResolver @Inject constructor(
                     carFile.delete()
                 }
             }
-            .onSuccess { progressRegistry.markCompleted(dotNsName) }
-            .onFailure { progressRegistry.markFailed(dotNsName, it) }
+            .onSuccess { progress?.markCompleted(dotNsName) }
+            .onFailure { progress?.markFailed(dotNsName, it) }
             .logFailure("failed to parse CAR for $contentHashHex")
     }
 
     // A gateway can reset the stream of a large archive midway, and the next download usually
     // completes. Without a retry the page that asked for the content gets a Not Found. A failure a
     // retry cannot change fails at once: the resolver lock holds every other dotNS request meanwhile.
-    private suspend fun fetchCarWithRetries(dotNsName: String, contentHash: ByteArray): Result<File> {
+    private suspend fun fetchCarWithRetries(
+        dotNsName: String,
+        contentHash: ByteArray,
+        progress: DotNsLoadProgressRegistry?,
+    ): Result<File> {
         var attempt = 1
         while (true) {
             val result = carFetcher.fetchCarToFile(
                 contentHash = contentHash,
-                onProgress = { downloaded, total -> progressRegistry.markDownloadProgress(dotNsName, downloaded, total) }
+                onProgress = { downloaded, total -> progress?.markDownloadProgress(dotNsName, downloaded, total) }
             )
             val failure = result.exceptionOrNull()
             if (failure == null || !failure.isTransient() || attempt == CAR_DOWNLOAD_ATTEMPTS) return result

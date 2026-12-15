@@ -23,7 +23,8 @@ import javax.inject.Inject
 
 /**
  * Downloads the archives the privileged products run from before anything opens them, so a chat,
- * a pinned card or Collectibles opens from disk even on a fresh install.
+ * a pinned card or Collectibles opens from disk even on a fresh install. Each refresh downloads
+ * the latest version on chain; a version published later is used from the next launch.
  */
 class PrivilegedProductArchivesRefresher @Inject constructor(
     private val appLifecycleObserver: AppLifecycleObserver,
@@ -59,9 +60,8 @@ class PrivilegedProductArchivesRefresher @Inject constructor(
 
     private suspend fun download(productId: ProductId, kind: ExecutableKind): Result<Unit> = when (kind) {
         ExecutableKind.APP, ExecutableKind.WIDGET -> servingHostResolver.servingHostFor(productId.value, kind)
-            .flatMap { servingHost -> dotNsResolver.resolveToLocalUri(servingHost) }
-            .map {}
+            .flatMap { servingHost -> dotNsResolver.prefetch(servingHost) }
 
-        ExecutableKind.WORKER -> workerArchive.archive(productId).map {}
+        ExecutableKind.WORKER -> workerArchive.prefetch(productId)
     }
 }

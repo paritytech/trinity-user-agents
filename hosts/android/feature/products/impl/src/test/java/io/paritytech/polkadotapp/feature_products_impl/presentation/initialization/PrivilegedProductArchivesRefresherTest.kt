@@ -1,6 +1,5 @@
 package io.paritytech.polkadotapp.feature_products_impl.presentation.initialization
 
-import android.net.Uri
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
@@ -25,7 +24,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 import uniffi.truapi.ExecutableKind
 import uniffi.truapi.ProductId
-import java.io.File
 
 class PrivilegedProductArchivesRefresherTest {
     private val tld = requireNotNull(DotNsTld.parse("paseo"))
@@ -44,15 +42,15 @@ class PrivilegedProductArchivesRefresherTest {
         }
     }
     private val dotNsResolver: DotNsResolver = mockk {
-        coEvery { resolveToLocalUri(any()) } answers {
+        coEvery { prefetch(any()) } answers {
             downloaded += firstArg<String>()
-            Result.success(mockk<Uri>())
+            Result.success(Unit)
         }
     }
     private val workerArchive: ProductWorkerArchive = mockk {
-        coEvery { archive(any()) } answers {
+        coEvery { prefetch(any()) } answers {
             downloaded += "worker.${firstArg<ProductId>().value}"
-            Result.success(File("worker"))
+            Result.success(Unit)
         }
     }
 
@@ -109,7 +107,7 @@ class PrivilegedProductArchivesRefresherTest {
     // One unreachable archive must not keep the rest off the disk.
     @Test
     fun `a download that never finishes does not hold back the others`() = runTest {
-        coEvery { workerArchive.archive(ProductId.parse("dim2.paseo").getOrThrow()) } coAnswers { awaitCancellation() }
+        coEvery { workerArchive.prefetch(ProductId.parse("dim2.paseo").getOrThrow()) } coAnswers { awaitCancellation() }
 
         startRefresher()
 

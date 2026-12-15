@@ -5,6 +5,7 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
 import io.mockk.unmockkStatic
+import io.novasama.substrate_sdk_android.extensions.toHexString
 import io.paritytech.polkadotapp.feature_dotns_api.domain.DotNsLoadProgress
 import io.paritytech.polkadotapp.feature_dotns_impl.data.contract.DotNsContractApi
 import io.paritytech.polkadotapp.feature_dotns_impl.data.ipfs.CarFetchHttpException
@@ -12,15 +13,19 @@ import io.paritytech.polkadotapp.feature_dotns_impl.data.ipfs.CarFetcher
 import io.paritytech.polkadotapp.feature_dotns_impl.data.storage.ContentHashOverrides
 import io.paritytech.polkadotapp.feature_dotns_impl.data.storage.DotNsContentStorage
 import io.paritytech.polkadotapp.test_shared.any
+import io.paritytech.polkadotapp.test_shared.eq
 import io.paritytech.polkadotapp.test_shared.testDispatchers
 import io.paritytech.polkadotapp.test_shared.whenever
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.mockito.Mockito.mock
+import org.mockito.Mockito.never
 import org.mockito.Mockito.times
 import org.mockito.Mockito.verify
 import java.io.File
@@ -143,6 +148,58 @@ class RealDotNsResolverTest {
 
         assertTrue(result.isSuccess)
         verify(carFetcher, times(2)).fetchCarToFile(any(), any())
+    }
+
+    // An open page resolves each of its requests by name, so it must keep the version it opened with
+    // while the newer one published since lands on disk for the next launch.
+    @Test
+    fun `prefetch downloads the latest content without changing what an open page resolves to`() = runTest {
+        val openedHash = byteArrayOf(1)
+        val publishedHash = byteArrayOf(2)
+        whenever(contentHashOverrides.getContentHashOverride(domain)).thenReturn(null)
+        whenever(contractApi.resolveContentHash(domain)).thenReturn(Result.success(openedHash), Result.success(publishedHash))
+        whenever(contentStorage.getContentDirectory(openedHash.toHexString())).thenReturn(File("opened"))
+        whenever(contentStorage.getContentDirectory(publishedHash.toHexString())).thenReturn(null, File("published"))
+        whenever(carFetcher.fetchCarToFile(any(), any())).thenReturn(Result.success(File.createTempFile("dotns_car", ".car")))
+        val openedUri: Uri = mockk()
+        mockkStatic(Uri::class)
+        every { Uri.fromFile(any()) } returns mockk()
+        every { Uri.fromFile(File("opened")) } returns openedUri
+        val resolver = resolver()
+
+        resolver.resolveToLocalUri(domain)
+        val prefetch = resolver.prefetch(domain)
+
+        assertTrue(prefetch.isSuccess)
+        verify(contentStorage).saveContentStreaming(eq(publishedHash.toHexString()), any())
+        assertSame(openedUri, resolver.resolveToLocalUri(domain).getOrThrow())
+    }
+
+    @Test
+    fun `prefetch of content already on disk downloads nothing`() = runTest {
+        whenever(contentHashOverrides.getContentHashOverride(domain)).thenReturn(null)
+        whenever(contractApi.resolveContentHash(domain)).thenReturn(Result.success(byteArrayOf(1, 2, 3)))
+        whenever(contentStorage.getContentDirectory(any())).thenReturn(File("unpacked"))
+        mockkStatic(Uri::class)
+        every { Uri.fromFile(any()) } returns mockk()
+
+        val result = resolver().prefetch(domain)
+
+        assertTrue(result.isSuccess)
+        verify(carFetcher, never()).fetchCarToFile(any(), any())
+    }
+
+    // A loading screen watching an open product must not show a download it did not ask for.
+    @Test
+    fun `prefetch reports no progress`() = runTest {
+        withUnpackedContentAfterDownload()
+        whenever(carFetcher.fetchCarToFile(any(), any())).thenReturn(Result.success(File.createTempFile("dotns_car", ".car")))
+        val resolver = resolver()
+
+        resolver.prefetch(domain)
+
+        verify(carFetcher).fetchCarToFile(any(), any())
+        assertEquals(DotNsLoadProgress.Idle, resolver.getProgressByDomain(domain).first())
     }
 
     @After

@@ -336,7 +336,9 @@ and the product registers its rooms through its own `createRoom`. A host-placed 
 page and `ReservedProductIds.game` come from it.
 
 `PrivilegedProductArchivesRefresher` downloads their archives before first open: at launch in the foreground and on
-every return to the foreground. A failure is logged, and the next return tries again.
+every return to the foreground. Each refresh downloads the latest version through `DotNsResolver.prefetch`, which is
+used from the next launch; an open product keeps the version it opened with. A failure is logged, and the next return
+tries again.
 
 ---
 
