@@ -113,7 +113,6 @@ final class SPASimplifiedViewLayout: UIView {
         statusStrip.addSubview(chainStatusView)
         chainStatusView.snp.makeConstraints { make in
             make.leading.trailing.bottom.equalToSuperview()
-            make.height.equalTo(ChainConnectionStatusBarView.preferredHeight)
         }
 
         statusStrip.addLayoutGuide(chainStatusAnchorGuide)
@@ -126,7 +125,9 @@ final class SPASimplifiedViewLayout: UIView {
         statusStrip.addSubview(statusBarTitleButton)
         statusBarTitleButton.snp.makeConstraints { make in
             make.leading.equalToSuperview().offset(ChainConnectionStatusBarView.horizontalPadding)
-            make.centerY.equalTo(chainStatusView)
+            make.centerY.equalTo(chainStatusView.snp.bottom).offset(
+                -(ChainConnectionStatusBarView.bottomPadding + ChainConnectionStatusBarView.preferredHeight / 2)
+            )
             make.height.equalTo(ChainConnectionStatusBarView.preferredHeight)
             make.trailing.lessThanOrEqualTo(chainStatusAnchorGuide.snp.leading).offset(-DSSpacings.small)
         }
