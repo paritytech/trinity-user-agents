@@ -39,9 +39,11 @@ import io.paritytech.polkadotapp.feature_products_impl.data.pocket.PocketCardRep
 import io.paritytech.polkadotapp.feature_products_impl.data.repository.BrowserTabRepository
 import io.paritytech.polkadotapp.feature_products_impl.data.repository.ProductIntegrationRepository
 import io.paritytech.polkadotapp.feature_products_impl.data.repository.ProductRepository
+import io.paritytech.polkadotapp.feature_products_impl.data.repository.ProductRoomFooterRepository
 import io.paritytech.polkadotapp.feature_products_impl.data.repository.RealBrowserTabRepository
 import io.paritytech.polkadotapp.feature_products_impl.data.repository.RealProductIntegrationRepository
 import io.paritytech.polkadotapp.feature_products_impl.data.repository.RealProductRepository
+import io.paritytech.polkadotapp.feature_products_impl.data.repository.RealProductRoomFooterRepository
 import io.paritytech.polkadotapp.feature_products_impl.data.repository.RealTopUpRepository
 import io.paritytech.polkadotapp.feature_products_impl.data.repository.TopUpRepository
 import io.paritytech.polkadotapp.feature_products_impl.data.scheduledNotification.RealScheduledProductNotificationRepository
@@ -264,6 +266,10 @@ internal interface ProductsModule {
 
     @Binds
     fun bindProductRoomFooterStorage(impl: RealProductRoomFooterStorage): ProductRoomFooterStorage
+
+    @Binds
+    @Singleton
+    fun bindProductRoomFooterRepository(impl: RealProductRoomFooterRepository): ProductRoomFooterRepository
 
     @Binds
     fun bindTopUpRepository(impl: RealTopUpRepository): TopUpRepository

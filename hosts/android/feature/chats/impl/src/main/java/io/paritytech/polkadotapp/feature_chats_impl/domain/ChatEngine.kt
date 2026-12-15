@@ -21,6 +21,7 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.extension.CreateRoomRe
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.CreateRoomResult
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.ExternalExtension
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.NewMessagesRoomFilter
+import io.paritytech.polkadotapp.feature_chats_api.domain.extension.RoomIconChange
 import io.paritytech.polkadotapp.feature_chats_api.domain.extension.RoomMetadata
 import io.paritytech.polkadotapp.feature_chats_api.domain.middleware.bot.ChatOverlay
 import io.paritytech.polkadotapp.feature_chats_api.domain.middleware.bot.ChatPreview
@@ -43,6 +44,8 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageId
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageOrigin
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageReaction
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatOriginCustomConfiguration
+import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomDeclarations
+import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomMetadataModel
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatVariant
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.Contact
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ContactOrigin
@@ -50,6 +53,7 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.model.MessageRevision
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.Order
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.contactOrNull
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.extensionOrNull
+import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.ProductFeedUpdateModel
 import io.paritytech.polkadotapp.feature_chats_api.domain.usecase.DeleteRoomUseCase
 import io.paritytech.polkadotapp.feature_chats_api.presentation.model.CustomChatAppearance
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ChatMessageProcessingRepository
@@ -75,6 +79,8 @@ import io.paritytech.polkadotapp.feature_chats_impl.domain.models.chatSummaryOrd
 import io.paritytech.polkadotapp.feature_chats_impl.domain.models.toDomain
 import io.paritytech.polkadotapp.feature_chats_impl.domain.originDisplay.DmChatMessageOriginDisplayResolver
 import io.paritytech.polkadotapp.feature_chats_impl.domain.originDisplay.MessageOriginDisplayResolver
+import io.paritytech.polkadotapp.feature_chats_impl.domain.productRoom.ProductFeedApplier
+import io.paritytech.polkadotapp.feature_chats_impl.domain.productRoom.ProductRoomDeclarer
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.catch
@@ -90,6 +96,13 @@ import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.launch
 import timber.log.Timber
+import uniffi.truapi.ChatFeedApply
+import uniffi.truapi.ChatFeedApplyOutcome
+import uniffi.truapi.ChatFeedRead
+import uniffi.truapi.ChatFeedSnapshot
+import uniffi.truapi.ChatRoomConfig
+import uniffi.truapi.ChatRoomDeleteDecision
+import uniffi.truapi.ChatRoomPreview
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.reflect.KClass
@@ -112,6 +125,8 @@ class ChatEngine @Inject constructor(
     private val originConfigurations: Map<String, @JvmSuppressWildcards ChatOriginCustomConfiguration>,
     private val chatRoomRepository: ChatRoomRepository,
     private val deleteRoomUseCase: DeleteRoomUseCase,
+    private val productRoomDeclarer: ProductRoomDeclarer,
+    private val productFeedApplier: ProductFeedApplier,
 ) : ChatMessageSender {
     private val savedMessagesFlow = MutableSharedFlow<ChatMessage>(extraBufferCapacity = 64)
 
@@ -319,6 +334,7 @@ class ChatEngine @Inject constructor(
             order = customChatPreview?.order ?: Order.ByTimestamp,
             roomMetadata = messageSummary.roomMetadata,
             hasUnseenReaction = messageSummary.hasUnseenReaction,
+            activity = null,
             customPreviewRenderer = customPreviewRenderer,
         )
     }
@@ -514,21 +530,32 @@ class ChatEngine @Inject constructor(
         isFromSync: Boolean = false,
         onSaved: suspend () -> Unit = {},
     ): Boolean {
-        val customContentDecoder = getCustomContentDecoder(chatMessage.chatId)
-        var saved = false
+        val saved = storeMessage(chatMessage, getCustomContentDecoder(chatMessage.chatId), onConflict, placement, isFromSync, onSaved)
+        if (saved) announceSaved(chatMessage)
+        return saved
+    }
 
-        // A processor's writes (e.g. an acceptance's request state and peer device) commit with the message or not at all.
+    // A processor's writes (e.g. an acceptance's request state and peer device) commit with the message or not at all.
+    @Suppress("LongParameterList")
+    private suspend fun storeMessage(
+        chatMessage: ChatMessage,
+        customContentDecoder: CustomContentDecoder,
+        onConflict: ChatMessageSaveConflictStrategy = ChatMessageSaveConflictStrategy.REPLACE,
+        placement: ChatMessagePlacement = ChatMessagePlacement.Latest,
+        isFromSync: Boolean = false,
+        onSaved: suspend () -> Unit = {},
+    ): Boolean {
+        var saved = false
         contactsRepository.withTransaction {
             saved = chatMessageRepository.saveMessage(chatMessage, customContentDecoder, onConflict, placement, onSaved)
             if (saved) messageSaveProcessors.forEach { it.onMessageSaved(chatMessage, isFromSync) }
         }
-
-        if (saved) {
-            savedMessagesFlow.tryEmit(chatMessage)
-            messagesChangedFlow.tryEmit(Unit)
-        }
-
         return saved
+    }
+
+    private fun announceSaved(chatMessage: ChatMessage) {
+        savedMessagesFlow.tryEmit(chatMessage)
+        messagesChangedFlow.tryEmit(Unit)
     }
 
     suspend fun saveMessages(
@@ -795,6 +822,55 @@ class ChatEngine @Inject constructor(
 
         override fun subscribeOwnRooms(): Flow<List<ChatId>> {
             return chatRoomRepository.subscribeRoomsByExtension(extensionId)
+        }
+
+        override suspend fun roomDeclarations(chatId: ChatId): ChatRoomDeclarations? =
+            productRoomDeclarer.declarations(extensionId, chatId)
+
+        override suspend fun createProductRoom(request: CreateRoomRequest, config: ChatRoomConfig): Result<CreateRoomResult> =
+            productRoomDeclarer.createRoom(extensionId, request, config)
+
+        override suspend fun postProductRoomMessage(chatId: ChatId, content: ChatMessage.Content): Result<ChatMessage> {
+            val message = ChatMessage.new(chatId = chatId, content = content, origin = ChatMessageOrigin.Extension(extensionId))
+            val decoder = getCustomContentDecoder(chatId)
+            return productRoomDeclarer.postMessage(extensionId, message) { storeMessage(it, decoder) }.map { saved ->
+                if (saved) announceSaved(message)
+                message
+            }
+        }
+
+        override suspend fun setRoomMetadata(
+            chatId: ChatId,
+            name: String,
+            iconChange: RoomIconChange?,
+            metadata: ChatRoomMetadataModel,
+        ): Result<Unit> = productRoomDeclarer.setMetadata(extensionId, chatId, name, iconChange, metadata)
+
+        override suspend fun setRoomPreview(chatId: ChatId, preview: ChatRoomPreview): Result<Unit> =
+            productRoomDeclarer.setPreview(extensionId, chatId, preview)
+
+        override suspend fun deleteProductRoom(chatId: ChatId): Result<ChatRoomDeleteDecision> =
+            productRoomDeclarer.deleteRoom(extensionId, chatId)
+
+        // The decoder is read before the transaction: the extension registry is not part of it.
+        override suspend fun readFeed(chatId: ChatId, read: ChatFeedRead): Result<ChatFeedSnapshot> =
+            productFeedApplier.read(extensionId, chatId, read, getCustomContentDecoder(chatId))
+
+        override suspend fun applyFeed(
+            chatId: ChatId,
+            apply: ChatFeedApply,
+            update: ProductFeedUpdateModel,
+        ): Result<ChatFeedApplyOutcome> {
+            val decoder = getCustomContentDecoder(chatId)
+            return productFeedApplier.applyIfCurrent(
+                extensionId,
+                chatId,
+                apply,
+                update,
+                decoder,
+                store = { storeMessage(it, decoder) },
+                announce = ::announceSaved,
+            )
         }
     }
 }

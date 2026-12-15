@@ -16,14 +16,15 @@ private const val PREFS_KEY_PREFIX = "ProductRoomFooters"
 
 /**
  * The footer each room of a product shows, kept across restarts because a room keeps its footer until the
- * product sets another.
+ * product sets another or the room is deleted.
  *
  * A room missing from the map shows the text input.
  */
 interface ProductRoomFooterStorage {
     fun read(productId: ProductId): Map<ProductChatIdParameter, ProductRoomFooter>
 
-    fun write(productId: ProductId, footers: Map<ProductChatIdParameter, ProductRoomFooter>)
+    /** Stores [footers] on disk before it returns. False when the write fails. */
+    fun write(productId: ProductId, footers: Map<ProductChatIdParameter, ProductRoomFooter>): Boolean
 }
 
 class RealProductRoomFooterStorage @Inject constructor(
@@ -40,9 +41,9 @@ class RealProductRoomFooterStorage @Inject constructor(
             .getOrDefault(emptyMap())
     }
 
-    override fun write(productId: ProductId, footers: Map<ProductChatIdParameter, ProductRoomFooter>) {
+    override fun write(productId: ProductId, footers: Map<ProductChatIdParameter, ProductRoomFooter>): Boolean {
         val stored = footers.mapNotNull { (room, footer) -> footer.toStored(room) }
-        preferences.putString(prefsKey(productId), gson.toJson(stored))
+        return preferences.putStringNow(prefsKey(productId), gson.toJson(stored))
     }
 
     private fun prefsKey(productId: ProductId) = "$PREFS_KEY_PREFIX.${productId.value}"
