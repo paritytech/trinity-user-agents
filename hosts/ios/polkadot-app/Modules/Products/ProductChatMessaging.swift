@@ -26,7 +26,7 @@ protocol ProductChatMessaging: Sendable {
     func roomDeclarations(roomId: String) async throws -> Chat.RoomDeclarations
     /// Chat Extension v2 `update_feed`: the room and the messages the core reads to decide one update. Throws only
     /// for a failure of the host.
-    func readFeed(roomId: String, read: ChatFeedRead) async throws -> ChatFeedSnapshot
+    func readFeed(roomId: String, read: ChatFeedRead) async throws -> ChatFeedRoomSnapshot?
     /// Chat Extension v2 `update_feed`: the write the core decided, made only if the room still reads as the core
     /// read it. Throws only for a failure of the host.
     func applyFeed(roomId: String, apply: ChatFeedApply) async throws -> ChatFeedApplyOutcome
@@ -94,7 +94,7 @@ extension BoundProductChatMessaging {
         return try await context.roomDeclarations(for: bot, roomId: roomId)
     }
 
-    func readFeed(roomId: String, read: ChatFeedRead) async throws -> ChatFeedSnapshot {
+    func readFeed(roomId: String, read: ChatFeedRead) async throws -> ChatFeedRoomSnapshot? {
         let (context, bot) = try requireMessaging()
         return try await context.readFeed(for: bot, roomId: roomId, read: read)
     }

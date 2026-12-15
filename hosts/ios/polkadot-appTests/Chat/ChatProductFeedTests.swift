@@ -29,20 +29,19 @@ struct ChatProductFeedTests {
             read: ChatFeedRead(messageId: "m1", replyTo: user.messageId)
         )
 
-        #expect(snapshot == ChatFeedSnapshot(room: ChatFeedRoomSnapshot(
+        #expect(snapshot == ChatFeedRoomSnapshot(
             chatKey: Chat.ProductMessageId.chatKey(of: fixture.chatId("lobby")),
             persist: true,
             target: ChatFeedMatches(pushed: ChatStoredMessage(storedId: stored("m1"), author: .product), bare: nil),
             replyTo: ChatFeedMatches(pushed: nil, bare: ChatStoredMessage(storedId: user.messageId, author: .user))
-        )))
+        ))
     }
 
     /// FEED-EDIT-003, FEED-DEL-003, FEED-REACT-001: a message the room does not hold reads as no message.
     @Test func aMessageTheRoomDoesNotHoldReadsAsNone() async throws {
         let bridge = try await openRoom()
 
-        let target = try await bridge.readFeed(roomId: "lobby", read: ChatFeedRead(messageId: "m9", replyTo: nil))
-            .room?.target
+        let target = try await bridge.readFeed(roomId: "lobby", read: ChatFeedRead(messageId: "m9", replyTo: nil))?.target
 
         #expect(target == ChatFeedMatches(pushed: nil, bare: nil))
     }
@@ -60,7 +59,7 @@ struct ChatProductFeedTests {
             roomId: "other"
         )
 
-        #expect(other.room?.target == ChatFeedMatches(pushed: nil, bare: nil))
+        #expect(other?.target == ChatFeedMatches(pushed: nil, bare: nil))
         #expect(try await fixture.messages("lobby").map(\.content) == [.text("a")])
         #expect(try await fixture.messages("other").map(\.content) == [.text("b")])
     }
@@ -75,8 +74,7 @@ struct ChatProductFeedTests {
         )
         let editId = Chat.ProductMessageId.editRecord(of: stored("m1"))
 
-        let target = try await bridge.readFeed(roomId: "lobby", read: ChatFeedRead(messageId: editId, replyTo: nil))
-            .room?.target
+        let target = try await bridge.readFeed(roomId: "lobby", read: ChatFeedRead(messageId: editId, replyTo: nil))?.target
 
         #expect(target == ChatFeedMatches(pushed: nil, bare: nil))
     }
@@ -86,7 +84,7 @@ struct ChatProductFeedTests {
         let bridge = await fixture.bridge()
 
         #expect(try await bridge.readFeed(roomId: "gone", read: ChatFeedRead(messageId: "m1", replyTo: nil))
-            == ChatFeedSnapshot(room: nil))
+            == nil)
     }
 
     // MARK: - Writes the core asks for only while the room reads as it did
@@ -114,7 +112,7 @@ struct ChatProductFeedTests {
         #expect(outcomes.filter { $0 == .committed }.count == 1)
         #expect(outcomes.contains { outcome in
             guard case let .changed(current) = outcome else { return false }
-            return current.room?.target == held
+            return current?.target == held
         })
         #expect(try await fixture.messages("lobby").count == 1)
     }
@@ -152,7 +150,7 @@ struct ChatProductFeedTests {
             update: .new(message("m1", body: .text(text: "late")))
         ))
 
-        #expect(outcome == .changed(current: ChatFeedSnapshot(room: nil)))
+        #expect(outcome == .changed(current: nil))
         #expect(try await fixture.messages("lobby").isEmpty)
     }
 
@@ -190,7 +188,7 @@ struct ChatProductFeedTests {
         finishDelete.signal()
         try await delete.value
 
-        #expect(try await read.value.room?.target == ChatFeedMatches(pushed: nil, bare: nil))
+        #expect(try await read.value?.target == ChatFeedMatches(pushed: nil, bare: nil))
     }
 
     // MARK: - New

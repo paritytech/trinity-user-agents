@@ -105,9 +105,9 @@ final class RustChatExecutionBridge: RustProductExecutionBridge, ChatHostBridge,
 
         // The text input is the default footer, so the store keeps no footer for it.
         let roomFooter: Chat.RoomFooter? =
-            switch chatRoomFooterWrite(kind: chatRoomFooterKind(footer: footer)) {
-            case .clear: nil
-            case .store: Chat.RoomFooter(footer)
+            switch footer {
+            case .textInput: nil
+            case .empty, .card: Chat.RoomFooter(footer)
             }
         try await chatMessaging.setRoomFooter(roomId: roomId, footer: roomFooter)
     }
@@ -175,7 +175,7 @@ final class RustChatExecutionBridge: RustProductExecutionBridge, ChatHostBridge,
     /// the product keeps stores nothing, and this host has no open-screen delivery for it yet.
     var servesFeed: Bool { true }
 
-    func readFeed(roomId: String, read: ChatFeedRead) async throws -> ChatFeedSnapshot {
+    func readFeed(roomId: String, read: ChatFeedRead) async throws -> ChatFeedRoomSnapshot? {
         try await chatMessaging.readFeed(roomId: requireRoomId(roomId), read: read)
     }
 

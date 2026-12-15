@@ -56,7 +56,6 @@ private extension ChatListRows {
             storedConfig: declarations.config,
             storedPreview: declarations.corePreview,
             layout: chatDeclarationsLayout,
-            hostUnreadCount: UInt32(clamping: chat.unreadDisplayMessageCount),
             hostUnseenReaction: chat.hasIncomingReaction
         ))
 
@@ -94,7 +93,7 @@ private extension Chat.LocalModel {
         var shown = Chat.LocalModel(
             peer: peer,
             message: lineMessage(row, legacyMessage: legacyMessage),
-            unreadDisplayMessageCount: row.badge.unreadCount,
+            unreadDisplayMessageCount: row.badge.unreadCount(host: unreadDisplayMessageCount),
             hasIncomingReaction: row.unseenReaction,
             createdAt: createdAt,
             roomMetadata: roomMetadata,
@@ -154,14 +153,20 @@ private extension Chat.LocalModel {
     }
 }
 
-private extension ChatListBadge {
-    var unreadCount: Int {
-        if case let .count(count) = self { Int(count) } else { 0 }
+private extension Optional where Wrapped == ChatRoomBadge {
+    /// The count on the row: no declared badge keeps the count of the host, a declared count replaces it (zero
+    /// shows no badge), and an image shows no count.
+    func unreadCount(host: Int) -> Int {
+        switch self {
+        case nil: host
+        case let .unreadCount(count)?: Int(count)
+        case .image?: 0
+        }
     }
 
     /// This host draws an inline image. It has no loader for a Bulletin image here, so such a badge draws no
     /// image and no count.
     var inlineImage: Data? {
-        if case let .image(.inline(data)) = self { data } else { nil }
+        if case let .image(.inline(data))? = self { data } else { nil }
     }
 }

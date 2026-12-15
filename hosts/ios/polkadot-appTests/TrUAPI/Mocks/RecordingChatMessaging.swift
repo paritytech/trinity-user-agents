@@ -73,12 +73,12 @@ final class RecordingChatMessaging: ProductChatMessaging, @unchecked Sendable {
         return declarations
     }
 
-    var feedSnapshot = ChatFeedSnapshot(room: nil)
+    var feedSnapshot: ChatFeedRoomSnapshot?
     var feedApplyOutcome = ChatFeedApplyOutcome.committed
     private(set) var feedReads: [(roomId: String, read: ChatFeedRead)] = []
     private(set) var feedApplies: [(roomId: String, apply: ChatFeedApply)] = []
 
-    func readFeed(roomId: String, read: ChatFeedRead) async throws -> ChatFeedSnapshot {
+    func readFeed(roomId: String, read: ChatFeedRead) async throws -> ChatFeedRoomSnapshot? {
         feedReads.append((roomId, read))
         return feedSnapshot
     }

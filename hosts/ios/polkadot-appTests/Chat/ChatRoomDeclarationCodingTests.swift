@@ -15,9 +15,9 @@ struct ChatRoomDeclarationCodingTests {
     @Test func aConfigurationHasTheWireLayout() {
         let config = ChatRoomConfig(productSource: true, reactionDetails: false)
 
-        let expected = Data([1, 0])
-        #expect(encodeChatRoomConfig(config: config, layout: chatDeclarationsLayout) == expected)
-        #expect(decodeChatRoomConfig(bytes: expected) == config)
+        #expect(config.storedWireBytes == Data([1, 0]))
+        #expect(decodeChatRoomConfig(bytes: Data([1, 0])) == config)
+        #expect(decodeChatRoomConfig(bytes: Data([0, 1])) == ChatRoomConfig(productSource: false, reactionDetails: true))
     }
 
     /// Bytes that are not a complete value read as no declaration, so the room keeps the host defaults.
@@ -73,5 +73,13 @@ private extension ChatRoomDeclarationCodingTests {
                 )
             ]
         )
+    }
+}
+
+extension ChatRoomConfig {
+    /// The bytes that the store keeps for this configuration in the wire layout, frozen from the core's fixtures:
+    /// one byte for each flag, in the order of the fields. The core writes them from `chatRoomConfigDecision`.
+    var storedWireBytes: Data {
+        Data([productSource ? 1 : 0, reactionDetails ? 1 : 0])
     }
 }

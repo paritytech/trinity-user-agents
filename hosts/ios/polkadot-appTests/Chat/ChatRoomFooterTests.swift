@@ -82,7 +82,7 @@ struct ChatRoomFooterTests {
         }
     }
 
-    /// The text input is the default footer, so the store keeps none for it (`chatRoomFooterWrite` gives nil).
+    /// The text input is the default footer, so the store keeps none for it.
     /// A fresh room stays untouched, and a room with another footer goes back to none.
     @Test func noFooterLeavesAFreshRoomUntouchedAndClearsAStoredOne() async throws {
         let context = makeContext()

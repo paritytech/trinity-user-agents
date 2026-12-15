@@ -13,7 +13,7 @@ struct RustChatExecutionBridgeRoomTests {
         api.roomsToReturn = [roomInfo("r")]
         #expect(try await bridge.room(roomId: "r") == .hosted(config: .hostDefault))
 
-        api.declarations = declarations(config: encodeChatRoomConfig(config: wireConfig, layout: .wire))
+        api.declarations = declarations(config: wireConfig.storedWireBytes)
         #expect(try await bridge.room(roomId: "r") == .hosted(config: wireConfig))
 
         // Bytes that hold no configuration read as not declared.
@@ -130,20 +130,21 @@ struct RustChatExecutionBridgeRoomTests {
         let read = ChatFeedRead(messageId: "m1", replyTo: nil)
         let apply = ChatFeedApply(
             read: read,
-            expected: ChatFeedSnapshot(room: nil),
+            expected: nil,
             write: .delete(storedId: "m1"),
             update: .deleted(messageId: "m1")
         )
-        api.feedApplyOutcome = .changed(current: ChatFeedSnapshot(room: nil))
+        api.feedApplyOutcome = .changed(current: nil)
 
         #expect(bridge.servesFeed)
-        #expect(try await bridge.readFeed(roomId: "r", read: read) == ChatFeedSnapshot(room: nil))
-        #expect(try await bridge.applyFeed(roomId: "r", apply: apply) == .changed(current: ChatFeedSnapshot(room: nil)))
+        #expect(try await bridge.readFeed(roomId: "r", read: read) == nil)
+        #expect(try await bridge.applyFeed(roomId: "r", apply: apply) == .changed(current: nil))
         #expect(api.feedReads.map(\.read) == [read])
         #expect(api.feedApplies.map(\.apply) == [apply])
     }
 
-    /// The text input is the default footer, so the store keeps none for it (`chatRoomFooterWrite`).
+    /// The text input is the default footer, so the store keeps none for it, and an empty footer or a card is
+    /// stored.
     @Test func theTextInputFooterClearsTheStoredFooter() async throws {
         let bridge = await makeBridge()
 

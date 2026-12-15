@@ -1,8 +1,8 @@
 import Foundation
 import TrUAPIHost
 
-/// What a product room offers. The core decides it (`chatRoomPolicy`) from the declarations of the product and,
-/// for each aspect that the product does not declare, from the host defaults.
+/// What a product room offers, from the declarations of the product and, for each aspect that the product does not
+/// declare, from the host defaults.
 struct ProductRoomPolicy: Equatable {
     enum MessageStore: Equatable {
         /// The host database keeps the messages. `post_message` and feed updates write to it.
@@ -34,22 +34,22 @@ extension ProductRoomPolicy {
 
     /// The policy of a room from what its product declared. A nil value of a declaration uses the default.
     init(footer: Chat.RoomFooter?, declarations: Chat.RoomDeclarations?) {
-        let policy = chatRoomPolicy(storedConfig: declarations?.config, footer: footer?.kind)
+        let config = declarations?.effectiveConfig ?? .hostDefault
 
         self.init(
-            messageStore: policy.config.productSource ? .product : .host,
-            footer: policy.showsInput ? .input : .empty,
+            messageStore: config.productSource ? .product : .host,
+            footer: Footer(footer),
             configGeneration: declarations?.configGeneration ?? 0
         )
     }
 }
 
-private extension Chat.RoomFooter {
-    var kind: ChatRoomFooterKind {
-        switch self {
-        case .textInput: .textInput
-        case .empty: .empty
-        case .card: .card
+private extension ProductRoomPolicy.Footer {
+    /// An empty footer and a card take the place of the input, which is the default.
+    init(_ footer: Chat.RoomFooter?) {
+        switch footer {
+        case nil, .textInput?: self = .input
+        case .empty?, .card?: self = .empty
         }
     }
 }

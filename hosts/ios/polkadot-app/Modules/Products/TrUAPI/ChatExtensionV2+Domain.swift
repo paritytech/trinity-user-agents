@@ -84,8 +84,8 @@ extension Chat.RoomDeclarations {
         storedPreview.flatMap(Chat.RoomPreviewMessage.decodedIfLegacy)
     }
 
-    /// The configuration that applies: the declared one, or the default.
+    /// The configuration that applies: the declared one, or the default when none decodes.
     var effectiveConfig: ChatRoomConfig {
-        chatRoomPolicy(storedConfig: config, footer: nil).config
+        config.flatMap { decodeChatRoomConfig(bytes: $0) } ?? .hostDefault
     }
 }

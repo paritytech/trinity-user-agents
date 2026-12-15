@@ -118,7 +118,7 @@ struct ChatRoomPolicyDeclarationsTests {
 
 private extension ChatRoomPolicyDeclarationsTests {
     func config(productSource: Bool) -> Data {
-        encodeChatRoomConfig(config: ChatRoomConfig(productSource: productSource, reactionDetails: false), layout: .wire)
+        ChatRoomConfig(productSource: productSource, reactionDetails: false).storedWireBytes
     }
 
     func declarations(

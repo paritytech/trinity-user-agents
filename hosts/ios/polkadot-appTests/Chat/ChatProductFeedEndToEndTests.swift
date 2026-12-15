@@ -1,6 +1,8 @@
 import ChainRegistry
+import CoreData
 import Foundation
 import Keystore_iOS
+import StructuredConcurrency
 import Testing
 import TrUAPIHost
 import WebKit
@@ -50,15 +52,27 @@ struct ChatProductFeedEndToEndTests {
         #expect(try await product.messages().map(\.content) == [.text("first")])
     }
 
+    /// Both updates read the empty room before either writes: the recorder holds each read until both have
+    /// answered. Both ask to insert. The store commits one, and finds the room changed for the other, which then
+    /// reads the first message and is refused without a second insert.
     @Test func twoConcurrentNewMessagesWithOneIdStoreOne() async throws {
         let product = try await FeedProduct.open()
         defer { product.close() }
+        product.recorder.holdReads(until: 2)
 
         let answers = try await product.postTwice("m1")
 
+        let stored = product.stored("m1")
+        let read = ChatFeedRead(messageId: "m1", replyTo: nil)
+        let landed = ChatFeedMatches(pushed: ChatStoredMessage(storedId: stored, author: .product), bare: nil)
+        let calls = product.recorder.calls
         #expect(answers.sorted() == ["Applied", "DuplicateMessage"])
-        #expect(product.recorder.calls.filter(\.isCommitted).count == 1)
-        #expect(try await product.messages().count == 1)
+        #expect(Array(calls.prefix(2)) == [.read(read), .read(read)])
+        #expect(calls.dropFirst(2).map(\.write) == Array(repeating: .insert(storedId: stored, replyTo: nil), count: 2))
+        #expect(calls.filter(\.isCommitted).count == 1)
+        #expect(calls.compactMap(\.changed).map { $0?.target } == [landed])
+        #expect(try await product.messages().map(\.messageId) == [stored])
+        #expect(try await product.unreadMarks() == 1)
     }
 
     /// The core decides from what the store reads, so an edit of a message of the user is refused before any write.
@@ -97,7 +111,7 @@ struct ChatProductFeedEndToEndTests {
             return
         }
         #expect(write == .insert(storedId: stored, replyTo: nil))
-        #expect(current.room?.target == landed)
+        #expect(current?.target == landed)
         #expect(try await product.messages().map(\.content) == [.text("landed")])
     }
 
@@ -283,6 +297,15 @@ private final class FeedProduct {
         try await fixture.messages(roomId)
     }
 
+    /// The unread marks of the store, which count toward the badge of the room.
+    func unreadMarks() async throws -> Int {
+        try await fixture.storageFacade.databaseService.performRead { context in
+            try context.count(for: NSFetchRequest<CDChatUnreadMessage>(
+                entityName: String(describing: CDChatUnreadMessage.self)
+            ))
+        }
+    }
+
     static func message(_ messageId: String, text: String) -> ChatMessage {
         ChatMessage(
             messageId: messageId,
@@ -335,6 +358,11 @@ private final class RecordingFeedBridge: ChatHostBridge, @unchecked Sendable {
         var isCommitted: Bool {
             if case .apply(_, .committed) = self { true } else { false }
         }
+
+        /// What a write that found the room changed read in its place.
+        var changed: ChatFeedRoomSnapshot?? {
+            if case let .apply(_, .changed(current)) = self { current } else { nil }
+        }
     }
 
     let wrapped: RustChatExecutionBridge
@@ -343,6 +371,7 @@ private final class RecordingFeedBridge: ChatHostBridge, @unchecked Sendable {
     private var recorded: [Call] = []
     private var hook: (() async throws -> Void)?
     private var loseNextAnswer = false
+    private var readGate: Rendezvous?
 
     init(wrapping wrapped: RustChatExecutionBridge, servesFeed: Bool) {
         self.wrapped = wrapped
@@ -363,12 +392,18 @@ private final class RecordingFeedBridge: ChatHostBridge, @unchecked Sendable {
         lock.withLock { recorded = [] }
     }
 
+    /// Holds each of the next `parties` reads, after its read transaction ended and before the core gets its
+    /// snapshot, until all of them have read.
+    func holdReads(until parties: Int) {
+        lock.withLock { readGate = Rendezvous(parties: parties) }
+    }
+
     /// The next write still commits, but the core gets an error in place of its answer.
     func loseTheAnswerOfTheNextWrite() {
         lock.withLock { loseNextAnswer = true }
     }
 
-    func readFeed(roomId: String, read: ChatFeedRead) async throws -> ChatFeedSnapshot {
+    func readFeed(roomId: String, read: ChatFeedRead) async throws -> ChatFeedRoomSnapshot? {
         let snapshot = try await wrapped.readFeed(roomId: roomId, read: read)
         let afterRead = lock.withLock {
             recorded.append(.read(read))
@@ -376,6 +411,9 @@ private final class RecordingFeedBridge: ChatHostBridge, @unchecked Sendable {
             return hook
         }
         try await afterRead?()
+        if let gate = lock.withLock({ readGate }), await !gate.arrive() {
+            throw HostRejection.Rejected(reason: "the other reads did not reach the store")
+        }
         return snapshot
     }
 
@@ -435,6 +473,46 @@ private final class RecordingFeedBridge: ChatHostBridge, @unchecked Sendable {
 
     func deleteRoom(roomId: String) async throws -> ChatRoomChangeOutcome {
         try await wrapped.deleteRoom(roomId: roomId)
+    }
+}
+
+/// A meeting point for a fixed number of parties. Each waits, without blocking a thread, until the last one arrives;
+/// a party that arrives after them passes. `arrive` answers false for a party still waiting after ten seconds. The
+/// bound only ends a test that would otherwise hang; it orders nothing.
+private actor Rendezvous {
+    private let parties: Int
+    private var arrived = 0
+    private var met = false
+    private var waiting: [CheckedContinuation<Bool, Never>] = []
+
+    init(parties: Int) {
+        self.parties = parties
+    }
+
+    func arrive() async -> Bool {
+        arrived += 1
+        if arrived >= parties {
+            open(met: true)
+        }
+        if met {
+            return true
+        }
+        let deadline = Task { [weak self] in
+            do {
+                try await Task.sleep(for: .seconds(10))
+            } catch {
+                return
+            }
+            await self?.open(met: false)
+        }
+        defer { deadline.cancel() }
+        return await withCheckedContinuation { waiting.append($0) }
+    }
+
+    private func open(met: Bool) {
+        self.met = self.met || met
+        waiting.forEach { $0.resume(returning: met) }
+        waiting = []
     }
 }
 

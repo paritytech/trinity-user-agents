@@ -184,7 +184,7 @@ private extension ChatExtensionRoomMetadataTests {
         .asyncExecute()
 
         let rawChatId = chatId.rawRepresentation
-        let configBytes = encodeChatRoomConfig(config: config, layout: .wire)
+        let configBytes = config.storedWireBytes
         try await storageFacade.databaseService.performWrite { context in
             let chat: CDChat? = try context.first(for: .chat(for: rawChatId))
             chat?.roomMetadata?.config = configBytes

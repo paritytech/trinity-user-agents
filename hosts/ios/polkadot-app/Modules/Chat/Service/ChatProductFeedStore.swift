@@ -7,7 +7,7 @@ import TrUAPIHost
 protocol ChatProductFeedStoring: Sendable {
     /// The room and the messages that `read` names, read from one state of the store, between two writes, in a
     /// transaction that ends before this returns. Throws only for a failure of the store.
-    func read(_ read: ChatFeedRead, productId: ChatExtension.Id, roomId: String) async throws -> ChatFeedSnapshot
+    func read(_ read: ChatFeedRead, productId: ChatExtension.Id, roomId: String) async throws -> ChatFeedRoomSnapshot?
 
     /// Makes the write of `apply` if the room still reads as its `expected` snapshot, in one transaction with that
     /// read. Otherwise writes nothing and answers the room as it reads now. Throws only for a failure of the store,
@@ -37,7 +37,7 @@ final class ChatProductFeedStore: ChatProductFeedStoring, @unchecked Sendable {
         mapper = ChatMessageEntityMapper(orderAllocator: orderAllocator)
     }
 
-    func read(_ read: ChatFeedRead, productId: ChatExtension.Id, roomId: String) async throws -> ChatFeedSnapshot {
+    func read(_ read: ChatFeedRead, productId: ChatExtension.Id, roomId: String) async throws -> ChatFeedRoomSnapshot? {
         let chatId = Chat.Id.chatExtension(productId, roomId: roomId)
         let productOrigin = Chat.LocalMessage.Origin.chatExtension(productId)
 
@@ -108,9 +108,9 @@ private struct FeedReader {
     let context: NSManagedObjectContext
 
     /// The room, its configuration and the messages at the ids of `read`, pushed and bare apart.
-    func snapshot(of read: ChatFeedRead) throws -> ChatFeedSnapshot {
+    func snapshot(of read: ChatFeedRead) throws -> ChatFeedRoomSnapshot? {
         guard let chat else {
-            return ChatFeedSnapshot(room: nil)
+            return nil
         }
 
         let chatKey = Chat.ProductMessageId.chatKey(of: chatId)
@@ -122,12 +122,12 @@ private struct FeedReader {
             )
         }
 
-        return try ChatFeedSnapshot(room: ChatFeedRoomSnapshot(
+        return try ChatFeedRoomSnapshot(
             chatKey: chatKey,
             persist: config?.productSource != true,
             target: matches(read.messageId),
             replyTo: read.replyTo.map(matches) ?? ChatFeedMatches(pushed: nil, bare: nil)
-        ))
+        )
     }
 
     /// The message the room holds at `storedId`. An edit row is not a message, so no id names one.
