@@ -7,6 +7,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -16,6 +17,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 /**
  * How much of the expanded card is folded away above the product.
@@ -30,8 +32,13 @@ internal class ExpandedCardFoldState(initialFoldPx: Float = 0f) {
 
     var maxFoldPx by mutableFloatStateOf(0f)
 
-    private var dragging = false
+    private var dragging by mutableStateOf(false)
+    private var animating by mutableStateOf(false)
     private val animations = MutatorMutex()
+
+    val shownPx: Int get() = (maxFoldPx - foldedPx).roundToInt().coerceAtLeast(0)
+
+    val settled: Boolean get() = !dragging && !animating
 
     /** [delta] is a drag in screen terms, so dragging up — a negative delta — folds the card away. */
     fun drag(delta: Float) {
@@ -76,7 +83,12 @@ internal class ExpandedCardFoldState(initialFoldPx: Float = 0f) {
         animations.mutate(priority) {
             if (dragging && priority == MutatePriority.Default) return@mutate
             if (foldedPx != target) {
-                animate(initialValue = foldedPx, targetValue = target) { value, _ -> foldedPx = value }
+                animating = true
+                try {
+                    animate(initialValue = foldedPx, targetValue = target) { value, _ -> foldedPx = value }
+                } finally {
+                    animating = false
+                }
             }
         }
     }
