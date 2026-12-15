@@ -1,24 +1,14 @@
 use super::*;
 use crate::stack::fixtures;
 
-fn chain(role: &str, chain_id: &str, genesis: u8) -> HostChain {
-	HostChain {
-		role: role.to_owned(),
-		chain_id: chain_id.to_owned(),
-		genesis_hash: [genesis; 32],
-		rpc: vec![format!("wss://{chain_id}.test.invalid")],
-		cache_key: format!("first:{genesis}"),
-	}
-}
-
 /// The nightly stack's chains, with HOP nodes.
 fn nightly() -> StackServices {
 	fixtures::services(
 		vec![
-			chain("Relay", "nightly-relay", 0x01),
-			chain("AssetHub", "nightly-ah", 0xcc),
-			chain("People", "nightly-people", 0xa1),
-			chain("Bulletin", "nightly-bulletin", 0xbb),
+			fixtures::chain("Relay", "nightly-relay", [0x01; 32], "first"),
+			fixtures::chain("AssetHub", "nightly-ah", [0xcc; 32], "first"),
+			fixtures::chain("People", "nightly-people", [0xa1; 32], "first"),
+			fixtures::chain("Bulletin", "nightly-bulletin", [0xbb; 32], "first"),
 		],
 		vec!["wss://hop.test.invalid"],
 	)
@@ -196,7 +186,10 @@ fn a_stack_chain_keeps_the_configs_parent_when_the_relay_has_no_entry() {
 #[test]
 fn a_stack_without_hop_nodes_takes_the_configs_away() {
 	let stack = fixtures::services(
-		vec![chain("Relay", "nightly-relay", 0x01), chain("Bulletin", "nightly-bulletin", 0xbb)],
+		vec![
+			fixtures::chain("Relay", "nightly-relay", [0x01; 32], "first"),
+			fixtures::chain("Bulletin", "nightly-bulletin", [0xbb; 32], "first"),
+		],
 		Vec::new(),
 	);
 	let config = json!([{
@@ -214,7 +207,10 @@ fn a_stack_without_hop_nodes_takes_the_configs_away() {
 #[test]
 fn a_stack_without_kept_ids_keeps_the_chains_its_config_lists_by_genesis_hash() {
 	let fork = fixtures::services(
-		vec![chain("AssetHub", "fork/AssetHub", 0xcc), chain("People", "fork/People", 0xa1)],
+		vec![
+			fixtures::chain("AssetHub", "fork/AssetHub", [0xcc; 32], "first"),
+			fixtures::chain("People", "fork/People", [0xa1; 32], "first"),
+		],
 		Vec::new(),
 	);
 	let config = json!([
