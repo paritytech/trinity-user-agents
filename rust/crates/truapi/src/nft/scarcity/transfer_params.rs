@@ -6,10 +6,7 @@ use parity_scale_codec::{Decode, DecodeAll, Encode};
 use super::chain::ScarcityNft;
 use crate::{
 	durable::PolicyParams,
-	nft::{
-		ItemKey, ItemSlot,
-		revoke_hint::{HintValue, RevokeDetectionHint},
-	},
+	nft::{ItemKey, ItemSlot, revoke_hint::RevokeDetectionHint},
 };
 
 /// The tag of a [`RevokeDetectionHint`] whose value is an [`InstanceRevision`].
@@ -87,13 +84,13 @@ impl TryFrom<&RevokeDetectionHint> for InstanceRevision {
 		if hint.tag != SCARCITY_HINT_TAG {
 			return Err("the hint is not in the Scarcity format".into());
 		}
-		Self::decode_all(&mut hint.value.as_bytes())
+		Self::decode_all(&mut hint.value.as_slice())
 	}
 }
 
 impl From<InstanceRevision> for RevokeDetectionHint {
 	fn from(revision: InstanceRevision) -> Self {
-		let value = HintValue::try_new(revision.encode()).expect("an encoded revision is 16 bytes");
+		let value = revision.encode().try_into().expect("an encoded revision is 16 bytes");
 		Self { tag: SCARCITY_HINT_TAG, value }
 	}
 }
