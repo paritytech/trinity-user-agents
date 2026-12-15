@@ -66,8 +66,8 @@ as `StackCallbacks`. A `WasmProductRuntime` built on its own starts from the sto
 - `fetchStackDescriptor(request)`: fetch `request.url` with a `GET`, without following redirects, and answer `document`
   or `notModified`. Throw for anything else. The core asks once its copy is an hour old, which is at start unless the
   copy it stored was fetched less than an hour ago, and on `refreshStack()`. A sleeping device can stretch that hour, so
-  call `refreshStack()` when the page becomes visible again. The core also fetches the attester of the stack's DUB
-  through this callback, as described below.
+  call `refreshStack()` when the page becomes visible again. The core also fetches the DUB's attester through this
+  callback.
 - `stackChanged(status)`: the `StackStatus` at start, and on each change. For a host without `fetchStackDescriptor` only
   `mismatches` changes, when a chain's answer changes it. `restartRequired` means a newer copy changes the genesis hash
   of the relay, Asset Hub, People or Bulletin chain, the network, the generation, or a service or contract a native
@@ -92,14 +92,13 @@ A chain that cannot be reached is unavailable and is not listed. A light client 
 because it answers from its own chain spec. A `WasmProductRuntime` built on its own also refuses a chain with a
 different hash, but has no status to report it in.
 
-For a host with `fetchStackDescriptor`, the core also checks the stack's DUB. It fetches `<dub>api/v1/attester` through
-that callback and reads the attester's `PeopleLite.AttestationAllowance` entry on People. If People holds no
-attestations for it, as after People is wiped and before the DUB is attested again, `mismatches` lists the DUB and the
-core asks `fetchStackDescriptor` every five minutes, as it does for a chain. It asks the DUB and People again as often.
-Once the DUB passes, the core asks again every hour, since its attestations can run out, and on each `refreshStack()`. A
-DUB or People that cannot be reached changes nothing: a DUB listed before stays listed, and the core asks again five
-minutes later. A browser can read the DUB's answer only when the DUB allows the page's origin through CORS. Without
-that, the fetch fails and the DUB counts as unreachable.
+With `fetchStackDescriptor`, the core also fetches `<dub>api/v1/attester` through it and reads the attester's
+`PeopleLite.AttestationAllowance` entry on People. When People holds no attestations for it, which happens after a
+People wipe until the DUB is attested again, `mismatches` lists the DUB, and the core asks the DUB and fetches the
+descriptor every five minutes, as it does for a chain. Once the DUB passes, the core asks it again hourly and on each
+`refreshStack()`. If the DUB or People cannot be reached, a DUB listed before stays listed, and the core asks again five
+minutes later. A browser can read the DUB's answer only when the DUB allows the page's origin through CORS. Otherwise
+the DUB counts as unreachable.
 
 The core keeps the last copy it verified in core storage, under the `StackRecord` key. It starts from that copy when it
 passes the checks a fetched copy has to pass and is newer than the bundled one. For an unsigned stack, whose server may
