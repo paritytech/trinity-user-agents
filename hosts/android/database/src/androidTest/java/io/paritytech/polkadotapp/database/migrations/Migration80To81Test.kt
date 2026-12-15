@@ -11,18 +11,20 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
-class Migration79To80Test {
+class Migration80To81Test {
     @get:Rule
     val helper = MigrationTestHelper(
         InstrumentationRegistry.getInstrumentation(),
         AppDatabase::class.java
     )
 
-    // The migration only adds the declarations table, so the messages of a room and the contact device state that v79
-    // added keep their rows. A room starts with no declarations, and a new row starts at configuration generation 0.
+    // The migration only adds the declarations table, so a product room, its messages and the contact and device state
+    // of a direct chat keep their rows. A room starts with no declarations, and a new row starts at configuration
+    // generation 0.
     @Test
     fun keepsExistingRowsAndStartsWithoutDeclarations() {
-        helper.createDatabase(TEST_DB, 79).apply {
+        helper.createDatabase(TEST_DB, 80).apply {
+            execSQL("INSERT INTO chat_rooms (id, createdAt, name, icon) VALUES (X'01', 3, 'Lobby', NULL)")
             execSQL(
                 "INSERT INTO chat_messages (id, chatId, timestamp, updatedAt, sortOrder, status, type, searchableContent, " +
                     "content, replyToMessageId, isInternal, origintype, originkey) " +
@@ -39,8 +41,9 @@ class Migration79To80Test {
             close()
         }
 
-        val migrated = helper.runMigrationsAndValidate(TEST_DB, 80, true)
+        val migrated = helper.runMigrationsAndValidate(TEST_DB, 81, true)
         try {
+            assertEquals(listOf(listOf("3", "Lobby")), migrated.rows("SELECT createdAt, name FROM chat_rooms"))
             assertEquals(listOf(listOf("m1", "hi")), migrated.rows("SELECT id, searchableContent FROM chat_messages"))
             assertEquals(
                 listOf(listOf("INACTIVE", "5", "7")),

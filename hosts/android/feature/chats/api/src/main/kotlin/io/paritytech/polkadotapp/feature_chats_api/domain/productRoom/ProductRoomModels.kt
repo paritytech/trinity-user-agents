@@ -1,7 +1,6 @@
 package io.paritytech.polkadotapp.feature_chats_api.domain.productRoom
 
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessage
-import uniffi.truapi.ChatDeclarationsLayout
 import uniffi.truapi.ChatHostRoomSupport
 
 /** The reserved participant ids of Chat Extension v2. */
@@ -66,9 +65,6 @@ sealed interface ProductFeedUpdateModel {
 
 /** What this host keeps of a product room, for the core's chat room rules. */
 object ProductRoomRules {
-    /** The layout of the `chat_room_declarations` table. */
-    val layout = ChatDeclarationsLayout.ANDROID_ROOM
-
     /**
      * The room screen reads the messages of a room from the host store only, so this host refuses a room whose
      * product keeps them. It keeps `reaction_details` as the product declares it, and does not show who reacted.

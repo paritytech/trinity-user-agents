@@ -9,7 +9,6 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageReact
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatRoomActivityModel
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.Order
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.extensionOrNull
-import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.ProductRoomRules
 import io.paritytech.polkadotapp.feature_chats_impl.domain.messageSource.toChatMessage
 import io.paritytech.polkadotapp.feature_chats_impl.domain.roomPolicy.ChatRoomPolicy
 import uniffi.truapi.ChatListLine
@@ -57,7 +56,7 @@ private fun ChatSummary.lineMessage(line: ChatListLine, policy: ChatRoomPolicy, 
         is ChatListLine.Message -> extension?.productRoomMessage(line.v1)?.toChatMessage(chatId, extensionId, isUnread = false)
         is ChatListLine.Reaction -> reactionMessage(line.v1, policy, extensionId)
         is ChatListLine.Activity -> null
-        ChatListLine.HostLastMessage -> policy.legacyPreview?.lastMessage?.toChatMessage(chatId, extensionId, isUnread = false)
+        ChatListLine.HostLastMessage -> null
     }
 }
 
@@ -65,9 +64,7 @@ private fun ChatSummary.lineMessage(line: ChatListLine, policy: ChatRoomPolicy, 
 // product does not have it any more, on the newest message.
 private fun ChatSummary.reactionMessage(reaction: ChatPreviewReaction, policy: ChatRoomPolicy, extensionId: ChatExtensionId): ChatMessage {
     val reactedId = reaction.message?.messageId
-        ?: policy.legacyPreview?.lastReaction?.message?.messageId
-        ?: policy.legacyPreview?.lastMessage?.messageId
-        ?: policy.storedPreview?.let { decodeChatRoomPreview(it.value, ProductRoomRules.layout) }?.lastMessage?.messageId
+        ?: policy.storedPreview?.let { decodeChatRoomPreview(it.value) }?.lastMessage?.messageId
         ?: ""
     val content = ChatMessageReactionContent(reaction.emoji)
     return ChatMessage(

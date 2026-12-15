@@ -130,7 +130,7 @@ class ProductChatHostBridge(
     }
 
     private fun ChatRoomConfig.isUnsupported(): Boolean =
-        chatRoomConfigDecision(stored = null, requested = this, support = ProductRoomRules.support, layout = ProductRoomRules.layout) ==
+        chatRoomConfigDecision(stored = null, requested = this, support = ProductRoomRules.support) ==
             ChatRoomConfigDecision.Unsupported
 
     private fun <T> Result<T>.orReject(): T = getOrElse { failure ->

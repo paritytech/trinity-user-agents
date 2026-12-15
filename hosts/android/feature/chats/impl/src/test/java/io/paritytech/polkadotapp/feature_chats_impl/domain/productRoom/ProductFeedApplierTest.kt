@@ -3,13 +3,13 @@ package io.paritytech.polkadotapp.feature_chats_impl.domain.productRoom
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.coVerifyOrder
+import io.mockk.confirmVerified
 import io.mockk.mockk
 import io.mockk.slot
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatId
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessage
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageOrigin
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageReaction
-import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.ProductFeedListeners
 import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.ProductFeedUpdateModel
 import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.ProductMessageIds
 import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.ProductMessageStatusModel
@@ -21,7 +21,6 @@ import io.paritytech.polkadotapp.feature_chats_impl.data.repository.CustomConten
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.MessageRevisionRepository
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -44,7 +43,6 @@ class ProductFeedApplierTest {
     private val chatMessageRepository: ChatMessageRepository = mockk(relaxed = true)
     private val messageRevisionRepository: MessageRevisionRepository = mockk(relaxed = true)
     private val chatRoomRepository: ChatRoomRepository = mockk()
-    private val feedListeners: ProductFeedListeners = mockk()
 
     // Records whether a call runs inside the transaction, which is what makes a failure leave the room as it was.
     private var inTransaction = false
@@ -60,7 +58,7 @@ class ProductFeedApplierTest {
         }
     }
 
-    private val applier = ProductFeedApplier(chatMessageRepository, messageRevisionRepository, chatRoomRepository, declarationsWriter, feedListeners)
+    private val applier = ProductFeedApplier(chatMessageRepository, messageRevisionRepository, chatRoomRepository, declarationsWriter)
     private val saved = mutableListOf<ChatMessage>()
     private val announced = mutableListOf<ChatMessage>()
 
@@ -337,19 +335,18 @@ class ProductFeedApplierTest {
     }
 
     @Test
-    fun `FEED-PERSIST-001 an update of a room whose product keeps the messages goes to the open screen only`() = runBlocking<Unit> {
+    fun `FEED-PERSIST-001 an update of a room whose product keeps the messages is applied and stores nothing`() = runBlocking<Unit> {
         val update = ProductFeedUpdateModel.New(productMessage("p1"))
-        coEvery { feedListeners.deliver(room, update) } answers {
-            assertFalse("the screen takes the update after the transaction", inTransaction)
-            true
-        }
 
         val outcome = applier.apply(extensionId, room, prepared(ChatFeedChange.New, "p1"), persist = false, update, decoder, store = ::store, announce = { announced += it })
 
         assertEquals(ChatFeedOutcome.Applied, outcome.getOrNull())
-        assertTrue(saved.isEmpty())
+        assertEquals(emptyList<ChatMessage>(), saved)
+        assertEquals(emptyList<ChatMessage>(), announced)
         coVerify(exactly = 0) { chatMessageRepository.getMessageById(any(), any(), any()) }
-        coVerify { feedListeners.deliver(room, update) }
+        confirmVerified(messageRevisionRepository)
+        coVerify(exactly = 0) { chatMessageRepository.removeMessage(any()) }
+        coVerify(exactly = 0) { chatMessageRepository.updateMessageContent(any(), any(), any()) }
     }
 
     private suspend fun apply(

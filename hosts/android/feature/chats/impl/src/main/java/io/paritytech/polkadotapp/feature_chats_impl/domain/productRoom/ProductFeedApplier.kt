@@ -7,14 +7,12 @@ import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessage
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageOrigin
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageReaction
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageReactionContent
-import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.ProductFeedListeners
 import io.paritytech.polkadotapp.feature_chats_api.domain.productRoom.ProductFeedUpdateModel
 import io.paritytech.polkadotapp.feature_chats_impl.data.declarations.ChatRoomDeclarationsWriter
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ChatMessageRepository
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.ChatRoomRepository
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.CustomContentDecoder
 import io.paritytech.polkadotapp.feature_chats_impl.data.repository.MessageRevisionRepository
-import timber.log.Timber
 import uniffi.truapi.ChatFeedDecision
 import uniffi.truapi.ChatFeedFacts
 import uniffi.truapi.PreparedChatFeedUpdate
@@ -40,7 +38,6 @@ class ProductFeedApplier @Inject constructor(
     private val messageRevisionRepository: MessageRevisionRepository,
     private val chatRoomRepository: ChatRoomRepository,
     private val declarationsWriter: ChatRoomDeclarationsWriter,
-    private val feedListeners: ProductFeedListeners,
 ) {
     /**
      * [store] writes a new message the way the chat engine stores every message, in the transaction, and tells whether
@@ -70,12 +67,7 @@ class ProductFeedApplier @Inject constructor(
         stored.forEach(announce)
         when (decision) {
             is ChatFeedDecision.Refuse -> ChatFeedOutcome.Refused(decision.error)
-            is ChatFeedDecision.Apply -> {
-                if (decision.write is ChatFeedWrite.ShowOnly && !feedListeners.deliver(chatId, update)) {
-                    Timber.d("truapi.chat.updateFeed: no open room shows the update")
-                }
-                ChatFeedOutcome.Applied
-            }
+            is ChatFeedDecision.Apply -> ChatFeedOutcome.Applied
         }
     }
 
