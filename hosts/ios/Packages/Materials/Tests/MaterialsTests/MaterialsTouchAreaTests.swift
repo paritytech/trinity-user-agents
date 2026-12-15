@@ -73,6 +73,32 @@ struct MaterialsTouchAreaTests {
         #expect(layout.touchProps == [scratch, nil])
     }
 
+    /// A Gesture is layout to the finger: the Materials node inside it still reads the Touch node around it.
+    @Test func aMaterialsNodeUnderAGestureFindsTheTouchNodeAroundIt() {
+        // Given
+        let gesture = RendererNode.gesture(
+            modifiers: [],
+            props: GestureProps(
+                tapAction: nil,
+                pan: nil,
+                accessibilityLabel: nil,
+                enabled: nil,
+                hapticOnComplete: nil,
+                key: nil,
+                feel: nil
+            ),
+            children: [materials()]
+        )
+        let tree = touch(scratch, [gesture])
+
+        // When
+        let layout = MaterialsTouchLayout(tree: tree, takesTouch: rendererTouchNodes(tree: tree))
+
+        // Then
+        #expect(layout.enclosingTouch == [0: 0])
+        #expect(layout.touchProps == [scratch])
+    }
+
     /// A nested Touch node takes no touch and lays out its children like a Box, so the Materials node inside draws
     /// the finger and trail of the Touch node around both, as the core resolves it.
     @Test func aMaterialsNodeUnderANestedTouchNodeReadsTheOuterArea() throws {
