@@ -76,8 +76,8 @@ fn every_transfer_finalized_clears_the_operation() {
 	assert_eq!(leaf_items, vec![1, 2]);
 }
 
-/// A product tells an item the other side took from one that never arrived
-/// by the reason each failed item carries.
+/// Each failed item carries its own reason. A product reads it to tell an
+/// item the other side took from one that never arrived.
 #[test]
 fn each_failed_item_carries_why_its_transfer_failed() {
 	let status = fold_status(&[

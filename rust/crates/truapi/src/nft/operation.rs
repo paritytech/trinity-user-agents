@@ -280,8 +280,7 @@ impl From<&DurableTxState> for TransferState {
 			DurableTxStatus::PendingSuccess { .. } => Self::Landed { finalized: false },
 			DurableTxStatus::FinalizedSuccess { .. } => Self::Landed { finalized: true },
 			DurableTxStatus::Failure(_) => {
-				let reason = transfer.give_up_reason.as_ref();
-				Self::Failed(TransferFailure::of_failed_transfer(transfer.status, reason))
+				Self::Failed(TransferFailure::from(&transfer.give_up_reason))
 			},
 		}
 	}

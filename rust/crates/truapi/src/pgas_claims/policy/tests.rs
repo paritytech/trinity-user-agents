@@ -54,7 +54,6 @@ fn still_waiting() -> Option<Preparation> {
 	Some(Preparation::Wait(WaitCondition::AskAgain))
 }
 
-
 /// Two claims of this process never take one slot, so neither attempt is
 /// refused for the other.
 #[test]

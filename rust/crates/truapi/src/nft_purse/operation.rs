@@ -151,19 +151,21 @@ fn failed_items(transfers: &[TransferProgress]) -> Vec<NftPurseFailedItem> {
 	let failed_item = |progress: &TransferProgress| {
 		let TransferState::Failed(failure) = progress.state else { return None };
 		let key = NftPurseItemKey(progress.consumed.0);
-		Some(NftPurseFailedItem { key, reason: failure_reason(failure) })
+		Some(NftPurseFailedItem { key, reason: failure.into() })
 	};
 	transfers.iter().filter_map(failed_item).collect()
 }
 
-/// `failure` as the product reads it.
-fn failure_reason(failure: TransferFailure) -> NftPurseFailureReason {
-	match failure {
-		TransferFailure::MovedByOtherParty => NftPurseFailureReason::MovedByOtherParty,
-		TransferFailure::TimedOut => NftPurseFailureReason::TimedOut,
-		TransferFailure::Unfunded => NftPurseFailureReason::Unfunded,
-		TransferFailure::MovesExhausted => NftPurseFailureReason::MovesExhausted,
-		TransferFailure::Other => NftPurseFailureReason::Other,
+/// A transfer's failure as the product reads it.
+impl From<TransferFailure> for NftPurseFailureReason {
+	fn from(failure: TransferFailure) -> Self {
+		match failure {
+			TransferFailure::MovedByOtherParty => NftPurseFailureReason::MovedByOtherParty,
+			TransferFailure::TimedOut => NftPurseFailureReason::TimedOut,
+			TransferFailure::Unfunded => NftPurseFailureReason::Unfunded,
+			TransferFailure::MovesExhausted => NftPurseFailureReason::MovesExhausted,
+			TransferFailure::Other => NftPurseFailureReason::Other,
+		}
 	}
 }
 

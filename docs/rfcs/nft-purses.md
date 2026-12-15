@@ -302,7 +302,8 @@ enum FailureReason {
     // Someone else moved the item first, such as the sender's revoke beating a deposit,
     // or the recipient's deposit beating a revoke
     MovedByOtherParty,
-    // The item did not reach its source key, or the host could not sign its move, in time
+    // The wait limit passed while the item had not reached its source key, its key was locked,
+    // or the host could not sign its move
     TimedOut,
     // The move needed a PGAS claim to pay its fee, and the claim failed
     Unfunded,

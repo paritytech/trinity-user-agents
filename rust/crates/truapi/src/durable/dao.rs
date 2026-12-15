@@ -397,9 +397,15 @@ impl DurableTxState {
 			status: status_from_row(row)?,
 			tx_hash: tx_hash.map(H256),
 			plan: plan_from_row(row)?,
-			give_up_reason: row.get::<_, Option<Vec<u8>>>("give_up_reason")?.map(GiveUpReason),
+			give_up_reason: give_up_reason_from_row(row)?,
 		})
 	}
+}
+
+/// The reason the row was given up with, empty when it has none.
+fn give_up_reason_from_row(row: &Row<'_>) -> rusqlite::Result<GiveUpReason> {
+	let reason: Option<Vec<u8>> = row.get("give_up_reason")?;
+	Ok(GiveUpReason(reason.unwrap_or_default()))
 }
 
 /// The row's plan, when a policy builds it.

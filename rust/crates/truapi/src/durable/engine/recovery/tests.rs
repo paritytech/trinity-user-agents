@@ -1,7 +1,5 @@
 use core::time::Duration;
-use std::{
-	sync::atomic::{AtomicBool, AtomicUsize, Ordering},
-};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use futures::{channel::mpsc, executor::block_on};
 
@@ -330,7 +328,10 @@ fn a_head_subscription_that_cannot_open_fails_the_loop() {
 	);
 	insert(&engine.db, &test_domain(), extrinsic(1, 100, 64));
 
-	std::assert_matches!(block_on(engine.run_until_settled()), Err(RecoveryError::HeadsLost { .. }));
+	std::assert_matches!(
+		block_on(engine.run_until_settled()),
+		Err(RecoveryError::HeadsLost { .. })
+	);
 }
 
 /// Abandoning live transactions because the ledger could not be read once

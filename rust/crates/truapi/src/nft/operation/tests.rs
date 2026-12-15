@@ -138,7 +138,10 @@ fn an_item_is_available_again_once_its_transfer_failed() {
 	set_transfer_status(&purses, "FAILURE");
 
 	assert_eq!(available_keys(&purses, FROM), purses.held);
-	assert_eq!(transfers_of(&purses, &operation(1))[0].state, TransferState::Failed(TransferFailure::Other));
+	assert_eq!(
+		transfers_of(&purses, &operation(1))[0].state,
+		TransferState::Failed(TransferFailure::Other)
+	);
 }
 
 #[test]

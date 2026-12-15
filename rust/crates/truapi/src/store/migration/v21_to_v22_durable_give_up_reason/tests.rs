@@ -16,8 +16,9 @@ fn existing_failures_have_no_give_up_reason() {
 		.unwrap();
 
 	core_migrations().to_latest(&mut connection).unwrap();
-	let reason: Option<Vec<u8>> =
-		connection.query_row("SELECT give_up_reason FROM durable_tx", [], |row| row.get(0)).unwrap();
+	let reason: Option<Vec<u8>> = connection
+		.query_row("SELECT give_up_reason FROM durable_tx", [], |row| row.get(0))
+		.unwrap();
 
 	assert_eq!(reason, None);
 }

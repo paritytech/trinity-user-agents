@@ -114,7 +114,7 @@ impl FromLatest for HostNftPurseObserveOperationStatusError {
 impl IntoLatest for HostNftPurseObserveOperationStatusItem {
 	fn into_latest(self) -> Self::Latest {
 		match self {
-			Self::V1(status) | Self::V2(status) => upgrade_status(status),
+			Self::V1(status) | Self::V2(status) => status.into(),
 			Self::V3(latest) => latest,
 		}
 	}
@@ -124,41 +124,45 @@ impl FromLatest for HostNftPurseObserveOperationStatusItem {
 	fn from_latest(latest: Self::Latest, target: u8) -> Self {
 		match target {
 			3.. => Self::V3(latest),
-			2 => Self::V2(downgrade_status(latest)),
-			_ => Self::V1(downgrade_status(latest)),
+			2 => Self::V2(latest.into()),
+			_ => Self::V1(latest.into()),
 		}
 	}
 }
 
-/// `status` with each failed item's reason unknown.
-fn upgrade_status(status: v01::NftPurseStatus) -> v03::NftPurseStatus {
-	let unknown_reason =
-		|key| v03::NftPurseFailedItem { key, reason: v03::NftPurseFailureReason::Other };
-	match status {
-		v01::NftPurseStatus::InProgress => v03::NftPurseStatus::InProgress,
-		v01::NftPurseStatus::Clearing { cleared } => v03::NftPurseStatus::Clearing { cleared },
-		v01::NftPurseStatus::Cleared { cleared, reference } => {
-			v03::NftPurseStatus::Cleared { cleared, reference }
-		},
-		v01::NftPurseStatus::Incomplete { cleared, failed, reference } => {
-			let failed = failed.into_iter().map(unknown_reason).collect();
-			v03::NftPurseStatus::Incomplete { cleared, failed, reference }
-		},
+/// A status with each failed item's reason unknown.
+impl From<v01::NftPurseStatus> for v03::NftPurseStatus {
+	fn from(status: v01::NftPurseStatus) -> Self {
+		let unknown_reason =
+			|key| v03::NftPurseFailedItem { key, reason: v03::NftPurseFailureReason::Other };
+		match status {
+			v01::NftPurseStatus::InProgress => v03::NftPurseStatus::InProgress,
+			v01::NftPurseStatus::Clearing { cleared } => v03::NftPurseStatus::Clearing { cleared },
+			v01::NftPurseStatus::Cleared { cleared, reference } => {
+				v03::NftPurseStatus::Cleared { cleared, reference }
+			},
+			v01::NftPurseStatus::Incomplete { cleared, failed, reference } => {
+				let failed = failed.into_iter().map(unknown_reason).collect();
+				v03::NftPurseStatus::Incomplete { cleared, failed, reference }
+			},
+		}
 	}
 }
 
-/// `status` with each failed item's key alone.
-fn downgrade_status(status: v03::NftPurseStatus) -> v01::NftPurseStatus {
-	match status {
-		v03::NftPurseStatus::InProgress => v01::NftPurseStatus::InProgress,
-		v03::NftPurseStatus::Clearing { cleared } => v01::NftPurseStatus::Clearing { cleared },
-		v03::NftPurseStatus::Cleared { cleared, reference } => {
-			v01::NftPurseStatus::Cleared { cleared, reference }
-		},
-		v03::NftPurseStatus::Incomplete { cleared, failed, reference } => {
-			let failed = failed.into_iter().map(|item| item.key).collect();
-			v01::NftPurseStatus::Incomplete { cleared, failed, reference }
-		},
+/// A status with each failed item's key alone.
+impl From<v03::NftPurseStatus> for v01::NftPurseStatus {
+	fn from(status: v03::NftPurseStatus) -> Self {
+		match status {
+			v03::NftPurseStatus::InProgress => v01::NftPurseStatus::InProgress,
+			v03::NftPurseStatus::Clearing { cleared } => v01::NftPurseStatus::Clearing { cleared },
+			v03::NftPurseStatus::Cleared { cleared, reference } => {
+				v01::NftPurseStatus::Cleared { cleared, reference }
+			},
+			v03::NftPurseStatus::Incomplete { cleared, failed, reference } => {
+				let failed = failed.into_iter().map(|item| item.key).collect();
+				v01::NftPurseStatus::Incomplete { cleared, failed, reference }
+			},
+		}
 	}
 }
 

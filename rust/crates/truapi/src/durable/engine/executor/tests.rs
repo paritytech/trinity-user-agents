@@ -62,14 +62,16 @@ fn a_given_up_transaction_keeps_the_reason_its_policy_gave() {
 	let reason = GiveUpReason(vec![4, 2]);
 	let harness = DeferredTxHarness::with_policy(ScriptedPolicy::giving_up_for(reason.clone()));
 	let group = GroupId::new("op");
-	let submissions = vec![DeferredSubmission { params: PolicyParams(vec![1]), depends_on: vec![] }];
-	let request = DurableRequest::deferred(test_domain(), Some(group.clone()), submissions).unwrap();
+	let submissions =
+		vec![DeferredSubmission { params: PolicyParams(vec![1]), depends_on: vec![] }];
+	let request =
+		DurableRequest::deferred(test_domain(), Some(group.clone()), submissions).unwrap();
 
 	let id = harness.defer(request)[0];
 
 	harness.wait_for(id, DurableTxStatus::Failure(DurableTxFailureKind::Abandoned));
 	let states = block_on(harness.engine().group(&test_domain(), &group)).unwrap();
-	assert_eq!(states[0].give_up_reason, Some(reason));
+	assert_eq!(states[0].give_up_reason, reason);
 }
 
 /// The domain that rows from an earlier run name is not registered on this

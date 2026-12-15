@@ -7,15 +7,16 @@ use subxt::utils::H256;
 
 use super::{
 	chain::{KeyLocks, ScarcityChain, ScarcityNft, TransferContext},
-	transfer_params::{InstanceRevision, TransferMode, TransferParams, TransferSigner},
 	move_budget::{MoveBudget, MoveBudgetSource},
 	transfer::NftTransfer,
+	transfer_params::{InstanceRevision, TransferMode, TransferParams, TransferSigner},
 };
 use crate::{
 	chain::{ExtrinsicService, MortalExtrinsic},
 	durable::{
 		DeferredDurableTx, DependencyStatus, DependencyStatusRecord, DurableTxEntry, DurableTxId,
-		PolicyError, PolicyParams, Preparation, SubmissionPolicy, VerdictFailureKind, WaitCondition,
+		PolicyError, PolicyParams, Preparation, SubmissionPolicy, VerdictFailureKind,
+		WaitCondition,
 	},
 	host_internal::extrinsic::Sr25519Signer,
 	nft::{ImportedSecretStore, ItemKey, ItemSigner, TransferFailure, holding_change_tag},
@@ -167,8 +168,10 @@ impl SubmissionPolicy for ScarcityTransferPolicy {
 		let budget = self.deps.budget.current_budget().await.map_err(policy_error)?;
 		let build =
 			BatchBuild::born_at(&self.deps.extrinsics, self.deps.genesis, context, budget).await?;
-		let mut prepared: HashMap<DurableTxId, Preparation> =
-			undecodable.into_iter().map(|id| (id, give_up(TransferFailure::Other))).collect();
+		let mut prepared: HashMap<DurableTxId, Preparation> = undecodable
+			.into_iter()
+			.map(|id| (id, give_up(TransferFailure::Other)))
+			.collect();
 		for (transfer, view) in planned.iter().zip(views) {
 			let answer = self.preparation_of(transfer, view, &build).await;
 			prepared.insert(transfer.id, answer);
@@ -187,8 +190,11 @@ impl ScarcityTransferPolicy {
 		let sources: Vec<ItemKey> = planned.iter().map(|planned| planned.params.source).collect();
 		let destinations: Vec<ItemKey> =
 			planned.iter().map(|planned| planned.params.destination).collect();
-		let expected: Vec<u64> =
-			planned.iter().filter_map(|planned| planned.params.source_revision).map(|revision| revision.instance).collect();
+		let expected: Vec<u64> = planned
+			.iter()
+			.filter_map(|planned| planned.params.source_revision)
+			.map(|revision| revision.instance)
+			.collect();
 		let chain = &self.deps.chain;
 		let (sources_held, destinations_held, locks, expected_held) = futures::future::try_join4(
 			chain.nfts_at(at, &sources),
@@ -360,12 +366,19 @@ fn align_expected_instances(
 ) -> Vec<Option<ScarcityNft>> {
 	let mut found = found.into_iter();
 	let mut next_found = || found.next().flatten();
-	planned.iter().map(|transfer| transfer.params.source_revision.and_then(|_| next_found())).collect()
+	planned
+		.iter()
+		.map(|transfer| transfer.params.source_revision.and_then(|_| next_found()))
+		.collect()
 }
 
 /// [`Preparation::GiveUp`] once `transfer` waited past its limit, at unix
 /// time `now`, and a wait for `condition` before that.
-fn wait_within_limit(transfer: &PlannedTransfer, now: u64, condition: WaitCondition) -> Preparation {
+fn wait_within_limit(
+	transfer: &PlannedTransfer,
+	now: u64,
+	condition: WaitCondition,
+) -> Preparation {
 	if now >= transfer.params.give_up_after {
 		return give_up(TransferFailure::TimedOut);
 	}
@@ -409,7 +422,10 @@ fn decide_from_chain(
 /// Why `transfer` can never land, whatever its source holds, or `None` when
 /// it still can. It is paid and its claim failed, it used its attempts, or its
 /// destination is taken.
-fn never_landing_failure(transfer: &PlannedTransfer, view: &TransferView) -> Option<TransferFailure> {
+fn never_landing_failure(
+	transfer: &PlannedTransfer,
+	view: &TransferView,
+) -> Option<TransferFailure> {
 	if transfer.params.mode == TransferMode::Paid && transfer.has_failed_dependency() {
 		return Some(TransferFailure::Unfunded);
 	}

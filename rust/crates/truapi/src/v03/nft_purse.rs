@@ -46,8 +46,8 @@ pub enum NftPurseFailureReason {
 	/// cheque before its deposit, or the recipient depositing it before the
 	/// revoke.
 	MovedByOtherParty,
-	/// The item did not reach its source key in time, or the host could not
-	/// sign its move in time.
+	/// The wait limit passed while the item had not reached its source key,
+	/// its source key was locked, or the host could not sign its move.
 	TimedOut,
 	/// The move needed a PGAS claim to pay its fee, and the claim failed.
 	Unfunded,

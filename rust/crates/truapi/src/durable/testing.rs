@@ -36,6 +36,7 @@ use super::{
 		SubmissionPlan, Window,
 	},
 	oracle::{CompletionOracle, DurableRegistry, PassScope, Unobservable},
+	policy::GiveUpReason,
 };
 use crate::{
 	chain::{
@@ -80,7 +81,13 @@ pub fn extrinsic(tag: u8, birth: u64, period: u64) -> MortalExtrinsic {
 /// pending: with its hash and no plan.
 pub fn pending_presigned(id: DurableTxId, tag: u8) -> DurableTxState {
 	let tx_hash = Some(extrinsic(tag, 100, 64).extrinsic.hash());
-	DurableTxState { id, status: DurableTxStatus::Pending, tx_hash, plan: None, give_up_reason: None }
+	DurableTxState {
+		id,
+		status: DurableTxStatus::Pending,
+		tx_hash,
+		plan: None,
+		give_up_reason: GiveUpReason::default(),
+	}
 }
 
 /// A pending entry of the `test` domain, born at `birth` with `period`.

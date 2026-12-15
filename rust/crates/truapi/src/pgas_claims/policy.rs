@@ -19,9 +19,7 @@ use super::{
 use crate::{
 	durable::{
 		DeferredDurableTx, DurableTxEntry, DurableTxId, GiveUpReason, PolicyError, PolicyParams,
-		Preparation,
-		WaitCondition,
-		SubmissionPolicy, VerdictFailureKind,
+		Preparation, SubmissionPolicy, VerdictFailureKind, WaitCondition,
 	},
 	unix_time::current_unix_secs,
 };
@@ -113,8 +111,10 @@ impl SubmissionPolicy for PgasClaimPolicy {
 		let now = current_unix_secs();
 		let mut excluded = self.recent.lock().consumed_slots(now);
 		let (planned, undecodable) = planned_claims(batch);
-		let mut answers: HashMap<DurableTxId, Preparation> =
-			undecodable.into_iter().map(|id| (id, Preparation::GiveUp(GiveUpReason::default()))).collect();
+		let mut answers: HashMap<DurableTxId, Preparation> = undecodable
+			.into_iter()
+			.map(|id| (id, Preparation::GiveUp(GiveUpReason::default())))
+			.collect();
 		for claim in planned {
 			let prepared = self.prepare_claim(&claim, &excluded, now).await;
 			if let PreparedClaim::Success(built) = &prepared {

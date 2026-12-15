@@ -318,9 +318,10 @@ pub struct DurableTxState {
 	pub tx_hash: Option<H256>,
 	/// How it is built, when a policy builds it.
 	pub plan: Option<SubmissionPlan>,
-	/// Why its policy gave it up, when it failed as
-	/// [`DurableTxFailureKind::Abandoned`] because its policy gave up.
-	pub give_up_reason: Option<GiveUpReason>,
+	/// Why its policy gave it up. Empty unless it failed as
+	/// [`DurableTxFailureKind::Abandoned`] because its policy gave up with a
+	/// reason.
+	pub give_up_reason: GiveUpReason,
 }
 
 /// A decision about one transaction, written only against the status and

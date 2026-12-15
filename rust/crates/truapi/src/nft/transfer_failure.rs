@@ -3,16 +3,19 @@
 
 use parity_scale_codec::{Decode, DecodeAll, Encode};
 
-use crate::durable::{DurableTxFailureKind, DurableTxStatus, GiveUpReason};
+use crate::durable::GiveUpReason;
 
 /// Why an NFT transfer can no longer land.
+///
+/// Its SCALE encoding is stored as the transfer's give-up reason, so a variant
+/// keeps its position once released, and a new one goes last.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
 pub enum TransferFailure {
 	/// Someone else moved the NFT out of the source key, such as the other
 	/// side of a cheque.
 	MovedByOtherParty,
-	/// The source key did not hold the NFT, or the transfer could not be
-	/// signed, before its wait limit.
+	/// The wait limit passed while the source key did not hold the NFT, the
+	/// source was locked, or the transfer could not be signed.
 	TimedOut,
 	/// The transfer is paid, and the PGAS claim that pays for it failed.
 	Unfunded,
@@ -22,18 +25,19 @@ pub enum TransferFailure {
 	Other,
 }
 
-impl TransferFailure {
-	/// Why a transfer that failed with `status` failed: the reason its policy
-	/// gave it up with, or [`Self::Other`] for a failure it did not give.
-	pub fn of_failed_transfer(status: DurableTxStatus, reason: Option<&GiveUpReason>) -> Self {
-		let given = reason.filter(|_| status == DurableTxStatus::Failure(DurableTxFailureKind::Abandoned));
-		given.and_then(|reason| Self::decode_all(&mut reason.0.as_slice()).ok()).unwrap_or(Self::Other)
-	}
-}
-
 impl From<TransferFailure> for GiveUpReason {
 	fn from(failure: TransferFailure) -> Self {
 		Self(failure.encode())
+	}
+}
+
+/// The cause the NFT policy gave a transfer up with. A transfer that failed
+/// some other way has an empty reason, which reads as
+/// [`TransferFailure::Other`].
+impl From<&GiveUpReason> for TransferFailure {
+	fn from(reason: &GiveUpReason) -> Self {
+		let decoded = Self::decode_all(&mut reason.0.as_slice());
+		decoded.unwrap_or(Self::Other)
 	}
 }
 
