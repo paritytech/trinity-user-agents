@@ -4,7 +4,7 @@
 use crate::latest::ChatRoomConfig;
 use parity_scale_codec::{Decode, DecodeAll, Encode};
 
-use super::{ChatDeclarationsLayout, ChatHostRoomSupport, ChatRoomConfigDecision, room};
+use super::{ChatHostRoomSupport, ChatRoomConfigDecision, room};
 
 /// One call of a rule, with the arguments of its function.
 ///
@@ -23,8 +23,6 @@ enum ChatRoomRuleCall {
 		requested: ChatRoomConfig,
 		/// What the host can keep.
 		support: ChatHostRoomSupport,
-		/// The layout of the host.
-		layout: ChatDeclarationsLayout,
 	},
 }
 
@@ -40,9 +38,9 @@ impl ChatRoomRuleCall {
 	/// Run the rule this call names, and answer in the variant of the call.
 	fn answer(self) -> ChatRoomRuleAnswer {
 		match self {
-			Self::DecideRoomConfig { stored, requested, support, layout } => {
+			Self::DecideRoomConfig { stored, requested, support } => {
 				ChatRoomRuleAnswer::DecideRoomConfig(room::chat_room_config_decision(
-					stored, requested, support, layout,
+					stored, requested, support,
 				))
 			},
 		}

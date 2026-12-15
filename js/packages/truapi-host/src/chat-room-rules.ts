@@ -74,9 +74,6 @@ export interface ChatHostRoomSupport {
   reactionDetails: boolean;
 }
 
-/** The layout of the declaration bytes that a host stores. */
-export type ChatDeclarationsLayout = "Wire" | "AndroidRoom";
-
 /** What a host does with the configuration of `createChatRoom`. */
 export type ChatRoomConfigDecision =
   | { tag: "Unsupported"; value?: undefined }
@@ -129,7 +126,6 @@ const ChatRoomRuleCallCodec = scale.indexedTaggedUnion({
         productSource: scale.bool,
         reactionDetails: scale.bool,
       }),
-      layout: scale.Status("Wire", "AndroidRoom"),
     }),
   ] as const,
 });
@@ -146,19 +142,18 @@ export interface ChatRoomRules {
     stored: Uint8Array | undefined,
     requested: ChatRoomConfig,
     support: ChatHostRoomSupport,
-    layout: ChatDeclarationsLayout,
   ): ChatRoomConfigDecision;
 }
 
 /** Typed calls over the core's `chatRoomRule` export. */
 export function chatRoomRules(rule: ChatRoomRule): ChatRoomRules {
   return {
-    decideRoomConfig: (stored, requested, support, layout) => {
+    decideRoomConfig: (stored, requested, support) => {
       const answer = ChatRoomRuleAnswerCodec.dec(
         rule(
           ChatRoomRuleCallCodec.enc({
             tag: "DecideRoomConfig",
-            value: { stored, requested, support, layout },
+            value: { stored, requested, support },
           }),
         ),
       );

@@ -1,17 +1,21 @@
 //! Unified [`Signing`] trait.
 
 use crate::{
-	CallContext, CallError,
+	CallContext, CallError, Subscription,
 	versioned::signing::{
 		HostCreateAndSubmitTransactionError, HostCreateAndSubmitTransactionRequest,
 		HostCreateAndSubmitTransactionResponse, HostCreateTransactionError,
 		HostCreateTransactionResponse, HostCreateTransactionWithLegacyAccountError,
-		HostCreateTransactionWithLegacyAccountResponse, HostSignPayloadError,
-		HostSignPayloadRequest, HostSignPayloadResponse, HostSignPayloadWithLegacyAccountError,
-		HostSignPayloadWithLegacyAccountRequest, HostSignPayloadWithLegacyAccountResponse,
-		HostSignRawError, HostSignRawRequest, HostSignRawResponse,
-		HostSignRawWithLegacyAccountError, HostSignRawWithLegacyAccountRequest,
-		HostSignRawWithLegacyAccountResponse, LegacyAccountTxPayload, ProductAccountTxPayload,
+		HostCreateTransactionWithLegacyAccountResponse, HostDurableGroupError,
+		HostDurableGroupItem, HostDurableGroupRequest, HostDurableGroupResponse,
+		HostDurableListError, HostListDurableGroupsRequest, HostListDurableGroupsResponse,
+		HostSignPayloadError, HostSignPayloadRequest, HostSignPayloadResponse,
+		HostSignPayloadWithLegacyAccountError, HostSignPayloadWithLegacyAccountRequest,
+		HostSignPayloadWithLegacyAccountResponse, HostSignRawError, HostSignRawRequest,
+		HostSignRawResponse, HostSignRawWithLegacyAccountError,
+		HostSignRawWithLegacyAccountRequest, HostSignRawWithLegacyAccountResponse,
+		HostSubmitTransactionError, HostSubmitTransactionRequest, HostSubmitTransactionResponse,
+		LegacyAccountTxPayload, ProductAccountTxPayload,
 	},
 	wire, wire_trait,
 };
@@ -355,10 +359,18 @@ pub trait Signing: Send + Sync {
 	///
 	/// The host decodes `callData` against the metadata of the chain
 	/// `genesisHash` names and asks the user to confirm the call unless
-	/// `origin` is one of the caller's own accounts. The host
-	/// does not register, sign, broadcast or retry the call yet. An approved
-	/// call answers `Ok`, and nothing reaches the chain. Only a signing host
-	/// outside the browser serves the call. Other hosts answer `Unsupported`.
+	/// `origin` is one of the caller's own accounts. It then registers the
+	/// call and answers `Ok` before it broadcasts anything. From then on it
+	/// builds, signs and broadcasts every attempt, retries the failures
+	/// `retryRules` names, and tracks the call across restarts. Read its
+	/// progress with `queryGroup` or `observeGroup`.
+	///
+	/// The checks run in this order, and the first failure decides the
+	/// error: a signed-in user who may use `origin`, a chain the host takes
+	/// calls on, an unused group and key, fewer than 16 live transactions, a
+	/// call that decodes, then a name and retry rules that fit. Only a
+	/// signing host outside the browser serves the call. Other hosts answer
+	/// `Unsupported`.
 	///
 	/// ```ts
 	/// const productContext = await truapi.system.getProductContext();
@@ -392,6 +404,118 @@ pub trait Signing: Send + Sync {
 		HostCreateAndSubmitTransactionResponse,
 		CallError<HostCreateAndSubmitTransactionError>,
 	> {
+		Err(CallError::unavailable())
+	}
+
+	/// Hand the host a transaction the caller signed, under the caller's group
+	/// and key.
+	///
+	/// The host broadcasts the transaction and tracks it across restarts to a
+	/// verdict. It never retries it and never prompts. The transaction must be
+	/// mortal. The checks run in this order: a signed-in user, a chain the
+	/// host takes transactions on, an unused group and key, fewer than 16
+	/// live transactions, bytes that decode as one transaction of the chain, a
+	/// mortal era, then a name that fits. Only a signing host outside the
+	/// browser serves the call. Other hosts answer `Unsupported`.
+	///
+	/// ```ts
+	/// const productContext = await truapi.system.getProductContext();
+	/// assert(productContext.isOk(), "getProductContext failed:", productContext);
+	///
+	/// const people = await truapi.chain.getChainInfo({ chain: "People" });
+	/// assert(people.isOk(), "getChainInfo failed:", people);
+	///
+	/// const payload = await buildCreateTransactionPayload({
+	///   signer: {
+	///     dotNsIdentifier: productContext.value.productId,
+	///     derivationIndex: { tag: "Index", value: 0 },
+	///   },
+	///   genesisHash: people.value.genesisHash,
+	///   callData: "0x000000",
+	/// });
+	/// assert(payload.isOk(), "buildCreateTransactionPayload failed:", payload);
+	///
+	/// const created = await truapi.signing.createTransaction(payload.value);
+	/// assert(created.isOk(), "createTransaction failed:", created);
+	///
+	/// const result = await truapi.signing.submitTransaction({
+	///   name: { group: "example", key: `signed-${Date.now()}` },
+	///   genesisHash: people.value.genesisHash,
+	///   transaction: created.value.transaction,
+	/// });
+	/// assert(result.isOk(), "submitTransaction failed:", result);
+	/// console.log("signed transaction handed over");
+	/// ```
+	#[wire(id = 9)]
+	async fn submit_transaction(
+		&self,
+		_cx: &CallContext,
+		_request: HostSubmitTransactionRequest,
+	) -> Result<HostSubmitTransactionResponse, CallError<HostSubmitTransactionError>> {
+		Err(CallError::unavailable())
+	}
+
+	/// Read where every transaction of one of the caller's groups stands, in
+	/// registration order.
+	///
+	/// A group exists once the caller registered a transaction in it, and a
+	/// caller reads only its own groups. A success the host finds after a
+	/// restart shows only once its block is finalized.
+	///
+	/// ```ts
+	/// const result = await truapi.signing.queryGroup({ group: "example" });
+	/// if (result.isOk()) {
+	///   console.log("group:", result.value.transactions);
+	/// } else {
+	///   console.log("no such group yet:", result.error);
+	/// }
+	/// ```
+	#[wire(id = 10)]
+	async fn query_group(
+		&self,
+		_cx: &CallContext,
+		_request: HostDurableGroupRequest,
+	) -> Result<HostDurableGroupResponse, CallError<HostDurableGroupError>> {
+		Err(CallError::unavailable())
+	}
+
+	/// Emit `queryGroup` for one of the caller's groups, and again after
+	/// every change.
+	///
+	/// An error ends the subscription, such as `GroupNotFound` before the
+	/// first item.
+	///
+	/// ```ts
+	/// import { firstValueFrom, from } from "rxjs";
+	///
+	/// const item = await firstValueFrom(
+	///   from(truapi.signing.observeGroup({ request: { group: "example" } })),
+	/// ).catch((error) => error);
+	/// console.log("group update:", item);
+	/// ```
+	#[wire(id = 11)]
+	async fn observe_group(
+		&self,
+		_cx: &CallContext,
+		_request: HostDurableGroupRequest,
+	) -> Subscription<HostDurableGroupItem, CallError<HostDurableGroupError>> {
+		Subscription::interrupted(CallError::unavailable())
+	}
+
+	/// List the caller's groups, in the order of each group's first
+	/// transaction.
+	///
+	/// ```ts
+	/// const result = await truapi.signing.listGroups({});
+	/// assert(result.isOk(), "listGroups failed:", result);
+	/// console.log("groups:", result.value);
+	/// ```
+	#[wire(id = 12)]
+	async fn list_groups(
+		&self,
+		_cx: &CallContext,
+		_request: HostListDurableGroupsRequest,
+	) -> Result<HostListDurableGroupsResponse, CallError<HostDurableListError>> {
 		Err(CallError::unavailable())
 	}
 }
