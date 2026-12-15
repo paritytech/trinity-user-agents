@@ -69,34 +69,29 @@ struct MaterialsTouchAreaTests {
         let layout = MaterialsTouchLayout(tree: tree, takesTouch: rendererTouchNodes(tree: tree))
 
         // Then
-        #expect(layout.enclosingTouch == [1: 0])
+        #expect(layout.enclosingTouch == [1: 0, 2: 0])
         #expect(layout.touchProps == [scratch, nil])
     }
 
-    /// A Gesture is layout to the finger: the Materials node inside it still reads the Touch node around it.
-    @Test func aMaterialsNodeUnderAGestureFindsTheTouchNodeAroundIt() {
+    /// A nested Touch node takes no touch and lays out its children like a Box, so the Materials node inside draws
+    /// the finger and trail of the Touch node around both, as the core resolves it.
+    @Test func aMaterialsNodeUnderANestedTouchNodeReadsTheOuterArea() throws {
         // Given
-        let gesture = RendererNode.gesture(
+        let face = try makeFace()
+        let trail = TouchProps(drag: .any, trail: TrailProps(radius: 20), triggers: [], replay: nil)
+        let column = RendererNode.column(
             modifiers: [],
-            props: GestureProps(
-                tapAction: nil,
-                pan: nil,
-                accessibilityLabel: nil,
-                enabled: nil,
-                hapticOnComplete: nil,
-                key: nil,
-                feel: nil
-            ),
-            children: [materials()]
+            props: ColumnProps(horizontalAlignment: nil, verticalArrangement: nil),
+            children: [touch(scratch, [materials()])]
         )
-        let tree = touch(scratch, [gesture])
+        face.show(touch(trail, [column]))
 
         // When
-        let layout = MaterialsTouchLayout(tree: tree, takesTouch: rendererTouchNodes(tree: tree))
+        let outer = try #require(face.touchArea(at: 0, size: CGSize(width: 100, height: 50)))
 
         // Then
-        #expect(layout.enclosingTouch == [0: 0])
-        #expect(layout.touchProps == [scratch])
+        #expect(face.touchArea(at: 1, size: CGSize(width: 100, height: 50)) == nil)
+        #expect(face.touchArea(forNode: 0) === outer)
     }
 
     @Test func aSampleMovesTheRevision() {
