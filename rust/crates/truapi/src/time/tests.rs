@@ -5,9 +5,8 @@ use futures::executor::block_on;
 
 use super::*;
 
-/// A step of the DUB check before a claim whose share of the deadline is
-/// spent must not start: it would send the host a call the core drops at
-/// once. Any time left, however little, lets a step that answers at once
+/// A claim check step with no time left must not start, or the host gets a
+/// call the core drops at once. Any time left lets a step that answers at once
 /// finish.
 #[test]
 fn a_zero_limit_never_polls_the_future() {

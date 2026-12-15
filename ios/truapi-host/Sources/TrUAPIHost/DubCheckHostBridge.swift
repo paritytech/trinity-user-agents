@@ -29,8 +29,8 @@ public extension BundledStack {
     }
 }
 
-/// Fetches the attester of the stack's DUB, and reads People through the
-/// host's ``DubCheckHostBridge``.
+/// Fetches with URLSession and reads People through the host's
+/// ``DubCheckHostBridge``.
 final class DubCheckCallbackAdapter: NativeDubCheckCallbacks, Sendable {
     private let people: DubCheckHostBridge
     private let client = StackHTTPClient()

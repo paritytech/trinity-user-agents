@@ -121,9 +121,8 @@ pub enum StackNotice {
 		chains: Vec<String>,
 	},
 	/// The DUB's attester holds no attestations on People, as
-	/// [`StackMismatch::DubAttester`] says, so the host shows the DUB as out of
-	/// service. People refuses the usernames it attests until its operator
-	/// attests it again.
+	/// [`StackMismatch::DubAttester`] says. People refuses the usernames the
+	/// DUB attests until its operator attests it again.
 	DubOutOfService,
 	/// People's `NetworkSuffix` is not the stack's TLD, as
 	/// [`StackMismatch::NetworkSuffix`] says. Only the stack's operator can fix

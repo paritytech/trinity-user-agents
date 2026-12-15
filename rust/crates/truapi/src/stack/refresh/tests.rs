@@ -1084,8 +1084,7 @@ fn runtime_on(
 	runtime_storing(refresh, genesis, stored_suffix.into_iter().collect())
 }
 
-/// [`runtime_on`], with People holding `people_storage`, each value under
-/// its key, and nothing else.
+/// [`runtime_on`], with People storing only `people_storage`.
 fn runtime_storing(
 	refresh: &StackRefresh,
 	genesis: [u8; 32],
@@ -1783,10 +1782,10 @@ fn unattested() -> Vec<StackMismatch> {
 	vec![StackMismatch::DubAttester { dub: TEST_STACK_DUB.to_string(), attester: ATTESTER }]
 }
 
-/// After a wipe of People the DUB stays unattested until its operator
-/// attests it again, or publishes a copy that names an attested DUB. The
-/// host is told, the descriptor is fetched every five minutes, and the DUB is
-/// asked again as often, until People holds attestations for it.
+/// After a People wipe the DUB stays unattested until its operator attests it
+/// again. Until then the host shows it, and every five minutes the core
+/// fetches the descriptor, in case it names another DUB, and asks the DUB
+/// again.
 #[test]
 fn an_unattested_dub_is_reported_until_it_is_attested_again() {
 	let checking = CheckingDub::start(DubHost::default(), People::default());
@@ -1809,9 +1808,8 @@ fn an_unattested_dub_is_reported_until_it_is_attested_again() {
 	assert_eq!((listed.mismatches, attested.mismatches), (unattested(), vec![]));
 }
 
-/// A DUB that cannot be reached is unavailable, not wrong, so the host is
-/// told nothing about it. The core asks again five minutes later, and
-/// reports what the DUB then gives.
+/// The host isn't told about a DUB the core can't reach. The core asks again
+/// five minutes later and reports what the DUB gives then.
 #[test]
 fn a_dub_out_of_reach_is_not_reported_and_is_asked_again() {
 	let host = DubHost { dub_down: AtomicBool::new(true), ..DubHost::default() };
@@ -1827,9 +1825,8 @@ fn a_dub_out_of_reach_is_not_reported_and_is_asked_again() {
 	assert_eq!((while_down, once_up.mismatches), (vec![], unattested()));
 }
 
-/// People that never answers is unavailable too, as a host's light client
-/// still syncing can be. The read gives up after half a minute, and the DUB
-/// is asked again five minutes later rather than never.
+/// A host's light client can stay silent while it syncs. The People read gives
+/// up after 30 seconds, and the core asks again five minutes later.
 #[test]
 fn people_that_never_answers_counts_as_out_of_reach() {
 	let people = People { hung: AtomicBool::new(true), ..People::default() };
@@ -1846,9 +1843,8 @@ fn people_that_never_answers_counts_as_out_of_reach() {
 	assert_eq!((while_hung, once_read.mismatches), (vec![], unattested()));
 }
 
-/// A DUB that passed can run out of attestations while the core runs, so it is
-/// asked again an hour later, alongside the descriptor's hourly fetch, and
-/// listed once People holds none for its attester.
+/// The attestations can run out while the core runs. The core asks a DUB that
+/// passed again an hour later and lists it once People holds none.
 #[test]
 fn an_attested_dub_is_asked_again_an_hour_later() {
 	let people = People { attestations_left: AtomicU32::new(1), ..People::default() };
@@ -1864,9 +1860,9 @@ fn an_attested_dub_is_asked_again_an_hour_later() {
 	assert_eq!((while_attested, ran_out.mismatches), (vec![], unattested()));
 }
 
-/// A sleeping device stretches the hour the check waits. A host asks for a
-/// refresh as its app returns to the foreground, and the core then asks the DUB
-/// and People again at once.
+/// When the app returns to the foreground, the host asks for a refresh and the
+/// core checks the DUB again at once. A sleeping device can stretch the hourly
+/// wait.
 #[test]
 fn a_refresh_the_host_asks_for_checks_the_dub_again() {
 	let people = People { attestations_left: AtomicU32::new(1), ..People::default() };
@@ -1880,8 +1876,8 @@ fn a_refresh_the_host_asks_for_checks_the_dub_again() {
 	assert_eq!(ran_out.mismatches, unattested());
 }
 
-/// The runtime reads storage on the stack's People chain, the one its genesis
-/// check vouches for, and a key People stores nothing under reads as `None`.
+/// The runtime reads People's storage over the connection its genesis check
+/// vouches for, and a key with no value reads as `None`.
 #[test]
 fn the_runtime_reads_the_attesters_allowance_on_people() {
 	let refresh = load(Arc::default(), Arc::default(), manual_clock());

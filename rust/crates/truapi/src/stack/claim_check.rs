@@ -1,5 +1,5 @@
-//! The check of the stack's DUB before a username claim, which a native host
-//! runs before it builds a runtime.
+//! Checks the stack's DUB before a username claim, for a native host that has
+//! no runtime yet.
 
 use core::time::Duration;
 
@@ -10,69 +10,58 @@ use super::{
 };
 use crate::time::{self, Timer};
 
-/// How long the check of a claim may take, from asking the DUB to the
-/// answer.
+/// How long the claim check may take, counted from asking the DUB.
 pub const CLAIM_CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// The end of [`CLAIM_CHECK_TIMEOUT`] the descriptor fetch keeps for itself,
-/// so a DUB or People that never answers still leaves it time to run.
+/// The last part of [`CLAIM_CHECK_TIMEOUT`], kept for the descriptor fetch even
+/// when the DUB or People never answers.
 const FETCH_SHARE: Duration = Duration::from_secs(10);
 
-/// Why the check of the stack's DUB stops a username claim.
+/// Why the DUB check stops a username claim.
 #[must_use]
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
 pub enum DubCheckError {
-	/// People holds no attestations for the attester the DUB named, as after
-	/// People is wiped and before the DUB is attested again. People refuses
-	/// the usernames such a DUB attests, so the claim would fail.
+	/// People has no attestations left for the DUB's attester and would refuse
+	/// the claim. That happens after a People wipe, until the DUB is attested
+	/// again.
 	#[error("People holds no attestations for the DUB's attester 0x{}", hex::encode(attester))]
 	OutOfService {
 		/// The account the DUB gave as its attester.
 		attester: [u8; 32],
 	},
-	/// The DUB could not be asked, or its answer named no attester, so there
-	/// is no attester to claim with.
+	/// The DUB could not be asked, or named no attester.
 	#[error("the DUB's attester could not be read: {reason}")]
 	Unreachable {
 		/// Why the attester could not be read.
 		reason: String,
 	},
-	/// The copy of the stack the host's next start reads names other services
-	/// than the check met: another DUB, or, when People holds no
-	/// attestations, another People chain than the one that answered. The
-	/// claim may go through after a restart.
+	/// The host's next start would use another DUB, or, when People holds no
+	/// attestations, another People chain than the one that answered. The claim
+	/// may go through after a restart.
 	#[error("the host's next start reads another DUB or People chain")]
 	RestartRequired,
 }
 
-/// Checks the DUB of `services`, which the host's own features took at
-/// launch, before a username claim, and returns the attester the claim names.
+/// Checks the DUB of `services`, which the host's own features took at launch,
+/// and returns the attester to claim with.
 ///
-/// Asks the DUB for its attester through `fetcher`, then People, through
-/// `people`, for the attester's attestations and the genesis hash of the
-/// chain it reads. When People cannot be read, or holds attestations, the
-/// claim goes ahead and People decides.
+/// Asks the DUB for its attester through `fetcher`, then reads the attester's
+/// attestations and the chain's genesis hash through `people`. If People can't
+/// be read or holds attestations, the claim goes ahead and People decides.
+/// People's answer counts only on the People chain of `services` or of the copy
+/// the next start reads.
 ///
-/// When People holds none, fetches the descriptor of `stack` through
-/// `fetcher` before it refuses. People's answer counts only when the chain
-/// the host reads is the People chain of `services` or of the copy the next
-/// start reads; otherwise the claim goes ahead. Fails with
-/// [`DubCheckError::RestartRequired`] when that copy names another DUB than
-/// `services`, or another People chain than the one that answered, and with
-/// [`DubCheckError::OutOfService`] otherwise.
+/// Before it fails, it fetches the descriptor of `stack`, since the operator
+/// may have moved the DUB. It fails with [`DubCheckError::RestartRequired`]
+/// when the copy the next start reads names another DUB, or, when People holds
+/// none, another People chain than the one that answered. Otherwise it fails
+/// with [`DubCheckError::Unreachable`] or [`DubCheckError::OutOfService`].
 ///
-/// When the DUB cannot be asked or names no attester, fetches the descriptor
-/// too, as the operator may have moved the DUB. Fails with
-/// [`DubCheckError::RestartRequired`] when the copy the next start reads
-/// names another DUB, and with [`DubCheckError::Unreachable`] otherwise.
-///
-/// Without `stack`, as when it could not be loaded, nothing is fetched and
-/// only the People chain of `services` counts. Answers within
-/// [`CLAIM_CHECK_TIMEOUT`], which all the steps share. The DUB and People
-/// have until its last [`FETCH_SHARE`], which the fetch keeps: a DUB that has
-/// not answered by then counts as unreachable, and People that has not
-/// answered lets the claim go ahead. A fetch still out at the end leaves the
-/// decision to the copies the core already holds.
+/// Without `stack`, nothing is fetched and only the People chain of `services`
+/// counts. All steps share [`CLAIM_CHECK_TIMEOUT`]. The DUB and People get all
+/// but its last [`FETCH_SHARE`]: a DUB still silent by then counts as
+/// unreachable, and a silent People lets the claim go ahead. A fetch that runs
+/// out of time leaves the decision to the copies the core already holds.
 pub async fn check_dub_for_claim(
 	services: &StackServices,
 	stack: Option<&StackRefresh>,
@@ -130,8 +119,7 @@ pub async fn check_dub_for_claim(
 	}
 }
 
-/// The attester the DUB at `dub` names, asked through `fetcher`. Fails with
-/// why it named none.
+/// Asks the DUB at `dub` for its attester. Fails with the reason it gave none.
 async fn ask_attester(
 	dub: &str,
 	fetcher: &dyn StackFetcher,
@@ -142,7 +130,7 @@ async fn ask_attester(
 }
 
 /// The genesis hash of the chain `people` reads, and the attestations
-/// `attester` has left there. Fails with why either could not be read.
+/// `attester` has left there.
 async fn people_answer(
 	attester: [u8; 32],
 	people: &dyn PeopleStorage,
@@ -155,10 +143,9 @@ async fn people_answer(
 	Ok((genesis?, attestations_left?))
 }
 
-/// Fetches the descriptor of `stack` through `fetcher`, giving up once
-/// `timer` reaches `ends`, then gives the services the host's next start
-/// takes. `None` without `stack`, or, logged, when that copy lacks a service
-/// the host needs.
+/// Fetches the descriptor of `stack` until `ends`, then returns the services
+/// the host's next start takes. `None` without `stack`, or when that copy lacks
+/// a service the host needs.
 async fn fetch_next_start(
 	stack: Option<&StackRefresh>,
 	fetcher: &dyn StackFetcher,

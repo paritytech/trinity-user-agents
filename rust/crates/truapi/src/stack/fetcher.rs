@@ -1,5 +1,4 @@
-//! The host's HTTP fetches for the stack: its descriptor, and the attester of
-//! its DUB.
+//! The host's HTTP fetches for the stack's descriptor and its DUB's attester.
 
 use core::time::Duration;
 
@@ -11,12 +10,12 @@ use crate::time::{self, Timer};
 /// How long the host has to answer a fetch before it counts as unreachable.
 pub const FETCH_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Fetches over HTTP what the core asks for, with the host's HTTP client.
+/// Makes the core's HTTP fetches with the host's HTTP client.
 #[async_trait::async_trait]
 pub trait StackFetcher: Send + Sync {
-	/// Fetches the stack's descriptor, or the attester of the stack's DUB,
-	/// over HTTP, as [`StackFetchRequest`] describes. Fails when the server
-	/// gave no usable answer.
+	/// Fetches the stack's descriptor or its DUB's attester, as
+	/// [`StackFetchRequest`] describes. Fails when the server gave no usable
+	/// answer.
 	async fn fetch_stack_descriptor(
 		&self,
 		request: StackFetchRequest,
@@ -24,7 +23,8 @@ pub trait StackFetcher: Send + Sync {
 }
 
 /// Asks `fetcher` for what `request` names, within [`FETCH_TIMEOUT`]. Fails
-/// with the host's reason, or with the limit the answer went over.
+/// with the host's reason, or when the answer is larger than
+/// `request.max_bytes`.
 pub async fn ask(
 	fetcher: &dyn StackFetcher,
 	request: StackFetchRequest,

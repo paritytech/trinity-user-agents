@@ -23,8 +23,7 @@ const ATTESTER: [u8; 32] = [0xa7; 32];
 /// A DUB a newer copy of the stack may name instead of [`TEST_STACK_DUB`].
 const OTHER_DUB: &str = "https://other-dub.test.invalid/";
 
-/// The test stack published at `sequence`, with People on `people` and its
-/// DUB at `dub`.
+/// The test stack at `sequence`, with People on `people` and the DUB at `dub`.
 fn copy(sequence: u32, people: [u8; 32], dub: &str) -> Value {
 	let generation = if people == TEST_STACK_PEOPLE { "first" } else { "second" };
 	with_host_services(published_test_descriptor(sequence, generation, people), dub)
@@ -43,16 +42,15 @@ enum Server {
 	Hangs,
 }
 
-/// What the host, People and the stack's server answer during one claim's
-/// check, by a host launched on [`bundled`].
+/// What People, the DUB and the stack's server answer during one claim check,
+/// for a host launched on [`bundled`].
 #[derive(Clone)]
 struct Claim {
 	/// A copy the core stored after the host launched, if any.
 	stored: Option<Value>,
 	server: Server,
 	dub_up: bool,
-	/// The genesis hash of the chain the host reads as People, or `None` when
-	/// that chain holds no hash for block 0.
+	/// The hash the host's People chain holds for block 0, if any.
 	people: Option<[u8; 32]>,
 	/// What that chain holds for [`ATTESTER`]'s attestations.
 	attestations: Result<Option<Vec<u8>>, String>,
@@ -154,13 +152,11 @@ fn check(claim: Claim) -> Result<[u8; 32], DubCheckError> {
 	))
 }
 
-/// A claim names the attester the DUB gives. People that holds no
-/// attestations for it, whether it has no entry or one at zero, refuses what
-/// the DUB attests, so the claim stops before the user signs, even when the
-/// stack cannot be loaded to fetch. People that cannot be read, whose genesis
-/// hash cannot be read, or whose entry is not a count, is unavailable, not
-/// wrong, so the claim goes ahead and People decides. Without an attester
-/// from the DUB there is nothing to claim with.
+/// People would refuse a claim when it holds no attestations for the DUB's
+/// attester (no entry or a zero count), so the claim stops before the user
+/// signs, even when the stack can't load. When People, its genesis hash or the
+/// entry can't be read or decoded, the claim goes ahead and People decides. A
+/// DUB that names no attester leaves nothing to claim with.
 #[test]
 fn a_claim_goes_ahead_unless_people_holds_no_attestations_or_the_dub_names_no_attester() {
 	let outcomes = [
@@ -190,12 +186,10 @@ fn a_claim_goes_ahead_unless_people_holds_no_attestations_or_the_dub_names_no_at
 	);
 }
 
-/// RFC 2 has a host fetch the descriptor again before it refuses a service
-/// that answers wrong: the operator may have published a copy that names an
-/// attested DUB, or People after its wipe. The claim asks for a restart only
-/// when the copy the next start reads names another DUB or People chain, as
-/// a copy the core stored earlier may, even when this fetch fails. Otherwise
-/// a restart would meet the same DUB on the same People.
+/// RFC 2 has a host fetch the descriptor before it refuses a service, since the
+/// operator may have published a copy with an attested DUB or the new People. A
+/// restart helps only when the copy the next start reads names another DUB or
+/// People chain, whether this fetch brought it or the core stored it earlier.
 #[test]
 fn a_refused_claim_fetches_the_stack_and_asks_for_a_restart_when_the_next_start_names_others() {
 	let serving = |copy| Claim { server: Server::Serves(copy), ..Claim::unattested() };
@@ -226,13 +220,12 @@ fn a_refused_claim_fetches_the_stack_and_asks_for_a_restart_when_the_next_start_
 	);
 }
 
-/// After a wipe, People's endpoints can serve a new chain before the host
-/// takes the copy that names it. The host's own chain list may also lag the
-/// stack. Either way the host reads a chain other than the People it
-/// launched with, so the core fetches the stack before it counts that
-/// chain's answer: once the stack names the chain as People, an unattested
-/// DUB stops the claim, or asks for a restart onto another DUB. A chain the
-/// stack does not name says nothing, and the claim goes ahead.
+/// After a wipe, People's endpoints can serve the new chain before the host has
+/// the copy that names it, and the host's own chain list can lag the stack too.
+/// The core fetches the stack before it counts an answer from a chain the host
+/// didn't launch with. Once the stack names that chain as People, an unattested
+/// DUB stops the claim or asks for a restart onto another DUB. If the stack
+/// doesn't name it, the claim goes ahead.
 #[test]
 fn a_host_on_another_people_chain_counts_once_the_fetched_stack_names_that_chain() {
 	let on_wiped = |claim: Claim| Claim { people: Some(TEST_STACK_WIPED_PEOPLE), ..claim };
@@ -257,11 +250,11 @@ fn a_host_on_another_people_chain_counts_once_the_fetched_stack_names_that_chain
 	);
 }
 
-/// A DUB that cannot be reached may have moved, and before a user's first
-/// claim no runtime has fetched the stack, so the core fetches it before it
-/// fails the claim. A restart helps only when the copy the next start reads,
-/// fetched now or stored earlier, names another DUB. A copy that moves only
-/// People does not bring the DUB back.
+/// An unreachable DUB may have moved, and before a user's first claim no
+/// runtime has fetched the stack yet. The core fetches it before it fails the
+/// claim, and asks for a restart only when the copy the next start reads,
+/// fetched now or stored earlier, names another DUB. Moving only People doesn't
+/// bring the DUB back.
 #[test]
 fn an_unreachable_dub_fetches_the_stack_and_restarts_only_onto_another_dub() {
 	let dub_down = Claim { dub_up: false, ..Claim::default() };
@@ -312,11 +305,10 @@ impl StackFetcher for SlowDub<'_> {
 	}
 }
 
-/// The user waits on the check before the claim, so the whole check holds it
-/// no longer than the check's limit, however slowly each step answers. A
-/// fetch that starts after a slow DUB gets only what is left of the limit,
-/// and the claim is refused on People's answer without the copy the fetch
-/// would bring.
+/// The user waits on this check before the claim, and it takes no longer than
+/// the check's limit in all, however slow each step is. A fetch that starts
+/// after a slow DUB gets only the time left, and the claim is refused on
+/// People's answer alone.
 #[test]
 fn a_claim_waits_on_its_steps_together_no_longer_than_the_checks_limit() {
 	use futures::FutureExt;
@@ -337,10 +329,9 @@ fn a_claim_waits_on_its_steps_together_no_longer_than_the_checks_limit() {
 	assert_eq!(check.now_or_never(), Some(Err(DubCheckError::OutOfService { attester: ATTESTER })));
 }
 
-/// A DUB the operator moved may leave behind an address that accepts
-/// requests and never answers. The DUB and People get only the first part
-/// of the check's limit, so the fetch still runs and finds the copy that
-/// names the new DUB.
+/// A DUB the operator moved may leave an address that accepts requests and
+/// never answers. The DUB and People get only the first part of the check's
+/// limit, so the fetch still runs and finds the copy that names the new DUB.
 #[test]
 fn a_dub_that_never_answers_leaves_the_fetch_time_to_find_a_moved_dub() {
 	use futures::FutureExt;

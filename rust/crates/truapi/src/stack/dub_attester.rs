@@ -1,8 +1,6 @@
-//! The reads behind the check of the stack's DUB: the attester its endpoint
-//! names, and the attestations People holds for that attester. The refresh
-//! runs the check while the core runs. `claim_check` runs it before a
-//! username claim, and also reads the genesis hash of the chain the host
-//! reads as People.
+//! The reads behind the DUB check: the attester the DUB names, the attestations
+//! People holds for it, and People's genesis hash. The refresh runs the check
+//! while the core runs, and `claim_check` before a username claim.
 
 use core::time::Duration;
 
@@ -28,23 +26,23 @@ const MAX_ATTESTER_BYTES: u32 = 4 * 1024;
 /// How long People has to answer a read before it counts as unreachable.
 pub const PEOPLE_READ_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Reads storage on the stack's People chain, for the check of the DUB.
+/// Reads the People chain's storage for the DUB check.
 #[async_trait::async_trait]
 pub trait PeopleStorage: Send + Sync {
-	/// The value People stores under `key`, `None` when it stores none.
-	/// Fails when People cannot be read.
+	/// The value People stores under `key`, if any. Fails when People can't be
+	/// read.
 	async fn storage(&self, key: Vec<u8>) -> Result<Option<Vec<u8>>, GenericError>;
 }
 
-/// The attester endpoint of the DUB whose base URL is `dub`, resolved as a
-/// relative reference against it, or `None` when `dub` is not a URL.
+/// The DUB's attester endpoint, `api/v1/attester` resolved against the base URL
+/// `dub`. `None` when `dub` isn't a URL.
 pub fn attester_url(dub: &str) -> Option<String> {
 	let endpoint = Url::parse(dub).ok()?.join(ATTESTER_PATH).ok()?;
 	Some(endpoint.into())
 }
 
-/// The attester the DUB's endpoint at `url` names, asked through `fetcher`.
-/// Fails with why it named none.
+/// Asks the attester endpoint at `url` for the DUB's attester. Fails with the
+/// reason it gave none.
 pub async fn ask_attester(
 	url: &str,
 	fetcher: &dyn StackFetcher,
@@ -62,10 +60,9 @@ pub async fn ask_attester(
 	attester_in(&bytes).ok_or_else(|| "the DUB's answer names no 32-byte attester".to_owned())
 }
 
-/// The attestations `attester` has left in People's
-/// `PeopleLite.AttestationAllowance`, read through `people`: `0` when People
-/// holds no entry for it. Fails with why People could not be read within
-/// [`PEOPLE_READ_TIMEOUT`], or why its entry is not a count.
+/// The attestations `attester` has left in `PeopleLite.AttestationAllowance`,
+/// `0` when People holds no entry. Fails when People gives no answer within
+/// [`PEOPLE_READ_TIMEOUT`] or the entry isn't a `u32`.
 pub async fn read_attestations(
 	attester: [u8; 32],
 	people: &dyn PeopleStorage,
@@ -79,9 +76,9 @@ pub async fn read_attestations(
 		.map_err(|error| format!("PeopleLite.AttestationAllowance is not a u32: {error}"))
 }
 
-/// The genesis hash of the chain `people` reads: its `System.BlockHash`
-/// entry for block 0, which a chain keeps for good. Fails with why it could
-/// not be read within [`PEOPLE_READ_TIMEOUT`].
+/// The genesis hash of the chain `people` reads, from its `System.BlockHash`
+/// entry for block 0, which a chain keeps for good. Fails when it can't be read
+/// within [`PEOPLE_READ_TIMEOUT`].
 #[cfg(not(target_arch = "wasm32"))]
 pub async fn read_genesis(
 	people: &dyn PeopleStorage,
@@ -94,8 +91,7 @@ pub async fn read_genesis(
 	})
 }
 
-/// What People stores under `key`, read through `people` within
-/// [`PEOPLE_READ_TIMEOUT`]. Fails with why People gave no answer.
+/// What People stores under `key`, read within [`PEOPLE_READ_TIMEOUT`].
 async fn read_people(
 	people: &dyn PeopleStorage,
 	key: Vec<u8>,
@@ -107,8 +103,8 @@ async fn read_people(
 	}
 }
 
-/// The account `body` names, the endpoint's JSON answer
-/// `{"attester": "0x…"}`, or `None` when it names no 32-byte account in hex.
+/// The account in the endpoint's JSON answer `{"attester": "0x…"}`, or `None`
+/// when it holds no 32-byte account in hex.
 fn attester_in(body: &[u8]) -> Option<[u8; 32]> {
 	#[derive(Deserialize)]
 	struct Answer {

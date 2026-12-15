@@ -101,10 +101,7 @@ export interface BundledStack {
   descriptor: Uint8Array;
 }
 
-/**
- * A fetch for the host to make: the stack's descriptor, or the attester of
- * the stack's DUB.
- */
+/** What the host fetches: the stack's descriptor or its DUB's attester. */
 export interface StackFetchRequest {
   /** The URL to fetch. Send a `GET` and do not follow redirects. */
   url: string;
@@ -169,15 +166,10 @@ export type StackMismatch =
     }
   | {
       /**
-       * The account the DUB gave as its attester holds no attestations on
-       * People: People has no `PeopleLite.AttestationAllowance` entry for it,
-       * or one with none left. That happens after People is wiped, until the
-       * DUB is attested again. People refuses the usernames such a DUB
-       * attests, so show the DUB as out of service.
-       *
-       * Only a host with `fetchStackDescriptor` checks the DUB, through that
-       * callback. The answer is kept in memory only, so a runtime built again
-       * lists none until it checks the DUB itself.
+       * People holds no attestations for the DUB's attester, for example
+       * after a People wipe, and refuses the usernames the DUB attests. Show
+       * the DUB as out of service. Only a host with `fetchStackDescriptor`
+       * checks the DUB, and a new runtime lists none until it has checked.
        */
       kind: "dubAttester";
       /** The DUB's base URL, as the descriptor names it. */
@@ -252,15 +244,14 @@ export interface StackStatus {
   /**
    * Where a chain's or the DUB's last answer differed from the descriptor the
    * core runs: its chains in the descriptor's order, then People's
-   * `NetworkSuffix`, then the DUB's attester. The suffix and the attester are
-   * listed only once this runtime has read them, so one that is not listed
-   * may not have been read yet. While a chain or the DUB is listed, a host
-   * with `fetchStackDescriptor` is asked for the descriptor every five minutes
-   * instead of every hour. That stops once a newer copy that names another
-   * genesis hash for each chain listed, and another DUB when the DUB is
-   * listed, waits for the next start, or once the published copy changes a
-   * pinned field, which only a new build takes. A light client answers from
-   * its own chain spec, so it never lists a chain that restarted.
+   * `NetworkSuffix`, then the DUB's attester. The suffix and the attester show
+   * up only once this runtime has read them. While a chain or the DUB is
+   * listed, a host with `fetchStackDescriptor` is asked for the descriptor
+   * every five minutes instead of every hour. That stops when a copy waiting
+   * for the next start names a new genesis hash for every listed chain, and a
+   * new DUB if the DUB is listed, or when the published copy changes a pinned
+   * field, which only a new build takes. A light client answers from its own
+   * chain spec, so it never lists a chain that restarted.
    */
   mismatches: StackMismatch[];
 }
@@ -272,16 +263,13 @@ export interface StackStatus {
  */
 export interface StackCallbacks {
   /**
-   * Fetch the stack's descriptor, or the attester of the stack's DUB, over
-   * HTTP. Throw or reject when the server gave no usable answer: the core
-   * keeps its copy and reports `unreachable`, or asks the DUB again five
-   * minutes later. The core gives up after 30 seconds. It asks for the
-   * descriptor once its copy is an hour old, which is at start unless the
-   * copy it stored was fetched less than an hour ago. It asks for the
-   * attester at start, then every five minutes while the DUB cannot be
-   * reached or is listed, every hour once it passes, and on
-   * `refreshStack()`. A browser can read the DUB's answer only when the
-   * DUB allows the page's origin through CORS.
+   * Fetch the stack's descriptor, or its DUB's attester, over HTTP. Throw or
+   * reject when the server gave no usable answer: the core keeps its copy and
+   * reports `unreachable`, or asks the DUB again five minutes later. The core
+   * gives up after 30 seconds. It asks for the descriptor once its copy is an
+   * hour old, which is at start unless the copy it stored was fetched less
+   * than an hour ago. A browser can read the DUB's answer only when the DUB
+   * allows the page's origin through CORS.
    */
   fetchStackDescriptor?(
     request: StackFetchRequest,

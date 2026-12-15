@@ -2672,11 +2672,9 @@ fn claim_stack() -> crate::native::BundledStack {
 	native_bundled_stack(&descriptor, serde_json::json!({ "allowed": false }))
 }
 
-/// A host before it builds a runtime: its HTTP client reaches a DUB at
-/// [`CLAIM_DUB`] that names [`CLAIM_ATTESTER`], and a stack server that
-/// serves `served`. Its People reader reads the chain [`CLAIM_PEOPLE`] names,
-/// where People holds `attestations_left` for that account, or no entry when
-/// `None`.
+/// A host with no runtime yet. Its DUB names [`CLAIM_ATTESTER`], its stack
+/// server serves `served`, and its People chain, [`CLAIM_PEOPLE`], holds
+/// `attestations_left` for the attester, or no entry when `None`.
 struct ClaimHost {
 	attestations_left: Option<u32>,
 	served: serde_json::Value,
@@ -2708,12 +2706,11 @@ impl NativeDubCheckCallbacks for ClaimHost {
 	}
 }
 
-/// A host claims a username before it builds a runtime, so it checks the DUB
-/// through its own HTTP client and People reader. The claim names the DUB's
-/// attester while People holds attestations for it. Once People holds none,
-/// as after a wipe, the core fetches the stack before it refuses: a newer
-/// copy that names another DUB is stored, and the host is asked to restart
-/// onto it. A copy with the same DUB leaves the claim refused.
+/// A host claims usernames before it has a runtime, so the check runs on the
+/// host's own callbacks. The claim gets the DUB's attester while People holds
+/// attestations for it. When People holds none, the core fetches the stack
+/// before it refuses. A newer copy with another DUB is stored and the host is
+/// told to restart; one with the same DUB leaves the claim refused.
 #[test]
 fn a_claim_checks_the_dub_through_the_hosts_callbacks() {
 	let newer = |dub| {

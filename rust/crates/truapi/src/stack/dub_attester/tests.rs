@@ -59,9 +59,9 @@ fn the_key_is_the_one_people_stores_the_allowance_under() {
 	);
 }
 
-/// The key every chain keeps block 0's hash under, as Paseo Next's People
-/// chain answers it with its genesis hash. A key built any other way reads
-/// nothing, and People would never count as the stack's.
+/// The key every chain keeps block 0's hash under. Paseo Next's People chain
+/// answers it with its genesis hash. A key built any other way reads nothing,
+/// and People would never count as the stack's.
 #[test]
 fn the_genesis_key_is_the_one_a_chain_keeps_block_zeros_hash_under() {
 	assert_eq!(

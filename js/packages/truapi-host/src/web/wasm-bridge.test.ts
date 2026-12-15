@@ -368,8 +368,7 @@ suite("real WASM core ↔ createMockHost bridge", () => {
     let online = false;
     const stackCallbacks: StackCallbacks = {
       fetchStackDescriptor: async (asked) => {
-        // The core also asks the stack's DUB for its attester through this
-        // callback. This test follows the descriptor alone.
+        // The core asks for the DUB's attester here too, and this test fails it.
         if (asked.url !== request.url) throw new Error("no DUB here");
         requests.push(asked);
         const answer = online ? answers.shift() : undefined;

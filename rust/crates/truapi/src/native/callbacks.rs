@@ -575,11 +575,10 @@ pub trait NativeScannerCallbacks: Send + Sync {
 #[uniffi::export(rust, foreign)]
 #[async_trait::async_trait]
 pub trait NativeStackCallbacks: Send + Sync {
-	/// Fetch the stack's descriptor, or the attester of the stack's DUB, over
-	/// HTTP, as `request` describes, with the host's HTTP client. Fail when
-	/// the server gave no usable answer. The status reports why a descriptor
-	/// fetch failed, and the core asks the DUB again later. It awaits this on
-	/// a background thread, and counts a fetch that takes too long as failed.
+	/// Fetch the stack's descriptor, or its DUB's attester, over HTTP with the
+	/// host's HTTP client, as `request` describes. Fail when the server gave
+	/// no usable answer. The core awaits this on a background thread and
+	/// counts a slow fetch as failed.
 	async fn fetch_stack_descriptor(
 		&self,
 		request: StackFetchRequest,
@@ -601,24 +600,22 @@ pub trait NativeStackCallbacks: Send + Sync {
 	fn chain_config_changed(&self);
 }
 
-/// What the check of the stack's DUB before a username claim needs from the
-/// host, which runs it through `check_stack_dub_for_claim` before a runtime
-/// exists.
+/// Host callbacks for `check_stack_dub_for_claim`, the DUB check a host runs
+/// before a username claim, when it has no runtime yet.
 #[uniffi::export(rust, foreign)]
 #[async_trait::async_trait]
 pub trait NativeDubCheckCallbacks: Send + Sync {
-	/// Fetch over HTTP what `request` names, the attester of the stack's DUB
-	/// or the stack's descriptor, the way
-	/// [`NativeStackCallbacks::fetch_stack_descriptor`] fetches. The core
-	/// counts a fetch that takes too long as failed.
+	/// Fetch the DUB's attester or the stack's descriptor the way
+	/// [`NativeStackCallbacks::fetch_stack_descriptor`] does. The core counts
+	/// a slow fetch as failed.
 	async fn fetch_stack_descriptor(
 		&self,
 		request: StackFetchRequest,
 	) -> Result<StackFetchResponse, HostRejection>;
 
-	/// The raw SCALE value stored under `key` on the chain the host reads as
-	/// People, or `None` when there is none. Fail when People cannot be read.
-	/// The core counts a read that takes too long as failed.
+	/// The raw SCALE value under `key` on the chain the host reads as People,
+	/// or `None` when there is none. Fail when People can't be read. The core
+	/// counts a slow read as failed.
 	async fn people_storage(&self, key: Vec<u8>) -> Result<Option<Vec<u8>>, HostRejection>;
 }
 

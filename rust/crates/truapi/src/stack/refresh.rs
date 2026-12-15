@@ -2,10 +2,10 @@
 //!
 //! [`StackRefresh::load`] resolves the stack the core starts on without
 //! touching the network. [`StackRefresh::start`] then fetches the descriptor
-//! through the host, in the background, whenever the copy is old enough. Given
-//! the runtime's reads of People, it also checks the DUB's attester against
-//! People. A host that does not fetch it is still told the stack's status,
-//! through [`StackRefresh::start_reporting`].
+//! through the host, in the background, whenever the copy is old enough, and
+//! with a [`PeopleStorage`] it also checks the DUB's attester on People. A
+//! host that does not fetch it is still told the stack's status, through
+//! [`StackRefresh::start_reporting`].
 
 use core::time::Duration;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -37,8 +37,8 @@ use crate::{
 /// The largest descriptor the core reads.
 const MAX_DESCRIPTOR_BYTES: u32 = 1024 * 1024;
 
-/// How long the DUB check waits before it asks again, while the DUB or People
-/// cannot be reached or the DUB's attester holds no attestations.
+/// How long the DUB check waits before it asks again after it failed or found
+/// no attestations.
 const DUB_CHECK_INTERVAL: Duration = Duration::from_mins(5);
 
 /// How long the DUB check waits before it asks again once the DUB passed. The
@@ -55,9 +55,9 @@ const STORE_TIMEOUT: Duration = Duration::from_secs(30);
 /// past this the core starts as if it stored none.
 const RECORD_READ_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// What a host does for the stack the core runs: fetch its descriptor and
-/// its DUB's attester, and show what the core reports about it. After a failed fetch the core keeps
-/// what it holds and tries again later.
+/// What a host does for the stack the core runs: fetch its descriptor and its
+/// DUB's attester, and show what the core reports. After a failed fetch the
+/// core keeps what it holds and tries again later.
 pub trait StackHost: StackFetcher {
 	/// The stack's status when the refresh starts, and again whenever it
 	/// changes. Return promptly: the refresh waits on it.
@@ -330,12 +330,9 @@ impl StackRefresh {
 	/// Starts refreshing through `host`, on `spawner`, until this value
 	/// drops. Reports the current status to `host` first.
 	///
-	/// With `people`, the runtime's reads of People, it also checks the DUB of
-	/// the copy it runs. It fetches the DUB's attester through `host`
-	/// and lists the DUB in [`StackStatus::mismatches`] while People holds no
-	/// attestations for that attester. It asks again every five minutes while
-	/// the DUB or People cannot be reached or the DUB is listed, an hour after
-	/// the DUB passes, and whenever [`Self::refresh_now`] asks.
+	/// With `people`, it also checks the DUB of the copy it runs and lists it in
+	/// [`StackStatus::mismatches`] while People holds no attestations for the
+	/// DUB's attester. [`Self::refresh_now`] checks it again.
 	///
 	/// Set-once, together with [`Self::start_reporting`]: answers whether this
 	/// call started the refresh.
@@ -418,9 +415,8 @@ impl Shared {
 		self.chain_answers.wake();
 	}
 
-	/// Runs the refresh through `host` until `forced` closes. Given People's
-	/// reads in `people`, it also checks the DUB, and checks it again
-	/// whenever `dub_forced` asks.
+	/// Runs [`Self::refresh`] until `forced` closes and, with `people`,
+	/// [`Self::check_dub`] beside it.
 	async fn run(
 		self: Arc<Self>,
 		host: Box<dyn StackHost>,
@@ -432,8 +428,7 @@ impl Shared {
 		let Some(people) = people else { return refresh.await };
 		let check = self.check_dub(host.as_ref(), people.as_ref(), dub_forced);
 		let check = core::pin::pin!(check);
-		// The check returns at once when the copy names no DUB, and the
-		// refresh goes on alone.
+		// The check returns at once when the copy names no DUB.
 		if let Either::Right(((), refresh)) = select(refresh, check).await {
 			refresh.await;
 		}
@@ -480,11 +475,8 @@ impl Shared {
 		}
 	}
 
-	/// Checks the DUB of the copy the core runs: asks it for its attester
-	/// through `host`, then People, through `people`, for the attester's
-	/// attestations. Asks again every [`DUB_CHECK_INTERVAL`] while the DUB or
-	/// People cannot be reached, or People holds none, [`DUB_RECHECK_INTERVAL`]
-	/// after the DUB passes, and at once when `forced` asks. Returns once
+	/// Checks the running copy's DUB, again after [`DUB_CHECK_INTERVAL`] or
+	/// [`DUB_RECHECK_INTERVAL`] and whenever `forced` asks. Returns once
 	/// `forced` closes, or at once when the copy names no DUB.
 	async fn check_dub(
 		&self,

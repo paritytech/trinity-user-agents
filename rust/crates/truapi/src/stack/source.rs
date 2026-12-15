@@ -23,14 +23,13 @@ use crate::chain_runtime::{GenesisHashes, encode_hex};
 /// How old a copy gets before the core fetches the descriptor again.
 const REFRESH_MAX_AGE_SECS: u64 = 60 * 60;
 
-/// How old a copy gets before the next fetch while one of its chains gives a
-/// different genesis hash from the one it names, or its DUB's attester holds
-/// no attestations on People.
+/// How old a copy gets before the next fetch while [`StackStatus::mismatches`]
+/// lists a chain or the DUB.
 ///
-/// Chains that restart from genesis get new hashes, and after People is wiped
-/// the operator may name another DUB. The operator publishes both. Until the
-/// core has them, it refuses the chain, and People refuses the usernames the
-/// DUB attests.
+/// After a chain restarts from genesis it has a new hash, and after a People
+/// wipe the operator may name another DUB. Until the core has the copy that
+/// says so, it refuses the chain, and People refuses the usernames the DUB
+/// attests.
 const MISMATCH_REFRESH_MAX_AGE_SECS: u64 = 5 * 60;
 
 /// A fetch for the host to make: the stack's descriptor, or the attester of
@@ -128,11 +127,10 @@ pub enum StackMismatch {
 		/// other byte is written as `\t`, `\r`, `\n` or `\xNN`.
 		answered: String,
 	},
-	/// The account the DUB gave as its attester holds no attestations on
-	/// People: People has no `PeopleLite.AttestationAllowance` entry for it,
-	/// or one with none left. That happens after People is wiped, until the
-	/// DUB is attested again. People refuses the usernames such a DUB
-	/// attests, so the DUB is out of service.
+	/// The DUB's attester has no `PeopleLite.AttestationAllowance` entry on
+	/// People, or one with none left, and People refuses the usernames the DUB
+	/// attests. This happens after a People wipe, until the DUB is attested
+	/// again.
 	#[display(
 		"the DUB at {dub} gave attester {}, which holds no attestations on People",
 		encode_hex(attester)
@@ -208,13 +206,13 @@ pub struct StackStatus {
 	/// Where a chain's or the DUB's last answer differed from the descriptor
 	/// the core runs: its chains in the descriptor's order, then People's
 	/// `NetworkSuffix`, then the DUB's attester. The suffix and the attester
-	/// are listed only once this runtime has read them, so one that is not
-	/// listed may not have been read yet. While a chain or the DUB is listed,
-	/// a refresh that was started fetches the descriptor every five minutes
-	/// instead of every hour. It stops once a newer copy waits for the next
-	/// start that names another genesis hash for each chain listed and, when
-	/// the DUB is listed, another DUB, or once the published copy changes a
-	/// pinned field, which only a new build takes.
+	/// are listed only once this runtime has read them.
+	///
+	/// While a chain or the DUB is listed, a started refresh fetches the
+	/// descriptor every five minutes instead of every hour. It goes back to
+	/// hourly once a copy that replaces every listed genesis hash and the
+	/// listed DUB waits for the next start, or the published copy changes a
+	/// pinned field, which needs a new build.
 	pub mismatches: Vec<StackMismatch>,
 }
 
@@ -428,10 +426,9 @@ impl StackSource {
 		&self.running.stack
 	}
 
-	/// The DUB the core runs with: the running copy's, or the bundled copy's
-	/// when the build ships one and the running copy does not name both a
-	/// DUB and a TURN server. `None` when there is none. A copy that names another DUB waits for
-	/// the next start, so it stays the same while the core runs.
+	/// The DUB the core runs with, filled from the bundled copy as
+	/// [`StackServices`] says. It stays the same while the core runs, since a
+	/// copy that names another DUB waits for the next start.
 	pub fn dub(&self) -> Option<&str> {
 		self.running.services.dub()
 	}
@@ -571,14 +568,11 @@ impl StackSource {
 		}
 	}
 
-	/// Takes what the DUB's check found: `attester`, the account the DUB gave
-	/// as its attester, and `attestations_left`, the attestations People holds
-	/// for it, `0` when People holds no entry.
+	/// Records the `attester` the DUB gave and the attestations People holds
+	/// for it, `0` when People has no entry.
 	///
 	/// Returns what that did to [`Self::status`], which lists the DUB while
-	/// the last check found no attestations. While it is listed and no copy
-	/// that names another DUB waits for the next start,
-	/// [`Self::next_fetch_in`] counts to five minutes instead of an hour.
+	/// `attestations_left` is `0`.
 	pub fn dub_attester_answered(&mut self, attester: [u8; 32], attestations_left: u32) -> Listing {
 		let listed = self.unattested_dub();
 		self.unattested_attester = (attestations_left == 0).then_some(attester);
@@ -634,10 +628,8 @@ impl StackSource {
 			return Some(Duration::ZERO);
 		}
 		let until_an_hour_old = self.reader.due_in(self.rules.pointer(), now_unix_seconds)?;
-		// Once a copy that names other genesis hashes for the wrong chains,
-		// and another DUB for an unattested one, waits for the next start,
-		// fetching sooner has done its job. One that only moves another
-		// service waits too, but fixes nothing.
+		// Fetching sooner only helps until a copy that fixes the listed chains
+		// and DUB waits for the next start.
 		let chain_is_wrong = self.wrong_chains().next().is_some();
 		let dub_is_wrong = self.unattested_dub().is_some();
 		let waiting_copy_fixes = self.next_start.as_ref().is_some_and(|next| {

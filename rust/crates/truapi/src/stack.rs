@@ -9,10 +9,10 @@
 //! a field the first copy pins: the TLD on every stack, and more on a stack
 //! the policy allows reserved values. A runtime built on the resulting
 //! [`Stack`] checks the genesis hash of each chain it connects to and, on a
-//! signing host, People's `NetworkSuffix`. A refresh started with the
-//! runtime's People reads checks that the DUB's attester holds attestations
-//! on People, and a native host runs the same check before a username claim.
-//! The refresh reports what differs from the descriptor.
+//! signing host, People's `NetworkSuffix`. The refresh can also check that the
+//! DUB's attester holds attestations on People, and a native host runs that
+//! check before a username claim. The refresh reports what differs from the
+//! descriptor.
 
 mod build_config;
 #[cfg(not(target_arch = "wasm32"))]

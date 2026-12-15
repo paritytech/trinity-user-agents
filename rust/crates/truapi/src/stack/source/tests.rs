@@ -1187,10 +1187,9 @@ fn fetched_with_a_dub() -> (serde_json::Value, StackSource) {
 	(bundled, source)
 }
 
-/// After People is wiped, a DUB its operator has not attested again cannot
-/// claim usernames, so the host is told. The operator may publish a copy
-/// that names an attested DUB, so the descriptor is fetched once the copy is
-/// five minutes old rather than an hour.
+/// After a People wipe, People refuses the usernames the DUB attests until
+/// the DUB is attested again. The host shows that, and the core fetches every
+/// five minutes in case the operator publishes a copy with another DUB.
 #[test]
 fn an_unattested_dub_is_reported_and_brings_the_fetch_forward() {
 	let (bundled, mut source) = fetched_with_a_dub();
@@ -1210,8 +1209,7 @@ fn an_unattested_dub_is_reported_and_brings_the_fetch_forward() {
 	);
 }
 
-/// An attested DUB is the usual answer, and it changes nothing the host is
-/// told or when it fetches.
+/// An attested DUB changes neither the status nor when the core fetches.
 #[test]
 fn an_attested_dub_is_not_reported() {
 	let (bundled, mut source) = fetched_with_a_dub();
@@ -1228,8 +1226,8 @@ fn an_attested_dub_is_not_reported() {
 	);
 }
 
-/// Once the operator attests the DUB again, the host stops showing it as out
-/// of service and the descriptor is fetched hourly again.
+/// Once the DUB is attested again, the host stops showing it and the core goes
+/// back to hourly fetches.
 #[test]
 fn a_dub_attested_again_is_no_longer_reported() {
 	let (bundled, mut source) = fetched_with_a_dub();
@@ -1247,10 +1245,9 @@ fn a_dub_attested_again_is_no_longer_reported() {
 	);
 }
 
-/// A copy that names another DUB is what the sooner fetches were for. Once it
-/// waits for the next start the host is told to restart, and the
-/// descriptor's server is asked hourly again. A copy that moves only another
-/// service fixes nothing, so the fetches stay five minutes apart.
+/// The sooner fetches look for a copy with another DUB. Once one waits for the
+/// next start, the host is told to restart and fetches go back to hourly. A
+/// copy that only moves another service keeps them five minutes apart.
 #[test]
 fn only_a_waiting_copy_that_names_another_dub_ends_the_sooner_fetches() {
 	let (_, mut source) = fetched_with_a_dub();
@@ -1273,8 +1270,7 @@ fn only_a_waiting_copy_that_names_another_dub_ends_the_sooner_fetches() {
 	);
 }
 
-/// A copy that names no DUB has nothing to check, so an answer for one is
-/// not news to the host.
+/// With no DUB in the copy, an answer about one changes nothing.
 #[test]
 fn a_stack_that_names_no_dub_reports_none() {
 	let (bundled, mut source) = fetched_at_start();
@@ -1287,8 +1283,8 @@ fn a_stack_that_names_no_dub_reports_none() {
 	);
 }
 
-/// A host shows the chains it must keep off first, then the suffix, then the
-/// DUB, and a native host is handed the DUB's entry as the warning it logs.
+/// Hosts show the chains to keep off first, then the suffix, then the DUB. A
+/// native host logs the DUB's entry as its warning text.
 #[test]
 fn the_dub_is_listed_last_and_reads_as_the_warning_the_core_logs() {
 	let (_, mut source) = fetched_with_a_dub();

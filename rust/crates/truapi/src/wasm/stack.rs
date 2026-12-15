@@ -72,12 +72,12 @@ pub async fn stack_from_js(
 	Ok((refresh.stack(), Some(refresh)))
 }
 
-/// Starts keeping `refresh` current through the host's `fetchStackDescriptor`
-/// callback, checking the stack's DUB through it and `people`, and
-/// reports the status to `stackChanged` at start and on each change. Without
-/// `fetchStackDescriptor` the core stays on the copy it started from, checks
-/// no DUB, and `stackChanged` gets the status at start and again whenever
-/// what a chain answered changes it.
+/// Starts keeping `refresh` current and checking the stack's DUB, through the
+/// host's `fetchStackDescriptor` callback and `people`, and reports the
+/// status to `stackChanged` at start and on each change. Without
+/// `fetchStackDescriptor` the core stays on the copy it started from and
+/// checks no DUB, and `stackChanged` gets the status at start and again
+/// whenever what a chain answered changes it.
 pub fn start_refresh(
 	refresh: &StackRefresh,
 	people: Box<dyn PeopleStorage>,

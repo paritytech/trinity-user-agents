@@ -123,30 +123,16 @@ impl BundledStack {
 	}
 }
 
-/// Checks the DUB of `services`, which the host's own features took at
-/// launch, before a username claim, and returns the attester the claim names.
-/// A host claims usernames before it builds a runtime, so it runs the check
-/// itself, through `callbacks`, on `stack` as the core database in
-/// `database_directory` holds it.
+/// Checks the DUB of `services`, which the host's own features took at launch,
+/// and returns the attester a username claim names. Hosts claim usernames
+/// before they build a runtime, and call this first. It asks the DUB and reads
+/// People through `callbacks`, and may fetch the stack's descriptor there too,
+/// storing a newer copy in the core database in `database_directory`.
 ///
-/// When People cannot be read, or holds attestations for the DUB's attester,
-/// the claim goes ahead and People decides. When it holds none, the core
-/// fetches the descriptor of `stack`, and stores a newer copy, before it
-/// refuses. People's answer counts only when the chain `callbacks` reads is
-/// the People chain of `services` or of the copy the next start reads. Fails
-/// with [`DubCheckError::RestartRequired`] when that copy names another DUB
-/// than `services`, or another People chain than the one that answered, and
-/// with [`DubCheckError::OutOfService`] otherwise.
-///
-/// When the DUB cannot be asked or names no attester, the core fetches the
-/// descriptor too. It then fails with [`DubCheckError::RestartRequired`] when
-/// the copy the next start reads names another DUB, and with
-/// [`DubCheckError::Unreachable`] otherwise.
-///
-/// Answers within 30 seconds of asking the DUB. The DUB and People have the
-/// first 20 of them, and the descriptor fetch keeps the last 10. When the
-/// database does not open, or the stack does not load from it, nothing is
-/// fetched and only the People chain of `services` counts.
+/// Returns within 30 seconds of asking the DUB. A [`DubCheckError`] says why
+/// the claim should stop. When the database doesn't open or the stack doesn't
+/// load from it, nothing is fetched. `check_dub_for_claim` in
+/// `stack/claim_check.rs` describes the check.
 // Not a `BundledStack` method: a record method that takes a foreign trait
 // drops the record's `Equatable` and `Hashable` conformance in Swift.
 #[uniffi::export]
