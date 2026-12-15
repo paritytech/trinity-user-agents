@@ -374,8 +374,9 @@ of the caller's accounts. The core decodes it with
 `Content` review, which carries everything the prompt shows: the asking product
 with the name and icon its manifest gives it, the account that signs, the call's
 pallet and function, and the whole call as text. Hosts show it as given. A call
-with the caller's own account needs no prompt. The core does not register or
-broadcast the call yet. Only native signing hosts serve it.
+with the caller's own account needs no prompt. An approved call becomes one of
+the product's durable transactions, described below. Only native signing hosts
+serve it.
 
 ### Durable transactions
 
@@ -416,6 +417,25 @@ The engine decides a claim by finding its extrinsic in a block, because
 whichever claim of that slot landed. NFT transfers that must be paid
 register their claims; a `SmartContractAllowance` request claims PGAS
 directly, without the durable ledger.
+
+### Products' durable transactions
+
+Native signing hosts serve the five `Signing` calls of the
+[durable transactions RFC](https://github.com/paritytech/trinity-user-agents/pull/2507) through
+`product_transactions`, with a product domain on Asset Hub and one on People.
+`createAndSubmitTransaction` registers a call the user confirmed, and the
+domain's policy builds, signs and broadcasts every attempt with the product
+account's key. It retries the failures the product's retry rules name, never a
+`DispatchFailed` one. It gives up as `Abandoned` once the retries or the
+deadline run out, once the origin's account differs from the one it had at
+registration, or once the call no longer decodes. A call waits while nobody is
+signed in. `submitTransaction` registers a
+mortal transaction the product signed, which the engine tracks and never
+rebuilds. Each transaction carries the product's group and key, which
+`product_durable_tx` holds over the ledger. A product reads only its own groups
+through `queryGroup`, `observeGroup` and `listGroups`. A product has at most 16
+live transactions and names each one once. Pairing hosts and the browser answer
+`Unsupported`.
 
 ### NFT purses
 
@@ -808,6 +828,20 @@ nothing. A stream a product reads payment state from is
 `truapi.product_payment.stream_failed` at warning, carrying which stream it
 was, what the host named the failure, and the product where the stream was
 scoped to one, which the balance stream is not.
+
+On iOS every issue carries a trail of the exported markers raised before it,
+which is the only thing the reporting backend attaches to an event, so a
+crash that arrives with a stack trace and nothing else is read by what came
+before it. A marker is on the trail under the name the table gave it, at the
+level it declared, with the attributes that entry declares and nothing else,
+so the trail says what the core and the host were doing without carrying
+anything a provider, a product, a peer or an operating system wrote. The
+automatic sources stay off and a gate admits that one shape, which is what
+holds if a source is turned back on. The trail keeps the newest hundred
+markers, and a marker raised again with the same attributes takes no new
+place, so one raised in a loop cannot stand in for everything before it. A
+core line carrying free text goes on no trail, since no table entry declared
+what it holds.
 
 `Scanner` (`scan`) opens the host's own QR and barcode viewfinder (RFC
 "Host-drawn scanner"). The Android app draws it. Both CLI host roles answer

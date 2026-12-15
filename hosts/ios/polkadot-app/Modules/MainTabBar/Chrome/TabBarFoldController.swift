@@ -25,6 +25,8 @@ final class TabBarFoldController {
     private var foldDerived: TabBarFoldDerived = .none
     /// The keyboard is up. It covers the bar's resting place, so a tucked bar shows no Edge glow or Grab zone.
     private var isKeyboardUp = false
+    /// The user keeps the Docklet always shown, so no drag may fold it.
+    private var isAlwaysShown = false
     private weak var navigationScreen: UIViewController?
     /// The user's tuck or restore. Only a tucked value carries across navigation.
     private var userOverride: TabBarFoldOverride = .none
@@ -77,7 +79,7 @@ final class TabBarFoldController {
 
     func update(context: TabBarChromeContext) {
         if context.screen !== navigationScreen {
-            userOverride = state.carriedOverride
+            userOverride = state.carriedOverride(isAlwaysShown: isAlwaysShown)
         }
         foldDerived = context.foldDerived
         navigationScreen = context.screen
@@ -99,8 +101,13 @@ final class TabBarFoldController {
     func resolvedState(for context: TabBarChromeContext) -> TabBarVisibilityState {
         let override = context.screen === navigationScreen
             ? userOverride
-            : state.carriedOverride
-        return TabBarVisibilityState(derived: context.foldDerived, override: override)
+            : state.carriedOverride(isAlwaysShown: isAlwaysShown)
+        return TabBarVisibilityState(
+            derived: context.foldDerived,
+            override: override,
+            isAlwaysShown: isAlwaysShown,
+            isKeyboardUp: isKeyboardUp
+        )
     }
 
     /// Moves the chrome toward `state` in sync with a navigation transition. Unlike `apply(state:)`
@@ -167,7 +174,12 @@ final class TabBarFoldController {
 
     /// Whether a pan with `translation` may fold the Docklet. A bar still settling takes a wider cone.
     func acceptsPan(translation: CGVector) -> Bool {
-        motion.acceptsPan(translation: translation)
+        !isAlwaysShown && motion.acceptsPan(translation: translation)
+    }
+
+    /// Whether a drag from the Grab zone may bring the Docklet back.
+    var acceptsGrabPan: Bool {
+        !isAlwaysShown
     }
 
     /// The screen edge the Docklet rests past when tucked.
@@ -214,14 +226,31 @@ final class TabBarFoldController {
         rescheduleAutoHide()
     }
 
+    /// Turns the always-shown setting on or off. Turning it on restores a tucked Docklet to Shown along its Path and
+    /// drops any tuck the user chose. Turning it off moves nothing: a Shown Docklet on a tucked-derived screen stays
+    /// Shown as the screen's override.
+    func setAlwaysShown(_ isOn: Bool) {
+        isAlwaysShown = isOn
+        setAutoHideBlocked(.alwaysShown, isOn)
+        if isOn {
+            userOverride = .none
+            apply(state: policyState, isUserDriven: true)
+        } else if state == .shown, foldDerived == .tucked {
+            userOverride = .shown
+        }
+    }
+
     /// Records whether the keyboard is up, which blocks the auto-hide. A rising keyboard tucks a shown bar on the
     /// quiet settle when `tucksShownBar` allows it, and the Edge glow and Grab zone stay away until it drops.
+    /// While always shown, a falling keyboard settles the bar back to Shown.
     func setKeyboardUp(_ isUp: Bool, tucksShownBar: Bool) {
         setAutoHideBlocked(.keyboardUp, isUp)
         guard isUp != isKeyboardUp else { return }
         isKeyboardUp = isUp
         if isUp, tucksShownBar, state == .shown, !isDragging, !UIAccessibility.isVoiceOverRunning {
             tuckQuietly(announcing: nil)
+        } else if !isUp, isAlwaysShown {
+            releaseKeyboardTuck()
         } else if state == .tucked, !isDragging, !motion.isSettling {
             writeTransform(dockletTransform())
         }
@@ -234,7 +263,12 @@ private extension TabBarFoldController {
     }
 
     var policyState: TabBarVisibilityState {
-        TabBarVisibilityState(derived: foldDerived, override: userOverride)
+        TabBarVisibilityState(
+            derived: foldDerived,
+            override: userOverride,
+            isAlwaysShown: isAlwaysShown,
+            isKeyboardUp: isKeyboardUp
+        )
     }
 
     var geometry: DockletGeometry {
@@ -498,6 +532,12 @@ private extension TabBarFoldController {
             playSettleCopy(from: now)
         }
         rescheduleAutoHide()
+    }
+
+    /// Drops the keyboard tuck and settles along the Path to the policy state, which is Shown while always shown.
+    func releaseKeyboardTuck() {
+        userOverride = .none
+        apply(state: policyState)
     }
 
     /// A settle has landed. A tuck that lands tucked is announced, and the session's first one arms the peek.

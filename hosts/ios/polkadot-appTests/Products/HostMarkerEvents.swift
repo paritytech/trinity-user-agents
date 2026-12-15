@@ -28,6 +28,34 @@ let hostOriginTags = [
 /// The origin keys that are counts rather than text, so Sentry holds them as extras.
 let hostOriginExtras: [String: HostEventValue] = ["host.app_build": .integer(456)]
 
+/// The trail entry the core's marker table builds for `target`.
+///
+/// It carries the same declared attributes as that marker's event, each in the
+/// shape a trail holds it, so a key the table stops declaring fails here too.
+func expectedHostMarkerCrumb(
+    _ target: String,
+    level: HostLogLevel,
+    attributes: [String: HostLogAttribute] = [:]
+) -> RecordingHostBreadcrumbRecorder.Crumb {
+    var declared: [String: HostLogAttribute] = [:]
+
+    for (key, value) in hostOriginTags {
+        declared[key] = .text(value)
+    }
+
+    for (key, value) in hostOriginExtras {
+        if case let .integer(number) = value {
+            declared[key] = .count(number)
+        }
+    }
+
+    return RecordingHostBreadcrumbRecorder.Crumb(
+        marker: target,
+        level: level,
+        attributes: declared.merging(attributes) { _, new in new }
+    )
+}
+
 /// The host event the core's marker table builds for `target`, spelled out field by field.
 func expectedHostMarkerEvent(
     _ target: String,

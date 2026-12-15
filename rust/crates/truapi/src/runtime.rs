@@ -473,6 +473,15 @@ impl ProductConnection {
 		&self.services
 	}
 
+	/// Products' durable transactions. `Unsupported` on a host that runs no
+	/// durable engine, such as a pairing host.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub fn product_transactions<E>(
+		&self,
+	) -> Result<&crate::product_transactions::ProductTransactions, CallError<E>> {
+		self.services.product_transactions().ok_or(CallError::Unsupported)
+	}
+
 	fn permissions_service(&self) -> PermissionsService<'_, dyn Platform, dyn Platform> {
 		PermissionsService::new(
 			self.platform.as_ref(),
@@ -778,6 +787,20 @@ impl ProductConnection {
 		Subscription::new(self.renderer.subscribe(self.core_instance).filter(move |item| {
 			core::future::ready(item.as_ref().map_or(true, |item| connection.delivers(item)))
 		}))
+	}
+
+	/// Record one side of this product's card when the host keeps faces for offline display.
+	pub fn record_pocket_face(
+		&self,
+		card_id: &str,
+		side: latest::PocketCardSide,
+	) -> Option<crate::PocketFaceRecorder> {
+		Some(self.services.pocket_face_store()?.open_recorder(
+			self.product_id(),
+			card_id,
+			side,
+			&self.services.spawner,
+		))
 	}
 
 	/// Records that this connection's product drew the back of `card_id`, so
