@@ -9,7 +9,8 @@ use core::{future::Future, ops::ControlFlow, time::Duration};
 use subxt::utils::H256;
 
 use super::{
-	address_prefix::AddressPrefix, chain_property, host_chain::HostChain, native_token::NativeToken,
+	address_prefix::AddressPrefix, chain_property::ChainProperty, host_chain::HostChain,
+	native_token::NativeToken,
 };
 use crate::{
 	chain::{ChainSpec, WatchedStorage},
@@ -67,9 +68,8 @@ impl<C: ChainSpec + WatchedStorage> ChainPropertyReads<C> {
 	///
 	/// [`StackServices::chain_config`]: super::StackServices::chain_config
 	pub async fn run(self, chains: Vec<HostChain>, changed: impl Fn()) {
-		let known_prefixes = chain_property::stored::<AddressPrefix>(&self.db, &chains)
-			.await
-			.unwrap_or_else(|error| {
+		let known_prefixes =
+			AddressPrefix::stored(&self.db, &chains).await.unwrap_or_else(|error| {
 				tracing::warn!(
 					"reading every chain's address prefix, since none can be looked up: {error}"
 				);
@@ -92,12 +92,7 @@ impl<C: ChainSpec + WatchedStorage> ChainPropertyReads<C> {
 		if token.is_none() {
 			tracing::warn!("the spec of the stack's {} chain names no native token", chain.role);
 		}
-		tell_host(
-			chain,
-			"native token",
-			chain_property::store(&self.db, chain, token).await,
-			changed,
-		);
+		tell_host(chain, "native token", NativeToken::store(&self.db, chain, token).await, changed);
 	}
 
 	async fn keep_prefix(&self, chain: &HostChain, changed: &impl Fn()) {
@@ -119,7 +114,7 @@ impl<C: ChainSpec + WatchedStorage> ChainPropertyReads<C> {
 		tell_host(
 			chain,
 			"address prefix",
-			chain_property::store(&self.db, chain, prefix).await,
+			AddressPrefix::store(&self.db, chain, prefix).await,
 			changed,
 		);
 	}

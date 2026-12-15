@@ -6,9 +6,8 @@ use serde_json::{Map, Value, json};
 use truapi::latest::ChainIdentifier;
 
 use super::{
-	StackServices, address_prefix::AddressPrefix, chain_property, host_chain::HostChain,
-	native_token::NativeToken, payment_asset::PaymentAssetFacts,
-	payment_asset_reads::PaymentAssetChains,
+	StackServices, address_prefix::AddressPrefix, host_chain::HostChain, native_token::NativeToken,
+	payment_asset::PaymentAssetFacts, payment_asset_reads::PaymentAssetChains,
 };
 use crate::store::{Db, DbError, core_db_config};
 
@@ -129,6 +128,8 @@ impl StackServices {
 	/// What the core database in `directory` keeps for these services'
 	/// chains.
 	async fn stored(&self, directory: &Path) -> Result<Kept, DbError> {
+		use super::chain_property::ChainProperty;
+
 		let db = Db::open(core_db_config(directory)).await?;
 		let payment_asset = match PaymentAssetChains::of(self) {
 			Some(chains) => chains.stored_facts(&db).await?,
@@ -136,8 +137,8 @@ impl StackServices {
 		};
 		Ok(Kept {
 			payment_asset,
-			native_tokens: chain_property::stored(&db, &self.chains).await?,
-			address_prefixes: chain_property::stored(&db, &self.chains).await?,
+			native_tokens: NativeToken::stored(&db, &self.chains).await?,
+			address_prefixes: AddressPrefix::stored(&db, &self.chains).await?,
 		})
 	}
 }

@@ -20,6 +20,7 @@ use super::*;
 use crate::{
 	chain::{HashAndNumber, Node, RawStorageChanges, StorageSnapshot, WatchedHead, serve},
 	chain_runtime::ChainRuntime,
+	stack::fixtures,
 	store::open_memory_core_db,
 	time::{PendingTimer, RealTimer, RecordingTimer, Timer, within},
 };
@@ -27,18 +28,11 @@ use crate::{
 const RELAY: [u8; 32] = [0x91; 32];
 const BULLETIN: [u8; 32] = [0x27; 32];
 
-fn chain(role: &str, chain_id: &str, genesis: [u8; 32]) -> HostChain {
-	HostChain {
-		role: role.to_owned(),
-		chain_id: chain_id.to_owned(),
-		genesis_hash: genesis,
-		rpc: Vec::new(),
-		cache_key: "first".to_owned(),
-	}
-}
-
 fn chains() -> Vec<HostChain> {
-	vec![chain("Relay", "release-relay", RELAY), chain("Bulletin", "release-bulletin", BULLETIN)]
+	vec![
+		fixtures::chain("Relay", "release-relay", RELAY, "first"),
+		fixtures::chain("Bulletin", "release-bulletin", BULLETIN, "first"),
+	]
 }
 
 fn dot() -> Value {
@@ -222,8 +216,8 @@ fn run(specs: Specs, db: &Db) -> Run {
 	let reads = ChainPropertyReads { chain: specs, db: db.clone() };
 	let host_told = Mutex::new(0);
 	executor::block_on(reads.run(chains(), || *host_told.lock().unwrap() += 1));
-	let tokens = executor::block_on(chain_property::stored(db, &chains())).unwrap();
-	let prefixes = executor::block_on(chain_property::stored(db, &chains())).unwrap();
+	let tokens = executor::block_on(NativeToken::stored(db, &chains())).unwrap();
+	let prefixes = executor::block_on(AddressPrefix::stored(db, &chains())).unwrap();
 	let runtime_reads = *runtime_reads.lock().unwrap();
 	let host_told = host_told.into_inner().unwrap();
 	Run { waits: timer.waits(), runtime_reads, tokens, prefixes, host_told }
@@ -325,7 +319,7 @@ fn a_runtime_without_a_usable_prefix_keeps_none_and_is_read_again() {
 fn a_chain_that_cannot_be_read_keeps_its_token_and_holds_up_no_other() {
 	let db = open_memory_core_db();
 	let earlier = NativeToken { symbol: "DOT".to_owned(), decimals: 10 };
-	executor::block_on(chain_property::store(&db, &chains()[0], Some(earlier))).unwrap();
+	executor::block_on(NativeToken::store(&db, &chains()[0], Some(earlier))).unwrap();
 	let specs = Specs::new(vec![refused()], vec![Ok(dot())]).runtime_unreachable(RELAY, usize::MAX);
 	let reads = ChainPropertyReads { chain: specs.waiting_on(PendingTimer), db: db.clone() };
 	let (tell, told) = mpsc::unbounded();
@@ -340,8 +334,8 @@ fn a_chain_that_cannot_be_read_keeps_its_token_and_holds_up_no_other() {
 	);
 	assert_eq!(
 		executor::block_on(async {
-			let tokens = chain_property::stored(&db, &chains()).await?;
-			Ok::<_, DbError>((tokens, chain_property::stored(&db, &chains()).await?))
+			let tokens = NativeToken::stored(&db, &chains()).await?;
+			Ok::<_, DbError>((tokens, AddressPrefix::stored(&db, &chains()).await?))
 		})
 		.unwrap(),
 		(kept(&["release-bulletin", "release-relay"]), prefixes(&["release-bulletin"]))
