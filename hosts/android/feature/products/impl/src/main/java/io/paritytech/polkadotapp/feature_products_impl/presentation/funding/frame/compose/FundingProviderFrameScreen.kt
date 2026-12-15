@@ -71,7 +71,7 @@ fun FundingProviderFrameScreen(viewModel: FundingProviderFrameViewModel) {
                     onPickFiles = viewModel::pickFiles,
                 )
             } else {
-                ProductWebViewHost(modifier = modifier, webView = webView)
+                ProductWebViewHost(modifier = modifier, webView = webView, safeArea = null)
             }
         },
         onBack = onBack,

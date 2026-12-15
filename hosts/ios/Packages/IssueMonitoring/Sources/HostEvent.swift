@@ -11,6 +11,10 @@ public enum HostEventValue: Sendable, Equatable {
 /// A native host event: tags are indexed, extras are not, and `fingerprint` is
 /// what the reporting backend groups on, so one name stays one group.
 public struct HostEvent: Sendable, Equatable {
+    /// The value of the `tag` attribute Sentry holds a host event under, which
+    /// keeps them apart from the `truapi.` lines on that attribute.
+    static let logTag = "host.telemetry"
+
     public let name: String
     public let level: HostLogLevel
     public let fingerprint: [String]
@@ -24,7 +28,7 @@ public struct HostEvent: Sendable, Equatable {
     /// the backend as a structured context rather than as extras.
     public init(
         name: String,
-        level: HostLogLevel = .info,
+        level: HostLogLevel,
         fingerprint: [String]? = nil,
         tags: [String: String],
         extras: [String: HostEventValue],
@@ -44,7 +48,7 @@ public struct HostEvent: Sendable, Equatable {
         name: String,
         origin: HostEventOrigin,
         monotonicMilliseconds: Int,
-        level: HostLogLevel = .info,
+        level: HostLogLevel,
         fingerprint: [String]? = nil,
         tags: [String: String] = [:],
         extras: [String: HostEventValue] = [:],

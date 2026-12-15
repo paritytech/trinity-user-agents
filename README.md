@@ -369,8 +369,9 @@ of the caller's accounts. The core decodes it with
 `Content` review, which carries everything the prompt shows: the asking product
 with the name and icon its manifest gives it, the account that signs, the call's
 pallet and function, and the whole call as text. Hosts show it as given. A call
-with the caller's own account needs no prompt. The core does not register or
-broadcast the call yet. Only native signing hosts serve it.
+with the caller's own account needs no prompt. An approved call becomes one of
+the product's durable transactions, described below. Only native signing hosts
+serve it.
 
 ### Durable transactions
 
@@ -411,6 +412,25 @@ The engine decides a claim by finding its extrinsic in a block, because
 whichever claim of that slot landed. NFT transfers that must be paid
 register their claims; a `SmartContractAllowance` request claims PGAS
 directly, without the durable ledger.
+
+### Products' durable transactions
+
+Native signing hosts serve the five `Signing` calls of the
+[durable transactions RFC](https://github.com/paritytech/trinity-user-agents/pull/2507) through
+`product_transactions`, with a product domain on Asset Hub and one on People.
+`createAndSubmitTransaction` registers a call the user confirmed, and the
+domain's policy builds, signs and broadcasts every attempt with the product
+account's key. It retries the failures the product's retry rules name, never a
+`DispatchFailed` one. It gives up as `Abandoned` once the retries or the
+deadline run out, once the origin's account differs from the one it had at
+registration, or once the call no longer decodes. A call waits while nobody is
+signed in. `submitTransaction` registers a
+mortal transaction the product signed, which the engine tracks and never
+rebuilds. Each transaction carries the product's group and key, which
+`product_durable_tx` holds over the ledger. A product reads only its own groups
+through `queryGroup`, `observeGroup` and `listGroups`. A product has at most 16
+live transactions and names each one once. Pairing hosts and the browser answer
+`Unsupported`.
 
 ### NFT purses
 
@@ -754,19 +774,18 @@ and on earlier iOS, and `calendar access is turned off` on both. Android fails
 with `the app is not open to ask for alarms` when it cannot show the exact
 alarm prompt. The `truapi` runtime tests cover the product gate, the start-time check, a call
 withdrawn before it reaches the host, the absence of any permission prompt, the
-reply in each version, and host failures. Android and iOS hosts with Sentry enabled report the reminder
-lifecycle through `host.reminder.*` Sentry events without changing reminder
-delivery or cleanup.
+reply in each version, and host failures. Both hosts keep their reminder steps
+on the device, since a step that records normal progress carries no severity
+and so can never be named in the core's marker table.
 
-iOS hosts with Sentry enabled report the steps of each product notification
-through `host.product_notification.*` events, tagged with
-`product_notification.product_id`. An event of a booking that has an id
-carries it as the extra `product_notification.id`. A booking that failed on
-the store or the system leaves through the core's marker table instead, as
+On iOS a product notification leaves the device only through the core's marker
+table. A booking that failed on the store or the system is
 `truapi.product_notification.not_scheduled` at error, and one refused at the
-slot limit as `truapi.product_notification.limit_reached` at warning. Each
+slot limit is `truapi.product_notification.limit_reached` at warning. Each
 carries only the keys the table declares for it, which is where their names,
-their levels and their grouping are settled.
+their levels and their grouping are settled. The steps of a booking that went
+normally stay on the device, as do the iOS host's own chain and session lines,
+so nothing a provider or an operating system wrote leaves with them.
 
 iOS hosts report a product's payments through the table as well. A payment
 that ended in a failed status is `truapi.product_payment.failed` at warning,
@@ -781,17 +800,17 @@ stream a product reads payment state from is
 was, the type behind the failure, and the product where the stream was scoped
 to one, which the balance stream is not.
 
-Android hosts with Sentry enabled report the steps of each product
-notification through `host.product_notification.*` events, tagged with
-`product_notification.product_id`. An event of a booking that has an id
-carries it as the extra `product_notification.id`. A booking that broke
-leaves through the core's marker table instead, as
+On Android a product notification leaves the device only through the core's
+marker table. A booking that broke is
 `truapi.product_notification.not_scheduled` at error, and one refused at the
-slot limit as `truapi.product_notification.limit_reached` at warning. A
+slot limit is `truapi.product_notification.limit_reached` at warning. A
 booking breaks when its new id is already taken, when the system refuses its
 alarm, or when the store fails to read the bookings or to save this one. Each
 marker carries only the keys the table declares for it, which is where their
-names, their levels and their grouping are settled.
+names, their levels and their grouping are settled. The steps of a booking
+that went normally stay on the device, as do the Android host's own chain and
+session lines, so nothing a provider or an operating system wrote leaves with
+them.
 
 Android hosts report a product's payments through the table as well. A payment
 that ended in a failed status is `truapi.product_payment.failed` at warning,
@@ -804,6 +823,20 @@ nothing. A stream a product reads payment state from is
 `truapi.product_payment.stream_failed` at warning, carrying which stream it
 was, what the host named the failure, and the product where the stream was
 scoped to one, which the balance stream is not.
+
+On iOS every issue carries a trail of the exported markers raised before it,
+which is the only thing the reporting backend attaches to an event, so a
+crash that arrives with a stack trace and nothing else is read by what came
+before it. A marker is on the trail under the name the table gave it, at the
+level it declared, with the attributes that entry declares and nothing else,
+so the trail says what the core and the host were doing without carrying
+anything a provider, a product, a peer or an operating system wrote. The
+automatic sources stay off and a gate admits that one shape, which is what
+holds if a source is turned back on. The trail keeps the newest hundred
+markers, and a marker raised again with the same attributes takes no new
+place, so one raised in a loop cannot stand in for everything before it. A
+core line carrying free text goes on no trail, since no table entry declared
+what it holds.
 
 `Scanner` (`scan`) opens the host's own QR and barcode viewfinder (RFC
 "Host-drawn scanner"). The Android app draws it. Both CLI host roles answer

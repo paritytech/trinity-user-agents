@@ -1161,6 +1161,33 @@ fn the_node_of_a_hop_file_is_one_the_stack_lists() {
 	);
 }
 
+// A HOP file has at least one byte and at most what the native chat sends.
+#[test]
+fn a_hop_file_is_bounded_in_size() {
+	let listed = listed_hop_nodes();
+	assert_eq!(
+		validate_chat_media_resource(
+			"media",
+			hop(LISTED_HOP_NODE, CHAT_HOP_FILE_MAX_BYTES),
+			&listed
+		),
+		Ok(hop(LISTED_HOP_NODE, CHAT_HOP_FILE_MAX_BYTES))
+	);
+	assert_eq!(
+		validate_chat_media_resource(
+			"media",
+			hop(LISTED_HOP_NODE, CHAT_HOP_FILE_MAX_BYTES + 1),
+			&listed
+		),
+		Err(ChatFieldError::TooLong { field: "media", limit: CHAT_HOP_FILE_MAX_BYTES as usize })
+	);
+	// A file with zero bytes is empty, not too long.
+	assert_eq!(
+		validate_chat_media_resource("media", hop(LISTED_HOP_NODE, 0), &listed),
+		Err(ChatFieldError::Empty { field: "media" })
+	);
+}
+
 // The core checks every media item, wherever a message carries one.
 #[test]
 fn a_feed_update_or_preview_names_only_listed_hop_nodes() {
@@ -1309,7 +1336,7 @@ fn a_message_body_is_bounded_in_text() {
 }
 
 #[test]
-fn a_message_is_screened_in_every_identifier() {
+fn a_message_is_screened_in_every_identifier_and_bounded_in_reactions() {
 	assert_eq!(
 		validate_chat_message(text_message(" m1 "), &[]),
 		Err(ChatFieldError::NotCanonical { field: "messageId" })
@@ -1317,6 +1344,23 @@ fn a_message_is_screened_in_every_identifier() {
 	assert_eq!(
 		validate_chat_message(text_message("m\u{200d}1"), &[]),
 		Err(ChatFieldError::UnsafeCharacter { field: "messageId" })
+	);
+	let reacted = |count: usize| ChatMessage {
+		reactions: (0..count)
+			.map(|index| ChatReactionSummary {
+				// One distinct emoji of the Emoticons block for each reaction.
+				emoji: char::from_u32(0x1f600 + index as u32).expect("an emoji").to_string(),
+				count: 1,
+				reacted_by_user: false,
+				unseen: false,
+			})
+			.collect(),
+		..text_message("m1")
+	};
+	assert!(validate_chat_message(reacted(CHAT_REACTIONS_MAX), &[]).is_ok());
+	assert_eq!(
+		validate_chat_message(reacted(CHAT_REACTIONS_MAX + 1), &[]),
+		Err(ChatFieldError::TooMany { field: "reactions", limit: CHAT_REACTIONS_MAX })
 	);
 	assert_eq!(
 		validate_chat_feed_update(
@@ -1435,11 +1479,11 @@ fn room_declarations_are_bounded_as_the_limits_say() {
 		icon: ChatIconChange::Keep,
 		placeholder: None,
 	};
-	validate_chat_room_metadata(metadata(CHAT_BODY_MAX_BYTES))
-		.expect("a description as long as a message body is a description");
+	validate_chat_room_metadata(metadata(CHAT_DESCRIPTION_MAX_BYTES))
+		.expect("a description at the bound is a description");
 	assert_eq!(
-		validate_chat_room_metadata(metadata(CHAT_BODY_MAX_BYTES + 1)),
-		Err(ChatFieldError::TooLong { field: "description", limit: CHAT_BODY_MAX_BYTES })
+		validate_chat_room_metadata(metadata(CHAT_DESCRIPTION_MAX_BYTES + 1)),
+		Err(ChatFieldError::TooLong { field: "description", limit: CHAT_DESCRIPTION_MAX_BYTES })
 	);
 	assert_eq!(
 		validate_chat_room_metadata(ChatRoomMetadata {
@@ -1470,11 +1514,11 @@ fn room_declarations_are_bounded_as_the_limits_say() {
 
 	// The core bounds the empty-room text as it bounds a description.
 	let placeholder = |text: String| ChatRoomMetadata { placeholder: Some(text), ..metadata(0) };
-	validate_chat_room_metadata(placeholder("x".repeat(CHAT_BODY_MAX_BYTES)))
-		.expect("an empty-room text as long as a message body is an empty-room text");
+	validate_chat_room_metadata(placeholder("x".repeat(CHAT_DESCRIPTION_MAX_BYTES)))
+		.expect("an empty-room text at the bound is an empty-room text");
 	assert_eq!(
-		validate_chat_room_metadata(placeholder("x".repeat(CHAT_BODY_MAX_BYTES + 1))),
-		Err(ChatFieldError::TooLong { field: "placeholder", limit: CHAT_BODY_MAX_BYTES })
+		validate_chat_room_metadata(placeholder("x".repeat(CHAT_DESCRIPTION_MAX_BYTES + 1))),
+		Err(ChatFieldError::TooLong { field: "placeholder", limit: CHAT_DESCRIPTION_MAX_BYTES })
 	);
 
 	// An image badge has the sources of an icon. An activity line is display
@@ -1842,7 +1886,7 @@ fn a_chat_host_without_declarations_answers_unsupported_for_each_change() {
 			},
 			true,
 		)),
-		unsupported
+		Ok(ChatFeedOutcome::Unsupported)
 	);
 }
 

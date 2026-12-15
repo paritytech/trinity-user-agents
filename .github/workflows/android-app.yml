@@ -100,8 +100,20 @@ jobs:
           SENTRY_PROJECT: ci
           TERMS_OF_USE_URL: https://example.invalid/terms
           ALL_UNIT_TESTS: ${{ inputs.tree }}
+        # gradle.properties gives Gradle and the Kotlin daemon 8 GB each, which
+        # would fill this runner's 16 GB once the unit test workers start.
+        # Capped here as the nightly and device preview are, so local builds
+        # keep their settings. Memory is printed every 30 seconds so a build
+        # that still stalls leaves its last reading.
         run: |
           set -euo pipefail
+          free -m
+          while sleep 30; do
+            free -m | awk '/^Mem:/ { m = "used=" $3 "M available=" $7 "M" }
+              /^Swap:/ { print "memory: " m " swap=" $3 "M" }'
+          done &
+          sampler=$!
+          trap 'kill "${sampler}" 2>/dev/null || true' EXIT
           tasks=(:feature:products:impl:testReleaseUnitTest :bindings:truapi-host:compileDebugAndroidTestKotlin)
           tasks+=(-Ptruapi.stackBuildConfig.release=stacks/release.build.json)
           if [ "$ALL_UNIT_TESTS" = true ]; then
@@ -109,7 +121,9 @@ jobs:
           else
             tasks+=(--configure-on-demand)
           fi
-          ./gradlew --continue "${tasks[@]}"
+          ./gradlew --continue "${tasks[@]}" \
+            "-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g" \
+            "-Pkotlin.daemon.jvmargs=-Xmx4g"
 
   detekt:
     name: Detekt
