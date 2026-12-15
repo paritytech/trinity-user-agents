@@ -90,7 +90,8 @@
     <string name="pick_username_action_clear">Clear</string>
     <string name="pick_username_action_claim">Get username</string>
 
-    <string name="username_error_verification_unavailable">Google Play services aren\'t available on this device, so it can\'t be verified. Contact support for a build that works without them.</string>
+    <string name="username_error_verification_unavailable">Google Play services aren\'t available on this device, so it can\'t be verified. Get the version that works without them at %1$s.</string>
+    <string name="polkadot_downloads_address" translatable="false">polkadot.com/downloads</string>
     <string name="username_error_verification_rejected">We couldn\'t verify this device. Rooted devices and custom ROMs aren\'t supported.</string>
     <string name="username_error_verification_busy">Device verification is temporarily unavailable. Try again in a moment.</string>
     <string name="username_error_unknown">Couldn\'t check this username. Try again.</string>
@@ -231,9 +232,6 @@
 
     <string name="chat_file_download_worker_notification_title">Downloading attachment…</string>
     <string name="chat_file_download_worker_notification_message">Downloading an attachment</string>
-
-    <string name="tracked_extrinsic_worker_notification_title">Submitting transaction…</string>
-    <string name="tracked_extrinsic_worker_notification_message">Waiting for confirmation</string>
 
     <string name="video_game_pill_waiting_countdown_label">Game starting in</string>
     <string name="video_game_pill_in_progress_label">Game live</string>
