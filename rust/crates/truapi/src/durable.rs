@@ -9,7 +9,6 @@
 //! defer a transaction for a [`SubmissionPolicy`] to build, and a policy
 //! builds again any failure it accepts to retry.
 
-#[macro_use]
 mod dao;
 mod engine;
 mod ladder;
@@ -26,7 +25,7 @@ pub use testing::{
 	FakeChain, GENESIS, block, block_hash, engine_on, engine_with, extrinsic, live_engine,
 };
 
-pub use dao::{group, group_exists, undecided_entries};
+pub use dao::{LIVE_STATUSES, STATUS_COLUMNS, group, group_exists, undecided_entries};
 pub use engine::{
 	DeferredSubmission, DurableDeps, DurableRequest, DurableSubmission, DurableTxEngine,
 	DurableWorkObserver, EmptyRequest, RecoveryError, RegistrationError,
