@@ -4,6 +4,7 @@ import PolkadotUI
 import Foundation_iOS
 import SubstrateSdk
 import ChainRegistry
+import UIKit.UIImage
 
 protocol ContactsListViewModelMaking {
     func createViewModel(
@@ -52,6 +53,8 @@ extension ContactsListViewModelFactory: ContactsListViewModelMaking {
 
             let messageDate: Date? = chat.message.map { Date.fromChatTimestamp($0.timestamp) }
             let unreadCount = chat.unreadDisplayMessageCount
+            let decoration = chat.roomListDecoration
+            let activity = decoration?.activity
 
             let lastMessage = lastMessageText(
                 for: chatWithPeerMetadata,
@@ -70,11 +73,13 @@ extension ContactsListViewModelFactory: ContactsListViewModelMaking {
                 avatarViewModel: avatarViewModel,
                 icon: iconViewModelFactory.createViewModel(from: peerMetadata.icon),
                 sender: peerMetadata.name,
-                message: lastMessage,
-                messageKind: messageKind(for: chat.message),
+                message: activity?.text ?? lastMessage,
+                messageKind: activity == nil ? messageKind(for: chat.message) : .default,
                 date: messageDate,
                 hasReaction: chat.hasIncomingReaction,
                 unreadCount: unreadCount,
+                badgeImage: decoration?.badgeImage.map(badgeImage(for:)),
+                isMessageOngoing: activity?.ongoing ?? false,
                 accessibilityId: nil
             )
             let identifiable = IdentifiableContentConfiguration(
@@ -93,6 +98,14 @@ extension ContactsListViewModelFactory: ContactsListViewModelMaking {
 }
 
 private extension ContactsListViewModelFactory {
+    /// The inline image badge of a product room.
+    func badgeImage(for data: Data) -> DSChatListBadgeImage {
+        DSChatListBadgeImage(
+            key: data.base64EncodedString(),
+            viewModel: StaticImageViewModel(image: UIImage(data: data))
+        )
+    }
+
     func messageKind(for message: Chat.LocalMessage?) -> DSChatMessage.Kind {
         guard let message else { return .default }
 

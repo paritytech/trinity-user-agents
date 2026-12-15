@@ -45,7 +45,8 @@ struct RustChatExecutionBridgeTests {
         try await bridge.setRoomFooter(roomId: "r", footer: .empty)
         try await bridge.setRoomFooter(roomId: "r", footer: .textInput)
 
-        #expect(api.roomFooters.map(\.footer) == [.empty, .textInput])
+        // The text input is the default footer, so the store keeps none for it.
+        #expect(api.roomFooters.map(\.footer) == [.empty, nil])
         #expect(api.roomFooters.map(\.roomId) == ["r", "r"])
     }
 

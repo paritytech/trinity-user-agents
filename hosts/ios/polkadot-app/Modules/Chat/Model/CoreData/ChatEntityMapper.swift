@@ -68,17 +68,20 @@ extension ChatModelMapper: CoreDataMapperProtocol {
                 peerSeenOrder: peerSeenOrder
             )
         case let .chatExtension(extId, roomId):
-            let unreadCount = Self.nonReactionUnreadCount(for: entity)
+            // The host facts of the room. The chat list applies the declarations of the product to them with the
+            // rules of the core (`ChatListRows`).
+            let declarations = entity.roomMetadata.map { Chat.RoomDeclarations(entity: $0) }
 
             return DataProviderModel(
                 peer: .chatExtension(extId, roomId: roomId),
                 message: lastDisplayMessage,
-                unreadDisplayMessageCount: unreadCount,
+                unreadDisplayMessageCount: Self.nonReactionUnreadCount(for: entity),
                 hasIncomingReaction: hasIncomingReaction,
                 createdAt: entity.createdAt,
                 roomMetadata: roomMetadata,
                 peerSeenOrder: peerSeenOrder,
-                roomFooter: entity.footer.flatMap(Chat.RoomFooter.init(storedValue:))
+                roomFooter: entity.footer.flatMap(Chat.RoomFooter.init(storedValue:)),
+                roomDeclarations: declarations
             )
         }
     }
@@ -106,15 +109,14 @@ extension ChatModelMapper: CoreDataMapperProtocol {
         case .chatExtension:
             entity.createdAt = model.createdAt
 
+            // A model without room metadata does not delete the stored room. The stored room also keeps the
+            // declarations of the product, and only a delete of the chat removes them.
             if let metadata = model.roomMetadata {
                 let metadataEntity = try entity.roomMetadata ?? context.insertNew(CDChatRoomMetadata.self)
 
                 ChatRoomMetadataEntityMapper().populate(entity: metadataEntity, from: metadata)
 
                 entity.roomMetadata = metadataEntity
-            } else if let existing = entity.roomMetadata {
-                context.delete(existing)
-                entity.roomMetadata = nil
             }
         }
     }

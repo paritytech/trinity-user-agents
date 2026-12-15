@@ -1,5 +1,6 @@
 import Foundation
 import AsyncExtensions
+import TrUAPIHost
 @testable import polkadot_app
 
 /// Records the chat calls `RustChatExecutionBridge` makes. Conforms to the
@@ -14,8 +15,23 @@ final class RecordingChatMessaging: ProductChatMessaging, @unchecked Sendable {
     private(set) var sentMessages: [Chat.LocalMessage.Content] = []
     private(set) var sentRoomIds: [String] = []
     private(set) var createdRooms: [Chat.RoomMetadata] = []
-    private(set) var roomFooters: [(roomId: String, footer: Chat.RoomFooter)] = []
+    private(set) var roomFooters: [(roomId: String, footer: Chat.RoomFooter?)] = []
     private(set) var subscribeRoomsCallCount = 0
+    private(set) var roomPreviews: [(roomId: String, preview: ChatRoomPreview)] = []
+    struct RoomMetadataCall: Equatable {
+        let roomId: String
+        let name: String
+        let icon: Chat.RoomIconChange
+        let placeholder: String?
+    }
+
+    private(set) var roomMetadata: [RoomMetadataCall] = []
+    private(set) var deletedRoomIds: [String] = []
+
+    /// Rooms that every room call refuses with `ChatRoomError.unknownRoom`.
+    var unknownRooms: Set<String> = []
+    var declarations = Chat.RoomDeclarations(entity: nil)
+    private(set) var roomRequests: [Chat.RoomCreationRequest] = []
 
     func sendMessage(_ content: Chat.LocalMessage.Content, roomId: String) async throws -> String {
         if let sendMessageError { throw sendMessageError }
@@ -29,8 +45,44 @@ final class RecordingChatMessaging: ProductChatMessaging, @unchecked Sendable {
         return createRoomStatus
     }
 
-    func setRoomFooter(roomId: String, footer: Chat.RoomFooter) async throws {
+    func createRoom(_ request: Chat.RoomCreationRequest) async throws -> Chat.RoomCreationStatus {
+        roomRequests.append(request)
+        return createRoomStatus
+    }
+
+    func setRoomFooter(roomId: String, footer: Chat.RoomFooter?) async throws {
         roomFooters.append((roomId, footer))
+    }
+
+    func deleteRoom(roomId: String) async throws {
+        deletedRoomIds.append(roomId)
+    }
+
+    func setRoomPreview(roomId: String, preview: ChatRoomPreview) async throws {
+        try requireRoom(roomId)
+        roomPreviews.append((roomId, preview))
+    }
+
+    func setRoomMetadata(roomId: String, name: String, icon: Chat.RoomIconChange, placeholder: String?) async throws {
+        try requireRoom(roomId)
+        roomMetadata.append(RoomMetadataCall(roomId: roomId, name: name, icon: icon, placeholder: placeholder))
+    }
+
+    func roomDeclarations(roomId: String) async throws -> Chat.RoomDeclarations {
+        try requireRoom(roomId)
+        return declarations
+    }
+
+    var feedOutcome = ChatFeedOutcome.applied
+    private(set) var feedUpdates: [(roomId: String, update: ChatFeedUpdate, persist: Bool)] = []
+
+    func applyFeedUpdate(roomId: String, update: ChatFeedUpdate, persist: Bool) async throws -> ChatFeedOutcome {
+        feedUpdates.append((roomId, update, persist))
+        return feedOutcome
+    }
+
+    private func requireRoom(_ roomId: String) throws {
+        if unknownRooms.contains(roomId) { throw ChatRoomError.unknownRoom(roomId) }
     }
 
     func subscribeRooms() async throws -> AnyAsyncSequence<[Chat.RoomMetadata]> {

@@ -82,13 +82,17 @@ struct ChatRoomFooterTests {
         }
     }
 
-    /// A room shows the text input anyway, so asking for it writes nothing.
-    @Test func askingForTheTextInputLeavesAFreshRoomUntouched() async throws {
+    /// The text input is the default footer, so the store keeps none for it (`chatRoomFooterWrite` gives nil).
+    /// A fresh room stays untouched, and a room with another footer goes back to none.
+    @Test func noFooterLeavesAFreshRoomUntouchedAndClearsAStoredOne() async throws {
         let context = makeContext()
         _ = try await context.createRoom(for: bot, roomId: "room", name: nil, icon: nil)
 
-        try await context.setRoomFooter(for: bot, roomId: "room", footer: .textInput)
+        try await context.setRoomFooter(for: bot, roomId: "room", footer: nil)
+        #expect(try await storedRoom()?.roomFooter == nil)
 
+        try await context.setRoomFooter(for: bot, roomId: "room", footer: .empty)
+        try await context.setRoomFooter(for: bot, roomId: "room", footer: nil)
         #expect(try await storedRoom()?.roomFooter == nil)
     }
 }
@@ -112,25 +116,3 @@ private extension ChatRoomFooterTests {
 }
 
 extension InMemorySettingsManager: ChatExtensionBotSettings {}
-
-private struct SingleBotRegistry: ChatExtensionsRegistering {
-    let bot: ChatExtensionBotProtocol
-
-    var onChangeStream: AnyAsyncSequence<ChatExtensionRegistryChange> {
-        AsyncStream<ChatExtensionRegistryChange> { $0.finish() }.eraseToAnyAsyncSequence()
-    }
-
-    func discover() {}
-
-    func getExtensions(for _: Chat.Id) -> [ChatExtending] { [bot] }
-
-    func getChatExtensionBot(for extensionId: ChatExtension.Id) -> ChatExtensionBotProtocol? {
-        extensionId == bot.identifier ? bot : nil
-    }
-
-    func peerListMetadata(for extensionId: ChatExtension.Id) -> Chat.PeerListMetadata? {
-        getChatExtensionBot(for: extensionId)?.peerMetadata.list
-    }
-
-    func getWidgetProviders() -> [ChatExtensionWidgetProvider] { [] }
-}
