@@ -43,10 +43,10 @@ final class AppLifecycleLogger {
                 object: nil,
                 queue: nil
             ) { [logger, memoryReader] _ in
-                logger.info("App lifecycle: \(event.name)")
+                logger.debug("App lifecycle: \(event.name)")
 
                 if event.notification == UIApplication.didReceiveMemoryWarningNotification {
-                    logger.info("Memory at memory warning: \(memoryReader.read().logLine)")
+                    logger.debug("Memory at memory warning: \(memoryReader.read().logLine)")
                 }
 
                 // The log file is written asynchronously and the process exits right after this notification.

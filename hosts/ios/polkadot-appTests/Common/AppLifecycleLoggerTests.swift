@@ -30,7 +30,7 @@ struct AppLifecycleLoggerTests {
 
         // Then
         withExtendedLifetime(lifecycleLogger) {
-            #expect(logger.lines == [.info("App lifecycle: \(name)")])
+            #expect(logger.lines == [.debug("App lifecycle: \(name)")])
         }
     }
 
@@ -45,8 +45,8 @@ struct AppLifecycleLoggerTests {
         // Then
         withExtendedLifetime(lifecycleLogger) {
             #expect(logger.lines == [
-                .info("App lifecycle: didReceiveMemoryWarning"),
-                .info("Memory at memory warning: process=412MB headroom=1380MB")
+                .debug("App lifecycle: didReceiveMemoryWarning"),
+                .debug("Memory at memory warning: process=412MB headroom=1380MB")
             ])
         }
     }
@@ -63,7 +63,7 @@ struct AppLifecycleLoggerTests {
         // Then
         withExtendedLifetime(lifecycleLogger) {
             #expect(logger.linesAtEachFlush == [
-                [.info("App lifecycle: didEnterBackground"), .info("App lifecycle: willTerminate")]
+                [.debug("App lifecycle: didEnterBackground"), .debug("App lifecycle: willTerminate")]
             ])
         }
     }

@@ -47,7 +47,7 @@ actor TrUAPIWorkerRuntime {
     func start(onEngineLost: @escaping @Sendable () -> Void) async throws {
         try checkNotDisposed()
 
-        logger.info("Memory at product launch \(productUrl.logDescription): \(ProcessMemoryReader().read().logLine)")
+        logger.debug("Memory at product launch \(productUrl.logDescription): \(ProcessMemoryReader().read().logLine)")
 
         let bootstrap = try executionModel.startBridge()
         let scripts = try RustRuntimeScriptsFactory(bootstrapScript: bootstrap).makeScripts()

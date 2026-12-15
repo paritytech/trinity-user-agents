@@ -35,7 +35,7 @@ struct TrUAPIWorkerRuntimeTests {
 
         // Then
         let launchLines = logger.lines.filter {
-            $0.level == .info &&
+            $0.level == .debug &&
                 $0.message.hasPrefix("Memory at product launch https://product.invalid/worker.js: process=")
         }
         #expect(launchLines.count == 1)

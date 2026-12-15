@@ -140,7 +140,7 @@ struct SPARustRuntimeTests {
 
         // Then
         let launchLines = logger.lines.filter {
-            $0.level == .info && $0.message.hasPrefix("Memory at product launch test: process=")
+            $0.level == .debug && $0.message.hasPrefix("Memory at product launch test: process=")
         }
         #expect(launchLines.count == 1)
 
