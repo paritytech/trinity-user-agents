@@ -58,7 +58,7 @@ class MaterialsSurfaceTest {
         val failed = CountDownLatch(1)
         val broken = MaterialsSurface(
             gl = gl,
-            onPicture = {},
+            onPicture = { _, _ -> },
             onFailure = { _, _ ->
                 failures.incrementAndGet()
                 failed.countDown()
@@ -83,7 +83,7 @@ class MaterialsSurfaceTest {
         val texture = SurfaceTexture(false).apply { setDefaultBufferSize(SIDE, SIDE) }
         val released = Surface(texture).apply { release() }
 
-        surface = MaterialsSurface(gl = gl, onPicture = {}, onFailure = { _, _ -> failed.countDown() }, onTooSlow = {})
+        surface = MaterialsSurface(gl = gl, onPicture = { _, _ -> }, onFailure = { _, _ -> failed.countDown() }, onTooSlow = {})
             .apply { attach(released, SIDE, SIDE) }
 
         assertTrue(failed.await(TIMEOUT_SECONDS, TimeUnit.SECONDS))
@@ -99,9 +99,9 @@ class MaterialsSurfaceTest {
         val texture = SurfaceTexture(false).apply { setDefaultBufferSize(SIDE, SIDE) }
         val window = Surface(texture).apply { release() }
         val glHeld = CountDownLatch(1)
-        gl.handler.post { glHeld.await() }
+        gl.handler.post { glHeld.await(TIMEOUT_SECONDS, TimeUnit.SECONDS) }
 
-        surface = MaterialsSurface(gl = gl, onPicture = {}, onFailure = { _, _ -> failures.incrementAndGet() }, onTooSlow = {})
+        surface = MaterialsSurface(gl = gl, onPicture = { _, _ -> }, onFailure = { _, _ -> failures.incrementAndGet() }, onTooSlow = {})
             .apply {
                 attach(window, SIDE, SIDE)
                 detach()
@@ -123,8 +123,8 @@ class MaterialsSurfaceTest {
         reader.setOnImageAvailableListener({ shown.countDown() }, Handler(readerThread.looper))
         surface = MaterialsSurface(
             gl = gl,
-            onPicture = {
-                picture = it
+            onPicture = { _, drawn ->
+                picture = drawn
                 firstFrame.countDown()
             },
             onFailure = { _, reason ->

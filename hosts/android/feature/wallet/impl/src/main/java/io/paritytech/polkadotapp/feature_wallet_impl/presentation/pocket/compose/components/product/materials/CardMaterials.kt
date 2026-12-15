@@ -3,6 +3,7 @@ package io.paritytech.polkadotapp.feature_wallet_impl.presentation.pocket.compos
 import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
+import androidx.compose.runtime.mutableStateMapOf
 import io.parity.truapi.MaterialsResolution
 import io.paritytech.polkadotapp.feature_products_api.presentation.widget.materials.MaterialImageRefused
 import io.paritytech.polkadotapp.feature_products_api.presentation.widget.materials.MaterialsGl
@@ -55,7 +56,7 @@ internal class CardMaterials(
     private val dropped = mutableMapOf<Int, NodeDraw.Layers?>()
     private val images = mutableMapOf<Int, Map<ImageSource, Bitmap>>()
     private val preparations = mutableMapOf<Int, Preparation>()
-    private val pictures = mutableMapOf<Int, Pair<NodeDraw.Layers, Bitmap>>()
+    private val pictures = mutableStateMapOf<Int, Pair<NodeDraw.Layers, Bitmap>>()
     private var noise: Pair<UInt, ByteArray>? = null
 
     val resolution: StateFlow<MaterialsResolution> = shown.asStateFlow()
@@ -105,9 +106,9 @@ internal class CardMaterials(
         val main = Handler(Looper.getMainLooper())
         return MaterialsSurface(
             gl = gl,
-            onPicture = { picture ->
+            onPicture = { layers, picture ->
                 main.post {
-                    drew(node, picture)
+                    drew(node, layers, picture)
                     onDrawn()
                 }
             },
@@ -116,8 +117,8 @@ internal class CardMaterials(
         )
     }
 
-    fun drew(node: Int, picture: Bitmap) {
-        lastLayers[node]?.let { pictures[node] = it to picture }
+    fun drew(node: Int, layers: List<ReadyLayer>, picture: Bitmap) {
+        pictures[node] = NodeDraw.Layers(layers) to picture
     }
 
     /** The last picture a surface took of [node], while the node still draws the layers in it. */
@@ -164,6 +165,7 @@ internal class CardMaterials(
     private fun crashedLayer(ready: NodeMaterials.Ready): ReadyLayer? = ready.layers.firstOrNull { gl.guard.crashed(it.material) }
 
     private fun drop(node: Int) {
+        pictures.remove(node)
         dropped[node] = (nodeMaterials(node) as? NodeMaterials.Ready)?.let { NodeDraw.Layers(it.layers) } ?: lastLayers[node]
         changes.value++
     }

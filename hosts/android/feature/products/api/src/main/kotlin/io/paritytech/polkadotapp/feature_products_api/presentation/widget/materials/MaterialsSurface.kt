@@ -26,7 +26,7 @@ import kotlin.time.Duration.Companion.nanoseconds
  */
 class MaterialsSurface(
     private val gl: MaterialsGl,
-    private val onPicture: (Bitmap) -> Unit,
+    private val onPicture: (layers: List<ReadyLayer>, picture: Bitmap) -> Unit,
     private val onFailure: (material: ByteArray?, reason: MaterialFailure) -> Unit,
     private val onTooSlow: () -> Unit,
 ) : Choreographer.FrameCallback {
@@ -66,7 +66,7 @@ class MaterialsSurface(
     private var uploadedBase: Bitmap? = null
     private var uploadedNoise: ByteArray? = null
     private var uploadedImages: Map<Pair<Int, Int>, Bitmap> = emptyMap()
-    private var uploadBuffer: ByteBuffer? = null
+    private var scratchBuffer: ByteBuffer? = null
     private val argumentValues = FloatArray(MAX_ARGUMENT_FLOATS)
 
     private var scheduled = false
@@ -219,11 +219,12 @@ class MaterialsSurface(
         val frameTime = (System.nanoTime() - started).nanoseconds
 
         if (GLES30.glGetError() != GLES30.GL_NO_ERROR) return fail(null, MaterialFailure.UNSUPPORTED)
-        val picture = if (pictureDue) picture() else null
+        // The picture only stands in for a copy that has not drawn yet, so failing to take it fails nothing.
+        val picture = if (pictureDue) runCatching { picture() }.getOrNull() else null
         if (!gl.swap(surface)) return
         if (picture != null) {
             pictureDue = false
-            onPicture(picture)
+            onPicture(layers, picture)
         }
         if (timed && budget.record(frameTime)) {
             broken = true
@@ -280,10 +281,11 @@ class MaterialsSurface(
 
     // GL reads the window from its bottom row up, and the picture is a bitmap like any other: top row first.
     private fun picture(): Bitmap {
-        val pixels = ByteBuffer.allocateDirect(width * height * BYTES_PER_PIXEL).order(ByteOrder.nativeOrder())
+        val pixels = pixelBuffer(width * height * BYTES_PER_PIXEL)
         GLES30.glReadPixels(0, 0, width, height, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, pixels)
         val bottomUp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).apply { copyPixelsFromBuffer(pixels) }
         return Bitmap.createBitmap(bottomUp, 0, 0, width, height, Matrix().apply { preScale(1f, -1f) }, false)
+            .also { bottomUp.recycle() }
     }
 
     private fun texture(index: Int, layer: ReadyLayer, role: TextureRole): Int = when (role) {
@@ -350,9 +352,7 @@ class MaterialsSurface(
     private fun uploadBitmap(existing: Int, bitmap: Bitmap): Int {
         val pixels = bitmap.takeIf { it.config == Bitmap.Config.ARGB_8888 }
             ?: checkNotNull(bitmap.copy(Bitmap.Config.ARGB_8888, false)) { "materials: no ARGB copy of an image" }
-        val buffer = uploadBuffer?.takeIf { it.capacity() >= pixels.byteCount }
-            ?: ByteBuffer.allocateDirect(pixels.byteCount).order(ByteOrder.nativeOrder()).also { uploadBuffer = it }
-        buffer.clear()
+        val buffer = pixelBuffer(pixels.byteCount)
         pixels.copyPixelsToBuffer(buffer)
         buffer.position(0)
         val texture = if (existing != 0) existing else newTexture(GLES30.GL_LINEAR, GLES30.GL_CLAMP_TO_EDGE)
@@ -365,6 +365,12 @@ class MaterialsSurface(
         )
         GLES30.glPixelStorei(GLES30.GL_UNPACK_ROW_LENGTH, 0)
         return texture
+    }
+
+    private fun pixelBuffer(bytes: Int): ByteBuffer {
+        val buffer = scratchBuffer?.takeIf { it.capacity() >= bytes }
+            ?: ByteBuffer.allocateDirect(bytes).order(ByteOrder.nativeOrder()).also { scratchBuffer = it }
+        return buffer.apply { clear() }
     }
 
     private fun newTexture(filter: Int, wrap: Int): Int {

@@ -115,14 +115,10 @@ class CardMaterialsTest {
     fun `a node's last picture is kept for the next copy only while the node draws the layers it shows`() {
         val picture = mockk<Bitmap>()
         val other = listOf(ReadyLayer(ByteArray(32) { 2 }, shader(), emptyList()))
-        nodes(NodeMaterials.Ready(layers))
-        materials.draw(0)
 
-        materials.drew(0, picture)
-        val kept = materials.picture(0, NodeDraw.Layers(layers))
-        nodes(NodeMaterials.Ready(other))
+        materials.drew(0, layers, picture)
 
-        assertEquals(listOf(picture, null), listOf(kept, materials.picture(0, NodeDraw.Layers(other))))
+        assertEquals(listOf(picture, null), listOf(NodeDraw.Layers(layers), NodeDraw.Layers(other)).map { materials.picture(0, it) })
     }
 
     private fun shader() = MaterialShader(
