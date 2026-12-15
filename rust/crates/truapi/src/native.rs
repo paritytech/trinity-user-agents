@@ -226,14 +226,6 @@ pub fn product_id_matches_network(product_id: ProductId, network_suffix: String)
 	product_id.matches_network(&network_suffix)
 }
 
-/// Whether `product_id` is the game product, Jollity, on any network.
-///
-/// `app.dim2.dot` is not.
-#[uniffi::export]
-pub fn product_id_is_game(product_id: ProductId) -> bool {
-	product_id.is_game_product()
-}
-
 /// Name an executable under its product's full dotNS namespace.
 #[uniffi::export]
 pub fn product_id_executable(

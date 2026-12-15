@@ -12,7 +12,7 @@ use crate::{
 ///
 /// Fails when `network_suffix` is not a dotNS TLD.
 #[deprecated(
-	note = "read the product from `Stack::privileged_products` by its usage, name the personhood product with `Stack::personhood_product_id`, or tell the game product with `product_id_is_game`"
+	note = "read the product from `Stack::privileged_products` by its usage, or name the personhood product with `Stack::personhood_product_id`. No usage names the game product on its own yet"
 )]
 #[uniffi::export]
 pub fn privileged_product_id(
