@@ -49,6 +49,12 @@ fn unreachable() -> Result<Value, RuntimeFailure> {
 	Err(RuntimeFailure::unavailable_with_reason("test", "the chain cannot be reached"))
 }
 
+/// What the core gets when a native host does not connect it to a chain.
+/// The core cannot tell it from a node that answers with an error.
+fn refused() -> Result<Value, RuntimeFailure> {
+	Err(RuntimeFailure::host_failure("test", "chain provider unavailable"))
+}
+
 /// The address prefix each chain's runtime declares.
 const RELAY_PREFIX: u16 = 42;
 const BULLETIN_PREFIX: u16 = 0;
@@ -223,13 +229,14 @@ fn run(specs: Specs, db: &Db) -> Run {
 	Run { waits: timer.waits(), runtime_reads, tokens, prefixes, host_told }
 }
 
-/// Chains connect after the core starts, so a chain that cannot be reached
-/// is asked again, less often each time, and the host is told once per token
-/// and prefix it keeps, since its chain config changes with each.
+/// Chains connect after the core starts, and a native host refuses a chain
+/// until its own chain list has it, so a chain that cannot be reached or is
+/// refused is asked again, less often each time. The host is told once per
+/// token and prefix kept, since its chain config changes with each.
 #[test]
 fn a_chain_is_asked_again_until_it_answers_and_the_host_is_told_of_each_value() {
 	let db = open_memory_core_db();
-	let specs = Specs::new(vec![unreachable(), unreachable(), Ok(dot())], vec![Ok(dot())]);
+	let specs = Specs::new(vec![unreachable(), refused(), Ok(dot())], vec![Ok(dot())]);
 
 	assert_eq!(
 		run(specs, &db),
@@ -285,29 +292,6 @@ fn a_runtime_is_asked_again_until_it_answers() {
 	);
 }
 
-/// A node that answers with an error, such as one without the chain spec
-/// methods, will answer the same way again, so the read stops asking it. The
-/// token kept from an earlier launch still describes the chain, since a
-/// chain's spec does not change while its genesis hash stays the same.
-#[test]
-fn a_chain_that_answers_with_an_error_keeps_its_token_and_is_not_asked_again() {
-	let db = open_memory_core_db();
-	run(Specs::new(vec![Ok(dot())], vec![Ok(dot())]), &db);
-	let refused = Err(RuntimeFailure::host_failure("test", "method not found"));
-	let asked_again = Ok(json!({ "tokenSymbol": "KSM", "tokenDecimals": 12 }));
-
-	assert_eq!(
-		run(Specs::new(vec![refused, asked_again], vec![Ok(dot())]), &db),
-		Run {
-			waits: Vec::new(),
-			runtime_reads: 0,
-			tokens: kept(&["release-bulletin", "release-relay"]),
-			prefixes: prefixes(&["release-bulletin", "release-relay"]),
-			host_told: 0,
-		}
-	);
-}
-
 /// A runtime that declares no prefix, or one beyond the 14 bits SS58 holds,
 /// keeps none for its chain, so the host's own config applies. Nothing kept
 /// says it declared none, so the next launch downloads its metadata again.
@@ -332,13 +316,17 @@ fn a_runtime_without_a_usable_prefix_keeps_none_and_is_read_again() {
 	);
 }
 
-/// A chain whose nodes cannot be reached must not keep the host from
-/// learning the tokens and prefixes of the chains that answer.
+/// A chain the host refuses, or whose runtime cannot be reached, must not
+/// keep the host from learning the tokens and prefixes of the chains that
+/// answer. While it is asked again it keeps the token read at an earlier
+/// launch, since a chain's spec does not change while its genesis hash stays
+/// the same.
 #[test]
-fn a_chain_that_cannot_be_reached_holds_up_no_other() {
+fn a_chain_that_cannot_be_read_keeps_its_token_and_holds_up_no_other() {
 	let db = open_memory_core_db();
-	let specs =
-		Specs::new(vec![unreachable()], vec![Ok(dot())]).runtime_unreachable(RELAY, usize::MAX);
+	let earlier = NativeToken { symbol: "DOT".to_owned(), decimals: 10 };
+	executor::block_on(chain_property::store(&db, &chains()[0], Some(earlier))).unwrap();
+	let specs = Specs::new(vec![refused()], vec![Ok(dot())]).runtime_unreachable(RELAY, usize::MAX);
 	let reads = ChainPropertyReads { chain: specs.waiting_on(PendingTimer), db: db.clone() };
 	let (tell, told) = mpsc::unbounded();
 	let run = pin!(reads.run(chains(), move || tell.unbounded_send(()).unwrap()));
@@ -356,6 +344,6 @@ fn a_chain_that_cannot_be_reached_holds_up_no_other() {
 			Ok::<_, DbError>((tokens, chain_property::stored(&db, &chains()).await?))
 		})
 		.unwrap(),
-		(kept(&["release-bulletin"]), prefixes(&["release-bulletin"]))
+		(kept(&["release-bulletin", "release-relay"]), prefixes(&["release-bulletin"]))
 	);
 }

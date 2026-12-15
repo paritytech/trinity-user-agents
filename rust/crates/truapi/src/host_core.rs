@@ -1161,7 +1161,7 @@ impl HostRuntime<SigningHost> {
 	///
 	/// Every launch reads the tokens, and a chain's prefix only while the
 	/// database keeps none for its genesis hash. A chain that cannot be
-	/// reached is asked again, and `changed` is called from the read's task
+	/// read is asked again, and `changed` is called from the read's task
 	/// each time a token or prefix it keeps changes, which can change the
 	/// chain config [`StackServices::chain_config`] writes.
 	///

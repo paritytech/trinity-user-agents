@@ -13,18 +13,18 @@ use super::{
 };
 use crate::{
 	chain::{ChainSpec, WatchedStorage},
-	chain_runtime::{RuntimeFailure, RuntimeFailureKind},
+	chain_runtime::RuntimeFailure,
 	ss58,
 	store::{Db, DbError},
 	time::{self, Backoff},
 };
 
-/// How long a read waits before it asks a chain that could not be reached
+/// How long a read waits before it asks a chain that could not be read
 /// again. The pause doubles after each failure, up to [`LONGEST_RETRY`].
 const FIRST_RETRY: Duration = Duration::from_secs(30);
 
 /// The longest a read waits between two attempts on a chain that cannot be
-/// reached.
+/// read.
 const LONGEST_RETRY: Duration = Duration::from_secs(30 * 60);
 
 /// What reading the native tokens and address prefixes of a stack's chains
@@ -51,10 +51,12 @@ impl<C: ChainSpec + WatchedStorage> ChainPropertyReads<C> {
 	/// only after the chain restarts from genesis.
 	///
 	/// All reads run side by side, so a chain that does not answer holds up
-	/// no other. A chain that cannot be reached is asked again after thirty
-	/// seconds, then after pauses that double up to half an hour. A chain
-	/// that answers with an error keeps what the database held for it and is
-	/// not asked again. A spec that names no token, or a runtime that
+	/// no other. A chain that cannot be read is asked again after thirty
+	/// seconds, then after pauses that double up to half an hour, and keeps
+	/// what the database held for it until it answers. This includes a node
+	/// that answers with an error, since the core cannot tell that apart from
+	/// a native host refusing the chain, as it does until its own chain list
+	/// has it. A spec that names no token, or a runtime that
 	/// declares no `u16` prefix, keeps none for its chain, and the chain
 	/// config [`StackServices::chain_config`] writes lists that value as the
 	/// host's own config does. Both cases are logged. Calls `changed` each
@@ -83,19 +85,10 @@ impl<C: ChainSpec + WatchedStorage> ChainPropertyReads<C> {
 
 	async fn keep_token(&self, chain: &HostChain, changed: &impl Fn()) {
 		let genesis = H256(chain.genesis_hash);
-		let token = match self
-			.until_reached(chain, "native token", || self.chain.properties(genesis))
-			.await
-		{
-			Ok(properties) => NativeToken::from_properties(&properties),
-			Err(failure) => {
-				tracing::warn!(
-					"the native token of the stack's {} chain cannot be read: {failure}",
-					chain.role,
-				);
-				return;
-			},
-		};
+		let properties = self
+			.until_answered(chain, "native token", || self.chain.properties(genesis))
+			.await;
+		let token = NativeToken::from_properties(&properties);
 		if token.is_none() {
 			tracing::warn!("the spec of the stack's {} chain names no native token", chain.role);
 		}
@@ -109,22 +102,14 @@ impl<C: ChainSpec + WatchedStorage> ChainPropertyReads<C> {
 
 	async fn keep_prefix(&self, chain: &HostChain, changed: &impl Fn()) {
 		let genesis = H256(chain.genesis_hash);
-		let metadata = || async move {
+		let read_metadata = || async move {
 			self.chain
 				.client_at_finalized_head(genesis)
 				.await
 				.map(|client| client.metadata())
 		};
-		let prefix = match self.until_reached(chain, "address prefix", metadata).await {
-			Ok(metadata) => ss58::declared_prefix(&metadata).map(AddressPrefix),
-			Err(failure) => {
-				tracing::warn!(
-					"the address prefix of the stack's {} chain cannot be read: {failure}",
-					chain.role,
-				);
-				return;
-			},
-		};
+		let metadata = self.until_answered(chain, "address prefix", read_metadata).await;
+		let prefix = ss58::declared_prefix(&metadata).map(AddressPrefix);
 		if prefix.is_none() {
 			tracing::warn!(
 				"the runtime of the stack's {} chain declares no address prefix",
@@ -139,14 +124,13 @@ impl<C: ChainSpec + WatchedStorage> ChainPropertyReads<C> {
 		);
 	}
 
-	/// What `attempt` answers for `chain`, asking again while the chain cannot
-	/// be reached.
-	async fn until_reached<V, Answer>(
+	/// What `attempt` answers for `chain`, asking again until it answers.
+	async fn until_answered<V, Answer>(
 		&self,
 		chain: &HostChain,
 		property: &str,
 		attempt: impl Fn() -> Answer,
-	) -> Result<V, RuntimeFailure>
+	) -> V
 	where
 		Answer: Future<Output = Result<V, RuntimeFailure>>,
 	{
@@ -155,10 +139,8 @@ impl<C: ChainSpec + WatchedStorage> ChainPropertyReads<C> {
 			let answer = attempt();
 			async move {
 				match answer.await {
-					Err(failure) if failure.kind() == RuntimeFailureKind::Unavailable => {
-						ControlFlow::Continue(failure)
-					},
-					answer => ControlFlow::Break(answer),
+					Ok(value) => ControlFlow::Break(value),
+					Err(failure) => ControlFlow::Continue(failure),
 				}
 			}
 		};
