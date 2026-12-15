@@ -19,7 +19,13 @@ use super::ws_bridge::WsBridgeStartError;
 use crate::{
 	PairedSsoPeer, PairingProposal,
 	host_internal::bulletin::preimage_key,
-	host_logic::worker::WorkerTransition,
+	host_logic::{
+		chat_rooms::{
+			ChatFeedApply, ChatFeedApplyOutcome, ChatFeedMatches, ChatFeedRead,
+			ChatFeedRoomSnapshot, ChatFeedSnapshot,
+		},
+		worker::WorkerTransition,
+	},
 	markers::{
 		self, CHAIN_FOLLOW_BUDGET_REACHED, MARKERS, MarkerClass, NATIVE_PUSH_NOTIFICATION,
 		Severity, WIRE_UNKNOWN_DISCRIMINANT,
@@ -120,9 +126,12 @@ pub struct EventCallbacks {
 	/// Chat declarations the core handed over, as `"<callback> <room>"`.
 	pub chat_declared: Mutex<Vec<String>>,
 	pub chat_room_configs: Mutex<HashMap<String, truapi::latest::ChatRoomConfig>>,
-	pub chat_feed: Mutex<Vec<(String, truapi::latest::ChatFeedUpdate, bool)>>,
-	/// The answer of `update_feed`.
-	pub chat_feed_answer: Mutex<Result<crate::platform::ChatFeedOutcome, HostRejection>>,
+	/// The feed reads and writes the core asked for, as `"<callback> <room>"`.
+	pub chat_feed: Mutex<Vec<String>>,
+	/// The answer of `read_feed`.
+	pub chat_feed_snapshot: Mutex<Result<ChatFeedSnapshot, HostRejection>>,
+	/// The answer of `apply_feed`.
+	pub chat_feed_apply: Mutex<Result<ChatFeedApplyOutcome, HostRejection>>,
 	/// The host serves no metadata change, preview, delete or feed update, as
 	/// a host that keeps the defaults of its bridge.
 	pub chat_unserved: Mutex<bool>,
@@ -197,7 +206,8 @@ impl EventCallbacks {
 			chat_declared: Mutex::new(Vec::new()),
 			chat_room_configs: Mutex::new(HashMap::new()),
 			chat_feed: Mutex::new(Vec::new()),
-			chat_feed_answer: Mutex::new(Ok(crate::platform::ChatFeedOutcome::Applied)),
+			chat_feed_snapshot: Mutex::new(Ok(ChatFeedSnapshot { room: None })),
+			chat_feed_apply: Mutex::new(Ok(ChatFeedApplyOutcome::Committed)),
 			chat_unserved: Mutex::new(false),
 			chat_posted: Mutex::new(Vec::new()),
 			theme: Mutex::new(v01::HostThemeSubscribeItem {
@@ -620,23 +630,26 @@ impl NativeChatCallbacks for EventCallbacks {
 		Ok(crate::platform::ChatRoomChangeOutcome::Applied)
 	}
 
-	async fn update_feed(
+	fn serves_feed(&self) -> bool {
+		self.serves_room_changes()
+	}
+
+	async fn read_feed(
 		&self,
 		room_id: String,
-		update: truapi::latest::ChatFeedUpdate,
-		persist: bool,
-	) -> Result<crate::platform::ChatFeedOutcome, HostRejection> {
-		if !self.serves_room_changes() {
-			return Ok(crate::platform::ChatFeedOutcome::Unsupported);
-		}
-		let answer = self.chat_feed_answer.lock().expect("feed answer mutex poisoned").clone();
-		if matches!(answer, Ok(crate::platform::ChatFeedOutcome::Applied)) {
-			self.chat_feed
-				.lock()
-				.expect("feed mutex poisoned")
-				.push((room_id, update, persist));
-		}
-		answer
+		_read: ChatFeedRead,
+	) -> Result<ChatFeedSnapshot, HostRejection> {
+		self.chat_feed.lock().expect("feed mutex poisoned").push(format!("read {room_id}"));
+		self.chat_feed_snapshot.lock().expect("feed snapshot mutex poisoned").clone()
+	}
+
+	async fn apply_feed(
+		&self,
+		room_id: String,
+		_apply: ChatFeedApply,
+	) -> Result<ChatFeedApplyOutcome, HostRejection> {
+		self.chat_feed.lock().expect("feed mutex poisoned").push(format!("apply {room_id}"));
+		self.chat_feed_apply.lock().expect("feed apply mutex poisoned").clone()
 	}
 }
 
@@ -2214,29 +2227,11 @@ fn native_chat_adapter_passes_an_unsupported_change_on() {
 				truapi::latest::HostChatDeleteRoomRequest { room_id: room() },
 			)
 			.await?;
-		let fed = platform
-			.update_chat_feed(
-				&product,
-				truapi::latest::HostChatUpdateFeedRequest {
-					room_id: room(),
-					update: truapi::latest::ChatFeedUpdate::Deleted {
-						message_id: "m1".to_string(),
-					},
-				},
-				true,
-			)
-			.await?;
-		Ok::<_, truapi::latest::GenericError>(([metadata, preview, deleted], fed))
+		Ok::<_, truapi::latest::GenericError>([metadata, preview, deleted])
 	})
 	.expect("an unsupported change is an answer of the host, not a failure");
 	let unsupported = || crate::platform::ChatRoomChangeOutcome::Unsupported;
-	assert_eq!(
-		outcomes,
-		(
-			[unsupported(), unsupported(), unsupported()],
-			crate::platform::ChatFeedOutcome::Unsupported
-		)
-	);
+	assert_eq!(outcomes, [unsupported(), unsupported(), unsupported()]);
 
 	let mut cx = core::task::Context::from_waker(futures::task::noop_waker_ref());
 	assert!(
@@ -2246,52 +2241,53 @@ fn native_chat_adapter_passes_an_unsupported_change_on() {
 }
 
 #[test]
-fn native_chat_adapter_reports_feed_outcomes_by_kind() {
-	let (callbacks, platform, product) = chat_adapter();
-	let update = || truapi::latest::HostChatUpdateFeedRequest {
-		room_id: "support".to_string(),
-		update: truapi::latest::ChatFeedUpdate::StatusChanged {
-			message_id: "m1".to_string(),
-			status: truapi::latest::ChatMessageStatus::Read,
-		},
-	};
+fn native_chat_adapter_hands_feed_reads_and_writes_to_the_host() {
+	use crate::runtime::ChatFeedStorage;
 
-	let apply = |persist: bool| {
-		futures::executor::block_on(crate::platform::ChatPlatform::update_chat_feed(
-			&platform,
-			&product,
-			update(),
-			persist,
-		))
+	let (callbacks, platform, product) = chat_adapter();
+	let read = || ChatFeedRead { message_id: "m1".to_string(), reply_to: None };
+	let snapshot = ChatFeedSnapshot {
+		room: Some(ChatFeedRoomSnapshot {
+			chat_key: "chat-1".to_string(),
+			persist: true,
+			target: ChatFeedMatches::default(),
+			reply_to: ChatFeedMatches::default(),
+		}),
 	};
-	assert_eq!(apply(false), Ok(crate::platform::ChatFeedOutcome::Applied));
-	assert_eq!(apply(true), Ok(crate::platform::ChatFeedOutcome::Applied));
-	// The host stores the update only when the core says so, so the flag
-	// reaches it as the core set it.
+	*callbacks.chat_feed_snapshot.lock().expect("feed snapshot mutex poisoned") =
+		Ok(snapshot.clone());
+	let changed = ChatFeedApplyOutcome::Changed { current: ChatFeedSnapshot { room: None } };
+	*callbacks.chat_feed_apply.lock().expect("feed apply mutex poisoned") = Ok(changed.clone());
+
+	assert_eq!(
+		futures::executor::block_on(platform.read_chat_feed(&product, "support", read())),
+		Ok(snapshot.clone())
+	);
+	assert_eq!(
+		futures::executor::block_on(platform.apply_chat_feed(
+			&product,
+			"support",
+			ChatFeedApply {
+				read: read(),
+				expected: snapshot,
+				write: crate::host_logic::chat_rooms::ChatFeedWrite::Delete {
+					stored_id: "chat-1/m1".to_string(),
+				},
+				update: truapi::latest::ChatFeedUpdate::Deleted { message_id: "m1".to_string() },
+			},
+		)),
+		Ok(changed)
+	);
+	// A thrown error names no outcome: it is a failure of the host.
+	*callbacks.chat_feed_snapshot.lock().expect("feed snapshot mutex poisoned") =
+		Err(HostRejection::Rejected { reason: "store locked".to_string() });
+	assert_eq!(
+		futures::executor::block_on(platform.read_chat_feed(&product, "support", read())),
+		Err(truapi::latest::GenericError { reason: "store locked".to_string() })
+	);
 	assert_eq!(
 		*callbacks.chat_feed.lock().expect("feed mutex poisoned"),
-		[
-			("support".to_string(), update().update, false),
-			("support".to_string(), update().update, true)
-		]
-	);
-
-	let answered = |answer| {
-		*callbacks.chat_feed_answer.lock().expect("feed answer mutex poisoned") = answer;
-		apply(true)
-	};
-	for outcome in [
-		crate::platform::ChatFeedOutcome::Refused {
-			error: truapi::latest::HostChatUpdateFeedError::UnknownMessage,
-		},
-		crate::platform::ChatFeedOutcome::Unsupported,
-	] {
-		assert_eq!(answered(Ok(outcome.clone())), Ok(outcome));
-	}
-	// A thrown error names no outcome: it is a failure of the host.
-	assert_eq!(
-		answered(Err(HostRejection::Rejected { reason: "store locked".to_string() })),
-		Err(truapi::latest::GenericError { reason: "store locked".to_string() })
+		["read support", "apply support", "read support"]
 	);
 }
 

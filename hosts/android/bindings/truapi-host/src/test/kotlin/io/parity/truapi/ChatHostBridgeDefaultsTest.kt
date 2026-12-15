@@ -5,11 +5,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.truapi.ChatBotRegistrationStatus
-import uniffi.truapi.ChatFeedOutcome
-import uniffi.truapi.ChatFeedUpdate
+import uniffi.truapi.ChatFeedRead
 import uniffi.truapi.ChatIconChange
 import uniffi.truapi.ChatMessageContent
-import uniffi.truapi.ChatMessageStatus
 import uniffi.truapi.ChatRoom
 import uniffi.truapi.ChatRoomChangeOutcome
 import uniffi.truapi.ChatRoomConfig
@@ -91,7 +89,6 @@ class ChatHostBridgeDefaultsTest {
             pinned = false,
             activity = null,
         )
-        val update = ChatFeedUpdate.StatusChanged(messageId = "message", status = ChatMessageStatus.READ)
         assertEquals(
             List(3) { ChatRoomChangeOutcome.UNSUPPORTED },
             listOf(
@@ -100,7 +97,11 @@ class ChatHostBridgeDefaultsTest {
                 bridge.deleteRoom("room"),
             ),
         )
-        assertEquals(ChatFeedOutcome.Unsupported, bridge.updateFeed("room", update, persist = true))
+        // A host that does not serve the feed store says so, and the core
+        // answers a feed update `Unsupported` without calling it.
+        assertEquals(false, bridge.servesFeed)
+        val unserved = runCatching { bridge.readFeed("room", ChatFeedRead(messageId = "message", replyTo = null)) }
+        assertTrue(unserved.exceptionOrNull() is HostRejection)
     }
 
     // The core reaches a bridge as a `ChatHostBridge`. A host that keeps

@@ -30,20 +30,22 @@
 // safe choice.
 
 import type { ProductId } from "@parity/truapi";
-import type { OptionalCapabilities } from "./generated/worker-callbacks.js";
+import type { ChatFeedStorageCallbacks } from "./chat-room-rules.js";
 import type { LogLevel, PermissionAuthorizationStatus } from "./runtime.js";
 import type {
-  CallbackName,
+  CallbackName as GeneratedCallbackName,
+  OptionalCapabilities,
   SubscriptionName,
 } from "./generated/worker-callbacks.js";
-/**
- * Generated callback-name unions used by the worker transport. They keep the
- * hand-written protocol aligned with the Rust platform callback catalog.
- */
-export type {
-  CallbackName,
-  SubscriptionName,
-} from "./generated/worker-callbacks.js";
+export type { SubscriptionName };
+export type CallbackName =
+  | GeneratedCallbackName
+  | "readChatFeed"
+  | "applyChatFeed";
+export type ChatFeedStorageOptions = Pick<
+  ChatFeedStorageCallbacks,
+  "recordChatFeedNoOps"
+>;
 
 /**
  * Positional arguments for a callback. The wasm core calls each callback
@@ -70,6 +72,12 @@ export type MainToWorker =
        * the boundary.
        */
       capabilities: OptionalCapabilities;
+      /**
+       * The main-thread host serves `readChatFeed` and `applyChatFeed`, the
+       * store through which the core decides feed updates. Omitted means it
+       * does not.
+       */
+      chatFeedStorage?: ChatFeedStorageOptions;
       // Dev-only: when set, the worker dials this debugger and streams tapped
       // frames to it. Null in production, so the host tap stays inert.
       debuggerUrl: string | null;

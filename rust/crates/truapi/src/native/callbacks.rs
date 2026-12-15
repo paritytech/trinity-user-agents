@@ -1,10 +1,16 @@
 use crate::platform::{
-	AuthState, ChatFeedOutcome, DevicePermissionStatus, PermissionDecision, ProductId,
+	AuthState, DevicePermissionStatus, PermissionDecision, ProductId,
 	StackFetchRequest, StackFetchResponse, StackStatus, UserConfirmationReview,
 };
 use truapi::latest;
 
-use crate::{PairedSsoPeer, host_logic::worker::WorkerTransition};
+use crate::{
+	PairedSsoPeer,
+	host_logic::{
+		chat_rooms::{ChatFeedApply, ChatFeedApplyOutcome, ChatFeedRead, ChatFeedSnapshot},
+		worker::WorkerTransition,
+	},
+};
 
 #[cfg(doc)]
 use super::NativeTrUApiHostRuntime;
@@ -396,20 +402,46 @@ pub trait NativeChatCallbacks: Send + Sync {
 		room_id: String,
 	) -> Result<crate::platform::ChatRoomChangeOutcome, HostRejection>;
 
-	/// Apply one change to the messages of a room. With `persist` the host
-	/// stores the change; without it the host applies it only to an open room
-	/// screen and the chat list preview. The host answers
-	/// [`ChatFeedOutcome::Applied`], or [`ChatFeedOutcome::Refused`] with the
-	/// error that names why it did not apply the change. A host that does not
-	/// serve it answers
-	/// [`ChatFeedOutcome::Unsupported`]. It throws only for a failure of its
-	/// own, which the product receives as `HostFailure`.
-	async fn update_feed(
+	/// Whether the host serves [`Self::read_feed`] and [`Self::apply_feed`].
+	///
+	/// The core asks once, when the execution opens. A host that answers
+	/// `false` does not serve feed updates, and a product's update answers
+	/// `Unsupported`. Runs inline on the dispatcher thread: return promptly.
+	fn serves_feed(&self) -> bool;
+
+	/// Read a room of this product and the messages that `read` names, for
+	/// the core to decide one feed update.
+	///
+	/// The room is `None` when this product does not host a room with this
+	/// id. `persist` is `true` when the configuration the host keeps now does
+	/// not have `product_source`. For each id of `read`, the host looks among
+	/// the messages of this room only, at
+	/// `chatStoredMessageId(chat_key, id)` and at `id` itself, and skips
+	/// stored revisions. It keeps no transaction open after it answers, and
+	/// throws only for a failure of its own.
+	async fn read_feed(
 		&self,
 		room_id: String,
-		update: latest::ChatFeedUpdate,
-		persist: bool,
-	) -> Result<ChatFeedOutcome, HostRejection>;
+		read: ChatFeedRead,
+	) -> Result<ChatFeedSnapshot, HostRejection>;
+
+	/// Write one feed update that the core decided, if the room still reads
+	/// as it did.
+	///
+	/// In one write transaction the host reads `apply.read` as
+	/// [`Self::read_feed`] does and compares the whole snapshot with
+	/// `apply.expected`. When they differ, it writes nothing and answers
+	/// `Changed` with what it read. When they are equal, it makes `apply.write`
+	/// with the body of `apply.update`, commits, and answers `Committed`. It
+	/// tells an open room screen and the chat list only after the commit.
+	///
+	/// A throw means the host may have committed: the core does not send the
+	/// write again, and the product receives `HostFailure`.
+	async fn apply_feed(
+		&self,
+		room_id: String,
+		apply: ChatFeedApply,
+	) -> Result<ChatFeedApplyOutcome, HostRejection>;
 }
 
 /// Native game-reminder adapter. Hosts that can hold reminders pass an

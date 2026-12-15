@@ -75,7 +75,7 @@ pub struct JsBridge {
 }
 
 impl JsBridge {
-    pub fn from_js(callbacks: &JsValue) -> Result<Self, JsValue> {
+    pub fn from_js(callbacks: &JsValue, has_chat_feed_storage: bool) -> Result<Self, JsValue> {
         Ok(Self {
             auth_state_changed: get_function(callbacks, "authStateChanged")?,
             chain_connect: get_function(callbacks, "chainConnect")?,
@@ -147,7 +147,8 @@ impl JsBridge {
                 && get_optional_function(callbacks, "setChatRoomMetadata")?.is_some()
                 && get_optional_function(callbacks, "setChatRoomPreview")?.is_some()
                 && get_optional_function(callbacks, "deleteChatRoom")?.is_some()
-                && get_optional_function(callbacks, "updateChatFeed")?.is_some(),
+                && (has_chat_feed_storage
+                    || get_optional_function(callbacks, "updateChatFeed")?.is_some()),
             contacts_present: get_optional_function(callbacks, "pickContact")?.is_some()
                 && get_optional_function(callbacks, "contactUsernames")?.is_some(),
             game_present: get_optional_function(callbacks, "scheduleGameReminder")?.is_some()

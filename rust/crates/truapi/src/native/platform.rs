@@ -787,14 +787,31 @@ impl crate::platform::ChatPlatform for ChatCallbackPlatform {
 		Ok(outcome)
 	}
 
-	async fn update_chat_feed(
+}
+
+#[async_trait::async_trait]
+impl crate::runtime::ChatFeedStorage for ChatCallbackPlatform {
+	async fn read_chat_feed(
 		&self,
 		_product: &ProductContext,
-		request: truapi::latest::HostChatUpdateFeedRequest,
-		persist: bool,
-	) -> Result<crate::platform::ChatFeedOutcome, truapi::latest::GenericError> {
+		room_id: &str,
+		read: crate::host_logic::chat_rooms::ChatFeedRead,
+	) -> Result<crate::host_logic::chat_rooms::ChatFeedSnapshot, truapi::latest::GenericError> {
 		self.chat
-			.update_feed(request.room_id, request.update, persist)
+			.read_feed(room_id.to_owned(), read)
+			.await
+			.map_err(truapi::latest::GenericError::from)
+	}
+
+	async fn apply_chat_feed(
+		&self,
+		_product: &ProductContext,
+		room_id: &str,
+		apply: crate::host_logic::chat_rooms::ChatFeedApply,
+	) -> Result<crate::host_logic::chat_rooms::ChatFeedApplyOutcome, truapi::latest::GenericError>
+	{
+		self.chat
+			.apply_feed(room_id.to_owned(), apply)
 			.await
 			.map_err(truapi::latest::GenericError::from)
 	}

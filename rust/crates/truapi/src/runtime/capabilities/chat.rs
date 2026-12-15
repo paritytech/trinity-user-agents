@@ -39,7 +39,7 @@ use crate::{
 		validate_chat_room_metadata, validate_chat_room_preview,
 	},
 	runtime::{
-		AccountHolder, ProductRuntimeHost,
+		AccountHolder, ProductRuntimeHost, update_feed_through_storage,
 		versioning::{self, version},
 	},
 };
@@ -321,11 +321,14 @@ impl<H: AccountHolder> Chat for ProductRuntimeHost<H> {
 				if persist && request.update.names_the_user() {
 					return Err(CallError::Domain(latest::HostChatUpdateFeedError::NotOwner));
 				}
-				match platform
-					.update_chat_feed(&self.connection.product, request, persist)
-					.await
-					.map_err(room_host_error)?
-				{
+				let product = &self.connection.product;
+				let outcome = match &self.connection.chat_feed_storage {
+					Some(storage) => {
+						update_feed_through_storage(&**storage, product, request).await
+					},
+					None => platform.update_chat_feed(product, request, persist).await,
+				};
+				match outcome.map_err(room_host_error)? {
 					ChatFeedOutcome::Applied => Ok(()),
 					ChatFeedOutcome::Refused { error } => Err(CallError::Domain(error)),
 					ChatFeedOutcome::Unsupported => Err(CallError::Unsupported),

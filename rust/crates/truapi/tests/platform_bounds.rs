@@ -2,15 +2,27 @@
 //! traits with `Send + Sync + 'static` bounds and remains object-safe via
 //! `async_trait`.
 
-use truapi::platform::{
-	ExecutableKind, HostIdentity, HostInfo, PairingHostConfig, Platform, PlatformInfo,
-	ProductContext, ProductId, ProductIdError, ProductStorageKey, RuntimeConfigValidationError,
-	UnservedProduct,
+use std::sync::Arc;
+
+use truapi::{
+	HostRuntime,
+	platform::{
+		ChatFeedStorage, ExecutableKind, HostIdentity, HostInfo, PairingHostConfig, Platform,
+		PlatformInfo, ProductContext, ProductId, ProductIdError, ProductStorageKey,
+		RuntimeConfigValidationError, UnservedProduct,
+	},
 };
 
 fn _assert_platform_bounds<T: Platform + Send + Sync + 'static>() {}
 
 fn _assert_platform_object_safe(_: &(dyn Platform + 'static)) {}
+
+fn _assert_host_can_install_feed_storage<Role>(
+	host: &HostRuntime<Role>,
+	storage: Arc<dyn ChatFeedStorage>,
+) -> bool {
+	host.set_chat_feed_storage(storage)
+}
 
 #[test]
 fn runtime_config_validation_cases() {

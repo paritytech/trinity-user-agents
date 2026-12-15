@@ -277,10 +277,14 @@ impl NativeTrUApiHostRuntime {
 			callback_platform.clone();
 		let expanded_card: Arc<dyn crate::platform::ExpandedCardHost> = callback_platform.clone();
 		let platform: Arc<dyn crate::platform::Platform> = callback_platform;
-		let chat: Option<Arc<dyn crate::platform::ChatPlatform>> =
-			chat_callbacks.map(|chat| -> Arc<dyn crate::platform::ChatPlatform> {
-				Arc::new(ChatCallbackPlatform { chat, events: events.clone() })
-			});
+		let chat_callback_platform = chat_callbacks
+			.map(|chat| Arc::new(ChatCallbackPlatform { chat, events: events.clone() }));
+		let chat_feed: Option<Arc<dyn crate::runtime::ChatFeedStorage>> = chat_callback_platform
+			.clone()
+			.filter(|chat| chat.chat.serves_feed())
+			.map(|chat| -> Arc<dyn crate::runtime::ChatFeedStorage> { chat });
+		let chat: Option<Arc<dyn crate::platform::ChatPlatform>> = chat_callback_platform
+			.map(|chat| -> Arc<dyn crate::platform::ChatPlatform> { chat });
 		let game: Option<Arc<dyn crate::platform::GamePlatform>> =
 			game_callbacks.map(|game| -> Arc<dyn crate::platform::GamePlatform> {
 				Arc::new(GameCallbackPlatform { game })
@@ -290,6 +294,7 @@ impl NativeTrUApiHostRuntime {
 			product: product.clone(),
 			platform,
 			chat,
+			chat_feed,
 			pocket: self.pocket.clone(),
 			game,
 			permission_status,
@@ -1169,6 +1174,9 @@ pub struct NativeProductExecution {
 	product: ProductContext,
 	platform: Arc<dyn crate::platform::Platform>,
 	chat: Option<Arc<dyn crate::platform::ChatPlatform>>,
+	/// The same `ChatCallbackPlatform` as `chat`, when the host serves feed
+	/// updates: the core decides them through it.
+	chat_feed: Option<Arc<dyn crate::runtime::ChatFeedStorage>>,
 	pocket: PocketCards,
 	game: Option<Arc<dyn crate::platform::GamePlatform>>,
 	/// The same `CallbackPlatform` as `platform`, kept separately because
@@ -1211,6 +1219,7 @@ impl NativeProductExecution {
 		crate::host_core::ConnectionAdapters {
 			platform: self.platform.clone(),
 			chat_platform: self.chat.clone(),
+			chat_feed_storage: self.chat_feed.clone(),
 			permission_status: Some(self.permission_status.clone()),
 			permission_grants: self.permission_grants.clone(),
 			chat: self.chat_connection.clone(),

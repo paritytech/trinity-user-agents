@@ -17,6 +17,8 @@ mod authority;
 pub mod bulletin_rpc;
 mod capabilities;
 mod chat;
+mod chat_feed_storage;
+pub use chat_feed_storage::{ChatFeedStorage, update_feed_through_storage};
 pub mod contacts;
 mod dotns_lookup;
 pub use dotns_lookup::DotnsLookup;
@@ -422,6 +424,9 @@ pub struct ProductConnection {
 	services: Arc<RuntimeServices>,
 	platform: Arc<dyn Platform>,
 	chat_platform: Option<Arc<dyn crate::platform::ChatPlatform>>,
+	/// The store through which the core decides feed updates itself. `None`
+	/// leaves them to `ChatPlatform::update_chat_feed`.
+	chat_feed_storage: Option<Arc<dyn ChatFeedStorage>>,
 	/// Live OS permission state for this connection, when the host serves it.
 	permission_status: Option<Arc<dyn crate::platform::PermissionStatusHost>>,
 	/// Permission requests and consuming operations can arrive on different connections.
@@ -851,6 +856,7 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 			services,
 			platform: adapters.platform,
 			chat_platform: adapters.chat_platform,
+			chat_feed_storage: adapters.chat_feed_storage,
 			permission_status: adapters.permission_status,
 			temporary_permissions: adapters.permission_grants,
 			session_state: host_session.session_state(),

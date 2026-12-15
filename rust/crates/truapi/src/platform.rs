@@ -39,6 +39,7 @@ pub use crate::{
 	dotns_name::{MAX_DNS_LABEL_LEN, is_dns_label},
 	privileged_product::PrivilegedProduct,
 	product_id::{ExecutableKind, PRODUCT_ID_MAX_BYTES, ProductId, ProductIdError},
+	runtime::ChatFeedStorage,
 	stack::{
 		BuildConfig, BuildConfigError, CoreStorageRecords, Pinned, ReplaceCheck,
 		ReservedValuesPolicy, Stack, StackChains, StackError, StackFetchRequest,

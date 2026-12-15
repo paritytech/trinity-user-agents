@@ -590,6 +590,22 @@ avatar metadata with `/profile [username]`. `/profile upload <image>` publishes 
 avatar as the identity's Humanity product, calling the core's TrUAPI resource
 allocation and preimage methods directly.
 
+### Chat rooms a host stores
+
+The rules of the Chat Extension v2 product rooms that a host stores live in
+`truapi::host_logic::chat_rooms`. The host keeps the rows in its own database.
+For `updateFeed`, the core reads the room and its messages through
+`truapi::platform::ChatFeedStorage`. The host checks the snapshot and applies
+the core's decision in one write transaction. A conflict returns a fresh
+snapshot for one more attempt. The core never retries a failed write.
+
+Rust hosts install the store with `HostRuntime::set_chat_feed_storage`.
+The iOS and Android hosts implement `readFeed` and `applyFeed`. Web hosts
+provide both `readChatFeed` and `applyChatFeed`, or neither to keep
+`updateChatFeed`. The web test host uses the pair and calls `chatRoomRule`
+for room configuration and deletion. The rules also cover room-scoped message
+ids, stored declarations, room policy, footer, placeholder and chat list order.
+
 ### Trinity stack descriptors
 
 A stack descriptor describes one deployment of chains and services, as

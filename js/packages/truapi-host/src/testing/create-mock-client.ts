@@ -31,6 +31,7 @@ import {
   type MockRuntimeConfig,
 } from "../web/create-mock-host.js";
 import { stackGenesisHashes } from "./networks.js";
+import { requireChatRoomRule, type ChatRoomRule } from "../chat-room-rules.js";
 import {
   resolveAccount,
   type DevAccount,
@@ -91,6 +92,7 @@ export async function createMockClient(
     WasmSigningHostRuntime: {
       create(callbacks: unknown, config: unknown): Promise<SigningRuntime>;
     };
+    chatRoomRule?: ChatRoomRule;
   };
   await glue.default();
 
@@ -102,12 +104,16 @@ export async function createMockClient(
   );
   const host = createMockHost({
     servedChains: stackGenesisHashes(hostConfig.testStack),
+    chatRoomRule: () => requireChatRoomRule(glue),
     ...options.mock,
   });
+  const callbacks = createWasmRawCallbacks(host.callbacks);
+  if (host.chatFeedStorage) delete callbacks.updateChatFeed;
   const runtime = await glue.WasmSigningHostRuntime.create(
     {
       // Supplied outside the generated adapter, as the worker runtime does.
-      ...createWasmRawCallbacks(host.callbacks),
+      ...callbacks,
+      ...host.chatFeedStorage,
       requestWorkerTransition: () => {},
     },
     hostConfig,

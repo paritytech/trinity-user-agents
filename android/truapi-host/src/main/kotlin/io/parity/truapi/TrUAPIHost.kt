@@ -37,8 +37,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.conflate
-import uniffi.truapi.ChatFeedOutcome
-import uniffi.truapi.ChatFeedUpdate
+import uniffi.truapi.ChatFeedApply
+import uniffi.truapi.ChatFeedApplyOutcome
+import uniffi.truapi.ChatFeedRead
+import uniffi.truapi.ChatFeedSnapshot
 import uniffi.truapi.ChatMessageContent
 import uniffi.truapi.RenderContext
 import uniffi.truapi.NativeMaterialsObserver
@@ -665,19 +667,44 @@ interface ChatHostBridge {
     suspend fun deleteRoom(roomId: String): ChatRoomChangeOutcome = ChatRoomChangeOutcome.UNSUPPORTED
 
     /**
-     * Apply one change to the messages of a room. With [persist] the host
-     * stores the change. Without it the host applies the change only to an
-     * open room screen and to the chat list preview.
-     *
-     * Return [ChatFeedOutcome.Applied], or [ChatFeedOutcome.Refused] with the
-     * error that names why the host did not apply the change. The product
-     * receives that error as its own. Throw only for a failure of the host,
-     * which the product receives as `HostFailure`. The default answers
-     * [ChatFeedOutcome.Unsupported].
+     * Whether the host serves [readFeed] and [applyFeed], through which the
+     * core decides each feed update itself. The core asks once, when the
+     * execution opens. The default is `false`: a product's feed update then
+     * answers `Unsupported`.
+     */
+    val servesFeed: Boolean
+        get() = false
+
+    /**
+     * Read a room of this product and the messages that [read] names, for the
+     * core to decide one feed update. The room is `null` when this product
+     * hosts no room with this id; `persist` is `true` when the room's current
+     * configuration does not have `productSource`. For each id of [read],
+     * look among the messages of this room only, at
+     * `chatStoredMessageId(chatKey, id)` and at the id itself, and skip
+     * stored revisions. Keep no transaction open after answering. Throw only
+     * for a failure of the host. The default throws.
      */
     @Throws(HostRejection::class)
-    suspend fun updateFeed(roomId: String, update: ChatFeedUpdate, persist: Boolean): ChatFeedOutcome =
-        ChatFeedOutcome.Unsupported
+    suspend fun readFeed(roomId: String, read: ChatFeedRead): ChatFeedSnapshot =
+        throw HostRejection.Rejected("this host does not serve feed updates")
+
+    /**
+     * Write one feed update the core decided, if the room still reads as it
+     * did. In one write transaction, read [apply]'s `read` as [readFeed] does
+     * and compare the whole snapshot with its `expected`. When they differ,
+     * write nothing and return [ChatFeedApplyOutcome.Changed] with what you
+     * read. When they are equal, make its `write` with the body of its
+     * `update`, commit, and return [ChatFeedApplyOutcome.Committed]. Tell
+     * open screens and the chat list only after the commit.
+     *
+     * A throw means the host may have committed: the core does not send the
+     * write again, and the product receives `HostFailure`. The default
+     * throws.
+     */
+    @Throws(HostRejection::class)
+    suspend fun applyFeed(roomId: String, apply: ChatFeedApply): ChatFeedApplyOutcome =
+        throw HostRejection.Rejected("this host does not serve feed updates")
 }
 
 /**
@@ -970,8 +997,13 @@ private class ChatCallbackAdapter(private val bridge: ChatHostBridge) : NativeCh
 
     override suspend fun deleteRoom(roomId: String) = withHostRejection { bridge.deleteRoom(roomId) }
 
-    override suspend fun updateFeed(roomId: String, update: ChatFeedUpdate, persist: Boolean): ChatFeedOutcome =
-        withHostRejection { bridge.updateFeed(roomId, update, persist) }
+    override fun servesFeed(): Boolean = bridge.servesFeed
+
+    override suspend fun readFeed(roomId: String, read: ChatFeedRead): ChatFeedSnapshot =
+        withHostRejection { bridge.readFeed(roomId, read) }
+
+    override suspend fun applyFeed(roomId: String, apply: ChatFeedApply): ChatFeedApplyOutcome =
+        withHostRejection { bridge.applyFeed(roomId, apply) }
 }
 
 /**
