@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::{
+	stack::fixtures,
 	store::open_memory_core_db,
 	time::{PendingTimer, RecordingTimer, within},
 };
@@ -21,18 +22,11 @@ use crate::{
 const RELAY: [u8; 32] = [0x91; 32];
 const BULLETIN: [u8; 32] = [0x27; 32];
 
-fn chain(role: &str, chain_id: &str, genesis: [u8; 32]) -> HostChain {
-	HostChain {
-		role: role.to_owned(),
-		chain_id: chain_id.to_owned(),
-		genesis_hash: genesis,
-		rpc: Vec::new(),
-		cache_key: "first".to_owned(),
-	}
-}
-
 fn chains() -> Vec<HostChain> {
-	vec![chain("Relay", "release-relay", RELAY), chain("Bulletin", "release-bulletin", BULLETIN)]
+	vec![
+		fixtures::chain("Relay", "release-relay", RELAY, "first"),
+		fixtures::chain("Bulletin", "release-bulletin", BULLETIN, "first"),
+	]
 }
 
 fn dot() -> Value {

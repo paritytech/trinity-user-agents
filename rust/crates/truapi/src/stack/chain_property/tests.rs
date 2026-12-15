@@ -1,7 +1,7 @@
 use futures::executor::block_on;
 
 use super::*;
-use crate::store::open_memory_core_db;
+use crate::{stack::fixtures, store::open_memory_core_db};
 
 /// A property only these tests read.
 #[derive(Encode, Decode, PartialEq, Debug)]
@@ -19,16 +19,6 @@ impl ChainProperty for Label {
 	const NAME: &'static str = "label";
 }
 
-fn chain(chain_id: &str, genesis: u8, cache_key: &str) -> HostChain {
-	HostChain {
-		role: "AssetHub".to_owned(),
-		chain_id: chain_id.to_owned(),
-		genesis_hash: [genesis; 32],
-		rpc: Vec::new(),
-		cache_key: cache_key.to_owned(),
-	}
-}
-
 /// A chain restarted from genesis may answer differently, so what was read
 /// before is not taken for it. A new stack generation over the same chain
 /// keeps the value, so the config does not fall back to the app's own until
@@ -37,9 +27,9 @@ fn chain(chain_id: &str, genesis: u8, cache_key: &str) -> HostChain {
 #[test]
 fn a_value_is_kept_for_the_chain_it_was_read_from() {
 	let db = open_memory_core_db();
-	let first = chain("release-ah", 0x68, "first");
-	let next_generation = chain("release-ah", 0x68, "second");
-	let restarted = chain("release-ah", 0x69, "third");
+	let first = fixtures::chain("AssetHub", "release-ah", [0x68; 32], "first");
+	let next_generation = fixtures::chain("AssetHub", "release-ah", [0x68; 32], "second");
+	let restarted = fixtures::chain("AssetHub", "release-ah", [0x69; 32], "third");
 	let stored = |chain: &HostChain| {
 		block_on(stored::<Height>(&db, std::slice::from_ref(chain))).expect("the values read")
 	};
@@ -67,8 +57,8 @@ fn a_value_is_kept_for_the_chain_it_was_read_from() {
 #[test]
 fn each_chain_keeps_its_properties_apart() {
 	let db = open_memory_core_db();
-	let relay = chain("release-relay", 0x91, "first");
-	let bulletin = chain("release-bulletin", 0x27, "first");
+	let relay = fixtures::chain("Relay", "release-relay", [0x91; 32], "first");
+	let bulletin = fixtures::chain("Bulletin", "release-bulletin", [0x27; 32], "first");
 	let chains = [relay.clone(), bulletin.clone()];
 
 	let changes = [
