@@ -12,7 +12,7 @@ use truapi::latest::{self, HostChatUpdateFeedError};
 use super::APPLY_ATTEMPTS;
 use crate::{
 	host_logic::chat_rooms::{
-		ChatFeedApply, ChatFeedApplyOutcome, ChatFeedRead, ChatFeedSnapshot, ChatMessageAuthor,
+		ChatFeedApply, ChatFeedApplyOutcome, ChatFeedRead, ChatFeedRoomSnapshot, ChatMessageAuthor,
 		ChatStoredMessage,
 	},
 	latest::{GenericError, HostChatUpdateFeedRequest},
@@ -80,7 +80,7 @@ impl ChatFeedStorage for Scheduled {
 		product: &ProductContext,
 		room_id: &str,
 		read: ChatFeedRead,
-	) -> Result<ChatFeedSnapshot, GenericError> {
+	) -> Result<Option<ChatFeedRoomSnapshot>, GenericError> {
 		self.reads.fetch_add(1, Ordering::SeqCst);
 		let snapshot = self.mock.read_chat_feed(product, room_id, read).await;
 		if let Some(barrier) = &self.read_barrier {
@@ -279,6 +279,31 @@ fn an_edit_after_a_competing_delete_is_an_unknown_message() {
 	);
 	assert_eq!(stored_messages(&mock), vec![]);
 	assert_eq!(applied_updates(&mock), 2, "the new message and the delete");
+}
+
+// A room deleted between the read and the write reads as no room. The store
+// answers that with `Changed`, and the core refuses the update without a
+// second write.
+#[test]
+fn a_room_deleted_before_the_write_is_an_unknown_room() {
+	let mock = hosted_room();
+	let storage = Scheduled::new(&mock).before_apply(Box::new(|mock| {
+		async move {
+			mock.delete_chat_room(
+				&product(),
+				latest::HostChatDeleteRoomRequest { room_id: ROOM.to_string() },
+			)
+			.await
+			.expect("the mock deletes the room");
+		}
+		.boxed()
+	}));
+
+	assert_eq!(
+		(block_on(update(&storage, new_message("m1", None))), storage.calls()),
+		(refused(HostChatUpdateFeedError::UnknownRoom), (1, 1))
+	);
+	assert_eq!(mock.chat_room_declarations(ROOM), None);
 }
 
 // The message the product meant is gone, and the user now has a message at

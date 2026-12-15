@@ -786,7 +786,6 @@ impl crate::platform::ChatPlatform for ChatCallbackPlatform {
 		}
 		Ok(outcome)
 	}
-
 }
 
 #[async_trait::async_trait]
@@ -796,7 +795,10 @@ impl crate::runtime::ChatFeedStorage for ChatCallbackPlatform {
 		_product: &ProductContext,
 		room_id: &str,
 		read: crate::host_logic::chat_rooms::ChatFeedRead,
-	) -> Result<crate::host_logic::chat_rooms::ChatFeedSnapshot, truapi::latest::GenericError> {
+	) -> Result<
+		Option<crate::host_logic::chat_rooms::ChatFeedRoomSnapshot>,
+		truapi::latest::GenericError,
+	> {
 		self.chat
 			.read_feed(room_id.to_owned(), read)
 			.await

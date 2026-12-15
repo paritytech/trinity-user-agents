@@ -13,7 +13,9 @@ use truapi::latest::GenericError;
 use wasm_bindgen::JsValue;
 
 use crate::{
-	host_logic::chat_rooms::{ChatFeedApply, ChatFeedApplyOutcome, ChatFeedRead, ChatFeedSnapshot},
+	host_logic::chat_rooms::{
+		ChatFeedApply, ChatFeedApplyOutcome, ChatFeedRead, ChatFeedRoomSnapshot,
+	},
 	platform::{ChatFeedStorage, ProductContext},
 };
 
@@ -67,7 +69,7 @@ impl ChatFeedStorage for WasmChatFeedStorage {
 		product: &ProductContext,
 		room_id: &str,
 		read: ChatFeedRead,
-	) -> Result<ChatFeedSnapshot, GenericError> {
+	) -> Result<Option<ChatFeedRoomSnapshot>, GenericError> {
 		let answer = super::invoke_bytes_return(
 			&self.read,
 			vec![bytes(product), JsValue::from_str(room_id), bytes(&read)],

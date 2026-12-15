@@ -83,9 +83,6 @@ export type ChatRoomConfigDecision =
   | { tag: "Unchanged"; value?: undefined }
   | { tag: "Store"; value: { config: Uint8Array; discardHistory: boolean } };
 
-/** What a host does with `deleteChatRoom`. */
-export type ChatRoomDeleteDecision = "Delete" | "NothingToDelete";
-
 const ChatStoredMessageCodec = scale.Struct({
   storedId: scale.str,
   author: scale.Status("User", "Product", "Other"),
@@ -121,7 +118,7 @@ const ChatRoomConfigDecisionCodec = scale.TaggedUnion({
   Store: scale.Struct({ config: scale.Bytes(), discardHistory: scale.bool }),
 }) as Codec<ChatRoomConfigDecision>;
 
-/** The two rule calls, at the indices `call.rs` pins. */
+/** The rule call, at the index `call.rs` pins. Indices 3, 4 and 6 are retired. */
 const ChatRoomRuleCallCodec = scale.indexedTaggedUnion({
   DecideRoomConfig: [
     5,
@@ -135,21 +132,12 @@ const ChatRoomRuleCallCodec = scale.indexedTaggedUnion({
       layout: scale.Status("Wire", "AndroidRoom"),
     }),
   ] as const,
-  DecideRoomDelete: [6, scale.Struct({ hostedByProduct: scale.bool })] as const,
 });
 
-/** The answers to those calls, at the index of their call. */
+/** The answer to that call, at the index of its call. */
 const ChatRoomRuleAnswerCodec = scale.indexedTaggedUnion({
   DecideRoomConfig: [5, ChatRoomConfigDecisionCodec] as const,
-  DecideRoomDelete: [6, scale.Status("Delete", "NothingToDelete")] as const,
 });
-
-type RuleCall = Parameters<typeof ChatRoomRuleCallCodec.enc>[0];
-
-interface RuleAnswers {
-  DecideRoomConfig: ChatRoomConfigDecision;
-  DecideRoomDelete: ChatRoomDeleteDecision;
-}
 
 /** The rules a host calls, each answered by the core. */
 export interface ChatRoomRules {
@@ -160,35 +148,35 @@ export interface ChatRoomRules {
     support: ChatHostRoomSupport,
     layout: ChatDeclarationsLayout,
   ): ChatRoomConfigDecision;
-  /** Decide `deleteChatRoom`. */
-  decideRoomDelete(hostedByProduct: boolean): ChatRoomDeleteDecision;
 }
 
 /** Typed calls over the core's `chatRoomRule` export. */
 export function chatRoomRules(rule: ChatRoomRule): ChatRoomRules {
-  function call<Tag extends RuleCall["tag"]>(
-    request: Extract<RuleCall, { tag: Tag }>,
-  ): RuleAnswers[Tag] {
-    const answer = ChatRoomRuleAnswerCodec.dec(
-      rule(ChatRoomRuleCallCodec.enc(request)),
-    );
-    if (answer.tag !== request.tag) {
-      throw new Error(
-        `chatRoomRule answered ${answer.tag} to a ${request.tag} call`,
-      );
-    }
-    return answer.value as RuleAnswers[Tag];
-  }
-
   return {
-    decideRoomConfig: (stored, requested, support, layout) =>
-      call({
-        tag: "DecideRoomConfig",
-        value: { stored, requested, support, layout },
-      }),
-    decideRoomDelete: (hostedByProduct) =>
-      call({ tag: "DecideRoomDelete", value: { hostedByProduct } }),
+    decideRoomConfig: (stored, requested, support, layout) => {
+      const answer = ChatRoomRuleAnswerCodec.dec(
+        rule(
+          ChatRoomRuleCallCodec.enc({
+            tag: "DecideRoomConfig",
+            value: { stored, requested, support, layout },
+          }),
+        ),
+      );
+      return answer.value;
+    },
   };
+}
+
+/**
+ * The id under which a host stores a message that a product pushed to a
+ * room, as `chat_stored_message_id` in `host_logic/chat_rooms/message_id.rs`
+ * makes it: `<chatKey>/<messageId>`.
+ */
+export function chatStoredMessageId(
+  chatKey: string,
+  messageId: string,
+): string {
+  return `${chatKey}/${messageId}`;
 }
 
 /** The messages a host reads for one feed update, by the ids the product gave. */
@@ -206,22 +194,23 @@ export interface ChatFeedMatches {
   bare?: ChatStoredMessage;
 }
 
-/** What the host holds for one `ChatFeedRead`, at one moment. */
-export interface ChatFeedSnapshot {
-  /** The room, or `undefined` when the product hosts no room with that id. */
-  room?: {
-    chatKey: string;
-    /** The room's configuration, as the host keeps it now, stores its messages. */
-    persist: boolean;
-    target: ChatFeedMatches;
-    replyTo: ChatFeedMatches;
-  };
+/**
+ * What the host holds for one `ChatFeedRead`, at one moment, in a room the
+ * product hosts. A store answers `undefined` for a room the product does not
+ * host.
+ */
+export interface ChatFeedRoomSnapshot {
+  chatKey: string;
+  /** The room's configuration, as the host keeps it now, stores its messages. */
+  persist: boolean;
+  target: ChatFeedMatches;
+  replyTo: ChatFeedMatches;
 }
 
 /** A write the host makes only if the room still reads as `expected`. */
 export interface ChatFeedApply {
   read: ChatFeedRead;
-  expected: ChatFeedSnapshot;
+  expected: ChatFeedRoomSnapshot | undefined;
   write: ChatFeedWrite;
   /** The update, whose body the write stores. */
   update: ChatFeedUpdate;
@@ -230,7 +219,7 @@ export interface ChatFeedApply {
 /** What the host did with a `ChatFeedApply`. */
 export type ChatFeedApplyOutcome =
   | { tag: "Committed"; value?: undefined }
-  | { tag: "Changed"; value: { current: ChatFeedSnapshot } };
+  | { tag: "Changed"; value: { current: ChatFeedRoomSnapshot | undefined } };
 
 /** SCALE layout of `ChatFeedRead`. */
 export const ChatFeedReadCodec = scale.Struct({
@@ -243,17 +232,15 @@ const ChatFeedMatchesCodec = scale.Struct({
   bare: scale.Option(ChatStoredMessageCodec),
 }) as Codec<ChatFeedMatches>;
 
-/** SCALE layout of `ChatFeedSnapshot`, as `feed_storage.rs` declares it. */
-export const ChatFeedSnapshotCodec = scale.Struct({
-  room: scale.Option(
-    scale.Struct({
-      chatKey: scale.str,
-      persist: scale.bool,
-      target: ChatFeedMatchesCodec,
-      replyTo: ChatFeedMatchesCodec,
-    }),
-  ),
-}) as Codec<ChatFeedSnapshot>;
+/** SCALE layout of an optional `ChatFeedRoomSnapshot`, as `feed_storage.rs` declares it. */
+export const ChatFeedSnapshotCodec = scale.Option(
+  scale.Struct({
+    chatKey: scale.str,
+    persist: scale.bool,
+    target: ChatFeedMatchesCodec,
+    replyTo: ChatFeedMatchesCodec,
+  }),
+) as Codec<ChatFeedRoomSnapshot | undefined>;
 
 /** SCALE layout of `ChatFeedApply`. */
 export const ChatFeedApplyCodec = scale.Struct({
@@ -273,7 +260,7 @@ export const ChatFeedApplyOutcomeCodec = scale.TaggedUnion({
  * The store through which the core decides feed updates, as raw callbacks a
  * host passes to the wasm runtime next to the generated ones. Each takes the
  * SCALE product context, the room id and a SCALE `ChatFeedRead` or
- * `ChatFeedApply`, and resolves to a SCALE `ChatFeedSnapshot` or
+ * `ChatFeedApply`, and resolves to a SCALE optional `ChatFeedRoomSnapshot` or
  * `ChatFeedApplyOutcome`.
  *
  * `applyChatFeed` reads the room again and compares it with `expected` in the

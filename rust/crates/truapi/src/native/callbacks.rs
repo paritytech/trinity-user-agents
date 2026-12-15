@@ -1,13 +1,13 @@
 use crate::platform::{
-	AuthState, DevicePermissionStatus, PermissionDecision, ProductId,
-	StackFetchRequest, StackFetchResponse, StackStatus, UserConfirmationReview,
+	AuthState, DevicePermissionStatus, PermissionDecision, ProductId, StackFetchRequest,
+	StackFetchResponse, StackStatus, UserConfirmationReview,
 };
 use truapi::latest;
 
 use crate::{
 	PairedSsoPeer,
 	host_logic::{
-		chat_rooms::{ChatFeedApply, ChatFeedApplyOutcome, ChatFeedRead, ChatFeedSnapshot},
+		chat_rooms::{ChatFeedApply, ChatFeedApplyOutcome, ChatFeedRead, ChatFeedRoomSnapshot},
 		worker::WorkerTransition,
 	},
 };
@@ -412,7 +412,7 @@ pub trait NativeChatCallbacks: Send + Sync {
 	/// Read a room of this product and the messages that `read` names, for
 	/// the core to decide one feed update.
 	///
-	/// The room is `None` when this product does not host a room with this
+	/// The answer is `None` when this product does not host a room with this
 	/// id. `persist` is `true` when the configuration the host keeps now does
 	/// not have `product_source`. For each id of `read`, the host looks among
 	/// the messages of this room only, at
@@ -423,7 +423,7 @@ pub trait NativeChatCallbacks: Send + Sync {
 		&self,
 		room_id: String,
 		read: ChatFeedRead,
-	) -> Result<ChatFeedSnapshot, HostRejection>;
+	) -> Result<Option<ChatFeedRoomSnapshot>, HostRejection>;
 
 	/// Write one feed update that the core decided, if the room still reads
 	/// as it did.

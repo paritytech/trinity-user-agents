@@ -1,5 +1,7 @@
 use super::{chat_product_message_id, chat_stored_message_id};
 
+// The web test host formats the id itself, and `chat-room-rules.test.ts` pins
+// the same values. Change both together.
 #[test]
 fn a_pushed_message_is_stored_under_its_room() {
 	assert_eq!(chat_stored_message_id("room-a", "m1"), "room-a/m1");
