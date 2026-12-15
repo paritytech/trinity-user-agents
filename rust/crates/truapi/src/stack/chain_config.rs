@@ -6,8 +6,9 @@ use serde_json::{Map, Value, json};
 use truapi::latest::ChainIdentifier;
 
 use super::{
-	StackServices, address_prefix, host_chain::HostChain, native_token::NativeToken,
-	payment_asset::PaymentAssetFacts, payment_asset_reads::PaymentAssetChains,
+	StackServices, address_prefix::AddressPrefix, chain_property, host_chain::HostChain,
+	native_token::NativeToken, payment_asset::PaymentAssetFacts,
+	payment_asset_reads::PaymentAssetChains,
 };
 use crate::store::{Db, DbError, core_db_config};
 
@@ -95,7 +96,7 @@ impl StackServices {
 				if let Some(token) = kept.native_tokens.get(&chain.chain_id) {
 					token.write_into(&mut entry);
 				}
-				if let Some(prefix) = kept.address_prefixes.get(&chain.chain_id) {
+				if let Some(AddressPrefix(prefix)) = kept.address_prefixes.get(&chain.chain_id) {
 					entry.insert("addressPrefix".to_owned(), (*prefix).into());
 				}
 				taken.push(entry);
@@ -135,8 +136,8 @@ impl StackServices {
 		};
 		Ok(Kept {
 			payment_asset,
-			native_tokens: NativeToken::stored(&db, &self.chains).await?,
-			address_prefixes: address_prefix::stored(&db, &self.chains).await?,
+			native_tokens: chain_property::stored(&db, &self.chains).await?,
+			address_prefixes: chain_property::stored(&db, &self.chains).await?,
 		})
 	}
 }
@@ -149,7 +150,7 @@ struct Kept {
 	/// The chains' native tokens, by chain id.
 	native_tokens: BTreeMap<String, NativeToken>,
 	/// The chains' address prefixes, by chain id.
-	address_prefixes: BTreeMap<String, u16>,
+	address_prefixes: BTreeMap<String, AddressPrefix>,
 }
 
 /// The chain in `chains` with the genesis hash of the entry under `chain_id`,

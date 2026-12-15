@@ -8,7 +8,9 @@ use core::{future::Future, ops::ControlFlow, time::Duration};
 
 use subxt::utils::H256;
 
-use super::{address_prefix, host_chain::HostChain, native_token::NativeToken};
+use super::{
+	address_prefix::AddressPrefix, chain_property, host_chain::HostChain, native_token::NativeToken,
+};
 use crate::{
 	chain::{self, ChainSpec, WatchedStorage},
 	chain_runtime::{RuntimeFailure, RuntimeFailureKind},
@@ -63,8 +65,9 @@ impl<C: ChainSpec + WatchedStorage, T: Timer> ChainPropertyReads<C, T> {
 	///
 	/// [`StackServices::chain_config`]: super::StackServices::chain_config
 	pub async fn run(self, chains: Vec<HostChain>, changed: impl Fn()) {
-		let known_prefixes =
-			address_prefix::stored(&self.db, &chains).await.unwrap_or_else(|error| {
+		let known_prefixes = chain_property::stored::<AddressPrefix>(&self.db, &chains)
+			.await
+			.unwrap_or_else(|error| {
 				tracing::warn!(
 					"reading every chain's address prefix, since none can be looked up: {error}"
 				);
@@ -96,7 +99,12 @@ impl<C: ChainSpec + WatchedStorage, T: Timer> ChainPropertyReads<C, T> {
 		if token.is_none() {
 			tracing::warn!("the spec of the stack's {} chain names no native token", chain.role);
 		}
-		tell_host(chain, "native token", NativeToken::store(&self.db, chain, token).await, changed);
+		tell_host(
+			chain,
+			"native token",
+			chain_property::store(&self.db, chain, token).await,
+			changed,
+		);
 	}
 
 	async fn keep_prefix(&self, chain: &HostChain, changed: &impl Fn()) {
@@ -108,7 +116,7 @@ impl<C: ChainSpec + WatchedStorage, T: Timer> ChainPropertyReads<C, T> {
 				.map(|client| client.metadata())
 		};
 		let prefix = match self.until_reached(chain, "address prefix", metadata).await {
-			Ok(metadata) => chain::declared_ss58_prefix(&metadata),
+			Ok(metadata) => chain::declared_ss58_prefix(&metadata).map(AddressPrefix),
 			Err(failure) => {
 				tracing::warn!(
 					"the address prefix of the stack's {} chain cannot be read: {failure}",
@@ -126,7 +134,7 @@ impl<C: ChainSpec + WatchedStorage, T: Timer> ChainPropertyReads<C, T> {
 		tell_host(
 			chain,
 			"address prefix",
-			address_prefix::store(&self.db, chain, prefix).await,
+			chain_property::store(&self.db, chain, prefix).await,
 			changed,
 		);
 	}

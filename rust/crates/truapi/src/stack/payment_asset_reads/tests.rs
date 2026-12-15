@@ -3,7 +3,7 @@ use std::{
 	sync::{Arc, Mutex},
 };
 
-use futures::{executor, future::BoxFuture, stream::BoxStream};
+use futures::{executor, stream::BoxStream};
 use parity_scale_codec::{Decode, Encode};
 use subxt::{ArcMetadata, client::OnlineClientAtBlock, config::SubstrateConfig};
 
@@ -17,7 +17,7 @@ use crate::{
 	stack::fixtures,
 	store::open_memory_core_db,
 	test_support::{AssetMetadata, asset_details, assets_key},
-	time::Timer,
+	time::{RecordingTimer, Timer},
 };
 
 /// Metadata of Paseo Asset Hub Next at spec 3004000, whose `Assets` pallet
@@ -88,7 +88,7 @@ struct AssetChains {
 	chain: ChainRuntime,
 	values: HashMap<(H256, Vec<u8>), Vec<u8>>,
 	unanswered: Mutex<usize>,
-	timer: Arc<ImmediateTimer>,
+	timer: RecordingTimer,
 }
 
 impl AssetChains {
@@ -101,7 +101,7 @@ impl AssetChains {
 			chain,
 			values: values.collect(),
 			unanswered: Mutex::new(unanswered),
-			timer: Arc::default(),
+			timer: RecordingTimer::default(),
 		}
 	}
 }
@@ -170,24 +170,7 @@ impl WatchedStorage for AssetChains {
 	}
 
 	fn timer(&self) -> Arc<dyn Timer> {
-		self.timer.clone()
-	}
-}
-
-/// A clock whose waits end at once, recording how long each was.
-#[derive(Default)]
-struct ImmediateTimer {
-	waits: Mutex<Vec<Duration>>,
-}
-
-impl Timer for ImmediateTimer {
-	fn sleep(&self, duration: Duration) -> BoxFuture<'static, ()> {
-		self.waits.lock().unwrap().push(duration);
-		Box::pin(async {})
-	}
-
-	fn now(&self) -> Duration {
-		Duration::ZERO
+		Arc::new(self.timer.clone())
 	}
 }
 
@@ -322,7 +305,7 @@ fn run(chains: AssetChains, db: &Db) -> Run {
 	let host_told = Mutex::new(false);
 	executor::block_on(reads.run(chains_of(&services), || *host_told.lock().unwrap() = true));
 	let stored = executor::block_on(chains_of(&services).stored_facts(db));
-	let waits = timer.waits.lock().unwrap().clone();
+	let waits = timer.waits();
 	Run { waits, stored: stored.unwrap(), host_told: host_told.into_inner().unwrap() }
 }
 

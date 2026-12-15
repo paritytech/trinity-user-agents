@@ -20,6 +20,8 @@ mod build_config;
 #[cfg(not(target_arch = "wasm32"))]
 mod chain_config;
 #[cfg(not(target_arch = "wasm32"))]
+mod chain_property;
+#[cfg(not(target_arch = "wasm32"))]
 mod chain_property_reads;
 #[cfg(not(target_arch = "wasm32"))]
 mod claim_check;

@@ -338,8 +338,8 @@ fn a_stack_chain_takes_the_native_token_and_address_prefix_kept_for_the_running_
 	let dot = NativeToken { symbol: "DOT".to_owned(), decimals: 10 };
 	futures::executor::block_on(async {
 		let db = Db::open(core_db_config(directory.path())).await?;
-		NativeToken::store(&db, asset_hub, Some(dot)).await?;
-		address_prefix::store(&db, asset_hub, Some(0)).await
+		chain_property::store(&db, asset_hub, Some(dot)).await?;
+		chain_property::store(&db, asset_hub, Some(AddressPrefix(0))).await
 	})
 	.expect("the token and prefix are kept");
 
