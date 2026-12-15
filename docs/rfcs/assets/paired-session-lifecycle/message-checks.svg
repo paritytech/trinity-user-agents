@@ -1,0 +1,136 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1180" height="640" viewBox="0 0 1180 640" role="img" aria-labelledby="message-checks-title message-checks-desc" font-family="Noto Sans, sans-serif">
+  <title id="message-checks-title">How the signing host answers a message on keys K</title>
+  <desc id="message-checks-desc">A message on the current keys of a pairing under 30 days old is served, unless it is a key change, which is accepted only when the new account is unused, 12 hours have passed since the last change and the host can register allowances. A message on keys a key change replaced gets the same answer again if it resends that change, and otherwise ends the pairing as held twice. Any other keys are refused.</desc>
+  <style>
+    :root {
+      --card: #EDF2F5;
+      --ink: #142D40;
+      --caption: #435C6A;
+      --lifeline: #758B98;
+      --ok-panel: #EDF7F3;
+      --ok-border: #C2DFD3;
+      --state: #075D4D;
+      --alert: #A3361F;
+      --alert-panel: #FBEEEA;
+      --alert-border: #E8C2B6;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --card: #202D39;
+        --ink: #DCE7EF;
+        --caption: #B8CBD7;
+        --lifeline: #768B99;
+        --ok-panel: #132E2A;
+        --ok-border: #315B50;
+        --state: #A4EDD6;
+        --alert: #F2967F;
+        --alert-panel: #3A211B;
+        --alert-border: #6E3B2E;
+      }
+    }
+    .q { font-size: 15px; font-weight: 700; fill: var(--ink); }
+    .sub { font-size: 13px; font-weight: 545; fill: var(--caption); }
+    .branch { font-size: 13px; font-weight: 650; fill: var(--caption); }
+  </style>
+
+  <path d="M 550 70 H 612" fill="none" stroke="var(--ink)" stroke-width="1.7" />
+  <path d="M 612 65.9 l 8 4.1 l -8 4.1 Z" fill="var(--ink)" />
+  <text x="585" y="60" text-anchor="middle" class="branch">no</text>
+
+  <path d="M 880 70 H 942" fill="none" stroke="var(--ink)" stroke-width="1.7" />
+  <path d="M 942 65.9 l 8 4.1 l -8 4.1 Z" fill="var(--ink)" />
+  <text x="915" y="60" text-anchor="middle" class="branch">no</text>
+
+  <path d="M 420 110 V 162" fill="none" stroke="var(--ink)" stroke-width="1.7" />
+  <path d="M 415.9 162 l 4.1 8 l 4.1 -8 Z" fill="var(--ink)" />
+  <text x="432" y="144" class="branch">yes</text>
+
+  <path d="M 750 110 V 162" fill="none" stroke="var(--ink)" stroke-width="1.7" />
+  <path d="M 745.9 162 l 4.1 8 l 4.1 -8 Z" fill="var(--ink)" />
+  <text x="762" y="144" class="branch">yes</text>
+
+  <path d="M 290 210 H 228" fill="none" stroke="var(--ink)" stroke-width="1.7" />
+  <path d="M 228 205.9 l -8 4.1 l 8 4.1 Z" fill="var(--ink)" />
+  <text x="255" y="200" text-anchor="middle" class="branch">no</text>
+
+  <path d="M 880 210 H 942" fill="none" stroke="var(--ink)" stroke-width="1.7" />
+  <path d="M 942 205.9 l 8 4.1 l -8 4.1 Z" fill="var(--ink)" />
+  <text x="915" y="200" text-anchor="middle" class="branch">yes</text>
+
+  <path d="M 420 250 V 302" fill="none" stroke="var(--ink)" stroke-width="1.7" />
+  <path d="M 415.9 302 l 4.1 8 l 4.1 -8 Z" fill="var(--ink)" />
+  <text x="432" y="284" class="branch">yes</text>
+
+  <path d="M 750 250 V 302" fill="none" stroke="var(--ink)" stroke-width="1.7" />
+  <path d="M 745.9 302 l 4.1 8 l 4.1 -8 Z" fill="var(--ink)" />
+  <text x="762" y="284" class="branch">no</text>
+
+  <path d="M 290 360 H 228" fill="none" stroke="var(--ink)" stroke-width="1.7" />
+  <path d="M 228 355.9 l -8 4.1 l 8 4.1 Z" fill="var(--ink)" />
+  <text x="255" y="350" text-anchor="middle" class="branch">no</text>
+
+  <path d="M 420 410 V 462" fill="none" stroke="var(--ink)" stroke-width="1.7" />
+  <path d="M 415.9 462 l 4.1 8 l 4.1 -8 Z" fill="var(--ink)" />
+  <text x="432" y="444" class="branch">yes</text>
+
+  <rect x="290" y="30" width="260" height="80" rx="9" fill="var(--card)" />
+  <text x="310" y="58" class="q">Current keys of a live</text>
+  <text x="310" y="78" class="q">pairing?</text>
+  <text x="310" y="98" class="sub">Live: under 30 days old</text>
+
+  <rect x="290" y="170" width="260" height="80" rx="9" fill="var(--card)" />
+  <text x="310" y="198" class="q">A key change?</text>
+  <text x="310" y="218" class="sub">RotateSessionRequest, SSO 25,</text>
+  <text x="310" y="236" class="sub">signed by the new key</text>
+
+  <rect x="290" y="310" width="260" height="100" rx="9" fill="var(--card)" />
+  <text x="310" y="336" class="q">Change allowed?</text>
+  <text x="310" y="356" class="sub">New account never seen before</text>
+  <text x="310" y="374" class="sub">12 h since the last change</text>
+  <text x="310" y="392" class="sub">Host can register allowances</text>
+
+  <rect x="290" y="470" width="260" height="100" rx="9" fill="var(--ok-panel)" stroke="var(--ok-border)" />
+  <text x="310" y="496" font-size="15" font-weight="700" fill="var(--state)">Change keys</text>
+  <text x="310" y="516" class="sub">Save the new peer, then answer</text>
+  <text x="310" y="534" class="sub">Refuse K, send Disconnected on</text>
+  <text x="310" y="552" class="sub">K while the pairing lives</text>
+
+  <rect x="20" y="170" width="200" height="80" rx="9" fill="var(--ok-panel)" stroke="var(--ok-border)" />
+  <text x="40" y="200" font-size="15" font-weight="700" fill="var(--state)">Serve it</text>
+  <text x="40" y="220" class="sub">The pairing goes on,</text>
+  <text x="40" y="238" class="sub">its age unchanged</text>
+
+  <rect x="20" y="320" width="200" height="80" rx="9" fill="var(--card)" stroke="var(--lifeline)" />
+  <text x="40" y="350" class="q">Answer Rejected</text>
+  <text x="40" y="370" class="sub">The pairing stays</text>
+  <text x="40" y="388" class="sub">on keys K</text>
+
+  <rect x="620" y="30" width="260" height="80" rx="9" fill="var(--card)" />
+  <text x="640" y="58" class="q">Did a key change</text>
+  <text x="640" y="78" class="q">replace K?</text>
+  <text x="640" y="98" class="sub">The pairing still lives</text>
+
+  <rect x="620" y="170" width="260" height="80" rx="9" fill="var(--card)" />
+  <text x="640" y="198" class="q">The same key change,</text>
+  <text x="640" y="218" class="q">resent?</text>
+  <text x="640" y="238" class="sub">How a lost answer is recovered</text>
+
+  <rect x="620" y="310" width="260" height="100" rx="9" fill="var(--alert-panel)" stroke="var(--alert-border)" />
+  <text x="640" y="336" font-size="15" font-weight="700" fill="var(--alert)">Two holders seen</text>
+  <text x="640" y="356" class="sub">End the pairing on its current</text>
+  <text x="640" y="374" class="sub">keys, refuse them, and tell</text>
+  <text x="640" y="392" class="sub">the user on the phone</text>
+
+  <rect x="950" y="30" width="210" height="100" rx="9" fill="var(--card)" stroke="var(--lifeline)" />
+  <text x="970" y="58" class="q">Refuse</text>
+  <text x="970" y="78" class="sub">Expired, disconnected,</text>
+  <text x="970" y="96" class="sub">revoked, or the pairing</text>
+  <text x="970" y="114" class="sub">already ended</text>
+
+  <rect x="950" y="170" width="210" height="80" rx="9" fill="var(--ok-panel)" stroke="var(--ok-border)" />
+  <text x="970" y="200" font-size="15" font-weight="700" fill="var(--state)">Same answer</text>
+  <text x="970" y="220" class="sub">The pairing stays on the</text>
+  <text x="970" y="238" class="sub">keys that replaced K</text>
+
+  <text x="590" y="616" text-anchor="middle" font-size="14" font-style="italic" font-weight="545" fill="var(--caption)">The core runs these checks on every path that serves or resumes a peer. A Disconnected from the peer refuses its keys too.</text>
+</svg>

@@ -1,0 +1,110 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="880" viewBox="0 0 1000 880" role="img" aria-labelledby="key-change-title key-change-desc" font-family="Noto Sans, sans-serif">
+  <title id="key-change-title">A key change, and what it does to a copy</title>
+  <desc id="key-change-desc">The pairing host asks to move from keys A to B. The signing host checks the change, saves B before answering and refuses A. A lost answer is recovered by resending the same request on keys A. The signing host keeps sending Disconnected on keys A. If the copy then sends anything on keys A, the signing host sees two holders, ends the pairing and tells the user. If the copy stays silent, keys A stay refused. Either way the pairing ends 30 days after it began.</desc>
+  <style>
+    :root {
+      --card: #EDF2F5;
+      --ink: #142D40;
+      --caption: #435C6A;
+      --core: #16384B;
+      --lifeline: #758B98;
+      --frame: #F7FAFB;
+      --frame-border: #C9D6DE;
+      --state: #086454;
+      --alert: #A3361F;
+      --alert-panel: #FBEEEA;
+      --alert-border: #E8C2B6;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --card: #202D39;
+        --ink: #DCE7EF;
+        --caption: #B8CBD7;
+        --core: #264B60;
+        --lifeline: #768B99;
+        --frame: #151E26;
+        --frame-border: #33434F;
+        --state: #73E0BE;
+        --alert: #F2967F;
+        --alert-panel: #3A211B;
+        --alert-border: #6E3B2E;
+      }
+    }
+    .label { font-size: 15px; font-weight: 545; fill: var(--ink); }
+    .caption { font-size: 13px; font-weight: 545; fill: var(--caption); }
+    .eyebrow { font-size: 12px; font-weight: 700; letter-spacing: 0.12em; fill: var(--caption); }
+  </style>
+
+  <rect x="120" y="420" width="800" height="300" rx="6" fill="var(--frame)" stroke="var(--frame-border)" />
+  <rect x="120" y="420" width="48" height="20" rx="2" fill="var(--card)" stroke="var(--frame-border)" />
+  <text x="144" y="435" text-anchor="middle" class="eyebrow">ALT</text>
+  <path d="M 128 590 H 912" stroke="var(--frame-border)" stroke-width="1.2" stroke-dasharray="4 3" />
+
+  <rect x="40" y="8" width="240" height="55" rx="9" fill="var(--card)" />
+  <text x="160" y="32" text-anchor="middle" font-size="18" font-weight="700" fill="var(--ink)">Pairing host</text>
+  <text x="160" y="51" text-anchor="middle" class="caption">Paired on keys A</text>
+  <rect x="380" y="8" width="240" height="55" rx="9" fill="var(--core)" />
+  <text x="500" y="32" text-anchor="middle" font-size="18" font-weight="700" fill="#FFFFFF">Signing host</text>
+  <text x="500" y="51" text-anchor="middle" font-size="13" font-weight="545" fill="#D2E5E8">Core keeps the record</text>
+  <rect x="720" y="8" width="240" height="55" rx="9" fill="var(--alert-panel)" stroke="var(--alert-border)" />
+  <text x="840" y="32" text-anchor="middle" font-size="18" font-weight="700" fill="var(--ink)">Copy</text>
+  <text x="840" y="51" text-anchor="middle" class="caption">Copied keys A earlier</text>
+
+  <path d="M 160 63 V 744" stroke="var(--lifeline)" stroke-width="1.2" stroke-dasharray="4.5 4.5" />
+  <path d="M 500 63 V 744" stroke="var(--lifeline)" stroke-width="1.2" stroke-dasharray="4.5 4.5" />
+  <path d="M 840 63 V 744" stroke="var(--lifeline)" stroke-width="1.2" stroke-dasharray="4.5 4.5" />
+
+  <path d="M 162 104 H 492" fill="none" stroke="var(--ink)" stroke-width="1.7" />
+  <path d="M 491 99.9 l 8 4.1 l -8 4.1 Z" fill="var(--ink)" />
+  <text x="330" y="96" text-anchor="middle" class="label">Change keys A → B</text>
+  <text x="330" y="124" text-anchor="middle" class="caption">SSO 25, signed by B over A's account</text>
+
+  <rect x="370" y="140" width="260" height="88" rx="6" fill="var(--card)" stroke="var(--lifeline)" />
+  <text x="388" y="162" font-size="14" font-weight="700" fill="var(--ink)">Checks, then saves B first</text>
+  <text x="388" y="182" class="caption">12 h since the last change</text>
+  <text x="388" y="200" class="caption">B's account never seen before</text>
+  <text x="388" y="218" class="caption">Keys A go on the refused list</text>
+
+  <path d="M 498 260 H 300" fill="none" stroke="var(--state)" stroke-width="1.7" stroke-dasharray="5 3.5" />
+  <path d="M 292 252 l 16 16 M 292 268 l 16 -16" stroke="var(--state)" stroke-width="2" />
+  <text x="400" y="252" text-anchor="middle" font-size="15" font-weight="650" fill="var(--state)">Accepted, SSO 26</text>
+  <text x="400" y="280" text-anchor="middle" class="caption">Answer lost</text>
+
+  <path d="M 162 308 H 492" fill="none" stroke="var(--ink)" stroke-width="1.7" />
+  <path d="M 491 303.9 l 8 4.1 l -8 4.1 Z" fill="var(--ink)" />
+  <text x="330" y="300" text-anchor="middle" class="label">Same request again, on keys A</text>
+
+  <path d="M 498 344 H 168" fill="none" stroke="var(--state)" stroke-width="1.7" stroke-dasharray="5 3.5" />
+  <path d="M 169 339.9 l -8 4.1 l 8 4.1 Z" fill="var(--state)" />
+  <text x="330" y="336" text-anchor="middle" font-size="15" font-weight="650" fill="var(--state)">Same answer, pairing on B</text>
+
+  <path d="M 502 380 H 838" fill="none" stroke="var(--ink)" stroke-width="1.7" stroke-dasharray="5 3.5" />
+  <polyline points="830 375.9, 838 380, 830 384.1" fill="none" stroke="var(--ink)" stroke-width="1.7" />
+  <text x="670" y="372" text-anchor="middle" class="label">Disconnected, on keys A</text>
+  <text x="670" y="400" text-anchor="middle" class="caption">Repeated while the pairing could be served</text>
+
+  <text x="136" y="462" font-size="13" font-weight="650" fill="var(--caption)">[copy sends anything on keys A]</text>
+  <path d="M 838 486 H 508" fill="none" stroke="var(--ink)" stroke-width="1.7" />
+  <path d="M 509 481.9 l -8 4.1 l 8 4.1 Z" fill="var(--ink)" />
+  <text x="670" y="478" text-anchor="middle" class="label">A request, or its own key change</text>
+
+  <rect x="380" y="500" width="240" height="52" rx="6" fill="var(--alert-panel)" stroke="var(--alert-border)" />
+  <text x="500" y="522" text-anchor="middle" font-size="14" font-weight="700" fill="var(--alert)">Two holders seen</text>
+  <text x="500" y="541" text-anchor="middle" class="caption">Ends the pairing, tells the user</text>
+
+  <path d="M 498 572 H 162" fill="none" stroke="var(--alert)" stroke-width="1.7" stroke-dasharray="5 3.5" />
+  <polyline points="170 567.9, 162 572, 170 576.1" fill="none" stroke="var(--alert)" stroke-width="1.7" />
+  <text x="330" y="564" text-anchor="middle" font-size="15" font-weight="650" fill="var(--alert)">Disconnected, on keys B</text>
+
+  <text x="136" y="616" font-size="13" font-weight="650" fill="var(--caption)">[copy stays silent]</text>
+  <rect x="380" y="628" width="240" height="72" rx="6" fill="var(--card)" stroke="var(--lifeline)" />
+  <text x="500" y="652" text-anchor="middle" font-size="14" font-weight="700" fill="var(--ink)">Keys A stay refused</text>
+  <text x="500" y="671" text-anchor="middle" class="caption">The pairing continues on B and</text>
+  <text x="500" y="689" text-anchor="middle" class="caption">changes keys again a day later</text>
+
+  <rect x="40" y="760" width="920" height="64" rx="9" fill="var(--alert-panel)" stroke="var(--alert-border)" />
+  <text x="60" y="786" font-size="15" font-weight="700" fill="var(--alert)">30 days after the pairing began</text>
+  <text x="60" y="808" class="caption">The pairing ends however often its keys changed. Its current keys join the refused list and the user scans a QR code again.</text>
+
+  <text x="500" y="860" text-anchor="middle" font-size="14" font-style="italic" font-weight="545" fill="var(--caption)">If the copy changes keys first, the roles swap: the real host's next message on keys A ends the pairing.</text>
+</svg>
