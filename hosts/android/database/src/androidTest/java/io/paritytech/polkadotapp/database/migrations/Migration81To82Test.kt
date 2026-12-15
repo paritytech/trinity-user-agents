@@ -11,19 +11,19 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
-class Migration80To81Test {
+class Migration81To82Test {
     @get:Rule
     val helper = MigrationTestHelper(
         InstrumentationRegistry.getInstrumentation(),
         AppDatabase::class.java
     )
 
-    // The migration only adds the declarations table, so a product room, its messages and the contact and device state
-    // of a direct chat keep their rows. A room starts with no declarations, and a new row starts at configuration
-    // generation 0.
+    // The migration only adds the declarations table, so a product room, its messages, the contact and device state
+    // of a direct chat, and the request content and voucher state that version 81 added keep their rows. A room starts
+    // with no declarations, and a new row starts at configuration generation 0.
     @Test
     fun keepsExistingRowsAndStartsWithoutDeclarations() {
-        helper.createDatabase(TEST_DB, 80).apply {
+        helper.createDatabase(TEST_DB, 81).apply {
             execSQL("INSERT INTO chat_rooms (id, createdAt, name, icon) VALUES (X'01', 3, 'Lobby', NULL)")
             execSQL(
                 "INSERT INTO chat_messages (id, chatId, timestamp, updatedAt, sortOrder, status, type, searchableContent, " +
@@ -38,10 +38,18 @@ class Migration80To81Test {
                 "INSERT INTO contact_devices (contactAccountId, statementAccountId, encryptionPublicKey, status, " +
                     "statusSentAt, locallyUpdatedAt) VALUES (X'0A', X'0C', X'0D', 'INACTIVE', 5, 7)"
             )
+            execSQL(
+                "INSERT INTO chat_requests (id, timestamp, direction, status, encodedContent) " +
+                    "VALUES ('r1', 9, 'INCOMING', 'PENDING', X'0E0F')"
+            )
+            execSQL(
+                "INSERT INTO recycler_vouchers (installationId, ringVrfKeyIndex, ringVrfPublicKey, recyclerValue, " +
+                    "aliasUnloaded) VALUES (X'10', 2, X'11', 100, 1)"
+            )
             close()
         }
 
-        val migrated = helper.runMigrationsAndValidate(TEST_DB, 81, true)
+        val migrated = helper.runMigrationsAndValidate(TEST_DB, 82, true)
         try {
             assertEquals(listOf(listOf("3", "Lobby")), migrated.rows("SELECT createdAt, name FROM chat_rooms"))
             assertEquals(listOf(listOf("m1", "hi")), migrated.rows("SELECT id, searchableContent FROM chat_messages"))
@@ -49,6 +57,8 @@ class Migration80To81Test {
                 listOf(listOf("INACTIVE", "5", "7")),
                 migrated.rows("SELECT status, statusSentAt, locallyUpdatedAt FROM contact_devices"),
             )
+            assertEquals(listOf(listOf("r1", "0E0F")), migrated.rows("SELECT id, hex(encodedContent) FROM chat_requests"))
+            assertEquals(listOf(listOf("2", "1")), migrated.rows("SELECT ringVrfKeyIndex, aliasUnloaded FROM recycler_vouchers"))
             assertEquals(emptyList<List<String?>>(), migrated.rows("SELECT chatId FROM chat_room_declarations"))
 
             migrated.execSQL("INSERT INTO chat_room_declarations (chatId, description, placeholder) VALUES (X'01', 'A room', 'No games yet')")
