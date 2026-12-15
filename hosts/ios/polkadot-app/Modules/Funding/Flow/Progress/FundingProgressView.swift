@@ -34,7 +34,7 @@ struct FundingProgressView: View {
     /// The icon turns at the pace the highlight runs along the line: half a
     /// turn, which its two arrows make look whole, per run.
     private static func iconTurn(at date: Date) -> Angle {
-        let run = FundingStepBar.shimmerDuration
+        let run = ShimmerTiming.duration
         let phase = date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: run) / run
         return .degrees(180 * phase)
     }

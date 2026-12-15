@@ -1,4 +1,5 @@
 import DesignSystem
+import PolkadotUI
 import SwiftUI
 import TrUAPIHost
 
@@ -27,13 +28,13 @@ struct FundingStepBar: View {
     /// of the way to the next dot. It never reaches the dot: only a report
     /// moves the session there.
     var charge: CGFloat = 0
-    /// Whether the session is being worked on rather than waiting on the user.
+    /// Whether the session is still live.
     var isMoving = false
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// The points between two milestones, the second one included.
     static let pointsPerStep = 3
-    /// How long the highlight takes to run along the filled line.
-    static let shimmerDuration: TimeInterval = 1.3
 
     private static let size: CGFloat = 22
     private static let dot: CGFloat = 8
@@ -127,12 +128,7 @@ private extension FundingStepBar {
             Capsule()
                 .fill(Color.fgSuccess)
                 .frame(width: filled(span: span), height: Self.line)
-                .overlay {
-                    if isMoving, current != nil {
-                        FundingStepBarShimmer()
-                    }
-                }
-                .clipShape(Capsule())
+                .shimmering(active: isMoving && current != nil && !reduceMotion, color: .fgStaticWhite)
         }
         .offset(x: Self.size / 2)
     }
@@ -231,38 +227,5 @@ private struct FundingStepBarHead: View {
                         .onDisappear { isExpanded = false }
                 }
             }
-    }
-}
-
-/// A highlight that keeps running along the whole filled line. It follows the
-/// clock rather than an animation, so the line's own slow charge cannot take
-/// it over.
-private struct FundingStepBarShimmer: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    /// The highlight's share of the line, and its least width.
-    private static let share: CGFloat = 0.35
-    private static let minWidth: CGFloat = 36
-
-    var body: some View {
-        if !reduceMotion {
-            TimelineView(.animation) { context in
-                GeometryReader { geometry in
-                    let width = max(geometry.size.width * Self.share, Self.minWidth)
-                    LinearGradient(
-                        colors: [.clear, Color.fgStaticWhite.opacity(0.8), .clear],
-                        startPoint: .leading,
-                        endPoint: .trailing
-                    )
-                    .frame(width: width)
-                    .offset(x: (geometry.size.width + width) * Self.phase(at: context.date) - width)
-                }
-            }
-        }
-    }
-
-    private static func phase(at date: Date) -> CGFloat {
-        let run = FundingStepBar.shimmerDuration
-        return date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: run) / run
     }
 }
