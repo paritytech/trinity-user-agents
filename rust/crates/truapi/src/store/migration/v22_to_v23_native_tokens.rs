@@ -1,4 +1,4 @@
-//! Schema version 22: the native tokens the stack's chains name.
+//! Schema version 23: the native tokens the stack's chains name.
 
 use rusqlite_migration::M;
 

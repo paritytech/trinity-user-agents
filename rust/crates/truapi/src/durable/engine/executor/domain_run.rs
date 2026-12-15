@@ -8,7 +8,7 @@ use std::{
 
 use futures::{
 	FutureExt,
-	channel::mpsc::{Receiver, UnboundedSender},
+	channel::mpsc::{Receiver, UnboundedReceiver, UnboundedSender},
 	future::pending,
 	stream::{Stream, StreamExt},
 };
@@ -26,7 +26,7 @@ use crate::{
 		engine::DurableTxEngine,
 		model::{DeferredDurableTx, DomainId, DurableTxId},
 		ownership::Ownership,
-		policy::{Preparation, SubmissionPolicy},
+		policy::{PendingSubmissionWaitTag, Preparation, SubmissionPolicy, WaitCondition},
 	},
 	store::{Db, DbError},
 	time::Timer,
@@ -45,6 +45,8 @@ pub struct DomainRun {
 	ownership: Arc<Ownership>,
 	/// Heard only while `held` is not empty.
 	releases: Receiver<()>,
+	/// The tags fired for this domain.
+	fired_tags: UnboundedReceiver<PendingSubmissionWaitTag>,
 	/// Waiting rows a round skipped because a watch owned them, kept until
 	/// a round finds them no longer owned or no longer waiting.
 	held: Vec<DurableTxId>,
@@ -66,6 +68,7 @@ impl DomainRun {
 		finished: UnboundedSender<DomainId>,
 	) -> Option<Self> {
 		let resolved = resolve_policy(engine, &domain)?;
+		let fired_tags = engine.wait_tags.subscribe(domain.clone());
 		Some(Self {
 			engine: Arc::downgrade(engine),
 			db: engine.db.clone(),
@@ -76,6 +79,7 @@ impl DomainRun {
 			finished,
 			ownership: engine.ownership.clone(),
 			releases: engine.ownership.releases(),
+			fired_tags,
 			held: Vec::new(),
 		})
 	}
@@ -147,10 +151,10 @@ impl DomainRun {
 		}
 	}
 
-	/// Sleeps until the next row is due, the domain's rows change, or a row
-	/// the last round held back is no longer owned. A change makes every row
-	/// the policy did not answer due at once; a release makes only the held
-	/// rows due.
+	/// Sleeps until the next row is due, the domain's rows change, a row the
+	/// last round held back is no longer owned, or a tag fires. A change
+	/// makes every row the policy did not build due at once, a release makes
+	/// only the held rows due, and a tag only the rows waiting for it.
 	async fn wait_for_due_or_change(
 		&mut self,
 		changes: &mut (impl Stream<Item = Result<Vec<(i64, String)>, DbError>> + Unpin),
@@ -167,19 +171,21 @@ impl DomainRun {
 		}
 		.fuse();
 		let released = released(&mut self.releases, &self.held, &self.ownership).fuse();
-		futures::pin_mut!(due, changed, released);
+		let fired = next_fired_tag(&mut self.fired_tags).fuse();
+		futures::pin_mut!(due, changed, released, fired);
 		futures::select! {
 			() = due => {},
 			() = changed => self.schedule.domain_changed(self.timer.now()),
 			() = released => self.schedule.make_due(&self.held, self.timer.now()),
+			tag = fired => self.schedule.tag_fired(&tag, self.timer.now()),
 		}
 	}
 
 	/// Builds `batch` with the domain's policy.
-	async fn prepare_and_apply(&self, batch: Vec<DeferredDurableTx>) {
-		let resolved = &self.resolved;
-		match resolved.policy.prepare(&batch).await {
-			Ok(answers) => self.apply_all(resolved.genesis, batch, answers).await,
+	async fn prepare_and_apply(&mut self, batch: Vec<DeferredDurableTx>) {
+		let answers = self.resolved.policy.prepare(&batch).await;
+		match answers {
+			Ok(answers) => self.apply_all(self.resolved.genesis, batch, answers).await,
 			Err(error) => {
 				warn!(domain = self.domain.as_str(), rows = batch.len(), %error, "durable submissions not prepared");
 			},
@@ -187,23 +193,26 @@ impl DomainRun {
 	}
 
 	/// Applies the answer for each row of `batch`. Answers about other rows
-	/// are ignored.
+	/// are ignored, and a row the policy left out waits as if it answered
+	/// [`WaitCondition::AskAgain`].
 	async fn apply_all(
-		&self,
+		&mut self,
 		genesis: H256,
 		batch: Vec<DeferredDurableTx>,
 		mut answers: HashMap<DurableTxId, Preparation>,
 	) {
 		for row in batch {
-			if let Some(preparation) = answers.remove(&row.id) {
-				self.apply_preparation(genesis, row.id, preparation).await;
-			}
+			let Some(preparation) = answers.remove(&row.id) else {
+				warn!(domain = self.domain.as_str(), id = row.id.0, "durable submission left unanswered by its policy, expected an answer for every row");
+				continue;
+			};
+			self.apply_preparation(genesis, row.id, preparation).await;
 		}
 	}
 
-	/// Starts the attempt a ready row makes, or fails a row its policy gave
-	/// up on.
-	async fn apply_preparation(&self, genesis: H256, id: DurableTxId, preparation: Preparation) {
+	/// Starts the attempt a ready row makes, fails a row its policy gave up
+	/// on, or records what a waiting row waits for.
+	async fn apply_preparation(&mut self, genesis: H256, id: DurableTxId, preparation: Preparation) {
 		let Some(engine) = self.engine.upgrade() else {
 			return;
 		};
@@ -214,6 +223,8 @@ impl DomainRun {
 			Preparation::GiveUp => {
 				give_up_submission(&engine, id).await;
 			},
+			Preparation::Wait(WaitCondition::AskAgain) => {},
+			Preparation::Wait(WaitCondition::Tag(tag)) => self.schedule.wait_for_tag(id, tag),
 		}
 	}
 }
@@ -229,6 +240,16 @@ async fn released(releases: &mut Receiver<()>, held: &[DurableTxId], ownership: 
 		if held.is_empty() || releases.next().await.is_none() {
 			pending::<()>().await
 		}
+	}
+}
+
+/// The next tag fired for the domain, or never once the engine is gone.
+async fn next_fired_tag(
+	fired_tags: &mut UnboundedReceiver<PendingSubmissionWaitTag>,
+) -> PendingSubmissionWaitTag {
+	match fired_tags.next().await {
+		Some(tag) => tag,
+		None => pending().await,
 	}
 }
 
