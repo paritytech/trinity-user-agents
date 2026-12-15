@@ -1,24 +1,24 @@
 import Foundation
+import Materials
 import PolkadotUI
 import Products
+import TrUAPIHost
 
 @Observable
 final class ProductWidgetViewModel: WidgetNodeProviding {
     @MainActor private(set) var node: CustomMessageWidgetNode?
-    /// Offsets the product set on its keyed gestures since its last tree.
-    let gestureOffsets: GestureOffsets? = GestureOffsets()
 
     private let messageId: String
     private let render: () async -> AsyncThrowingStream<ChatRendererOutput, Error>
-    private let tokenResolver: any WidgetDesignTokenResolving
     private let logger: LoggerProtocol
     /// Not private: tests await this instead of a wall clock. Under a loaded
     /// runner a fixed sleep expires before the loop reopens the stream, which
     /// reads as "never retried" even though the retry is on its way.
     private(set) var renderTask: Task<Void, Never>?
     private let retryDelay: Duration
-    private let materials: ChatMaterialsResolver?
-    var widgetMaterials: WidgetMaterials? { materials?.materials }
+    /// Made with the first tree, so a message that never draws holds no face.
+    @MainActor private(set) var materialsFace: MaterialsFace?
+    private let makeMaterialsFace: (@MainActor () -> MaterialsFace)?
 
     /// Streams in a row that end or fail without drawing, after which the body
     /// is given up. The runtime retries the throws that precede a stream; this
@@ -36,9 +36,8 @@ final class ProductWidgetViewModel: WidgetNodeProviding {
         messageType: String,
         messageData: Data,
         runtime: ChatRuntimeProtocol,
-        tokenResolver: any WidgetDesignTokenResolving,
         logger: LoggerProtocol,
-        materials: ChatMaterialsResolver? = nil,
+        makeMaterialsFace: (@MainActor () -> MaterialsFace)? = nil,
         retryDelay: Duration = .seconds(1)
     ) {
         self.init(
@@ -51,9 +50,8 @@ final class ProductWidgetViewModel: WidgetNodeProviding {
                     messageData: messageData
                 )
             },
-            tokenResolver: tokenResolver,
             logger: logger,
-            materials: materials,
+            makeMaterialsFace: makeMaterialsFace,
             retryDelay: retryDelay
         )
     }
@@ -62,15 +60,13 @@ final class ProductWidgetViewModel: WidgetNodeProviding {
     init(
         messageId: String,
         render: @escaping () async -> AsyncThrowingStream<ChatRendererOutput, Error>,
-        tokenResolver: any WidgetDesignTokenResolving,
         logger: LoggerProtocol,
-        materials: ChatMaterialsResolver? = nil,
+        makeMaterialsFace: (@MainActor () -> MaterialsFace)? = nil,
         retryDelay: Duration = .seconds(1)
     ) {
         self.messageId = messageId
-        self.materials = materials
+        self.makeMaterialsFace = makeMaterialsFace
         self.render = render
-        self.tokenResolver = tokenResolver
         self.logger = logger
         self.retryDelay = retryDelay
 
@@ -106,9 +102,36 @@ final class ProductWidgetViewModel: WidgetNodeProviding {
     deinit {
         renderTask?.cancel()
     }
+
+    /// Draws this message's Materials nodes, or nil where the message draws them Plain.
+    var materialsDrawer: WidgetMaterialsDrawer? {
+        guard makeMaterialsFace != nil else { return nil }
+        return WidgetMaterialsDrawer { [weak self] index, bleed, children, state in
+            self?.materialsFace?.drawer(index, bleed: bleed, children, state: state) ?? children
+        }
+    }
+
+    /// The state of this message's Touch nodes, or nil where they draw their children alone.
+    var touchAreas: WidgetTouchAreas? {
+        guard makeMaterialsFace != nil else { return nil }
+        return WidgetTouchAreas { [weak self] index, size in
+            self?.materialsFace?.touchAreas(index, size: size)
+        }
+    }
 }
 
 private extension ProductWidgetViewModel {
+    /// A tree with no Materials and no Touch node needs no face until the message drew one. Once it has, every tree
+    /// goes to the face, so the resolution of the old one ends.
+    @MainActor
+    func showMaterials(of tree: RendererNode) {
+        if materialsFace == nil {
+            guard tree.holdsMaterialsOrTouch else { return }
+            materialsFace = makeMaterialsFace?()
+        }
+        materialsFace?.show(tree)
+    }
+
     enum RenderOutcome {
         /// The stream closed on its own. `drew` says whether it produced a tree
         /// first — a tree the host cannot map counts, since reopening maps it the
@@ -131,42 +154,13 @@ private extension ProductWidgetViewModel {
             for try await output in stream {
                 guard !Task.isCancelled else { return .cancelled }
 
-                // An offset update moves one keyed gesture: no tree to map, and nothing else draws again.
-                if case let .native(.setOffset(key, offsetX, offsetY)) = output {
-                    // Offsets travel in hundredths of a logical pixel. Handed over here first, so a frame waiting for
-                    // this answer can draw it before the hop below reaches the main thread.
-                    gestureOffsets?.deliver(
-                        key: key,
-                        offset: CGPoint(x: Double(offsetX) / 100, y: Double(offsetY) / 100)
-                    )
-                    await MainActor.run {
-                        self.gestureOffsets?.applyDelivered()
-                    }
-                    continue
-                }
-
-                // Shapes added to one keyed mask: no tree to map, and only that mask draws again.
-                if case let .native(.extendMask(key, shapes)) = output {
-                    // Handed over here first, like an offset, so the frame that sent the move can draw these shapes.
-                    gestureOffsets?.deliver(key: key, shapes: shapes.map(\.widgetShape))
-                    await MainActor.run {
-                        self.gestureOffsets?.applyDelivered()
-                    }
-                    continue
-                }
-
                 let resolved: CustomMessageWidgetNode? =
                     switch output {
-                    case let .scaleEncoded(hexString):
-                        try ScaleWidget.decode(from: hexString)
-                            .toWidgetNode(resolver: tokenResolver)
                     case let .native(node):
-                        node.toWidgetNode(resolver: tokenResolver)
+                        node.toWidgetNode()
                     }
                 await MainActor.run {
-                    // A tree always wins over the offsets set before it.
-                    self.gestureOffsets?.treeArrived(masks: resolved?.keyedMasks ?? [:])
-                    if case let .native(tree) = output { self.materials?.follow(tree: tree) }
+                    if case let .native(tree) = output { self.showMaterials(of: tree) }
                     self.node = resolved
                 }
                 drew = true
@@ -182,5 +176,26 @@ private extension ProductWidgetViewModel {
         // Cancelling ends the stream without an error, which would otherwise read as a stream that drew nothing.
         guard !Task.isCancelled else { return .cancelled }
         return .ended(drew: drew)
+    }
+}
+
+private extension RendererNode {
+    var holdsMaterialsOrTouch: Bool {
+        switch self {
+        case .materials, .touch:
+            true
+        case let .box(_, _, children),
+             let .column(_, _, children),
+             let .row(_, _, children),
+             let .text(_, _, children),
+             let .button(_, _, children):
+            children.contains { $0.holdsMaterialsOrTouch }
+        case .nil,
+             .string,
+             .image,
+             .spacer,
+             .textField:
+            false
+        }
     }
 }

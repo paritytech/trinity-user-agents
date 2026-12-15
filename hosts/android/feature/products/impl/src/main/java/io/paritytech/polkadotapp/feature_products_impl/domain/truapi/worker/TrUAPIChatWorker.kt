@@ -3,19 +3,18 @@ package io.paritytech.polkadotapp.feature_products_impl.domain.truapi.worker
 import io.parity.truapi.TrUAPIHostRuntime
 import io.parity.truapi.TrUAPIProductExecution
 import io.paritytech.polkadotapp.common.domain.model.DataByteArray
+import io.paritytech.polkadotapp.common.utils.CoroutineDispatchers
 import io.paritytech.polkadotapp.common.utils.logFailure
 import io.paritytech.polkadotapp.common.utils.runCancellableCatching
 import io.paritytech.polkadotapp.feature_chats_api.domain.model.ChatMessageId
 import io.paritytech.polkadotapp.feature_products_api.model.JsUiEvent
 import io.paritytech.polkadotapp.feature_products_api.model.JsWidget
 import io.paritytech.polkadotapp.feature_products_api.model.ProductChatIdParameter
-import io.paritytech.polkadotapp.feature_products_api.model.toGesturePayload
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.ProductChatMessaging
-import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.renderer.RendererGestureOffsets
 import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.renderer.hasMaterials
+import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.renderer.toJsWidget
 import io.paritytech.polkadotapp.feature_products_impl.domain.worker.ProductWorker
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.coroutineScope
@@ -32,7 +31,6 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -53,15 +51,14 @@ class TrUAPIChatWorker(
     private val workers: TrUAPIWorkerSupervisor,
     private val chatMessaging: ProductChatMessaging,
     private val scope: CoroutineScope,
-    /** Where a render stream is read: off the main thread, so a frame waiting for a gesture's answer can get it. */
-    private val renderDispatcher: CoroutineDispatcher,
+    private val dispatchers: CoroutineDispatchers,
 ) : ProductWorker {
     init {
         val workerJob = scope.coroutineContext.job
-        runtime.acquireWorker(productId)
+        val claim = runtime.claimWorker(productId)
         workerJob.invokeOnCompletion {
-            runCatching { runtime.releaseWorker(productId) }
-                .onFailure { Timber.w(it, "TrUAPI releaseWorker failed for %s", productId.value) }
+            runCatching { claim.release() }
+                .onFailure { Timber.w(it, "TrUAPI worker claim release failed for %s", productId.value) }
         }
         scope.launch {
             workers.executionState(productId)
@@ -126,6 +123,7 @@ class TrUAPIChatWorker(
                 }
             }
             .conflate()
+            .flowOn(dispatchers.computation)
 
     override fun dispatchEvent(event: JsUiEvent) {
         val roomId = event.roomId
@@ -182,21 +180,13 @@ class TrUAPIChatWorker(
     private fun TrUAPIProductExecution.chatRender(context: RenderContext, payload: ByteArray, label: String): Flow<Result<JsWidget>> =
         flow {
             var drew = false
-            val offsets = RendererGestureOffsets()
-            try {
-                render(ProductRendererRenderRequest(context, payload))
-                    .retryWhileConnecting()
-                    // Offsets go straight to their gesture here, off the main thread; trees go on as before.
-                    .mapNotNull { node -> offsets.receive(node)?.let { widget -> node to widget } }
-                    .onInOrder(renderDispatcher)
-                    .collect { (node, widget) ->
-                        drew = true
-                        emit(Result.success(widget))
-                        if (node.hasMaterials()) scope.launch { reportMaterialsUnsupported(node, context, label) }
-                    }
-            } finally {
-                offsets.close()
-            }
+            render(ProductRendererRenderRequest(context, payload))
+                .retryWhileConnecting()
+                .collect { node ->
+                    drew = true
+                    emit(Result.success(node.toJsWidget()))
+                    if (node.hasMaterials()) scope.launch { reportMaterialsUnsupported(node, context, label) }
+                }
             // A stream closed before its first tree would otherwise leave the cell loading for the
             // execution's whole life; a card keeps its last face, a cell has none.
             if (!drew) throw StreamDrewNothing()
@@ -214,32 +204,11 @@ class TrUAPIChatWorker(
         }.logFailure("TrUAPI chat materials report for $label")
     }
 
-    /**
-     * Runs the upstream on [dispatcher] and hands its failure over as a value, rethrown after everything emitted
-     * before it: a plain flowOn cancels the reader on failure, so the tree drawn just before it could be lost.
-     */
-    private fun <T : Any> Flow<T>.onInOrder(dispatcher: CoroutineDispatcher): Flow<T> =
-        map<T, Step<T>> { Step.Item(it) }
-            .catch { cause -> emit(Step.Failed(cause)) }
-            .flowOn(dispatcher)
-            .map { step ->
-                when (step) {
-                    is Step.Item -> step.value
-                    is Step.Failed -> throw step.cause
-                }
-            }
-
-    private sealed interface Step<out T> {
-        class Item<T>(val value: T) : Step<T>
-        class Failed(val cause: Throwable) : Step<Nothing>
-    }
-
     private class StreamDrewNothing : Exception("the render stream ended without drawing")
 
     private fun JsUiEvent.Type.toActionPayload(): ByteArray = when (this) {
         JsUiEvent.Type.ButtonClick -> ByteArray(0)
         is JsUiEvent.Type.InputFieldValueChange -> newValue.toByteArray(Charsets.UTF_8)
-        is JsUiEvent.Type.Gesture -> toGesturePayload()
     }
 
     private class ExecutionUnavailableException(cause: Throwable) : Exception(cause.message, cause)

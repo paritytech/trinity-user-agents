@@ -17,6 +17,7 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.bot.ProductChatMes
 import io.paritytech.polkadotapp.feature_products_impl.domain.bot.model.ProductChatRoom
 import io.paritytech.polkadotapp.test_shared.any
 import io.paritytech.polkadotapp.test_shared.argThat
+import io.paritytech.polkadotapp.test_shared.testDispatchers
 import io.paritytech.polkadotapp.test_shared.whenever
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -50,9 +51,9 @@ import org.mockito.Mockito.times
 import org.mockito.Mockito.verify
 import uniffi.truapi.ChatActionPayload
 import uniffi.truapi.ChatMessageContent
-import uniffi.truapi.GestureProps
 import uniffi.truapi.HostChatActionSubscribeItem
 import uniffi.truapi.HostRendererActionSubscribeItem
+import uniffi.truapi.NativeWorkerClaim
 import uniffi.truapi.ProductId
 import uniffi.truapi.ProductRendererRenderRequest
 import uniffi.truapi.ProductRuntimeException
@@ -69,51 +70,17 @@ class TrUAPIChatWorkerTest {
     private val messageData = DataByteArray.empty()
 
     private fun TestScope.worker(
-        runtime: TrUAPIHostRuntime = mock(),
+        runtime: TrUAPIHostRuntime = mockk(relaxed = true),
         workers: TrUAPIWorkerSupervisor = mock(),
         chatMessaging: ProductChatMessaging = FakeChatMessaging(),
         scope: CoroutineScope = CoroutineScope(StandardTestDispatcher(testScheduler)),
-    ): TrUAPIChatWorker = TrUAPIChatWorker(productId, runtime, workers, chatMessaging, scope, StandardTestDispatcher(testScheduler))
+    ): TrUAPIChatWorker = TrUAPIChatWorker(productId, runtime, workers, chatMessaging, scope, testDispatchers())
 
     private fun runningWorkers(execution: TrUAPIProductExecution): TrUAPIWorkerSupervisor {
         val workers: TrUAPIWorkerSupervisor = mock()
         whenever(workers.executionState(productId)).thenReturn(flowOf(WorkerExecutionState.Running(execution)))
         whenever(workers.currentExecution(productId)).thenReturn(execution)
         return workers
-    }
-
-    @Test
-    fun `offset replies update only the bound gesture and a later full tree resets it`() = runTest {
-        val execution = mockk<TrUAPIProductExecution>()
-        val stream = MutableSharedFlow<RendererNode>()
-        every { execution.render(any()) } returns stream
-        val worker = worker(workers = runningWorkers(execution))
-        val trees = mutableListOf<JsWidget>()
-        val collection = launch {
-            worker.renderRoomFooter(roomId, messageType, messageData).collect { trees += it.getOrThrow() }
-        }
-        runCurrent()
-        val tree = RendererNode.Gesture(
-            modifiers = emptyList(),
-            props = GestureProps(null, null, null, null, null, "piece", null),
-            children = emptyList(),
-        )
-        stream.emit(tree)
-        runCurrent()
-        val position = requireNotNull((trees.single() as JsWidget.Gesture).position)
-
-        stream.emit(RendererNode.SetOffset("piece", 42, -2))
-        runCurrent()
-        assertEquals(1, trees.size)
-        assertEquals(42, position.value.value.x)
-        assertEquals(-2, position.value.value.y)
-
-        stream.emit(tree)
-        runCurrent()
-        assertEquals(2, trees.size)
-        assertSame(position, (trees.last() as JsWidget.Gesture).position)
-        assertEquals(0, position.value.value.x)
-        collection.cancel()
     }
 
     @Test
@@ -590,16 +557,18 @@ class TrUAPIChatWorkerTest {
     @Test
     fun `the lease is acquired once and released once when the scope is cancelled`() = runTest {
         val runtime: TrUAPIHostRuntime = mock()
+        val claim: NativeWorkerClaim = mock()
+        whenever(runtime.claimWorker(productId)).thenReturn(claim)
         val workerScope = CoroutineScope(StandardTestDispatcher(testScheduler))
 
         worker(runtime = runtime, scope = workerScope)
 
-        verify(runtime, times(1)).acquireWorker(productId)
-        verify(runtime, never()).releaseWorker(productId)
+        verify(runtime, times(1)).claimWorker(productId)
+        verify(claim, never()).release()
 
         workerScope.cancel()
         advanceUntilIdle()
 
-        verify(runtime, times(1)).releaseWorker(productId)
+        verify(claim, times(1)).release()
     }
 }

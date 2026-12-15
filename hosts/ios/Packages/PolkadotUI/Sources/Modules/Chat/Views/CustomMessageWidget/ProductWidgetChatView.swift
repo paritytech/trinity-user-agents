@@ -2,12 +2,6 @@ import SwiftUI
 
 public protocol WidgetNodeProviding: AnyObject, Observable {
     @MainActor var node: CustomMessageWidgetNode? { get }
-    /// Offsets the product set on keyed gestures since its last tree; nil when it cannot set any.
-    var gestureOffsets: GestureOffsets? { get }
-}
-
-public extension WidgetNodeProviding {
-    var gestureOffsets: GestureOffsets? { nil }
 }
 
 public struct ProductWidgetChatView: View, Hashable {
@@ -15,27 +9,35 @@ public struct ProductWidgetChatView: View, Hashable {
     let nodeProvider: any WidgetNodeProviding
     let onAction: WidgetActionHandler?
     let resolveImage: WidgetImageResolver
-    let materials: WidgetMaterials?
+    let materialsDrawer: WidgetMaterialsDrawer?
+    let touchAreas: WidgetTouchAreas?
 
     public init(
         messageId: String,
         nodeProvider: any WidgetNodeProviding,
         onAction: WidgetActionHandler?,
         resolveImage: WidgetImageResolver,
-        materials: WidgetMaterials? = nil
+        materialsDrawer: WidgetMaterialsDrawer? = nil,
+        touchAreas: WidgetTouchAreas? = nil
     ) {
         self.messageId = messageId
         self.nodeProvider = nodeProvider
         self.onAction = onAction
         self.resolveImage = resolveImage
-        self.materials = materials
+        self.materialsDrawer = materialsDrawer
+        self.touchAreas = touchAreas
     }
 
     public var body: some View {
         if let node = nodeProvider.node {
-            CustomMessageWidgetView(node: node, onAction: onAction, resolveImage: resolveImage, materials: materials)
-                .environment(\.gestureOffsets, nodeProvider.gestureOffsets)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            CustomMessageWidgetView(
+                node: node,
+                onAction: onAction,
+                resolveImage: resolveImage,
+                materialsDrawer: materialsDrawer,
+                touchAreas: touchAreas
+            )
+            .frame(maxWidth: .infinity, alignment: .leading)
         } else {
             ProgressView()
                 .frame(maxWidth: .infinity, minHeight: 44)

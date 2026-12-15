@@ -4,11 +4,7 @@ import DesignSystem
 
 // MARK: - Action Handler
 
-public typealias WidgetActionHandler = (String, Data?) -> Void
-
-private struct WidgetActionHandlerKey: EnvironmentKey {
-    static let defaultValue: WidgetActionHandler? = nil
-}
+public typealias WidgetActionHandler = (String, String?) -> Void
 
 /// Loads the picture an image node names. A source names a product archive
 /// path or a Bulletin CID, which only the host can fetch, so the renderer asks
@@ -31,50 +27,59 @@ public struct WidgetImageResolver: Sendable {
     }
 }
 
-private struct WidgetImageResolverKey: EnvironmentKey {
-    static let defaultValue: WidgetImageResolver? = nil
-}
+/// Draws a Materials node in place of its children. It is handed the node's index in the face, its children laid
+/// out as they draw on their own, which is also how the node draws without a drawer, and a `WidgetMaterialsChildren`
+/// that changes whenever their pictures change. Each image among the children reports its picture to the node's
+/// board, so a snapshot of them shows every image as the card does.
+public struct WidgetMaterialsDrawer: Sendable {
+    public typealias Draw = @MainActor @Sendable (
+        _ index: Int,
+        _ bleed: CGFloat,
+        _ children: AnyView,
+        _ state: WidgetMaterialsChildren
+    ) -> AnyView
 
-/// The pictures the image nodes under a `Materials` node have loaded, kept outside view state so
-/// the copy of the children drawn for its base starts from what the visible children show.
-@MainActor
-@Observable
-final class WidgetImageStore {
-    /// Counts the pictures stored, so the base is drawn again each time one arrives.
-    private(set) var stored = 0
-    @ObservationIgnored private var pictures: [CustomMessageWidgetNode.ImageSource: UIImage] = [:]
+    private let draw: Draw
 
-    nonisolated init() {}
-
-    subscript(source: CustomMessageWidgetNode.ImageSource) -> UIImage? {
-        pictures[source]
+    public init(_ draw: @escaping Draw) {
+        self.draw = draw
     }
 
-    func store(_ picture: UIImage, for source: CustomMessageWidgetNode.ImageSource) {
-        pictures[source] = picture
-        stored += 1
+    @MainActor
+    public func callAsFunction(
+        _ index: Int,
+        bleed: CGFloat,
+        _ children: AnyView,
+        state: WidgetMaterialsChildren
+    ) -> AnyView {
+        draw(index, bleed, children, state)
     }
 }
 
-private struct WidgetImageStoreKey: EnvironmentKey {
-    static let defaultValue: WidgetImageStore? = nil
+/// What a Materials node's children look like now. `revision` changes whenever their pictures change or a child asks
+/// for a new Base, which takes a new snapshot of them. `isSettled` is true once every image among them has a picture,
+/// including one held from its last load while it loads again. `isLoading` is true while an image among the live
+/// children is loading; the Base waits for it.
+public struct WidgetMaterialsChildren: Equatable, Sendable {
+    public let revision: Int
+    public let isSettled: Bool
+    public let isLoading: Bool
 }
+
+/// What an image node shows for its source: nothing yet, the picture, or a failure.
+enum Picture: Equatable {
+    case loading
+    case loaded(UIImage)
+    case unavailable
+}
+
+typealias WidgetPictures = [CustomMessageWidgetNode.ImageSource: Picture]
 
 extension EnvironmentValues {
-    var widgetActionHandler: WidgetActionHandler? {
-        get { self[WidgetActionHandlerKey.self] }
-        set { self[WidgetActionHandlerKey.self] = newValue }
-    }
-
-    var widgetImageResolver: WidgetImageResolver? {
-        get { self[WidgetImageResolverKey.self] }
-        set { self[WidgetImageResolverKey.self] = newValue }
-    }
-
-    var widgetImages: WidgetImageStore? {
-        get { self[WidgetImageStoreKey.self] }
-        set { self[WidgetImageStoreKey.self] = newValue }
-    }
+    @Entry var widgetActionHandler: WidgetActionHandler? = nil
+    @Entry var widgetImageResolver: WidgetImageResolver? = nil
+    @Entry var widgetMaterialsDrawer: WidgetMaterialsDrawer? = nil
+    @Entry var widgetTouchAreas: WidgetTouchAreas? = nil
 }
 
 // MARK: - Public Entry Point
@@ -83,25 +88,36 @@ public struct CustomMessageWidgetView: View {
     let node: CustomMessageWidgetNode
     var onAction: WidgetActionHandler?
     var resolveImage: WidgetImageResolver?
-    var materials: WidgetMaterials?
+    var materialsDrawer: WidgetMaterialsDrawer?
+    var touchAreas: WidgetTouchAreas?
 
+    /// Without a `materialsDrawer`, every Materials node draws as its children alone. Without `touchAreas`, every
+    /// Touch node draws as its children alone.
     public init(
         node: CustomMessageWidgetNode,
         onAction: WidgetActionHandler? = nil,
         resolveImage: WidgetImageResolver?,
-        materials: WidgetMaterials? = nil
+        materialsDrawer: WidgetMaterialsDrawer? = nil,
+        touchAreas: WidgetTouchAreas? = nil
     ) {
         self.node = node
         self.onAction = onAction
         self.resolveImage = resolveImage
-        self.materials = materials
+        self.materialsDrawer = materialsDrawer
+        self.touchAreas = touchAreas
     }
 
     public var body: some View {
         WidgetNodeContent(node: node)
             .environment(\.widgetActionHandler, onAction)
             .environment(\.widgetImageResolver, resolveImage)
-            .environment(\.widgetMaterials, materials)
+            .environment(\.widgetMaterialsDrawer, materialsDrawer)
+            .environment(\.widgetTouchAreas, touchAreas)
+            .overlayPreferenceValue(WidgetLiftedSurfacesKey.self) { surfaces in
+                if !surfaces.isEmpty {
+                    WidgetLiftedSurfacesView(surfaces: surfaces)
+                }
+            }
     }
 }
 
@@ -129,131 +145,11 @@ private struct WidgetNodeContent: View {
             NodeTextFieldView(props: props, modifiers: node.modifiers)
         case let .image(props):
             NodeImageView(props: props, modifiers: node.modifiers)
-        case let .gesture(props, children):
-            NodeGestureView(
-                props: props,
-                modifiers: node.modifiers,
-                childBase: children.first?.modifiers.margin.leading ?? 0
-            ) {
-                ZStack(alignment: .leading) {
-                    ForEach(Array(children.enumerated()), id: \.offset) { _, child in
-                        WidgetNodeContent(node: child)
-                    }
-                }
-            }
-        case let .materials(index, children):
-            MaterialsNodeView(index: index) {
-                NodeBoxView(props: .init(), children: children, modifiers: node.modifiers)
-            }
+        case let .materials(index, bleed, children):
+            NodeMaterialsView(index: index, bleed: bleed, children: children)
         case let .touch(touch, children):
             TouchNodeView(node: touch) {
-                NodeBoxView(props: .init(), children: children, modifiers: node.modifiers)
-            }
-        }
-    }
-}
-
-// MARK: - Image
-
-private struct NodeImageView: View {
-    let props: CustomMessageWidgetNode.ImageProps
-    let modifiers: CustomMessageWidgetNode.Modifiers
-
-    private enum Picture {
-        case loading
-        case loaded(UIImage)
-        case unavailable
-    }
-
-    @Environment(\.widgetImageResolver) private var resolveImage
-    @Environment(\.widgetImages) private var images
-    @State private var loaded: Picture?
-
-    var body: some View {
-        content
-            .applyWidgetNodeModifiers(modifiers)
-            .task(id: props.source) {
-                if let stored = images?[props.source] {
-                    loaded = .loaded(stored)
-                    return
-                }
-                loaded = .loading
-                guard let picture = await resolveImage?(props.source) else {
-                    loaded = .unavailable
-                    return
-                }
-                loaded = .loaded(picture)
-                images?.store(picture, for: props.source)
-            }
-    }
-
-    /// A copy drawn in one pass, as a `Materials` base is, cannot wait for its task, so it starts
-    /// from the store.
-    private var picture: Picture {
-        loaded ?? images?[props.source].map(Picture.loaded) ?? .loading
-    }
-
-    /// Loading and failure both fill the space the node reserves, so a missing
-    /// file costs the card one node rather than its layout.
-    @ViewBuilder
-    private var content: some View {
-        switch picture {
-        case .loading:
-            placeholder(ProgressView())
-        case let .loaded(image):
-            switch (modifiers.hasOwnWidth, modifiers.hasOwnHeight) {
-            case (true, true):
-                props.fit.apply(to: Image(uiImage: image))
-            case (false, false):
-                CustomMessageWidgetNode.ImageFit.scaleDown.apply(to: Image(uiImage: image))
-            case let (width, height) where props.fit == .none:
-                Image(uiImage: image)
-                    .frame(
-                        minWidth: 0,
-                        maxWidth: width ? .infinity : nil,
-                        minHeight: 0,
-                        maxHeight: height ? .infinity : nil
-                    )
-                    .clipped()
-            default:
-                Image(uiImage: image).resizable().aspectRatio(contentMode: .fit)
-            }
-        case .unavailable:
-            placeholder(
-                Image(.fileNotFound)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(maxWidth: 44, maxHeight: 44)
-                    .foregroundStyle(Color.fgTertiary)
-            )
-            .accessibilityLabel(String(localized: .chatMediaNoLongerAvailable))
-        }
-    }
-
-    private func placeholder(_ view: some View) -> some View {
-        view.frame(
-            maxWidth: modifiers.hasOwnWidth ? .infinity : nil,
-            maxHeight: modifiers.hasOwnHeight ? .infinity : nil
-        )
-    }
-}
-
-private extension CustomMessageWidgetNode.ImageFit {
-    @ViewBuilder
-    func apply(to image: Image) -> some View {
-        switch self {
-        case .none:
-            Color.clear.overlay(image).clipped()
-        case .fill:
-            image.resizable()
-        case .cover:
-            Color.clear.overlay(image.resizable().scaledToFill()).clipped()
-        case .contain:
-            image.resizable().aspectRatio(contentMode: .fit)
-        case .scaleDown:
-            ViewThatFits {
-                image
-                image.resizable().scaledToFit()
+                NodeBoxView(props: .init(), children: children, modifiers: .empty)
             }
         }
     }
@@ -261,7 +157,7 @@ private extension CustomMessageWidgetNode.ImageFit {
 
 // MARK: - Box
 
-private struct NodeBoxView: View {
+struct NodeBoxView: View {
     let props: CustomMessageWidgetNode.BoxProps
     let children: [CustomMessageWidgetNode]
     let modifiers: CustomMessageWidgetNode.Modifiers
@@ -388,15 +284,10 @@ private struct NodeTextView: View {
     let modifiers: CustomMessageWidgetNode.Modifiers
 
     var body: some View {
-        if let font = modifiers.font {
-            ValueFontText(text: props.text, font: font, shimmer: modifiers.shimmer)
-                .applyWidgetNodeModifiers(modifiers, alignment: .leading)
-        } else {
-            Text(props.text)
-                .textStyle(props.labelStyle)
-                .foregroundStyle(props.color)
-                .applyWidgetNodeModifiers(modifiers)
-        }
+        Text(props.text)
+            .textStyle(props.labelStyle)
+            .foregroundStyle(props.color)
+            .applyWidgetNodeModifiers(modifiers)
     }
 }
 
@@ -435,8 +326,8 @@ private struct NodeButtonView: View {
             )
         case .secondary:
             MainButtonStyle(
-                backgroundColor: Color(.fill6),
-                foregroundColor: Color(.textAndIconsPrimaryDark),
+                backgroundColor: .bgActionTertiary,
+                foregroundColor: .fgPrimary,
                 height: 44
             )
         case .text:
@@ -455,6 +346,7 @@ private struct NodeTextFieldView: View {
     let props: CustomMessageWidgetNode.TextFieldProps
     let modifiers: CustomMessageWidgetNode.Modifiers
     @Environment(\.widgetActionHandler) private var actionHandler
+    @Environment(\.widgetPictureBoard) private var pictureBoard
     @State private var text: String
 
     init(props: CustomMessageWidgetNode.TextFieldProps, modifiers: CustomMessageWidgetNode.Modifiers) {
@@ -478,146 +370,11 @@ private struct NodeTextFieldView: View {
             .disabled(!props.isEnabled)
             .onChange(of: text) { _, newValue in
                 if let actionId = props.valueChangeAction {
-                    actionHandler?(actionId, Data(newValue.utf8))
+                    actionHandler?(actionId, newValue)
                 }
+                pictureBoard?.requestNewBase()
             }
         }
         .applyWidgetNodeModifiers(modifiers)
     }
 }
-
-// MARK: - Preview
-
-#if DEBUG
-    #Preview {
-        ScrollView {
-            CustomMessageWidgetView(
-                node: .previewTransferCard,
-                onAction: { actionId, payload in
-                    print("Action: \(actionId), payload bytes: \(payload?.count ?? 0)")
-                },
-                resolveImage: nil
-            )
-            .padding()
-        }
-    }
-
-    extension CustomMessageWidgetNode {
-        // swiftlint:disable function_body_length
-        static var previewTransferCard: CustomMessageWidgetNode {
-            let title = CustomMessageWidgetNode(
-                content: .text(TextProps(
-                    text: "Transfer DOT",
-                    labelStyle: .title18SemiBold(),
-                    color: Color(.textAndIconsPrimaryDark)
-                ))
-            )
-
-            let subtitle = CustomMessageWidgetNode(
-                content: .text(TextProps(
-                    text: "Send tokens to another account",
-                    labelStyle: .caption12Regular(),
-                    color: Color(.textAndIconsSecondary)
-                ))
-            )
-
-            let textField = CustomMessageWidgetNode(
-                content: .textField(TextFieldProps(
-                    text: "",
-                    placeholder: "Enter address",
-                    label: "Recipient",
-                    valueChangeAction: "onAddressChange"
-                )),
-                modifiers: Modifiers(
-                    padding: EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0),
-                    fillWidth: true
-                )
-            )
-
-            let primaryButton = CustomMessageWidgetNode(
-                content: .button(ButtonProps(
-                    text: "Send",
-                    variant: .primary,
-                    clickAction: "onSend"
-                )),
-                modifiers: Modifiers(fillWidth: true)
-            )
-
-            let secondaryButton = CustomMessageWidgetNode(
-                content: .button(ButtonProps(
-                    text: "Cancel",
-                    variant: .secondary,
-                    clickAction: "onCancel"
-                )),
-                modifiers: Modifiers(fillWidth: true)
-            )
-
-            let buttonRow = CustomMessageWidgetNode(
-                content: .row(
-                    RowProps(alignment: .center, arrangement: .spaceBetween),
-                    children: [secondaryButton, primaryButton]
-                ),
-                modifiers: Modifiers(fillWidth: true)
-            )
-
-            let badge = CustomMessageWidgetNode(
-                content: .text(TextProps(
-                    text: "Connected",
-                    labelStyle: .caption10Regular(),
-                    color: Color(.textAndIconsPrimaryLight)
-                )),
-                modifiers: Modifiers(
-                    padding: EdgeInsets(top: 4, leading: 8, bottom: 4, trailing: 8),
-                    background: Background(
-                        color: Color(.brandGreen),
-                        shape: AnyShape(RoundedRectangle(cornerRadius: 8))
-                    )
-                )
-            )
-
-            let loadingButton = CustomMessageWidgetNode(
-                content: .button(ButtonProps(
-                    text: "Processing...",
-                    variant: .primary,
-                    isLoading: true
-                )),
-                modifiers: Modifiers(fillWidth: true)
-            )
-
-            func spacer(height: CGFloat) -> CustomMessageWidgetNode {
-                CustomMessageWidgetNode(
-                    content: .spacer,
-                    modifiers: Modifiers(height: height)
-                )
-            }
-
-            return CustomMessageWidgetNode(
-                content: .column(
-                    ColumnProps(alignment: .leading, arrangement: .start),
-                    children: [
-                        title,
-                        subtitle,
-                        spacer(height: 8),
-                        badge,
-                        spacer(height: 8),
-                        textField,
-                        spacer(height: 12),
-                        buttonRow,
-                        spacer(height: 8),
-                        loadingButton
-                    ]
-                ),
-                modifiers: Modifiers(
-                    padding: EdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16),
-                    background: Background(
-                        color: Color(.backgroundSecondary),
-                        shape: AnyShape(RoundedRectangle(cornerRadius: 16))
-                    ),
-                    fillWidth: true
-                )
-            )
-        }
-
-        // swiftlint:enable function_body_length
-    }
-#endif
