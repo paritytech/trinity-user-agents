@@ -17,8 +17,8 @@ public extension StackHostBridge {
     func chainConfigChanged() {}
 }
 
-/// Fetches the stack descriptor with URLSession and passes each status to the
-/// host's ``StackHostBridge``.
+/// Sends the core's descriptor requests with URLSession and hands back what the
+/// server answered. Passes each status to the host's ``StackHostBridge``.
 final class StackCallbackAdapter: NativeStackCallbacks, Sendable {
     private let bridge: StackHostBridge
     private let session: URLSession
@@ -40,7 +40,7 @@ final class StackCallbackAdapter: NativeStackCallbacks, Sendable {
         session.invalidateAndCancel()
     }
 
-    func fetchStackDescriptor(request: StackFetchRequest) async throws -> StackFetchResponse {
+    func fetchStackDescriptor(request: StackFetchRequest) async throws -> StackFetchAnswer {
         do {
             return try await fetch(request)
         } catch {
@@ -58,7 +58,7 @@ final class StackCallbackAdapter: NativeStackCallbacks, Sendable {
 }
 
 private extension StackCallbackAdapter {
-    func fetch(_ request: StackFetchRequest) async throws -> StackFetchResponse {
+    func fetch(_ request: StackFetchRequest) async throws -> StackFetchAnswer {
         guard let url = URL(string: request.url) else {
             throw StackFetchError.invalidURL(request.url)
         }
@@ -68,25 +68,23 @@ private extension StackCallbackAdapter {
         guard let response = response as? HTTPURLResponse else {
             throw StackFetchError.notHTTP
         }
-        switch response.statusCode {
-        case 200:
-            let bytes = try await Self.read(body, upTo: Int(request.maxBytes))
-            return .document(bytes: bytes, etag: response.value(forHTTPHeaderField: "ETag"))
-        // A 304 vouches for the copy whose ETag the request sent, so without one it vouches for none.
-        case 304 where request.ifNoneMatch != nil:
-            return .notModified
-        default:
-            throw StackFetchError.status(response.statusCode)
-        }
+        return try await StackFetchAnswer(
+            status: UInt16(clamping: response.statusCode),
+            etag: response.value(forHTTPHeaderField: "ETag"),
+            location: response.value(forHTTPHeaderField: "Location"),
+            body: Self.read(body, upTo: Int(request.maxBytes))
+        )
     }
 
+    /// Stops once the body passes `maxBytes`, since the core refuses a longer one.
     static func read(_ body: URLSession.AsyncBytes, upTo maxBytes: Int) async throws -> Data {
         var bytes = Data()
         for try await byte in body {
-            guard bytes.count < maxBytes else {
-                throw StackFetchError.tooLarge(maxBytes: maxBytes)
-            }
             bytes.append(byte)
+            if bytes.count > maxBytes {
+                body.task.cancel()
+                break
+            }
         }
         return bytes
     }
@@ -95,8 +93,6 @@ private extension StackCallbackAdapter {
 private enum StackFetchError: LocalizedError {
     case invalidURL(String)
     case notHTTP
-    case status(Int)
-    case tooLarge(maxBytes: Int)
 
     var errorDescription: String? {
         switch self {
@@ -104,10 +100,6 @@ private enum StackFetchError: LocalizedError {
             "\(url) is not a URL"
         case .notHTTP:
             "the answer is not an HTTP response"
-        case let .status(code):
-            "the server answered HTTP \(code)"
-        case let .tooLarge(maxBytes):
-            "the body is larger than \(maxBytes) bytes"
         }
     }
 }

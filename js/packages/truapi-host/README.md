@@ -64,9 +64,10 @@ A pairing or signing host runtime keeps the descriptor current when the host pas
 as `StackCallbacks`. A `WasmProductRuntime` built on its own starts from the stored copy but does not refresh it.
 
 - `fetchStackDescriptor(request)`: fetch `request.url` with a `GET`, without following redirects, and answer `document`
-  or `notModified`. Throw for anything else. The core asks once its copy is an hour old, which is at start unless the
-  copy it stored was fetched less than an hour ago, and on `refreshStack()`. A sleeping device can stretch that hour, so
-  call `refreshStack()` when the page becomes visible again.
+  or `notModified`. Throw for anything else. `notModified` counts only for a request with `ifNoneMatch`, and fails the
+  fetch otherwise. The core asks once its copy is an hour old, which is at start unless the copy it stored was fetched
+  less than an hour ago, and on `refreshStack()`. A sleeping device can stretch that hour, so call `refreshStack()` when
+  the page becomes visible again.
 - `stackChanged(status)`: the `StackStatus` at start, and on each change. For a host without `fetchStackDescriptor` only
   `mismatches` changes, when a chain's answer changes it. `restartRequired` means a newer copy changes the genesis hash
   of the relay, Asset Hub, People or Bulletin chain, the network, the generation, or a service or contract a native

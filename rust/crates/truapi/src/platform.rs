@@ -43,10 +43,10 @@ pub use crate::{
 	product_id::{ExecutableKind, PRODUCT_ID_MAX_BYTES, ProductId, ProductIdError},
 	stack::{
 		AppIds, BuildConfig, BuildConfigError, CoreStorageRecords, HostChain, KeptAsset,
-		PaymentAsset, Pinned, ReplaceCheck, ReservedValuesPolicy, Stack, StackChains, StackError,
-		StackFetchRequest, StackFetchResponse, StackHost, StackIdentity, StackMismatch,
-		StackRecords, StackRefresh, StackRefreshOutcome, StackRun, StackServices, StackStatus,
-		UnservedProduct,
+		PaymentAsset, Pinned, ReplaceCheck, ReservedValuesPolicy, Stack, StackAnswerError,
+		StackChains, StackError, StackFetchAnswer, StackFetchRequest, StackFetchResponse,
+		StackHost, StackIdentity, StackMismatch, StackRecords, StackRefresh, StackRefreshOutcome,
+		StackRun, StackServices, StackStatus, UnservedProduct,
 	},
 };
 

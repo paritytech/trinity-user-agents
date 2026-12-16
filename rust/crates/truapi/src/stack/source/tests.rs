@@ -1268,3 +1268,54 @@ fn a_moved_endpoint_asks_only_a_host_held_to_its_launch_chains_to_restart() {
 		((2, false), false, true, (2, false), true)
 	);
 }
+
+/// Hosts hand over whatever the server answered, so the core alone decides
+/// what an answer serves: only a `200` within the cap is a document, a `304`
+/// counts only when an `ETag` was sent, and nothing else serves anything.
+#[test]
+fn only_a_capped_200_or_an_asked_for_304_serves_the_descriptor() {
+	let request = |if_none_match: Option<&str>| StackFetchRequest {
+		url: "https://stack.example/descriptor.json".to_string(),
+		if_none_match: if_none_match.map(str::to_string),
+		max_bytes: 4,
+	};
+	let answer = |status: u16, body: &[u8]| StackFetchAnswer {
+		status,
+		etag: Some("\"v2\"".to_string()),
+		location: None,
+		body: body.to_vec(),
+	};
+	let redirect = StackFetchAnswer {
+		location: Some("https://elsewhere.example/".to_string()),
+		..answer(302, b"")
+	};
+	let read =
+		|answer: StackFetchAnswer, if_none_match| answer.into_response(&request(if_none_match));
+
+	assert_eq!(
+		[
+			read(answer(200, b"four"), None),
+			read(answer(200, b"five!"), None),
+			read(answer(304, b""), Some("\"v1\"")),
+			read(answer(304, b""), None),
+			read(redirect, None),
+			read(answer(204, b""), None),
+			read(answer(503, b"busy"), None),
+		],
+		[
+			Ok(StackFetchResponse::Document {
+				bytes: b"four".to_vec(),
+				etag: Some("\"v2\"".to_string()),
+			}),
+			Err(StackAnswerError::TooLarge(4)),
+			Ok(StackFetchResponse::NotModified),
+			Err(StackAnswerError::Status(304)),
+			Err(StackAnswerError::Redirect {
+				status: 302,
+				location: Some("https://elsewhere.example/".to_string()),
+			}),
+			Err(StackAnswerError::Status(204)),
+			Err(StackAnswerError::Status(503)),
+		]
+	);
+}

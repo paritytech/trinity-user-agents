@@ -20,8 +20,8 @@ use truapi::latest::GenericError;
 #[cfg(not(target_arch = "wasm32"))]
 use super::StackServices;
 use super::{
-	AppIds, ReservedValuesPolicy, Stack, StackError, StackFetchRequest, StackFetchResponse,
-	StackRecords, StackStatus,
+	AppIds, ReservedValuesPolicy, Stack, StackError, StackFetchAnswer, StackFetchRequest,
+	StackFetchResponse, StackRecords, StackStatus,
 	source::{Listing, StackSource},
 };
 use crate::{
@@ -51,13 +51,13 @@ const RECORD_READ_TIMEOUT: Duration = Duration::from_secs(5);
 /// show what the core reports about it.
 #[async_trait::async_trait]
 pub trait StackHost: Send + Sync {
-	/// Fetches the stack's descriptor over HTTP, as [`StackFetchRequest`]
-	/// describes. Fails when the server gave no usable answer. The core then
+	/// Sends the `GET` [`StackFetchRequest`] describes and returns what the
+	/// server answered. Fails when no answer could be read. The core then
 	/// keeps the copy it holds and tries again later.
 	async fn fetch_stack_descriptor(
 		&self,
 		request: StackFetchRequest,
-	) -> Result<StackFetchResponse, GenericError>;
+	) -> Result<StackFetchAnswer, GenericError>;
 
 	/// The stack's status when the refresh starts, and again whenever it
 	/// changes. Return promptly: the refresh waits on it.
@@ -528,7 +528,7 @@ async fn stored_record(
 }
 
 /// Asks `host` for the descriptor `request` names, within [`FETCH_TIMEOUT`].
-/// Fails with the host's reason, or the limit of the core's the answer broke.
+/// Fails with the host's reason, or why its answer serves no descriptor.
 async fn ask(
 	host: &dyn StackHost,
 	request: FetchRequest,
@@ -536,19 +536,13 @@ async fn ask(
 ) -> Result<StackFetchResponse, String> {
 	let FetchRequest { url, if_none_match } = request;
 	let request = StackFetchRequest { url, if_none_match, max_bytes: MAX_DESCRIPTOR_BYTES };
-	let answer = select(host.fetch_stack_descriptor(request), timer.sleep(FETCH_TIMEOUT));
+	let answer = select(host.fetch_stack_descriptor(request.clone()), timer.sleep(FETCH_TIMEOUT));
 	let response = match answer.await {
-		Either::Left((response, _)) => response.map_err(|error| error.reason),
+		Either::Left((answer, _)) => answer
+			.map_err(|error| error.reason)
+			.and_then(|answer| answer.into_response(&request).map_err(|error| error.to_string())),
 		Either::Right(_) => Err(format!("no answer within {}s", FETCH_TIMEOUT.as_secs())),
 	};
-	let response = response.and_then(|response| match &response {
-		StackFetchResponse::Document { bytes, .. }
-			if u32::try_from(bytes.len()).map_or(true, |length| length > MAX_DESCRIPTOR_BYTES) =>
-		{
-			Err(format!("{} bytes is larger than {MAX_DESCRIPTOR_BYTES}", bytes.len()))
-		},
-		_ => Ok(response),
-	});
 	if let Err(reason) = &response {
 		tracing::debug!("stack descriptor fetch failed: {reason}");
 	}
