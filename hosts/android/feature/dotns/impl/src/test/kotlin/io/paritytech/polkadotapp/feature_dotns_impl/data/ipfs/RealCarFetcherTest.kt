@@ -14,6 +14,7 @@ import mockwebserver3.MockWebServer
 import okhttp3.OkHttpClient
 import okio.Buffer
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Rule
@@ -69,12 +70,27 @@ class RealCarFetcherTest {
     // directory must be held to the same root as the directory export.
     @Test
     fun `an archive answering the plain request for a directory is refused unless rooted at it`() = runTest {
-        serve(carRootedAt(dagPbCid(version = 1, digest = sha256("some other directory"))), carRootedAt(directory))
+        val elsewhere = carRootedAt(dagPbCid(version = 1, digest = sha256("some other directory")))
+        serve(elsewhere, elsewhere, carRootedAt(directory))
 
         val refused = fetcher().fetchCarToFile(directory.toBytes()) { _, _ -> }
         val accepted = fetcher().fetchCarToFile(directory.toBytes()) { _, _ -> }
 
         assertEquals(listOf(true, true, 1), listOf(refused.isFailure, accepted.isSuccess, cacheDir.root.listFiles()!!.size))
+    }
+
+    // `ipfs add site.car` stores a site as one CAR file under a dag-pb CID, which dotli also opens. The gateway's
+    // plain answer is that file's bytes, and only the file's own DAG, rooted at the CID, can vouch for them.
+    @Test
+    fun `a CAR uploaded as a file under a dag-pb CID is taken from that file's own DAG`() = runTest {
+        val uploaded = carRootedAt(directory)
+        val fileNode = unixFsFileNode(uploaded)
+        val file = dagPbCid(version = 1, digest = MessageDigest.getInstance("SHA-256").digest(fileNode))
+        serve(uploaded, carRootedAt(file, block = fileNode))
+
+        val result = fetcher().fetchCarToFile(file.toBytes()) { _, _ -> }
+
+        assertArrayEquals(uploaded, result.getOrThrow().readBytes())
     }
 
     // An archive uploaded to Bulletin as a file is addressed by the hash of its bytes, so those bytes are
@@ -103,8 +119,23 @@ class RealCarFetcherTest {
 
     private fun sha256(text: String) = MessageDigest.getInstance("SHA-256").digest(text.toByteArray())
 
-    // The fetcher reads no further than the header, so a header is all these archives need.
-    private fun carRootedAt(root: Cid): ByteArray {
+    // A UnixFS file node holding [content] inline, as a dag-pb block.
+    private fun unixFsFileNode(content: ByteArray): ByteArray {
+        val unixFs = byteArrayOf(0x08, 0x02, 0x12) + varint(content.size) + content + byteArrayOf(0x18) + varint(content.size)
+        return byteArrayOf(0x0A) + varint(unixFs.size) + unixFs
+    }
+
+    private fun varint(value: Int): ByteArray = ByteArrayOutputStream().apply {
+        var rest = value
+        while (rest >= 0x80) {
+            write((rest and 0x7F) or 0x80)
+            rest = rest ushr 7
+        }
+        write(rest)
+    }.toByteArray()
+
+    // The fetcher reads no further than the header unless it unpacks [block], the root's own.
+    private fun carRootedAt(root: Cid, block: ByteArray? = null): ByteArray {
         val rootBytes = byteArrayOf(0x00) + root.toBytes()
         val header = ByteArrayOutputStream().apply {
             write(0xA2)
@@ -120,7 +151,8 @@ class RealCarFetcherTest {
             write(rootBytes.size)
             write(rootBytes)
         }.toByteArray()
-        return byteArrayOf(header.size.toByte()) + header
+        val rootBlock = block?.let { varint(root.toBytes().size + it.size) + root.toBytes() + it } ?: ByteArray(0)
+        return byteArrayOf(header.size.toByte()) + header + rootBlock
     }
 
     private companion object {

@@ -27,33 +27,6 @@ class RealDotNsContentStorage @Inject constructor(
     // Saves share one staging folder, and a clear in the middle of a save would let it move a partial archive in.
     private val writeLock = Mutex()
 
-    override suspend fun saveContent(contentHash: String, files: Map<String, ByteArray>) {
-        withContext(Dispatchers.IO) {
-            val contentPath = File(baseDir, contentHash)
-            val isSingleRootFile = files.size == 1 && files.keys.single().removePrefix("/").isEmpty()
-
-            if (isSingleRootFile) {
-                // Single root file archive — save as a plain file
-                baseDir.mkdirs()
-                contentPath.writeBytes(files.values.single())
-            } else {
-                // Multi-file archive — save as a directory
-                contentPath.mkdirs()
-
-                files.forEach { (path, data) ->
-                    val relativePath = path.removePrefix("/")
-                    if (relativePath.isEmpty()) return@forEach
-
-                    val file = File(contentPath, relativePath)
-                    file.parentFile?.mkdirs()
-                    if (!file.isDirectory) {
-                        file.writeBytes(data)
-                    }
-                }
-            }
-        }
-    }
-
     override suspend fun saveContentStreaming(contentHash: ContentHash, write: (CarContentWriter) -> Unit) = writeLock.withLock {
         withContext(Dispatchers.IO) {
             uncheckedDir.deleteRecursively()

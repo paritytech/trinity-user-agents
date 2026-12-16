@@ -39,26 +39,12 @@ import java.io.RandomAccessFile
  */
 object CarParser {
     /**
-     * Parses a CARv1 archive and reconstructs the file tree.
-     */
-    fun parse(carBytes: ByteArray): Result<UnpackedCarArchive> = runCatching {
-        val carFile = decode(carBytes)
-
-        require(carFile.roots.isNotEmpty()) { "CAR archive has no root CIDs" }
-        val rootCid = carFile.roots.first()
-
-        val files = UnixFsDecoder.reconstructFileTree(rootCid, carFile.blocks)
-        UnpackedCarArchive(files)
-    }
-
-    /**
      * Streams a CARv1 archive from disk and reconstructs the file tree, emitting each file to
      * [onFile] as it is reassembled rather than materializing the whole archive in memory.
      *
-     * Unlike [parse], this never holds the archive (or any whole file) in memory: a single
+     * This never holds the archive (or any whole file) in memory: a single
      * sequential scan builds a `CID -> offset` index ([CarBlockIndex]), then a DFS traversal
-     * streams each file's content straight from disk. Use this for large archives that would
-     * OOM the buffered path.
+     * streams each file's content straight from disk.
      *
      * The [content] stream passed to [onFile] is backed by the open archive file and must be
      * fully consumed before [onFile] returns. Throws on malformed input, including a block whose bytes do
@@ -101,30 +87,6 @@ object CarParser {
     /** Throws unless the whole of [file] hashes to [cid], for content stored as a single raw block. */
     fun requireRawContent(file: File, cid: Cid) {
         file.inputStream().use { it.requireHashesTo(cid) }
-    }
-
-    private fun decode(carBytes: ByteArray): CarFile {
-        val input = ByteArrayInputStream(carBytes)
-        val codedInput = CodedInputStream.newInstance(input)
-
-        val headerLength = codedInput.readRawVarint32()
-        val headerBytes = codedInput.readRawBytes(headerLength)
-        val header = CborHeaderDecoder.decode(headerBytes)
-
-        val blocks = mutableMapOf<Cid, BlockData>()
-
-        while (!codedInput.isAtEnd) {
-            val blockLength = codedInput.readRawVarint32()
-            val blockBytes = codedInput.readRawBytes(blockLength)
-
-            val blockStream = ByteArrayInputStream(blockBytes)
-            val cid = Cid.cast(blockStream as java.io.InputStream)
-            val data = blockStream.readBytes()
-
-            blocks[cid] = data
-        }
-
-        return CarFile(roots = header.roots, blocks = blocks)
     }
 
     /**
@@ -187,11 +149,6 @@ object CarParser {
             require(shift <= 35) { "Varint is too long" }
         }
     }
-
-    private class CarFile(
-        val roots: List<Cid>,
-        val blocks: Map<Cid, BlockData>
-    )
 
     // Comfortably larger than any IPFS CIDv1 (sha2-256 dag-pb/raw CIDs are ~36 bytes).
     private const val MAX_CID_PREFIX_BYTES = 256
