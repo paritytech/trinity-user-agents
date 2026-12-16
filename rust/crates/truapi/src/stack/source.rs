@@ -33,7 +33,8 @@ const MISMATCH_REFRESH_MAX_AGE_SECS: u64 = 5 * 60;
 /// Send a `GET` to `url` with the host's HTTP client, and answer with what the
 /// server sent as a [`StackFetchAnswer`]. Do not follow redirects: the
 /// descriptor's URL rules hold only for the URL the stack's link names, so
-/// answer with the redirect itself. The core decides what the answer serves.
+/// answer with the redirect itself. Read the body of a `200` only, since the
+/// core reads no other. The core decides what the answer serves.
 #[derive(Clone)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct StackFetchRequest {
@@ -55,7 +56,8 @@ pub struct StackFetchAnswer {
 	pub etag: Option<String>,
 	/// The response's `Location`, where a redirect leads.
 	pub location: Option<String>,
-	/// The body, up to where the host stopped reading.
+	/// The body of a `200`, up to where the host stopped reading. The core
+	/// reads no other answer's body.
 	pub body: Vec<u8>,
 }
 
