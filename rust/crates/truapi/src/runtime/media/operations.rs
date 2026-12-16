@@ -19,7 +19,13 @@ use super::{
 		all_off, domain, exhausted, host_failure,
 	},
 };
-use crate::{host_logic::media_protocol::MediaIdentity, runtime::authority::AuthoritySession};
+use crate::{
+	host_logic::media_protocol::MediaIdentity,
+	runtime::{
+		authority::AuthoritySession,
+		media_signaling::{CALL_ALLOWANCE_BUDGET, MediaSignaling},
+	},
+};
 
 struct Admission {
 	/// An already-committing capture change must finish before another prepare.
@@ -29,7 +35,7 @@ struct Admission {
 	effects: Vec<Effect>,
 }
 
-pub(super) fn operation_reply(
+pub fn operation_reply(
 	state: &State,
 	result: &MediaOperationResult,
 ) -> Result<MutationReply> {
@@ -64,7 +70,7 @@ pub(super) fn operation_reply(
 
 /// Abort the decision before releasing anything; recursive teardown then cannot
 /// cancel a committing operation or repeatedly consume the same incoming offer.
-pub(super) fn abort_operation_locked(
+pub fn abort_operation_locked(
 	state: &mut State,
 	id: MediaOperationId,
 	error: Error,
@@ -122,7 +128,7 @@ pub(super) fn abort_operation_locked(
 }
 
 impl MediaService {
-	pub(super) async fn mutate(self: &Arc<Self>, request: Mutation) -> Result<MutationReply> {
+	pub async fn mutate(self: &Arc<Self>, request: Mutation) -> Result<MutationReply> {
 		let id = request.id();
 		let authority = self.authority.current_session();
 		let (completion, work, effects) = {
@@ -449,8 +455,53 @@ impl MediaService {
 		let mut state = self.lock();
 		self.check_operation_locked(&state, id, false)?;
 		let operation = state.operations.get_mut(&id).ok_or_else(host_failure)?;
-		operation.deadline = operation.started + CONSENT_TIMEOUT;
+		operation.deadline = operation.deadline.max(operation.started + CONSENT_TIMEOUT);
 		Ok(())
+	}
+
+	/// Get `signaling` the capacity this call needs before anyone is dialled.
+	async fn prepare_signaling(
+		&self,
+		id: MediaOperationId,
+		signaling: &MediaSignaling,
+		requirements: &[(PermissionAuthorizationRequest, MediaConsentRequest)],
+	) -> Result<()> {
+		let (cancel, remaining) = self.operation_window(id, false)?;
+		let revision = self
+			.bounded(&cancel, remaining, async {
+				let _guard = self.services.media_permission_gate.lock().await;
+				self.read_permissions(requirements).await?;
+				let calling = requirements
+					.iter()
+					.find(|(_, consent)| matches!(consent, MediaConsentRequest::Calling { .. }))
+					.ok_or_else(host_failure)?;
+				Ok(self.services.permission_revision(self.product_id(), &calling.0))
+			})
+			.await?;
+		self.extend_for_consent(id)?;
+		let answering = {
+			let mut state = self.lock();
+			let operation = state.operations.get_mut(&id).ok_or_else(host_failure)?;
+			if operation.incoming.is_none() {
+				// The wallet may review and register several increases in turn.
+				operation.deadline = Instant::now() + CALL_ALLOWANCE_BUDGET + OPERATION_TIMEOUT;
+			}
+			operation.incoming.is_some()
+		};
+		let (cancel, remaining) = self.operation_window(id, false)?;
+		let mut context = CallContext::with_parts(Default::default(), cancel);
+		context.set_timeout(remaining);
+		let prepared = if answering {
+			signaling.require_calling(&context, revision).await
+		} else {
+			signaling.prepare_calling(&context, revision).await
+		};
+		self.operation_window(id, false)?;
+		if !answering {
+			self.lock().operations.get_mut(&id).ok_or_else(host_failure)?.deadline =
+				Instant::now() + CONSENT_TIMEOUT;
+		}
+		prepared.map_err(super::signaling_error)
 	}
 
 	async fn run_mutation(
@@ -473,7 +524,12 @@ impl MediaService {
 					operation.deadline.saturating_duration_since(Instant::now()),
 				)
 			};
-			self.bounded(&cancel, remaining, false, self.ensure_ready()).await?;
+			self.bounded(
+				&cancel,
+				remaining,
+				self.ensure_ready(&CancellationToken::default(), OPERATION_TIMEOUT),
+			)
+			.await?;
 			let state = self.lock();
 			if !authority
 				.as_ref()
@@ -496,7 +552,7 @@ impl MediaService {
 		if let Some(predecessor) = admission.predecessor {
 			let (cancel, remaining) = self.operation_window(id, cleanup)?;
 			let previous =
-				self.bounded(&cancel, remaining, false, async { Ok(predecessor.await) }).await?;
+				self.bounded(&cancel, remaining, async { Ok(predecessor.await) }).await?;
 			if admission.duplicate {
 				previous?;
 			}
@@ -519,6 +575,16 @@ impl MediaService {
 				state.signaling.clone(),
 			)
 		};
+		let places_call = match &request {
+			Mutation::Create(_) | Mutation::Accept { .. } => true,
+			Mutation::Add(_) => !admission.duplicate,
+			Mutation::Tracks(_) => false,
+		};
+		if places_call && !self.authority.signs_packets() {
+			let signaling =
+				signaling.as_ref().ok_or_else(|| domain(HostMediaError::NotConnected))?;
+			self.prepare_signaling(id, signaling, &requirements).await?;
+		}
 		let endpoints = if let Mutation::Add(request) = &request {
 			if admission.duplicate {
 				None
@@ -534,7 +600,7 @@ impl MediaService {
 				let (cancel, remaining) = self.operation_window(id, cleanup)?;
 				let context = CallContext::with_parts(Default::default(), cancel.clone());
 				Some(
-					self.bounded(&cancel, remaining, false, async {
+					self.bounded(&cancel, remaining, async {
 						signaling
 							.lookup(&peer, &context)
 							.await
@@ -578,7 +644,7 @@ impl MediaService {
 		// prompt or capture wait holds it; final effective OS status is reread.
 		let (cancel, remaining) = self.operation_window(id, cleanup)?;
 		let (result, effects) = self
-			.bounded(&cancel, remaining, false, async {
+			.bounded(&cancel, remaining, async {
 				let _guard = self.services.media_permission_gate.lock().await;
 				let final_requirements = self.permission_requirements(id, cleanup)?;
 				self.read_permissions(&final_requirements).await?;
@@ -793,7 +859,7 @@ impl MediaService {
 	) -> Result<()> {
 		let (cancel, remaining) = self.operation_window(id, false)?;
 		let pending = self
-			.bounded(&cancel, remaining, false, async {
+			.bounded(&cancel, remaining, async {
 				let _guard = self.services.media_permission_gate.lock().await;
 				if matches!(request, PermissionAuthorizationRequest::Device(_)) &&
 					self.permissions_service()
@@ -811,7 +877,7 @@ impl MediaService {
 					.await
 					.map_err(|_| host_failure())?;
 				self.operation_window(id, false)?;
-				Ok(Some((snapshot, self.services.media_permission_revision())))
+				Ok(Some((snapshot, self.services.permission_revision(self.product_id(), request))))
 			})
 			.await?;
 		let Some((snapshot, revision)) = pending else {
@@ -835,10 +901,10 @@ impl MediaService {
 			return Err(host_failure());
 		};
 		let (cancel, remaining) = self.operation_window(id, false)?;
-		self.bounded(&cancel, remaining, false, async {
+		self.bounded(&cancel, remaining, async {
 			let _guard = self.services.media_permission_gate.lock().await;
 			self.operation_window(id, false)?;
-			if self.services.media_permission_revision() != revision {
+			if self.services.permission_revision(self.product_id(), request) != revision {
 				return Err(CallError::Denied);
 			}
 			// A genuine product answer cannot turn OS withdrawal into a stored
@@ -853,12 +919,12 @@ impl MediaService {
 				return Err(CallError::Denied);
 			}
 			self.operation_window(id, false)?;
-			if self.services.media_permission_revision() != revision {
+			if self.services.permission_revision(self.product_id(), request) != revision {
 				return Err(CallError::Denied);
 			}
 			// Dispatch accepts this permission decision, not the whole Media
 			// operation. Later cancellation never compensates accepted consent.
-			self.services.advance_media_permission_revision().map_err(|_| host_failure())?;
+			self.services.advance_permission_revision(self.product_id(), request);
 			let status = if granted {
 				PermissionAuthorizationStatus::Authorized
 			} else {
@@ -903,7 +969,7 @@ impl MediaService {
 		requirements: &[(PermissionAuthorizationRequest, MediaConsentRequest)],
 	) -> Result<()> {
 		let (cancel, remaining) = self.operation_window(id, cleanup)?;
-		self.bounded(&cancel, remaining, false, async {
+		self.bounded(&cancel, remaining, async {
 			let _guard = self.services.media_permission_gate.lock().await;
 			self.read_permissions(requirements).await?;
 			self.operation_window(id, cleanup)?;
@@ -912,7 +978,7 @@ impl MediaService {
 		.await
 	}
 
-	pub(super) async fn operation(&self, id: MediaOperationId) -> Result<MediaOperationSnapshot> {
+	pub async fn operation(&self, id: MediaOperationId) -> Result<MediaOperationSnapshot> {
 		self.lock()
 			.operations
 			.get(&id)
@@ -920,7 +986,7 @@ impl MediaService {
 			.ok_or_else(|| domain(HostMediaError::InvalidOperation))
 	}
 
-	pub(super) async fn cancel_operation(
+	pub async fn cancel_operation(
 		self: &Arc<Self>,
 		id: MediaOperationId,
 	) -> Result<MediaOperationSnapshot> {
@@ -955,7 +1021,7 @@ impl MediaService {
 		self.operation(id).await
 	}
 
-	pub(super) async fn refuse(
+	pub async fn refuse(
 		self: &Arc<Self>,
 		id: MediaIncomingId,
 	) -> Result<MediaIncomingResponse> {
@@ -977,7 +1043,7 @@ impl MediaService {
 		Ok(MediaIncomingResponse::Refused)
 	}
 
-	pub(super) async fn remove(
+	pub async fn remove(
 		self: &Arc<Self>,
 		request: HostMediaRemoveParticipantRequest,
 	) -> Result<()> {
@@ -1003,7 +1069,7 @@ impl MediaService {
 		Ok(())
 	}
 
-	pub(super) async fn end_session(
+	pub async fn end_session(
 		self: &Arc<Self>,
 		request: HostMediaEndSessionRequest,
 	) -> Result<()> {
@@ -1018,7 +1084,7 @@ impl MediaService {
 		Ok(())
 	}
 
-	pub(super) async fn set_surfaces(
+	pub async fn set_surfaces(
 		self: &Arc<Self>,
 		request: HostMediaSetSurfacesRequest,
 	) -> Result<HostMediaSetSurfacesResponse> {

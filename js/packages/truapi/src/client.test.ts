@@ -878,6 +878,40 @@ describe("generated client transport", () => {
         }
     });
 
+    it("waits as long as the request asks for, past the configured deadline", async () => {
+        jest.useFakeTimers();
+        try {
+            const fixture = providerFixture();
+            const transport = createTransport(fixture.provider, {
+                requestTimeoutMs: 25,
+            });
+            const request = (timeoutMs: number) =>
+                transport.request<undefined, CallErrorValue<never>>({
+                    ids: { trait: 200, method: 194, kind: "request" },
+                    payload: new Uint8Array(),
+                    timeoutMs,
+                    decodeResponse: () => ({ success: true, value: undefined }),
+                });
+            await expect(Promise.resolve(request(0))).rejects.toThrow(
+                "timeoutMs must be a positive finite number",
+            );
+
+            const outcome = Promise.resolve(request(100));
+            let settled = false;
+            outcome.catch(() => {
+                settled = true;
+            });
+            jest.advanceTimersByTime(99);
+            await Promise.resolve();
+            expect(settled).toBe(false);
+            jest.advanceTimersByTime(2);
+
+            await expect(outcome).rejects.toMatchObject({ timeoutMs: 100 });
+        } finally {
+            jest.useRealTimers();
+        }
+    });
+
     it("sends a cancel frame when an in-flight call is aborted", async () => {
         const fixture = providerFixture();
         const transport = createTransport(fixture.provider);

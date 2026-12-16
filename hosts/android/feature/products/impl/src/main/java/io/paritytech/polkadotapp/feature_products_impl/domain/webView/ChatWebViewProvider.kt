@@ -20,9 +20,9 @@ import io.paritytech.polkadotapp.feature_dotns_api.presentation.DotNsServingHost
 import io.paritytech.polkadotapp.feature_dotns_api.presentation.DotNsWebViewClient
 import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.FixedProductId
 import io.paritytech.polkadotapp.feature_products_impl.domain.scriptExecutor.WorkerScript
+import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.ProductTrUAPIHostBridge
 import kotlinx.coroutines.CoroutineScope
 import uniffi.truapi.ProductId
-import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.ProductTrUAPIHostBridge
 
 class ChatWebViewProvider @AssistedInject constructor(
     @param:ApplicationContext private val context: Context,
@@ -81,7 +81,7 @@ class ChatWebViewProvider @AssistedInject constructor(
                 }
 
                 override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail?): Boolean {
-                    nativeBridge?.releaseMedia()
+                    nativeBridge?.endCalls()
                     discardDeadWebView(view)
                     return true
                 }

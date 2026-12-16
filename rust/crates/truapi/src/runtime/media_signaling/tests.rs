@@ -1,0 +1,755 @@
+use super::*;
+use crate::{
+	host_logic::{
+		media_protocol::{ACCOUNT_SIGNING_CONTEXT, UnsignedAdvertisement},
+		session::SessionState,
+	},
+	runtime::{
+		HostRole, authority, pairing_host::PairingHost,
+		statement_allowance::statement_allowance_key,
+	},
+	test_support::{
+		StubPlatform, new_statements_frame, runtime_config, sso_session_info,
+		subscribe_ack_frame,
+	},
+	Spawner,
+};
+use schnorrkel::{ExpansionMode, Keypair, MiniSecretKey};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+const NETWORK: [u8; 32] = [7; 32];
+
+fn account(seed: u8) -> Keypair {
+	MiniSecretKey::from_bytes(&[seed; 32])
+		.unwrap()
+		.expand_to_keypair(ExpansionMode::Ed25519)
+}
+
+fn endpoint(seed: u8, now: u64) -> (RuntimeSecrets, VerifiedAdvertisement) {
+	endpoint_of(&account(seed), NETWORK, now)
+}
+
+fn endpoint_of(
+	account: &Keypair,
+	network: [u8; 32],
+	now: u64,
+) -> (RuntimeSecrets, VerifiedAdvertisement) {
+	let identity = MediaIdentity {
+		network,
+		product_id: "vox.dot".into(),
+		account: account.public.to_bytes(),
+	};
+	let secrets = RuntimeSecrets::generate(identity, REPLAY_CAPACITY).unwrap();
+	let unsigned = secrets.unsigned_advertisement(now, now + 600).unwrap();
+	let signature = account
+		.sign_simple(ACCOUNT_SIGNING_CONTEXT, &unsigned.account_signing_input())
+		.to_bytes();
+	(secrets, unsigned.authenticate(signature, now).unwrap())
+}
+
+fn page(statements: &[Vec<u8>]) -> Value {
+	let statements: Vec<_> = statements
+		.iter()
+		.map(|statement| format!("0x{}", hex::encode(statement)))
+		.collect();
+	serde_json::json!({ "event": "newStatements", "data": { "statements": statements } })
+}
+
+fn drain(inner: &Inner) -> usize {
+	let mut state = inner.state.lock().unwrap();
+	state
+		.events
+		.drain(..)
+		.filter(|event| matches!(event, MediaSignalingEvent::Message(_)))
+		.count()
+}
+
+#[test]
+fn statement_priority_does_not_change_authenticated_media_expiry() {
+	use crate::host_logic::statement_store::{StatementField, sign_statement_fields};
+
+	let signer = MiniSecretKey::from_bytes(&[42; 32])
+		.unwrap()
+		.expand_to_keypair(ExpansionMode::Ed25519);
+	let now = 1_800_000_000;
+	let topic = [7; 32];
+	for priority in [0, 1, u32::MAX] {
+		let fields = vec![
+			StatementField::Expiry(((now + 60) << 32) | u64::from(priority)),
+			StatementField::Topic1(topic),
+			StatementField::Data(vec![1, 2, 3]),
+		];
+		let statement =
+			sign_statement_fields(signer.secret.to_bytes(), signer.public.to_bytes(), fields)
+				.unwrap()
+				.encode();
+		assert_eq!(
+			verified_payload(&statement, &topic, MAX_PACKET_BYTES, now),
+			Some((vec![1, 2, 3], now + 60)),
+		);
+		assert!(verified_payload(&statement, &topic, MAX_PACKET_BYTES, now + 61).is_none());
+	}
+}
+
+#[test]
+fn a_full_page_never_overflows_the_endpoint() {
+	let (config, _) = runtime_config("vox.dot");
+	let services = RuntimeServices::new(
+		Arc::new(StubPlatform::default()),
+		config.host.host_info.clone(),
+		config.stack.clone(),
+		Spawner::for_test(),
+	);
+	let authority = PairingHost::new(services.clone(), config);
+	futures::executor::block_on(
+		authority.session().set_connected_session_for_tests(sso_session_info()),
+	);
+	let session = authority.accounts().current_session().unwrap();
+	let now = current_unix_secs();
+	let (local_secrets, local) = endpoint(1, now);
+	let (sender_secrets, sender) = endpoint(2, now);
+	let fields = &local.advertisement().fields;
+	let identity = MediaIdentity {
+		network: NETWORK,
+		product_id: fields.product_id.clone(),
+		account: fields.account,
+	};
+	let topic = inbox_topic(&identity, &fields.endpoint_id).unwrap();
+	let inner =
+		Inner::new(
+			services,
+			authority.accounts().clone(),
+			ProductContext::new(identity.product_id.parse().unwrap()),
+			session.clone(),
+			identity,
+			local_secrets,
+		);
+	inner.state.lock().unwrap().live.as_mut().unwrap().advertisement = Some(local.clone());
+	let seal = |count: usize| -> Vec<Vec<u8>> {
+		(0..count)
+			.map(|index| {
+				let packet = seal_packet(
+					&sender_secrets,
+					&sender,
+					&local,
+					&index.to_le_bytes(),
+					now,
+					now + 60,
+				)
+				.unwrap();
+				authority.accounts().sign_statement(&session, packet, vec![topic], now + 60).unwrap()
+			})
+			.collect()
+	};
+
+	inner.receive(page(&seal(PAGE_CAPACITY))).unwrap();
+	assert!(inner.ensure_current().is_ok());
+	assert_eq!(drain(&inner), PAGE_CAPACITY);
+
+	// A consumer that has not drained leaves room for only part of the next
+	// page: the rest stays unadmitted and the endpoint stays up.
+	inner.receive(page(&seal(PAGE_CAPACITY - 8))).unwrap();
+	let extra = seal(16);
+	inner.receive(page(&extra)).unwrap();
+	inner.emit(MediaSignalingEvent::Reconnecting).unwrap();
+	inner.emit(MediaSignalingEvent::Ready).unwrap();
+	assert!(inner.ensure_current().is_ok());
+	assert_eq!(drain(&inner), PAGE_CAPACITY);
+	// Unadmitted packets were not replay-recorded; admitted ones were.
+	inner.receive(page(&extra)).unwrap();
+	assert_eq!(drain(&inner), 8);
+	assert!(inner.ensure_current().is_ok());
+}
+
+// dot.li's light client returns no stored statements, so it routes the
+// requests carrying this prefix, and only those, to a trusted RPC node.
+#[test]
+fn an_advertisement_lookup_runs_on_its_own_marked_connection() {
+	let (config, _) = runtime_config("vox.dot");
+	let now = current_unix_secs();
+	let (_, local) = endpoint(1, now);
+	let (_, remote) = endpoint(2, now);
+	let peer = remote.identity();
+	let topic = advertisement_topic(&peer).unwrap();
+	let signer_services = RuntimeServices::new(
+		Arc::new(StubPlatform::default()),
+		config.host.host_info.clone(),
+		config.stack.clone(),
+		Spawner::for_test(),
+	);
+	let signer = PairingHost::new(signer_services, config.clone());
+	futures::executor::block_on(
+		signer.session().set_connected_session_for_tests(sso_session_info()),
+	);
+	let statement = signer
+		.accounts()
+		.sign_statement(
+			&signer.accounts().current_session().unwrap(),
+			remote.advertisement().encode(),
+			vec![topic],
+			remote.advertisement().fields.expires_at,
+		)
+		.unwrap();
+
+	// Only a request carrying the lookup prefix is ever answered.
+	let platform = StubPlatform {
+		rpc_responses: vec![
+			subscribe_ack_frame(
+				&format!("{ADVERTISEMENT_LOOKUP_REQUEST_ID_PREFIX}1"),
+				"lookup",
+			),
+			new_statements_frame("lookup", vec![statement]),
+		],
+		..StubPlatform::default()
+	};
+	let sent = platform.sent_rpc.clone();
+	let services = RuntimeServices::new(
+		Arc::new(platform),
+		config.host.host_info.clone(),
+		config.stack.clone(),
+		Spawner::for_test(),
+	);
+	let authority = PairingHost::new(services.clone(), config);
+	futures::executor::block_on(
+		authority.session().set_connected_session_for_tests(sso_session_info()),
+	);
+	let session = authority.accounts().current_session().unwrap();
+	let identity = MediaIdentity {
+		network: NETWORK,
+		product_id: "vox.dot".into(),
+		account: local.advertisement().fields.account,
+	};
+	let (signaling, _events) =
+		MediaSignaling::connected_for_test(services, authority.accounts().clone(), ProductContext::new("vox.dot".parse().unwrap()), session, identity, local);
+
+	let found =
+		futures::executor::block_on(signaling.lookup(&peer, &CallContext::default())).unwrap();
+
+	assert_eq!(found.len(), 1);
+	assert!(same_endpoint(&found[0], &remote));
+	// The session's own statement traffic shares this fixture's request log.
+	let topic = hex::encode(topic);
+	let lookups: Vec<(String, String)> = sent
+		.lock()
+		.expect("rpc list mutex poisoned")
+		.iter()
+		.filter_map(|request| {
+			let request = serde_json::from_str::<Value>(request).unwrap();
+			let method = request["method"].as_str()?;
+			(request["params"].to_string().contains(&topic) ||
+				method == "statement_unsubscribeStatement")
+				.then(|| (method.to_owned(), request["id"].as_str().unwrap().to_owned()))
+		})
+		.collect();
+	assert_eq!(
+		lookups,
+		[
+			(
+				"statement_subscribeStatement".to_owned(),
+				format!("{ADVERTISEMENT_LOOKUP_REQUEST_ID_PREFIX}1")
+			),
+			(
+				"statement_unsubscribeStatement".to_owned(),
+				format!("{ADVERTISEMENT_LOOKUP_REQUEST_ID_PREFIX}2")
+			),
+		]
+	);
+}
+
+fn allowance_key(seed: u8) -> StatementStoreAllowanceKey {
+	let secret = MiniSecretKey::from_bytes(&[seed; 32]).unwrap().expand(ExpansionMode::Ed25519);
+	StatementStoreAllowanceKey::from_secret_bytes(secret.to_bytes().to_vec()).unwrap()
+}
+
+/// How the wallet answers when a call needs more of the allowance.
+pub enum Wallet {
+	/// The account holder signs packets itself, with no product allowance.
+	SignsPackets,
+	Grants,
+	/// Each registration takes this long, counted against the caller's
+	/// timeout rather than waited for.
+	GrantsSlowly(Duration),
+	Declines,
+	/// Declines once this many are registered, until the flag is set.
+	DeclinesAfter(u32, Arc<AtomicBool>),
+	NeverAnswers,
+	/// Grants, but answers the first increase with a slot it already registered.
+	ServesOwedSlotFirst(AtomicBool),
+}
+
+struct WalletAccounts {
+	session: Arc<SessionState>,
+	identity_key: StatementStoreAllowanceKey,
+	product_key: StatementStoreAllowanceKey,
+	wallet: Wallet,
+	registrations: Arc<Mutex<u32>>,
+	withdrawn: Arc<AtomicBool>,
+}
+
+/// Notes that a wallet request was dropped after its caller cancelled it.
+struct NotesWithdrawal<'a>(&'a CallContext, &'a AtomicBool);
+
+impl Drop for NotesWithdrawal<'_> {
+	fn drop(&mut self) {
+		let cancelled = self.0.cancel().reason() == Some(CancellationReason::Cancelled);
+		self.1.store(cancelled, Ordering::SeqCst);
+	}
+}
+
+impl WalletAccounts {
+	fn register(&self, cx: &CallContext) -> Result<(), AuthorityError> {
+		let mut registrations = self.registrations.lock().unwrap();
+		if let Wallet::GrantsSlowly(delay) = &self.wallet &&
+			cx.timeout().is_some_and(|budget| *delay * (*registrations + 1) >= budget)
+		{
+			return Err(AuthorityError::Unavailable { reason: "settled too late".into() });
+		}
+		*registrations += 1;
+		Ok(())
+	}
+}
+
+#[async_trait::async_trait]
+impl MediaAccounts for WalletAccounts {
+	fn current_session(&self) -> Option<AuthoritySession> {
+		self.session.current().as_ref().map(authority::authority_session)
+	}
+
+	async fn resolve_identity(
+		&self,
+		_: &CallContext,
+		_: &ProductContext,
+	) -> Result<(AuthoritySession, MediaIdentity), AuthorityError> {
+		unreachable!("the endpoint starts with its identity")
+	}
+
+	async fn certify_endpoint(
+		&self,
+		_: &CallContext,
+		_: &AuthoritySession,
+		_: &ProductContext,
+		_: UnsignedAdvertisement,
+	) -> Result<[u8; 64], AuthorityError> {
+		unreachable!("a reconnect reuses the live certificate")
+	}
+
+	fn sign_statement(
+		&self,
+		_: &AuthoritySession,
+		payload: Vec<u8>,
+		topics: Vec<[u8; 32]>,
+		expires_at: u64,
+	) -> Result<Vec<u8>, AuthorityError> {
+		let fields = media_statement_fields(payload, topics, expires_at)?;
+		let key = &self.identity_key;
+		Ok(sign_statement_fields(*key.as_secret_bytes(), key.public_key, fields).unwrap().encode())
+	}
+
+	fn signs_packets(&self) -> bool {
+		matches!(self.wallet, Wallet::SignsPackets)
+	}
+
+	async fn statement_allowance(
+		&self,
+		cx: &CallContext,
+		_: &AuthoritySession,
+		product: &ProductContext,
+		policy: OnExistingAllowancePolicy,
+	) -> Result<StatementStoreAllowanceKey, AuthorityError> {
+		assert_eq!(product.product_id.as_str(), "vox.dot");
+		let registered = *self.registrations.lock().unwrap();
+		match (policy, &self.wallet) {
+			(_, Wallet::SignsPackets) => panic!("this account holder needs no product allowance"),
+			(OnExistingAllowancePolicy::Ignore, _) if registered > 0 => {},
+			(OnExistingAllowancePolicy::Ignore, _) => self.register(cx)?,
+			(OnExistingAllowancePolicy::Increase, Wallet::NeverAnswers) => {
+				let _request = NotesWithdrawal(cx, &self.withdrawn);
+				return futures::future::pending().await;
+			},
+			(OnExistingAllowancePolicy::Increase, Wallet::Declines) => {
+				return Err(AuthorityError::Rejected);
+			},
+			(OnExistingAllowancePolicy::Increase, Wallet::DeclinesAfter(count, resumed))
+				if registered >= *count && !resumed.load(Ordering::SeqCst) =>
+			{
+				return Err(AuthorityError::Rejected);
+			},
+			(OnExistingAllowancePolicy::Increase, Wallet::ServesOwedSlotFirst(served))
+				if !served.swap(true, Ordering::SeqCst) => {},
+			(OnExistingAllowancePolicy::Increase, _) => self.register(cx)?,
+		}
+		Ok(self.product_key.clone())
+	}
+
+	async fn kept_statement_allowance(
+		&self,
+		_: &AuthoritySession,
+		_: &ProductContext,
+	) -> Result<Option<StatementStoreAllowanceKey>, AuthorityError> {
+		Ok((*self.registrations.lock().unwrap() > 0).then(|| self.product_key.clone()))
+	}
+}
+
+type Store = Arc<Mutex<Vec<Vec<u8>>>>;
+
+/// One endpoint of `vox.dot` on a Statement Store that holds two statements
+/// for each registration, and refuses an account that is full.
+pub struct Endpoint {
+	pub signaling: Arc<MediaSignaling>,
+	pub services: Arc<RuntimeServices>,
+	pub registrations: Arc<Mutex<u32>>,
+	withdrawn: Arc<AtomicBool>,
+	identity_key: [u8; 32],
+	product_key: [u8; 32],
+}
+
+impl Endpoint {
+	pub async fn published(seed: u8, wallet: Wallet, store: &Store) -> Self {
+		Self::published_by(&account(seed), NETWORK, seed, wallet, store).await
+	}
+
+	/// Like [`Self::published`], for calls of `account` on `network`.
+	pub async fn published_by(
+		account: &Keypair,
+		network: [u8; 32],
+		seed: u8,
+		wallet: Wallet,
+		store: &Store,
+	) -> Self {
+		let (config, _) = runtime_config("vox.dot");
+		let registrations = Arc::new(Mutex::new(0));
+		let withdrawn = Arc::new(AtomicBool::new(false));
+		let (identity_key, product_key) = (allowance_key(seed + 50), allowance_key(seed + 100));
+		let identity_slots = if matches!(wallet, Wallet::SignsPackets) { 50 } else { 1 };
+		let platform = StubPlatform {
+			rpc_responder: Some(Arc::new(answer_rpc(
+				store.clone(),
+				registrations.clone(),
+				(identity_key.public_key, identity_slots),
+				product_key.public_key,
+			))),
+			..StubPlatform::default()
+		};
+		let services = RuntimeServices::new(
+			Arc::new(platform),
+			config.host.host_info.clone(),
+			config.stack.clone(),
+			Spawner::for_test(),
+		);
+		let session = SessionState::new();
+		session.set_session(sso_session_info());
+		let accounts = Arc::new(WalletAccounts {
+			session,
+			identity_key: identity_key.clone(),
+			product_key: product_key.clone(),
+			wallet,
+			registrations: registrations.clone(),
+			withdrawn: withdrawn.clone(),
+		});
+		let (secrets, advertisement) = endpoint_of(account, network, current_unix_secs());
+		let inner = Inner::new(
+			services.clone(),
+			accounts.clone(),
+			ProductContext::new("vox.dot".parse().unwrap()),
+			accounts.current_session().unwrap(),
+			advertisement.identity(),
+			secrets,
+		);
+		let connection = inner.connect().await.unwrap();
+		let statement = inner.sign_advertisement(&advertisement).unwrap();
+		inner.submit(&connection, &statement).await.unwrap();
+		inner.install(&connection, advertisement, statement).unwrap();
+		Self {
+			signaling: Arc::new(MediaSignaling { inner }),
+			services,
+			registrations,
+			withdrawn,
+			identity_key: identity_key.public_key,
+			product_key: product_key.public_key,
+		}
+	}
+
+	pub fn identity(&self) -> MediaIdentity {
+		self.signaling.inner.identity.clone()
+	}
+
+	pub fn events(&self) -> BoxStream<'static, Result<MediaSignalingEvent>> {
+		Box::pin(EventStream { inner: self.signaling.inner.clone(), ended: false })
+	}
+
+	fn registered(&self) -> u32 {
+		*self.registrations.lock().unwrap()
+	}
+
+	async fn find(&self, peer: &Endpoint) -> VerifiedAdvertisement {
+		let found =
+			self.signaling.lookup(&peer.identity(), &CallContext::default()).await.unwrap();
+		found.into_iter().next().unwrap()
+	}
+
+	async fn send_all(&self, recipient: &VerifiedAdvertisement, count: u8) {
+		for packet in 0..count {
+			self.signaling.send(recipient, &[packet], &CallContext::default()).await.unwrap();
+		}
+	}
+}
+
+fn answer_rpc(
+	store: Store,
+	registrations: Arc<Mutex<u32>>,
+	(identity_key, identity_slots): ([u8; 32], usize),
+	product_key: [u8; 32],
+) -> impl Fn(&str) -> Vec<String> + Send + Sync {
+	move |request| {
+		let request: Value = serde_json::from_str(request).unwrap();
+		let id = request["id"].as_str().unwrap();
+		let answer = |result: Value| {
+			serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": result }).to_string()
+		};
+		let hex_param = |value: &Value| hex::decode(&value.as_str().unwrap()[2..]).unwrap();
+		match request["method"].as_str().unwrap() {
+			"chain_getBlockHash" => vec![answer("0x00".into())],
+			"state_getStorage" => {
+				assert_eq!(
+					hex_param(&request["params"][0]),
+					statement_allowance_key(&product_key)
+				);
+				let registered = *registrations.lock().unwrap();
+				let capacity = (2 * registered, 51_200 * registered).encode();
+				vec![answer(format!("0x{}", hex::encode(capacity)).into())]
+			},
+			"statement_submit" => {
+				let statement = hex_param(&request["params"][0]);
+				let signer = decode_verified_statement_data(&statement, None).unwrap().signer;
+				let slots = if signer == identity_key {
+					identity_slots
+				} else {
+					assert_eq!(signer, product_key);
+					2 * *registrations.lock().unwrap() as usize
+				};
+				let mut store = store.lock().unwrap();
+				if store.contains(&statement) {
+					return vec![answer(serde_json::json!({ "status": "known" }))];
+				}
+				let used = store.iter().filter(|kept| signed_by(kept, signer)).count();
+				if used >= slots {
+					return vec![answer(
+						serde_json::json!({ "status": "rejected", "reason": { "accountFull": {} } }),
+					)];
+				}
+				store.push(statement);
+				vec![answer(serde_json::json!({ "status": "new" }))]
+			},
+			"statement_subscribeStatement" => {
+				let topic = hex_param(&request["params"][0]["matchAll"][0]);
+				let matching = store
+					.lock()
+					.unwrap()
+					.iter()
+					.filter(|statement| {
+						let topics = decode_signed_statement(statement).unwrap().topics;
+						topics.iter().any(|kept| kept[..] == topic[..])
+					})
+					.cloned()
+					.collect();
+				vec![subscribe_ack_frame(id, "snapshot"), new_statements_frame("snapshot", matching)]
+			},
+			_ => Vec::new(),
+		}
+	}
+}
+
+fn signed_by(statement: &[u8], signer: [u8; 32]) -> bool {
+	decode_verified_statement_data(statement, Some(signer)).is_ok()
+}
+
+#[test]
+fn a_paired_call_keeps_every_packet_of_both_sides() {
+	futures::executor::block_on(async {
+		let store = Store::default();
+		let caller = Endpoint::published(1, Wallet::Grants, &store).await;
+		let callee = Endpoint::published(2, Wallet::Grants, &store).await;
+		let (to_callee, to_caller) = (caller.find(&callee).await, callee.find(&caller).await);
+		let cx = CallContext::default();
+		caller.signaling.prepare_calling(&cx, 0).await.unwrap();
+		callee.signaling.prepare_calling(&cx, 0).await.unwrap();
+		callee.signaling.require_calling(&cx, 0).await.unwrap();
+
+		caller.send_all(&to_callee, 10).await;
+		callee.send_all(&to_caller, 9).await;
+
+		let kept = store.lock().unwrap().clone();
+		let count = |signer| kept.iter().filter(|statement| signed_by(statement, signer)).count();
+		assert_eq!(
+			[
+				count(caller.identity_key),
+				count(callee.identity_key),
+				count(caller.product_key),
+				count(callee.product_key)
+			],
+			[1, 1, 10, 9]
+		);
+		callee.signaling.inner.receive(page(&kept[2..12])).unwrap();
+		caller.signaling.inner.receive(page(&kept[12..])).unwrap();
+		assert_eq!((drain(&caller.signaling.inner), drain(&callee.signaling.inner)), (9, 10));
+	});
+}
+
+/// The identity account of a paired host holds one advertisement and nothing
+/// more, so a newly signed one is refused.
+#[test]
+fn a_reconnect_submits_the_published_advertisement_again() {
+	futures::executor::block_on(async {
+		let store = Store::default();
+		let endpoint = Endpoint::published(1, Wallet::Grants, &store).await;
+		let published = store.lock().unwrap().clone();
+
+		let reconnected = endpoint.signaling.inner.reconnect().await;
+
+		assert!(reconnected.is_ok());
+		assert_eq!(*store.lock().unwrap(), published);
+	});
+}
+
+#[test]
+fn an_account_holder_that_signs_packets_asks_for_no_allowance() {
+	futures::executor::block_on(async {
+		let store = Store::default();
+		let caller = Endpoint::published(1, Wallet::SignsPackets, &store).await;
+		let callee = Endpoint::published(2, Wallet::SignsPackets, &store).await;
+		let to_callee = caller.find(&callee).await;
+
+		caller.signaling.prepare_calling(&CallContext::default(), 0).await.unwrap();
+		caller.send_all(&to_callee, 4).await;
+
+		let kept = store.lock().unwrap();
+		assert!(kept[2..].iter().all(|statement| signed_by(statement, caller.identity_key)));
+		assert_eq!((kept.len(), caller.registered()), (6, 0));
+	});
+}
+
+#[test]
+fn a_refused_increase_resumes_from_what_was_registered() {
+	futures::executor::block_on(async {
+		let resumed = Arc::new(AtomicBool::new(false));
+		let endpoint =
+			Endpoint::published(1, Wallet::DeclinesAfter(3, resumed.clone()), &Store::default())
+				.await;
+		let cx = CallContext::default();
+
+		let refused = endpoint.signaling.prepare_calling(&cx, 0).await;
+		let answering = endpoint.signaling.require_calling(&cx, 0).await;
+
+		assert_eq!(
+			(refused, answering, endpoint.registered()),
+			(
+				Err(MediaSignalingError::PermissionRequired),
+				Err(MediaSignalingError::InsufficientIncomingCapacity),
+				3
+			)
+		);
+		resumed.store(true, Ordering::SeqCst);
+		endpoint.signaling.prepare_calling(&cx, 0).await.unwrap();
+		endpoint.signaling.require_calling(&cx, 0).await.unwrap();
+		assert_eq!(endpoint.registered(), 6);
+	});
+}
+
+#[test]
+fn an_increase_served_from_an_owed_slot_is_not_taken_for_a_refusal() {
+	futures::executor::block_on(async {
+		let wallet = Wallet::ServesOwedSlotFirst(AtomicBool::new(false));
+		let endpoint = Endpoint::published(1, wallet, &Store::default()).await;
+
+		let prepared = endpoint.signaling.prepare_calling(&CallContext::default(), 0).await;
+
+		assert_eq!((prepared, endpoint.registered()), (Ok(()), 6));
+	});
+}
+
+#[test]
+fn cancelling_a_setup_withdraws_the_review_from_the_wallet() {
+	futures::executor::block_on(async {
+		let endpoint = Endpoint::published(1, Wallet::NeverAnswers, &Store::default()).await;
+		let cx = CallContext::default();
+
+		let (prepared, ()) =
+			futures::join!(endpoint.signaling.prepare_calling(&cx, 0), async {
+				futures_timer::Delay::new(Duration::from_millis(100)).await;
+				cx.cancel().cancel();
+			});
+
+		assert_eq!(prepared, Err(MediaSignalingError::Closed));
+		assert!(endpoint.withdrawn.load(Ordering::SeqCst));
+	});
+}
+
+/// The account of a paired host is full with its advertisement, so a refusal
+/// it signed would never reach the caller.
+#[test]
+fn a_refusal_before_any_setup_is_signed_with_the_kept_allowance() {
+	futures::executor::block_on(async {
+		let store = Store::default();
+		let caller = Endpoint::published(1, Wallet::Grants, &store).await;
+		let callee = Endpoint::published(2, Wallet::Grants, &store).await;
+		let to_caller = callee.find(&caller).await;
+		*callee.registrations.lock().unwrap() = 1;
+
+		callee.send_all(&to_caller, 1).await;
+
+		assert!(signed_by(store.lock().unwrap().last().unwrap(), callee.product_key));
+		assert_eq!(callee.registered(), 1);
+	});
+}
+
+#[test]
+fn six_slow_registrations_fit_one_setup() {
+	futures::executor::block_on(async {
+		let wallet = Wallet::GrantsSlowly(Duration::from_secs(40));
+		let endpoint = Endpoint::published(1, wallet, &Store::default()).await;
+
+		let prepared = endpoint.signaling.prepare_calling(&CallContext::default(), 0).await;
+
+		assert_eq!((prepared, endpoint.registered()), (Ok(()), 6));
+	});
+}
+
+#[test]
+fn an_unanswered_wallet_leaves_the_endpoint_reachable() {
+	futures::executor::block_on(async {
+		for wallet in [Wallet::Declines, Wallet::NeverAnswers] {
+			let store = Store::default();
+			let endpoint = Endpoint::published(1, wallet, &store).await;
+			let mut cx = CallContext::default();
+			cx.set_timeout(Duration::from_millis(200));
+
+			let prepared = endpoint.signaling.prepare_calling(&cx, 0).await;
+
+			assert_eq!(prepared, Err(MediaSignalingError::PermissionRequired));
+			assert!(endpoint.signaling.inner.reconnect().await.is_ok());
+			assert_eq!(store.lock().unwrap().len(), 1);
+		}
+	});
+}
+
+#[test]
+fn a_permission_changed_since_it_was_read_prepares_nothing() {
+	futures::executor::block_on(async {
+		let endpoint = Endpoint::published(1, Wallet::Grants, &Store::default()).await;
+		let identity = endpoint.identity();
+		endpoint.services.advance_permission_revision(
+			&"vox.dot".parse().unwrap(),
+			&PermissionAuthorizationRequest::Calling {
+				network: identity.network,
+				account: identity.account,
+			},
+		);
+
+		let prepared = endpoint.signaling.prepare_calling(&CallContext::default(), 0).await;
+
+		assert_eq!(
+			(prepared, endpoint.registered()),
+			(Err(MediaSignalingError::PermissionRequired), 0)
+		);
+	});
+}

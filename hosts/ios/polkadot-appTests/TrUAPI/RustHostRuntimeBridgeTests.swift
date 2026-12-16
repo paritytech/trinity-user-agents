@@ -25,7 +25,10 @@ private func makeHostBridge(
     )
     return RustHostRuntimeBridge(
         chainRegistry: chainRegistry,
-        coreStorage: TrUAPILocalStorage.createCoreLocalStorage(defaults: makeHostDefaults(), storageDomain: UUID().uuidString),
+        coreStorage: TrUAPILocalStorage.createCoreLocalStorage(
+            defaults: makeHostDefaults(),
+            storageDomain: UUID().uuidString
+        ),
         chainConnections: chainConnections,
         confirmationPresenter: confirmationPresenter,
         backedUpInstallation: TrUAPIBackedUpInstallation(),

@@ -8,13 +8,19 @@ import android.media.AudioManager
 import android.media.projection.MediaProjection
 import android.os.Build
 import androidx.core.content.ContextCompat
-import io.paritytech.polkadotapp.tools_media_connection_impl.WebRtcCore
 import io.paritytech.polkadotapp.tools_media_connection_impl.AudioCaptureState
+import io.paritytech.polkadotapp.tools_media_connection_impl.WebRtcCore
 import kotlinx.coroutines.CompletableDeferred
 import org.webrtc.*
 import uniffi.truapi.*
 
 internal class MediaDomainFailure(val domain: HostMediaError) : Exception()
+
+internal inline fun requireMedia(valid: Boolean, error: () -> HostMediaError) {
+    if (!valid) throw MediaDomainFailure(error())
+}
+
+internal fun <T : Any> T?.orMediaFailure(error: HostMediaError): T = this ?: throw MediaDomainFailure(error)
 
 /** The prepared tracks are disabled until the core's CommitOperation. */
 internal class NativeMediaCapture(private val context: Context, private val core: WebRtcCore) : AutoCloseable {
@@ -31,7 +37,9 @@ internal class NativeMediaCapture(private val context: Context, private val core
     private var closed = false
     private class VideoResources(val track: VideoTrack, val source: VideoSource, val capturer: VideoCapturer, val helper: SurfaceTextureHelper) {
         var references = 1
+
         @Volatile var live = false
+
         @Volatile var failed = false
         var wasLive = false
     }
@@ -59,6 +67,7 @@ internal class NativeMediaCapture(private val context: Context, private val core
 
     fun microphone() {
         checkPermission(Manifest.permission.RECORD_AUDIO)
+        core.forgetFailedAudioCapture()
         val source = core.peerConnectionFactory.createAudioSource(MediaConstraints())
         val track = core.peerConnectionFactory.createAudioTrack("microphone", source).also { it.setEnabled(false) }
         audioResource = AudioResources(track, source)
@@ -95,10 +104,10 @@ internal class NativeMediaCapture(private val context: Context, private val core
     }
 
     suspend fun screen(stopped: (VideoTrack?) -> Unit, startProjectionService: suspend () -> Unit, changed: () -> Unit) {
-        val consent = NativeMediaConsent.screen(context) ?: throw MediaDomainFailure(HostMediaError.CaptureCancelled)
-        if (closed) throw MediaDomainFailure(HostMediaError.OperationCancelled)
+        val consent = NativeMediaPrompts.screen(context).orMediaFailure(HostMediaError.CaptureCancelled)
+        requireMedia(!closed) { HostMediaError.OperationCancelled }
         startProjectionService()
-        if (closed) throw MediaDomainFailure(HostMediaError.OperationCancelled)
+        requireMedia(!closed) { HostMediaError.OperationCancelled }
         var selectedTrack: VideoTrack? = null
         val capturer = ScreenCapturerAndroid(consent, object : MediaProjection.Callback() {
             override fun onStop() { stopped(selectedTrack) }

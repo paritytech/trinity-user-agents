@@ -1134,7 +1134,10 @@ describe("createWebWorkerPairingHostRuntime", () => {
       subId: 8,
       name: "mediaBackendEvents",
       args: [
-        ProductContext.enc({ productId: asProductId("media.dot"), executionKind: "App" }),
+        ProductContext.enc({
+          productId: asProductId("media.dot"),
+          executionKind: "App",
+        }),
         1n,
       ],
     });

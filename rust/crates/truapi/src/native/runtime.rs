@@ -57,6 +57,7 @@ use super::{
 	errors::{HostRejection, NativeCoreDatabaseError, NativeKeepMaterialError},
 	events::NativeEventBus,
 	executor::shared_native_executor,
+	media::{MediaCallbackPlatform, NativeMediaCallbacks},
 	platform::{
 		BalanceCallbackPlatform, CallbackPlatform, ChatCallbackPlatform, ContactsCallbackPlatform,
 		FundingCallbackPlatform, GameCallbackPlatform, PaymentCallbackPlatform,
@@ -265,6 +266,7 @@ impl NativeTrUApiHostRuntime {
 		callbacks: Arc<dyn HostCallbacks>,
 		chat_callbacks: Option<Arc<dyn NativeChatCallbacks>>,
 		game_callbacks: Option<Arc<dyn NativeGameCallbacks>>,
+		media_callbacks: Option<Arc<dyn NativeMediaCallbacks>>,
 		product: ProductContext,
 	) -> Arc<NativeProductExecution> {
 		let events = Arc::new(NativeEventBus::default());
@@ -285,6 +287,9 @@ impl NativeTrUApiHostRuntime {
 			game_callbacks.map(|game| -> Arc<dyn crate::platform::GamePlatform> {
 				Arc::new(GameCallbackPlatform { game })
 			});
+		let media = media_callbacks.map(|callbacks| -> Arc<dyn crate::platform::MediaPlatform> {
+			Arc::new(MediaCallbackPlatform { callbacks })
+		});
 		let execution = Arc::new(NativeProductExecution {
 			runtime: self.runtime.clone(),
 			product: product.clone(),
@@ -292,6 +297,7 @@ impl NativeTrUApiHostRuntime {
 			chat,
 			pocket: self.pocket.clone(),
 			game,
+			media,
 			permission_status,
 			expanded_card,
 			permission_grants: Arc::new(TemporaryPermissions::default()),
@@ -629,6 +635,15 @@ impl NativeTrUApiHostRuntime {
 	pub fn funding_available(&self) -> bool {
 		self.runtime.funding_available()
 	}
+	/// Refresh exactly one product's stored policy after another host core writes it.
+	pub async fn refresh_permission_authorization(
+		&self,
+		product_id: ProductId,
+		request: PermissionAuthorizationRequest,
+	) -> Result<(), HostRejection> {
+		self.runtime.refresh_permission_authorization(&product_id, request).await?;
+		Ok(())
+	}
 
 	/// Report what the user picked so far in session `intent`'s overlay. The
 	/// countries and amount limits it leads to are announced through
@@ -725,7 +740,8 @@ impl NativeTrUApiHostRuntime {
 	/// Open a connection-scoped execution with immutable trusted context.
 	/// `chat_callbacks` installs the host's Chat adapter; hosts without the
 	/// Chat modality pass `None`. `game_callbacks` does the same for game
-	/// reminders.
+	/// reminders. `media_callbacks` installs a complete capture/RTC/compositor
+	/// backend; hosts without the complete capability pass `None`.
 	///
 	/// Fails when `execution_config.product_id` is not an id the stack
 	/// serves. For a name under `dot` on a stack with another TLD the reason
@@ -737,6 +753,7 @@ impl NativeTrUApiHostRuntime {
 		callbacks: Arc<dyn HostCallbacks>,
 		chat_callbacks: Option<Arc<dyn NativeChatCallbacks>>,
 		game_callbacks: Option<Arc<dyn NativeGameCallbacks>>,
+		media_callbacks: Option<Arc<dyn NativeMediaCallbacks>>,
 		execution_config: ProductExecutionConfig,
 	) -> Result<Arc<NativeProductExecution>, NativeRuntimeConfigError> {
 		let ProductExecutionConfig { product_id, execution_kind } = execution_config;
@@ -745,8 +762,18 @@ impl NativeTrUApiHostRuntime {
 			callbacks,
 			chat_callbacks,
 			game_callbacks,
+			media_callbacks,
 			product,
 		))
+	}
+
+	/// The calling permission of `product_id` under the signed-in account and
+	/// the host's network, for a settings screen to read and change.
+	pub async fn calling_permission_authorization_request(
+		&self,
+		product_id: ProductId,
+	) -> Result<PermissionAuthorizationRequest, HostRejection> {
+		Ok(self.runtime.calling_permission_authorization_request(&product_id).await?)
 	}
 
 	/// Claim a product's worker while this consumer needs it.
@@ -1170,6 +1197,7 @@ pub struct NativeProductExecution {
 	platform: Arc<dyn crate::platform::Platform>,
 	chat: Option<Arc<dyn crate::platform::ChatPlatform>>,
 	pocket: PocketCards,
+	media: Option<Arc<dyn crate::platform::MediaPlatform>>,
 	game: Option<Arc<dyn crate::platform::GamePlatform>>,
 	/// The same `CallbackPlatform` as `platform`, kept separately because
 	/// `Arc<dyn Platform>` cannot be downcast to the optional capability.
@@ -1219,6 +1247,7 @@ impl NativeProductExecution {
 			pocket_platform: Some(Arc::new(self.pocket.clone())),
 			expanded_card: Some(self.expanded_card.clone()),
 			game_platform: self.game.clone(),
+			media_platform: self.media.clone(),
 		}
 	}
 
@@ -1320,6 +1349,17 @@ impl NativeProductExecution {
 		Ok(response.into_latest().granted)
 	}
 
+	/// Resolve the current authority-derived Calling settings slot, without
+	/// consent UI, backend initialization or signaling.
+	pub async fn calling_permission_authorization_request(
+		&self,
+	) -> Result<PermissionAuthorizationRequest, HostRejection> {
+		if self.closed.load(Ordering::Acquire) {
+			return Err(HostRejection::Rejected { reason: "Product execution is closed".into() });
+		}
+		Ok(self.admin().calling_permission_authorization_request().await?)
+	}
+
 	/// Read a product-scoped permission authorization without prompting.
 	///
 	/// A device capability resolves the host application's OS gate as well as
@@ -1342,6 +1382,15 @@ impl NativeProductExecution {
 		futures::executor::block_on(
 			self.admin().set_permission_authorization_status(request, status),
 		)?;
+		Ok(())
+	}
+
+	/// Re-read stored product authorization without prompting or OS queries.
+	pub async fn refresh_permission_authorization(
+		&self,
+		request: PermissionAuthorizationRequest,
+	) -> Result<(), HostRejection> {
+		self.admin().refresh_permission_authorization(request).await?;
 		Ok(())
 	}
 

@@ -4450,6 +4450,7 @@ fn worker_bridge() -> (Arc<EventCallbacks>, Arc<NativeProductExecution>, String)
 			callbacks.clone(),
 			None,
 			None,
+			None,
 			native_execution_config("draw.dot", ExecutableKind::Worker),
 		)
 		.expect("open execution");

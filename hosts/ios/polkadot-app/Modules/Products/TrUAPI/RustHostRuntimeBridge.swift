@@ -116,7 +116,7 @@ final class RustHostRuntimeBridge: HostBridge, @unchecked Sendable {
     }
 
     func confirmUserAction(review: UserConfirmationReview) async throws -> Bool {
-        await confirmationPresenter.confirm(review: review)
+        try await confirmationPresenter.confirm(review: review)
     }
 
     func confirmPermission(review: UserConfirmationReview) async throws -> TrUAPIPermissionDecision {

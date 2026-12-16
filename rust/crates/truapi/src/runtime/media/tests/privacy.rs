@@ -5,12 +5,7 @@ use crate::platform::{MediaDescription, MediaDescriptionKind, MediaIceCandidate}
 fn private_ice_and_sdp_never_enter_product_events_or_snapshots() {
 	use parity_scale_codec::Encode;
 	let host = host(
-		released(
-			Arc::new(AtomicBool::new(true)),
-			Arc::new(AtomicUsize::new(0)),
-			advertisement(1, 11),
-			Arc::new(Mutex::new(None)),
-		),
+		signaling_ready(),
 		Backoff { min: Duration::from_millis(10), max: Duration::from_millis(40) },
 	);
 	let mut subscription = subscribe(&host);
@@ -123,13 +118,7 @@ impl MediaPlatform for FailingBackend {
 
 #[test]
 fn backend_errors_never_disclose_private_transport_details() {
-	let (mut host, _) = ProductRuntimeHost::new_pairing_for_tests(
-		stub_platform(),
-		ProductRuntimeHost::compat_host_config(),
-		ProductContext::new(crate::ProductId::for_test(PRODUCT)),
-		test_spawner(),
-	);
-	Arc::get_mut(&mut host.connection).unwrap().media_platform = Some(Arc::new(FailingBackend));
+	let (host, _) = host_on(stub_platform(), Arc::new(FailingBackend), PRODUCT);
 	let error = futures::executor::block_on(
 		host.get_capabilities(&CallContext::default(), wire::HostMediaGetCapabilitiesRequest::V1),
 	)
@@ -191,34 +180,12 @@ fn microphone_session_with_existing_device_grant(product: &str, allow_once: bool
 		device_permission_decisions: Mutex::new([PermissionDecision::AllowOnce].into()),
 		..Default::default()
 	});
-	let (mut host, _) = ProductRuntimeHost::new_pairing_for_tests(
-		platform.clone(),
-		ProductRuntimeHost::compat_host_config(),
-		ProductContext::new(crate::ProductId::for_test(product)),
-		test_spawner(),
-	);
-	host.test_session_state().set_session(session_info());
 	let backend = Arc::new(ExistingDeviceGrantBackend {
 		calling_prompts: AtomicUsize::new(0),
 		device_prompts: AtomicUsize::new(0),
 	});
-	Arc::get_mut(&mut host.connection).unwrap().media_platform = Some(backend.clone());
-	assert!(
-		host.connection
-			.media
-			.set(MediaService::with_signaling(
-				&host.connection,
-				backend.clone(),
-				released(
-					Arc::new(AtomicBool::new(true)),
-					Arc::new(AtomicUsize::new(0)),
-					advertisement(1, 11),
-					Arc::new(Mutex::new(None)),
-				),
-				Backoff::DEFAULT,
-			))
-			.is_ok()
-	);
+	let (host, _) = host_on(platform.clone(), backend.clone(), product);
+	start_with_signaling(&host, signaling_ready(), Backoff::DEFAULT);
 	let mut subscription = subscribe(&host);
 	assert!(matches!(
 		event(next_within(&mut subscription, Duration::from_secs(1))),

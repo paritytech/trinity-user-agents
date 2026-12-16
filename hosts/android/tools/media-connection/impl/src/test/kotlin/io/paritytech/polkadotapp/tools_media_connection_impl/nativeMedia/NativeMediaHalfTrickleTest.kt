@@ -50,7 +50,9 @@ class NativeMediaHalfTrickleTest {
             runCurrent()
             assertEquals(1, fixture.ice().size)
             assertTrue(fixture.ice().single().candidate.candidate.contains(" 5001 typ host"))
-        } finally { fixture.peer.close() }
+        } finally {
+            fixture.peer.close()
+        }
     }
 
     @Test
@@ -74,7 +76,9 @@ class NativeMediaHalfTrickleTest {
             runCurrent()
             assertEquals(1, fixture.descriptions().size)
             assertEquals(1, fixture.ice().size)
-        } finally { fixture.peer.close() }
+        } finally {
+            fixture.peer.close()
+        }
     }
 
     @Test
@@ -92,7 +96,9 @@ class NativeMediaHalfTrickleTest {
             assertEquals(MediaDescriptionKind.ANSWER, fixture.descriptions().single().description.kind)
             assertEquals(sdp(), fixture.descriptions().single().description.sdp)
             assertTrue(fixture.ice().isEmpty())
-        } finally { fixture.peer.close() }
+        } finally {
+            fixture.peer.close()
+        }
     }
 
     @Test
@@ -120,7 +126,9 @@ class NativeMediaHalfTrickleTest {
             fixture.observer.onIceCandidate(candidate(ufrag = "restart", port = 5004))
             runCurrent()
             assertEquals(1, fixture.ice().size)
-        } finally { fixture.peer.close() }
+        } finally {
+            fixture.peer.close()
+        }
     }
 
     @Test
@@ -138,6 +146,35 @@ class NativeMediaHalfTrickleTest {
         verify(exactly = 0) { fixture.connection.localDescription }
     }
 
+    // The native callback resumes the coroutine later, and by then close() has freed the connection.
+    @Test
+    fun `a peer closed while it creates its offer never touches the connection again`() = runTest {
+        val fixture = PeerFixture(this)
+        every { fixture.connection.createOffer(any(), any<MediaConstraints>()) } answers {
+            firstArg<SdpObserver>().onCreateSuccess(SessionDescription(SessionDescription.Type.OFFER, sdp()))
+            fixture.peer.close()
+        }
+
+        fixture.peer.start()
+
+        verify(exactly = 0) { fixture.connection.setLocalDescription(any(), any()) }
+    }
+
+    @Test
+    fun `a peer closed while it applies a remote description never touches the connection again`() = runTest {
+        val fixture = PeerFixture(this, offerer = false)
+        fixture.peer.start()
+        every { fixture.connection.setRemoteDescription(any(), any()) } answers {
+            firstArg<SdpObserver>().onSetSuccess()
+            fixture.peer.close()
+        }
+
+        fixture.peer.description(MediaDescription(MediaDescriptionKind.OFFER, sdp()))
+
+        verify(exactly = 0) { fixture.connection.transceivers }
+        verify(exactly = 0) { fixture.connection.createAnswer(any(), any<MediaConstraints>()) }
+    }
+
     @Test
     fun `operation cancellation cannot publish buffered or delayed candidates`() = runTest {
         val fixture = PeerFixture(this)
@@ -153,7 +190,9 @@ class NativeMediaHalfTrickleTest {
             runCurrent()
             assertTrue(fixture.signals().isEmpty())
             verify(exactly = 0) { fixture.connection.localDescription }
-        } finally { fixture.peer.close() }
+        } finally {
+            fixture.peer.close()
+        }
     }
 
     @Test

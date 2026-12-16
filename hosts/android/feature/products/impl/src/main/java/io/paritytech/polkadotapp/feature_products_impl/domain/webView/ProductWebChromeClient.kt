@@ -6,7 +6,6 @@ import android.webkit.ConsoleMessage
 import android.webkit.PermissionRequest
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
-import android.view.View
 import android.webkit.WebView
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedFactory
@@ -17,12 +16,19 @@ import io.paritytech.polkadotapp.common.utils.CoroutineDispatchers
 import io.paritytech.polkadotapp.common.utils.flatMap
 import io.paritytech.polkadotapp.common.utils.logFailure
 import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.CallingProductIdProvider
+import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.getProductIdOrNull
+import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.ProductPermissionGuard
+import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.handlers.DeviceCapabilityPermissionHandler
+import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.models.DeviceCapabilityType
+import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.models.ProductPermission
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import timber.log.Timber
 import uniffi.truapi.ProductId
 
 class ProductWebChromeClient @AssistedInject constructor(
+    private val permissionGuard: ProductPermissionGuard,
+    private val devicePermissionHandler: DeviceCapabilityPermissionHandler,
     private val contextManager: ContextManager,
     private val fileProvider: FileProvider,
     private val coroutineDispatchers: CoroutineDispatchers,
@@ -31,6 +37,8 @@ class ProductWebChromeClient @AssistedInject constructor(
     @Assisted private val scope: CoroutineScope,
     @Assisted private val onTitleReceived: ((String) -> Unit)?,
 ) : WebChromeClient() {
+    private var containerPermissions = false
+
     @AssistedFactory
     interface Factory {
         fun create(
@@ -39,6 +47,10 @@ class ProductWebChromeClient @AssistedInject constructor(
             scope: CoroutineScope,
             onTitleReceived: ((String) -> Unit)?,
         ): ProductWebChromeClient
+    }
+
+    fun useContainerPermissions() {
+        containerPermissions = true
     }
 
     override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
@@ -59,13 +71,29 @@ class ProductWebChromeClient @AssistedInject constructor(
     }
 
     override fun onPermissionRequest(request: PermissionRequest) {
-        // Product realms never receive raw OS camera/microphone streams. The
-        // generated Media service has its own trusted, cancellable consent.
-        request.deny()
-    }
+        scope.launch {
+            val productId = callingProductIdProvider.getProductIdOrNull()
+            if (productId == null) {
+                Timber.w("$logPrefix: denying PermissionRequest — no calling product")
+                request.deny()
+                return@launch
+            }
 
-    override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
-        callback?.onCustomViewHidden()
+            val grantedResources = request.resources.filter { resource ->
+                val capability = resource.toDeviceCapability()
+                if (capability == null) {
+                    Timber.w("$logPrefix: skipping unsupported PermissionRequest resource '$resource'")
+                    return@filter false
+                }
+                consumeCapability(productId, capability)
+            }
+
+            if (grantedResources.isNotEmpty()) {
+                request.grant(grantedResources.toTypedArray())
+            } else {
+                request.deny()
+            }
+        }
     }
 
     override fun onShowFileChooser(
@@ -90,11 +118,22 @@ class ProductWebChromeClient @AssistedInject constructor(
         return true
     }
 
+    private suspend fun consumeCapability(productId: ProductId, capability: DeviceCapabilityType): Boolean {
+        if (containerPermissions) return devicePermissionHandler.requestOsPermissionIfNeeded(capability)
+        val permission = ProductPermission.DeviceCapability(capability)
+        return permissionGuard.consumePermission(productId, permission)
+    }
+
     private companion object {
         const val UNKNOWN_CONSOLE_SOURCE = "unknown"
     }
 }
 
+private fun String.toDeviceCapability(): DeviceCapabilityType? = when (this) {
+    PermissionRequest.RESOURCE_VIDEO_CAPTURE -> DeviceCapabilityType.Camera
+    PermissionRequest.RESOURCE_AUDIO_CAPTURE -> DeviceCapabilityType.Microphone
+    else -> null
+}
 
 // Console output keeps its own level and carries no `truapi.` tag, so none of it reaches Sentry. Only a
 // build with the debug menu keeps it on the device, and a release build drops it. A product reports to

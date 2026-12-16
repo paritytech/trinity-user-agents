@@ -6,9 +6,11 @@
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::{
-	collections::VecDeque,
-	sync::{Arc, Mutex, OnceLock},
+	collections::{HashMap, VecDeque},
+	sync::{Arc, Mutex, OnceLock, Weak},
 };
+
+use parity_scale_codec::Encode;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::durable::{DurableTxEngine, DurableWorkObserver};
@@ -20,13 +22,14 @@ use crate::{
 	chain_runtime::{ChainRuntime, HostChainProvider},
 	host_logic::statement_store::statement_expiry_elapsed,
 	platform::{
-		BalancePlatform, ChatPlatform, ContactsPlatform, GamePlatform, HostInfo, PaymentPlatform,
-		PermissionStatusHost, Platform, PocketPlatform, ProductId, ScannerPlatform, Stack,
-		TopUpPlatform,
+		BalancePlatform, ChatPlatform, ContactsPlatform, GamePlatform, HostInfo, MediaPlatform, PaymentPlatform,
+		PermissionAuthorizationRequest, PermissionStatusHost, Platform, PocketPlatform, ProductId,
+		ScannerPlatform, Stack, TopUpPlatform,
 	},
 	runtime::{
 		bulletin_rpc::BulletinRpc,
 		identity::{LookupOutcome, SessionAccounts},
+		media::MediaService,
 		single_flight::SingleFlight,
 		sso_responder_service::DevicePairingObserver,
 		statement_allowance,
@@ -197,9 +200,93 @@ pub struct RuntimeServices {
 	/// Task spawner for background runtime work.
 	pub spawner: Spawner,
 	next_core_instance: AtomicU64,
+	/// Host calling backend, installed once at startup by a host that can
+	/// place calls. Unset leaves every product `Media` call `Unsupported`.
+	media_platform: OnceLock<Arc<dyn MediaPlatform>>,
+	/// Locked while a calling permission is checked and acted on, and while it
+	/// is changed. Never held while the user is asked.
+	pub media_permission_gate: futures::lock::Mutex<()>,
+	/// Changes of each product's permissions, including resets of unanswered
+	/// ones, so an answer to an older question is dropped. Keyed by the product
+	/// and its encoded request.
+	permission_revisions: Mutex<HashMap<(ProductId, Vec<u8>), u64>>,
+	/// The calling services of live product connections, for revocation.
+	media: Mutex<Vec<Weak<MediaService>>>,
 }
 
 impl RuntimeServices {
+	/// Install the host's calling backend. Returns whether this call
+	/// installed it.
+	pub fn install_media_platform(&self, platform: Arc<dyn MediaPlatform>) -> bool {
+		self.media_platform.set(platform).is_ok()
+	}
+
+	/// The host's calling backend, when installed.
+	pub fn media_platform(&self) -> Option<Arc<dyn MediaPlatform>> {
+		self.media_platform.get().cloned()
+	}
+
+	/// Tell `media` of later permission revocations, for as long as it lives.
+	pub fn register_media(&self, media: &Arc<MediaService>) {
+		let mut registry = self.media.lock().expect("media registry mutex poisoned");
+		registry.retain(|entry| entry.strong_count() != 0);
+		let media = Arc::downgrade(media);
+		if !registry.iter().any(|entry| entry.ptr_eq(&media)) {
+			registry.push(media);
+		}
+	}
+
+	/// Counts changes of `product_id`'s `request`; see
+	/// [`Self::advance_permission_revision`].
+	pub fn permission_revision(
+		&self,
+		product_id: &ProductId,
+		request: &PermissionAuthorizationRequest,
+	) -> u64 {
+		self.permission_revisions
+			.lock()
+			.expect("permission revisions mutex poisoned")
+			.get(&(product_id.clone(), request.encode()))
+			.copied()
+			.unwrap_or_default()
+	}
+
+	/// Reserve and return a new revision before a permission write, with the
+	/// gate held. Questions about other products and permissions stay current.
+	pub fn advance_permission_revision(
+		&self,
+		product_id: &ProductId,
+		request: &PermissionAuthorizationRequest,
+	) -> u64 {
+		let mut revisions =
+			self.permission_revisions.lock().expect("permission revisions mutex poisoned");
+		let revision = revisions.entry((product_id.clone(), request.encode())).or_default();
+		*revision += 1;
+		*revision
+	}
+
+	/// End `product_id`'s use of what `request` no longer allows, with the
+	/// permission gate still held. Nothing new starts once this returns, while
+	/// the backend's own cleanup goes on after it.
+	pub fn notify_media_permission_revoked(
+		&self,
+		product_id: &ProductId,
+		request: &PermissionAuthorizationRequest,
+	) {
+		let media = {
+			let mut registry = self.media.lock().expect("media registry mutex poisoned");
+			registry.retain(|entry| entry.strong_count() != 0);
+			registry.iter().filter_map(Weak::upgrade).collect::<Vec<_>>()
+		};
+		// Revocation calls into the host and may drop the last reference to a
+		// service, so the registry is not locked here.
+		for media in media {
+			if media.product_id() == product_id {
+				media.permissions_revoked(request);
+			}
+		}
+	}
+
 	/// The host reports that `product_id`'s worker stopped without being
 	/// asked to. While something holds it, it is started again once the
 	/// ledger's backoff for its run of crashes has passed.
@@ -317,6 +404,10 @@ impl RuntimeServices {
 			statement_cache: Mutex::new(StatementCache::default()),
 			spawner,
 			next_core_instance: AtomicU64::new(1),
+			media_platform: OnceLock::new(),
+			media_permission_gate: futures::lock::Mutex::new(()),
+			permission_revisions: Mutex::new(HashMap::new()),
+			media: Mutex::new(Vec::new()),
 		})
 	}
 

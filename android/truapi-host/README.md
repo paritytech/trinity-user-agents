@@ -533,7 +533,7 @@ runtime.disconnect()
 
 Pass a host-owned `NativeMediaCallbacks` backend as `media` when opening an execution.
 The Android application implements capture, SDP/ICE negotiation and video composition natively;
-product WebViews cannot use raw capture, device enumeration, WebRTC or fullscreen APIs.
+products receive session handles and call state, never tracks or connections.
 Media uses prototype wire trait 218 and host-owned direct-first ICE with optional TURN fallback.
 Trusted hosts may learn peer addresses; product APIs never expose addresses, SDP or ICE candidates.
 Missing or failed TURN provisioning yields an empty credential list rather than refusing calls;

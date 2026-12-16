@@ -28,6 +28,7 @@ struct RustRuntimeEnvironment {
         let execution: TrUAPIProductExecutionProtocol
         let chainConnections: TrUAPIChainConnecting
         let osPermissionAsker: OSPermissionAsking
+        let media: NativeMediaBackend
 
         /// Start the localhost ws-bridge and return the bootstrap script to
         /// inject. Called from the runtime's `start`; opening the execution
@@ -114,7 +115,8 @@ private extension RustRuntimeEnvironment {
             bridge: bridges.host,
             configuration: ProductExecutionConfig(productId: productId, executionKind: purpose.executionKind),
             chat: bridges.chat,
-            game: gameReminders == nil ? nil : bridges.host
+            game: gameReminders == nil ? nil : bridges.host,
+            media: bridges.host.media
         )
 
         bridges.host.attach(execution)
@@ -122,7 +124,8 @@ private extension RustRuntimeEnvironment {
         return ExecutionModel(
             execution: execution,
             chainConnections: chainConnections,
-            osPermissionAsker: osPermissionAsker
+            osPermissionAsker: osPermissionAsker,
+            media: bridges.host.media
         )
     }
 

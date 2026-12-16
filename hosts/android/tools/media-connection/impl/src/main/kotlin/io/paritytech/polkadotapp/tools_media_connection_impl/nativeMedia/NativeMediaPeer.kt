@@ -1,9 +1,10 @@
 package io.paritytech.polkadotapp.tools_media_connection_impl.nativeMedia
 
 import io.paritytech.polkadotapp.tools_media_connection_impl.WebRtcCore
+import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
@@ -12,9 +13,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import org.webrtc.*
+import uniffi.truapi.*
 import uniffi.truapi.MediaRemoteState
 import uniffi.truapi.MediaTrackState
-import uniffi.truapi.*
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -243,7 +244,9 @@ internal class NativeMediaPeer(
         try {
             val description = create(true)
             publishLocalDescription(description, MediaDescriptionKind.OFFER)
-        } finally { makingOffer = false }
+        } finally {
+            makingOffer = false
+        }
     }
 
     suspend fun description(description: MediaDescription) = observeNegotiation { negotiation.withLock {
@@ -292,9 +295,11 @@ internal class NativeMediaPeer(
 
     private suspend fun observeNegotiation(action: suspend () -> Unit) {
         if (closed) return
-        try { action() }
-        catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-        catch (_: Throwable) {
+        try {
+            action()
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
             if (!closed) {
                 emit(MediaBackendEvent.PeerStateChanged(sessionId, participantId, MediaBackendPeerState.FAILED))
                 close()
@@ -319,7 +324,7 @@ internal class NativeMediaPeer(
         if (!closed) emit(MediaBackendEvent.RemoteStateChanged(sessionId, participantId, MediaRemoteState(remoteState(0), remoteState(1), remoteState(2))))
     }
 
-    private suspend fun create(offer: Boolean): SessionDescription = suspendCancellableCoroutine { continuation ->
+    private suspend fun create(offer: Boolean): SessionDescription = awaitWhileOpen { continuation ->
         val observer = object : SdpObserver {
             override fun onCreateSuccess(value: SessionDescription) { if (continuation.isActive) continuation.resume(value) }
             override fun onCreateFailure(error: String?) { if (continuation.isActive) continuation.resumeWithException(IllegalStateException("Media negotiation failed")) }
@@ -329,7 +334,7 @@ internal class NativeMediaPeer(
         if (offer) connection.createOffer(observer, MediaConstraints()) else connection.createAnswer(observer, MediaConstraints())
     }
 
-    private suspend fun set(value: SessionDescription, local: Boolean): Unit = suspendCancellableCoroutine { continuation ->
+    private suspend fun set(value: SessionDescription, local: Boolean): Unit = awaitWhileOpen { continuation ->
         val observer = object : SdpObserver {
             override fun onCreateSuccess(value: SessionDescription?) {}
             override fun onCreateFailure(error: String?) {}
@@ -337,6 +342,13 @@ internal class NativeMediaPeer(
             override fun onSetFailure(error: String?) { if (continuation.isActive) continuation.resumeWithException(IllegalStateException("Media negotiation failed")) }
         }
         if (local) connection.setLocalDescription(observer, value) else connection.setRemoteDescription(observer, value)
+    }
+
+    // close() frees the native connection, which can happen between the native callback and this coroutine resuming.
+    private suspend inline fun <T> awaitWhileOpen(crossinline start: (CancellableContinuation<T>) -> Unit): T {
+        val value = suspendCancellableCoroutine { start(it) }
+        check(!closed) { "Media peer closed" }
+        return value
     }
 
     private fun emitCandidate(candidate: IceCandidate) {
@@ -351,7 +363,6 @@ internal class NativeMediaPeer(
         try {
             set(description, true)
             currentCoroutineContext().ensureActive()
-            if (closed) return
             // Install after SLD so a queued Complete from the previous ICE
             // generation cannot satisfy this generation's gathering wait.
             val complete = CompletableDeferred<Unit>()

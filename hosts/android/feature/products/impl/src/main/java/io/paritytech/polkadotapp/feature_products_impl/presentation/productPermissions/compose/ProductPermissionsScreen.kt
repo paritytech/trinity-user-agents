@@ -20,14 +20,14 @@ import io.paritytech.polkadotapp.design.components.topbar.PolkadotTopBar
 import io.paritytech.polkadotapp.design.components.topbar.TopBarTitleAlignment
 import io.paritytech.polkadotapp.design.components.topbar.rememberTopBarAction
 import io.paritytech.polkadotapp.design.theme.PolkadotTheme
+import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.NativeMediaPermissionStatus
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.models.DeviceCapabilityType
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.models.ProductPermission
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.models.ProductPermissionStatus
 import io.paritytech.polkadotapp.feature_products_impl.presentation.productPermissions.ProductPermissionsViewModel
+import io.paritytech.polkadotapp.feature_products_impl.presentation.productPermissions.compose.components.NativeMediaPermissionItem
 import io.paritytech.polkadotapp.feature_products_impl.presentation.productPermissions.compose.components.ProductPermissionItem
 import io.paritytech.polkadotapp.feature_products_impl.presentation.productPermissions.models.ProductPermissionsUiModel
-import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.NativeMediaPermissionStatus
-import io.paritytech.polkadotapp.feature_products_impl.presentation.productPermissions.compose.components.NativeMediaPermissionItem
 import io.paritytech.polkadotapp.common.R as RCommon
 
 @Composable
@@ -95,7 +95,8 @@ private fun ProductPermissionsScreenPreview() {
                         ProductPermissionStatus(ProductPermission.DeviceCapability(DeviceCapabilityType.Camera), granted = true),
                         ProductPermissionStatus(ProductPermission.DeviceCapability(DeviceCapabilityType.Location), granted = true),
                         ProductPermissionStatus(ProductPermission.RemotePermission.NetworkAccess("api.example.com"), granted = false)
-                    )
+                    ),
+                    mediaPermissions = emptyList(),
                 )
             ),
             onBack = {},

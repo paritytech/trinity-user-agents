@@ -39,7 +39,7 @@ final class TrUAPILocalStorage: TrUAPILocalStoring, @unchecked Sendable {
         self.keyPrefix = keyPrefix
         self.readPrefix = readPrefix
         self.defaults = defaults
-        self.storageIdentifier = "\(storageDomain)/\(keyPrefix)"
+        storageIdentifier = "\(storageDomain)/\(keyPrefix)"
     }
 
     static func createProductLocalStorage(productId: ProductId) -> TrUAPILocalStorage {

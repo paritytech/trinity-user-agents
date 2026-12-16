@@ -25,18 +25,18 @@ use std::{
 };
 use truapi::{CallError, CancellationToken, latest::*};
 
-pub(super) type Error = CallError<HostMediaError>;
-pub(super) type Result<T, E = Error> = std::result::Result<T, E>;
-pub(super) const SESSION_BUDGET: usize = 256;
-pub(super) const PARTICIPANT_BUDGET: usize = 2048;
-pub(super) const INCOMING_BUDGET: usize = 4096;
-pub(super) const OPERATION_BUDGET: usize = 8192;
-pub(super) const INCOMING_LIMIT: usize = 32;
-pub(super) const LISTENER_LIMIT: usize = 8;
-pub(super) const EVENT_LIMIT: usize = 128;
-pub(super) const OPERATION_TIMEOUT: Duration = Duration::from_secs(5);
-pub(super) const CONSENT_TIMEOUT: Duration = Duration::from_secs(60);
-pub(super) const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+pub type Error = CallError<HostMediaError>;
+pub type Result<T, E = Error> = std::result::Result<T, E>;
+pub const SESSION_BUDGET: usize = 256;
+pub const PARTICIPANT_BUDGET: usize = 2048;
+pub const INCOMING_BUDGET: usize = 4096;
+pub const OPERATION_BUDGET: usize = 8192;
+pub const INCOMING_LIMIT: usize = 32;
+pub const LISTENER_LIMIT: usize = 8;
+pub const EVENT_LIMIT: usize = 128;
+pub const OPERATION_TIMEOUT: Duration = Duration::from_secs(5);
+pub const CONSENT_TIMEOUT: Duration = Duration::from_secs(60);
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Outstanding messages, not a lifetime ICE-candidate quota. Allow 64
 /// candidates plus two description/control messages per peer, and four such
@@ -59,11 +59,11 @@ pub(super) const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// stalled/flooded peer still fails closed. Embedded SDP candidates consume
 /// description bytes, not additional queued messages. Never coalesce distinct
 /// candidates by interface or type: that can discard the only working route.
-pub(super) const MEDIA_PEER_MESSAGE_LIMIT: usize = 64 + 2;
-pub(super) const MEDIA_MESSAGE_LIMIT: usize = 4 * MEDIA_PEER_MESSAGE_LIMIT;
+pub const MEDIA_PEER_MESSAGE_LIMIT: usize = 64 + 2;
+pub const MEDIA_MESSAGE_LIMIT: usize = 4 * MEDIA_PEER_MESSAGE_LIMIT;
 
 #[cfg(test)]
-pub(super) fn multi_interface_candidates(
+pub fn multi_interface_candidates(
 	generation: u16,
 ) -> impl Iterator<Item = MediaIceCandidate> {
 	// Synthetic bundled burst with multiple interfaces, not device telemetry.
@@ -84,30 +84,30 @@ pub(super) fn multi_interface_candidates(
     }))
 }
 
-pub(super) fn domain(error: HostMediaError) -> Error {
+pub fn domain(error: HostMediaError) -> Error {
 	CallError::Domain(error)
 }
-pub(super) fn host_failure() -> Error {
+pub fn host_failure() -> Error {
 	CallError::HostFailure { reason: "media host failure".into() }
 }
-pub(super) fn exhausted(resource: MediaResource) -> Error {
+pub fn exhausted(resource: MediaResource) -> Error {
 	domain(HostMediaError::ResourceExhausted { resource })
 }
-pub(super) fn failure(error: &Error) -> MediaOperationFailure {
+pub fn failure(error: &Error) -> MediaOperationFailure {
 	match error {
 		CallError::Denied => MediaOperationFailure::Denied,
 		CallError::Domain(error) => MediaOperationFailure::Domain { error: error.clone() },
 		_ => MediaOperationFailure::HostFailure,
 	}
 }
-pub(super) fn from_failure(failure: MediaOperationFailure) -> Error {
+pub fn from_failure(failure: MediaOperationFailure) -> Error {
 	match failure {
 		MediaOperationFailure::Denied => CallError::Denied,
 		MediaOperationFailure::Domain { error } => domain(error),
 		MediaOperationFailure::HostFailure => host_failure(),
 	}
 }
-pub(super) fn off_tracks() -> MediaLocalTracks {
+pub fn off_tracks() -> MediaLocalTracks {
 	MediaLocalTracks {
 		microphone: false,
 		camera: false,
@@ -116,10 +116,10 @@ pub(super) fn off_tracks() -> MediaLocalTracks {
 		audio_preference: None,
 	}
 }
-pub(super) fn all_off(tracks: &MediaLocalTracks) -> bool {
+pub fn all_off(tracks: &MediaLocalTracks) -> bool {
 	!tracks.microphone && !tracks.camera && !tracks.screen
 }
-pub(super) fn off_local() -> MediaLocalState {
+pub fn off_local() -> MediaLocalState {
 	MediaLocalState {
 		microphone: MediaTrackState::Off,
 		camera: MediaTrackState::Off,
@@ -128,14 +128,14 @@ pub(super) fn off_local() -> MediaLocalState {
 		audio_route: None,
 	}
 }
-pub(super) fn off_remote() -> MediaRemoteState {
+pub fn off_remote() -> MediaRemoteState {
 	MediaRemoteState {
 		microphone: MediaTrackState::Off,
 		camera: MediaTrackState::Off,
 		screen: MediaTrackState::Off,
 	}
 }
-pub(super) fn starting(tracks: &MediaLocalTracks) -> MediaLocalState {
+pub fn starting(tracks: &MediaLocalTracks) -> MediaLocalState {
 	let state = |enabled| if enabled { MediaTrackState::Starting } else { MediaTrackState::Off };
 	MediaLocalState {
 		microphone: state(tracks.microphone),
@@ -145,12 +145,12 @@ pub(super) fn starting(tracks: &MediaLocalTracks) -> MediaLocalState {
 		audio_route: None,
 	}
 }
-pub(super) fn same_authority(a: &AuthoritySession, b: &AuthoritySession) -> bool {
+pub fn same_authority(a: &AuthoritySession, b: &AuthoritySession) -> bool {
 	a.public_key == b.public_key && a.validation_id == b.validation_id
 }
 
 #[derive(Clone, Encode)]
-pub(super) enum Mutation {
+pub enum Mutation {
 	Create(HostMediaCreateSessionRequest),
 	Add(HostMediaAddParticipantRequest),
 	Accept {
@@ -195,14 +195,14 @@ impl Mutation {
 }
 
 #[derive(Clone)]
-pub(super) enum MutationReply {
+pub enum MutationReply {
 	Session(MediaSessionSnapshot),
 	Participant(MediaParticipantSnapshot),
 	Incoming(MediaIncomingResponse),
 }
-pub(super) type Completion = Shared<BoxFuture<'static, Result<MutationReply>>>;
+pub type Completion = Shared<BoxFuture<'static, Result<MutationReply>>>;
 
-pub(super) struct Operation {
+pub struct Operation {
 	pub snapshot: MediaOperationSnapshot,
 	pub fingerprint: Option<[u8; 32]>,
 	pub completion: Option<Completion>,
@@ -320,11 +320,11 @@ impl Operation {
 	}
 }
 
-pub(super) enum PeerInput {
+pub enum PeerInput {
 	Description(MediaDescription),
 	Candidate(MediaIceCandidate),
 }
-pub(super) struct Participant {
+pub struct Participant {
 	pub snapshot: MediaParticipantSnapshot,
 	pub visible: bool,
 	pub backend_started: bool,
@@ -371,7 +371,7 @@ impl Participant {
 	}
 }
 
-pub(super) struct Session {
+pub struct Session {
 	/// Participants are materialized only at the public snapshot boundary.
 	pub snapshot: MediaSessionSnapshot,
 	pub participants: BTreeMap<MediaParticipantId, Participant>,
@@ -466,13 +466,13 @@ impl Session {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum IncomingPhase {
+pub enum IncomingPhase {
 	Open,
 	Claimed(MediaOperationId),
 	Awaiting,
 	Resolved(MediaIncomingResolution),
 }
-pub(super) struct Incoming {
+pub struct Incoming {
 	pub offer: MediaIncomingOffer,
 	pub deadline: Instant,
 	pub epoch: u64,
@@ -490,11 +490,11 @@ impl Incoming {
 	}
 }
 
-pub(super) struct Binding {
+pub struct Binding {
 	pub session: AuthoritySession,
 	pub identity: MediaIdentity,
 }
-pub(super) struct State {
+pub struct State {
 	pub capabilities: Option<MediaCapabilities>,
 	pub backend_started: bool,
 	pub fatal: bool,
@@ -703,7 +703,7 @@ fn mint(used: impl Fn(&[u8; 32]) -> bool) -> Result<[u8; 32]> {
 	Err(host_failure())
 }
 
-pub(super) struct Listener {
+pub struct Listener {
 	state: Mutex<ListenerState>,
 }
 struct ListenerState {
@@ -753,7 +753,7 @@ impl Listener {
 		}
 	}
 }
-pub(super) struct ListenerStream(Arc<Listener>);
+pub struct ListenerStream(Arc<Listener>);
 impl Stream for ListenerStream {
 	type Item = Result<MediaEvent>;
 	fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {

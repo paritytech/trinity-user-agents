@@ -22,6 +22,9 @@ protocol VoIPCallKitManaging: AnyObject {
     func requestMutedFromApp(_ isMuted: Bool)
     func confirmMutedState(isSuccessful: Bool)
 
+    func startProductCall(_ call: VoIPProductCall) async throws
+    func endProductCall(_ uuid: UUID)
+
     func observeActiveCallData() -> AnyAsyncSequence<VoIPCallKitData?>
     func observeHasPendingAnswer() -> AnyAsyncSequence<Bool>
     func observeHasPendingEnd() -> AnyAsyncSequence<Bool>
@@ -54,6 +57,10 @@ final class VoIPCallKitManager: NSObject {
     private var pendingAnswerAction: CXAnswerCallAction?
     private var pendingEndAction: CXEndCallAction?
     private var pendingMutedAction: CXSetMutedCallAction?
+
+    /// Set only while no chat call has started or been answered, so it also says whose audio CallKit activates.
+    private var productCall: VoIPProductCall?
+    private var isProductAudioActive = false
 
     init(
         audioSessionManager: CallAudioSessionManaging = CallAudioSessionManager.shared,
@@ -238,6 +245,21 @@ extension VoIPCallKitManager: VoIPCallKitManaging {
         }
     }
 
+    func startProductCall(_ call: VoIPProductCall) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            performStartProductCall(call) { continuation.resume(with: $0) }
+        }
+    }
+
+    func endProductCall(_ uuid: UUID) {
+        queue.async { [weak self] in
+            guard let self, productCall?.uuid == uuid else { return }
+
+            clearProductCall(uuid)
+            provider.reportCall(with: uuid, endedAt: Date(), reason: .remoteEnded)
+        }
+    }
+
     func observeActiveCallData() -> AnyAsyncSequence<VoIPCallKitData?> {
         activeCallDataSubject.eraseToAnyAsyncSequence()
     }
@@ -261,10 +283,22 @@ extension VoIPCallKitManager: CXProviderDelegate {
     func providerDidReset(_: CXProvider) {
         logger.debug("Provider did reset")
         clearState()
+
+        isProductAudioActive = false
+
+        if let productCall {
+            clearProductCall(productCall.uuid)
+            Task { await productCall.didRequestEnd() }
+        }
     }
 
     func provider(_: CXProvider, perform action: CXStartCallAction) {
         logger.debug("Call started \(action.uuid)")
+
+        guard action.callUUID != productCall?.uuid else {
+            action.fulfill()
+            return
+        }
 
         guard
             let callData = activeCallData,
@@ -288,6 +322,7 @@ extension VoIPCallKitManager: CXProviderDelegate {
             return
         }
 
+        endProductCallForChat()
         pendingAnswerAction = action
 
         // Do not notify if action is sent via app
@@ -301,6 +336,15 @@ extension VoIPCallKitManager: CXProviderDelegate {
 
     func provider(_: CXProvider, perform action: CXEndCallAction) {
         logger.debug("Did end call \(action.callUUID)")
+
+        if let productCall, action.callUUID == productCall.uuid {
+            clearProductCall(productCall.uuid)
+            Task {
+                await productCall.didRequestEnd()
+                action.fulfill()
+            }
+            return
+        }
 
         guard
             let callData = activeCallData,
@@ -324,6 +368,14 @@ extension VoIPCallKitManager: CXProviderDelegate {
     func provider(_: CXProvider, perform action: CXSetMutedCallAction) {
         logger.debug("Muted action \(action.callUUID): \(action.isMuted)")
 
+        if let productCall, action.callUUID == productCall.uuid {
+            Task {
+                await productCall.didRequestMuted(action.isMuted)
+                action.fulfill()
+            }
+            return
+        }
+
         guard
             let callData = activeCallData,
             action.callUUID == callData.uuid
@@ -344,11 +396,87 @@ extension VoIPCallKitManager: CXProviderDelegate {
     }
 
     func provider(_: CXProvider, didActivate session: AVAudioSession) {
+        if let productCall {
+            isProductAudioActive = true
+            Task { await productCall.didChangeAudioActivation(true) }
+            return
+        }
+
+        isProductAudioActive = false
         audioSessionManager.setEnabled(true, for: session)
     }
 
     func provider(_: CXProvider, didDeactivate session: AVAudioSession) {
+        if isProductAudioActive {
+            isProductAudioActive = false
+            if let productCall {
+                Task { await productCall.didChangeAudioActivation(false) }
+            }
+            return
+        }
+
         audioSessionManager.setEnabled(false, for: session)
+    }
+}
+
+// MARK: - Product calls
+
+private extension VoIPCallKitManager {
+    enum ProductCallError: Error {
+        case busy
+    }
+
+    func performStartProductCall(_ call: VoIPProductCall, completion: @escaping (Result<Void, Error>) -> Void) {
+        queue.async { [self] in
+            guard productCall == nil, activeCallData == nil else {
+                completion(.failure(ProductCallError.busy))
+                return
+            }
+
+            productCall = call
+
+            let handle = CXHandle(type: .generic, value: call.name)
+            let action = CXStartCallAction(call: call.uuid, handle: handle)
+
+            callController.request(CXTransaction(action: action)) { [self] error in
+                if let error {
+                    clearProductCall(call.uuid)
+                    completion(.failure(error))
+                } else {
+                    reportProductCallConnected(call)
+                    completion(.success(()))
+                }
+            }
+        }
+    }
+
+    /// CallKit holds one call at a time, so it refuses a chat call requested before the product call has ended.
+    func endProductCallForChat() {
+        guard let productCall else { return }
+
+        clearProductCall(productCall.uuid)
+        provider.reportCall(with: productCall.uuid, endedAt: Date(), reason: .remoteEnded)
+        Task { await productCall.didRequestEnd() }
+    }
+
+    func reportProductCallConnected(_ call: VoIPProductCall) {
+        guard productCall?.uuid == call.uuid else { return }
+
+        let update = CXCallUpdate()
+        update.localizedCallerName = call.name
+        update.supportsHolding = false
+        update.supportsGrouping = false
+        update.supportsUngrouping = false
+        update.supportsDTMF = false
+
+        provider.reportCall(with: call.uuid, updated: update)
+        provider.reportOutgoingCall(with: call.uuid, connectedAt: Date())
+    }
+
+    func clearProductCall(_ uuid: UUID) {
+        guard productCall?.uuid == uuid else { return }
+
+        productCall = nil
     }
 }
 
@@ -487,6 +615,8 @@ private extension VoIPCallKitManager {
     }
 
     func performAnswerFromApp(with data: VoIPCallKitData) {
+        endProductCallForChat()
+
         let uuid = data.uuid
         activeCallData = data.updatingPendingAnswerOrEndActionSource(.app)
 
@@ -504,6 +634,8 @@ private extension VoIPCallKitManager {
     }
 
     func performEnsureIncomingCallStarted(with input: VoIPCallKitInput) {
+        endProductCallForChat()
+
         let uuid = UUID()
         let handle = CXHandle(type: .generic, value: input.name)
         let action = CXStartCallAction(call: uuid, handle: handle)
@@ -531,6 +663,8 @@ private extension VoIPCallKitManager {
     }
 
     func performStartOutgoingCall(with input: VoIPCallKitInput) {
+        endProductCallForChat()
+
         if let uuid = activeCallData?.uuid {
             performReportCallEnd(with: uuid, with: .failed)
         }

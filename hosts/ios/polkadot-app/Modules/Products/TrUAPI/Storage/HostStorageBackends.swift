@@ -56,8 +56,11 @@ final class CoreStorageBackend: HostCoreStorageBackend, @unchecked Sendable {
     private func notifyPermissionChange(key: Data) {
         guard let description = try? nativeDescribeCoreStorageKey(encoded: key),
               description.permissionRequest != nil, let productId = description.productId else { return }
-        NotificationCenter.default.post(name: TrUAPIMediaPermissionSettings.didChange,
-            object: nil, userInfo: ["productId": productId])
+        NotificationCenter.default.post(
+            name: TrUAPIMediaPermissionSettings.didChange,
+            object: nil,
+            userInfo: ["productId": productId]
+        )
     }
 }
 

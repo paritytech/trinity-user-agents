@@ -40,6 +40,7 @@ import uniffi.truapi.ExecutableKind
 import uniffi.truapi.ProductId
 import uniffi.truapi.RemotePermission
 import java.lang.reflect.Proxy
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
@@ -151,6 +152,7 @@ class MediaPermissionIntegrationTest : BaseIntegrationTest() {
         val events = LinkedBlockingQueue<String>()
         override val storage: HostStorage = unused()
         override val coreStorage = object : HostCoreStorage {
+            override val storageIdentifier = "media-permission-${UUID.randomUUID()}"
             private val values = ConcurrentHashMap<List<Byte>, ByteArray>()
             override suspend fun read(key: ByteArray): ByteArray? = values[key.toList()]
             override suspend fun write(key: ByteArray, value: ByteArray) { values[key.toList()] = value }

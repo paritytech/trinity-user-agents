@@ -8,7 +8,17 @@ struct TrUAPIMediaPermissionSetting {
     let title: String
     let detail: String
     let request: PermissionAuthorizationRequest
-    let status: PermissionAuthorizationStatus
+    var status: PermissionAuthorizationStatus
+
+    /// The grant older app versions kept in their own store, which answers the
+    /// core's next question unless it is revoked too.
+    var legacyPermission: ProductPermission? {
+        switch request {
+        case .device(.camera): .deviceCapability(.camera)
+        case .device(.microphone): .deviceCapability(.microphone)
+        default: nil
+        }
+    }
 }
 
 /// Uses core-owned typed requests and its admin API, never the legacy permission
@@ -31,10 +41,15 @@ struct TrUAPIMediaPermissionSettings: Sendable {
             let status = try await execution.permissionAuthorizationStatus(request: request)
             var detail = display.detail
             if case let .device(device) = request, NativeMediaBackend.devicePermissionStatus(device) == .denied {
-                detail += "\niOS access is blocked. Enable it in system Settings."
+                detail += "\n" + String(localized: .Products.appPermissionMediaBlockedBySystem)
             }
-            result.append(TrUAPIMediaPermissionSetting(id: display.id, title: display.title,
-                detail: detail, request: request, status: status))
+            result.append(TrUAPIMediaPermissionSetting(
+                id: display.id,
+                title: display.title,
+                detail: detail,
+                request: request,
+                status: status
+            ))
         }
         return result.sorted { $0.id < $1.id }
     }
@@ -46,7 +61,6 @@ struct TrUAPIMediaPermissionSettings: Sendable {
         // The trusted settings switch is already the user's intent; do not ask
         // for it twice. Turning it off restores Ask and fences active capture.
         let status: PermissionAuthorizationStatus = allowed ? .authorized : .notDetermined
-        try Task.checkCancellation()
         try await execution.setPermissionAuthorizationStatus(request: setting.request, status: status)
     }
 
@@ -79,16 +93,33 @@ struct TrUAPIMediaPermissionSettings: Sendable {
         )
     }
 
-    private func display(_ request: PermissionAuthorizationRequest) -> (id: String, title: String, detail: String)? {
+    private struct Display {
+        let id: String
+        let title: String
+        let detail: String
+    }
+
+    private func display(_ request: PermissionAuthorizationRequest) -> Display? {
         switch request {
         case .device(.microphone):
-            return ("media:microphone", "Microphone", "\(productId) · During calls")
+            Display(
+                id: "media:microphone",
+                title: String(localized: .Products.appPermissionCapabilityMicrophone),
+                detail: productId.rawValue
+            )
         case .device(.camera):
-            return ("media:camera", "Camera", "\(productId) · During calls")
+            Display(
+                id: "media:camera",
+                title: String(localized: .Products.appPermissionCapabilityCamera),
+                detail: productId.rawValue
+            )
         case let .calling(network, account):
-            return ("media:calling:\(network.toHex()):\(account.toHex())", "Calling",
-                "\(productId) may place and receive calls with this profile.")
-        default: return nil
+            Display(
+                id: "media:calling:\(network.toHex()):\(account.toHex())",
+                title: String(localized: .Products.appPermissionCallingTitle),
+                detail: String(localized: .Products.permissionBodyCalling)
+            )
+        default: nil
         }
     }
 
@@ -99,7 +130,8 @@ struct TrUAPIMediaPermissionSettings: Sendable {
             storage = ProductStorageBackend(storage: TrUAPILocalStorage.createProductLocalStorage(productId: productId))
             coreStorage = CoreStorageBackend(storage: TrUAPILocalStorage.createCoreLocalStorage())
         }
-        func navigateTo(url: String) async throws { throw NativeMediaError.Closed }
+
+        func navigateTo(url _: String) async throws { throw NativeMediaError.Closed }
         func devicePermission(
             product _: ProductExecutionConfig,
             request _: HostDevicePermissionRequest
@@ -107,10 +139,11 @@ struct TrUAPIMediaPermissionSettings: Sendable {
         func devicePermissionStatus(request: HostDevicePermissionRequest) async throws -> DevicePermissionStatus {
             NativeMediaBackend.devicePermissionStatus(request)
         }
+
         func remotePermission(
             product _: ProductExecutionConfig,
             request _: RemotePermission
         ) async throws -> TrUAPIPermissionDecision { .deny }
-        func featureSupported(request: HostFeatureSupportedRequest) async throws -> Bool { false }
+        func featureSupported(request _: HostFeatureSupportedRequest) async throws -> Bool { false }
     }
 }

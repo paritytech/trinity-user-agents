@@ -1,6 +1,6 @@
 package io.paritytech.polkadotapp.common.data.storage.preferences.encrypted
 
-import io.paritytech.polkadotapp.common.data.storage.preferences.RealPreferences
+import io.paritytech.polkadotapp.common.data.storage.preferences.Preferences
 import io.paritytech.polkadotapp.common.utils.flowOfAll
 import kotlinx.coroutines.flow.map
 import javax.inject.Inject
@@ -8,7 +8,7 @@ import javax.inject.Singleton
 
 @Singleton
 internal class RealEncryptedPreferences @Inject constructor(
-    private val preferences: RealPreferences,
+    private val preferences: Preferences,
     private val encryptionUtil: EncryptionUtil
 ) : EncryptedPreferences {
     override val storageIdentifier: String get() = preferences.storageIdentifier
@@ -16,10 +16,12 @@ internal class RealEncryptedPreferences @Inject constructor(
     override fun putEncryptedStringCommitted(field: String, value: String) {
         val encrypted = encryptionUtil.encrypt(value)
         check(encrypted.isNotEmpty()) { "Preference encryption failed" }
-        preferences.putStringCommitted(field, encrypted)
+        check(preferences.putStringNow(field, encrypted)) { "Preferences commit failed" }
     }
 
-    override fun removeKeyCommitted(field: String) = preferences.removeFieldCommitted(field)
+    override fun removeKeyCommitted(field: String) {
+        check(preferences.removeStringNow(field)) { "Preferences commit failed" }
+    }
 
     override fun putEncryptedString(
         field: String,

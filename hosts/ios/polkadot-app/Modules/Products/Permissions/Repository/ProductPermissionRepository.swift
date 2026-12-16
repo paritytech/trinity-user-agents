@@ -1,4 +1,3 @@
-import struct TrUAPIHost.ProductId
 import Foundation
 import Operation_iOS
 import Products
@@ -99,7 +98,7 @@ extension ProductPermissionRepository: ProductPermissionRepositoryProtocol {
         clearOneTimeGrant(for: grant.identifier)
 
         try await repository.saveOperation({ [grant] }, { [] }).asyncExecute()
-        notifyMediaRevocation(productId: productId, permissions: [permission])
+        notifyMediaRevocation(productId: productId, permission: permission)
     }
 
     func revoke(productId: ProductId, permission: ProductPermission) async throws {
@@ -111,7 +110,6 @@ extension ProductPermissionRepository: ProductPermissionRepositoryProtocol {
         clearOneTimeGrant(for: identifier)
 
         try await repository.saveOperation({ [] }, { [identifier] }).asyncExecute()
-        notifyMediaRevocation(productId: productId, permissions: [permission])
     }
 
     func revoke(productId: ProductId, permissions: [ProductPermission]) async throws {
@@ -126,7 +124,6 @@ extension ProductPermissionRepository: ProductPermissionRepositoryProtocol {
         }
 
         try await repository.saveOperation({ [] }, { identifiers }).asyncExecute()
-        notifyMediaRevocation(productId: productId, permissions: permissions)
     }
 
     func revokeAllByProduct(productId: ProductId) async throws {
@@ -175,18 +172,18 @@ extension ProductPermissionRepository: ProductPermissionRepositoryProtocol {
 }
 
 private extension ProductPermissionRepository {
-    func notifyMediaRevocation(productId: ProductId, permissions: [ProductPermission]) {
-        let revoked: [MediaRevokedPermission] = permissions.compactMap {
-            switch $0 {
-            case .deviceCapability(.camera): .camera
-            case .deviceCapability(.microphone): .microphone
-            default: nil
-            }
+    func notifyMediaRevocation(productId: ProductId, permission: ProductPermission) {
+        let revoked: MediaRevokedPermission
+        switch permission {
+        case .deviceCapability(.camera): revoked = .camera
+        case .deviceCapability(.microphone): revoked = .microphone
+        default: return
         }
-        for permission in revoked {
-            NotificationCenter.default.post(name: NativeMediaBackend.permissionRevokedNotification, object: nil,
-                userInfo: ["productId": productId.rawValue, "permission": permission])
-        }
+        NotificationCenter.default.post(
+            name: NativeMediaBackend.permissionRevokedNotification,
+            object: nil,
+            userInfo: ["productId": productId.rawValue, "permission": revoked]
+        )
     }
 
     func hasOneTimeGrant(for key: String) -> Bool {

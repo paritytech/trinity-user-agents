@@ -124,4 +124,8 @@ sealed interface TrUAPIConfirmation {
         val action: HonourAction,
         val sheet: HonourSheet,
     ) : TrUAPIConfirmation.Prompt
+
+    class Calling(
+        override val requesterProductId: ProductId,
+    ) : TrUAPIConfirmation.Prompt
 }

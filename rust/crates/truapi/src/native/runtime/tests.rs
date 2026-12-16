@@ -262,6 +262,7 @@ fn a_material_node_that_falls_back_reaches_the_product_that_rendered_it() {
 			Arc::new(EventCallbacks::new()),
 			None,
 			None,
+			None,
 			native_execution_config("cards.dot", ExecutableKind::Worker),
 		)
 		.expect("Worker execution should open");
@@ -306,6 +307,7 @@ fn shutting_an_execution_down_closes_its_failure_stream() {
 	let execution = host
 		.open_product_execution(
 			Arc::new(EventCallbacks::new()),
+			None,
 			None,
 			None,
 			native_execution_config("cards.dot", ExecutableKind::Worker),
@@ -694,6 +696,7 @@ fn an_execution_opens_only_for_a_product_the_stack_serves() {
 			.expect("host runtime config should be valid")
 			.open_product_execution(
 				callbacks.clone(),
+				None,
 				None,
 				None,
 				native_execution_config(product_id, ExecutableKind::App),

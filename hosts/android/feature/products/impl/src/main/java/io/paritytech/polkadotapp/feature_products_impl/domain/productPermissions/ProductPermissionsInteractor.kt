@@ -2,14 +2,14 @@ package io.paritytech.polkadotapp.feature_products_impl.domain.productPermission
 
 import io.paritytech.polkadotapp.feature_products_api.model.Product
 import io.paritytech.polkadotapp.feature_products_impl.data.repository.ProductRepository
-import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.ProductPermissionRepository
-import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.models.ProductPermissionStatus
-import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.NativeMediaPermissions
 import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.NativeMediaPermissionStatus
-import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.models.ProductPermission
+import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.NativeMediaPermissions
+import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.ProductPermissionRepository
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.models.DeviceCapabilityType
-import kotlinx.coroutines.flow.map
+import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.models.ProductPermission
+import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.models.ProductPermissionStatus
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 import uniffi.truapi.ProductId
 import javax.inject.Inject
 

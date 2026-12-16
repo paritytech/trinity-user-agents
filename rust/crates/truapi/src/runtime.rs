@@ -31,6 +31,8 @@ mod host_grants;
 mod host_session;
 mod identity;
 pub mod login_failure;
+mod media;
+mod media_signaling;
 mod pairing_host;
 mod payment_id;
 mod product_accounts;
@@ -70,7 +72,7 @@ use core::{future::Future, time::Duration};
 use std::time::Instant;
 use std::{
 	collections::{BTreeMap, HashSet},
-	sync::{Arc, Mutex},
+	sync::{Arc, Mutex, OnceLock, atomic::AtomicBool},
 };
 
 pub use actions::ActionChannel;
@@ -88,6 +90,7 @@ type ContactsPicker =
 use futures::{FutureExt, StreamExt, pin_mut};
 #[cfg(not(target_arch = "wasm32"))]
 pub use honour::with_honour;
+use host_accounts::MediaAccounts;
 pub use host_accounts::HostAccounts;
 pub use pairing_host::PairingHost;
 use product_accounts::ProductAccounts;
@@ -447,6 +450,12 @@ pub struct ProductConnection {
 	/// back before this connection's back render yields its first tree is
 	/// dropped too, as the Pocket RFC lets presses on a cached back go nowhere.
 	drawn_backs: Mutex<HashSet<String>>,
+	media_accounts: Arc<dyn MediaAccounts>,
+	/// The host's calling backend for this connection, when it serves one.
+	media_platform: Option<Arc<dyn crate::platform::MediaPlatform>>,
+	/// Started by the product's first `Media` call.
+	media: OnceLock<Arc<media::MediaService>>,
+	media_closed: AtomicBool,
 }
 
 /// How long after a tap a Worker may still open the scanner, as browsers bound
@@ -455,12 +464,67 @@ pub const USER_TAP_WINDOW_SECS: u64 = 5;
 
 impl Drop for ProductConnection {
 	fn drop(&mut self) {
+		self.close_media();
 		// This runtime owns its chain connections outright, so they go with it.
 		self.chain.release_scope();
 	}
 }
 
 impl ProductConnection {
+	/// Identifies this connection to the host's calling backend.
+	pub fn runtime_id(&self) -> u64 {
+		self.core_instance
+	}
+
+	/// End this product's calls that a permission another core changed in the
+	/// shared storage no longer allows. Reads the storage only.
+	#[instrument(skip_all, fields(runtime.method = "permissions.refresh_authorization"))]
+	pub async fn refresh_permission_authorization(
+		&self,
+		request: PermissionAuthorizationRequest,
+	) -> Result<(), latest::GenericError> {
+		if !matches!(
+			&request,
+			PermissionAuthorizationRequest::Calling { .. } |
+				PermissionAuthorizationRequest::Device(
+					latest::HostDevicePermissionRequest::Microphone |
+						latest::HostDevicePermissionRequest::Camera
+				)
+		) {
+			return Ok(());
+		}
+		let _guard = self.services.media_permission_gate.lock().await;
+		let product_id = self.product_id();
+		let status = self.permissions_service().stored_authorization_status(request.clone()).await;
+		if matches!(&status, Ok(PermissionAuthorizationStatus::Authorized)) {
+			// The core that stored a grant hears of it too, and advancing the
+			// revision would drop the next question of the same operation.
+			return Ok(());
+		}
+		self.services.advance_permission_revision(product_id, &request);
+		// A permission that cannot be read ends the calls as a refusal does.
+		self.services.notify_media_permission_revoked(product_id, &request);
+		status.map(|_| ())
+	}
+
+	/// The calling permission of this product under the signed-in account and
+	/// the host's network. Starts nothing.
+	pub async fn calling_permission_authorization_request(
+		&self,
+	) -> Result<PermissionAuthorizationRequest, latest::GenericError> {
+		let (_, identity) = self
+			.media_accounts
+			.resolve_identity(&CallContext::default(), &self.product)
+			.await
+			.map_err(|error| latest::GenericError {
+				reason: format!("calling identity is unavailable: {error}"),
+			})?;
+		Ok(PermissionAuthorizationRequest::Calling {
+			network: identity.network,
+			account: identity.account,
+		})
+	}
+
 	/// Whether the host published a renderer action, which only the user
 	/// causes, within the last [`USER_TAP_WINDOW_SECS`]. A Worker may scan only
 	/// shortly after one, because it has no screen the user could be looking at.
@@ -469,7 +533,7 @@ impl ProductConnection {
 	}
 
 	/// Role-neutral services shared with the owning host runtime.
-	pub(crate) fn services(&self) -> &Arc<RuntimeServices> {
+	pub fn services(&self) -> &Arc<RuntimeServices> {
 		&self.services
 	}
 
@@ -591,8 +655,19 @@ impl ProductConnection {
 		status: PermissionAuthorizationStatus,
 	) -> Result<(), latest::GenericError> {
 		self.refuse_names_served_under_another_id(core::slice::from_mut(&mut request))?;
-		let service = self.permissions_service();
-		service.set_authorization_status(&request, status).await
+		let allowed = status == PermissionAuthorizationStatus::Authorized;
+		// Calls end at once, before a permission check in progress lets go of
+		// the gate, and again after the write, for a call that check started.
+		if !allowed {
+			self.services.notify_media_permission_revoked(self.product_id(), &request);
+		}
+		let _guard = self.services.media_permission_gate.lock().await;
+		self.services.advance_permission_revision(self.product_id(), &request);
+		let result = self.permissions_service().set_authorization_status(&request, status).await;
+		if !allowed {
+			self.services.notify_media_permission_revoked(self.product_id(), &request);
+		}
+		result
 	}
 
 	#[instrument(skip_all, fields(runtime.method = "permissions.remote_authorization"))]
@@ -873,6 +948,10 @@ impl<H: AccountHolder> ProductRuntimeHost<H> {
 			game_platform: adapters.game_platform,
 			expanded_card: adapters.expanded_card,
 			drawn_backs: Mutex::new(HashSet::new()),
+			media_accounts: accounts.clone(),
+			media_platform: adapters.media_platform,
+			media: OnceLock::new(),
+			media_closed: AtomicBool::new(false),
 		});
 		let accounts = ProductAccounts::new(accounts, connection.clone());
 		Self { connection, accounts, host_session }
@@ -1147,7 +1226,7 @@ fn count_failure(
 /// Forget which chain calls have reported, so a test asserting on the line is
 /// not answered by a quiet period another test opened.
 #[cfg(test)]
-pub(crate) fn forget_chain_failures() {
+pub fn forget_chain_failures() {
 	CHAIN_FAILURES.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clear();
 }
 

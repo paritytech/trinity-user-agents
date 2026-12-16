@@ -7,17 +7,19 @@ mod state;
 
 use super::{
 	ProductConnection, ProductRuntimeHost,
-	authority::{AuthoritySession, ProductAuthority},
-	media_identity,
+	authority::{AccountHolder, AuthoritySession},
+	host_accounts::MediaAccounts,
 	media_signaling::{MediaSignaling, MediaSignalingError, MediaSignalingEvent},
 	services::RuntimeServices,
+	versioning::version,
 };
 use crate::{
 	host_internal::permissions::PermissionsService,
 	host_logic::media_protocol::MediaIdentity,
 	platform::{
 		ExecutableKind, MediaBackendCommand, MediaBackendResponse, MediaPlatform,
-		PermissionAuthorizationRequest, PermissionStatusHost, Platform, ProductContext,
+		PermissionAuthorizationRequest, PermissionAuthorizationStatus, PermissionStatusHost,
+		Platform, ProductContext,
 	},
 };
 use backend::{end_all_locked, revoke_permission_locked};
@@ -38,7 +40,7 @@ use truapi::{
 	CallContext, CallError, CancellationToken, Subscription,
 	api::Media,
 	latest as v,
-	versioned::{IntoLatest, media as wire},
+	versioned::media as wire,
 };
 #[cfg(target_arch = "wasm32")]
 use web_time::Instant;
@@ -72,11 +74,11 @@ impl Backoff {
 	}
 }
 
-pub(crate) struct MediaService {
+pub struct MediaService {
 	services: Arc<RuntimeServices>,
 	platform: Arc<dyn Platform>,
 	permission_status: Option<Arc<dyn PermissionStatusHost>>,
-	authority: Arc<dyn ProductAuthority>,
+	authority: Arc<dyn MediaAccounts>,
 	session_state: Arc<crate::host_logic::session::SessionState>,
 	temporary_permissions: Arc<crate::host_internal::permissions::TemporaryPermissions>,
 	product: ProductContext,
@@ -125,7 +127,7 @@ impl MediaService {
 			services: host.services.clone(),
 			platform: host.platform.clone(),
 			permission_status: host.permission_status.clone(),
-			authority: host.authority.clone(),
+			authority: host.media_accounts.clone(),
 			session_state: host.session_state.clone(),
 			temporary_permissions: host.temporary_permissions.clone(),
 			product: host.product.clone(),
@@ -145,14 +147,19 @@ impl MediaService {
 		self.state.lock().unwrap_or_else(|error| error.into_inner())
 	}
 	fn spawn(&self, future: BoxFuture<'static, ()>) {
-		(self.services.spawner)(future);
+		self.services.spawner.spawn(future);
 	}
-	pub(crate) fn product_id(&self) -> &crate::ProductId {
+	pub fn product_id(&self) -> &crate::ProductId {
 		&self.product.product_id
 	}
 	fn permissions_service(&self) -> PermissionsService<'_, dyn Platform, dyn Platform> {
-		PermissionsService::new(self.platform.as_ref(), self.platform.as_ref(), &self.product)
-			.with_status_host(self.permission_status.as_deref())
+		PermissionsService::new(
+			self.platform.as_ref(),
+			self.platform.as_ref(),
+			&self.product,
+			self.services.stack(),
+		)
+		.with_status_host(self.permission_status.as_deref())
 			.with_temporary_permissions(self.temporary_permissions.clone())
 	}
 	fn current_authority(&self, state: &State) -> bool {
@@ -169,7 +176,6 @@ impl MediaService {
 		&self,
 		cancel: &CancellationToken,
 		timeout: Duration,
-		allow_closed: bool,
 		future: F,
 	) -> Result<T>
 	where
@@ -177,13 +183,7 @@ impl MediaService {
 	{
 		let work = future.fuse();
 		let cancelled = cancel.cancelled().fuse();
-		let closed = async {
-			if allow_closed {
-				futures::future::pending::<()>().await;
-			}
-			self.closed.cancelled().await;
-		}
-		.fuse();
+		let closed = self.closed.cancelled().fuse();
 		let deadline = futures_timer::Delay::new(timeout).fuse();
 		pin_mut!(work, cancelled, closed, deadline);
 		select_biased! {
@@ -199,14 +199,7 @@ impl MediaService {
 		cancel: CancellationToken,
 		timeout: Duration,
 	) -> Result<MediaBackendResponse> {
-		let cleanup = matches!(
-			&command,
-			MediaBackendCommand::CancelOperation { .. } |
-				MediaBackendCommand::CloseSession { .. } |
-				MediaBackendCommand::RemovePeer { .. } |
-				MediaBackendCommand::CloseRuntime
-		);
-		self.bounded(&cancel, timeout, cleanup, async {
+		self.bounded(&cancel, timeout, async {
 			let session_id = match &command {
 				MediaBackendCommand::SetTracks { session_id, .. } |
 				MediaBackendCommand::CreatePeer { session_id, .. } |
@@ -247,7 +240,7 @@ impl MediaService {
 			}
 		}
 		let cancel = CancellationToken::default();
-		self.bounded(&cancel, OPERATION_TIMEOUT, false, async {
+		self.bounded(&cancel, OPERATION_TIMEOUT, async {
 			let _guard = self.init.lock().await;
 			{
 				let state = self.lock();
@@ -273,7 +266,7 @@ impl MediaService {
 			let capabilities = v::MediaCapabilities {
 				contract_versions: vec![1],
 				network: v::MediaNetwork {
-					genesis_hash: self.services.statement_store.genesis_hash(),
+					genesis_hash: self.services.stack().chains().people,
 				},
 				max_remote_participants: remote_limit,
 				max_sessions: capabilities.max_sessions.min(SESSION_BUDGET as u16),
@@ -316,10 +309,13 @@ impl MediaService {
 	}
 	/// Wait, within the caller's bound, for the connector to bind signaling to
 	/// the current authority. A waiter skips the connector's pending backoff.
-	async fn ensure_ready(self: &Arc<Self>) -> Result<()> {
+	async fn ensure_ready(
+		self: &Arc<Self>,
+		cancel: &CancellationToken,
+		timeout: Duration,
+	) -> Result<()> {
 		self.activate().await?;
-		let cancel = CancellationToken::default();
-		self.bounded(&cancel, OPERATION_TIMEOUT, false, async {
+		self.bounded(cancel, timeout, async {
 			loop {
 				let ready = {
 					let mut state = self.lock();
@@ -354,6 +350,45 @@ impl MediaService {
 			}
 		})
 		.await
+	}
+	/// Set up what calls need of the wallet, for a `request` the user granted
+	/// to `session`.
+	async fn prepare_granted_calling(
+		self: &Arc<Self>,
+		cx: &CallContext,
+		session: &AuthoritySession,
+		request: &PermissionAuthorizationRequest,
+	) -> Result<()> {
+		let PermissionAuthorizationRequest::Calling { network, account } = request else {
+			return Ok(());
+		};
+		let timeout = cx.timeout().map_or(CONNECT_TIMEOUT, |limit| limit.min(CONNECT_TIMEOUT));
+		self.ensure_ready(cx.cancel(), timeout).await?;
+		let (revision, signaling) = {
+			let _permission = self.services.media_permission_gate.lock().await;
+			let status = self
+				.permissions_service()
+				.authorization_status(request)
+				.await
+				.map_err(|_| host_failure())?;
+			if status != PermissionAuthorizationStatus::Authorized {
+				return Err(CallError::Denied);
+			}
+			let state = self.lock();
+			let bound = self.current_authority(&state) &&
+				state.binding.as_ref().is_some_and(|binding| {
+					same_authority(&binding.session, session) &&
+						binding.identity.network == *network &&
+						binding.identity.account == *account
+				});
+			let signaling = state
+				.signaling
+				.clone()
+				.filter(|_| bound)
+				.ok_or_else(|| domain(v::HostMediaError::NotConnected))?;
+			(self.services.permission_revision(self.product_id(), request), signaling)
+		};
+		signaling.prepare_calling(cx, revision).await.map_err(signaling_error)
 	}
 	/// The sole signaling owner: start, drive until loss, then restart with
 	/// bounded backoff until the runtime closes. Each binding is a new epoch.
@@ -427,7 +462,7 @@ impl MediaService {
 	async fn bind_signaling(&self) -> Result<(u64, SignalingEvents)> {
 		let cancel = CancellationToken::default();
 		let link = self
-			.bounded(&cancel, SIGNALING_ATTEMPT_TIMEOUT, false, (self.connect)(self))
+			.bounded(&cancel, SIGNALING_ATTEMPT_TIMEOUT, (self.connect)(self))
 			.await?;
 		let advertisement = link.signaling.advertisement().map_err(signaling_error)?;
 		let (epoch, waiters) = {
@@ -546,7 +581,7 @@ impl MediaService {
 			.boxed(),
 		);
 	}
-	pub(crate) fn close(&self) {
+	pub fn close(&self) {
 		self.close_with_outcome(v::MediaCallOutcome::RuntimeClosed);
 	}
 	fn close_with_outcome(&self, outcome: v::MediaCallOutcome) {
@@ -616,7 +651,7 @@ impl MediaService {
 			self.close_with_outcome(v::MediaCallOutcome::HostFailed);
 		}
 	}
-	pub(crate) fn permissions_revoked(&self, request: &PermissionAuthorizationRequest) {
+	pub fn permissions_revoked(&self, request: &PermissionAuthorizationRequest) {
 		let effects = {
 			let mut state = self.lock();
 			let permission = match request {
@@ -659,14 +694,15 @@ fn connect_signaling(service: &MediaService) -> BoxFuture<'static, Result<Signal
 	async move {
 		let mut cx = CallContext::default();
 		cx.set_timeout(OPERATION_TIMEOUT);
-		let (session, identity) =
-			media_identity::resolve_identity(services.as_ref(), authority.as_ref(), &product, &cx)
-				.await
-				.map_err(|_| domain(v::HostMediaError::NotConnected))?;
+		let (session, identity) = authority
+			.resolve_identity(&cx, &product)
+			.await
+			.map_err(|_| domain(v::HostMediaError::NotConnected))?;
 		let (signaling, events) = MediaSignaling::start(
 			services,
 			authority,
 			session_state,
+			product,
 			session.clone(),
 			identity.clone(),
 			&cx,
@@ -680,17 +716,20 @@ fn connect_signaling(service: &MediaService) -> BoxFuture<'static, Result<Signal
 
 fn signaling_error(error: MediaSignalingError) -> Error {
 	domain(match error {
+		MediaSignalingError::PermissionRequired => return CallError::Denied,
+		MediaSignalingError::InsufficientIncomingCapacity => {
+			v::HostMediaError::ResourceExhausted { resource: v::MediaResource::Incoming }
+		},
 		MediaSignalingError::InvalidPeer => v::HostMediaError::InvalidPeer,
 		MediaSignalingError::TimedOut => v::HostMediaError::TimedOut,
 		MediaSignalingError::Overflow => v::HostMediaError::EventOverflow,
 		_ => v::HostMediaError::NotConnected,
 	})
 }
-fn map_error<E>(error: Error, domain: impl FnOnce(v::HostMediaError) -> E) -> CallError<E> {
+/// Keep the cause of a host failure out of what the product reads.
+fn redacted(error: Error) -> Error {
 	match error {
-		CallError::Domain(error) => CallError::Domain(domain(error)),
-		CallError::Denied => CallError::Denied,
-		CallError::Unsupported => CallError::Unsupported,
+		CallError::Domain(_) | CallError::Denied | CallError::Unsupported => error,
 		_ => CallError::HostFailure { reason: "media host failure".into() },
 	}
 }
@@ -713,7 +752,7 @@ impl ProductConnection {
 		}
 		Ok(service)
 	}
-	pub(crate) fn close_media(&self) {
+	pub fn close_media(&self) {
 		self.media_closed.store(true, std::sync::atomic::Ordering::Release);
 		if let Some(service) = self.media.get() {
 			service.close();
@@ -721,771 +760,209 @@ impl ProductConnection {
 	}
 }
 
-impl ProductRuntimeHost {
+impl<H: AccountHolder> ProductRuntimeHost<H> {
 	fn media_service(&self) -> Result<&Arc<MediaService>> {
 		self.connection.media_service()
 	}
+	/// Set up what calls need of the wallet once the user granted `request` to
+	/// `session`. A host that runs no calls has nothing to set up.
+	pub async fn prepare_granted_calling(
+		&self,
+		cx: &CallContext,
+		session: &AuthoritySession,
+		request: &PermissionAuthorizationRequest,
+	) -> Result<()> {
+		if self.connection.media_accounts.signs_packets() {
+			return Ok(());
+		}
+		let prepared = match self.media_service() {
+			Ok(service) => service.prepare_granted_calling(cx, session, request).await,
+			Err(error) => Err(error),
+		};
+		match prepared {
+			Err(CallError::Unsupported) => Ok(()),
+			prepared => prepared.map_err(redacted),
+		}
+	}
 	#[cfg(test)]
-	pub(crate) fn close_media(&self) {
+	pub fn close_media(&self) {
 		self.connection.close_media();
 	}
 }
 
 #[async_trait::async_trait]
-impl Media for ProductRuntimeHost {
+impl<H: AccountHolder> Media for ProductRuntimeHost<H> {
 	async fn get_capabilities(
 		&self,
 		_cx: &CallContext,
-		_request: wire::HostMediaGetCapabilitiesRequest,
-	) -> std::result::Result<
-		wire::HostMediaGetCapabilitiesResponse,
-		CallError<wire::HostMediaGetCapabilitiesError>,
-	> {
-		let convert = wire::HostMediaGetCapabilitiesError::V1;
-		self.media_service()
-			.map_err(|error| map_error(error, convert))?
-			.capabilities()
+		request: wire::HostMediaGetCapabilitiesRequest,
+	) -> std::result::Result<wire::HostMediaGetCapabilitiesResponse, CallError<wire::HostMediaGetCapabilitiesError>> {
+		version(request)
+			.exec(|()| async move {
+				self.media_service()?.capabilities().await.map_err(redacted)
+			})
 			.await
-			.map(wire::HostMediaGetCapabilitiesResponse::V1)
-			.map_err(|error| map_error(error, convert))
 	}
 	async fn session_subscribe(
 		&self,
 		_cx: &CallContext,
-		_request: wire::HostMediaSessionSubscribeRequest,
+		request: wire::HostMediaSessionSubscribeRequest,
 	) -> Subscription<
 		wire::HostMediaSessionSubscribeItem,
 		CallError<wire::HostMediaSessionSubscribeError>,
 	> {
-		let convert = wire::HostMediaSessionSubscribeError::V1;
-		let service = match self.media_service() {
-			Ok(service) => service,
-			Err(error) => return Subscription::interrupted(map_error(error, convert)),
-		};
-		// Signaling readiness is not part of the snapshot; offers arrive once it binds.
-		if let Err(error) = service.activate().await {
-			return Subscription::interrupted(map_error(error, convert));
-		}
-		let listener = match service.lock().subscribe() {
-			Ok(listener) => listener,
-			Err(error) => return Subscription::interrupted(map_error(error, convert)),
-		};
-		Subscription::new(listener.map(move |item| {
-			item.map(wire::HostMediaSessionSubscribeItem::V1)
-				.map_err(|error| map_error(error, convert))
-		}))
+		version(request)
+			.exec(|()| async move {
+				let service = match self.media_service() {
+					Ok(service) => service,
+					Err(error) => return Subscription::interrupted(error),
+				};
+				// Signaling readiness is not part of the snapshot; offers arrive once it binds.
+				if let Err(error) = service.activate().await {
+					return Subscription::interrupted(redacted(error));
+				}
+				let listener = match service.lock().subscribe() {
+					Ok(listener) => listener,
+					Err(error) => return Subscription::interrupted(redacted(error)),
+				};
+				Subscription::new(listener.map(|item| item.map_err(redacted)))
+			})
+			.await
 	}
 	async fn create_session(
 		&self,
 		_cx: &CallContext,
 		request: wire::HostMediaCreateSessionRequest,
-	) -> std::result::Result<
-		wire::HostMediaCreateSessionResponse,
-		CallError<wire::HostMediaCreateSessionError>,
-	> {
-		let convert = wire::HostMediaCreateSessionError::V1;
-		let result = self
-			.media_service()
-			.map_err(|error| map_error(error, convert))?
-			.mutate(Mutation::Create(request.into_latest()))
+	) -> std::result::Result<wire::HostMediaCreateSessionResponse, CallError<wire::HostMediaCreateSessionError>> {
+		version(request)
+			.exec(|request| async move {
+				match self.media_service()?.mutate(Mutation::Create(request)).await.map_err(redacted)? {
+					MutationReply::Session(session) => Ok(v::HostMediaCreateSessionResponse { session }),
+					_ => Err(host_failure()),
+				}
+			})
 			.await
-			.map_err(|error| map_error(error, convert))?;
-		match result {
-			MutationReply::Session(session) => {
-				Ok(wire::HostMediaCreateSessionResponse::V1(v::HostMediaCreateSessionResponse {
-					session,
-				}))
-			},
-			_ => Err(map_error(host_failure(), convert)),
-		}
 	}
 	async fn add_participant(
 		&self,
 		_cx: &CallContext,
 		request: wire::HostMediaAddParticipantRequest,
-	) -> std::result::Result<
-		wire::HostMediaAddParticipantResponse,
-		CallError<wire::HostMediaAddParticipantError>,
-	> {
-		let convert = wire::HostMediaAddParticipantError::V1;
-		let result = self
-			.media_service()
-			.map_err(|error| map_error(error, convert))?
-			.mutate(Mutation::Add(request.into_latest()))
+	) -> std::result::Result<wire::HostMediaAddParticipantResponse, CallError<wire::HostMediaAddParticipantError>> {
+		version(request)
+			.exec(|request| async move {
+				match self.media_service()?.mutate(Mutation::Add(request)).await.map_err(redacted)? {
+					MutationReply::Participant(participant) => Ok(v::HostMediaAddParticipantResponse { participant }),
+					_ => Err(host_failure()),
+				}
+			})
 			.await
-			.map_err(|error| map_error(error, convert))?;
-		match result {
-			MutationReply::Participant(participant) => {
-				Ok(wire::HostMediaAddParticipantResponse::V1(v::HostMediaAddParticipantResponse {
-					participant,
-				}))
-			},
-			_ => Err(map_error(host_failure(), convert)),
-		}
 	}
 	async fn respond_incoming(
 		&self,
 		_cx: &CallContext,
 		request: wire::HostMediaRespondIncomingRequest,
-	) -> std::result::Result<
-		wire::HostMediaRespondIncomingResponse,
-		CallError<wire::HostMediaRespondIncomingError>,
-	> {
-		let convert = wire::HostMediaRespondIncomingError::V1;
-		let service = self.media_service().map_err(|error| map_error(error, convert))?;
-		let request = request.into_latest();
-		let mutation = match request.decision {
-			v::MediaIncomingDecision::Refuse => {
-				return service
-					.refuse(request.incoming_id)
-					.await
-					.map(wire::HostMediaRespondIncomingResponse::V1)
-					.map_err(|error| map_error(error, convert));
-			},
-			v::MediaIncomingDecision::AcceptNew { operation_id, tracks } => Mutation::Accept {
-				incoming_id: request.incoming_id,
-				operation_id,
-				session_id: None,
-				tracks: Some(tracks),
-			},
-			v::MediaIncomingDecision::AcceptExisting { operation_id, session_id } => {
-				Mutation::Accept {
-					incoming_id: request.incoming_id,
-					operation_id,
-					session_id: Some(session_id),
-					tracks: None,
+	) -> std::result::Result<wire::HostMediaRespondIncomingResponse, CallError<wire::HostMediaRespondIncomingError>> {
+		version(request)
+			.exec(|request| async move {
+				let service = self.media_service()?;
+				let mutation = match request.decision {
+					v::MediaIncomingDecision::Refuse => {
+						return service.refuse(request.incoming_id).await.map_err(redacted);
+					},
+					v::MediaIncomingDecision::AcceptNew { operation_id, tracks } => {
+						Mutation::Accept {
+							incoming_id: request.incoming_id,
+							operation_id,
+							session_id: None,
+							tracks: Some(tracks),
+						}
+					},
+					v::MediaIncomingDecision::AcceptExisting { operation_id, session_id } => {
+						Mutation::Accept {
+							incoming_id: request.incoming_id,
+							operation_id,
+							session_id: Some(session_id),
+							tracks: None,
+						}
+					},
+				};
+				match service.mutate(mutation).await.map_err(redacted)? {
+					MutationReply::Incoming(response) => Ok(response),
+					_ => Err(host_failure()),
 				}
-			},
-		};
-		match service.mutate(mutation).await.map_err(|error| map_error(error, convert))? {
-			MutationReply::Incoming(response) => {
-				Ok(wire::HostMediaRespondIncomingResponse::V1(response))
-			},
-			_ => Err(map_error(host_failure(), convert)),
-		}
+			})
+			.await
 	}
 	async fn remove_participant(
 		&self,
 		_cx: &CallContext,
 		request: wire::HostMediaRemoveParticipantRequest,
-	) -> std::result::Result<
-		wire::HostMediaRemoveParticipantResponse,
-		CallError<wire::HostMediaRemoveParticipantError>,
-	> {
-		let convert = wire::HostMediaRemoveParticipantError::V1;
-		self.media_service()
-			.map_err(|error| map_error(error, convert))?
-			.remove(request.into_latest())
+	) -> std::result::Result<wire::HostMediaRemoveParticipantResponse, CallError<wire::HostMediaRemoveParticipantError>> {
+		version(request)
+			.exec(|request| async move {
+				self.media_service()?.remove(request).await.map_err(redacted)
+			})
 			.await
-			.map(|()| wire::HostMediaRemoveParticipantResponse::V1)
-			.map_err(|error| map_error(error, convert))
 	}
 	async fn set_local_tracks(
 		&self,
 		_cx: &CallContext,
 		request: wire::HostMediaSetLocalTracksRequest,
-	) -> std::result::Result<
-		wire::HostMediaSetLocalTracksResponse,
-		CallError<wire::HostMediaSetLocalTracksError>,
-	> {
-		let convert = wire::HostMediaSetLocalTracksError::V1;
-		match self
-			.media_service()
-			.map_err(|error| map_error(error, convert))?
-			.mutate(Mutation::Tracks(request.into_latest()))
+	) -> std::result::Result<wire::HostMediaSetLocalTracksResponse, CallError<wire::HostMediaSetLocalTracksError>> {
+		version(request)
+			.exec(|request| async move {
+				match self.media_service()?.mutate(Mutation::Tracks(request)).await.map_err(redacted)? {
+					MutationReply::Session(session) => Ok(v::HostMediaSetLocalTracksResponse { session }),
+					_ => Err(host_failure()),
+				}
+			})
 			.await
-			.map_err(|error| map_error(error, convert))?
-		{
-			MutationReply::Session(session) => {
-				Ok(wire::HostMediaSetLocalTracksResponse::V1(v::HostMediaSetLocalTracksResponse {
-					session,
-				}))
-			},
-			_ => Err(map_error(host_failure(), convert)),
-		}
 	}
 	async fn set_surfaces(
 		&self,
 		_cx: &CallContext,
 		request: wire::HostMediaSetSurfacesRequest,
-	) -> std::result::Result<
-		wire::HostMediaSetSurfacesResponse,
-		CallError<wire::HostMediaSetSurfacesError>,
-	> {
-		let convert = wire::HostMediaSetSurfacesError::V1;
-		self.media_service()
-			.map_err(|error| map_error(error, convert))?
-			.set_surfaces(request.into_latest())
+	) -> std::result::Result<wire::HostMediaSetSurfacesResponse, CallError<wire::HostMediaSetSurfacesError>> {
+		version(request)
+			.exec(|request| async move {
+				self.media_service()?.set_surfaces(request).await.map_err(redacted)
+			})
 			.await
-			.map(wire::HostMediaSetSurfacesResponse::V1)
-			.map_err(|error| map_error(error, convert))
 	}
 	async fn end_session(
 		&self,
 		_cx: &CallContext,
 		request: wire::HostMediaEndSessionRequest,
-	) -> std::result::Result<
-		wire::HostMediaEndSessionResponse,
-		CallError<wire::HostMediaEndSessionError>,
-	> {
-		let convert = wire::HostMediaEndSessionError::V1;
-		self.media_service()
-			.map_err(|error| map_error(error, convert))?
-			.end_session(request.into_latest())
+	) -> std::result::Result<wire::HostMediaEndSessionResponse, CallError<wire::HostMediaEndSessionError>> {
+		version(request)
+			.exec(|request| async move {
+				self.media_service()?.end_session(request).await.map_err(redacted)
+			})
 			.await
-			.map(|()| wire::HostMediaEndSessionResponse::V1)
-			.map_err(|error| map_error(error, convert))
 	}
 	async fn get_operation(
 		&self,
 		_cx: &CallContext,
 		request: wire::HostMediaGetOperationRequest,
-	) -> std::result::Result<
-		wire::HostMediaGetOperationResponse,
-		CallError<wire::HostMediaGetOperationError>,
-	> {
-		let convert = wire::HostMediaGetOperationError::V1;
-		self.media_service()
-			.map_err(|error| map_error(error, convert))?
-			.operation(request.into_latest().operation_id)
+	) -> std::result::Result<wire::HostMediaGetOperationResponse, CallError<wire::HostMediaGetOperationError>> {
+		version(request)
+			.exec(|request| async move {
+				self.media_service()?.operation(request.operation_id).await.map_err(redacted)
+			})
 			.await
-			.map(wire::HostMediaGetOperationResponse::V1)
-			.map_err(|error| map_error(error, convert))
 	}
 	async fn cancel_operation(
 		&self,
 		_cx: &CallContext,
 		request: wire::HostMediaCancelOperationRequest,
-	) -> std::result::Result<
-		wire::HostMediaCancelOperationResponse,
-		CallError<wire::HostMediaCancelOperationError>,
-	> {
-		let convert = wire::HostMediaCancelOperationError::V1;
-		self.media_service()
-			.map_err(|error| map_error(error, convert))?
-			.cancel_operation(request.into_latest().operation_id)
+	) -> std::result::Result<wire::HostMediaCancelOperationResponse, CallError<wire::HostMediaCancelOperationError>> {
+		version(request)
+			.exec(|request| async move {
+				self.media_service()?.cancel_operation(request.operation_id).await.map_err(redacted)
+			})
 			.await
-			.map(wire::HostMediaCancelOperationResponse::V1)
-			.map_err(|error| map_error(error, convert))
 	}
 }
 
 #[cfg(test)]
-mod tests {
-	mod privacy;
-	mod storage_reconcile;
-	use super::*;
-	use crate::{
-		host_logic::media_protocol::{
-			ACCOUNT_SIGNING_CONTEXT, UnsignedAdvertisement, VerifiedAdvertisement,
-		},
-		platform::{MediaBackendCapabilities, MediaBackendEvent},
-		runtime::media_signaling::AuthenticatedMediaMessage,
-		test_support::{session_info, stub_platform, test_spawner, wait_until},
-		unix_time::current_unix_secs,
-	};
-	use group::GroupAction;
-	use hpke::{Kem, Serializable, kem::X25519HkdfSha256};
-	use schnorrkel::{ExpansionMode, MiniSecretKey};
-	use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-
-	const NETWORK: [u8; 32] = [7; 32];
-	const PRODUCT: &str = "vox.dot";
-	type Item = std::result::Result<
-		wire::HostMediaSessionSubscribeItem,
-		CallError<wire::HostMediaSessionSubscribeError>,
-	>;
-
-	struct Backend;
-	#[async_trait::async_trait]
-	impl MediaPlatform for Backend {
-		async fn media_backend_capabilities(
-			&self,
-			_: &ProductContext,
-		) -> std::result::Result<MediaBackendCapabilities, v::GenericError> {
-			Ok(MediaBackendCapabilities {
-				supported: true,
-				max_sessions: 4,
-				max_remote_participants: 8,
-				max_surfaces_per_session: 18,
-			})
-		}
-		fn media_backend_events(
-			&self,
-			_: &ProductContext,
-			_: u64,
-		) -> BoxStream<'static, std::result::Result<MediaBackendEvent, v::GenericError>> {
-			futures::stream::pending().boxed()
-		}
-		async fn media_backend_command(
-			&self,
-			_: &ProductContext,
-			_: u64,
-			command: MediaBackendCommand,
-		) -> std::result::Result<MediaBackendResponse, v::GenericError> {
-			Ok(match command {
-				MediaBackendCommand::RequestConsent { .. } => {
-					MediaBackendResponse::Consent { granted: true }
-				},
-				MediaBackendCommand::CommitOperation { .. } => {
-					MediaBackendResponse::LocalState { state: state::off_local() }
-				},
-				_ => MediaBackendResponse::Done,
-			})
-		}
-	}
-
-	fn host(connect: Connect, backoff: Backoff) -> ProductRuntimeHost {
-		let (mut host, _) = ProductRuntimeHost::new_pairing_for_tests(
-			stub_platform(),
-			ProductRuntimeHost::compat_host_config(),
-			ProductContext::new(crate::ProductId::for_test(PRODUCT)),
-			test_spawner(),
-		);
-		host.test_session_state().set_session(session_info());
-		let backend: Arc<dyn MediaPlatform> = Arc::new(Backend);
-		Arc::get_mut(&mut host.connection).unwrap().media_platform = Some(backend.clone());
-		assert!(
-			host.connection
-				.media
-				.set(MediaService::with_signaling(&host.connection, backend, connect, backoff))
-				.is_ok()
-		);
-		host
-	}
-
-	fn subscribe(
-		host: &ProductRuntimeHost,
-	) -> Subscription<
-		wire::HostMediaSessionSubscribeItem,
-		CallError<wire::HostMediaSessionSubscribeError>,
-	> {
-		futures::executor::block_on(
-			host.session_subscribe(
-				&CallContext::default(),
-				wire::HostMediaSessionSubscribeRequest::V1,
-			),
-		)
-	}
-
-	fn next_within(
-		subscription: &mut Subscription<
-			wire::HostMediaSessionSubscribeItem,
-			CallError<wire::HostMediaSessionSubscribeError>,
-		>,
-		timeout: Duration,
-	) -> Option<Option<Item>> {
-		futures::executor::block_on(async {
-			let item = subscription.next().fuse();
-			let deadline = futures_timer::Delay::new(timeout).fuse();
-			pin_mut!(item, deadline);
-			select_biased! { item = item => Some(item), _ = deadline => None }
-		})
-	}
-
-	fn event(item: Option<Option<Item>>) -> v::MediaEvent {
-		match item {
-			Some(Some(Ok(wire::HostMediaSessionSubscribeItem::V1(event)))) => event,
-			Some(Some(Err(error))) => panic!("subscription interrupted: {error:?}"),
-			Some(None) => panic!("subscription ended"),
-			None => panic!("no Media event in time"),
-		}
-	}
-
-	fn advertisement(account_seed: u8, endpoint_seed: u8) -> VerifiedAdvertisement {
-		let now = current_unix_secs();
-		let account = MiniSecretKey::from_bytes(&[account_seed; 32])
-			.unwrap()
-			.expand_to_keypair(ExpansionMode::Ed25519);
-		let signing = MiniSecretKey::from_bytes(&[endpoint_seed; 32])
-			.unwrap()
-			.expand_to_keypair(ExpansionMode::Ed25519);
-		let (_, encryption) = X25519HkdfSha256::derive_keypair(&[endpoint_seed; 32]);
-		let fields = UnsignedAdvertisement {
-			version: 1,
-			network: NETWORK,
-			product_id: PRODUCT.into(),
-			account: account.public.to_bytes(),
-			endpoint_id: [endpoint_seed; 32],
-			encryption_key: encryption.to_bytes().into(),
-			signing_key: signing.public.to_bytes(),
-			issued_at: now,
-			expires_at: now + 600,
-		};
-		let signature = account
-			.sign_simple(ACCOUNT_SIGNING_CONTEXT, &fields.account_signing_input())
-			.to_bytes();
-		fields.authenticate(signature, now).unwrap()
-	}
-
-	fn failing(attempts: Arc<Mutex<Vec<Instant>>>) -> Connect {
-		Arc::new(move |_: &MediaService| {
-			attempts.lock().unwrap().push(Instant::now());
-			async { Err(domain(v::HostMediaError::NotConnected)) }.boxed()
-		})
-	}
-
-	/// Fails until `release`, then binds a transport-free endpoint for `local`.
-	fn released(
-		release: Arc<AtomicBool>,
-		attempts: Arc<AtomicUsize>,
-		local: VerifiedAdvertisement,
-		bound: Arc<Mutex<Option<Arc<MediaSignaling>>>>,
-	) -> Connect {
-		Arc::new(move |service: &MediaService| {
-			attempts.fetch_add(1, Ordering::SeqCst);
-			if !release.load(Ordering::SeqCst) {
-				return async { Err(domain(v::HostMediaError::NotConnected)) }.boxed();
-			}
-			let session = service.authority.current_session().expect("test session");
-			let identity = MediaIdentity {
-				network: NETWORK,
-				product_id: PRODUCT.into(),
-				account: local.advertisement().fields.account,
-			};
-			let (signaling, events) = MediaSignaling::connected_for_test(
-				service.services.clone(),
-				service.authority.clone(),
-				session.clone(),
-				identity.clone(),
-				local.clone(),
-			);
-			*bound.lock().unwrap() = Some(signaling.clone());
-			async move { Ok(SignalingLink { session, identity, signaling, events }) }.boxed()
-		})
-	}
-
-	#[test]
-	fn backoff_doubles_from_min_and_stays_bounded() {
-		let backoff = Backoff { min: Duration::from_millis(500), max: Duration::from_secs(10) };
-		let mut delay = Duration::ZERO;
-		let delays: Vec<_> = (0..8)
-			.map(|_| {
-				delay = backoff.next(delay);
-				delay.as_millis()
-			})
-			.collect();
-		assert_eq!(delays, [500, 1000, 2000, 4000, 8000, 10_000, 10_000, 10_000]);
-		assert_eq!(Backoff::DEFAULT.next(Duration::MAX), Backoff::DEFAULT.max);
-	}
-
-	#[test]
-	fn snapshot_arrives_while_signaling_is_not_ready() {
-		let connect: Connect = Arc::new(|_: &MediaService| futures::future::pending().boxed());
-		let host = host(connect, Backoff::DEFAULT);
-		let started = Instant::now();
-		let mut subscription = subscribe(&host);
-		assert!(matches!(event(next_within(&mut subscription, Duration::from_secs(1))),
-            v::MediaEvent::Snapshot { sessions, incoming, .. } if sessions.is_empty() && incoming.is_empty()));
-		assert!(started.elapsed() < Duration::from_secs(1));
-		assert!(host.connection.media.get().unwrap().lock().signaling.is_none());
-		// Pending signaling neither terminates nor fills the stream.
-		assert!(next_within(&mut subscription, Duration::from_millis(300)).is_none());
-		host.close_media();
-		assert!(matches!(next_within(&mut subscription, Duration::from_secs(1)), Some(None)));
-	}
-
-	#[test]
-	fn signaling_that_comes_up_later_delivers_an_incoming_offer() {
-		let (release, attempts, bound) = (
-			Arc::new(AtomicBool::new(false)),
-			Arc::new(AtomicUsize::new(0)),
-			Arc::new(Mutex::new(None)),
-		);
-		let local = advertisement(1, 11);
-		let host = host(
-			released(release.clone(), attempts.clone(), local.clone(), bound.clone()),
-			Backoff { min: Duration::from_millis(10), max: Duration::from_millis(40) },
-		);
-		let mut subscription = subscribe(&host);
-		assert!(matches!(
-			event(next_within(&mut subscription, Duration::from_secs(1))),
-			v::MediaEvent::Snapshot { .. }
-		));
-		wait_until(|| attempts.load(Ordering::SeqCst) >= 3, "signaling start is retried");
-		assert!(host.connection.media.get().unwrap().lock().signaling.is_none());
-		release.store(true, Ordering::SeqCst);
-		wait_until(
-			|| host.connection.media.get().unwrap().lock().signaling.is_some(),
-			"signaling binds after recovery",
-		);
-
-		let remote = advertisement(2, 21);
-		let now = current_unix_secs();
-		let mut caller = group::GroupEngine::new(remote.clone());
-		caller.create_session([10; 32]).unwrap();
-		let callee = v::MediaPeer {
-			network: v::MediaNetwork { genesis_hash: NETWORK },
-			product_id: PRODUCT.into(),
-			account: v::MediaAccount::Sr25519(local.advertisement().fields.account),
-		};
-		let invitation = caller
-			.invite([10; 32], [11; 32], callee, vec![local], &state::off_tracks(), now)
-			.unwrap();
-		let signaling = bound.lock().unwrap().clone().unwrap();
-		for action in invitation {
-			if let GroupAction::Send { payload, .. } = action {
-				signaling
-					.deliver_for_test(AuthenticatedMediaMessage {
-						sender: remote.clone(),
-						expires_at: now + 60,
-						plaintext: payload,
-					})
-					.unwrap();
-			}
-		}
-		let offer = loop {
-			match event(next_within(&mut subscription, Duration::from_secs(2))) {
-				v::MediaEvent::IncomingOffered { offer, .. } => break offer,
-				_ => continue,
-			}
-		};
-		assert_eq!(
-			offer.peer.account,
-			v::MediaAccount::Sr25519(remote.advertisement().fields.account)
-		);
-		host.close_media();
-	}
-
-	#[test]
-	fn failed_starts_back_off_within_bounds_and_stop_on_runtime_close() {
-		let attempts = Arc::new(Mutex::new(Vec::new()));
-		let backoff = Backoff { min: Duration::from_millis(20), max: Duration::from_millis(80) };
-		let host = host(failing(attempts.clone()), backoff);
-		let mut subscription = subscribe(&host);
-		assert!(matches!(
-			event(next_within(&mut subscription, Duration::from_secs(1))),
-			v::MediaEvent::Snapshot { .. }
-		));
-		wait_until(|| attempts.lock().unwrap().len() >= 6, "failed signaling starts are retried");
-		let gaps: Vec<_> = attempts
-			.lock()
-			.unwrap()
-			.windows(2)
-			.map(|pair| pair[1] - pair[0])
-			.take(5)
-			.collect();
-		assert!(gaps[0] >= backoff.min, "first retry waits: {gaps:?}");
-		assert!(gaps[2] >= Duration::from_millis(70), "retries back off: {gaps:?}");
-		assert!(
-			gaps.iter().all(|gap| *gap < backoff.max + Duration::from_millis(200)),
-			"backoff is bounded: {gaps:?}"
-		);
-		// The stream stays open while signaling is retried.
-		assert!(next_within(&mut subscription, Duration::from_millis(50)).is_none());
-
-		host.close_media();
-		std::thread::sleep(backoff.max * 2);
-		let after_close = attempts.lock().unwrap().len();
-		std::thread::sleep(backoff.max * 3);
-		assert_eq!(
-			attempts.lock().unwrap().len(),
-			after_close,
-			"no signaling start after runtime close"
-		);
-		assert!(matches!(next_within(&mut subscription, Duration::from_secs(1)), Some(None)));
-	}
-
-	#[test]
-	fn an_operation_waits_for_signaling_instead_of_failing_at_once() {
-		let (release, attempts, bound) = (
-			Arc::new(AtomicBool::new(false)),
-			Arc::new(AtomicUsize::new(0)),
-			Arc::new(Mutex::new(None)),
-		);
-		let host = Arc::new(host(
-			released(release.clone(), attempts.clone(), advertisement(1, 11), bound),
-			Backoff { min: Duration::from_millis(10), max: Duration::from_millis(40) },
-		));
-		let mut subscription = subscribe(&host);
-		assert!(matches!(
-			event(next_within(&mut subscription, Duration::from_secs(1))),
-			v::MediaEvent::Snapshot { .. }
-		));
-		let creating = host.clone();
-		let started = Instant::now();
-		let create = std::thread::spawn(move || {
-			futures::executor::block_on(creating.create_session(
-				&CallContext::default(),
-				wire::HostMediaCreateSessionRequest::V1(v::HostMediaCreateSessionRequest {
-					operation_id: [9; 32],
-					tracks: state::off_tracks(),
-				}),
-			))
-		});
-		std::thread::sleep(Duration::from_millis(300));
-		assert!(!create.is_finished(), "creation waits for signaling");
-		release.store(true, Ordering::SeqCst);
-		let result = create.join().unwrap();
-		assert!(started.elapsed() < OPERATION_TIMEOUT, "creation proceeds once signaling binds");
-		assert!(matches!(result, Ok(wire::HostMediaCreateSessionResponse::V1(_))), "{result:?}");
-		host.close_media();
-	}
-
-	#[test]
-	fn a_waiter_parked_during_an_attempt_skips_the_next_backoff() {
-		let (gate, attempts) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)));
-		let bind = released(
-			Arc::new(AtomicBool::new(true)),
-			Arc::new(AtomicUsize::new(0)),
-			advertisement(1, 11),
-			Arc::new(Mutex::new(None)),
-		);
-		let connect: Connect = {
-			let (gate, attempts) = (gate.clone(), attempts.clone());
-			Arc::new(move |service: &MediaService| {
-				if attempts.fetch_add(1, Ordering::SeqCst) > 0 {
-					return bind(service);
-				}
-				// The first attempt stays in flight until released, then fails.
-				let gate = gate.clone();
-				async move {
-					while !gate.load(Ordering::SeqCst) {
-						futures_timer::Delay::new(Duration::from_millis(5)).await;
-					}
-					Err(domain(v::HostMediaError::NotConnected))
-				}
-				.boxed()
-			})
-		};
-		let host = Arc::new(host(
-			connect,
-			Backoff { min: Duration::from_secs(4), max: Duration::from_secs(4) },
-		));
-		let mut subscription = subscribe(&host);
-		assert!(matches!(
-			event(next_within(&mut subscription, Duration::from_secs(1))),
-			v::MediaEvent::Snapshot { .. }
-		));
-		wait_until(
-			|| attempts.load(Ordering::SeqCst) == 1,
-			"the first signaling attempt is in flight",
-		);
-		let creating = host.clone();
-		let create = std::thread::spawn(move || {
-			futures::executor::block_on(creating.create_session(
-				&CallContext::default(),
-				wire::HostMediaCreateSessionRequest::V1(v::HostMediaCreateSessionRequest {
-					operation_id: [9; 32],
-					tracks: state::off_tracks(),
-				}),
-			))
-		});
-		// The operation parks while the attempt is in flight, not during a backoff.
-		std::thread::sleep(Duration::from_millis(200));
-		assert!(!create.is_finished(), "creation waits for signaling");
-		let failed_at = Instant::now();
-		gate.store(true, Ordering::SeqCst);
-		let result = create.join().unwrap();
-		assert!(matches!(result, Ok(wire::HostMediaCreateSessionResponse::V1(_))), "{result:?}");
-		assert!(
-			failed_at.elapsed() < Duration::from_secs(1),
-			"the retry request outlives the attempt: {:?}",
-			failed_at.elapsed()
-		);
-		assert_eq!(attempts.load(Ordering::SeqCst), 2);
-		host.close_media();
-	}
-
-	#[test]
-	fn surfaces_accept_admitted_participants_before_their_peer_starts() {
-		let host = host(
-			released(
-				Arc::new(AtomicBool::new(true)),
-				Arc::new(AtomicUsize::new(0)),
-				advertisement(1, 11),
-				Arc::new(Mutex::new(None)),
-			),
-			Backoff { min: Duration::from_millis(10), max: Duration::from_millis(40) },
-		);
-		let mut subscription = subscribe(&host);
-		assert!(matches!(
-			event(next_within(&mut subscription, Duration::from_secs(1))),
-			v::MediaEvent::Snapshot { .. }
-		));
-		let created = futures::executor::block_on(host.create_session(
-			&CallContext::default(),
-			wire::HostMediaCreateSessionRequest::V1(v::HostMediaCreateSessionRequest {
-				operation_id: [9; 32],
-				tracks: state::off_tracks(),
-			}),
-		));
-		assert!(created.is_ok(), "{created:?}");
-		let admitted = [12; 32];
-		let session_id = {
-			let mut state = host.connection.media.get().unwrap().lock();
-			state.viewport = Some(v::MediaViewport {
-				revision: 1,
-				width: 800,
-				height: 600,
-				device_scale_numerator: 1,
-				device_scale_denominator: 1,
-			});
-			let session_id = *state.sessions.keys().next().unwrap();
-			let peer = v::MediaPeer {
-				network: v::MediaNetwork { genesis_hash: NETWORK },
-				product_id: PRODUCT.into(),
-				account: v::MediaAccount::Sr25519(
-					advertisement(2, 21).advertisement().fields.account,
-				),
-			};
-			// Visible to the product while the call handshake has not yet
-			// asked the backend to create this participant's peer.
-			let mut participant = state::Participant::new(admitted, peer);
-			participant.visible = true;
-			state
-				.sessions
-				.get_mut(&session_id)
-				.unwrap()
-				.participants
-				.insert(admitted, participant);
-			session_id
-		};
-		let place = |layout_revision, participant_id| {
-			futures::executor::block_on(host.set_surfaces(
-				&CallContext::default(),
-				wire::HostMediaSetSurfacesRequest::V1(v::HostMediaSetSurfacesRequest {
-					session_id,
-					viewport_revision: 1,
-					layout_revision,
-					surfaces: vec![v::MediaSurface {
-						surface_id: 0,
-						source: v::MediaPictureSource::Remote {
-							participant_id,
-							picture: v::MediaPictureKind::Camera,
-						},
-						rect: v::MediaRect { x: 0, y: 0, width: 320, height: 200 },
-						clip: v::MediaRect { x: 0, y: 0, width: 800, height: 600 },
-						corner_radius: 0,
-						placement: v::MediaPlacement::AboveProduct,
-						depth: 0,
-						fit: v::MediaFit::Contain,
-						mirrored: false,
-						visible: true,
-					}],
-				}),
-			))
-		};
-		let accepted = place(1, admitted);
-		assert!(
-			matches!(
-				accepted,
-				Ok(wire::HostMediaSetSurfacesResponse::V1(v::HostMediaSetSurfacesResponse {
-					layout_revision: 1
-				}))
-			),
-			"{accepted:?}"
-		);
-		let unknown = place(2, [13; 32]);
-		assert!(
-			matches!(
-				unknown,
-				Err(CallError::Domain(wire::HostMediaSetSurfacesError::V1(
-					v::HostMediaError::InvalidHandle
-				)))
-			),
-			"{unknown:?}"
-		);
-		host.close_media();
-	}
-}
+mod tests;

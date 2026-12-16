@@ -651,6 +651,31 @@ impl CoreStorage for CliPlatform {
 		if device_scoped { self.persist_device_storage() } else { self.persist_core_storage() }?;
 		Ok(())
 	}
+
+	async fn compare_exchange_core_storage(
+		&self,
+		key: CoreStorageKey,
+		expected: Option<Vec<u8>>,
+		replacement: Vec<u8>,
+		_notify_on_success: bool,
+	) -> Result<bool, api::GenericError> {
+		let device_scoped = Self::is_device_scoped(&key);
+		{
+			let store = if device_scoped { &self.device_storage } else { &self.core_storage };
+			let mut values = store.lock().expect("core storage mutex poisoned");
+			let key = Self::core_key(&key);
+			if values.get(&key) != expected.as_ref() {
+				return Ok(false);
+			}
+			values.insert(key, replacement);
+		}
+		if device_scoped { self.persist_device_storage() } else { self.persist_core_storage() }?;
+		Ok(true)
+	}
+
+	/// Nothing to do: a changed permission is read again only to end calls,
+	/// and this host serves none.
+	fn core_storage_changed(&self, _key: CoreStorageKey) {}
 }
 
 #[async_trait::async_trait]
@@ -1072,6 +1097,13 @@ fn approval_summary(review: &UserConfirmationReview) -> (&'static str, String) {
             ("confirm call", format!("{} requested {}", asking(review), content_summary(content)))
         },
         UserConfirmationReview::Honour(review) => describe_honour_review(review),
+        UserConfirmationReview::Calling(review) => (
+            "allow calling",
+            format!(
+                "Allow calls in {}. Microphone and camera access are separate choices.",
+                review.product_id,
+            ),
+        ),
     }
 }
 

@@ -3,9 +3,11 @@ package io.paritytech.polkadotapp.feature_products_impl.domain.truapi
 import io.paritytech.polkadotapp.feature_products_impl.domain.product.ProductIconUrlLookup
 import io.paritytech.polkadotapp.feature_products_impl.model.signing.SigningContextHolder
 import io.paritytech.polkadotapp.feature_products_impl.presentation.productBotManagement.ProductsRouter
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import uniffi.truapi.HostRejection
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -23,12 +25,25 @@ class TrUAPIConfirmationContext<C : TrUAPIConfirmation>(val confirmation: C) {
         decision.complete(true)
     }
 
-    /** Also the answer for a dismissed sheet, so an abandoned confirmation fails closed. */
     fun reject() {
         decision.complete(false)
     }
 
+    /**
+     * The answer for a dismissed sheet, so an abandoned confirmation fails closed. The core stores a no to
+     * [TrUAPIConfirmation.Calling], so dismissing that one leaves it unanswered instead.
+     */
+    fun dismiss() {
+        if (confirmation is TrUAPIConfirmation.Calling) {
+            decision.completeExceptionally(CancellationException("calling prompt was dismissed"))
+        } else {
+            reject()
+        }
+    }
+
     suspend fun await(): Boolean = decision.await()
+
+    suspend fun awaitClosed() = decision.join()
 }
 
 /**
@@ -67,7 +82,8 @@ class ContentConfirmationContextHolder @Inject constructor() : ConfirmationConte
  * user's decision.
  *
  * A request ends with a no when its sheet cannot be shown, because nobody could answer it, and when the core
- * withdraws it by cancelling. The sheet closes itself once its request has an answer.
+ * withdraws it by cancelling. The sheet closes itself once its request has an answer. The core stores the answer to
+ * [TrUAPIConfirmation.Calling], so that one fails instead of answering no when its sheet cannot be shown.
  */
 // Singleton because the holder is: a launcher per bridge would mean one mutex
 // per tab, and up to MAX_LIVE_TABS + Explore bridges racing on the shared holder.
@@ -89,6 +105,10 @@ class TrUAPIConfirmationLauncher @Inject constructor(
             is TrUAPIConfirmation.Signing -> awaitSigningDecision(confirmation)
             is TrUAPIConfirmation.Content ->
                 awaitSheetDecision(confirmation, contentHolder) { productsRouter.openContentConfirmation() }
+            is TrUAPIConfirmation.Calling ->
+                awaitSheetDecision(confirmation, holder) {
+                    productsRouter.openTrUAPIConfirmation() || throw HostRejection.Rejected("calling prompt could not be shown")
+                }
             is TrUAPIConfirmation.Prompt ->
                 awaitSheetDecision(confirmation, holder) { productsRouter.openTrUAPIConfirmation() }
         }

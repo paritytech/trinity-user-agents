@@ -3,11 +3,11 @@ package io.paritytech.polkadotapp.feature_products_impl.domain.truapi
 import android.content.Context
 import dagger.Lazy
 import dagger.hilt.android.qualifiers.ApplicationContext
+import io.parity.truapi.CoreChainConnections
 import io.parity.truapi.HostBridge
 import io.parity.truapi.HostCoreStorage
 import io.parity.truapi.HostStorage
 import io.parity.truapi.LightClient
-import io.parity.truapi.CoreChainConnections
 import io.parity.truapi.TrUAPIHostRuntime
 import io.paritytech.polkadotapp.common.data.app.AppLifecycleState
 import io.paritytech.polkadotapp.common.data.storage.preferences.encrypted.EncryptedPreferences
@@ -31,7 +31,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -90,6 +89,15 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
     private val scope = CoroutineScope(SupervisorJob() + dispatchers.computation)
     private val bootMutex = Mutex()
     private var boot: Deferred<Result<TrUAPIHostRuntime>>? = null
+    private val sessionMutation = Mutex()
+    private val revision = MutableStateFlow(0L)
+    val sessionRevision: StateFlow<Long> = revision.asStateFlow()
+
+    @Volatile internal var sessionOwner: Long? = null
+        private set
+
+    internal suspend fun <T> withSessionMutation(block: suspend () -> T): T =
+        sessionMutation.withLock { block() }
 
     private val authState = MutableStateFlow<AuthState>(AuthState.Disconnected)
 
@@ -121,9 +129,12 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
     }
 
     private suspend fun build(): Result<TrUAPIHostRuntime> = runCatching {
+        val owner = accountRepository.getWalletAccount().id
         val handedOverKey = deviceKeyHandOver.keyToHandOver()
         val config = buildRuntimeConfig(handedOverKey)
         cachedChains.set(chainDirectory.resolve())
+        check(accountRepository.getWalletAccount().id == owner) { "Wallet changed while booting runtime" }
+        sessionOwner = owner
         TrUAPIHostRuntime(HostRuntimeBridge(), config).also {
             if (handedOverKey != null) deviceKeyHandOver.forgetHandedOverKey()
         }
@@ -187,11 +198,20 @@ class TrUAPIHostRuntimeProvider @Inject constructor(
             accountRepository.walletAccountFlow()
                 .map { it.id }
                 .distinctUntilChanged()
-                .drop(1)
-                .collect {
-                    localSessionSource.resolve()
-                        .mapCatching { session -> runtime.activateLocalSession(session.secret, session.liteUsername) }
-                        .logFailure("TrUAPI local session could not follow the wallet switch")
+                .collect { owner ->
+                    sessionMutation.withLock {
+                        if (sessionOwner == owner) return@withLock
+                        revision.value += 1
+                        sessionOwner = null
+                        runtime.disconnect()
+                        localSessionSource.resolve()
+                            .mapCatching { session ->
+                                check(accountRepository.getWalletAccount().id == owner) { "Wallet changed" }
+                                runtime.activateLocalSession(session.secret, session.liteUsername)
+                                sessionOwner = owner
+                            }
+                            .logFailure("TrUAPI local session could not follow the wallet switch")
+                    }
                 }
         }
     }

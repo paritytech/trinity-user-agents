@@ -110,6 +110,25 @@ extension SPARustRuntime: SPARuntimeProtocol {
             await engine.destroy()
             throw CancellationError()
         }
+        await MainActor.run {
+            if let spaEngine = engine as? SPAJSEngine {
+                executionModel.media.attach(spaEngine.webView)
+                spaEngine.onProcessTerminated = { [weak media = executionModel.media] in
+                    media?.authorityLost()
+                }
+            }
+        }
+        await executionModel.media.watchEngine {
+            switch await engine.getState() {
+            case .destroyed,
+                 .error: false
+            default: true
+            }
+        }
+        guard !disposed else {
+            await engine.destroy()
+            throw CancellationError()
+        }
 
         let monitor = JSEngineMonitor(engine: engine)
         monitor.start()
@@ -131,6 +150,7 @@ extension SPARustRuntime: SPARuntimeProtocol {
         engineMonitor = nil
 
         let engine = engine
+        await executionModel.media.close()
         self.engine = nil
         await engine?.destroy()
 

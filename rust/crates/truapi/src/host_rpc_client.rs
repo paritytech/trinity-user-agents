@@ -275,7 +275,13 @@ impl HostRpcClient {
 		silence_deadline: Duration,
 		max_requests_in_flight: usize,
 	) -> Self {
-		Self::with_options(connection, spawner, silence_deadline, "truapi:")
+		Self::with_options(
+			connection,
+			spawner,
+			silence_deadline,
+			max_requests_in_flight,
+			"truapi:",
+		)
 	}
 
 	/// Wrap a dedicated connection with host-recognizable request identifiers.
@@ -284,13 +290,20 @@ impl HostRpcClient {
 		spawner: Spawner,
 		prefix: &'static str,
 	) -> Self {
-		Self::with_options(connection, spawner, REQUEST_SILENCE_DEADLINE, prefix)
+		Self::with_options(
+			connection,
+			spawner,
+			REQUEST_SILENCE_DEADLINE,
+			MAX_REQUESTS_IN_FLIGHT,
+			prefix,
+		)
 	}
 
 	fn with_options(
 		connection: Arc<dyn JsonRpcConnection>,
 		spawner: Spawner,
 		silence_deadline: Duration,
+		max_requests_in_flight: usize,
 		request_id_prefix: &'static str,
 	) -> Self {
 		let (stop_response_tx, stop_response_rx) = oneshot::channel();

@@ -1091,15 +1091,13 @@ export function createMockHost(config: MockHostConfig = {}): MockHost {
     const field = (tag: string) =>
       fields.find((candidate) => candidate.tag === tag)?.value;
     const proof = field("Proof") as
-      | { tag: string; value: { signature: string; signer: string } }
-      | undefined;
+      { tag: string; value: { signature: string; signer: string } } | undefined;
     return {
       topics: fields
         .filter((field) => TOPIC_FIELD_TAGS.includes(field.tag))
         .map((field) => String(field.value).toLowerCase()),
       data: fields.find((field) => field.tag === "Data")?.value as
-        | string
-        | undefined,
+        string | undefined,
       proof:
         proof && proof.tag !== "OnChain"
           ? { signature: proof.value.signature, signer: proof.value.signer }
@@ -1216,14 +1214,22 @@ export function createMockHost(config: MockHostConfig = {}): MockHost {
         if (faults.storageError) throw new Error(faults.storageError);
         storage.delete(coreKey(key));
       },
-      async compareExchangeCoreStorage(key, expected, replacement, notifyOnSuccess) {
+      async compareExchangeCoreStorage(
+        key,
+        expected,
+        replacement,
+        notifyOnSuccess,
+      ) {
         if (faults.storageError) throw new Error(faults.storageError);
         const slot = coreKey(key);
         const current = storage.get(slot);
-        if (current === undefined ? expected !== undefined : (
-          expected === undefined || current.length !== expected.length ||
-          current.some((byte, index) => byte !== expected[index])
-        )) {
+        if (
+          current === undefined
+            ? expected !== undefined
+            : expected === undefined ||
+              current.length !== expected.length ||
+              current.some((byte, index) => byte !== expected[index])
+        ) {
           return false;
         }
         // No await between the byte comparison, commit and notification.

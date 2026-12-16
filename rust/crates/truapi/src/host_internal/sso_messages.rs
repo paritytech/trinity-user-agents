@@ -795,22 +795,3 @@ fn outgoing_request_data(
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-#[test]
-fn media_certification_rejects_oversized_fields_before_dispatch() {
-	for request in [
-		MediaEndpointCertificationRequest {
-			product_id: "a".repeat(MAX_PRODUCT_ID_BYTES + 1),
-			unsigned_advertisement: vec![1],
-		},
-		MediaEndpointCertificationRequest {
-			product_id: "myapp.dot".into(),
-			unsigned_advertisement: vec![1; MAX_UNSIGNED_ADVERTISEMENT_BYTES + 1],
-		},
-	] {
-		assert!(
-			MediaEndpointCertificationRequest::decode(&mut request.encode().as_slice()).is_err()
-		);
-	}
-}

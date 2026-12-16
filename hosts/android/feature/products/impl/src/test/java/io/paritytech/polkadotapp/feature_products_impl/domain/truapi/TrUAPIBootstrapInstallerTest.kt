@@ -23,6 +23,7 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.mockito.Mockito.mock
 import org.mockito.Mockito.mockStatic
+import org.mockito.Mockito.verify
 import org.mockito.Mockito.verifyNoInteractions
 import uniffi.truapi.truapiHostVersion
 import java.io.ByteArrayInputStream
@@ -52,16 +53,17 @@ class TrUAPIBootstrapInstallerTest {
                     TrUAPIBootstrapInstaller(context)
                         .installerFor(productOrigins, "endpoint-test-session")("endpoint();")(webView)
 
-                    assertEquals(2, registered.size)
-                    assertEquals(Registration("if (window === window.top) {\nendpoint();\n}", productOrigins), registered[0])
-                    assertEquals(setOf("*"), registered[1].origins)
-                    // Media isolation runs in every frame before the shared container.
-                    assertTrue(registered[1].script.contains("RTCPeerConnection"))
-                    assertTrue(
-                        registered[1].script.endsWith(
-                            "\nwindow.__truapi_localhost = {...window.__truapi_localhost, nativeHttp: true};\ncontainer();",
+                    assertEquals(
+                        listOf(
+                            Registration("if (window === window.top) {\nendpoint();\n}", productOrigins),
+                            Registration(
+                                "window.__truapi_localhost = {...window.__truapi_localhost, nativeHttp: true};\ncontainer();",
+                                setOf("*"),
+                            ),
                         ),
+                        registered,
                     )
+                    verify(chromeClient).useContainerPermissions()
                 }
             }
         }

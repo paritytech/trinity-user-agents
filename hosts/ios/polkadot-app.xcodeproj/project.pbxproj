@@ -893,7 +893,7 @@
 /* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
-		D4ED1A000000000000000010 = {
+		D4ED1A000000000000000010 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			baseConfigurationReferenceAnchor = A5C8A5B13020EE3A00A2D0D3;
 			baseConfigurationReferenceRelativePath = "base.debug.xcconfig";
@@ -916,7 +916,7 @@
 			};
 			name = Debug;
 		};
-		D4ED1A000000000000000011 = {
+		D4ED1A000000000000000011 /* DevCI */ = {
 			isa = XCBuildConfiguration;
 			baseConfigurationReferenceAnchor = A5C8A5B13020EE3A00A2D0D3;
 			baseConfigurationReferenceRelativePath = "base.devci.xcconfig";
@@ -939,7 +939,7 @@
 			};
 			name = DevCI;
 		};
-		D4ED1A000000000000000012 = {
+		D4ED1A000000000000000012 /* Release */ = {
 			isa = XCBuildConfiguration;
 			baseConfigurationReferenceAnchor = A5C8A5B13020EE3A00A2D0D3;
 			baseConfigurationReferenceRelativePath = "base.release.xcconfig";
@@ -962,7 +962,7 @@
 			};
 			name = Release;
 		};
-		D4ED1A000000000000000013 = {
+		D4ED1A000000000000000013 /* Nightly */ = {
 			isa = XCBuildConfiguration;
 			baseConfigurationReferenceAnchor = A5C8A5B13020EE3A00A2D0D3;
 			baseConfigurationReferenceRelativePath = "base.nightly.xcconfig";
@@ -985,7 +985,7 @@
 			};
 			name = Nightly;
 		};
-		D4ED1A000000000000000014 = {
+		D4ED1A000000000000000014 /* Safetynet */ = {
 			isa = XCBuildConfiguration;
 			baseConfigurationReferenceAnchor = A5C8A5B13020EE3A00A2D0D3;
 			baseConfigurationReferenceRelativePath = "base.safetynet.xcconfig";

@@ -12,8 +12,7 @@ import type { ChainConnect, ChainConnection } from "./runtime.js";
 import type { ChainProvider } from "./generated/host-callbacks.js";
 
 type WireResult<T, E> =
-  | { success: true; value: T }
-  | { success: false; value: E };
+  { success: true; value: T } | { success: false; value: E };
 
 type StreamResult<T, E> = Result<T, E> | WireResult<T, E>;
 
@@ -97,7 +96,7 @@ function pumpIterator<T>(
     } catch (err) {
       if (stopped) return;
       if (!privateMedia)
-        console.error(`[truapi host callbacks] ${label} failed`);
+        console.error(`[truapi host callbacks] ${label} failed:`, err);
       const reason = privateMedia
         ? errorMessage(err) === "media event overflow"
           ? "media event overflow"

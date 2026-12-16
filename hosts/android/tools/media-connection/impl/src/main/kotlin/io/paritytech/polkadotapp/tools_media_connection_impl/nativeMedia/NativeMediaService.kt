@@ -11,24 +11,30 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.media.projection.MediaProjectionManager
-import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
 import androidx.core.app.NotificationManagerCompat
+import dagger.hilt.android.qualifiers.ApplicationContext
+import io.paritytech.polkadotapp.tools_media_connection_api.domain.nativeMedia.NativeMediaConsent
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeout
 import java.lang.ref.WeakReference
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import javax.inject.Inject
+import io.paritytech.polkadotapp.common.R as RCommon
 
 /** Process-owned leases, never product addressable. No track or picker token crosses the JS boundary. */
 internal object MediaServiceLeases {
     data class Lease(val product: String, val types: Int, val stop: () -> Unit, val stopScreen: () -> Unit)
     val leases = ConcurrentHashMap<String, Lease>()
     private val ready = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
+
+    // Leaves the service running while a start it has not handled yet is on its way.
+    var stopIdleService: (() -> Unit)? = null
 
     suspend fun acquire(context: Context, id: String, lease: Lease) {
         val previous = leases.put(id, lease)
@@ -39,6 +45,7 @@ internal object MediaServiceLeases {
             withTimeout(10_000) { completion.await() }
         } catch (error: Throwable) {
             if (previous == null) leases.remove(id, lease) else leases.replace(id, lease, previous)
+            if (leases.isEmpty()) stopIdleService?.invoke()
             throw error
         } finally {
             ready.remove(id, completion)
@@ -47,7 +54,7 @@ internal object MediaServiceLeases {
 
     fun release(context: Context, id: String) {
         if (leases.remove(id) == null) return
-        if (leases.isEmpty()) context.stopService(Intent(context, NativeMediaService::class.java))
+        if (leases.isEmpty()) stopIdleService?.invoke()
         else context.startService(Intent(context, NativeMediaService::class.java))
     }
 
@@ -69,85 +76,137 @@ internal object MediaServiceLeases {
 /** A receive-only call keeps this notification just as a sending/background call does. */
 class NativeMediaService : Service() {
     private val adopted = mutableSetOf<String>()
+    private var lastStartId = 0
+
     override fun onBind(intent: Intent?): IBinder? = null
 
+    override fun onCreate() {
+        super.onCreate()
+        MediaServiceLeases.stopIdleService = ::stopIdle
+    }
+
+    // Android kills the app when a service started for the foreground stops before it called startForeground,
+    // so that call comes first even when every call has ended since.
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
-            "end" -> MediaServiceLeases.leases.values.toList().forEach { it.stop() }
-            "screen" -> MediaServiceLeases.leases.values.toList().forEach { it.stopScreen() }
-        }
-        adopted.addAll(MediaServiceLeases.leases.keys)
-        val leases = MediaServiceLeases.leases.values.toList()
-        if (leases.isEmpty()) {
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+        lastStartId = startId
+        val leases = MediaServiceLeases.leases.toMap()
+        adopted.addAll(leases.keys)
+        val types = leases.values.fold(ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK) { value, lease -> value or lease.types }
+        val notification = NativeMediaNotification(this).create(leases.values.map { it.product }, types)
+        try {
+            startForeground(NOTIFICATION_ID, notification, types)
+        } catch (failure: SecurityException) {
+            // The camera, microphone or screen type was refused. Playback alone still answers the start.
+            runCatching { startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK) }
+            fail(failure, startId)
+            return START_NOT_STICKY
+        } catch (failure: IllegalStateException) {
+            fail(failure, startId)
             return START_NOT_STICKY
         }
-        val manager = getSystemService(NotificationManager::class.java)
-        manager.createNotificationChannel(NotificationChannel(CHANNEL, "Product calls", NotificationManager.IMPORTANCE_LOW))
-        fun action(name: String) = PendingIntent.getService(this, name.hashCode(),
-            Intent(this, NativeMediaService::class.java).setAction(name), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        val notification = Notification.Builder(this, CHANNEL)
-            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-            .setContentTitle("Product call active")
-            .setContentText(leases.map { it.product }.distinct().joinToString())
-            .setOngoing(true)
-            .setDeleteIntent(action("end"))
-            .setCategory(Notification.CATEGORY_CALL)
-            .addAction(Notification.Action.Builder(null, "End calls", action("end")).build())
-            .addAction(Notification.Action.Builder(null, "Stop sharing screen", action("screen")).build())
-            .build()
-        val types = leases.fold(ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK) { value, lease -> value or lease.types }
-        try {
-            startForeground(47923, notification, types)
-            MediaServiceLeases.started()
-        } catch (failure: SecurityException) {
-            MediaServiceLeases.failed(failure)
-            MediaServiceLeases.stopped(adopted)
-            stopSelf()
-        } catch (failure: IllegalStateException) {
-            MediaServiceLeases.failed(failure)
-            MediaServiceLeases.stopped(adopted)
-            stopSelf()
+        if (leases.isEmpty()) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+        MediaServiceLeases.started()
+        when (intent?.action) {
+            ACTION_END -> leases.values.forEach { it.stop() }
+            ACTION_STOP_SCREEN -> leases.values.forEach { it.stopScreen() }
         }
         return START_NOT_STICKY
     }
 
+    private fun fail(failure: Exception, startId: Int) {
+        MediaServiceLeases.failed(failure)
+        MediaServiceLeases.stopped(adopted)
+        stopSelf(startId)
+    }
+
     override fun onDestroy() {
+        if (MediaServiceLeases.stopIdleService == ::stopIdle) MediaServiceLeases.stopIdleService = null
         MediaServiceLeases.stopped(adopted)
         super.onDestroy()
     }
 
+    private fun stopIdle() = stopSelf(lastStartId)
+
     companion object {
-        private const val CHANNEL = "native-product-media"
+        const val ACTION_END = "end"
+        const val ACTION_STOP_SCREEN = "screen"
+        private const val NOTIFICATION_ID = 47923
+
         fun indicatorAvailable(context: Context): Boolean {
             if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return false
-            val channel = context.getSystemService(NotificationManager::class.java).getNotificationChannel(CHANNEL)
+            val channel = context.getSystemService(NotificationManager::class.java).getNotificationChannel(NativeMediaNotification.CHANNEL)
             return channel == null || channel.importance != NotificationManager.IMPORTANCE_NONE
         }
     }
 }
 
-/** Android owns both the projection picker and exact immutable Calling review. */
-object NativeMediaConsent {
-    internal data class Request(val title: String?, val message: String?, val permission: String?, val result: CompletableDeferred<Intent?>, var activity: WeakReference<Activity>? = null)
-    internal val requests = ConcurrentHashMap<String, Request>()
-
-    suspend fun calling(context: Context, product: String, network: ByteArray, account: ByteArray): Boolean {
-        require(network.size == 32 && account.size == 32)
-        return request(context, "Allow calls?", "Allow $product to make and receive calls for you? You can change this in the app’s permissions.")
-            ?.getBooleanExtra("granted", false) ?: throw CancellationException()
+internal class NativeMediaNotification(private val context: Context) {
+    fun create(products: List<String>, serviceTypes: Int): Notification {
+        val channel = NotificationChannel(CHANNEL, context.getString(RCommon.string.product_call_notification_channel), NotificationManager.IMPORTANCE_LOW)
+        context.getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+        val builder = Notification.Builder(context, CHANNEL)
+            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setContentTitle(context.getString(RCommon.string.product_call_notification_title))
+            .setContentText(products.distinct().joinToString())
+            .setOngoing(true)
+            .setContentIntent(openApp())
+            .setDeleteIntent(command(NativeMediaService.ACTION_END))
+            .setCategory(Notification.CATEGORY_CALL)
+            .addAction(action(RCommon.string.product_call_notification_end, NativeMediaService.ACTION_END))
+        if (serviceTypes and ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION != 0) {
+            builder.addAction(action(RCommon.string.product_call_notification_stop_screen, NativeMediaService.ACTION_STOP_SCREEN))
+        }
+        return builder.build()
     }
 
-    internal suspend fun screen(context: Context): Intent? = request(context, null, null)
+    private fun action(labelRes: Int, name: String) =
+        Notification.Action.Builder(null, context.getString(labelRes), command(name)).build()
+
+    private fun command(name: String) = PendingIntent.getService(
+        context,
+        name.hashCode(),
+        Intent(context, NativeMediaService::class.java).setAction(name),
+        PENDING_INTENT_FLAGS,
+    )
+
+    private fun openApp(): PendingIntent? =
+        context.packageManager.getLaunchIntentForPackage(context.packageName)
+            ?.let { PendingIntent.getActivity(context, 0, it, PENDING_INTENT_FLAGS) }
+
+    companion object {
+        const val CHANNEL = "native-product-media"
+        private const val PENDING_INTENT_FLAGS = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+    }
+}
+
+internal class RealNativeMediaConsent @Inject constructor(
+    @param:ApplicationContext private val context: Context,
+) : NativeMediaConsent {
+    override suspend fun device(productId: String, permission: String): Boolean =
+        NativeMediaPrompts.device(context, productId, permission)
+}
+
+internal object NativeMediaPrompts {
+    data class Request(val title: String?, val message: String?, val permission: String?, val result: CompletableDeferred<Intent?>, var activity: WeakReference<Activity>? = null)
+    val requests = ConcurrentHashMap<String, Request>()
+
+    suspend fun screen(context: Context): Intent? = request(context, null, null)
 
     suspend fun device(context: Context, product: String, permission: String): Boolean {
-        val device = if (permission == android.Manifest.permission.CAMERA) "camera" else "microphone"
-        return request(context, "Allow $device access?", "Product: $product\n\nAllow this product to use your $device for calling?")
+        val (title, message) = if (permission == android.Manifest.permission.CAMERA) {
+            RCommon.string.product_call_device_consent_camera_title to RCommon.string.product_call_device_consent_camera_message
+        } else {
+            RCommon.string.product_call_device_consent_microphone_title to RCommon.string.product_call_device_consent_microphone_message
+        }
+        return request(context, context.getString(title), context.getString(message, product))
             ?.getBooleanExtra("granted", false) ?: throw CancellationException()
     }
 
-    internal suspend fun operatingSystemPermission(context: Context, permission: String) {
+    suspend fun operatingSystemPermission(context: Context, permission: String) {
         if (context.checkSelfPermission(permission) == android.content.pm.PackageManager.PERMISSION_GRANTED) return
         val granted = request(context, null, null, permission)?.getBooleanExtra("granted", false)
             ?: throw CancellationException()
@@ -171,12 +230,12 @@ object NativeMediaConsent {
 
 class NativeMediaConsentActivity : Activity() {
     private var requestId: String? = null
-    private var request: NativeMediaConsent.Request? = null
+    private var request: NativeMediaPrompts.Request? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         requestId = intent.getStringExtra("request")
-        request = requestId?.let(NativeMediaConsent.requests::get)
+        request = requestId?.let(NativeMediaPrompts.requests::get)
         val current = request ?: return finish()
         current.activity = WeakReference(this)
         if (current.permission != null) {
@@ -190,11 +249,11 @@ class NativeMediaConsentActivity : Activity() {
             }
         } else {
             AlertDialog.Builder(this).setTitle(current.title).setMessage(current.message)
-                .setPositiveButton("Allow") { _, _ ->
+                .setPositiveButton(RCommon.string.product_call_consent_allow) { _, _ ->
                     current.result.complete(Intent().putExtra("granted", true))
                     finish()
                 }
-                .setNegativeButton("Deny") { _, _ -> current.result.complete(Intent().putExtra("granted", false)); finish() }
+                .setNegativeButton(RCommon.string.product_call_consent_deny) { _, _ -> current.result.complete(Intent().putExtra("granted", false)); finish() }
                 .setOnCancelListener { current.result.completeExceptionally(CancellationException()); finish() }.show()
         }
     }

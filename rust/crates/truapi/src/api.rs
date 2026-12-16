@@ -34,6 +34,7 @@
 //! | 25 | `Scanner` |
 //! | 26 | `NftPurse` |
 //! | 27 | `Honour` |
+//! | 218 | `Media` (prototype) |
 
 pub mod account;
 pub mod chain;
@@ -48,6 +49,7 @@ pub mod game;
 pub mod honour;
 pub mod local_storage;
 pub mod locale;
+pub mod media;
 pub mod nft_purse;
 pub mod notifications;
 pub mod payment;
@@ -75,6 +77,7 @@ pub use game::Game;
 pub use honour::Honour;
 pub use local_storage::LocalStorage;
 pub use locale::Locale;
+pub use media::Media;
 pub use nft_purse::NftPurse;
 pub use notifications::Notifications;
 pub use payment::Payment;
@@ -104,6 +107,7 @@ pub trait TrUApi:
 	+ Honour
 	+ LocalStorage
 	+ Locale
+	+ Media
 	+ NftPurse
 	+ Notifications
 	+ Payment
@@ -136,6 +140,7 @@ impl<T> TrUApi for T where
 		+ Honour
 		+ LocalStorage
 		+ Locale
+		+ Media
 		+ NftPurse
 		+ Notifications
 		+ Payment

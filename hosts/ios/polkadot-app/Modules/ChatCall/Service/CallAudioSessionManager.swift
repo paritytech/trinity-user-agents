@@ -6,7 +6,10 @@ import AsyncExtensions
 protocol CallAudioSessionManaging: AnyObject {
     var routeState: CallAudioRouteState { get }
 
-    func configureAudioSession(for callType: ChatCallType) throws
+    @MainActor func configureAudioSession(for callType: ChatCallType) throws
+
+    /// Gives the audio back after a call that may have ended before the system activated it.
+    func endAudioSession()
 
     func setEnabled(_ isEnabled: Bool, for session: AVAudioSession)
 
@@ -33,7 +36,10 @@ final class CallAudioSessionManager {
     private var mediaMicrophone = false
     private var mediaOwnsActivation = false
     private var mediaSystemActive = false
-    private var legacyConfigured = false
+    private var mediaPreempted: (@MainActor () -> Void)?
+    private var isChatConfigured = false
+    private var isChatActive = false
+
     var routeState: CallAudioRouteState { routeStateSubject.value }
 
     init(
@@ -58,16 +64,25 @@ final class CallAudioSessionManager {
 extension CallAudioSessionManager {
     enum MediaAudioError: Error { case busy }
 
-    /// Media and the legacy call UI lease the same singleton; neither may
-    /// reconfigure audio underneath the other.
-    func acquireMedia(owner: UUID, microphone: Bool, speaker: Bool) throws {
+    /// A product call cannot start during a chat call, and a chat call ends it through `preempted`.
+    func acquireMedia(
+        owner: UUID,
+        microphone: Bool,
+        speaker: Bool,
+        preempted: @escaping @MainActor () -> Void
+    ) throws {
         audioSession.lockForConfiguration()
         defer { audioSession.unlockForConfiguration() }
-        guard !legacyConfigured, mediaOwner == nil || mediaOwner == owner else { throw MediaAudioError.busy }
+        guard !isChatConfigured, !isChatActive, mediaOwner == nil || mediaOwner == owner else {
+            throw MediaAudioError.busy
+        }
         var options: AVAudioSession.CategoryOptions = microphone ? [.allowBluetoothHFP] : []
-        if microphone && speaker { options.insert(.defaultToSpeaker) }
-        try systemAudioSession.setCategory(microphone ? .playAndRecord : .playback,
-            mode: microphone ? .voiceChat : .default, options: options)
+        if microphone, speaker { options.insert(.defaultToSpeaker) }
+        try systemAudioSession.setCategory(
+            microphone ? .playAndRecord : .playback,
+            mode: microphone ? .voiceChat : .default,
+            options: options
+        )
         try systemAudioSession.setPreferredSampleRate(48_000)
         try systemAudioSession.setPreferredIOBufferDuration(0.01)
         if mediaOwner == nil, !audioSession.isActive {
@@ -75,6 +90,7 @@ extension CallAudioSessionManager {
             mediaOwnsActivation = true
         }
         mediaOwner = owner
+        mediaPreempted = preempted
         mediaMicrophone = microphone
         audioSession.isAudioEnabled = true
         startRouteObservation()
@@ -101,11 +117,13 @@ extension CallAudioSessionManager {
         audioSession.lockForConfiguration()
         defer { audioSession.unlockForConfiguration() }
         guard mediaOwner == owner else { return }
-        audioSession.isAudioEnabled = false
+        if !isChatActive { audioSession.isAudioEnabled = false }
         if mediaSystemActive { audioSession.audioSessionDidDeactivate(systemAudioSession) }
         if mediaOwnsActivation { try? audioSession.setActive(false) }
-        mediaSystemActive = false; mediaOwnsActivation = false
+        mediaSystemActive = false
+        mediaOwnsActivation = false
         mediaOwner = nil
+        mediaPreempted = nil
         mediaMicrophone = false
         stopRouteObservation()
     }
@@ -281,7 +299,9 @@ private extension CallAudioSessionManager {
 }
 
 extension CallAudioSessionManager: CallAudioSessionManaging {
-    func configureAudioSession(for callType: ChatCallType) throws {
+    @MainActor func configureAudioSession(for callType: ChatCallType) throws {
+        mediaPreempted?()
+
         audioSession.lockForConfiguration()
 
         defer {
@@ -292,15 +312,21 @@ extension CallAudioSessionManager: CallAudioSessionManaging {
         try setupAudioSessionConfig(for: callType)
         try setupInitialLoudspeakerBehavior(for: callType)
 
-        legacyConfigured = true
+        isChatConfigured = true
         startRouteObservation()
+    }
+
+    func endAudioSession() {
+        audioSession.lockForConfiguration()
+        defer { audioSession.unlockForConfiguration() }
+        isChatConfigured = false
     }
 
     func setEnabled(_ isEnabled: Bool, for session: AVAudioSession) {
         audioSession.lockForConfiguration()
         defer { audioSession.unlockForConfiguration() }
-        guard mediaOwner == nil else { return }
-        if !isEnabled { legacyConfigured = false }
+        isChatActive = isEnabled
+        if !isEnabled { isChatConfigured = false }
         if isEnabled {
             // Starting WebRTC audio I/O without record permission can crash the app.
             guard recordPermissionProvider.recordPermission == .granted else {

@@ -12,6 +12,7 @@ import io.parity.truapi.HostStorage
 import io.parity.truapi.TrUAPIHostRuntime
 import io.paritytech.polkadotapp.common.domain.model.CurrentTimeContext
 import io.paritytech.polkadotapp.tools_media_connection_impl.AudioCaptureState
+import io.paritytech.polkadotapp.tools_media_connection_impl.RealCallAudioOwnership
 import io.paritytech.polkadotapp.tools_media_connection_impl.WebRtcCore
 import io.paritytech.polkadotapp.tools_media_connection_impl.turn.ExternalRtcConfigProvider
 import io.paritytech.polkadotapp.tools_media_connection_impl.turn.TurnApi
@@ -53,6 +54,7 @@ import uniffi.truapi.ProductContext
 import uniffi.truapi.MediaBackendCapabilities
 import uniffi.truapi.MediaBackendResponse
 import uniffi.truapi.NativeMediaCallbacks
+import uniffi.truapi.BundledStack
 import uniffi.truapi.HostRuntimeConfig
 import uniffi.truapi.ProductExecutionConfig
 import uniffi.truapi.ExecutableKind
@@ -106,7 +108,7 @@ class NativeMediaJniInstrumentedTest {
         )
         val core = WebRtcCore(context)
         val backend = withContext(Dispatchers.Main.immediate) {
-            NativeMediaBackend(context, core, config, PRODUCT)
+            RealNativeMediaBackend(context, core, config, RealCallAudioOwnership(), PRODUCT) { unavailable("calling prompt") }
         }
         val capabilitiesCalls = AtomicInteger()
         val closeCalls = AtomicInteger()
@@ -123,15 +125,13 @@ class NativeMediaJniInstrumentedTest {
                 return response
             }
         }
+        fun stackAsset(name: String) = context.assets.open("stacks/$name").use { it.readBytes() }
         // No local signing secret, account, cached authorization, chain client, or TURN service.
         val runtime = TrUAPIHostRuntime(
             bridge,
             HostRuntimeConfig(
                 hostName = "Offline Media JNI regression",
-                peopleChainGenesisHash = ByteArray(32),
-                bulletinChainGenesisHash = ByteArray(32),
-                assetHubChainGenesisHash = ByteArray(32),
-                networkSuffix = "paseo",
+                stack = BundledStack(config = stackAsset("stack.build.json"), descriptor = stackAsset("stack.json")),
                 databaseDirectory = createTempDirectory("truapi").toString(),
             ),
         )
@@ -171,7 +171,7 @@ class NativeMediaJniInstrumentedTest {
                         )
                         try {
                             assertCapabilities(withTimeout(15_000) { reply.await() }, requestId)
-                            assertTrue("Real NativeMediaBackend capabilities callback must have run", capabilitiesCalls.get() > index)
+                            assertTrue("Real media backend capabilities callback must have run", capabilitiesCalls.get() > index)
                             assertEquals(emptyList<String>(), forbidden.toList())
                             assertEquals(AudioCaptureState.IDLE, core.audioCaptureState.value)
                             Log.i(TAG, "Rust -> async Kotlin capabilities -> Rust -> SCALE reply succeeded for execution $index")
@@ -231,6 +231,6 @@ class NativeMediaJniInstrumentedTest {
 
     companion object {
         private const val TAG = "NativeMediaJniRegression"
-        private const val PRODUCT = "media-regression.paseo"
+        private const val PRODUCT = "media-regression.testnet"
     }
 }

@@ -82,7 +82,8 @@ pub struct MediaCapabilities {
 	pub max_surfaces_per_session: u16,
 	/// Incoming offer lifetime, 60,000 milliseconds in V1.
 	pub incoming_lifetime_ms: u32,
-	/// Non-consent operation deadline, 5,000 milliseconds in V1.
+	/// Non-consent operation deadline, 5,000 milliseconds in V1. Setting up a
+	/// call with the wallet of a paired host is bounded by 300 seconds instead.
 	pub operation_timeout_ms: u32,
 	/// Host consent/picker deadline, 60,000 milliseconds in V1.
 	pub consent_timeout_ms: u32,

@@ -1,10 +1,11 @@
 package io.paritytech.polkadotapp.tools_media_connection_impl.nativeMedia
 
 import android.content.Context
-import android.graphics.Color
 import android.graphics.Outline
 import android.graphics.Rect
 import android.graphics.SurfaceTexture
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
 import android.view.TextureView
 import android.view.View
@@ -24,12 +25,15 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
+internal const val MAX_SURFACES = 12
+
 /** Pictures are siblings of the WebView. WebView.draw/canvas/JS never traverse these layers. */
 internal class NativeMediaCompositor(
-    private val egl: EglBase.Context,
+    private val egl: () -> EglBase.Context,
     private val viewportChanged: (MediaViewport?) -> Unit,
     private val picture: (String, MediaPictureSource) -> VideoTrack?,
 ) : AutoCloseable {
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var webView: WebView? = null
     private var host: ViewGroup? = null
     private var below: FrameLayout? = null
@@ -80,23 +84,32 @@ internal class NativeMediaCompositor(
     fun invalidateViewport() = changed()
 
     fun set(session: String, viewportRevision: ULong, layoutRevision: ULong, surfaces: List<MediaSurface>) {
-        val current = viewport ?: throw MediaDomainFailure(HostMediaError.SurfaceUnavailable)
-        if (viewportRevision != current.revision) throw MediaDomainFailure(HostMediaError.StaleViewport(current.revision))
+        val current = viewport.orMediaFailure(HostMediaError.SurfaceUnavailable)
+        requireMedia(viewportRevision == current.revision) { HostMediaError.StaleViewport(current.revision) }
         val previous = layouts[session]
-        if (previous != null && layoutRevision < previous.first) throw MediaDomainFailure(HostMediaError.StaleLayout(previous.first))
-        if (previous != null && layoutRevision == previous.first) {
-            if (surfaces.size != previous.second.size || surfaces.indices.any { !sameSurface(surfaces[it], previous.second[it]) }) throw MediaDomainFailure(HostMediaError.InvalidSurface)
-            return
-        }
-        if (surfaces.size > 12 || surfaces.map { it.surfaceId }.distinct().size != surfaces.size) throw MediaDomainFailure(HostMediaError.InvalidSurface)
-        surfaces.forEach {
-            for (rect in listOf(it.rect, it.clip)) {
-                if (rect.width > Int.MAX_VALUE.toUInt() || rect.height > Int.MAX_VALUE.toUInt() || rect.x.toLong() + rect.width.toLong() > Int.MAX_VALUE || rect.y.toLong() + rect.height.toLong() > Int.MAX_VALUE) throw MediaDomainFailure(HostMediaError.InvalidSurface)
+        if (previous != null) {
+            val (previousRevision, previousSurfaces) = previous
+            requireMedia(layoutRevision >= previousRevision) { HostMediaError.StaleLayout(previousRevision) }
+            if (layoutRevision == previousRevision) {
+                requireMedia(sameSurfaces(surfaces, previousSurfaces)) { HostMediaError.InvalidSurface }
+                return
             }
         }
+        requireMedia(surfaces.size <= MAX_SURFACES && surfaces.distinctBy { it.surfaceId }.size == surfaces.size) {
+            HostMediaError.InvalidSurface
+        }
+        requireMedia(surfaces.all { fitsScreen(it.rect) && fitsScreen(it.clip) }) { HostMediaError.InvalidSurface }
         layouts[session] = layoutRevision to surfaces.toList()
         refresh()
     }
+
+    private fun fitsScreen(rect: MediaRect): Boolean =
+        rect.width <= Int.MAX_VALUE.toUInt() && rect.height <= Int.MAX_VALUE.toUInt() &&
+            rect.x.toLong() + rect.width.toLong() <= Int.MAX_VALUE &&
+            rect.y.toLong() + rect.height.toLong() <= Int.MAX_VALUE
+
+    private fun sameSurfaces(a: List<MediaSurface>, b: List<MediaSurface>): Boolean =
+        a.size == b.size && a.indices.all { sameSurface(a[it], b[it]) }
 
     private fun sameSurface(a: MediaSurface, b: MediaSurface): Boolean {
         val sameSource = when (val source = a.source) {
@@ -142,12 +155,14 @@ internal class NativeMediaCompositor(
                         }
                     }
                     container.clipToOutline = true
-                    val renderer = PictureView(view.context, egl, track, surface.mirrored, surface.fit == MediaFit.CONTAIN)
+                    val renderer = PictureView(view.context, egl(), track, surface.mirrored, surface.fit == MediaFit.CONTAIN)
                     container.addView(renderer, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
                     target?.addView(container, FrameLayout.LayoutParams(width, height).apply { leftMargin = left; topMargin = top })
                     renderers.add(renderer)
                 }
-        } finally { parent.suppressLayout(false) }
+        } finally {
+            parent.suppressLayout(false)
+        }
     }
 
     fun remove(session: String) { layouts.remove(session); refresh() }
@@ -159,12 +174,19 @@ internal class NativeMediaCompositor(
     private fun detachLayers() {
         clearPictures()
         layouts.clear()
-        host?.removeView(below); host?.removeView(above)
+        removeWhenParentIsIdle(host, listOfNotNull(below, above))
         below = null; above = null; host = null
         revision++
         viewport = null
         viewportChanged(null)
     }
+
+    // A parent that is detaching the WebView still walks its children, and crashes when one is removed meanwhile.
+    private fun removeWhenParentIsIdle(parent: ViewGroup?, layers: List<View>) {
+        if (parent == null) return
+        mainHandler.post { layers.forEach(parent::removeView) }
+    }
+
     override fun close() {
         webView?.removeOnAttachStateChangeListener(attachListener)
         webView?.removeOnLayoutChangeListener(layoutListener)
@@ -175,8 +197,11 @@ internal class NativeMediaCompositor(
 
 private class PictureView(context: Context, egl: EglBase.Context, private val track: VideoTrack, mirrored: Boolean, private val contain: Boolean) : TextureView(context), TextureView.SurfaceTextureListener, VideoSink, AutoCloseable {
     private val renderer = EglRenderer("trusted-media-picture")
+
     @Volatile private var closed = false
+
     @Volatile private var frameWidth = 0
+
     @Volatile private var frameHeight = 0
     init {
         isOpaque = false

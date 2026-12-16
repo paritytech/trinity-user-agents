@@ -109,6 +109,12 @@ pub enum RemotePermission {
 	/// this grant; microphone and camera additionally require device grants.
 	/// Screen selection is exclusively a trusted host picker, not a permission
 	/// to enumerate or name capture sources. Revocation ends affected sessions.
+	///
+	/// On a host paired with a wallet, a request also gets the product enough
+	/// Statement Store allowance for a call, which can take several wallet
+	/// reviews and up to 300 seconds. That allowance lapses within days and
+	/// answering a call never asks for more, so a product that receives calls
+	/// requests this again whenever it starts.
 	#[display("media calling")]
 	Calling,
 }

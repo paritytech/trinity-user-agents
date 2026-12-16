@@ -38,6 +38,7 @@ class RustProductExecutionBridge: HostBridge, @unchecked Sendable {
 
     let storage: HostStorageBackend
     let coreStorage: HostCoreStorageBackend
+    let media: NativeMediaBackend
 
     private let dependencies: Dependencies
     private weak var execution: TrUAPIProductExecutionProtocol?
@@ -51,6 +52,7 @@ class RustProductExecutionBridge: HostBridge, @unchecked Sendable {
     init(dependencies: Dependencies, card: (any ExpandedCardCovering)? = nil) {
         self.dependencies = dependencies
         self.card = card
+        media = NativeMediaBackend(productId: dependencies.productId)
         storage = ProductStorageBackend(storage: dependencies.productStorage)
         coreStorage = CoreStorageBackend(storage: dependencies.coreStorage)
     }
@@ -157,7 +159,7 @@ class RustProductExecutionBridge: HostBridge, @unchecked Sendable {
     }
 
     func confirmUserAction(review: UserConfirmationReview) async throws -> Bool {
-        await dependencies.confirmationPresenter.confirm(review: review)
+        try await dependencies.confirmationPresenter.confirm(review: review)
     }
 
     func confirmPermission(review: UserConfirmationReview) async throws -> TrUAPIPermissionDecision {
@@ -350,6 +352,7 @@ extension RemotePermission {
         case .statementSubmit: Products.RemotePermissionRequest.statementSubmit.toDomainPermissions()
         case .balanceAccess: [.balanceAccess]
         case let .nftPurseRead(owner): [.nftPurseRead(ownerProductId: owner.productId)]
+        case .calling: []
         }
     }
 }

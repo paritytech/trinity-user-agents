@@ -1,8 +1,8 @@
 import Foundation
 import PolkadotUI
 import Products
-
 import TrUAPIHost
+
 final class AppPermissionsPresenter {
     weak var view: AppPermissionsViewProtocol?
 
@@ -90,14 +90,18 @@ private extension AppPermissionsPresenter {
             pendingDeletionIds: pendingDeletionIds
         )
         items.append(contentsOf: mediaPermissions.map { setting in
-            let status: String
-            switch setting.status {
-            case .authorized: status = "Allowed"
-            case .denied: status = "Denied"
-            case .notDetermined: status = "Ask"
-            }
-            return AppPermissionsViewLayout.Item(id: setting.id, title: setting.title,
-                description: "\(status)\n\(setting.detail)", isOn: setting.status == .authorized)
+            let status =
+                switch setting.status {
+                case .authorized: String(localized: .Products.appPermissionMediaStatusAllowed)
+                case .denied: String(localized: .Products.appPermissionMediaStatusDenied)
+                case .notDetermined: String(localized: .Products.appPermissionMediaStatusAsk)
+                }
+            return AppPermissionsViewLayout.Item(
+                id: setting.id,
+                title: setting.title,
+                description: "\(status)\n\(setting.detail)",
+                isOn: setting.status == .authorized
+            )
         })
         view?.didReceive(items: items)
     }

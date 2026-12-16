@@ -246,6 +246,8 @@ export interface MethodIds {
 export interface CallOptions {
   /** See {@link RequestParams.signal}. **/
   signal?: AbortSignal;
+  /** See {@link RequestParams.timeoutMs}. **/
+  timeoutMs?: number;
 }
 
 /**
@@ -283,6 +285,9 @@ export interface RequestParams<Ok, Err> {
    * against an older host is indistinguishable from one it honoured.
    **/
   signal?: AbortSignal;
+
+  /** Override the transport's response deadline for this request, in milliseconds. */
+  timeoutMs?: number;
 }
 
 /**

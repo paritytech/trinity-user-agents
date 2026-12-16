@@ -90,10 +90,10 @@ final class NativeMediaAudioDevice: NSObject, RTCAudioDevice, @unchecked Sendabl
         routeObserver = NotificationCenter.default.addObserver(
             forName: AVAudioSession.routeChangeNotification, object: nil, queue: nil
         ) { [weak self] _ in
-            guard let self, let delegate = self.currentDelegate else { return }
+            guard let self, let delegate = currentDelegate else { return }
             delegate.dispatchAsync { [weak self] in
-                guard let self, self.currentDelegate === delegate else { return }
-                _ = self.rebuild()
+                guard let self, currentDelegate === delegate else { return }
+                _ = rebuild()
             }
         }
         return applyDesired()
@@ -153,14 +153,19 @@ final class NativeMediaAudioDevice: NSObject, RTCAudioDevice, @unchecked Sendabl
                 componentType: kAudioUnitType_Output,
                 componentSubType: microphone ? kAudioUnitSubType_VoiceProcessingIO : kAudioUnitSubType_RemoteIO,
                 componentManufacturer: kAudioUnitManufacturer_Apple,
-                componentFlags: 0, componentFlagsMask: 0
+                componentFlags: 0,
+                componentFlagsMask: 0
             ))
             unit = audioUnit
             audioUnit.isInputEnabled = records
             audioUnit.isOutputEnabled = true
-            audioUnit.maximumFramesToRender = 4096
-            guard let format = AVAudioFormat(commonFormat: .pcmFormatInt16,
-                sampleRate: session.sampleRate, channels: 1, interleaved: true) else {
+            audioUnit.maximumFramesToRender = 4_096
+            guard let format = AVAudioFormat(
+                commonFormat: .pcmFormatInt16,
+                sampleRate: session.sampleRate,
+                channels: 1,
+                interleaved: true
+            ) else {
                 throw NativeMediaFailure.domain(.deviceUnavailable)
             }
             deviceInputSampleRate = format.sampleRate; deviceOutputSampleRate = format.sampleRate
@@ -173,7 +178,7 @@ final class NativeMediaAudioDevice: NSObject, RTCAudioDevice, @unchecked Sendabl
             audioUnit.outputProvider = { [weak self] flags, timestamp, frames, bus, data in
                 let status = playout(flags, timestamp, bus, frames, data)
                 if status != noErr, let self {
-                    self.lock.lock(); self.failed = true; self.lock.unlock()
+                    lock.lock(); failed = true; lock.unlock()
                 }
                 return status
             }
@@ -187,13 +192,12 @@ final class NativeMediaAudioDevice: NSObject, RTCAudioDevice, @unchecked Sendabl
                 audioUnit.inputHandler = { [weak self] flags, timestamp, frames, bus in
                     let status = deliver(flags, timestamp, bus, frames, nil, nil, record)
                     guard let self else { return }
-                    self.lock.lock()
+                    lock.lock()
                     if status == noErr {
-                        self.lastInput = DispatchTime.now().uptimeNanoseconds
-                        self.receivedInput = true
-                    }
-                    else { self.failed = true }
-                    self.lock.unlock()
+                        lastInput = DispatchTime.now().uptimeNanoseconds
+                        receivedInput = true
+                    } else { failed = true }
+                    lock.unlock()
                 }
             }
             // The committed call owns its output path through receive-only and

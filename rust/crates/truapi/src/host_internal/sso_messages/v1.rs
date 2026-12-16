@@ -17,7 +17,8 @@ use super::{
 	CreateAccountProofResponse, CreateTransactionRequest, CreateTransactionResponse,
 	CreateTransactionWithLegacyAccountRequest, GetAccountAliasResponse, HonourOperation,
 	HonourResponse, HonourStatusQuery, HonourStatusResponse, ListRingVrfKeysResponse,
-	ProductRequest, ProductSubtreeRequest, ProductSubtreeResponse, RegisterRingVrfKeyResponse,
+	MediaEndpointCertificationRequest, MediaEndpointCertificationResponse, ProductRequest,
+	ProductSubtreeRequest, ProductSubtreeResponse, RegisterRingVrfKeyResponse,
 	ResourceAllocationRequest, ResourceAllocationResponse, Response, RingVrfSignResponse,
 	RotateSessionRequest, RotateSessionResponse, SignRawWithLegacyAccountRequest,
 	SignRawWithLegacyAccountResponse, SignRequest, SignResponse, SignVrfResponse, Withdrawal,
@@ -110,4 +111,10 @@ pub enum RemoteMessage {
 	/// Account Holder's answer to [`RemoteMessage::HonourStatusRequest`].
 	#[codec(index = 30)]
 	HonourStatusResponse(Response<HonourStatusResponse>),
+	/// Certify a core-owned endpoint under the private Media account domain.
+	#[codec(index = 31)]
+	MediaEndpointCertificationRequest(MediaEndpointCertificationRequest),
+	/// Account Holder's fixed-domain endpoint signature.
+	#[codec(index = 32)]
+	MediaEndpointCertificationResponse(Response<MediaEndpointCertificationResponse>),
 }

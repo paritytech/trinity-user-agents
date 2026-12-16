@@ -1306,7 +1306,10 @@ export function createBrowserMediaBackend(
       throw error;
     }
   }
-  async function publishGatheredDescription(peer: Peer, ice: LocalIce): Promise<void> {
+  async function publishGatheredDescription(
+    peer: Peer,
+    ice: LocalIce,
+  ): Promise<void> {
     if (!peerAlive(peer)) return;
     const pc = peer.pc!;
     try {
@@ -1501,8 +1504,10 @@ export function createBrowserMediaBackend(
           try {
             pc = new win.RTCPeerConnection(
               webIdl<RTCConfiguration>({
-                iceServers, iceTransportPolicy,
-                bundlePolicy: "max-bundle", rtcpMuxPolicy: "require",
+                iceServers,
+                iceTransportPolicy,
+                bundlePolicy: "max-bundle",
+                rtcpMuxPolicy: "require",
               }),
             );
           } catch (error) {
@@ -1510,8 +1515,10 @@ export function createBrowserMediaBackend(
               throw error;
             pc = new win.RTCPeerConnection(
               webIdl<RTCConfiguration>({
-                iceServers: [], iceTransportPolicy,
-                bundlePolicy: "max-bundle", rtcpMuxPolicy: "require",
+                iceServers: [],
+                iceTransportPolicy,
+                bundlePolicy: "max-bundle",
+                rtcpMuxPolicy: "require",
               }),
             );
           }

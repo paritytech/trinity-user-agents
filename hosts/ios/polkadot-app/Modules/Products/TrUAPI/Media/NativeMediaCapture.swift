@@ -43,9 +43,12 @@ final class NativeMediaVideoSource: NSObject, RTCVideoCapturerDelegate, @uncheck
         if screen, frame.width > 0, frame.height > 0,
            frame.width != inputWidth || frame.height != inputHeight {
             inputWidth = frame.width; inputHeight = frame.height
-            let longest = max(1280, max(frame.width, frame.height))
-            source.adaptOutputFormat(toWidth: max(2, frame.width * 1280 / longest),
-                height: max(2, frame.height * 1280 / longest), fps: 15)
+            let longest = max(1_280, max(frame.width, frame.height))
+            source.adaptOutputFormat(
+                toWidth: max(2, frame.width * 1_280 / longest),
+                height: max(2, frame.height * 1_280 / longest),
+                fps: 15
+            )
         }
         lastFrame = ProcessInfo.processInfo.systemUptime
         source.capturer(capturer, didCapture: frame)
@@ -88,8 +91,11 @@ final class NativeMediaCamera {
             throw NativeMediaFailure.domain(.deviceUnavailable)
         }
         kind = device.position == .front ? .front : (device.position == .back ? .rear : .other)
-        do { try await capturer.startCapture(with: device, format: selection.format, fps: selection.fps) }
-        catch { throw NativeMediaFailure.domain(.deviceUnavailable) }
+        do {
+            try await capturer.startCapture(with: device, format: selection.format, fps: selection.fps)
+        } catch {
+            throw NativeMediaFailure.domain(.deviceUnavailable)
+        }
         guard !stopped, !Task.isCancelled else { stop(); throw NativeMediaFailure.cancelled }
     }
 
@@ -105,7 +111,7 @@ final class NativeMediaScreen {
     let video: NativeMediaVideoSource
     private let capturer: RTCVideoCapturer
     private let mailbox: MediaBroadcastMailbox
-    private let generation = Int64.random(in: 1...Int64.max)
+    private let generation = Int64.random(in: 1 ... Int64.max)
     private var task: Task<Void, Never>?
     private var stopped = false
     var onStop: (() -> Void)?
@@ -131,17 +137,24 @@ final class NativeMediaScreen {
                 var sequence: Int64 = 0
                 while let self, !self.stopped, !Task.isCancelled {
                     do {
-                        try self.mailbox.heartbeat(generation: self.generation)
-                        if let (buffer, next, time, rotation) = try self.mailbox.frame(after: sequence, generation: self.generation) {
-                            sequence = next
-                            let angle: RTCVideoRotation
-                            switch rotation { case 90: angle = ._90; case 180: angle = ._180; case 270: angle = ._270; default: angle = ._0 }
-                            self.video.capturer(self.capturer, didCapture: RTCVideoFrame(buffer: RTCCVPixelBuffer(pixelBuffer: buffer),
-                                rotation: angle, timeStampNs: time))
+                        try mailbox.heartbeat(generation: generation)
+                        if let frame = try mailbox.frame(
+                            after: sequence,
+                            generation: generation
+                        ) {
+                            sequence = frame.sequence
+                            video.capturer(
+                                capturer,
+                                didCapture: RTCVideoFrame(
+                                    buffer: RTCCVPixelBuffer(pixelBuffer: frame.buffer),
+                                    rotation: RTCVideoRotation(rawValue: Int(frame.rotation)) ?? ._0,
+                                    timeStampNs: frame.timestampNs
+                                )
+                            )
                         }
                         try await Task.sleep(for: .milliseconds(40))
                     } catch {
-                        if !self.stopped { self.stop(); self.onStop?() }
+                        if !stopped { stop(); onStop?() }
                         return
                     }
                 }
@@ -171,7 +184,9 @@ final class NativeMediaCapture {
 
     var tracks: [RTCMediaStreamTrack?] { [microphone, camera?.video.track, screen?.video.track] }
 
-    func setEnabled(_ enabled: Bool) { for track in tracks { track?.isEnabled = enabled } }
+    func setEnabled(_ enabled: Bool) { for track in tracks {
+        track?.isEnabled = enabled
+    } }
 
     func stop(except other: NativeMediaCapture? = nil) {
         if microphone !== other?.microphone { microphone?.isEnabled = false }
@@ -181,23 +196,36 @@ final class NativeMediaCapture {
     }
 
     func state(interrupted: Bool) -> MediaLocalState {
-        let route = interrupted || audio.hasFailed ? nil : AVAudioSession.sharedInstance().currentRoute.outputs.first?.portType
-        let audioRoute: MediaAudioRoute?
-        switch route {
-        case .builtInReceiver: audioRoute = .earpiece
-        case .builtInSpeaker: audioRoute = .speaker
-        case .headphones, .bluetoothA2DP, .bluetoothHFP, .bluetoothLE: audioRoute = .headset
-        case nil: audioRoute = nil
-        default: audioRoute = .other
-        }
-        let microphoneState: MediaTrackState
-        if microphone == nil { microphoneState = .off }
-        else if interrupted || audio.hasFailed || audio.isMuted || AVAudioApplication.shared.recordPermission != .granted {
-            microphoneState = .interrupted
-        } else if audio.microphoneIsLive { microphoneState = .live }
-        else { microphoneState = audio.hasRecordedInput ? .interrupted : .starting }
-        return MediaLocalState(microphone: microphoneState,
-            camera: camera?.video.state ?? .off, screen: screen?.video.state ?? .off,
-            cameraKind: camera?.kind, audioRoute: audioRoute)
+        let route = interrupted || audio.hasFailed ? nil : AVAudioSession.sharedInstance().currentRoute.outputs.first?
+            .portType
+        let audioRoute: MediaAudioRoute? =
+            switch route {
+            case .builtInReceiver: .earpiece
+            case .builtInSpeaker: .speaker
+            case .headphones,
+                 .bluetoothA2DP,
+                 .bluetoothHFP,
+                 .bluetoothLE: .headset
+            case nil: nil
+            default: .other
+            }
+        let microphoneState: MediaTrackState =
+            if microphone == nil {
+                .off
+            } else if interrupted || audio.hasFailed || audio.isMuted || AVAudioApplication.shared
+                .recordPermission != .granted {
+                .interrupted
+            } else if audio.microphoneIsLive {
+                .live
+            } else {
+                audio.hasRecordedInput ? .interrupted : .starting
+            }
+        return MediaLocalState(
+            microphone: microphoneState,
+            camera: camera?.video.state ?? .off,
+            screen: screen?.video.state ?? .off,
+            cameraKind: camera?.kind,
+            audioRoute: audioRoute
+        )
     }
 }

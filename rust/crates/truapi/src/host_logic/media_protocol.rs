@@ -20,7 +20,7 @@ use schnorrkel::{ExpansionMode, MiniSecretKey, PublicKey, Signature};
 use zeroize::Zeroizing;
 
 /// This context cannot be reached through substrate-context raw signing.
-pub(crate) const ACCOUNT_SIGNING_CONTEXT: &[u8] = b"truapi-media-account-v1";
+pub const ACCOUNT_SIGNING_CONTEXT: &[u8] = b"truapi-media-account-v1";
 const PACKET_SIGNING_CONTEXT: &[u8] = b"truapi-media-packet-v1";
 const ADVERTISEMENT_PREFIX: &[u8] = b"truapi/media/advertisement/v1";
 const ADVERTISEMENT_TOPIC_PREFIX: &[u8] = b"truapi/media/advertisements/v1";
@@ -28,60 +28,87 @@ const INBOX_TOPIC_PREFIX: &[u8] = b"truapi/media/inbox/v1";
 const PACKET_PREFIX: &[u8] = b"truapi/media/packet/v1";
 const HPKE_PREFIX: &[u8] = b"truapi/media/hpke/v1";
 const VERSION: u16 = 1;
-pub(crate) const MAX_PRODUCT_ID_BYTES: usize = 255;
-pub(crate) const MAX_ADVERTISEMENT_LIFETIME: u64 = 600;
-pub(crate) const MAX_PACKET_LIFETIME: u64 = 60;
-pub(crate) const CLOCK_SKEW: u64 = 30;
-pub(crate) const MAX_PACKET_BYTES: usize = 128 * 1024;
-pub(crate) const MAX_PLAINTEXT_BYTES: usize = 96 * 1024;
+/// Longest product id an advertisement can name.
+pub const MAX_PRODUCT_ID_BYTES: usize = 255;
+/// Longest an advertisement can be valid, in seconds.
+pub const MAX_ADVERTISEMENT_LIFETIME: u64 = 600;
+/// Longest a packet can be valid, in seconds.
+pub const MAX_PACKET_LIFETIME: u64 = 60;
+/// How far in the future a sender's clock may be, in seconds.
+pub const CLOCK_SKEW: u64 = 30;
+/// Largest sealed packet, encoded.
+pub const MAX_PACKET_BYTES: usize = 128 * 1024;
+/// Largest message one packet can carry.
+pub const MAX_PLAINTEXT_BYTES: usize = 96 * 1024;
 const TAG_BYTES: usize = 16;
-// Fixed fields, a two-byte compact length, and the maximum product identifier.
-pub(crate) const MAX_UNSIGNED_ADVERTISEMENT_BYTES: usize =
+/// Largest advertisement before it is signed: the fixed fields, a two-byte
+/// compact length and the longest product id.
+pub const MAX_UNSIGNED_ADVERTISEMENT_BYTES: usize =
 	2 + 32 * 5 + 2 + MAX_PRODUCT_ID_BYTES + 16;
-pub(crate) const MAX_ADVERTISEMENT_BYTES: usize = MAX_UNSIGNED_ADVERTISEMENT_BYTES + 64;
+/// Largest signed advertisement, encoded.
+pub const MAX_ADVERTISEMENT_BYTES: usize = MAX_UNSIGNED_ADVERTISEMENT_BYTES + 64;
 
 type MediaKem = X25519HkdfSha256;
 type EncryptionSecret = <MediaKem as Kem>::PrivateKey;
 
 /// Finite, input-independent diagnostics; never carry wire bytes or secrets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum MediaProtocolError {
+pub enum MediaProtocolError {
+	/// The bytes are not the one canonical encoding.
 	#[error("invalid media encoding")]
 	InvalidEncoding,
+	/// The sender speaks another protocol version.
 	#[error("unsupported media protocol version")]
 	UnsupportedVersion,
+	/// The product id is empty, too long or malformed.
 	#[error("invalid media product identifier")]
 	InvalidProduct,
+	/// A public key is not a usable point.
 	#[error("invalid media key")]
 	InvalidKey,
+	/// The network, product or account is not the expected one.
 	#[error("media identity does not match")]
 	WrongIdentity,
+	/// The packet is for, or from, another endpoint.
 	#[error("media endpoint does not match")]
 	WrongEndpoint,
+	/// The expiry does not follow the creation, or follows it by too long.
 	#[error("invalid media lifetime")]
 	InvalidLifetime,
+	/// Created later than the clock skew allows.
 	#[error("media timestamp is in the future")]
 	Future,
+	/// No longer valid.
 	#[error("media authorization has expired")]
 	Expired,
+	/// A time does not fit in 64 bits.
 	#[error("media timestamp overflow")]
 	TimeOverflow,
+	/// The signature does not match.
 	#[error("invalid media signature")]
 	InvalidSignature,
+	/// A field is over its size limit.
 	#[error("media size limit exceeded")]
 	SizeLimit,
+	/// The message could not be encrypted.
 	#[error("media encryption failed")]
 	Encryption,
+	/// The packet is not encrypted for this endpoint, or was changed.
 	#[error("media decryption failed")]
 	Decryption,
+	/// The platform gave no random bytes.
 	#[error("media entropy unavailable")]
 	EntropyUnavailable,
+	/// This packet was admitted before.
 	#[error("duplicate media message")]
 	Replay,
+	/// Too many unexpired packets are remembered to admit another.
 	#[error("media replay capacity exhausted")]
 	ReplayFull,
+	/// The replay memory was created with no room.
 	#[error("invalid media replay capacity")]
 	InvalidReplayCapacity,
+	/// The monotonic clock went backward.
 	#[error("media clock moved backward")]
 	ClockRegression,
 }
@@ -91,14 +118,18 @@ type Result<T, E = MediaProtocolError> = std::result::Result<T, E>;
 /// Authority-derived route, not a product-selected signing identity.
 #[derive(Clone, PartialEq, Eq, derive_more::Debug)]
 #[debug("MediaIdentity(<redacted>)")]
-pub(crate) struct MediaIdentity {
+pub struct MediaIdentity {
+	/// Genesis hash of the People chain.
 	pub network: [u8; 32],
+	/// The product, as its stack spells it.
 	pub product_id: String,
+	/// Public key of the product's `Index(0)` account.
 	pub account: [u8; 32],
 }
 
 impl MediaIdentity {
-	pub(crate) fn validate(&self) -> Result<()> {
+	/// Fails unless the product id is well formed and the account is a key.
+	pub fn validate(&self) -> Result<()> {
 		validate_product(&self.product_id)?;
 		validate_signing_key(&self.account)?;
 		Ok(())
@@ -132,13 +163,13 @@ pub struct UnsignedAdvertisement {
 impl UnsignedAdvertisement {
 	/// Sign these exact bytes under `ACCOUNT_SIGNING_CONTEXT`, using the
 	/// authority-derived Index(0) key. No endpoint secret can authorize them.
-	pub(crate) fn account_signing_input(&self) -> Vec<u8> {
+	pub fn account_signing_input(&self) -> Vec<u8> {
 		domain_encoded(ADVERTISEMENT_PREFIX, self)
 	}
 
 	/// Attach an independently obtained account signature, checking it before
 	/// returning a certificate usable for encryption.
-	pub(crate) fn authenticate(
+	pub fn authenticate(
 		self,
 		signature: [u8; 64],
 		now: u64,
@@ -167,8 +198,10 @@ impl UnsignedAdvertisement {
 /// There is intentionally no unbounded `Decode` implementation.
 #[derive(Clone, PartialEq, Eq, Encode, derive_more::Debug)]
 #[debug("MediaAdvertisement(<redacted>)")]
-pub(crate) struct MediaAdvertisement {
+pub struct MediaAdvertisement {
+	/// What the account signed.
 	pub fields: UnsignedAdvertisement,
+	/// The account's sr25519 signature.
 	pub signature: [u8; 64],
 }
 
@@ -176,14 +209,16 @@ pub(crate) struct MediaAdvertisement {
 /// checked again at every seal/open, since a cached certificate can expire.
 #[derive(Clone, derive_more::Debug)]
 #[debug("VerifiedAdvertisement(<redacted>)")]
-pub(crate) struct VerifiedAdvertisement(MediaAdvertisement);
+pub struct VerifiedAdvertisement(MediaAdvertisement);
 
 impl VerifiedAdvertisement {
-	pub(crate) fn advertisement(&self) -> &MediaAdvertisement {
+	/// The advertisement with its signature, as sent to peers.
+	pub fn advertisement(&self) -> &MediaAdvertisement {
 		&self.0
 	}
 
-	pub(crate) fn identity(&self) -> MediaIdentity {
+	/// The network, product and account the advertisement was signed for.
+	pub fn identity(&self) -> MediaIdentity {
 		self.0.fields.identity()
 	}
 }
@@ -193,7 +228,7 @@ impl VerifiedAdvertisement {
 /// Replay state has no reset API and cannot outlive these particular keys.
 #[derive(derive_more::Debug)]
 #[debug("RuntimeSecrets(<redacted>)")]
-pub(crate) struct RuntimeSecrets {
+pub struct RuntimeSecrets {
 	identity: MediaIdentity,
 	endpoint_id: [u8; 32],
 	encryption_secret: EncryptionSecret,
@@ -203,7 +238,9 @@ pub(crate) struct RuntimeSecrets {
 }
 
 impl RuntimeSecrets {
-	pub(crate) fn generate(identity: MediaIdentity, replay_capacity: usize) -> Result<Self> {
+	/// Fresh keys and endpoint id for `identity`, remembering up to
+	/// `replay_capacity` unexpired packets.
+	pub fn generate(identity: MediaIdentity, replay_capacity: usize) -> Result<Self> {
 		identity.validate()?;
 		if replay_capacity == 0 {
 			return Err(MediaProtocolError::InvalidReplayCapacity);
@@ -235,7 +272,7 @@ impl RuntimeSecrets {
 
 	/// Renewal changes only the signed lifetime, never the runtime's identity,
 	/// endpoint, or encryption/signing keys.
-	pub(crate) fn unsigned_advertisement(
+	pub fn unsigned_advertisement(
 		&self,
 		issued_at: u64,
 		expires_at: u64,
@@ -257,7 +294,7 @@ impl RuntimeSecrets {
 	/// Separate admission step after authentication and before all effects.
 	/// The opened token is tied to the receiver epoch and cannot be forged or
 	/// modified through this module's API.
-	pub(crate) fn admit_replay(&mut self, packet: &OpenedPacket, now: u64) -> Result<()> {
+	pub fn admit_replay(&mut self, packet: &OpenedPacket, now: u64) -> Result<()> {
 		if packet.recipient_endpoint != self.endpoint_id {
 			return Err(MediaProtocolError::WrongEndpoint);
 		}
@@ -289,7 +326,7 @@ impl RuntimeSecrets {
 
 /// Authority-side certification gate before signing: the expected identity
 /// must be independently derived from the canonical product and Index(0).
-pub(crate) fn validate_unsigned_advertisement(
+pub fn validate_unsigned_advertisement(
 	fields: &UnsignedAdvertisement,
 	expected: &MediaIdentity,
 	now: u64,
@@ -304,7 +341,7 @@ pub(crate) fn validate_unsigned_advertisement(
 
 /// Bounded canonical SCALE input for the host-private certification request.
 /// Signing authorities must never decode it using an unbounded derived codec.
-pub(crate) fn decode_unsigned_advertisement(
+pub fn decode_unsigned_advertisement(
 	bytes: &[u8],
 	expected: &MediaIdentity,
 	now: u64,
@@ -323,7 +360,7 @@ pub(crate) fn decode_unsigned_advertisement(
 
 /// Strict, size-bounded SCALE decoding followed by exact route and account
 /// authentication. Expected identity must come from trusted peer resolution.
-pub(crate) fn decode_advertisement(
+pub fn decode_advertisement(
 	bytes: &[u8],
 	expected: &MediaIdentity,
 	now: u64,
@@ -344,7 +381,8 @@ pub(crate) fn decode_advertisement(
 	Ok(VerifiedAdvertisement(advertisement))
 }
 
-pub(crate) fn advertisement_topic(identity: &MediaIdentity) -> Result<[u8; 32]> {
+/// The Statement Store topic `identity` publishes its advertisements under.
+pub fn advertisement_topic(identity: &MediaIdentity) -> Result<[u8; 32]> {
 	identity.validate()?;
 	Ok(sp_crypto_hashing::blake2_256(&domain_encoded(
 		ADVERTISEMENT_TOPIC_PREFIX,
@@ -352,7 +390,9 @@ pub(crate) fn advertisement_topic(identity: &MediaIdentity) -> Result<[u8; 32]> 
 	)))
 }
 
-pub(crate) fn inbox_topic(identity: &MediaIdentity, endpoint_id: &[u8; 32]) -> Result<[u8; 32]> {
+/// The Statement Store topic packets for one endpoint of `identity` are sent
+/// under.
+pub fn inbox_topic(identity: &MediaIdentity, endpoint_id: &[u8; 32]) -> Result<[u8; 32]> {
 	identity.validate()?;
 	nonzero(endpoint_id)?;
 	Ok(sp_crypto_hashing::blake2_256(&domain_encoded(
@@ -391,7 +431,7 @@ impl SealedPacket<'_> {
 /// Seal only to an authenticated, current certificate on the same product and
 /// network. A new message ID and RFC 9180 base-mode encapsulation are generated
 /// for each packet. Lifetime is explicit, never silently clamped.
-pub(crate) fn seal_packet(
+pub fn seal_packet(
 	keys: &RuntimeSecrets,
 	sender: &VerifiedAdvertisement,
 	recipient: &VerifiedAdvertisement,
@@ -457,7 +497,7 @@ pub(crate) fn seal_packet(
 /// preserve the admission token's identity, expiry, and message ID unchanged.
 #[derive(derive_more::Debug)]
 #[debug("OpenedPacket(<redacted>)")]
-pub(crate) struct OpenedPacket {
+pub struct OpenedPacket {
 	sender: VerifiedAdvertisement,
 	message_id: [u8; 32],
 	expires_at: u64,
@@ -466,28 +506,31 @@ pub(crate) struct OpenedPacket {
 }
 
 impl OpenedPacket {
+	/// Who sent the packet.
 	#[cfg(test)]
-	pub(crate) fn sender(&self) -> &VerifiedAdvertisement {
+	pub fn sender(&self) -> &VerifiedAdvertisement {
 		&self.sender
 	}
-	pub(crate) fn expires_at(&self) -> u64 {
+	/// When the packet stops being valid, in Unix seconds.
+	pub fn expires_at(&self) -> u64 {
 		self.expires_at
 	}
+	/// The message.
 	#[cfg(test)]
-	pub(crate) fn plaintext(&self) -> &[u8] {
+	pub fn plaintext(&self) -> &[u8] {
 		&self.plaintext
 	}
 
 	/// Consume only after `RuntimeSecrets::admit_replay` succeeds. Transfers the
 	/// private plaintext allocation without copying or removing zeroization.
-	pub(crate) fn into_parts(self) -> (VerifiedAdvertisement, [u8; 32], u64, Zeroizing<Vec<u8>>) {
+	pub fn into_parts(self) -> (VerifiedAdvertisement, [u8; 32], u64, Zeroizing<Vec<u8>>) {
 		(self.sender, self.message_id, self.expires_at, self.plaintext)
 	}
 }
 
 /// All envelope checks and signatures precede decryption. No unsealed fallback.
 /// The caller must not turn plaintext into effects until replay admission wins.
-pub(crate) fn open_packet(
+pub fn open_packet(
 	keys: &RuntimeSecrets,
 	local: &VerifiedAdvertisement,
 	bytes: &[u8],
@@ -768,18 +811,20 @@ impl ReplayWindow {
 /// extends expiry; forward corrections become the new anchor. Monotonic values
 /// are elapsed durations from a stable caller-owned origin, not wall timestamps.
 #[derive(Debug)]
-pub(crate) struct EffectiveClock {
+pub struct EffectiveClock {
 	anchor_wall: u64,
 	anchor_monotonic: Duration,
 	last_monotonic: Duration,
 }
 
 impl EffectiveClock {
-	pub(crate) fn new(wall: u64, monotonic: Duration) -> Self {
+	/// Starts at `wall`, read at the same moment as `monotonic`.
+	pub fn new(wall: u64, monotonic: Duration) -> Self {
 		Self { anchor_wall: wall, anchor_monotonic: monotonic, last_monotonic: monotonic }
 	}
 
-	pub(crate) fn now(&mut self, wall: u64, monotonic: Duration) -> Result<u64> {
+	/// The time in Unix seconds, never earlier than the last answer.
+	pub fn now(&mut self, wall: u64, monotonic: Duration) -> Result<u64> {
 		if monotonic < self.last_monotonic {
 			return Err(MediaProtocolError::ClockRegression);
 		}
@@ -802,543 +847,4 @@ impl EffectiveClock {
 }
 
 #[cfg(test)]
-mod tests {
-	use super::*;
-
-	const NOW: u64 = 1_800_000_000;
-
-	fn account(seed: u8) -> schnorrkel::Keypair {
-		MiniSecretKey::from_bytes(&[seed; 32])
-			.unwrap()
-			.expand_to_keypair(ExpansionMode::Ed25519)
-	}
-
-	fn fixture(seed: u8, capacity: usize) -> (RuntimeSecrets, VerifiedAdvertisement) {
-		let account = account(seed);
-		let identity = MediaIdentity {
-			network: [0x11; 32],
-			product_id: "vox.dot".into(),
-			account: account.public.to_bytes(),
-		};
-		let (encryption_secret, encryption_public) = MediaKem::derive_keypair(&[seed; 32]);
-		let keys = RuntimeSecrets {
-			identity,
-			endpoint_id: [seed; 32],
-			encryption_secret,
-			encryption_key: encryption_public.to_bytes().into(),
-			signing: MiniSecretKey::from_bytes(&[seed.wrapping_add(100); 32])
-				.unwrap()
-				.expand_to_keypair(ExpansionMode::Ed25519),
-			replay: ReplayWindow { capacity, entries: BTreeMap::new(), last_now: 0 },
-		};
-		let unsigned = keys.unsigned_advertisement(NOW, NOW + 600).unwrap();
-		let signature = account
-			.sign_simple(ACCOUNT_SIGNING_CONTEXT, &unsigned.account_signing_input())
-			.to_bytes();
-		let advertisement = unsigned.authenticate(signature, NOW).unwrap();
-		(keys, advertisement)
-	}
-
-	fn resign(packet: &mut SealedPacket<'_>, keys: &RuntimeSecrets) {
-		packet.signature = keys
-			.signing
-			.sign_simple(PACKET_SIGNING_CONTEXT, &packet.signing_input())
-			.to_bytes();
-	}
-
-	#[test]
-	fn authority_certification_rejects_unsigned_identity_and_lifetime_substitution() {
-		let (keys, advertisement) = fixture(1, 2);
-		let fields = &advertisement.0.fields;
-		let decoded = decode_unsigned_advertisement(&fields.encode(), &keys.identity, NOW).unwrap();
-		let signature = account(1)
-			.sign_simple(ACCOUNT_SIGNING_CONTEXT, &decoded.account_signing_input())
-			.to_bytes();
-		let certified = decoded.authenticate(signature, NOW).unwrap();
-		assert_eq!(certified.identity(), keys.identity);
-		for dimension in 0..3 {
-			let mut changed = fields.clone();
-			match dimension {
-				0 => changed.account = account(2).public.to_bytes(),
-				1 => changed.product_id = "other.dot".into(),
-				_ => changed.network = [0x22; 32],
-			}
-			assert_eq!(
-				decode_unsigned_advertisement(&changed.encode(), &keys.identity, NOW).unwrap_err(),
-				MediaProtocolError::WrongIdentity
-			);
-		}
-		let mut changed = fields.clone();
-		changed.expires_at += 1;
-		assert_eq!(
-			validate_unsigned_advertisement(&changed, &keys.identity, NOW).unwrap_err(),
-			MediaProtocolError::InvalidLifetime
-		);
-		changed.expires_at = NOW + 600;
-		changed.encryption_key = [0; 32];
-		assert_eq!(
-			validate_unsigned_advertisement(&changed, &keys.identity, NOW).unwrap_err(),
-			MediaProtocolError::InvalidKey
-		);
-		let mut trailing = fields.encode();
-		trailing.push(0);
-		assert_eq!(
-			decode_unsigned_advertisement(&trailing, &keys.identity, NOW).unwrap_err(),
-			MediaProtocolError::InvalidEncoding
-		);
-	}
-
-	#[test]
-	fn account_certificate_binds_all_identity_dimensions_and_signing_context() {
-		let (keys, advertisement) = fixture(1, 2);
-		let unsigned = &advertisement.0.fields;
-		let signer = account(1);
-		let substrate_signature =
-			signer.sign_simple(b"substrate", &unsigned.account_signing_input()).to_bytes();
-		assert_eq!(
-			unsigned.clone().authenticate(substrate_signature, NOW).unwrap_err(),
-			MediaProtocolError::InvalidSignature
-		);
-		let endpoint_signature = keys
-			.signing
-			.sign_simple(ACCOUNT_SIGNING_CONTEXT, &unsigned.account_signing_input())
-			.to_bytes();
-		assert_eq!(
-			unsigned.clone().authenticate(endpoint_signature, NOW).unwrap_err(),
-			MediaProtocolError::InvalidSignature
-		);
-
-		for dimension in 0..3 {
-			let mut changed = advertisement.0.clone();
-			match dimension {
-				0 => changed.fields.account = account(2).public.to_bytes(),
-				1 => changed.fields.product_id = "other.dot".into(),
-				_ => changed.fields.network = [0x22; 32],
-			}
-			let expected = changed.fields.identity();
-			assert_eq!(
-				decode_advertisement(&changed.encode(), &expected, NOW).unwrap_err(),
-				MediaProtocolError::InvalidSignature
-			);
-		}
-		let mut wrong_expected = keys.identity.clone();
-		wrong_expected.account = account(2).public.to_bytes();
-		assert_eq!(
-			decode_advertisement(&advertisement.0.encode(), &wrong_expected, NOW).unwrap_err(),
-			MediaProtocolError::WrongIdentity
-		);
-	}
-
-	#[test]
-	fn signed_certificates_still_reject_noncanonical_products_and_bad_keys() {
-		let (_, advertisement) = fixture(1, 2);
-		let signer = account(1);
-		for case in 0..5 {
-			let mut unsigned = advertisement.0.fields.clone();
-			let expected = match case {
-				0 => {
-					unsigned.product_id = "Vox.dot".into();
-					MediaProtocolError::InvalidProduct
-				},
-				1 => {
-					unsigned.signing_key = [0; 32];
-					MediaProtocolError::InvalidKey
-				},
-				2 => {
-					unsigned.encryption_key = [0; 32];
-					MediaProtocolError::InvalidKey
-				},
-				3 => {
-					unsigned.encryption_key = [0; 32];
-					unsigned.encryption_key[0] = 1;
-					MediaProtocolError::InvalidKey
-				},
-				_ => {
-					unsigned.encryption_key = [0; 32];
-					unsigned.encryption_key[31] = 0x80;
-					MediaProtocolError::InvalidKey
-				},
-			};
-			let signature = signer
-				.sign_simple(ACCOUNT_SIGNING_CONTEXT, &unsigned.account_signing_input())
-				.to_bytes();
-			assert_eq!(unsigned.authenticate(signature, NOW).unwrap_err(), expected);
-		}
-	}
-
-	#[test]
-	fn packet_signatures_and_aead_cover_the_complete_header_and_ciphertext() {
-		let (sender, sender_ad) = fixture(1, 2);
-		let (recipient, recipient_ad) = fixture(2, 2);
-		let wire =
-			seal_packet(&sender, &sender_ad, &recipient_ad, b"private SDP", NOW, NOW + 60).unwrap();
-		let opened = open_packet(&recipient, &recipient_ad, &wire, NOW).unwrap();
-		assert_eq!(opened.plaintext(), b"private SDP");
-		assert_eq!(opened.sender().identity(), sender.identity);
-
-		let mut packet = decode_packet(&wire).unwrap();
-		packet.header.message_id[0] ^= 1;
-		assert_eq!(
-			open_packet(&recipient, &recipient_ad, &packet.encode(), NOW).unwrap_err(),
-			MediaProtocolError::InvalidSignature
-		);
-		// Even a valid endpoint signature cannot transplant an old ciphertext
-		// under a newly signed header: the header is also HPKE AAD.
-		resign(&mut packet, &sender);
-		assert_eq!(
-			open_packet(&recipient, &recipient_ad, &packet.encode(), NOW).unwrap_err(),
-			MediaProtocolError::Decryption
-		);
-
-		let mut packet = decode_packet(&wire).unwrap();
-		let mut ciphertext = packet.ciphertext.to_vec();
-		ciphertext[0] ^= 1;
-		packet.ciphertext = &ciphertext;
-		assert_eq!(
-			open_packet(&recipient, &recipient_ad, &packet.encode(), NOW).unwrap_err(),
-			MediaProtocolError::InvalidSignature
-		);
-		resign(&mut packet, &sender);
-		assert_eq!(
-			open_packet(&recipient, &recipient_ad, &packet.encode(), NOW).unwrap_err(),
-			MediaProtocolError::Decryption
-		);
-	}
-
-	#[test]
-	fn packets_cannot_cross_product_network_account_or_endpoint_routes() {
-		let (sender, sender_ad) = fixture(1, 2);
-		let (recipient, recipient_ad) = fixture(2, 2);
-		let wire =
-			seal_packet(&sender, &sender_ad, &recipient_ad, b"offer", NOW, NOW + 60).unwrap();
-		for dimension in 0..4 {
-			let mut packet = decode_packet(&wire).unwrap();
-			let expected = match dimension {
-				0 => {
-					packet.header.sender.fields.product_id = "other.dot".into();
-					MediaProtocolError::WrongIdentity
-				},
-				1 => {
-					packet.header.sender.fields.network = [0x22; 32];
-					MediaProtocolError::WrongIdentity
-				},
-				2 => {
-					packet.header.recipient_account = sender.identity.account;
-					MediaProtocolError::WrongIdentity
-				},
-				_ => {
-					packet.header.recipient_endpoint = sender.endpoint_id;
-					MediaProtocolError::WrongEndpoint
-				},
-			};
-			resign(&mut packet, &sender);
-			assert_eq!(
-				open_packet(&recipient, &recipient_ad, &packet.encode(), NOW).unwrap_err(),
-				expected
-			);
-		}
-		let mut other_product = recipient_ad.0.fields.clone();
-		other_product.product_id = "other.dot".into();
-		let signature = account(2)
-			.sign_simple(ACCOUNT_SIGNING_CONTEXT, &other_product.account_signing_input())
-			.to_bytes();
-		let other_product = other_product.authenticate(signature, NOW).unwrap();
-		assert_eq!(
-			seal_packet(&sender, &sender_ad, &other_product, b"offer", NOW, NOW + 60).unwrap_err(),
-			MediaProtocolError::WrongIdentity
-		);
-	}
-
-	#[test]
-	fn restart_is_fenced_by_both_the_endpoint_and_receiver_secret() {
-		let (sender, sender_ad) = fixture(1, 2);
-		let (recipient, recipient_ad) = fixture(2, 2);
-		let wire =
-			seal_packet(&sender, &sender_ad, &recipient_ad, b"offer", NOW, NOW + 60).unwrap();
-		let (mut replacement, _) = fixture(3, 2);
-		replacement.identity = recipient.identity.clone();
-		let unsigned = replacement.unsigned_advertisement(NOW, NOW + 600).unwrap();
-		let signature = account(2)
-			.sign_simple(ACCOUNT_SIGNING_CONTEXT, &unsigned.account_signing_input())
-			.to_bytes();
-		let replacement_ad = unsigned.authenticate(signature, NOW).unwrap();
-		assert_eq!(
-			open_packet(&replacement, &replacement_ad, &wire, NOW).unwrap_err(),
-			MediaProtocolError::WrongEndpoint
-		);
-		let old_opened = open_packet(&recipient, &recipient_ad, &wire, NOW).unwrap();
-		assert_eq!(
-			replacement.admit_replay(&old_opened, NOW).unwrap_err(),
-			MediaProtocolError::WrongEndpoint
-		);
-
-		// Fault injection only: even an accidentally reused endpoint ID cannot
-		// make the replacement's distinct HPKE secret decrypt captured traffic.
-		replacement.endpoint_id = recipient.endpoint_id;
-		let unsigned = replacement.unsigned_advertisement(NOW, NOW + 600).unwrap();
-		let signature = account(2)
-			.sign_simple(ACCOUNT_SIGNING_CONTEXT, &unsigned.account_signing_input())
-			.to_bytes();
-		let replacement_ad = unsigned.authenticate(signature, NOW).unwrap();
-		assert_eq!(
-			open_packet(&replacement, &replacement_ad, &wire, NOW).unwrap_err(),
-			MediaProtocolError::Decryption
-		);
-	}
-
-	#[test]
-	fn bounded_decoding_rejects_trailing_nonminimal_and_attacker_sized_fields() {
-		let (sender, sender_ad) = fixture(1, 2);
-		let (recipient, recipient_ad) = fixture(2, 2);
-		let mut ad_bytes = sender_ad.0.encode();
-		ad_bytes.push(0);
-		assert_eq!(
-			decode_advertisement(&ad_bytes, &sender.identity, NOW).unwrap_err(),
-			MediaProtocolError::InvalidEncoding
-		);
-		let mut oversized_product = vec![1, 0];
-		oversized_product.extend_from_slice(&sender.identity.network);
-		Compact(u32::MAX).encode_to(&mut oversized_product);
-		assert_eq!(
-			decode_advertisement(&oversized_product, &sender.identity, NOW).unwrap_err(),
-			MediaProtocolError::SizeLimit
-		);
-		// Product length 7 must use single-byte compact mode, not two bytes.
-		let mut nonminimal = sender_ad.0.encode();
-		nonminimal.splice(34..35, [29, 0]);
-		assert_eq!(
-			decode_advertisement(&nonminimal, &sender.identity, NOW).unwrap_err(),
-			MediaProtocolError::InvalidEncoding
-		);
-
-		let wire =
-			seal_packet(&sender, &sender_ad, &recipient_ad, b"offer", NOW, NOW + 60).unwrap();
-		let mut trailing = wire.clone();
-		trailing.push(0);
-		assert_eq!(
-			open_packet(&recipient, &recipient_ad, &trailing, NOW).unwrap_err(),
-			MediaProtocolError::InvalidEncoding
-		);
-		let packet = decode_packet(&wire).unwrap();
-		let mut oversized_ciphertext = (&packet.header, &packet.encapsulated_key).encode();
-		Compact(u32::MAX).encode_to(&mut oversized_ciphertext);
-		assert_eq!(
-			open_packet(&recipient, &recipient_ad, &oversized_ciphertext, NOW).unwrap_err(),
-			MediaProtocolError::SizeLimit
-		);
-		assert_eq!(
-			open_packet(&recipient, &recipient_ad, &vec![0; MAX_PACKET_BYTES + 1], NOW)
-				.unwrap_err(),
-			MediaProtocolError::SizeLimit
-		);
-		assert_eq!(
-			seal_packet(
-				&sender,
-				&sender_ad,
-				&recipient_ad,
-				&vec![0; MAX_PLAINTEXT_BYTES + 1],
-				NOW,
-				NOW + 60
-			)
-			.unwrap_err(),
-			MediaProtocolError::SizeLimit
-		);
-	}
-
-	#[test]
-	fn signed_time_limits_fail_closed_at_future_expiry_and_overflow_boundaries() {
-		let (keys, advertisement) = fixture(1, 2);
-		assert_eq!(
-			keys.unsigned_advertisement(NOW, NOW + 601).unwrap_err(),
-			MediaProtocolError::InvalidLifetime
-		);
-		assert_eq!(
-			keys.unsigned_advertisement(NOW, NOW).unwrap_err(),
-			MediaProtocolError::InvalidLifetime
-		);
-		assert_eq!(
-			keys.unsigned_advertisement(u64::MAX - 60, u64::MAX).unwrap_err(),
-			MediaProtocolError::TimeOverflow
-		);
-		assert_eq!(
-			decode_advertisement(&advertisement.0.encode(), &keys.identity, NOW - 31).unwrap_err(),
-			MediaProtocolError::Future
-		);
-		assert_eq!(
-			decode_advertisement(&advertisement.0.encode(), &keys.identity, NOW + 631).unwrap_err(),
-			MediaProtocolError::Expired
-		);
-		assert_eq!(
-			decode_advertisement(&advertisement.0.encode(), &keys.identity, u64::MAX).unwrap_err(),
-			MediaProtocolError::TimeOverflow
-		);
-		let (recipient, recipient_ad) = fixture(2, 2);
-		let wire =
-			seal_packet(&keys, &advertisement, &recipient_ad, b"offer", NOW, NOW + 60).unwrap();
-		assert_eq!(
-			open_packet(&recipient, &recipient_ad, &wire, NOW - 31).unwrap_err(),
-			MediaProtocolError::Future
-		);
-		assert_eq!(
-			open_packet(&recipient, &recipient_ad, &wire, NOW + 91).unwrap_err(),
-			MediaProtocolError::Expired
-		);
-		assert_eq!(
-			seal_packet(&keys, &advertisement, &recipient_ad, b"offer", NOW, NOW + 61).unwrap_err(),
-			MediaProtocolError::InvalidLifetime
-		);
-		// Both certificates, not only the packet's own lifetime, bound expiry.
-		assert_eq!(
-			seal_packet(&keys, &advertisement, &recipient_ad, b"offer", NOW + 590, NOW + 620)
-				.unwrap_err(),
-			MediaProtocolError::InvalidLifetime
-		);
-	}
-
-	#[test]
-	fn replay_capacity_never_evicts_a_live_message_and_skew_is_retained() {
-		let (sender, sender_ad) = fixture(1, 2);
-		let (mut recipient, recipient_ad) = fixture(2, 1);
-		let first =
-			seal_packet(&sender, &sender_ad, &recipient_ad, b"first", NOW, NOW + 10).unwrap();
-		let second =
-			seal_packet(&sender, &sender_ad, &recipient_ad, b"second", NOW, NOW + 60).unwrap();
-		let first = open_packet(&recipient, &recipient_ad, &first, NOW).unwrap();
-		let second = open_packet(&recipient, &recipient_ad, &second, NOW).unwrap();
-		recipient.admit_replay(&first, NOW).unwrap();
-		assert_eq!(recipient.admit_replay(&first, NOW).unwrap_err(), MediaProtocolError::Replay);
-		assert_eq!(
-			recipient.admit_replay(&second, NOW).unwrap_err(),
-			MediaProtocolError::ReplayFull
-		);
-		assert_eq!(
-			recipient.admit_replay(&first, NOW + 40).unwrap_err(),
-			MediaProtocolError::Replay
-		);
-		assert_eq!(
-			recipient.admit_replay(&second, NOW + 40).unwrap_err(),
-			MediaProtocolError::ReplayFull
-		);
-		assert_eq!(
-			recipient.admit_replay(&first, NOW + 41).unwrap_err(),
-			MediaProtocolError::Expired
-		);
-		recipient.admit_replay(&second, NOW + 41).unwrap();
-		assert_eq!(
-			recipient.admit_replay(&second, NOW + 40).unwrap_err(),
-			MediaProtocolError::ClockRegression
-		);
-		assert_eq!(
-			recipient.admit_replay(&second, NOW + 41).unwrap_err(),
-			MediaProtocolError::Replay
-		);
-	}
-
-	#[test]
-	fn effective_clock_preserves_fractional_progress_and_forward_corrections() {
-		let mut clock = EffectiveClock::new(100, Duration::ZERO);
-		assert_eq!(clock.now(90, Duration::from_millis(900)).unwrap(), 100);
-		assert_eq!(clock.now(80, Duration::from_millis(1100)).unwrap(), 101);
-		assert_eq!(clock.now(200, Duration::from_millis(1200)).unwrap(), 200);
-		assert_eq!(clock.now(70, Duration::from_millis(2300)).unwrap(), 201);
-		assert_eq!(
-			clock.now(500, Duration::from_millis(2200)).unwrap_err(),
-			MediaProtocolError::ClockRegression
-		);
-		assert_eq!(clock.now(70, Duration::from_millis(3300)).unwrap(), 202);
-		let mut overflow = EffectiveClock::new(u64::MAX - 1, Duration::ZERO);
-		assert_eq!(
-			overflow.now(0, Duration::from_secs(2)).unwrap_err(),
-			MediaProtocolError::TimeOverflow
-		);
-	}
-
-	#[test]
-	fn golden_scale_records_and_domain_separated_topics() {
-		let unsigned = UnsignedAdvertisement {
-			version: 1,
-			network: [0x11; 32],
-			product_id: "vox.dot".into(),
-			account: [0x22; 32],
-			endpoint_id: [0x33; 32],
-			encryption_key: [0x44; 32],
-			signing_key: [0x55; 32],
-			issued_at: 0x0102030405060708,
-			expires_at: 0x1112131415161718,
-		};
-		let unsigned_bytes = hex::decode(concat!(
-			"0100",
-			"1111111111111111111111111111111111111111111111111111111111111111",
-			"1c766f782e646f74",
-			"2222222222222222222222222222222222222222222222222222222222222222",
-			"3333333333333333333333333333333333333333333333333333333333333333",
-			"4444444444444444444444444444444444444444444444444444444444444444",
-			"5555555555555555555555555555555555555555555555555555555555555555",
-			"08070605040302011817161514131211",
-		))
-		.unwrap();
-		let mut signing_bytes = b"truapi/media/advertisement/v1".to_vec();
-		signing_bytes.extend_from_slice(&unsigned_bytes);
-		assert_eq!(unsigned.account_signing_input(), signing_bytes);
-		let advertisement = MediaAdvertisement { fields: unsigned, signature: [0x66; 64] };
-		let mut advertisement_bytes = unsigned_bytes;
-		advertisement_bytes.extend_from_slice(&[0x66; 64]);
-		assert_eq!(advertisement.encode(), advertisement_bytes);
-		let header = PacketHeader {
-			version: 1,
-			sender: advertisement,
-			recipient_account: [0x77; 32],
-			recipient_endpoint: [0x88; 32],
-			message_id: [0x99; 32],
-			issued_at: 1,
-			expires_at: 2,
-		};
-		let mut header_bytes = vec![1, 0];
-		header_bytes.extend_from_slice(&advertisement_bytes);
-		header_bytes.extend_from_slice(&[0x77; 32]);
-		header_bytes.extend_from_slice(&[0x88; 32]);
-		header_bytes.extend_from_slice(&[0x99; 32]);
-		header_bytes.extend_from_slice(&[1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0]);
-		assert_eq!(header.encode(), header_bytes);
-		let mut info = b"truapi/media/hpke/v1".to_vec();
-		info.extend_from_slice(&[0x11; 32]);
-		info.extend_from_slice(b"\x1cvox.dot");
-		for field in [0x22, 0x33, 0x77, 0x88] {
-			info.extend_from_slice(&[field; 32]);
-		}
-		assert_eq!(hpke_info(&header), info);
-		let packet = SealedPacket {
-			header,
-			encapsulated_key: [0xaa; 32],
-			ciphertext: &[1, 2, 3],
-			signature: [0xbb; 64],
-		};
-		let mut packet_bytes = header_bytes;
-		packet_bytes.extend_from_slice(&[0xaa; 32]);
-		packet_bytes.extend_from_slice(&[12, 1, 2, 3]);
-		let mut packet_signing = b"truapi/media/packet/v1".to_vec();
-		packet_signing.extend_from_slice(&packet_bytes);
-		assert_eq!(packet.signing_input(), packet_signing);
-		packet_bytes.extend_from_slice(&[0xbb; 64]);
-		assert_eq!(packet.encode(), packet_bytes);
-
-		let identity = MediaIdentity {
-			network: [0x11; 32],
-			product_id: "vox.dot".into(),
-			account: hex::decode(
-				"d43593c715fdd31c61141abd04a99fd6822c8558854ccde39a5684e7a56da27d",
-			)
-			.unwrap()
-			.try_into()
-			.unwrap(),
-		};
-		assert_eq!(
-			hex::encode(advertisement_topic(&identity).unwrap()),
-			"c6b3f9e3eca8bd18aebfc43c01113bdbba23e32e026e3c6673c74f3aa60dc2f1"
-		);
-		assert_eq!(
-			hex::encode(inbox_topic(&identity, &[0x33; 32]).unwrap()),
-			"043744fdaed7c307c5354f1fd99a6ac3e1505cb17391ec7eec205f3f2e4c430a"
-		);
-	}
-}
+mod tests;

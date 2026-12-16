@@ -92,7 +92,8 @@ private func makeBridge(
         ? FailingProductStorage()
         : TrUAPILocalStorage.createProductLocalStorage(
             productId: productId,
-            defaults: makeTestDefaults(), storageDomain: UUID().uuidString
+            defaults: makeTestDefaults(),
+            storageDomain: UUID().uuidString
         )
     return RustProductExecutionBridge(dependencies: .init(
         productId: productId,
@@ -105,7 +106,10 @@ private func makeBridge(
         chainRegistry: chainRegistry,
         chainConnections: pool,
         productStorage: productStorage,
-        coreStorage: TrUAPILocalStorage.createCoreLocalStorage(defaults: makeTestDefaults(), storageDomain: UUID().uuidString),
+        coreStorage: TrUAPILocalStorage.createCoreLocalStorage(
+            defaults: makeTestDefaults(),
+            storageDomain: UUID().uuidString
+        ),
         confirmationPresenter: confirmationPresenter,
         preimageCache: preimageCache,
         hostProvider: hostProvider,
@@ -617,7 +621,7 @@ struct RustRuntimeBridgeTests {
         #expect(counter.count == 1)
     }
 
-    @Test func confirmationCancellationResolvesFalse() async {
+    @Test func confirmationCancellationResolvesFalse() async throws {
         let presenter = TrUAPIConfirmationPresenter(
             routerFacade: ProductRoutersFacade.worker()
         )
@@ -630,21 +634,21 @@ struct RustRuntimeBridgeTests {
             )
         )
         let task = Task {
-            await presenter.confirm(review: review)
+            try await presenter.confirm(review: review)
         }
         task.cancel()
-        let verdict = await task.value
+        let verdict = try await task.value
         #expect(!verdict)
     }
 
-    @Test func actionConfirmationWithoutPresentationDenies() async {
+    @Test func actionConfirmationWithoutPresentationDenies() async throws {
         let presenter = TrUAPIConfirmationPresenter(
             routerFacade: ProductRoutersFacade.worker()
         )
 
         let review = UserConfirmationReview
             .productSubtree(ProductSubtreeReview(productId: try! ProductId("test.product.dot")))
-        #expect(await presenter.confirm(review: review) == false)
+        #expect(try await presenter.confirm(review: review) == false)
     }
 
     // MARK: setExpandedCardCovered
@@ -711,10 +715,12 @@ struct RustRuntimeBridgeTests {
             chainConnections: pool,
             productStorage: TrUAPILocalStorage.createProductLocalStorage(
                 productId: try! ProductId("test.dot"),
-                defaults: makeTestDefaults(), storageDomain: UUID().uuidString
+                defaults: makeTestDefaults(),
+                storageDomain: UUID().uuidString
             ),
             coreStorage: TrUAPILocalStorage.createCoreLocalStorage(
-                defaults: makeTestDefaults(), storageDomain: UUID().uuidString
+                defaults: makeTestDefaults(),
+                storageDomain: UUID().uuidString
             ),
             confirmationPresenter: MockConfirmationPresenter(),
             preimageCache: TrUAPIPreimageCache { _ in nil },
@@ -724,11 +730,12 @@ struct RustRuntimeBridgeTests {
         ))
 
         #expect(pool.eventHandler == nil)
+
         let execution = MockProductExecution()
         bridge.attach(execution)
+
         #expect(pool.eventHandler === bridge)
     }
-
 
     /// After `attach`, chain notify-backs route to the opened execution.
     @Test func chainEventForwardingRoutesToAttachedExecution() {

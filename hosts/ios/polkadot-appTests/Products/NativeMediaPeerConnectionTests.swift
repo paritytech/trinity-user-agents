@@ -13,8 +13,11 @@ struct NativeMediaPeerConnectionTests {
         configuration.iceTransportPolicy = .all
         configuration.iceCandidatePoolSize = 8
         if withServers {
-            configuration.iceServers = [RTCIceServer(urlStrings: ["turn:relay.example:3478"],
-                username: "test", credential: "test")]
+            configuration.iceServers = [RTCIceServer(
+                urlStrings: ["turn:relay.example:3478"],
+                username: "test",
+                credential: "test"
+            )]
         }
         return configuration
     }
@@ -46,8 +49,14 @@ struct NativeMediaPeerConnectionTests {
         let connection = try makeNativeMediaPeerConnection(configuration: configuration()) { configuration in
             attempts += 1
             if attempts == 1 { return nil }
-            return factory.peerConnection(with: configuration,
-                constraints: RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil), delegate: nil)
+            return factory.peerConnection(
+                with: configuration,
+                constraints: RTCMediaConstraints(
+                    mandatoryConstraints: nil,
+                    optionalConstraints: nil
+                ),
+                delegate: nil
+            )
         }
         defer { connection?.close() }
         #expect(connection != nil)
@@ -58,13 +67,22 @@ struct NativeMediaPeerConnectionTests {
     func malformedServerRetriesDirectly() throws {
         let factory = RTCPeerConnectionFactory()
         let configuration = configuration()
-        configuration.iceServers = [RTCIceServer(urlStrings: ["turn:"],
-            username: "test", credential: "test")]
+        configuration.iceServers = [RTCIceServer(
+            urlStrings: ["turn:"],
+            username: "test",
+            credential: "test"
+        )]
         var attempts = 0
         let connection = try makeNativeMediaPeerConnection(configuration: configuration) { configuration in
             attempts += 1
-            return factory.peerConnection(with: configuration,
-                constraints: RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil), delegate: nil)
+            return factory.peerConnection(
+                with: configuration,
+                constraints: RTCMediaConstraints(
+                    mandatoryConstraints: nil,
+                    optionalConstraints: nil
+                ),
+                delegate: nil
+            )
         }
         defer { connection?.close() }
         #expect(connection != nil)
@@ -79,7 +97,7 @@ struct NativeMediaPeerConnectionTests {
         #expect(throws: Failure.direct) {
             try makeNativeMediaPeerConnection(configuration: configuration(withServers: configured)) { _ in
                 attempts += 1
-                if configured && attempts == 1 { return nil }
+                if configured, attempts == 1 { return nil }
                 throw Failure.direct
             }
         }
@@ -131,103 +149,104 @@ struct NativeMediaHalfTrickleTests {
     func gatheredCandidatesAreNotTrickled() {
         var ice = NativeMediaLocalIce()
         ice.begin()
-        #expect(!ice.candidate(candidate()))
-        #expect(ice.publish(sdp()).isEmpty)
+        #expect(ice.candidate(candidate()) == false)
+        #expect(ice.publish(sdp()) == [])
         // Callback serialization carries extensions absent from the SDP.
-        #expect(!ice.candidate(candidate()))
-        #expect(ice.candidate(candidate(port: 5001)))
-        #expect(!ice.candidate(candidate(port: 5001)))
+        #expect(ice.candidate(candidate()) == false)
+        #expect(ice.candidate(candidate(port: 5_001)) == true)
+        #expect(ice.candidate(candidate(port: 5_001)) == false)
     }
 
     @Test("A candidate arriving after the SDP snapshot is retained in description-first order")
     func snapshotBoundaryPreservesLateCandidates() {
         var ice = NativeMediaLocalIce()
-        #expect(!ice.candidate(candidate()))
-        #expect(!ice.candidate(candidate(port: 5001)))
-        #expect(!ice.candidate(candidate(mline: 1)))
+        #expect(ice.candidate(candidate()) == false)
+        #expect(ice.candidate(candidate(port: 5_001)) == false)
+        #expect(ice.candidate(candidate(mline: 1)) == false)
         let late = ice.publish(sdp())
         #expect(late.map(\.sdpMLineIndex) == [0, 1])
         #expect(late[0].sdp.contains(" 5001 typ host"))
         #expect(late[1].sdp.contains(" 5000 typ host"))
-        #expect(!ice.candidate(candidate(port: 5001)))
+        #expect(ice.candidate(candidate(port: 5_001)) == false)
     }
 
     @Test("The deadline may publish an empty candidate snapshot and later ICE still trickles")
     func partialGatheringStillTrickles() {
         var ice = NativeMediaLocalIce()
-        #expect(ice.publish(sdp(includeCandidate: false)).isEmpty)
-        #expect(ice.candidate(candidate()))
-        #expect(!ice.candidate(candidate()))
+        #expect(ice.publish(sdp(includeCandidate: false)) == [])
+        #expect(ice.candidate(candidate()) == true)
+        #expect(ice.candidate(candidate()) == false)
     }
 
     @Test("Answers and later offers reopen the gate; restarted ICE rejects stale credentials")
     func subsequentDescriptionsUseTheirOwnGeneration() {
         var ice = NativeMediaLocalIce()
-        #expect(ice.publish(sdp()).isEmpty)
+        #expect(ice.publish(sdp()) == [])
         ice.begin()
-        #expect(!ice.candidate(candidate(port: 5002)))
-        #expect(!ice.candidate(candidate(ufrag: "restart")))
-        #expect(ice.publish(sdp(ufrag: "restart")).isEmpty)
-        #expect(!ice.candidate(candidate(port: 5003)))
-        #expect(!ice.candidate(candidate(ufrag: "restart")))
-        #expect(ice.candidate(candidate(ufrag: "restart", port: 5004)))
+        #expect(ice.candidate(candidate(port: 5_002)) == false)
+        #expect(ice.candidate(candidate(ufrag: "restart")) == false)
+        #expect(ice.publish(sdp(ufrag: "restart")) == [])
+        #expect(ice.candidate(candidate(port: 5_003)) == false)
+        #expect(ice.candidate(candidate(ufrag: "restart")) == false)
+        #expect(ice.candidate(candidate(ufrag: "restart", port: 5_004)) == true)
     }
 
     @Test("Per-media ICE credentials override session credentials")
     func mediaCredentialsOverrideSessionCredentials() {
         var ice = NativeMediaLocalIce()
         let description = sdp() + "a=ice-ufrag:video\r\n"
-        #expect(ice.publish(description).isEmpty)
-        #expect(!ice.candidate(candidate(mline: 1)))
-        #expect(ice.candidate(candidate(ufrag: "video", mline: 1)))
+        #expect(ice.publish(description) == [])
+        #expect(ice.candidate(candidate(mline: 1)) == false)
+        #expect(ice.candidate(candidate(ufrag: "video", mline: 1)) == true)
     }
 
     @Test("Cancellation discards buffered and future callbacks until a new negotiation")
     func cancellationDiscardsCandidates() {
         var ice = NativeMediaLocalIce()
-        #expect(!ice.candidate(candidate()))
+        #expect(ice.candidate(candidate()) == false)
         ice.cancel()
-        #expect(!ice.candidate(candidate(port: 5001)))
+        #expect(ice.candidate(candidate(port: 5_001)) == false)
         ice.begin()
-        #expect(ice.publish(sdp(includeCandidate: false)).isEmpty)
-        #expect(ice.candidate(candidate(port: 5002)))
+        #expect(ice.publish(sdp(includeCandidate: false)) == [])
+        #expect(ice.candidate(candidate(port: 5_002)) == true)
     }
 
     @Test("Pending candidate capacity drops excess even when buffered duplicates are embedded")
     func pendingCandidateCapacity() {
         var ice = NativeMediaLocalIce()
-        for _ in 0..<nativeMediaLocalCandidateLimit {
-            #expect(!ice.candidate(candidate()))
+        for _ in 0 ..< nativeMediaLocalCandidateLimit {
+            #expect(ice.candidate(candidate()) == false)
         }
-        #expect(!ice.candidate(candidate(port: 5001)))
-        #expect(ice.publish(sdp()).isEmpty)
+        #expect(ice.candidate(candidate(port: 5_001)) == false)
+        #expect(ice.publish(sdp()) == [])
         // Overflow was not retained; callbacks after publication may still use
         // the remaining advertised budget.
-        #expect(ice.candidate(candidate(port: 5002)))
+        #expect(ice.candidate(candidate(port: 5_002)) == true)
         ice.begin()
-        #expect(!ice.candidate(candidate(ufrag: "restart", port: 5003)))
+        #expect(ice.candidate(candidate(ufrag: "restart", port: 5_003)) == false)
         #expect(ice.publish(sdp(ufrag: "restart")).count == 1)
     }
 
     @Test("Embedded and continually gathered candidates share a bounded generation budget")
     func advertisedCandidateCapacityResets() {
         var ice = NativeMediaLocalIce()
-        #expect(ice.publish(sdp()).isEmpty)
-        for index in 0..<(nativeMediaLocalCandidateLimit - 1) {
-            #expect(ice.candidate(candidate(port: 5001 + index)))
+        #expect(ice.publish(sdp()) == [])
+        for index in 0 ..< (nativeMediaLocalCandidateLimit - 1) {
+            #expect(ice.candidate(candidate(port: 5_001 + index)) == true)
         }
-        #expect(!ice.candidate(candidate(port: 5000 + nativeMediaLocalCandidateLimit)))
-        #expect(!ice.candidate(candidate()))
+        #expect(ice.candidate(candidate(port: 5_000 + nativeMediaLocalCandidateLimit)) == false)
+        #expect(ice.candidate(candidate()) == false)
         ice.begin()
-        #expect(ice.publish(sdp(ufrag: "restart")).isEmpty)
-        #expect(ice.candidate(candidate(ufrag: "restart", port: 6000)))
-        #expect(!ice.candidate(candidate(ufrag: "first", port: 6001)))
+        #expect(ice.publish(sdp(ufrag: "restart")) == [])
+        #expect(ice.candidate(candidate(ufrag: "restart", port: 6_000)) == true)
+        #expect(ice.candidate(candidate(ufrag: "first", port: 6_001)) == false)
     }
 
-    private func candidate(ufrag: String = "first", port: Int = 5000, mline: Int32 = 0) -> RTCIceCandidate {
+    private func candidate(ufrag: String = "first", port: Int = 5_000, mline: Int32 = 0) -> RTCIceCandidate {
         RTCIceCandidate(
             sdp: "candidate:1 1 udp 1234 192.0.2.1 \(port) typ host generation 0 ufrag \(ufrag) network-cost 10",
-            sdpMLineIndex: mline, sdpMid: String(mline))
+            sdpMLineIndex: mline, sdpMid: String(mline)
+        )
     }
 
     private func sdp(ufrag: String = "first", includeCandidate: Bool = true) -> String {

@@ -180,6 +180,7 @@ fn internal_bindings_keep_typed_calls_separate_and_immutable() {
 			.contains("S.Result(T.VersionedSharedResponse, T.VersionedSharedError).dec(payload)")
 	);
 	assert!(internal.contains("signal: options?.signal"));
+	assert!(internal.contains("timeoutMs: options?.timeoutMs"));
 	assert!(internal.contains("Object.freeze(ThingClient.prototype)"));
 	assert!(internal.contains("thing: Object.freeze(new ThingClient(transport))"));
 	assert!(internal.contains("return Object.freeze({"));

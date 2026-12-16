@@ -19,6 +19,8 @@ use crate::{
 			CreateTransactionRequest, CreateTransactionResponse,
 			CreateTransactionWithLegacyAccountRequest, GetAccountAliasResponse, HonourOperation,
 			HonourResponse, HonourStatusQuery, HonourStatusResponse, ListRingVrfKeysResponse,
+			MediaEndpointCertificationError, MediaEndpointCertificationRequest,
+			MediaEndpointCertificationResponse,
 			ProductRequest, ProductSubtreeRequest, ProductSubtreeResponse,
 			RegisterRingVrfKeyResponse, RemoteMessage, ResourceAllocationRequest,
 			ResourceAllocationResponse, RingVrfSignResponse, RotateSessionError,
@@ -522,6 +524,26 @@ impl SsoAccountHolderService {
 			.resolve()
 			.await
 			.map_err(|err| err.to_string())
+	}
+
+	/// Sign a calling endpoint's advertisement with the named product's
+	/// account, without asking the user.
+	async fn media_endpoint_certification(
+		&self,
+		cx: &SsoRequestContext,
+		request: MediaEndpointCertificationRequest,
+	) -> MediaEndpointCertificationResponse {
+		self.wallet
+			.sign_encoded_media_advertisement(
+				&cx.session,
+				&request.product_id,
+				&request.unsigned_advertisement,
+			)
+			.map_err(|error| match error {
+				AuthorityError::Disconnected => MediaEndpointCertificationError::Disconnected,
+				AuthorityError::Rejected => MediaEndpointCertificationError::Rejected,
+				_ => MediaEndpointCertificationError::Unavailable,
+			})
 	}
 
 	/// Register a ring-VRF key owned by the calling product.

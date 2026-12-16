@@ -1,16 +1,14 @@
-//! Private Media signing under the active wallet's lifecycle fence.
+//! Signing for calls with the wallet's own keys.
 
 use parity_scale_codec::Encode;
-use schnorrkel::Keypair;
 use truapi::latest;
 
-use super::{WalletAccountHolder, WalletKeys};
+use super::WalletAccountHolder;
 use crate::{
 	host_logic::{
 		media_protocol::{
-			ACCOUNT_SIGNING_CONTEXT, MAX_PRODUCT_ID_BYTES, MAX_UNSIGNED_ADVERTISEMENT_BYTES,
-			MediaIdentity, UnsignedAdvertisement, decode_unsigned_advertisement,
-			validate_unsigned_advertisement,
+			ACCOUNT_SIGNING_CONTEXT, MAX_PRODUCT_ID_BYTES, MediaIdentity, UnsignedAdvertisement,
+			decode_unsigned_advertisement, validate_unsigned_advertisement,
 		},
 		statement_store::sign_statement_fields,
 	},
@@ -20,63 +18,73 @@ use crate::{
 };
 
 impl WalletAccountHolder {
-	fn media_account_keypair(
+	/// Sign `advertisement` with the `Index(0)` account of the product it
+	/// names, or fail `Rejected` when it names another account or network, or
+	/// a product under an id the stack does not serve it under.
+	pub fn sign_media_advertisement(
 		&self,
-		keys: &WalletKeys,
+		session: &AuthoritySession,
+		advertisement: &UnsignedAdvertisement,
+	) -> Result<[u8; 64], AuthorityError> {
+		self.sign_checked_advertisement(session, &advertisement.product_id, |identity| {
+			validate_unsigned_advertisement(advertisement, identity, current_unix_secs())
+				.ok()
+				.map(|()| advertisement.clone())
+		})
+	}
+
+	/// Like [`Self::sign_media_advertisement`], for the bytes a paired host
+	/// sent for `product_id`.
+	pub fn sign_encoded_media_advertisement(
+		&self,
+		session: &AuthoritySession,
 		product_id: &str,
-	) -> Result<(MediaIdentity, Keypair), AuthorityError> {
-		if product_id.is_empty() || product_id.len() > MAX_PRODUCT_ID_BYTES {
+		advertisement: &[u8],
+	) -> Result<[u8; 64], AuthorityError> {
+		self.sign_checked_advertisement(session, product_id, |identity| {
+			decode_unsigned_advertisement(advertisement, identity, current_unix_secs()).ok()
+		})
+	}
+
+	fn sign_checked_advertisement(
+		&self,
+		session: &AuthoritySession,
+		product_id: &str,
+		check: impl FnOnce(&MediaIdentity) -> Option<UnsignedAdvertisement>,
+	) -> Result<[u8; 64], AuthorityError> {
+		if product_id.len() > MAX_PRODUCT_ID_BYTES {
 			return Err(AuthorityError::Rejected);
 		}
-		let canonical = product_id.parse::<ProductId>().map_err(|_| AuthorityError::Rejected)?;
-		if canonical.as_str() != product_id {
+		let named = product_id.parse::<ProductId>().map_err(|_| AuthorityError::Rejected)?;
+		let served = self.serve(named).map_err(|_| AuthorityError::Rejected)?;
+		if served.as_str() != product_id {
 			return Err(AuthorityError::Rejected);
 		}
-		let account = latest::ProductAccountId {
-			dot_ns_identifier: canonical,
+		let slot_zero = latest::ProductAccountId {
+			dot_ns_identifier: served.into_inner(),
 			derivation_index: latest::DerivationIndex::Index(0),
 		};
-		let keypair = keys.product_keypair(&account)?;
-		let identity = MediaIdentity {
-			network: self.services.statement_store.genesis_hash(),
-			product_id: product_id.to_owned(),
-			account: keypair.public.to_bytes(),
-		};
-		Ok((identity, keypair))
-	}
-
-	pub(crate) fn certify_local_media_endpoint(
-		&self,
-		session: &AuthoritySession,
-		unsigned: UnsignedAdvertisement,
-	) -> Result<[u8; 64], AuthorityError> {
 		self.with_keys(session, |keys| {
-			let (expected, keypair) = self.media_account_keypair(keys, &unsigned.product_id)?;
-			validate_unsigned_advertisement(&unsigned, &expected, current_unix_secs())
-				.map_err(|_| AuthorityError::Rejected)?;
-			Ok(sign_advertisement(&keypair, &unsigned))
+			let keypair = keys.product_keypair(&slot_zero)?;
+			let identity = MediaIdentity {
+				network: self.services.stack().chains().people,
+				product_id: product_id.to_owned(),
+				account: keypair.public.to_bytes(),
+			};
+			let advertisement = check(&identity).ok_or(AuthorityError::Rejected)?;
+			Ok(keypair
+				.secret
+				.sign_simple(
+					ACCOUNT_SIGNING_CONTEXT,
+					&advertisement.account_signing_input(),
+					&keypair.public,
+				)
+				.to_bytes())
 		})
 	}
 
-	/// Bind the outer SSO label to the canonical, bounded Index(0) payload.
-	pub(crate) fn certify_encoded_media_endpoint(
-		&self,
-		session: &AuthoritySession,
-		product_id: &str,
-		payload: &[u8],
-	) -> Result<[u8; 64], AuthorityError> {
-		if payload.len() > MAX_UNSIGNED_ADVERTISEMENT_BYTES {
-			return Err(AuthorityError::Rejected);
-		}
-		self.with_keys(session, |keys| {
-			let (expected, keypair) = self.media_account_keypair(keys, product_id)?;
-			let unsigned = decode_unsigned_advertisement(payload, &expected, current_unix_secs())
-				.map_err(|_| AuthorityError::Rejected)?;
-			Ok(sign_advertisement(&keypair, &unsigned))
-		})
-	}
-
-	pub(crate) fn sign_local_media_statement(
+	/// See [`crate::runtime::authority::AccountHolder::sign_media_statement`].
+	pub fn sign_media_packet(
 		&self,
 		session: &AuthoritySession,
 		payload: Vec<u8>,
@@ -88,16 +96,7 @@ impl WalletAccountHolder {
 			let keypair = keys.identity_keypair()?;
 			sign_statement_fields(keypair.secret.to_bytes(), keypair.public.to_bytes(), fields)
 				.map(|fields| fields.encode())
-				.map_err(|_| AuthorityError::Unavailable {
-					reason: "Media statement signing unavailable".to_string(),
-				})
+				.map_err(|error| AuthorityError::Unknown { reason: error.to_string() })
 		})
 	}
-}
-
-fn sign_advertisement(keypair: &Keypair, unsigned: &UnsignedAdvertisement) -> [u8; 64] {
-	keypair
-		.secret
-		.sign_simple(ACCOUNT_SIGNING_CONTEXT, &unsigned.account_signing_input(), &keypair.public)
-		.to_bytes()
 }

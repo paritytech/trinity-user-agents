@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.net.Uri
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.RenderProcessGoneDetail
@@ -28,6 +29,7 @@ import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.CallingPro
 import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.FixedProductId
 import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.UrlDerivedProductId
 import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.navigation.NavigationPolicy
+import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.ProductTrUAPIHostBridge
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -35,8 +37,6 @@ import uniffi.truapi.ExecutableKind
 import uniffi.truapi.ProductId
 import uniffi.truapi.ProductSource
 import kotlin.time.Duration.Companion.seconds
-import android.net.Uri
-import io.paritytech.polkadotapp.feature_products_impl.domain.truapi.ProductTrUAPIHostBridge
 
 /**
  * Visible WebView provider for SPA browser and Explore environments.
@@ -134,7 +134,8 @@ class BrowserWebViewProvider @AssistedInject constructor(
                 domStorageEnabled = true
                 allowFileAccess = false
                 allowContentAccess = false
-                // Native Media owns capture; ordinary media playback does not require a gesture.
+                // A camera preview is a MediaStream in an autoplaying <video>; the default gesture
+                // requirement would keep it black even once the capture permission is granted.
                 mediaPlaybackRequiresUserGesture = false
             }
 
@@ -155,6 +156,8 @@ class BrowserWebViewProvider @AssistedInject constructor(
     fun useTrUAPIPermissions(productId: ProductId, execution: TrUAPIProductExecution) {
         permissionClient.useTrUAPIPermissions(productId, execution, scope)
     }
+
+    val hasLiveCall: Boolean get() = nativeBridge?.hasLiveCall == true
 
     fun bindTrUAPILifecycle(bridge: ProductTrUAPIHostBridge) {
         nativeBridge = bridge
@@ -205,8 +208,7 @@ class BrowserWebViewProvider @AssistedInject constructor(
             val initial = Uri.parse(initialUrl)
             val target = Uri.parse(url)
             if (target.scheme != initial.scheme || target.encodedAuthority != initial.encodedAuthority) {
-                nativeBridge?.stop()
-                nativeBridge = null
+                nativeBridge?.endCalls()
             }
             permissionClient.onPageStarted(view, url, favicon)
             innerClient.onPageStarted(view, url, favicon)
@@ -228,7 +230,7 @@ class BrowserWebViewProvider @AssistedInject constructor(
         }
 
         override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail?): Boolean {
-            nativeBridge?.releaseMedia()
+            nativeBridge?.endCalls()
             replaceDeadWebView(view, scope, initialUrl)
             return true
         }

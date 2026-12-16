@@ -73,7 +73,7 @@ private extension WebRTCConfigFactory {
         let (stream, continuation) = AsyncThrowingStream<TURNCredentials, Error>.makeStream()
         let provider = Task { [turnService] in
             do {
-                continuation.yield(try await turnService.issueCredentials())
+                try await continuation.yield(turnService.issueCredentials())
                 continuation.finish()
             } catch {
                 continuation.finish(throwing: error)

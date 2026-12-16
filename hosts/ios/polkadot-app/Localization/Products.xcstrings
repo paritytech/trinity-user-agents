@@ -353,6 +353,17 @@
         }
       }
     },
+    "app.permission.calling.title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Calling"
+          }
+        }
+      }
+    },
     "app.permission.capability.biometrics": {
       "extractionState": "manual",
       "localizations": {
@@ -470,6 +481,50 @@
           "stringUnit": {
             "state": "translated",
             "value": "Chain Transactions"
+          }
+        }
+      }
+    },
+    "app.permission.media.blockedBySystem": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "iOS access is blocked. Enable it in system Settings."
+          }
+        }
+      }
+    },
+    "app.permission.media.status.allowed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allowed"
+          }
+        }
+      }
+    },
+    "app.permission.media.status.ask": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ask"
+          }
+        }
+      }
+    },
+    "app.permission.media.status.denied": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Denied"
           }
         }
       }
@@ -655,6 +710,237 @@
         }
       }
     },
+    "media.call.end": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "End"
+          }
+        }
+      }
+    },
+    "media.call.status.active": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Call active"
+          }
+        }
+      }
+    },
+    "media.call.status.preparing": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preparing call"
+          }
+        }
+      }
+    },
+    "media.call.stopCalls": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stop calls"
+          }
+        }
+      }
+    },
+    "media.call.stopScreen": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stop screen"
+          }
+        }
+      }
+    },
+    "media.call.tracks": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mic %1$(microphone)@ · Camera %2$(camera)@ · Screen %3$(screen)@"
+          }
+        }
+      }
+    },
+    "media.prompt.allow": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allow"
+          }
+        }
+      }
+    },
+    "media.prompt.calls.body": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$(productId)@ may place and receive calls with this profile. Microphone, camera and screen sharing are separate choices."
+          }
+        }
+      }
+    },
+    "media.prompt.calls.title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allow calls?"
+          }
+        }
+      }
+    },
+    "media.prompt.camera.body": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$(productId)@ may use your camera during calls."
+          }
+        }
+      }
+    },
+    "media.prompt.camera.title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allow camera?"
+          }
+        }
+      }
+    },
+    "media.prompt.deny": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Deny"
+          }
+        }
+      }
+    },
+    "media.prompt.microphone.body": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$(productId)@ may use your microphone during calls."
+          }
+        }
+      }
+    },
+    "media.prompt.microphone.title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allow microphone?"
+          }
+        }
+      }
+    },
+    "media.prompt.notNow": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not now"
+          }
+        }
+      }
+    },
+    "media.screen.cancel": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancel screen sharing"
+          }
+        }
+      }
+    },
+    "media.screen.prompt": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Share your screen with %1$(productId)@\nChoose Start Broadcast below."
+          }
+        }
+      }
+    },
+    "media.track.interrupted": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "interrupted"
+          }
+        }
+      }
+    },
+    "media.track.off": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "off"
+          }
+        }
+      }
+    },
+    "media.track.on": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "on"
+          }
+        }
+      }
+    },
+    "media.track.starting": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "starting"
+          }
+        }
+      }
+    },
     "paymentRequest.title": {
       "extractionState": "manual",
       "localizations": {
@@ -717,6 +1003,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Lets it see how much you have available to spend."
+          }
+        }
+      }
+    },
+    "permission.body.calling": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lets it place and receive calls with this profile."
           }
         }
       }

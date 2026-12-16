@@ -3,12 +3,14 @@ package io.paritytech.polkadotapp.feature_products_impl.domain.truapi
 import io.parity.truapi.HostCoreStorage
 import io.parity.truapi.HostStorage
 import io.paritytech.polkadotapp.common.data.storage.preferences.encrypted.EncryptedPreferences
-import uniffi.truapi.HostLocalStorageReadException
-import uniffi.truapi.HostRejection
-import uniffi.truapi.ProductId
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import timber.log.Timber
+import uniffi.truapi.HostLocalStorageReadException
+import uniffi.truapi.HostRejection
+import uniffi.truapi.ProductId
+import uniffi.truapi.nativeDescribeCoreStorageKey
 
 /**
  * Product-scoped storage for the Rust core, encrypted at rest.
@@ -55,9 +57,7 @@ class EncryptedHostCoreStorage(
     override suspend fun read(key: ByteArray): ByteArray? = coreCall {
         val field = qualify(key)
         if (!preferences.hasKey(field)) return@coreCall null
-        val stored = requireNotNull(preferences.getDecryptedString(field))
-        check(stored.startsWith(VALUE_TAG)) { "Invalid core storage envelope" }
-        requireNotNull(decodeOrNull(stored.removePrefix(VALUE_TAG))) { "Invalid core storage bytes" }
+        readValue(preferences, field) ?: missIfRecoverable(key)
     }
 
     override suspend fun write(key: ByteArray, value: ByteArray) = coreCall {
@@ -70,6 +70,15 @@ class EncryptedHostCoreStorage(
         changes.update { it + 1 }
     }
 
+    // The core asks again or fetches again for these slots. For any other slot it would take a miss for a first run
+    // and replace a key, a session or a ledger that may only be unreadable right now.
+    private fun missIfRecoverable(key: ByteArray): ByteArray? {
+        val kind = nativeDescribeCoreStorageKey(key).kind
+        check(kind in RECOVERABLE_SLOTS) { "Core storage slot $kind does not decrypt" }
+        Timber.w("truapi.core_storage: %s does not decrypt, reading it as missing", kind)
+        return null
+    }
+
     private inline fun <T> coreCall(block: () -> T): T = try {
         block()
     } catch (error: Exception) {
@@ -80,6 +89,14 @@ class EncryptedHostCoreStorage(
 
     companion object {
         private const val CORE_NAMESPACE = "truapi/core"
+        private val RECOVERABLE_SLOTS = setOf(
+            "PermissionAuthorization",
+            "ProductManifest",
+            "WorkerManifest",
+            "AppManifest",
+            "FundingSupport",
+            "ProductSubtree",
+        )
         private val changes = MutableStateFlow(0L)
         val storageChanges = changes.asStateFlow()
     }
@@ -90,8 +107,8 @@ class EncryptedHostCoreStorage(
  * Shared preferences are excluded from backups, and the AndroidKeyStore key
  * wrapping them never leaves the device.
  *
- * Unlike core storage, a stored value that no longer decrypts is an error, not
- * a miss: the core must not mistake an unreadable secret for an unknown key.
+ * A stored value that no longer decrypts is an error, not a miss: the core must
+ * not mistake an unreadable secret for an unknown key.
  */
 class EncryptedHostValues(
     private val preferences: EncryptedPreferences,

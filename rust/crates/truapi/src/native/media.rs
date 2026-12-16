@@ -162,8 +162,8 @@ impl Drop for NativeMediaStream {
 	}
 }
 
-pub(super) struct MediaCallbackPlatform {
-	pub(super) callbacks: Arc<dyn NativeMediaCallbacks>,
+pub struct MediaCallbackPlatform {
+	pub callbacks: Arc<dyn NativeMediaCallbacks>,
 }
 
 #[async_trait]

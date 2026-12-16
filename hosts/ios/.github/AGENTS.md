@@ -162,6 +162,9 @@ Fastlane configuration selection:
 | Safetynet | `io.parity.polkadotapp.safety` | `io.parity.polkadotapp.safety.NotificationServiceExtension` | `match AppStore` |
 | Production | `io.parity.polkadotapp` | `io.parity.polkadotapp.NotificationServiceExtension` | `match AppStore` |
 
+Each environment also signs the screen sharing extension, `<Bundle ID>.MediaBroadcastExtension`.
+Fastlane derives its identifier and profile name from the app's, so it has no environment variables.
+
 `Safetynet` compiles the Release feature set with the environment flags
 `-DNIGHTLY -DTESTNET_FEATURE`, so it is what Release ships, run against the nightly chains —
 under its own identity so it installs next to the production app. `nightly_distribution.yml`

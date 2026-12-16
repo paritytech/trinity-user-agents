@@ -13,41 +13,48 @@ import android.os.Looper
 import android.webkit.WebView
 import androidx.core.content.ContextCompat
 import dagger.hilt.android.qualifiers.ApplicationContext
+import io.paritytech.polkadotapp.tools_media_connection_api.domain.CallAudioOwnership
+import io.paritytech.polkadotapp.tools_media_connection_api.domain.nativeMedia.NativeMediaBackend
+import io.paritytech.polkadotapp.tools_media_connection_api.domain.nativeMedia.NativeMediaBackendFactory
 import io.paritytech.polkadotapp.tools_media_connection_impl.WebRtcCore
-import io.paritytech.polkadotapp.tools_media_connection_impl.turn.ExternalRtcConfigProvider
 import io.paritytech.polkadotapp.tools_media_connection_impl.models.ExternalRtcConfig
 import io.paritytech.polkadotapp.tools_media_connection_impl.models.toIceServers
+import io.paritytech.polkadotapp.tools_media_connection_impl.turn.ExternalRtcConfigProvider
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collect
 import org.webrtc.PeerConnection
 import uniffi.truapi.*
-import uniffi.truapi.ProductContext
-import uniffi.truapi.NativeMediaCallbacks
-import uniffi.truapi.NativeMediaEventSink
-import uniffi.truapi.NativeMediaException
 import uniffi.truapi.MediaBackendCapabilities
 import uniffi.truapi.MediaBackendResponse
+import uniffi.truapi.NativeMediaEventSink
+import uniffi.truapi.NativeMediaException
+import uniffi.truapi.ProductContext
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
 @Singleton
-class NativeMediaBackendFactory @Inject internal constructor(
+internal class RealNativeMediaBackendFactory @Inject constructor(
     @param:ApplicationContext private val context: Context,
     private val core: WebRtcCore,
     private val rtcConfig: ExternalRtcConfigProvider,
-) {
-    fun create(productId: String): NativeMediaBackend = NativeMediaBackend(context, core, rtcConfig, productId)
+    private val callAudioOwnership: CallAudioOwnership,
+) : NativeMediaBackendFactory {
+    override fun create(productId: String, confirmCalling: suspend () -> Boolean): NativeMediaBackend =
+        RealNativeMediaBackend(context, core, rtcConfig, callAudioOwnership, productId, confirmCalling)
 }
 
 /** One independently authenticated native product execution, including Worker executions with no view. */
-class NativeMediaBackend internal constructor(
+internal class RealNativeMediaBackend(
     private val context: Context,
     private val core: WebRtcCore,
     private val rtcConfig: ExternalRtcConfigProvider,
+    private val callAudioOwnership: CallAudioOwnership,
     private val productId: String,
-) : NativeMediaCallbacks, AutoCloseable {
+    private val confirmCalling: suspend () -> Boolean,
+) : NativeMediaBackend {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + CoroutineExceptionHandler { _, _ ->
         runtimes.values.toList().forEach { runtime ->
             runtime.sessions.values.toList().forEach { emit(runtime, MediaBackendEvent.HostEnded(it.id)) }
@@ -55,7 +62,8 @@ class NativeMediaBackend internal constructor(
         close()
     })
     private val runtimes = mutableMapOf<ULong, Runtime>()
-    private val closedRuntimes = java.util.concurrent.ConcurrentHashMap.newKeySet<ULong>()
+    private val closedRuntimes = ConcurrentHashMap.newKeySet<ULong>()
+
     @Volatile private var closed = false
     private var view: WebView? = null
 
@@ -65,12 +73,9 @@ class NativeMediaBackend internal constructor(
         val cancelled = mutableSetOf<String>()
         val consentJobs = mutableMapOf<String, Job>()
         val audio = NativeMediaAudio(context) {
-            sessions.values.toList().forEach { session ->
-                end(session)
-                emit(this, MediaBackendEvent.HostEnded(session.id))
-            }
+            sessions.values.toList().forEach(::endByHost)
         }
-        val compositor = NativeMediaCompositor(core.eglBase.eglBaseContext,
+        val compositor = NativeMediaCompositor({ core.eglBase.eglBaseContext },
             { emit(this, MediaBackendEvent.ViewportChanged(it)) },
             { session, source -> sessions[session]?.picture(source) })
         var closed = false
@@ -78,7 +83,7 @@ class NativeMediaBackend internal constructor(
 
     private inner class Session(val runtime: Runtime, val id: ByteArray) {
         val key = id.key()
-        val lease = "${System.identityHashCode(this@NativeMediaBackend)}:${runtime.id}:$key"
+        val lease = "${System.identityHashCode(this@RealNativeMediaBackend)}:${runtime.id}:$key"
         var revision = 0uL
         var generation = 0uL
         var capture: NativeMediaCapture? = null
@@ -99,6 +104,7 @@ class NativeMediaBackend internal constructor(
     private class Pending(val sessionKey: String, val generation: ULong, val revision: ULong, val tracks: MediaLocalTracks, val capture: NativeMediaCapture, val job: Job) {
         var ready = false
         var foregroundTypes = 0
+
         // An initial OS consent prompt is not a withdrawal. Remember grants before capture exists.
         var microphoneAuthorized = false
         var cameraAuthorized = false
@@ -113,25 +119,33 @@ class NativeMediaBackend internal constructor(
         override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) = audioChanged()
     }
 
-    init {
+    @Volatile private var sessionWatch: Job? = null
+
+    override val hasLiveCall: Boolean get() = sessionWatch != null
+
+    private fun watchSessions() {
+        if (sessionWatch != null) return
         appOps.startWatchingMode(AppOpsManager.OPSTR_CAMERA, context.packageName, permissionsListener)
         appOps.startWatchingMode(AppOpsManager.OPSTR_RECORD_AUDIO, context.packageName, permissionsListener)
         context.getSystemService(AudioManager::class.java).registerAudioDeviceCallback(audioListener, Handler(Looper.getMainLooper()))
-        scope.launch { core.audioCaptureState.collect { audioChanged() } }
-        scope.launch {
+        sessionWatch = scope.launch {
+            launch { core.audioCaptureState.collect { audioChanged() } }
             while (isActive) {
-                delay(1_000)
+                delay(1.seconds)
                 if (!NativeMediaService.indicatorAvailable(context)) {
-                    runtimes.values.toList().forEach { runtime ->
-                        runtime.sessions.values.toList().forEach { session ->
-                            end(session)
-                            emit(runtime, MediaBackendEvent.HostEnded(session.id))
-                        }
-                    }
+                    runtimes.values.flatMap { it.sessions.values }.forEach(::endByHost)
                 }
                 checkPermissions()
             }
         }
+    }
+
+    private fun stopWatchingSessions() {
+        val watch = sessionWatch ?: return
+        sessionWatch = null
+        watch.cancel()
+        appOps.stopWatchingMode(permissionsListener)
+        context.getSystemService(AudioManager::class.java).unregisterAudioDeviceCallback(audioListener)
     }
 
     override suspend fun capabilities(product: ProductContext): MediaBackendCapabilities = withContext(Dispatchers.Main.immediate) {
@@ -140,7 +154,7 @@ class NativeMediaBackend internal constructor(
             core.eglBase.eglBaseContext
             core.peerConnectionFactory
         }.isSuccess
-        MediaBackendCapabilities(supported, 1u, 5u, 12u)
+        MediaBackendCapabilities(supported, 1u, 5u, MAX_SURFACES.toUShort())
     }
 
     override fun subscribe(product: ProductContext, runtimeId: ULong, eventSink: NativeMediaEventSink) {
@@ -174,7 +188,9 @@ class NativeMediaBackend internal constructor(
                     if (command.operationId.key() in runtime.cancelled) throw MediaDomainFailure(HostMediaError.OperationCancelled)
                     if (runtime.sessions.isNotEmpty()) throw MediaDomainFailure(HostMediaError.CapacityExceeded(5u))
                     val session = Session(runtime, command.sessionId.copyOf())
+                    requireMedia(callAudioOwnership.startProductCall(session) { endByHost(session) }) { HostMediaError.DeviceUnavailable }
                     runtime.sessions[session.key] = session
+                    watchSessions()
                     prepare(runtime, session, command.operationId, 0u, command.tracks)
                 }
                 is MediaBackendCommand.SetTracks -> prepare(runtime, session(runtime, command.sessionId), command.operationId, command.intentRevision, command.tracks)
@@ -223,6 +239,8 @@ class NativeMediaBackend internal constructor(
             }
         } catch (failure: MediaDomainFailure) {
             MediaBackendResponse.Rejected(MediaOperationFailure.Domain(failure.domain))
+        } catch (failure: HostRejection) {
+            MediaBackendResponse.Rejected(MediaOperationFailure.Domain(HostMediaError.DeviceUnavailable))
         } catch (failure: SecurityException) {
             MediaBackendResponse.Rejected(MediaOperationFailure.Denied)
         } catch (cancelled: CancellationException) {
@@ -240,14 +258,16 @@ class NativeMediaBackend internal constructor(
         if (runtime.closed || key in runtime.cancelled) throw MediaDomainFailure(HostMediaError.OperationCancelled)
         runtime.consentJobs[key] = currentCoroutineContext().job
         try {
-            val granted = when (val request = command.request) {
-                is MediaConsentRequest.Calling -> NativeMediaConsent.calling(context, productId, request.network, request.account)
-                MediaConsentRequest.Microphone -> NativeMediaConsent.device(context, productId, Manifest.permission.RECORD_AUDIO)
-                MediaConsentRequest.Camera -> NativeMediaConsent.device(context, productId, Manifest.permission.CAMERA)
+            val granted = when (command.request) {
+                is MediaConsentRequest.Calling -> confirmCalling()
+                MediaConsentRequest.Microphone -> NativeMediaPrompts.device(context, productId, Manifest.permission.RECORD_AUDIO)
+                MediaConsentRequest.Camera -> NativeMediaPrompts.device(context, productId, Manifest.permission.CAMERA)
             }
             if (runtime.closed || key in runtime.cancelled) throw MediaDomainFailure(HostMediaError.OperationCancelled)
             MediaBackendResponse.Consent(granted)
-        } finally { runtime.consentJobs.remove(key) }
+        } finally {
+            runtime.consentJobs.remove(key)
+        }
     }
 
     private suspend fun prepare(runtime: Runtime, session: Session, operationId: ByteArray, revision: ULong, tracks: MediaLocalTracks): MediaBackendResponse = coroutineScope {
@@ -265,11 +285,11 @@ class NativeMediaBackend internal constructor(
         try {
             if (!NativeMediaService.indicatorAvailable(context)) throw SecurityException()
             if (tracks.microphone) {
-                NativeMediaConsent.operatingSystemPermission(context, Manifest.permission.RECORD_AUDIO)
+                NativeMediaPrompts.operatingSystemPermission(context, Manifest.permission.RECORD_AUDIO)
                 pending.microphoneAuthorized = true
             }
             if (tracks.camera) {
-                NativeMediaConsent.operatingSystemPermission(context, Manifest.permission.CAMERA)
+                NativeMediaPrompts.operatingSystemPermission(context, Manifest.permission.CAMERA)
                 pending.cameraAuthorized = true
             }
             suspend fun foreground(projection: Boolean) {
@@ -279,7 +299,7 @@ class NativeMediaBackend internal constructor(
                 if (projection || session.capture?.screen != null) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
                 pending.foregroundTypes = types
                 MediaServiceLeases.acquire(context, session.lease, MediaServiceLeases.Lease(productId, types,
-                    { scope.launch { if (runtime.sessions[session.key] === session) { end(session); emit(runtime, MediaBackendEvent.HostEnded(session.id)) } } },
+                    { scope.launch { endByHost(session) } },
                     { scope.launch { stopScreen(session) } }))
             }
             foreground(false)
@@ -307,9 +327,9 @@ class NativeMediaBackend internal constructor(
     private fun commit(runtime: Runtime, operationId: ByteArray): MediaBackendResponse {
         checkPermissions()
         val key = operationId.key()
-        val pending = runtime.operations[key] ?: throw MediaDomainFailure(HostMediaError.OperationCancelled)
-        val session = runtime.sessions[pending.sessionKey] ?: throw MediaDomainFailure(HostMediaError.SessionEnded)
-        if (!pending.ready || session.generation != pending.generation) throw MediaDomainFailure(HostMediaError.InvalidState)
+        val pending = runtime.operations[key].orMediaFailure(HostMediaError.OperationCancelled)
+        val session = runtime.sessions[pending.sessionKey].orMediaFailure(HostMediaError.SessionEnded)
+        requireMedia(pending.ready && session.generation == pending.generation) { HostMediaError.InvalidState }
         val old = session.capture
         // No coroutine suspension in this commit. New tracks remain disabled until every sender switched.
         old?.disable()
@@ -336,7 +356,9 @@ class NativeMediaBackend internal constructor(
         try {
             pending.capture.enable()
             runtime.compositor.refresh()
-        } finally { old?.close() }
+        } finally {
+            old?.close()
+        }
         refreshLease(session)
         session.peers.values.toList().forEach { it.renegotiateLater() }
         return MediaBackendResponse.LocalState(pending.capture.state(runtime.audio.current()))
@@ -412,17 +434,28 @@ class NativeMediaBackend internal constructor(
         }
     }
 
-    fun attach(webView: WebView) {
+    override fun attach(webView: WebView) {
         check(Looper.myLooper() == Looper.getMainLooper())
         view = webView
         runtimes.values.forEach { it.compositor.attach(webView) }
     }
 
-    fun viewportChanged() { runtimes.values.forEach { it.compositor.invalidateViewport() } }
+    override fun endRuntimes() {
+        scope.launch { runtimes.values.toList().forEach(::release) }
+    }
+
+    override fun viewportChanged() { runtimes.values.forEach { it.compositor.invalidateViewport() } }
+
+    private fun endByHost(session: Session) {
+        if (session.runtime.sessions[session.key] !== session) return
+        end(session)
+        emit(session.runtime, MediaBackendEvent.HostEnded(session.id))
+    }
 
     private fun end(session: Session) {
         val runtime = session.runtime
-        if (runtime.sessions.remove(session.key) !== session) return
+        if (runtime.sessions[session.key] !== session) return
+        runtime.sessions.remove(session.key)
         session.generation++
         runtime.operations.filterValues { it.sessionKey == session.key }.keys.toList().forEach { runCatching { cancel(runtime, it) } }
         runCatching { runtime.compositor.remove(session.key) }
@@ -432,6 +465,8 @@ class NativeMediaBackend internal constructor(
         session.capture = null
         runCatching { MediaServiceLeases.release(context, session.lease) }
         if (runtime.sessions.isEmpty()) runCatching { runtime.audio.close() }
+        callAudioOwnership.endProductCall(session)
+        if (runtimes.values.all { it.sessions.isEmpty() }) stopWatchingSessions()
     }
 
     private fun release(runtime: Runtime) {
@@ -449,7 +484,11 @@ class NativeMediaBackend internal constructor(
 
     private fun emit(runtime: Runtime, event: MediaBackendEvent) {
         if (runtime.closed) return
-        try { runtime.sink?.publish(event) } catch (_: Exception) { release(runtime) }
+        try {
+            runtime.sink?.publish(event)
+        } catch (_: Exception) {
+            release(runtime)
+        }
     }
     private fun owner(product: ProductContext) { if (product.productId.value != productId) throw NativeMediaException.BackendFailure() }
     private fun session(runtime: Runtime, id: ByteArray): Session = runtime.sessions[id.key()] ?: throw MediaDomainFailure(HostMediaError.InvalidHandle)
@@ -460,8 +499,6 @@ class NativeMediaBackend internal constructor(
             if (closed) return@launch
             closed = true
             runtimes.values.toList().forEach(::release)
-            appOps.stopWatchingMode(permissionsListener)
-            context.getSystemService(AudioManager::class.java).unregisterAudioDeviceCallback(audioListener)
             view = null
             scope.cancel()
         }

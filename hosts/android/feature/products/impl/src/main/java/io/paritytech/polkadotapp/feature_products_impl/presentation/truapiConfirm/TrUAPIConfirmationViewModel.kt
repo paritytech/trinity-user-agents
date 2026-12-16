@@ -33,7 +33,7 @@ class TrUAPIConfirmationViewModel @Inject constructor(
             .stateIn(this, SharingStarted.Eagerly, LoadingState.Loading)
 
     /** The request's answer. The core gives it too, by withdrawing the request, so the sheet closes on it. */
-    val answered = flowOf { context.await() }
+    val answered = flowOf { context.awaitClosed() }
 
     override fun onApproveClicked() = decide { context.approve() }
 
@@ -50,8 +50,8 @@ class TrUAPIConfirmationViewModel @Inject constructor(
 
     override fun onCleared() {
         // The core is still blocked if the sheet went away without an answer,
-        // so a dismissal has to resolve as a refusal.
-        context.reject()
+        // so a dismissal has to end the request.
+        context.dismiss()
         holder.clear(context)
         super.onCleared()
     }

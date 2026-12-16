@@ -8,7 +8,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
     private let queue = DispatchQueue(label: "host.media.broadcast")
     private var lastFrameTime: Double?
 
-    override func broadcastStarted(withSetupInfo setupInfo: [String: NSObject]?) {
+    override func broadcastStarted(withSetupInfo _: [String: NSObject]?) {
         queue.async { [self] in
             do {
                 let mailbox = try MediaBroadcastMailbox(create: false)
@@ -19,7 +19,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
                 timer.schedule(deadline: .now(), repeating: 1)
                 timer.setEventHandler { [weak self] in
                     guard let self, let mailbox = self.mailbox else { return }
-                    if (try? mailbox.status(generation: self.generation)) != 2 { self.finish() }
+                    if (try? mailbox.status(generation: generation)) != 2 { finish() }
                 }
                 watchdog = timer
                 timer.resume()
@@ -36,18 +36,28 @@ final class SampleHandler: RPBroadcastSampleHandler {
             guard seconds.isFinite else { finish(); return }
             if let lastFrameTime, seconds >= lastFrameTime, seconds - lastFrameTime < 1.0 / 15.0 { return }
             lastFrameTime = seconds
-            let orientation = (CMGetAttachment(sampleBuffer, key: RPVideoSampleOrientationKey as CFString,
-                attachmentModeOut: nil) as? NSNumber)?.uint32Value ?? 1
-            let rotation: Int64
-            switch CGImagePropertyOrientation(rawValue: orientation) {
-            case .right, .rightMirrored: rotation = 90
-            case .down, .downMirrored: rotation = 180
-            case .left, .leftMirrored: rotation = 270
-            default: rotation = 0
-            }
+            let orientation = (CMGetAttachment(
+                sampleBuffer,
+                key: RPVideoSampleOrientationKey as CFString,
+                attachmentModeOut: nil
+            ) as? NSNumber)?.uint32Value ?? 1
+            let rotation: Int64 =
+                switch CGImagePropertyOrientation(rawValue: orientation) {
+                case .right,
+                     .rightMirrored: 90
+                case .down,
+                     .downMirrored: 180
+                case .left,
+                     .leftMirrored: 270
+                default: 0
+                }
             do {
-                try mailbox.publish(image, time: time,
-                    rotation: rotation, generation: generation)
+                try mailbox.publish(
+                    image,
+                    time: time,
+                    rotation: rotation,
+                    generation: generation
+                )
             } catch { finish() }
         }
     }
@@ -63,7 +73,10 @@ final class SampleHandler: RPBroadcastSampleHandler {
     private func finish() {
         watchdog?.cancel(); watchdog = nil
         mailbox?.stop(generation: generation); mailbox = nil
-        finishBroadcastWithError(NSError(domain: "HostMedia", code: 1,
-            userInfo: [NSLocalizedDescriptionKey: "Screen sharing ended."]))
+        finishBroadcastWithError(NSError(
+            domain: "HostMedia",
+            code: 1,
+            userInfo: [NSLocalizedDescriptionKey: "Screen sharing ended."]
+        ))
     }
 }

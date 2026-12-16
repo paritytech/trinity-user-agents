@@ -1749,6 +1749,16 @@ impl PlatformPermissions for StubPlatform {
 			.lock()
 			.expect("device permission list mutex poisoned")
 			.push(request);
+		// Lets a concurrent request open its own prompt before this one answers.
+		let mut yielded = false;
+		futures::future::poll_fn(|cx| {
+			if std::mem::replace(&mut yielded, true) {
+				return std::task::Poll::Ready(());
+			}
+			cx.waker().wake_by_ref();
+			std::task::Poll::Pending
+		})
+		.await;
 		Ok(self
 			.device_permission_decisions
 			.lock()

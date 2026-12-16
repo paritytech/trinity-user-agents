@@ -308,3 +308,42 @@ mod honour {
 		assert_eq!((vote_failed, withdrawn()), (true, vec![published]));
 	}
 }
+
+mod media {
+	use super::*;
+	use crate::{
+		Spawner,
+		host_logic::statement_store::decode_verified_statement_data,
+		runtime::{HostRole, PairingHost, RuntimeServices, host_accounts::MediaAccounts},
+		test_support::{StubPlatform, runtime_config, sso_session_info},
+		unix_time::current_unix_secs,
+	};
+
+	#[test]
+	fn a_packet_is_signed_with_the_paired_key_until_the_session_ends() {
+		let (config, _) = runtime_config("myapp.dot");
+		let services = RuntimeServices::new(
+			Arc::new(StubPlatform::default()),
+			config.host.host_info.clone(),
+			config.stack.clone(),
+			Spawner::for_test(),
+		);
+		let pairing = PairingHost::new(services, config);
+		let paired = sso_session_info();
+		let signer = paired.sso.as_ref().unwrap().ss_public_key;
+		futures::executor::block_on(
+			pairing.session().set_connected_session_for_tests(paired.clone()),
+		);
+		let accounts = pairing.accounts();
+		let session = accounts.current_session().unwrap();
+		let expires_at = current_unix_secs() + 60;
+		let sign = || accounts.sign_statement(&session, vec![3, 2, 1], vec![[9; 32]], expires_at);
+
+		let statement = sign().unwrap();
+
+		let verified = decode_verified_statement_data(&statement, Some(signer)).unwrap();
+		assert_eq!((verified.data, verified.expiry), (vec![3, 2, 1], Some(expires_at << 32)));
+		futures::executor::block_on(pairing.session().disconnect());
+		assert_eq!(sign(), Err(AuthorityError::Disconnected));
+	}
+}

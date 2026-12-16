@@ -11,12 +11,15 @@ import io.paritytech.polkadotapp.feature_products_impl.model.signing.SigningCont
 import io.paritytech.polkadotapp.feature_products_impl.model.signing.SigningRawPayload
 import io.paritytech.polkadotapp.feature_products_impl.model.signing.SigningRequestBody
 import io.paritytech.polkadotapp.feature_products_impl.presentation.productBotManagement.ProductsRouter
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import uniffi.truapi.HostRejection
 import uniffi.truapi.ProductId
 
 class TrUAPIConfirmationLauncherTest {
@@ -95,6 +98,27 @@ class TrUAPIConfirmationLauncherTest {
         coEvery { router.openTrUAPIConfirmation() } returns false
 
         assertEquals(false, launcher.awaitDecision(TrUAPIConfirmation.ProductSubtree(product)))
+    }
+
+    // The core keeps the answer to a calling prompt, so a product that asks off screen must not be refused for good.
+    @Test
+    fun `a calling prompt that could not be shown fails instead of answering no`() = runTest {
+        coEvery { router.openTrUAPIConfirmation() } returns false
+
+        val outcome = runCatching { launcher.awaitDecision(TrUAPIConfirmation.Calling(product)) }
+
+        assertTrue(outcome.exceptionOrNull() is HostRejection)
+    }
+
+    @Test
+    fun `dismissing a calling prompt leaves it unanswered`() = runTest {
+        val outcome = async(start = CoroutineStart.UNDISPATCHED) {
+            runCatching { launcher.awaitDecision(TrUAPIConfirmation.Calling(product)) }
+        }
+
+        checkNotNull(prompts.get()).dismiss()
+
+        assertTrue(outcome.await().exceptionOrNull() is CancellationException)
     }
 
     @Test

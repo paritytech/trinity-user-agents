@@ -2,6 +2,7 @@
 import Clocks
 import Foundation
 import Testing
+import UniqueDevice
 import WebRTC
 
 @Suite("WebRTC optional TURN configuration", .timeLimit(.minutes(1)))
@@ -91,25 +92,25 @@ struct WebRTCConfigFactoryTests {
     @Test("Media returns direct ICE at two seconds while TURN warms the cache at three seconds")
     func slowCredentialsWarmCache() async throws {
         let clock = TestClock<Duration>()
-        let http = TimedHTTP(clock: clock, responseDelay: .seconds(3))
-        let service = makeService(http: http, clock: clock)
+        let requests = TimedTURNRequests(clock: clock, responseDelay: .seconds(3))
+        let service = makeService(requests: requests, clock: clock)
         let factory = WebRTCConfigFactory(turnService: service, allowsDirectFallback: true, clock: clock)
         let firstPeer = Task { try await factory.makeConnectionConfiguration() }
-        await http.waitUntilStarted()
+        await requests.waitUntilStarted()
 
         await clock.advance(by: .seconds(2))
         let direct = try await firstPeer.value
         #expect(direct.iceServers.isEmpty)
-        #expect(await http.cancellationCount == 0)
-        #expect(await http.requestCount == 1)
+        #expect(await requests.cancellationCount == 0)
+        #expect(await requests.requestCount == 1)
 
         await clock.advance(by: .seconds(1))
         let warmed = try await service.issueCredentials()
         let secondPeer = try await factory.makeConnectionConfiguration()
         #expect(secondPeer.iceServers.flatMap(\.urlStrings) == warmed.servers)
         #expect(warmed.servers == ["turn:relay.example:3478"])
-        #expect(await http.cancellationCount == 0)
-        #expect(await http.requestCount == 1)
+        #expect(await requests.cancellationCount == 0)
+        #expect(await requests.requestCount == 1)
     }
 
     @Test("Outer cancellation stops the provider instead of returning direct ICE")
@@ -180,7 +181,7 @@ struct WebRTCConfigFactoryTests {
         #expect(began.duration(to: .now) < .seconds(3))
     }
 
-    private actor TimedHTTP: HTTPDataLoading {
+    private actor TimedTURNRequests: TURNCredentialsRequestMaking {
         let clock: TestClock<Duration>
         let responseDelay: Duration
         private let starts = AsyncStream<Void>.makeStream()
@@ -193,7 +194,10 @@ struct WebRTCConfigFactoryTests {
             self.responseDelay = responseDelay
         }
 
-        func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+        func issueCredentials(
+            request _: TURNIssueRequest,
+            modifier _: HttpRequestModifier?
+        ) async throws -> TURNCredentials {
             requestCount += 1
             starts.continuation.yield(())
             do {
@@ -205,11 +209,12 @@ struct WebRTCConfigFactoryTests {
                 }
                 throw error
             }
-            let data = Data(#"{"servers":["turn:relay.example:3478"],"username":"test","password":"test","ttl":60}"#.utf8)
-            let response = try #require(HTTPURLResponse(
-                url: #require(request.url), statusCode: 201, httpVersion: nil, headerFields: nil
-            ))
-            return (data, response)
+            return TURNCredentials(
+                servers: ["turn:relay.example:3478"],
+                username: "test",
+                password: "test",
+                ttl: 60
+            )
         }
 
         func waitUntilStarted() async {
@@ -223,19 +228,19 @@ struct WebRTCConfigFactoryTests {
         }
     }
 
-    private struct MalformedHTTP: HTTPDataLoading {
-        func data(for request: URLRequest) async throws -> (Data, URLResponse) {
-            let response = try #require(HTTPURLResponse(
-                url: try #require(request.url), statusCode: 200, httpVersion: nil, headerFields: nil
-            ))
-            return (Data(#"{"servers":false}"#.utf8), response)
+    private struct MalformedTURNResponse: TURNCredentialsRequestMaking {
+        func issueCredentials(
+            request _: TURNIssueRequest,
+            modifier _: HttpRequestModifier?
+        ) async throws -> TURNCredentials {
+            try JSONDecoder().decode(TURNCredentials.self, from: Data(#"{"servers":false}"#.utf8))
         }
     }
 
     @Test("Malformed TURN responses leave Media direct ICE available")
     func malformedCredentialsFallBack() async throws {
         let service = TURNCredentialsService(
-            requestFactory: TURNCredentialsRequestFactory(urlSession: MalformedHTTP()),
+            requestFactory: MalformedTURNResponse(),
             tokenProvider: MockJWTTokenProvider()
         )
         let factory = WebRTCConfigFactory(turnService: service, allowsDirectFallback: true)
@@ -244,9 +249,9 @@ struct WebRTCConfigFactoryTests {
         #expect(configuration.iceTransportPolicy == .all)
     }
 
-    private func makeService(http: TimedHTTP, clock: TestClock<Duration>) -> TURNCredentialsService {
+    private func makeService(requests: TimedTURNRequests, clock: TestClock<Duration>) -> TURNCredentialsService {
         TURNCredentialsService(
-            requestFactory: TURNCredentialsRequestFactory(urlSession: http),
+            requestFactory: requests,
             tokenProvider: MockJWTTokenProvider(),
             clock: clock
         )
@@ -255,60 +260,60 @@ struct WebRTCConfigFactoryTests {
     @Test("The shared TURN request has its own fifteen-second deadline")
     func credentialServiceBoundsNetwork() async throws {
         let clock = TestClock<Duration>()
-        let http = TimedHTTP(clock: clock, responseDelay: .seconds(60))
-        let service = makeService(http: http, clock: clock)
+        let requests = TimedTURNRequests(clock: clock, responseDelay: .seconds(60))
+        let service = makeService(requests: requests, clock: clock)
         let factory = WebRTCConfigFactory(turnService: service, allowsDirectFallback: true, clock: clock)
         let media = Task { try await factory.makeConnectionConfiguration() }
-        await http.waitUntilStarted()
+        await requests.waitUntilStarted()
         await clock.advance(by: .seconds(2))
         let configuration = try await media.value
         #expect(configuration.iceServers.isEmpty)
-        #expect(await http.cancellationCount == 0)
+        #expect(await requests.cancellationCount == 0)
 
         await clock.advance(by: .seconds(12))
-        #expect(await http.cancellationCount == 0)
+        #expect(await requests.cancellationCount == 0)
         await clock.advance(by: .seconds(1))
-        await http.waitUntilCancelled()
-        #expect(await http.cancellationCount == 1)
-        #expect(await http.requestCount == 1)
+        await requests.waitUntilCancelled()
+        #expect(await requests.cancellationCount == 1)
+        #expect(await requests.requestCount == 1)
     }
 
     @Test("Cancelling Media preserves a concurrent Chat request")
     func mediaCancellationPreservesChat() async throws {
         let clock = TestClock<Duration>()
-        let http = TimedHTTP(clock: clock, responseDelay: .seconds(3))
-        let service = makeService(http: http, clock: clock)
+        let requests = TimedTURNRequests(clock: clock, responseDelay: .seconds(3))
+        let service = makeService(requests: requests, clock: clock)
         let mediaFactory = WebRTCConfigFactory(turnService: service, allowsDirectFallback: true, clock: clock)
         let chatFactory = WebRTCConfigFactory(turnService: service, clock: clock)
         let chat = Task { try await chatFactory.makeConnectionConfiguration() }
-        await http.waitUntilStarted()
+        await requests.waitUntilStarted()
         let media = Task { try await mediaFactory.makeConnectionConfiguration() }
         await clock.advance(by: .seconds(1))
         media.cancel()
         await #expect(throws: CancellationError.self) { try await media.value }
-        #expect(await http.cancellationCount == 0)
+        #expect(await requests.cancellationCount == 0)
 
         await clock.advance(by: .seconds(2))
         let configuration = try await chat.value
         #expect(configuration.iceServers.flatMap(\.urlStrings) == ["turn:relay.example:3478"])
-        #expect(await http.requestCount == 1)
-        #expect(await http.cancellationCount == 0)
+        #expect(await requests.requestCount == 1)
+        #expect(await requests.cancellationCount == 0)
     }
 
     @Test("Cancelling Chat preserves Media and its cache warmup")
     func chatCancellationPreservesMedia() async throws {
         let clock = TestClock<Duration>()
-        let http = TimedHTTP(clock: clock, responseDelay: .seconds(3))
-        let service = makeService(http: http, clock: clock)
+        let requests = TimedTURNRequests(clock: clock, responseDelay: .seconds(3))
+        let service = makeService(requests: requests, clock: clock)
         let mediaFactory = WebRTCConfigFactory(turnService: service, allowsDirectFallback: true, clock: clock)
         let chatFactory = WebRTCConfigFactory(turnService: service, clock: clock)
         let media = Task { try await mediaFactory.makeConnectionConfiguration() }
-        await http.waitUntilStarted()
+        await requests.waitUntilStarted()
         let chat = Task { try await chatFactory.makeConnectionConfiguration() }
         await clock.advance(by: .seconds(1))
         chat.cancel()
         await #expect(throws: CancellationError.self) { try await chat.value }
-        #expect(await http.cancellationCount == 0)
+        #expect(await requests.cancellationCount == 0)
 
         await clock.advance(by: .seconds(1))
         let direct = try await media.value
@@ -316,18 +321,18 @@ struct WebRTCConfigFactoryTests {
         await clock.advance(by: .seconds(1))
         let cached = try await mediaFactory.makeConnectionConfiguration()
         #expect(cached.iceServers.flatMap(\.urlStrings) == ["turn:relay.example:3478"])
-        #expect(await http.requestCount == 1)
-        #expect(await http.cancellationCount == 0)
+        #expect(await requests.requestCount == 1)
+        #expect(await requests.cancellationCount == 0)
     }
 
     @Test("Cancelling every consumer stops the shared network request", arguments: [false, true])
     func lastConsumerCancelsNetwork(hasConcurrentChat: Bool) async {
         let clock = TestClock<Duration>()
-        let http = TimedHTTP(clock: clock, responseDelay: .seconds(60))
-        let service = makeService(http: http, clock: clock)
+        let requests = TimedTURNRequests(clock: clock, responseDelay: .seconds(60))
+        let service = makeService(requests: requests, clock: clock)
         let factory = WebRTCConfigFactory(turnService: service, allowsDirectFallback: true, clock: clock)
         let media = Task { try await factory.makeConnectionConfiguration() }
-        await http.waitUntilStarted()
+        await requests.waitUntilStarted()
         let chat: Task<TURNCredentials, Error>? = hasConcurrentChat
             ? Task { try await service.issueCredentials() }
             : nil
@@ -335,12 +340,12 @@ struct WebRTCConfigFactoryTests {
         media.cancel()
         await #expect(throws: CancellationError.self) { try await media.value }
         if let chat {
-            #expect(await http.cancellationCount == 0)
+            #expect(await requests.cancellationCount == 0)
             chat.cancel()
             await #expect(throws: CancellationError.self) { try await chat.value }
         }
-        await http.waitUntilCancelled()
-        #expect(await http.cancellationCount == 1)
-        #expect(await http.requestCount == 1)
+        await requests.waitUntilCancelled()
+        #expect(await requests.cancellationCount == 1)
+        #expect(await requests.requestCount == 1)
     }
 }

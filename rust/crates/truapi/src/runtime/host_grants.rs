@@ -209,6 +209,11 @@ impl HostGrantStore {
 		}
 	}
 
+	/// How the grants are kept.
+	pub fn keeping(&self) -> GrantKeeping {
+		self.keeping
+	}
+
 	/// Lock the grant revision for a synchronous check or update.
 	pub fn lifecycle(&self) -> HostGrantGuard<'_> {
 		HostGrantGuard {

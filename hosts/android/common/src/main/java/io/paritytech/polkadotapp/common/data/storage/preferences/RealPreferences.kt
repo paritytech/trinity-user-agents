@@ -7,6 +7,7 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.map
+import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -17,28 +18,8 @@ class RealPreferences @Inject constructor(
     @ApplicationContext context: Context
 ) : Preferences {
     private val sharedPreferences = context.getSharedPreferences(SHARED_PREFERENCES_FILE, Context.MODE_PRIVATE)
-    val storageIdentifier: String =
-        java.io.File(context.applicationInfo.dataDir, "shared_prefs/$SHARED_PREFERENCES_FILE.xml").canonicalPath
-    private companion object {
-        // SharedPreferences mutates memory even when commit fails. Keep every
-        // adapter for those same physical slots from treating that value as durable.
-        val physicalFailures = java.util.concurrent.ConcurrentHashMap<String, MutableSet<String>>()
-    }
-    private val failedCommits = physicalFailures.computeIfAbsent(storageIdentifier) {
-        java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
-    }
-
-    fun putStringCommitted(field: String, value: String) {
-        failedCommits.add(field)
-        check(sharedPreferences.edit().putString(field, value).commit()) { "Preferences commit failed" }
-        failedCommits.remove(field)
-    }
-
-    fun removeFieldCommitted(field: String) {
-        failedCommits.add(field)
-        check(sharedPreferences.edit().remove(field).commit()) { "Preferences commit failed" }
-        failedCommits.remove(field)
-    }
+    override val storageIdentifier: String =
+        File(context.applicationInfo.dataDir, "shared_prefs/$SHARED_PREFERENCES_FILE.xml").canonicalPath
 
     /*
     SharedPreferencesImpl stores listeners in a WeakHashMap,
@@ -49,10 +30,7 @@ class RealPreferences @Inject constructor(
      */
     private val listeners = mutableSetOf<SharedPreferences.OnSharedPreferenceChangeListener>()
 
-    override fun contains(field: String): Boolean {
-        check(field !in failedCommits) { "Preferences durability unavailable" }
-        return sharedPreferences.contains(field)
-    }
+    override fun contains(field: String) = sharedPreferences.contains(field)
 
     override fun putString(
         field: String,
@@ -64,18 +42,18 @@ class RealPreferences @Inject constructor(
     override fun putStringNow(
         field: String,
         value: String?,
-    ): Boolean = sharedPreferences.edit().putString(field, value).commit()
+    ): Boolean = commitStringOrRestore(field) { putString(field, value) }
+
+    override fun removeStringNow(field: String): Boolean = commitStringOrRestore(field) { remove(field) }
 
     override fun getString(
         field: String,
         defaultValue: String,
     ): String {
-        check(field !in failedCommits) { "Preferences durability unavailable" }
         return sharedPreferences.getString(field, defaultValue) ?: defaultValue
     }
 
     override fun getString(field: String): String? {
-        check(field !in failedCommits) { "Preferences durability unavailable" }
         return sharedPreferences.getString(field, null)
     }
 
@@ -201,6 +179,14 @@ class RealPreferences @Inject constructor(
 
     override fun edit(): Editor {
         return SharedPreferenceEditor(sharedPreferences)
+    }
+
+    // A commit that fails to reach the disk has already changed the value in memory.
+    private fun commitStringOrRestore(field: String, change: SharedPreferences.Editor.() -> Unit): Boolean {
+        val previous = sharedPreferences.getString(field, null)
+        if (sharedPreferences.edit().apply(change).commit()) return true
+        sharedPreferences.edit().putString(field, previous).apply()
+        return false
     }
 
     private class SharedPreferenceEditor(private val sharedPreferences: SharedPreferences) : Editor {

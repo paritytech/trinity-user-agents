@@ -9,12 +9,11 @@ import io.paritytech.polkadotapp.common.utils.flowOf
 import io.paritytech.polkadotapp.common.utils.launchUnit
 import io.paritytech.polkadotapp.common.utils.withLoading
 import io.paritytech.polkadotapp.feature_products_api.presentation.ProductSettingsPayload
+import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.NativeMediaPermissionStatus
 import io.paritytech.polkadotapp.feature_products_impl.domain.permissions.models.ProductPermissionStatus
 import io.paritytech.polkadotapp.feature_products_impl.domain.productPermissions.ProductPermissionsInteractor
 import io.paritytech.polkadotapp.feature_products_impl.presentation.productBotManagement.ProductsRouter
 import io.paritytech.polkadotapp.feature_products_impl.presentation.productPermissions.models.ProductPermissionsUiModel
-import io.paritytech.polkadotapp.feature_products_impl.domain.hostApi.NativeMediaPermissionStatus
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -55,10 +54,7 @@ class ProductPermissionsViewModel @Inject constructor(
     }
 
     fun onMediaPermissionToggle(permissionStatus: NativeMediaPermissionStatus) = launchUnit {
-        runCatching { interactor.toggleMediaPermission(productId, permissionStatus) }
-            .onFailure {
-                if (it is CancellationException) throw it
-                showPresentationError(UnexpectedPresentationError(it))
-            }
+        interactor.toggleMediaPermission(productId, permissionStatus)
+            .onFailure { showPresentationError(UnexpectedPresentationError(it)) }
     }
 }

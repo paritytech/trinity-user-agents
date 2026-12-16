@@ -1,8 +1,14 @@
 //! Product-facing platform capability adapters.
 
-use std::sync::Arc;
+use std::sync::{
+	Arc,
+	atomic::{AtomicU64, Ordering},
+};
 
-use crate::platform::{ExecutableKind, PermissionAuthorizationStatus};
+use crate::platform::{
+	ExecutableKind, PermissionAuthorizationRequest, PermissionAuthorizationStatus,
+	PermissionDecision, ProductId,
+};
 use futures::StreamExt;
 use tracing::{instrument, warn};
 use truapi::{
@@ -39,12 +45,12 @@ use truapi::{
 };
 
 use crate::{
-	host_internal::product_manifest::Granted,
+	host_internal::{permissions::PermissionAuthorizationSnapshot, product_manifest::Granted},
 	host_logic::{
 		dotns::{NOTIFICATION_SETTINGS_URL, NavigateDecision, parse_navigate},
 		features::feature_supported,
 	},
-	runtime::{AccountHolder, PERMISSION_DENIED_REASON, ProductRuntimeHost, versioning::version},
+	runtime::{AccountHolder, PERMISSION_DENIED_REASON, ProductRuntimeHost, authority::AuthorityError, versioning::version},
 };
 
 #[async_trait::async_trait]
@@ -185,6 +191,53 @@ impl<H: AccountHolder> System for ProductRuntimeHost<H> {
 	}
 }
 
+impl<H: AccountHolder> ProductRuntimeHost<H> {
+	/// Keep the user's `decision` on `request` if it still answers the question
+	/// `snapshot` was taken for, and nothing withdrew that question since:
+	/// `current` turns false once the call is cancelled, the session changes or
+	/// this permission is changed. `NotDetermined` when the answer is dropped.
+	async fn commit_permission_answer(
+		&self,
+		product_id: &ProductId,
+		request: &PermissionAuthorizationRequest,
+		snapshot: &PermissionAuthorizationSnapshot,
+		decision: PermissionDecision,
+		revision: &AtomicU64,
+		current: &(impl Fn() -> bool + Sync),
+	) -> Result<PermissionAuthorizationStatus, latest::GenericError> {
+		let _guard = self.connection.services.media_permission_gate.lock().await;
+		if !current() {
+			return Ok(PermissionAuthorizationStatus::NotDetermined);
+		}
+		let service = self.connection.permissions_service();
+		// The OS may have refused since, which the snapshot does not show.
+		if service.authorization_status(request).await? !=
+			PermissionAuthorizationStatus::NotDetermined
+		{
+			return Ok(PermissionAuthorizationStatus::NotDetermined);
+		}
+		if !current() {
+			return Ok(PermissionAuthorizationStatus::NotDetermined);
+		}
+		// Nothing is awaited from here to the write, so a later cancel does not
+		// undo a decision the user made.
+		revision.store(
+			self.connection.services.advance_permission_revision(product_id, request),
+			Ordering::Release,
+		);
+		let status = service
+			.record_permission_decision_if_unchanged(snapshot, decision, false)
+			.await?;
+		if status == PermissionAuthorizationStatus::NotDetermined {
+			return Ok(status);
+		}
+		if status != PermissionAuthorizationStatus::Authorized {
+			self.connection.services.notify_media_permission_revoked(product_id, request);
+		}
+		Ok(status)
+	}
+}
+
 #[async_trait::async_trait]
 impl<H: AccountHolder> Permissions for ProductRuntimeHost<H> {
 	#[instrument(skip_all, fields(runtime.method = "permissions.authorize_device_permission"))]
@@ -232,13 +285,51 @@ impl<H: AccountHolder> Permissions for ProductRuntimeHost<H> {
 	#[instrument(skip_all, fields(runtime.method = "permissions.request_device_permission"))]
 	async fn request_device_permission(
 		&self,
-		_cx: &CallContext,
+		cx: &CallContext,
 		request: HostDevicePermissionRequest,
 	) -> Result<HostDevicePermissionResponse, CallError<HostDevicePermissionError>> {
 		version(request)
 			.exec(|inner| async move {
+				let product_id = self.connection.product_id();
 				let service = self.connection.permissions_service();
-				match service.check_or_prompt_device(inner).await {
+				let request = PermissionAuthorizationRequest::Device(inner);
+				let session = self.accounts.current_session();
+				let revision = {
+					let _guard = self.connection.services.media_permission_gate.lock().await;
+					AtomicU64::new(self.connection.services.permission_revision(product_id, &request))
+				};
+				let current = || {
+					self.connection.services.permission_revision(product_id, &request) ==
+						revision.load(Ordering::Acquire) &&
+						self.accounts.current_session().map(|value| value.validation_id) ==
+							session.as_ref().map(|value| value.validation_id.clone()) &&
+						!cx.cancel().is_cancelled()
+				};
+				let decision = service
+					.check_or_prompt_device_fenced(inner, |snapshot, decision| {
+						let current = &current;
+						let revision = &revision;
+						let request = &request;
+						async move {
+							self.commit_permission_answer(
+								product_id, request, &snapshot, decision, revision, current,
+							)
+							.await
+						}
+					})
+					.await;
+				let _guard = self.connection.services.media_permission_gate.lock().await;
+				if !current() {
+					return Err(CallError::Denied);
+				}
+				let decision = match decision {
+					Ok(_) => service.authorization_status(&request).await,
+					Err(error) => Err(error),
+				};
+				if !current() {
+					return Err(CallError::Denied);
+				}
+				match decision {
 					Ok(decision) => Ok(latest::HostDevicePermissionResponse {
 						granted: decision == PermissionAuthorizationStatus::Authorized,
 					}),
@@ -253,14 +344,94 @@ impl<H: AccountHolder> Permissions for ProductRuntimeHost<H> {
 	#[instrument(skip_all, fields(runtime.method = "permissions.request_remote_permission"))]
 	async fn request_remote_permission(
 		&self,
-		_cx: &CallContext,
+		cx: &CallContext,
 		request: RemotePermissionRequest,
 	) -> Result<RemotePermissionResponse, CallError<RemotePermissionError>> {
 		version(request)
 			.exec(|inner| async move {
 				let inner = self.connection.serve(inner)?;
+				let product_id = self.connection.product_id();
 				let service = self.connection.permissions_service();
-				match service.check_or_prompt_remote(inner.into_inner()).await {
+				let decision = if matches!(inner.permission, latest::RemotePermission::Calling) {
+					let (session, identity) = self
+						.connection
+						.media_accounts
+						.resolve_identity(cx, &self.connection.product)
+						.await
+						.map_err(|error| match error {
+							AuthorityError::Rejected => CallError::Denied,
+							error => CallError::HostFailure { reason: error.to_string() },
+						})?;
+					let request = PermissionAuthorizationRequest::Calling {
+						network: identity.network,
+						account: identity.account,
+					};
+					let revision = {
+						let _guard = self.connection.services.media_permission_gate.lock().await;
+						AtomicU64::new(self.connection.services.permission_revision(product_id, &request))
+					};
+					let current = || {
+						self.connection.services.permission_revision(product_id, &request) ==
+							revision.load(Ordering::Acquire) &&
+							self.accounts.current_session().is_some_and(|value| {
+								value.validation_id == session.validation_id
+							}) && !cx.cancel().is_cancelled()
+					};
+					let decision = service
+						.check_or_prompt_calling(
+							identity.network,
+							identity.account,
+							|snapshot, status| {
+								let request = &request;
+								let current = &current;
+								let revision = &revision;
+										async move {
+									let decision = match status {
+										PermissionAuthorizationStatus::Authorized => {
+											PermissionDecision::AllowAlways
+										},
+										PermissionAuthorizationStatus::Denied => {
+											PermissionDecision::Deny
+										},
+										PermissionAuthorizationStatus::NotDetermined => {
+											return Ok(status);
+										},
+									};
+									self.commit_permission_answer(
+										product_id, request, &snapshot, decision, revision, current,
+									)
+									.await
+								}
+							},
+						)
+						.await;
+					let _guard = self.connection.services.media_permission_gate.lock().await;
+					if !current() {
+						return Err(CallError::Denied);
+					}
+					let decision = match decision {
+						Ok(_) => service.authorization_status(&request).await,
+						Err(error) => Err(error),
+					};
+					if !current() {
+						return Err(CallError::Denied);
+					}
+					drop(_guard);
+					if matches!(decision, Ok(PermissionAuthorizationStatus::Authorized)) {
+						self.prepare_granted_calling(cx, &session, &request).await.map_err(
+							|error| match error {
+								CallError::Denied => CallError::Denied,
+								_ => CallError::HostFailure {
+									reason: "calling is unavailable".into(),
+								},
+							},
+						)?;
+					}
+					decision
+				} else {
+					service.check_or_prompt_remote(inner.into_inner()).await
+				};
+				match decision {
 					Ok(decision) => Ok(latest::RemotePermissionResponse {
 						granted: decision == PermissionAuthorizationStatus::Authorized,
 					}),

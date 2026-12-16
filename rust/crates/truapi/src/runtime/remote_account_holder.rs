@@ -10,7 +10,7 @@ use super::{
 		AuthorityError, AuthoritySession, AutoSigningKey, BulletinAllowanceKey,
 		CreateTransactionAuthorityRequest, GrantKeeping, ReviewPrompt, SignPayloadAuthorityRequest,
 		SignRawAuthorityRequest, StatementStoreAllowanceKey, SubtreeResolution, honour_caller,
-		require_current_session,
+		media_statement_fields, require_current_session,
 	},
 	ring_vrf_registry::{RingVrfRegistryStore, apply_ring_vrf_disclosure, validate_owner_listing},
 	served::Served,
@@ -23,7 +23,8 @@ use crate::{
 		sso_messages::{
 			CreateTransactionLegacyPayload, CreateTransactionPayload, CreateTransactionRequest,
 			CreateTransactionWithLegacyAccountRequest, HonourError, HonourOperation,
-			HonourStatusQuery, HonourStatusResponse, OnExistingAllowancePolicy, ProductRequest,
+			HonourStatusQuery, HonourStatusResponse, MediaEndpointCertificationError,
+			MediaEndpointCertificationRequest, OnExistingAllowancePolicy, ProductRequest,
 			ProductSubtreeRequest, ResourceAllocationRequest, RingVrfError,
 			SignRawWithLegacyAccountRequest, SignRequest, SsoAllocatedResource,
 			SsoAllocationOutcome, SsoProductTxPayload,
@@ -32,7 +33,9 @@ use crate::{
 	},
 	host_logic::{
 		entropy::derive_product_entropy_from_source,
+		media_protocol::UnsignedAdvertisement,
 		session::{SessionInfo, SessionState},
+		statement_store::sign_statement_fields,
 	},
 	platform::ProductId,
 };
@@ -40,6 +43,7 @@ use futures::{
 	FutureExt, StreamExt,
 	stream::{self, BoxStream},
 };
+use parity_scale_codec::Encode;
 use std::{
 	collections::HashMap,
 	sync::{Arc, Mutex},
@@ -481,6 +485,43 @@ impl AccountHolder for RemoteAccountHolder {
 	) -> Result<[u8; 64], AuthorityError> {
 		self.require_current_session(invocation.session)?;
 		Err(AuthorityError::Unavailable { reason: "pairing host: exact statement proof signing needs an AutoSigning capability; the current SSO raw-signing protocol cannot carry it".to_string() })
+	}
+
+	async fn certify_media_endpoint(
+		&self,
+		invocation: AccountInvocation<'_>,
+		advertisement: UnsignedAdvertisement,
+	) -> Result<[u8; 64], AuthorityError> {
+		self.call(
+			&invocation,
+			MediaEndpointCertificationRequest {
+				product_id: advertisement.product_id.clone(),
+				unsigned_advertisement: advertisement.encode(),
+			},
+		)
+		.await?
+		.map_err(|error| match error {
+			MediaEndpointCertificationError::Disconnected => AuthorityError::Disconnected,
+			MediaEndpointCertificationError::Rejected => AuthorityError::Rejected,
+			MediaEndpointCertificationError::Unavailable => {
+				AuthorityError::Unavailable { reason: error.to_string() }
+			},
+		})
+	}
+
+	fn sign_media_statement(
+		&self,
+		session: &AuthoritySession,
+		payload: Vec<u8>,
+		topics: Vec<[u8; 32]>,
+		expires_at: u64,
+	) -> Result<Vec<u8>, AuthorityError> {
+		let fields = media_statement_fields(payload, topics, expires_at)?;
+		let session = require_current_session(&self.service.session_state(), session)?;
+		let sso = session.sso.ok_or(AuthorityError::Disconnected)?;
+		sign_statement_fields(sso.ss_secret, sso.ss_public_key, fields)
+			.map(|fields| fields.encode())
+			.map_err(|error| AuthorityError::Unknown { reason: error.to_string() })
 	}
 
 	fn derive_entropy(

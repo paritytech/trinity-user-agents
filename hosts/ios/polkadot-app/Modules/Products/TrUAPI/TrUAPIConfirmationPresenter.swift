@@ -3,7 +3,8 @@ import Products
 import TrUAPIHost
 
 protocol TrUAPIConfirmationPresenting: Sendable {
-    func confirm(review: UserConfirmationReview) async -> Bool
+    /// Throws when the user left a review unanswered whose refusal the core would store.
+    func confirm(review: UserConfirmationReview) async throws -> Bool
     func confirmPermission(review: UserConfirmationReview) async -> TrUAPIPermissionDecision
 }
 
@@ -28,7 +29,11 @@ final class TrUAPIConfirmationPresenter: TrUAPIConfirmationPresenting, @unchecke
         self.logger = logger
     }
 
-    func confirm(review: UserConfirmationReview) async -> Bool {
+    func confirm(review: UserConfirmationReview) async throws -> Bool {
+        if case let .calling(calling) = review {
+            return try await confirmCalling(calling)
+        }
+
         do {
             return try await dispatch(review: review)
         } catch {
@@ -61,7 +66,7 @@ private extension TrUAPIConfirmationPresenter {
     func dispatch(review: UserConfirmationReview) async throws -> Bool {
         switch review {
         case let .calling(calling):
-            await confirmCalling(calling)
+            try await confirmCalling(calling)
         case .signPayload,
              .signRaw,
              .createTransaction,
@@ -93,16 +98,16 @@ private extension TrUAPIConfirmationPresenter {
         }
     }
 
-    func confirmCalling(_ review: CallingReview) async -> Bool {
-        let presentation = NativeMediaPresentation(productId: review.productId.rawValue)
-        return await withTaskCancellationHandler {
+    func confirmCalling(_ review: CallingReview) async throws -> Bool {
+        let presentation = await NativeMediaPresentation(productId: review.productId.rawValue)
+        return try await withTaskCancellationHandler {
             do {
                 let result = try await presentation.confirmCalling(network: review.network, account: review.account)
                 await presentation.close()
                 return !Task.isCancelled && result
             } catch {
                 await presentation.close()
-                return false
+                throw HostRejection.Rejected(reason: "the calling prompt was not answered")
             }
         } onCancel: {
             Task { @MainActor in presentation.cancelPrompt() }

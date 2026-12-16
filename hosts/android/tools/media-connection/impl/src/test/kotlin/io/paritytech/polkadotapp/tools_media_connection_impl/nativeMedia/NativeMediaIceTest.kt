@@ -51,14 +51,14 @@ class NativeMediaIceTest {
         assertFalse(firstPeer.isCompleted)
         advanceTimeBy(1)
         runCurrent()
-        assertTrue(firstPeer.await().isEmpty())
+        assertFalse(firstPeer.await().hasRelay())
         assertEquals(2_000L, currentTime)
         assertFalse(cancelled)
 
         advanceTimeBy(1_000)
         runCurrent()
         val secondPeer = nativeMediaIceServers(provider::getConfig)
-        assertTrue(secondPeer.any { "turn:relay.example:3478" in it.urls })
+        assertTrue(secondPeer.hasRelay())
         assertEquals(3_000L, currentTime)
         assertFalse(cancelled)
         coVerify(exactly = 1) { api.issueTurnCredentials(any()) }
@@ -80,7 +80,7 @@ class NativeMediaIceTest {
         runCurrent()
         advanceTimeBy(2_000)
         runCurrent()
-        assertTrue(firstPeer.await().isEmpty())
+        assertFalse(firstPeer.await().hasRelay())
         assertFalse(cancelled)
         advanceTimeBy(12_999)
         runCurrent()
@@ -91,7 +91,7 @@ class NativeMediaIceTest {
         coVerify(exactly = 1) { api.issueTurnCredentials(any()) }
 
         coEvery { api.issueTurnCredentials(any()) } returns credentials()
-        assertTrue(nativeMediaIceServers(provider::getConfig).isNotEmpty())
+        assertTrue(nativeMediaIceServers(provider::getConfig).hasRelay())
         coVerify(exactly = 2) { api.issueTurnCredentials(any()) }
     }
 
@@ -146,7 +146,7 @@ class NativeMediaIceTest {
         advanceTimeBy(3_000)
         runCurrent()
         assertTrue(chat.await().turnCredentials.isNotEmpty())
-        assertTrue(nativeMediaIceServers(provider::getConfig).isNotEmpty())
+        assertTrue(nativeMediaIceServers(provider::getConfig).hasRelay())
         assertFalse(cancelled)
         coVerify(exactly = 1) { api.issueTurnCredentials(any()) }
     }
@@ -171,12 +171,12 @@ class NativeMediaIceTest {
         chat.cancelAndJoin()
         advanceTimeBy(2_000)
         runCurrent()
-        assertTrue(media.await().isEmpty())
+        assertFalse(media.await().hasRelay())
         assertFalse(cancelled)
 
         advanceTimeBy(1_000)
         runCurrent()
-        assertTrue(nativeMediaIceServers(provider::getConfig).isNotEmpty())
+        assertTrue(nativeMediaIceServers(provider::getConfig).hasRelay())
         assertFalse(cancelled)
         coVerify(exactly = 1) { api.issueTurnCredentials(any()) }
     }
@@ -221,7 +221,7 @@ class NativeMediaIceTest {
         val servers = nativeMediaIceServers {
             ExternalRtcConfig(listOf(TurnCredentials("turn:relay.example:3478", "test", "test")))
         }
-        assertTrue(servers.any { "turn:relay.example:3478" in it.urls })
+        assertTrue(servers.hasRelay())
         assertEquals(0L, currentTime)
     }
 
@@ -302,6 +302,8 @@ class NativeMediaIceTest {
         assertSame(failure, thrown)
         assertEquals(1, attempts)
     }
+
+    private fun List<PeerConnection.IceServer>.hasRelay() = any { "turn:relay.example:3478" in it.urls }
 
     private fun TestScope.provider(api: TurnApi) = ExternalRtcConfigProvider(
         api,

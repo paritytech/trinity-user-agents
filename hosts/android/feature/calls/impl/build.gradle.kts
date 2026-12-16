@@ -21,4 +21,5 @@ dependencies {
 
     testImplementation(project(":tools:media-connection:impl"))
     testImplementation(libs.junit)
+    testImplementation(libs.mockk)
 }

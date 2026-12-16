@@ -32,7 +32,6 @@ final class AppPermissionsInteractor {
     deinit {
         subscriptionTask?.cancel()
         mediaSubscriptionTask?.cancel()
-        mediaMutationTask?.cancel()
     }
 }
 
@@ -48,8 +47,9 @@ extension AppPermissionsInteractor: AppPermissionsInteractorInputProtocol {
                 for try await grants in stream {
                     let legacy = grants.filter { grant in
                         switch grant.permission {
-                        case .deviceCapability(.camera), .deviceCapability(.microphone): return false
-                        default: return true
+                        case .deviceCapability(.camera),
+                             .deviceCapability(.microphone): false
+                        default: true
                         }
                     }
                     await self?.presenter?.didReceive(grants: legacy)
@@ -93,9 +93,13 @@ extension AppPermissionsInteractor: AppPermissionsInteractorInputProtocol {
     }
 
     func setMediaPermission(_ setting: TrUAPIMediaPermissionSetting, allowed: Bool) {
-        mediaMutationTask?.cancel()
-        mediaMutationTask = Task { [weak self, productId, logger] in
+        let previousMutation = mediaMutationTask
+        mediaMutationTask = Task { [weak self, productId, repository, logger] in
+            await previousMutation?.value
             do {
+                if !allowed, let legacyPermission = setting.legacyPermission {
+                    try await repository.revoke(productId: productId, permission: legacyPermission)
+                }
                 try await TrUAPIMediaPermissionSettings(productId: productId).set(setting, allowed: allowed)
             } catch {
                 logger.warning("Media permission change was not applied")
@@ -106,7 +110,12 @@ extension AppPermissionsInteractor: AppPermissionsInteractorInputProtocol {
 
     private func refreshMediaPermissions() async {
         do {
-            let settings = try await TrUAPIMediaPermissionSettings(productId: productId).snapshot()
+            var settings = try await TrUAPIMediaPermissionSettings(productId: productId).snapshot()
+            for index in settings.indices where settings[index].status == .notDetermined {
+                guard let legacyPermission = settings[index].legacyPermission else { continue }
+                let state = try await repository.getPermissionState(productId: productId, permission: legacyPermission)
+                if state == .allowedAlways || state == .allowedOnce { settings[index].status = .authorized }
+            }
             await presenter?.didReceive(mediaPermissions: settings)
         } catch {
             logger.warning("Media permissions are unavailable")

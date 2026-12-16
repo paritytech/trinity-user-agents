@@ -7,11 +7,14 @@ plugins {
 
 android {
     namespace = "io.paritytech.polkadotapp.tools_media_connection_impl"
+
+    // Unit tests drive the media backend and service over the Android stubs, which otherwise throw.
+    testOptions.unitTests.isReturnDefaultValues = true
 }
 
 dependencies {
 
-    api(project(":bindings:truapi-host"))
+    implementation(project(":bindings:truapi-host"))
     implementation(project(":tools:media-connection:api"))
     implementation(project(":tools:jwt-auth:api"))
     implementation(project(":common"))

@@ -69,7 +69,8 @@ class TestPeerConnection extends EventTarget {
   localDescription: RTCSessionDescriptionInit | null = null;
   remoteDescription: RTCSessionDescriptionInit | null = null;
   ufrag = "initial";
-  onicecandidate: ((event: { candidate: RTCIceCandidate | null }) => void) | null = null;
+  onicecandidate:
+    ((event: { candidate: RTCIceCandidate | null }) => void) | null = null;
   onnegotiationneeded: (() => void) | null = null;
   onconnectionstatechange: (() => void) | null = null;
   ontrack: unknown = null;
@@ -119,13 +120,15 @@ class TestPeerConnection extends EventTarget {
   }
   async setLocalDescription(description: RTCSessionDescriptionInit) {
     this.localDescription = { ...description };
-    this.signalingState = description.type === "offer" ? "have-local-offer" : "stable";
+    this.signalingState =
+      description.type === "offer" ? "have-local-offer" : "stable";
     this.iceGatheringState = "gathering";
     await this.afterSetLocal?.(this);
   }
   async setRemoteDescription(description: RTCSessionDescriptionInit) {
     this.remoteDescription = { ...description };
-    this.signalingState = description.type === "offer" ? "have-remote-offer" : "stable";
+    this.signalingState =
+      description.type === "offer" ? "have-remote-offer" : "stable";
     if (!this.slots.length) {
       for (const kind of ["audio", "video", "video"])
         this.addTransceiver(kind, { direction: "recvonly" });
@@ -179,7 +182,11 @@ async function fixture(afterSetLocal?: TestPeerConnection["afterSetLocal"]) {
     },
     RTCRtpSender: { value: TestSender },
     MediaStreamTrack: { value: TestTrack },
-    MediaStream: { value: class { addTrack(_track: unknown) {} } },
+    MediaStream: {
+      value: class {
+        addTrack(_track: unknown) {}
+      },
+    },
     DOMMatrixReadOnly: { value: class {} },
     requestAnimationFrame: { value: () => 1 },
     cancelAnimationFrame: { value: () => {} },
@@ -195,7 +202,9 @@ async function fixture(afterSetLocal?: TestPeerConnection["afterSetLocal"]) {
   Object.defineProperties(window.navigator, {
     mediaDevices: {
       value: Object.assign(new EventTarget(), {
-        getUserMedia: mock(async () => { throw new Error("Unexpected capture"); }),
+        getUserMedia: mock(async () => {
+          throw new Error("Unexpected capture");
+        }),
         getSupportedConstraints: () => ({ echoCancellation: true }),
       }),
     },
@@ -215,7 +224,9 @@ async function fixture(afterSetLocal?: TestPeerConnection["afterSetLocal"]) {
     getProductElement: () => null,
     getCompositorMount: () => null,
     isProductIsolated: () => true,
-    requestConsent: async () => { throw new Error("Unexpected consent"); },
+    requestConsent: async () => {
+      throw new Error("Unexpected consent");
+    },
   });
   const events: MediaBackendEvent[] = [];
   const observer = (async () => {
@@ -234,17 +245,23 @@ async function fixture(afterSetLocal?: TestPeerConnection["afterSetLocal"]) {
   expect(await backend.mediaBackendCapabilities(product)).toMatchObject({
     supported: true,
   });
-  expect(await command({
-    tag: "OpenSession",
-    value: {
-      sessionId,
-      operationId,
-      tracks: { microphone: false, camera: false, screen: false },
-    },
-  })).toEqual({ tag: "Done" });
+  expect(
+    await command({
+      tag: "OpenSession",
+      value: {
+        sessionId,
+        operationId,
+        tracks: { microphone: false, camera: false, screen: false },
+      },
+    }),
+  ).toEqual({ tag: "Done" });
   await command({ tag: "CommitOperation", value: { operationId } });
   return {
-    backend, command, peers, events, timers,
+    backend,
+    command,
+    peers,
+    events,
+    timers,
     signals: () =>
       events.filter(
         (event) => event.tag === "Description" || event.tag === "IceCandidate",
@@ -262,7 +279,11 @@ async function fixture(afterSetLocal?: TestPeerConnection["afterSetLocal"]) {
     apply(kind: "Offer" | "Answer") {
       return command({
         tag: "ApplyDescription",
-        value: { sessionId, participantId, description: { kind, sdp: sdp("remote") } },
+        value: {
+          sessionId,
+          participantId,
+          description: { kind, sdp: sdp("remote") },
+        },
       });
     },
     expireGathering() {
@@ -274,7 +295,8 @@ async function fixture(afterSetLocal?: TestPeerConnection["afterSetLocal"]) {
       timers.delete(id);
       timer.callback();
     },
-    gatheringTimers: () => [...timers.values()].filter((timer) => timer.delay === 1_000),
+    gatheringTimers: () =>
+      [...timers.values()].filter((timer) => timer.delay === 1_000),
   };
 }
 
@@ -310,7 +332,9 @@ describe("browser Media half-trickle", () => {
     pc.emitCandidate(candidate(`${embedded} ufrag initial`));
     pc.emitCandidate(candidate(""));
     await flushMicrotasks();
-    expect(f.signals()).toEqual([descriptionEvent("Offer", sdp("initial", [embedded]))]);
+    expect(f.signals()).toEqual([
+      descriptionEvent("Offer", sdp("initial", [embedded])),
+    ]);
     expect(f.gatheringTimers()).toEqual([]);
     expect(pc.gatheringListeners.size).toBe(0);
   });
@@ -327,7 +351,9 @@ describe("browser Media half-trickle", () => {
     pc.emitCandidate(candidate(late));
     pc.emitCandidate(candidate(embedded));
     // The same endpoint on a different m-line was not embedded there.
-    pc.emitCandidate(candidate(embedded, { sdpMid: "camera", sdpMLineIndex: 1 }));
+    pc.emitCandidate(
+      candidate(embedded, { sdpMid: "camera", sdpMLineIndex: 1 }),
+    );
     pc.completeGathering();
     await flushMicrotasks();
     expect(f.signals()).toEqual([
@@ -345,7 +371,9 @@ describe("browser Media half-trickle", () => {
       pc.completeGathering();
     });
     const pc = await f.createPeer();
-    expect(f.signals()).toEqual([descriptionEvent("Offer", sdp("initial", [embedded]))]);
+    expect(f.signals()).toEqual([
+      descriptionEvent("Offer", sdp("initial", [embedded])),
+    ]);
     expect(f.gatheringTimers()).toEqual([]);
     expect(pc.gatheringListeners.size).toBe(0);
   });
@@ -370,14 +398,18 @@ describe("browser Media half-trickle", () => {
 
   it("answers five slow-gathering peers in one second, not five session-locked seconds", async () => {
     const f = await fixture();
-    const ids = Array.from({ length: 5 }, (_, index) =>
-      `0x${(index + 10).toString(16).padStart(2, "0").repeat(32)}` as const,
+    const ids = Array.from(
+      { length: 5 },
+      (_, index) =>
+        `0x${(index + 10).toString(16).padStart(2, "0").repeat(32)}` as const,
     );
     for (const id of ids) {
-      expect(await f.command({
-        tag: "CreatePeer",
-        value: { sessionId, participantId: id, offerer: false },
-      })).toEqual({ tag: "Done" });
+      expect(
+        await f.command({
+          tag: "CreatePeer",
+          value: { sessionId, participantId: id, offerer: false },
+        }),
+      ).toEqual({ tag: "Done" });
     }
     let elapsed = 0;
     const completed: number[] = [];
@@ -385,7 +417,8 @@ describe("browser Media half-trickle", () => {
       const result = await f.command({
         tag: "ApplyDescription",
         value: {
-          sessionId, participantId: id,
+          sessionId,
+          participantId: id,
           description: { kind: "Offer", sdp: sdp("remote") },
         },
       });
@@ -401,7 +434,9 @@ describe("browser Media half-trickle", () => {
     for (const timer of f.gatheringTimers()) timer.callback();
     await Promise.all(answers);
     expect(completed).toEqual(ids.map(() => 1_000));
-    expect(f.signals().filter((event) => event.tag === "Description")).toHaveLength(ids.length);
+    expect(
+      f.signals().filter((event) => event.tag === "Description"),
+    ).toHaveLength(ids.length);
   });
 
   it("starts a new gathering window for an ICE restart and drops stale-generation candidates", async () => {
