@@ -10,11 +10,13 @@ import io.paritytech.polkadotapp.common.utils.launchUnit
 import io.paritytech.polkadotapp.common.utils.withLoading
 import io.paritytech.polkadotapp.feature_backup_api.domain.ExistingPasskeyVerificationMethod
 import io.paritytech.polkadotapp.feature_backup_api.domain.WalletBackupStatus
+import io.paritytech.polkadotapp.feature_coinage_api.domain.model.BackupProgress
 import io.paritytech.polkadotapp.feature_settings_impl.SettingsRouter
 import io.paritytech.polkadotapp.feature_settings_impl.domain.interactors.BackupStatusInteractor
 import io.paritytech.polkadotapp.feature_settings_impl.presentation.backup.error.PasskeyCheckFailedPresentationError
 import io.paritytech.polkadotapp.feature_settings_impl.presentation.backup.status.models.BackupStatusUiState
 import io.paritytech.polkadotapp.feature_settings_impl.presentation.backup.status.models.PasskeyCheckUiState
+import io.paritytech.polkadotapp.feature_settings_impl.presentation.backup.status.models.RestoredBalanceUiState
 import io.paritytech.polkadotapp.feature_settings_impl.presentation.backup.status.models.toBackupStatusKind
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -40,8 +42,9 @@ class BackupStatusViewModel @Inject constructor(
         interactor.observeStatus(),
         canCheckPasskeyOnRequest,
         isCheckingPasskey,
-    ) { status, canCheckPasskey, isChecking ->
-        status.map { loadedStatus -> toUiState(loadedStatus, canCheckPasskey, isChecking) }
+        interactor.observeBackupProgress(),
+    ) { status, canCheckPasskey, isChecking, progress ->
+        status.map { loadedStatus -> toUiState(loadedStatus, canCheckPasskey, isChecking, progress) }
     }
         .withLoading("BackupStatus")
         .stateIn(this, SharingStarted.Eagerly, LoadingState.Loading)
@@ -63,6 +66,15 @@ class BackupStatusViewModel @Inject constructor(
         launchUnit { checkPasskeyOnRequest() }
     }
 
+    fun onRestoredBalanceUpdateClick() {
+        interactor.startDeepSearch()
+    }
+
+    fun onRestoredBalanceCloseConfirm() {
+        interactor.markBackupCompleted()
+        showMessage(RCommon.string.settings_backup_restored_balance_completed)
+    }
+
     private suspend fun checkPasskeyOnRequest() {
         interactor.checkPasskeyOnRequest()
             .onSuccess { exists -> if (exists) showMessage(RCommon.string.settings_backup_passkey_check_found) }
@@ -75,6 +87,7 @@ class BackupStatusViewModel @Inject constructor(
         status: WalletBackupStatus,
         canCheckPasskey: Boolean,
         isChecking: Boolean,
+        progress: BackupProgress,
     ): BackupStatusUiState {
         val passkeyCheck = when {
             !canCheckPasskey || !status.isPasskeyCheckable() -> PasskeyCheckUiState.Hidden
@@ -83,7 +96,8 @@ class BackupStatusViewModel @Inject constructor(
         }
 
         val statusKind = status.toBackupStatusKind()
-        return BackupStatusUiState(statusKind, passkeyCheck)
+        val restoredBalance = if (progress.isRestoredBalancePending()) RestoredBalanceUiState(progress.isInProgress()) else null
+        return BackupStatusUiState(statusKind, passkeyCheck, restoredBalance)
     }
 
     private fun lastCheckedText(status: WalletBackupStatus): String? {
