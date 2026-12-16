@@ -149,6 +149,7 @@ private fun BackupRowUiState.textRes(): Int = when (this) {
     BackupRowUiState.PASSKEY_NOT_FOUND -> RCommon.string.settings_backup_row_passkey_not_found
     BackupRowUiState.BACKED_UP_WITH_PHRASE -> RCommon.string.settings_backup_row_phrase
     BackupRowUiState.IMPORTED_PHRASE -> RCommon.string.settings_backup_row_imported_phrase
+    BackupRowUiState.RESTORED_BALANCE_PENDING -> RCommon.string.settings_backup_row_restored_balance
 }
 
 @Composable
@@ -210,7 +211,7 @@ private fun MenuValue(label: String) {
 }
 
 @Composable
-private fun Chevron() {
+internal fun Chevron() {
     NovaIcon(
         modifier = Modifier
             .size(20.dp),

@@ -487,7 +487,9 @@ each with a `SubmissionPlan`: the `PolicyParams` its domain's policy builds it
 from. They wait as `PENDING_SUBMISSION` rows until the
 submission executor builds them: one task per domain and group asks the
 policy to `prepare` its waiting rows, starts an attempt for each `Ready` answer
-and fails each `GiveUp`, backing off after rounds that decide nothing. A
+and fails each `GiveUp`, backing off after rounds that decide nothing. A `Wait`
+answer may name a tag, which the domain fires through
+`DurableTxEngine::on_wait_tag` to have the row asked about again at once. A
 presigned submission may carry a plan as well. When a verdict proves a
 transaction with a plan failed, the verdict writer asks the domain policy's
 `can_retry`, and a yes sends the row back to be built instead of failing it.
