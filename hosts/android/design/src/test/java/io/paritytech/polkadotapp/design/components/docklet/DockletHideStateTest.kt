@@ -152,13 +152,13 @@ class DockletHideStateTest {
     }
 
     @Test
-    fun `undoing the quiet hide mid-way brings the dock back without an auto-hide landing`() = runTest {
+    fun `restoring mid-way through a quiet hide brings the dock back without an auto-hide landing`() = runTest {
         val state = hideState()
         state.quietHide()
         advanceTimeBy(FrameMillis * 12)
         runCurrent()
 
-        state.undoQuietHide()
+        state.restore()
         advanceUntilIdle()
 
         assertTrue(state.isShownAtRest)
@@ -166,17 +166,15 @@ class DockletHideStateTest {
     }
 
     @Test
-    fun `undoing the quiet hide leaves a dock the user swiped away hidden`() = runTest {
-        val state = hideState()
+    fun `a swipe does not hide the dock while swiping to hide is off`() = runTest {
+        val state = hideState(swipeHides = false)
+
         swipe(state, fromX = 50f, toX = 250f)
         state.releaseHide()
         advanceUntilIdle()
 
-        state.undoQuietHide()
-        advanceUntilIdle()
-
-        assertTrue(state.countsAsHidden)
-        assertEquals(listOf(DockletLanding.HiddenBySwipe), landings)
+        assertTrue(state.isShownAtRest)
+        assertEquals(emptyList<DockletLanding>(), landings)
     }
 
     @Test
@@ -243,8 +241,6 @@ class DockletHideStateTest {
         advanceTimeBy(FrameMillis)
         runCurrent()
         val fadeAfter = state.quietFade()
-        advanceUntilIdle()
-        state.undoQuietHide()
         advanceUntilIdle()
 
         assertTrue("fade $fadeBefore -> $fadeAfter", fadeBefore > 0f && fadeAfter >= fadeBefore - EPS)
@@ -555,11 +551,15 @@ class DockletHideStateTest {
         assertEquals(0f, state.hiddenFraction, EPS)
     }
 
-    private fun TestScope.hideState(motionMode: DockletMotionMode = DockletMotionMode.Morph) = DockletHideState(
+    private fun TestScope.hideState(
+        motionMode: DockletMotionMode = DockletMotionMode.Morph,
+        swipeHides: Boolean = true,
+    ) = DockletHideState(
         scope = CoroutineScope(coroutineContext + TestMonotonicFrameClock(this) + Job()),
         haptics = { moments += it },
         motionMode = { motionMode },
         currentDrawbridge = { bridge },
+        currentSwipeHides = { swipeHides },
         onLanded = { landings += it },
     )
 
