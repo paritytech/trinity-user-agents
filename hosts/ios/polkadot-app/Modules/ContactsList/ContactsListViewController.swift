@@ -17,6 +17,8 @@ final class ContactsListViewController: UIViewController, ViewHolder, RootScreen
 
     var hidesNavigationBar: Bool { true }
 
+    var switchesNavigationBarAtOnce: Bool { true }
+
     init(
         presenter: ContactsListPresenterProtocol
     ) {
@@ -42,6 +44,11 @@ final class ContactsListViewController: UIViewController, ViewHolder, RootScreen
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        // The bar goes on screen over the list as a chat is pushed; held off, the list's own
+        // effect does not grow to the bar's height under it.
+        if let transitionCoordinator {
+            rootView.fadeInTopEdgeEffect(after: transitionCoordinator)
+        }
         presenter.viewWillDisappear()
         stopUpdateTimer()
     }
