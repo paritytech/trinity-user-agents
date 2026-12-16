@@ -1,5 +1,6 @@
 import Foundation
 import SDKLogger
+@testable import polkadot_app
 
 /// Records each line with its level, because the level decides whether a line leaves the device.
 final class RecordingLogger: SDKLoggerProtocol, @unchecked Sendable {
@@ -34,9 +35,14 @@ final class RecordingLogger: SDKLoggerProtocol, @unchecked Sendable {
 
     private let lock = NSLock()
     private var recorded: [Line] = []
+    private var recordedAtFlushes: [[Line]] = []
 
     var lines: [Line] {
         lock.withLock { recorded }
+    }
+
+    var linesAtEachFlush: [[Line]] {
+        lock.withLock { recordedAtFlushes }
     }
 
     func verbose(message: () -> String, file _: String, function _: String, line _: Int) {
@@ -61,5 +67,11 @@ final class RecordingLogger: SDKLoggerProtocol, @unchecked Sendable {
 
     private func record(_ level: Level, _ message: String) {
         lock.withLock { recorded.append(Line(level: level, message: message)) }
+    }
+}
+
+extension RecordingLogger: LogFlushing {
+    func flush() {
+        lock.withLock { recordedAtFlushes.append(recorded) }
     }
 }

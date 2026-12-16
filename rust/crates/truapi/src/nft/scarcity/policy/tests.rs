@@ -224,6 +224,11 @@ fn retries(params: &TransferParams, kind: VerdictFailureKind) -> bool {
 	};
 	policy(ScriptedScarcity::default()).can_retry(&entry, &params.clone().into(), kind)
 }
+/// The answer for a transfer that is not built yet.
+fn still_waiting() -> Option<Preparation> {
+	Some(Preparation::Wait(WaitCondition::AskAgain))
+}
+
 
 /// An item is available once the best block holds it, so a transfer is judged
 /// there: an NFT minted at the best head and not finalized yet is built, its
@@ -307,8 +312,8 @@ fn a_retry_waits_while_its_key_does_not_hold_the_attempted_instance() {
 	let gone = prepare_one(&registered, ScriptedScarcity::default());
 	let replaced = prepare_one(&registered, holding(&registered, moved_on));
 
-	assert_eq!(gone, None);
-	assert_eq!(replaced, None);
+	assert_eq!(gone, still_waiting());
+	assert_eq!(replaced, still_waiting());
 }
 
 /// Waiting is bounded, so an NFT that is gone for good does not keep its
@@ -359,7 +364,7 @@ fn a_locked_key_waits_until_its_lock_ends() {
 	let while_locked = prepare_one(&registered, locked(NOW + 1));
 	let after_lock = prepare_one(&registered, locked(NOW));
 
-	assert_eq!(while_locked, None);
+	assert_eq!(while_locked, still_waiting());
 	std::assert_matches!(after_lock, Some(Preparation::Ready { .. }));
 }
 
@@ -395,7 +400,7 @@ fn without_a_session_a_transfer_waits_until_its_limit() {
 			.remove(&registered.deferred.id)
 	};
 
-	assert_eq!(prepare(&waiting), None);
+	assert_eq!(prepare(&waiting), still_waiting());
 	assert_eq!(prepare(&expired), Some(Preparation::GiveUp));
 }
 
@@ -411,7 +416,7 @@ fn an_import_waits_for_its_key_to_fill_and_records_the_instance_it_signed() {
 	let filled =
 		prepare_import(&import, holding(&import, held_nft()), storage_with_imported_secret());
 
-	assert_eq!(empty, None);
+	assert_eq!(empty, still_waiting());
 	let Some(Preparation::Ready { params: Some(params), .. }) = filled else {
 		panic!("built without params: {filled:?}")
 	};
@@ -469,7 +474,7 @@ fn an_import_whose_secret_cannot_be_read_waits_until_its_limit() {
 	let after_limit =
 		prepare_import(&expired, holding(&expired, held_nft()), Arc::new(UnreadableStorage));
 
-	assert_eq!(before_limit, None);
+	assert_eq!(before_limit, still_waiting());
 	assert_eq!(after_limit, Some(Preparation::GiveUp));
 }
 
@@ -595,4 +600,17 @@ fn a_transfer_stored_before_its_mode_decodes_as_fee_less() {
 		.unwrap();
 
 	assert_eq!(TransferParams::try_from(&PolicyParams(migrated)).unwrap(), fee_less);
+}
+
+/// Only registration writes a transfer's params, so params that do not
+/// decode can never be built. Waiting on them would keep the transfer
+/// pending forever.
+#[test]
+fn a_transfer_whose_params_do_not_decode_is_given_up() {
+	let mut registered = registered_transfer(0);
+	registered.deferred.plan.params = PolicyParams(vec![0xff]);
+
+	let prepared = prepare_one(&registered, ScriptedScarcity::default());
+
+	assert_eq!(prepared, Some(Preparation::GiveUp));
 }
